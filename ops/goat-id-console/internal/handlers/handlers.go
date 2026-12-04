@@ -643,6 +643,9 @@ func (s *Server) Routes() http.Handler {
 // deeper in, so a future self-service route cannot quietly serve an anonymous
 // caller. DevBypassAuth is honored because actorFromHeaders applies it.
 func (s *Server) selfServiceAuth(next http.HandlerFunc) http.HandlerFunc {
+	// The write-class check runs once the caller is authenticated
+	// (write_classes.go).
+	next = s.writeClassAfterAuth(next)
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor := s.actorFromHeaders(r)
 		if strings.TrimSpace(actor.Email) == "" {
@@ -670,6 +673,9 @@ func (s *Server) selfServiceAuth(next http.HandlerFunc) http.HandlerFunc {
 // today, and future grants are a YAML edit). Threads the resolved IdP
 // into context. Fail-closed: nil/unloaded matrix admits nobody.
 func (s *Server) adminGate(next http.HandlerFunc) http.HandlerFunc {
+	// The write-class check runs once the caller is authenticated
+	// (write_classes.go).
+	next = s.writeClassAfterAuth(next)
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor := s.actorFromHeaders(r)
 		if !s.Cfg.DevBypassAuth {
@@ -2156,6 +2162,12 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, 403, tierGrantRefusal)
 		return
 	}
+	// ADR 1205 D10: a platform admin is made only at the hub.
+	if msg := s.platformGrantAwayFromHub(); msg != "" && adminTierRank(groups) >= platformTier {
+		s.emitAudit(r, actor, "create_identity", nil, idp.Key, nil, map[string]interface{}{"email": email, "groups": groups}, false, "refused", msg)
+		s.renderError(w, r, 403, msg)
+		return
+	}
 	mintVerified := false
 	if s.stepUpRequired("mint_recovery_link") {
 		out := s.requireStepUp(w, r, actor, "create_identity")
@@ -2505,6 +2517,13 @@ func (s *Server) handleInviteCreate(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, 403, tierGrantRefusal)
 		return
 	}
+	// ADR 1205 D10: an invite that redeems into a platform admin is made
+	// only at the hub.
+	if msg := s.platformGrantAwayFromHub(); msg != "" && adminTierRank(groups) >= platformTier {
+		s.emitAuditWithInviteToken(r, actorFromCtx(r.Context()), "mint_invite", "", idp.Key, nil, map[string]interface{}{"preset_groups": groups}, false, "refused", msg)
+		s.renderError(w, r, 403, msg)
+		return
+	}
 	ttlH, err := strconv.Atoi(r.FormValue("ttl_hours"))
 	if err != nil || ttlH <= 0 || ttlH > 168 {
 		s.renderError(w, r, 400, "ttl_hours must be 1-168")
@@ -2830,6 +2849,13 @@ func (s *Server) adminTargetGate(action string, stepUp bool, next http.HandlerFu
 			return
 		}
 		actor := actorFromCtx(r.Context())
+		if ownerOnlyActions[action] {
+			if reason := s.identityOwnerRefusal(target); reason != "" {
+				s.emitAudit(r, actor, action, target, idp.Key, nil, nil, false, "refused", reason)
+				s.renderError(w, r, http.StatusConflict, reason)
+				return
+			}
+		}
 		if !s.targetAdminBearing7788(target) {
 			next(w, r)
 			return
@@ -2868,6 +2894,33 @@ func (s *Server) adminTargetGate(action string, stepUp bool, next http.HandlerFu
 		}
 		next(w, r)
 	}
+}
+
+// ownerOnlyActions are the adminTargetGate actions that hand over a way into
+// a person's login or change their credentials: ADR 1205 D6 makes them only
+// at the site that owns the identity. The take-down actions (revoke
+// sessions, disable, delete) are revocations, which any site may make.
+var ownerOnlyActions = map[string]bool{"mint_recovery_link": true, "reset_2fa": true}
+
+// identityOwnerRefusal is the refusal for an owner-only change of target made
+// at a site that does not own it, or "" where this console may make it: a
+// single-site console, or the site named by the identity's
+// metadata_admin.owner_site (none recorded = the hub). The Kratos store
+// refuses an administrator's recovery code or link there too
+// (ops/postgres/spock/hub-authority/kratos.sql).
+func (s *Server) identityOwnerRefusal(target *kratos.Identity) string {
+	site := s.Cfg.Site
+	if site.SingleSite() {
+		return ""
+	}
+	owner := target.OwnerSite()
+	if owner == "" {
+		owner = site.Hub
+	}
+	if owner == site.Site {
+		return ""
+	}
+	return "refused (" + codeNotOwner + "): site " + owner + " owns this identity; make this change there (ADR 1205 D6)"
 }
 
 // Refusal for creating or inviting an admin-bearing identity directly.

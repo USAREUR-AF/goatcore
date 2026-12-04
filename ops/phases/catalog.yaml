@@ -544,11 +544,14 @@ phases:
   kind: A
   title: host baseline + LUKS
   what: >-
-    Brings the site's own nodes to the host baseline (docker and containerd data roots,
-    sysctls,
-    the clock presync unit),
+    Points apt at the site cache,
     installs the tang server,
-    and sets up LUKS for the declared volumes.
+    and sets up LUKS for the declared volumes,
+    then brings the site's own nodes to the host baseline (docker and containerd data roots,
+    sysctls,
+    the clock presync unit):
+    each host is encrypted before the baseline installs Docker,
+    and LUKS runs again after the baseline to reopen what its reboot locked.
     On an obs-only run it does the same for the obs host,
     then its utility half (Forgejo).
   why: >-
@@ -564,9 +567,10 @@ phases:
     the tang server.
   verify: '`DockerRootDir` is the encrypted mount; on hardware `findmnt /opt/docker-data` shows the LUKS mapper'
   runs: >-
-    ops/ansible/mgmt-host-baseline.yml,
+    ops/ansible/site-cache-client.yml,
     ops/ansible/tang-server.yml,
     ops/ansible/mgmt-host-luks.yml,
+    ops/ansible/mgmt-host-baseline.yml,
     ops/ansible/utility-host-bootstrap.yml (an assembled tree's play;
     goatcore has none)
   by_hand: >-
@@ -1138,6 +1142,56 @@ phases:
   failed_because: the pull failed
   then: each image is named with its reason; fix it, then resume
 - verb: standup
+  phase: relay-renewal-proof
+  id: relay-renewal-proof
+  kind: A ∥
+  title: the relay's renewal proof, in the background from phase 7 to phase 13
+  what: >-
+    On an internet site, runs certbot renew --dry-run on the relay (a full ACME round trip against the staging
+    endpoint) in the background, from the end of phase 7's relay tier;
+    it is joined before phase 13.
+    Phase 7's relay tier then leaves the proof to it (relay_renewal_proof_later=true).
+    When the run does not reach phase 13, the relay tier runs the proof itself, as before.
+    A resume from phase 8 to 12 runs the proof again from its first step.
+    The proof runs in its own process group; a run that stops before the join kills it.
+  why: The round trip takes minutes; running it while phases 8 to 12 run takes it off the run's critical path.
+  changes: Nothing on the relay; certbot's dry run writes and removes its own DNS challenge record.
+  verify: the join before phase 13 prints the tail of its log, ending in certbot's congratulations line
+  runs: ops/ansible/relay-renewal-proof.yml
+  by_hand: >-
+    goatbuilder standup <env> --site <site> --from 7 --to 13 --dry-run prints this phase's commands exactly as the run
+    starts them;
+    run each one from the repository root with ops/scripts/standup-phase-run '<command>'
+  read: docs/operations/goatnet-standup.md#the-run
+  failed_because: the relay's certificate could not be renewed unattended
+  then: >-
+    the log names the step certbot failed at;
+    fix it (the DNS-01 token,
+    the challenge record),
+    then resume from phase 7
+- verb: standup
+  phase: join-the-relay-renewal-proof-before-phase-13
+  id: join-the-relay-renewal-proof-before-phase-13
+  kind: A ∥
+  title: join the relay's renewal proof before phase 13
+  what: >-
+    Waits for the background renewal proof,
+    prints the tail of its log,
+    and stops the run there if the proof failed (GB-500).
+  why: >-
+    Acceptance grades a site whose relay can renew its certificate;
+    a relay that cannot renew takes the mesh's relay fallback down within 90 days.
+  changes: Nothing; it waits.
+  verify: the log is <state>/standup-<site>-relay-renewal.log, and the run goes on to phase 13
+  runs: 'nothing new: it waits for ops/ansible/relay-renewal-proof.yml'
+  by_hand: >-
+    goatbuilder standup <env> --site <site> --from 7 --to 13 --dry-run prints this phase's commands exactly as the run
+    starts them;
+    run each one from the repository root with ops/scripts/standup-phase-run '<command>'
+  read: docs/operations/goatnet-standup.md#the-run
+  failed_because: the renewal proof failed
+  then: fix the cause its log names, then resume from phase 7
+- verb: standup
   phase: observability-leg-host
   id: observability-leg-host
   kind: A ∥
@@ -1145,16 +1199,17 @@ phases:
   what: >-
     On a site with an obs host,
     starts with phase 2 in the background:
-    the obs host's baseline and LUKS,
+    the obs host's site cache, Tang and LUKS, then its baseline, then LUKS again,
     then its utility half (the docker data root on the NVMe,
     then Forgejo).
   why: Nothing in the obs host's host half depends on the core, so it runs alongside phases 2 to 6.
   changes: 'The obs host: packages, LUKS, the docker data root, Forgejo.'
   verify: its log `<state>/standup-<site>-obs-host.log` ends with `Forgejo GREEN`
   runs: >-
-    ops/ansible/mgmt-host-baseline.yml,
+    ops/ansible/site-cache-client.yml,
     ops/ansible/tang-server.yml,
     ops/ansible/mgmt-host-luks.yml,
+    ops/ansible/mgmt-host-baseline.yml,
     ops/ansible/utility-host-bootstrap.yml (an assembled tree's play;
     goatcore has none)
   by_hand: >-
@@ -1220,6 +1275,53 @@ phases:
   read: docs/operations/goatnet-standup.md#the-obs-leg--built-in-parallel
   failed_because: the obs leg `stack` failed
   then: read <state>/standup-<site>-obs-stack.log, fix it, re-run with --obs-only, then resume
+- verb: join-node
+  phase: 0
+  id: ready
+  kind: GATE
+  title: the goatnet is ready to take this node
+  what: >-
+    Before anything is done on the node or any host,
+    reads what a 15-phase run would otherwise stop on partway:
+    every secret the run's Spock and front-door plays look up is set
+    (the site's own and every existing peer site's <SITE>_REPLICATOR_PASS,
+    the variable cloudflare_api_token reads,
+    the node's LUKS passphrase variable);
+    a core pair declares postgres_primary_app_name and postgres_standby_app_name;
+    once a mesh address is declared, the router leaf in the site's certificate manifest carries it and no TBD_;
+    every site the new site's Zenoh router dials declares router endpoints of its own;
+    a joining site does not take fabric-health's identity from SPIRE;
+    and, on every existing Spock site (the founder and each declared peer),
+    over the run's own transport:
+    free replication slots and origin states for the new site,
+    no lost inactive slot,
+    and no subscription that is not replicating from a provider no inventory declares.
+    It also checks this machine has 2 GiB free where the run writes.
+    Each problem is one line with its code, GB-501 to GB-509, and the exact fix.
+  why: >-
+    Each of these stops a run partway through phase 13,
+    twenty to forty minutes in,
+    and is found in seconds by reading.
+    A goatnet carries state from sites built and retired before this one,
+    and the new site's wiring needs room and clean state on every site it replicates with.
+  changes: >-
+    Nothing on any host:
+    the read is SELECTs on each existing site's Postgres (ops/ansible/join-readiness.yml),
+    never a subscription's provider DSN.
+    It writes one JSON file of what it read to the state directory.
+  verify: >-
+    the phase prints `join-readiness: the goatnet is ready to take <node>`
+  runs: ops/scripts/join-readiness.py, ops/scripts/ansible-preflight.sh (the read-only ops/ansible/join-readiness.yml)
+  by_hand: >-
+    cd ops/ansible &&
+    python3 ../scripts/join-readiness.py <site> --node <node> --converge core --state-dir <state>
+    --play "<ansible-preflight prefix> <inventories>"
+  read: docs/design/goatbuilder.md
+  failed_because: an input the run needs is missing, or an existing site has no room or holds dead replication state
+  then: >-
+    apply the fix each GB-49x line names (goatbuilder explain GB-49x),
+    then run join-node again; phase 0 runs first.
+    --from 1 skips it.
 - verb: join-node
   phase: 1
   id: reach
@@ -1413,25 +1515,45 @@ phases:
 - verb: join-node
   phase: 5
   id: baseline
-  kind: A
-  title: host baseline, narrowed to the node
+  kind: A + SKIP
+  title: disk encryption, then the host baseline, narrowed to the node
   what: >-
-    Runs the host baseline on the node only:
+    First, for a node that declares LUKS entries:
+    site-cache-client.yml points apt at the site cache (the baseline's own role),
+    then mgmt-host-luks.yml binds the unlock of the installer's partition
+    and carves and mounts the docker-data LV.
+    A node that declares none gets a SKIP line saying so.
+    Then the host baseline on the node only:
     packages and apt upgrade,
     the docker and containerd data roots,
     sysctls,
     and reboot waves.
-  why: Every service phase 13 deploys runs on this baseline.
-  changes: 'The node: packages, sysctls, systemd units, its data roots; it may reboot.'
-  verify: the play ends `failed=0`
-  runs: ops/scripts/ansible-preflight.sh, ops/ansible/mgmt-host-baseline.yml
+    Then, for a node with LUKS entries, mgmt-host-luks.yml again:
+    it reopens and mounts a volume the baseline's reboot locked.
+  why: >-
+    Every service phase 13 deploys runs on this baseline,
+    and Docker's data-root must be on the encrypted LV before Docker is installed.
+  changes: >-
+    The node:
+    its LUKS keyslots and the docker-data LV,
+    packages,
+    sysctls,
+    systemd units,
+    its data roots;
+    it may reboot.
+  verify: every play ends `failed=0`, and /opt/docker-data is a mount where the node declares the LV
+  runs: >-
+    ops/scripts/ansible-preflight.sh, ops/ansible/site-cache-client.yml, ops/ansible/mgmt-host-luks.yml,
+    ops/ansible/mgmt-host-baseline.yml
   by_hand: >-
     goatbuilder join-node <env> --site <site> --node <node> --class <class> --address <address> --from 5 --to 5
     --dry-run prints this phase's commands exactly as the run starts them;
     run each one from the repository root with bash -euo pipefail -c '<command>'
   read: docs/tutorials/02-first-federated-node.md#run-it-on-your-hardware
-  failed_because: the session dropped during a reboot wave, or a package step failed
-  then: run it detached if the session may drop, then resume with --from 5
+  failed_because: >-
+    a LUKS entry's passphrase is unset, the docker-data mount point holds files and is not a mount,
+    the session dropped during a reboot wave, or a package step failed
+  then: set what the refusal names, or run it detached if the session may drop, then resume with --from 5
 - verb: join-node
   phase: 6
   id: wireguard-first
@@ -1637,9 +1759,31 @@ phases:
     (mint-site-certs.sh,
     which keeps a leaf already minted),
     stages the service leaves onto the node (stage-service-leaves.yml),
+    then,
+    behind a gate that the node carries no SPIRE federation beyond its founder's,
+    on the values Ansible resolves for it (spire-federation-effective-check.py; GB-482, GB-468),
+    and a gate that resolves the site's SPIRE datastore password (GB-466),
+    runs the site's own SPIRE server and agent under its own trust domain (spire-deploy.yml,
+    limited to the node;
+    ADR 1164),
+    so a site cut off from the others still issues its workloads' identities,
+    then,
+    behind a read-only check that the host the site names runs a server of the founder's trust domain
+    (spire-server-check.yml),
+    deploys the founder's SPIRE server again there,
+    so the two servers federate and each takes the other's bundle over the control path,
+    then checks that each holds the other's
+    (ADR 1164 D2;
+    refused at plan time unless both sites' group_vars declare it,
+    GB-467),
     then runs its own data router (zenoh-deploy.yml,
     limited to the node),
+    which trusts that server's CA,
     so the site's fabric runs on its own router and not the founder's.
+    The plan is refused when the site's group_vars do not wire the server's CA into the site's own router (GB-465),
+    when the site carries SPIRE federation beyond its founder's trust domain (GB-482),
+    when another host of the site's group is its router_role A host, or the node's own role is not A (GB-483),
+    and when the server's host port is the NetBird management container's (GB-484).
     A joiner that declares signal federation off gets its front door next,
     limited to the node,
     with traefik-acme.yml on an internet site (one whose dashboard_cert_delivery_mode is acme),
@@ -1663,6 +1807,14 @@ phases:
     the image substrate client (oci-substrate-deploy.yml) and the host network health publisher
     (host-net-publish-deploy.yml);
     each says in one line that its switch is off and ends where it is.
+    Then,
+    on a joiner's core node,
+    the site's key service in standby (grant-keyd-deploy.yml, limited to the node,
+    reading grant_keyd_standby: true from the site's own group_vars;
+    the plan is refused without it, GB-487),
+    running and admitted by the site's router and publishing nothing while the founder's answers (ADR 1164),
+    when the site pins a grant-keyd image ops/goatbuilder/image-features.yaml lists as knowing standby;
+    otherwise a SKIP line names the image to pin.
     Then the node's own node_exporter (node-exporter-deploy.yml),
     bound to its mesh address only,
     which an observability machine of the site scrapes.
@@ -1685,6 +1837,15 @@ phases:
     skipped on a joiner,
     whose state of record stays with the founder) and its monitoring stack.
     A breakglass or network-jump node gets its own play.
+    Before it, a network-jump machine gets an agent-only SPIRE node
+    (spire-agent-deploy.yml)
+    that attests to its site's own SPIRE server,
+    after a gate reads the live NetBird policy through the founder's management API
+    (spire-mesh-rule-check.py,
+    the two mesh addresses from inventory-hosts.py;
+    GB-491);
+    a site that declares no path to the server's attestation port is refused when the plan is made
+    (GB-490).
   why: >-
     The node is part of the site only once its class's services run and,
     for a joiner's core node,
@@ -1706,6 +1867,7 @@ phases:
     each play ends `failed=0`;
     the signal-federation gate proves an offer forwarded and delivered both ways;
     on a joiner's core node,
+    spire-deploy.yml ends `failed=0` with the site's agent attested,
     zenoh-deploy.yml and each health publisher's play end `failed=0` and the router's health probe answers on the node,
     and the mesh DNS play's smoke test resolves a name of the goatnet's zone on the node
   runs: >-
@@ -1727,6 +1889,12 @@ phases:
     ops/ansible/signal-federation-verify.yml,
     ops/scripts/mint-site-certs.sh,
     ops/ansible/stage-service-leaves.yml,
+    ops/scripts/spire-federation-effective-check.py,
+    ops/ansible/spire-deploy.yml,
+    ops/ansible/spire-server-check.yml,
+    ops/scripts/inventory-hosts.py,
+    ops/scripts/spire-mesh-rule-check.py,
+    ops/ansible/spire-agent-deploy.yml,
     ops/ansible/zenoh-deploy.yml,
     ops/ansible/lan-traefik-routes.yml,
     ops/goatbuilder/endstate/endstate.py,
@@ -1743,14 +1911,16 @@ phases:
     ops/ansible/names-collector-deploy.yml,
     ops/ansible/oci-substrate-deploy.yml,
     ops/ansible/host-net-publish-deploy.yml,
+    ops/ansible/grant-keyd-deploy.yml,
     ops/ansible/node-exporter-deploy.yml,
     ops/scripts/with-secrets,
     ops/scripts/require-secret.sh,
     ops/ansible/goat-coredns.yml,
     ops/ansible/obs.yml,
-    ops/ansible/mgmt-host-baseline.yml,
+    ops/ansible/site-cache-client.yml,
     ops/ansible/tang-server.yml,
     ops/ansible/mgmt-host-luks.yml,
+    ops/ansible/mgmt-host-baseline.yml,
     ops/ansible/utility-host-bootstrap.yml (an assembled tree's play;
     goatcore has none),
     ops/ansible/obs-host-bootstrap.yml,

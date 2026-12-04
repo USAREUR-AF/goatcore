@@ -32,15 +32,26 @@ import (
 var schemaSQL string
 
 // Migrations is the store's versioned schema. Version 1 is the SQLite schema,
-// tables and columns unchanged. Version 2 adds owner_site (owner.go) and is
-// applied only by a store opened with a site (WithSite): a single-site console
-// stays at version 1, which is the schema cmd/store-migrate copies.
-var Migrations = []pgstore.Migration{{Version: 1, SQL: schemaSQL}, {Version: 2, SQL: ownerSiteSQL}}
+// tables and columns unchanged. Versions 2 and 3 add owner_site (owner.go) and
+// are applied only by a store opened with a site (WithSite): a single-site
+// console stays at version 1, which is the schema cmd/store-migrate copies.
+var Migrations = []pgstore.Migration{
+	{Version: 1, SQL: schemaSQL},
+	{Version: 2, SQL: ownerSiteSQL},
+	{Version: 3, SQL: ownerSiteKeysSQL},
+}
 
 // Tables are the store's tables in version 1, in foreign-key order (a table
 // comes after every table it references). cmd/store-migrate copies them in
 // this order.
 var Tables = []string{"onboard_proposals", "onboard_invites", "ssh_keys", "operator_keys", "onboard_actions", "probation_reactivation_requests"}
+
+// ReplicatedTables are tables that replicate between sites with Tables but
+// that cmd/store-migrate never copies. operator_key_requesters records who
+// filed each operator-key request: every site needs it to check the
+// two-person rule (inventory C27), and a checkpoint import must still carry
+// no filer (GHSA-2w7v), so it is not in Tables. Its rows are insert-only.
+var ReplicatedTables = []string{"operator_key_requesters"}
 
 // Store wraps the Postgres handle for the onboarding tables.
 type Store struct {
@@ -98,7 +109,7 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 	// proposal, so it does not start. With no replication (a goatnet back to
 	// one site) the version 2 columns are left in place and not read.
 	if st.site.SingleSite() {
-		if err := refuseSingleSiteOnReplicatedV2(ctx, db); err != nil {
+		if err := pgstore.RefuseSiteLessOnReplicated(ctx, db, 2, "onboard_proposals", "onboarding store"); err != nil {
 			_ = db.Close()
 			return nil, err
 		}
@@ -177,6 +188,16 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("create operator_key_requesters: %w", err)
 	}
+	// Who filed a request is what the two-person rule compares the decider
+	// against, so a filer row is never updated or deleted: the trigger fires
+	// ALWAYS, also when replication applies a change from another site.
+	// TRUNCATE is a statement, not refused here (a replication resync of the
+	// table uses it). Under a lock, so two consoles opening the store at once
+	// do not race on replacing the function.
+	if err := guardRequesters(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if err := backfillOrgSource(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("backfill onboard_proposals.org_source: %w", err)
@@ -234,29 +255,39 @@ func (s *Store) Close() error { return s.db.Close() }
 // of the stable surface.
 func (s *Store) DB() *sqlx.DB { return s.db }
 
-// refuseSingleSiteOnReplicatedV2 returns an error when the store is at schema
-// version 2 or above and onboard_proposals is in a Spock replication set.
-func refuseSingleSiteOnReplicatedV2(ctx context.Context, db *sqlx.DB) error {
-	v, err := pgstore.SchemaVersion(ctx, db)
+// requestersGuardLock serializes guardRequesters between consoles opening one
+// database at once.
+const requestersGuardLock = 0x6f706b72 // "opkr"
+
+// guardRequesters makes operator_key_requesters insert-only: a trigger,
+// enabled ALWAYS, refuses every UPDATE and DELETE of a filer row, also in
+// replica mode. Idempotent.
+func guardRequesters(ctx context.Context, db *sqlx.DB) error {
+	tx, err := db.BeginTxx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("read schema version: %w", err)
+		return fmt.Errorf("guard operator_key_requesters: %w", err)
 	}
-	if v < 2 {
-		return nil
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, requestersGuardLock); err != nil {
+		return fmt.Errorf("guard operator_key_requesters: %w", err)
 	}
-	var replicated bool
-	if err := db.GetContext(ctx, &replicated, `SELECT to_regclass('spock.replication_set_table') IS NOT NULL`); err != nil {
-		return fmt.Errorf("look for Spock: %w", err)
-	}
-	if replicated {
-		if err := db.GetContext(ctx, &replicated, `SELECT EXISTS (
-			SELECT 1 FROM spock.replication_set_table
-			 WHERE set_reloid = to_regclass(quote_ident(current_schema()) || '.onboard_proposals'))`); err != nil {
-			return fmt.Errorf("read the Spock replication sets: %w", err)
+	for _, q := range []string{
+		`CREATE OR REPLACE FUNCTION operator_key_requesters_insert_only() RETURNS trigger
+		LANGUAGE plpgsql AS $$
+		BEGIN
+			RAISE EXCEPTION 'operator_key_requesters is insert-only: % refused', TG_OP;
+		END $$`,
+		`CREATE OR REPLACE TRIGGER operator_key_requesters_insert_only
+			BEFORE UPDATE OR DELETE ON operator_key_requesters
+			FOR EACH ROW EXECUTE FUNCTION operator_key_requesters_insert_only()`,
+		`ALTER TABLE operator_key_requesters ENABLE ALWAYS TRIGGER operator_key_requesters_insert_only`,
+	} {
+		if _, err := tx.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("guard operator_key_requesters: %w", err)
 		}
 	}
-	if !replicated {
-		return nil
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("guard operator_key_requesters: %w", err)
 	}
-	return fmt.Errorf("the onboarding store is at schema version %d, which carries owner_site, and its tables replicate, but this console has no site: set GOAT_SITE and GOAT_HUB_SITE (docs/design/island-mode-multi-writer.md §9.1 P5)", v)
+	return nil
 }

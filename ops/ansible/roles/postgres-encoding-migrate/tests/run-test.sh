@@ -187,12 +187,16 @@ utf8_joiner_hosts
 utf8_gone_hosts
 EOF
 rm -rf "$WORK/group_vars"; cp -r "$HERE/group_vars" "$WORK/group_vars"
-# The mesh roles' expected-subscriptions textfiles go into the run directory:
-# the fixture runs without root, and node-exporter's directory is root's.
+# The mesh roles' expected-subscriptions textfiles, and the NetBird role
+# reinstatement step, go into the run directory: the fixture runs without
+# root, and node-exporter's, libexec and /etc/goat are root's.
 mkdir -p "$WORK/textfile"
 cat >> "$WORK/group_vars/all.yml" <<EOF
 spock_mesh_metrics_dir: $WORK/textfile
 spock_mesh_metrics_become: false
+spock_mesh_reinstatement_libexec_dir: $WORK/libexec
+spock_mesh_reinstatement_etc_dir: $WORK/etc-goat
+spock_mesh_reinstatement_become: false
 ory_spock_metrics_dir: $WORK/textfile
 ory_spock_metrics_become: false
 EOF
@@ -379,7 +383,7 @@ echo "  declared Ory wiring that is not live refused in phase 1, with the subscr
 
 say "case 0: divergent parent + orphan child: phase 1 refuses; reconcile fixes it"
 if run_play "$WORK/case0a.log"; then fail "case 0: the run passed over an orphan"; fi
-grep -q 'utf8_client -> utf8_net (utf8_client_nid_fkey): 1 row(s) without a parent' "$WORK/case0a.log" \
+grep -q 'public.utf8_client -> public.utf8_net (utf8_client_nid_fkey): 1 row(s) without a parent' "$WORK/case0a.log" \
   || { grep -E 'msg|FAILED' "$WORK/case0a.log" | tail -5; fail "case 0: the refusal does not name the orphan"; }
 grep -q 'postgres_encoding_migrate_reconcile_tables=netbird.public.utf8_net' "$WORK/case0a.log" || fail "case 0: the refusal does not name the reconcile"
 [[ ! -f "$WORK/state-founder/current-run" ]] || fail "case 0: a run was opened"

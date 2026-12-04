@@ -1,6 +1,7 @@
 # The error catalog: every error goat and goatbuilder can print, and every
 # error the tools they call can hand back through them, with what it means
-# and what to do. One home (ADR 1199, docs/design/error-interpretation.md).
+# and what to do. One catalog (ADR 1199, docs/design/error-interpretation.md):
+# this file and one file per code under ops/errors/catalog.d/ (ADR 1281).
 #
 # Compiled into both binaries at build time (crates/goat-errors), so
 # `goat explain` and `goatbuilder explain` work offline. The CI gate
@@ -28,8 +29,11 @@
 #            explain must still answer for it. A retired entry stays, and only it may
 #            change its title (ops/ci/check-error-codes-kept.py, gate row A5).
 #
-# Adding an entry is a YAML block here and nothing else, unless a binary should
-# emit the code itself (then cite it in the Rust and the gate checks it exists).
+# Adding an entry: a NEW code is its own file, ops/errors/catalog.d/<CODE>.yaml,
+# holding the one entry as a mapping with the fields above (ADR 1281); see
+# ops/errors/catalog.d/README.md. Entries below stay here and are edited here.
+# If a binary should emit the code itself, cite it in the Rust too; the gate
+# checks it exists.
 
 schema: goat-errors/v1
 
@@ -751,7 +755,7 @@ entries:
   - code: GB-430
     tool: goatbuilder
     title: this machine class declares no NetBird groups of its own, so join-node does not enrol it
-    what: "`join-node` mints a node's setup key with the groups the founder's own peer holds, which are the site's INFRA group: what a management host joins, a core node or a phone node (which converges as core). No other class may take them: a break-glass node reaches only INFRA and NETWORK on port 22, and INFRA on udp 5353 (ADR 1114), a network-jump host is kept out of INFRA (ADR 1131), an observability host takes INFRA alone through its own type file's declaration (ADR 1275), not the founder peer's groups, and a goat-processors machine takes FUSION alone the same way (ADR 1275 2d), a simple-boundary or network-tap machine takes its own class, SIMPLE-BOUNDARY or TAP (ADR 1275 2a, 2b), and a federation-boundary machine is placed in PEERING-EDGE by the membership declaration after enrolling with no group (ADR 1219; ADR 1275 Decision 4). Until its type file declares the groups its node joins (`mesh_groups:`), the run is refused at its first phase, before the node changes, and phase 10 refuses on its own. Nothing was changed."
+    what: "`join-node` mints a node's setup key with the groups the founder's own peer holds, which are the site's INFRA group: what a management host joins, a core node or a phone node (which converges as core). No other class may take them: a break-glass node reaches only INFRA and NETWORK on port 22, and INFRA on udp 5353 (ADR 1114), a network-jump host is kept out of INFRA (ADR 1131), an observability host takes INFRA alone through its own type file's declaration (ADR 1275), not the founder peer's groups, and a goat-processors machine takes FUSION alone the same way (ADR 1275 2d), a simple-boundary, network-tap or vendor-gateway machine takes its own class, SIMPLE-BOUNDARY, TAP or VENDOR-GATEWAY (ADR 1275 2a, 2b, 2f), a first-bite machine takes its own class, FIRST-BITE (ADR 1284), and a federation-boundary machine is placed in PEERING-EDGE by the membership declaration after enrolling with no group (ADR 1219; ADR 1275 Decision 4). Until its type file declares the groups its node joins (`mesh_groups:`), the run is refused at its first phase, before the node changes, and phase 10 refuses on its own. Nothing was changed."
     causes:
       - "join-node --class <class> for a class other than core or phone, over a range that includes phase 10"
     fixes:
@@ -766,15 +770,17 @@ entries:
   - code: GB-431
     tool: goatbuilder
     title: the NetBird group a machine's type declares cannot be minted at this site
-    what: "The type file declares the NetBird groups its node joins (`mesh_groups:`), and join-node phase 10 mints the node's key with exactly those. One of them is not a group this type may declare (BREAKGLASS, by the breakglass type only, ADR 1114; INFRA, by the obs type only, ADR 1275; FUSION, by the goat-processors type only, ADR 1275 2d; SIMPLE-BOUNDARY by the simple-boundary type only and TAP by the network-tap type only, ADR 1275 2a and 2b; PEERING-EDGE, by the federation-boundary type only, ADR 1219; never a person tier), or the site's taxonomy (ops/ansible/netbird_acl_taxonomy.yml) has no such group, so the declared ACL never made it, or no rule of the site's rule intents (ops/ansible/netbird_acl_matrix.yml) declares PLATFORM-ADMIN reaching it, `action: accept`, and either `protocol: all` with no port list (ADR 1114 §2: any port) or `protocol: tcp` with the port string \"22\" listed (SSH: not the ADR's wording but join-node's own minimum, what its later phases and a person need; a port written as a number is not counted, because the management API takes port strings), `bidirectional: false` stated (a rule that leaves it out is applied as bidirectional, and a bidirectional rule would let the node open connections to admins' devices), PLATFORM-ADMIN a source and the group a destination. A drop rule, a rule that names the group only as a source, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as HOST:BREAKGLASS (another scope's group, not this site's) are not counted. A core or phone type that declares groups is refused too: it takes the founder peer's groups. The check reads the declaration, not the ACL the management API holds now: run the declared ACL after a change. The run is refused at its first phase, before the node changes. Nothing was changed."
+    what: "The type file declares the NetBird groups its node joins (`mesh_groups:`), and join-node phase 10 mints the node's key with exactly those. One of them is not a group this type may declare (BREAKGLASS, by the breakglass type only, ADR 1114; INFRA, by the obs type only, ADR 1275; FUSION, by the goat-processors type only, ADR 1275 2d; SIMPLE-BOUNDARY by the simple-boundary type only, TAP by the network-tap type only and VENDOR-GATEWAY by the vendor-gateway type only, ADR 1275 2a, 2b and 2f; FIRST-BITE, by the first-bite type only, ADR 1284; PEERING-EDGE, by the federation-boundary type only, ADR 1219; never a person tier; a private overlay's type may declare a group of its site's own taxonomy, never one of those reserved tiers, a tier of people (PLATFORM-ADMIN, MONITOR, DEVELOPER, OBSERVER, CREW, P2P, HANDSET) or a holding lane (PROBATION-*, QUARANTINED), ADR 1275 2e), or the site's taxonomy (ops/ansible/netbird_acl_taxonomy.yml) has no such group, so the declared ACL never made it, or no rule of the site's rule intents (ops/ansible/netbird_acl_matrix.yml) declares PLATFORM-ADMIN reaching it, `action: accept`, and either `protocol: all` with no port list (ADR 1114 §2: any port) or `protocol: tcp` with the port string \"22\" listed (SSH: not the ADR's wording but join-node's own minimum, what its later phases and a person need; a port written as a number is not counted, because the management API takes port strings), `bidirectional: false` stated (a rule that leaves it out is applied as bidirectional, and a bidirectional rule would let the node open connections to admins' devices), PLATFORM-ADMIN a source and the group a destination. A drop rule, a rule that names the group only as a source, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as HOST:BREAKGLASS (another scope's group, not this site's) are not counted. FUSION, the goat-processors type's group, also needs a rule that lets INFRA reach it on tcp 22 (`action: accept`, `protocol: all` with no port list or `protocol: tcp` with \"22\" listed, INFRA a source and FUSION a destination, either direction flag; ADR 1275 2d): the site's management hosts finish and tend the node over the mesh, as the substrate rule infra → all reaches every peer. A core or phone type that declares groups is refused too: it takes the founder peer's groups. The check reads the declaration, not the ACL the management API holds now: run the declared ACL after a change. The run is refused at its first phase, before the node changes. Nothing was changed."
     causes:
       - "a goatlite, whose rendered taxonomy and ACL carry only INFRA, PLATFORM-ADMIN and DEVELOPER"
       - "a site whose taxonomy declares the group but whose rules never name it"
       - "a rule that names the group only as a source, a drop rule, a rule whose ports leave out 22, a bidirectional rule, or a qualified name such as HOST:BREAKGLASS"
       - "a core or phone type file that declares mesh_groups:"
+      - "a site whose FUSION rules let PLATFORM-ADMIN reach a goat-processors node on SSH but not INFRA (ADR 1275 2d)"
       - "a type file (an overlay's too) that declares a person tier such as PLATFORM-ADMIN, INFRA in any type but obs (ADR 1275), or BREAKGLASS in any type but breakglass"
     fixes:
       - "add the group to the site's taxonomy and a one-way accept rule from PLATFORM-ADMIN to it (protocol: all, or tcp with the port string \"22\"; bidirectional: false) to its rule intents, then run the declared ACL (standup phase 12) again"
+      - "for FUSION (goat-processors), also a one-way accept rule from INFRA to FUSION on tcp 22 (port_set: shell) in the rule intents, then run the declared ACL again"
       - "join-node --class <class> --to 9   (the phases before enrolment)"
     read: ops/goatbuilder/targets/README.md
     matches:
@@ -827,18 +833,22 @@ entries:
   - code: GB-267
     tool: goatbuilder
     title: this part of a two-driver peering is not built yet
-    what: "A peering declared with two drivers (`drivers: two`) is handed off between the edge driver and the controller only at phases 1, 2 and 3, where the hand-off is built. These cases are refused before anything runs: the edge driver's own run (`goatbuilder federate <partner> --side edge`) of a phase other than 1 or 3; the controller's `goatbuilder federate import` of a phase other than 1 or 3; a two-driver run that would reach a phase after 3 that needs the edge (11, 12, 13 or 14), whose hand-off is designed and not built; and a two-driver run from phase 3 with FED_MEASURE=here, which measures one machine and so has no halves to hand off. That includes every `goatbuilder federate deploy`, which runs phase 10 then 11: it is refused before its plan is approved or rechecked, so phase 10 never admits the edge on our core."
+    what: "A peering declared with two drivers (`drivers: two`) is handed off between the edge driver and the controller only at phases 1, 2, 3, 11, 13 and 14, where the hand-off is built. These cases are refused before anything runs: the edge driver's own run (`goatbuilder federate <partner> --side edge`) of a phase other than 1, 2, 3, 11, 13 or 14; the controller's `goatbuilder federate import` of a phase other than 1, 2, 3, 11, 13 or 14; a two-driver run that would reach phase 12, whose hand-off is designed and not built; a two-driver phase 11 whose agreement chose a transport no play stands up, or whose command is not its one transport play (peering-wg.yml for wireguard, peering-edge.yml for ipsec-fips); a two-driver phase 13 that is not its one play, peering-spire.yml; a rotation of a two-driver peering's keys; and a two-driver run from phase 3 with FED_MEASURE=here, which measures one machine and so has no halves to hand off. A `goatbuilder federate deploy` admits the edge at phase 10 and stops at phase 11's hand-off."
     causes:
-      - "goatbuilder federate <partner> --side edge was run on the edge driver for a phase other than 1 or 3"
-      - "goatbuilder federate import <partner> <phase> <result> --sha256 <code> was run for a phase other than 1 or 3"
-      - "a two-driver run that would reach phase 11, 12, 13 or 14, such as --from 4 with no --to, or goatbuilder federate deploy (a run from 4 to 10 is not refused)"
+      - "goatbuilder federate <partner> --side edge was run on the edge driver for a phase other than 1, 2, 3, 11, 13 or 14"
+      - "goatbuilder federate import <partner> <phase> <result> --sha256 <code> was run for a phase other than 1, 2, 3, 11, 13 or 14"
+      - "a two-driver run that would reach phase 12 before any earlier hand-off, such as --from 12"
+      - "a two-driver phase 11 whose agreement selects a transport with no play"
+      - "goatbuilder federate rotate <partner> <key> on a two-driver peering"
       - "a two-driver run from phase 3 with FED_MEASURE=here"
+      - "goat-zenoh-edge with goat_zenoh_edge_keys_on_edge (a two-driver peering's phase 12) found a certificate or CA already installed on the edge whose bytes differ from the one it checked: each is installed once, and replacing one is a rotation"
     fixes:
       - "run the peering with one driver for now: remove drivers: two from its peerings: entry, from a machine that reaches both the edge host and the core host"
       - "for phase 3: unset FED_MEASURE (or set it to ssh), so phase 3 measures in halves over SSH"
     read: docs/design/federation-two-drivers.md
     matches:
       - "^GB-267: "
+      - "\"msg\": \"GB-267: "
     exit: 1
 
   # Printed by roles/goat-peering-wg (tasks/main.yml), phase 11's read-back of
@@ -1715,6 +1725,7 @@ entries:
     fixes:
       - "on main: git pull --ff-only <trunk remote> main"
       - "on a branch: git fetch <trunk remote> main && git rebase <trunk remote>/main"
+      - "or run from a checkout exactly at the release tag of this goatbuilder (goatbuilder/v<its version>): goatbuilder judges that checkout against the tag, not main"
     read: docs/design/goatbuilder-conformance.md
     matches:
       - "is behind .* in what a deploy reads"
@@ -1730,6 +1741,7 @@ entries:
     fixes:
       - "restore the connection to the trunk remote and re-run"
       - "on an islanded site: re-run with --offline"
+      - "a shallow clone of a release tag has no main: check out the release tag of this goatbuilder (goatbuilder/v<its version>), which goatbuilder judges against the tag"
     read: docs/design/goatbuilder-conformance.md
     matches:
       - "could not fetch .* so this checkout cannot be shown current"
@@ -2335,12 +2347,15 @@ entries:
     causes:
       - the working folder is not writable by this user (the default /var/lib/goat-federation needs root or a folder made for you)
       - the disk is full or the folder is on a read-only mount
+      - on the edge driver, the result an earlier run of the phase left cannot be removed before the phase runs again (it is a folder, or its folder is not writable), so nothing ran on the edge
     fixes:
       - "sudo install -d -o $USER /var/lib/goat-federation   (or pass --work <a folder you own>)"
       - "check free space where the working folder is"
+      - "remove the earlier edge result the message names, then run the same command again"
     read: docs/design/goatbuilder.md
     matches:
       - "cannot (create|open|take|write|read) the (working folder|peering lock|allocation lock|work root|run journal)"
+      - "cannot remove the earlier edge result"
       - "cannot rename .*state\\.json"
     exit: 1
   # ------------------------------------------- federate phase 1, preflight (GB-130..149)
@@ -4402,7 +4417,7 @@ entries:
       - "the edge reused a key: the same key for both leaves, our CA's key, a controller leaf's key, or a key signed for this peering before (the key record outlives the output folder)"
       - "the request file was changed on the way, or holds anything besides one request"
     fixes:
-      - "run phase 2's edge half again on the edge driver, so the edge makes new keys and requests, import its result, then run phase 8 again"
+      - "set peering_prepare_new_edge_keys: true in the edge group's group_vars, run phase 2's edge half again on the edge driver so the edge makes new keys and requests, remove the setting, import its result, then run phase 8 again"
       - "read the refusal: it names the leaf and the rule the request broke"
     read: docs/design/federation-two-drivers.md
     matches:
@@ -4422,6 +4437,24 @@ entries:
     exit: 1
     matches:
       - "has no play to pass .* to \\(no `-e fed_work=` in its command\\)"
+
+  - code: GB-340
+    tool: goatbuilder
+    title: phase 8's edge key record is missing or in the wrong place
+    what: "A two-driver peering's phase 8 keeps a record of every edge key it has signed for the peering, so a reused key is refused even after the working folder is gone. The record lives beside our CA's state (<deploy.state_dir>/<site>-ca/<peering>-edge-leaf-keys.json), or where the peering's edge_key_record: puts it. Once phase 8 has signed, its journal names the record, and so does a marker beside our CA's state (<site>-ca/<peering>-edge-leaf-keys.expected), which outlives the working folder. This phase 8 was refused before it signed anything: the record the journal or the marker expected is missing, the marker cannot be read, or edge_key_record: is not an absolute path or resolves inside the working folder, which holds phase 8's output folder."
+    causes:
+      - "the state folder holding the record was cleaned or restored without it"
+      - "edge_key_record: was changed after phase 8 signed, and the file was not moved with it"
+      - "edge_key_record: names a relative path, or a path inside the peering's working folder (directly or through a link)"
+      - "the marker beside our CA's state was damaged or replaced"
+      - "the record was emptied, edited or replaced since phase 8 last wrote it"
+    fixes:
+      - "put the record back where the refusal names it (it holds only public-key fingerprints, so a copy from a backup of the state folder is fine), then run phase 8 again"
+      - "set edge_key_record: to an absolute path outside the working folder, or remove it to keep the record beside our CA's state"
+    read: docs/design/federation-two-drivers.md
+    matches:
+      - "\\(GB-340\\)"
+    exit: 1
 
   - code: GB-341
     tool: goatbuilder
@@ -4532,7 +4565,7 @@ entries:
   - code: GB-355
     tool: goatbuilder
     title: a standup play limited to the founder selects no host of the site's group
-    what: "Six standup plays run on the site's first management host alone (SPIRE, the LAN service surface, the LAN TLS routes, the dashboard, the portal, grant-keyd), limited with -l 'mgmt-<site>-01*', the declared naming rule. Before the play, the same command checked the site's group, <site>_hosts, in inventory/mgmt-hosts.ini and inventory/mgmt-hosts-mesh.ini, and no host there matches the limit. The play was refused before ansible ran: with another host matching the pattern, ansible prints \"skipping: no hosts matched\" and exits 0 having done nothing. Both avenues, goatbuilder standup and goat-standup.sh, run the check (ops/scripts/inventory-hosts.py --match --require)."
+    what: "Standup plays run on the site's first management host alone (SPIRE, the LAN service surface, the LAN TLS routes, the dashboard, the NetBird admin reconcile, the NetBird account baseline, the portal, grant-keyd), limited with -l 'mgmt-<site>-01*', the declared naming rule. Before the play, the same command checked the site's group, <site>_hosts, in inventory/mgmt-hosts.ini and inventory/mgmt-hosts-mesh.ini, and no host there matches the limit. The play was refused before ansible ran: with another host matching the pattern, ansible prints \"skipping: no hosts matched\" and exits 0 having done nothing. Both avenues, goatbuilder standup and goat-standup.sh, run the check (ops/scripts/inventory-hosts.py --match --require)."
     causes:
       - "the site's first management host is named otherwise than mgmt-<site>-01 in the inventory"
       - "the host is listed under another group than <site>_hosts"
@@ -5204,6 +5237,23 @@ entries:
       - "its deploy needs a name that accepts the risk"
     exit: 1
 
+  - code: GB-344
+    tool: goatbuilder
+    title: a two-driver hand-off has nothing to carry
+    what: "On a two-driver peering (drivers: two), the controller's stop at phase 11 or 13 carries to the edge driver every file that phase's play reads from the controller's <work>: what phase 9 rendered for the edge group (<work>/applied/ops/ansible/group_vars/<edge group>/), and, at phase 11, the agreement (<work>/agreement.json) and the partner's package. Its stop at phase 14 carries the ids the controller's half fired (<work>/acceptance/ids.json). One of them is missing or cannot be read here, so no hand-off was given: nothing of phase 11 or 13 ran, or phase 14's half fired and wrote no ids file."
+    causes:
+      - "phase 9 (apply) has not run in this working directory, or its output folder was removed"
+      - "the partner's package (FED_COUNTERPARTY, else <work>/theirs.canonical.json) or the agreement was removed"
+      - "phase 14's half (acceptance.sh with FED_ACCEPTANCE_TRACE=deferred) stopped before it wrote <work>/acceptance/ids.json"
+    fixes:
+      - "goatbuilder federate <peering> --from 9   (apply renders the edge group's files again), then run the same command again"
+      - "put the partner's package or the agreement back where the refusal names it, then run the same command again"
+      - "for phase 14: read its output above for why acceptance stopped, fix that, then goatbuilder federate <peering> --from 14"
+    read: docs/design/federation-two-drivers.md
+    matches:
+      - "^GB-344: "
+    exit: 1
+
   - code: GB-345
     tool: goatbuilder
     title: there is nothing to seed again
@@ -5261,6 +5311,7 @@ entries:
     fixes:
       - "run the re-seed again; it starts at this step and waits again"
       - "on the node: SELECT * FROM spock.local_sync_status; and read its Postgres log"
+      - "a copy role a reseed left (spock_reseed_copy_<hash>_<database oid>, which the lost step and the slots detector name): the synced step drops it; to drop it by hand, in the database its oid names, DROP OWNED BY <role>; DROP ROLE <role>;"
     read: docs/design/goatbuilder-hardware-measurement.md
     exit: 1
     matches:
@@ -5269,12 +5320,14 @@ entries:
   - code: GB-349
     tool: goatbuilder
     title: a table differs after the copy
-    what: "The re-seed's last step compares each copied table on the node and the founder by row count and digest, and one still differs after the wait. The node and the founder do not hold the same rows."
+    what: "The re-seed's last step compares each copied table on the node and the founder by row count and digest, and one still differs after the wait. The node and the founder do not hold the same rows. Where the platform-admin guard runs and the founder is the hub, the synced step also refuses while an identity holds PLATFORM-ADMIN on the node and not at the hub; the message names each."
     causes:
       - "writes still arriving on one side: a busy table converges a little later"
       - "a write the copy did not carry, or a conflict resolved differently on each side"
+      - "an identity granted PLATFORM-ADMIN on the node, not at the hub"
     fixes:
       - "run the re-seed again; it starts at this step and compares again"
+      - "for PLATFORM-ADMIN: remove the group from each named identity on the node, or grant it at the hub, then run the re-seed again"
       - "compare the table with drift-watch, as the post-partition convergence runbook's step 4 does"
     read: docs/design/goatbuilder-hardware-measurement.md
     exit: 1
@@ -6082,6 +6135,20 @@ entries:
     matches:
       - "is still encrypted — run: git-crypt unlock"
 
+  - code: X-SECRETS-006
+    tool: newsite-secrets.sh
+    title: "no 1Password vault is named for a site's new secrets"
+    what: "newsite-secrets.sh mints a site's own values and, under the 1password store, writes them to one item in a 1Password vault. It never picks a vault itself: GOAT_SECRET_VAULT, or --vault when it is run by hand, names it. Neither was set, so nothing was minted or written. join-node's phase 3 runs it for a joining site's own values (through join-site-secrets.py), so the phase stops there too, saying newsite-secrets.sh did not mint the site's own values."
+    causes:
+      - "GOAT_SECRET_VAULT is not set in the environment join-node or newsite-secrets.sh runs in"
+    fixes:
+      - "set GOAT_SECRET_VAULT to the vault the goatnet's op:// references use, then run again (join-node: resume with --from 3)"
+      - "or, running it by hand: ops/scripts/newsite-secrets.sh <site> --vault <vault>"
+    read: docs/design/join-node-site-secrets.md
+    exit: 1
+    matches:
+      - "set GOAT_SECRET_VAULT or pass --vault"
+
   - code: X-ACCEPT-001
     tool: acceptance.sh
     title: "acceptance could not run a required check, so the peering is not accepted"
@@ -6561,6 +6628,7 @@ entries:
     causes:
       - "the run's output goes to a file, a pipe or a harness"
       - "the flag was passed in a script"
+      - "--progress json was passed too: stderr then carries a program's events, not a person's terminal"
     fixes:
       - "run the stand-up at a terminal with --show-setup-key"
       - "or leave the flag out, and make another setup key in the NetBird dashboard under Setup Keys when you need one"
@@ -6573,12 +6641,12 @@ entries:
   - code: GB-454
     tool: goatbuilder
     title: an obs machine at a joining site does not resolve the site facts its plays read
-    what: "An observability machine sits in its own inventory group, <site>_obs_hosts, which is deliberately not a child of the site's group (obs-host-bootstrap.yml keeps an obs host out of [mgmt_hosts]: it runs no management stack). So it takes none of the facts the site's core group carries. At a joining site, join-node --class obs enrols and builds the machine itself, and its plays read the NetBird client version (netbird-client-pin installs nothing without it), where it enrols and against whose CA (mesh-enroll-host.yml), and the site's name and zone (the obs-host role's registry row and secret names). Its LUKS play (mgmt-host-luks.yml) also names the passphrase variable from router_role, a management host's inventory-line fact, unless the machine declares luks_passphrase_envvar. The run is refused before any phase when the machine does not resolve one of them, naming each. Nothing was changed."
+    what: "An observability machine sits in its own inventory group, <site>_obs_hosts, which is deliberately not a child of the site's group (obs-host-bootstrap.yml keeps an obs host out of [mgmt_hosts]: it runs no management stack). So it takes none of the facts the site's core group carries. At a joining site, join-node --class obs enrols and builds the machine itself, and its plays read the NetBird client version (netbird-client-pin installs nothing without it), where it enrols and against whose CA (mesh-enroll-host.yml), and the site's name and zone (the obs-host role's registry row and secret names). The run is refused before any phase when the machine does not resolve one of them, naming each. Nothing was changed."
     causes:
       - "group_vars/<site>_obs_hosts/ declares only the obs group's own values (luks_volumes_mgmt_host, docker_engine_data_root, obs_scrape_targets)"
       - "the site's facts are declared in group_vars/<site>_hosts only, which the obs group does not inherit"
     fixes:
-      - "declare each named value in group_vars/<site>_obs_hosts/vars.yml, with the site's own values: netbird_version, mesh_enrollment_url, site_enrollment_dns, join_founder_site, site_id, site_dns_zone, and luks_passphrase_envvar (for example <SITE>_OBS_LUKS_PASS; it is read only where LUKS volumes are declared)"
+      - "declare each named value in group_vars/<site>_obs_hosts/vars.yml, with the site's own values: netbird_version, mesh_enrollment_url, site_enrollment_dns, join_founder_site, site_id and site_dns_zone"
       - "then run join-node --class obs again"
     read: docs/operations/goatnet-standup.md
     exit: 2
@@ -6626,6 +6694,20 @@ entries:
     exit: 1
     matches:
       - "GB-458: "
+  - code: GB-464
+    tool: goatbuilder
+    title: a joining site would run SPIRE under the founder's trust domain
+    what: "Every site runs its own SPIRE server under its own trust domain, so a site cut off from the others still vouches for its own programs, and the sites recognise each other by SPIRE federation (ADR 1164). The spire role derives a site's name as <site_id>.<site_dns_zone> unless spire_trust_domain is set. For this joining site it resolves to the same name as the founder's: it is set once for the whole goatnet in group_vars/all, or set to the same name in both sites' groups. A second server under that name would mint a second certificate authority inside the founder's trust domain, and the two sites could not federate. join-node refuses before any phase changes the machine."
+    causes:
+      - "spire_trust_domain is set in group_vars/all, so every site takes the founder's name"
+      - "the joining site's group_vars set spire_trust_domain to the founder's name, copied from the founder's group"
+    fixes:
+      - "remove spire_trust_domain from group_vars/all and set it in the founder's own group_vars, so the founder keeps its name"
+      - "set spire_trust_domain in the joining site's group_vars to a name of its own, or leave it unset so the site derives <site_id>.<site_dns_zone>"
+    read: docs/adr/1164-per-site-spire-trust-domains.md
+    exit: 1
+    matches:
+      - "GB-464: "
   - code: GB-460
     tool: goatbuilder
     title: a machine whose class has its own group does not resolve the site facts its enrolment reads
@@ -6676,3 +6758,47 @@ entries:
     exit: 1
     matches:
       - "^GB-463: "
+
+  - code: GB-470
+    tool: goatbuilder
+    title: a Billie node's sensor declaration is not valid
+    what: "A machine of a type that declares `sensors` (the Billie node) lists, in its host_vars, `billie_sensors`: each sensor wired to it, with the `kid` that decodes it, its `transport` (udp or tcp), `port`, the node's `bind_address` on the sensor link, the `source_cidr` the sensor sends from, an optional `listener` of the kid, and optionally the link's `interface` and `address` together. No list, or an empty one, is a node with no sensor, which runs no kid. The message names what in the declaration is wrong and the file it is in. join-node refuses before any phase, a dry run too. Nothing on the machine was changed."
+    causes:
+      - "the value is not a list, or a sensor is not a mapping or has an unknown key"
+      - "a key is missing or templated, or a value is not the kind named (an IPv4 address, a network, a port from 1 to 65535)"
+      - "one kid is declared twice, or an interface is given without its address, or the address is not the bind address"
+      - "billie_sensors is declared in more than one host_vars file of the machine"
+    fixes:
+      - "correct billie_sensors in ops/ansible/host_vars/<machine>.yml, as ops/goatbuilder/targets/README.md shows"
+    read: ops/goatbuilder/targets/README.md
+    matches:
+      - "billie_sensors \\(.*\\) is not valid: "
+    exit: 2
+
+  - code: GB-471
+    tool: goatbuilder
+    title: a Billie node declares a sensor whose kid it cannot install
+    what: "A declared sensor's kid is installed only from a pinned, signed release, by the type's entry for that kid (`sensor_kid` in the type file). The type has no entry for the kid the sensor names, or the pins have no release pin of that kid's component for the machine's group. A declared sensor is refused, never skipped: the node would run none of the relays its declaration asks for. join-node refuses before any phase. Nothing on the machine was changed."
+    causes:
+      - "the sensor names a kid the type file does not install"
+      - "the goatnet's pins have no row, or no release pin for the group, of the kid's component"
+    fixes:
+      - "correct the sensor's kid, or remove the sensor from billie_sensors"
+      - "pin the kid's release component for the group (ops/pins/fleet-pins.yaml), as the public opt-in rows show"
+    read: ops/goatbuilder/targets/README.md
+    matches:
+      - "installs no such kid"
+      - "GB-471: .* declares sensors whose kid has no release pin"
+    exit: 2
+
+  - code: GB-500
+    tool: goatbuilder
+    title: the relay's unattended renewal could not be proven
+    what: "On an internet site, goatbuilder standup proves the relay's TLS certificate renews unattended (certbot renew --dry-run, a full ACME round trip against the staging endpoint) beside phases 8 to 12, and joins that proof before acceptance. The proof exited non-zero. The row prints its exit code and its log. The phases before acceptance have run; acceptance and the later phases did not."
+    causes:
+      - "the DNS-01 token cannot write or remove the challenge record (its scope, or a token that has expired)"
+      - "the challenge record did not propagate before the certificate authority checked it"
+    fixes:
+      - "fix the cause the log names, then resume from phase 7, which runs the relay tier and the proof again"
+    read: docs/operations/goatnet-standup.md
+    exit: 1

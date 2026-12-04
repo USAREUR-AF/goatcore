@@ -15,10 +15,50 @@
 -- the revoke events it cancels; a revoke from another site that had not yet
 -- arrived is not cancelled (see goat_revoked).
 --
+-- A group removed from an identity's metadata_public.groups (inventory rule
+-- X6, an extension of ADR 1193) is a revocation of kind
+-- kratos.identity.group, subject '<identity uuid>/<group>'. Every later write
+-- of the identity, replicated or local (a whole-row save such as the
+-- owner's trait edit through Kratos, or a console page loaded before the
+-- removal), is written without the group. Only goat_reinstate_identity_group
+-- gives it back; a grant through the console or Kratos alone leaves the
+-- group out.
+--
+-- Ending all of an identity's sessions (inventory rule X11: Kratos's admin
+-- DELETE /admin/identities/{id}/sessions, the console's revoke-sessions) is
+-- a revocation of kind kratos.sessions, subject '<identity uuid>'. Sessions
+-- are not replicated, so the delete reaches one site only; when the ledger
+-- row lands at another site, every session the identity holds there ends,
+-- including one started while the sites were cut off; so does an import of
+-- the event (goat_revocations_merge). A later re-apply
+-- (goat_revocation_sweep) ends only sessions issued up to the latest revoke,
+-- compared across two clocks (the revoking database's and this site's
+-- Kratos): under skew it errs toward ending a session. Recorded for an
+-- identity that still exists when a delete removes its sessions, unless the
+-- statement selects rows by expires_at (Kratos's expiry cleanup) and removed
+-- no unexpired one; the cascade of an identity delete records nothing. A
+-- revoke at a site where the identity holds no session row deletes nothing
+-- (Kratos answers 404) and is not recorded.
+--
+-- Rollout: kratos.identity.group and kratos.sessions are staged, as
+-- netbird.sql describes: a site records one only while every peer's guard
+-- accepts it (goat_revocation_kinds_reconcile, run by the installer from each
+-- peer's goat_revocation_kinds_report()). Rolling back to a guard without
+-- one: run its remove script first (kratos-identity-group-remove.sql,
+-- kratos-sessions-remove.sql).
+--
 -- Idempotent. Runs after Kratos migrations have created its tables.
 
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+-- The ledger first: a Spock apply inserts a ledger row before it updates the
+-- tables, so taking the ledger after them could deadlock with it.
+DO $$
+BEGIN
+  IF to_regclass('public.goat_revocations') IS NOT NULL THEN
+    LOCK TABLE public.goat_revocations IN ACCESS EXCLUSIVE MODE;
+  END IF;
+END $$;
 LOCK TABLE public.identities IN SHARE ROW EXCLUSIVE MODE;
 
 CREATE TABLE IF NOT EXISTS public.goat_revocations (
@@ -34,6 +74,87 @@ CREATE TABLE IF NOT EXISTS public.goat_revocations (
     cancels     uuid[]
 );
 CREATE INDEX IF NOT EXISTS goat_revocations_subject ON public.goat_revocations (kind, subject_id, at DESC, id DESC);
+
+-- The kinds this site accepts. The check is replaced in place, so a ledger
+-- installed by an earlier copy of this file accepts the kinds added since
+-- (expand only: every kind listed before is listed still).
+CREATE OR REPLACE FUNCTION goat_revocation_kinds() RETURNS text[]
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT ARRAY['kratos.identity',          -- identities.state set inactive
+               'kratos.identity.deleted',  -- identities row deleted
+               'kratos.identity.group',    -- a group removed from metadata_public.groups
+               'kratos.sessions']          -- all of an identity's sessions ended
+$$;
+ALTER TABLE public.goat_revocations DROP CONSTRAINT IF EXISTS goat_revocations_kind_check;
+-- NOT VALID: the ledger keeps every row, so a copy installed over a ledger
+-- that holds a kind it does not list (a rollback) must not check old rows.
+-- New rows are checked.
+ALTER TABLE public.goat_revocations ADD CONSTRAINT goat_revocations_kind_check
+  CHECK (kind = ANY (goat_revocation_kinds())) NOT VALID;
+
+-- Staged kinds: recorded at this site only while live here. Local to the
+-- site, never in a replication set. Same contract as netbird.sql.
+CREATE OR REPLACE FUNCTION goat_revocation_staged_kinds() RETURNS text[]
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT ARRAY['kratos.identity.group', 'kratos.sessions']
+$$;
+CREATE TABLE IF NOT EXISTS public.goat_revocation_kinds_live (
+    kind  text        PRIMARY KEY,
+    at    timestamptz NOT NULL DEFAULT clock_timestamp(),
+    actor text        NOT NULL DEFAULT current_user
+);
+-- A staged kind counts only while this site's goat_revocation_apply acts on
+-- it. An older copy of this file installed over this one (a rollback without
+-- kratos-identity-group-remove.sql) replaces goat_revocation_apply and leaves
+-- the group triggers and this function: the kind then reads as not live and
+-- not accepted, so capture stops, a local group removal still saves, and each
+-- peer stops recording the kind at its next reconcile.
+CREATE OR REPLACE FUNCTION goat_revocation_kind_applies(p_kind text) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT coalesce((SELECT position(quote_literal(p_kind) IN p.prosrc) > 0 FROM pg_proc p
+                    WHERE p.oid = to_regprocedure('public.goat_revocation_apply(text,text)')), false)
+$$;
+CREATE OR REPLACE FUNCTION goat_revocation_kind_live(p_kind text) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT NOT (p_kind = ANY (goat_revocation_staged_kinds()))
+      OR (EXISTS (SELECT 1 FROM public.goat_revocation_kinds_live WHERE kind = p_kind)
+          AND goat_revocation_kind_applies(p_kind))
+$$;
+CREATE OR REPLACE FUNCTION goat_revocation_kinds_reconcile(peers jsonb) RETURNS text[]
+LANGUAGE plpgsql AS $$
+DECLARE k text; peer text;
+BEGIN
+  IF jsonb_typeof(peers) IS DISTINCT FROM 'array' OR EXISTS (
+       SELECT 1 FROM jsonb_array_elements(peers) e
+        WHERE jsonb_typeof(e) IS DISTINCT FROM 'object'
+           OR jsonb_typeof(e->'accepts') IS DISTINCT FROM 'array'
+           OR jsonb_typeof(e->'live') IS DISTINCT FROM 'array') THEN
+    RAISE EXCEPTION 'peers must be a JSON array of {"accepts": [...], "live": [...]}';
+  END IF;
+  SELECT l, coalesce(e->>'site', 'a peer') INTO k, peer FROM jsonb_array_elements(peers) e, jsonb_array_elements_text(e->'live') l
+   WHERE NOT (l = ANY (goat_revocation_kinds())) LIMIT 1;
+  IF k IS NOT NULL THEN
+    RAISE EXCEPTION '% records revocation kind %, which this guard does not accept: install the newer guard here', peer, k;
+  END IF;
+  FOREACH k IN ARRAY goat_revocation_staged_kinds() LOOP
+    IF goat_revocation_kind_applies(k)
+       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(peers) e WHERE NOT (e->'accepts' ? k)) THEN
+      INSERT INTO public.goat_revocation_kinds_live (kind) VALUES (k) ON CONFLICT (kind) DO NOTHING;
+    ELSE
+      DELETE FROM public.goat_revocation_kinds_live WHERE kind = k;
+    END IF;
+  END LOOP;
+  RETURN ARRAY(SELECT kind FROM public.goat_revocation_kinds_live ORDER BY kind);
+END $$;
+CREATE OR REPLACE FUNCTION goat_revocation_kinds_report() RETURNS jsonb
+LANGUAGE sql STABLE AS $$
+  SELECT jsonb_build_object('site', nullif(current_setting('cluster_name', true), ''),
+                            'accepts', to_jsonb(ARRAY(SELECT k FROM unnest(goat_revocation_kinds()) k
+                                                       WHERE NOT (k = ANY (goat_revocation_staged_kinds()))
+                                                          OR goat_revocation_kind_applies(k))),
+                            'live', coalesce((SELECT jsonb_agg(kind ORDER BY kind) FROM public.goat_revocation_kinds_live
+                                               WHERE goat_revocation_kind_applies(kind)), '[]'::jsonb))
+$$;
 
 -- A reinstate row names the revoke events it cancels. Kept on the reinstate
 -- row itself, not in a side table: one insert carries the whole decision, so
@@ -78,14 +199,16 @@ LANGUAGE sql STABLE AS $$
             AND r.id = ANY (c.cancels)))
 $$;
 
--- When the guard or the apply path forces a row inactive, it stamps
--- state_changed_at from the ledger, not from this site's clock: the ledger
--- rows are the same at every site, so the forced row is too. The latest
--- uncancelled revoke event; Kratos stores the column as UTC without zone.
+-- A revoked identity's state_changed_at is taken from the ledger, not from a
+-- site's clock: the guard and the apply path set it on every write, so an
+-- identity deactivated at two sites, each stamping its own clock, ends with
+-- the same row at both. The latest uncancelled revoke event; Kratos stores
+-- the column as UTC without zone. NULL when only a backfilled event (at
+-- -infinity) stands: that row keeps its own stamp.
 CREATE OR REPLACE FUNCTION goat_revoked_at(p_kind text, p_subject text) RETURNS timestamp
 LANGUAGE sql STABLE AS $$
   SELECT max(r.at) AT TIME ZONE 'UTC' FROM public.goat_revocations r
-   WHERE r.kind = p_kind AND r.subject_id = p_subject AND r.action = 'revoke'
+   WHERE r.kind = p_kind AND r.subject_id = p_subject AND r.action = 'revoke' AND isfinite(r.at)
      AND NOT EXISTS (
        SELECT 1 FROM public.goat_revocations c
         WHERE c.kind = p_kind AND c.subject_id = p_subject AND c.action = 'reinstate'
@@ -118,6 +241,15 @@ $$;
 
 -- Sessions live in this site's database only. The table exists wherever
 -- Kratos runs; guard for a database without it (tests, partial installs).
+-- A kratos.identity.group subject is '<identity uuid>/<group>'; the group
+-- is everything after the first '/'.
+CREATE OR REPLACE FUNCTION goat_group_subject(p_identity uuid, p_group text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$ SELECT p_identity::text || '/' || p_group $$;
+CREATE OR REPLACE FUNCTION goat_group_subject_identity(p_subject text) RETURNS uuid
+LANGUAGE sql IMMUTABLE AS $$ SELECT split_part(p_subject, '/', 1)::uuid $$;
+CREATE OR REPLACE FUNCTION goat_group_subject_group(p_subject text) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$ SELECT substr(p_subject, position('/' IN p_subject) + 1) $$;
+
 CREATE OR REPLACE FUNCTION goat_revocation_apply(p_kind text, p_subject text) RETURNS integer
 LANGUAGE plpgsql AS $$
 DECLARE n integer := 0; m integer;
@@ -125,8 +257,11 @@ BEGIN
   IF NOT goat_revoked(p_kind, p_subject) THEN RETURN 0; END IF;
   CASE p_kind
     WHEN 'kratos.identity' THEN
-      UPDATE public.identities SET state = 'inactive', state_changed_at = goat_revoked_at(p_kind, p_subject)
-       WHERE id = p_subject::uuid AND state <> 'inactive';
+      UPDATE public.identities
+         SET state = 'inactive', state_changed_at = coalesce(goat_revoked_at(p_kind, p_subject), state_changed_at)
+       WHERE id = p_subject::uuid
+         AND (state <> 'inactive'
+              OR state_changed_at IS DISTINCT FROM coalesce(goat_revoked_at(p_kind, p_subject), state_changed_at));
       GET DIAGNOSTICS n = ROW_COUNT;
     WHEN 'kratos.identity.deleted' THEN
       -- The child rows too: Spock applies with foreign-key triggers off, so a
@@ -148,10 +283,48 @@ BEGIN
       END IF;
       DELETE FROM public.identities WHERE id = p_subject::uuid;
       GET DIAGNOSTICS n = ROW_COUNT;
+    WHEN 'kratos.identity.group' THEN
+      -- Not a new decision: capture skips the correction.
+      PERFORM set_config('goat.revocation_applying', 'on', true);
+      IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.identities'::regclass
+                    AND attname = 'metadata_public' AND NOT attisdropped) THEN
+        EXECUTE 'UPDATE public.identities
+                    SET metadata_public = jsonb_set(metadata_public, ''{groups}'', (metadata_public->''groups'') - $2)
+                  WHERE id = $1 AND jsonb_typeof(metadata_public->''groups'') = ''array''
+                    AND metadata_public->''groups'' ? $2'
+          USING goat_group_subject_identity(p_subject), goat_group_subject_group(p_subject);
+      END IF;
+      GET DIAGNOSTICS n = ROW_COUNT;
+      PERFORM set_config('goat.revocation_applying', 'off', true);
+      -- A group's removal does not end the person's sessions.
+      RETURN n;
+    WHEN 'kratos.sessions' THEN
+      -- On arrival (goat_revocations_on_insert) every session held here
+      -- ends; on a later re-apply only those issued up to the latest revoke.
+      -- Kratos stores issued_at as UTC without zone.
+      IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.sessions')
+                    AND attname = 'issued_at' AND NOT attisdropped) THEN
+        PERFORM set_config('goat.revocation_applying', 'on', true);
+        IF current_setting('goat.revocation_arrival', true) IS NOT DISTINCT FROM 'on' THEN
+          DELETE FROM public.sessions WHERE identity_id = p_subject::uuid;
+        ELSE
+          EXECUTE 'DELETE FROM public.sessions WHERE identity_id = $1 AND issued_at <= $2'
+            USING p_subject::uuid, goat_revoked_at(p_kind, p_subject);
+        END IF;
+        GET DIAGNOSTICS n = ROW_COUNT;
+        PERFORM set_config('goat.revocation_applying', 'off', true);
+      END IF;
+      RETURN n;
+    ELSE
+      -- A kind this copy accepts but does not act on.
+      RETURN 0;
   END CASE;
   IF to_regclass('public.sessions') IS NOT NULL THEN
+    -- Part of this revocation, not a new one: session capture skips it.
+    PERFORM set_config('goat.revocation_applying', 'on', true);
     DELETE FROM public.sessions WHERE identity_id = p_subject::uuid;
     GET DIAGNOSTICS m = ROW_COUNT; n := n + m;
+    PERFORM set_config('goat.revocation_applying', 'off', true);
   END IF;
   RETURN n;
 END $$;
@@ -179,7 +352,9 @@ DECLARE local boolean := NOT pg_replication_origin_session_is_setup()
                          AND to_regprocedure('spock.repair_mode(boolean)') IS NOT NULL;
 BEGIN
   IF local THEN PERFORM spock.repair_mode(true); END IF;
+  PERFORM set_config('goat.revocation_arrival', 'on', true);
   PERFORM goat_revocation_apply(NEW.kind, NEW.subject_id);
+  PERFORM set_config('goat.revocation_arrival', 'off', true);
   IF local THEN PERFORM spock.repair_mode(false); END IF;
   RETURN NULL;
 END $$;
@@ -211,9 +386,9 @@ CREATE OR REPLACE FUNCTION goat_guard_identities() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
   IF goat_revoked('kratos.identity.deleted', NEW.id::text) THEN RETURN NULL; END IF;
-  IF goat_revoked('kratos.identity', NEW.id::text) AND NEW.state <> 'inactive' THEN
+  IF goat_revoked('kratos.identity', NEW.id::text) THEN
     NEW.state := 'inactive';
-    NEW.state_changed_at := goat_revoked_at('kratos.identity', NEW.id::text);
+    NEW.state_changed_at := coalesce(goat_revoked_at('kratos.identity', NEW.id::text), NEW.state_changed_at);
   END IF;
   RETURN NEW;
 END $$;
@@ -250,6 +425,108 @@ BEGIN
                       FOR EACH ROW EXECUTE FUNCTION goat_guard_identity_children()', t);
     EXECUTE format('ALTER TABLE public.%I ENABLE ALWAYS TRIGGER goat_guard', t);
   END LOOP;
+END $$;
+
+-- Group removals (kratos.identity.group). No trigger re-grants: only
+-- goat_reinstate_identity_group does.
+--   goat_guard_groups    BEFORE, ALWAYS: an identity's row is written without
+--                        any group removed from it and not reinstated.
+--   goat_capture_groups  AFTER, origin-only: each group a local write removes
+--                        from metadata_public.groups appends a revoke, once
+--                        the kind is live here. Not for the re-apply's
+--                        correction.
+-- Installed where identities has metadata_public, as every Kratos has.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.identities'::regclass
+                   AND attname = 'metadata_public' AND NOT attisdropped) THEN
+    RETURN;
+  END IF;
+  CREATE OR REPLACE FUNCTION goat_guard_identities_groups() RETURNS trigger
+  LANGUAGE plpgsql AS $f$
+  DECLARE kept jsonb;
+  BEGIN
+    IF jsonb_typeof(NEW.metadata_public->'groups') IS DISTINCT FROM 'array' THEN RETURN NEW; END IF;
+    SELECT coalesce(jsonb_agg(g ORDER BY o), '[]'::jsonb) INTO kept
+      FROM jsonb_array_elements(NEW.metadata_public->'groups') WITH ORDINALITY AS a(g, o)
+     WHERE jsonb_typeof(g) IS DISTINCT FROM 'string'
+        OR NOT goat_revoked('kratos.identity.group', goat_group_subject(NEW.id, g #>> '{}'));
+    IF kept IS DISTINCT FROM NEW.metadata_public->'groups' THEN
+      NEW.metadata_public := jsonb_set(NEW.metadata_public, '{groups}', kept);
+    END IF;
+    RETURN NEW;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_guard_groups ON public.identities;
+  CREATE TRIGGER goat_guard_groups BEFORE INSERT OR UPDATE ON public.identities
+    FOR EACH ROW EXECUTE FUNCTION goat_guard_identities_groups();
+  ALTER TABLE public.identities ENABLE ALWAYS TRIGGER goat_guard_groups;
+
+  CREATE OR REPLACE FUNCTION goat_capture_identities_groups() RETURNS trigger
+  LANGUAGE plpgsql AS $f$
+  DECLARE g text; subject text;
+  BEGIN
+    IF current_setting('goat.revocation_applying', true) IS NOT DISTINCT FROM 'on'
+       OR NOT goat_revocation_kind_live('kratos.identity.group')
+       OR jsonb_typeof(OLD.metadata_public->'groups') IS DISTINCT FROM 'array' THEN
+      RETURN NULL;
+    END IF;
+    FOR g IN SELECT x #>> '{}' FROM jsonb_array_elements(OLD.metadata_public->'groups') x
+              WHERE jsonb_typeof(x) = 'string'
+                AND NOT (coalesce(NEW.metadata_public->'groups', '[]'::jsonb) @> jsonb_build_array(x)) LOOP
+      subject := goat_group_subject(NEW.id, g);
+      IF NOT goat_revoked('kratos.identity.group', subject) THEN
+        PERFORM goat_revoke('kratos.identity.group', subject, 'kratos');
+      END IF;
+    END LOOP;
+    RETURN NULL;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_capture_groups ON public.identities;
+  CREATE TRIGGER goat_capture_groups AFTER UPDATE OF metadata_public ON public.identities
+    FOR EACH ROW EXECUTE FUNCTION goat_capture_identities_groups();
+END $$;
+
+-- Session ends (kratos.sessions). Origin-only, once the kind is live here:
+-- a DELETE of an identity's sessions, while the identity still exists,
+-- records one revoke for it. Kratos deletes sessions in two statements: the
+-- admin revoke-all (WHERE identity_id = ..., expired rows included) and its
+-- expiry cleanup (rows selected by expires_at, all expired). A statement
+-- whose text selects by expires_at records only an identity it removed an
+-- unexpired session of, so the cleanup records nothing; any other delete
+-- records. The test reads the client's whole statement text
+-- (current_query()), the form Kratos sends: a delete of only expired rows
+-- run inside a function, or in a script whose text does not name
+-- expires_at, is recorded, and a revoke-all over only expired rows whose text names
+-- expires_at elsewhere (a comment) is not. A single session is ended by
+-- setting active = false. A delete made
+-- by the re-apply records nothing. Installed where sessions has the columns
+-- Kratos gives it.
+DO $$
+BEGIN
+  IF (SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass('public.sessions')
+         AND attname IN ('identity_id', 'expires_at', 'issued_at') AND NOT attisdropped) <> 3 THEN
+    RETURN;
+  END IF;
+  CREATE OR REPLACE FUNCTION goat_capture_sessions() RETURNS trigger
+  LANGUAGE plpgsql AS $f$
+  DECLARE i uuid;
+  BEGIN
+    IF current_setting('goat.revocation_applying', true) IS NOT DISTINCT FROM 'on'
+       OR NOT goat_revocation_kind_live('kratos.sessions') THEN
+      RETURN NULL;
+    END IF;
+    FOR i IN SELECT DISTINCT g.identity_id FROM goat_sessions_gone g
+              WHERE (g.expires_at > clock_timestamp() AT TIME ZONE 'UTC'
+                     OR current_query() !~* 'expires_at')
+                AND EXISTS (SELECT 1 FROM public.identities d WHERE d.id = g.identity_id)
+              ORDER BY 1 LOOP
+      PERFORM goat_revoke('kratos.sessions', i::text, 'kratos');
+    END LOOP;
+    RETURN NULL;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_capture_sessions ON public.sessions;
+  CREATE TRIGGER goat_capture_sessions AFTER DELETE ON public.sessions
+    REFERENCING OLD TABLE AS goat_sessions_gone
+    FOR EACH STATEMENT EXECUTE FUNCTION goat_capture_sessions();
 END $$;
 
 -- Baseline inactive identities that existed before capture was installed.
@@ -307,11 +584,16 @@ END $$;
 -- inserts once its own colliding identity is gone. Run at the owner site by
 -- spock-hub-directives for an identity_resave directive. Replica role keeps
 -- the capture trigger from reading the delete as a revocation; logical
--- decoding still carries every row.
+-- decoding still carries every row. Refused at any site but the identity's
+-- owner (goat_owner_assert, hub-authority/kratos.sql, ADR 1205 D6) once that
+-- file is installed.
 CREATE OR REPLACE FUNCTION goat_identity_resave(p_identity uuid) RETURNS integer
 LANGUAGE plpgsql AS $$
 DECLARE n integer;
 BEGIN
+  IF to_regprocedure('public.goat_owner_assert(uuid,text)') IS NOT NULL THEN
+    PERFORM public.goat_owner_assert(p_identity, 'a resave');
+  END IF;
   SET LOCAL session_replication_role = replica;
   CREATE TEMP TABLE r_i  ON COMMIT DROP AS SELECT * FROM public.identities WHERE id = p_identity;
   GET DIAGNOSTICS n = ROW_COUNT;
@@ -350,6 +632,25 @@ BEGIN
   END IF;
   PERFORM goat_reinstate('kratos.identity',p_identity::text,p_actor);
   RETURN NOT goat_revoked('kratos.identity',p_identity::text);
+END $$;
+
+-- The explicit re-grant of a removed group: cancels every removal of the
+-- group from the identity that this site holds, after which a grant through
+-- the console or Kratos keeps it. Privileged management-host use, as
+-- goat_reinstate_identity.
+CREATE OR REPLACE FUNCTION goat_reinstate_identity_group(p_identity uuid, p_group text, p_actor text)
+RETURNS boolean LANGUAGE plpgsql AS $$
+BEGIN
+  IF btrim(p_actor) = '' OR length(p_actor) > 800 THEN
+    RAISE EXCEPTION 'an attributed reinstatement reason is required';
+  END IF;
+  IF p_group IS NULL OR btrim(p_group) = '' THEN
+    RAISE EXCEPTION 'a group is required';
+  END IF;
+  PERFORM 1 FROM public.identities WHERE id = p_identity FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'identity does not exist'; END IF;
+  PERFORM goat_reinstate('kratos.identity.group', goat_group_subject(p_identity, p_group), p_actor);
+  RETURN NOT goat_revoked('kratos.identity.group', goat_group_subject(p_identity, p_group));
 END $$;
 
 COMMIT;

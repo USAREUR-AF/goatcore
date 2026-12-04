@@ -13,6 +13,10 @@ phases:
     when: joiner
   - builtin: site-leaves
     when: joiner
+  # The site's own SPIRE server and agent, under its own trust domain (ADR
+  # 1164), before the data router so the router starts trusting its CA.
+  - builtin: site-spire
+    when: joiner
   # The site's own data router (gate row I3): its fabric does not depend on
   # reaching the founder's. The play's pre-flight refuses a node without its
   # router leaf certificate. In per-uuid-slot-pool mode the role refuses to
@@ -60,9 +64,19 @@ phases:
     label: "the node's own node_exporter (node-exporter-deploy.yml), limited to the node and bound to its mesh address only: what an observability machine of the site scrapes"
     plays:
       - {play: node-exporter-deploy.yml, args: "-e target={site_group} -e node_exporter_listen_on_mesh=true"}
+  # The site's key service in standby (ADR 1164): its SVID from the site's own
+  # SPIRE server, admitted by the site's router, publishing nothing while the
+  # founder's key service answers. Only with a pinned image that knows standby
+  # (ops/goatbuilder/image-features.yaml); otherwise a SKIP line names it.
+  - builtin: key-service
+    when: joiner
   - builtin: mesh-dns
     when: joiner
   - builtin: single-host-obs
+    when: joiner
+  # A site that sets netbird_dashboard_read_only: the read-only NetBird
+  # dashboard, its client written at the goatnet's hub (gate rows I3, I1).
+  - builtin: read-only-dashboard
     when: joiner
   - builtin: founder-bootstrap
     when: founder

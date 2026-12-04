@@ -36,6 +36,11 @@
     rathole_asset_by_arch:
       x86_64: rathole-x86_64-unknown-linux-gnu.zip
       aarch64: rathole-aarch64-unknown-linux-musl.zip
+    # Each asset's digest at rathole_version v0.5.0 (group_vars/all.yml): a
+    # version moved without these fails the download.
+    rathole_sha256_by_arch:
+      x86_64: "3e7d0d0f365120cd3cd351d147d1a12ee960c8068b464d4dd533a3821873b80e"
+      aarch64: "fa4a6fc63d86f8f1faa7c103a845e4715ce79a048455c0eec897b27237576564"
     rathole_url: >-
       https://github.com/rapiz1/rathole/releases/download/{{ rathole_version }}/{{
       rathole_asset_by_arch[ansible_architecture] }}
@@ -114,8 +119,19 @@
         path: "{{ rathole_bin }}"
       register: rathole_binary
 
+    # A binary that exists but cannot execute (another architecture's build, a
+    # truncated download) is reinstalled, not skipped: an existence check alone
+    # leaves every tunnel unit restarting on "Exec format error" for good.
+    - name: Check the installed rathole executes on this host
+      ansible.builtin.command: "{{ rathole_bin }} --version"
+      register: rathole_runs
+      changed_when: false
+      failed_when: false
+      when: rathole_binary.stat.exists
+
     - name: Install rathole
-      when: not rathole_binary.stat.exists
+      when: not rathole_binary.stat.exists or (rathole_runs.rc | default(1)) != 0
+      notify: Restart rathole clients
       block:
         - name: Install unzip
           ansible.builtin.apt:
@@ -128,6 +144,7 @@
           ansible.builtin.get_url:
             url: "{{ rathole_url }}"
             dest: /tmp/rathole.zip
+            checksum: "sha256:{{ rathole_sha256_by_arch[ansible_architecture] }}"
             mode: "0644"
 
         - name: Create the extraction directory
@@ -208,6 +225,22 @@
     # ==================================================================
     # Verify
     # ==================================================================
+    # Handlers (binary reinstall, config change) run first, so the check reads
+    # the units as they will stay.
+    - name: Run pending rathole restarts before checking the units
+      ansible.builtin.meta: flush_handlers
+
+    # A unit that cannot start crash-loops silently; fail here rather than
+    # report the tunnels as deployed.
+    - name: Wait for every rathole-client unit to be active
+      ansible.builtin.command: systemctl is-active rathole-client@{{ item }}.service
+      loop: "{{ relay_credentials.keys() | list }}"
+      register: rathole_unit_active
+      changed_when: false
+      until: rathole_unit_active.stdout == 'active'
+      retries: 6
+      delay: 5
+
     - name: Probe each relay's rathole control port
       ansible.builtin.wait_for:
         host: "{{ relay_credentials[item].ip }}"

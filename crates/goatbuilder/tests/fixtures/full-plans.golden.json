@@ -313,7 +313,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev"
     },
     {
       "name": "phase",
@@ -503,7 +503,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit dev_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py dev_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-dev-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-dev-01*'"
     },
     {
       "name": "phase",
@@ -1089,6 +1089,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -1209,6 +1214,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -1284,7 +1294,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev"
     },
     {
       "name": "phase",
@@ -1404,7 +1414,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DEV\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DEV\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-dev-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -1544,7 +1569,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit dev_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py dev_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-dev-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-dev-01*'"
     },
     {
       "name": "phase",
@@ -1645,6 +1670,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/dev_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' dev --from-config; else echo 'assay_probe_enabled not true for dev_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -2305,7 +2335,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=preprod_hosts -e site_id=preprod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=preprod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=preprod_hosts -e site_id=preprod"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=preprod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=preprod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=preprod_hosts -e site_id=preprod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=preprod_hosts -e site_id=preprod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=preprod_hosts -e site_id=preprod"
     },
     {
       "name": "phase",
@@ -2495,7 +2525,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit preprod_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py preprod_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-preprod-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-preprod-01*'"
     },
     {
       "name": "phase",
@@ -3081,6 +3111,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -3201,6 +3236,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -3276,7 +3316,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=preprod_hosts -e site_id=preprod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=preprod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=preprod_hosts -e site_id=preprod"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=preprod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=preprod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=preprod_hosts -e site_id=preprod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=preprod_hosts -e site_id=preprod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=preprod_hosts -e site_id=preprod"
     },
     {
       "name": "phase",
@@ -3396,7 +3436,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-preprod.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_PREPROD\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-preprod.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_PREPROD\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-preprod.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-preprod-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -3536,7 +3591,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit preprod_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py preprod_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-preprod-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-preprod-01*'"
     },
     {
       "name": "phase",
@@ -3637,6 +3692,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/preprod_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' preprod --from-config; else echo 'assay_probe_enabled not true for preprod_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -4297,7 +4357,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
     },
     {
       "name": "phase",
@@ -4487,7 +4547,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit alpha_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-alpha-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-alpha-01*'"
     },
     {
       "name": "phase",
@@ -5073,6 +5133,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -5193,6 +5258,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -5268,7 +5338,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
     },
     {
       "name": "phase",
@@ -5388,7 +5458,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-alpha-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -5528,7 +5613,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit alpha_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-alpha-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-alpha-01*'"
     },
     {
       "name": "phase",
@@ -5629,6 +5714,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/alpha_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' alpha --from-config; else echo 'assay_probe_enabled not true for alpha_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -6289,7 +6379,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
     },
     {
       "name": "phase",
@@ -6479,7 +6569,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit alpha_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-alpha-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-alpha-01*'"
     },
     {
       "name": "phase",
@@ -7065,6 +7155,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -7185,6 +7280,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -7260,7 +7360,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
     },
     {
       "name": "phase",
@@ -7380,7 +7480,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-alpha-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -7520,7 +7635,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit alpha_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-alpha-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-alpha-01*'"
     },
     {
       "name": "phase",
@@ -7621,6 +7736,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/alpha_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' alpha --from-config; else echo 'assay_probe_enabled not true for alpha_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -8281,7 +8401,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta"
     },
     {
       "name": "phase",
@@ -8471,7 +8591,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit beta_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py beta_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-beta-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-beta-01*'"
     },
     {
       "name": "phase",
@@ -9057,6 +9177,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -9177,6 +9302,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -9252,7 +9382,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta"
     },
     {
       "name": "phase",
@@ -9372,7 +9502,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_BETA\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_BETA\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-beta-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -9512,7 +9657,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit beta_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py beta_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-beta-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-beta-01*'"
     },
     {
       "name": "phase",
@@ -9613,6 +9758,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/beta_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' beta --from-config; else echo 'assay_probe_enabled not true for beta_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -10273,7 +10423,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
     },
     {
       "name": "phase",
@@ -10463,7 +10613,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit alpha_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-alpha-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-alpha-01*'"
     },
     {
       "name": "phase",
@@ -11049,6 +11199,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -11169,6 +11324,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -11244,7 +11404,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
     },
     {
       "name": "phase",
@@ -11364,7 +11524,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-alpha-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -11504,7 +11679,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit alpha_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-alpha-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-alpha-01*'"
     },
     {
       "name": "phase",
@@ -11605,6 +11780,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/alpha_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' alpha --from-config; else echo 'assay_probe_enabled not true for alpha_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -12265,7 +12445,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta"
     },
     {
       "name": "phase",
@@ -12455,7 +12635,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit beta_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py beta_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-beta-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-beta-01*'"
     },
     {
       "name": "phase",
@@ -13041,6 +13221,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -13161,6 +13346,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -13236,7 +13426,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta"
     },
     {
       "name": "phase",
@@ -13356,7 +13546,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_BETA\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_BETA\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-beta-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -13496,7 +13701,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit beta_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py beta_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-beta-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-beta-01*'"
     },
     {
       "name": "phase",
@@ -13597,6 +13802,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/beta_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' beta --from-config; else echo 'assay_probe_enabled not true for beta_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -14257,7 +14467,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
     },
     {
       "name": "phase",
@@ -14447,7 +14657,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit alpha_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-alpha-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-alpha-01*'"
     },
     {
       "name": "phase",
@@ -15033,6 +15243,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -15153,6 +15368,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -15228,7 +15448,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
     },
     {
       "name": "phase",
@@ -15348,7 +15568,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-alpha-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -15488,7 +15723,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit alpha_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-alpha-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-alpha-01*'"
     },
     {
       "name": "phase",
@@ -15589,6 +15824,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/alpha_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' alpha --from-config; else echo 'assay_probe_enabled not true for alpha_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -16249,7 +16489,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta"
     },
     {
       "name": "phase",
@@ -16439,7 +16679,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit beta_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py beta_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-beta-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-beta-01*'"
     },
     {
       "name": "phase",
@@ -17025,6 +17265,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -17145,6 +17390,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -17220,7 +17470,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=beta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=beta_hosts -e site_id=beta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=beta_hosts -e site_id=beta"
     },
     {
       "name": "phase",
@@ -17340,7 +17590,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_BETA\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_BETA\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-beta-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -17480,7 +17745,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit beta_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py beta_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-beta-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-beta-01*'"
     },
     {
       "name": "phase",
@@ -17581,6 +17846,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/beta_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' beta --from-config; else echo 'assay_probe_enabled not true for beta_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -18241,7 +18511,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=gamma_hosts -e site_id=gamma && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=gamma_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=gamma_hosts -e site_id=gamma"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=gamma_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=gamma_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=gamma_hosts -e site_id=gamma && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=gamma_hosts -e site_id=gamma && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=gamma_hosts -e site_id=gamma"
     },
     {
       "name": "phase",
@@ -18431,7 +18701,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit gamma_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py gamma_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-gamma-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-gamma-01*'"
     },
     {
       "name": "phase",
@@ -19017,6 +19287,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -19137,6 +19412,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -19212,7 +19492,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=gamma_hosts -e site_id=gamma && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=gamma_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=gamma_hosts -e site_id=gamma"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=gamma_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=gamma_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=gamma_hosts -e site_id=gamma && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=gamma_hosts -e site_id=gamma && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=gamma_hosts -e site_id=gamma"
     },
     {
       "name": "phase",
@@ -19332,7 +19612,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-gamma.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"GAMMA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"GAMMA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_GAMMA\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-gamma.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"GAMMA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"GAMMA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_GAMMA\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-gamma.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"GAMMA_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-gamma-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -19472,7 +19767,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit gamma_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py gamma_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-gamma-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-gamma-01*'"
     },
     {
       "name": "phase",
@@ -19573,6 +19868,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/gamma_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' gamma --from-config; else echo 'assay_probe_enabled not true for gamma_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -20233,7 +20533,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=delta_hosts -e site_id=delta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=delta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=delta_hosts -e site_id=delta"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=delta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=delta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=delta_hosts -e site_id=delta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=delta_hosts -e site_id=delta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=delta_hosts -e site_id=delta"
     },
     {
       "name": "phase",
@@ -20423,7 +20723,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit delta_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py delta_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-delta-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-delta-01*'"
     },
     {
       "name": "phase",
@@ -21009,6 +21309,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -21129,6 +21434,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -21204,7 +21514,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=delta_hosts -e site_id=delta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=delta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=delta_hosts -e site_id=delta"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=delta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=delta_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=delta_hosts -e site_id=delta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=delta_hosts -e site_id=delta && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=delta_hosts -e site_id=delta"
     },
     {
       "name": "phase",
@@ -21324,7 +21634,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-delta.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"DELTA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"DELTA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DELTA\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-delta.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"DELTA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"DELTA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DELTA\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-delta.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"DELTA_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-delta-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -21464,7 +21789,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit delta_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py delta_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-delta-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-delta-01*'"
     },
     {
       "name": "phase",
@@ -21565,6 +21890,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/delta_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' delta --from-config; else echo 'assay_probe_enabled not true for delta_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -22225,7 +22555,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_dev_hosts -e site_id=zagros-dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_dev_hosts -e site_id=zagros-dev"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_dev_hosts -e site_id=zagros-dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_dev_hosts -e site_id=zagros-dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_dev_hosts -e site_id=zagros-dev"
     },
     {
       "name": "phase",
@@ -22415,7 +22745,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit zagros_dev_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py zagros_dev_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-zagros-dev-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-zagros-dev-01*'"
     },
     {
       "name": "phase",
@@ -23001,6 +23331,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -23121,6 +23456,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -23196,7 +23536,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_dev_hosts -e site_id=zagros-dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_dev_hosts -e site_id=zagros-dev"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_dev_hosts -e site_id=zagros-dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_dev_hosts -e site_id=zagros-dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_dev_hosts -e site_id=zagros-dev"
     },
     {
       "name": "phase",
@@ -23316,7 +23656,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros-dev.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS_DEV\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros-dev.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS_DEV\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros-dev.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-zagros-dev-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -23456,7 +23811,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit zagros_dev_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py zagros_dev_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-zagros-dev-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-zagros-dev-01*'"
     },
     {
       "name": "phase",
@@ -23557,6 +23912,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/zagros_dev_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' zagros-dev --from-config; else echo 'assay_probe_enabled not true for zagros_dev_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -24217,7 +24577,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
     },
     {
       "name": "phase",
@@ -24407,7 +24767,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit alpha_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-alpha-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-alpha-01*'"
     },
     {
       "name": "phase",
@@ -24993,6 +25353,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -25113,6 +25478,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -25188,7 +25558,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=alpha_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=alpha_hosts -e site_id=alpha && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=alpha_hosts -e site_id=alpha"
     },
     {
       "name": "phase",
@@ -25308,7 +25678,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-alpha-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -25448,7 +25833,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit alpha_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py alpha_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-alpha-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-alpha-01*'"
     },
     {
       "name": "phase",
@@ -25549,6 +25934,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/alpha_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' alpha --from-config; else echo 'assay_probe_enabled not true for alpha_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -26209,7 +26599,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_dev_hosts -e site_id=zagros-dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_dev_hosts -e site_id=zagros-dev"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_dev_hosts -e site_id=zagros-dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_dev_hosts -e site_id=zagros-dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_dev_hosts -e site_id=zagros-dev"
     },
     {
       "name": "phase",
@@ -26399,7 +26789,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit zagros_dev_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py zagros_dev_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-zagros-dev-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-zagros-dev-01*'"
     },
     {
       "name": "phase",
@@ -26985,6 +27375,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -27105,6 +27500,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -27180,7 +27580,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_dev_hosts -e site_id=zagros-dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_dev_hosts -e site_id=zagros-dev"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=zagros_dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=zagros_dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_dev_hosts -e site_id=zagros-dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=zagros_dev_hosts -e site_id=zagros-dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=zagros_dev_hosts -e site_id=zagros-dev"
     },
     {
       "name": "phase",
@@ -27300,7 +27700,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros-dev.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS_DEV\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros-dev.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS_DEV\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros-dev.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-zagros-dev-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -27440,7 +27855,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit zagros_dev_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py zagros_dev_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-zagros-dev-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-zagros-dev-01*'"
     },
     {
       "name": "phase",
@@ -27541,6 +27956,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/zagros_dev_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' zagros-dev --from-config; else echo 'assay_probe_enabled not true for zagros_dev_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -28201,7 +28621,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev"
     },
     {
       "name": "phase",
@@ -28391,7 +28811,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit dev_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py dev_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-dev-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-dev-01*'"
     },
     {
       "name": "phase",
@@ -28977,6 +29397,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -29097,6 +29522,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -29172,7 +29602,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev"
     },
     {
       "name": "phase",
@@ -29292,7 +29722,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DEV\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DEV\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-dev-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -29432,7 +29877,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit dev_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py dev_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-dev-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-dev-01*'"
     },
     {
       "name": "phase",
@@ -29533,6 +29978,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/dev_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' dev --from-config; else echo 'assay_probe_enabled not true for dev_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -30193,7 +30643,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=prod_hosts -e site_id=prod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=prod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=prod_hosts -e site_id=prod"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=prod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=prod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=prod_hosts -e site_id=prod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=prod_hosts -e site_id=prod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=prod_hosts -e site_id=prod"
     },
     {
       "name": "phase",
@@ -30383,7 +30833,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit prod_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py prod_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-prod-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-prod-01*'"
     },
     {
       "name": "phase",
@@ -30969,6 +31419,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -31089,6 +31544,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -31164,7 +31624,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=prod_hosts -e site_id=prod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=prod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=prod_hosts -e site_id=prod"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=prod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=prod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=prod_hosts -e site_id=prod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=prod_hosts -e site_id=prod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=prod_hosts -e site_id=prod"
     },
     {
       "name": "phase",
@@ -31284,7 +31744,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-prod.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"PROD_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"PROD_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_PROD\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-prod.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"PROD_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"PROD_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_PROD\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-prod.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"PROD_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-prod-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -31424,7 +31899,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit prod_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py prod_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-prod-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-prod-01*'"
     },
     {
       "name": "phase",
@@ -31525,6 +32000,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/prod_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' prod --from-config; else echo 'assay_probe_enabled not true for prod_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -32185,7 +32665,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev"
     },
     {
       "name": "phase",
@@ -32375,7 +32855,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit dev_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py dev_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-dev-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-dev-01*'"
     },
     {
       "name": "phase",
@@ -32961,6 +33441,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -33081,6 +33566,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -33156,7 +33646,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=dev_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=dev_hosts -e site_id=dev && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=dev_hosts -e site_id=dev"
     },
     {
       "name": "phase",
@@ -33276,7 +33766,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DEV\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DEV\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-dev-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -33416,7 +33921,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit dev_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py dev_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-dev-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-dev-01*'"
     },
     {
       "name": "phase",
@@ -33517,6 +34022,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/dev_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' dev --from-config; else echo 'assay_probe_enabled not true for dev_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",
@@ -34177,7 +34687,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=preprod_hosts -e site_id=preprod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=preprod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=preprod_hosts -e site_id=preprod"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=preprod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=preprod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=preprod_hosts -e site_id=preprod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=preprod_hosts -e site_id=preprod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=preprod_hosts -e site_id=preprod"
     },
     {
       "name": "phase",
@@ -34367,7 +34877,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit preprod_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py preprod_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-preprod-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-preprod-01*'"
     },
     {
       "name": "phase",
@@ -34953,6 +35463,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     || renewal: the relay's unattended T... (joins before 13)"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  8  [internet] mesh-enroll the hosts (a single-use key eac..."
     },
     {
@@ -35073,6 +35588,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "     <- renewal joins"
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 13  acceptance suite (values derived from config; all appl..."
     },
     {
@@ -35148,7 +35668,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=preprod_hosts -e site_id=preprod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=preprod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=preprod_hosts -e site_id=preprod"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini site-cache-client.yml -e target=preprod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini tang-server.yml -e target=preprod_hosts && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=preprod_hosts -e site_id=preprod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-baseline.yml -e target=preprod_hosts -e site_id=preprod && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini mgmt-host-luks.yml -e target=preprod_hosts -e site_id=preprod"
     },
     {
       "name": "phase",
@@ -35268,7 +35788,22 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-preprod.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_PREPROD\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-preprod.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_PREPROD\") }}' -e relay_renewal_proof_later=true"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Relay renewal proof [A ∥] the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-preprod.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}'"
+    },
+    {
+      "name": "note",
+      "ok": true,
+      "detail": "(log: <home>/.goat/state/standup-preprod-relay-renewal.log)"
     },
     {
       "name": "phase",
@@ -35408,7 +35943,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit preprod_hosts"
+      "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py preprod_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-preprod-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini goat-netbird-account-init.yml --limit 'mgmt-preprod-01*'"
     },
     {
       "name": "phase",
@@ -35509,6 +36044,11 @@
       "name": "cmd",
       "ok": true,
       "detail": "if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '<repo>/ops/ansible/group_vars/preprod_hosts/vars.yml' 2>/dev/null; then '<repo>/ops/scripts/create-assay-probe-identity.sh' preprod --from-config; else echo 'assay_probe_enabled not true for preprod_hosts — no probe identity requested, skipping'; fi"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== join the relay renewal proof before phase 13 ==="
     },
     {
       "name": "phase",

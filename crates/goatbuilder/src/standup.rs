@@ -105,6 +105,11 @@ enum Event {
     /// Its banners are `phase` rows, so the table prints them as section titles.
     PullStart { label: String, cmd: String, log: String },
     PullJoin { at: u32 },
+    /// The relay's unattended-renewal proof (relay-renewal-proof.yml, a full
+    /// ACME round trip) on an internet site, started right after phase 7's
+    /// relay tier and joined before phase 13. `phase` rows, as the image pull.
+    RenewalStart { label: String, cmd: String, log: String },
+    RenewalJoin { at: u32 },
     Skip { n: u32, kind: &'static str, label: String, lines: Vec<String> },
 }
 
@@ -606,7 +611,17 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     let pending = if o.from <= 2 { " --baseline-pending" } else { "" };
     ev.push(p(1, "GATE", "host preflight (measure the targets; changes nothing)".into(), format!(
         "hosts=$(python3 '{r}/ops/scripts/inventory-hosts.py' {g} {obs_grp});    enc=$(grep -qE '^luks_volumes_mgmt_host:[[:space:]]*\\[\\]' '{r}/ops/ansible/group_vars/{g}/vars.yml' 2>/dev/null && echo '--disk-encryption declared-off');    if [ -z \"$hosts\" ]; then echo '    no hosts in inventory for {g} yet — nothing to measure (normal before phase 1)';    else python3 '{r}/ops/scripts/standup-host-preflight.py' $hosts $enc{pending}         --inventory '{r}/ops/ansible/inventory/mgmt-hosts.ini'         --inventory '{r}/ops/ansible/inventory/mgmt-hosts-mesh.ini'; fi")));
-    ev.push(p(2, "A", "host baseline + LUKS (this site's nodes only)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} mgmt-host-baseline.yml -e target={g} -e site_id={site} && {pre} {inv} tang-server.yml -e target={g} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site}")));
+    // Each host is encrypted before the baseline installs Docker, so Docker's
+    // data-root is created on the mounted encrypted LV: apt reaches the site
+    // cache first (the baseline's own role, as a play of its own), then Tang
+    // (each LUKS volume binds to its siblings' Tang), LUKS, and the baseline;
+    // then LUKS again, because the baseline reboots a host whose upgrade asks
+    // for it, which locks a volume that does not unlock at boot (passphrase or
+    // FIDO2), and only the LUKS play reopens and mounts it.
+    // A goatlite has no obs host, so no site cache, and its first run may not
+    // grow (gate row G2): it skips the cache step.
+    let cache = if s.lite { String::new() } else { format!("{pre} {inv} site-cache-client.yml -e target={g} && ") };
+    ev.push(p(2, "A", "host baseline + LUKS (this site's nodes only)".into(), format!("cd '{r}/ops/ansible' && {cache}{pre} {inv} tang-server.yml -e target={g} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site} && {pre} {inv} mgmt-host-baseline.yml -e target={g} -e site_id={site} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site}")));
     // A run that stops before a leg's phase starts no leg: `--to 1` runs the
     // gates and changes no host. A leg is joined only by a run that reaches
     // the phase that needs it.
@@ -698,7 +713,21 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     }
     if internet {
         ev.push(p(7, "A", "[internet] public TLS certificate (traefik-acme)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} traefik-acme.yml -e target={g} -e 'cf_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'")));
-        ev.push(p(7, "A", "[internet] relay tier (coturn + rathole + TLS renewal)".into(), format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini relay-server.yml -e 'nb_relay_auth_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'relay_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'cloudflare_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'")));
+        // The relay's renewal proof (a full ACME round trip, minutes) runs
+        // beside phases 8 to 12 when the run reaches acceptance, which joins
+        // it; a run that stops earlier keeps it inside the relay tier. A
+        // resume from 8 to 12 proves it again from its first step: a run that
+        // stopped in those phases took its proof with it.
+        let renewal = o.from <= 12 && o.to >= 13;
+        let later = if renewal && in_range(7, o) { " -e relay_renewal_proof_later=true" } else { "" };
+        ev.push(p(7, "A", "[internet] relay tier (coturn + rathole + TLS renewal)".into(), format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini relay-server.yml -e 'nb_relay_auth_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'relay_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'cloudflare_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'{later}")));
+        if renewal {
+            ev.push(Event::RenewalStart {
+                label: "the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13)".into(),
+                cmd: format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}'"),
+                log: format!("{}/standup-{site}-relay-renewal.log", s.state_dir),
+            });
+        }
         if s.joiner {
             // The founder's relay inventory first: the wiring passes it to
             // ansible, and a fresh checkout does not hold that generated file.
@@ -804,8 +833,10 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     if s.phase11_mint {
         ev.push(p(12, "A", "the dashboard's admin reconcile: a person in the Ory admin group (PLATFORM-ADMIN) who signs in becomes a NetBird admin (the netbird-admin-reconcile timer, installed and run once; ADR 1274)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} -l '{lim}' netbird-admin-reconcile.yml -e target={g}")));
     }
+    // The founder alone holds the NetBird store the play writes: a node join-node
+    // added to the site's own group has no postgres-a, and the play failed there.
     if !s.joiner {
-        ev.push(p(12, "A", "netbird account baseline (mesh-DNS nameserver group; no policy)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} goat-netbird-account-init.yml --limit {g}")));
+        ev.push(p(12, "A", "netbird account baseline (mesh-DNS nameserver group; no policy)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} goat-netbird-account-init.yml --limit '{lim}'")));
     }
     if internet {
         match &s.mesh_dns {
@@ -849,6 +880,9 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     if s.obs && o.to >= 13 {
         ev.push(Event::LegJoin { leg: "stack", at: 13 });
     }
+    if ev.iter().any(|e| matches!(e, Event::RenewalStart { .. })) {
+        ev.push(Event::RenewalJoin { at: 13 });
+    }
     // The site's declared end state (ADR 1206) goes with the values: a row whose
     // `requires` names only services the site declares absent reads N/A, so a
     // one-box goatnet is graded against what it declares, not against the fleet.
@@ -876,7 +910,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         // The label of the first entry for this kind of site; a type with none
         // for it says so, rather than building nothing in silence.
         let applying: Vec<_> = t.phases.iter().filter(|e| e.applies(s.joiner)).collect();
-        let label = applying.first().copied().unwrap_or(&t.phases[0]).text(&values);
+        let label = applying.iter().copied().chain(t.phases.iter()).find(|e| e.label.is_some()).map(|e| e.text(&values)).unwrap_or_default();
         let declared = gv_value(&gv, flag).unwrap_or_default();
         if declared != "True" && declared != "true" {
             let why = keys.absent_reason.as_ref().and_then(|k| gv_value(&gv, k)).filter(|w| !w.is_empty()).unwrap_or_else(|| "(none recorded — the phase-1 config gate refuses this; ADR 1183)".to_string());
@@ -901,6 +935,11 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
             continue;
         }
         for e in applying {
+            if let Some(b) = &e.builtin {
+                // A built-in standup may name is join-node's alone.
+                ev.push(Event::Skip { n: 14, kind: "A", label: format!("[{}] the built-in step {b}", t.name), lines: vec![format!("SKIPPED — join-node runs {b} when it finishes the machine; standup builds the type's plays only")] });
+                continue;
+            }
             match &e.skip {
                 Some(reason) => ev.push(Event::Skip { n: 14, kind: "A", label: e.text(&values), lines: vec![format!("SKIPPED — {}", values.render(reason))] }),
                 None => ev.push(p(14, "A", e.text(&values), values.command(&e.plays, r, pre, &inv_type, ""))),
@@ -948,7 +987,7 @@ pub(crate) fn plan_commands(repo: &Path, s: &Site, o: &Options) -> Vec<String> {
         .into_iter()
         .filter_map(|e| match e {
             Event::Phase(p) if p.kind != "MANUAL" && in_range(p.n, o) => Some(p.cmd),
-            Event::LegStart { cmd, .. } | Event::PullStart { cmd, .. } => Some(cmd),
+            Event::LegStart { cmd, .. } | Event::PullStart { cmd, .. } | Event::RenewalStart { cmd, .. } => Some(cmd),
             _ => None,
         })
         .collect()
@@ -1166,6 +1205,129 @@ fn load_dag(repo: &Path) -> Vec<DagStep> {
         .unwrap_or_default()
 }
 
+/// Every step of the stand-up's graph file, the legs included.
+fn load_graph(repo: &Path) -> Vec<DagStep> {
+    std::fs::read_to_string(repo.join("ops/goatbuilder/standup-dag.yaml"))
+        .ok()
+        .and_then(|t| serde_yaml::from_str::<DagFile>(&t).ok())
+        .map(|d| d.steps)
+        .unwrap_or_default()
+}
+
+/// A label without the tags a plan puts before it ("[internet] ", "[obs] ").
+fn untagged(label: &str) -> &str {
+    let mut l = label;
+    while l.starts_with('[') {
+        match l.split_once("] ") {
+            Some((_, rest)) => l = rest,
+            None => break,
+        }
+    }
+    l
+}
+
+/// The graph file's node for a step of phase `n`: the phase's node whose label
+/// starts the step's, or is found anywhere in it when it starts with "*" (as
+/// standup_graph_covers_every_step.rs matches them).
+fn graph_node<'d>(dag: &'d [DagStep], n: u32, label: &str) -> Option<&'d DagStep> {
+    let l = untagged(label);
+    dag.iter().find(|d| {
+        d.leg.is_none()
+            && d.phase == n
+            && match d.label.strip_prefix('*') {
+                Some(rest) => l.contains(rest),
+                None => l.starts_with(d.label.as_str()),
+            }
+    })
+}
+
+/// The run's graph as the `--progress json` `graph` event's fields
+/// (goatbuilder-run-graph.md, "The drawing at the start of a run"): every step
+/// of the run as a node with the graph file's id, and the order the run keeps
+/// as edges. Maximum speed runs phase 12's waves by their needs, and each leg
+/// from the step before it to the step it joins before; sequential is one chain.
+fn graph_event(events: &[Event], dag: &[DagStep], o: &Options) -> serde_json::Value {
+    let mode = if o.parallel { "max-speed" } else { "sequential" };
+    let leg_name = |leg: &str| format!("obs-{leg}");
+    let joins: Vec<(String, u32)> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::LegJoin { leg, at } => Some((leg_name(leg), *at)),
+            Event::PullJoin { at } => Some(("pull".to_string(), *at)),
+            Event::RenewalJoin { at } => Some(("renewal".to_string(), *at)),
+            _ => None,
+        })
+        .collect();
+    let mut nodes: Vec<serde_json::Value> = Vec::new();
+    let mut edges: Vec<(String, String)> = Vec::new();
+    // What the next step waits for; the legs still running and where each joins;
+    // the phase-12 steps running in waves, with their needs.
+    let mut ready: Vec<String> = Vec::new();
+    let mut open: Vec<(String, u32)> = Vec::new();
+    let mut segment: Vec<(String, Vec<String>)> = Vec::new();
+    let mut entry: Vec<String> = Vec::new();
+    let mut last_phase = 0;
+    let sinks = |segment: &[(String, Vec<String>)]| -> Vec<String> {
+        segment.iter().filter(|(id, _)| !segment.iter().any(|(_, needs)| needs.contains(id))).map(|(id, _)| id.clone()).collect()
+    };
+    for e in events {
+        let (leg, label) = match e {
+            Event::LegStart { leg, label, .. } => (leg_name(leg), label),
+            Event::PullStart { label, .. } => ("pull".to_string(), label),
+            Event::RenewalStart { label, .. } => ("renewal".to_string(), label),
+            Event::Phase(ph) if in_range(ph.n, o) => {
+                let d = graph_node(dag, ph.n, &ph.label);
+                let id = d.map(|d| d.id.clone()).unwrap_or_else(|| format!("{}:{}", ph.n, untagged(&ph.label)));
+                nodes.push(serde_json::json!({"id": id, "phase": ph.n, "label": ph.label, "leg": null, "serial": d.and_then(|d| d.serial.clone())}));
+                last_phase = ph.n;
+                let joined: Vec<String> = open.iter().filter(|(_, at)| *at <= ph.n).map(|(id, _)| id.clone()).collect();
+                open.retain(|(_, at)| *at > ph.n);
+                let wave = o.parallel && d.is_some_and(|d| d.phase == 12 && d.serial.is_none());
+                if wave {
+                    if segment.is_empty() {
+                        entry = ready.iter().chain(&joined).cloned().collect();
+                    } else {
+                        entry.extend(joined);
+                    }
+                    let needs: Vec<String> = d.map(|d| d.needs.clone()).unwrap_or_default();
+                    let inside: Vec<&String> = needs.iter().filter(|n| segment.iter().any(|(id, _)| id == *n)).collect();
+                    if inside.is_empty() {
+                        edges.extend(entry.iter().map(|f| (f.clone(), id.clone())));
+                    } else {
+                        edges.extend(inside.into_iter().map(|f| (f.clone(), id.clone())));
+                    }
+                    segment.push((id, needs));
+                } else {
+                    if !segment.is_empty() {
+                        ready = sinks(&segment);
+                        segment.clear();
+                    }
+                    edges.extend(ready.iter().chain(&joined).map(|f| (f.clone(), id.clone())));
+                    ready = vec![id];
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if !segment.is_empty() {
+            ready = sinks(&segment);
+            segment.clear();
+        }
+        let d = dag.iter().find(|d| d.leg.as_deref() == Some(leg.as_str()));
+        let id = d.map(|d| d.id.clone()).unwrap_or_else(|| leg.clone());
+        nodes.push(serde_json::json!({"id": id, "phase": d.map(|d| d.phase).unwrap_or(last_phase), "label": label, "leg": leg, "serial": d.and_then(|d| d.serial.clone())}));
+        edges.extend(ready.iter().map(|f| (f.clone(), id.clone())));
+        if o.parallel {
+            if let Some((_, at)) = joins.iter().find(|(name, _)| *name == leg) {
+                open.push((id, *at));
+            }
+        } else {
+            ready = vec![id];
+        }
+    }
+    serde_json::json!({"mode": mode, "nodes": nodes, "edges": edges.into_iter().map(|(a, b)| [a, b]).collect::<Vec<_>>()})
+}
+
 /// The graph step a phase-12 label belongs to: matched by the start of the label
 /// after any "[internet] ", "[lan] " or "[joiner] " tag, as dag_index does.
 fn dag_lookup<'d>(dag: &'d [DagStep], label: &str) -> Option<&'d DagStep> {
@@ -1195,10 +1357,10 @@ pub(crate) fn fetched_images(log: &str) -> Vec<String> {
 /// nothing runs beside the step that follows (docs/design/goatbuilder-run-graph.md).
 fn sequential(events: Vec<Event>) -> Vec<Event> {
     let mut out: Vec<Event> = Vec::new();
-    let mut joins: Vec<Event> = events.iter().filter(|e| matches!(e, Event::LegJoin { .. } | Event::PullJoin { .. })).cloned().collect();
+    let mut joins: Vec<Event> = events.iter().filter(|e| matches!(e, Event::LegJoin { .. } | Event::PullJoin { .. } | Event::RenewalJoin { .. })).cloned().collect();
     for e in events {
         match &e {
-            Event::LegJoin { .. } | Event::PullJoin { .. } => continue,
+            Event::LegJoin { .. } | Event::PullJoin { .. } | Event::RenewalJoin { .. } => continue,
             Event::LegStart { leg, .. } => {
                 let leg = *leg;
                 out.push(e);
@@ -1209,6 +1371,12 @@ fn sequential(events: Vec<Event>) -> Vec<Event> {
             Event::PullStart { .. } => {
                 out.push(e);
                 if let Some(i) = joins.iter().position(|j| matches!(j, Event::PullJoin { .. })) {
+                    out.push(joins.remove(i));
+                }
+            }
+            Event::RenewalStart { .. } => {
+                out.push(e);
+                if let Some(i) = joins.iter().position(|j| matches!(j, Event::RenewalJoin { .. })) {
                     out.push(joins.remove(i));
                 }
             }
@@ -1265,6 +1433,7 @@ fn draw(events: &[Event], dag: &[DagStep], alone: &[(String, String)], o: &Optio
         events.iter().find_map(|e| match e {
             Event::LegJoin { leg, at } if leg_name(leg) == want => Some(*at),
             Event::PullJoin { at } if want == "pull" => Some(*at),
+            Event::RenewalJoin { at } if want == "renewal" => Some(*at),
             _ => None,
         })
     };
@@ -1282,6 +1451,8 @@ fn draw(events: &[Event], dag: &[DagStep], alone: &[(String, String)], o: &Optio
             Event::PullStart { label, .. } => items.push(Item::Leg("pull".into(), label)),
             Event::LegJoin { leg, at } => items.push(Item::Join(leg_name(leg), *at)),
             Event::PullJoin { at } => items.push(Item::Join("pull".into(), *at)),
+            Event::RenewalStart { label, .. } => items.push(Item::Leg("renewal".into(), label)),
+            Event::RenewalJoin { at } => items.push(Item::Join("renewal".into(), *at)),
             _ => {}
         }
     }
@@ -1449,13 +1620,14 @@ fn flush_waves(repo: &Path, s: &Site, rs: &mut RunState, q: &mut Vec<Queued>, ch
         for i in &idx {
             let log = format!("{}/standup-{}-12-{}.log", s.state_dir, s.site, q[*i].id);
             let f = std::fs::File::create(&log).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(&log)).display())))?;
-            crate::runner::phase("12", &q[*i].label, "");
+            crate::runner::phase_node("12", &q[*i].label, "", &q[*i].id);
             let child = site_phase_command(repo, s, &q[*i].cmd, rs).current_dir(repo).stdin(Stdio::null()).stdout(Stdio::from(f.try_clone().map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?)).stderr(Stdio::from(f)).logged_at(&log).spawn().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
             kids.push((*i, child, std::time::Instant::now(), log));
         }
         let mut failed = Vec::new();
         for (i, mut child, t0, log) in kids {
             let status = child.wait().map_err(|e| goat_errors::coded("GB-322", format!("could not wait for bash: {e}")))?;
+            crate::runner::background_done(&log, status.code());
             let secs = t0.elapsed().as_secs();
             let rc = status.code().unwrap_or(1);
             checks.push(row("time", format!("phase 12 {} took {secs}s (exit {rc})", q[i].id)));
@@ -1504,6 +1676,54 @@ fn envrc_export(repo: &Path, name: &str) -> Option<String> {
 /// standup's phase catalog, the one the runner recorded it under: a phase
 /// number, `image-pull` or `observability-leg-<leg>`. None when the catalog has
 /// no such step.
+/// A background step (the relay's renewal proof) in its own process group,
+/// with a watcher in that group. Dropped before its join (the run stopped in
+/// phases 8 to 12, or at the person's step), it kills the whole group; and the
+/// watcher kills the group once `owner` (goatbuilder) is gone, by a signal or a
+/// closed terminal, which no destructor sees. Nothing the step started
+/// outlives the run on this machine.
+struct Background {
+    child: Option<std::process::Child>,
+    watcher: Option<std::process::Child>,
+}
+
+impl Background {
+    fn spawn(mut c: crate::runner::Cmd, owner: u32) -> std::io::Result<Background> {
+        c.process_group(0);
+        let child = c.spawn()?;
+        let pgid = child.id() as i32;
+        let watcher = crate::runner::Cmd::new("bash")
+            .args(["-c", "while kill -0 \"$1\" 2>/dev/null; do sleep 2; done; kill -s TERM 0", "background-watch", &owner.to_string()])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .process_group(pgid)
+            .spawn()
+            .ok();
+        Ok(Background { child: Some(child), watcher })
+    }
+
+    /// The step, for its join; the watcher is stopped, the group left alone.
+    fn take(&mut self) -> Option<std::process::Child> {
+        if let Some(mut w) = self.watcher.take() {
+            let _ = w.kill();
+            let _ = w.wait();
+        }
+        self.child.take()
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let group = format!("-{}", c.id());
+            let _ = crate::runner::Cmd::new("sh").args(["-c", "kill -s TERM -- \"$1\" 2>/dev/null", "kill", &group]).stdin(Stdio::null()).status();
+            let _ = c.wait();
+        }
+        if let Some(mut w) = self.watcher.take() {
+            let _ = w.wait();
+        }
+    }
+}
+
 fn interpreted(key: &str, log: Option<&str>) -> Option<Check> {
     crate::explain_phase::interpreted("standup", key, log)
 }
@@ -1850,6 +2070,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
             checks.push(row("probe-ran", crate::secrets::store_cmd(repo).line()));
         }
         checks.extend(listing_probes.iter().map(|l| row("probe-ran", l.clone())));
+        checks.extend(crate::fresh::release_tag_probe(repo).map(|c| row("probe-ran", c.line())));
         checks.push(row("probe", crate::fresh::command(repo).line()));
     }
     let mut rs = RunState::from_operator();
@@ -1868,6 +2089,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
 
     let mut legs: BTreeMap<&'static str, (std::process::Child, String)> = BTreeMap::new();
     let mut pulling: Option<(std::process::Child, String)> = None;
+    let mut renewing: Option<(Background, String)> = None;
     let mut timings: Vec<(u32, String, u64)> = Vec::new();
     let dag = load_dag(repo);
     let mut queue: Vec<Queued> = Vec::new();
@@ -1901,6 +2123,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
         }
     }
     checks.extend(draw(&events, &load_dag(repo), &alone_steps(repo), o, &s.site).into_iter().map(|l| row("graph", l)));
+    crate::progress::graph(graph_event(&events, &load_graph(repo), o));
     'run: for ev in &events {
         if exit != EXIT_OK {
             break 'run;
@@ -1910,7 +2133,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
             let failed = flush_waves(repo, &s, &mut rs, &mut queue, &mut checks, &mut timings)?;
             if !failed.is_empty() {
                 let prof = if s.profile != "lan" { format!(" --profile {}", s.profile) } else { String::new() };
-                checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Phase 12 FAILED: {}. Steps in that wave that passed stay done; no later wave has run.", failed.join(", ")), fix: Some(format!("every phase-12 step is idempotent: fix each failure named above, then resume: {resume} --from 12 --parallel{prof}")) });
+                checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Phase 12 FAILED: {} (GB-331). Steps in that wave that passed stay done; no later wave has run.", failed.join(", ")), fix: Some(format!("every phase-12 step is idempotent: fix each failure named above, then resume: {resume} --from 12 --parallel{prof}")) });
                 exit = EXIT_REFUSED;
                 break 'run;
             }
@@ -1960,6 +2183,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                 let Some((mut child, log)) = pulling.take() else { continue };
                 checks.push(row("phase", format!("=== join the image pull before phase {at} (waiting) ===")));
                 let status = child.wait().map_err(|e| goat_errors::coded("GB-322", format!("could not wait for bash: {e}")))?;
+                crate::runner::background_done(&log, status.code());
                 let text = std::fs::read_to_string(&log).unwrap_or_default();
                 let tail: Vec<String> = text.lines().rev().take(25).map(String::from).collect::<Vec<_>>().into_iter().rev().collect();
                 for l in tail {
@@ -1980,6 +2204,46 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                     break 'run;
                 }
             }
+            Event::RenewalStart { label, cmd, log } => {
+                checks.push(row("phase", format!("=== Relay renewal proof [A ∥] {label} ===")));
+                checks.push(row("cmd", cmd.clone()));
+                checks.push(row("note", format!("(log: {log})")));
+                if o.dry_run {
+                    continue;
+                }
+                if let Some(d) = Path::new(log).parent() {
+                    std::fs::create_dir_all(d).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", d.display())))?;
+                }
+                let f = std::fs::File::create(log).map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?;
+                crate::runner::phase("relay-renewal-proof", label, "");
+                let mut c = site_phase_command(repo, &s, cmd, &rs);
+                c.current_dir(repo).stdin(Stdio::null()).stdout(Stdio::from(f.try_clone().map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?)).stderr(Stdio::from(f)).logged_at(log);
+                let bg = Background::spawn(c, std::process::id()).map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
+                renewing = Some((bg, log.clone()));
+            }
+            Event::RenewalJoin { at } => {
+                if o.dry_run {
+                    checks.push(row("phase", format!("=== join the relay renewal proof before phase {at} ===")));
+                    continue;
+                }
+                let Some((mut bg, log)) = renewing.take() else { continue };
+                let Some(mut child) = bg.take() else { continue };
+                checks.push(row("phase", format!("=== join the relay renewal proof before phase {at} (waiting) ===")));
+                let status = child.wait().map_err(|e| goat_errors::coded("GB-322", format!("could not wait for bash: {e}")))?;
+                crate::runner::background_done(&log, status.code());
+                let tail: Vec<String> = std::fs::read_to_string(&log).unwrap_or_default().lines().rev().take(25).map(String::from).collect::<Vec<_>>().into_iter().rev().collect();
+                for l in tail {
+                    checks.push(row("log", format!("| {l}")));
+                }
+                if !status.success() {
+                    let rc = status.code().unwrap_or(1);
+                    let prof = if s.profile != "lan" { format!(" --profile {}", s.profile) } else { String::new() };
+                    checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Relay renewal proof FAILED — exit {rc} (GB-500; full log: {log}). The relay's certificate cannot be renewed unattended; phases up to {at} have run, and the run stops before acceptance."), fix: Some(format!("fix the cause the log names (the DNS-01 token's scope or the challenge record are the usual ones), then: {resume} --from 7{prof}")) });
+                    checks.extend(interpreted("relay-renewal-proof", Some(&log)));
+                    exit = EXIT_REFUSED;
+                    break 'run;
+                }
+            }
             Event::LegJoin { leg, at } => {
                 if o.dry_run {
                     checks.push(row("leg", format!("=== join observability leg \"{leg}\" before phase {at} ===")));
@@ -1988,6 +2252,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                 let Some((mut child, log)) = legs.remove(leg) else { continue };
                 checks.push(row("leg", format!("=== join observability leg \"{leg}\" before phase {at} (waiting) ===")));
                 let status = child.wait().map_err(|e| goat_errors::coded("GB-322", format!("could not wait for bash: {e}")))?;
+                crate::runner::background_done(&log, status.code());
                 let tail: Vec<String> = std::fs::read_to_string(&log).unwrap_or_default().lines().rev().take(25).map(String::from).collect::<Vec<_>>().into_iter().rev().collect();
                 for l in tail {
                     checks.push(row("log", format!("| {l}")));
@@ -2020,6 +2285,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                 }
                 if ph.kind == "MANUAL" {
                     checks.push(row("note", format!("^ OPERATOR STEP — run the above, then re-run with --from {}", ph.n + 1)));
+                    crate::runner::stopped(&ph.n.to_string(), &ph.label, &format!("an operator step: do it as the run's table shows, then re-run with --from {}", ph.n + 1));
                     // The person's work happens between this process and the
                     // next: an open row, closed by the run resumed after it.
                     record_stop(&s.state_dir, &timing_file, ph.n, &ph.label, "operator");
@@ -2071,7 +2337,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
     if exit == EXIT_OK && !queue.is_empty() {
         let failed = flush_waves(repo, &s, &mut rs, &mut queue, &mut checks, &mut timings)?;
         if !failed.is_empty() {
-            checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Phase 12 FAILED: {}.", failed.join(", ")), fix: Some(format!("fix each failure named above, then resume: {resume} --from 12 --parallel")) });
+            checks.push(Check { name: "failed".into(), ok: false, detail: format!("!! Phase 12 FAILED: {} (GB-331).", failed.join(", ")), fix: Some(format!("fix each failure named above, then resume: {resume} --from 12 --parallel")) });
             exit = EXIT_REFUSED;
         }
     }
@@ -2091,13 +2357,19 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
         }
         checks.push(row("timings", line));
     }
+    // One that has ended already gets its step's end; one still running ends as
+    // not waited for (runner::end).
     if let Some((mut child, log)) = pulling {
-        let _ = child.try_wait();
+        if let Ok(Some(st)) = child.try_wait() {
+            crate::runner::background_done(&log, st.code());
+        }
         checks.push(row("note", format!("the image pull is still running in the background (log: {log})")));
     }
     // A leg still running when the run stopped early is left to finish; its log names it.
     for (leg, (mut child, log)) in legs {
-        let _ = child.try_wait();
+        if let Ok(Some(st)) = child.try_wait() {
+            crate::runner::background_done(&log, st.code());
+        }
         checks.push(row("note", format!("obs leg {leg} still running in the background (log: {log})")));
     }
     let mut r = Report::new("standup", checks, EXIT_REFUSED);
@@ -2631,7 +2903,7 @@ mod tests {
         assert_eq!(c.get_program(), "/r/ops/scripts/standup-phase-run");
         assert_eq!(c.get_args().collect::<Vec<_>>(), vec!["true"]);
         let sh = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/scripts/goat-standup.sh")).unwrap();
-        assert_eq!(sh.matches("ops/scripts/standup-phase-run\"").count(), 5, "the serial step (twice), the waves, the legs and the image pull");
+        assert_eq!(sh.matches("ops/scripts/standup-phase-run\"").count(), 6, "the serial step (twice), the waves, the legs, the image pull and the relay renewal proof");
     }
 
     fn repo_root() -> std::path::PathBuf {
@@ -2657,6 +2929,27 @@ mod tests {
         let d = teardown_decl(&decls, "[signal federation] the joiner's tunnel to every alpha relay (site-rathole-client.yml, service rathole_client_service_name)").unwrap();
         assert_eq!(d.action, "refused");
         assert!(d.why.contains("founder-side federation state"), "{}", d.why);
+    }
+
+    /// Phase 2 encrypts each host before the baseline installs Docker, so
+    /// Docker's data-root is created on the mounted encrypted LV: apt reaches the
+    /// site cache first, then Tang, LUKS, and the baseline (#1823). The label,
+    /// which the teardown declarations key on, is unchanged.
+    #[test]
+    fn phase_2_encrypts_before_the_baseline_installs_docker() {
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        for joiner in [true, false] {
+            let p2 = plan(&repo_root(), &test_site(joiner), &o, "RESUME").into_iter().find_map(|e| match e {
+                Event::Phase(p) if p.n == 2 && p.kind == "A" => Some(p),
+                _ => None,
+            }).expect("phase 2 applies");
+            assert_eq!(p2.label, "host baseline + LUKS (this site's nodes only)");
+            // LUKS runs again after the baseline: the baseline's reboot locks a
+            // volume that does not unlock at boot (passphrase, FIDO2), and only
+            // the LUKS play reopens and mounts it.
+            let plays: Vec<&str> = p2.cmd.split(" && ").filter_map(|s| s.split_whitespace().find(|w| w.ends_with(".yml"))).collect();
+            assert_eq!(plays, ["site-cache-client.yml", "tang-server.yml", "mgmt-host-luks.yml", "mgmt-host-baseline.yml", "mgmt-host-luks.yml"], "{}", p2.cmd);
+        }
     }
 
     #[test]
@@ -2840,6 +3133,62 @@ mod tests {
         for l in main_seq.iter().chain(&main_max).chain(&detail_max).chain(&detail_seq) {
             assert!(l.chars().count() <= GRAPH_WIDTH && !l.contains('\u{2014}') && !l.contains('\u{2013}'), "{l}");
         }
+    }
+
+    /// Under `--progress json` the graph is one event (goatbuilder-run-graph.md,
+    /// "The drawing at the start of a run"): the run's steps as nodes, with the
+    /// graph file's ids, and the order the run keeps as edges. Maximum speed runs
+    /// phase 12's waves by their needs and the legs from where they start to
+    /// where they join; sequential is one chain.
+    #[test]
+    fn the_graph_event_holds_the_runs_nodes_and_edges() {
+        let dag = load_graph(&repo_root());
+        let o = |parallel: bool| Options { ack: "", env: "e", site: "z", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel, graph: GraphView::Main, bundle: None, check: false };
+        let ids = |g: &serde_json::Value| g["nodes"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let edges = |g: &serde_json::Value| g["edges"].as_array().unwrap().iter().map(|e| format!("{}>{}", e[0].as_str().unwrap(), e[1].as_str().unwrap())).collect::<Vec<_>>();
+
+        let max = graph_event(&graph_events(), &dag, &o(true));
+        assert_eq!(max["mode"], "max-speed");
+        assert_eq!(ids(&max), ["config-preflight", "host-baseline", "obs-host-leg", "image-pull", "secrets", "mgmt-stack", "acl", "acl-gate", "si-mint", "acceptance"]);
+        let leg = &max["nodes"][2];
+        assert_eq!((leg["phase"].as_u64(), leg["leg"].as_str(), leg["serial"].is_null()), (Some(2), Some("obs-host"), true), "{leg}");
+        assert_eq!(max["nodes"][6]["label"], "declared NetBird ACL: groups, then policies, then enforce (one play run)");
+        assert!(max["nodes"][6]["leg"].is_null(), "{}", max["nodes"][6]);
+        assert_eq!(
+            edges(&max),
+            [
+                "config-preflight>host-baseline",
+                "host-baseline>obs-host-leg",
+                "host-baseline>image-pull",
+                "host-baseline>secrets",
+                "secrets>mgmt-stack",
+                "image-pull>mgmt-stack",
+                "mgmt-stack>acl",
+                "obs-host-leg>acl",
+                "acl>acl-gate",
+                "acl>si-mint",
+                "acl-gate>acceptance",
+                "si-mint>acceptance",
+            ]
+        );
+
+        let seq = graph_event(&sequential(graph_events()), &dag, &o(false));
+        assert_eq!(seq["mode"], "sequential");
+        assert_eq!(ids(&seq), ids(&max), "the same steps in both modes");
+        assert_eq!(
+            edges(&seq),
+            [
+                "config-preflight>host-baseline",
+                "host-baseline>obs-host-leg",
+                "obs-host-leg>image-pull",
+                "image-pull>secrets",
+                "secrets>mgmt-stack",
+                "mgmt-stack>acl",
+                "acl>acl-gate",
+                "acl-gate>si-mint",
+                "si-mint>acceptance",
+            ]
+        );
     }
 
     #[test]
@@ -3284,6 +3633,30 @@ mod tests {
         }
     }
 
+    /// A rerun of phase 12 on a founder after join-node added a node to the
+    /// site's own group failed in the account baseline: the play is `hosts:
+    /// all`, it ran with `--limit <site>_hosts`, and the new node has no
+    /// postgres-a. It reaches the founder alone (`--limit`, which
+    /// ops/ci/check-standup-golden-path.py requires of a `hosts: all` play),
+    /// its GB-355 check first, in both profiles; a joining site runs it nowhere.
+    #[test]
+    fn the_account_baseline_reaches_the_founder_alone() {
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        for profile in ["lan", "internet"] {
+            let mut s = test_site(false);
+            s.profile = profile.into();
+            let lines = phase_lines(&s, &o);
+            let base: Vec<&(u32, String, String)> = lines.iter().filter(|l| l.2.contains("goat-netbird-account-init.yml")).collect();
+            assert_eq!(base.len(), 1, "{profile}: {base:#?}");
+            let (check, play) = base[0].2.split_once(" && PRE ").unwrap_or_else(|| panic!("{profile}: no check before the play: {}", base[0].2));
+            assert!(check.ends_with("--match 'mgmt-zagros-01*' --require GB-355 >/dev/null"), "{profile}: {}", base[0].2);
+            assert!(play.ends_with("goat-netbird-account-init.yml --limit 'mgmt-zagros-01*'"), "{profile}: {}", base[0].2);
+        }
+        let mut j = test_site(true);
+        j.profile = "lan".into();
+        assert!(!phase_lines(&j, &o).iter().any(|l| l.2.contains("goat-netbird-account-init.yml")));
+    }
+
     /// Phase 5 no longer stops on purpose and phase 6 no longer re-runs the whole
     /// mgmt stack: 5 runs site-bootstrap's `stack` plays, 6 deploys Ory and then
     /// the `after-ory` plays, whose seed waits for the schema with Ory up.
@@ -3503,6 +3876,151 @@ mod tests {
             let seq = at(&plan(&repo_root(), &test_site(false), &Options { from, to, ..o }, "RESUME"));
             assert!(!seq.iter().any(|x| x == "pull" || x == "join5"), "--from {from} --to {to}: {seq:?}");
         }
+    }
+
+    /// The relay's unattended-renewal proof (`certbot renew --dry-run`, a full
+    /// ACME round trip) runs beside phases 8 to 12 on an internet site: phase
+    /// 7's relay tier is told to leave it, it starts right after that step
+    /// (relay-renewal-proof.yml, the same inventory), and it is joined before
+    /// phase 13, so its result still holds the run before acceptance. A run
+    /// that does not reach phase 13 keeps the proof inside the relay tier.
+    /// The script runs the same rows.
+    #[test]
+    fn the_relay_renewal_proof_runs_beside_phases_8_to_12_and_joins_before_13() {
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: true, graph: GraphView::Main, bundle: None, check: false };
+        let mut s = test_site(false);
+        s.profile = "internet".into();
+        let tag = |e: &Event| -> String {
+            let d = format!("{e:?}");
+            match e {
+                Event::Phase(p) if p.label.starts_with("[internet] relay tier") => "relay".into(),
+                Event::Phase(p) => format!("{}", p.n),
+                _ if d.contains("relay-renewal-proof.yml") => "renewal".into(),
+                _ if d.starts_with("RenewalJoin") => "join".into(),
+                _ => "other".into(),
+            }
+        };
+        let ev = plan(&repo_root(), &s, &o, "RESUME");
+        let seq: Vec<String> = ev.iter().map(tag).collect();
+        let relay = seq.iter().position(|x| x == "relay").unwrap_or_else(|| panic!("{seq:?}"));
+        let start = seq.iter().position(|x| x == "renewal").unwrap_or_else(|| panic!("no renewal proof beside the phases: {seq:?}"));
+        let join = seq.iter().position(|x| x == "join").unwrap_or_else(|| panic!("the renewal proof is never joined: {seq:?}"));
+        assert_eq!(start, relay + 1, "{seq:?}");
+        assert_eq!(seq[join + 1..].iter().find(|x| x.parse::<u32>().is_ok()).map(String::as_str), Some("13"), "joined before phase 13: {seq:?}");
+        assert!(seq[start + 1..join].iter().all(|x| x.parse::<u32>().is_ok_and(|n| (7..=12).contains(&n)) || x == "other"), "{seq:?}");
+        let relay_cmd = match &ev[relay] { Event::Phase(p) => p.cmd.clone(), _ => unreachable!() };
+        assert!(relay_cmd.contains("relay-server.yml") && relay_cmd.contains("-e relay_renewal_proof_later=true"), "{relay_cmd}");
+        let proof = format!("{:?}", ev[start]);
+        assert!(proof.contains("-i inventory/hosts-zagros.ini relay-renewal-proof.yml"), "{proof}");
+        assert!(proof.contains("/s/standup-zagros-relay-renewal.log"), "{proof}");
+
+        // A run that stops before acceptance proves renewal inside the relay tier, as before.
+        let short = plan(&repo_root(), &s, &Options { to: 12, ..o }, "RESUME");
+        assert!(!short.iter().any(|e| { let t = tag(e); t == "renewal" || t == "join" }), "--to 12");
+        let relay_short = short.iter().find_map(|e| match e { Event::Phase(p) if p.label.starts_with("[internet] relay tier") => Some(p.cmd.clone()), _ => None }).unwrap();
+        assert!(!relay_short.contains("relay_renewal_proof_later"), "{relay_short}");
+        // A resume past phase 7 that reaches acceptance proves renewal again, from
+        // its first step: a run stopped in phases 8 to 12 took its proof with it.
+        for from in [8, 9, 12] {
+            let seq: Vec<String> = plan(&repo_root(), &s, &Options { from, ..o }, "RESUME").iter().map(tag).collect();
+            assert!(seq.contains(&"renewal".to_string()) && seq.contains(&"join".to_string()), "--from {from}: {seq:?}");
+        }
+        let at13: Vec<String> = plan(&repo_root(), &s, &Options { from: 13, ..o }, "RESUME").iter().map(tag).collect();
+        assert!(!at13.iter().any(|x| x == "renewal" || x == "join"), "--from 13 runs acceptance alone: {at13:?}");
+        // A LAN site has no relay tier and no proof.
+        let lan = plan(&repo_root(), &test_site(false), &o, "RESUME");
+        assert!(!lan.iter().any(|e| tag(e) == "renewal"));
+
+        // The plays: the relay tier skips the dry-run when told to; the proof play runs it.
+        let relay_play = std::fs::read_to_string(repo_root().join("ops/ansible/relay-server.yml")).unwrap();
+        let task = relay_play.split("- name: Prove unattended renewal actually works (certbot --dry-run)").nth(1).unwrap().split("- name:").next().unwrap();
+        assert!(task.contains("not (relay_renewal_proof_later | default(false) | bool)"), "{task}");
+        let proof_play = std::fs::read_to_string(repo_root().join("ops/ansible/relay-renewal-proof.yml")).unwrap();
+        assert!(proof_play.contains("hosts: relay_servers") && proof_play.contains("certbot renew --dry-run --non-interactive"), "{proof_play}"); // oss-allow: shared relay inventory group name, as main relay-server.yml:31
+
+        // The script avenue: the same start after the relay tier and the same join.
+        let sh = std::fs::read_to_string(repo_root().join("ops/scripts/goat-standup.sh")).unwrap();
+        assert!(sh.contains("relay-renewal-proof.yml") && sh.contains("relay_renewal_proof_later=true") && sh.contains("renewal_join 13"), "the script runs the same rows");
+    }
+
+    fn alive(pid: &str) -> bool {
+        crate::runner::Cmd::new("kill").args(["-0", pid]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|st| st.success()).unwrap_or(false)
+    }
+
+    /// Waits up to `secs` for `pid` to be gone.
+    fn gone_within(pid: &str, secs: u64) -> bool {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        while std::time::Instant::now() < until {
+            if !alive(pid) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        !alive(pid)
+    }
+
+    fn pid_in(f: &Path) -> String {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let v = std::fs::read_to_string(f).unwrap_or_default().trim().to_string();
+            if !v.is_empty() || std::time::Instant::now() > until {
+                return v;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// A run that stops before the renewal proof's join (a failed phase in 8
+    /// to 12, the person's step) takes the whole proof with it: everything the
+    /// proof started is in its own process group, and leaving the run kills
+    /// that group. The script, by its own functions.
+    #[test]
+    fn the_script_kills_the_renewal_proof_when_it_exits_before_the_join() {
+        let sh = std::fs::read_to_string(repo_root().join("ops/scripts/goat-standup.sh")).unwrap();
+        let start = sh.find("RENEWAL_LOG=").expect("the script's renewal block");
+        let end = start + sh[start..].find("run_obs_leg_fg() {").unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        std::fs::create_dir_all(d.join("ops/scripts")).unwrap();
+        let runner = d.join("ops/scripts/standup-phase-run");
+        std::fs::write(&runner, "#!/usr/bin/env bash\nexec bash -c \"$1\"\n").unwrap();
+        crate::runner::Cmd::new("chmod").args(["755", &runner.display().to_string()]).status().unwrap();
+        let pidf = d.join("grandchild.pid");
+        let harness = format!("set -euo pipefail\nREPO='{r}'; STATE_DIR='{r}'; SITE=zagros; FROM=8; TO=14; PLAN=0; PARALLEL=1; PROFILE=internet\n{fns}\nrenewal_start proof \"sleep 300 & echo \\$! > '{p}'; wait\"\nwhile [ ! -s '{p}' ]; do sleep 0.1; done\nexit 4\n",
+            r = d.display(), fns = &sh[start..end], p = pidf.display());
+        let st = crate::runner::Cmd::new("bash").args(["-c", &harness]).stdin(Stdio::null()).status().unwrap();
+        assert_eq!(st.code(), Some(4), "the run's own exit code is kept");
+        let pid = pid_in(&pidf);
+        assert!(!pid.is_empty());
+        assert!(gone_within(&pid, 5), "the proof's sleep {pid} outlived the script");
+    }
+
+    /// The binary: a background step dropped before its join kills its group;
+    /// and its watcher kills the group when goatbuilder itself is gone (a
+    /// signal, a closed terminal), which no destructor sees.
+    #[test]
+    fn the_binary_kills_the_renewal_proof_when_the_run_stops_before_the_join() {
+        let t = tempfile::tempdir().unwrap();
+        let pidf = t.path().join("a.pid");
+        let mut c = crate::runner::Cmd::new("bash");
+        c.args(["-c", &format!("sleep 300 & echo $! > '{}'; wait", pidf.display())]).stdin(Stdio::null());
+        let bg = Background::spawn(c, std::process::id()).unwrap();
+        let pid = pid_in(&pidf);
+        assert!(alive(&pid));
+        drop(bg);
+        assert!(gone_within(&pid, 5), "the step's sleep {pid} outlived its guard");
+
+        // The watcher: the "run" here is a short sleep; once it is gone, so is the group.
+        let mut run = crate::runner::Cmd::new("sleep").arg("1").spawn().unwrap();
+        let pidf = t.path().join("b.pid");
+        let mut c = crate::runner::Cmd::new("bash");
+        c.args(["-c", &format!("sleep 300 & echo $! > '{}'; wait", pidf.display())]).stdin(Stdio::null());
+        let mut bg = Background::spawn(c, run.id()).unwrap();
+        let pid = pid_in(&pidf);
+        assert!(alive(&pid));
+        run.wait().unwrap();
+        assert!(gone_within(&pid, 8), "the step's sleep {pid} outlived the run");
+        let _ = bg.take().map(|mut ch| ch.wait());
     }
 
     /// Phase 12's ACL is one ansible-playbook run: the groups play, then the
@@ -3885,6 +4403,8 @@ mod tests {
             Event::LegJoin { leg, at } => format!("join-observability-leg-{leg}-before-phase-{at}"),
             Event::PullStart { .. } => "image-pull".to_string(),
             Event::PullJoin { at } => format!("join-the-image-pull-before-phase-{at}"),
+            Event::RenewalStart { .. } => "relay-renewal-proof".to_string(),
+            Event::RenewalJoin { at } => format!("join-the-relay-renewal-proof-before-phase-{at}"),
         })
     }
 
@@ -3998,10 +4518,10 @@ mod tests {
                     Event::Skip { kind, .. } => {
                         slot.0.insert(kind.to_string());
                     }
-                    Event::LegStart { cmd, .. } | Event::PullStart { cmd, .. } => {
+                    Event::LegStart { cmd, .. } | Event::PullStart { cmd, .. } | Event::RenewalStart { cmd, .. } => {
                         slot.1.push(cmd.clone())
                     }
-                    Event::LegJoin { .. } | Event::PullJoin { .. } => {}
+                    Event::LegJoin { .. } | Event::PullJoin { .. } | Event::RenewalJoin { .. } => {}
                 }
             }
         }

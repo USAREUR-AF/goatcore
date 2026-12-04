@@ -38,9 +38,17 @@ struct ShippedFamilies;
 /// The built-in steps a type file may name (joinnode.rs runs them). Each one
 /// but the last works on the site's core node, so only a type whose group is
 /// the site's core group may name it.
-pub(crate) const BUILTINS: [&str; 9] = ["seed-and-replicate", "signal-federation", "site-leaves", "front-door", "health-publishers", "mesh-dns", "single-host-obs", "founder-bootstrap", "utility-play-present"];
+pub(crate) const BUILTINS: [&str; 13] = ["seed-and-replicate", "signal-federation", "site-leaves", "site-spire", "site-spire-agent", "key-service", "front-door", "health-publishers", "mesh-dns", "single-host-obs", "read-only-dashboard", "founder-bootstrap", "utility-play-present"];
 
 const CORE_GROUP: &str = "{site_us}_hosts";
+
+/// The built-in steps that work on the machine join-node finishes rather than
+/// on its site's core node.
+const MACHINE_BUILTINS: [&str; 2] = ["utility-play-present", "site-spire-agent"];
+
+/// The built-in steps a type standup builds in phase 14 may name: standup
+/// prints each as a SKIP, since only join-node runs it.
+pub(crate) const STANDUP_SKIPS: [&str; 1] = ["site-spire-agent"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -158,6 +166,11 @@ pub(crate) struct Entry {
     /// A release component of the pins, installed at its pin.
     #[serde(default)]
     pub component: Option<String>,
+    /// The kid a component entry installs (a type that `declares: [sensors]`):
+    /// the entry runs only where a declared sensor names it, and is a declared
+    /// skip elsewhere.
+    #[serde(default)]
+    pub sensor_kid: Option<String>,
     #[serde(default)]
     pub skip: Option<String>,
 }
@@ -228,6 +241,11 @@ pub(crate) struct TargetType {
     /// The components a machine of the type runs, deployed after its phases.
     #[serde(default)]
     pub services: Vec<String>,
+    /// Components a machine of the type may also run, put on it by
+    /// `goatbuilder deploy` and never by join-node: its group carries their
+    /// pins (a tap that runs first-bite, section 3.8).
+    #[serde(default)]
+    pub may_run: Vec<String>,
     /// What `doctor --target --live` reads on each machine of the type, beyond
     /// a tap's end state (`automatic-updates`).
     #[serde(default)]
@@ -237,6 +255,10 @@ pub(crate) struct TargetType {
     pub source: Option<TypeSource>,
     #[serde(default)]
     pub phases: Vec<Entry>,
+    /// Read from a private overlay's directory, not goatcore's: such a type may
+    /// declare a group of its site's own taxonomy (ADR 1275 2e).
+    #[serde(skip)]
+    pub overlay: bool,
 }
 
 impl TargetType {
@@ -435,6 +457,9 @@ pub(crate) enum InputKind {
     /// A YAML list, declared in host_vars or group_vars; an empty one is the
     /// role's default, not a value.
     List,
+    /// A YAML mapping, declared in host_vars or group_vars (a declaration such
+    /// as a simple boundary's `simple_bn`); an empty one is not a value.
+    Mapping,
 }
 
 /// Every type and family this checkout has.
@@ -472,6 +497,19 @@ impl Models {
         match self {
             Models::Listed(names) => names.clone(),
             Models::Described(entries) => entries.keys().cloned().collect(),
+        }
+    }
+
+    /// Whether every model encrypts its root or a data volume with LUKS, so a
+    /// machine of the family declares LUKS entries (join-node GB-481). A model
+    /// whose disk the provider encrypts (unlock `cloud-kms`), one that encrypts
+    /// nothing or is not known, and a family only listed, do not.
+    pub(crate) fn every_model_uses_luks(&self) -> bool {
+        match self {
+            Models::Listed(_) => false,
+            Models::Described(entries) => {
+                !entries.is_empty() && entries.values().all(|m| matches!(m.encryption.scope.as_str(), "root" | "data") && !m.encryption.unlock.iter().any(|u| u == "cloud-kms"))
+            }
         }
     }
 
@@ -752,6 +790,17 @@ pub(crate) fn ini_address(path: &Path, group: &str, node: &str) -> Option<String
     None
 }
 
+/// Which components each member group carries, from every type's group and
+/// the components it declares (its `services:`, its `may_run:` and its phases'
+/// `component:`), for `goatbuilder pins` ([`crate::pins::Placement`]).
+pub(crate) fn placement(repo: &Path) -> Result<crate::pins::Placement> {
+    let t = load(repo)?;
+    Ok(crate::pins::Placement::new(t.types.values().map(|ty| {
+        let comps = ty.services.iter().chain(&ty.may_run).cloned().chain(ty.phases.iter().filter_map(|e| e.component.clone())).collect();
+        (ty.group_template(), comps)
+    })))
+}
+
 pub(crate) fn load(repo: &Path) -> Result<Targets> {
     let (types_schema, families_schema) = (schema(TYPE_SCHEMA)?, schema(FAMILY_SCHEMA)?);
     let from = Provenance::of(repo)?;
@@ -768,7 +817,8 @@ pub(crate) fn load(repo: &Path) -> Result<Targets> {
     let mut types = BTreeMap::new();
     let mut places = BTreeMap::new();
     for (name, (at, text)) in collect(repo, &from, shipped::<ShippedTypes>(), TYPES_DIR, OVERLAY_TYPES_DIR)? {
-        let t: TargetType = read(&types_schema, &at, &text)?;
+        let mut t: TargetType = read(&types_schema, &at, &text)?;
+        t.overlay = at.starts_with(OVERLAY_TYPES_DIR);
         if format!("{}.yaml", t.name) != name {
             return Err(invalid(&at, format!("it names the type '{}'; the file's name is the type's", t.name)));
         }
@@ -864,6 +914,14 @@ fn shape_problem(t: &TargetType) -> Option<String> {
         if e.component.is_some() && e.skip.is_none() {
             return Some(format!("phase entry {n} names a component and no skip: the reason when no pin for it exists"));
         }
+        if let Some(k) = &e.sensor_kid {
+            if e.component.is_none() || !t.declares.iter().any(|d| d == crate::sensors::DECLARES) {
+                return Some(format!("phase entry {n} names the sensor kid {k}: only a component entry of a type that declares sensors has one"));
+            }
+            if t.phases.iter().filter(|x| x.sensor_kid.as_deref() == Some(k.as_str())).count() > 1 {
+                return Some(format!("the sensor kid {k} is installed by more than one phase entry"));
+            }
+        }
         if e.builtin.is_none() && e.label.is_none() {
             return Some(format!("phase entry {n} has no label"));
         }
@@ -877,7 +935,8 @@ fn shape_problem(t: &TargetType) -> Option<String> {
             if e.label.is_some() || e.tag.is_some() {
                 return Some(format!("phase entry {n} is a built-in step, which has its own label"));
             }
-            if b != "utility-play-present" && t.group_template() != CORE_GROUP {
+            // These work on the machine itself; the others on the site's core node.
+            if !MACHINE_BUILTINS.contains(&b.as_str()) && t.group_template() != CORE_GROUP {
                 return Some(format!("phase entry {n} names the built-in step '{b}', which works on the site's core node; this type's group is {}", t.group_template()));
             }
         }
@@ -894,7 +953,7 @@ fn shape_problem(t: &TargetType) -> Option<String> {
         return Some("it lists services and standup builds it in obs-legs, which deploys none".into());
     }
     match t.site.as_ref().map(|s| s.standup) {
-        Some(Standup::Phase14) if t.phases.is_empty() || t.phases.iter().any(|e| e.builtin.is_some() || e.component.is_some()) => Some("standup builds it in phase 14, which runs plays and declared skips only".into()),
+        Some(Standup::Phase14) if t.phases.is_empty() || t.phases.iter().any(|e| e.builtin.as_deref().is_some_and(|b| !STANDUP_SKIPS.contains(&b)) || e.component.is_some()) => Some("standup builds it in phase 14, which runs plays and declared skips only".into()),
         Some(Standup::ObsLegs) if t.name != "obs" => Some("obs-legs is how standup builds the type obs, and no other".into()),
         Some(Standup::ObsLegs) if ["baseline", "utility", "stack"].iter().any(|l| t.phases.iter().filter(|e| e.leg.as_deref() == Some(l)).count() != 1) => Some("a type standup builds in obs-legs has one entry for each leg: baseline, utility, stack".into()),
         _ => None,
@@ -979,6 +1038,14 @@ impl Targets {
     /// is not valid). Empty for any other type.
     pub(crate) fn declarations(&self, repo: &Path, t: &TargetType, site: &str, node: &str) -> Result<Vec<(String, String)>> {
         let mut out = Vec::new();
+        if t.declares.iter().any(|d| d == crate::sensors::DECLARES) {
+            let (sensors, at) = crate::sensors::declared(repo, node)?;
+            let kids: Vec<&str> = t.phases.iter().filter_map(|e| e.sensor_kid.as_deref()).collect();
+            if let Some(s) = sensors.iter().find(|s| !kids.contains(&s.kid.as_str())) {
+                return Err(goat_errors::coded("GB-471", format!("{node} declares a sensor for the kid {} ({at}), and the type {} installs no such kid (it installs: {}). Nothing on the machine was changed", s.kid, t.name, if kids.is_empty() { "none".to_string() } else { kids.join(", ") })).into());
+            }
+            out.push((crate::sensors::line(&sensors), at));
+        }
         if t.declares.iter().any(|d| d == crate::tap::KEY) {
             let (tap, at) = crate::tap::required(repo, &t.name, node)?;
             out.push((tap.line(), at));
@@ -1031,8 +1098,14 @@ pub(crate) fn input(repo: &Path, t: &TargetType, site: &str, node: &str, i: &Inp
     let a = if t.name.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
     let refused = |what: String| -> anyhow::Error { goat_errors::coded("GB-414", format!("{node}, {a} {} machine, needs {}: {what}. {}. Nothing on the machine was changed", t.name, i.var, i.why)).into() };
     let list = i.kind == InputKind::List;
-    match declared(repo, t, site, node, &i.var, true, list)? {
+    let mapping = i.kind == InputKind::Mapping;
+    match declared(repo, t, site, node, &i.var, true, if list || mapping { Shape::List } else { Shape::Text })? {
         None => Err(refused(format!("it is not set (host_vars/{node}, its inventory line, group_vars/{} or group_vars/all)", t.group(site)))),
+        Some((Found::Keys(_), at)) if !mapping => Err(refused(format!("{at} sets it to a mapping, not {}", if list { "a list" } else { "one value" }))),
+        Some((Found::Entries(_), at)) if mapping => Err(refused(format!("{at} sets it to a list, not a mapping; declare it as a YAML mapping in host_vars/{node} or group_vars/{}", t.group(site)))),
+        Some((Found::Keys(0), at)) => Err(refused(format!("{at} sets it to an empty mapping, not a declaration"))),
+        Some((Found::Keys(n), at)) => Ok((format!("{}: {n} {}", i.var, if n == 1 { "key" } else { "keys" }), at)),
+        Some((Found::Text(v), at)) if mapping && !v.contains("{{") => Err(refused(format!("{at} sets it to '{v}', which is not a mapping; declare it as a YAML mapping in host_vars/{node} or group_vars/{}", t.group(site)))),
         Some((Found::Entries(0), at)) => Err(refused(format!("{at} sets it to an empty list, the role's default, not a value"))),
         Some((Found::Entries(n), at)) => Ok((format!("{}: {n} {}", i.var, if n == 1 { "entry" } else { "entries" }), at)),
         Some((Found::Text(v), at)) if v.contains("{{") => Ok((format!("{}: templated ({v}); the play reads it", i.var), at)),
@@ -1048,6 +1121,8 @@ pub(crate) fn input(repo: &Path, t: &TargetType, site: &str, node: &str, i: &Inp
 enum Found {
     Text(String),
     Entries(usize),
+    /// A YAML mapping's number of keys (read only for a mapping input).
+    Keys(usize),
 }
 
 /// Whether anything in the checkout's inventory declares a family: when
@@ -1079,6 +1154,20 @@ pub(crate) fn value_of(repo: &Path, t: &TargetType, site: &str, node: &str, key:
     Ok(declared_var(repo, t, site, node, key, false)?.map(|(v, _)| v.trim().to_string()).filter(|v| !v.is_empty()))
 }
 
+/// The text `key` is set to for the machine, templated or not, and where; `None`
+/// when it is unset, empty, or a YAML list or mapping.
+pub(crate) fn text_of(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<(String, String)>> {
+    Ok(declared_var(repo, t, site, node, key, true)?.map(|(v, at)| (v.trim().to_string(), at)).filter(|(v, _)| !v.is_empty()))
+}
+
+/// [`text_of`], where a YAML boolean or number also counts, as its text.
+pub(crate) fn scalar_of(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<String>> {
+    Ok(declared(repo, t, site, node, key, true, Shape::Scalar)?.and_then(|(v, _)| match v {
+        Found::Text(v) => Some(v.trim().to_string()).filter(|v| !v.is_empty()),
+        Found::Entries(_) | Found::Keys(_) => None,
+    }))
+}
+
 /// Whether a machine resolves `key` where Ansible reads it for that machine
 /// (its host_vars, its inventory lines, its group's vars, then all), a
 /// templated value counting as set. Unset, or set to an empty string, is not.
@@ -1086,22 +1175,34 @@ pub(crate) fn resolves(repo: &Path, t: &TargetType, site: &str, node: &str, key:
     Ok(declared_var(repo, t, site, node, key, true)?.is_some_and(|(v, _)| !v.trim().is_empty()))
 }
 
-/// [`declared_family`]'s reading for any variable. `templated` keeps a
-/// templated value (as set); otherwise it is not a value to check.
-fn declared_var(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, templated: bool) -> Result<Option<(String, String)>> {
-    Ok(declared(repo, t, site, node, key, templated, false)?.and_then(|(v, at)| match v {
-        Found::Text(v) => Some((v, at)),
-        Found::Entries(_) => None,
+/// How many entries the list `key` holds for the machine, and where it is
+/// declared, read as [`resolves`] reads a value: `None` when it is not declared
+/// or is not a list.
+pub(crate) fn list_entries(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<(usize, String)>> {
+    Ok(declared(repo, t, site, node, key, false, Shape::List)?.and_then(|(v, at)| match v {
+        Found::Entries(n) => Some((n, at)),
+        Found::Text(_) | Found::Keys(_) => None,
     }))
 }
 
-/// [`declared_var`], where `list` also takes a YAML list in host_vars or
+/// [`declared_family`]'s reading for any variable. `templated` keeps a
+/// templated value (as set); otherwise it is not a value to check.
+fn declared_var(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, templated: bool) -> Result<Option<(String, String)>> {
+    Ok(declared(repo, t, site, node, key, templated, Shape::Text)?.and_then(|(v, at)| match v {
+        Found::Text(v) => Some((v, at)),
+        Found::Entries(_) | Found::Keys(_) => None,
+    }))
+}
+
+/// [`declared_var`], where [`Shape::List`] also takes a YAML list in host_vars or
 /// group_vars, as its number of entries. An inventory line or a
 /// `[group:vars]` section is read as text.
-fn declared(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, templated: bool, list: bool) -> Result<Option<(Found, String)>> {
+/// [`Shape::Scalar`] also takes a YAML boolean or number in host_vars or
+/// group_vars, as its text (`true`, `8081`), the way Ansible reads it.
+fn declared(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, templated: bool, shape: Shape) -> Result<Option<(Found, String)>> {
     let ansible = repo.join("ops/ansible");
     let found = |hit: Option<(Found, String)>| hit.filter(|(v, _)| templated || !matches!(v, Found::Text(v) if v.contains("{{")));
-    if let Some(hit) = in_vars(&ansible, "host_vars", node, key, list)? {
+    if let Some(hit) = in_vars(&ansible, "host_vars", node, key, shape)? {
         return Ok(found(Some(hit)));
     }
     let inventories: Vec<String> = std::iter::once("inventory/mgmt-hosts-mesh.ini".to_string()).chain(t.inventory(site)).chain(["inventory/mgmt-hosts.ini".to_string()]).collect();
@@ -1121,7 +1222,7 @@ fn declared(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, temp
     }
     let group = t.group(site);
     for g in [group.as_str(), "all"] {
-        if let Some(hit) = in_vars(&ansible, "group_vars", g, key, list)? {
+        if let Some(hit) = in_vars(&ansible, "group_vars", g, key, shape)? {
             return Ok(found(Some(hit)));
         }
     }
@@ -1159,9 +1260,21 @@ fn in_ini_vars(text: &str, group: &str, key: &str) -> Option<String> {
     value
 }
 
+/// What a var reader takes from host_vars or group_vars besides a string.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    /// A string only.
+    Text,
+    /// A string, or a list or mapping, as its number of entries.
+    List,
+    /// A string, or a boolean or number, as its text.
+    Scalar,
+}
+
 /// `key` in `<kind>/<name>.yml|.yaml` or the files of `<kind>/<name>/`,
 /// read in Ansible's order: the last that sets it wins.
-fn in_vars(ansible: &Path, kind: &str, name: &str, key: &str, list: bool) -> Result<Option<(Found, String)>> {
+fn in_vars(ansible: &Path, kind: &str, name: &str, key: &str, shape: Shape) -> Result<Option<(Found, String)>> {
+    let (list, scalars) = (shape == Shape::List, shape == Shape::Scalar);
     let mut paths: Vec<std::path::PathBuf> = ["yml", "yaml"].iter().map(|x| ansible.join(kind).join(format!("{name}.{x}"))).collect();
     let mut inside: Vec<std::path::PathBuf> = std::fs::read_dir(ansible.join(kind).join(name)).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml")).collect()).unwrap_or_default();
     inside.sort();
@@ -1177,7 +1290,10 @@ fn in_vars(ansible: &Path, kind: &str, name: &str, key: &str, list: bool) -> Res
         let doc: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| unreadable(format!("it is not readable YAML: {e}")))?;
         match doc.get(key) {
             Some(serde_yaml::Value::String(v)) => hit = Some((Found::Text(v.clone()), at)),
+            Some(serde_yaml::Value::Bool(b)) if scalars => hit = Some((Found::Text(b.to_string()), at)),
+            Some(serde_yaml::Value::Number(n)) if scalars => hit = Some((Found::Text(n.to_string()), at)),
             Some(serde_yaml::Value::Sequence(entries)) if list => hit = Some((Found::Entries(entries.len()), at)),
+            Some(serde_yaml::Value::Mapping(keys)) if list => hit = Some((Found::Keys(keys.len()), at)),
             Some(_) if key == FAMILY_KEY => return Err(unreadable(format!("{FAMILY_KEY} is one word, the name of a platform family"))),
             Some(_) if list => return Err(unreadable(format!("{key} is a list"))),
             Some(_) => return Err(unreadable(format!("{key} is a string"))),
@@ -1258,7 +1374,7 @@ pub fn source_check(repo: &Path, type_name: &str, play: &str, planned: Option<&s
         }
         Err(e) => {
             let code = e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone()).unwrap_or_default();
-            eprintln!("goatbuilder: {code} {e:#}");
+            crate::progress::human(&format!("goatbuilder: {code} {e:#}"));
             1
         }
     }
@@ -1304,7 +1420,7 @@ mod tests {
 
     #[test]
     fn the_shipped_types_load_with_and_without_a_checkout_that_has_them() {
-        let want = ["breakglass", "core", "federation-boundary", "first-bite", "goat-processors", "network-jump", "network-tap", "obs", "octo-pod", "phone", "simple-boundary"];
+        let want = ["billie", "breakglass", "core", "federation-boundary", "first-bite", "goat-processors", "network-jump", "network-tap", "obs", "octo-pod", "phone", "simple-boundary", "vendor-gateway"];
         assert_eq!(load(&repo()).unwrap().names(), want);
         let empty = tempfile::tempdir().unwrap();
         let t = load(empty.path()).unwrap();

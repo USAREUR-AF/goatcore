@@ -533,6 +533,29 @@ pub fn inventory_hosts(repo: &Path, group: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Whether `host` is a host of the peering inventory
+/// ([`peering_inventory_text`]), in any group or in none, as Ansible's
+/// `hostvars` holds it for the plays of a peering.
+pub fn inventory_has_host(repo: &Path, host: &str) -> bool {
+    // Lines before any section are hosts of no group.
+    let mut hosts = true;
+    for raw in peering_inventory_text(repo).lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            hosts = !rest.split(']').next().unwrap_or_default().contains(':');
+            continue;
+        }
+        let body = line.split(" #").next().unwrap_or(line);
+        if hosts && body.split_whitespace().next() == Some(host) {
+            return true;
+        }
+    }
+    false
+}
+
 /// A plain value from host_vars/<host>.yml, then host_vars/<host>/*.yml in
 /// name order (the last that sets it wins).
 fn host_var(repo: &Path, host: &str, key: &str) -> Option<String> {
@@ -1292,6 +1315,14 @@ fn inputs_part(
         (source_version(repo), goat_version())
     };
     let (certificates, mut rows) = certificates(&Path::new(&work).join("pki"));
+    for detail in hostfw::spire_server_at_joining_site(&fw, &core_group) {
+        rows.push(Readiness {
+            check: "spire-server-host".into(),
+            outcome: "BLOCKED".into(),
+            code: Some("GB-493".into()),
+            detail,
+        });
+    }
     for h in host_firewall.iter().filter(|h| h.outcome == "BLOCKED") {
         rows.push(Readiness {
             check: "host-firewall".into(),
@@ -2730,6 +2761,71 @@ mod tests {
         );
     }
 
+    /// A peering's SPIRE server host whose own values put it at a joining site
+    /// blocks the plan with GB-493, naming the host and the setting.
+    #[test]
+    fn a_spire_server_host_at_a_joining_site_blocks_the_plan() {
+        let r = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(r.path().join("ops/ansible/inventory")).unwrap();
+        std::fs::write(
+            r.path().join("ops/ansible/inventory/peering-edges.ini"),
+            "[peering_edges:children]\nvelmara_edge\n[velmara_edge]\nedge-a ansible_host=192.0.2.10\n\
+             [velmara_core]\ncore-b ansible_host=192.0.2.20\n",
+        )
+        .unwrap();
+        let gv = r.path().join("ops/ansible/group_vars/velmara_edge");
+        std::fs::create_dir_all(&gv).unwrap();
+        std::fs::write(
+            gv.join("spire.yml"),
+            "peering_spire_enabled: true\npeering_spire_server_host: core-b\n",
+        )
+        .unwrap();
+        let w = tempfile::tempdir().unwrap();
+        let ws = w.path().display().to_string();
+        let (_, rows) = inputs_part(r.path(), &opts(&ws), &peering(), &cfg_of(peering())).unwrap();
+        // Only codes and outcomes are printed: the rows also carry the
+        // certificates' readiness.
+        let codes = |rows: &[Readiness]| -> Vec<(Option<String>, String)> {
+            rows.iter()
+                .map(|x| (x.code.clone(), x.outcome.clone()))
+                .collect()
+        };
+        assert!(
+            rows.iter().all(|x| x.code.as_deref() != Some("GB-493")),
+            "{:?}",
+            codes(&rows)
+        );
+        let hv = r.path().join("ops/ansible/host_vars");
+        std::fs::create_dir_all(&hv).unwrap();
+        std::fs::write(hv.join("core-b.yml"), "join_founder_site: zagros\n").unwrap();
+        let (_, rows) = inputs_part(r.path(), &opts(&ws), &peering(), &cfg_of(peering())).unwrap();
+        let row = rows
+            .iter()
+            .find(|x| x.code.as_deref() == Some("GB-493"))
+            .unwrap_or_else(|| panic!("no GB-493 row: {:?}", codes(&rows)));
+        assert_eq!(row.outcome, "BLOCKED");
+        assert!(
+            row.detail.contains("core-b") && row.detail.contains("join_founder_site"),
+            "the GB-493 row does not name core-b and join_founder_site"
+        );
+        // A server host not in this inventory blocks the plan too.
+        std::fs::write(
+            gv.join("spire.yml"),
+            "peering_spire_enabled: true\npeering_spire_server_host: core-z\n",
+        )
+        .unwrap();
+        let (_, rows) = inputs_part(r.path(), &opts(&ws), &peering(), &cfg_of(peering())).unwrap();
+        let row = rows
+            .iter()
+            .find(|x| x.code.as_deref() == Some("GB-493"))
+            .unwrap_or_else(|| panic!("no GB-493 row: {:?}", codes(&rows)));
+        assert_eq!(row.outcome, "BLOCKED");
+        assert!(
+            row.detail.contains("core-z") && row.detail.contains("is not in this inventory"),
+            "the GB-493 row does not say core-z is not in this inventory"
+        );
+    }
+
     /// `federate plan` (and `deploy`'s recheck, through the same function)
     /// sees what goatbuilder.yaml declares for the run exactly as the plain
     /// run exports it: the signing key, the CA and the directory, with
@@ -2764,6 +2860,47 @@ mod tests {
         for (k, _) in want {
             assert!(bare.iter().find(|i| i.name == k).and_then(|i| i.value.as_ref()).is_none(), "{k}");
         }
+    }
+
+    /// The CA-key opt-in reaches plan's phase 1 from the same place the run
+    /// exports it for phase 8: goat_federation_ca_key_from_age: true in the
+    /// edge group's vars gives FED_CA_KEY_FROM_AGE=1 to both, and an operator's
+    /// own FED_CA_KEY_FROM_AGE=1 is what both read.
+    #[test]
+    fn plan_and_phase_8_read_the_ca_key_opt_in_from_one_place() {
+        let r = tempfile::tempdir().unwrap();
+        let w = tempfile::tempdir().unwrap();
+        let ws = w.path().display().to_string();
+        let c = cfg_of(peering());
+        let opt_in = |env: &dyn Fn(&str) -> Option<String>| {
+            let plan = effective_inputs_with(r.path(), &c, &peering(), &ws, "velmara_edge", env);
+            let plain =
+                preflight::derive_inputs(r.path(), &c, &peering(), &ws, "velmara_edge", None);
+            let exported: Option<String> = preflight::unset_derived(&plain, env)
+                .into_iter()
+                .find(|(k, _)| *k == "FED_CA_KEY_FROM_AGE")
+                .map(|(_, v)| v)
+                .or_else(|| env("FED_CA_KEY_FROM_AGE"));
+            let planned = plan
+                .iter()
+                .find(|i| i.name == "FED_CA_KEY_FROM_AGE")
+                .and_then(|i| i.value.clone());
+            assert_eq!(planned, exported);
+            planned
+        };
+        let none = |_: &str| None;
+        let from_env = |k: &str| (k == "FED_CA_KEY_FROM_AGE").then(|| "1".to_string());
+        assert_eq!(opt_in(&none), None);
+        assert_eq!(opt_in(&from_env).as_deref(), Some("1"));
+        let gv = r.path().join("ops/ansible/group_vars/velmara_edge");
+        std::fs::create_dir_all(&gv).unwrap();
+        std::fs::write(
+            gv.join("zz-federation.yml"),
+            "goat_federation_ca_key_from_age: true\n",
+        )
+        .unwrap();
+        assert_eq!(opt_in(&none).as_deref(), Some("1"));
+        assert_eq!(opt_in(&from_env).as_deref(), Some("1"));
     }
 
     /// `federate` exports each derived input before its phases. A recheck in

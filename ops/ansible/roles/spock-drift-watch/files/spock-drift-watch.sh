@@ -21,6 +21,14 @@
 # spock_ace_lww_lost_rows. It is a count of the log as it stands, so an alert
 # fires on an increase; nothing is kept between runs.
 #
+# For every peer whose netbird database is watched it also reports that
+# peer's NetBird role report (rule X6, goat_netbird_role_report()): users a
+# write holds above a standing role cap, spock_netbird_role_held_above_cap,
+# and accounts without exactly one owner, spock_netbird_accounts_owner_count_wrong.
+# A transfer of ownership that crosses the new owner's demotion at another
+# site leaves an account with no owner, repaired only by a person
+# (goat-reinstate-netbird-role --set-owner).
+#
 # Inputs (from /etc/spock-drift-watch.env, or $SPOCK_DRIFT_ENV_FILE):
 #   SPOCK_DRIFT_SITE        — site label
 #   SPOCK_DRIFT_TEXTFILE    — path to the .prom output file
@@ -83,6 +91,14 @@ emit "# HELP spock_ceiling_refused_rows Platform-admin grants this peer's guard 
 emit "# TYPE spock_ceiling_refused_rows gauge"
 emit "# HELP spock_ceiling_refused_last_commit_seconds Unix epoch of the newest refused grant's commit at the site that sent it, 0 when none is known."
 emit "# TYPE spock_ceiling_refused_last_commit_seconds gauge"
+emit "# HELP spock_netbird_role_caps_installed 1 when this peer's netbird database has the role caps' report (goat_netbird_role_report), 0 when it does not."
+emit "# TYPE spock_netbird_role_caps_installed gauge"
+emit "# HELP spock_netbird_role_report_readable 1 when drift-watch's user can run this peer's goat_netbird_role_report(), 0 when it cannot and no count is made."
+emit "# TYPE spock_netbird_role_report_readable gauge"
+emit "# HELP spock_netbird_role_held_above_cap NetBird users this peer holds above a standing role cap."
+emit "# TYPE spock_netbird_role_held_above_cap gauge"
+emit "# HELP spock_netbird_accounts_owner_count_wrong NetBird accounts at this peer without exactly one owner."
+emit "# TYPE spock_netbird_accounts_owner_count_wrong gauge"
 emit "# HELP spock_ace_lww_lost_rows Rows of a watched table this peer's spock.resolutions shows last-write-wins replaced with different content (insert_exists, update_update). Alert on an increase."
 emit "# TYPE spock_ace_lww_lost_rows gauge"
 emit "# HELP spock_ace_lww_lost_readable 1 when drift-watch's user can read this peer's spock.resolutions (or the database has none), 0 when it cannot and no loss count is made."
@@ -108,15 +124,21 @@ peer_query() {
   # Identifier interpolation: table comes from config (operator-controlled,
   # not user input), so direct interpolation is safe; we still use
   # quote_ident-equivalent defensive double-quoting.
-  sql="SELECT COUNT(*)::text || '|' || COALESCE(md5(string_agg(md5(t::text), ',' ORDER BY t::text)), '') FROM \"${table//\"/\"\"}\" t${where:+ WHERE $where};"
+  sql="SELECT COUNT(*)::text || '|' || COALESCE(md5(string_agg(md5(t::text), ',' ORDER BY t::text)), '') FROM public.\"${table//\"/\"\"}\" t${where:+ WHERE $where};"
 
-  peer_sql "$peer_json" "$db" "$sql"
+  peer_sql "$peer_json" "$db" "$sql" catalog
 }
 
 # Helper: run one statement on one peer's database, with the peer's password
 # and a 3-attempt retry. Echoes the rows, or "ERR" on persistent failure.
+# With "catalog" as the fourth argument the session starts with search_path
+# pg_catalog, pg_temp, so names resolve only from pg_catalog: used for every
+# watched database, which is configuration and may be one a store's login owns;
+# the SQL names public.* and spock.* in full. Without it the database's own
+# path is used: only for the kratos and netbird reports below, whose functions
+# need it, in databases postgres owns.
 peer_sql() {
-  local peer_json="$1" db="$2" sql="$3"
+  local peer_json="$1" db="$2" sql="$3" path="${4:-}"
   local host port user password_env password
   host=$(jq -r '.host'        <<<"$peer_json")
   port=$(jq -r '.port'        <<<"$peer_json")
@@ -129,9 +151,16 @@ peer_sql() {
   fi
   local _attempt out
   for _attempt in 1 2 3; do
-    out=$(PGPASSWORD="$password" psql \
-            -h "$host" -p "$port" -U "$user" -d "$db" \
-            -X -A -t -q -c "$sql" 2>/dev/null) && {
+    if [[ "$path" == catalog ]]; then
+      out=$(PGPASSWORD="$password" PGOPTIONS='-c search_path=pg_catalog,pg_temp' psql \
+              -h "$host" -p "$port" -U "$user" -d "$db" \
+              -X -A -t -q -c "$sql" 2>/dev/null)
+    else
+      # psql-search-path: only kratos, netbird — the ceiling and role reports' functions use the database's own path
+      out=$(PGPASSWORD="$password" psql \
+              -h "$host" -p "$port" -U "$user" -d "$db" \
+              -X -A -t -q -c "$sql" 2>/dev/null)
+    fi && {
       printf '%s' "$out"
       return
     }
@@ -156,6 +185,17 @@ CEILING_ACCESS_SQL="SELECT CASE
 CEILING_STAMP_SQL="SELECT public.goat_ceiling_refused_stamp();"
 CEILING_SQL="SELECT count(*) || '|' || coalesce(extract(epoch FROM max(committed_at))::bigint, 0)
                FROM public.goat_ceiling_refused;"
+# The NetBird role caps' report (rule X6), in one peer's netbird database:
+# "<users held above a cap>|<accounts without exactly one owner>".
+NBROLE_DB=netbird
+NBROLE_ACCESS_SQL="SELECT CASE
+  WHEN to_regprocedure('public.goat_netbird_role_report()') IS NULL THEN 'absent'
+  WHEN NOT has_function_privilege('public.goat_netbird_role_report()', 'EXECUTE')
+    OR NOT has_table_privilege('public.users', 'SELECT')
+    OR NOT has_table_privilege('public.goat_revocations', 'SELECT') THEN 'denied'
+  ELSE 'readable' END;"
+NBROLE_SQL="SELECT count(*) FILTER (WHERE user_id IS NOT NULL) || '|' || count(*) FILTER (WHERE user_id IS NULL)
+              FROM public.goat_netbird_role_report();"
 # Rows last-write-wins replaced with different content, per table, from one
 # peer's spock.resolutions in one database: "<table>|<count>" lines. A
 # resolution whose two versions are equal (both sites wrote the same row) is
@@ -266,14 +306,47 @@ if jq -e --arg db "$CEILING_DB" 'any(.[]; .db == $db)' <<<"$SPOCK_DRIFT_TABLES" 
     emit "spock_ceiling_refused_last_commit_seconds{${labels}} ${out##*|}"
   done
 fi
+# Per peer: the NetBird role report, when its netbird database is watched.
+if jq -e --arg db "$NBROLE_DB" 'any(.[]; .db == $db)' <<<"$SPOCK_DRIFT_TABLES" >/dev/null; then
+  for peer_json in "${PEERS_LIST[@]}"; do
+    peer_name=$(jq -r '.name' <<<"$peer_json")
+    labels="site=\"${SPOCK_DRIFT_SITE}\",peer=\"${peer_name}\",db=\"${NBROLE_DB}\""
+    access=$(peer_sql "$peer_json" "$NBROLE_DB" "$NBROLE_ACCESS_SQL")
+    if [[ "$access" == "ERR" ]]; then
+      emit "spock_netbird_role_report_readable{${labels}} 0"
+      fail=$((fail + 1))
+      continue
+    fi
+    if [[ "$access" == "absent" ]]; then
+      emit "spock_netbird_role_caps_installed{${labels}} 0"
+      continue
+    fi
+    emit "spock_netbird_role_caps_installed{${labels}} 1"
+    if [[ "$access" == "denied" ]]; then
+      echo "spock-drift-watch: ${peer_name}/${NBROLE_DB}: this user cannot run goat_netbird_role_report(); no count" >&2
+      emit "spock_netbird_role_report_readable{${labels}} 0"
+      continue
+    fi
+    out=$(peer_sql "$peer_json" "$NBROLE_DB" "$NBROLE_SQL")
+    if [[ "$out" == "ERR" ]]; then
+      # The access check passed but the report failed: no count, so say so.
+      emit "spock_netbird_role_report_readable{${labels}} 0"
+      fail=$((fail + 1))
+      continue
+    fi
+    emit "spock_netbird_role_report_readable{${labels}} 1"
+    emit "spock_netbird_role_held_above_cap{${labels}} ${out%%|*}"
+    emit "spock_netbird_accounts_owner_count_wrong{${labels}} ${out##*|}"
+  done
+fi
 # Per peer: what last-write-wins replaced on apply, for every watched table.
 mapfile -t LOST_DBS < <(jq -r '[.[].db] | unique | .[]' <<<"$SPOCK_DRIFT_TABLES")
 for peer_json in "${PEERS_LIST[@]}"; do
   peer_name=$(jq -r '.name' <<<"$peer_json")
   for db in "${LOST_DBS[@]}"; do
-    access=$(peer_sql "$peer_json" "$db" "$RESOLUTIONS_ACCESS_SQL")
+    access=$(peer_sql "$peer_json" "$db" "$RESOLUTIONS_ACCESS_SQL" catalog)
     lost=""
-    [[ "$access" == "readable" ]] && lost=$(peer_sql "$peer_json" "$db" "$LOST_SQL")
+    [[ "$access" == "readable" ]] && lost=$(peer_sql "$peer_json" "$db" "$LOST_SQL" catalog)
     if [[ "$access" == "ERR" || "$lost" == "ERR" ]]; then
       fail=$((fail + 1))
       continue

@@ -62,9 +62,27 @@
   # ory_spock_kratos_container / ory_spock_hydra_container group_vars.
   ansible.builtin.shell:
     cmd: |
-      set -e
-      docker inspect --format '{{ "{{" }}.State.Health.Status{{ "}}" }}' {{ ory_spock_kratos_container | default('kratos-a') }} 2>/dev/null | grep -q healthy
-      docker inspect --format '{{ "{{" }}.State.Health.Status{{ "}}" }}' {{ ory_spock_hydra_container | default('hydra-a') }} 2>/dev/null | grep -q healthy
+      failed=0
+      inspect_format='{{ "{{" }}.State.Status{{ "}}" }} {{ "{{" }}if .State.Health{{ "}}" }}{{ "{{" }}.State.Health.Status{{ "}}" }}{{ "{{" }}else{{ "}}" }}none{{ "{{" }}end{{ "}}" }}'
+      for container in \
+        {{ ory_spock_kratos_container | default('kratos-a') | quote }} \
+        {{ ory_spock_hydra_container | default('hydra-a') | quote }}
+      do
+        if state=$(docker inspect --format "$inspect_format" "$container" 2>&1); then
+          inspect_rc=0
+        else
+          inspect_rc=$?
+        fi
+
+        if [ "$inspect_rc" -ne 0 ]; then
+          printf '%s: inspection error (rc=%s): %s\n' "$container" "$inspect_rc" "$state" >&2
+          failed=1
+        elif [ "$state" != "running healthy" ]; then
+          printf '%s: %s\n' "$container" "$state" >&2
+          failed=1
+        fi
+      done
+      exit "$failed"
   register: ory_spock_container_health
   retries: "{{ (ory_spock_preflight_wait_seconds / 5) | int }}"
   delay: 5
@@ -74,6 +92,18 @@
 # ----------------------------------------------------------------------
 # Per-database substrate: extension + node + repset + tables
 # ----------------------------------------------------------------------
+
+# The guard, the ceiling and the replication set run their own functions, whose
+# names resolve through the database's own path, so each database here must be
+# one postgres owns.
+- name: "ory-narrow-repset | each database is owned by postgres"
+  ansible.builtin.command:
+    argv: [docker, exec, -u, postgres, "{{ ory_spock_postgres_container }}", psql, -X, -U, postgres, -d, postgres, -tAc,
+           "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '{{ item }}'"]
+  loop: "{{ ory_spock_databases }}"
+  register: ory_spock_db_owner
+  changed_when: false
+  failed_when: ory_spock_db_owner.rc != 0 or (ory_spock_db_owner.stdout | trim) != 'postgres'
 
 - name: "ory-narrow-repset | install + populate per database"
   ansible.builtin.include_tasks: per_db.yml
@@ -149,3 +179,14 @@
     - ory_spock_peer_sites | length > 0
     - ory_spock_wire_subscriptions | bool
     - ory_spock_reconcile_history | bool
+
+# After every peer's guard is installed and wired: a staged kind goes live
+# here only once each peer accepts it (revocation-kinds.yml).
+- name: "ory-narrow-repset | reconcile staged revocation kinds per database"
+  ansible.builtin.include_tasks: revocation-kinds.yml
+  loop: "{{ ory_spock_databases }}"
+  loop_control:
+    loop_var: ory_spock_db
+  when:
+    - ory_spock_revocation_guard | bool
+    - ory_spock_db in ory_spock_revocation_guard_sql

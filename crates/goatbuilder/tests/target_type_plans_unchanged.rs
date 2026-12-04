@@ -68,6 +68,15 @@ fn zagros() -> tempfile::TempDir {
     gv("zagros", &format!("goatnet_founder: true\nintra_site_pair: true\nhas_obs_host: true\nhas_breakglass_node: true\nhas_network_jump_node: true\n{zone}"));
     gv("zagros_b", &format!("goatnet_founder: false\njoin_founder_site: zagros\nobs_colocated_site_zones:\n  zagros-b: zagros.example.org\nhas_breakglass_node: true\n{zone}"));
     gv("zagros_c", &format!("goatnet_founder: false\njoin_founder_site: zagros\nhas_obs_host: true\nsignal_federation_absent_reason: one relay\ndashboard_cert_delivery_mode: acme\n{zone}"));
+    // Each joining site's key service is a standby it declares (GB-487).
+    for g in ["zagros_b", "zagros_c"] {
+        write(d.join(format!("ops/ansible/group_vars/{g}_hosts/grant_keyd.yml")), "grant_keyd_standby: true\n");
+    }
+    // Each site declares the LAN address its SPIRE server's attestation port is
+    // published on, which a network-jump machine's agent reaches (GB-490).
+    for g in ["zagros", "zagros_b", "zagros_c"] {
+        write(d.join(format!("ops/ansible/group_vars/{g}_hosts/spire.yml")), "spire_server_bind_address: 192.0.2.20\n");
+    }
     gv("zagros_d", &format!("goatnet_founder: true\nbreakglass_absent_reason: no second bearer\n{zone}"));
     // The obs type's input, which join-node refuses a machine without (GB-414).
     let scrape = "obs_scrape_targets:\n  - {name: core-a-node, addr: \"192.0.2.10:9100\", job: node_exporter}\n";
@@ -80,6 +89,10 @@ fn zagros() -> tempfile::TempDir {
             id.to_uppercase().replace('-', "_")
         );
         write(d.join(format!("ops/ansible/group_vars/{site}_obs_hosts/vars.yml")), &format!("{scrape}{facts}"));
+    }
+    // simple-boundary's input, which join-node refuses a machine without (GB-414).
+    for site in ["zagros", "zagros_b", "zagros_c"] {
+        write(d.join(format!("ops/ansible/group_vars/{site}_simple_boundary_hosts/vars.yml")), "simple_bn:\n  node: sb-1\n  feeds: [radar-a]\n");
     }
     // network-jump's input, which join-node refuses a machine without (GB-414).
     for site in ["zagros", "zagros_b", "zagros_c"] {
@@ -94,7 +107,7 @@ fn zagros() -> tempfile::TempDir {
     write(d.join("ops/dns/zagros/mesh-hosts"), "# zagros mesh DNS\n100.127.0.1 isitup.zagros.zagros.example.org\n");
     write(
         d.join("ops/ansible/inventory/mgmt-hosts.ini"),
-        "[zagros_hosts]\nmgmt-zagros-01-a\n[zagros_obs_hosts]\nmgmt-zagros-01-obs\n[zagros_breakglass_hosts]\nzagros-bg-1\n[zagros_network_jump_hosts]\nzagros-nj-1\n",
+        "[zagros_hosts]\nmgmt-zagros-01-a\n[zagros_b_hosts]\nmgmt-zagros-b-01-a\n[zagros_c_hosts]\nmgmt-zagros-c-01-a\n[zagros_obs_hosts]\nmgmt-zagros-01-obs\n[zagros_breakglass_hosts]\nzagros-bg-1\n[zagros_network_jump_hosts]\nzagros-nj-1\n",
     );
     write(d.join("ops/ansible/inventory/mgmt-hosts-mesh.ini"), "[zagros_hosts]\nmgmt-zagros-01-a ansible_host=100.127.0.1\n");
     // One rescue class keeps an inventory of its own, the other does not.
@@ -135,7 +148,7 @@ fn run(dir: &Path, args: &[&str]) -> serde_json::Value {
         .env("GOAT_MESH_PROBE", "0")
         .output()
         .expect("run goatbuilder");
-    let clean = |b: &[u8]| String::from_utf8_lossy(b).replace(home.to_str().unwrap(), "<home>").replace(dir.to_str().unwrap(), "<repo>");
+    let clean = |b: &[u8]| String::from_utf8_lossy(b).replace(home.to_str().unwrap(), "<home>").replace(dir.to_str().unwrap(), "<repo>").replace(concat!("goatbuilder/v", env!("CARGO_PKG_VERSION")), "goatbuilder/v<version>");
     let out = clean(&o.stdout);
     if !o.status.success() {
         let text = format!("{out}{}", clean(&o.stderr));

@@ -65,7 +65,7 @@ export CLOUDFLARE_API_TOKEN=""  # SECRET
 # docs/operations/rapid-bringup-drill-runbook.md, ops/bootstrap/publish-containers.sh …
 export CLOUDFLARE_API_TOKEN_PROD=""  # SECRET
 
-# ops/scripts/test_standup_required_inputs.py
+# ops/scripts/test_join_readiness.py, ops/scripts/test_standup_required_inputs.py
 export CLOUDFLARE_API_TOKEN_X=""  # SECRET
 
 # ops/ansible/templates/traefik-acme/docker-compose.acme.yml.j2, ops/compose/relay-health-standalone/docker-compose.public.yml
@@ -134,7 +134,7 @@ export FED_CA_KEY_AGE=""  # SECRET
 # ops/federation/standup/mint-peering-leaves.sh
 export FED_CA_KEY_FROM_AGE=""  # SECRET
 
-# ops/federation/standup/mint-peering-leaves.sh
+# ops/federation/standup/mint-peering-leaves.sh, ops/federation/standup/probe-identities.sh
 export FED_CA_KEY_TMP=""  # SECRET
 
 # ops/federation/standup/mint-peering-leaves.sh
@@ -161,7 +161,7 @@ export FORGEJO_PUBSUB_TOKEN=""  # SECRET
 # docs/design/ghcr-private-pull.md, ops/ansible/roles/docker-engine/tasks/main.yml …
 export GHCR_READ_TOKEN=""  # SECRET
 
-# ops/scripts/ansible-preflight.sh
+# ops/ci/ansible-collections.sh, ops/ci/peering-fixtures.sh …
 export GHCR_TOKEN=""  # SECRET
 
 # ops/ansible/roles/goat-docs/defaults/main.yml, ops/ansible/roles/goat-get/defaults/main.yml …
@@ -212,7 +212,7 @@ export GOAT_SECRETS_SESSION=""  # SECRET
 # ops/scripts/newsite-secret-store.py
 export GOAT_SECRET_INIT=""  # SECRET
 
-# ops/ansible/roles/goat-zenoh-portal/tasks/main.yml, ops/ansible/site-oidc-clients.yml …
+# ops/ansible/grafana-oidc-client-at-hub.yml, ops/ansible/roles/goat-zenoh-portal/tasks/main.yml …
 export GOAT_SECRET_REF_PREFIX=""  # SECRET
 
 # ops/scripts/with-secrets
@@ -347,7 +347,7 @@ export PAGERDUTY_INTEGRATION_KEY=""  # SECRET
 # ops/ansible/roles/deadman-watch/defaults/main.yml
 export PAGERDUTY_INTEGRATION_KEY_EU=""  # SECRET
 
-# ops/ansible/group_vars/all.yml, ops/scripts/node-seed.py
+# crates/goatbuilder/src/joinnode.rs, ops/ansible/group_vars/all.yml …
 export PLATFORM_ADMIN_SSH_PUBKEYS=""  # SECRET
 
 # ops/scripts/create-decode-health-identity.sh, ops/scripts/create-provenance-guard-identity.sh
@@ -437,6 +437,9 @@ export SPIRE_DB_PASSWORD=""  # SECRET
 # ops/compose/mgmt-host/docker-compose.spire-agent.yml, ops/compose/mgmt-host/docker-compose.spire.yml
 export SPIRE_JOIN_TOKEN=""  # SECRET
 
+# ops/rpi-base-image/01-flash.sh
+export SUDO_ASKPASS=""  # SECRET
+
 # ops/scripts/test_offboard_driver.py
 export SYNTHETIC_TOKEN=""  # SECRET
 
@@ -469,6 +472,12 @@ export X_PASS=""  # SECRET
 
 # crates/goatbuilder/src/joinnode.rs
 export ZAGROS_B_AUDIT_SUBSCRIBER_S3_ACCESS_KEY=""  # SECRET
+
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_CORE_A_LUKS_PASS=""  # SECRET
+
+# crates/goatbuilder/src/joinnode.rs
+export ZAGROS_B_KRATOS_ADMIN_TOKEN=""  # SECRET
 
 # crates/goatbuilder/src/joinnode.rs
 export ZAGROS_B_MINIO_ROOT_PASSWORD=""  # SECRET
@@ -549,6 +558,9 @@ export AMTOOL=""
 # ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export ANSIBLE_COLLECTIONS_PATH=""
 
+# ops/ci/ansible-collections.sh
+export ANSIBLE_COLLECTIONS_PULL_WAIT=""
+
 # ops/ci/check-playbooks-parse.sh
 export ANSIBLE_DIR=""
 
@@ -623,6 +635,9 @@ export BLACKBOX_EXPORTER_MEMORY_RESERVATION=""
 
 # ops/compose/goat-obs/docker-compose.yml
 export BLACKBOX_EXTRA_PROBE_HOST=""
+
+# ops/rpi-base-image/01-flash.sh
+export BOOT_VOLUMES=""
 
 # ops/scripts/gated-service-preflight.sh
 export BRANCHES=""
@@ -1119,7 +1134,7 @@ export FED_AGE_IDENTITY=""
 # ops/federation/standup/mint-peering-leaves.sh, ops/scripts/peering-standup.sh
 export FED_CA_CERT=""
 
-# ops/federation/standup/mint-peering-leaves.sh
+# ops/federation/standup/mint-peering-leaves.sh, ops/federation/standup/probe-identities.sh
 export FED_CORE_CN=""
 
 # ops/federation/standup/acceptance_surfaces.py, ops/federation/standup/preflight.py
@@ -1137,10 +1152,10 @@ export FED_DECLARATION=""
 # ops/scripts/peering-standup.sh
 export FED_DIRECTORY_URL=""
 
-# ops/federation/standup/acceptance_surfaces.py
+# ops/federation/standup/acceptance_surfaces.py, ops/federation/standup/edge-trace.sh
 export FED_EDGE_GROUP=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/edge-trace.sh
 export FED_EDGE_LOG_OURS=""
 
 # ops/federation/standup/acceptance.sh
@@ -1245,11 +1260,26 @@ export FED_PL_TEMPLATE=""
 # ops/federation/standup/probe-launcher.sh
 export FED_PL_WAIT_STEP=""
 
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_AGREEMENT=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_AS=""
+
+# ops/federation/standup/probe_leaf_material.py
+export FED_PROBE_CORE_CONFIG=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_FAR_CA=""
+
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_FORGED_REST=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_FORGED_ZID=""
+
+# ops/federation/standup/probe_leaf_material.py
+export FED_PROBE_GROUP_VARS=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_IMPERSONATE_REST=""
@@ -1257,11 +1287,29 @@ export FED_PROBE_IMPERSONATE_REST=""
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_IMPERSONATE_ZID=""
 
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_ISSUED_RECORD=""
+
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_LAUNCHER=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_LAUNCHER_OURS=""
+
+# ops/federation/standup/mint-peering-leaves.sh
+export FED_PROBE_OUR_NAMES=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_PARTNER_CORE_CN=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_PKI=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_PL=""
+
+# ops/federation/standup/probe-identities.sh
+export FED_PROBE_SHM=""
 
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_THEIRS_REST=""
@@ -1269,8 +1317,11 @@ export FED_PROBE_THEIRS_REST=""
 # ops/federation/standup/acceptance.sh
 export FED_PROBE_THEIRS_ZID=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/mint-peering-leaves.sh
 export FED_PROBE_TTL=""
+
+# ops/federation/standup/probe_leaf_material.py
+export FED_PROBE_US=""
 
 # ops/federation-e2e/live-host.sh
 export FED_REPUBLISHER_IMAGE=""
@@ -1293,7 +1344,7 @@ export FED_SPIRE_OURS=""
 # ops/federation/standup/acceptance.sh
 export FED_SPIRE_THEIRS=""
 
-# ops/federation/standup/acceptance.sh
+# ops/federation/standup/acceptance.sh, ops/federation/standup/edge-trace.sh
 export FED_SSH_KNOWN_HOSTS=""
 
 # ops/federation/standup/acceptance_sig_double.py
@@ -1381,10 +1432,28 @@ export FOUNDER_BG_MB=""
 export FOUNDER_BOX_MB=""
 
 # ops/e2e/vm/founder.sh
+export FOUNDER_BOX_WIRE=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_BT_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_FB_MB=""
+
+# ops/e2e/vm/founder.sh
 export FOUNDER_HOOK=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_LAPTOP_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_NET=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_NJ_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_NODE_LINK_PORT=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_NODE_MB=""
@@ -1393,13 +1462,37 @@ export FOUNDER_NODE_MB=""
 export FOUNDER_OBS_MB=""
 
 # ops/e2e/vm/founder.sh
+export FOUNDER_SB_MB=""
+
+# ops/e2e/vm/founder.sh
 export FOUNDER_SEGMENT_PORT=""
+
+# ops/e2e/vm/two-goatnets.sh
+export FOUNDER_SH=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_SSH_PORT=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_STEP_TIMEOUT=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TAP_FAREND=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TAP_MODE=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TAP_PORTS=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TAP_WATCHDOG_MODULE=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TP_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_VG_MB=""
 
 # ops/ci/ansible-galaxy-install.sh
 export GALAXY_ATTEMPTS=""
@@ -1422,8 +1515,11 @@ export GHCR_ORG=""
 # ops/scripts/external-service-finish.py, ops/scripts/repo-slug.sh
 export GH_REPO=""
 
-# .github/actions/apt-failover/action.yml
+# .github/actions/apt-failover/action.yml, ops/ci/ansible-collections.sh …
 export GITHUB_ACTOR=""
+
+# ops/ci/island-g3-record.py
+export GITHUB_API_URL=""
 
 # ops/ci/check-mermaid-renders.sh, ops/ci/check-no-agent-references.sh …
 export GITHUB_BASE_REF=""
@@ -1635,7 +1731,7 @@ export GOAT_RC_ROLE_CHECK=""
 # ops/goatbuilder/endstate/endstate.py, ops/scripts/ansible-preflight.sh
 export GOAT_REFERENCES_ONLY=""
 
-# ops/scripts/with-secrets
+# ops/scripts/join-site-secrets.py, ops/scripts/newsite-secret-store.py …
 export GOAT_REFS_DIR=""
 
 # ops/scripts/goat-image-import.sh
@@ -1710,6 +1806,9 @@ export GOAT_SOURCE_REPO=""
 # ops/e2e/suites/goat/stack.sh
 export GOAT_STACK_PG=""
 
+# ops/scripts/goat-standup.sh
+export GOAT_STANDUP_NO_DRAWING=""
+
 # ops/scripts/standup-phase-run
 export GOAT_STANDUP_PHASE_LOADED=""
 
@@ -1766,6 +1865,9 @@ export GRAFANA_MEMORY=""
 
 # ops/compose/goat-obs/docker-compose.yml
 export GRAFANA_MEMORY_RESERVATION=""
+
+# ops/compose/goat-obs/docker-compose.yml
+export GRAFANA_OIDC_CLIENT_ID=""
 
 # ops/compose/goat-obs/docker-compose.yml
 export GRAFANA_SERVER_DOMAIN=""
@@ -2520,6 +2622,9 @@ export PAYLOAD_BYTES=""
 # ops/ansible/roles/luks-unlock/files/tpm2-enroll-helper.sh
 export PCRS=""
 
+# ops/ci/peering-fixtures.sh
+export PEERING_FIXTURES_PULL_WAIT=""
+
 # ops/relay/metrics-publish.sh
 export PEERS_WINDOW_MIN=""
 
@@ -2552,6 +2657,9 @@ export PG_USER=""
 
 # ops/vm-image/zero-saas/laptop-phase11.sh
 export PHASE10_AVENUE=""
+
+# ops/e2e/vm/laptop-overlay.sh
+export PHASES=""
 
 # ops/scripts/phone-node-integrity.sh
 export PHONE_NODE_GATE_MIB=""
@@ -2649,7 +2757,7 @@ export PROVENANCE_ENFORCE=""
 # ops/ci/check-node-class-membership.sh
 export PROVENANCE_RECONCILE_ALLOWLIST=""
 
-# .github/commit-identity/check.py
+# .github/commit-identity/check.py, .github/workflows/leak-gate.yml
 export PR_NUMBER=""
 
 # ops/scripts/pr-readiness.sh
@@ -2663,6 +2771,9 @@ export PR_READINESS_MAX_LINES=""
 
 # ops/scripts/offboard_driver.py
 export PUBLIC_DOOR_KANIDM_URL=""
+
+# ops/ci/test_peering_fixtures.py
+export PULL_FAILS=""
 
 # ops/loadtest/benchmark-ceiling.sh
 export PUTHIST=""
@@ -3069,6 +3180,15 @@ export STATE_DIR=""
 # ops/ansible/roles/goat-zenoh/files/delete-vendor.sh
 export STORAGE_PARENT=""
 
+# ops/federation/standup/test_edge_trace_half.py
+export STUB_SSH_RC=""
+
+# ops/federation/standup/test_probe_identities.py
+export STUB_START_RC=""
+
+# ops/federation/standup/test_probe_identities.py
+export STUB_START_SLEEP=""
+
 # ops/relay/update-stun-config.sh
 export STUN_IPS=""
 
@@ -3096,6 +3216,18 @@ export TANG_THP=""
 # ops/rpi-base-image/04-bind-tang.sh
 export TANG_URL=""
 
+# ops/e2e/vm/tap-count.py
+export TAP_COUNT_ROOT=""
+
+# ops/e2e/bench/tap-run.sh
+export TAP_RUN_ID=""
+
+# ops/e2e/bench/tap-run.sh
+export TAP_RUN_MARGIN=""
+
+# ops/e2e/bench/tap-run.sh
+export TAP_RUN_SSH=""
+
 # ops/mgmt-host-bootstrap/Dockerfile, ops/postgres/spock/Dockerfile
 export TARGETARCH=""
 
@@ -3110,6 +3242,21 @@ export TARGET_IMAGE=""
 
 # ops/scripts/fresh-peer-probe.sh
 export TBD_SENTINELS=""
+
+# ops/federation-e2e/lib/edgekill.sh
+export TD_HANDOFF=""
+
+# ops/federation-e2e/units/twodrivers.sh
+export TD_KILL_MARK=""
+
+# ops/federation-e2e/units/twodrivers.sh
+export TD_KILL_PHASE=""
+
+# ops/federation-e2e/lib/edgekill.sh
+export TD_KILL_PIDFILE=""
+
+# ops/federation-e2e/lib/edgekill.sh
+export TD_KILL_WAIT=""
 
 # ops/ci/check-test-coverage-wired.py
 export TEST_COVERAGE_ALLOWLIST=""
@@ -3242,6 +3389,9 @@ export VM_PORT=""
 
 # ops/e2e/vm/vm.sh
 export VM_PREPARED=""
+
+# ops/e2e/vm/vm.sh
+export VM_TAP_FAREND=""
 
 # ops/e2e/vm/vm.sh
 export VM_TAP_MODEL=""

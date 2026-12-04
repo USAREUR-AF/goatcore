@@ -149,7 +149,10 @@ pub enum AdminCmd {
     /// puts a key in an operator's hands. Bring people on with
     /// `goat admin invite --env <goatnet>` and the three-stage candidate flow,
     /// then reconcile the roster with ops/scripts/sync-onboarded-manifests.py.
-    /// The refusal names the override if you genuinely need it.
+    /// The refusal names the override if you genuinely need it. Under that
+    /// override, a person whose identity already exists and records an owner
+    /// site gets no recovery link from this command, at the owner site too:
+    /// mint it from the owner site's id console (ADR 1286).
     ///
     /// Two implementations underneath, both fenced for enroll and both live for
     /// revoke: a native fast path (portal + NetBird API + Ory over SSH, seconds)
@@ -5684,7 +5687,9 @@ async fn provision_netbird_native(
             cfg.token_env_var
         );
     }
-    let nbc = panoscope_core::netbird::NetbirdClient::new(cfg.mgmt_url.to_string(), token);
+    let nbc = profile
+        .netbird_client_for(env, cfg.mgmt_url.to_string(), token)
+        .map_err(|e| anyhow::anyhow!("NetBird client: {e}"))?;
 
     let group_ids = if nb.auto_groups.is_empty() {
         Vec::new()
@@ -5833,7 +5838,13 @@ async fn revoke_minted_setup_keys(
         );
         return;
     }
-    let nbc = panoscope_core::netbird::NetbirdClient::new(nb.mgmt_url.clone(), token);
+    let nbc = match profile.netbird_client_for(env, nb.mgmt_url.clone(), token) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("warning: the setup keys this run minted are not revoked: NetBird client: {e}");
+            return;
+        }
+    };
     revoke_keys(&nbc, &nb.minted).await;
 }
 
@@ -6105,7 +6116,9 @@ async fn reissue_handset_key_native(
             cfg.token_env_var
         );
     }
-    let nbc = panoscope_core::netbird::NetbirdClient::new(cfg.mgmt_url.to_string(), token.clone());
+    let nbc = profile
+        .netbird_client_for(env, cfg.mgmt_url.to_string(), token.clone())
+        .map_err(|e| anyhow::anyhow!("NetBird client for the handset key: {e}"))?;
     let existing = if dry_run && token.trim().is_empty() {
         Vec::new()
     } else {
@@ -6287,7 +6300,9 @@ async fn reissue_device_key_native(
             cfg.token_env_var
         );
     }
-    let nbc = panoscope_core::netbird::NetbirdClient::new(cfg.mgmt_url.to_string(), token);
+    let nbc = profile
+        .netbird_client_for(env, cfg.mgmt_url.to_string(), token)
+        .map_err(|e| anyhow::anyhow!("NetBird client for the device key: {e}"))?;
     let keys = nbc
         .list_setup_keys()
         .await
@@ -6781,6 +6796,25 @@ fn build_identity_body(
     serde_json::Value::Object(body).to_string()
 }
 
+/// Why the CLI mints no recovery link for an identity that already exists, or
+/// `None` when it may. An identity that records an owner site
+/// (`metadata_admin.owner_site`) belongs to that site, and only its
+/// administrators hand out a way in (ADR 1205 D6, ADR 1286); the CLI does not
+/// know which site it is talking to, so it leaves the link to the owner's id
+/// console. With no owner recorded (a single-site goatnet) it mints as before.
+fn existing_identity_mint_refusal(found: &serde_json::Value) -> Option<String> {
+    let owner = found
+        .get("metadata_admin")
+        .and_then(|m| m.get("owner_site"))
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(format!(
+        "site {owner} owns this identity: mint its recovery link from the id console at {owner} \
+         (Users, the person, Recovery link); no link was minted here"
+    ))
+}
+
 /// Mint a one-shot (15-min) Kratos recovery link so the operator can enrol a
 /// WebAuthn passkey. `POST /admin/recovery/link` over the same SSH hop.
 async fn mint_recovery_link(cfg: &OryEnvConfig, identity_id: &str) -> anyhow::Result<String> {
@@ -7027,10 +7061,14 @@ async fn provision_ory_native(
                 }
             }
         }
-        let recovery_link = if want_passkey {
-            Some(mint_recovery_link(&cfg, &id).await?)
-        } else {
-            None
+        let refusal = existing.as_ref().and_then(existing_identity_mint_refusal);
+        let recovery_link = match (want_passkey, refusal) {
+            (true, Some(why)) => {
+                eprintln!("note: Ory identity {id}: {why}");
+                None
+            }
+            (true, None) => Some(mint_recovery_link(&cfg, &id).await?),
+            (false, _) => None,
         };
         eprintln!(
             "note: Ory identity for {email} already exists on `{envname}` (id {id}) — create \
@@ -7841,8 +7879,10 @@ async fn build_revoke_shared(
                 );
                 (None, Vec::new(), Ok(Vec::new()))
             } else {
-                let client =
-                    panoscope_core::netbird::NetbirdClient::new(cfg.mgmt_url.to_string(), token);
+                let client = ctx
+                    .profile
+                    .netbird_client_for(env, cfg.mgmt_url.to_string(), token)
+                    .map_err(|e| anyhow::anyhow!("NetBird client for the peer cut: {e}"))?;
                 let peers = client.list_peers().await.unwrap_or_else(|e| {
                     eprintln!("warning: NetBird list_peers failed ({e}) — peer-cut leg degraded");
                     Vec::new()
@@ -12669,6 +12709,26 @@ collab: { enabled: false }\n",
         }
     }
 
+    // ADR 1205 D6, ADR 1286: an identity that already exists and records an
+    // owner site gets no recovery link from the CLI, which cannot tell which
+    // site it is talking to; the owner's id console mints it. None recorded
+    // (a single-site goatnet) mints as before.
+    #[test]
+    fn existing_identity_with_an_owner_site_gets_no_link_from_the_cli() {
+        let owned = serde_json::json!({"id": "i-1", "metadata_admin": {"owner_site": "zagros_a"}});
+        let why = existing_identity_mint_refusal(&owned).expect("refused");
+        assert!(why.contains("zagros_a"), "{why}");
+        assert!(why.contains("id console"), "{why}");
+        for none in [
+            serde_json::json!({"id": "i-1"}),
+            serde_json::json!({"id": "i-1", "metadata_admin": null}),
+            serde_json::json!({"id": "i-1", "metadata_admin": {}}),
+            serde_json::json!({"id": "i-1", "metadata_admin": {"owner_site": "  "}}),
+        ] {
+            assert_eq!(existing_identity_mint_refusal(&none), None, "{none}");
+        }
+    }
+
     #[test]
     fn identity_resync_patch_moves_a_stale_legacy_traits_org() {
         // Org from an earlier onboarding.
@@ -13186,6 +13246,8 @@ ory_ssh_user = "operator"
 
     #[test]
     fn native_ory_config_known_and_unknown() {
+        // Reads GOAT_ONBOARD_KRATOS_ADMIN_URL, which a fixture test may set.
+        let _env = super::revocation_retry_tests::KRATOS_ENV_LOCK.blocking_lock();
         let zagros = native_ory_config(Some("zagros")).unwrap();
         assert_eq!(zagros.ssh_host, "192.0.2.10");
         assert_eq!(zagros.kratos_admin_url, "http://127.0.0.1:4434");
@@ -14819,7 +14881,7 @@ mod queue_ls_completer {
 }
 
 #[cfg(test)]
-mod revocation_retry_tests {
+pub(crate) mod revocation_retry_tests {
     use super::*;
     use std::sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -14831,14 +14893,31 @@ mod revocation_retry_tests {
     const ID: &str = "00000000-0000-4000-8000-000000000001";
     const OTHER: &str = "00000000-0000-4000-8000-000000000002";
 
-    struct LocalCurl {
+    /// A loopback Kratos fixture's config, for tests outside this module.
+    pub(crate) fn ory_fixture(kratos_admin_url: String) -> OryEnvConfig {
+        OryEnvConfig {
+            ssh_host: "fixture.invalid",
+            ssh_user: "fixture",
+            kratos_admin_url,
+            auth_url: "https://auth.example.test",
+            ssh_proxy: None,
+        }
+    }
+
+    /// One lock for every test in the crate that sets or reads the
+    /// process-wide Kratos variables (GOAT_ONBOARD_KRATOS_LOCAL,
+    /// GOAT_ONBOARD_KRATOS_ADMIN_URL). A plain #[test] takes it with
+    /// `blocking_lock()`.
+    pub(crate) static KRATOS_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Local curl mode for a test whose Kratos is a loopback fixture.
+    pub(crate) struct LocalCurl {
         old: Option<std::ffi::OsString>,
         _guard: tokio::sync::MutexGuard<'static, ()>,
     }
     impl LocalCurl {
-        async fn enable() -> Self {
-            static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-            let guard = LOCK.lock().await;
+        pub(crate) async fn enable() -> Self {
+            let guard = KRATOS_ENV_LOCK.lock().await;
             let old = std::env::var_os("GOAT_ONBOARD_KRATOS_LOCAL");
             std::env::set_var("GOAT_ONBOARD_KRATOS_LOCAL", "1");
             Self { old, _guard: guard }
@@ -14849,6 +14928,28 @@ mod revocation_retry_tests {
             match &self.old {
                 Some(value) => std::env::set_var("GOAT_ONBOARD_KRATOS_LOCAL", value),
                 None => std::env::remove_var("GOAT_ONBOARD_KRATOS_LOCAL"),
+            }
+        }
+    }
+
+    /// Points GOAT_ONBOARD_KRATOS_ADMIN_URL at a fixture while it lives, and
+    /// restores it on drop, a panic included. Take it while holding a
+    /// LocalCurl, and drop it first.
+    pub(crate) struct KratosAdminUrl {
+        old: Option<std::ffi::OsString>,
+    }
+    impl KratosAdminUrl {
+        pub(crate) fn set(_held: &LocalCurl, url: &str) -> Self {
+            let old = std::env::var_os("GOAT_ONBOARD_KRATOS_ADMIN_URL");
+            std::env::set_var("GOAT_ONBOARD_KRATOS_ADMIN_URL", url);
+            Self { old }
+        }
+    }
+    impl Drop for KratosAdminUrl {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(value) => std::env::set_var("GOAT_ONBOARD_KRATOS_ADMIN_URL", value),
+                None => std::env::remove_var("GOAT_ONBOARD_KRATOS_ADMIN_URL"),
             }
         }
     }

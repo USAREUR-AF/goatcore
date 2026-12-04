@@ -7,8 +7,8 @@ material helper, explicit replacement, output-directory locking, staged issuance
 the CA key opened from the deployment's age-encrypted copy for one run, signing an
 edge leaf from the edge's own certificate request for a two-driver peering
 (`--request`, the request's rules and GB-313 in
-[federation-two-drivers.md](federation-two-drivers.md), "What has to be built"; not yet
-wired into goatbuilder), and regression tests using disposable CAs. **Not built:** a renewal scheduler,
+[federation-two-drivers.md](federation-two-drivers.md), "What has to be built"; a
+two-driver phase 8 passes the requests phase 2 imported), and regression tests using disposable CAs. **Not built:** a renewal scheduler,
 service deployment, automatic acceptance refresh, or key distribution beyond the
 edge's peering leaves and the republisher's leaf.
 This change does not establish deployment or bilateral acceptance.
@@ -32,7 +32,11 @@ opens `--ca-key-age` or `FED_CA_KEY_AGE` with `--age-identity` or
 portal role's `portal_ca_key_src`) and `goat_federation_age_identity` (else
 `~/.config/age/keys.txt`). Without the opt-in, an age key that is present is not
 opened, phase 8 says so on stderr, and a run that must issue refuses with the
-helper's message, which names the opt-in.
+helper's message, which names the opt-in. Which key phase 8 uses is one rule,
+`ops/federation/standup/ca_key_source.py`, which phase 8 calls and preflight
+(`goatbuilder federate plan` and phase 1) reads too: preflight passes
+`signing-ca` only on the key phase 8 would open, and names the opt-in when the
+only key is the age-encrypted one.
 
 The decrypted key goes to `ca-key.pem` in a fresh directory (mode 0700, the
 file 0600) under `FED_CA_KEY_TMP` when it is set, else under memory-backed
@@ -179,6 +183,21 @@ switch on and the paths `allocate` would render (`ops/federation-e2e/overlay.py
 `95fb16a0edfa-20261115T030245-3183932`, phases 1 to 14 from both workspaces and strict
 acceptance from both sides. `allocate`'s own render of those paths did not run there
 (the hand group_vars make the peering hand-run) and is covered by unit tests only.
+
+Keys on the edge, for a peering declared `drivers: two`
+([federation-two-drivers.md](federation-two-drivers.md)). With
+`goat_zenoh_edge_keys_on_edge: true` the edge holds the two keys it made in phase 2,
+and the role installs the certificates beside them. The check reads no key on the
+driver and refuses one found beside the certificates. The directory must carry this
+peering's `.peering` marker, checked before any key. On the edge, each key must be
+a regular file of mode 0600 owned by `goat_zenoh_edge_cert_owner`, with no second
+hard link, readable by openssl without a passphrase, the key of the certificate
+phase 8 signed, and named by its `.edge-made-<leaf>` marker. The certificates are
+installed once: an installed leaf, partner CA or our CA (when the role installs it)
+whose bytes differ from the one checked is refused (GB-267), and the same files
+again change nothing. The install copies no key. **Built**, localhost tests
+(`roles/goat-zenoh-edge/tests/test-certificates.sh`, the "keys on the edge" cases);
+phase 12's hand-off, which turns it on, is not built.
 
 `tasks/certificates-check.yml` runs before the role's first write and only reads:
 

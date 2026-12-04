@@ -137,7 +137,8 @@ if [ -f "$_keep_awake" ]; then . "$_keep_awake"; goat_keep_awake; fi
 
 SITE="${1:-}"; [ -n "$SITE" ] || { echo "usage: goat-standup.sh <site-id> [--plan] [--from N] [--to N]"; exit 1; }
 shift || true
-PLAN=0; FROM=1; TO=14; PROFILE_OVERRIDE=""; SKIP_OBS=0; OBS_ONLY=0; PARALLEL=0; CHECK=0; MODE=""; BUNDLE=""
+ARGS_IN=("$@")   # the arguments after the site, for the drawing's own --plan pass
+PLAN=0; FROM=1; TO=14; PROFILE_OVERRIDE=""; SKIP_OBS=0; OBS_ONLY=0; PARALLEL=0; CHECK=0; MODE=""; BUNDLE=""; GRAPH=""
 while [ $# -gt 0 ]; do case "$1" in
   --plan) PLAN=1; shift ;;
   --profile) PROFILE_OVERRIDE="$2"; shift 2 ;;
@@ -147,6 +148,7 @@ while [ $# -gt 0 ]; do case "$1" in
   --obs-only) OBS_ONLY=1; shift ;;
   --mode) MODE="${2:-}"; shift 2 ;;   # max-speed (the default) | sequential (docs/design/goatbuilder-run-graph.md)
   --parallel) PARALLEL=1; shift ;;   # kept for one release: --mode max-speed
+  --graph) GRAPH="${2:-}"; shift 2 ;;   # main | detailed: the drawing before the first step (detailed with --plan, main otherwise)
   --bundle) BUNDLE="${2:-}"; shift 2 ;;   # a site bundle (goatbuilder bundle): its images loaded before the pull
   --check) CHECK=1; shift ;;         # a goatlite runs phase 13 (acceptance) only when asked
   --offline) export GOAT_DEPLOY_OFFLINE=1; shift ;;   # an islanded site: judged against the cached trunk (C3)
@@ -161,6 +163,10 @@ case "$MODE" in
   sequential) [ "$PARALLEL" = 0 ] || { echo "goat-standup: --parallel is --mode max-speed; it cannot be given with --mode sequential"; exit 1; } ;;
   max-speed) PARALLEL=1 ;;
   *) echo "goat-standup: --mode is sequential or max-speed, not '$MODE'"; exit 1 ;;
+esac
+case "$GRAPH" in
+  ""|main|detailed) ;;
+  *) echo "goat-standup: --graph is main or detailed, not '$GRAPH'"; exit 1 ;;
 esac
 # --bundle: refused before phase 1 when it is not this site's bundle (GB-458),
 # as the binary refuses it.
@@ -671,7 +677,7 @@ RECOVER
 # background (leg_start) and are joined (leg_join) at the phase that needs
 # them; --obs-only runs all three in the foreground and exits. Every leg is
 # idempotent, so a re-run is always safe.
-OBS_LEG_BASELINE="cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} mgmt-host-baseline.yml -e target=$OBS_GROUP -e site_id=$SITE && $ANSIBLE_PRE ${INV[*]} tang-server.yml -e target=$OBS_GROUP && $ANSIBLE_PRE ${INV[*]} mgmt-host-luks.yml -e target=$OBS_GROUP -e site_id=$SITE"
+OBS_LEG_BASELINE="cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} site-cache-client.yml -e target=$OBS_GROUP && $ANSIBLE_PRE ${INV[*]} tang-server.yml -e target=$OBS_GROUP && $ANSIBLE_PRE ${INV[*]} mgmt-host-luks.yml -e target=$OBS_GROUP -e site_id=$SITE && $ANSIBLE_PRE ${INV[*]} mgmt-host-baseline.yml -e target=$OBS_GROUP -e site_id=$SITE && $ANSIBLE_PRE ${INV[*]} mgmt-host-luks.yml -e target=$OBS_GROUP -e site_id=$SITE"
 # utility-host-bootstrap pins the docker data-root on the NVMe itself (its
 # first play step, the same docker-engine role obs-host-bootstrap runs) BEFORE Forgejo,
 # so Forgejo's containers are born on the encrypted root and a later data-root
@@ -774,6 +780,59 @@ RECOVER
     exit "$rc"
   fi
 }
+
+# The relay's unattended-renewal proof (ops/ansible/relay-renewal-proof.yml:
+# certbot renew --dry-run, a full ACME round trip) on an internet site. When the
+# run reaches acceptance, phase 7's relay tier leaves it
+# (relay_renewal_proof_later=true), it starts right after that step, and it is
+# joined before phase 13, so its result still stops the run before acceptance.
+# A resume from 8 to 12 proves it again from its first step. The proof runs in
+# its own process group, and leaving the run before the join (a failed phase, the
+# person's step, Ctrl-C, a closed terminal) kills that group.
+RENEWAL_LOG="$STATE_DIR/standup-$SITE-relay-renewal.log"; RENEWAL_PID=""
+RENEWAL_ON=0; RENEWAL_LATER=""
+if [ "$FROM" -le 12 ] && [ "$TO" -ge 13 ]; then RENEWAL_ON=1; fi
+if [ "$FROM" -le 7 ] && [ "$TO" -ge 13 ]; then RENEWAL_LATER=" -e relay_renewal_proof_later=true"; fi
+renewal_kill() {
+  case "$RENEWAL_PID" in ''|planned) ;; *) kill -s TERM -- "-$RENEWAL_PID" 2>/dev/null || true ;; esac
+  RENEWAL_PID=""
+}
+renewal_start() {  # renewal_start <label> <command...>  — background, logged
+  local label="$1"; shift
+  [ "$RENEWAL_ON" = 1 ] || return 0
+  printf '\n=== Relay renewal proof [A ∥] %s ===\n    %s\n    (log: %s)\n' "$label" "$*" "$RENEWAL_LOG"
+  if [ "$PLAN" = 1 ]; then RENEWAL_PID=planned
+  else
+    set -m
+    ( "$REPO/ops/scripts/standup-phase-run" "$*" ) </dev/null >"$RENEWAL_LOG" 2>&1 &
+    RENEWAL_PID=$!
+    set +m
+    trap renewal_kill EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+  fi
+  # Sequential: the proof is joined where it starts, before the next step.
+  [ "$PARALLEL" = 1 ] || renewal_join 13
+}
+renewal_join() {   # renewal_join <join-phase>  — wait, print the tail, fail like a phase
+  local at="$1" rc
+  [ -n "$RENEWAL_PID" ] || return 0
+  [ "$PLAN" = 1 ] && { printf '\n=== join the relay renewal proof before phase %s ===\n' "$at"; RENEWAL_PID=""; return 0; }
+  printf '\n=== join the relay renewal proof before phase %s (waiting) ===\n' "$at"
+  wait "$RENEWAL_PID"; rc=$?; RENEWAL_PID=""
+  tail -n 25 "$RENEWAL_LOG" | sed 's/^/    | /'
+  if [ "$rc" -ne 0 ]; then
+    cat >&2 <<RECOVER
+
+  !! Relay renewal proof FAILED — exit $rc (full log: $RENEWAL_LOG).
+     The relay's certificate cannot be renewed unattended; phases up to $at have
+     run, and the run stops before acceptance. Fix the cause the log names (the
+     DNS-01 token's scope or the challenge record are the usual ones), then
+     resume: ops/scripts/goat-standup.sh $SITE --from 7 $( [ "$PROFILE" != lan ] && echo "--profile $PROFILE" )
+RECOVER
+    exit "$rc"
+  fi
+}
 run_obs_leg_fg() {  # --obs-only: the three legs, in order, foreground, phase-style
   step 2 A "[obs] observability host: baseline + LUKS" "$OBS_LEG_BASELINE"
   step 2 A "[obs] observability host: utility (Forgejo)" "$OBS_LEG_UTILITY"
@@ -782,6 +841,17 @@ run_obs_leg_fg() {  # --obs-only: the three legs, in order, foreground, phase-st
 
 echo "goat-standup: site=$SITE  group=$GROUP  profile=$PROFILE  obs=$( [ "$OBS" = 1 ] && echo "$OBS_GROUP (parallel leg)" || echo "none — $OBS_WHY" )  $( [ "$PLAN" = 1 ] && echo '(PLAN — nothing executes)')"
 if [ "$OBS_ONLY" = 1 ]; then FROM=1; TO=14; run_obs_leg_fg; echo; echo "obs leg complete for $SITE."; exit 0; fi
+# The run's graph as plain ASCII, before its first step: the same drawing
+# `goatbuilder standup` prints (docs/design/goatbuilder-run-graph.md), drawn by
+# standup-dag.py from this script's own --plan pass. Detailed with --plan, the
+# main stages otherwise, as the binary.
+if [ -z "${GOAT_STANDUP_NO_DRAWING:-}" ]; then
+  view="$GRAPH"; [ -n "$view" ] || { if [ "$PLAN" = 1 ]; then view=detailed; else view=main; fi; }
+  drawn_mode="sequential"; if [ "$PARALLEL" = 1 ]; then drawn_mode="max-speed"; fi
+  echo
+  GOAT_STANDUP_NO_DRAWING=1 "$0" "$SITE" ${ARGS_IN[@]+"${ARGS_IN[@]}"} --plan 2>&1 \
+    | python3 "$REPO/ops/goatbuilder/standup-dag.py" --draw --site "$SITE" --mode "$drawn_mode" --graph "$view" --from "$FROM" --to "$TO" || true
+fi
 
 # A run resumed after the operator step closes that step's open row first,
 # with the wall time the person took (ops/scripts/standup-timings-close.py).
@@ -913,8 +983,18 @@ step 1 GATE "host preflight (measure the targets; changes nothing)" \
 # this chain installed those servers — they were set up by hand, and the hand
 # config carried the boot ordering cycle that can lock a goatnet for days.
 # Hosts declaring no Tang listener are skipped by the playbook itself.
+# All of it runs BEFORE mgmt-host-baseline.yml, which installs Docker: each host
+# is encrypted first, so Docker's data-root is created on the mounted encrypted
+# LV (luks-unlock refuses to mount over a directory that already holds files).
+# site-cache-client.yml goes first so apt reaches the site cache before the
+# Tang and LUKS roles install their packages. mgmt-host-luks.yml runs again
+# after the baseline, which reboots a host whose upgrade asks for it: that
+# locks a volume that does not unlock at boot (passphrase or FIDO2), and only
+# the LUKS play reopens and mounts it.
+# A goatlite has no obs host, so no site cache: it skips the cache step.
+if [ "$LITE" = 1 ]; then SITE_CACHE_STEP=""; else SITE_CACHE_STEP="$ANSIBLE_PRE ${INV[*]} site-cache-client.yml -e target=$GROUP && "; fi
 step 2 A "host baseline + LUKS (this site's nodes only)" \
-  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} mgmt-host-baseline.yml -e target=$GROUP -e site_id=$SITE && $ANSIBLE_PRE ${INV[*]} tang-server.yml -e target=$GROUP && $ANSIBLE_PRE ${INV[*]} mgmt-host-luks.yml -e target=$GROUP -e site_id=$SITE"
+  "cd '$REPO/ops/ansible' && ${SITE_CACHE_STEP}$ANSIBLE_PRE ${INV[*]} tang-server.yml -e target=$GROUP && $ANSIBLE_PRE ${INV[*]} mgmt-host-luks.yml -e target=$GROUP -e site_id=$SITE && $ANSIBLE_PRE ${INV[*]} mgmt-host-baseline.yml -e target=$GROUP -e site_id=$SITE && $ANSIBLE_PRE ${INV[*]} mgmt-host-luks.yml -e target=$GROUP -e site_id=$SITE"
 
 # The obs leg's host-level half starts NOW, in parallel with everything below:
 # baseline + LUKS on the obs host, then Forgejo. Neither needs the core host.
@@ -1147,7 +1227,9 @@ if [ "$PROFILE" = internet ]; then
 # `-e` carries the play's own lookup("env", ...) inside single quotes, so the
 # shell expands nothing and no value is written to a file or an argument list.
 step 7 A "[internet] relay tier (coturn + rathole + TLS renewal)" \
-  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE -i inventory/hosts-$SITE.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_${SITE_UPPER}\") }}'"
+  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE -i inventory/hosts-$SITE.ini relay-server.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}' -e 'relay_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_${SITE_UPPER}\") }}'$RENEWAL_LATER"
+renewal_start "the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13)" \
+  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE -i inventory/hosts-$SITE.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}'"
 fi
 
 # Phase 7. [joiner+internet] Wire this site into the FOUNDER's relay ingress dispatch
@@ -1422,10 +1504,12 @@ fi
 #     account, replicated, and this play writes rows into it: the
 #     play would put an enabled All->All into the live founder account. The play
 #     itself also refuses a joiner. Like Ory it is
-#     `hosts: all` and reads no `target` — narrow it with `--limit`.
+#     `hosts: all` and reads no `target`, so it is narrowed to the founder host,
+#     the one holding the NetBird store (postgres-a): a node join-node added to
+#     this site's own group has none, and a rerun of phase 12 failed on it.
 if [ "$JOINER" = 0 ]; then
 step 12 A "netbird account baseline (mesh-DNS nameserver group; no policy)" \
-  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} goat-netbird-account-init.yml --limit $GROUP"
+  "cd '$REPO/ops/ansible' && $FOUNDER_CHECK && $ANSIBLE_PRE ${INV[*]} goat-netbird-account-init.yml --limit '$FOUNDER_LIMIT'"
 fi
 
 # Phase 12. [internet] Mesh CoreDNS, after the account baseline created the mesh-DNS
@@ -1567,6 +1651,7 @@ dag_flush
 
 # Obs stack joined before the gate (its observability rows are part of the verdict).
 if [ "$OBS" = 1 ] && [ "$TO" -ge 13 ]; then leg_join stack 13; fi
+renewal_join 13
 
 # Phase 13. ACCEPTANCE GATE — prove every provisioned aspect is live + functional.
 #     First DERIVE the value set from this goatnet's own config (generate-values.py):

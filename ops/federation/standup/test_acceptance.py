@@ -111,12 +111,12 @@ class AcceptanceRun(unittest.TestCase):
         d = os.path.join(self.tmp, "runner")
         os.makedirs(d)
         shutil.copy(SCRIPT, os.path.join(d, "acceptance.sh"))
-        src = open(HERE / "acceptance_evidence.py").read()
+        src = Path(HERE / "acceptance_evidence.py").read_text()
         src = src.replace("    try:\n        if a.cmd == \"record\":",
                           "    if a.cmd == \"record\" and a.name.startswith(\"spire\"):\n        return 2\n"
                           "    try:\n        if a.cmd == \"record\":", 1)
         self.assertIn('a.name.startswith("spire")', src)
-        open(os.path.join(d, "acceptance_evidence.py"), "w").write(src)
+        Path(os.path.join(d, "acceptance_evidence.py")).write_text(src)
         path = os.path.join(self.tmp, "agreement.json")
         with open(path, "w") as f:
             json.dump(self.ag, f)
@@ -454,7 +454,7 @@ class AcceptanceRun(unittest.TestCase):
         extra = {"FED_EXISTING_WORKS": self.existing()}
         rc, out = self.run_before(extra)
         self.assertEqual(rc, 0, out)
-        before = json.load(open(os.path.join(self.tmp, "evidence", "acceptance", "before", "result.json")))
+        before = json.loads(Path(os.path.join(self.tmp, "evidence", "acceptance", "before", "result.json")).read_text())
         self.assertEqual({c["name"]: c["verdict"] for c in before["checks"]},
                          {"existing/xac/agreement": "PASS", "existing/xac/roundtrip/release/all": "PASS",
                           "existing/xac/roundtrip/release/xac": "PASS"})
@@ -473,9 +473,9 @@ class AcceptanceRun(unittest.TestCase):
     def test_a_changed_existing_agreement_fails(self):
         work = self.existing()
         self.assertEqual(self.run_before({"FED_EXISTING_WORKS": work})[0], 0)
-        ag = json.load(open(os.path.join(work, "agreement.json")))
+        ag = json.loads(Path(os.path.join(work, "agreement.json")).read_text())
         ag["expires"] = "2027-01-01"
-        json.dump(ag, open(os.path.join(work, "agreement.json"), "w"))
+        Path(os.path.join(work, "agreement.json")).write_text(json.dumps(ag))
         rc, out = self.run_acceptance(extra={"FED_EXISTING_WORKS": work})
         self.assertEqual(rc, 1, out)
         self.assertEqual(self.verdicts()["existing/xac/agreement"], "FAIL", out)
@@ -515,13 +515,13 @@ class AcceptanceRun(unittest.TestCase):
 
     def test_an_existing_agreement_with_malformed_names_is_not_used(self):
         work = self.existing()
-        ag = json.load(open(os.path.join(work, "agreement.json")))
+        ag = json.loads(Path(os.path.join(work, "agreement.json")).read_text())
         marker = os.path.join(self.tmp, "ran")
         ag["flows"][0]["release"].append("release/x'$(touch %s)'/**" % marker)
-        json.dump(ag, open(os.path.join(work, "agreement.json"), "w"))
+        Path(os.path.join(work, "agreement.json")).write_text(json.dumps(ag))
         rc, out = self.run_before({"FED_EXISTING_WORKS": work})
         self.assertFalse(os.path.exists(marker), out)
-        before = json.load(open(os.path.join(self.tmp, "evidence", "acceptance", "before", "result.json")))
+        before = json.loads(Path(os.path.join(self.tmp, "evidence", "acceptance", "before", "result.json")).read_text())
         row = [c for c in before["checks"] if c["name"].startswith("existing/")][0]
         self.assertEqual(row["verdict"], "BLOCKED", out)
         self.assertIn("well-formed", row["reason"])
@@ -572,7 +572,7 @@ class AcceptanceRun(unittest.TestCase):
         self.assertEqual(rows["delivery/outbound/release/all"]["verdict"], "BLOCKED", out)
         self.assertEqual(rows["delivery/outbound/release/all"]["observations"]["observed_by_peer"],
                          "delivery/inbound/release/all")
-        self.assertEqual(a["session"]["id"], json.load(open(manifest))["session_id"])
+        self.assertEqual(a["session"]["id"], json.loads(Path(manifest).read_text())["session_id"])
         self.assertIn("acceptance.sh", a["software"])
         self.assertNotIn("theirs_rest", [k for k, v in a["inputs"].items() if v])
         # xab again: now it sees ours.
@@ -588,7 +588,7 @@ class AcceptanceRun(unittest.TestCase):
         self.assertIn("already imported", again.stderr)
         co = subprocess.run(["python3", tool, "combine", "--manifest", manifest, "--us", "xaa", "--evidence", ev_a],
                             capture_output=True, text=True)
-        combined = json.load(open(os.path.join(ev_a, "bilateral", json.load(open(manifest))["session_id"] + ".json")))
+        combined = json.loads(Path(os.path.join(ev_a, "bilateral", json.loads(Path(manifest).read_text())["session_id"] + ".json")).read_text())
         row = [r for r in combined["rows"] if r["name"] == "delivery/outbound/release/all"][0]
         self.assertEqual(row["status"], "PASS (peer-reported)", co.stdout)
         # Each side ran with its core only: no edge trace, probes or SPIRE commands, so
@@ -641,7 +641,7 @@ class AcceptanceRun(unittest.TestCase):
             self.assertEqual(imp.returncode, 0, imp.stderr)
             co = subprocess.run(["python3", tool, "combine", "--manifest", manifest, "--us", us, "--evidence", ev[us]],
                                 capture_output=True, text=True)
-            combined = json.load(open(os.path.join(ev[us], "bilateral", json.load(open(manifest))["session_id"] + ".json")))
+            combined = json.loads(Path(os.path.join(ev[us], "bilateral", json.loads(Path(manifest).read_text())["session_id"] + ".json")).read_text())
             self.assertEqual((co.returncode, combined["verdict"]), (0, "PASS"),
                              (us, combined["open"], combined["failed"]))
 
@@ -1398,7 +1398,7 @@ class AcceptanceRun(unittest.TestCase):
         self.assertIn("another agreement", out)
 
     # --- run-owned, time-limited probes ---------------------------------------
-    def launcher(self, fab_env, stuck=False, alive_cmd=None, stop_cmd=None):
+    def launcher(self, fab_env, stuck=False, alive_cmd=None, stop_cmd=None, start_extra=""):
         """A launcher in the contract acceptance.sh documents. Its 'sessions' are files;
         the fabric already serves the three probe surfaces."""
         state = os.path.join(self.tmp, "launched")
@@ -1413,7 +1413,7 @@ class AcceptanceRun(unittest.TestCase):
             f.write('case "$1" in\n  start)\n    case "$2" in\n')
             for k in rest:
                 f.write('      %s) echo "REST=%s"; echo "ZID=%s" ;;\n' % (k, rest[k], zid[k]))
-            f.write('    esac\n    echo "HANDLE=$2-$3"; echo "$4" > "$S/$2-$3" ;;\n')
+            f.write('    esac\n    echo "HANDLE=$2-$3"; echo "$4" > "$S/$2-$3"; %s ;;\n' % (start_extra or "true"))
             f.write('  stop) %s ;;\n' % (stop_cmd or ("true" if stuck else 'rm -f "$S/$2"')))
             f.write('  alive) %s ;;\nesac\n' % (alive_cmd or 'test -f "$S/$2"'))
         os.chmod(path, 0o700)
@@ -1432,14 +1432,15 @@ class AcceptanceRun(unittest.TestCase):
             self.assertEqual(v.get(name), "PASS", (name, out))
         self.assertEqual(os.listdir(state), [], "a probe is still running")
         run = self.bundle()["run"]["id"]
-        m = json.load(open(os.path.join(self.tmp, "evidence", "acceptance", "probes", run + ".json")))
+        m = json.loads(Path(os.path.join(self.tmp, "evidence", "acceptance", "probes", run + ".json")).read_text())
         self.assertEqual(sorted(r["kind"] for r in m["resources"].values()), ["agreed", "forged", "impersonate"])
         self.assertEqual({r["status"] for r in m["resources"].values()}, {"gone"})
         self.assertTrue(all(r["deadline"] > 0 for r in m["resources"].values()))
 
     def probe_manifest(self):
         run = self.bundle()["run"]["id"]
-        return json.load(open(os.path.join(self.tmp, "evidence", "acceptance", "probes", run + ".json")))
+        with open(os.path.join(self.tmp, "evidence", "acceptance", "probes", run + ".json")) as fh:
+            return json.load(fh)
 
     def test_a_launcher_that_verifies_each_key_deleted_has_it_recorded(self):
         fab = self.fabric.start()
@@ -1472,6 +1473,53 @@ class AcceptanceRun(unittest.TestCase):
             extra={"FED_PROBE_LAUNCHER": launcher})
         self.assertEqual(rc, 0, out)
         self.assertEqual({r["key_deleted"] for r in self.probe_manifest()["resources"].values()}, {"not reported"})
+
+    def test_a_launcher_that_verifies_each_driver_copy_deleted_has_it_recorded(self):
+        fab = self.fabric.start()
+        launcher, state = self.launcher(fab, stop_cmd='rm -f "$S/$2"; echo KEY_DELETED=verified',
+                                        start_extra='echo KEY_DELETED_DRIVER=verified')
+        rc, out = self.run_acceptance(
+            drop=["FED_PROBE_THEIRS_REST", "FED_PROBE_FORGED_REST", "FED_PROBE_IMPERSONATE_REST"],
+            extra={"FED_PROBE_LAUNCHER": launcher})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.verdicts()["cleanup/probes"], "PASS", out)
+        res = self.probe_manifest()["resources"].values()
+        self.assertEqual({r["key_deleted_driver"] for r in res}, {"verified"})
+        self.assertEqual({r["key_deleted"] for r in res}, {"verified"})
+        c = [c for c in self.bundle()["checks"] if c["name"] == "cleanup/probes"][0]
+        self.assertIn("driver copies deleted: verified 3", json.dumps(c), c)
+
+    def test_a_driver_copy_that_was_not_deleted_fails_cleanup(self):
+        fab = self.fabric.start()
+        launcher, state = self.launcher(fab, stop_cmd='rm -f "$S/$2"; echo KEY_DELETED=verified',
+                                        start_extra='[ "$2" != forged ] && echo KEY_DELETED_DRIVER=verified || echo KEY_DELETED_DRIVER=failed')
+        rc, out = self.run_acceptance(
+            drop=["FED_PROBE_THEIRS_REST", "FED_PROBE_FORGED_REST", "FED_PROBE_IMPERSONATE_REST"],
+            extra={"FED_PROBE_LAUNCHER": launcher})
+        self.assertEqual(rc, 1, out)
+        c = [c for c in self.bundle()["checks"] if c["name"] == "cleanup/probes"][0]
+        self.assertEqual((c["verdict"], c["required"]), ("FAIL", True))
+        self.assertIn("driver-copy-not-deleted", json.dumps(c), c)
+        kinds = {r["kind"]: r["key_deleted_driver"] for r in self.probe_manifest()["resources"].values()}
+        self.assertEqual(kinds, {"agreed": "verified", "forged": "failed", "impersonate": "verified"})
+
+    def test_a_start_that_gave_no_handle_still_has_its_driver_copy_judged(self):
+        fab = self.fabric.start()
+        launcher, state = self.launcher(fab)
+        with open(launcher) as f:
+            body = f.read()
+        body = body.replace('  start)\n', '  start)\n    [ "$2" = forged ] && { echo KEY_DELETED_DRIVER=failed; exit 1; }\n', 1)
+        with open(launcher, "w") as f:
+            f.write(body)
+        rc, out = self.run_acceptance(
+            drop=["FED_PROBE_THEIRS_REST", "FED_PROBE_FORGED_REST", "FED_PROBE_IMPERSONATE_REST"],
+            extra={"FED_PROBE_LAUNCHER": launcher})
+        self.assertEqual(rc, 1, out)
+        c = [c for c in self.bundle()["checks"] if c["name"] == "cleanup/probes"][0]
+        self.assertEqual((c["verdict"], c["required"]), ("FAIL", True))
+        res = list(self.probe_manifest()["resources"].values())
+        self.assertIn({"kind": "forged", "status": "not started", "key_deleted_driver": "failed"},
+                      [{k: r[k] for k in ("kind", "status", "key_deleted_driver") if k in r} for r in res])
 
     def test_incomplete_cleanup_is_a_required_failure(self):
         fab = self.fabric.start()

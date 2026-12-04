@@ -15,6 +15,7 @@ help-flag-lang = Language for help and error explanations (a tag such as fr, uk,
 help-flag-color = Color the table's ok/FAIL glyph and verdict (auto|always|never). `auto` colors only a terminal; NO_COLOR and CLICOLOR_FORCE override. JSON and YAML are never colored
 help-flag-verbose = Show more while a command runs, on stderr: -v adds the full output of the tools underneath (ansible, the scripts), -vv also every command run and the name and source of each setting and input it reads, never a value. The default shows one line per step. The whole output always goes to the run's log, output.log, whose path prints at the start of a run with steps and on any failure. -o json|yaml stays a clean document at every level. RUST_LOG still sets the trace filter
 help-flag-quiet = Show only failures on stderr, and only the verdict and the problems in the table. Each failure prints in full, as at every level
+help-flag-progress = How progress reaches stderr: text for a person, or json, one event per line (goatbuilder.progress/v1: run-start, graph, step-start, step-running, step-finish, run-finish) for a program, with the tools' output in the run's log only. Results stay on stdout either way
 help-flag-timeout = Seconds to bound the connect/reach phase before failing fast — the one phase that can block on an unreachable host (`update`'s fetch of the served version). Does NOT cap a play's own run or the binary download (stall-bounded). Also reads GOATBUILDER_TIMEOUT
 help-cmd-validate = Check a config against the versioned schema and the cross-field rules, offline
 help-cmd-doctor = Probe what a run needs before anything is cut: deps, checkout freshness, each environment's transport, and that every component's playbook resolves to a definite target mode
@@ -67,6 +68,11 @@ help-cmd-survey-long =
     How consistent the software is inside each goatnet and across the ladder's goatnets, read in one parallel pass. Reads only.
 
     Inside a goatnet: main's declared ref against each host's newest ledger row and the containers it runs from that image (a running one; a stopped one only on a warm standby with none running), hosts of one goatnet that disagree, the goat CLI on each host against the one its goatnet serves, and what goat-get serves against main. Across goatnets: one row per component, one column per goatnet, with the ladder's grade for every difference, as promote status grades it. Exit 3 on any drift or anything unread; a difference the ladder declares is reported, not failed.
+help-cmd-labels = Write the label sheet of a site's machines (ADR 1282), from the inventory. Reads the inventory only
+help-cmd-labels-long =
+    Write the label sheet of a site's machines (ADR 1282), from the inventory. Reads the inventory only
+
+    A front, a top and a box label for each machine of an inventory group, with its name, its role in words, its rung, site and location, its persistent port and that port's MAC (a blank line until `goat_mac` is declared), and on the box its model and serial. One self-contained HTML file per paper size; print it from a browser. Every name is held to ADR 1282 first (GB-473), and a label that cannot be filled is refused (GB-474); nothing is written then.
 help-cmd-update = Replace this binary with the release its goatnet serves at `get.<site>.<zone>/goatbuilder/`: the download is checked against its `.sha256` and the signed `SHA256SUMS` before anything is touched, and the swap is atomic. Already current: one row, exit 0. `--check` reads only (exit 3 when behind). The surface: `GOATBUILDER_UPDATE_URL`, else `--site` from its group_vars, else the one the last update used
 help-cmd-completion = Print a shell completion script to stdout (`goatbuilder completion zsh >> ~/.zshrc`). For live candidates a static script cannot know — the sites, components and goatnets this checkout declares — wire a hook to `goatbuilder _complete` (see the generated script's header)
 help-cmd-docs = The command reference: `goatbuilder docs` points at it; `--markdown` emits the whole thing, walked from the live command tree so it can never drift from `--help`
@@ -178,7 +184,7 @@ tutor-l10-text =
 
     The goatbuilder `standup` command sets up every machine in a fixed order and checks every record. On real machines it first draws its graph; `--mode max-speed` (the default) runs side by side what the graph allows, and `--mode sequential` runs one step at a time, easiest to follow. Its last line says the site is done. On real machines, that line also shows how long it took.
 
-    On real machines, `standup` first prints where it keeps its log, then one line when each step starts and one when it ends, with its time. You choose how much more it shows:
+    On real machines, `standup` first prints where it keeps its log, then one line when each step starts and one when it ends, with its time. While a step runs long, a line says how long it has run against its usual time. You choose how much more it shows:
     - `-q` shows only failures. Pick it in a script.
     - `-v` adds the full output of Ansible and the scripts. Pick it to watch a long step work.
     - `-vv` also shows every command and each setting it reads. Pick it to see exactly what runs.

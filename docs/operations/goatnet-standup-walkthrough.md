@@ -85,6 +85,7 @@ have to be in place. None of it touches a host; it is repo, cloud, and hardware.
 | **credentials** | Cloudflare token, GHCR PAT, `aws-vault add`, and the age-encrypted dev-CA blob (out-of-band from the trunk owner — the one thing that cannot be self-served). |
 | **terraform** (internet) | `terraform-<env>/` holds the public zone, relays, DNS. **The driver has no terraform phase** — you apply it. |
 | **config surface** | An inventory group `[<site>_hosts]` *and* the group_vars **file inventory** (~30 files, not one `vars.yml`). Scaffold: `standup-config-preflight.py <group> --scaffold <site_id>`; every value naming another env becomes a `TBD_` sentinel the preflight refuses to pass. |
+| **names and labels** | Each machine's name in the inventory group ([ADR 1282](../adr/1282-machine-names-and-labels.md): `<role>-<a\|b\|nn>-<env>-<site>-<hw>`) and its label applied at unboxing, from the site's label sheet. Bring a label printer with durable (laminated) tape: every network technician or administrator and every platform engineer or administrator carries one for site work. Label at that step, never later. |
 | **cert manifest** | `ops/enrollment/manifests/<site>-certs.yaml` from the TEMPLATE — never another goatnet's, its URI-SANs name that goatnet. |
 | **fleet-pins row, env-door** | A row in `fleet-pins.yaml` (or it deploys unobserved) and an env-door entry in `doors.yaml` (or it is not deployable off-profile). |
 
@@ -111,7 +112,7 @@ reality.
 - `step 1 GATE` — **config preflight (fail-closed)**: `standup-config-preflight.py <group>`. Reads group_vars, contacts no host. Blocks the run on any missing file, any remaining `TBD_` sentinel, or any line naming a foreign goatnet without a reason.
 - `step 1 GATE` — **establish the env-door**: renders `doors.ini` from `doors.yaml` so the site is reachable off-profile.
 - `step 1 GATE` — **host preflight**: measures the targets, changes nothing.
-- `step 2 A` — **host baseline + LUKS** (this site's nodes only): `mgmt-host-baseline.yml` / `mgmt-host-luks.yml`.
+- `step 2 A` — **host baseline + LUKS** (this site's nodes only): `site-cache-client.yml`, `tang-server.yml`, `mgmt-host-luks.yml`, then `mgmt-host-baseline.yml`, then `mgmt-host-luks.yml` again. Each host is encrypted before the baseline installs Docker; the second LUKS run reopens and mounts a volume the baseline's reboot locked.
 
 **Done when:** the operator can log in over the mesh/door and the container data
 root is on the encrypted mount. → `operator-ssh-login-core-a`,

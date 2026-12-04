@@ -47,10 +47,12 @@ For each (peer-A, peer-B, db, table):
 SELECT
   COUNT(*) AS row_count,
   COALESCE(md5(string_agg(md5(t::text), ',' ORDER BY t::text)), '') AS table_hash
-FROM <table> t
+FROM public."<table>" t
 ```
 
-Run on both peers. Compare:
+Run on both peers, in a session that starts with
+`PGOPTIONS=-c search_path=pg_catalog,pg_temp`, so `count`, `md5` and `string_agg` are
+pg_catalog's whatever the database's owner put in `public` or set as its search_path. Compare:
 - If row counts differ → drift count = abs(count_a - count_b).
 - If row counts match but hashes differ → drift count = 1 (column-level divergence; F-003 LWW silent loss class).
 - If both match → drift count = 0.
@@ -77,6 +79,34 @@ Before counting it runs `goat_ceiling_refused_stamp()`, which fills in
 without it and says so on stderr. `SpockCeilingRefused`
 (`ops/compose/mgmt-host/monitoring/rules/spock.yml`, critical) alerts on an
 increase of `spock_ceiling_refused_rows` over 2h.
+## NetBird role report
+
+A NetBird role demotion caps the user's role at every site (rule X6,
+`ops/postgres/spock/revocation-guard/netbird.sql`), an owner's included. When
+`netbird` is among the watched databases, drift-watch runs each peer's
+`goat_netbird_role_report()` and reports:
+
+```text
+spock_netbird_role_caps_installed{site,peer,db}         1, or 0 when the report is missing
+spock_netbird_role_report_readable{site,peer,db}        0 when this user cannot run it
+spock_netbird_role_held_above_cap{site,peer,db}         users held above a standing role cap
+spock_netbird_accounts_owner_count_wrong{site,peer,db}  accounts without exactly one owner
+```
+
+`NetBirdAccountOwnerCount` (critical) fires while an account has no owner or
+more than one: a transfer of ownership that crossed the new owner's demotion at
+another site leaves none, and NetBird refuses a transfer then. A person decides
+who owns the account and runs `goat-reinstate-netbird-role --set-owner` on one
+NetBird site host, then restarts NetBird management there, as
+`goat-netbird-owner-promote.yml` does. `NetBirdRoleHeldAboveCap` (warning) fires when a held user
+stands for 2h, which means the guard at that peer is not acting.
+`NetBirdRoleReportUnreadable` (warning) fires when drift-watch's user cannot run
+a peer's report for 2h, since the other two cannot fire for that peer then. Two
+owners (two sites each repaired the account) clear by a transfer between them in
+the NetBird dashboard. `NetBirdRoleCapsMissing` (warning) fires when one peer
+has no role caps for 2h while another peer has them: no site records a role
+demotion until every peer has them.
+
 ## Losses a heal hides
 
 The diff compares what the sites hold now. When two sites wrote different
@@ -108,7 +138,7 @@ database, reports `spock_ace_lww_lost_readable{site,peer,db} 0`, and still
 exits 0. It reports `1` when the count was made, or the database has no
 Spock. The partition harness
 (`ops/postgres/spock/tests/partition-harness`, scenario
-`portal-c1-two-topics-both-sides-loss-reported`) proves the count on a real
+`portal-c1-same-topic-both-sides-loss-reported`) proves the count on a real
 heal.
 
 ## What this role does NOT do

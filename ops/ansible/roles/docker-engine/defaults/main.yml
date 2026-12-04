@@ -4,8 +4,8 @@
 #
 # Used by mgmt-host-baseline.yml so any new mgmt-host site (vega on-prem,
 # region B hardware, future Karbon 801s) gets Docker as part of the
-# baseline turnkey chain — before mgmt-host-luks.yml and the per-site
-# bootstrap playbook run.
+# baseline turnkey chain — after mgmt-host-luks.yml has mounted the encrypted
+# docker-data LV, and before the per-site bootstrap playbook runs.
 #
 # Convention: Docker is the canonical container orchestrator today per
 # ADR 0207. Podman + Quadlet is the active successor track (Phase 2D
@@ -19,7 +19,11 @@ docker_engine_packages:
   - containerd.io
   - docker-buildx-plugin
   - docker-compose-plugin
-docker_engine_apt_keyring: /etc/apt/keyrings/docker.gpg
+# Docker's apt signing key, kept as downloaded (ASCII-armoured, so the file ends
+# in .asc for apt to read it). The digest is of that file, which is the same for
+# the ubuntu and the debian repository. A changed key fails the download, by design.
+docker_engine_apt_keyring: /etc/apt/keyrings/docker.asc
+docker_engine_apt_key_sha256: "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570"
 docker_engine_apt_sources_list: /etc/apt/sources.list.d/docker.list
 # Docker publishes one apt repository per distribution (download.docker.com/linux/<distro>).
 # The fact is "Ubuntu" or "Debian"; the repository path is the same word in lower case.
