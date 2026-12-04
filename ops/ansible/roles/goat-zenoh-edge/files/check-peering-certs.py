@@ -22,10 +22,16 @@ Checks, all of them, reporting every failure rather than the first:
     does: outward CN fed.<us>.<them>.01, inward CN fed.<them>.<us>.01, an exact
     subject, a DNS SAN equal to that CN, and basicConstraints CA:FALSE; neither
     leaf is our CA or the partner CA itself;
-  - each leaf chains to OUR CA as the agreement names it (the certificate in
-    --our-ca whose SHA-256 is our party's ca_fingerprint), for TLS client and
-    server use, with default trust locations disabled, and is valid for at least
-    --min-valid-seconds;
+  - our CA file (--our-ca) holds a certificate for each CA the agreement names
+    for us: our ca_fingerprint, and on an agreement v2 our ca_fingerprint_next
+    (ADR 1242 decision 4: our-ca.pem follows our own set). With --our-ca-mode
+    exact (the role installs the file) it holds those and nothing else; without it (a
+    file placed by hand) it may also hold others, as an operator bundle naming our
+    CA as an intermediate does. It never holds a CA of the partner's set, and the
+    agreement never names one CA in both parties' sets;
+  - each leaf chains to one CA of OUR set as the agreement names it, for TLS
+    client and server use, with default trust locations disabled, and is valid
+    for at least --min-valid-seconds;
   - the partner CA file holds exactly one certificate per CA the agreement names
     for the partner, in any order: its ca_fingerprint, and on an agreement v2 its
     ca_fingerprint_next (ADR 1242; v1's grammar has no next CA, so a v1
@@ -36,7 +42,8 @@ Checks, all of them, reporting every failure rather than the first:
 
 Usage:
   check-peering-certs.py --src-dir <pki> --partner-ca <pem> --agreement <json>
-                         --partner-id <id> --our-ca <pem|-> [--partner-fingerprint sha256:<hex>]
+                         --partner-id <id> --our-ca <pem|-> [--our-ca-mode hand|exact]
+                         [--partner-fingerprint sha256:<hex>]
                          [--min-valid-seconds N]
 
 Exit 0, one `ok:` line per check and a `checksums:` line (JSON, SHA-1 of each
@@ -132,7 +139,7 @@ def public_key_der(path, certificate):
 
 
 def read_agreement(raw, path, partner):
-    """(us, ours_fp, theirs_set) from the agreement, theirs_set being the partner's
+    """(us, ours_set, theirs_set) from the agreement, each set being that party's
     ca_fingerprint and, on an agreement v2, its ca_fingerprint_next; or Refused
     naming what is wrong."""
     try:
@@ -151,10 +158,15 @@ def read_agreement(raw, path, partner):
         raise Refused(f"{path} does not name '{partner}' as a party (it names {ids})")
     them = parties[ids.index(partner)]
     ours = parties[1 - ids.index(partner)]
-    theirs = [them.get("ca_fingerprint", "")]
-    if ag.get("spec") == "federation-agreement/v2" and "ca_fingerprint_next" in them:
-        theirs.append(them.get("ca_fingerprint_next"))
-    return ours["sovereign_id"], ours.get("ca_fingerprint", ""), theirs
+    v2 = ag.get("spec") == "federation-agreement/v2"
+
+    def ca_set(party):
+        fps = [party.get("ca_fingerprint", "")]
+        if v2 and "ca_fingerprint_next" in party:
+            fps.append(party.get("ca_fingerprint_next"))
+        return fps
+
+    return ours["sovereign_id"], ca_set(ours), ca_set(them)
 
 
 def main():
@@ -164,6 +176,9 @@ def main():
     ap.add_argument("--agreement", required=True)
     ap.add_argument("--partner-id", required=True)
     ap.add_argument("--our-ca", required=True, help="our CA as PEM, '-' for stdin")
+    ap.add_argument("--our-ca-mode", choices=("hand", "exact"), default="hand",
+                    help="exact: our CA file holds exactly our set (the role installs it); "
+                         "hand: it holds our set and may hold others (placed by hand)")
     ap.add_argument("--partner-fingerprint", default="")
     ap.add_argument("--min-valid-seconds", type=int, default=0)
     a = ap.parse_args()
@@ -191,17 +206,18 @@ def main():
     # --- the agreement -------------------------------------------------------------
     try:
         raw, _ = read_once(a.agreement)
-        us, ours_fp, theirs_set = read_agreement(raw, a.agreement, a.partner_id)
+        us, ours_set, theirs_set = read_agreement(raw, a.agreement, a.partner_id)
     except Refused as e:
         refused.append(f"cannot use the agreement: {e}. It is phase 6's output ({a.agreement}).")
         return emit()
-    theirs_fp = theirs_set[0]
+    theirs_fp, ours_fp = theirs_set[0], ours_set[0]
     if a.partner_fingerprint:
         if a.partner_fingerprint != theirs_fp:
             refused.append(f"goat_zenoh_edge_partner_ca_fingerprint is {a.partner_fingerprint}, but the agreement "
                            f"names {theirs_fp} for '{a.partner_id}'. Remove the setting or correct it; the "
                            "agreement is the record both parties signed.")
     named = [("our ca_fingerprint", ours_fp), (f"'{a.partner_id}'s ca_fingerprint", theirs_fp)]
+    named += [("our ca_fingerprint_next", fp) for fp in ours_set[1:]]
     named += [(f"'{a.partner_id}'s ca_fingerprint_next", fp) for fp in theirs_set[1:]]
     for what, fp in named:
         if not isinstance(fp, str) or not FINGERPRINT.match(fp):
@@ -209,6 +225,13 @@ def main():
     if len(set(theirs_set)) != len(theirs_set):
         refused.append(f"the agreement names '{a.partner_id}'s next CA equal to its current CA ({theirs_fp}); "
                        "a next CA is a different CA")
+    if len(set(ours_set)) != len(ours_set):
+        refused.append(f"the agreement names our next CA equal to our current CA ({ours_fp}); "
+                       "a next CA is a different CA")
+    shared = sorted(set(ours_set) & set(theirs_set))
+    if shared:
+        refused.append(f"the agreement names {', '.join(shared)} in both parties' sets; a CA vouches for one "
+                       "party's leaves only, so it is refused rather than trusted for both")
     if refused:
         return emit()
     expected_cn = {"peering-outward": f"fed.{us}.{a.partner_id}.01",
@@ -260,24 +283,37 @@ def main():
             refused.append(f"partner CA {a.partner_ca} {e}" if str(e).startswith(("holds", "has", "is", "expires"))
                            else f"partner CA: {e}. It is phase 5's output (theirs-ca.pem).")
 
-        # --- our CA: the certificate the agreement names for us --------------------
-        our_der = None
-        anchor_path = os.path.join(tmp, "our-ca.pem")
+        # --- our CA: one certificate per CA the agreement names for us ------------
+        our_ders = {}   # fingerprint -> DER, in our set's order
+        anchors = {}    # fingerprint -> the file holding that CA alone
         try:
             if stdin_ca is not None and len(stdin_ca) > MAX_BYTES:
                 raise Refused(f"our CA on stdin is larger than {MAX_BYTES} bytes")
             our_pem = stdin_ca if stdin_ca is not None else read_once(a.our_ca)[0]
-            for c in PEM_CERT.findall(our_pem):
-                if sha256(der_of(c)) == ours_fp:
-                    our_der = der_of(c)
-                    with open(anchor_path, "wb") as f:
+            where = "goat_zenoh_edge_our_ca_path, read from the edge" if a.our_ca == "-" else a.our_ca
+            certs = PEM_CERT.findall(our_pem)
+            if (a.our_ca_mode == "exact") and len(certs) != len(ours_set):
+                refused.append(f"our CA ({where}) holds {len(certs)} certificates; it must hold exactly "
+                               f"{len(ours_set)}, one per CA the agreement names for us ({', '.join(ours_set)}). "
+                               "Every certificate in it is trusted for our core's side of the edge.")
+            for c in certs:
+                fp = sha256(der_of(c))
+                if fp in theirs_set:
+                    refused.append(f"our CA ({where}) holds the partner's CA {fp}; our CA file holds our own "
+                                   "set alone, never a CA of the partner's.")
+                elif fp in ours_set and fp not in our_ders:
+                    our_ders[fp] = der_of(c)
+                    anchors[fp] = os.path.join(tmp, f"our-ca-{len(anchors)}.pem")
+                    with open(anchors[fp], "wb") as f:
                         f.write(c + b"\n")
-                    break
-            if our_der is None:
-                where = "goat_zenoh_edge_our_ca_path, read from the edge" if a.our_ca == "-" else a.our_ca
-                refused.append(f"our CA ({where}) holds no certificate with the fingerprint the agreement names "
-                               f"for us ({ours_fp}); the leaves cannot be checked against the CA the partner "
-                               "was told about.")
+                elif (a.our_ca_mode == "exact"):
+                    refused.append(f"our CA ({where}) holds {fp}, which the agreement does not name for us "
+                                   f"({', '.join(ours_set)}), or holds one of ours twice.")
+            for fp in ours_set:
+                if fp not in our_ders:
+                    refused.append(f"our CA ({where}) holds no certificate with the fingerprint the agreement names "
+                                   f"for us ({fp}); the leaves cannot be checked against the CA the partner "
+                                   "was told about.")
         except Refused as e:
             refused.append(f"our CA: {e}")
 
@@ -310,7 +346,7 @@ def main():
             except Refused as e:
                 refused.append(f"{name}: {src_cert}: {e}")
                 continue
-            if leaf_der == our_der or leaf_der in partner_ders:
+            if leaf_der in our_ders.values() or leaf_der in partner_ders:
                 refused.append(f"{name}: {src_cert} is a CA certificate itself, not a leaf minted under it.")
                 continue
             cpub, cerr = public_key_der(cert, True)
@@ -338,22 +374,31 @@ def main():
             if bc != "CA:FALSE":
                 refused.append(f"{name}: {src_cert} must carry basicConstraints CA:FALSE (it has {bc or 'none'}).")
 
-            if our_der is not None:
-                for purpose in ("sslserver", "sslclient"):
-                    # -partial_chain: our named CA may be an intermediate under a shared
-                    # root; with default locations disabled it is still the only anchor.
-                    rc, out, err = openssl("verify", *trust, "-partial_chain", "-trusted", anchor_path,
-                                           "-purpose", purpose, cert)
-                    if rc:
-                        refused.append(f"{name}: {src_cert} does not chain to our CA {ours_fp} for {purpose}: "
-                                       f"{last_line(err or out.decode(errors='replace'), 'verify failed')}")
+            chained = None
+            if anchors:
+                # Each CA of our set alone as the only anchor; the leaf must chain to one
+                # for both purposes. -partial_chain: our named CA may be an intermediate
+                # under a shared root; with default locations disabled it is still the
+                # only anchor.
+                why = ""
+                for fp, anchor_path in anchors.items():
+                    for purpose in ("sslserver", "sslclient"):
+                        rc, out, err = openssl("verify", *trust, "-partial_chain", "-trusted", anchor_path,
+                                               "-purpose", purpose, cert)
+                        if rc:
+                            why = why or f"{purpose}: {last_line(err or out.decode(errors='replace'), 'verify failed')}"
+                            break
+                    else:
+                        chained = fp
                         break
+                if chained is None:
+                    refused.append(f"{name}: {src_cert} does not chain to our CA {' or '.join(anchors)}: {why}")
                 rc, _, _ = openssl("x509", "-in", cert, "-noout", "-checkend", a.min_valid_seconds)
                 if rc:
                     refused.append(f"{name}: {src_cert} expires within {a.min_valid_seconds} seconds (or has "
                                    "expired). Re-run phase 8 with --rotate.")
-            if len(refused) == failed:
-                ok.append(f"{name}: CN={want}, key matches, chains to our CA {ours_fp}")
+            if len(refused) == failed and chained:
+                ok.append(f"{name}: CN={want}, key matches, chains to our CA {chained}")
 
     return emit()
 

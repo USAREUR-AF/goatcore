@@ -217,11 +217,20 @@ acceptance from both sides. `allocate`'s own render of those paths did not run t
      equal to that CN, and `basicConstraints` `CA:FALSE`; a leaf whose DER is our
      CA or the partner CA is refused. A leaf minted for another peering, or our
      CA with its own key in a leaf's place, fails here;
-   - each leaf verifies against the certificate in our CA file whose SHA-256 is
-     our party's `ca_fingerprint`, for `sslserver` and `sslclient`, with default
-     trust locations disabled and `-partial_chain` (that certificate may be an
-     intermediate under a shared root; it is still the only anchor), and is valid
-     for at least `goat_zenoh_edge_cert_min_valid_seconds` (`-checkend`);
+   - our CA file holds a certificate for each CA the agreement names for us: our
+     `ca_fingerprint` and, on an agreement v2, our `ca_fingerprint_next` (ADR 1242
+     decision 4, our CA file follows our own set). When the role installs it
+     (`--our-ca-mode exact`) it holds exactly those, one each, in any order; a
+     file placed by hand may also hold others (an operator bundle naming our CA
+     as an intermediate). It never holds a CA of the partner's set, and an
+     agreement naming one CA in both parties' sets is refused;
+   - each leaf verifies against one CA of our set, each tried as the only anchor,
+     for `sslserver` and `sslclient`, with default trust locations disabled and
+     `-partial_chain` (that certificate may be an intermediate under a shared
+     root; it is still the only anchor), and is valid for at least
+     `goat_zenoh_edge_cert_min_valid_seconds` (`-checkend`). The `ok:` line names
+     the CA it chains to, so leaves re-issued under our next CA (the switch) read
+     as such;
    - the partner CA file holds exactly one certificate per CA the agreement
      names for the partner, in any order: its `ca_fingerprint` and, on an
      agreement v2, its `ca_fingerprint_next` (ADR 1242, the CA overlap; a v1
