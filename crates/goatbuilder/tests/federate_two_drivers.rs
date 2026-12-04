@@ -4105,11 +4105,14 @@ fn imported_at_14(w: &World) -> serde_json::Value {
 }
 
 /// `--from 14` that must fire its half again and make a new stop, deciding
-/// nothing from an earlier stop's import.
-fn stops_again_at_14(w: &World, why: &str) {
+/// nothing from an earlier stop's import. `reason`: the words the row that
+/// sets the import aside must carry, or None when no import is there to set
+/// aside (the run after a new stop).
+fn stops_again_at_14(w: &World, why: &str, reason: Option<&str>) {
     w.clear_log();
     let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "14", "--to", "14"]);
     let all = says(&out);
+    set_aside_for(&all, 14, why, reason);
     let log = w.log();
     assert!(!log.lines().any(|l| l.starts_with("acceptance file")), "{why}: decided from an earlier stop's import: {log}");
     assert!(out.status.success(), "{why}: {all}");
@@ -4118,6 +4121,17 @@ fn stops_again_at_14(w: &World, why: &str) {
     let st = w.state();
     assert_eq!(st["phases"]["14"]["outcome"], "stopped", "{why}: {st}");
     assert!(!st["phases"]["14"]["handoff_carried"].as_str().unwrap_or_default().is_empty(), "{why}: the new stop is not bound: {st}");
+}
+
+/// The row that sets phase `n`'s import aside carries `reason`; with None,
+/// no import was set aside.
+fn set_aside_for(all: &str, n: u32, why: &str, reason: Option<&str>) {
+    let head = format!("phase {n}'s edge result imported at ");
+    let rows: Vec<&str> = all.lines().filter(|l| l.contains(&head) && l.contains("is not used: ")).collect();
+    match reason {
+        Some(r) => assert!(rows.iter().any(|l| l.contains(r)), "{why}: no row setting the import aside with '{r}': {all}"),
+        None => assert!(rows.is_empty(), "{why}: an import was set aside: {all}"),
+    }
 }
 
 /// A new stop at phase 14 needs a new edge run and import: after phase 14
@@ -4132,8 +4146,8 @@ fn a_new_phase_14_stop_never_decides_from_an_earlier_stops_import() {
     let (out, _) = w.run(&["hello-ally", "--as", "xaa", "--from", "14", "--to", "14"]);
     assert!(out.status.success(), "then: {}", says(&out));
     assert_eq!(w.state()["phases"]["14"]["outcome"], "passed", "{}", w.state());
-    stops_again_at_14(&w, "after a pass, the first run");
-    stops_again_at_14(&w, "after a pass, the run after the new stop");
+    stops_again_at_14(&w, "after a pass, the first run", Some("no longer the stop"));
+    stops_again_at_14(&w, "after a pass, the run after the new stop", None);
     // After deciding from the edge's lines failed.
     let w = world();
     imported_at_14(&w);
@@ -4142,8 +4156,8 @@ fn a_new_phase_14_stop_never_decides_from_an_earlier_stops_import() {
     assert!(!out.status.success(), "deciding was to fail: {}", says(&out));
     assert_eq!(w.state()["phases"]["14"]["outcome"], "failed", "{}", w.state());
     std::fs::remove_file(w.root.path().join("fail-file-14")).unwrap();
-    stops_again_at_14(&w, "after a failed decision, the first run");
-    stops_again_at_14(&w, "after a failed decision, the run after the new stop");
+    stops_again_at_14(&w, "after a failed decision, the first run", Some("no longer the stop"));
+    stops_again_at_14(&w, "after a failed decision, the run after the new stop", None);
 }
 
 /// An imported phase 14 file that is gone or changed on the controller, or
@@ -4161,9 +4175,74 @@ fn a_phase_14_import_that_is_gone_or_changed_gives_a_new_hand_off() {
             "the imported file changed" => std::fs::write(&placed, "{}").unwrap(),
             _ => std::fs::write(w.work.join("acceptance/ids.json"), IDS_14.replace("0a0b0c0d", "0a0b0c0e")).unwrap(),
         }
-        stops_again_at_14(&w, why);
-        stops_again_at_14(&w, &format!("{why}, again"));
+        let reason = match why {
+            "the imported file removed" => "cannot be read",
+            "the imported file changed" => "has changed since it was imported",
+            _ => "is not the ids file phase 14's stop carried",
+        };
+        stops_again_at_14(&w, why, Some(reason));
+        stops_again_at_14(&w, &format!("{why}, again"), None);
     }
+}
+
+/// Each of phase 14's bindings is checked on its own: a checkout moved to
+/// another commit since the stop, and an ids file holding the same ids and
+/// window in other bytes, each set the import aside with its own reason.
+#[test]
+fn a_phase_14_import_is_not_used_at_another_commit_or_with_its_ids_file_rewritten() {
+    let w = world();
+    imported_at_14(&w);
+    federate_world::write(&w.repo.join("unrelated.txt"), "an unrelated change\n");
+    git(&w, &["add", "unrelated.txt"]);
+    git(&w, &["commit", "-q", "-m", "an unrelated change"]);
+    stops_again_at_14(&w, "another commit", Some("the checkout here is at commit"));
+
+    let w = world();
+    imported_at_14(&w);
+    let same: serde_json::Value = serde_json::from_str(IDS_14).unwrap();
+    let other_bytes = serde_json::to_string_pretty(&same).unwrap();
+    assert_ne!(other_bytes, IDS_14);
+    std::fs::write(w.work.join("acceptance/ids.json"), other_bytes).unwrap();
+    stops_again_at_14(&w, "the same ids in other bytes", Some("is not the ids file phase 14's stop carried"));
+}
+
+/// Phase 14's import answers probes fired before anything ran after its
+/// stop. Once an earlier phase is run again after that stop (here phase 13:
+/// a new stop, the edge's run, its import, then `--from 13 --to 14`),
+/// phase 14 decides nothing from that import: it fires its half again and
+/// makes a new stop.
+#[test]
+fn a_phase_14_import_is_not_used_once_an_earlier_phase_ran_after_its_stop() {
+    let w = world();
+    rendered_for_the_edge(&w);
+    plays_writing_phase_13(&w, &phase_13_result("hello-ally", "edge", "192.0.2.10", true));
+    imported_at_14(&w);
+    let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "13", "--to", "13"]);
+    assert!(out.status.success(), "phase 13's stop: {}", says(&out));
+    let h = v["handoff"].clone();
+    assert_eq!(h["phase"], 13, "{}", says(&out));
+    let edge_work = w.root.path().join("edge-work-13");
+    carry_to(&w, &h, &edge_work);
+    let (out, ev) = run_edge_command(&w, &h, &edge_work);
+    assert!(out.status.success(), "phase 13's edge run: {}", says(&out));
+    let written = edge_work.join("handoff/13/edge.json");
+    let code = ev["handoff"]["confirm_code"].as_str().unwrap().to_string();
+    let a = argv_of(&h, "import", written.to_str().unwrap(), &code);
+    let rest: Vec<&str> = a[2..].iter().map(String::as_str).collect();
+    let (out, _) = w.run(&rest);
+    assert!(out.status.success(), "phase 13's import: {}", says(&out));
+
+    w.clear_log();
+    let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "13", "--to", "14"]);
+    let all = says(&out);
+    let log = w.log();
+    assert!(!log.lines().any(|l| l.starts_with("acceptance file")), "decided from lines that predate phase 13's run: {log}");
+    assert!(out.status.success(), "{all}");
+    set_aside_for(&all, 14, "phase 13 ran after 14's stop", Some("phase 13 ran after phase 14's stop"));
+    assert_eq!(v["handoff"]["phase"], 14, "no new hand-off: {all}");
+    let st = w.state();
+    assert_eq!(st["phases"]["13"]["outcome"], "passed", "{st}");
+    assert_eq!(st["phases"]["14"]["outcome"], "stopped", "{st}");
 }
 
 /// A world at phase 11's or 13's stop. Returns the stop's object.
