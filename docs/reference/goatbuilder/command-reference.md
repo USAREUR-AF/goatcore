@@ -37,7 +37,7 @@ Build and ship a goat environment: declare, converge, verify — under one deplo
 - [`goatbuilder standup`](#goatbuilder-standup) — A site from nothing to verified: the standup's phases in the doctrine's order with a fail-closed gate at each end, the observability host as a parallel leg, the rescue classes and the cross-goatnet surfaces last (ADR 1183). Replaces ops/scripts/goat-standup.sh step for step. On a fixture (`--mock`) every component of every class is converged by the scripted converger and the declared → verified time is the one-hour goatnet's measure
 - [`goatbuilder teardown`](#goatbuilder-teardown) — A site from verified to nothing — standup's mirror, records kept (a burn-down appends teardown rows, never erases). On a fixture (`--mock`) it rehearses the burn-down in reverse phase order; on real hosts it prints the order and refuses to execute until each phase declares its teardown play (docs/design/goatbuilder-speed.md)
 - [`goatbuilder join-node`](#goatbuilder-join-node) — One more machine of a class at a live site, declared → converged → verified: the node-addition sequence of docs/tutorials/02-first-federated-node.md as numbered phases with its gates (reach, key, repo work first, baseline, kernel WireGuard before and after enrolment, the kernel ACL plane as the enrolment gate, the class's converge, acceptance)
-- [`goatbuilder bundle`](#goatbuilder-bundle) — Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image the site's pins name, copied by digest with crane into one OCI layout, and a manifest of every item, for a stand-up that downloads nothing. The package mirror and the binaries are not in it yet
+- [`goatbuilder bundle`](#goatbuilder-bundle) — Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image the site's pins name, copied by digest with crane into one OCI layout, and a manifest of every item, for a stand-up that downloads nothing. With --ubuntu, a partial mirror of that release's archive holding the site's packages and their dependencies. The binaries are not in it yet
 - [`goatbuilder grow`](#goatbuilder-grow) — Hand a goatlite over to the full preset (gate row G1): goatlite.yaml grown into ops/goatbuilder/goatbuilder.yaml with the same values, the generated headers taken off the files its render wrote, and goatlite.yaml removed. Shows the difference first; --dry-run stops there
 - [`goatbuilder federate`](#goatbuilder-federate) — A sovereign peering declared, converged and verified (ADR 1157): our half measured, the packages exchanged through the peering directory, one agreement composed and verified, the leaves minted from it, the rules rendered by the one writer, the edge deployed, the transport the agreement chose opened, acceptance in all four tiers. Replaces ops/scripts/peering-standup.sh step for step
 - [`goatbuilder pins`](#goatbuilder-pins) — ONE resolution pass with TWO renderings: every listed member's group_vars pins.yml and every listed goatnet's IntentV1 artifact, from ops/pins/fleet-pins.yaml. Replaces ops/pins/generate-pins.py byte for byte. `--check` validates, regenerates and refuses drift, an unsigned or tampered intent, and a governed pin defined outside pins.yml (exit 1)
@@ -308,7 +308,7 @@ One more machine of a class at a live site, declared → converged → verified:
 
 ## `goatbuilder bundle`
 
-Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image the site's pins name, copied by digest with crane into one OCI layout, and a manifest of every item, for a stand-up that downloads nothing. The package mirror and the binaries are not in it yet
+Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image the site's pins name, copied by digest with crane into one OCI layout, and a manifest of every item, for a stand-up that downloads nothing. With --ubuntu, a partial mirror of that release's archive holding the site's packages and their dependencies. The binaries are not in it yet
 
 **Arguments**
 
@@ -323,6 +323,7 @@ Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image the si
 | `--site <SITE>` | The site the bundle is for |  |
 | `--arch <ARCH>` | The architecture of the site's machines | `amd64` |
 | `--out <OUT>` | Where to write the bundle (default: the state directory, site-bundle-<env>-<site>-<arch>) |  |
+| `--ubuntu <UBUNTU>` | The Ubuntu release of the site's machines, as ops/goatbuilder/bundle-ubuntu.yaml names it (for example 24.04): the bundle mirrors the site's packages from that release's archive, resolved in its container with docker |  |
 | `--dry-run` | Print what would be copied; write nothing |  |
 
 ## `goatbuilder grow`
@@ -405,7 +406,7 @@ Each stage also runs alone: `plan <partner>`, `deploy <partner>`, `test <partner
 - [`goatbuilder federate plan`](#goatbuilder-federate-plan) — The bounded plan of one peering before anything changes: versions, agreement digest, rendered-configuration hashes, owned resources, restarts, acceptance policy and phase 1's readiness, written to <work>/plan.json with a stable hash. Reads only; changes no host
 - [`goatbuilder federate backout`](#goatbuilder-federate-backout) — Back out ONE peering: survey its hosts, confirm, remove its tunnel, SPIRE federation, edge router, republisher, forwarder mapping and core admission, and leave every other peering and the core as they were
 - [`goatbuilder federate directory`](#goatbuilder-federate-directory) — Read the peering directory (saltlick): `ls`, `show <party>`, `check <party> [--for <counterparty>]`. Reads only. `check` says, for each file a peering reads, whether it is there, not uploaded by the party, or a route the directory's release does not serve. URL from --url or $FED_DIRECTORY_URL
-- [`goatbuilder federate rotate`](#goatbuilder-federate-rotate) — Replace one key of a running peering and run the command again from the first phase it changes: `rotate <partner> leaves` (phases 8 to 14), `rotate <partner> carrier` (phases 2 to 14), or on an ipsec-fips peering `rotate <partner> ipsec-leaf\|ipsec-ca` (phases 11 to 14). The other keys are refused, each saying why (docs/design/federation-key-rotation.md)
+- [`goatbuilder federate rotate`](#goatbuilder-federate-rotate) — Replace one key of a running peering and run the command again from the first phase it changes: `rotate <partner> leaves` (phases 8 to 14), `rotate <partner> carrier` or `transport` (phases 2 to 14), `rotate <partner> signing --new-seed <file>` (phases 3 to 5, stopping at confirmation 1 with our new key to read aloud), or on an ipsec-fips peering `rotate <partner> ipsec-leaf\|ipsec-ca` (phases 11 to 14). `ca` runs in stages (docs/design/federation-key-rotation.md)
 - [`goatbuilder federate import`](#goatbuilder-federate-import) — A two-driver peering's import of an edge result, as a hand-off object names it: checked against the edge driver's confirm code, placed under the working directory and journaled. Built for phases 1 and 3; another phase's import refuses with GB-267 (docs/design/federation-two-drivers.md)
 
 ## `goatbuilder federate init`
@@ -644,14 +645,15 @@ Whether a peering can be exchanged through the directory: the party's entry, its
 
 ## `goatbuilder federate rotate`
 
-Replace one key of a running peering and run the command again from the first phase it changes: `rotate <partner> leaves` (phases 8 to 14), `rotate <partner> carrier` (phases 2 to 14), or on an ipsec-fips peering `rotate <partner> ipsec-leaf|ipsec-ca` (phases 11 to 14). The other keys are refused, each saying why (docs/design/federation-key-rotation.md)
+Replace one key of a running peering and run the command again from the first phase it changes: `rotate <partner> leaves` (phases 8 to 14), `rotate <partner> carrier` or `transport` (phases 2 to 14), `rotate <partner> signing --new-seed <file>` (phases 3 to 5, stopping at confirmation 1 with our new key to read aloud), or on an ipsec-fips peering `rotate <partner> ipsec-leaf|ipsec-ca` (phases 11 to 14). `ca` runs in stages (docs/design/federation-key-rotation.md)
 
 **Arguments**
 
 | Argument | Description |
 |---|---|
 | `<PARTNER>` | The partner whose peering's key is replaced (the peering name, as declared) |
-| `<KEY>` | The key: leaves, carrier, ipsec-leaf, ipsec-ca, transport, signing or ca. This build rotates leaves, carrier, ipsec-leaf, ipsec-ca and transport |
+| `<KEY>` | The key: leaves, carrier, ipsec-leaf, ipsec-ca, transport, signing or ca. This build rotates leaves, carrier, ipsec-leaf, ipsec-ca, transport and signing; ca prints its rotation's state and checks a stage's preconditions |
+| `<STAGE>` | For `ca` only, the stage: announce, switch, retire, gap or distrust. Without it, `rotate <partner> ca` prints where the rotation stands |
 
 **Options**
 
@@ -659,6 +661,9 @@ Replace one key of a running peering and run the command again from the first ph
 |---|---|---|
 | `--partner-holds-ipsec-ca <PARTNER_HOLDS_IPSEC_CA>` | ipsec-ca only: the partner's attestation that it placed our new IPsec CA beside its current one: the sha256 fingerprint it read back from the file it placed. goatbuilder checks the fingerprint is our staged CA's; it cannot check the partner's edge |  |
 | `--retire <RETIRE>` | ipsec-leaf or ipsec-ca: run the retire step of this rotation id, which removes the set-aside key. Only once phase 14 passed here after the switch (check the partner's on the call), and only while no other rotation is under way |  |
+| `--new-seed <NEW_SEED>` | For `signing` only: the file of our new Ed25519 seed, made by hand like the first (64 hex characters or 32 bytes base64). It is written over the seed this peering signs with, and the current one is kept beside it for the directory hand-over (ADR 1289) |  |
+| `--next-ca <NEXT_CA>` | `ca announce` and `ca gap`: our next CA's certificate (PEM, the certificate alone) |  |
+| `--compromised` | `ca gap`: the CA may be compromised; never overlapped, retired at once |  |
 | `--env <ENV>` | The environment the peering is declared on |  |
 | `--as <AS_PARTY>` | Which party we are |  |
 | `--edge-group <EDGE_GROUP>` | The ansible group the edge runs in (default <partner>_edge) |  |

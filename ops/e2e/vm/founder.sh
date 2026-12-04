@@ -629,7 +629,7 @@ tp_expect() {
 tp_machine() {
   tp_on > "$R/tp-machine.txt" <<'TAP' || return 1
 dpkg-query -W -f '${Package} ${Status}\n' tcpdump ethtool
-printf 'loaded at boot: %s\n' "$(cat /etc/modules-load.d/goat-tap-watchdog.conf)"
+printf 'loaded at boot: %s\n' "$(systemctl is-enabled --quiet goat-tap-watchdog.service && sed -n 's/^ExecStart=.*modprobe -- //p' /etc/systemd/system/goat-tap-watchdog.service)"
 test -c /dev/watchdog0 && echo "watchdog device: /dev/watchdog0"
 TAP
   tp_expect "$R/tp-machine.txt" "tcpdump install ok installed" "ethtool install ok installed" "loaded at boot: i6300esb" "watchdog device: /dev/watchdog0"
@@ -893,6 +893,10 @@ grant_keyd_standby: true
 site_id: $JSITE
 site_id_upper: $JUP
 site_dns_zone: $zone
+# No obs host of its own: its obs stack runs on the core node, which obs.yml
+# builds only for a site mapped to its DNS zone here.
+obs_colocated_site_zones:
+  $JSITE: $zone
 mesh_ip_a: TBD_${JUP}_MESH_IP_A
 # The node's own LAN address for what binds on it: the router's listener and the
 # LAN resolver. goatlite_host stays the founder's goatlite (resolver, STUN, registry).

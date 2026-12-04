@@ -29,6 +29,14 @@ fetches from. A change to those inputs makes the jobs build the image again;
 after it merges and main publishes the image, `ci-image.sh pin <image>@sha256:<digest>`
 points `ci-image.txt` at it.
 
+When such a job's build cannot finish (a package source down) and only `conf/`
+or `init/` changed, `ci-image.sh overlay` gives the job the published image
+with this change's `conf/` and `init/` copied over it: the Dockerfile only
+copies those files in, and no later step reads them. The job log carries a
+warning with the overlay's image id. A change to the `Dockerfile` or `build/`
+still fails, naming which, since those layers come only from a build. The
+`reproducible` and `build` jobs always build from the sources.
+
 ## Layout
 
 ```
@@ -126,9 +134,20 @@ database on the storage tier sized for it, and holds a slot's WAL for longer
 outages: 6 GB is about 18 hours at the write rate measured during F-093
 (about 330 megabytes an hour), and days at a normal rate. A site with no pair may be
 one small machine, such as a goatlite or a phone node, and the image keeps its
-worst case to 1 GB for each slot it holds (at most `max_replication_slots`, 32).
-The slots it holds are the ones its subscribers use (see "Slot and sender
-capacity"), not the maximum.
+cap at 1 GB. All of a site's slots share one WAL stream, so the cap bounds the
+WAL the site keeps in total, from its furthest-behind slot, not per slot.
+
+Most of what counts against the cap is not data. `archive_timeout` closes a
+part-filled 16 MB segment so it can be archived, and each close moves the WAL
+position to the next segment boundary; the cap counts WAL position. At one
+minute that is 16 MB a minute of position whatever the write rate (measured on
+an idle founder: under 0.05 MB a minute of real WAL), which spends the image's
+cap in about an hour. The `pgbackrest` role's `wal-retention-governor` therefore
+holds `archive_timeout` at one minute while every logical slot keeps up and
+moves it to 15 minutes once one falls 15 segments behind, so an absent
+subscriber's slot lasts about 16 hours at an idle site instead of one.
+Replication to connected subscribers streams per commit and does not depend on
+`archive_timeout`.
 
 How long a subscriber may be away depends on the site that holds its slot:
 the cap there divided by that site's WAL rate. Read the live value on that

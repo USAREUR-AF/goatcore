@@ -37,6 +37,10 @@ on:
       - 'ops/goatbuilder/targets/obs.yaml'
       # psql-search-path reads these.
       - 'ops/postgres/**'
+      - 'ops/scripts/**'
+      - 'ops/relay/**'
+      - 'ops/e2e/**'
+      - 'ops/goat-id-console/scripts/**'
       - 'ops/ci/check-postgres-psql-search-path.py'
       - 'ops/ci/postgres-search-path-databases.yaml'
       - '.github/workflows/ansible-syntax-check.yml'
@@ -116,6 +120,14 @@ jobs:
 
       - name: pgBackRest retires the runner sidecar (a running container, its overlay and .env block)
         run: bash ops/ansible/roles/pgbackrest/tests/retire-runner-test.sh
+
+      - name: wal-retention-governor switches archive_timeout by slot lag (real PostgreSQL 16)
+        timeout-minutes: 10
+        run: bash ops/ansible/roles/pgbackrest/tests/wal-retention-governor/run.sh
+
+      - name: postgres-spock deploy moves a real pair, standby first, and stops on a bad pin (PostgreSQL 16 + Spock)
+        timeout-minutes: 15
+        run: bash ops/ansible/roles/postgres-spock-image/tests/run.sh
 
       - name: no secret on a docker exec command line in the checked roles (ory, pgbackrest)
         run: |
