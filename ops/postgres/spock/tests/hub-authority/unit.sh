@@ -40,7 +40,7 @@ q() { # q <sql>   in database kratos
   || docker exec "$C" psql -U postgres -v ON_ERROR_STOP=1 -q -c "CREATE DATABASE kratos;"
 q "CREATE EXTENSION IF NOT EXISTS spock;"
 q "CREATE TABLE identities (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), metadata_public jsonb);"
-docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q \
+docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q -1 \
   -c "SET client_min_messages = warning;" -f - < "$GUARD"
 
 fails=0
@@ -104,7 +104,7 @@ q "ALTER TABLE identities ADD COLUMN traits jsonb, ADD COLUMN metadata_admin jso
      identity_id uuid NOT NULL, identity_credential_type_id integer NOT NULL);
    CREATE TABLE identity_credential_identifiers (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
      identity_credential_id uuid NOT NULL REFERENCES identity_credentials (id) ON DELETE CASCADE, identifier text);"
-docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q \
+docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q -1 \
   -c "SET client_min_messages = warning;" -f - < "$GUARD"
 sethub zagros_a
 try() { # try <sql>  -> allowed | refused: <owner>: <what was refused>
@@ -350,7 +350,7 @@ q "CREATE TABLE IF NOT EXISTS public.goat_revocations (subject text);
    CREATE OR REPLACE FUNCTION unit_reads_revocations() RETURNS trigger LANGUAGE plpgsql AS \$f\$
    BEGIN PERFORM 1 FROM public.goat_revocations LIMIT 1; RETURN NEW; END \$f\$;
    CREATE TRIGGER unit_reads_revocations BEFORE UPDATE ON identities FOR EACH ROW EXECUTE FUNCTION unit_reads_revocations();" >/dev/null
-docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q -c "SET client_min_messages = warning;" -f - < "$GUARD"
+docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q -1 -c "SET client_min_messages = warning;" -f - < "$GUARD"
 q "GRANT EXECUTE ON FUNCTION goat_transfer_owner(uuid, text) TO unit_hubrole;" >/dev/null
 check "a role granted EXECUTE: goat_transfer_owner moves it" \
   "$(tl unit_hubrole -- "SELECT goat_transfer_owner('$X', 'zagros_c');") $(site_of) $(q "SELECT metadata_admin->>'owner_epoch' FROM identities WHERE id = '$X';")" "allowed zagros_c 1"
@@ -374,7 +374,7 @@ check "three sites, c->a after a->c, at b: c's row at epoch 1"        "$(from za
 echo "== admin-issued recovery codes and links only at the owner (ADR 1205 D6)"
 q "CREATE TABLE IF NOT EXISTS identity_recovery_codes (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), identity_id uuid NOT NULL, code_type integer NOT NULL);
    CREATE TABLE IF NOT EXISTS identity_recovery_tokens (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), identity_id uuid, token_type integer NOT NULL);" >/dev/null
-docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q \
+docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q -1 \
   -c "SET client_min_messages = warning;" -f - < "$GUARD"
 node zagros_b_kratos
 mk "$X" zagros_a
@@ -403,7 +403,7 @@ for d in hubdb copytest; do
   qd "$d" "CREATE EXTENSION IF NOT EXISTS spock;"
   qd "$d" "CREATE TABLE identities (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), metadata_public jsonb);"
 done
-docker exec -i "$C" psql -U postgres -d copytest -v ON_ERROR_STOP=1 -q \
+docker exec -i "$C" psql -U postgres -d copytest -v ON_ERROR_STOP=1 -q -1 \
   -c "SET client_min_messages = warning;" -f - < "$GUARD"
 qd hubdb "SELECT spock.node_create('zagros_a', 'host=/var/run/postgresql dbname=hubdb user=postgres');" >/dev/null
 qd copytest "SELECT spock.node_create('zagros_b', 'host=/var/run/postgresql dbname=copytest user=postgres');" >/dev/null
@@ -511,7 +511,7 @@ q "CREATE UNIQUE INDEX IF NOT EXISTS unit_identifier_unique ON identity_credenti
              END IF;
              INSERT INTO unit_reissues (identity_id) VALUES (p); RETURN 1; END \$f\$;" >/dev/null
 # Again, now that identity_credential_types is here (the check at commit).
-docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q -c "SET client_min_messages = warning;" -f - < "$GUARD"
+docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q -1 -c "SET client_min_messages = warning;" -f - < "$GUARD"
 due() { # due <id>  -> the identity's queue entries
   q "SELECT count(*) FROM goat_owner_reassert_due WHERE identity_id = '$1';" 2>/dev/null || echo "no queue"
 }

@@ -183,8 +183,12 @@ if [[ -n "${HUB_DIRECTIVES_TEXTFILE:-}" ]]; then
     echo "goat_hub_directives_pending{site=\"$HUB_DIRECTIVES_SITE\"} $(sql netbird "SELECT count(*) FROM goat_hub_directives_pending;")"
     # The re-assert's counts, whether or not the flag is on: identities this
     # site has queued wait for it.
+    # A counts query that fails is written as goat_owner_reassert_counts_ok 0,
+    # so the alerts on the counts are not silenced by their series going away.
+    counts_ok=0
     if [[ -n "${HUB_DIRECTIVES_KRATOS:-}" ]] \
        && counts=$(sql kratos "SELECT pending, capped, failing, short FROM public.goat_owner_reassert_counts();" 2>/dev/null); then
+      counts_ok=1
       IFS='|' read -r c_pending c_capped c_failing c_short <<<"$counts"
       echo "# HELP goat_owner_reassert_pending Identities this site has queued to re-issue after a partition healed."
       echo "# TYPE goat_owner_reassert_pending gauge"
@@ -198,6 +202,11 @@ if [[ -n "${HUB_DIRECTIVES_TEXTFILE:-}" ]]; then
       echo "# HELP goat_owner_reship_short Re-issues received here in the last day that left an identity without a first-factor credential, an identifier or an address it had here."
       echo "# TYPE goat_owner_reship_short gauge"
       echo "goat_owner_reship_short{site=\"$HUB_DIRECTIVES_SITE\"} $c_short"
+    fi
+    if [[ -n "${HUB_DIRECTIVES_KRATOS:-}" ]]; then
+      echo "# HELP goat_owner_reassert_counts_ok 1 when this run read the re-assert counts from Kratos's database, 0 when the query failed."
+      echo "# TYPE goat_owner_reassert_counts_ok gauge"
+      echo "goat_owner_reassert_counts_ok{site=\"$HUB_DIRECTIVES_SITE\"} $counts_ok"
     fi
     echo "# HELP goat_hub_directives_last_run_seconds Unix time of the last completed run."
     echo "# TYPE goat_hub_directives_last_run_seconds gauge"
