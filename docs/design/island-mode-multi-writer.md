@@ -462,7 +462,7 @@ console's resolution queue page (§4); schema files and bundles in `bytea` (step
 Built, not measured on a goatnet. Each version below is a file in
 `ops/goat-zenoh-portal/internal/registry/migrations/`; every site reaches it before the
 registry joins a replication set, and `spock-mesh-peering` refuses to wire the registry
-while any site is below version 14 (`spock_mesh_schema_floor`).
+while any site is below version 15 (`spock_mesh_schema_floor`).
 
 - **Version 6, slot ranges at the hub.** The hub is the site each site's installer
   records from `goatnet_hub_site` (version 11); a portal whose
@@ -620,6 +620,21 @@ while any site is below version 14 (`spock_mesh_schema_floor`).
   (version 5). Measured in the partition harness through the portal's own routes
   (`portal-c2-vendor-edit-owner-only`, `portal-c2-budget-edit-owner-only`,
   `portal-c2-decide-off-owner-refused`), across a cut and inside the replication delay.
+- **Version 15, a carriage pod's registration and generation at the owner of its slot**
+  (inventory rows P47, P48). `carriage_pods` gets `owner_site`, set to this site when a pod
+  is registered here, which a trigger (`portal_carriage_pod_refuse`) allows only at the site
+  that owns the pod's slot (`portal_slot_owner_site`, version 12). A pod from before version
+  15 has none and is not rewritten: it belongs to the owner of its slot. At a portal with a
+  site name, a site that does not own the pod is refused (`GP001`, naming the owner) any
+  update or removal of it: a re-registration (`POST /api/carriage/pods`) and a new
+  generation number (`GET /api/carriage/pods/{pod_slot}/generation` when the content it
+  renders does not have the stored hash) answer 409 `not_owner_site`. When the rendering has
+  the stored hash, any site serves the stored number, which writes nothing. The three
+  columns of the pod's own visits (`last_pulled_at`, `last_pulled_generation`,
+  `last_ledger_at`) are still written at whichever site the pod reaches, on the replicated
+  row; their move to `portal_local` (§5.3) is not built. Measured in the partition harness
+  (`portal-c2-carriage-generation-owner-only`), across a cut and inside the replication
+  delay.
 
 ### 5.3 The tables versions 2 to 4 added: their classes
 
