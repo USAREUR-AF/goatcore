@@ -2,7 +2,7 @@
 
 services:
   zagros-zenoh-router:
-    image: example/zenoh:x
+    image: example/zenoh:x@sha256:0000000000000000000000000000000000000000000000000000000000000000
     container_name: zagros-zenoh-router
     labels:
       org.goat.component: zenoh-core

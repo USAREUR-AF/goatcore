@@ -4718,7 +4718,7 @@ mod tests {
         let c = RENDERED_COMPOSE;
         for text in [
             c.replace(
-                "image: example/zenoh:x",
+                "image: example/zenoh:x@sha256:0000000000000000000000000000000000000000000000000000000000000000",
                 "image: \"example/zenoh:\\x24{TAG:-x}\"",
             ),
             c.replace(
@@ -4744,7 +4744,7 @@ mod tests {
         let vol = "      - \"/var/lib/zagros-zenoh/store:/var/lib/zagros-zenoh/store\"\n";
         for text in [
             c.replace(
-                "image: example/zenoh:x",
+                "image: example/zenoh:x@sha256:0000000000000000000000000000000000000000000000000000000000000000",
                 "image: !!binary ZXhhbXBsZS96ZW5vaDoke1RBRzoteH0=",
             ),
             c.replace(
@@ -5017,7 +5017,7 @@ mod tests {
                 "goat_zenoh_storage_path",
             ),
             (
-                "image: example/zenoh:x",
+                "image: example/zenoh:x@sha256:0000000000000000000000000000000000000000000000000000000000000000",
                 "image: 2001-12-14",
                 "zagros-zenoh-router.image",
             ),
