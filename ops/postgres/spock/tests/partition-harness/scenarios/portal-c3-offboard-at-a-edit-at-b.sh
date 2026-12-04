@@ -10,8 +10,8 @@
 # (ops/goat-zenoh-portal/internal/api/handlers.go): DeleteVendor's hard delete
 # (internal/registry/registry.go) and RevokeAssignedSlot (slots.go); and, at
 # B, an edit of the org's display name. Before the cut A claims a slot and
-# registers the org on its anchor, as onboarding does. With the design's
-# ledger in portal_registry (goat_revoke), the offboard goes through it.
+# registers the org on its anchor, as onboarding does. At schema version 14
+# the delete's own trigger appends its ledger row (kind portal.vendor).
 
 SYS="ho$(xid | cut -c1-8)"
 # B's edit reaches A after A deleted the org: it finds no row to change and is
@@ -25,9 +25,6 @@ seed() {
 }
 write_a() {
   local anchor; anchor="$(cat "$SCRATCH/anchor")"
-  if [[ "$(reg a "SELECT to_regproc('goat_revoke') IS NOT NULL;")" == t ]]; then
-    reg a "SELECT goat_revoke('portal.vendor', '$anchor', 'harness');" > /dev/null
-  fi
   reg a "DELETE FROM vendors WHERE prefix = '$anchor';
          UPDATE slots SET assigned_to = NULL, revoked_at = $(now_s) WHERE slot_id = '$anchor';"
 }

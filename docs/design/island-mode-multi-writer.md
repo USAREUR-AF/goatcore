@@ -462,7 +462,7 @@ console's resolution queue page (§4); schema files and bundles in `bytea` (step
 Built, not measured on a goatnet. Each version below is a file in
 `ops/goat-zenoh-portal/internal/registry/migrations/`; every site reaches it before the
 registry joins a replication set, and `spock-mesh-peering` refuses to wire the registry
-while any site is below version 13 (`spock_mesh_schema_floor`).
+while any site is below version 14 (`spock_mesh_schema_floor`).
 
 - **Version 6, slot ranges at the hub.** The hub is the site each site's installer
   records from `goatnet_hub_site` (version 11); a portal whose
@@ -595,6 +595,17 @@ while any site is below version 13 (`spock_mesh_schema_floor`).
   `goat_installer.enrolment_marked()`. Where the installer has made them, the enrolment
   guard reads only that marker, and a temporary table counts for nothing. A database
   without them keeps version 12's temporary table.
+
+- **Version 14, an org's offboarding at every site** (P8, class 3). Offboarding deletes
+  the org's row (`DeleteVendor`); a trigger on `vendors`, firing on this site's own
+  deletes, appends a `goat_revocations` row of kind `portal.vendor` for the org's prefix,
+  after the delete and in its transaction. The ledger row arriving at another site
+  deletes the org with that prefix there (a trigger enabled `ALWAYS`), so an edit of the
+  org made there during the cut does not keep it. That delete appends no second ledger
+  row. A prefix back in the pool can name a new org, and each offboarding of it is a new
+  ledger row. The kind check lists every portal kind, the network-admin removal's
+  (`portal.network_admin`) included, so the two versions apply in either order.
+  Partition-harness case `portal-c3-offboard-at-a-edit-at-b`.
 
 ### 5.3 The tables versions 2 to 4 added: their classes
 
