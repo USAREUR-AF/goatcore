@@ -29,8 +29,9 @@ CONTEXT="${GOAT_CONTEXT:-${ENV_NAME}-op}"
 
 # The rows are read and marked as the herd database's own login, never as
 # postgres or another superuser: HERD_PG_USER=postgres is refused, and so is a
-# login whose session reads is_superuser on. Names resolve only from pg_catalog,
-# and the table is named with its schema.
+# login that is a superuser or a member (directly or through other roles) of a
+# superuser role. Names resolve only from pg_catalog, and the table is named with
+# its schema.
 if [ "$PG_USER" = postgres ]; then
   echo "$0: HERD_PG_USER is postgres; set it to the herd database's own login (default herd)" >&2
   exit 1
@@ -46,12 +47,18 @@ pg_floor() { # pg_floor <server name> <psql command...>: read in the postgres da
   return 1
 }
 pg_floor "$PG_CONTAINER" docker exec "$PG_CONTAINER" psql -X -U "$PG_USER" || exit 1
-su="$(docker exec "$PG_CONTAINER" psql -X -U "$PG_USER" -d postgres -tAq -c "SHOW is_superuser" </dev/null)" \
+su="$(docker exec -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' "$PG_CONTAINER" \
+  psql -X -U "$PG_USER" -d postgres -tAq -c "SELECT CASE WHEN r.rolsuper THEN 'superuser' WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles a WHERE a.rolsuper AND pg_catalog.pg_has_role(current_user, a.oid, 'MEMBER')) THEN 'member' ELSE 'f' END FROM pg_catalog.pg_roles r WHERE r.rolname = current_user" </dev/null)" \
   || { echo "$0: cannot read whether $PG_USER is a superuser on $PG_CONTAINER" >&2; exit 1; }
-if [ "$su" != off ]; then
-  echo "$0: HERD_PG_USER $PG_USER is a superuser on $PG_CONTAINER; set it to the herd database's own login (default herd)" >&2
-  exit 1
-fi
+case "$su" in
+  f) ;;
+  member)
+    echo "$0: HERD_PG_USER $PG_USER is a member of a superuser role on $PG_CONTAINER; set it to the herd database's own login (default herd)" >&2
+    exit 1 ;;
+  *)
+    echo "$0: HERD_PG_USER $PG_USER is a superuser on $PG_CONTAINER; set it to the herd database's own login (default herd)" >&2
+    exit 1 ;;
+esac
 psql() { docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' "$PG_CONTAINER" psql -qtAX -U "$PG_USER" -d "$PG_DB" "$@"; }
 
 # Oldest first: an audit trail read in order is worth more than a fast one, and

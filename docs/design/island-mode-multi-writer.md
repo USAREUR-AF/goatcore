@@ -306,9 +306,12 @@ is the way back.
    reconcile reads and inserts a table's rows over the table owner's own connection,
    and its phase-9 probe table is created, written and read over the database owner's
    own connection (built); `spock-drift-watch` reads a watched table with `COPY` and hashes the lines
-   locally, and reads a table with a `where` only as a peer user other than postgres
-   (built); `herd-audit-forward.sh` runs as the herd
-   database's own login and refuses postgres or any superuser (built); `postgres-encoding-migrate` passes table and column names as
+   locally, and reads a table with a `where` only as a peer user that is neither a
+   superuser nor a member of a superuser role; it skips every entry of a database
+   whose peer user is a member of a superuser role, and a `where` entry for a
+   superuser, with GB-544 (built); `herd-audit-forward.sh` runs as the herd
+   database's own login and refuses postgres, any superuser and any member of a
+   superuser role (built); `postgres-encoding-migrate` passes table and column names as
    psql variables, never inside SQL text, and its reconcile reads only plain tables
    (built); `ops/scripts/state-store-census.sh` and `spock-reseed.py` pin every
    database postgres does not own (built). Those commands turn a table's row into text

@@ -128,29 +128,36 @@ fi
 # The table is read with COPY public."<table>" TO STDOUT, one line per row,
 # and counted and hashed here: the lines sorted, each one's md5 joined with
 # ',', and the md5 of that (empty for no rows). Both peers must run the same
-# version for their hashes to compare. A `where` needs a query on the table,
-# so it runs only for a peer whose user is not a superuser, which a catalog
-# session asks first; for a superuser (postgres or any other) the entry is
-# refused: GB-544 on stderr, "REFUSED".
+# version for their hashes to compare. A catalog session first asks whether the
+# peer's user is a superuser, or a member (directly or through other roles) of a
+# superuser role. A `where` needs a query on the table, so it runs only for a
+# user that is neither; for a superuser (postgres or any other) or a member of
+# one, the entry is refused: GB-544 on stderr, "REFUSED". A whole-table entry is
+# read as a superuser or as a user that is neither, and refused the same way for
+# a member of a superuser role.
 peer_query() {
   local peer_json="$1" db="$2" table="$3" where="${4:-}"
   local sql su peer_name user
   # Identifier interpolation: table comes from config (operator-controlled,
   # not user input), so direct interpolation is safe; we still use
   # quote_ident-equivalent defensive double-quoting.
-  if [[ -n "$where" ]]; then
-    su=$(peer_sql "$peer_json" "$db" "SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user;" catalog)
-    if [[ "$su" == ERR ]]; then
-      echo "ERR"
-      return
-    fi
-    if [[ "$su" != f ]]; then
-      peer_name=$(jq -r '.name' <<<"$peer_json")
-      user=$(jq -r '.user' <<<"$peer_json")
+  su=$(peer_sql "$peer_json" "$db" "SELECT CASE WHEN r.rolsuper THEN 'superuser' WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles a WHERE a.rolsuper AND pg_catalog.pg_has_role(current_user, a.oid, 'MEMBER')) THEN 'member' ELSE 'f' END FROM pg_catalog.pg_roles r WHERE r.rolname = current_user;" catalog)
+  if [[ "$su" == ERR ]]; then
+    echo "ERR"
+    return
+  fi
+  if [[ "$su" != f && ( -n "$where" || "$su" != superuser ) ]]; then
+    peer_name=$(jq -r '.name' <<<"$peer_json")
+    user=$(jq -r '.user' <<<"$peer_json")
+    if [[ "$su" == superuser ]]; then
       echo "spock-drift-watch: GB-544: ${peer_name}/${db}.${table}: the entry has a 'where', which is read with a query on the table, and this peer's user ${user} is a superuser; set a login that is not a superuser as the drift-watch peer user for ${db}, or drop the 'where' from the entry. The entry is skipped." >&2
-      echo "REFUSED"
-      return
+    else
+      echo "spock-drift-watch: GB-544: ${peer_name}/${db}.${table}: this peer's user ${user} is a member of a superuser role; set a login that is neither a superuser nor a member of one as the drift-watch peer user for ${db}. The entry is skipped." >&2
     fi
+    echo "REFUSED"
+    return
+  fi
+  if [[ -n "$where" ]]; then
     sql="SELECT COUNT(*)::text || '|' || COALESCE(md5(string_agg(md5(format('%s', t)), ',' ORDER BY format('%s', t))), '') FROM public.\"${table//\"/\"\"}\" t WHERE $where;"
     peer_sql "$peer_json" "$db" "$sql" table
     return
