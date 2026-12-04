@@ -227,3 +227,37 @@ func TestASingleSiteStoreRevokesWithoutALedger(t *testing.T) {
 		t.Fatalf("a single-site store has goat_revocations")
 	}
 }
+
+// Two sites that revoke one key while cut off write one ledger row (its id is
+// derived from the kind and the key); Spock's apply of the other site's copy
+// is an UPDATE in replica mode that changes no field of the event, which the
+// ledger takes. In replica mode too, a change to the event is refused.
+func TestTheLedgerTakesReplicationsCopyOfTheSameRevocation(t *testing.T) {
+	ctx := context.Background()
+	s := openAt(t, pgtest.DSN(t), siteHub)
+	row := approvedOperatorKey(t, s, "ada")
+	if _, err := s.RevokeOperatorKey(ctx, row.ID, "admin", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		set  string
+		want bool
+	}{
+		{`actor = 'admin-at-b', site = 'site_b', at = clock_timestamp()`, true},
+		{`subject_id = 'other'`, false},
+		{`action = 'reinstate', cancels = '{}'`, false},
+	} {
+		tx, err := s.DB().BeginTxx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `SET LOCAL session_replication_role = replica`); err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE goat_revocations SET `+c.set+` WHERE subject_id = $1`, row.ID)
+		_ = tx.Rollback()
+		if (err == nil) != c.want {
+			t.Errorf("replica UPDATE SET %s: err %v, want accepted=%v", c.set, err, c.want)
+		}
+	}
+}
