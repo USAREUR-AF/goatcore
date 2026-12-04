@@ -4,7 +4,8 @@ title: "Added: rotate <partner> ca switch --back puts the old leaves back until 
 ---
 
 A switch keeps the leaves it replaced, owner-only, at
-`<work>/pki/.switch-previous` until phase 14 passes. Before then, `goatbuilder
+`<work>/pki/.switch-previous` until phase 14 passes; a resumed switch that
+mints again keeps the leaves the first mint replaced. Before then, `goatbuilder
 federate rotate <partner> ca switch --back` puts them back by rename, records
 the rotation as switched back, and runs phases 8 to 14 with our leaves checked
 under the current CA again; the partner still trusts both CAs. Once phase 14 has

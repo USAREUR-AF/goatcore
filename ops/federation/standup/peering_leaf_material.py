@@ -425,12 +425,13 @@ KEPT_PAIRS = '.switch-previous'
 def keep_previous(out, pending):
     """A switch to our next CA (ADR 1242) keeps the pairs it replaced at
     <out>/.switch-previous (0700, each file 0600) until phase 14 passes, so
-    `rotate <partner> ca switch --back` can put them back by rename."""
+    `rotate <partner> ca switch --back` can put them back by rename. The first
+    kept set stays: a resumed switch that mints again keeps nothing more."""
     kept = out / KEPT_PAIRS
     if kept.is_symlink() or (kept.exists() and not kept.is_dir()):
         raise ValueError(KEPT_PAIRS + ': expected a directory; inspect it before switching')
     if kept.is_dir():
-        shutil.rmtree(kept)
+        return
     os.replace(pending / 'previous', kept)
     os.chmod(kept, 0o700)
     for p in kept.iterdir():
