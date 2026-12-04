@@ -117,32 +117,6 @@ STUBS = {
 }
 
 
-# Test-local stand-in for the shared helper lib/boot-files.sh
-# (firmware_files <bootdir> <name>: each copy of <name> the firmware reads, one
-# "<role> <path>" a line: "all" under [all]'s os_prefix, "tryboot" under
-# [tryboot]'s, or "top <bootdir>/<name>" with no os_prefix; non-zero if
-# config.txt cannot be read). The real helper replaces it once it is on main.
-FIRMWARE_FILES_STANDIN = r"""
-firmware_files() {
-    local dir="$1" name="$2" sect="[all]" line all="" try=""
-    [ -r "$dir/config.txt" ] || return 1
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in
-            "["*"]") sect="$line" ;;
-            os_prefix=*)
-                case "$sect" in
-                    "[all]") all="${line#os_prefix=}" ;;
-                    "[tryboot]") try="${line#os_prefix=}" ;;
-                esac ;;
-        esac
-    done < "$dir/config.txt"
-    if [ -z "$all$try" ]; then echo "top $dir/$name"; return 0; fi
-    echo "all $dir/$all$name"
-    [ -z "$try" ] || echo "tryboot $dir/$try$name"
-}
-"""
-
-
 def keygen(d, name, comment="operator@zagros"):
     k = Path(d) / name
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(k)],
@@ -159,15 +133,7 @@ class Pi:
         self.bin = self.d / "bin"
         self.log = self.d / "log"
         self.bin.mkdir()
-        # The step runs from a copy of dracut/ that carries the helper stand-in,
-        # unless the real helper is in the tree.
-        self.step_dir = self.d / "dracut"
-        shutil.copytree(DRACUT_DIR, self.step_dir)
-        helper = self.step_dir / "lib" / "boot-files.sh"
-        if not helper.exists():
-            helper.parent.mkdir(exist_ok=True)
-            helper.write_text(FIRMWARE_FILES_STANDIN)
-        self.step = self.step_dir / STEP.name
+        self.step = STEP
         for name, body in STUBS.items():
             p = self.bin / name
             p.write_text(textwrap.dedent(body).lstrip())
@@ -462,8 +428,9 @@ class PibootTry(unittest.TestCase):
         r = self.pi.run()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(f"{self.fw / 'current/initrd.img'} does NOT hold the unlock yet", r.stdout)
-        self.assertRegex(r.stdout, r"(?m)^ +sudo piboot-try --reboot$")
-        self.assertIn("CONSOLE", r.stdout)
+        # The shared helper's note (lib/boot-files.sh boot_tryboot_note).
+        self.assertRegex(r.stdout, r"(?m)^>\s+sudo piboot-try --reboot$")
+        self.assertIn("the console", r.stdout)
         self.assertNotIn("Safe to reboot", r.stdout)
 
     def test_only_the_tryboot_cmdline_is_written(self):
@@ -514,7 +481,7 @@ class Module(unittest.TestCase):
         if not sc:
             self.skipTest("shellcheck is not installed")
         for f in (MODULE / "module-setup.sh", MODULE / "goat-unlock.sh", STEP):
-            r = subprocess.run([sc, str(f)], capture_output=True, text=True)
+            r = subprocess.run([sc, "-x", str(f)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, f"{f}\n{r.stdout}")
 
     def test_the_unit_stops_before_switch_root_and_forces_the_unlock_command(self):
