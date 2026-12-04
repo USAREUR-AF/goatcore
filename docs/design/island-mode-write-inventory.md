@@ -668,6 +668,7 @@ and, for a one-site-only path, when its refusal scenario passes.
 | C38 | 1 | every site | `console-c1-invite-mint-both-sides`: built | `console-c1-invite-mint-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C39 | 4 | every site, a collision to the resolution queue | `console-c4-invite-token-both-sides`: built | `console-c4-invite-token-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C40 | 3 | every site | `console-c3-invite-revoke-vs-consume`: designed (the in-memory invite store has no Postgres table until C38's is built) | not measured in the partition harness job: designed | n/a |
+| C41 | 4 | every site, a collision to the resolution queue | `kratos-c4-same-email-both-sides`: built | `kratos-c4-same-email-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 
 The portal and console paths (§3, §4) get the same three columns once their stores are at the
 multi-writer schema (gate rows I1, I2).
