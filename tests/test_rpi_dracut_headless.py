@@ -372,6 +372,19 @@ class Run(unittest.TestCase):
         self.assertIn("authorized_keys", r.stderr)
 
 
+class BlankFirstLine(unittest.TestCase):
+    def test_a_blank_first_line_keeps_the_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = Path(d) / "cmdline.txt"
+            c.write_text("\n" + CMDLINE + "\n")
+            r = subprocess.run([BASH, "-c", '. "$1"; headless_cmdline "$2" "$3"', "_", str(STEP), str(c), IP_WORD],
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            text = c.read_text()
+            self.assertEqual(text.count("\n"), 1, text)
+            self.assertEqual(text.split(), CMDLINE.split() + ["rd.neednet=1", IP_WORD])
+
+
 class Module(unittest.TestCase):
     def test_module_files_are_shellcheck_clean(self):
         sc = shutil.which("shellcheck")

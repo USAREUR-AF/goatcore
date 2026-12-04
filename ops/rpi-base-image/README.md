@@ -401,6 +401,15 @@ prompt and nothing else. It also checks the initramfs the Pi loads from
 `/boot/firmware` before it changes `cmdline.txt`. goatbuilder does not run it
 yet.
 
+On 26.04 the Pi 5 boots through `piboot-try`: flash-kernel writes the new
+kernel and initramfs to `/boot/firmware/new/`, and `config.txt` boots
+`current/` normally and `new/` on a tryboot. After the step, a plain reboot
+boots `current/`, then `piboot-try-reboot` reboots into `new/`: two passphrase
+prompts. `sudo piboot-try --reboot` goes straight to `new/`. Unlock the `new/`
+boot so it reaches `multi-user.target`, where `piboot-try-validate` makes `new/`
+the `current/` copy. If the Pi restarts before that, it boots `current/` and
+marks `new/` bad; `sudo piboot-try --reset-new` tries it again.
+
 ```bash
 # 3. Reboot into the initramfs, then unlock the encryption from your workstation
 sudo reboot

@@ -43,7 +43,7 @@ step=/src/ops/rpi-base-image/dracut/03b-headless-unlock.sh
 [ -f "$step" ] || { echo "FAIL: $step is missing" >&2; exit 1; }
 kver=$(ls /lib/modules | sort -V | tail -1)
 [ -f "/boot/vmlinuz-$kver" ] || { echo "FAIL: no /boot/vmlinuz-$kver" >&2; exit 2; }
-find "/lib/modules/$kver" -name "$drv.ko*" | grep -q . || { echo "FAIL: $kpkg has no $drv module" >&2; exit 2; }
+find "/lib/modules/$kver" -name "$drv.ko*" -print -quit | grep -q . || { echo "FAIL: $kpkg has no $drv module" >&2; exit 2; }
 echo "kernel: $kpkg $kver, NIC driver $drv"
 
 # A LUKS root's modules, as the 26.04 encryption step (03) configures them.

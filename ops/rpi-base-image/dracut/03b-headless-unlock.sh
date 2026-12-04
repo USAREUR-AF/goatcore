@@ -146,7 +146,8 @@ headless_cmdline() {
         error "$f is not one line: the firmware reads only the first; fix it by hand first"
         return 1
     fi
-    read -r -a words < "$f"
+    # The one line with words on it (a blank line before it is dropped).
+    read -r -a words <<< "$(grep -m1 '[^[:space:]]' "$f")"
     for w in "${words[@]}"; do
         case "$w" in
             rd.neednet=*|ip=*) ;;
