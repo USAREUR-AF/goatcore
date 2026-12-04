@@ -1772,7 +1772,7 @@ def test_a_next_ca_changed_after_phase_5_is_a_new_question_and_nothing_is_placed
     # Phase 5 confirmed {cur, other}; the package now names {cur, next}.
     rc, out = lookup_xab(server, work, "--confirmed-ca", fps["cur"], "--confirmed-ca", fps["other"])
     assert rc == 0, out
-    assert "FAIL    CA set" in out and "GB-330:" in out, out
+    assert "FAIL    CA set" in out and "GB-327:" in out, out
     assert fps["next"] in out and fps["other"] in out, "names the next CA served and the one confirmed"
     assert not (work / "theirs-ca.pem").exists() and not (work / "theirs-ca.pem.unconfirmed").exists()
     assert "their CA fingerprint:  " not in out, "nothing is read back from a set no one confirmed"
@@ -1784,7 +1784,7 @@ def test_a_next_ca_dropped_or_added_after_phase_5_is_a_new_question(server, tmp_
     work, fps, _ = serve_v2_partner(server, tmp_path, ["cur", "next"])
     # Phase 5 confirmed the current CA alone; the package now announces a next CA.
     rc, out = lookup_xab(server, work, "--confirmed-ca", fps["cur"])
-    assert rc == 0 and "GB-330:" in out and fps["next"] in out, out
+    assert rc == 0 and "GB-327:" in out and fps["next"] in out, out
     assert not (work / "theirs-ca.pem").exists()
 
 
