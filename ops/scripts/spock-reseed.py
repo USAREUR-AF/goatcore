@@ -332,9 +332,10 @@ WHERE r.setdatabase = (SELECT d.oid FROM pg_database d WHERE d.datname = {lit(db
   AND (u.c LIKE 'role=%' OR u.c LIKE 'session_authorization=%') ORDER BY 1;""")
         found = [r[0] for r in rows if r and r[0]]
         if found:
+            resets = "; ".join(f"ALTER DATABASE {qi(db)} RESET {n}" for n in sorted({c.split("=", 1)[0] for c in found}))
             raise Refused("GB-511", f"the database {db} at the {self.name} carries {', '.join(found)}, a role setting "
                                     "(pg_db_role_setting); goatcore never sets one. Check who set it, then, as the bootstrap "
-                                    f"role, ALTER DATABASE {qi(db)} RESET role, and run again")
+                                    f"role, {resets}, and run again")
         self.settings_checked.add(db)
 
     def read(self, db, t, sql, prelude="", raw=False):
@@ -1735,6 +1736,16 @@ def self_test():
     assert verdict({"direction": "in", "wal_status": "not read"}) == "not read"
     e = Refused("GB-345", "x")
     assert str(e) == "GB-345: x"
+    # A database carrying role and session_authorization settings: the refusal
+    # names both and the RESET for each.
+    gs = Side("node", "psql -U postgres")
+    gs._q = lambda db, sql, raw=False: [["role=l"], ["session_authorization=l"]]
+    try:
+        gs.check_settings("d")
+        raise AssertionError("no GB-511")
+    except Refused as err:
+        assert err.code == "GB-511" and "carries role=l, session_authorization=l," in err.line, err.line
+        assert 'ALTER DATABASE "d" RESET role; ALTER DATABASE "d" RESET session_authorization, and run again' in err.line, err.line
 
     class Fake:
         """A side whose only answer is the foreign keys of fk_order's query."""
