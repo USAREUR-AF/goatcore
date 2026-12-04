@@ -869,6 +869,20 @@ fn gate_inventories(inv: &str, node: &str) -> Result<String> {
     }
 }
 
+/// An IPv4 address in NetBird's 100.64.0.0/10, where mesh peers' addresses lie.
+fn netbird_addr(v: &str) -> bool {
+    v.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+}
+
+/// Whether an inventory names `host` on any line of any group, with or
+/// without an address. An unreadable file names nothing; the run-time check
+/// that follows refuses one.
+fn ini_names_host(path: &Path, host: &str) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|text| {
+        text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(['#', ';', '['])).any(|l| l.split_whitespace().next() == Some(host))
+    })
+}
+
 pub(crate) fn spire_agent_values(repo: &Path, site: &str, site_group: &str, founder_site: &str, node: &str) -> Result<SpireAgent> {
     let hosts = site_group_hosts(repo, site_group);
     let a: Vec<&str> = hosts.iter().filter(|(_, r)| r.as_deref().is_some_and(|r| r.eq_ignore_ascii_case("A"))).map(|(h, _)| h.as_str()).collect();
@@ -896,11 +910,10 @@ pub(crate) fn spire_agent_values(repo: &Path, site: &str, site_group: &str, foun
     // mesh address apart from the LAN one: a bind there without the switch is
     // the LAN path.
     let mesh_ref = addr.replace(' ', "") == "{{mesh_ip_a}}";
-    let netbird = |v: &str| v.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]));
     let declared = if on_mesh {
         mesh_ref || (ipv4(&addr) && mesh_ip.as_deref() == Some(addr.as_str()))
     } else {
-        ipv4(&addr) && addr != "0.0.0.0" && !addr.starts_with("127.") && (mesh_ip.as_deref() != Some(addr.as_str()) || !netbird(&addr))
+        ipv4(&addr) && addr != "0.0.0.0" && !addr.starts_with("127.") && (mesh_ip.as_deref() != Some(addr.as_str()) || !netbird_addr(&addr))
     };
     if !declared {
         let now = format!("spire_server_bind_address is {} and spire_server_bind_on_mesh is {on_mesh}", if addr.is_empty() { "unset".to_string() } else { format!("\"{addr}\"") });
@@ -942,7 +955,10 @@ pub(crate) fn spire_agent_values(repo: &Path, site: &str, site_group: &str, foun
 /// this site's network-jump peers to the server peer, tcp on the port alone,
 /// one-way; on the LAN path (`--absent`), no rule left that lets them reach
 /// it. Both mesh addresses are read at run time from the mesh inventory phase
-/// 12 filled.
+/// 12 filled. A server that is no mesh peer by its configuration (mesh_ip_a
+/// outside 100.64.0.0/10 and no line for it in the mesh inventory, as on a
+/// goatlite) cannot be reached by a mesh rule: on the LAN path the policy is
+/// not read, and the run checks again that the mesh inventory names it nowhere.
 fn site_spire_agent(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     let Converge { r, site_group, group, pre, inv, .. } = *cx;
     let (site, node) = (cx.o.site, cx.o.node);
@@ -954,6 +970,18 @@ fn site_spire_agent(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
         _ => String::new(),
     };
     let named = gate_inventories(inv, node)?;
+    // A server that is no mesh peer by its declared configuration (mesh_ip_a
+    // outside NetBird's range, no mesh address recorded for it) cannot be
+    // reached by a mesh rule, so the LAN path's live-policy check is not run.
+    // The run checks again that no address is recorded, and stops if one is.
+    let mesh_ini = cx.repo.join("ops/ansible/inventory/mgmt-hosts-mesh.ini");
+    if let Some(ip) = mesh_ip.as_deref().filter(|ip| !on_mesh && !netbird_addr(ip) && !ini_names_host(&mesh_ini, &server)) {
+        let stop = sh_quote(&format!("GB-491: inventory/mgmt-hosts-mesh.ini names {server}, or cannot be read: {server} may be a mesh peer, so plan again and the live-policy check of the LAN path runs"));
+        ev.push(p13("GATE", &format!("[spire, agent-only] {server} is no mesh peer, no mesh rule can reach it: its mesh_ip_a {ip} lies outside NetBird's 100.64.0.0/10 and inventory/mgmt-hosts-mesh.ini records no mesh address for it, so the live NetBird policy is not read; the run checks again that none is recorded (GB-491)"), format!("cd '{r}/ops/ansible' && test -r inventory/mgmt-hosts-mesh.ini && awk -v h={} '$1 ~ /^[;#[]/ || NF == 0 {{ next }} $1 == h {{ f = 1 }} END {{ exit f }}' inventory/mgmt-hosts-mesh.ini || {{ echo {stop} >&2; exit 2; }}", sh_word(&server))));
+        let path = format!("the LAN address {addr}");
+        ev.push(spire_agent_step(r, pre, inv, group, node, site, &server, &path, port, &site_id));
+        return Ok(());
+    }
     let (absent, what) = if on_mesh {
         ("", format!("the one rule of the mesh path is in the live NetBird policy: from {site}'s network-jump peers alone to {server}'s mesh address alone, tcp {port} alone, one-way, and nothing broader reaches that port or a network-jump peer"))
     } else {
@@ -961,8 +989,14 @@ fn site_spire_agent(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     };
     ev.push(p13("GATE", &format!("[spire, agent-only] {what} (read-only, through {founder}'s management API with {token}; GB-491 names each rule at fault)"), format!("cd '{r}/ops/ansible' && '{r}/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py {} --url https://{api} --token-env {token} --ca-site {} --jump-group {} --server-host {} --inventory-dir inventory{named} --port {port}{bind}{absent}", sh_word(site), sh_word(&founder), sh_word(group), sh_word(&server))));
     let path = if on_mesh { format!("{server}'s mesh address") } else { format!("the LAN address {addr}") };
-    ev.push(p13("A", &format!("[spire, agent-only] a SPIRE agent on {node} (spire-agent-deploy.yml), attesting to {site}'s own SPIRE server on {server} at {path}, the bundle pinned and the join token minted on {server} over Ansible's connection (ADR 1164); it holds no CA"), format!("cd '{r}/ops/ansible' && {pre} {inv} spire-agent-deploy.yml -e target={group} -l {node} -e spire_agent_ca_holder={server} -e {} -e 'spire_agent_server_address={{{{ hostvars[\"{server}\"].spire_server_bind_address }}}}' -e spire_agent_server_port={port}", sh_quote(&serde_json::json!({ "spire_agent_site_id": site_id }).to_string()))));
+    ev.push(spire_agent_step(r, pre, inv, group, node, site, &server, &path, port, &site_id));
     Ok(())
+}
+
+/// The A step that installs the agent-only SPIRE node on `node`.
+#[allow(clippy::too_many_arguments)]
+fn spire_agent_step(r: &str, pre: &str, inv: &str, group: &str, node: &str, site: &str, server: &str, path: &str, port: u16, site_id: &str) -> Phase {
+    p13("A", &format!("[spire, agent-only] a SPIRE agent on {node} (spire-agent-deploy.yml), attesting to {site}'s own SPIRE server on {server} at {path}, the bundle pinned and the join token minted on {server} over Ansible's connection (ADR 1164); it holds no CA"), format!("cd '{r}/ops/ansible' && {pre} {inv} spire-agent-deploy.yml -e target={group} -l {node} -e spire_agent_ca_holder={server} -e {} -e 'spire_agent_server_address={{{{ hostvars[\"{server}\"].spire_server_bind_address }}}}' -e spire_agent_server_port={port}", sh_quote(&serde_json::json!({ "spire_agent_site_id": site_id }).to_string())))
 }
 
 /// A group's raw list of mappings under `key`, merged as [`group_raw`] merges.
