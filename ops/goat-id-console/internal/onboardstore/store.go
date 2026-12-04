@@ -65,6 +65,8 @@ type Store struct {
 	// site is this console's site and the goatnet's hub; the zero value is
 	// single-site (owner.go).
 	site siteid.Identity
+	// ledger is whether the database holds goat_revocations (ledger.go).
+	ledger bool
 }
 
 // Option configures Open.
@@ -207,6 +209,10 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 	if err := backfillOrgSource(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("backfill onboard_proposals.org_source: %w", err)
+	}
+	if st.ledger, err = openLedger(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 	st.db = db
 	return st, nil
