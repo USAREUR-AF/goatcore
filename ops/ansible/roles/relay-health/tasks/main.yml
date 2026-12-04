@@ -667,6 +667,7 @@
     - not (relay_health_oidc_client_at_hub | default(false) | bool)
 
 - name: relay-health | desired OIDC client config
+  no_log: true
   when:
     - not (relay_health_standalone | bool)
     - not (relay_health_oidc_client_at_hub | default(false) | bool)
