@@ -1253,3 +1253,62 @@ fn distrust_is_refused_as_not_built_and_changes_nothing() {
     assert!(!a.record.exists(), "a record was written");
     assert!(a.w.log().is_empty(), "something ran: {}", a.w.log());
 }
+
+/// Every file under each of `roots` (a root may be a file, or missing), with
+/// its bytes.
+fn files_under(roots: &[&std::path::Path]) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut todo: Vec<std::path::PathBuf> = roots.iter().map(|r| r.to_path_buf()).collect();
+    while let Some(p) = todo.pop() {
+        let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+        if m.is_dir() {
+            out.insert(p.clone(), Vec::new());
+            todo.extend(std::fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()));
+        } else {
+            out.insert(p.clone(), std::fs::read(&p).unwrap_or_default());
+        }
+    }
+    out
+}
+
+/// `--dry-run`, and `--mock`, print each stage's plan and change nothing: the
+/// CA rotation record, its folder, `<work>/pki`, `<work>/rotation.json` and
+/// the leaf helper's log are byte-identical afterwards, and no check or play
+/// runs.
+#[test]
+fn a_dry_run_or_mock_of_each_stage_plans_it_and_changes_nothing() {
+    let plan = |a: &Announce, global: &[&str], args: &[&str]| {
+        let mint = a.w.root.path().join("mint.log");
+        let pki = a.w.work.join("pki");
+        let rot = a.w.work.join("rotation.json");
+        let roots = [a.state.as_path(), pki.as_path(), rot.as_path(), mint.as_path()];
+        let before = files_under(&roots);
+        a.w.clear_log();
+        let out = a.w.command_with(global, args).env("FED_CA_ROTATION_RECORD", &a.record).output().unwrap();
+        let t = text(&out);
+        assert!(out.status.success() && t.contains("PLAN ONLY"), "{args:?}: {t}");
+        assert_eq!(files_under(&roots), before, "{args:?} changed a file: {t}");
+        assert!(a.w.log().is_empty(), "{args:?} ran something: {}\n{t}", a.w.log());
+    };
+    let a = announce_world();
+    let next = a.next.display().to_string();
+    plan(&a, &[], &["rotate", "hello-ally", "ca", "announce", "--next-ca", &next, "--dry-run"]);
+    assert!(!a.record.exists(), "a record was written");
+
+    let a = announced_world();
+    plan(&a, &[], &["rotate", "hello-ally", "ca", "switch", "--dry-run"]);
+    let mock = a.w.root.path().join("mock");
+    std::fs::create_dir_all(&mock).unwrap();
+    plan(&a, &["--mock", &mock.display().to_string()], &["rotate", "hello-ally", "ca", "switch"]);
+
+    let a = switched_world();
+    lay_pairs(&a);
+    plan(&a, &[], &["rotate", "hello-ally", "ca", "switch", "--back", "--dry-run"]);
+
+    let a = retire_world((false, false));
+    plan(&a, &[], &["rotate", "hello-ally", "ca", "retire", "--dry-run"]);
+
+    let a = gap_world();
+    let next = a.next.display().to_string();
+    plan(&a, &[], &["rotate", "hello-ally", "ca", "gap", "--next-ca", &next, "--dry-run"]);
+}
