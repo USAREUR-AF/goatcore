@@ -20,7 +20,7 @@ Build and ship a goat environment: declare, converge, verify — under one deplo
 | `--color <COLOR>` | Color the table's ok/FAIL glyph and verdict (auto\|always\|never). `auto` colors only a terminal; NO_COLOR and CLICOLOR_FORCE override. JSON and YAML are never colored | `auto` |
 | `--verbose, -v` | Show more while a command runs, on stderr: -v adds the full output of the tools underneath (ansible, the scripts), -vv also every command run and the name and source of each setting and input it reads, never a value. The default shows one line per step. The whole output always goes to the run's log, output.log, whose path prints at the start of a run with steps and on any failure. -o json\|yaml stays a clean document at every level. RUST_LOG still sets the trace filter |  |
 | `--quiet, -q` | Show only failures on stderr, and only the verdict and the problems in the table. Each failure prints in full, as at every level |  |
-| `--progress <PROGRESS>` | How progress reaches stderr: text for a person, or json, one event per line (goatbuilder.progress/v1: run-start, step-start, step-running, step-finish, run-finish) for a program, with the tools' output in the run's log only. Results stay on stdout either way | `text` |
+| `--progress <PROGRESS>` | How progress reaches stderr: text for a person, or json, one event per line (goatbuilder.progress/v1: run-start, graph, step-start, step-running, step-finish, run-finish) for a program, with the tools' output in the run's log only. Results stay on stdout either way | `text` |
 | `--timeout <TIMEOUT>` | Seconds to bound the connect/reach phase before failing fast — the one phase that can block on an unreachable host (`update`'s fetch of the served version). Does NOT cap a play's own run or the binary download (stall-bounded). Also reads GOATBUILDER_TIMEOUT |  |
 
 **Subcommands**
@@ -293,7 +293,7 @@ One more machine of a class at a live site, declared → converged → verified:
 | `--bundle <BUNDLE>` | A site bundle (goatbuilder bundle): its images are loaded on the node first in phase 13, whose plays then pull only what the bundle lacked. Refused before phase 1 when it is not this run's (GB-458) |  |
 | `--pass-var <PASS_VAR>` | The env var holding the node's first-login password (default <SITE>_NODE_PASS) |  |
 | `--via <VIA>` | How this machine reaches the goatnet's hosts: `mesh` (this machine is on its mesh) or `door` (through its env door; the plan opens it first). `usb`, with `--class phone`: the node over the Android debug bridge until it is enrolled, the goatnet's other hosts over the mesh | `mesh` |
-| `--from <FROM>` | Resume from this phase | `1` |
+| `--from <FROM>` | Resume from this phase. Phase 0, the read-only goatnet readiness check, runs first unless --from is 1 or later | `0` |
 | `--to <TO>` | Stop after this phase | `99` |
 | `--dry-run` | Print every phase and command; run nothing |  |
 | `--mode <MODE>` | How the steps run: sequential or max-speed. join-node's graph is a chain of its phases until its edges are proved, so both run today's order; the graph drawn before the first step says so |  |

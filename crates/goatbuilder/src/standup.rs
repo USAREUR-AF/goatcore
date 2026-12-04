@@ -910,7 +910,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         // The label of the first entry for this kind of site; a type with none
         // for it says so, rather than building nothing in silence.
         let applying: Vec<_> = t.phases.iter().filter(|e| e.applies(s.joiner)).collect();
-        let label = applying.first().copied().unwrap_or(&t.phases[0]).text(&values);
+        let label = applying.iter().copied().chain(t.phases.iter()).find(|e| e.label.is_some()).map(|e| e.text(&values)).unwrap_or_default();
         let declared = gv_value(&gv, flag).unwrap_or_default();
         if declared != "True" && declared != "true" {
             let why = keys.absent_reason.as_ref().and_then(|k| gv_value(&gv, k)).filter(|w| !w.is_empty()).unwrap_or_else(|| "(none recorded — the phase-1 config gate refuses this; ADR 1183)".to_string());
@@ -935,6 +935,11 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
             continue;
         }
         for e in applying {
+            if let Some(b) = &e.builtin {
+                // A built-in standup may name is join-node's alone.
+                ev.push(Event::Skip { n: 14, kind: "A", label: format!("[{}] the built-in step {b}", t.name), lines: vec![format!("SKIPPED — join-node runs {b} when it finishes the machine; standup builds the type's plays only")] });
+                continue;
+            }
             match &e.skip {
                 Some(reason) => ev.push(Event::Skip { n: 14, kind: "A", label: e.text(&values), lines: vec![format!("SKIPPED — {}", values.render(reason))] }),
                 None => ev.push(p(14, "A", e.text(&values), values.command(&e.plays, r, pre, &inv_type, ""))),
@@ -1198,6 +1203,129 @@ fn load_dag(repo: &Path) -> Vec<DagStep> {
         .and_then(|t| serde_yaml::from_str::<DagFile>(&t).ok())
         .map(|d| d.steps.into_iter().filter(|x| x.phase == 12 && x.leg.is_none() && x.serial.is_none()).collect())
         .unwrap_or_default()
+}
+
+/// Every step of the stand-up's graph file, the legs included.
+fn load_graph(repo: &Path) -> Vec<DagStep> {
+    std::fs::read_to_string(repo.join("ops/goatbuilder/standup-dag.yaml"))
+        .ok()
+        .and_then(|t| serde_yaml::from_str::<DagFile>(&t).ok())
+        .map(|d| d.steps)
+        .unwrap_or_default()
+}
+
+/// A label without the tags a plan puts before it ("[internet] ", "[obs] ").
+fn untagged(label: &str) -> &str {
+    let mut l = label;
+    while l.starts_with('[') {
+        match l.split_once("] ") {
+            Some((_, rest)) => l = rest,
+            None => break,
+        }
+    }
+    l
+}
+
+/// The graph file's node for a step of phase `n`: the phase's node whose label
+/// starts the step's, or is found anywhere in it when it starts with "*" (as
+/// standup_graph_covers_every_step.rs matches them).
+fn graph_node<'d>(dag: &'d [DagStep], n: u32, label: &str) -> Option<&'d DagStep> {
+    let l = untagged(label);
+    dag.iter().find(|d| {
+        d.leg.is_none()
+            && d.phase == n
+            && match d.label.strip_prefix('*') {
+                Some(rest) => l.contains(rest),
+                None => l.starts_with(d.label.as_str()),
+            }
+    })
+}
+
+/// The run's graph as the `--progress json` `graph` event's fields
+/// (goatbuilder-run-graph.md, "The drawing at the start of a run"): every step
+/// of the run as a node with the graph file's id, and the order the run keeps
+/// as edges. Maximum speed runs phase 12's waves by their needs, and each leg
+/// from the step before it to the step it joins before; sequential is one chain.
+fn graph_event(events: &[Event], dag: &[DagStep], o: &Options) -> serde_json::Value {
+    let mode = if o.parallel { "max-speed" } else { "sequential" };
+    let leg_name = |leg: &str| format!("obs-{leg}");
+    let joins: Vec<(String, u32)> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::LegJoin { leg, at } => Some((leg_name(leg), *at)),
+            Event::PullJoin { at } => Some(("pull".to_string(), *at)),
+            Event::RenewalJoin { at } => Some(("renewal".to_string(), *at)),
+            _ => None,
+        })
+        .collect();
+    let mut nodes: Vec<serde_json::Value> = Vec::new();
+    let mut edges: Vec<(String, String)> = Vec::new();
+    // What the next step waits for; the legs still running and where each joins;
+    // the phase-12 steps running in waves, with their needs.
+    let mut ready: Vec<String> = Vec::new();
+    let mut open: Vec<(String, u32)> = Vec::new();
+    let mut segment: Vec<(String, Vec<String>)> = Vec::new();
+    let mut entry: Vec<String> = Vec::new();
+    let mut last_phase = 0;
+    let sinks = |segment: &[(String, Vec<String>)]| -> Vec<String> {
+        segment.iter().filter(|(id, _)| !segment.iter().any(|(_, needs)| needs.contains(id))).map(|(id, _)| id.clone()).collect()
+    };
+    for e in events {
+        let (leg, label) = match e {
+            Event::LegStart { leg, label, .. } => (leg_name(leg), label),
+            Event::PullStart { label, .. } => ("pull".to_string(), label),
+            Event::RenewalStart { label, .. } => ("renewal".to_string(), label),
+            Event::Phase(ph) if in_range(ph.n, o) => {
+                let d = graph_node(dag, ph.n, &ph.label);
+                let id = d.map(|d| d.id.clone()).unwrap_or_else(|| format!("{}:{}", ph.n, untagged(&ph.label)));
+                nodes.push(serde_json::json!({"id": id, "phase": ph.n, "label": ph.label, "leg": null, "serial": d.and_then(|d| d.serial.clone())}));
+                last_phase = ph.n;
+                let joined: Vec<String> = open.iter().filter(|(_, at)| *at <= ph.n).map(|(id, _)| id.clone()).collect();
+                open.retain(|(_, at)| *at > ph.n);
+                let wave = o.parallel && d.is_some_and(|d| d.phase == 12 && d.serial.is_none());
+                if wave {
+                    if segment.is_empty() {
+                        entry = ready.iter().chain(&joined).cloned().collect();
+                    } else {
+                        entry.extend(joined);
+                    }
+                    let needs: Vec<String> = d.map(|d| d.needs.clone()).unwrap_or_default();
+                    let inside: Vec<&String> = needs.iter().filter(|n| segment.iter().any(|(id, _)| id == *n)).collect();
+                    if inside.is_empty() {
+                        edges.extend(entry.iter().map(|f| (f.clone(), id.clone())));
+                    } else {
+                        edges.extend(inside.into_iter().map(|f| (f.clone(), id.clone())));
+                    }
+                    segment.push((id, needs));
+                } else {
+                    if !segment.is_empty() {
+                        ready = sinks(&segment);
+                        segment.clear();
+                    }
+                    edges.extend(ready.iter().chain(&joined).map(|f| (f.clone(), id.clone())));
+                    ready = vec![id];
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if !segment.is_empty() {
+            ready = sinks(&segment);
+            segment.clear();
+        }
+        let d = dag.iter().find(|d| d.leg.as_deref() == Some(leg.as_str()));
+        let id = d.map(|d| d.id.clone()).unwrap_or_else(|| leg.clone());
+        nodes.push(serde_json::json!({"id": id, "phase": d.map(|d| d.phase).unwrap_or(last_phase), "label": label, "leg": leg, "serial": d.and_then(|d| d.serial.clone())}));
+        edges.extend(ready.iter().map(|f| (f.clone(), id.clone())));
+        if o.parallel {
+            if let Some((_, at)) = joins.iter().find(|(name, _)| *name == leg) {
+                open.push((id, *at));
+            }
+        } else {
+            ready = vec![id];
+        }
+    }
+    serde_json::json!({"mode": mode, "nodes": nodes, "edges": edges.into_iter().map(|(a, b)| [a, b]).collect::<Vec<_>>()})
 }
 
 /// The graph step a phase-12 label belongs to: matched by the start of the label
@@ -1995,6 +2123,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
         }
     }
     checks.extend(draw(&events, &load_dag(repo), &alone_steps(repo), o, &s.site).into_iter().map(|l| row("graph", l)));
+    crate::progress::graph(graph_event(&events, &load_graph(repo), o));
     'run: for ev in &events {
         if exit != EXIT_OK {
             break 'run;
@@ -2156,6 +2285,7 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
                 }
                 if ph.kind == "MANUAL" {
                     checks.push(row("note", format!("^ OPERATOR STEP — run the above, then re-run with --from {}", ph.n + 1)));
+                    crate::runner::stopped(&ph.n.to_string(), &ph.label, &format!("an operator step: do it as the run's table shows, then re-run with --from {}", ph.n + 1));
                     // The person's work happens between this process and the
                     // next: an open row, closed by the run resumed after it.
                     record_stop(&s.state_dir, &timing_file, ph.n, &ph.label, "operator");
@@ -3003,6 +3133,62 @@ mod tests {
         for l in main_seq.iter().chain(&main_max).chain(&detail_max).chain(&detail_seq) {
             assert!(l.chars().count() <= GRAPH_WIDTH && !l.contains('\u{2014}') && !l.contains('\u{2013}'), "{l}");
         }
+    }
+
+    /// Under `--progress json` the graph is one event (goatbuilder-run-graph.md,
+    /// "The drawing at the start of a run"): the run's steps as nodes, with the
+    /// graph file's ids, and the order the run keeps as edges. Maximum speed runs
+    /// phase 12's waves by their needs and the legs from where they start to
+    /// where they join; sequential is one chain.
+    #[test]
+    fn the_graph_event_holds_the_runs_nodes_and_edges() {
+        let dag = load_graph(&repo_root());
+        let o = |parallel: bool| Options { ack: "", env: "e", site: "z", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel, graph: GraphView::Main, bundle: None, check: false };
+        let ids = |g: &serde_json::Value| g["nodes"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let edges = |g: &serde_json::Value| g["edges"].as_array().unwrap().iter().map(|e| format!("{}>{}", e[0].as_str().unwrap(), e[1].as_str().unwrap())).collect::<Vec<_>>();
+
+        let max = graph_event(&graph_events(), &dag, &o(true));
+        assert_eq!(max["mode"], "max-speed");
+        assert_eq!(ids(&max), ["config-preflight", "host-baseline", "obs-host-leg", "image-pull", "secrets", "mgmt-stack", "acl", "acl-gate", "si-mint", "acceptance"]);
+        let leg = &max["nodes"][2];
+        assert_eq!((leg["phase"].as_u64(), leg["leg"].as_str(), leg["serial"].is_null()), (Some(2), Some("obs-host"), true), "{leg}");
+        assert_eq!(max["nodes"][6]["label"], "declared NetBird ACL: groups, then policies, then enforce (one play run)");
+        assert!(max["nodes"][6]["leg"].is_null(), "{}", max["nodes"][6]);
+        assert_eq!(
+            edges(&max),
+            [
+                "config-preflight>host-baseline",
+                "host-baseline>obs-host-leg",
+                "host-baseline>image-pull",
+                "host-baseline>secrets",
+                "secrets>mgmt-stack",
+                "image-pull>mgmt-stack",
+                "mgmt-stack>acl",
+                "obs-host-leg>acl",
+                "acl>acl-gate",
+                "acl>si-mint",
+                "acl-gate>acceptance",
+                "si-mint>acceptance",
+            ]
+        );
+
+        let seq = graph_event(&sequential(graph_events()), &dag, &o(false));
+        assert_eq!(seq["mode"], "sequential");
+        assert_eq!(ids(&seq), ids(&max), "the same steps in both modes");
+        assert_eq!(
+            edges(&seq),
+            [
+                "config-preflight>host-baseline",
+                "host-baseline>obs-host-leg",
+                "obs-host-leg>image-pull",
+                "image-pull>secrets",
+                "secrets>mgmt-stack",
+                "mgmt-stack>acl",
+                "acl>acl-gate",
+                "acl-gate>si-mint",
+                "si-mint>acceptance",
+            ]
+        );
     }
 
     #[test]
