@@ -8,8 +8,8 @@
 -- (portal_slot_owner()), or, for a slot in no single range, the hub the
 -- installer records (portal_hub_site(), schema version 11) while every site
 -- names that hub. No session, database or role setting is read: each function
--- below runs with a search_path of pg_catalog and the registry's own schema,
--- fixed when this migration runs. A portal with no site name has one writer
+-- below runs with a search_path of pg_catalog, the registry's own schema and
+-- then pg_temp, fixed when this migration runs. A portal with no site name has one writer
 -- and refuses none of these.
 --
 -- The triggers are ordinary: they fire on this site's own writes and not
@@ -41,7 +41,7 @@ END $$;
 --   UPDATE: a claim (the slot gets a holder: assigned_to set or changed,
 --           revoked_at cleared, or a new assignment_id) of a slot outside this
 --           site's range; a change of assignment_id, identity_id or
---           lifecycle_class; and, at any site, a change of idx;
+--           lifecycle_class; and, at any site, a change of idx or slot_id;
 --   INSERT: a row at an index another slot holds, and a row that carries a
 --           holder, an assignment, an identity or a lifecycle class (an
 --           unassigned row at a new index, as the slot pool writes, is taken);
@@ -57,6 +57,8 @@ BEGIN
     RETURN OLD;
   END IF;
   IF TG_OP = 'INSERT' THEN
+    -- One insert at a time decides whether an index is held.
+    PERFORM pg_advisory_xact_lock(hashtextextended('portal-slot-index', 0));
     IF EXISTS (SELECT 1 FROM slots WHERE idx = NEW.idx AND slot_id <> NEW.slot_id) THEN
       RAISE EXCEPTION USING ERRCODE = 'GP001',
         MESSAGE = format('slot index %s is already held by another slot; this is site %s', NEW.idx, portal_site());
@@ -73,9 +75,9 @@ BEGIN
     END IF;
     RETURN NEW;
   END IF;
-  IF NEW.idx IS DISTINCT FROM OLD.idx THEN
+  IF NEW.idx IS DISTINCT FROM OLD.idx OR NEW.slot_id IS DISTINCT FROM OLD.slot_id THEN
     RAISE EXCEPTION USING ERRCODE = 'GP001',
-      MESSAGE = format('slot %s keeps its index %s; this is site %s', OLD.slot_id, OLD.idx, portal_site());
+      MESSAGE = format('slot %s keeps its anchor and its index %s; this is site %s', OLD.slot_id, OLD.idx, portal_site());
   END IF;
   IF NEW.assigned_to IS NOT NULL
      AND (NEW.assigned_to IS DISTINCT FROM OLD.assigned_to OR OLD.revoked_at IS NOT NULL
@@ -102,7 +104,7 @@ LANGUAGE plpgsql AS $$
 BEGIN
   IF OLD.site <> '' AND (TG_OP = 'DELETE' OR NEW.site = '') THEN
     RAISE EXCEPTION USING ERRCODE = 'check_violation',
-      MESSAGE = format('this portal''s site name, %s, is kept once set', OLD.site);
+      MESSAGE = format('this portal''s site name, %s, is not emptied, and its row is not deleted', OLD.site);
   END IF;
   RETURN coalesce(NEW, OLD);
 END $$;
@@ -150,8 +152,8 @@ BEGIN
   RETURN n;
 END $$;
 
--- Each function above resolves every name through pg_catalog and the
--- registry's schema alone, whatever search_path the caller has.
+-- Each function above resolves every name through pg_catalog, the registry's
+-- schema and then pg_temp, whatever search_path the caller has.
 DO $$
 DECLARE f text;
 BEGIN

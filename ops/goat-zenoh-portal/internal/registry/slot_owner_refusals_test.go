@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -315,6 +316,8 @@ func TestSlotOwnerRefusalsHoldOnEveryRoute(t *testing.T) {
 			atA: []step{{"claim", `UPDATE slots SET assigned_to = 'sys-a', assigned_at = 1, revoked_at = 7 WHERE idx = 3`, nil}}},
 		{name: "a second row at another slot's index",
 			atA: []step{{"insert", `INSERT INTO slots (slot_id, idx) VALUES ('dup-2', 2)`, nil}}},
+		{name: "another site's slot given a new anchor",
+			atA: []step{{"live", `UPDATE slots SET slot_id = 'rogue-anchor-2' WHERE idx = 2`, nil}, {"free", `UPDATE slots SET slot_id = 'rogue-anchor-3' WHERE idx = 3`, nil}}},
 		{name: "every slot truncated",
 			atA: []step{{"truncate", `TRUNCATE slots CASCADE`, nil}}},
 	}
@@ -376,8 +379,47 @@ func TestSlotOwnerRefusalsHoldOnEveryRoute(t *testing.T) {
 	t.Run("a second row at the owner's own index", func(t *testing.T) {
 		r, _ := openWithHubEpoch(t, "site_a", testEpoch)
 		ownedSlot(t, r) // at site_b, which owns idx 2
-		if _, err := r.DB().ExecContext(t.Context(), `INSERT INTO slots (slot_id, idx) VALUES ('dup-own-2', 2)`); err == nil {
-			t.Fatal("site_b inserted a second slot row at its own index 2")
+		if _, err := r.DB().ExecContext(t.Context(), `INSERT INTO slots (slot_id, idx) VALUES ('dup-own-2', 2)`); !refusedHere(err) {
+			t.Fatalf("site_b inserts a second slot row at its own index 2: %v, want the store's refusal", err)
+		}
+	})
+
+	t.Run("two rows at one new index, inserted at once", func(t *testing.T) {
+		r, _ := openWithHubEpoch(t, "site_a", testEpoch)
+		ctx := t.Context()
+		ownedSlot(t, r) // at site_b
+		first, err := r.DB().BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = first.Rollback() }()
+		if _, err := first.ExecContext(ctx, `INSERT INTO slots (slot_id, idx) VALUES ('race-a', 9)`); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			second, err := r.DB().BeginTx(ctx, nil)
+			if err != nil {
+				done <- err
+				return
+			}
+			defer func() { _ = second.Rollback() }()
+			if _, err := second.ExecContext(ctx, `INSERT INTO slots (slot_id, idx) VALUES ('race-b', 9)`); err != nil {
+				done <- err
+				return
+			}
+			done <- second.Commit()
+		}()
+		select {
+		case err := <-done:
+			t.Fatalf("the second insert finished while the first was open: %v", err)
+		case <-time.After(300 * time.Millisecond):
+		}
+		if err := first.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; !refusedHere(err) {
+			t.Fatalf("the second insert at index 9: %v, want the store's refusal", err)
 		}
 	})
 
