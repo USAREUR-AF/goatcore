@@ -6,7 +6,7 @@
 # index, so each architecture's bundle is resolved in the same image. The
 # packages themselves are trusted through the archive's signed InRelease, on
 # the hosts; the image only runs apt. A release with no entry is refused
-# (GB-515).
+# (GB-539).
 schema: goatbuilder.bundle-ubuntu/v1
 releases:
   "24.04":

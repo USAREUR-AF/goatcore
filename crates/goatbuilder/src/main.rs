@@ -632,8 +632,9 @@ pub enum Cmd {
     },
     /// Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image
     /// the site's pins name, copied by digest with crane into one OCI layout, and
-    /// a manifest of every item, for a stand-up that downloads nothing. The
-    /// package mirror and the binaries are not in it yet.
+    /// a manifest of every item, for a stand-up that downloads nothing. With
+    /// --ubuntu, a partial mirror of that release's archive holding the site's
+    /// packages and their dependencies. The binaries are not in it yet.
     Bundle {
         /// The environment (goatnet).
         env: String,
@@ -647,6 +648,11 @@ pub enum Cmd {
         /// site-bundle-<env>-<site>-<arch>).
         #[arg(long)]
         out: Option<PathBuf>,
+        /// The Ubuntu release of the site's machines, as ops/goatbuilder/bundle-ubuntu.yaml
+        /// names it (for example 24.04): the bundle mirrors the site's packages
+        /// from that release's archive, resolved in its container with docker.
+        #[arg(long)]
+        ubuntu: Option<String>,
         /// Print what would be copied; write nothing.
         #[arg(long)]
         dry_run: bool,
@@ -2171,7 +2177,7 @@ fn main() {
                 joinnode::join_node(&repo, &o)
             }
         }
-        Cmd::Bundle { env, site, arch, out, dry_run } => bundle::bundle(&repo, &bundle::Options { env, site, arch, out: out.as_deref(), dry_run: *dry_run }),
+        Cmd::Bundle { env, site, arch, out, ubuntu, dry_run } => bundle::bundle(&repo, &bundle::Options { env, site, arch, out: out.as_deref(), ubuntu: ubuntu.as_deref(), dry_run: *dry_run }),
         Cmd::Grow { dry_run } => {
             if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 Err(goat_errors::coded("GB-008", "grow is a mutation: pass --yes without a terminal (C10)").into())
