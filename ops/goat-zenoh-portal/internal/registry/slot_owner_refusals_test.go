@@ -532,7 +532,7 @@ func TestSlotOwnerRefusalsHoldOnEveryRoute(t *testing.T) {
 // The enrolment guard reads the slot's owner from the stored row: a write of
 // the record without the writer functions' marker is refused, and so is one
 // that carries the marker at a site that is neither the slot's stored owner
-// nor, for a re-stamp, the hub; an end of custody runs at any site; once the
+// nor the hub (for an assignment it has re-stamped, or a slot not held); an end of custody runs at any site; once the
 // hub has re-stamped an assignment, the owner's write of that assignment's
 // record is refused.
 func TestEnrolmentGuardReadsTheStoredOwner(t *testing.T) {
@@ -599,5 +599,24 @@ func TestEnrolmentGuardReadsTheStoredOwner(t *testing.T) {
 	var pgErr *pgconn.PgError
 	if err := withMarker(t, raw, s.SlotID, "AFTER"); !errors.As(err, &pgErr) || pgErr.Code != "GP004" {
 		t.Fatalf("the owner writes a re-stamped assignment's record: %v, want GP004", err)
+	}
+}
+
+// At the hub, a slot with no live assignment takes the affiliation repair of
+// its record, whichever site's range holds it.
+func TestHubRepairsTheAffiliationOfASlotNotHeld(t *testing.T) {
+	r, _ := openWithHubEpoch(t, "site_a", testEpoch)
+	ctx := t.Context()
+	s := ownedSlot(t, r) // at site_b, which owns s; the hub is site_a
+	if _, err := r.DB().ExecContext(ctx, `SELECT portal_enrol_slot($1, 'cust-owner', 'SERVICES', 'supervised', 'unit-x', '')`, s.SlotID); err != nil {
+		t.Fatalf("the owner enrols: %v", err)
+	}
+	if _, err := r.DB().ExecContext(ctx, `UPDATE slots SET assigned_to = NULL, assigned_at = NULL, revoked_at = 5 WHERE slot_id = $1`, s.SlotID); err != nil {
+		t.Fatalf("the owner revokes: %v", err)
+	}
+	atSite(t, r, "site_a")
+	var n int
+	if err := r.DB().GetContext(ctx, &n, `SELECT portal_restamp_affiliation($1, 'unit-x', 'unit-y', 'operator')`, s.SlotID); err != nil || n != 1 {
+		t.Fatalf("the hub repairs the affiliation of site_b's revoked slot: %d, %v", n, err)
 	}
 }

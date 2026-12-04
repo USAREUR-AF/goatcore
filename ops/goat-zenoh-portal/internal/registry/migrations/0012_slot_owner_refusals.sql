@@ -138,12 +138,14 @@ CREATE TRIGGER portal_site_truncate_refuse BEFORE TRUNCATE ON portal_site
 -- from the stored row. At a portal with a site name, a change of a slot's
 -- enrolment record within one assignment is refused (GP001) unless the write
 -- holds the marker the functions below take for their one write (a temporary
--- table each creates and drops), and is then taken only:
+-- table each creates and drops, which needs the database's TEMPORARY
+-- privilege), and is then taken only:
 --   at any site, for an end of custody: enrolled_by cleared, the rest unchanged;
---   at the hub, for a re-stamp of the assignment, or for a slot with no live
---   assignment;
+--   at the hub, for an assignment the hub has re-stamped, or for a slot with
+--   no live assignment;
 --   at the site that is the slot's stored owner, unless the hub has
 --   re-stamped this assignment (GP004).
+-- What refuses another site's write is the slot's stored owner, read here.
 CREATE FUNCTION portal_enrolment_write_begin() RETURNS void
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -184,7 +186,7 @@ BEGIN
      AND (OLD.assigned_to IS NULL OR OLD.revoked_at IS NOT NULL
           OR EXISTS (SELECT 1 FROM portal_slot_restamps
                       WHERE slot_id = OLD.slot_id AND assignment_id IS NOT DISTINCT FROM OLD.assignment_id)) THEN
-    RETURN NEW;  -- a re-stamp, or a slot with no live assignment
+    RETURN NEW;  -- an assignment the hub re-stamped, or a slot with no live assignment
   END IF;
   IF portal_slot_owner_site(OLD.idx) IS DISTINCT FROM portal_site() THEN
     RAISE EXCEPTION USING ERRCODE = 'GP001',
