@@ -1503,7 +1503,7 @@ mod tests {
         assert!(check_their_ca(&open, &set).is_err(), "an unterminated block is refused");
     }
 
-    // ---- ADR 1242 P5, the owner's review condition: the summary names every
+    // ---- ADR 1242 P5: the summary names every
     // ---- certificate the placed file holds, in the file's order.
 
     fn ca(cn: &str) -> String {
