@@ -1271,3 +1271,79 @@ fn a_package_still_waiting_at_phase_14_is_named_in_its_summary() {
         st["phases"]["14"]
     );
 }
+
+/// A real CA certificate (rcgen) with this common name, as PEM.
+fn real_ca(cn: &str) -> String {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
+    p.distinguished_name.push(rcgen::DnType::CommonName, cn);
+    p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    p.self_signed(&key).unwrap().pem()
+}
+
+fn der_of(pem: &str) -> Vec<u8> {
+    use base64::Engine;
+    let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    base64::engine::general_purpose::STANDARD.decode(b64).unwrap()
+}
+
+/// The owner's review condition for P5: the admission summary names every
+/// certificate the placed partner CA file holds, in the file's order, each
+/// with its role, subject, fingerprint and validity; the approval binds to
+/// that list, so a file holding the set in another order (or anything else)
+/// is refused at placement and nothing is placed.
+#[test]
+fn the_review_names_every_certificate_placed_and_a_different_file_is_refused() {
+    let w = world();
+    let (cur, next) = (real_ca("xab current CA"), real_ca("xab next CA"));
+    let (fp, nfp) = (sha256_hex(&der_of(&cur)), sha256_hex(&der_of(&next)));
+    std::fs::write(w.work.join("theirs.canonical.json"), package_v2_next("xab", &fp, &nfp)).unwrap();
+    std::fs::write(w.work.join("theirs-ca.pem"), format!("{next}{cur}")).unwrap();
+    let ag = w.root.path().join("fake/agreement.json");
+    let old_fp = sha256_hex(b"fake-ca-der");
+    let text = std::fs::read_to_string(&ag)
+        .unwrap()
+        .replace("federation-agreement/v1", "federation-agreement/v2")
+        .replace(
+            &format!(r#""ca_fingerprint":"{old_fp}""#),
+            &format!(r#""ca_fingerprint":"{fp}","ca_fingerprint_next":"{nfp}""#),
+        );
+    std::fs::write(&ag, text).unwrap();
+    let agreement = sha256_file(&ag);
+    let key = public_b64("xab");
+    let (out, _) = w.run(&[
+        "hello-ally", "--to", "9", "--partner-key", &key,
+        "--partner-ca-fingerprint", &fp, "--partner-ca-fingerprint", &nfp,
+        "--agreement-digest", &agreement,
+    ]);
+    assert!(out.status.success(), "{}", says(&out));
+    let (out, _) = w.run(&["plan", "hello-ally"]);
+    assert!(out.status.success(), "{}", says(&out));
+    let plan = plan_hash(&w);
+    let digest = reviewed_digest(&w, &plan);
+    let review = std::fs::read_to_string(w.work.join("admission/review.md")).unwrap();
+    let (n, c) = (
+        review.find("xab next CA").expect("the next CA is named"),
+        review.find("xab current CA").expect("the current CA is named"),
+    );
+    assert!(n < c, "in the file's order: {review}");
+    for (role, f) in [("next", &nfp), ("current", &fp)] {
+        let hex = f.trim_start_matches("sha256:");
+        assert!(
+            review.lines().any(|l| l.contains(role) && l.to_lowercase().replace(' ', "").contains(&hex[..16])),
+            "{role} with its fingerprint: {review}"
+        );
+    }
+    assert!(review.contains("valid"), "{review}");
+    assert!(!review.contains("(the one the agreement names)"), "no single-CA wording: {review}");
+
+    // The same set in the other order: not what was reviewed, so refused.
+    std::fs::write(w.work.join("theirs-ca.pem"), format!("{cur}{next}")).unwrap();
+    let (out, _) = w.run(&["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+    let all = says(&out);
+    assert!(!out.status.success() || all.contains("GB-194") || all.contains("GB-197"), "{all}");
+    assert!(
+        !w.root.path().join("edge/partner-ca.pem").exists(),
+        "a file other than the one reviewed is not placed: {all}"
+    );
+}
