@@ -138,50 +138,57 @@ else
   fail "replaced leaf: restarts=$(restarts)"
 fi
 
+# A file placed by hand names exactly the agreement's CAs for us, as the role's own file
+# does (ADR 1242 decision 4). A bundle naming our CA beside its root is refused; the
+# refusal names the file and says to supply our CA set only. Our CA named alone passes, even
+# when it is an intermediate.
 W="$(case_work intermediate)"
 leaf "$W/pki" peering-outward fed.xaa.xab.01 mid
 leaf "$W/pki" peering-inward fed.xab.xaa.01 mid
 printf '{"parties":[{"sovereign_id":"xaa","ca_fingerprint":"%s"},{"sovereign_id":"xab","ca_fingerprint":"%s"}]}\n' \
   "$(fp "$T/mid-ca.pem")" "$(fp "$T/theirs-ca.pem")" > "$W/agreement.json"
 cat "$T/mid-ca.pem" "$T/root-ca.pem" > "$T/edge/mid-bundle.pem"
-if play "$W" "$T/edge/mid/tls" -e "goat_zenoh_edge_our_ca_path=$T/edge/mid-bundle.pem"; then
-  pass "our CA named as an intermediate inside a bundle"
+expect_refusal "a hand-placed bundle naming our CA beside its root" "$W" "$T/edge/mid/tls" \
+  "$(fp "$T/root-ca.pem")" -e "goat_zenoh_edge_our_ca_path=$T/edge/mid-bundle.pem"
+if grep -qF "$T/edge/mid-bundle.pem" "$LOG" && grep -qF "supply our CA set only" "$LOG"; then
+  pass "the refusal names the bundle and says to supply our CA set only"
 else
-  fail "intermediate CA: the play failed"; grep -E 'refused' "$LOG" | head -4
+  fail "the bundle's refusal does not name the file or say to supply our CA set only"; grep -E 'refused' "$LOG" | head -4 || true
 fi
-
-# A hand-placed file holds our set and only the issuers in its own chain: an
-# unrelated CA beside them is refused.
+cp "$T/mid-ca.pem" "$T/edge/mid-alone.pem"
+if play "$W" "$T/edge/mid-alone/tls" -e "goat_zenoh_edge_our_ca_path=$T/edge/mid-alone.pem"; then
+  pass "our CA, an intermediate, named alone in a hand-placed file"
+else
+  fail "our intermediate CA named alone: the play failed"; grep -E 'refused' "$LOG" | head -4
+fi
 cat "$T/mid-ca.pem" "$T/root-ca.pem" "$T/rogue-ca.pem" > "$T/edge/mid-bundle-rogue.pem"
 expect_refusal "a hand-placed bundle holding a CA outside our set's chain" "$W" "$T/edge/mid-rogue/tls" \
   "$(fp "$T/rogue-ca.pem")" -e "goat_zenoh_edge_our_ca_path=$T/edge/mid-bundle-rogue.pem"
-if grep -qF "is not an issuer in our CA set's chain" "$LOG"; then
-  pass "the refusal says the unrelated CA is not an issuer in our set's chain"
-else
-  fail "the unrelated CA's refusal does not say why"; grep -E 'refused' "$LOG" | head -4 || true
-fi
 cat "$T/ours-ca.pem" "$T/rogue-ca.pem" > "$T/edge/ours-rogue.pem"
 expect_refusal "a hand-placed file holding our CA and an unrelated CA" "$(case_work ours-rogue)" "$T/edge/ours-rogue/tls" \
   "$(fp "$T/rogue-ca.pem")" -e "goat_zenoh_edge_our_ca_path=$T/edge/ours-rogue.pem"
 
-# A root that also signs the partner's CA is refused in a hand-placed file.
+# A root above our CA is refused whether it signs the partner's CA directly or through
+# an intermediate of the partner's.
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=test-theirs-mid-ca \
   -keyout "$T/theirs-mid-ca-key.pem" -out "$T/theirs-mid.csr" 2>/dev/null
 openssl x509 -req -in "$T/theirs-mid.csr" -CA "$T/root-ca.pem" -CAkey "$T/root-ca-key.pem" -set_serial 0x1002 \
   -days 30 -sha256 -extfile "$T/mid.ext" -out "$T/theirs-mid-ca.pem" 2>/dev/null
-W="$(case_work shared-root)"
-leaf "$W/pki" peering-outward fed.xaa.xab.01 mid
-leaf "$W/pki" peering-inward fed.xab.xaa.01 mid
-cp "$T/theirs-mid-ca.pem" "$W/theirs-ca.pem"
-printf '{"parties":[{"sovereign_id":"xaa","ca_fingerprint":"%s"},{"sovereign_id":"xab","ca_fingerprint":"%s"}]}\n' \
-  "$(fp "$T/mid-ca.pem")" "$(fp "$T/theirs-mid-ca.pem")" > "$W/agreement.json"
-expect_refusal "a hand-placed bundle holding a root that also signs the partner's CA" "$W" "$T/edge/shared-root/tls" \
-  "$(fp "$T/root-ca.pem")" -e "goat_zenoh_edge_our_ca_path=$T/edge/mid-bundle.pem"
-if grep -qF "also signs the partner's CA $(fp "$T/theirs-mid-ca.pem")" "$LOG"; then
-  pass "the refusal names the partner's CA the root signs"
-else
-  fail "the shared root's refusal does not name the partner's CA"; grep -E 'refused' "$LOG" | head -4 || true
-fi
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj /CN=test-theirs-low-ca \
+  -keyout "$T/theirs-low-ca-key.pem" -out "$T/theirs-low.csr" 2>/dev/null
+openssl x509 -req -in "$T/theirs-low.csr" -CA "$T/theirs-mid-ca.pem" -CAkey "$T/theirs-mid-ca-key.pem" -set_serial 0x1003 \
+  -days 30 -sha256 -extfile "$T/mid.ext" -out "$T/theirs-low-ca.pem" 2>/dev/null
+for case in direct:theirs-mid through-intermediate:theirs-low; do
+  name="${case%%:*}"; partner="${case#*:}"
+  W="$(case_work "shared-root-$name")"
+  leaf "$W/pki" peering-outward fed.xaa.xab.01 mid
+  leaf "$W/pki" peering-inward fed.xab.xaa.01 mid
+  cp "$T/$partner-ca.pem" "$W/theirs-ca.pem"
+  printf '{"parties":[{"sovereign_id":"xaa","ca_fingerprint":"%s"},{"sovereign_id":"xab","ca_fingerprint":"%s"}]}\n' \
+    "$(fp "$T/mid-ca.pem")" "$(fp "$T/$partner-ca.pem")" > "$W/agreement.json"
+  expect_refusal "a hand-placed bundle whose root signs the partner's CA ($name)" "$W" "$T/edge/shared-root-$name/tls" \
+    "$(fp "$T/root-ca.pem")" -e "goat_zenoh_edge_our_ca_path=$T/edge/mid-bundle.pem"
+done
 
 # A CA of our set may not sign a CA of the partner's set.
 W="$(case_work root-ours)"
