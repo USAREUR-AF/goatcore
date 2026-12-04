@@ -336,8 +336,9 @@ def main():
                         signed.append(issuer)
                         pending.remove((fp, c))
                         grew = True
-            # An issuer that also signs a partner CA would take that CA's leaves as ours.
-            for issuer in signed[len(anchors):]:
+            # A CA of ours, or an issuer above our set, that also signs a partner CA
+            # would take that CA's leaves as ours.
+            for issuer in signed:
                 for pfp, pfile in partner_files:
                     if openssl("verify", "-no-CAfile", "-no-CApath", "-partial_chain", "-trusted", issuer,
                                pfile)[0] == 0:
