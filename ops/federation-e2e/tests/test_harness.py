@@ -1327,6 +1327,43 @@ def twodriver_end_state_checks():
     check("is measured once the hand-offs run end to end" not in u, "twodrivers.sh: the killed-and-resumed step is still a fixed failure")
 
 
+def rest_relay_checks():
+    """The lab's REST relays (lib/engine.sh core_rest_relay) are stopped on every core host
+    of the run, and a pid file that names no running relay is neither killed nor taken for
+    one: RELAY_RUNNING, run here against a stand-in pid file and relay."""
+    with open(os.path.join(ROOT, "lib", "engine.sh"), encoding="utf-8") as fh:
+        e = fh.read()
+    m = re.search(r"^RELAY_RUNNING='(.*)'$", e, re.M)
+    check(m is not None, "relay: engine.sh defines no one-line RELAY_RUNNING")
+    fin = re.search(r"^final\(\) \{\n(.*?)\n\}", e, re.M | re.S)
+    check(fin is not None and "partner_list" not in fin.group(1) and "-core$" in fin.group(1)
+          and "$RELAY_RUNNING" in fin.group(1),
+          "relay: final() does not stop the relay on every core host through RELAY_RUNNING")
+    start = re.search(r"^core_rest_relay\(\) \{.*?^\}", e, re.M | re.S)
+    check(start is not None and 'sh -c "$RELAY_RUNNING" && return 0' in start.group(0),
+          "relay: core_rest_relay does not check the pid file names a running relay")
+    if m is None:
+        return
+    with tempfile.TemporaryDirectory() as d:
+        pidf, relay = os.path.join(d, "pid"), os.path.join(d, "relay.py")
+        write_text(relay, "import time\ntime.sleep(30)\n")
+        snip = m.group(1).replace("/run/fe2e-rest-relay.pid", pidf).replace("/usr/local/bin/fe2e-rest-relay.py", relay)
+        run = lambda: subprocess.run(["sh", "-c", snip], capture_output=True).returncode
+        proc = subprocess.Popen([sys.executable, relay])
+        try:
+            got = {}
+            for case, pid in (("relay", str(proc.pid)), ("other", str(os.getpid())), ("dead", "999999999"), ("empty", "")):
+                write_text(pidf, pid + "\n")
+                got[case] = run()
+            os.remove(pidf)
+            got["absent"] = run()
+        finally:
+            proc.kill()
+            proc.wait()
+        check(got["relay"] == 0 and all(got[k] != 0 for k in ("other", "dead", "empty", "absent")),
+              f"relay: RELAY_RUNNING judges the pid file wrongly: {got}")
+
+
 catalog_checks()
 backout_edge_check()
 srctree_checks()
@@ -1348,6 +1385,7 @@ rotate_refusal_checks()
 live_images_checks()
 live_clone_gc_checks()
 twodriver_end_state_checks()
+rest_relay_checks()
 for f in FAIL:
     print(f"FAIL {f}")
 print("ok: federation e2e harness checks" if not FAIL else f"{len(FAIL)} harness check(s) failed")

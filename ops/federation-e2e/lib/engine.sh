@@ -187,12 +187,18 @@ teardown() {
   done
 }
 # The REST relays are the lab's, for this run only (core_rest_relay). They are stopped on
-# every end of the run (a die, the watchdog, a signal), before the teardown, so a lab kept
-# after a failed run (KEEP=1) holds no listener the deployment never had.
+# every end of the run (a die, the watchdog, a signal), before the teardown, on every core
+# host of this run, so a lab kept after a failed run (KEEP=1) holds no listener the
+# deployment never had.
+# RELAY_RUNNING, run inside a core host: true when /run/fe2e-rest-relay.pid names a live
+# process running the relay script (its first argument), with its pid in $p. A pid file left by a
+# container restart may name a dead pid or another process; that one is never killed.
+# shellcheck disable=SC2016 # expanded inside the core host
+RELAY_RUNNING='p=$(cat /run/fe2e-rest-relay.pid 2>/dev/null) && [ -n "$p" ] && [ -r "/proc/$p/cmdline" ] && [ "$(tr "\000" "\n" < "/proc/$p/cmdline" | sed -n 2p)" = /usr/local/bin/fe2e-rest-relay.py ]'
 final() {
-  local s
-  for s in $(partner_list); do
-    docker exec "$HP-$s-core" sh -c '[ -e /run/fe2e-rest-relay.pid ] && kill "$(cat /run/fe2e-rest-relay.pid)"; rm -f /run/fe2e-rest-relay.pid' >/dev/null 2>&1 || true
+  local h
+  for h in $(docker ps --format '{{.Names}}' --filter "name=^$HP-" 2>/dev/null | grep -- '-core$'); do
+    docker exec "$h" sh -c "if $RELAY_RUNNING; then kill \"\$p\"; fi; rm -f /run/fe2e-rest-relay.pid" >/dev/null 2>&1 || true
   done
   [ "$KEEP" = 1 ] || teardown
 }
@@ -610,7 +616,8 @@ while True:
     threading.Thread(target=pipe, args=(u, c), daemon=True).start()
 PY
   # One relay per core host, however often the core is deployed; final stops it by its pid.
-  host_exec "$h" sh -c '[ -e /run/fe2e-rest-relay.pid ]' && return 0
+  # A pid file that names no running relay (a dead pid, another process) is replaced.
+  host_exec "$h" sh -c "$RELAY_RUNNING" && return 0
   docker exec -d "$h" sh -c "echo \$\$ > /run/fe2e-rest-relay.pid; exec python3 /usr/local/bin/fe2e-rest-relay.py '$ip' 8000"
 }
 
