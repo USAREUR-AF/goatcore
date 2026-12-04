@@ -407,12 +407,12 @@ ARGS=(--out "$OUT" --ca-cert "$CA_CERT" --ca-fingerprint "$CA_FINGERPRINT" --day
 case "${FED_CA_SIGNING:-}" in
   ""|current) ;;
   next)
-    [ "${NEXT_FINGERPRINT:--}" != "-" ] || fail "FED_CA_SIGNING=next, and the agreement names no next CA for us" \
+    { [ -n "$NEXT_FINGERPRINT" ] && [ "$NEXT_FINGERPRINT" != "-" ]; } || fail "FED_CA_SIGNING=next, and the agreement names no next CA for us" \
       "Our leaves are issued under our next CA only once the agreement both sides confirmed names it (rotate <partner> ca switch)."
     ARGS+=(--sign-with-next) ;;
   *) fail "FED_CA_SIGNING is next or empty, not '${FED_CA_SIGNING}'" ;;
 esac
-if [ "${NEXT_FINGERPRINT:--}" != "-" ]; then
+if { [ -n "$NEXT_FINGERPRINT" ] && [ "$NEXT_FINGERPRINT" != "-" ]; }; then
   [ -n "${FED_NEXT_CA_CERT:-}" ] || fail "the agreement names our next CA $NEXT_FINGERPRINT, and FED_NEXT_CA_CERT is not set" \
     "our-ca.pem holds every CA the agreement names for us. Set FED_NEXT_CA_CERT to our next CA's certificate (goatbuilder sets it while our CA's rotation is announced)."
   ARGS+=(--next-ca-cert "$FED_NEXT_CA_CERT" --next-ca-fingerprint "$NEXT_FINGERPRINT")
