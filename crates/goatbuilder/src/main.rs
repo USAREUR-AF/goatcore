@@ -285,6 +285,9 @@ pub enum Cmd {
         /// Print the steps, what each runs and what proves it; run and read nothing
         #[arg(long)]
         dry_run: bool,
+        /// The Ubuntu release to build (24.04); needed when the model's builder builds more than one
+        #[arg(long)]
+        ubuntu: Option<String>,
     },
     /// Declared against recorded, per machine: converged, pending or unknown
     /// (C7, C8). Reads only. Exit 3 while any machine is not converged.
@@ -720,9 +723,11 @@ pub enum Cmd {
         /// Phase 5: the partner's verifying key, as read aloud on the call.
         #[arg(long, value_name = "BASE64")]
         partner_key: Option<String>,
-        /// Phase 5: the partner's CA fingerprint, as read aloud on the call.
+        /// Phase 5: the partner's CA fingerprint, as read aloud on the call. Give it once
+        /// per CA their package names: its current CA and, on package v2 during a planned
+        /// rotation, the next CA it announces (ADR 1242).
         #[arg(long, value_name = "SHA256")]
-        partner_ca_fingerprint: Option<String>,
+        partner_ca_fingerprint: Vec<String>,
         /// Phase 6: the agreement digest, as compared with the partner.
         #[arg(long, value_name = "SHA256")]
         agreement_digest: Option<String>,
@@ -1634,9 +1639,10 @@ fn long_running(cmd: &Cmd) -> bool {
 
 /// The verbs that are not long-running but have steps of their own, framed by
 /// the runner and kept in a run record (goatbuilder-output-levels.md, "Where it
-/// applies"): a real `grow`'s hand-over.
+/// applies"): a real `grow`'s hand-over, and a real `image --step`. `image`
+/// without a step, with `--check` or `--dry-run`, only reads.
 fn has_steps_of_its_own(cmd: &Cmd) -> bool {
-    matches!(cmd, Cmd::Grow { dry_run: false })
+    matches!(cmd, Cmd::Grow { dry_run: false } | Cmd::Image { step: Some(_), check: false, dry_run: false, .. })
 }
 
 /// A command line clap cannot parse: its own message, then the catalog code
@@ -1870,6 +1876,13 @@ fn main() {
             None => std::path::Path::new(&settings::state_dir_abs(&repo)).join("runs"),
         };
         progress::start(&root, progress_verb(&cli.cmd));
+        // Only a read-only verb's child processes show as probes outside a run.
+        // With -o json or -o yaml their probes go to the log alone: stdout is
+        // the caller's document, and callers read stdout and stderr together.
+        runner::show_probes_outside_a_run(
+            matches!(cli.cmd, Cmd::Doctor { .. } | Cmd::Status { .. } | Cmd::Preflight { .. } | Cmd::Validate { .. }),
+            matches!(cli.output, OutputFormat::Table),
+        );
         progress::log(&format!("goatbuilder {}", std::env::args().skip(1).collect::<Vec<_>>().join(" ")));
         progress::run_start(progress_verb(&cli.cmd));
     }
@@ -1925,9 +1938,9 @@ fn main() {
             let path = path.clone().unwrap_or_else(|| if !own.is_file() && lite.is_file() { lite } else { own });
             config::validate_report(&path)
         }
-        Cmd::Image { model, step, check, host, device, image, unlock, headless, dry_run } => image::run(
+        Cmd::Image { model, step, check, host, device, image, unlock, headless, dry_run, ubuntu } => image::run(
             &repo,
-            &image::Options { model, step: step.as_deref(), check: *check, host: host.as_deref(), device: device.as_deref(), image: image.as_deref(), unlock: *unlock, headless: *headless, dry_run: *dry_run },
+            &image::Options { model, step: step.as_deref(), check: *check, host: host.as_deref(), device: device.as_deref(), image: image.as_deref(), unlock: *unlock, headless: *headless, dry_run: *dry_run, ubuntu: ubuntu.as_deref() },
         ),
         Cmd::Doctor { site: Some(site), target: Some(target), node, live, .. } => doctor::target(&repo, target, site, node.as_deref(), *live),
         Cmd::Doctor { env, site, all, credentials, browser_tests, .. } => doctor::run(&repo, env.as_deref(), cli.frozen, *credentials, *browser_tests).map(|mut r| {
@@ -2243,7 +2256,7 @@ fn main() {
                 Err(goat_errors::coded("GB-189", format!("`goatbuilder federate {with}` needs the partner: goatbuilder federate {with} <partner>")).into())
             } else if partner.is_some() && !matches!(with, "deploy" | "test" | "allocate") {
                 Err(goat_errors::coded("GB-189", format!("unexpected argument '{}': only a stage word (status, deploy, test) takes a partner after it, and `allocate` the one peering to allocate", partner.as_deref().unwrap_or_default())).into())
-            } else if (partner_key.is_some() || partner_ca_fingerprint.is_some() || agreement_digest.is_some() || place_pointer_package.is_some() || accept_partner_package.is_some()) && matches!(with, "deploy" | "test") {
+            } else if (partner_key.is_some() || !partner_ca_fingerprint.is_empty() || agreement_digest.is_some() || place_pointer_package.is_some() || accept_partner_package.is_some()) && matches!(with, "deploy" | "test") {
                 Err(goat_errors::coded("GB-189", format!("--partner-key, --partner-ca-fingerprint, --agreement-digest, --place-pointer-package and --accept-partner-package belong to phases 5 and 6 of `goatbuilder federate <partner>`, not to {with}")).into())
             } else if bilateral.is_some() && with != "test" {
                 Err(goat_errors::coded("GB-189", "--bilateral belongs to `goatbuilder federate test <partner>`: it runs phase 14 on a session both sides derive").into())
@@ -2253,7 +2266,7 @@ fn main() {
                 Err(goat_errors::coded("GB-189", "--approve-admission, --review-in-pr and --confirm are for phase 10, and deploy --from 11 starts after it").into())
             } else if (approve_admission.is_some() || *review_in_pr) && with != "deploy" {
                 Err(goat_errors::coded("GB-189", "--approve-admission and --review-in-pr belong to `goatbuilder federate deploy <partner>`: phase 10 is admitted by the command only from an approved plan").into())
-            } else if ((partner_key.is_some() || partner_ca_fingerprint.is_some() || place_pointer_package.is_some() || accept_partner_package.is_some()) && !(*from <= 5 && 5 <= *to)) || (agreement_digest.is_some() && !(*from <= 6 && 6 <= *to)) {
+            } else if ((partner_key.is_some() || !partner_ca_fingerprint.is_empty() || place_pointer_package.is_some() || accept_partner_package.is_some()) && !(*from <= 5 && 5 <= *to)) || (agreement_digest.is_some() && !(*from <= 6 && 6 <= *to)) {
                 Err(goat_errors::coded("GB-189", "--partner-key, --partner-ca-fingerprint, --place-pointer-package and --accept-partner-package are for phase 5 and --agreement-digest for phase 6; this run's --from/--to leave that phase out").into())
             } else if (plan.is_some() || approve_plan.is_some()) && with != "deploy" {
                 Err(goat_errors::coded("GB-189", "--plan and --approve-plan belong to `goatbuilder federate deploy <partner>`").into())

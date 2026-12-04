@@ -1221,6 +1221,9 @@ export FED_LIVE_SCENARIO=""
 # ops/federation-smoke/test-fabric.sh
 export FED_NET=""
 
+# ops/federation/standup/directory.py
+export FED_NEXT_CA_CERT=""
+
 # ops/scripts/peering-standup.sh
 export FED_NO_DIRECTORY=""
 
@@ -1969,6 +1972,9 @@ export HUB_DIRECTIVES_HUB=""
 export HUB_DIRECTIVES_KRATOS=""
 
 # ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh
+export HUB_DIRECTIVES_OWNER_REASSERT=""
+
+# ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh
 export HUB_DIRECTIVES_POSTGRES=""
 
 # ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh
@@ -2022,6 +2028,9 @@ export ID_ADMIN_CONSOLE_PLATFORM=""
 # ops/rpi-base-image/00-prerequisites.sh
 export IMAGES_DIR=""
 
+# ops/rpi-base-image/00-prerequisites.sh
+export IMAGE_FILE=""
+
 # ops/bootstrap/publish-containers.sh, ops/bootstrap/publish-image.sh
 export IMAGE_MIRROR_BUCKET=""
 
@@ -2030,6 +2039,9 @@ export IMAGE_ORG=""
 
 # ops/rpi-base-image/00-prerequisites.sh
 export IMAGE_PATH=""
+
+# ops/rpi-base-image/00-prerequisites.sh
+export IMAGE_URL=""
 
 # ops/relay/health/relay-health-probe.sh
 export INGEST_DIR=""
@@ -2742,6 +2754,9 @@ export PROCESS_EXPORTER_MEMORY=""
 # ops/compose/goat-obs/docker-compose.yml
 export PROCESS_EXPORTER_MEMORY_RESERVATION=""
 
+# ops/compose/goat-obs/textfile-cron/goat-obs-textfile.sh
+export PROC_ROOT=""
+
 # ops/compose/goat-obs/docker-compose.yml, ops/compose/mgmt-host/docker-compose.obs.yml
 export PROMETHEUS_MEMORY=""
 
@@ -2780,6 +2795,9 @@ export PUTHIST=""
 
 # ops/identity/cac-test-pki/gen-test-card.sh, ops/identity/mtls-proxy-proof/run.sh
 export PYTHON=""
+
+# ops/tutorials/check.sh
+export PYTHONUSERBASE=""
 
 # ops/federation-e2e/lib/engine.sh, ops/federation-e2e/lib/unit.sh
 export RECORD=""
