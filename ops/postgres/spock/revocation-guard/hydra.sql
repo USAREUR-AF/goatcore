@@ -19,7 +19,8 @@
 -- and ends the subject's consents for every client at the other sites, where
 -- the person consents again at the next login; at the site that revoked, only
 -- what Hydra deleted ends. Recorded when the statement Hydra's consent revoke
--- sends, DELETE FROM hydra_oauth2_flow WHERE ... consent_challenge_id IN (...),
+-- sends, DELETE FROM hydra_oauth2_flow [AS hydra_oauth2_flow] WHERE ...
+-- consent_challenge_id IN (...),
 -- deletes a flow that held a granted consent (state 5 or 6, no consent
 -- error); the text read is the client's whole statement (current_query()).
 -- Hydra's janitor, which deletes flows by login_challenge, a client's delete,
@@ -304,7 +305,7 @@ BEGIN
   DECLARE s text;
   BEGIN
     IF current_setting('goat.revocation_applying', true) IS NOT DISTINCT FROM 'on'
-       OR current_query() !~* 'delete\s+from\s+"?hydra_oauth2_flow"?\s+where\s.*consent_challenge_id\s+in\s*\('
+       OR current_query() !~* 'delete\s+from\s+"?hydra_oauth2_flow"?(\s+as\s+"?hydra_oauth2_flow"?)?\s+where\s.*consent_challenge_id\s+in\s*\('
        OR NOT goat_revocation_kind_live('hydra.consent') THEN
       RETURN NULL;
     END IF;
