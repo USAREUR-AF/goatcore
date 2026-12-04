@@ -124,6 +124,22 @@ class FullPresetSites(unittest.TestCase):
             p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
             self.assertEqual(p.stdout.split(), [mem] + ([disk] if disk else []), p.stderr)
 
+    def test_full_standup_has_the_owner_grow_wrote(self):
+        """Under full, standup reads the bootstrap owner from $OWNER_EMAIL (no goatlite.yaml is
+        left to read it from). Each step runs under `bash -lc`, so the full-preset block puts
+        the deploy.owner grow wrote into the laptop's ~/.profile."""
+        line = next(l for l in self.src.splitlines() if "OWNER_EMAIL" in l and "~/.profile" in l)
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home) / "goatcore/ops/goatbuilder").mkdir(parents=True)
+            (Path(home) / "goatcore/ops/goatbuilder/goatbuilder.yaml").write_text(GROWN)
+            script = 'on_laptop() { bash -c "$1"; }\ndie() { echo "$*" >&2; exit 1; }\nRECORD=' + home + '\n' + line.strip() + "\n"
+            p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env={"HOME": home, "PATH": "/usr/bin:/bin"})
+            self.assertEqual(p.returncode, 0, p.stderr)
+            prof = (Path(home) / ".profile").read_text()
+            got = subprocess.run(["bash", "-c", ". ~/.profile; printf %s \"$OWNER_EMAIL\""], capture_output=True, text=True, env={"HOME": home, "PATH": "/usr/bin:/bin"}).stdout
+        self.assertEqual(got, "admin@example.org", prof)
+        self.assertLess(self.src.index("goatbuilder grow --yes"), self.src.index(line))
+
     def test_refuses_a_file_grow_did_not_write(self):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "goatbuilder.yaml"

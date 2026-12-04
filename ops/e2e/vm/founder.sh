@@ -821,6 +821,9 @@ fi
 on_laptop "cd ~/goatcore && cp goatlite.yaml ~/vm-founder-facts.yaml"
 if [ "$PRESET" = full ]; then
   on_laptop "bash -lc 'cd ~/goatcore && python3 ops/scripts/goatlite-render.py --site $NET --config goatlite.yaml && goatbuilder grow --yes && goatbuilder secrets init --env $NET && echo export GOAT_SECRET_STORE=env-file >> ~/.profile'" > "$RECORD/full-preset.log" 2>&1 || die "the full preset: render, grow or secrets init failed ($RECORD/full-preset.log)"
+  # standup reads the bootstrap owner from $OWNER_EMAIL under full (goatlite.yaml is gone):
+  # the address grow wrote as deploy.owner, in the profile each step's bash -lc reads.
+  on_laptop "cd ~/goatcore && o=\$(sed -n 's/^  owner: //p' ops/goatbuilder/goatbuilder.yaml) && [ -n \"\$o\" ] && echo \"export OWNER_EMAIL=\$o\" >> ~/.profile" >> "$RECORD/full-preset.log" 2>&1 || die "no deploy.owner in the goatbuilder.yaml grow wrote"
   DECLS+=("the full preset: goatlite.yaml with the checkout's repo and components, rendered (ops/scripts/goatlite-render.py), handed over by goatbuilder grow --yes to ops/goatbuilder/goatbuilder.yaml (preset: full), the goatnet's secrets by goatbuilder secrets init --env $NET, GOAT_SECRET_STORE=env-file; every standup names --site $NET")
 fi
 on_laptop "echo '10.88.0.2 dashboard.$NET.$zone auth.$NET.$zone oauth2.$NET.$zone portal.$NET.$zone mgmt.$NET.$zone netbird.$zone' | sudo tee -a /etc/hosts >/dev/null"
