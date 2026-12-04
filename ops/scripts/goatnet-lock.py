@@ -114,7 +114,7 @@ def environments(tree: Path) -> dict[str, set[str]]:
 
 def resolve_env(tree: Path, name: str) -> str:
     """The environment's name as goatbuilder.yaml spells it: a pins-style
-    hyphenated goatnet key (efdi-dev style) maps to its underscored entry."""
+    hyphenated goatnet key (zagros-dev for zagros_dev) maps to its underscored entry."""
     envs = environments(tree)
     if name in envs or not envs:
         return name
