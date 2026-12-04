@@ -1415,3 +1415,26 @@ fn the_review_names_every_certificate_placed_and_a_different_file_is_refused() {
         "a file other than the one reviewed is not placed: {all}"
     );
 }
+
+/// The edge's partner CA file is written from the certificates admission's
+/// check read, in standard form.
+#[test]
+fn the_edge_partner_ca_file_is_written_from_the_certificates_the_check_read() {
+    let w = world();
+    ready(&w, true);
+    let theirs = w.work.join("theirs-ca.pem");
+    let standard = std::fs::read_to_string(&theirs).unwrap();
+    assert!(!standard.contains('\r'), "the stand-in's file is in standard form: {standard}");
+    std::fs::write(&theirs, format!("\r\n{}", standard.replace('\n', "\r\n"))).unwrap();
+    let (out, _) = w.run(&["plan", "hello-ally"]);
+    assert!(out.status.success(), "{}", says(&out));
+    let plan = plan_hash(&w);
+    let digest = reviewed_digest(&w, &plan);
+    let (out, _) = w.run(&["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+    assert!(out.status.success(), "{}", says(&out));
+    assert_eq!(
+        std::fs::read_to_string(w.root.path().join("edge/partner-ca.pem")).unwrap(),
+        standard,
+        "the partner CA file on the edge is the certificates read, in standard form"
+    );
+}

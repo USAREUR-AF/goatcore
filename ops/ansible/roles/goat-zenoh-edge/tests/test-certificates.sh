@@ -228,6 +228,14 @@ no_ca_key() { # $1 cert dir: no file there is our CA's key, and only the two lea
   return 0
 }
 
+W="$(case_work our-ca-crlf)"; sed 's/$/\r/' "$T/ours-ca.pem" > "$W/pki/our-ca.pem"
+D="$T/edge/ca-crlf/tls"
+if play_ca "$W" "$D" && cmp -s "$D/our-ca.pem" "$T/ours-ca.pem"; then
+  pass "our CA with CRLF line ends is installed in standard form"
+else
+  fail "our CA installed by the role is not the certificate read, in standard form"; grep -E 'refused' "$LOG" | head -4 || true
+fi
+
 W="$(case_work our-ca)"; cp "$T/ours-ca.pem" "$W/pki/our-ca.pem"
 D="$T/edge/ca/tls"
 if play_ca "$W" "$D" && cmp -s "$D/our-ca.pem" "$T/ours-ca.pem" && [ "$(mode_of "$D/our-ca.pem")" = 644 ] \
@@ -308,6 +316,27 @@ expect_refusal "partner CA with the wrong fingerprint" "$W" "$T/edge/x3/tls" "bu
 W="$(case_work two-certs)"
 cat "$T/theirs-ca.pem" "$T/rogue-ca.pem" > "$W/theirs-ca.pem"
 expect_refusal "partner CA file with two certificates" "$W" "$T/edge/x4/tls" "holds 2 certificates"
+
+# A CA file holds only CERTIFICATE blocks in the standard form.
+for form in text not-a-certificate undecodable; do
+  W="$(case_work "partner-blocks-$form")"
+  case "$form" in
+    text) { cat "$T/theirs-ca.pem"; echo "subject=CN=test-theirs-ca"; } > "$W/theirs-ca.pem" ;;
+    not-a-certificate) { cat "$T/theirs-ca.pem"; printf -- '-----BEGIN X509 CRL-----\nAAAA\n-----END X509 CRL-----\n'; } > "$W/theirs-ca.pem" ;;
+    undecodable) { cat "$T/theirs-ca.pem"; printf -- '-----BEGIN CERTIFICATE-----\n!!!not base64!!!\n-----END CERTIFICATE-----\n'; } > "$W/theirs-ca.pem" ;;
+  esac
+  expect_refusal "partner CA file holding $form beside the certificate" "$W" "$T/edge/blocks-$form/tls" \
+    "a CA file holds only CERTIFICATE blocks in the standard form"
+done
+
+# The edge's CA files are written from the certificates the check read, in standard form.
+W="$(case_work partner-crlf)"
+sed 's/$/\r/' "$T/theirs-ca.pem" > "$W/theirs-ca.pem"
+if play "$W" "$T/edge/crlf/tls" && cmp -s "$T/edge/crlf/tls/partner-ca.pem" "$T/theirs-ca.pem"; then
+  pass "a partner CA file with CRLF line ends is written on the edge in standard form"
+else
+  fail "the partner CA file on the edge is not the certificate read, in standard form"; grep -E 'refused' "$LOG" | head -4 || true
+fi
 
 # A partner's CA set (ADR 1242): an agreement v2 that names their next CA beside
 # the current one has the edge install and trust both, one certificate per
