@@ -1064,7 +1064,7 @@
   # an explicit-pull step for operator visibility.
   # pull-needed.py: no registry question for a digest the host holds.
   ansible.builtin.script:
-    cmd: "{{ role_path }}/../../files/pull-needed.py image {{ zenoh_router_image | quote }}"
+    cmd: "{{ (role_path ~ '/../../files/pull-needed.py') | quote }} image {{ zenoh_router_image | quote }}"
     executable: python3
   register: goat_zenoh_pull
   changed_when: "'Downloaded newer image' in goat_zenoh_pull.stdout or 'Pull complete' in goat_zenoh_pull.stdout"

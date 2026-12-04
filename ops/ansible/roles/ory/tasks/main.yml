@@ -434,7 +434,7 @@
 - name: docker compose pull (Ory overlay images)
   # pull-needed.py: no registry question for a digest the host holds.
   ansible.builtin.script:
-    cmd: "{{ role_path }}/../../files/pull-needed.py compose -f docker-compose.yml -f docker-compose.ory.yml"
+    cmd: "{{ (role_path ~ '/../../files/pull-needed.py') | quote }} compose -f docker-compose.yml -f docker-compose.ory.yml"
     chdir: "{{ ory_compose_dir }}"
     executable: python3
   register: _ory_pull

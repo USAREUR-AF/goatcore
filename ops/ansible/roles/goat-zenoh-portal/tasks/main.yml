@@ -753,7 +753,7 @@
 - name: Pull portal image
   # pull-needed.py: no registry question for a digest the host holds.
   ansible.builtin.script:
-    cmd: "{{ role_path }}/../../files/pull-needed.py compose"
+    cmd: "{{ (role_path ~ '/../../files/pull-needed.py') | quote }} compose"
     chdir: "{{ portal_data_dir }}"
     executable: python3
   changed_when: false

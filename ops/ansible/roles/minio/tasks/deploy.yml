@@ -222,7 +222,7 @@
 - name: Pull MinIO + mc images
   # pull-needed.py: no registry question for a digest the host holds.
   ansible.builtin.script:
-    cmd: "{{ role_path }}/../../files/pull-needed.py compose"
+    cmd: "{{ (role_path ~ '/../../files/pull-needed.py') | quote }} compose"
     chdir: "{{ minio_compose_dir }}"
     executable: python3
   register: _minio_pull

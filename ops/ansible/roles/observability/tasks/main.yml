@@ -295,7 +295,7 @@
   # pull-needed.py: no registry question for a digest the host holds.
   ansible.builtin.script:
     cmd: >-
-      {{ role_path }}/../../files/pull-needed.py compose
+      {{ (role_path ~ '/../../files/pull-needed.py') | quote }} compose
       -f docker-compose.yml
       {% if phase2 | bool %}-f docker-compose.phase2.yml{% endif %}
       -f docker-compose.obs.yml
