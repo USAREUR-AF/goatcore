@@ -1110,14 +1110,18 @@ def rotation_leaves_leg_checks():
              'mark() { :; }; say() { :; }; die() { echo "die $*"; exit 1; }; rot_die() { die "$@"; }\n'
              'rot_all_material() { :; }; rot_keep_old_leaf() { :; }; rot_drop_old_leaf() { :; }\n'
              'drive_rotate() { echo rotated; }; rot_checks() { :; }; rot_refused_marks() { :; }\n'
-             'docker() { echo x; }; date() { echo 1; }\n'
+             'docker() { echo x; }; date() { echo 1; }; accept_as() { :; }\n'
+             # A step that reaches goatbuilder runs in the unit's shell (rot_here), its
+             # output recorded by rec: each such command, named by its output file.
+             'rot_here() { local o="$1"; shift; printf "HERE %s :: %s\\n" "$(basename "$o" .out)" "$*"; }\n'
              'eval "$(sed -n \'/^rot_snap()/,/^}/p\' units/rotation.sh)"\n'
              'eval "$(sed -n \'/^rot_one()/,/^}/p\' units/rotation.sh)"\n')
     with tempfile.TemporaryDirectory() as d:
-        steps = {}
+        steps, here = {}, {}
         for k in ("leaves", "carrier"):
             p = subprocess.run(["bash", "-c", stubs + f"rot_one {k} xaa", "x", d], cwd=ROOT, capture_output=True, text=True)
             steps[k] = [l[5:].split(" :: ", 1) for l in p.stdout.splitlines() if l.startswith("STEP ")]
+            here[k] = dict(l[5:].split(" :: ", 1) for l in p.stdout.splitlines() if l.startswith("HERE "))
             check(p.returncode == 0, f"rotation leaves leg: rot_one {k} did not run with stubs: {p.returncode} {p.stderr.strip()[-300:]}")
         names = [n for n, _ in steps["leaves"]]
         cmd = dict((n, c) for n, c in steps["leaves"])
@@ -1130,13 +1134,14 @@ def rotation_leaves_leg_checks():
               f"rotation leaves leg: phase 10's admission and phases 11 to 13 do not run after the kept checks and before acceptance: {names}")
         check("review_and_admit 'xaa' 'xab'" in cmd.get("rot-admit-leaves-xaa", ""),
               f"rotation leaves leg: phase 10 is not the setup's review_and_admit on the rotating side: {cmd.get('rot-admit-leaves-xaa')!r}")
-        check(cmd.get("rot-from-11-leaves-xaa", "").strip() == "drive 'xaa' 'xab' 'goatbuilder' 11 13",
-              f"rotation leaves leg: phases 11 to 13 are not driven on the rotating side: {cmd.get('rot-from-11-leaves-xaa')!r}")
+        check(here["leaves"].get("rot-from-11-leaves-xaa", "").strip() == "drive xaa xab goatbuilder 11 13",
+              f"rotation leaves leg: phases 11 to 13 are not driven on the rotating side: {here['leaves'].get('rot-from-11-leaves-xaa')!r}")
         # The ordinary command again runs phases 1 to 13: drive has no acceptance surfaces for
         # phase 14, and the acceptance steps before it cover 14.
         for k in ("leaves", "carrier"):
             rr = dict((n, c) for n, c in steps[k]).get(f"rot-rerun-after-{k}-xaa", "")
-            check("drive 'xaa' 'xab' 'goatbuilder' 1 13 >" in rr and "for n in 3 6 9" in rr and "--rotate" in rr
+            check(here[k].get(f"rot-rerun-after-{k}-xaa", "").strip() == "drive xaa xab goatbuilder 1 13"
+                  and "for n in 3 6 9" in rr and "--rotate" in rr
                   and "grep -q 'Phase 13 '" in rr and "phase 13 unchanged since it passed" in rr,
                   f"rotation: rerun-after-{k} does not drive phases 1 to 13 with its skip, phase-13-ran and no-rotate checks: {rr!r}")
         other_names = [n for n, _ in steps["carrier"]]

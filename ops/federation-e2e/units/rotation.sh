@@ -273,7 +273,9 @@ PY
     # leaves rotation keeps, so the partner runs nothing. Both steps fall in this side's
     # window. review_and_admit records its own steps through rec, so a failed one fails this.
     rec "rot-admit-leaves-$s" -- bash -c "FAILS=0; review_and_admit '$s' '$them' '$N-rot'; [ \"\$FAILS\" = 0 ]"
-    rec "rot-from-11-leaves-$s" -- bash -c "drive '$s' '$them' '$AVENUE' 11 13"
+    local lo="$RECORD/rot-from-11-leaves-$s.out" lrc=0
+    rot_here "$lo" drive "$s" "$them" "$AVENUE" 11 13 || lrc=$?
+    rec "rot-from-11-leaves-$s" -- bash -c "cat '$lo'; exit $lrc"
   fi
   if declare -F "rot_partner_step_$k" >/dev/null; then
     "rot_partner_step_$k" "$s" "$them" "$ord"
