@@ -1656,6 +1656,33 @@ pub fn find(repo: &Path, core_group: &str) -> Result<Option<RoleCore>, String> {
 }
 
 /// A plain value of the goat-zenoh role's defaults.
+/// Refused, with the reason: a value holding a Jinja statement or comment
+/// (`{%`, `{#`), which Ansible would read otherwise; a path (a variable
+/// named `*_path`, `*_paths` or `*_dir`, or a value starting with '/') not
+/// in clean absolute form, the form [`compose_form`] gives paths; and any
+/// other value holding whitespace, a control character, '=', a quote or a
+/// backslash.
+fn plain_value(key: &str, v: &str) -> Result<(), String> {
+    if v.contains("{%") || v.contains("{#") {
+        return Err("holds a Jinja statement or comment ('{%' or '{#')".into());
+    }
+    let path = ["_path", "_paths", "_dir"].iter().any(|e| key.ends_with(e)) || v.starts_with('/');
+    if path {
+        let form = regex::Regex::new(r"^/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$")
+            .map(|r| r.is_match(v))
+            .unwrap_or(false);
+        if !form || !clean_path(v) {
+            return Err("is not a clean absolute path ('/', then segments of A-Z, a-z, 0-9, '_', '.' and '-', with no '.' or '..' segment, no '//' and no trailing '/')".into());
+        }
+    } else if v
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '=' | '"' | '\\'))
+    {
+        return Err("holds whitespace, a control character, '=', a quote or a backslash".into());
+    }
+    Ok(())
+}
+
 fn role_default(repo: &Path, k: &str) -> Option<String> {
     let t = std::fs::read_to_string(repo.join("ops/ansible/roles/goat-zenoh/defaults/main.yml"))
         .ok()?;
@@ -1747,7 +1774,7 @@ impl RoleCore {
         self.module_cmd(
             repo,
             "ansible.builtin.command",
-            &format!("docker inspect {container}"),
+            serde_json::json!({"argv": ["docker", "inspect", container]}),
         )
     }
 
@@ -1972,6 +1999,12 @@ impl RoleCore {
                 self.group, self.site_id
             ));
         }
+        plain_value(key, &v).map_err(|why| {
+            format!(
+                "our core router's goat-zenoh role declarations do not resolve (GB-236): {key} for [{}] {why}: '{v}'",
+                self.group
+            )
+        })?;
         Ok(v)
     }
 
@@ -2015,7 +2048,9 @@ impl RoleCore {
             .iter()
             .map(|i| match i.as_str() {
                 Some(s) if !s.is_empty() && !s.contains("{{") && !s.contains('\'') => {
-                    Ok(s.to_string())
+                    plain_value(key, s)
+                        .map(|_| s.to_string())
+                        .map_err(|why| not(format!("holds '{s}', which {why}")))
                 }
                 _ => Err(not(format!("holds {i}, which is not a plain path"))),
             })
@@ -2096,11 +2131,19 @@ impl RoleCore {
                 self.group, self.group, self.site_id
             ));
         }
+        plain_value(key, &v).map_err(|why| {
+            format!(
+                "our core router's goat-zenoh role declarations do not resolve (GB-236): {key} for [{}] {why}: '{v}'",
+                self.group
+            )
+        })?;
         Ok(v)
     }
 
-    /// One Ansible module call on the group's machine, as the play reaches it.
-    fn module_cmd(&self, repo: &Path, module: &str, args: &str) -> String {
+    /// One Ansible module call on the group's machine, as the play reaches
+    /// it. Its arguments go as JSON, so no value can add or repeat a key (in
+    /// Ansible's `key=value` form a later key wins).
+    fn module_cmd(&self, repo: &Path, module: &str, args: serde_json::Value) -> String {
         let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
         format!(
             "cd {} && {ANSIBLE_ENV} ../scripts/with-aws {} -- ansible {} -i {} -b -m {} -a {}",
@@ -2109,7 +2152,7 @@ impl RoleCore {
             q(&self.group),
             q(&self.inventory),
             module,
-            q(args)
+            q(&args.to_string())
         )
     }
 
@@ -2118,7 +2161,7 @@ impl RoleCore {
         self.module_cmd(
             repo,
             "ansible.builtin.fetch",
-            &format!("src={remote} dest={} flat=yes", local.display()),
+            serde_json::json!({"src": remote, "dest": local.display().to_string(), "flat": true}),
         )
     }
 
@@ -2128,7 +2171,7 @@ impl RoleCore {
         self.module_cmd(
             repo,
             "ansible.builtin.stat",
-            &format!("path={remote} follow=no get_checksum=no get_mime=no get_attributes=no"),
+            serde_json::json!({"path": remote, "follow": false, "get_checksum": false, "get_mime": false, "get_attributes": false}),
         )
     }
 
@@ -2138,7 +2181,7 @@ impl RoleCore {
         self.module_cmd(
             repo,
             "ansible.builtin.find",
-            &format!("paths={remote} file_type=link hidden=yes recurse=yes follow=no"),
+            serde_json::json!({"paths": remote, "file_type": "link", "hidden": true, "recurse": true, "follow": false}),
         )
     }
 
@@ -2147,7 +2190,7 @@ impl RoleCore {
         self.module_cmd(
             repo,
             "ansible.builtin.copy",
-            &format!("src={} dest={remote}", local.display()),
+            serde_json::json!({"src": local.display().to_string(), "dest": remote}),
         )
     }
 
@@ -2804,13 +2847,13 @@ mod tests {
             "/etc/zagros-zenoh/acl-org-fragment.json5",
             Path::new("/w/fetched/org.json5"),
         );
-        assert!(fetch.contains("ansible 'core_router' -i 'inventory/core-router.ini' -b -m ansible.builtin.fetch -a 'src=/etc/zagros-zenoh/acl-org-fragment.json5 dest=/w/fetched/org.json5 flat=yes'"), "{fetch}");
+        assert!(fetch.contains("ansible 'core_router' -i 'inventory/core-router.ini' -b -m ansible.builtin.fetch -a '{\"src\":\"/etc/zagros-zenoh/acl-org-fragment.json5\",\"dest\":\"/w/fetched/org.json5\",\"flat\":true}'"), "{fetch}");
         let place = c.place_cmd(
             r.path(),
             Path::new("/w/staged/org.json5"),
             "/etc/zagros-zenoh/acl-org-fragment.json5",
         );
-        assert!(place.contains("-m ansible.builtin.copy -a 'src=/w/staged/org.json5 dest=/etc/zagros-zenoh/acl-org-fragment.json5'"), "{place}");
+        assert!(place.contains("-m ansible.builtin.copy -a '{\"src\":\"/w/staged/org.json5\",\"dest\":\"/etc/zagros-zenoh/acl-org-fragment.json5\"}'"), "{place}");
         // The group's own value wins; a template the role does not resolve here is refused.
         let gv = ("ops/ansible/group_vars/core_router/zenoh.yml", "zenoh_router_image: x\nsite_id: zagros\ngoat_zenoh_acl_org_path: /srv/zenoh/org.json5\nzenoh_stack: \"{{ other }}\"\n");
         let r = checkout(&[INV, gv, role]);
@@ -5166,5 +5209,77 @@ mod tests {
             "{e}"
         );
         assert!(module_result("xaa-core | FAILED! => {\"msg\": \"x\"}\n").is_err());
+    }
+
+    /// Every module call passes its arguments as JSON, so a value holding a
+    /// space, '=', a quote or a backslash stays one value and adds no key.
+    #[test]
+    fn every_module_call_passes_its_arguments_as_json() {
+        let r = checkout(&[INV, GV]);
+        let c = find(r.path(), "zagros_core").unwrap().unwrap();
+        let v = "/x y=z src=/w \"q' \\b";
+        let arg = |cmd: &str| -> serde_json::Value {
+            let a = cmd.rsplit_once(" -a ").unwrap().1;
+            let inner = a
+                .strip_prefix('\'')
+                .and_then(|x| x.strip_suffix('\''))
+                .unwrap_or_else(|| panic!("{cmd}"))
+                .replace(r"'\''", "'");
+            serde_json::from_str(&inner).unwrap_or_else(|e| panic!("{cmd}: {e}"))
+        };
+        let f = arg(&c.fetch_cmd(r.path(), v, Path::new(v)));
+        assert_eq!(f, serde_json::json!({"src": v, "dest": v, "flat": true}));
+        let p = arg(&c.place_cmd(r.path(), Path::new(v), v));
+        assert_eq!(p, serde_json::json!({"src": v, "dest": v}));
+        let s = arg(&c.stat_cmd(r.path(), v));
+        assert_eq!(
+            (&s["path"], &s["follow"]),
+            (&serde_json::json!(v), &serde_json::json!(false))
+        );
+        let l = arg(&c.links_cmd(r.path(), v));
+        assert_eq!(
+            (&l["paths"], &l["file_type"]),
+            (&serde_json::json!(v), &serde_json::json!("link"))
+        );
+        let i = arg(&c.inspect_cmd(r.path(), v));
+        assert_eq!(i, serde_json::json!({"argv": ["docker", "inspect", v]}));
+    }
+
+    /// A path the inventory gives must be in clean absolute form, and no
+    /// value may hold a Jinja statement or comment: each is refused, naming
+    /// the variable (GB-236).
+    #[test]
+    fn an_inventory_value_that_is_not_plain_is_refused() {
+        let r = checkout(&[INV, GV]);
+        let c = find(r.path(), "zagros_core").unwrap().unwrap();
+        let vars = |k: &str, v: &str| {
+            let mut m = serde_json::Map::new();
+            m.insert(k.into(), serde_json::json!(v));
+            m
+        };
+        for (k, v) in [
+            ("goat_zenoh_compose_path", "/opt/a.yml src=/opt/b.yml"),
+            ("goat_zenoh_tls_dir", "/etc/x/tls=y"),
+            ("goat_zenoh_tls_dir", "/etc/x/../tls"),
+            ("goat_zenoh_tls_dir", "/etc/x/tls/"),
+            ("goat_zenoh_tls_dir", "etc/x/tls"),
+            (
+                "goat_zenoh_config_path",
+                "/etc/{% if a %}x{% endif %}/c.json5",
+            ),
+            ("goat_zenoh_config_path", "/etc/{# c #}x/c.json5"),
+            ("zenoh_stack", "xaa {# c #}"),
+        ] {
+            let e = c.value_in(r.path(), &vars(k, v), k).expect_err(v);
+            assert!(e.contains("GB-236") && e.contains(k), "{v}: {e}");
+        }
+        assert_eq!(
+            c.value_in(
+                r.path(),
+                &vars("goat_zenoh_tls_dir", "/etc/x-y_z/t.ls"),
+                "goat_zenoh_tls_dir"
+            ),
+            Ok("/etc/x-y_z/t.ls".to_string())
+        );
     }
 }

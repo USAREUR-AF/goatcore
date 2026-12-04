@@ -60,7 +60,9 @@ and after it (GB-196). The render must name that bundle only (an
 endpoint carrying its own root is refused), keep mTLS on, and listen on
 and dial `tls/` and `quic/` endpoints only. The configuration, the TLS
 folder and everything in it must not be symbolic links on the core host,
-before approval and just before the restart (GB-195). The compose
+before approval and just before the restart (GB-195). Its module calls on the core pass their arguments as JSON, and an
+inventory path it reads that is not in clean absolute form, or a value
+holding a Jinja statement or comment, is refused (GB-236). The compose
 file the restart uses is shown in the summary; it must be the role
 template's tree: the same keys at every depth and list items, the values
 the template writes, and each value it fills in its variable's form with

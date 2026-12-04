@@ -829,6 +829,54 @@ fn the_slot_check_is_not_applicable_without_lazy_slot_storage() {
 /// repository (the role's defaults, the fleet pin and its play, the core
 /// router's inventory group and group_vars), and an `ansible` that reads and
 /// writes a stand-in core host under `<root>/remote`. Returns that bin dir.
+/// `ansible`, standing in on PATH for one module call on the core machine,
+/// whose files are under `<root>/remote`: logs how it was called, and reads
+/// the module's arguments as Ansible does (JSON, else `key=value` words,
+/// where a later key wins).
+const FAKE_ANSIBLE: &str = r##"#!/usr/bin/env python3
+import json, os, shutil, sys
+LOG, REM, ROOT = "{log}", "{rem}", "{root}"
+a = sys.argv[1:]
+with open(LOG, "a") as f:
+    f.write("ansible " + " ".join(a) + "\n")
+m, raw = a[a.index("-m") + 1], a[a.index("-a") + 1]
+if raw.startswith("{"):
+    args = json.loads(raw)
+else:
+    args = {}
+    for w in raw.split():
+        if "=" in w:
+            k, v = w.split("=", 1)
+            args[k] = v
+def ok(d):
+    print("xaa-core | SUCCESS => " + json.dumps(d))
+if m.endswith("fetch"):
+    shutil.copyfile(REM + args["src"], args["dest"])
+elif m.endswith("copy"):
+    os.makedirs(os.path.dirname(REM + args["dest"]), exist_ok=True)
+    shutil.copyfile(args["src"], REM + args["dest"])
+elif m.endswith("stat"):
+    p = REM + args["path"]
+    ok({"changed": False, "stat": {"exists": os.path.lexists(p), "islnk": os.path.islink(p)}})
+elif m.endswith("find"):
+    top = REM + args["paths"]
+    links = [top] if os.path.islink(top) else []
+    for d, ds, fs in os.walk(top):
+        links += [os.path.join(d, x) for x in ds + fs if os.path.islink(os.path.join(d, x))]
+    ok({"changed": False, "matched": len(links), "files": [{"path": x[len(REM):]} for x in links]})
+elif m.endswith("command"):
+    argv = args.get("argv") or raw.split()
+    if argv[:2] != ["docker", "inspect"]:
+        sys.exit(2)
+    if not os.path.exists(ROOT + "/docker.json"):
+        print("xaa-core | FAILED | rc=1 >>\nError: No such object")
+        sys.exit(2)
+    print("xaa-core | CHANGED | rc=0 >>")
+    sys.stdout.write(open(ROOT + "/docker.json").read())
+else:
+    sys.exit(2)
+"##;
+
 fn role_core(w: &World) -> std::path::PathBuf {
     let r = w.root.path();
     let a = w.repo.join("ops/ansible");
@@ -842,12 +890,10 @@ fn role_core(w: &World) -> std::path::PathBuf {
     let bin = r.join("role-bin");
     federate_world::exe(
         &bin.join("ansible"),
-        &format!(
-            "#!/bin/sh\necho \"ansible $*\" >> '{log}'\nwhile [ $# -gt 0 ]; do case $1 in -m) m=$2; shift;; -a) a=$2; shift;; esac; shift; done\nsrc=$(echo \"$a\" | sed 's/.*src=\\([^ ]*\\).*/\\1/'); dest=$(echo \"$a\" | sed 's/.*dest=\\([^ ]*\\).*/\\1/')\ncase $m in *fetch) cp '{rem}'\"$src\" \"$dest\";; *copy) mkdir -p \"$(dirname '{rem}'\"$dest\")\"; cp \"$src\" '{rem}'\"$dest\";; *stat) p=$(echo \"$a\" | sed 's/.*path=\\([^ ]*\\).*/\\1/'); if [ -L '{rem}'\"$p\" ]; then l=true; else l=false; fi; if [ -e '{rem}'\"$p\" ] || [ -L '{rem}'\"$p\" ]; then e=true; else e=false; fi; echo \"xaa-core | SUCCESS => {{\\\"changed\\\": false, \\\"stat\\\": {{\\\"exists\\\": $e, \\\"islnk\\\": $l}}}}\";; *find) p=$(echo \"$a\" | sed 's/.*paths=\\([^ ]*\\).*/\\1/'); n=$(find '{rem}'\"$p\" -type l | wc -l | tr -d ' '); f=$(find '{rem}'\"$p\" -type l | sed \"s#^{rem}##\" | sed 's/.*/{{\"path\": \"&\"}}/' | paste -sd, -); echo \"xaa-core | SUCCESS => {{\\\"changed\\\": false, \\\"matched\\\": $n, \\\"files\\\": [$f]}}\";; *command) case $a in 'docker inspect '*) [ -f '{root}/docker.json' ] || {{ echo 'xaa-core | FAILED | rc=1 >>'; echo 'Error: No such object'; exit 2; }}; echo 'xaa-core | CHANGED | rc=0 >>'; cat '{root}/docker.json';; *) exit 2;; esac;; esac\n",
-            log = w.log.display(),
-            rem = r.join("remote").display(),
-            root = r.display()
-        ),
+        &FAKE_ANSIBLE
+            .replace("{log}", &w.log.display().to_string())
+            .replace("{rem}", &r.join("remote").display().to_string())
+            .replace("{root}", &r.display().to_string()),
     );
     bin
 }
@@ -1562,7 +1608,7 @@ fn a_slot_pool_role_core_shows_the_roles_dry_run_as_the_rules_and_needs_no_org_f
     );
     assert!(!review.contains("acl-org-fragment.json5"), "no org fragment is staged or placed: {review}");
     let log = w.log();
-    assert!(log.contains("ansible.builtin.fetch -a src=/etc/xaa-zenoh/config.json5"), "the live configuration is read: {log}");
+    assert!(log.contains("ansible.builtin.fetch -a {\"src\":\"/etc/xaa-zenoh/config.json5\""), "the live configuration is read: {log}");
     assert!(!log.contains("acl-org-fragment") && !log.contains("ansible.builtin.copy"), "nothing else fetched, nothing copied: {log}");
     assert!(
         log.contains(&format!("ansible-inventory -i inventory/core-router.ini --playbook-dir . --host xaa-core in {}", w.repo.join("ops/ansible").display())),
@@ -1876,7 +1922,7 @@ fn after_the_restart_the_core_must_hold_the_partners_entries_as_approved() {
         let (out, v) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
         let log = w.log();
         let restart = log.find("play zenoh-deploy.yml").expect("restarted");
-        assert!(log[restart..].contains("ansible.builtin.fetch -a src=/etc/xaa-zenoh/config.json5"), "read again after the restart: {log}");
+        assert!(log[restart..].contains("ansible.builtin.fetch -a {\"src\":\"/etc/xaa-zenoh/config.json5\""), "read again after the restart: {log}");
         if tamper {
             assert!(!out.status.success(), "{}", says(&out));
             assert!(
@@ -2490,6 +2536,32 @@ fn a_render_with_an_endpoint_that_is_not_tls_is_refused() {
         let (out, _) = review(&w, &bin, &plan);
         assert!(!out.status.success(), "{mode}: {}", says(&out));
         assert!(says(&out).contains("GB-195") && says(&out).contains(what), "{mode}: {}", says(&out));
+        assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
+    }
+}
+
+/// A path the inventory gives is taken whole: one that is not in clean
+/// absolute form (a space, '=', a second key such as ` src=`) is refused
+/// before anything is read or placed, so no value can make admission read
+/// another file than the one the role uses.
+#[test]
+fn an_inventory_path_that_is_not_clean_is_refused() {
+    for (var, line, what) in [
+        ("goat_zenoh_compose_path", "goat_zenoh_compose_path: \"/opt/xaa-zenoh/run.yml src=/opt/xaa-zenoh/docker-compose.yml\"\n", "goat_zenoh_compose_path"),
+        ("extra src", "goat_zenoh_extra_ca_paths:\n  - /x/new-root.pem src=/etc/xaa-zenoh/tls/ca-root-cert.pem\n", "goat_zenoh_extra_ca_paths"),
+        ("extra space", "goat_zenoh_extra_ca_paths:\n  - /etc/xaa-zenoh/new root.pem\n", "goat_zenoh_extra_ca_paths"),
+        ("tls", "goat_zenoh_tls_dir: \"/etc/xaa-zenoh/tls=x\"\n", "goat_zenoh_tls_dir"),
+    ] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        let gv = w.repo.join("ops/ansible/group_vars/core_router/zenoh.yml");
+        let mut v = std::fs::read_to_string(&gv).unwrap();
+        v.push_str(line);
+        std::fs::write(&gv, v).unwrap();
+        let plan = ready(&w, true);
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(!out.status.success(), "{var}: {}", says(&out));
+        assert!(says(&out).contains("GB-236") && says(&out).contains(what) && says(&out).contains("clean absolute path"), "{var}: {}", says(&out));
         assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
     }
 }
