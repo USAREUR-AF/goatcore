@@ -11,6 +11,7 @@ is the decision; this document is how each part works and what state it is in.
 | The check run by a deployment on its own inventory | built (`--inventory`); not run on any deployment |
 | The label sheet, `goatbuilder labels` | built |
 | Labelling steps in the site build-out documents | written |
+| One derivation of every site name from the goatnet and the place ([ADR 1293](../adr/1293-one-site-identity-every-name-derived.md)) | designed, not built |
 
 ## The name
 
@@ -140,7 +141,8 @@ inventory is the deployment's.
 
 Measured at goatcore `6ce4ae2ad` (4 December 2026). Each row is one kind of name, what it is built
 from, and every place that builds it. A place counted under "copies" holds its own copy of the rule
-rather than reading the name from one source.
+rather than reading the name from one source. [ADR 1293](../adr/1293-one-site-identity-every-name-derived.md)
+replaces them with one derivation from the site's goatnet and place.
 
 | Name kind | Form today | Built from | Built at (copies) | Consumer's allowed characters |
 |---|---|---|---|---|

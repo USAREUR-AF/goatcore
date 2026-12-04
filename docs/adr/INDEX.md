@@ -502,6 +502,7 @@ an ADR edits no shared file: write the ADR, then run
 | 1287 | [grant-keyd is single-homed at the founder: one writer of keys/** per goatnet](1287-grant-keyd-is-single-homed-at-the-founder-one-writer-of-keys.md) | Proposed. Built in the change that adds this record: the standby a joining site declares, its refusal (GB-487), the role's check against the site's founder flag (GB-492), the role's image check and running check (GB-494), the router's grant and the gauge | — |
 | 1289 | [A partner's new signing key is re-bound within confirmation 1, one peering's seed at a time](1289-a-partners-new-signing-key-is-re-bound-within-confirmation-1.md) | Accepted (2026-12-04). Decided by the program coordinator for the operator, under the operator's engineering delegation. Designed in [`federation-key-rotation.md`](../design/federation-key-rotation.md) §5; the stage and the partner's re-binding are built in later changes | Amends 1229, 1225 |
 | 1290 | [A site catches up after a long outage from a compacted change journal, beside Spock](1290-a-site-catches-up-after-a-long-outage-from-a-compacted-change-journal.md) | Proposed. Built as a prototype in the change that adds this record (`ops/postgres/change-journal/`, version 0.1.0); installed on no goatnet | — |
+| 1293 | [A site is one identity, its goatnet and its place, and every name goat gives it is derived from that identity by one function](1293-one-site-identity-every-name-derived.md) | Proposed. Designed, not built | Amends 1282 |
 
 <!-- END generated: adr-index -->
 
