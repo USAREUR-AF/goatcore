@@ -286,7 +286,8 @@ is the way back.
    `spock-hub-directives` and `postgres-encoding-migrate`;
    `ops/ci/check-postgres-psql-search-path.py` refuses a psql run as postgres without
    the option unless its database is listed in `ops/ci/postgres-search-path-databases.yaml`
-   (databases postgres owns, each checked by the role that creates it), and
+   (databases postgres owns, each checked by the role that creates it, which also refuses
+   any relation or schema in it owned by a role that is not a superuser (built)), and
    `ops/ansible/tests/psql-search-path/` runs the commands in a login-owned database.
    The same sessions start with `restrict_nonsystem_relation_kind=view,foreign-table`,
    `standard_conforming_strings=on` and `role=none`; before the cutover gates, schema-floor
