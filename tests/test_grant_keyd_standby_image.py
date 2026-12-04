@@ -157,5 +157,21 @@ class Wiring(unittest.TestCase):
         self.assertEqual(imports[up + 1], "standby-running.yml")
 
 
+class RepoListing(unittest.TestCase):
+    """The product's own list names the grant-keyd image main built with standby:
+    grant-keyd-image.yml's build of 6a345361 (ADR 1287's standby, #1943), the
+    image index ghcr.io/usareur-af/grant-keyd:sha-6a34536. Every entry is a
+    sha256 digest, the shape join-node and the role read."""
+
+    STANDBY_6A34536 = "af6802b0ab6c1be45755abbf61652c84544f30792eefc719928ecf7c717a53bf"
+
+    def test_the_list_names_the_first_image_built_with_standby(self):
+        d = yaml.safe_load((ROOT / "ops/goatbuilder/image-features.yaml").read_text())
+        images = d["grant-keyd"]["standby"]["images"]
+        for x in images:
+            self.assertRegex(x, r"^sha256:[0-9a-f]{64}$")
+        self.assertEqual(images[0], f"sha256:{self.STANDBY_6A34536}", images)
+
+
 if __name__ == "__main__":
     unittest.main()
