@@ -3131,7 +3131,7 @@ mod tests {
             let ptags = tags_of(play);
             for k in ["pre_tasks", "tasks", "post_tasks"] {
                 if let Some(ts) = play.get(k) {
-                    w.list("", &root, ts, &ptags, &mut out);
+                    w.list("", root, ts, &ptags, &mut out);
                 }
             }
             for r in play
