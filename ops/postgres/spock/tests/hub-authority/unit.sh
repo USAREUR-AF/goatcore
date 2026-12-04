@@ -733,6 +733,12 @@ check "  the log carries no credential or admin field"                  "$(grep 
 check "  a re-run re-issues nothing"                                    "$(runner true | grep -c "reassert ") $(q "SELECT count(*) FROM unit_reissues;")" "0 1"
 check "  failing and short counts are exported"                         "$(grep -c '^goat_owner_reassert_failing\|^goat_owner_reship_short' "$PROM")" 2
 check "  and the counts query's success"                                "$(grep -c '^goat_owner_reassert_counts_ok{site="zagros_b"} 1$' "$PROM")" 1
+cp "$PROM" "$PROM.before"
+docker exec "$C" psql -U postgres -d netbird -q -c "ALTER TABLE goat_hub_directive_applied RENAME TO goat_hub_directive_applied_away;" >/dev/null
+rc=0; runner false >/dev/null || rc=$?
+docker exec "$C" psql -U postgres -d netbird -q -c "ALTER TABLE goat_hub_directive_applied_away RENAME TO goat_hub_directive_applied;" >/dev/null
+check "a count the run cannot read: the run fails and leaves the last file" "$([ "$rc" -ne 0 ] && echo failed || echo ok) $(cmp -s "$PROM" "$PROM.before" && echo same || echo changed)" "failed same"
+rm -f "$PROM.before"
 q "ALTER FUNCTION goat_owner_reassert_counts() RENAME TO goat_owner_reassert_counts_away;" >/dev/null
 runner false >/dev/null
 check "a counts query that fails is exported as such, not as no series" "$(grep -c '^goat_owner_reassert_counts_ok{site="zagros_b"} 0$' "$PROM")" 1
@@ -864,6 +870,24 @@ from_owner "DELETE FROM identity_credentials WHERE id = 'bbbbbbbb-bbbb-4bbb-8bbb
     ('dddddddd-dddd-4ddd-8ddd-ddddddddddd4', '$X', 4, '{\"recovery_codes\":[{\"code\":\"c1\"},{\"code\":\"c2\"}]}');
   UPDATE identities SET traits = '{\"name\":\"owner2\"}' WHERE id = '$X';" >/dev/null
 check "  an ordinary save from the owner: the code stays used"          "$(codes dddddddd-dddd-4ddd-8ddd-ddddddddddd4)" "c1=used,c2=free"
+# The person uses c2 here (Kratos's save writes the row with a fresh id),
+# and the owner, which saw neither use, saves its row again.
+q "SET session_replication_role = replica; DELETE FROM identity_credentials WHERE id = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd4';
+   INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES
+     ('f4f4f4f4-f4f4-4f4f-8f4f-f4f4f4f4f4f4', '$X', 4, '{\"recovery_codes\":[{\"code\":\"c1\",\"used_at\":\"2026-12-03T00:00:00Z\"},{\"code\":\"c2\",\"used_at\":\"2026-12-04T00:00:00Z\"}]}');" >/dev/null
+from_owner "DELETE FROM identity_credentials WHERE id = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd4';
+  INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES
+    ('dddddddd-dddd-4ddd-8ddd-ddddddddddd4', '$X', 4, '{\"recovery_codes\":[{\"code\":\"c1\"},{\"code\":\"c2\"}]}');" >/dev/null
+check "  an owner save beside a row this site wrote since: no code freed" "$(codes dddddddd-dddd-4ddd-8ddd-ddddddddddd4) $(codes f4f4f4f4-f4f4-4f4f-8f4f-f4f4f4f4f4f4)" "c1=used,c2=used c1=used,c2=used"
+# A save made here (not received) from a read taken before a code was used:
+# it deletes the rows and writes the code unused. A login with no right on
+# the re-assert's writers makes it.
+q "GRANT SELECT, INSERT, DELETE ON identity_credentials TO unit_login;" >/dev/null
+check "  a save made here from an earlier read: no code freed, and the login needs no other right" \
+  "$(q "SET ROLE unit_login; DELETE FROM identity_credentials WHERE identity_id = '$X' AND identity_credential_type_id = 4;
+        INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES
+          ('f5f5f5f5-f5f5-4f5f-8f5f-f5f5f5f5f5f5', '$X', 4, '{\"recovery_codes\":[{\"code\":\"c1\"},{\"code\":\"c2\"}]}');" 2>&1 | grep -c 'permission denied') $(codes f5f5f5f5-f5f5-4f5f-8f5f-f5f5f5f5f5f5)" "0 c1=used,c2=used"
+q "REVOKE SELECT, INSERT, DELETE ON identity_credentials FROM unit_login;" >/dev/null
 cleardue; mkat "$X" '{"owner_site":"zagros_a"}'; local_rows
 q "SET session_replication_role = replica; DELETE FROM identity_verifiable_addresses WHERE identity_id = '$X';
    INSERT INTO identity_verifiable_addresses (identity_id, value) VALUES ('$X', 'person@example.org');" >/dev/null
