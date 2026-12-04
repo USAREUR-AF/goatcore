@@ -1,4 +1,4 @@
--- Registry schema version 14: the resolution queue lists more class 4 values
+-- Registry schema version 15: the resolution queue lists more class 4 values
 -- (design island-mode-multi-writer.md §3.1, class 4: unique by value).
 --
 -- value_collisions (version 9) also lists, one row each:
