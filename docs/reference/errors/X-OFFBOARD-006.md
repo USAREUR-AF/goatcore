@@ -11,7 +11,7 @@ ops/offboard/accounts.yaml is not a valid goat-offboard-accounts/v1 document. Th
 - an account has no id, a repeated id, or no type
 - a manual account has no `what`
 - credential_env holds something other than variable names
-- match is not email, github or declared
+- match is not email or declared
 
 ## What to do
 

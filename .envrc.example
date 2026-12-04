@@ -167,8 +167,11 @@ export GHCR_TOKEN=""  # SECRET
 # ops/ansible/roles/goat-docs/defaults/main.yml, ops/ansible/roles/goat-get/defaults/main.yml …
 export GH_TOKEN=""  # SECRET
 
-# ops/ansible/roles/id-admin-console/defaults/main.yml, ops/goat-id-console/internal/config/config.go …
-export GITHUB_ONBOARD_TOKEN=""  # SECRET
+# ops/ansible/roles/id-admin-console/defaults/main.yml, ops/goat-id-console/internal/config/config.go
+export GITHUB_OFFBOARD_TOKEN=""  # SECRET
+
+# ops/ansible/roles/id-admin-console/defaults/main.yml, ops/goat-id-console/internal/config/config.go
+export GITHUB_SECURITY_ADVANCE_TOKEN=""  # SECRET
 
 # ops/enrollment/cmd/wg-cp0/bundle_create_invoke.go
 export GOAT_CA_KEY=""  # SECRET
@@ -1395,13 +1398,13 @@ export FIXTURE_CLIENT=""
 # ops/scripts/test_offboard_subject.py
 export FIXTURE_LOG=""
 
-# ops/scripts/test_offboard_driver.py, ops/scripts/test_offboard_transition.py
+# ops/scripts/test_offboard_driver.py
 export FIXTURE_MODE=""
 
 # ops/scripts/test_offboard_driver.py, ops/scripts/test_offboard_subject.py
 export FIXTURE_ROOT=""
 
-# ops/offboard/test_plugins.py, ops/scripts/test_offboard_driver.py …
+# ops/offboard/test_plugins.py, ops/scripts/test_offboard_driver.py
 export FIXTURE_STATE=""
 
 # ops/bootstrap/build-image-orin.sh
@@ -1526,6 +1529,9 @@ export GITHUB_BASE_REF=""
 
 # ops/ci/check-cross-pr-id-uniqueness.py
 export GITHUB_GRAPHQL_URL=""
+
+# ops/goat-id-console/internal/config/config.go
+export GITHUB_OFFBOARD_ORG=""
 
 # .github/actions/apt-failover/action.yml
 export GITHUB_REPOSITORY_OWNER=""
@@ -1691,12 +1697,6 @@ export GOAT_MESH_PROBE=""
 
 # ops/scripts/lib/keep-awake.sh
 export GOAT_NO_CAFFEINATE=""
-
-# ops/scripts/offboard_driver.py
-export GOAT_OFFBOARD_GITHUB_ENTERPRISES=""
-
-# ops/scripts/offboard_transition.py
-export GOAT_OFFBOARD_GITHUB_ORGS=""
 
 # ops/ansible/roles/onboard-runner/defaults/main.yml, ops/ansible/roles/warrant-membership/defaults/main.yml
 export GOAT_OPERATOR_AGE_RECIPIENTS=""
@@ -3002,6 +3002,9 @@ export SCENARIO=""
 
 # ops/loadtest/rca-throughput-decomposition.sh
 export SCRATCH_ROCKSDB=""
+
+# ops/goat-id-console/internal/config/config.go
+export SECURITY_ADVANCE_REPO=""
 
 # ops/e2e/vm/founder.sh
 export SELF11=""

@@ -35,13 +35,14 @@ func (s *Server) handleOffboardCut(w http.ResponseWriter, r *http.Request, id st
 		Class:     r.FormValue("reason_class"),
 		Text:      r.FormValue("reason_text"),
 		Effective: r.FormValue("effective"),
+		GitHubOrg: s.githubCleanupOrg(),
 	}
 	// A re-queue after a failed cut is the same departure: the recorded
 	// reason stands unless the form gives a new one.
 	if p0, err := s.Onboard.GetProposal(r.Context(), id); err == nil &&
 		p0.Status == onboardstore.ProposalOffboardFailed && strings.TrimSpace(departure.Class) == "" {
 		departure = onboardstore.Departure{Class: p0.OffboardReasonClass,
-			Text: p0.OffboardReasonText, Effective: p0.OffboardEffective}
+			Text: p0.OffboardReasonText, Effective: p0.OffboardEffective, GitHubOrg: s.githubCleanupOrg()}
 	}
 	if strings.TrimSpace(departure.Effective) == "" {
 		departure.Effective = time.Now().UTC().Format("2006-01-02")

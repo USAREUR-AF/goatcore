@@ -19,7 +19,7 @@ func TestOffboardCancelsQueuedReissues(t *testing.T) {
 					t.Fatal(err)
 				}
 				if recorded {
-					_, err = s.MarkOffboardedFrom(ctx, p.ID, "fixture", "")
+					_, err = s.MarkOffboardedFrom(ctx, p.ID, "fixture", "", "")
 				} else {
 					_, err = s.RequestOffboard(ctx, p.ID, "fixture")
 				}
@@ -54,7 +54,7 @@ func TestOffboardWaitsForRunningReissueAndRejectsLateCredential(t *testing.T) {
 			if err = s.ClaimAction(ctx, a.ID, "runner"); err != nil {
 				t.Fatal(err)
 			}
-			if ok, err := s.MarkOffboardedFrom(ctx, p.ID, "fixture", ""); err != nil || ok {
+			if ok, err := s.MarkOffboardedFrom(ctx, p.ID, "fixture", "", ""); err != nil || ok {
 				t.Fatalf("record crossed running mint: %v %v", ok, err)
 			}
 			if ok, err := s.RequestOffboard(ctx, p.ID, "fixture"); err != nil || !ok {

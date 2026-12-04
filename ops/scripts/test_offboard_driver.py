@@ -122,12 +122,11 @@ class DriverTests(unittest.TestCase):
             "handle": "example-user", "email": "person@example.test", "status": "active",
             "github": "example"},
             "org": {"short_tag": "example-user"}}))
-        # What the checkout declares: the organisations a person is removed from,
-        # and the name its secret references carry for the public door password.
+        # What the checkout declares: the variable its secret references carry
+        # for the public door password.
         declared = self.root / "ops/ansible/group_vars/all.yml"
         declared.parent.mkdir(parents=True)
-        declared.write_text('goat_offboard_github_orgs: "first-org,second-org"\n'
-                            'public_door_idm_admin_pw_env: "DOOR_PW_UNDER_ANOTHER_NAME"  # declared\n')
+        declared.write_text('public_door_idm_admin_pw_env: "DOOR_PW_UNDER_ANOTHER_NAME"  # declared\n')
         self.home = self.root / "home"
         self.home.mkdir()
         self.bindir = self.root / "bin"
@@ -152,7 +151,7 @@ class DriverTests(unittest.TestCase):
             self.addCleanup(server.server_close)
 
     def invoke(self, mode="success", *, apply=True, explicit_receipt=True,
-               goat_profile=None, github_user=None, github_unverified=False,
+               goat_profile=None,
                goatnets=None, openbao_user=None, bao_addr=None, door_env=None,
                reason="left-service", reason_text=None, confirmed_by="test-confirmer",
                yes=True, effective=None, stdin=None, account_handles=(), extra_env=None,
@@ -165,8 +164,7 @@ class DriverTests(unittest.TestCase):
                    HOME=str(self.home), FIXTURE_ROOT=str(self.root),
                    FIXTURE_STATE=str(self.state), FIXTURE_MODE=mode,
                    COLLAB_KANIDM_URL=collab_url, COLLAB_KANIDM_IDM_ADMIN_PW="test-password",
-                   PUBLIC_DOOR_KANIDM_URL=public_url, GOAT_OFFBOARD_GITHUB_ORGS="",
-                   GOAT_OFFBOARD_GITHUB_ENTERPRISES="")
+                   PUBLIC_DOOR_KANIDM_URL=public_url)
         for name in ("GOAT_IDM_ADMIN_PW", "DOOR_PW_UNDER_ANOTHER_NAME"):
             env.pop(name, None)
         env.update({"DOOR_PW_UNDER_ANOTHER_NAME": "test-password"} if door_env is None else door_env)
@@ -190,10 +188,6 @@ class DriverTests(unittest.TestCase):
         for value in account_handles:
             argv += ["--account-handle", value]
         env.update(extra_env or {})
-        if github_user is not None:
-            argv += ["--github-user", github_user]
-        if github_unverified:
-            argv += ["--github-user-unverified"]
         if record_as is not None:
             argv += ["--record-as", record_as]
         if finish:
@@ -250,18 +244,34 @@ class DriverTests(unittest.TestCase):
             call[0] == "gh" and "-X" in call
         )]
 
+    def test_offboarding_without_github_identity_or_credentials(self):
+        self.remove_manifest_github()
+        proc, receipt = self.invoke()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(receipt["outcome"], "success")
+        self.assertNotIn("github", receipt)
+        self.assertNotIn("github", receipt["goatnets"]["test"])
+        self.assertFalse(any(call[0] == "gh" for call in self.calls()))
+        revoke = next(call for call in self.calls() if "platform-admin" in call and "revoke" in call)
+        self.assertIn("--no-github-keys", revoke)
+        self.assertNotIn("--github", revoke)
+
+    def test_historical_github_identity_does_not_change_offboarding(self):
+        self.set_manifest_github("retired--invalid-login")
+        proc, receipt = self.invoke()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(receipt["outcome"], "success")
+        self.assertFalse(any(call[0] == "gh" for call in self.calls()))
+
     def test_full_success_saves_complete_receipt(self):
         proc, receipt = self.invoke()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(receipt["outcome"], "success")
         rows = receipt["goatnets"]["test"]
-        self.assertEqual(receipt["github"], {"login": "example", "source": "manifest"})
-        self.assertEqual(rows["github"]["login"], "example")
-        self.assertEqual(rows["github"]["login_source"], "manifest")
         self.assertEqual(set(rows), set((
             "host-ssh-keys", "operator-keys", "netbird-devices", "netbird-setup-keys",
             "netbird-user", "fabric-slot", "sponsorship", "ory", "collab-kanidm",
-            "public-door-kanidm", "onepassword", "github")))
+            "public-door-kanidm", "onepassword")))
         self.assertTrue(all(row["status"] == "removed-and-checked" for row in rows.values()))
         for row in rows.values():
             self.assertEqual(row["verified"], True)
@@ -275,24 +285,19 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(self.handlers[1].puts, 1)
         self.assertTrue((self.state / "op-revoked-platform").exists())
         self.assertTrue((self.state / "op-revoked-software").exists())
-        self.assertTrue((self.state / "gh-member-first-org").exists())
-        self.assertTrue((self.state / "gh-outside-first-org").exists())
         self.assertIn("shared credentials to assess separately", proc.stdout)
         calls = self.calls()
         mutations = self.mutations(calls)
         self.assertEqual(mutations, [
             ["goat", "--context", "test-op", "admin", "platform-admin", "revoke",
              "person@example.test", "--env", "test", "--full", "--no-ory",
-             "--no-1password", "--apply", "--json", "--github", "example"],
+             "--no-1password", "--apply", "--json", "--no-github-keys"],
             ["goat", "--context", "test-op", "admin", "onboard", "example-user",
              "--env", "test", "--revoke", "--native", "--collab", "revoke"],
             ["op", "group", "user", "revoke", "--group", "platform",
              "--user", "person@example.test"],
             ["op", "group", "user", "revoke", "--group", "software",
              "--user", "person@example.test"],
-            *(["gh", "api", "-X", "DELETE", f"orgs/{org}/{kind}/example"]
-              for org in dict.fromkeys(("first-org", "second-org"))
-              for kind in ("memberships", "outside_collaborators")),
         ])
         audits = [call for call in calls
                   if call[:4] == ["goat", "--context", "test-op", "audit"]]
@@ -301,7 +306,7 @@ class DriverTests(unittest.TestCase):
             "offboard.netbird-devices", "offboard.netbird-setup-keys",
             "offboard.netbird-user", "offboard.fabric-slot",
             "offboard.sponsorship", "offboard.ory", "offboard.collab-kanidm",
-            "offboard.public-door-kanidm", "offboard.onepassword", "offboard.github",
+            "offboard.public-door-kanidm", "offboard.onepassword",
         ])
         self.assertTrue(all(call[call.index("--actor") + 1] == "test-operator"
                             for call in audits))
@@ -338,8 +343,7 @@ fi
             "example-user --dry-run", "example-user", "example-user --dry-run"])
         audits = [call[call.index("--action") + 1] for call in self.calls()
                   if call[:4] == ["goat", "--context", "test-op", "audit"]]
-        self.assertEqual(audits[-3:], ["offboard.onepassword", "offboard.openbao",
-                                       "offboard.github"])
+        self.assertEqual(audits[-2:], ["offboard.onepassword", "offboard.openbao"])
 
     def test_store_session_that_survives_fails_the_run(self):
         self.store(sessions=1, revoke_works=False)
@@ -361,156 +365,6 @@ fi
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertNotIn("openbao", receipt["goatnets"]["test"])
 
-    def test_github_user_mismatch_refuses_before_every_mutation(self):
-        proc, receipt = self.invoke(github_user="someone-else")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(self.mutations(self.calls()), [])
-        self.assertIn("does not match manifest identity.github", " ".join(receipt["errors"]))
-        self.assertEqual(receipt["github"], {"login": "example", "source": "manifest"})
-        self.assertEqual(receipt["goatnets"]["test"]["github"]["login_source"],
-                         "manifest")
-
-    def test_conflicting_manifest_github_logins_refuse_before_every_mutation(self):
-        self.add_manifest("../test-two/example-user.yml", github="different",
-                          email="person@example.test")
-        proc, receipt = self.invoke(goatnets=["test", "test-two"])
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(self.mutations(self.calls()), [])
-        self.assertIn("test=example", " ".join(receipt["errors"]))
-        self.assertIn("test-two=different", " ".join(receipt["errors"]))
-        self.assertEqual(receipt["github"]["source"], "unresolved")
-
-    def test_missing_manifest_github_requires_explicit_acknowledgement(self):
-        self.remove_manifest_github()
-        proc, receipt = self.invoke(github_user="example")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(self.mutations(self.calls()), [])
-        self.assertIn("--github-user-unverified", " ".join(receipt["errors"]))
-        self.assertEqual(receipt["github"]["source"], "unresolved")
-
-    def test_subject_resolution_refusal_records_unresolved_github_source(self):
-        self.set_manifest_github("@secret-login")
-        proc, receipt = self.invoke()
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(self.mutations(self.calls()), [])
-        self.assertEqual(receipt["github"], {"login": None, "source": "unresolved"})
-
-    def test_acknowledged_unverified_github_login_is_recorded(self):
-        self.remove_manifest_github()
-        proc, receipt = self.invoke(github_user="example", github_unverified=True)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(receipt["outcome"], "incomplete")
-        self.assertEqual(receipt["github"],
-                         {"login": "example", "source": "operator-unverified"})
-        self.assertEqual(receipt["goatnets"]["test"]["github"]["login_source"],
-                         "operator-unverified")
-        self.assertEqual(receipt["goatnets"]["test"]["github"]["status"],
-                         "removed-login-unbound")
-        self.assertEqual(receipt["goatnets"]["test"]["host-ssh-keys"]["status"],
-                         "removed-login-unbound")
-        github_audit = next(call for call in self.calls()
-                            if "offboard.github" in call)
-        self.assertIn("github_source=operator-unverified",
-                      github_audit[github_audit.index("--args-digest") + 1])
-
-    def test_unverified_login_does_not_mask_failed_host_readback(self):
-        self.remove_manifest_github()
-        proc, receipt = self.invoke("host-unavailable", github_user="example",
-                                    github_unverified=True)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(receipt["outcome"], "failed")
-        row = receipt["goatnets"]["test"]["host-ssh-keys"]
-        self.assertEqual(row["status"], "check-failed")
-        self.assertFalse(row["host_readback"])
-        self.assertEqual(row["after"], "present-or-unknown")
-
-    def test_unverified_nonexistent_github_login_fails_github_plane(self):
-        self.remove_manifest_github()
-        proc, receipt = self.invoke("nonexistent-github", github_user="missing",
-                                    github_unverified=True)
-        self.assertNotEqual(proc.returncode, 0)
-        row = receipt["goatnets"]["test"]["github"]
-        self.assertEqual(row["status"], "check-failed")
-        self.assertEqual(row["login_source"], "operator-unverified")
-        self.assertIn("does not exist", row["detail"])
-        self.assertEqual(self.mutations(self.calls()), [])
-
-    def test_github_login_cross_check_is_case_insensitive(self):
-        proc, receipt = self.invoke(github_user="ExAmPlE")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(receipt["github"], {"login": "example", "source": "manifest"})
-
-    def test_org_invitation_by_login_is_removed_and_read_back(self):
-        proc, receipt = self.invoke("org-invitation")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertTrue((self.state / "gh-org-invite-first-org-101").exists())
-        self.assertEqual(receipt["goatnets"]["test"]["github"]["before"], "present")
-
-    def test_email_only_org_invitation_is_removed(self):
-        proc, _ = self.invoke("email-invitation")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertTrue((self.state / "gh-org-invite-first-org-102").exists())
-
-    def test_repository_invitation_is_removed(self):
-        proc, _ = self.invoke("repo-invitation")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertTrue((self.state / "gh-repo-invite-first-org-goat-201").exists())
-
-    def test_lingering_invitation_fails_and_names_receipt(self):
-        proc, receipt = self.invoke("lingering-invitation")
-        self.assertNotEqual(proc.returncode, 0)
-        row = receipt["goatnets"]["test"]["github"]
-        self.assertEqual(row["status"], "check-failed")
-        self.assertIn("first-org", row["detail"])
-        self.assertIn("invitation remains", row["detail"])
-
-    def test_unreadable_invitation_list_fails_before_mutation(self):
-        proc, receipt = self.invoke("unreadable-invitations")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(self.mutations(self.calls()), [])
-        self.assertIn("first-org organisation invitations", " ".join(receipt["errors"]))
-
-    def declare_enterprise(self):
-        declared = self.root / "ops/ansible/group_vars/all.yml"
-        declared.write_text(declared.read_text() + 'goat_offboard_github_enterprises: "example-enterprise"\n')
-
-    def test_enterprise_team_membership_is_removed_before_the_organisation(self):
-        self.declare_enterprise()
-        proc, receipt = self.invoke("enterprise-granted")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        deletes = [" ".join(c) for c in self.calls() if "DELETE" in c]
-        team = next(i for i, c in enumerate(deletes)
-                    if "enterprises/example-enterprise/teams/data-team/memberships/example" in c)
-        org = next(i for i, c in enumerate(deletes) if "orgs/first-org/memberships/example" in c)
-        self.assertLess(team, org)
-        self.assertFalse(any("other-team/memberships/example" in c for c in deletes))
-        row = receipt["goatnets"]["test"]["github"]
-        self.assertEqual(row["before"], "present")
-        self.assertIn("enterprise teams", row["detail"])
-
-    def test_lingering_enterprise_team_membership_fails(self):
-        self.declare_enterprise()
-        proc, receipt = self.invoke("enterprise-lingering")
-        self.assertNotEqual(proc.returncode, 0)
-        row = receipt["goatnets"]["test"]["github"]
-        self.assertEqual(row["status"], "check-failed")
-        self.assertIn("team data-team membership remains", row["detail"])
-
-    def test_unreadable_enterprise_teams_fail_before_mutation_and_name_the_owner_rule(self):
-        self.declare_enterprise()
-        proc, receipt = self.invoke("enterprise-unreadable")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(self.mutations(self.calls()), [])
-        errors = " ".join(receipt["errors"])
-        self.assertIn("owner of enterprise example-enterprise", errors)
-        self.assertIn("admin:enterprise", errors)
-
-    def test_enterprise_granted_membership_without_declaration_names_the_setting(self):
-        proc, receipt = self.invoke("enterprise-granted")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("goat_offboard_github_enterprises",
-                      receipt["goatnets"]["test"]["github"]["detail"])
-
     def test_public_door_password_is_read_from_the_neutral_name(self):
         proc, receipt = self.invoke(door_env={"GOAT_IDM_ADMIN_PW": "test-password"})
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -523,12 +377,6 @@ fi
         self.assertEqual(self.mutations(self.calls()), [])
         self.assertIn("GOAT_IDM_ADMIN_PW is missing", " ".join(receipt["errors"]))
 
-    def test_no_declared_github_organisation_fails_the_run(self):
-        (self.root / "ops/ansible/group_vars/all.yml").write_text("")
-        proc, receipt = self.invoke(door_env={"GOAT_IDM_ADMIN_PW": "test-password"})
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertIn("GOAT_OFFBOARD_GITHUB_ORGS does not name any targets",
-                      json.dumps(receipt))
 
     def test_skipped_system_fails_and_receipt_says_not_run(self):
         proc, receipt = self.invoke("skip")
@@ -559,15 +407,6 @@ fi
         self.assertEqual(row["after"], "present-or-unknown")
         self.assertIn("host authorized_keys readback did not pass", row["detail"])
 
-    def test_revoke_evidence_must_use_the_resolved_flag_login(self):
-        for mode, diagnostic in (("wrong-github", "did not match"),
-                                 ("proposal-github", "was not flag")):
-            with self.subTest(mode=mode):
-                proc, receipt = self.invoke(mode)
-                self.assertNotEqual(proc.returncode, 0)
-                row = receipt["goatnets"]["test"]["host-ssh-keys"]
-                self.assertEqual(row["status"], "check-failed")
-                self.assertIn(diagnostic, row["detail"])
 
     def test_manifest_bound_person_with_no_keys_is_not_applicable(self):
         proc, receipt = self.invoke("no-keys")
@@ -575,13 +414,12 @@ fi
         row = receipt["goatnets"]["test"]["host-ssh-keys"]
         self.assertEqual(row["status"], "not-applicable-no-keys")
         self.assertTrue(row["verified"])
-        self.assertEqual(row["github_login"], "example")
         self.assertEqual(row["console_rows_any_status"], 0)
         self.assertEqual(row["keys_checked"], 0)
         self.assertIn("readback_at", row)
 
     def test_no_key_result_requires_complete_evidence(self):
-        for mode in ("github-fetch-failed", "no-keys-console-row",
+        for mode in ("no-keys-console-row",
                      "no-keys-boolean-count", "no-keys-float-count",
                      "no-keys-negative-count"):
             with self.subTest(mode=mode):
@@ -590,12 +428,6 @@ fi
                 self.assertNotEqual(
                     receipt["goatnets"]["test"]["host-ssh-keys"]["status"],
                     "not-applicable-no-keys")
-        self.remove_manifest_github()
-        proc, receipt = self.invoke("no-keys", github_user="example",
-                                    github_unverified=True)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(receipt["goatnets"]["test"]["host-ssh-keys"]["status"],
-                         "removed-login-unbound")
 
     def test_preflight_console_key_cannot_become_not_applicable_without_host_check(self):
         proc, receipt = self.invoke("no-keys-pre-status-present")
@@ -710,14 +542,13 @@ fi
             ["bash", str(self.root / "ops/scripts/offboard.sh"), "--help"],
             cwd=self.root, env=env, text=True, capture_output=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        for flag in ("--goatnet", "--all-goatnets", "--apply", "--github-user",
-                     "--github-user-unverified",
+        for flag in ("--goatnet", "--all-goatnets", "--apply",
                      "--operator", "--pubkey-file", "--receipt"):
             self.assertIn(flag, proc.stdout)
         for plane in ("host-ssh-keys", "operator-keys", "netbird-devices",
                       "netbird-setup-keys", "netbird-user", "fabric-slot",
                       "sponsorship", "ory", "collab-kanidm", "public-door-kanidm",
-                      "onepassword", "github"):
+                      "onepassword"):
             self.assertIn(plane, proc.stdout)
         help_text = " ".join(proc.stdout.split()).lower()
         for excluded in ("does not delete the Ory identity",
@@ -729,23 +560,12 @@ fi
         proc, receipt = self.invoke(apply=False, explicit_receipt=False)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIsNone(receipt)
-        self.assertIn("GitHub login: example (manifest)", proc.stdout)
         for plane in ("host-ssh-keys", "operator-keys", "netbird-devices",
                       "netbird-setup-keys", "netbird-user", "fabric-slot",
                       "sponsorship", "ory", "collab-kanidm", "public-door-kanidm",
-                      "onepassword", "github"):
+                      "onepassword"):
             self.assertIn(plane, proc.stdout)
         self.assertFalse((self.home / ".goat/offboard").exists())
-
-    def test_plan_warns_that_unverified_github_login_stays_incomplete(self):
-        self.remove_manifest_github()
-        proc, receipt = self.invoke(apply=False, explicit_receipt=False,
-                                    github_user="example", github_unverified=True)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIsNone(receipt)
-        self.assertIn("INCOMPLETE", proc.stdout)
-        self.assertIn("add identity.github to the manifest", proc.stdout)
-
 
     # --- the departure record, the reason class and the confirmation (ADR 1272)
 
@@ -797,7 +617,7 @@ fi
         self.assertFalse((self.root / "ops/departures").exists())
         # The question names the person and the counts before anything is removed.
         self.assertIn("person:    example-user", proc.stdout)
-        self.assertRegex(proc.stdout, r"found in \d+ of 12 places")
+        self.assertRegex(proc.stdout, r"found in \d+ of 11 places")
 
     def test_success_writes_the_record_without_the_login_email(self):
         proc, receipt = self.invoke(effective="2031-02-03")
@@ -814,7 +634,7 @@ fi
         self.assertNotIn("example.test", path.read_text())
         run = record["runs"][-1]
         self.assertEqual(run["outcome"], "success")
-        self.assertEqual(len(run["rows"]), 12)
+        self.assertEqual(len(run["rows"]), 11)
         self.assertEqual({row["where"] for row in run["rows"]}, {"test", "team"})
         self.assertTrue(all(row["verified"] for row in run["rows"]))
         self.assertLessEqual({row["result"] for row in run["rows"]}, {"removed", "none held"})
@@ -823,7 +643,6 @@ fi
         self.assertEqual([row["id"] for row in record["by_hand"]], ["purge-decision"])
         # One table for the run.
         self.assertEqual(proc.stdout.count("==> result"), 1)
-        self.assertRegex(proc.stdout, r"team\s+github\s+\w+\s+(removed|none held)\s+yes")
 
     def test_closing_the_by_hand_row_completes_the_record(self):
         self.invoke()
@@ -960,7 +779,7 @@ fi
 
     def test_finish_reports_a_failed_run_as_failed(self):
         console, profile = self.console([self.DEPARTURE])
-        proc, receipt = self.invoke("lingering-invitation", finish=True, reason=None,
+        proc, receipt = self.invoke("lingering", finish=True, reason=None,
                                     confirmed_by=None, goat_profile=profile)
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual([body["outcome"] for _, body in console.reports], ["failed"])
@@ -992,7 +811,7 @@ fi
                    COLLAB_KANIDM_URL=f"http://127.0.0.1:{self.servers[0].server_port}",
                    COLLAB_KANIDM_IDM_ADMIN_PW="test-password",
                    PUBLIC_DOOR_KANIDM_URL=f"http://127.0.0.1:{self.servers[1].server_port}",
-                   GOAT_OFFBOARD_GITHUB_ORGS="", DOOR_PW_UNDER_ANOTHER_NAME="test-password")
+                   DOOR_PW_UNDER_ANOTHER_NAME="test-password")
         for name in ("GOAT_IDM_ADMIN_PW", "GOAT_PROFILE_DIR", "BAO_ADDR"):
             env.pop(name, None)
         os.write(master, (answer + "\n").encode())
@@ -1071,7 +890,7 @@ fi
         self.assertEqual([call["verb"] for call in calls], ["check", "remove", "check"])
         self.assertTrue(all(call["identities"] == ["person@example.test"] for call in calls))
         self.assertRegex(proc.stdout, r"account\s+paging\s+present\s+removed\s+yes")
-        self.assertRegex(proc.stdout, r"found in \d+ of 13 places")
+        self.assertRegex(proc.stdout, r"found in \d+ of 12 places")
         record = self.departure()[1]
         self.assertEqual(record["accounts"], ["paging"])
         self.assertIn({"where": "account", "what": "paging", "found": "present",
@@ -1286,54 +1105,8 @@ elif name == "op":
         group = args[args.index("--group") + 1]
         (root / f"op-revoked-{group}").touch()
 elif name == "gh":
-    if args[:2] == ["auth", "status"]:
-        sys.exit(0)
-    if args[:1] == ["api"] and len(args) > 1 and args[1].startswith("users/"):
-        if mode == "nonexistent-github": sys.exit(1)
-        print('{}')
-        sys.exit(0)
-    endpoint = next((a for a in args if a.startswith(("orgs/", "repos/", "enterprises/"))), "")
-    org = endpoint.split("/")[1] if endpoint else ""
-    enterprise_held = mode.startswith("enterprise") and not (root / "gh-ent-removed").exists()
-    if endpoint.startswith("enterprises/") and endpoint.endswith("/teams?per_page=100"):
-        if mode == "enterprise-unreadable": sys.exit(1)
-        print(json.dumps({"slug": "data-team"})); print(json.dumps({"slug": "other-team"}))
-    elif endpoint.startswith("enterprises/") and "/memberships?" in endpoint:
-        if "/data-team/" in endpoint and enterprise_held: print(json.dumps({"login": "ExAmPlE"}))
-        print(json.dumps({"login": "someone-else"}))
-    elif endpoint.startswith("enterprises/") and "/memberships/" in endpoint:
-        if mode != "enterprise-lingering": (root / "gh-ent-removed").touch()
-    elif "/memberships/" in endpoint and enterprise_held:
-        print("Unable to remove: granted membership through an enterprise team", file=sys.stderr)
-        sys.exit(1)
-    elif "members?" in endpoint:
-        if not (root / f"gh-member-{org}").exists(): print("example")
-    elif "outside_collaborators?" in endpoint:
-        if not (root / f"gh-outside-{org}").exists(): print("example")
-    elif "/memberships/" in endpoint:
-        (root / f"gh-member-{org}").touch()
-    elif "/outside_collaborators/" in endpoint:
-        (root / f"gh-outside-{org}").touch()
-    elif endpoint.startswith("orgs/") and "/invitations/" in endpoint:
-        invite = endpoint.rsplit("/", 1)[1]
-        if mode != "lingering-invitation": (root / f"gh-org-invite-{org}-{invite}").touch()
-    elif endpoint.startswith("repos/") and "/invitations/" in endpoint:
-        _, org, repo, _, invite = endpoint.split("/")
-        (root / f"gh-repo-invite-{org}-{repo}-{invite}").touch()
-    elif endpoint.startswith("orgs/") and "/invitations?" in endpoint:
-        if mode == "unreadable-invitations" and org == "first-org": sys.exit(1)
-        rows = []
-        if org == "first-org" and mode in ("org-invitation", "lingering-invitation") and not (root / f"gh-org-invite-{org}-101").exists():
-            rows = [{"id":101,"login":"ExAmPlE","email":None}]
-        if org == "first-org" and mode == "email-invitation" and not (root / f"gh-org-invite-{org}-102").exists():
-            rows = [{"id":102,"login":None,"email":"PERSON@example.test"}]
-        for row in rows: print(json.dumps(row))
-    elif endpoint.startswith("orgs/") and "/repos?" in endpoint:
-        print(json.dumps({"name":"goat"}))
-    elif endpoint.startswith("repos/") and "/invitations?" in endpoint:
-        _, org, repo, _ = endpoint.split("/", 3)
-        if mode == "repo-invitation" and org == "first-org" and not (root / f"gh-repo-invite-{org}-{repo}-201").exists():
-            print(json.dumps({"id":201,"invitee":{"login":"EXAMPLE"}}))
+    print("offboarding must not invoke GitHub", file=sys.stderr)
+    sys.exit(99)
 elif name == "goat":
     if "audit" in args and mode == "audit-lost-after-preflight" and "offboard.preflight" not in args:
         print("router unreachable", file=sys.stderr)
@@ -1374,11 +1147,9 @@ elif name == "goat":
           "read_errors": []}))
     elif "platform-admin" in args and "revoke" in args:
         (root / "platform-mutated").touch()
-        no_keys = mode in ("no-keys", "github-fetch-failed", "no-keys-console-row",
+        no_keys = mode in ("no-keys", "no-keys-console-row",
                            "no-keys-boolean-count", "no-keys-float-count",
                            "no-keys-negative-count", "no-keys-pre-status-present")
-        login = "other-login" if mode == "wrong-github" else "example"
-        source = "proposal" if mode == "proposal-github" else "flag"
         keys_checked = (False if mode == "no-keys-boolean-count" else
                         0.0 if mode == "no-keys-float-count" else
                         -1 if mode == "no-keys-negative-count" else
@@ -1387,9 +1158,9 @@ elif name == "goat":
                           "results": [{"plane": "ssh", "outcome": "done",
                                        "detail": "host check",
                                        "host_readback": mode != "host-unavailable" and not no_keys,
-                                       "github_login": login,
-                                       "github_login_source": source,
-                                       "github_keys_read_ok": mode != "github-fetch-failed",
+                                       "github_login": None,
+                                       "github_login_source": "none",
+                                       "github_keys_read_ok": False,
                                        "keys_checked": keys_checked,
                                        "console_rows_any_status": 1 if mode == "no-keys-console-row" else (0 if no_keys else 1),
                                        "pubkey_files": 0}]}))
