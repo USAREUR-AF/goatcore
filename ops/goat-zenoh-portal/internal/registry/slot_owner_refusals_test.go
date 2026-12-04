@@ -410,10 +410,26 @@ func TestSlotOwnerRefusalsHoldOnEveryRoute(t *testing.T) {
 			}
 			done <- second.Commit()
 		}()
-		select {
-		case err := <-done:
-			t.Fatalf("the second insert finished while the first was open: %v", err)
-		case <-time.After(300 * time.Millisecond):
+		// The second insert is waiting on the first's lock before the first commits.
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			select {
+			case err := <-done:
+				t.Fatalf("the second insert finished while the first was open: %v", err)
+			default:
+			}
+			var waiting int
+			if err := r.DB().GetContext(ctx, &waiting, `SELECT count(*) FROM pg_stat_activity
+				WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%race-b%'`); err != nil {
+				t.Fatal(err)
+			}
+			if waiting == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the second insert never waited on the first")
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
 		if err := first.Commit(); err != nil {
 			t.Fatal(err)

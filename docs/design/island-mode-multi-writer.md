@@ -469,8 +469,9 @@ while any site is below version 12 (`spock_mesh_schema_floor`).
   site's range (`portal_slot_claimable`); a change of the slot's `assignment_id`,
   `identity_id` or `lifecycle_class`; an inserted row that carries a holder, an assignment,
   an identity or a lifecycle class; and a deleted row. At a portal with a site name a slot's
-  anchor and index never change, no row is inserted at an index another slot holds (one
-  insert at a time decides), `slots` is not truncated, and `slot_ranges` is truncated only
+  anchor and index never change, a row is not inserted at an index another slot already
+  holds (inserts take one lock, so at the default isolation level two inserts at one new
+  index are decided one after the other), `slots` is not truncated, and `slot_ranges` is truncated only
   at the hub. The portal answers 409 `not_owner_site` on `PUT /api/slots/{anchor}/identity`
   and `PUT /api/slots/{anchor}/lifecycle`. A slot's
   owner is the site whose range holds it, or, for a slot in no single range, the hub the

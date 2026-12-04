@@ -57,7 +57,8 @@ BEGIN
     RETURN OLD;
   END IF;
   IF TG_OP = 'INSERT' THEN
-    -- One insert at a time decides whether an index is held.
+    -- Inserts take one lock, so at READ COMMITTED (the default) two inserts at
+    -- one new index are decided one after the other.
     PERFORM pg_advisory_xact_lock(hashtextextended('portal-slot-index', 0));
     IF EXISTS (SELECT 1 FROM slots WHERE idx = NEW.idx AND slot_id <> NEW.slot_id) THEN
       RAISE EXCEPTION USING ERRCODE = 'GP001',
