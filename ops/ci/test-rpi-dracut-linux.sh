@@ -47,6 +47,9 @@ check "cryptsetup" ' usr/sbin/cryptsetup$' /tmp/list
 check "e2fsck" ' usr/sbin/e2fsck$' /tmp/list
 check "resize2fs" ' usr/sbin/resize2fs$' /tmp/list
 check "systemd-cryptsetup" 'systemd-cryptsetup$' /tmp/list
+check "bash, the helper's shell" ' usr/bin/bash$' /tmp/list
+# The step's own read-back, under the step's pipefail, against the real lister.
+if initrd_carries /tmp/initrd.img; then echo "ok: the step's read-back passes"; else echo "FAIL: the step's read-back" >&2; fail=1; fi
 if grep -qE '^fips$' /tmp/mods; then echo "FAIL: the fips module is in (the raspi kernel has no CONFIG_CRYPTO_FIPS)" >&2; fail=1; else echo "ok: no fips module"; fi
 printf '%s\n' "console=serial0,115200 multipath=off dwc_otg.lpm_enable=0 console=tty1 root=LABEL=writable rootfstype=ext4 rootwait fixrtc quiet splash" > /tmp/cmdline.txt
 printf 'LABEL=writable\t/\text4\tdiscard,errors=remount-ro\t0\t1\nLABEL=system-boot\t/boot/firmware\tvfat\tdefaults\t0\t1\n' > /tmp/fstab

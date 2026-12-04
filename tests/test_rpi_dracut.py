@@ -82,6 +82,33 @@ class PrepareEncryption(unittest.TestCase):
         self.assertNotIn("fips", mods)
 
 
+class ReadBack(unittest.TestCase):
+    """Step 03 reads its initramfs back under pipefail, from a lister that keeps writing."""
+
+    def test_a_long_listing_that_holds_every_tool_passes_under_pipefail(self):
+        with tempfile.TemporaryDirectory() as d:
+            stub = Path(d) / "lsinitrd"
+            # Many lines after the tools, so a reader that stops early breaks the pipe.
+            stub.write_text("#!/usr/bin/env bash\nfor t in cryptsetup e2fsck resize2fs; do echo \"-rwxr-xr-x 1 root root 1 Jan 1 00:00 usr/sbin/$t\"; done\n"
+                            "echo \"-rwxr-xr-x 1 root root 1 Jan 1 00:00 usr/bin/bash\"\nyes '-rw-r--r-- 1 root root 1 Jan 1 00:00 usr/lib/filler' | head -200000\n")
+            stub.chmod(0o755)
+            r = run('set -euo pipefail\neval "$(sed -n \'/^initrd_carries()/,/^}/p\' "$1")"\nPATH="$2:$PATH" initrd_carries /nonexistent.img && echo CARRIES', PREPARE, d)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("CARRIES", r.stdout)
+            stub.write_text("#!/usr/bin/env bash\necho \"-rwxr-xr-x 1 root root 1 Jan 1 00:00 usr/sbin/cryptsetup\"\n")
+            r = run('set -euo pipefail\neval "$(sed -n \'/^initrd_carries()/,/^}/p\' "$1")"\nPATH="$2:$PATH" initrd_carries /nonexistent.img && echo CARRIES', PREPARE, d)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("usr/sbin/e2fsck is not in /nonexistent.img", r.stderr)
+
+    def test_the_initramfs_shell_is_bash_which_the_helper_needs(self):
+        # The helper is bash, and the directions run it with bash: dracut's
+        # shell has only dash unless bash is put in.
+        conf = subprocess.run([BASH, "-c", 'eval "$(sed -n \'/^dracut_conf()/,/^}/p\' "$1")"; dracut_conf', "_", str(PREPARE)], capture_output=True, text=True).stdout
+        mods = re.search(r'add_dracutmodules\+="([^"]*)"', conf).group(1).split()
+        self.assertIn("bash", mods)
+        self.assertTrue(HELPER.read_text().startswith("#!/bin/bash\n"))
+
+
 class EncryptHelper(unittest.TestCase):
     def finish(self, path, uuid=UUID):
         return run('eval "$(sed -n \'/^finish_cmdline()/,/^}/p\' "$1")"\nfinish_cmdline "$2" "$3"', HELPER, path, uuid)
