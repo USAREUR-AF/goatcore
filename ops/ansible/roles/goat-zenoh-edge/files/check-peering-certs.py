@@ -181,7 +181,7 @@ def main():
                     help="the path our CA was read from, named in a refusal when --our-ca is '-'")
     ap.add_argument("--our-ca-mode", choices=("hand", "exact"), default="hand",
                     help="exact: our CA file holds exactly our set (the role installs it); "
-                         "hand: it holds our set and may hold others (placed by hand)")
+                         "hand: placed by hand; it holds exactly our set too")
     ap.add_argument("--partner-fingerprint", default="")
     ap.add_argument("--min-valid-seconds", type=int, default=0)
     a = ap.parse_args()
@@ -303,7 +303,12 @@ def main():
                                f"{len(ours_set)}, one per CA the agreement names for us ({', '.join(ours_set)}). "
                                "Every certificate in it is trusted for our core's side of the edge.")
             for c in certs:
-                fp = sha256(der_of(c))
+                try:
+                    fp = sha256(der_of(c))
+                except Refused as e:
+                    refused.append(f"our CA ({where}) holds a block that is {e}; supply our CA set only "
+                                   f"({', '.join(ours_set)}), each once.")
+                    continue
                 if fp in theirs_set:
                     refused.append(f"our CA ({where}) holds the partner's CA {fp}; our CA file holds our own "
                                    "set alone, never a CA of the partner's.")
@@ -320,7 +325,7 @@ def main():
                     # (ADR 1242 decision 4): a root or other issuer beside them is refused.
                     rc, subj, _ = openssl("x509", "-noout", "-subject", "-nameopt", "RFC2253", data=c + b"\n")
                     name = subj.decode(errors="replace").strip().partition("=")[2].strip() if rc == 0 else "?"
-                    what = "one of ours a second time" if fp in ours_set else f"{fp} ({name}), which the agreement does not name for us"
+                    what = f"{fp}, one of ours, a second time" if fp in ours_set else f"{fp} ({name}), which the agreement does not name for us"
                     refused.append(f"our CA ({where}) holds {what}. A file placed by hand names exactly the "
                                    f"agreement's CAs for us: supply our CA set only ({', '.join(ours_set)}), "
                                    "each once, and no root or other issuer beside them.")
