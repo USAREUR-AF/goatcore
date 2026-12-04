@@ -59,8 +59,10 @@ must be the same just before the restart (GB-195, placed files put back)
 and after it (GB-196). The render must name that bundle only (an
 endpoint carrying its own root is refused) and keep mTLS on. The compose
 file the restart uses is shown in the summary; it must have the role
-template's shape and no more (no entrypoint, configs, secrets, `$`, YAML
-anchors or merge keys, or two volumes with one target), mount the
+template's shape and no more (no entrypoint, configs, secrets, `$` even
+written as a YAML escape, YAML anchors or merge keys, mount paths Compose
+would clean, two volumes with one target, or a volume inside another's
+target), mount the
 configuration and TLS folder admission reads, and its digest is bound and
 checked like the bundle. An inventory that sets `goat_zenoh_admit_restart`,
 or fleet pins that deploy the router with another play than
