@@ -97,6 +97,48 @@ class DracutConf(unittest.TestCase):
         self.assertNotRegex(r.stdout, r"(?m)^(?!#)\s*hostonly")
 
 
+class Rebuild(unittest.TestCase):
+    """The image checked is the one the bootloader loads (/boot/firmware/initrd.img).
+
+    flash-kernel with no argument copies the newest installed kernel's image
+    there, which is not the running kernel's after an upgrade without a reboot:
+    the step rebuilds every kernel's image, and reads the loaded one back.
+    """
+
+    def rebuild(self, copied):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "bin").mkdir()
+            (d / "fw").mkdir()
+            log = d / "calls"
+            stubs = {
+                "dracut": f'echo "dracut $*" >> {log}',
+                # flash-kernel copies "the newest kernel's" image: here, a listing.
+                "flash-kernel": f'echo "flash-kernel $*" >> {log}; printf "%s\\n" {copied} > {d}/fw/initrd.img',
+                "lsinitrd": 'cat "$1"',
+            }
+            for name, body in stubs.items():
+                f = d / "bin" / name
+                f.write_text("#!/bin/sh\n" + body + "\n")
+                f.chmod(0o755)
+            env = {"PATH": f"{d}/bin:{os.environ['PATH']}"}
+            r = run('. "$1"\ntang_rebuild "$2"', STEP, d / "fw", env=env)
+            return r, log.read_text() if log.exists() else ""
+
+    HAS = "'-rwxr-xr-x 1 root root 1 Jan 1 00:00 usr/bin/clevis' '-rwxr-xr-x 1 root root 1 Jan 1 00:00 usr/bin/clevis-decrypt-tang' '-rwxr-xr-x 1 root root 1 Jan 1 00:00 usr/bin/curl' '-rw-r--r-- 1 root root 1 Jan 1 00:00 usr/lib/systemd/system/clevis-luks-askpass.path'"
+
+    def test_every_kernel_is_rebuilt_and_the_loaded_image_is_read(self):
+        r, calls = self.rebuild(self.HAS)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("dracut --regenerate-all -f", calls)
+        self.assertLess(calls.index("dracut"), calls.index("flash-kernel"))
+
+    def test_a_loaded_image_without_clevis_fails_the_step(self):
+        r, _ = self.rebuild("'-rwxr-xr-x 1 root root 1 Jan 1 00:00 usr/bin/curl'")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("initrd.img has no", r.stderr)
+
+
 class Refusals(unittest.TestCase):
     """The values are checked before anything else, root included."""
 
