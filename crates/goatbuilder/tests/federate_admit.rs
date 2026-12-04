@@ -1092,3 +1092,137 @@ fn an_admission_whose_restart_failed_is_restarted_by_the_next_run() {
         says(&again)
     );
 }
+
+/// `party`'s package as v2 announcing `next` as its next CA, signed again with
+/// the committed test seed.
+fn package_v2_next(party: &str, fp: &str, next: &str) -> Vec<u8> {
+    use base64::Engine;
+    use goat_federation::json::{canonical, parse_document, JVal};
+    let b = federate_world::resigned(party, fp);
+    let JVal::Obj(mut top) = parse_document(&b).unwrap().without_member("signature") else {
+        panic!()
+    };
+    for (k, v) in top.iter_mut() {
+        if k == "spec" {
+            *v = JVal::Str("federation-package/v2".into());
+        }
+        if let (true, JVal::Obj(id)) = (k == "identity", v) {
+            id.push(("ca_fingerprint_next".into(), JVal::Str(next.into())));
+        }
+    }
+    let hex = federate_world::seed_hex(party);
+    let seed: [u8; 32] = (0..32)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap())
+        .collect::<Vec<u8>>()
+        .try_into()
+        .unwrap();
+    let sk = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let sig = ed25519_dalek::Signer::sign(&sk, canonical(&JVal::Obj(top.clone())).as_bytes());
+    top.push((
+        "signature".into(),
+        JVal::Str(base64::engine::general_purpose::STANDARD.encode(sig.to_bytes())),
+    ));
+    canonical(&JVal::Obj(top)).into_bytes()
+}
+
+/// ADR 1242: a partner's next CA, once phase 5 confirms it, is trusted nowhere
+/// yet. Their CA file now holds {current, next} and the agreement names both,
+/// but admission places only the one CA the agreement names as current: with
+/// the next CA's certificate in that file it refuses (GB-194) and places
+/// nothing, so no certificate the next CA signed is trusted for the partner.
+#[test]
+fn a_confirmed_next_ca_is_not_admitted_until_it_is_placed_on_purpose() {
+    let w = world();
+    let fp = sha256_hex(b"fake-ca-der");
+    let next = sha256_hex(b"fake-next-ca-der");
+    let pem = |d: &[u8]| {
+        format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            federate_world::b64(d)
+        )
+    };
+    std::fs::write(
+        w.work.join("theirs.canonical.json"),
+        package_v2_next("xab", &fp, &next),
+    )
+    .unwrap();
+    std::fs::write(
+        w.work.join("theirs-ca.pem"),
+        pem(b"fake-ca-der") + &pem(b"fake-next-ca-der"),
+    )
+    .unwrap();
+    // The agreement as v2 composes it: their party names its next CA.
+    let ag = w.root.path().join("fake/agreement.json");
+    let text = std::fs::read_to_string(&ag).unwrap().replace(
+        &format!(r#""ca_fingerprint":"{fp}""#),
+        &format!(r#""ca_fingerprint":"{fp}","ca_fingerprint_next":"{next}""#),
+    );
+    std::fs::write(&ag, text).unwrap();
+    let digest = sha256_file(&ag);
+    let key = public_b64("xab");
+    let (out, v) = w.run(&[
+        "hello-ally",
+        "--to",
+        "9",
+        "--partner-key",
+        &key,
+        "--partner-ca-fingerprint",
+        &fp,
+        "--partner-ca-fingerprint",
+        &next,
+        "--agreement-digest",
+        &digest,
+    ]);
+    assert!(out.status.success(), "{}", says(&out));
+    assert_eq!(
+        phases_run(&v),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "{}",
+        says(&out)
+    );
+    let st = w.state();
+    assert!(
+        st["confirmations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["kind"] == "keys"
+                && c["values"]["partner_ca_fingerprint_next"] == next.as_str()),
+        "phase 5 confirmed their next CA: {st}"
+    );
+    let (out, _) = w.run(&["plan", "hello-ally"]);
+    assert!(out.status.success(), "{}", says(&out));
+    let plan = plan_hash(&w);
+
+    let (out, v) = w.run(&[
+        "deploy",
+        "hello-ally",
+        "--approve-plan",
+        &plan,
+        "--review-in-pr",
+    ]);
+    let text = says(&out);
+    assert!(!out.status.success(), "admission must refuse: {text}");
+    assert!(
+        text.contains("GB-194") && text.contains("must hold exactly one certificate"),
+        "{text}"
+    );
+    assert!(
+        !rows(&v, "stopped")
+            .iter()
+            .any(|d| d.contains("--approve-admission")),
+        "no admission is offered for approval: {text}"
+    );
+    assert!(
+        !w.root.path().join("edge/partner-ca.pem").exists(),
+        "their CA set is not placed for the edge"
+    );
+    assert!(
+        !w.root.path().join("core/config.json5").exists(),
+        "nothing on the core changed"
+    );
+    assert!(
+        !w.work.join("admission/review.md").exists(),
+        "no admission summary is written for approval"
+    );
+}
