@@ -749,6 +749,7 @@ impl Cmd {
     pub fn status(&mut self) -> std::io::Result<ExitStatus> {
         crate::trace::cmd(&self.inner);
         let Some(mut entry) = self.open(true) else {
+            self.probe_without_a_run();
             return self.inner.status();
         };
         let t0 = Instant::now();
@@ -767,7 +768,22 @@ impl Cmd {
     pub fn output(&mut self) -> std::io::Result<Output> {
         crate::trace::cmd(&self.inner);
         let Some(mut entry) = self.open(false) else {
-            return self.inner.output();
+            if !self.probe_without_a_run() {
+                return self.inner.output();
+            }
+            // The caller gets the output as it is; the log and the terminal get
+            // it redacted, the terminal at verbose.
+            let out = self.inner.output();
+            if let Ok(o) = &out {
+                let (so, se) = (crate::redact::text(&String::from_utf8_lossy(&o.stdout)), crate::redact::text(&String::from_utf8_lossy(&o.stderr)));
+                for l in so.lines().chain(se.lines()) {
+                    crate::progress::log(&format!("[probe] {l}"));
+                    if crate::progress::shows(Level::Verbose) {
+                        say(&format!("    {l}"));
+                    }
+                }
+            }
+            return out;
         };
         let t0 = Instant::now();
         // The log exists before the command starts, so a command that cannot
@@ -799,6 +815,7 @@ impl Cmd {
     pub fn spawn(&mut self) -> std::io::Result<Child> {
         crate::trace::cmd(&self.inner);
         let Some(mut entry) = self.open(false) else {
+            self.probe_without_a_run();
             return self.inner.spawn();
         };
         let log = entry
@@ -839,6 +856,21 @@ impl Cmd {
                 Err(e)
             }
         }
+    }
+
+    /// A child process of a verb that starts no run, such as a read-only verb's
+    /// probe (goatbuilder-output-levels.md, "Where it applies"): its command goes
+    /// to the verb's log, and to stderr at debug. False when no log is open.
+    fn probe_without_a_run(&self) -> bool {
+        if crate::progress::run_dir().is_none() {
+            return false;
+        }
+        let line = crate::redact::line(&self.line());
+        crate::progress::log(&format!("[probe] $ {line}"));
+        if crate::progress::shows(Level::Debug) {
+            say(&format!("  $ {line}"));
+        }
+        true
     }
 
     /// The entry for this command, and its frame printed; `None` outside a run.
