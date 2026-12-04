@@ -182,10 +182,14 @@ func TestInstallsAtOnceInSeveralDatabases(t *testing.T) {
 		for _, dsn := range dsns {
 			go func(dsn string) { errs <- registrytest.ApplyHub(t, dsn, "site_a", testEpoch, "") }(dsn)
 		}
-		for range dsns {
+		var failed []error
+		for range dsns { // every install ends before the round is judged
 			if err := <-errs; err != nil {
-				t.Fatalf("round %d: %v", round, err)
+				failed = append(failed, err)
 			}
+		}
+		if len(failed) > 0 {
+			t.Fatalf("round %d: %d of %d installs failed, first: %v", round, len(failed), len(dsns), failed[0])
 		}
 		var login, members bool
 		if err := db.QueryRowContext(t.Context(), `SELECT rolcanlogin, EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.roleid = a.oid)

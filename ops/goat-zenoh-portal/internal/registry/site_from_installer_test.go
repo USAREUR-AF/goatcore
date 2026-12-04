@@ -95,6 +95,21 @@ func TestSiteRenameChangesNoOwnerCheck(t *testing.T) {
 		if _, err := q.ExecContext(ctx, `SELECT portal_enrol_slot($1, 'cust-a', 'SENSOR', 'manual', 'unit-x', '')`, anchor); !refusedHere(err) {
 			t.Fatalf("%s: site_a enrols a machine on site_b's slot: %v, want the owner-site refusal", label, err)
 		}
+		// The enrolment guard itself: a write holding the writers' mark reaches
+		// it, and it reads the slot's owner against this site.
+		func() {
+			tx, err := q.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback() }()
+			if _, err := tx.ExecContext(ctx, `SELECT goat_installer.enrolment_mark()`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE slots SET node_class = 'RAW' WHERE slot_id = $1`, anchor); !refusedHere(err) {
+				t.Fatalf("%s: the enrolment guard takes a marked write of site_b's record at site_a: %v, want the owner-site refusal", label, err)
+			}
+		}()
 		var claimable bool
 		if err := q.QueryRowContext(ctx, `SELECT portal_slot_claimable(3)`).Scan(&claimable); err != nil || claimable {
 			t.Fatalf("%s: idx 3 (site_b's range) claimable at site_a = %v, %v; want false", label, claimable, err)
@@ -143,6 +158,7 @@ func TestSiteRenameChangesNoOwnerCheck(t *testing.T) {
 type queryer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	BeginTx(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error)
 }
 
 // Where the installer records the goatnet's hub but no name for this site, the
