@@ -242,12 +242,23 @@ fn replacement_record(paths: &Paths) -> std::result::Result<Option<(PathBuf, sup
     }
 }
 
-/// Replace their CA file with the held set: the record first (a run killed
-/// after it names what it was doing), then the old file renamed aside (0600)
-/// and the held set renamed into place. Returns where the old file is kept.
-fn replace_their_ca(paths: &Paths, from: &[String], to: &[String], held: &Path, our_fp: &str) -> anyhow::Result<PathBuf> {
+/// Replace their CA file with the set phase 5 checked (`set`, the held
+/// file's bytes as read for the check): the record first (a run killed after
+/// it names what it was doing), then a copy of the old file kept aside
+/// (0600), then the checked bytes written beside their CA file, synced, and
+/// renamed over it in one step, so their CA file is always one whole set.
+/// The held file is removed last. Returns where the old file is kept.
+fn replace_their_ca(paths: &Paths, from: &[String], to: &[String], set: &[u8], held: &Path, our_fp: &str) -> anyhow::Result<PathBuf> {
+    use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
-    let p = super::ca_rotation::record_path(Path::new(""), "", "", paths.ca_rotation.as_deref(), &paths.work)?;
+    let Some(place) = paths.ca_rotation.as_deref() else {
+        return Err(goat_errors::coded(
+            "GB-319",
+            format!("no place is set for the peering's CA rotation record (FED_CA_ROTATION_RECORD); {} was left as it is", paths.their_ca.display()),
+        )
+        .into());
+    };
+    let p = super::ca_rotation::record_path(Path::new(""), "", "", Some(place), &paths.work)?;
     // A peering with no rotation of ours under way gets a record that says so.
     let mut r = super::ca_rotation::read(&p)?.unwrap_or_else(|| super::ca_rotation::Record::new("retired", our_fp));
     let at = super::state::now();
@@ -263,12 +274,34 @@ fn replace_their_ca(paths: &Paths, from: &[String], to: &[String], held: &Path, 
     let moved = |what: &str, e: std::io::Error| {
         anyhow::Error::from(goat_errors::coded(
             "GB-319",
-            format!("the CA rotation record {} names this replacement, but {what} failed ({e})", p.display()),
+            format!("the CA rotation record {} names this replacement, but {what} failed ({e}); {} is as it was", p.display(), paths.their_ca.display()),
         ))
     };
-    std::fs::rename(&paths.their_ca, &kept).map_err(|e| moved("keeping the old file aside", e))?;
-    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).map_err(|e| moved("making the old file 0600", e))?;
-    std::fs::rename(held, &paths.their_ca).map_err(|e| moved("placing the held set", e))?;
+    let mode = std::fs::metadata(&paths.their_ca).map(|m| m.permissions().mode() & 0o777).map_err(|e| moved("reading their CA file", e))?;
+    std::fs::copy(&paths.their_ca, &kept).map_err(|e| moved("keeping a copy of the old file", e))?;
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).map_err(|e| moved("making the kept copy 0600", e))?;
+    let staged = paths.their_ca.with_file_name("theirs-ca.pem.placing");
+    if let Err(e) = std::fs::remove_file(&staged) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            return Err(moved("clearing the staging file", e));
+        }
+    }
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&staged)?;
+        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        f.write_all(set)?;
+        f.sync_all()
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&staged);
+        return Err(moved("staging the checked set", e));
+    }
+    if let Err(e) = std::fs::rename(&staged, &paths.their_ca) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(moved("placing the checked set", e));
+    }
+    // The set is placed; a held file left behind is the same set and is not read again.
+    let _ = std::fs::remove_file(held);
     Ok(kept)
 }
 
@@ -389,7 +422,7 @@ pub fn exchange(
         want.sort();
         got == want
     };
-    let mut replacing: Option<(Vec<String>, PathBuf)> = None;
+    let mut replacing: Option<(Vec<String>, Vec<u8>)> = None;
     match std::fs::read(&ca_file) {
         Ok(pem) if !ca_unconfirmed && !same_set(&pem) && held_path.exists() => {
             let held = std::fs::read(&held_path).unwrap_or_default();
@@ -411,7 +444,7 @@ pub fn exchange(
                     "ask the partner for a set without it, read it aloud, and run phase 5 again",
                 );
             }
-            replacing = Some((pem_fingerprints(&pem), held_path.clone()));
+            replacing = Some((pem_fingerprints(&pem), held));
         }
         Ok(pem) if their_set.iter().all(|f| pem_fingerprints(&pem).contains(f)) => {}
         Ok(pem) => {
@@ -545,8 +578,8 @@ pub fn exchange(
         }
         Err(e) => return fail("GB-191", format!("their half ({}) is not a package whose signature can be checked: {e}", paths.counterparty.display()), "ask the partner to publish their package again"),
     }
-    if let Some((from, held)) = &replacing {
-        match replace_their_ca(paths, from, &their_set, held, &our_fp) {
+    if let Some((from, set)) = &replacing {
+        match replace_their_ca(paths, from, &their_set, set, &held_path, &our_fp) {
             Ok(kept) => rows.push(ok(
                 "theirs-ca.pem",
                 format!("their CA set {} replaced {} as confirmed this run; the old file is kept at {}, and the replacement is recorded", their_set.join(", "), from.join(", "), kept.display()),
