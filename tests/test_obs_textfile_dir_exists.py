@@ -30,8 +30,11 @@ def tasks(node):
 
 
 def makes_dir(t):
-    f = t.get("ansible.builtin.file") or t.get("file")
-    return isinstance(f, dict) and f.get("path") == DIR and f.get("state") == "directory"
+    """The shared tasks file that sets the textfile directory's owner and mode,
+    included for this path."""
+    inc = t.get("ansible.builtin.include_tasks") or t.get("include_tasks")
+    return (isinstance(inc, str) and inc.endswith("/tasks/node-exporter-textfile-dir.yml")
+            and (t.get("vars") or {}).get("textfile_dir_path") == DIR)
 
 
 class TextfileDir(unittest.TestCase):
@@ -42,7 +45,7 @@ class TextfileDir(unittest.TestCase):
         self.assertTrue(writers, "obs.yml no longer writes to the textfile dir; drop this test")
         made = [i for i, t in enumerate(seq) if makes_dir(t)]
         self.assertTrue(made and made[0] < writers[0],
-                        f"no 'file: path={DIR} state=directory' task before task {writers[0]}: {seq[writers[0]].get('name')}")
+                        f"no include of tasks/node-exporter-textfile-dir.yml for {DIR} before task {writers[0]}: {seq[writers[0]].get('name')}")
 
 
 if __name__ == "__main__":
