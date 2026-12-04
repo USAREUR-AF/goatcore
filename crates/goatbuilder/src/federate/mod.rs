@@ -243,8 +243,10 @@ fn exchange(r: &str, ours: &str, work: &str, counterparty: &str, keyring: &str) 
 }
 
 /// The directory step's arguments, for a real run of phase 5. No shell: each
-/// value is one argument.
-fn directory_args(repo: &Path, work: &str) -> Option<Vec<String>> {
+/// value is one argument. `confirmed` is the partner's CA set phase 5
+/// confirmed (`confirm::confirmed_ca_set`), passed as `--confirmed-ca` once
+/// for each, so the step places that set and no other (ADR 1242).
+fn directory_args(repo: &Path, work: &str, confirmed: &[String]) -> Option<Vec<String>> {
     let (url, pkg, id) = directory_step()?;
     let mut a = vec![repo.join("ops/federation/standup/directory.py").display().to_string(), "--url".into(), url, "--ours".into(), format!("{work}/ours.canonical.json")];
     if let Some(p) = pkg {
@@ -265,6 +267,9 @@ fn directory_args(repo: &Path, work: &str) -> Option<Vec<String>> {
     a.extend(["--keyring".into(), env_or("FED_KEYRING", format!("{work}/keys.txt")), "--work".into(), work.to_string()]);
     if per_counterparty_by_default() {
         a.push("--per-counterparty".into());
+    }
+    for fp in confirmed {
+        a.extend(["--confirmed-ca".into(), fp.clone()]);
     }
     Some(a)
 }
@@ -1383,7 +1388,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             // advisory: its exit status is never read.
             let phase_started = std::time::SystemTime::now();
             if ph.n == 5 {
-                let directory_ran = if let Some(args) = directory_args(repo, &work) {
+                let ca_set = confirm::confirmed_ca_set(&s.values, run.as_ref().map(|r| &r.state));
+                let directory_ran = if let Some(args) = directory_args(repo, &work, &ca_set) {
                     let _ = runenv::command("python3").args(&args).current_dir(repo).status();
                     checks.push(row("directory", "the directory step ran; it is advisory and its result changes no phase".into()));
                     true
@@ -1422,7 +1428,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             if let (5, Some(r), true) = (ph.n, run.as_mut(), s.values.active()) {
                 // The directory step again, its report on stderr (stdout
                 // carries -o json); success is judged by what it placed.
-                let rerun = || directory_args(repo, &work).map(|a| runenv::command("python3").args(&a).env("FED_DIRECTORY_PLACE_POINTER_PACKAGE", "1").current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
+                let ca_set = confirm::confirmed_ca_set(&s.values, Some(&r.state));
+                let rerun = || directory_args(repo, &work, &ca_set).map(|a| runenv::command("python3").args(&a).env("FED_DIRECTORY_PLACE_POINTER_PACKAGE", "1").current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
                 if let Some(step) = confirm::pointer(&r.paths, s, &mut r.state, &r.id.clone(), Some(phase_started), &rerun) {
                     checks.extend(step.rows);
                     match step.verdict {
@@ -1482,7 +1489,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             // Confirmation 1, when asked for: the command binds the keys
             // and carries on instead of stopping.
             if let (5, Some(r), true) = (ph.n, run.as_mut(), s.values.active()) {
-                let rerun = || directory_args(repo, &work).map(|a| runenv::command("python3").args(&a).current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
+                let ca_set = confirm::confirmed_ca_set(&s.values, Some(&r.state));
+                let rerun = || directory_args(repo, &work, &ca_set).map(|a| runenv::command("python3").args(&a).current_dir(repo).stdout(std::process::Stdio::from(std::io::stderr())).status().is_ok()).unwrap_or(false);
                 let step = confirm::exchange(&r.paths, s, &mut r.state, &r.id.clone(), &rerun);
                 checks.extend(step.rows);
                 match step.verdict {

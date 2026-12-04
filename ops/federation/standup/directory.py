@@ -21,9 +21,12 @@ sha256 of that package, until a date, signed by the party itself. This step:
   3. looks up the counterparty's pointer, fetches their package from the address
      it gives, checks the digest, checks both signatures against the key bound
      on the call when the keyring has it, and places the package where phase 6
-     reads it if nothing is there yet; fetches their CA certificate, checks it
-     against their package's identity.ca_fingerprint, and places it at
-     $FED_WORK/theirs-ca.pem if nothing is there yet;
+     reads it if nothing is there yet; fetches their CA certificates, one per
+     fingerprint their package names (identity.ca_fingerprint, and on package v2
+     identity.ca_fingerprint_next: the CA set of ADR 1242), checks each by digest,
+     and places them at $FED_WORK/theirs-ca.pem if nothing is there yet. Given the
+     set phase 5 confirmed (--confirmed-ca, once for each), a package naming
+     another set is a new phase 5 question: nothing is placed (GB-330);
   4. prints their verifying key and CA fingerprint in groups of four for the
      voice call, and a compatibility report computed from the two packages —
      one row per fact a partner would otherwise be asked by message,
@@ -1224,15 +1227,53 @@ def offer_new_package(a, their_id: str, bound_key, body: bytes, theirs: dict, on
         f"`{their_id}` on the call, then run phase 5 with --accept-partner-package {sha256_of(body)}")
 
 
+PACKAGE_SPEC_V2 = "federation-package/v2"
+
+
+def ca_set(pkg: dict) -> list:
+    """The CA fingerprints a package names: identity.ca_fingerprint, then on package v2
+    identity.ca_fingerprint_next (ADR 1242). v1's grammar has no next CA, so a v1 package
+    carrying the member names one CA."""
+    ident = pkg.get("identity") or {}
+    out = [ident.get("ca_fingerprint", "")]
+    nxt = ident.get("ca_fingerprint_next")
+    if pkg.get("spec") == PACKAGE_SPEC_V2 and isinstance(nxt, str) and nxt:
+        out.append(nxt)
+    return out
+
+
+def holds_exactly(pem: bytes, fps: list) -> bool:
+    """pem holds one certificate per fingerprint in fps and nothing else."""
+    got = [sha256_of(der) for der in pem_certificates(pem)]
+    return len(got) == len(fps) and set(got) == set(fps)
+
+
 def fetch_ca(url, sid: str, theirs: dict, work: str | None, report: "Report", timeout: float = 10.0,
-             mode: str = LEGACY, warnings: list | None = None):
-    """Their CA certificate from the directory, checked against their package's
-    identity.ca_fingerprint and placed at <work>/theirs-ca.pem if none is there (LEGACY),
-    saved at <work>/theirs-ca.pem.unconfirmed (UNCONFIRMED), or placed if none is there
-    (CONFIRMED: the package was checked under the keyring key). An on-disk file is never
-    replaced: a signature carries no date, so a directory could replay an older genuine
-    upload. Returns the fingerprint it matched, or None."""
-    fp = (theirs.get("identity") or {}).get("ca_fingerprint", "")
+             mode: str = LEGACY, warnings: list | None = None, confirmed: list | None = None):
+    """Their CA set from the directory: one certificate per fingerprint their package names
+    (identity.ca_fingerprint, and on package v2 identity.ca_fingerprint_next; ADR 1242),
+    each matched by digest in what the directory serves, written current CA first. Placed
+    at <work>/theirs-ca.pem if none is there (LEGACY), saved at
+    <work>/theirs-ca.pem.unconfirmed (UNCONFIRMED), or placed if none is there (CONFIRMED:
+    the package was checked under the keyring key). An on-disk file is never replaced: a
+    signature carries no date, so a directory could replay an older genuine upload.
+
+    `confirmed` is the set phase 5 confirmed (its record, or the values given in this
+    run). A package naming another set, its next CA changed, added or dropped, is a new
+    phase 5 question: nothing is placed or saved (GB-330). Returns the set it matched, or
+    None."""
+    fps = ca_set(theirs)
+    fp = fps[0]
+    if confirmed and set(confirmed) != set(fps):
+        def named(xs):
+            return ", ".join(xs[:1] + [f"{x} (next)" for x in xs[1:]]) or "none"
+        conf = [c for c in confirmed if c == fp] + [c for c in confirmed if c != fp]
+        report.add("FAIL", "CA set",
+                   f"GB-330: `{sid}`'s package names the CA set {named(fps)}, but phase 5 confirmed "
+                   f"{named(conf)}; a changed next CA is a new phase 5 question, so nothing was placed",
+                   "read their CA fingerprints aloud with them again, then run phase 5 with "
+                   "--partner-ca-fingerprint once for each CA their package names")
+        return None
     try:
         status, _, body = _get(entry_url(url, sid) + "/ca", timeout, accept="application/pem-certificate-chain")
     except (OSError, urllib.error.URLError) as e:
@@ -1242,12 +1283,16 @@ def fetch_ca(url, sid: str, theirs: dict, work: str | None, report: "Report", ti
         report.add("WARN", "CA fetch", f"`{sid}` hosts no CA certificate in the directory (HTTP {status})",
                    "run phase 5 again after they run theirs")
         return None
-    anchor = anchor_for(body, fp)
-    if anchor is None:
+    anchors = [anchor_for(body, f) for f in fps]
+    missing = [f + (" (the next CA it announces)" if n else "") for n, (f, a) in enumerate(zip(fps, anchors)) if a is None]
+    if missing:
+        what = "identity.ca_fingerprint " if len(fps) == 1 else "CA fingerprint "
         report.add("FAIL", "CA fingerprint", f"no certificate the directory serves for `{sid}` has their package's "
-                   f"identity.ca_fingerprint {fp}", "do not use it; ask them which CA is current")
+                   f"{what}{' or '.join(missing)}", "do not use it; ask them which CA is current")
         return None
-    report.add("PASS", "CA fingerprint", "the CA certificate the directory serves matches their package's identity.ca_fingerprint")
+    anchor = b"".join(anchors)
+    report.add("PASS", "CA fingerprint", "the CA certificate the directory serves matches their package's identity.ca_fingerprint"
+               if len(fps) == 1 else "the directory serves a certificate for each CA their package names, current and next")
     if work and mode == UNCONFIRMED:
         dest = os.path.join(work, "theirs-ca.pem.unconfirmed")
         try:
@@ -1256,11 +1301,17 @@ def fetch_ca(url, sid: str, theirs: dict, work: str | None, report: "Report", ti
                        "record their key from the call and run phase 5 again; it places the certificate")
         except OSError as e:
             report.add("WARN", "theirs-ca.pem", f"could not save it at {dest}: {e}")
-        return fp
+        return fps
     if work:
         dest = os.path.join(work, "theirs-ca.pem")
         if os.path.exists(dest):
-            if anchor_for(read_bytes(dest), fp) is None:
+            on_disk = read_bytes(dest)
+            if len(fps) > 1 and not holds_exactly(on_disk, fps):
+                report.add("WARN", "theirs-ca.pem", f"{dest} does not hold exactly the CA set their package names "
+                           f"({', '.join(fps)}); left as it is",
+                           "the file on disk is what phase 10 places; replace it only with the set the voice call "
+                           "confirms")
+            elif anchor_for(on_disk, fp) is None:
                 if mode == LEGACY:
                     report.add("WARN", "theirs-ca.pem", f"{dest} holds no certificate with their ca_fingerprint; left as it is",
                                "the file on disk is what phase 10 places; replace it with the one the voice call confirms")
@@ -1283,7 +1334,7 @@ def fetch_ca(url, sid: str, theirs: dict, work: str | None, report: "Report", ti
                 os.remove(dest + ".unconfirmed")
             except OSError:
                 pass  # none saved before the key was recorded
-    return fp
+    return fps
 
 
 def fetch_bundle(url, sid: str, key_b64: str | None, work: str | None, report: "Report", timeout: float = 10.0,
@@ -1384,6 +1435,9 @@ def main(argv=None) -> int:
     ap.add_argument("--their-id")
     ap.add_argument("--keyring")
     ap.add_argument("--work")
+    ap.add_argument("--confirmed-ca", action="append", default=[],
+                    help="a CA fingerprint of the partner's set phase 5 confirmed, once for each (ADR 1242): "
+                         "a package naming another set is not placed")
     ap.add_argument("--timeout", type=float, default=10.0)
     try:
         # 1/true/yes on; 0/false/no, empty or unset off; anything else refused.
@@ -1475,7 +1529,8 @@ def main(argv=None) -> int:
         else:
             mode = LEGACY if not a.per_counterparty else (CONFIRMED if keyring.get(their_id) else UNCONFIRMED)
             if theirs is not None:
-                their_fp = fetch_ca(a.url, their_id, theirs, a.work, checks, a.timeout, mode, warnings)
+                their_fp = fetch_ca(a.url, their_id, theirs, a.work, checks, a.timeout, mode, warnings,
+                                    confirmed=a.confirmed_ca)
             fetch_bundle(a.url, their_id, keyring.get(their_id) or dir_key, a.work, checks, a.timeout, mode, warnings)
         checks.print(f"Lookup of `{their_id}`")
         their_key = keyring.get(their_id) or dir_key
@@ -1485,7 +1540,9 @@ def main(argv=None) -> int:
                 src = "as you bound it" if keyring.get(their_id) else "as the directory has it; confirm it, then record it in the keyring"
                 print(f"      their verifying key ({src}): {key_groups(their_key)}")
             if their_fp:
-                print(f"      their CA fingerprint:  {fingerprint_groups(their_fp)}")
+                print(f"      their CA fingerprint:  {fingerprint_groups(their_fp[0])}")
+                for nxt in their_fp[1:]:
+                    print(f"      their next CA:         {fingerprint_groups(nxt)}")
         if hold:
             # Their pointer may name the package of another of their peerings, signed by the
             # same key, and the digest does not always tell the two apart (spec §11.1).

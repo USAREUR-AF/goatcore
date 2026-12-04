@@ -25,9 +25,11 @@ unchanged, and v1 remains the version a party emits unless it selects v2.
 - Built in the edge role (`roles/goat-zenoh-edge/files/check-peering-certs.py`): the partner CA
   file installed holds one CA certificate per fingerprint the agreement names for the partner,
   so the partner-facing listener trusts both CAs during the overlap.
+- Built in phase 5's directory step (`ops/federation/standup/directory.py`): the partner's CA
+  set is placed one certificate per fingerprint their package names; a package naming another
+  set than the one phase 5 confirmed is a new phase 5 question, and nothing is placed (GB-330).
 - Not built:
   - a next CA in our package (phase 3 announces one only for the `rotate … ca` stage);
-  - the directory step placing the CA set;
   - the `rotate … ca` stage;
   - v2 in the Go reference implementation;
   - v2 in the partner bundle.
