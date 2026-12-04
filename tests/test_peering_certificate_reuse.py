@@ -461,6 +461,27 @@ class CertificateReuse(unittest.TestCase):
         subprocess.run(self.args, env=env, capture_output=True, text=True, check=True)
         self.assertEqual({p.name: p.read_bytes() for p in kept.iterdir()}, old)
 
+    def test_a_resumed_switch_that_mints_again_keeps_the_first_kept_pairs(self):
+        # The switch mints, phase 8 does not pass, and the same switch runs
+        # again and mints again: the pairs kept at the first mint, issued by
+        # the current CA, are still what switch --back puts back.
+        self.invoke()
+        old = {p.name: p.read_bytes() for p in self.out.glob('*.pem') if p.name != 'our-ca.pem'}
+        nxt, nxt_key = self.next_ca()
+        self.announce(self.fp_of(nxt))
+        env = dict(self.env, FED_NEXT_CA_CERT=str(nxt), FED_CA_SIGNING='next', FED_CA_KEY=str(nxt_key))
+        subprocess.run(self.args + ['--rotate'], env=env, capture_output=True, text=True, check=True)
+        first = {p.name: p.read_bytes() for p in self.out.glob('*.pem') if p.name != 'our-ca.pem'}
+        subprocess.run(self.args + ['--rotate'], env=env, capture_output=True, text=True, check=True)
+        kept = self.out / '.switch-previous'
+        self.assertEqual({p.name: p.read_bytes() for p in kept.iterdir()}, old)
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o700)
+        for name in old:
+            self.assertNotEqual((self.out / name).read_bytes(), first[name], name + ' was not minted again')
+            if not name.endswith('-key.pem'):
+                self.assertTrue(self.verifies_under(kept / name, self.ca), name + ' kept is not under the current CA')
+        self.assertFalse((self.out / '.rotation-pending').exists())
+
     def test_a_rotation_that_is_not_a_switch_keeps_no_old_pairs(self):
         self.invoke()
         self.invoke('--rotate')
