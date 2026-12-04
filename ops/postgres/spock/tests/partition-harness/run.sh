@@ -277,7 +277,7 @@ wire netbird netbird_mgmt "$REPO/ops/postgres/spock/revocation-guard/netbird.sql
                           "$REPO/ops/postgres/spock/hub-authority/netbird.sql"
 wire kratos  ory_narrow   "$REPO/ops/postgres/spock/revocation-guard/kratos.sql" \
                           "$REPO/ops/postgres/spock/hub-authority/kratos.sql"
-wire hydra   ory_narrow
+wire hydra   ory_narrow   "$REPO/ops/postgres/spock/revocation-guard/hydra.sql"
 # Staged revocation kinds go live at a site while every peer's guard accepts
 # them, as spock-mesh-peering and ory-narrow-repset reconcile them after
 # installing the guard.
@@ -289,6 +289,9 @@ for s in a b; do
   live=$(q "$s" kratos "SELECT goat_revocation_kinds_reconcile(jsonb_build_array('$(q "$peer" kratos "SELECT goat_revocation_kinds_report();")'::jsonb));")
   [[ "$live" == "{kratos.identity.group,kratos.sessions}" ]] \
     || { echo "::error::site $s: staged kratos revocation kinds not live: $live"; exit 1; }
+  live=$(q "$s" hydra "SELECT goat_revocation_kinds_reconcile(jsonb_build_array('$(q "$peer" hydra "SELECT goat_revocation_kinds_report();")'::jsonb));")
+  [[ "$live" == "{hydra.consent}" ]] \
+    || { echo "::error::site $s: staged hydra revocation kinds not live: $live"; exit 1; }
 done
 admin_stores_wire
 ts_wait_replicating "${DBS[@]}"
@@ -311,18 +314,20 @@ for s in a b; do
     || { echo "::error::$PFX-$s does not read goat_hub_site"; exit 1; }
 done
 echo "  goat_hub_site = site_a at both sites"
-# The portal registry reads the hub only from the record the installer keeps
-# in its database (ops/goat-zenoh-portal/installer/hub.sql), written here as
-# the goat-zenoh-portal-store role writes it (tasks/hub-record.yml).
+# The portal registry reads the hub and this site's name only from the record
+# the installer keeps in its database (ops/goat-zenoh-portal/installer/hub.sql),
+# written here as the goat-zenoh-portal-store role writes it
+# (tasks/hub-record.yml).
 for s in a b; do
   { cat "$HERE/../../../../goat-zenoh-portal/installer/hub.sql"
     printf '%s\n' "BEGIN;" "DELETE FROM goat_installer.hub;" \
-      "INSERT INTO goat_installer.hub (site, epoch) VALUES ('site_a', '$HUB_EPOCH');" "COMMIT;"
+      "INSERT INTO goat_installer.hub (site, epoch) VALUES ('site_a', '$HUB_EPOCH');" \
+      "DELETE FROM goat_installer.site;" "INSERT INTO goat_installer.site (name) VALUES ('site_$s');" "COMMIT;"
   } | docker exec -i "$PFX-$s" psql -U postgres -d portal_registry -v ON_ERROR_STOP=1 -q >/dev/null
-  [[ "$(q "$s" portal_registry "SELECT portal_hub_site();")" == site_a ]] \
-    || { echo "::error::$PFX-$s: the portal registry does not read the recorded hub"; exit 1; }
+  [[ "$(q "$s" portal_registry "SELECT portal_hub_site() || '/' || portal_site();")" == "site_a/site_$s" ]] \
+    || { echo "::error::$PFX-$s: the portal registry does not read the recorded hub and site"; exit 1; }
 done
-echo "  portal registry: hub site_a recorded at both sites"
+echo "  portal registry: hub site_a and each site's name recorded at both sites"
 
 # Every site's slots have confirmed the other's current WAL, twice: once for
 # the writes, once for what the guard's re-apply triggers wrote on arrival.
