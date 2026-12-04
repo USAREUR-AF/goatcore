@@ -282,3 +282,34 @@
     group: root
     mode: '0600'
   when: ory_spock_revocation_guard | bool and ory_spock_db == 'kratos'
+
+# The offboard's revoke records a kratos.identity revocation through
+# goat_revoke_identity (revocation-guard/kratos.sql), as goat_identity_revoker:
+# a role whose only grant is EXECUTE on that function. Its password is this
+# site's own, generated here once and kept in a root-only file with the host's
+# other database secrets; onboard-runner reads the same file and hands the
+# runner GOAT_KRATOS_REVOKER_DSN. The password never leaves the host.
+- name: "ory-narrow-repset | generate this site's Kratos revoker password once"
+  ansible.builtin.shell:
+    cmd: |
+      umask 077
+      [ -s /etc/goat/kratos-revoker.env ] || printf 'GOAT_KRATOS_REVOKER_PASSWORD=%s\n' "$(openssl rand -hex 32)" > /etc/goat/kratos-revoker.env
+    creates: /etc/goat/kratos-revoker.env
+  no_log: true
+  when: ory_spock_revocation_guard | bool and ory_spock_db == 'kratos'
+
+- name: "ory-narrow-repset | give the revoker its login from this site's password"
+  # psql-search-path: only kratos — Kratos's database; postgres owns it (checked in tasks/main.yml)
+  # The password goes to psql on stdin through printf, a shell builtin, so it is
+  # in no process list. Reapplied each run: the file is the source of truth.
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      p="$(sed -n 's/^GOAT_KRATOS_REVOKER_PASSWORD=//p' /etc/goat/kratos-revoker.env)"
+      case "$p" in ''|*[!0-9a-f]*) echo "/etc/goat/kratos-revoker.env holds no revoker password" >&2; exit 3 ;; esac
+      printf "ALTER ROLE goat_identity_revoker LOGIN PASSWORD '%s';\n" "$p" |
+        docker exec -i -u postgres {{ ory_spock_postgres_container }} \
+          psql -X -U postgres -d kratos -v ON_ERROR_STOP=1 -qtA
+  no_log: true
+  changed_when: false
+  when: ory_spock_revocation_guard | bool and ory_spock_db == 'kratos'

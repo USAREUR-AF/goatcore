@@ -8,7 +8,9 @@
 #   - a second call records nothing more; an unknown identity is false;
 #   - the role cannot read or write a Kratos table, cannot call goat_revoke
 #     with another kind, and cannot reinstate;
-#   - goat_identity_revoke_owner, which runs the function, cannot log in.
+#   - goat_identity_revoke_owner, which runs the function, cannot log in;
+#   - given a login as ory-narrow-repset gives it, goat_identity_revoker
+#     connects by password over the network and still only revokes.
 #
 #   IMAGE=postgres-spock:smoke ./run.sh
 
@@ -24,7 +26,7 @@ cleanup() { docker rm -fv "$NAME" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 docker run -d --name "$NAME" -e POSTGRES_PASSWORD=unused "$IMAGE" \
-  -c wal_level=logical -c shared_preload_libraries=spock -c track_commit_timestamp=on >/dev/null
+  -c wal_level=logical -c shared_preload_libraries=spock -c track_commit_timestamp=on -c listen_addresses='*' >/dev/null
 for _ in $(seq 1 60); do
   if docker exec "$NAME" psql -U postgres -tAXc 'SELECT 1' >/dev/null 2>&1; then break; fi
   sleep 1
@@ -49,8 +51,8 @@ fail=0
 expect() { # expect <label> <got> <want>
   if [[ "$2" == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; fail=1; fi
 }
-expect_refused() { # expect_refused <label> <got>
-  if [[ "$2" == refused:* ]]; then echo "ok    $1 ($2)"; else echo "FAIL  $1: not refused: '$2'"; fail=1; fi
+expect_refused() { # expect_refused <label> <got> [<reason the refusal must name>]
+  if [[ "$2" == refused:* && "$2" == *"${3:-}"* ]]; then echo "ok    $1 ($2)"; else echo "FAIL  $1: not refused${3:+ for \"$3\"}: '$2'"; fail=1; fi
 }
 
 if [[ "$(docker exec "$NAME" psql -U postgres -tAXc "SELECT 1 FROM pg_database WHERE datname = 'kratos';")" != 1 ]]; then
@@ -105,8 +107,28 @@ expect "function is SECURITY DEFINER with a pinned search_path" \
   "$(q "SELECT prosecdef::text || ' ' || array_to_string(proconfig, ',') FROM pg_proc WHERE proname = 'goat_revoke_identity';")" \
   "true search_path=public, pg_temp"
 
+echo "== the deployment's login (ory-narrow-repset gives it, as here)"
+PW="$(openssl rand -hex 32)"
+printf "ALTER ROLE goat_identity_revoker LOGIN PASSWORD '%s';\n" "$PW" |
+  docker exec -i -u postgres "$NAME" psql -X -U postgres -d kratos -v ON_ERROR_STOP=1 -qtA
+ADDR="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$NAME" | awk '{print $1}')"
+by_password() { # by_password <password> <sql>  -> output, or "refused: <first line>"
+  local out
+  if out="$(docker exec -i -e PGPASSWORD="$1" "$NAME" psql -X -v ON_ERROR_STOP=1 -tAq \
+              "host=$ADDR port=5432 dbname=kratos user=goat_identity_revoker" -c "$2" 2>&1)"; then
+    echo "$out"
+  else
+    echo "refused: $(echo "$out" | head -1)"
+  fi
+}
+expect_refused "login with a wrong password" "$(by_password "${PW}x" "SELECT 1;")" "password authentication failed"
+expect "goat_revoke_identity over the network" "$(by_password "$PW" "SELECT goat_revoke_identity('$ID', 'onboard-runner');")" t
+expect_refused "SELECT identities over the network" "$(by_password "$PW" "SELECT count(*) FROM identities;")" "permission denied"
+expect_refused "goat_reinstate_identity over the network" "$(by_password "$PW" "SELECT goat_reinstate_identity('$ID', 'x');")" "permission denied"
+
 echo "== reapplying kratos.sql keeps the grants"
 docker exec -i "$NAME" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q < "$GUARD"
+expect "the login survives a reapply" "$(q "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'goat_identity_revoker';")" t
 expect "goat_revoke_identity after reapply" "$(as_revoker "SELECT goat_revoke_identity('$ID', 'onboard-runner');")" t
 
 exit "$fail"
