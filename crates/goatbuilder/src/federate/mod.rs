@@ -1020,7 +1020,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             if let (13 | 14, Some((file, bound)), Some(r)) = (ph.n, imported.as_ref(), run.as_ref()) {
                 let why = match handoff::check_imported(Path::new(&work), ph.n, file, bound) {
                     Ok(doc) if ph.n == 13 => handoff::phase_13_current(&doc, &r.state, Path::new(&work), repo, &edge_group).err(),
-                    Ok(_) => handoff::phase_14_current(file, &r.state, Path::new(&work), repo).err(),
+                    Ok(_) => handoff::phase_14_current(file, bound, &r.state, Path::new(&work), repo).err(),
                     Err(c) => Some(c.detail),
                 };
                 if let Some(why) = why {

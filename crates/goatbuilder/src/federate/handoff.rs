@@ -29,7 +29,9 @@
 //! edge log's lines that carry those ids, in the window; `import` checks them
 //! against ids.json (`edge_trace_filter.py --verify`); the controller's
 //! `--from 14` hashes the file again and decides from it
-//! (FED_EDGE_TRACE_FILE), firing nothing.
+//! (FED_EDGE_TRACE_FILE), firing nothing, only while phase 14 is still that
+//! stop: at its commit, with its ids file, and with no earlier phase ended
+//! after it ([`phase_14_current`]).
 //!
 //! Built for phase 11, the transport, which has no core half: the
 //! controller's stop carries every file the transport play reads from its
@@ -599,10 +601,18 @@ pub fn phase_14_core(cmd: &str, edge_file: Option<&Path>) -> String {
 /// 14 is still that stop, the checkout is at its commit, the ids file is the
 /// one it carried, and the file still answers those ids. Otherwise the core
 /// half does not decide from it, and a new stop is made.
-pub fn phase_14_current(file: &str, state: &super::state::State, work: &Path, repo: &Path) -> Result<(), String> {
+pub fn phase_14_current(file: &str, bound: &str, state: &super::state::State, work: &Path, repo: &Path) -> Result<(), String> {
     let rec = state.phases.get(&14).ok_or("no phase 14 is journaled here")?;
     if rec.outcome != super::state::Outcome::Stopped || !rec.detail.starts_with(WAITING) {
         return Err("phase 14 is no longer the stop it was imported for (it ran or passed since)".into());
+    }
+    // The lines answer probes fired at the stop: an earlier phase that ended
+    // after it (passed, failed or stopped) changed what they would see.
+    let ended = |e: &str| matches!(e, "passed" | "failed" | "stopped");
+    if let Some(i) = state.attempts.iter().rposition(|a| a.phase == 14 && a.event == "stopped") {
+        if let Some(a) = state.attempts[i + 1..].iter().find(|a| (1..14).contains(&a.phase) && ended(&a.event)) {
+            return Err(format!("phase {} ran after phase 14's stop, so the edge's lines answer probes fired before it", a.phase));
+        }
     }
     if rec.handoff_commit.is_empty() || rec.handoff_carried.is_empty() {
         return Err("phase 14's stop journaled no commit and carried ids file to hold the lines to".into());
@@ -617,6 +627,10 @@ pub fn phase_14_current(file: &str, state: &super::state::State, work: &Path, re
         return Err(format!("{PHASE_14_IDS} is not the ids file phase 14's stop carried: it changed here since"));
     }
     let bytes = std::fs::read(work.join(file)).map_err(|e| format!("{file} cannot be read ({e})"))?;
+    let sha = format!("sha256:{}", hex_sha256(&bytes));
+    if sha != bound {
+        return Err(format!("{file} has changed since it was imported (it is {sha}, and {bound} was imported)"));
+    }
     phase_14_edge_result(&bytes, work, repo)
 }
 
