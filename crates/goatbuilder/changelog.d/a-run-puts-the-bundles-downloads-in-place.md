@@ -1,0 +1,10 @@
+---
+heading: For someone deploying
+title: "Added: standup --bundle puts the bundle's downloads where the roles look for them"
+---
+
+A run with `--bundle` copies each download the bundle holds (`bin/<sha256>`, listed
+in `bin/index.json`) to the path the role that needs it downloads to, before the first
+package. The roles check the same checksum and fetch nothing that is already in place.
+The goat-get and goat-docs downloads no longer force a fresh download when the file
+in place has the declared checksum.
