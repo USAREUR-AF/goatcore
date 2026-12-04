@@ -535,8 +535,12 @@ while any site is below version 13 (`spock_mesh_schema_floor`).
   `pg_catalog`, the registry's schema, then `pg_temp`, as versions 12 and 13 give their
   own. The portal's login may make temporary tables (the start fills and the enrolment
   marker need them); with this, a temporary table of a registry table's name changes
-  nothing a registry function reads. The installer refuses a registry with a function
-  whose `search_path` does not end in `pg_temp` (`files/registry-schema.sh`, GB-538).
+  nothing a registry function reads. With `pg_catalog` first, `current_schema()` inside a
+  function is `pg_catalog`, so a function that calls it is made again first with the
+  registry schema's name in its place: `portal_value_collisions()` still finds Spock's
+  logged unique-key conflicts for the registry's tables. The installer refuses a registry
+  with a function whose `search_path` does not end in `pg_temp`
+  (`files/registry-schema.sh`, GB-538).
 
 ### 5.3 Who applies the registry's migrations
 

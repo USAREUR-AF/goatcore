@@ -8,6 +8,32 @@
 -- pg_temp. The installer refuses a registry whose functions do not all end
 -- their search_path in pg_temp (files/registry-schema.sh, GB-538), so a later
 -- version pins its own functions.
+--
+-- With pg_catalog first in a function's search_path, current_schema() inside
+-- it is pg_catalog. So each function that calls current_schema() is made
+-- again first, with the registry schema's name in its place:
+-- portal_value_collisions() finds Spock's logged unique-key conflicts for the
+-- registry's tables by that name. A later version's function names its schema
+-- the same way.
+DO $$
+DECLARE
+  f regprocedure;
+  d text;
+BEGIN
+  FOR f IN
+    SELECT p.oid::regprocedure FROM pg_catalog.pg_proc p
+     WHERE p.pronamespace = current_schema()::regnamespace
+       AND p.prokind IN ('f', 'p')
+       AND pg_catalog.strpos(p.prosrc, 'current_schema()') > 0
+  LOOP
+    d := pg_catalog.pg_get_functiondef(f);
+    d := pg_catalog.replace(d, 'current_schema()::regnamespace',
+                            pg_catalog.format('%L::regnamespace', current_schema()));
+    d := pg_catalog.replace(d, 'current_schema()', pg_catalog.format('%L', current_schema()));
+    EXECUTE d;
+  END LOOP;
+END $$;
+
 DO $$
 DECLARE f regprocedure;
 BEGIN
