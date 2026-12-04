@@ -2860,7 +2860,7 @@ fn acceptance_split(w: &World, deferred_rc: u8, edge_body: &str) {
     federate_world::exe(
         &w.repo.join("ops/federation/standup/acceptance.sh"),
         &format!(
-            "#!/bin/sh\nif [ -n \"$FED_ACCEPTANCE_TRACE\" ]; then echo \"acceptance deferred\" >> '{l}'; d=$(dirname \"$1\")/acceptance; mkdir -p \"$d\"; [ -e '{r}/no-ids' ] || cp '{ids}' \"$d/ids.json\"; exit {deferred_rc}; fi\nif [ -n \"$FED_EDGE_TRACE_FILE\" ]; then echo \"acceptance file $FED_EDGE_TRACE_FILE\" >> '{l}'; exit 0; fi\necho acceptance >> '{l}'\n",
+            "#!/bin/sh\nif [ -n \"$FED_ACCEPTANCE_TRACE\" ]; then echo \"acceptance deferred\" >> '{l}'; d=$(dirname \"$1\")/acceptance; mkdir -p \"$d\"; [ -e '{r}/no-ids' ] || cp '{ids}' \"$d/ids.json\"; exit {deferred_rc}; fi\nif [ -n \"$FED_EDGE_TRACE_FILE\" ]; then echo \"acceptance file $FED_EDGE_TRACE_FILE\" >> '{l}'; [ -e '{r}/fail-file-14' ] && exit 1; exit 0; fi\necho acceptance >> '{l}'\n",
             r = r.display(),
             ids = r.join("ids14.json").display(),
         ),
@@ -4082,4 +4082,83 @@ fn ipsec_ca_on_a_wireguard_phase_11_import_is_refused() {
     assert!(all.contains("GB-277") && all.contains("--ipsec-ca"), "{all}");
     assert!(!w.work.join("handoff/11/edge.json").exists(), "placed");
     assert_eq!(w.state(), journal, "the journal changed");
+}
+
+/// A world at phase 14's stop whose edge lines were run on the edge driver
+/// and imported here. Returns the stop's object.
+fn imported_at_14(w: &World) -> serde_json::Value {
+    let h = at_phase_14(w);
+    let edge_work = w.root.path().join("edge-work");
+    carry_to(w, &h, &edge_work);
+    let (out, v) = run_edge_command(w, &h, &edge_work);
+    assert!(out.status.success(), "{}", says(&out));
+    let written = edge_work.join("handoff/14/edge.json");
+    let code = v["handoff"]["confirm_code"].as_str().unwrap().to_string();
+    let a = argv_of(&h, "import", written.to_str().unwrap(), &code);
+    let rest: Vec<&str> = a[2..].iter().map(String::as_str).collect();
+    let (out, _) = w.run(&rest);
+    assert!(out.status.success(), "the import: {}", says(&out));
+    h
+}
+
+/// `--from 14` that must fire its half again and make a new stop, deciding
+/// nothing from an earlier stop's import.
+fn stops_again_at_14(w: &World, why: &str) {
+    w.clear_log();
+    let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "14", "--to", "14"]);
+    let all = says(&out);
+    let log = w.log();
+    assert!(!log.lines().any(|l| l.starts_with("acceptance file")), "{why}: decided from an earlier stop's import: {log}");
+    assert!(out.status.success(), "{why}: {all}");
+    assert_eq!(log.lines().filter(|l| l.starts_with("acceptance")).collect::<Vec<_>>(), ["acceptance deferred"], "{why}: {log}");
+    assert_eq!(v["handoff"]["phase"], 14, "{why}: no new hand-off: {all}");
+    let st = w.state();
+    assert_eq!(st["phases"]["14"]["outcome"], "stopped", "{why}: {st}");
+    assert!(!st["phases"]["14"]["handoff_carried"].as_str().unwrap_or_default().is_empty(), "{why}: the new stop is not bound: {st}");
+}
+
+/// A new stop at phase 14 needs a new edge run and import: after phase 14
+/// passed, and after deciding from the edge's lines failed, `--from 14`
+/// fires its half again and stops, and the `--from 14` after that new stop
+/// still decides nothing from the earlier import.
+#[test]
+fn a_new_phase_14_stop_never_decides_from_an_earlier_stops_import() {
+    // After a pass.
+    let w = world();
+    imported_at_14(&w);
+    let (out, _) = w.run(&["hello-ally", "--as", "xaa", "--from", "14", "--to", "14"]);
+    assert!(out.status.success(), "then: {}", says(&out));
+    assert_eq!(w.state()["phases"]["14"]["outcome"], "passed", "{}", w.state());
+    stops_again_at_14(&w, "after a pass, the first run");
+    stops_again_at_14(&w, "after a pass, the run after the new stop");
+    // After deciding from the edge's lines failed.
+    let w = world();
+    imported_at_14(&w);
+    std::fs::write(w.root.path().join("fail-file-14"), "").unwrap();
+    let (out, _) = w.run(&["hello-ally", "--as", "xaa", "--from", "14", "--to", "14"]);
+    assert!(!out.status.success(), "deciding was to fail: {}", says(&out));
+    assert_eq!(w.state()["phases"]["14"]["outcome"], "failed", "{}", w.state());
+    std::fs::remove_file(w.root.path().join("fail-file-14")).unwrap();
+    stops_again_at_14(&w, "after a failed decision, the first run");
+    stops_again_at_14(&w, "after a failed decision, the run after the new stop");
+}
+
+/// An imported phase 14 file that is gone or changed on the controller, or
+/// whose ids file changed since the stop, does not hold the run at a stop
+/// it cannot leave: `--from 14` fires its half again and makes a new, bound
+/// hand-off.
+#[test]
+fn a_phase_14_import_that_is_gone_or_changed_gives_a_new_hand_off() {
+    for why in ["the imported file removed", "the imported file changed", "the ids file changed"] {
+        let w = world();
+        imported_at_14(&w);
+        let placed = w.work.join("handoff/14/edge.json");
+        match why {
+            "the imported file removed" => std::fs::remove_file(&placed).unwrap(),
+            "the imported file changed" => std::fs::write(&placed, "{}").unwrap(),
+            _ => std::fs::write(w.work.join("acceptance/ids.json"), IDS_14.replace("0a0b0c0d", "0a0b0c0e")).unwrap(),
+        }
+        stops_again_at_14(&w, why);
+        stops_again_at_14(&w, &format!("{why}, again"));
+    }
 }
