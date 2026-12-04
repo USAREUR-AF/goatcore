@@ -639,7 +639,7 @@ chrony_nts_sources:
   - oregon.time.system76.com
 # LAN time servers the box reads, from lite.time_sources (none unless declared). A
 # site with no route out reaches no NTS server above and needs one here; with
-# none selected, phase 5 stops with GB-495.
+# none selected, phase 5 stops with GB-514.
 chrony_plain_ntp_sources: {json.dumps(f["time_sources"])}
 chrony_max_offset_ms: 500
 chrony_max_drift_ppm: 50

@@ -6,7 +6,7 @@
 # the first measurements take 5-30 s, and the preflight that follows needs a
 # selected source. become is required so the chrony command socket is reachable.
 #
-# No source selected stops the run with GB-495, naming both source keys and
+# No source selected stops the run with GB-514, naming both source keys and
 # what each holds, so the operator knows what to declare. A site with no route
 # out reaches no public NTS server and declares a LAN time server in
 # chrony_plain_ntp_sources (a goatlite: lite.time_sources). With both keys
@@ -16,7 +16,7 @@
 - name: Stop when no time source is declared
   ansible.builtin.fail:
     msg: >-
-      GB-495: {{ inventory_hostname }} has no time source declared:
+      GB-514: {{ inventory_hostname }} has no time source declared:
       chrony_nts_sources and chrony_plain_ntp_sources are both empty.
       Declare a LAN time server in chrony_plain_ntp_sources (a goatlite:
       lite.time_sources in goatlite.yaml), or NTS servers in chrony_nts_sources.
@@ -41,7 +41,7 @@
 - name: Stop when chrony selected no time source
   ansible.builtin.fail:
     msg: >-
-      GB-495: chrony on {{ inventory_hostname }} selected no time source after
+      GB-514: chrony on {{ inventory_hostname }} selected no time source after
       {{ (chrony_settle_retries | int) * (chrony_settle_delay | int) }}s.
       chrony_nts_sources = {{ chrony_nts_sources | default([]) | to_json }};
       chrony_plain_ntp_sources = {{ chrony_plain_ntp_sources | default([]) | to_json }}.

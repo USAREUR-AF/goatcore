@@ -239,7 +239,7 @@
   ansible.builtin.meta: flush_handlers
 
 # Wait until chrony selects a time source; none selected stops the run with
-# GB-495 naming what to declare (tasks/settle.yml).
+# GB-514 naming what to declare (tasks/settle.yml).
 - name: Wait for a selected time source
   ansible.builtin.include_tasks: settle.yml
 

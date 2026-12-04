@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Phase 5 stops with GB-495 when the box selects no time source.
+"""Phase 5 stops with GB-514 when the box selects no time source.
 
 ntp-hygiene waits for chrony to select a time source (tasks/settle.yml). A box
 that reaches none of its sources (a site with no route out reaches no public NTS
 server) used to fail with Ansible's own "retries exhausted" and nothing naming
-what to declare. It now stops with GB-495, naming chrony_nts_sources and
+what to declare. It now stops with GB-514, naming chrony_nts_sources and
 chrony_plain_ntp_sources and what each holds; with both empty it stops at once,
 without waiting.
 
@@ -72,17 +72,17 @@ class Settle(unittest.TestCase):
         self.assertEqual(r.returncode, 0, out)
         self.assertIn("chronyc", calls)
 
-    def test_no_selected_source_stops_with_gb_495_naming_both_keys(self):
+    def test_no_selected_source_stops_with_gb_514_naming_both_keys(self):
         r, out, _ = self.run_settle(NOT_SELECTED, plain=("192.0.2.1",))
         self.assertNotEqual(r.returncode, 0, out)
-        self.assertIn("GB-495: ", out)
+        self.assertIn("GB-514: ", out)
         for key in ("chrony_nts_sources", "chrony_plain_ntp_sources", "time.example.org", "192.0.2.1"):
             self.assertIn(key, out)
 
     def test_no_source_declared_stops_at_once_without_asking_chrony(self):
         r, out, calls = self.run_settle(SELECTED, nts=(), plain=())
         self.assertNotEqual(r.returncode, 0, out)
-        self.assertIn("GB-495: ", out)
+        self.assertIn("GB-514: ", out)
         self.assertIn("chrony_plain_ntp_sources", out)
         self.assertEqual(calls, "")
 
@@ -91,11 +91,11 @@ class Settle(unittest.TestCase):
         self.assertIn("include_tasks: settle.yml", main)
         self.assertNotIn("chrony_settle.stdout", main)
 
-    def test_gb_495_is_in_the_catalog(self):
+    def test_gb_514_is_in_the_catalog(self):
         import yaml
-        entry = yaml.safe_load((ROOT / "ops/errors/catalog.d/GB-495.yaml").read_text())
-        self.assertEqual(entry["code"], "GB-495")
-        self.assertIn("GB-495: ", entry["matches"])
+        entry = yaml.safe_load((ROOT / "ops/errors/catalog.d/GB-514.yaml").read_text())
+        self.assertEqual(entry["code"], "GB-514")
+        self.assertIn("GB-514: ", entry["matches"])
         self.assertIn("chrony_plain_ntp_sources", " ".join(entry["fixes"]))
 
 

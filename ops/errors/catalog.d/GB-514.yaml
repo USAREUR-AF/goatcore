@@ -1,4 +1,4 @@
-code: GB-495
+code: GB-514
 tool: goatbuilder
 title: the box selected no time source, or has none declared
 what: "ntp-hygiene (standup phase 5) waits for chrony to select a time source and stops when none is selected after the wait (chrony_settle_retries x chrony_settle_delay, 60 s by default), or at once when chrony_nts_sources and chrony_plain_ntp_sources are both empty. The message names both keys and what each holds."
@@ -13,4 +13,4 @@ fixes:
 read: docs/design/universal-ntp-hygiene.md
 exit: 2
 matches:
-  - "GB-495: "
+  - "GB-514: "
