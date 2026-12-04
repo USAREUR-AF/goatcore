@@ -22,3 +22,4 @@ console-c3-offboard-runs-at-both-sites	inventory C11 not built: no console_local
 console-x12-merge-refused-while-cut-off	inventory rule X12 not built: no refusal of an org merge while an orgs subscription is not replicating
 console-c3-operator-key-revoke-both-sides	inventory class 3 not built for the console: no goat_revocations ledger kind console.operator_key
 console-c5-operator-key-dir-converges	inventory C29 not built: no site reconciles its operator-key directory from the replicated rows; only the approving site writes the key file
+portal-c2-carriage-generation-owner-only	design §5.3 class 2 for carriage_pods not built (inventory P47, P48): any site re-registers a pod and numbers its generation, so two sites cut off each number the same generation for different content
