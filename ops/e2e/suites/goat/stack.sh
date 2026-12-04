@@ -116,8 +116,8 @@ JSON
 portal_schema() {
   { printf '%s\n' "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'e2e_portal_owner') THEN CREATE ROLE e2e_portal_owner NOLOGIN; END IF; END \$\$;"
     "$ST/bin/portal" install-sql --owner e2e_portal_owner --login postgres; } > "$ST/portal-install.sql" || return 1
-  { psql "$GOAT_STACK_PG/e2e_portal" -qX -v ON_ERROR_STOP=1 -f "$ST/portal-install.sql" >/dev/null 2>&1 \
-    || docker exec -i goat-e2e-pg psql -U postgres -d e2e_portal -qX -v ON_ERROR_STOP=1 -f - < "$ST/portal-install.sql" >/dev/null; } \
+  { PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' psql "$GOAT_STACK_PG/e2e_portal" -qX -v ON_ERROR_STOP=1 -f "$ST/portal-install.sql" >/dev/null 2>&1 \
+    || docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' goat-e2e-pg psql -U postgres -d e2e_portal -qX -v ON_ERROR_STOP=1 -f - < "$ST/portal-install.sql" >/dev/null; } \
     || { say "the portal registry's schema did not install"; return 1; }
   say "portal registry at schema version $("$ST/bin/portal" install-sql --schema-version)"
 }
