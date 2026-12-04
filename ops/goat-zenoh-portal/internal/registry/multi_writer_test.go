@@ -375,3 +375,57 @@ func TestSiteNameIsLocalState(t *testing.T) {
 		t.Error("Tables is not every local and replicated table")
 	}
 }
+
+// An org's offboarding is a revocation (design §3.1 class 3, kind portal.vendor,
+// inventory row P8): the delete appends its ledger row, the ledger row arriving
+// from another site removes the org there, and neither writes a second row.
+func TestVendorOffboardIsALedgerRow(t *testing.T) {
+	r := open(t)
+	ctx := t.Context()
+	rows := func(prefix string) int {
+		t.Helper()
+		var n int
+		if err := r.DB().GetContext(ctx, &n,
+			`SELECT count(*) FROM goat_revocations WHERE kind = 'portal.vendor' AND subject_id = $1 AND action = 'revoke'`, prefix); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, p := range []string{"civet", "dingo"} {
+		if err := r.CreateVendor(ctx, &registry.Vendor{Prefix: p, DisplayName: p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.DeleteVendor(ctx, "civet"); err != nil {
+		t.Fatal(err)
+	}
+	if n := rows("civet"); n != 1 {
+		t.Fatalf("ledger rows for an offboarded org = %d, want 1", n)
+	}
+	// Another site's offboarding of dingo, as its ledger row arrives here.
+	if _, err := r.DB().ExecContext(ctx, `SELECT goat_revoke('portal.vendor', 'dingo', 'site_b')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.GetVendor(ctx, "dingo"); !errors.Is(err, registry.ErrNotFound) {
+		t.Fatalf("org after another site's offboarding arrived: %v, want ErrNotFound", err)
+	}
+	if n := rows("dingo"); n != 1 {
+		t.Fatalf("ledger rows after the arrival = %d, want 1 (removing the org here records nothing more)", n)
+	}
+	// A prefix back in the pool can name a new org; its offboarding is recorded too.
+	if err := r.CreateVendor(ctx, &registry.Vendor{Prefix: "civet", DisplayName: "again"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DeleteVendor(ctx, "civet"); err != nil {
+		t.Fatal(err)
+	}
+	if n := rows("civet"); n != 2 {
+		t.Fatalf("ledger rows after a second offboarding of one prefix = %d, want 2", n)
+	}
+	// The kind check names every portal kind (the network-admin removal's too).
+	for _, k := range []string{"portal.api_key", "portal.grant", "portal.network_admin", "portal.vendor"} {
+		if _, err := r.DB().ExecContext(ctx, `INSERT INTO goat_revocations (kind, subject_id, action) VALUES ($1, 'kind-check', 'revoke')`, k); err != nil {
+			t.Errorf("kind %s refused: %v", k, err)
+		}
+	}
+}
