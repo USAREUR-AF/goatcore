@@ -50,6 +50,8 @@
 #   HARNESS_PORT_PG_B (55433), HARNESS_PORT_KRATOS_A (54434),
 #   HARNESS_PORT_KRATOS_B (54534), HARNESS_PORT_HYDRA (54445),
 #   HARNESS_PORT_CONSOLE_A (58080), HARNESS_PORT_CONSOLE_B (58081).
+#   A scenario argument with a slash is a file run as a scenario but outside
+#   inventory §10's coverage: the harness's own self-tests, selftest/*.sh.
 #   HARNESS_SHARD=i/n, with no scenario named, runs every n-th scenario file
 #   starting at the i-th (0-based, in sorted order), so n runs with i = 0..n-1
 #   run each scenario exactly once between them. HARNESS_LIST=1 prints the
@@ -67,7 +69,13 @@ cd "$HERE"
 # run's share of all of them (HARNESS_SHARD).
 select_scenarios() {
   local all=(scenarios/*.sh) i n k
-  if [[ $# -gt 0 ]]; then for k in "$@"; do echo "scenarios/$k.sh"; done; return; fi
+  if [[ $# -gt 0 ]]; then
+    for k in "$@"; do
+      # A name with a slash is a file (a harness self-test, selftest/*.sh), not an inventory scenario.
+      if [[ "$k" == */* ]]; then echo "$k"; else echo "scenarios/$k.sh"; fi
+    done
+    return
+  fi
   if [[ -z "${HARNESS_SHARD:-}" ]]; then printf '%s\n' "${all[@]}"; return; fi
   [[ "$HARNESS_SHARD" =~ ^([0-9]+)/([1-9][0-9]*)$ ]] || { echo "HARNESS_SHARD is i/n with 0 <= i < n, not '$HARNESS_SHARD'" >&2; return 2; }
   i="${BASH_REMATCH[1]}"; n="${BASH_REMATCH[2]}"
@@ -633,4 +641,15 @@ if [[ "${SOAK_SECONDS:-0}" -gt 0 ]]; then
   echo "== soak: ok"
 fi
 
-"${PY[@]}" coverage "$RESULTS"
+rc=0
+"${PY[@]}" coverage "$RESULTS" || rc=$?
+# A self-test is outside inventory §10, so the coverage gate does not read its
+# result: each one run is reported here, and one that failed fails the run.
+for f in "${files[@]}"; do
+  [[ "$f" == scenarios/* ]] && continue
+  n="$(basename "$f" .sh)"
+  st="$(awk -F'\t' -v n="$n" '$1 == n { print $2 }' "$RESULTS" | sort -u | paste -sd, -)"
+  echo "== self-test $n: ${st:-NOT RUN}"
+  [[ "$st" == PASS ]] || rc=1
+done
+exit "$rc"
