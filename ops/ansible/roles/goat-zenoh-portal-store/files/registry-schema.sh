@@ -359,7 +359,9 @@ case $mode in
     [ "$o" = "$owner" ] || echo "$db now belongs to $owner"
     # Afterwards: the owner role owns every object in public and the database,
     # cannot log in and has no member and no membership; the login can create
-    # nothing in the database or the schema.
+    # nothing in the database or the schema; and every function in public ends
+    # its search_path in pg_temp, so it reads the registry's own tables whatever
+    # temporary table a session has (schema version 14).
     bad=$(q "$db" "SELECT x FROM (
         SELECT 'relation public.' || relname AS x FROM pg_catalog.pg_class
          WHERE relnamespace = 'public'::regnamespace AND pg_catalog.pg_get_userbyid(relowner) <> '$owner'
@@ -377,6 +379,10 @@ case $mode in
          WHERE pg_catalog.has_database_privilege('$login', '$db', 'CREATE')
         UNION ALL SELECT 'function public.' || proname || ' runs with its owner''s rights' FROM pg_catalog.pg_proc
          WHERE pronamespace = 'public'::regnamespace AND prosecdef
+        UNION ALL SELECT 'function public.' || proname || ' does not end its search_path in pg_temp' FROM pg_catalog.pg_proc p
+         WHERE pronamespace = 'public'::regnamespace AND prokind IN ('f', 'p')
+           AND NOT EXISTS (SELECT 1 FROM pg_catalog.unnest(coalesce(p.proconfig, '{}'::text[])) c
+                            WHERE c ~ '^search_path=.*pg_temp\$')
         UNION ALL SELECT 'the login may create in the public schema'
          WHERE pg_catalog.has_schema_privilege('$login', 'public', 'CREATE')) f ORDER BY 1")
     [ -z "$bad" ] || refuse "GB-538: after the install, in $db: $(echo "$bad" | tr '\n' ';')"

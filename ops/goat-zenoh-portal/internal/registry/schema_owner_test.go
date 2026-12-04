@@ -36,6 +36,10 @@ func TestThePortalLoginRunsTheRegistry(t *testing.T) {
 	if _, err := r.AllocateSlot(t.Context(), "person-a"); err != nil {
 		t.Fatalf("the portal login claiming a slot: %v", err)
 	}
+	// The start fills make a temporary table at a portal with no site.
+	if _, err := r.RunStartFills(t.Context()); err != nil {
+		t.Fatalf("the portal login running the start fills: %v", err)
+	}
 }
 
 func TestThePortalLoginCannotChangeTheSchema(t *testing.T) {

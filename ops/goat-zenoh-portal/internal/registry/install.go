@@ -15,8 +15,9 @@ import (
 // SET ROLE, which the bootstrap role may do without being a member. login, the
 // portal's own database login, is then granted what the running portal uses
 // and nothing more: CONNECT and TEMPORARY on the database (a temporary table
-// lives in its own session, and no registry function runs with its owner's
-// rights), USAGE on the public schema,
+// lives in its own session, and every registry function ends its search_path
+// in pg_temp, so none reads one in place of a registry table), USAGE on the
+// public schema,
 // SELECT, INSERT, UPDATE and DELETE on every table but schema_migrations
 // (SELECT only), USAGE on every sequence, and EXECUTE on every function that
 // is not a trigger function. The running portal applies no migration

@@ -503,6 +503,13 @@ while any site is below version 12 (`spock_mesh_schema_floor`).
     the registry's schema and then `pg_temp`, fixed when the migration runs. The triggers
     fire on this site's own writes and not inside Spock's apply, so the owner's change
     reaches every site.
+- **Version 14, every registry function reads the registry's own tables.** Each function
+  in the registry's schema whose `search_path` did not already end in `pg_temp` gets
+  `pg_catalog`, the registry's schema, then `pg_temp`, as versions 12 and 13 give their
+  own. The portal's login may make temporary tables (the start fills and the enrolment
+  marker need them); with this, a temporary table of a registry table's name changes
+  nothing a registry function reads. The installer refuses a registry with a function
+  whose `search_path` does not end in `pg_temp` (`files/registry-schema.sh`, GB-538).
 
 ### 5.3 Who applies the registry's migrations
 
@@ -513,7 +520,9 @@ Built ([ADR 1288](../adr/1288-the-installer-not-the-portal-moves-the-portal-regi
   that cannot log in and has no members. `portal_db_user`, the portal's login, holds
   `CONNECT` and `TEMPORARY`, `USAGE` on `public`, row access to the tables (`SELECT` only on
   `schema_migrations`), the sequences and the functions that are not trigger functions,
-  and no `CREATE` anywhere; no registry function runs with its owner's rights.
+  and no `CREATE` anywhere. Every registry function ends its `search_path` in `pg_temp`
+  (version 14), so it reads the registry's own tables whatever temporary table a session
+  has, and none runs with its owner's rights; the install's check refuses either.
 - **The installer applies them.** `goat-zenoh-portal install-sql --owner <role> --login
   <login>` prints the build's install script (no database, no secret). The
   `goat-zenoh-portal-store` role runs it on every Postgres deploy (`tasks/schema.yml`)
