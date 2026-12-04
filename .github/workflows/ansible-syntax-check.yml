@@ -254,8 +254,6 @@ jobs:
         if: steps.img.outputs.pulled != 'true'
 
       - name: Build the postgres-spock image (native arch only)
-        id: build
-        continue-on-error: true
         if: steps.img.outputs.pulled != 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -264,13 +262,6 @@ jobs:
           tags: postgres-spock:psql-search-path
           cache-from: type=gha,scope=postgres-spock
           cache-to: type=gha,mode=max,scope=postgres-spock,ignore-error=true
-      # The build did not finish (an outside package source down): when only
-      # conf/ or init/ changed, the published image with this change's conf/ and
-      # init/ (ci-image.sh overlay, its image id in the log); a change to the
-      # Dockerfile or build/ fails here, by name.
-      - name: The published image with this change's conf/ and init/, when the build did not finish
-        if: steps.img.outputs.pulled != 'true' && steps.build.outcome == 'failure'
-        run: ops/postgres/spock/ci-image.sh overlay postgres-spock:psql-search-path
 
       - name: In a login-owned database, the names those commands use resolve only from pg_catalog
         env:
