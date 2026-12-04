@@ -179,7 +179,9 @@ fn close_phase(r: &mut Run) {
         let cmds = &r.commands[r.phase_from..];
         p.ended = Some(now());
         p.commands = cmds.len();
-        p.exit = if cmds.is_empty()
+        p.exit = if matches!(ended, Some(("ok", _))) {
+            Some(0)
+        } else if cmds.is_empty()
             || cmds
                 .iter()
                 .any(|c| c.exit.is_none() && c.log_note.as_deref() == Some("did not start"))
@@ -199,7 +201,8 @@ fn close_phase(r: &mut Run) {
         // (`background_done`), not when the next step opens.
         if let (Some((node, t0)), true) = (open, crate::progress::json()) {
             if let Some((result, why)) = ended {
-                step_finish(Finish { step: &p.id, node: node.as_deref(), name: &p.name, t0, exit: None, commands: 0, result: Some(result), log: None, why: Some(vec![why]), codes: None, fix: None });
+                let why = (result != "ok").then(|| vec![why]);
+                step_finish(Finish { step: &p.id, node: node.as_deref(), name: &p.name, t0, exit: p.exit, commands: 0, result: Some(result), log: None, why, codes: None, fix: None });
             } else if background {
                 pending = Some(Pending { step: p.id.clone(), node, name: p.name.clone(), t0, log: last_log });
             } else {
@@ -520,14 +523,20 @@ pub fn stopped(id: &str, name: &str, why: &str) {
 }
 
 /// The open step did its work in this process, started no command, and it
-/// holds: `what` says what it did.
+/// holds: `what` says what it did. It prints its heading and `ok: <what>`;
+/// under --progress json it ends with a `step-finish` whose result is `ok`
+/// and exit 0, and the record keeps exit 0.
 pub fn done(what: &str) {
-    let _ = what;
+    end_without_command("ok", what);
 }
 
-/// The open step ends as `result` with `why`, having started no command.
+/// The open step ends as `result` with `why`, having started no command. An
+/// `ok` step's `why` is what it did: it is printed, and kept out of the record's
+/// verdict and the event's `why`, which say why a step did not run or failed.
 fn end_without_command(result: &'static str, why: &str) {
-    verdict(why);
+    if result != "ok" {
+        verdict(why);
+    }
     let mut guard = lock_run();
     let Some(r) = guard.as_mut() else { return };
     if r.phase.is_none() {
