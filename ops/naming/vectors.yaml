@@ -1,0 +1,100 @@
+# ops/naming/vectors.yaml: the cases both implementations of ops/naming/site-names.yaml
+# must reproduce (ADR 1293). Each `site` is a site's variables as its group_vars
+# declare them; `names` is the expected result of goat_site_names; `nodes` the
+# Spock node per database. `subscriptions` pairs two sites in one database.
+# `refused` lists variables the derivation must refuse, with a word of the reason.
+schema: site-name-vectors/v1
+
+sites:
+  north:
+    vars: {goatnet: zagros, site_place: north, goatnet_rung: lab, goatnet_hub_place: north}
+    names:
+      mode: derived
+      site_id: zagros-north
+      ansible_group: zagros_north_hosts
+      env_prefix: ZAGROS_NORTH_
+      netbird_prefix: ZAGROS-NORTH
+      mesh_dns_group: zagros-north-mesh-dns
+      handset_dns_group: zagros-north-handset-dns
+      spock_node: north
+      goatnet_site: north
+      hub_site: north
+      machine_site: north
+      standby_app_name_a: north_a
+      standby_app_name_b: north_b
+    nodes: {netbird: north, kratos: north, hydra: north, portal_registry: north}
+
+  south-pair:
+    # A pair changes no site-level name.
+    vars: {goatnet: zagros-dev, site_place: south, goatnet_rung: dev, intra_site_pair: true, goatnet_hub_place: north}
+    names:
+      mode: derived
+      site_id: zagros-dev-south
+      ansible_group: zagros_dev_south_hosts
+      env_prefix: ZAGROS_DEV_SOUTH_
+      netbird_prefix: ZAGROS-DEV-SOUTH
+      spock_node: south
+      goatnet_site: south
+      hub_site: north
+      machine_site: south
+    nodes: {netbird: south, kratos: south, hydra: south}
+
+  legacy-single:
+    vars: {site_id: zagros-dev, goatnet_hub_site: zagros_dev, goatnet_site: zagros_dev}
+    names:
+      mode: legacy
+      site_id: zagros-dev
+      ansible_group: zagros_dev_hosts
+      env_prefix: ZAGROS_DEV_
+      netbird_prefix: ZAGROS-DEV
+      mesh_dns_group: zagros-dev-mesh-dns
+      spock_node: zagros_dev
+      goatnet_site: zagros_dev
+      hub_site: zagros_dev
+      machine_site: zagros-dev
+    nodes: {netbird: zagros_dev, portal_registry: zagros_dev, kratos: zagros_dev_kratos, hydra: zagros_dev_hydra}
+
+  legacy-pair:
+    vars: {site_id: zagros-dev-b, intra_site_pair: true, site_name_code: east, goatnet_hub_site: zagros_dev}
+    names:
+      mode: legacy
+      site_id: zagros-dev-b
+      spock_node: zagros_dev_b_a
+      goatnet_site: ''
+      hub_site: zagros_dev
+      machine_site: east
+    nodes: {netbird: zagros_dev_b_a, kratos: zagros_dev_b_a_kratos, hydra: zagros_dev_b_a_hydra}
+
+  legacy-pair-string:
+    # A YAML string that reads as true is true, as Ansible's `| bool` reads it.
+    vars: {site_id: zagros-dev-c, intra_site_pair: 'yes'}
+    names: {mode: legacy, spock_node: zagros_dev_c_a}
+
+  legacy-pair-false:
+    vars: {site_id: zagros-dev-c, intra_site_pair: 'False'}
+    names: {mode: legacy, spock_node: zagros_dev_c}
+
+subscriptions:
+  - {provider: south-pair, subscriber: north, db: netbird, name: sub_south_to_north}
+  - {provider: south-pair, subscriber: north, db: kratos, name: sub_south_to_north}
+  - {provider: legacy-pair, subscriber: legacy-single, db: netbird, name: sub_zagros_dev_b_a_to_zagros_dev}
+  - {provider: legacy-pair, subscriber: legacy-single, db: kratos, name: ory_sub_zagros_dev_b_a_kratos_to_zagros_dev_kratos}
+  - {provider: legacy-single, subscriber: legacy-pair, db: hydra, name: ory_sub_zagros_dev_hydra_to_zagros_dev_b_a_hydra}
+  # One end derived, one legacy: each end keeps its own node name, the legacy form of the subscription.
+  - {provider: north, subscriber: legacy-single, db: netbird, name: sub_north_to_zagros_dev}
+  - {provider: north, subscriber: legacy-single, db: kratos, name: ory_sub_north_to_zagros_dev_kratos}
+
+refused:
+  - {vars: {goatnet: zagros, site_place: North}, because: site_place}
+  - {vars: {goatnet: zagros, site_place: north_1}, because: site_place}
+  - {vars: {goatnet: zagros, site_place: n}, because: site_place}
+  - {vars: {goatnet: zagros, site_place: thirteenchars}, because: site_place}
+  - {vars: {goatnet: zagros_dev, site_place: north}, because: goatnet}
+  - {vars: {goatnet: zagros-, site_place: north}, because: goatnet}
+  - {vars: {goatnet: abcdefghijklmnopq, site_place: north}, because: goatnet}
+  - {vars: {site_place: north}, because: goatnet}
+  - {vars: {goatnet: zagros, site_place: north, site_id: zagros-east}, because: site_id}
+  - {vars: {goatnet: zagros, site_place: north, goatnet_site: north_a}, because: goatnet_site}
+  - {vars: {goatnet: zagros, site_place: north, goatnet_hub_site: north_a}, because: goatnet_hub_site}
+  - {vars: {goatnet: zagros, site_place: north, goatnet_hub_place: North}, because: goatnet_hub_place}
+  - {vars: {}, because: site_id}

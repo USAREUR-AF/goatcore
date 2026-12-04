@@ -1474,24 +1474,10 @@ fn read_only_dashboard(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     Ok(())
 }
 
-/// The inventory group of the goatnet's hub: the site group
-/// (`<site_id>_hosts`) whose site's Spock node name, derived as
-/// spock-mesh-peering derives it (`site_id` with `-` as `_`, and `_a` for an
-/// `intra_site_pair` site), is `hub`. None when no group is.
+/// The inventory group of the goatnet's hub: the site group whose Spock node
+/// name (ADR 1293, `names::hub_group`) is `hub`. None when no group is.
 fn hub_group(repo: &Path, hub: &str) -> Option<String> {
-    let mut found: Vec<String> = std::fs::read_dir(repo.join("ops/ansible/group_vars"))
-        .ok()?
-        .flatten()
-        .filter_map(|e| {
-            let group = e.file_name().to_string_lossy().into_owned();
-            let vars = e.path().join("vars.yml");
-            let id = gv_first(&vars, "site_id").replace('-', "_");
-            let name = format!("{id}{}", if gv_matches(&vars, "intra_site_pair", "true") { "_a" } else { "" });
-            (!id.is_empty() && group == format!("{id}_hosts") && name == hub).then_some(group)
-        })
-        .collect();
-    found.sort();
-    (found.len() == 1).then(|| found.remove(0))
+    crate::names::hub_group(repo, hub)
 }
 
 /// What phase 13's built-in steps work with: the steps of a type file whose

@@ -1,0 +1,7 @@
+# Test threads get the stack the binary's main thread has (8 MiB). goatbuilder
+# parses its full command tree on main; a unit test that builds the same tree on
+# a default 2 MiB test thread overflows once the tree grows (seen when
+# `goatbuilder names` was added). Only threads spawned by the test harness and
+# by code that does not set its own size read this.
+[env]
+RUST_MIN_STACK = "8388608"

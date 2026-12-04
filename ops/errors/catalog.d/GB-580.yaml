@@ -1,0 +1,16 @@
+code: GB-580
+tool: goatbuilder
+title: a site's name cannot be derived from what its group_vars declare
+what: "Every name goat gives a site is derived from two facts, its `goatnet` and its `site_place` (ADR 1293), or, for a site not yet moved, from its `site_id` (legacy). The site's variables break the grammar, declare neither, or declare a name (site_id, goatnet_site, goatnet_hub_site) that disagrees with the one its goatnet and place give. The message names the variable. Nothing was written."
+causes:
+  - "site_place or goatnet holds an upper-case letter, a '_', or is too long or too short (place: 2 to 12 lower-case letters and digits, starting with a letter; goatnet: words of lower-case letters and digits joined by '-', at most 16)"
+  - "a site that declares site_place still declares an old site_id, goatnet_site or goatnet_hub_site"
+  - "a site declares neither site_place nor site_id"
+  - "neither a site group nor both --goatnet and --place were given to goatbuilder names"
+fixes:
+  - "correct or remove the variable the message names in the site's group_vars, then run goatbuilder names <site group> to see every name it derives"
+  - "the grammar and every form: ops/naming/site-names.yaml"
+read: docs/adr/1293-one-site-identity-every-name-derived.md
+exit: 1
+matches:
+  - "GB-580: "

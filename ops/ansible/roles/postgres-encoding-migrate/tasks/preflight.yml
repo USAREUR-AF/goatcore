@@ -452,7 +452,7 @@
           {%- set node = {} -%}
           {%- for h in prim -%}
             {%- set hv = hostvars[h] -%}
-            {%- set _ = node.update({h: (hv.site_id | replace('-', '_')) ~ ('_a' if (hv.intra_site_pair | default(false) | bool) else '')}) -%}
+            {%- set _ = node.update({h: hv | goat_spock_node('netbird')}) -%}
             {%- set ps = [] -%}
             {%- for q in prim if q != h and hostvars[q].site_id != hv.site_id -%}
               {%- if (hv.inter_site_spock_topology == 'full_mesh') or (hostvars[q].site_id in (hv.inter_site_spock_peers | default([]))) -%}
@@ -469,13 +469,13 @@
             {%- for q in prim if h in peers[q] and q not in from_nb -%}{%- set _ = from_nb.append(q) -%}{%- endfor -%}
             {%- for d in hv.spock_mesh_databases | default([{'name': hv.spock_mesh_database | default('netbird')}]) -%}
               {%- for q in from_nb -%}
-                {%- set _ = subs.append(d.name ~ ' sub_' ~ node[q] ~ '_to_' ~ node[h]) -%}
+                {%- set _ = subs.append(d.name ~ ' ' ~ (hostvars[q] | goat_spock_subscription(hv, d.name))) -%}
               {%- endfor -%}
             {%- endfor -%}
             {%- if hv.ory_spock_enabled | default(false) | bool -%}
               {%- for db in hv.ory_spock_databases | default(['kratos', 'hydra']) -%}
                 {%- for q in peers[h] -%}
-                  {%- set _ = subs.append(db ~ ' ory_sub_' ~ node[q] ~ '_' ~ db ~ '_to_' ~ node[h] ~ '_' ~ db) -%}
+                  {%- set _ = subs.append(db ~ ' ' ~ (hostvars[q] | goat_spock_subscription(hv, db))) -%}
                 {%- endfor -%}
               {%- endfor -%}
             {%- endif -%}

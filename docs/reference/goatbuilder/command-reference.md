@@ -57,6 +57,7 @@ Build and ship a goat environment: declare, converge, verify — under one deplo
 - [`goatbuilder endstate`](#goatbuilder-endstate) — Check that a goatnet is in its declared end state: every service its own declarations say it runs is deployed, running, healthy and doing its job, with its zero-trust edges wired, and nothing runs that it does not declare. Reads only; exit 3 while anything is off
 - [`goatbuilder survey`](#goatbuilder-survey) — How consistent the software is inside each goatnet and across the ladder's goatnets, read in one parallel pass. Reads only
 - [`goatbuilder labels`](#goatbuilder-labels) — Write the label sheet of a site's machines (ADR 1282), from the inventory. Reads the inventory only
+- [`goatbuilder names`](#goatbuilder-names) — Every name goat derives from a site (ADR 1293): its site id, Ansible group, secret and NetBird prefixes, DNS groups, Spock node per database, the hub and the machine-name site field, from the site group's group_vars or from --goatnet and --place. A site with no `site_place` shows today's names (legacy). Reads only; refuses a name that breaks the grammar (GB-580)
 - [`goatbuilder update`](#goatbuilder-update) — Replace this binary with the release its goatnet serves at `get.<site>.<zone>/goatbuilder/`: the download is checked against its `.sha256` and the signed `SHA256SUMS` before anything is touched, and the swap is atomic. Already current: one row, exit 0. `--check` reads only (exit 3 when behind). The surface: `GOATBUILDER_UPDATE_URL`, else `--site` from its group_vars, else the one the last update used
 - [`goatbuilder completion`](#goatbuilder-completion) — Print a shell completion script to stdout (`goatbuilder completion zsh >> ~/.zshrc`). For live candidates a static script cannot know — the sites, components and goatnets this checkout declares — wire a hook to `goatbuilder _complete` (see the generated script's header)
 - [`goatbuilder docs`](#goatbuilder-docs) — The command reference: `goatbuilder docs` points at it; `--markdown` emits the whole thing, walked from the live command tree so it can never drift from `--help`
@@ -1091,6 +1092,24 @@ A front, a top and a box label for each machine of an inventory group, with its 
 | `--group-vars <GROUP_VARS>` | The group_vars directory [default: the inventory's ../group_vars] |  |
 | `--paper <PAPER>` | The paper size of the sheet | `both` |
 | `--out <OUT>` | The directory the sheet is written to | `.` |
+
+## `goatbuilder names`
+
+Every name goat derives from a site (ADR 1293): its site id, Ansible group, secret and NetBird prefixes, DNS groups, Spock node per database, the hub and the machine-name site field, from the site group's group_vars or from --goatnet and --place. A site with no `site_place` shows today's names (legacy). Reads only; refuses a name that breaks the grammar (GB-580)
+
+**Arguments**
+
+| Argument | Description |
+|---|---|
+| `<GROUP>` | The site's inventory group (e.g. `zagros_north_hosts`), read from group_vars |
+
+**Options**
+
+| Flag | Description | Default |
+|---|---|---|
+| `--group-vars <GROUP_VARS>` | The group_vars directory [default: ops/ansible/group_vars of the checkout] |  |
+| `--goatnet <GOATNET>` | A new site's goatnet, with --place, in place of a group |  |
+| `--place <PLACE>` | A new site's place, with --goatnet |  |
 
 ## `goatbuilder update`
 
