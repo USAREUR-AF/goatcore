@@ -640,7 +640,7 @@ pub enum Cmd {
     /// a manifest of every item, for a stand-up that downloads nothing. With
     /// --ubuntu, a partial mirror of that release's archive holding the site's
     /// packages and their dependencies. Each file the roles download with a
-    /// declared digest and a URL, fetched into bin/<sha256> and checked.
+    /// declared digest, fetched into bin/<sha256> and checked.
     Bundle(BundleArgs),
     /// Hand a goatlite over to the full preset (gate row G1): goatlite.yaml grown
     /// into ops/goatbuilder/goatbuilder.yaml with the same values, the generated

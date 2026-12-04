@@ -4,7 +4,9 @@
 //! against that digest and stored as `bin/<sha256>`, once per digest. A declared
 //! download whose URL is learned only at run time, or that has no declared
 //! digest, is named in the manifest's `not_in_bundle`, so every declared
-//! download has a bundle path or a named reason. A fetch whose bytes do not
+//! download has a bundle path or a named reason. A download whose URL the role
+//! learns at run time is fetched from the addresses the lister renders for it
+//! (`bundle_urls`: the release mirror, then the release on GitHub), in order. A fetch whose bytes do not
 //! have the declared digest, or that fails, refuses the bundle and writes no
 //! manifest. The files are served by a local HTTP stand-in; the lister is a
 //! stand-in script with the real one's output shape.
@@ -74,7 +76,7 @@ fn checkout(rows: &serde_json::Value) -> tempfile::TempDir {
     std::fs::write(d.join("rows.json"), rows.to_string()).unwrap();
     std::fs::write(
         d.join("ops/scripts/bundle-binaries.py"),
-        "import sys, pathlib\nassert sys.argv[1:3] == ['--arch', 'amd64'], sys.argv\nprint((pathlib.Path(__file__).resolve().parents[2] / 'rows.json').read_text())\n",
+        "import sys, pathlib\nassert sys.argv[1:] == ['--arch', 'amd64', '--group', 'pasture_hosts'], sys.argv\nprint((pathlib.Path(__file__).resolve().parents[2] / 'rows.json').read_text())\n",
     )
     .unwrap();
     t
@@ -188,6 +190,7 @@ fn a_download_whose_bytes_do_not_have_the_declared_digest_refuses_the_bundle() {
     let t = checkout(&serde_json::json!([row("key one", Some(&declared), Some(format!("{base}/key")), "declared")]));
     let (rc, out) = bundle(&t, &[]);
     assert_ne!(rc, 0, "{out}");
+    assert!(out.contains("GB-542: "), "{out}");
     assert!(out.contains("key one") && out.contains(&declared) && out.contains(&sha(b"other bytes")), "names the task, the declared and the fetched digest: {out}");
     assert!(!t.path().join("out/manifest.json").exists());
     assert!(!t.path().join("out/bin").join(&declared).exists());
@@ -200,6 +203,7 @@ fn a_download_that_fails_refuses_the_bundle() {
     let t = checkout(&serde_json::json!([row("key one", Some(&declared), Some(format!("{base}/gone")), "declared")]));
     let (rc, out) = bundle(&t, &[]);
     assert_ne!(rc, 0, "{out}");
+    assert!(out.contains("GB-541: "), "{out}");
     assert!(out.contains("key one") && out.contains("/gone") && out.contains("404"), "{out}");
     assert!(!t.path().join("out/manifest.json").exists());
 }
@@ -213,6 +217,59 @@ fn a_dry_run_names_each_binary_and_fetches_nothing() {
     assert_eq!(rc, 0, "{out}");
     assert!(out.contains(&format!("bin/{declared}")) && out.contains(&format!("{base}/key")), "{out}");
     assert!(!t.path().join("out").exists());
+}
+
+/// A run-time URL is fetched from the first of its declared addresses that
+/// answers; with none declared, the download is named.
+#[test]
+fn a_run_time_url_is_fetched_from_the_first_declared_address_that_answers() {
+    let asset = b"a release asset".to_vec();
+    let s = sha(&asset);
+    let base = serve(vec![("/github/goat-linux-amd64", asset.clone())]);
+    let mut r = row("release asset", Some(&s), None, "declared");
+    r["bundle_urls"] = serde_json::json!([format!("{base}/mirror/goat-linux-amd64"), format!("{base}/github/goat-linux-amd64")]);
+    let unknown = "1".repeat(64);
+    let mut u = row("no address", Some(&unknown), None, "declared");
+    u["bundle_urls"] = serde_json::json!([]);
+    let t = checkout(&serde_json::json!([r, u]));
+    let (rc, out) = bundle(&t, &[]);
+    assert_eq!(rc, 0, "{out}");
+    assert_eq!(std::fs::read(t.path().join("out/bin").join(&s)).unwrap(), asset);
+    let m = manifest(&t);
+    let item = m["items"].as_array().unwrap().iter().find(|i| i["task"] == "release asset").expect("carried");
+    assert_eq!(item["source"], format!("bin/{s}"));
+    let named = m["not_in_bundle"].as_array().unwrap().iter().find(|i| i["task"] == "no address").expect("named");
+    assert_eq!(named["sha256"], unknown.as_str());
+}
+
+/// A refused build leaves no manifest.json in --out, not even one an earlier
+/// build wrote: a run must never take a half-built bundle for a finished one.
+#[test]
+fn a_refused_build_removes_an_earlier_manifest() {
+    let base = serve(vec![]);
+    let declared = sha(b"a signing key");
+    let t = checkout(&serde_json::json!([row("key one", Some(&declared), Some(format!("{base}/gone")), "declared")]));
+    std::fs::create_dir_all(t.path().join("out")).unwrap();
+    std::fs::write(t.path().join("out/manifest.json"), "{\"schema\": \"goatbuilder.site-bundle/v1\"}\n").unwrap();
+    let (rc, out) = bundle(&t, &[]);
+    assert_ne!(rc, 0, "{out}");
+    assert!(!t.path().join("out/manifest.json").exists(), "the earlier manifest is gone: {out}");
+}
+
+/// A download whose dest is a directory is named by its URL's last segment.
+#[test]
+fn a_download_into_a_directory_is_named_by_its_url() {
+    let key = b"a signing key".to_vec();
+    let ks = sha(&key);
+    let base = serve(vec![("/keys/archive.gpg", key)]);
+    let mut r = row("key one", Some(&ks), Some(format!("{base}/keys/archive.gpg")), "declared");
+    r["dest"] = serde_json::json!("/etc/apt/keyrings/");
+    let t = checkout(&serde_json::json!([r]));
+    let (rc, out) = bundle(&t, &[]);
+    assert_eq!(rc, 0, "{out}");
+    let m = manifest(&t);
+    let item = m["items"].as_array().unwrap().iter().find(|i| i["task"] == "key one").expect("carried");
+    assert_eq!(item["name"], "archive.gpg");
 }
 
 /// What the writer puts in bin/ is what an offline run's check (GB-548) reads.

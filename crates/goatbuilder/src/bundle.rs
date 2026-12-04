@@ -189,16 +189,22 @@ pub fn bundle(repo: &Path, o: &Options) -> Result<Report> {
         }
         None => checks.push(row("note", "no --ubuntu release named: the bundle holds no packages, and a stand-up fetches them".into())),
     }
-    let downloads = crate::bundle_coverage::binaries(repo, o.arch)?;
+    let downloads = crate::bundle_coverage::binaries(repo, o.site, o.arch)?;
     let plan = bin_plan(&downloads);
-    for (sha, url, _) in &plan.fetch {
-        checks.push(row("binary", format!("bin/{sha} <- {url}")));
+    for (sha, urls, _) in &plan.fetch {
+        checks.push(row("binary", format!("bin/{sha} <- {}", urls.join(" | "))));
     }
     for n in &plan.not_carried {
         checks.push(row("note", format!("not in the bundle: {} ({}): {}", n["task"].as_str().unwrap_or("?"), n["file"].as_str().unwrap_or("?"), n["why"].as_str().unwrap_or("?"))));
     }
     if o.dry_run {
         return Ok(Report::new("bundle", checks, EXIT_REFUSED));
+    }
+    // A manifest.json in --out says the bundle is finished. An earlier build's
+    // goes before anything is written, so a build that stops leaves none.
+    let stale = out.join("manifest.json");
+    if stale.exists() {
+        std::fs::remove_file(&stale).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", stale.display())))?;
     }
     if !on_path("crane") {
         checks.push(Check { name: "failed".into(), ok: false, detail: "GB-455: goatbuilder bundle copies each image by its digest with crane, and crane is not on PATH. Nothing was written.".into(), fix: Some("install crane (go-containerregistry), then run again".into()) });
@@ -289,8 +295,9 @@ pub fn bundle(repo: &Path, o: &Options) -> Result<Report> {
 
 /// What the bundle does with each declared download (ops/scripts/bundle-binaries.py).
 struct BinPlan {
-    /// Each digest to fetch once: (sha256, url, the first task that names it).
-    fetch: Vec<(String, String, String)>,
+    /// Each digest to fetch once: (sha256, the URLs to try in order, the first
+    /// task that names it).
+    fetch: Vec<(String, Vec<String>, String)>,
     /// A manifest item per declared download the bundle carries.
     carried: Vec<serde_json::Value>,
     /// A `not_in_bundle` entry per download the bundle cannot carry, with why.
@@ -309,16 +316,25 @@ fn bin_plan(rows: &[serde_json::Value]) -> BinPlan {
         }
         let task = r["task"].as_str().unwrap_or("?");
         let named = |why: String| json!({"kind": "binary", "file": r["file"], "task": r["task"], "item": r["item"], "sha256": r["sha256"], "dest": r["dest"], "why": why});
-        match (r["sha256"].as_str().filter(|s| !s.is_empty()), r["url"].as_str().filter(|u| !u.is_empty())) {
-            (Some(sha), Some(url)) => {
+        // The rendered URL, or, where the role learns it at run time, the
+        // addresses the role itself would use, in its order (bundle_urls).
+        let urls: Vec<String> = match r["url"].as_str().filter(|u| !u.is_empty()) {
+            Some(u) => vec![u.to_string()],
+            None => r["bundle_urls"].as_array().into_iter().flatten().filter_map(|u| u.as_str().map(String::from)).collect(),
+        };
+        match r["sha256"].as_str().filter(|s| !s.is_empty()) {
+            Some(sha) if !urls.is_empty() => {
                 if !p.fetch.iter().any(|(s, _, _)| s == sha) {
-                    p.fetch.push((sha.to_string(), url.to_string(), task.to_string()));
+                    p.fetch.push((sha.to_string(), urls.clone(), task.to_string()));
                 }
-                let name = r["dest"].as_str().and_then(|d| d.rsplit('/').next()).unwrap_or(task);
-                p.carried.push(json!({"kind": "binary", "name": name, "digest": format!("sha256:{sha}"), "source": format!("bin/{sha}"), "url": url, "file": r["file"], "task": r["task"], "item": r["item"], "dest": r["dest"]}));
+                // The file's name: the dest's last segment, or, for a dest that
+                // is a directory, the URL's.
+                let last = |p: &str| p.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+                let name = Some(last(r["dest"].as_str().unwrap_or(""))).filter(|n| !n.is_empty()).or_else(|| Some(last(&urls[0])).filter(|n| !n.is_empty())).unwrap_or_else(|| task.to_string());
+                p.carried.push(json!({"kind": "binary", "name": name, "digest": format!("sha256:{sha}"), "source": format!("bin/{sha}"), "url": urls[0], "file": r["file"], "task": r["task"], "item": r["item"], "dest": r["dest"]}));
             }
-            (Some(_), None) => p.not_carried.push(named("its URL is learned only at run time (a release API or a mirror probe), so the bundle cannot fetch it".into())),
-            (None, _) => p.not_carried.push(named(format!("it has no declared digest ({check}), so no bundle can carry it"))),
+            Some(_) => p.not_carried.push(named("the checkout declares no address the bundle can fetch it from: its URL is learned only at run time".into())),
+            None => p.not_carried.push(named(format!("it has no declared digest ({check}), so no bundle can carry it"))),
         }
     }
     p
@@ -326,62 +342,77 @@ fn bin_plan(rows: &[serde_json::Value]) -> BinPlan {
 
 /// Fetch each planned digest into `dir/<sha256>`: written to a `.part` file,
 /// checked, then renamed, so `bin/` holds only files with their digest. A file
-/// already there with its digest is kept. The first failure stops the bundle.
+/// already there with its digest is kept. Each address is tried in order until
+/// one answers; bytes with another digest, or no address answering, stop the
+/// bundle.
 fn fetch_binaries(dir: &Path, plan: &BinPlan) -> std::result::Result<(), String> {
-    use sha2::{Digest, Sha256};
     use std::time::Duration;
     if plan.fetch.is_empty() {
         return Ok(());
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("GB-254: {}: {e}", dir.display()))?;
     let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(30)).timeout_read(Duration::from_secs(120)).build();
-    for (sha, url, task) in &plan.fetch {
+    for (sha, urls, task) in &plan.fetch {
         let to = dir.join(sha);
         if to.is_file() && sha256_file(&to) == *sha {
             continue;
         }
         let part = dir.join(format!("{sha}.part"));
-        let mut last = String::new();
+        let mut tried = Vec::new();
         let mut got = None;
-        for attempt in 0..3u32 {
-            if attempt > 0 {
-                std::thread::sleep(Duration::from_secs(2u64 << attempt));
-            }
-            match agent.get(url).call() {
-                Ok(resp) => {
-                    let mut hasher = Sha256::default();
-                    let copied = std::fs::File::create(&part).and_then(|f| {
-                        let mut w = HashingWriter { inner: std::io::BufWriter::new(f), hasher: &mut hasher };
-                        std::io::copy(&mut resp.into_reader(), &mut w)?;
-                        std::io::Write::flush(&mut w.inner)
-                    });
-                    match copied {
-                        Ok(()) => {
-                            got = Some(format!("{:x}", hasher.finalize()));
-                            break;
-                        }
-                        Err(e) => last = format!("the download was cut off: {e}"),
-                    }
-                }
-                Err(ureq::Error::Status(code, _)) if code != 429 && code < 500 => {
-                    last = format!("the server answered {code}");
+        for url in urls {
+            match fetch_one(&agent, url, &part) {
+                Ok(d) => {
+                    got = Some((url, d));
                     break;
                 }
-                Err(ureq::Error::Status(code, _)) => last = format!("the server answered {code}"),
-                Err(ureq::Error::Transport(t)) => last = t.to_string(),
+                Err(why) => tried.push(format!("{url}: {why}")),
             }
         }
-        let Some(fetched) = got else {
+        let Some((url, fetched)) = got else {
             let _ = std::fs::remove_file(&part);
-            return Err(format!("{task}: {url} could not be fetched: {last}. The manifest was not written."));
+            return Err(format!("GB-541: {task}: could not be fetched from any address the checkout declares ({}). The manifest was not written.", tried.join("; ")));
         };
         if fetched != *sha {
             let _ = std::fs::remove_file(&part);
-            return Err(format!("{task}: {url} has sha256 {fetched}, and the checkout declares {sha}: it is not the declared file, so it is not in the bundle. The manifest was not written."));
+            return Err(format!("GB-542: {task}: {url} has sha256 {fetched}, and the checkout declares {sha}: it is not the declared file, so it is not in the bundle. The manifest was not written."));
         }
         std::fs::rename(&part, &to).map_err(|e| format!("GB-254: {}: {e}", to.display()))?;
     }
     Ok(())
+}
+
+/// One address into `part`, returning the digest of what was written. A server
+/// fault, a rate limit or a cut-off body is tried again; an answer such as 404,
+/// or a name that does not resolve, is final for this address.
+fn fetch_one(agent: &ureq::Agent, url: &str, part: &Path) -> std::result::Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::time::Duration;
+    let mut last = String::new();
+    for attempt in 0..3u32 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_secs(2u64 << attempt));
+        }
+        match agent.get(url).call() {
+            Ok(resp) => {
+                let mut hasher = Sha256::default();
+                let copied = std::fs::File::create(part).and_then(|f| {
+                    let mut w = HashingWriter { inner: std::io::BufWriter::new(f), hasher: &mut hasher };
+                    std::io::copy(&mut resp.into_reader(), &mut w)?;
+                    std::io::Write::flush(&mut w.inner)
+                });
+                match copied {
+                    Ok(()) => return Ok(format!("{:x}", hasher.finalize())),
+                    Err(e) => last = format!("the download was cut off: {e}"),
+                }
+            }
+            Err(ureq::Error::Status(code, _)) if code != 429 && code < 500 => return Err(format!("the server answered {code}")),
+            Err(ureq::Error::Status(code, _)) => last = format!("the server answered {code}"),
+            Err(ureq::Error::Transport(t)) if t.kind() == ureq::ErrorKind::Dns => return Err(t.to_string()),
+            Err(ureq::Error::Transport(t)) => last = t.to_string(),
+        }
+    }
+    Err(last)
 }
 
 /// A writer that hashes what it writes.

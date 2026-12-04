@@ -45,7 +45,7 @@ fn lite_checkout(undigested: bool) -> tempfile::TempDir {
         r#"[{{"file": "roles/docker-engine/tasks/main.yml", "task": "Add Docker apt signing key", "check": "declared", "sha256": "{DECLARED}", "item": null, "url": null, "dest": "/etc/apt/keyrings/docker.asc", "kind": "key"}},
 {undigested_row} {{"file": "roles/rathole/tasks/main.yml", "task": "rathole | download", "check": "unselected", "sha256": null, "item": null, "url": null, "dest": "/usr/local/bin/rathole", "kind": "binary"}}]"#
     );
-    std::fs::write(d.join("ops/scripts/bundle-binaries.py"), format!("import sys\nassert sys.argv[1:3] == ['--arch', 'amd64'], sys.argv\nprint('''{rows}''')\n")).unwrap();
+    std::fs::write(d.join("ops/scripts/bundle-binaries.py"), format!("import sys\nassert sys.argv[1:] == ['--arch', 'amd64', '--group', 'pasture_hosts'], sys.argv\nprint('''{rows}''')\n")).unwrap();
     t
 }
 
