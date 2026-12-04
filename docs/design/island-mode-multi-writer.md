@@ -484,7 +484,8 @@ while any site is below version 13 (`spock_mesh_schema_floor`).
   - A slot's stored owner is the site whose stored range holds it, or, for a slot in no
     single range, the hub the installer records while every site names that hub. The site
     is this site's stored row; once a name is set it is not emptied, and the row is not
-    deleted or truncated. Version 13 takes the site from the installer.
+    deleted or truncated. Version 13 takes the site, and the writers' marker, from the
+    installer.
   - The grant half of `POST /api/machines/affiliation/repair` runs only at the hub
     (`portal_repair_grant_affiliation`, 409 `not_owner_site` elsewhere; the slot half is
     version 10's re-stamp).
@@ -499,7 +500,14 @@ while any site is below version 13 (`spock_mesh_schema_floor`).
   `goat_installer.site_name()`). Where the installer records a name, `portal_site()`
   returns it, so every owner, range and hub check reads it, and a write of another name to
   the portal's own site row changes none of them. A start whose `GOAT_SITE` is not that
-  name is refused. A database with no installer record reads its own row, as before.
+  name is refused. A database with no installer record reads its own row, as before. The
+  enrolment writers' marker is the installer's too: `goat_installer.enrolment_mark()` and
+  `enrolment_unmark()` run as `goat_installer_mark`, a role `installer/hub.sql` makes and
+  keeps without login, members or attributes, and write a row naming the session and its
+  transaction; only the portal's login calls them, or the reader
+  `goat_installer.enrolment_marked()`. Where the installer has made them, the enrolment
+  guard reads only that marker, and a temporary table counts for nothing. A database
+  without them keeps version 12's temporary table.
 
 ---
 

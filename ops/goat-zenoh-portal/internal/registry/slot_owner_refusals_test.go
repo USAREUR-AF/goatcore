@@ -555,7 +555,7 @@ func TestEnrolmentGuardReadsTheStoredOwner(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback() }()
-		if _, err := tx.ExecContext(ctx, `CREATE TEMPORARY TABLE portal_enrolment_write (held boolean) ON COMMIT DROP`); err != nil {
+		if _, err := tx.ExecContext(ctx, `SELECT goat_installer.enrolment_mark()`); err != nil {
 			t.Fatal(err)
 		}
 		_, err = tx.ExecContext(ctx, q, args...)

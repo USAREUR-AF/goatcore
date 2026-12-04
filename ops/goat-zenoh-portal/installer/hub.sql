@@ -79,7 +79,72 @@ $$;
 
 REVOKE ALL ON FUNCTION goat_installer.site_name() FROM PUBLIC;
 
--- Every object in the schema is the installer's; otherwise nothing above is kept.
+-- The mark the portal's enrolment writers hold for their one write (registry
+-- schema version 13): a row of this table naming the session and its
+-- transaction. Only mark() and unmark() write it, and they run as
+-- goat_installer_mark, a role this file makes and keeps without login,
+-- members or any attribute; only the role the installer names calls them, or
+-- the reader enrolment_marked(). A mark is for its own transaction only.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'goat_installer_mark') THEN
+    BEGIN
+      CREATE ROLE goat_installer_mark NOLOGIN;
+    EXCEPTION WHEN duplicate_object OR unique_violation THEN
+      NULL;  -- another database's install made it first
+    END;
+  END IF;
+END $$;
+ALTER ROLE goat_installer_mark NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT
+  NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 0 PASSWORD NULL;
+-- No role is its member, and it is a member of none.
+DO $$
+DECLARE m record;
+BEGIN
+  FOR m IN
+    SELECT pg_catalog.pg_get_userbyid(a.roleid) AS granted, pg_catalog.pg_get_userbyid(a.member) AS member,
+           pg_catalog.pg_get_userbyid(a.grantor) AS grantor
+      FROM pg_catalog.pg_auth_members a
+     WHERE a.roleid = 'goat_installer_mark'::pg_catalog.regrole OR a.member = 'goat_installer_mark'::pg_catalog.regrole
+  LOOP
+    EXECUTE pg_catalog.format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.granted, m.member, m.grantor);
+  END LOOP;
+END $$;
+GRANT USAGE ON SCHEMA goat_installer TO goat_installer_mark;
+
+CREATE TABLE IF NOT EXISTS goat_installer.enrolment_marks (
+  backend integer PRIMARY KEY,
+  xact    xid8    NOT NULL
+);
+REVOKE ALL ON goat_installer.enrolment_marks FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON goat_installer.enrolment_marks TO goat_installer_mark;
+
+CREATE OR REPLACE FUNCTION goat_installer.enrolment_mark() RETURNS void
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, goat_installer, pg_temp AS $$
+  INSERT INTO goat_installer.enrolment_marks (backend, xact) VALUES (pg_backend_pid(), pg_current_xact_id())
+  ON CONFLICT (backend) DO UPDATE SET xact = EXCLUDED.xact;
+$$;
+
+CREATE OR REPLACE FUNCTION goat_installer.enrolment_unmark() RETURNS void
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, goat_installer, pg_temp AS $$
+  DELETE FROM goat_installer.enrolment_marks WHERE backend = pg_backend_pid();
+$$;
+
+ALTER FUNCTION goat_installer.enrolment_mark() OWNER TO goat_installer_mark;
+ALTER FUNCTION goat_installer.enrolment_unmark() OWNER TO goat_installer_mark;
+
+-- Whether this session holds a mark taken in this transaction.
+CREATE OR REPLACE FUNCTION goat_installer.enrolment_marked() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, goat_installer, pg_temp AS $$
+  SELECT EXISTS (SELECT 1 FROM goat_installer.enrolment_marks
+                  WHERE backend = pg_backend_pid() AND xact = pg_current_xact_id_if_assigned());
+$$;
+
+REVOKE ALL ON FUNCTION goat_installer.enrolment_mark(), goat_installer.enrolment_unmark(),
+  goat_installer.enrolment_marked() FROM PUBLIC;
+
+-- Every object in the schema is the installer's, but for mark() and unmark(),
+-- which are goat_installer_mark's; otherwise nothing above is kept.
 DO $$
 DECLARE o record;
 BEGIN
@@ -93,7 +158,9 @@ BEGIN
     SELECT 'function goat_installer.' || p.proname, p.proowner
       FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'goat_installer'
   LOOP
-    IF o.owner <> (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user) THEN
+    IF o.owner <> (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user)
+       AND NOT (o.what IN ('function goat_installer.enrolment_mark', 'function goat_installer.enrolment_unmark')
+                AND o.owner = 'goat_installer_mark'::pg_catalog.regrole) THEN
       RAISE EXCEPTION USING ERRCODE = 'insufficient_privilege',
         MESSAGE = pg_catalog.format('%s is owned by %s, not by %s; the hub record is installed only into objects its installer made',
                          o.what, pg_catalog.pg_get_userbyid(o.owner), current_user),

@@ -16,7 +16,8 @@ import (
 // InstallHub does what the goat-zenoh-portal-store role does as the database
 // postgres role (tasks/hub-record.yml): installs installer/hub.sql into the
 // database at dsn, writes its one row, hub and epoch ("" for none; no row at
-// all when hub is ""), and lets login ("" for none) call the readers.
+// all when hub is ""), and lets login ("" for none) call the readers and
+// the enrolment writers' mark.
 func InstallHub(t testing.TB, dsn, hub, epoch, login string) {
 	t.Helper()
 	if err := ApplyHub(t, dsn, hub, epoch, login); err != nil {
@@ -62,7 +63,8 @@ func ApplyHub(t testing.TB, dsn, hub, epoch, login string) error {
 	if login != "" {
 		q := `"` + strings.ReplaceAll(login, `"`, `""`) + `"`
 		if _, err := conn.ExecContext(ctx, `GRANT USAGE ON SCHEMA goat_installer TO `+q+
-			`; GRANT EXECUTE ON FUNCTION goat_installer.hub_site(), goat_installer.hub_epoch() TO `+q); err != nil {
+			`; GRANT EXECUTE ON FUNCTION goat_installer.hub_site(), goat_installer.hub_epoch(), goat_installer.enrolment_mark(),`+
+			` goat_installer.enrolment_unmark(), goat_installer.enrolment_marked() TO `+q); err != nil {
 			return err
 		}
 	}

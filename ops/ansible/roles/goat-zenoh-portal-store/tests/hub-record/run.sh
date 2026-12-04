@@ -2,7 +2,8 @@
 # tasks/hub-record.yml against a real Postgres (a throwaway container): it
 # records the hub and epoch the play names, and this site's name, reports a change only when the
 # record changes, replaces it on a re-run, empties it when goatnet_hub_site is
-# unset (the site's name when goatnet_site is), lets only portal_db_user call the readers, leaves the login that owns
+# unset (the site's name when goatnet_site is), lets only portal_db_user call the readers and take the
+# enrolment writers' mark, which runs as a role that cannot log in, leaves the login that owns
 # the database unable to read or write the table, and fails where that login
 # made the schema first, resolves names only through pg_catalog, and fails
 # where the role it connects as is not the database's bootstrap role. Each
@@ -61,6 +62,14 @@ o="$(sql 'SELECT goat_installer.site_name()' other)"
 check "another login cannot call the site reader" "denied" "$([[ "$o" == *"permission denied"* ]] && echo denied || echo "$o")"
 w="$(sql "UPDATE goat_installer.site SET name = 'site_c'" portal)"
 check "the database owner's login cannot write the site record" "denied" "$([[ "$w" == *"permission denied"* ]] && echo denied || echo "$w")"
+m="$(sql 'SELECT goat_installer.enrolment_mark(); SELECT goat_installer.enrolment_marked();' portal | tail -1)"
+check "the portal's login takes the enrolment writers' mark" "t" "$m"
+o="$(sql 'SELECT goat_installer.enrolment_mark()' other)"
+check "another login cannot take the mark" "denied" "$([[ "$o" == *"permission denied"* ]] && echo denied || echo "$o")"
+w="$(sql 'INSERT INTO goat_installer.enrolment_marks VALUES (pg_backend_pid(), pg_current_xact_id())' portal)"
+check "the database owner's login cannot write a mark itself" "denied" "$([[ "$w" == *"permission denied"* ]] && echo denied || echo "$w")"
+l="$(sql 'SELECT 1' goat_installer_mark)"
+check "the mark's role cannot log in" "no login" "$([[ "$l" == *"not permitted to log in"* ]] && echo 'no login' || echo "$l")"
 play
 check "goatnet_hub_site unset empties it" "0" "$(sql 'SELECT count(*) FROM goat_installer.hub')"
 check "goatnet_site unset empties the site record" "0" "$(sql 'SELECT count(*) FROM goat_installer.site')"
