@@ -292,5 +292,97 @@ class CertificateReuse(unittest.TestCase):
         self.assertIn('our-ca.pem: expected a regular file', result.stdout + result.stderr)
 
 
+    # --- our CA set (ADR 1242): our-ca.pem follows the set the agreement names for us ---
+
+    def fp_of(self, cert):
+        return 'sha256:' + hashlib.sha256(
+            subprocess.check_output(['openssl', 'x509', '-in', str(cert), '-outform', 'DER'])).hexdigest()
+
+    def announce(self, next_fp):
+        """The agreement v2 naming our next CA, as phase 6 composes it after an announce."""
+        ag = json.loads(self.agreement.read_text())
+        ag['spec'] = 'federation-agreement/v2'
+        ag['parties'][0]['ca_fingerprint_next'] = next_fp
+        self.agreement.write_text(json.dumps(ag))
+
+    def next_ca(self):
+        cert, key = self.root / 'next-ca.pem', self.root / 'next-ca-key.pem'
+        self.make_ca(cert, key)
+        return cert, key
+
+    def key_material(self, *roots):
+        found = {}
+        for root in roots:
+            for p in Path(root).rglob('*'):
+                if p.is_file() and not p.is_symlink() and b'PRIVATE KEY' in p.read_bytes():
+                    found[str(p)] = p.read_bytes()
+        return found
+
+    def test_announced_next_ca_is_placed_beside_the_current_in_our_ca_with_no_key(self):
+        self.invoke()
+        nxt, nxt_key = self.next_ca()
+        self.announce(self.fp_of(nxt))
+        leaves_before = self.key_material(self.out)
+        env = dict(self.env, FED_NEXT_CA_CERT=str(nxt))
+        result = subprocess.run(self.args, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        placed = self.out / 'our-ca.pem'
+        self.assertEqual(placed.read_bytes(), self.ca.read_bytes() + nxt.read_bytes(), 'current first, then next')
+        self.assertEqual(placed.stat().st_mode & 0o777, 0o600)
+        self.assertIn('[reused]', result.stdout, 'the leaves are unchanged at announce')
+        # No CA key is read or written: the only key material under <out> is the
+        # leaf keys that were there before, and neither CA key appears anywhere.
+        after = self.key_material(self.out)
+        self.assertEqual(after, leaves_before)
+        for k in (self.key, nxt_key):
+            self.assertNotIn(k.read_bytes(), list(after.values()))
+        before = self.snapshot()
+        subprocess.run(self.args, env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(before, self.snapshot(), 'a re-run rewrites nothing')
+
+    def test_an_agreement_naming_our_next_ca_without_its_certificate_is_refused(self):
+        self.invoke()
+        nxt, _ = self.next_ca()
+        self.announce(self.fp_of(nxt))
+        before = (self.out / 'our-ca.pem').read_bytes()
+        result = subprocess.run(self.args, env=self.env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('FED_NEXT_CA_CERT', result.stdout + result.stderr)
+        self.assertEqual((self.out / 'our-ca.pem').read_bytes(), before)
+
+    def test_a_next_ca_certificate_the_agreement_does_not_name_is_refused(self):
+        self.invoke()
+        nxt, _ = self.next_ca()
+        other = self.root / 'other-ca.pem'
+        self.make_ca(other, self.root / 'other-ca-key.pem')
+        self.announce(self.fp_of(other))
+        env = dict(self.env, FED_NEXT_CA_CERT=str(nxt))
+        result = subprocess.run(self.args, env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('next CA', result.stdout + result.stderr)
+        self.assertEqual((self.out / 'our-ca.pem').read_bytes(), self.ca.read_bytes())
+
+    def test_a_next_ca_file_that_is_not_one_ca_certificate_is_refused(self):
+        self.invoke()
+        nxt, nxt_key = self.next_ca()
+        self.announce(self.fp_of(nxt))
+        two = self.root / 'two.pem'
+        two.write_bytes(nxt.read_bytes() + self.ca.read_bytes())
+        with_key = self.root / 'with-key.pem'
+        with_key.write_bytes(nxt.read_bytes() + nxt_key.read_bytes())
+        for bad in (two, with_key):
+            env = dict(self.env, FED_NEXT_CA_CERT=str(bad))
+            result = subprocess.run(self.args, env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0, f'{bad.name}: {result.stdout}')
+            self.assertEqual((self.out / 'our-ca.pem').read_bytes(), self.ca.read_bytes(), bad.name)
+
+    def test_without_a_next_ca_in_the_agreement_our_ca_is_the_current_alone(self):
+        self.invoke()
+        nxt, _ = self.next_ca()
+        env = dict(self.env, FED_NEXT_CA_CERT=str(nxt))
+        subprocess.run(self.args, env=env, capture_output=True, text=True, check=True)
+        self.assertEqual((self.out / 'our-ca.pem').read_bytes(), self.ca.read_bytes())
+
+
 if __name__ == '__main__':
     unittest.main()
