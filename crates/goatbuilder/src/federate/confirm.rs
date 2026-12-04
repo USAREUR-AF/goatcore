@@ -490,6 +490,16 @@ pub fn exchange(
                     "run phase 5 again with the values read aloud; the directory step holds the set their package names",
                 );
             }
+            // The directory step held the package's set because this run's
+            // flags named it; at a terminal it was given the set last
+            // confirmed, so a typed yes alone does not place a changed set.
+            if s.values.partner_ca_fingerprint.is_empty() {
+                return fail(
+                    "GB-319",
+                    format!("their package names another CA set ({}) than {} holds ({}); it is placed only with this run's --partner-ca-fingerprint for each CA, and nothing was moved", their_set.join(", "), paths.their_ca.display(), pem_fingerprints(&pem).join(", ")),
+                    "read their CA fingerprints aloud with them, current and next, then: goatbuilder federate <partner> --from 5 --partner-key <key> --partner-ca-fingerprint <fp> --partner-ca-fingerprint <next fp>",
+                );
+            }
             let record = match replacement_record(paths) {
                 Ok(r) => r,
                 Err(e) => return fail("GB-319", format!("{e}; {} was left as it is, and nothing was moved", paths.their_ca.display()), "set FED_CA_ROTATION_RECORD outside the working folder (goatbuilder federate derives it beside the CA state), then run phase 5 again"),
