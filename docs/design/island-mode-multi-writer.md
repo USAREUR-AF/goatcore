@@ -649,6 +649,17 @@ twice.
   is owned by the site that admitted it and only that site's runner claims it. Without
   the owner-filtered claim it failed, with both runners claiming and minting the one
   proposal, leaving two setup keys and two identities.
+- Status of NetBird clients in the harness (`netbird-client.sh`, gate row I2). Built: a
+  scenario that calls its functions gets NetBird management at the pinned image
+  (`netbird-mgmt` in `ops/pins/fleet-pins.yaml`) on a site's own database, started with
+  migrations skipped as a deployed site starts it, and peers that enrol there with a setup
+  key. A peer is NetBird's own management client at the commit `ops/netbird/Dockerfile`
+  builds management from (`netbird-client/main.go`): it registers, holds the Sync stream
+  and keeps the network map as the client's engine does, ignoring one whose serial is
+  below the serial it holds. A scenario reads each peer's held serial and remote peer
+  count (`nbc_serial`, `nbc_peers`); no TUN device or privilege is needed. Other
+  scenarios start none of it. `selftest/netbird-client.sh` checks it: a peer enrolled at A
+  accepts the map A's management pushes when a second peer enrols there across the cut.
 - One scenario per class per store, plus the cross-store cases: the same email onboarded
   at both sites; a revoke at A while B reissues the key; a slot claimed at both sites;
   the same org slug registered at both sites.
