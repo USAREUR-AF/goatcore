@@ -35,8 +35,10 @@ A session that must read an extension's own view (spock.tables, which the
 restrict option refuses) may leave restrict_nonsystem_relation_kind out only where
 `view_listings` in the database list names its file with the exact SQL of that
 listing and a reason, and only when the command's one -c argument is that SQL,
-character for character. Where an option is given more than once in a command, the
-last setting is the one the session gets, and the one checked.
+character for character, and it gives psql no file input (-f, --file). An option
+name is read as the server reads it, in any case and with '-' for '_'
+(Search-Path= is search_path=). Where an option is given more than once in a
+command, the last setting is the one the session gets, and the one checked.
 
 It also refuses, whatever the option:
   - a psql run as postgres that reads a pg_restore or pg_dump stream: a restore
@@ -82,38 +84,53 @@ ENV_FILE_LINE = re.compile(r"(?:^|\\n|[\s\"'])PGOPTIONS=(-c " + re.escape(OPTION
 # Views an extension installs; a non-system view, so the restrict option refuses them.
 EXTENSION_VIEWS = re.compile(r"\bspock\.(?:tables|lag_tracker|channel_summary_stats|channel_table_stats)\b")
 # One option setting in a PGOPTIONS value: -c name=value, -cname=value or --name=value.
-OPTION_SETTING = re.compile(r"(?:-c\s*|--)([A-Za-z_][\w.]*)=(\S+)")
+OPTION_SETTING = re.compile(r"(?:-c\s*|--)([A-Za-z_][\w.-]*)=(\S+)")
+
+
+def option_name(key: str) -> str:
+    """An option name as the server reads it: case folded, '-' as '_'."""
+    return key.lower().replace("-", "_")
 
 
 def missing_options(values) -> list[str] | None:
     """The options a PGOPTIONS value lacks, for the best of `values`; None when none
     of them carries the search_path option at all."""
     best = None
+    path_key, path_val = OPTION_VALUE.split("=", 1)
     for v in values:
-        if OPTION_VALUE not in v:
+        settings = [(option_name(k), val.rstrip("'\"")) for k, val in OPTION_SETTING.findall(v)]
+        if (path_key, path_val) not in settings:
             continue
         # a later setting of the same option wins (-c role=none -c role=x runs as x)
         last: dict[str, str] = {}
-        for key, val in OPTION_SETTING.findall(v):
-            last[key] = val.rstrip("'\"")
+        for key, val in settings:
+            last[key] = val
         m = [o for o in OPTION_PARTS if last.get(o.split("=", 1)[0]) != o.split("=", 1)[1]]
         if best is None or len(m) < len(best):
             best = m
     return best
 
 
-def command_sql(args: list[str]) -> list[str]:
-    """Every -c / --command argument of a psql argv, in order."""
+def command_sql(args: list[str]) -> list[str] | None:
+    """Every -c / --command argument of a psql argv, in order; None when the argv
+    also gives a file input (-f / --file)."""
     out, i = [], 0
     while i < len(args):
         a = args[i]
         if a.startswith("--"):
             name, eq, val = a[2:].partition("=")
+            # psql takes a unique prefix of a long option name (--comm, --fil)
+            if len(name) >= 3 and "command".startswith(name):
+                name = "command"
+            elif len(name) >= 3 and "file".startswith(name):
+                name = "file"
             if name in LONG_WITH_VALUE and not eq:
                 val = args[i + 1] if i + 1 < len(args) else ""
                 i += 1
             if name == "command":
                 out.append(val)
+            elif name == "file":
+                return None
         elif a.startswith("-") and len(a) > 1:
             for j in range(1, len(a)):
                 if a[j] in SHORT_WITH_VALUE:
@@ -123,6 +140,8 @@ def command_sql(args: list[str]) -> list[str]:
                         i += 1
                     if a[j] == "c":
                         out.append(val)
+                    elif a[j] == "f":
+                        return None
                     break
         i += 1
     return out
@@ -939,6 +958,8 @@ def self_test() -> int:
         ("a file under view_listings, --file FILE beside the listing", ["--file", "/tmp/x.sql"], listed_sql, listing, 1),
         ("a file under view_listings, -f - beside the listing", ["-f", "-"], listed_sql, listing, 1),
         ("a file under view_listings, -Xf FILE beside the listing", ["-Xf", "/tmp/x.sql"], listed_sql, listing, 1),
+        ("a file under view_listings, --fil=FILE beside the listing", ["--fil=/tmp/x.sql"], listed_sql, listing, 1),
+        ("a file under view_listings, --comm SQL beside the listing", ["--comm", "SELECT 1"], listed_sql, listing, 1),
         ("a file under view_listings, without standard_conforming_strings", [], listed_sql,
          f"PGOPTIONS=-c {OPTION_VALUE}", 1),
         ("a file under view_listings, without role=none", [], listed_sql,

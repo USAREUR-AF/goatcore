@@ -41,8 +41,8 @@ restores:
 # The restrict option refuses a non-system view, so that listing runs in a session of
 # its own with the search_path, standard_conforming_strings and role=none options only,
 # and its output is read before any table is. Each entry gives the listing's exact SQL
-# (`sql`; the check accepts only a command whose one -c argument is that text) and
-# what the file lists (`why`).
+# (`sql`; the check accepts only a command whose one -c argument is that text, with
+# no -f or --file) and what the file lists (`why`).
 view_listings:
   ops/ansible/roles/postgres-encoding-migrate/tasks/capture.yml:
     sql: "SELECT relid FROM spock.tables WHERE set_name IS NOT NULL GROUP BY relid, nspname, relname ORDER BY nspname, relname"
