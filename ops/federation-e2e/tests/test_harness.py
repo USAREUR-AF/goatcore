@@ -1085,7 +1085,7 @@ def rotation_leaves_leg_checks():
     stubs = ('set -u; NATED=xaa; PARTNER=xab; AVENUE=goatbuilder; N=fwd; FAILS=0; ROT_REFUSED=""; RECORD="$1"\n'
              'other() { [ "$1" = xaa ] && echo xab || echo xaa; }; drv_host() { echo "drv-$1"; }\n'
              'rec() { local n="$1" c=""; shift; while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; shift\n'
-             '  [ "$1" = bash ] && [ "${2:-}" = -c ] && c="$3"; printf "STEP %s :: %s\\n" "$n" "$c"; }\n'
+             '  [ "$1" = bash ] && [ "${2:-}" = -c ] && c="$3"; printf "STEP %s :: %s\\n" "$n" "$(printf %s "$c" | tr "\\n" " ")"; }\n'
              'mark() { :; }; say() { :; }; die() { echo "die $*"; exit 1; }; rot_die() { die "$@"; }\n'
              'rot_all_material() { :; }; rot_keep_old_leaf() { :; }; rot_drop_old_leaf() { :; }\n'
              'drive_rotate() { echo rotated; }; rot_checks() { :; }; rot_refused_marks() { :; }\n'
@@ -1111,6 +1111,12 @@ def rotation_leaves_leg_checks():
               f"rotation leaves leg: phase 10 is not the setup's review_and_admit on the rotating side: {cmd.get('rot-admit-leaves-xaa')!r}")
         check(cmd.get("rot-from-11-leaves-xaa", "").strip() == "drive 'xaa' 'xab' 'goatbuilder' 11 13",
               f"rotation leaves leg: phases 11 to 13 are not driven on the rotating side: {cmd.get('rot-from-11-leaves-xaa')!r}")
+        # The ordinary command again runs phases 1 to 13: drive has no acceptance surfaces for
+        # phase 14, and the acceptance steps before it cover 14.
+        for k in ("leaves", "carrier"):
+            rr = dict((n, c) for n, c in steps[k]).get(f"rot-rerun-after-{k}-xaa", "")
+            check("drive 'xaa' 'xab' 'goatbuilder' 1 13 >" in rr and "for n in 3 6 9" in rr and "--rotate" in rr,
+                  f"rotation: rerun-after-{k} does not drive phases 1 to 13 with its skip and no-rotate checks: {rr!r}")
         other_names = [n for n, _ in steps["carrier"]]
         check(other_names and not any(n.startswith(("rot-admit-", "rot-from-11-")) for n in other_names),
               f"rotation leaves leg: a carrier rotation runs the leaves leg's admission or phases 11 to 13: {other_names}")
@@ -1142,6 +1148,64 @@ def rotation_leaves_leg_checks():
         got = dict(l.split() for l in p.stdout.splitlines())
     check(got == {"leaves": "gap", "carrier": "gap", "transport": "gap", "signing": "none"},
           f"rotation leaves leg: samples-<key> does not pass --gap for leaves, carrier and transport only: {got}")
+
+
+def flow_reader_checks():
+    """lib/flow.sh's reader opens the receiving core's subscription again whenever its stream
+    ends, until flow_stop, all through one samples.py recorder; flow_stop leaves no reader or
+    curl running. Numbers released while the reader was away count as lost: the gap across a
+    reconnect is reported with its first and last number and its seconds, and passes only
+    inside a rotated side's window."""
+    lib = os.path.join(ROOT, "lib", "samples.py")
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "bin"))
+        # curl stands in for the core's REST subscription: each connection sends one sample;
+        # the first two connections then end (the router restarting), the third stays open.
+        fake = os.path.join(d, "bin", "curl")
+        write_text(fake, '#!/bin/sh\nc=$(cat "$FAKE/count" 2>/dev/null || echo 0); c=$((c + 1)); echo "$c" > "$FAKE/count"\n'
+                         'printf \'data: {"key": "from/xaa/all/flt1100n%s"}\\n\' "$c"\n'
+                         '[ "$c" -ge 3 ] || exit 0\nwhile :; do sleep 1; done\n')
+        os.chmod(fake, 0o755)
+        script = ('set -u; export FAKE="$1" RECORD="$1" HERE="$2" PATH="$1/bin:$PATH"\n'
+                  'core_ip() { echo 127.0.0.1; }; put_release() { echo 200; }; stored_at() { :; }\n'
+                  'sleep() { command sleep 0.2; }\n'
+                  '. "$HERE/lib/flow.sh"\n'
+                  'flow_start xaa xab t1 reader\n'
+                  'for _ in $(seq 1 50); do [ "$(cat "$FAKE/count" 2>/dev/null)" = 3 ] && grep -q n3 "$RECORD/flow-t1.arrived" && break; command sleep 0.2; done\n'
+                  'flow_stop t1\n'
+                  'command sleep 0.5\n'
+                  'kill -0 "$(cat "$RECORD/flow-t1.reader.pid")" 2>/dev/null && echo "READER LEFT"\n'
+                  'pgrep -f "$FAKE/bin/curl" >/dev/null && echo "CURL LEFT"\n'
+                  'cut -f2 "$RECORD/flow-t1.arrived" | tr "\\n" " "; echo\n')
+        p = subprocess.run(["bash", "-c", script, "x", d, ROOT], capture_output=True, text=True, timeout=60)
+        out = p.stdout
+        check("flt1100n1 flt1100n2 flt1100n3" in out,
+              f"flow reader: the reader does not open the subscription again after its stream ends: {out.strip()!r} {p.stderr.strip()[-300:]}")
+        check("READER LEFT" not in out and "CURL LEFT" not in out,
+              f"flow reader: flow_stop leaves the reader or its curl running: {out.strip()!r}")
+        subprocess.run(["pkill", "-f", os.path.join(d, "bin", "curl")], capture_output=True)
+    # The recorder fed two streams in turn, the first cut mid-event: what was released while
+    # the reader was away never arrives, so it counts as lost and the gap is reported.
+    with tempfile.TemporaryDirectory() as d:
+        arrived, sent = os.path.join(d, "arrived"), os.path.join(d, "sent")
+        base = time.time() - 2
+        ev = lambda n: f'data: {{"key": "from/xaa/all/flt1{int(base) + n}n{n}"}}\n'
+        stream = "".join(ev(n) for n in range(1, 41)) + 'data: {"key": "from/xaa/al' + "\n" + "".join(ev(n) for n in range(61, 101))
+        p = subprocess.run([sys.executable, lib, "record", arrived, "--prefix", "flt1"], input=stream, capture_output=True, text=True)
+        write_text(sent, "".join(f"{base + n:.3f}\tflt1{int(base) + n}n{n}\t200\n" for n in range(1, 101)))
+
+        def judge(*rot):
+            q = subprocess.run([sys.executable, lib, "check", "--sent", sent, "--arrived", arrived, "--from", str(base),
+                                "--to", str(base + 101), "--gap", *rot], capture_output=True, text=True)
+            lines = q.stdout.strip().splitlines()
+            return q.returncode, json.loads(lines[0]) if lines else {}, lines[-1] if lines else q.stderr
+        rc, rep, last = judge("--rotation", str(base + 30), str(base + 70))
+        check(p.returncode == 0 and rc == 0 and rep.get("missing") == list(range(41, 61))
+              and [(g["first"], g["last"], g["s"], g["lost"]) for g in rep.get("gaps", [])] == [(41, 60, 21.0, 20)],
+              f"flow reader: the gap across a reconnect is not counted lost and reported in the side's window: {rc} {rep} {last}")
+        rc, rep, last = judge("--rotation", str(base + 70), str(base + 90))
+        check(rc == 1 and rep.get("lost_outside") == list(range(41, 61)),
+              f"flow reader: a gap across a reconnect outside every rotated side's window is not a FAIL: {rc} {rep} {last}")
 
 
 def rotate_refusal_checks():
@@ -1703,6 +1767,7 @@ rotation_key_steps_checks()
 refused_changed_nothing_checks()
 rotate_refusal_checks()
 rotation_leaves_leg_checks()
+flow_reader_checks()
 live_images_checks()
 live_clone_gc_checks()
 twodriver_end_state_checks()
