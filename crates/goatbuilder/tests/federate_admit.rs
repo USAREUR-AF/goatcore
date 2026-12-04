@@ -1125,13 +1125,13 @@ fn package_v2_next(party: &str, fp: &str, next: &str) -> Vec<u8> {
     canonical(&JVal::Obj(top)).into_bytes()
 }
 
-/// ADR 1242: a partner's next CA, once phase 5 confirms it, is trusted nowhere
-/// yet. Their CA file now holds {current, next} and the agreement names both,
-/// but admission places only the one CA the agreement names as current: with
-/// the next CA's certificate in that file it refuses (GB-194) and places
-/// nothing, so no certificate the next CA signed is trusted for the partner.
+/// ADR 1242: a partner's CA set, once phase 5 confirms it and the agreement
+/// names it, is admitted as a set: their CA file holds one certificate per
+/// fingerprint the agreement names for them, and that file is what admission
+/// places for the edge. Until then (step P4) a confirmed next CA was trusted
+/// nowhere.
 #[test]
-fn a_confirmed_next_ca_is_not_admitted_until_it_is_placed_on_purpose() {
+fn a_confirmed_next_ca_set_is_admitted_with_one_certificate_per_fingerprint() {
     let w = world();
     let fp = sha256_hex(b"fake-ca-der");
     let next = sha256_hex(b"fake-next-ca-der");
@@ -1146,17 +1146,18 @@ fn a_confirmed_next_ca_is_not_admitted_until_it_is_placed_on_purpose() {
         package_v2_next("xab", &fp, &next),
     )
     .unwrap();
-    std::fs::write(
-        w.work.join("theirs-ca.pem"),
-        pem(b"fake-ca-der") + &pem(b"fake-next-ca-der"),
-    )
-    .unwrap();
+    // Next CA first: the order in the file is not the order in the agreement.
+    let set = pem(b"fake-next-ca-der") + &pem(b"fake-ca-der");
+    std::fs::write(w.work.join("theirs-ca.pem"), &set).unwrap();
     // The agreement as v2 composes it: their party names its next CA.
     let ag = w.root.path().join("fake/agreement.json");
-    let text = std::fs::read_to_string(&ag).unwrap().replace(
-        &format!(r#""ca_fingerprint":"{fp}""#),
-        &format!(r#""ca_fingerprint":"{fp}","ca_fingerprint_next":"{next}""#),
-    );
+    let text = std::fs::read_to_string(&ag)
+        .unwrap()
+        .replace("federation-agreement/v1", "federation-agreement/v2")
+        .replace(
+            &format!(r#""ca_fingerprint":"{fp}""#),
+            &format!(r#""ca_fingerprint":"{fp}","ca_fingerprint_next":"{next}""#),
+        );
     std::fs::write(&ag, text).unwrap();
     let digest = sha256_file(&ag);
     let key = public_b64("xab");
@@ -1194,35 +1195,20 @@ fn a_confirmed_next_ca_is_not_admitted_until_it_is_placed_on_purpose() {
     assert!(out.status.success(), "{}", says(&out));
     let plan = plan_hash(&w);
 
+    let digest = reviewed_digest(&w, &plan);
     let (out, v) = w.run(&[
         "deploy",
         "hello-ally",
         "--approve-plan",
         &plan,
-        "--review-in-pr",
+        "--approve-admission",
+        &digest,
     ]);
-    let text = says(&out);
-    assert!(!out.status.success(), "admission must refuse: {text}");
-    assert!(
-        text.contains("GB-194") && text.contains("must hold exactly one certificate"),
-        "{text}"
-    );
-    assert!(
-        !rows(&v, "stopped")
-            .iter()
-            .any(|d| d.contains("--approve-admission")),
-        "no admission is offered for approval: {text}"
-    );
-    assert!(
-        !w.root.path().join("edge/partner-ca.pem").exists(),
-        "their CA set is not placed for the edge"
-    );
-    assert!(
-        !w.root.path().join("core/config.json5").exists(),
-        "nothing on the core changed"
-    );
-    assert!(
-        !w.work.join("admission/review.md").exists(),
-        "no admission summary is written for approval"
+    assert!(out.status.success(), "{}", says(&out));
+    assert_eq!(phases_run(&v), [10, 11, 12, 13], "{}", says(&out));
+    assert_eq!(
+        std::fs::read_to_string(w.root.path().join("edge/partner-ca.pem")).unwrap(),
+        set,
+        "their CA set is placed for the edge as confirmed"
     );
 }

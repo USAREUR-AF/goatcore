@@ -1288,4 +1288,51 @@ mod tests {
         )];
         assert_eq!(restore(&gone).len(), 1);
     }
+
+    // ---- ADR 1242 decision 4: admission places their CA set, one certificate per
+    // ---- fingerprint the agreement names for them.
+
+    fn pem(ders: &[&[u8]]) -> Vec<u8> {
+        use base64::Engine;
+        ders.iter()
+            .map(|d| format!("-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n", base64::engine::general_purpose::STANDARD.encode(d)))
+            .collect::<String>()
+            .into_bytes()
+    }
+
+    fn agreement(spec: &str, next: Option<&str>) -> serde_json::Value {
+        let mut them = serde_json::json!({"sovereign_id": "xab", "ca_fingerprint": sha256(b"cur")});
+        if let Some(n) = next {
+            them["ca_fingerprint_next"] = serde_json::Value::String(n.into());
+        }
+        serde_json::json!({"spec": spec, "parties": [{"sovereign_id": "xaa", "ca_fingerprint": sha256(b"ours")}, them]})
+    }
+
+    #[test]
+    fn their_ca_set_is_the_current_ca_and_on_v2_the_next() {
+        let next = sha256(b"next");
+        let v2 = agreement("federation-agreement/v2", Some(&next));
+        assert_eq!(their_ca_set(&v2["parties"][1], &v2), vec![sha256(b"cur"), next.clone()]);
+        let v2_one = agreement("federation-agreement/v2", None);
+        assert_eq!(their_ca_set(&v2_one["parties"][1], &v2_one), vec![sha256(b"cur")]);
+        // v1's grammar has no next CA: a member that says so is not read.
+        let v1 = agreement("federation-agreement/v1", Some(&next));
+        assert_eq!(their_ca_set(&v1["parties"][1], &v1), vec![sha256(b"cur")]);
+    }
+
+    #[test]
+    fn their_ca_file_holds_exactly_one_certificate_per_fingerprint_in_any_order() {
+        let set = vec![sha256(b"cur"), sha256(b"next")];
+        assert_eq!(check_their_ca(&pem(&[b"cur", b"next"]), &set), Ok(()));
+        assert_eq!(check_their_ca(&pem(&[b"next", b"cur"]), &set), Ok(()));
+        assert_eq!(check_their_ca(&pem(&[b"cur"]), &[sha256(b"cur")]), Ok(()));
+        let missing = check_their_ca(&pem(&[b"cur"]), &set).unwrap_err();
+        assert!(missing.contains(&sha256(b"next")), "{missing}");
+        let extra = check_their_ca(&pem(&[b"cur", b"next", b"other"]), &set).unwrap_err();
+        assert!(extra.contains(&sha256(b"other")), "{extra}");
+        let twice = check_their_ca(&pem(&[b"cur", b"cur", b"next"]), &set).unwrap_err();
+        assert!(twice.contains("more than once"), "{twice}");
+        assert!(check_their_ca(&pem(&[b"cur", b"next"]), &[sha256(b"cur")]).is_err(), "a next CA the agreement does not name is not placed");
+        assert!(check_their_ca(b"", &set).is_err());
+    }
 }
