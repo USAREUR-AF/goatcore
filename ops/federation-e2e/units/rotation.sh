@@ -298,17 +298,23 @@ rot_retired() { # $1 key
 # none, and its rotate and the ordinary command after it stop at phase 5 for the call.
 # The operator's pass criterion for loss across a key rotation (4 Dec): each rotating side
 # may have one gap in delivery of 5 to 60 s (lib/samples.py GAP_MIN_S, GAP_MAX_S), and
-# nothing is lost outside it. The span and windows lib/samples.py check reads for it, over
-# the keys given: from the first window record to the last, and one --rotation per rotated
-# side. Nothing when no key given has a window record.
+# nothing is lost or late outside it. The span and windows lib/samples.py check reads for
+# it: the flows' whole span (rot-loss.span: their start, then the time just before they
+# stop, so a refused key's attempt, a retire and the tail are inside it), and one --rotation
+# per rotated side of each key given. Nothing without a span.
 rot_loss_args() { # $@ the keys rotated
-  local k f
-  for k in "$@"; do f="$RECORD/rot-$k.window"; [ -f "$f" ] && cat "$f"; done | awk -F'\t' '
-    NR == 1 || $1 + 0 < lo + 0 { lo = $1 }
-    NR == 1 || $1 + 0 > hi + 0 { hi = $1 }
-    $2 == "side-start" { a[$3] = $1 }
-    $2 == "side-end" && ($3 in a) { w = w " --rotation " a[$3] " " $1; delete a[$3] }
-    END { if (NR) printf "--from %s --to %s%s\n", lo, hi, w }'
+  local k f lo hi w=""
+  f="$RECORD/rot-loss.span"
+  [ -f "$f" ] || return 0
+  lo="$(sed -n 1p "$f")"; hi="$(sed -n 2p "$f")"
+  [ -n "$lo" ] && [ -n "$hi" ] || return 0
+  for k in "$@"; do
+    f="$RECORD/rot-$k.window"
+    if [ -f "$f" ]; then
+      w="$w$(awk -F'\t' '$2 == "side-start" { a[$3] = $1 } $2 == "side-end" && ($3 in a) { printf " --rotation %s %s", a[$3], $1; delete a[$3] }' "$f")"
+    fi
+  done
+  printf -- '--from %s --to %s%s\n' "$lo" "$hi" "$w"
 }
 
 rot_confirmed() { # $1 side
@@ -325,6 +331,7 @@ unit_main() {
   say "rotation: a flow each way for the whole scenario, then each key in turn on each side"
   flow_start "$NATED" "$PARTNER" a2b reader
   flow_start "$PARTNER" "$NATED" b2a reader
+  date +%s.%N > "$RECORD/rot-loss.span"
   local k s
   for k in $ROT_KEYS; do
     printf '%s\tstart\n' "$(date +%s.%N)" >> "$RECORD/rot-$k.window"
@@ -340,6 +347,7 @@ unit_main() {
   done
   mark "key-rotation.spire-ca-rotation" BLOCKED "the forced SPIRE CA rotation (localauthority x509 prepare, then activate, then a phase 13 rerun) is not driven by the harness yet"
   sleep 20 # values after the last rotation, before the flows stop
+  date +%s.%N >> "$RECORD/rot-loss.span"
   flow_stop a2b; flow_stop b2a
   { flow_report a2b; flow_report b2a; } > "$RECORD/rot-samples.json"
   # Decidable now: data resumes. Values are stored inside and after every rotation's window,

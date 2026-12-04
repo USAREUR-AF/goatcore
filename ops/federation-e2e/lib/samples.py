@@ -128,26 +128,28 @@ def judge(sent_rows, arrived_rows, t0, t1, gap, rotations=()):
             runs[-1].append(i)
         else:
             runs.append([i])
-    gaps, lost_outside, not_gaps = [], [], []
+    gaps, lost_outside, late_outside, not_gaps = [], [], [], []
     windows = sorted(rotations)
     used = set()
-    # The runs that lost numbers and are long enough to be a rotation's gap.
-    lossy = [r for r in runs if any(accepted[i][0] in missing_set for i in r) and span(r[0], r[-1]) >= GAP_MIN_S]
+    # The runs long enough to be a gap in delivery: each is held to a rotation's limits,
+    # whether its numbers were lost or only late.
+    long_runs = [r for r in runs if span(r[0], r[-1]) >= GAP_MIN_S]
     for r in runs:
         lost = [accepted[i][0] for i in r if accepted[i][0] in missing_set]
         s_ = span(r[0], r[-1])
         rec = {"first": accepted[r[0]][0], "last": accepted[r[-1]][0], "s": s_, "lost": len(lost)}
-        # Late and complete is a gap the fabric re-delivered, however short.
-        if gap and not lost:
-            gaps.append(rec)
-            continue
         if not gap:
             lost_outside += lost
             continue
-        # A run that lost numbers is a rotation's gap only when it is long enough to be
-        # one, the flow recovers after it (an on-time number follows), it is no longer
-        # than GAP_MAX_S, and it lies inside a rotated side's window not already used by
-        # another gap; and only as many such runs as there are rotated sides.
+        # Late and complete, and shorter than a gap: delay the fabric re-delivered.
+        if not lost and s_ < GAP_MIN_S:
+            gaps.append(rec)
+            continue
+        # A run is a rotation's gap only when it is long enough to be one (a run that lost
+        # numbers; a late-only run shorter than that passed above), the flow recovers after
+        # it (an on-time number follows), it is no longer than GAP_MAX_S, and it lies inside
+        # a rotated side's window not already used by another gap; and only as many such
+        # runs as there are rotated sides. Late or lost, the same limits.
         lo, hi = accepted[r[0]][1], accepted[r[-1]][1]
         win = next((w for w in windows if w[0] <= lo and hi <= w[1] and w not in used), None)
         why = None
@@ -157,12 +159,14 @@ def judge(sent_rows, arrived_rows, t0, t1, gap, rotations=()):
             why = "not followed by an on-time number (the flow did not recover)"
         elif s_ > GAP_MAX_S:
             why = f"longer than {GAP_MAX_S:g} s"
-        elif len(lossy) > len(windows):
-            why = f"more lossy runs than rotated sides ({len(lossy)} runs, {len(windows)} rotation window(s))"
+        elif len(long_runs) > len(windows):
+            why = f"more gaps in delivery than rotated sides ({len(long_runs)} runs, {len(windows)} rotation window(s))"
         elif win is None:
             why = "outside every rotation's window"
         if why:
             lost_outside += lost
+            if not lost:
+                late_outside += [accepted[i][0] for i in r]
             not_gaps.append(dict(rec, why=why))
         else:
             used.add(win)
@@ -172,6 +176,7 @@ def judge(sent_rows, arrived_rows, t0, t1, gap, rotations=()):
     if gap:
         report["gaps"] = gaps
         report["lost_outside"] = lost_outside
+        report["late_outside"] = late_outside
         report["not_gaps"] = not_gaps
     problems = []
     if not released:
@@ -184,6 +189,10 @@ def judge(sent_rows, arrived_rows, t0, t1, gap, rotations=()):
         problems.append(f"{len(lost_outside)} number(s) lost outside a rotation's gap: "
                         + ", ".join(str(n) for n in lost_outside[:20])
                         + "".join(f"; {g['first']}-{g['last']} ({g['s']} s) is {g['why']}" for g in not_gaps))
+    if gap and late_outside:
+        problems.append(f"{len(late_outside)} number(s) arrived late outside a rotation's gap: "
+                        + ", ".join(str(n) for n in late_outside[:20])
+                        + "".join(f"; {g['first']}-{g['last']} ({g['s']} s) is {g['why']}" for g in not_gaps if not g["lost"]))
     if late and not gap:
         problems.append(f"{len(late)} number(s) arrived more than {LATE_S:g} s late, in a step that has no gap by design")
     report["problems"] = problems

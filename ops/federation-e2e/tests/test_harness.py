@@ -643,7 +643,7 @@ def samples_checks():
         check(rc == 1 and "longer than" in last,
               f"samples --gap: a 100 s outage is not a FAIL: {rc} {last}")
         rc, last, out = run_window(many, keep(lambda n: 46 <= n <= 51 or 61 <= n <= 66), 100, 220, "--gap", *one_rot)
-        check(rc == 1 and "more lossy runs than rotated sides" in last,
+        check(rc == 1 and "more gaps in delivery than rotated sides" in last,
               f"samples --gap: two 6 s losses in one rotation (flapping) are not a FAIL: {rc} {last}")
         rc, last, out = run_window(many, [], 100, 220, "--gap", *one_rot)
         check(rc == 1 and "lost outside a rotation's gap" in last,
@@ -651,6 +651,22 @@ def samples_checks():
         rc, last, out = run_window(many, keep(lambda n: 16 <= n <= 35), 100, 220, "--gap", *one_rot)
         check(rc == 1 and "outside every rotation's window" in last,
               f"samples --gap: a gap outside the rotation's window is not a FAIL: {rc} {last}")
+        # A run that arrived late but whole is held to the same limits once it is as long
+        # as a gap: the operator's criterion is one gap in delivery per rotating side.
+        def delay(cond, by=30):
+            return [(t + (by if cond(n) else 0.2), n) for t, n, _ in many]
+        rc, last, out = run_window(many, delay(lambda n: 46 <= n <= 65), 100, 220, "--gap", *one_rot)
+        check(rc == 0, f"samples --gap: a 20 s late run inside the rotation's window is not a PASS: {rc} {last}")
+        rc, last, out = run_window(many, delay(lambda n: 11 <= n <= 30), 100, 220, "--gap", *one_rot)
+        check(rc == 1 and "arrived late outside a rotation's gap" in last and "outside every rotation's window" in last,
+              f"samples --gap: a 20 s late run outside every rotation's window is not a FAIL: {rc} {last}")
+        rc, last, out = run_window(many, delay(lambda n: 11 <= n <= 110), 100, 220, "--gap", "--rotation", "100", "220")
+        check(rc == 1 and "longer than" in last,
+              f"samples --gap: a 100 s late run is not a FAIL: {rc} {last}")
+        both = [a for a in delay(lambda n: 41 <= n <= 50) if not 56 <= a[1] <= 65]
+        rc, last, out = run_window(many, both, 100, 220, "--gap", *one_rot)
+        check(rc == 1 and "more gaps in delivery than rotated sides" in last,
+              f"samples --gap: a late run and a lossy run in one rotation are not a FAIL: {rc} {last}")
     # Each rotation records the rotating side's material before and after, and the
     # partner's. A side's own snapshot keeps its name across both sides' rotations:
     # the second rotation once overwrote the first side's before-file with the key it
@@ -1097,24 +1113,26 @@ def rotation_signing_step_checks():
 def rotation_samples_loss_checks():
     """The operator's pass criterion for loss across a key rotation (4 Dec): each rotating
     side may have one gap in delivery of 5 to 60 s (GAP_MIN_S, GAP_MAX_S), and nothing is
-    lost outside it. units/rotation.sh checks it as rot-samples-loss: lib/samples.py check
-    --gap from the first rotation's start to the last one's end, with every rotated side's
-    window as a --rotation (rot_loss_args), and no longer marks samples-loss BLOCKED."""
+    lost or late outside it. units/rotation.sh checks it as rot-samples-loss: lib/samples.py
+    check --gap over the flows' whole span (from their start to just before they stop), with
+    every rotated side's window as a --rotation (rot_loss_args), and no longer marks
+    samples-loss BLOCKED."""
     with tempfile.TemporaryDirectory() as d:
         write_text(os.path.join(d, "rot-leaves.window"),
                    "100.0\tstart\n101.0\tside-start\txaa\n130.0\tside-end\txaa\n131.0\tside-start\txab\n160.0\tside-end\txab\n161.0\tend\n")
         write_text(os.path.join(d, "rot-signing.window"),
                    "200.5\tstart\n201.0\tside-start\txaa\n240.0\tside-end\txaa\n241.0\tside-start\txab\n280.0\tside-end\txab\n281.25\tend\n")
+        write_text(os.path.join(d, "rot-loss.span"), "90.5\n301.0\n")
         fn_ = 'eval "$(sed -n \'/^rot_loss_args()/,/^}/p\' units/rotation.sh)"; '
-        p = subprocess.run(["bash", "-c", 'set -u; RECORD="$1"; ' + fn_ + 'rot_loss_args leaves carrier signing; echo "[$(rot_loss_args carrier)]"', "x", d],
+        p = subprocess.run(["bash", "-c", 'set -eu -o pipefail; RECORD="$1"; ' + fn_ + 'rot_loss_args leaves carrier signing; rot_loss_args signing carrier; rm "$1/rot-loss.span"; echo "[$(rot_loss_args leaves)]"', "x", d],
                            cwd=ROOT, capture_output=True, text=True)
         lines = p.stdout.splitlines()
-        check(p.returncode == 0 and len(lines) == 2
-              and lines[0].split() == ["--from", "100.0", "--to", "281.25",
+        check(p.returncode == 0 and len(lines) == 3 and lines[2] == "[]"
+              and lines[1].split() == ["--from", "90.5", "--to", "301.0", "--rotation", "201.0", "240.0", "--rotation", "241.0", "280.0"]
+              and lines[0].split() == ["--from", "90.5", "--to", "301.0",
                                        "--rotation", "101.0", "130.0", "--rotation", "131.0", "160.0",
-                                       "--rotation", "201.0", "240.0", "--rotation", "241.0", "280.0"]
-              and lines[1] == "[]",
-              f"samples loss: rot_loss_args does not give the whole span and every rotated side's window (none for a key with no window): {p.returncode} {p.stdout!r} {p.stderr.strip()}")
+                                       "--rotation", "201.0", "240.0", "--rotation", "241.0", "280.0"],
+              f"samples loss: rot_loss_args does not give the flows' whole span and every rotated side's window (a key with no window adds none; no span, nothing): {p.returncode} {p.stdout!r} {p.stderr.strip()}")
     src = open(os.path.join(ROOT, "units", "rotation.sh"), encoding="utf-8").read()
     check('mark "key-rotation.samples-loss" BLOCKED' not in src,
           "samples loss: units/rotation.sh still marks samples-loss BLOCKED after the operator's criterion")
@@ -1124,7 +1142,7 @@ def rotation_samples_loss_checks():
     cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
     sc = [x for x in cat["scenarios"] if x["id"] == "key-rotation"]
     text = sc[0].get("pass_condition", "") if sc else ""
-    check("BLOCKED until" not in text and "5 to 60 s" in text,
+    check("samples-loss reads BLOCKED" not in text and "5 to 60 s" in text,
           "samples loss: the key-rotation scenario's text does not state the operator's criterion")
 
 
