@@ -779,6 +779,16 @@ fn replace_seed(seed: &Path, new_seed: &Path, id: &str) -> Result<()> {
 /// seed; stopped before the new seed was written, it takes `--new-seed` under
 /// the same id.
 pub fn signing_rotation(work: &Path, seed: &Path, new_seed: Option<&Path>) -> Result<Signing> {
+    signing_stage(work, seed, new_seed, true)
+}
+
+/// The rotation [`signing_rotation`] would make, for `--dry-run` and
+/// `--mock`: the same checks and refusals, and no file written.
+pub fn signing_plan(work: &Path, seed: &Path, new_seed: Option<&Path>) -> Result<Signing> {
+    signing_stage(work, seed, new_seed, false)
+}
+
+fn signing_stage(work: &Path, seed: &Path, new_seed: Option<&Path>, write: bool) -> Result<Signing> {
     let g496 = |m: String| -> anyhow::Error { goat_errors::coded("GB-496", format!("`rotate signing`: {m}; nothing changed")).into() };
     let current = seed_bytes(seed).map_err(|e| g496(format!("the current seed {e}")))?;
     let new = match new_seed {
@@ -812,7 +822,9 @@ pub fn signing_rotation(work: &Path, seed: &Path, new_seed: Option<&Path>) -> Re
         if n == current {
             return Err(g496(format!("--new-seed {} is the current seed", p.display())));
         }
-        replace_seed(seed, p, &id)?;
+        if write {
+            replace_seed(seed, p, &id)?;
+        }
         return Ok(Signing { id, seed: seed.to_path_buf(), previous });
     }
     let (Some(n), Some(p)) = (new, new_seed) else {
@@ -825,6 +837,9 @@ pub fn signing_rotation(work: &Path, seed: &Path, new_seed: Option<&Path>) -> Re
     }
     let id = format!("signing-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
     let previous = previous_of(seed, &id);
+    if !write {
+        return Ok(Signing { id, seed: seed.to_path_buf(), previous });
+    }
     let g254 = |e: std::io::Error, p: &Path| -> anyhow::Error { goat_errors::coded("GB-254", format!("{}: {e}", p.display())).into() };
     let old = std::fs::read(seed).map_err(|e| g254(e, seed))?;
     write_new_0600(&previous, &old).map_err(|e| g254(e, &previous))?;
@@ -832,6 +847,19 @@ pub fn signing_rotation(work: &Path, seed: &Path, new_seed: Option<&Path>) -> Re
     std::fs::write(&record, format!("{{\"key\":\"signing\",\"nonce\":\"{id}\"}}\n")).map_err(|e| g254(e, &record))?;
     replace_seed(seed, p, &id)?;
     Ok(Signing { id, seed: seed.to_path_buf(), previous })
+}
+
+/// Another peering's seed, read to compare with ours. One that cannot be
+/// read or is not a seed refuses the rotation (GB-495, naming the peering and
+/// the file): whether it is the same seed cannot be told.
+fn other_seed(partner: &str, name: &str, path: &Path) -> Result<(String, [u8; 32])> {
+    let k = seed_bytes(path).map_err(|e| {
+        goat_errors::coded(
+            "GB-495",
+            format!("`rotate {partner} signing`: the peering(s) {name} may sign with the same seed: its seed {e}; nothing changed (ADR 1289 decision 4). Make that seed readable, or correct the goat_federation_signing_key its edge group names"),
+        )
+    })?;
+    Ok((name.to_string(), k))
 }
 
 /// One rotation, one peering's seed (ADR 1289 decision 4): refused with
@@ -913,9 +941,15 @@ pub fn rotate(
             let SigningSeeds { seed, no_directory, others } = signing_seeds(repo, o, &work)?;
             let ours = seed_bytes(&seed).map_err(|e| goat_errors::coded("GB-496", format!("`rotate signing`: the current seed {e}; nothing changed")))?;
             shared_seed(o.with, ours, &others)?;
-            let r = signing_rotation(Path::new(&work), &seed, new_seed)?;
+            // --dry-run and --mock run nothing on a host: they change no file.
+            let write = !o.dry_run && o.mock.is_none();
+            let r = if write {
+                signing_rotation(Path::new(&work), &seed, new_seed)?
+            } else {
+                signing_plan(Path::new(&work), &seed, new_seed)?
+            };
             let (o, mut s) = signing_run(o, &r);
-            if no_directory {
+            if no_directory && write {
                 // No directory to hand over to: the copy is not kept.
                 let _ = std::fs::remove_file(&r.previous);
                 s.previous_signing_key = None;
@@ -1007,12 +1041,13 @@ fn signing_seeds(repo: &Path, o: &Options, work: &str) -> Result<SigningSeeds> {
         let name = if p.environment.is_empty() { p.with.clone() } else { format!("{} ({})", p.with, p.environment) };
         let theirs = resolved(p, &format!("{}_edge", p.with), "FED_SIGNING_KEY").unwrap_or_else(|| seed.clone());
         if theirs == seed {
-            // The same file is the same seed, read or not.
+            // The same file is the same seed; ours is read, and refused when
+            // unreadable, before the comparison.
             if let Ok(k) = seed_bytes(Path::new(&seed)) {
                 others.push((name, k));
             }
-        } else if let Ok(k) = seed_bytes(Path::new(&theirs)) {
-            others.push((name, k));
+        } else {
+            others.push(other_seed(o.with, &name, Path::new(&theirs))?);
         }
     }
     Ok(SigningSeeds { seed: std::path::PathBuf::from(seed), no_directory, others })
