@@ -113,8 +113,10 @@ Three behaviors of a lite plan were decided by the preset rather than by a decla
 | Behavior | Declared by the grown configuration | Read at |
 |---|---|---|
 | No cloud account: on the LAN profile every play runs with `GOAT_AWS_MODE=none` (a goatlite on the internet profile reaches AWS) | `deploy.cloud: none` (`ops/goatbuilder/schema/goatbuilder-v1.schema.json:170`) | `crates/goatbuilder/src/settings.rs:46`, `crates/goatbuilder/src/standup.rs:324` |
-| The bootstrap owner is the declared administrator | `deploy.owner`, from `lite.admin` (`ops/goatbuilder/schema/goatbuilder-v1.schema.json:171`) | `crates/goatbuilder/src/settings.rs:53`, `crates/goatbuilder/src/standup.rs:267` |
+| The bootstrap owner is the declared administrator | `deploy.owner`, from `lite.admin` (`ops/goatbuilder/schema/goatbuilder-v1.schema.json:171`) | `crates/goatbuilder/src/settings.rs:70`, `crates/goatbuilder/src/standup.rs:366`, `ops/scripts/goat-standup.sh:1051` (the plan standup's phase 1 input check reads) |
 | Phase 14 does not reach other goatnets' relay-health boxes | `deploy.cross_goatnet: false` (`ops/goatbuilder/schema/goatbuilder-v1.schema.json:172`) | `crates/goatbuilder/src/settings.rs:60`, `crates/goatbuilder/src/standup.rs:627` |
+
+An exported `OWNER_EMAIL` wins over `deploy.owner`; with neither, phase 1 refuses `OWNER_EMAIL` (GB-060) and names both. Built: `tests/test_standup_owner_from_deploy.py` runs phase 1's input check on the plan of a grown configuration with `deploy.owner` and no `OWNER_EMAIL`.
 
 A configuration that declares none of the three plans exactly as before. `crates/goatbuilder/tests/full_plans_unchanged.rs` holds this for every fixture site without a `lite:` block. A pull request that changes the record (`crates/goatbuilder/tests/fixtures/full-plans.golden.json`) on a base older than the newest change on `main` to `crates/goatbuilder/src/standup.rs`, `ops/goatbuilder/fixtures/` or the record itself is refused by `ops/ci/check-golden-base-current.py` (docs-guards) until it is rebased and the record regenerated (built).
 
