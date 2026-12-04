@@ -140,6 +140,8 @@
       - "{{ goat_zenoh_edge_cert_min_valid_seconds }}"
       - --our-ca
       - "-"
+      - --our-ca-name
+      - "{{ goat_zenoh_edge_our_ca_path }}"
       - --our-ca-mode
       - "{{ 'exact' if _ze_certs_our_ca_installs | bool else 'hand' }}"
     stdin: "{{ _ze_certs_our_ca.content | b64decode }}"

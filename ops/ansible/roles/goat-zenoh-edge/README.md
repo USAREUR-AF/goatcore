@@ -61,9 +61,10 @@ private temporary directory and checks those copies:
   `goat_zenoh_edge_our_ca_src` on the controller when the role installs it, else
   from the edge), holds a certificate for each CA the agreement names for us: our
   `ca_fingerprint` and, on an agreement v2, our `ca_fingerprint_next` (ADR 1242).
-  When the role installs it, it holds exactly those; placed by hand it may also
-  hold the issuers in our set's own chain (each verified as signing a member of
-  our set or another such issuer, and signing no CA of the partner's) and nothing else. It never holds a CA of the partner's set;
+  It holds exactly those, each once, whether the role installs it or it is
+  placed by hand: a hand-placed bundle that adds a root or other issuer is
+  refused, naming the file (supply our CA set only). No CA of our set signs a CA
+  of the partner's set. It never holds a CA of the partner's set;
 - each leaf chains to one CA of our set, for TLS client and server use, and is
   valid for at least `goat_zenoh_edge_cert_min_valid_seconds`;
 - the partner CA file holds exactly one certificate per CA the agreement names

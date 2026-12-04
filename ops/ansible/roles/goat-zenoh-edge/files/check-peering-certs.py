@@ -25,12 +25,11 @@ Checks, all of them, reporting every failure rather than the first:
   - our CA file (--our-ca) holds a certificate for each CA the agreement names
     for us: our ca_fingerprint, and on an agreement v2 our ca_fingerprint_next
     (ADR 1242 decision 4: our-ca.pem follows our own set). With --our-ca-mode
-    exact (the role installs the file) it holds those and nothing else; without it (a
-    file placed by hand) it may also hold the issuers in our set's own chain (a root
-    above our CA named as an intermediate), each verified as signing a member of our
-    set or another such issuer, and no other certificate. It never holds a CA of
-    the partner's set, and the
-    agreement never names one CA in both parties' sets;
+    exact (the role installs the file) or without it (a file placed by hand) it
+    holds those and nothing else, each once: a root or other issuer beside them is
+    refused, and the refusal names the file. No CA of our set signs a CA of the
+    partner's set. It never holds a CA of the partner's set, and the agreement never
+    names one CA in both parties' sets;
   - each leaf chains to one CA of OUR set as the agreement names it, for TLS
     client and server use, with default trust locations disabled, and is valid
     for at least --min-valid-seconds;
@@ -178,6 +177,8 @@ def main():
     ap.add_argument("--agreement", required=True)
     ap.add_argument("--partner-id", required=True)
     ap.add_argument("--our-ca", required=True, help="our CA as PEM, '-' for stdin")
+    ap.add_argument("--our-ca-name", default="",
+                    help="the path our CA was read from, named in a refusal when --our-ca is '-'")
     ap.add_argument("--our-ca-mode", choices=("hand", "exact"), default="hand",
                     help="exact: our CA file holds exactly our set (the role installs it); "
                          "hand: it holds our set and may hold others (placed by hand)")
@@ -294,9 +295,9 @@ def main():
             if stdin_ca is not None and len(stdin_ca) > MAX_BYTES:
                 raise Refused(f"our CA on stdin is larger than {MAX_BYTES} bytes")
             our_pem = stdin_ca if stdin_ca is not None else read_once(a.our_ca)[0]
-            where = "goat_zenoh_edge_our_ca_path, read from the edge" if a.our_ca == "-" else a.our_ca
+            where = (f"goat_zenoh_edge_our_ca_path {a.our_ca_name}, read from the edge" if a.our_ca_name
+                     else "goat_zenoh_edge_our_ca_path, read from the edge") if a.our_ca == "-" else a.our_ca
             certs = PEM_CERT.findall(our_pem)
-            others = []  # (fingerprint, PEM) of certificates outside our set
             if (a.our_ca_mode == "exact") and len(certs) != len(ours_set):
                 refused.append(f"our CA ({where}) holds {len(certs)} certificates; it must hold exactly "
                                f"{len(ours_set)}, one per CA the agreement names for us ({', '.join(ours_set)}). "
@@ -314,41 +315,22 @@ def main():
                 elif (a.our_ca_mode == "exact"):
                     refused.append(f"our CA ({where}) holds {fp}, which the agreement does not name for us "
                                    f"({', '.join(ours_set)}), or holds one of ours twice.")
-                elif fp not in ours_set:
-                    others.append((fp, c))
-            # Placed by hand, the file may also hold the issuers in our set's own chain
-            # (a root above our CA named as an intermediate), each verified as signing a
-            # member of our set or another such issuer, and nothing else.
-            signed = [anchors[fp] for fp in anchors]
-            pending = list(others)
-            grew = True
-            while pending and grew:
-                grew = False
-                for fp, c in list(pending):
-                    issuer = os.path.join(tmp, f"issuer-{fp[7:23]}.pem")
-                    with open(issuer, "wb") as f:
-                        f.write(c + b"\n")
-                    bc = extension(text_of(issuer), "Basic Constraints") or ""
-                    if bc.startswith("CA:TRUE") and any(
-                            openssl("verify", "-no-CAfile", "-no-CApath", "-partial_chain", "-trusted", issuer,
-                                    s_)[0] == 0 for s_ in signed):
-                        signed.append(issuer)
-                        pending.remove((fp, c))
-                        grew = True
-            # A CA of ours, or an issuer above our set, that also signs a partner CA is refused.
-            for issuer in signed:
+                else:
+                    # Placed by hand, the file holds exactly the agreement's CAs for us too
+                    # (ADR 1242 decision 4): a root or other issuer beside them is refused.
+                    rc, subj, _ = openssl("x509", "-noout", "-subject", "-nameopt", "RFC2253", data=c + b"\n")
+                    name = subj.decode(errors="replace").strip().partition("=")[2].strip() if rc == 0 else "?"
+                    what = "one of ours a second time" if fp in ours_set else f"{fp} ({name}), which the agreement does not name for us"
+                    refused.append(f"our CA ({where}) holds {what}. A file placed by hand names exactly the "
+                                   f"agreement's CAs for us: supply our CA set only ({', '.join(ours_set)}), "
+                                   "each once, and no root or other issuer beside them.")
+            # No CA of our set may sign a CA of the partner's set.
+            for ofp, ofile in anchors.items():
                 for pfp, pfile in partner_files:
-                    if openssl("verify", "-no-CAfile", "-no-CApath", "-partial_chain", "-trusted", issuer,
+                    if openssl("verify", "-no-CAfile", "-no-CApath", "-partial_chain", "-trusted", ofile,
                                pfile)[0] == 0:
-                        ifp = sha256(der_of(open(issuer, "rb").read()))
-                        refused.append(f"our CA ({where}) holds {ifp}, which also signs the partner's CA {pfp}: "
-                                       "remove it; name our CA itself.")
-            for fp, c in pending:
-                rc, subj, _ = openssl("x509", "-noout", "-subject", "-nameopt", "RFC2253", data=c + b"\n")
-                name = subj.decode(errors="replace").strip().partition("=")[2].strip() if rc == 0 else "?"
-                refused.append(f"our CA ({where}) holds {fp} ({name}), which is not an issuer in our CA set's chain: "
-                               "a file placed by hand holds our CAs and only the CAs that sign them. "
-                               "Remove it.")
+                        refused.append(f"our CA ({where}) {ofp} also signs the partner's CA {pfp}; a CA of our "
+                                       "set may not sign a CA of the partner's set.")
             for fp in ours_set:
                 if fp not in our_ders:
                     refused.append(f"our CA ({where}) holds no certificate with the fingerprint the agreement names "
