@@ -597,6 +597,38 @@ fn fragment_text(fragment: &str) -> String {
 /// digest of what was placed (the approval digest without the plan).
 const PLACED: &str = "admission-placed";
 
+/// The CA fingerprints the agreement names for `party`: its current CA, then
+/// on an agreement v2 the next CA it announces (ADR 1242). v1's grammar has
+/// no next CA, so a member that says so in a v1 agreement is not read.
+pub(super) fn their_ca_set(party: &serde_json::Value, agreement: &serde_json::Value) -> Vec<String> {
+    let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_str()).map(String::from);
+    let v2 = s(agreement, "spec").as_deref() == Some("federation-agreement/v2");
+    std::iter::once(s(party, "ca_fingerprint").unwrap_or_default())
+        .chain(s(party, "ca_fingerprint_next").filter(|_| v2))
+        .collect()
+}
+
+/// Their CA file holds exactly one certificate per fingerprint in `set`, in
+/// any order: every certificate in it is trusted on the partner-facing
+/// listener, so one the agreement does not name is refused, not ignored.
+pub(super) fn check_their_ca(pem: &[u8], set: &[String]) -> Result<(), String> {
+    let got = pem_fingerprints(pem);
+    let mut seen: Vec<&String> = Vec::new();
+    for f in &got {
+        if seen.contains(&f) {
+            return Err(format!("{f} is in it more than once"));
+        }
+        seen.push(f);
+    }
+    if let Some(f) = got.iter().find(|f| !set.contains(f)) {
+        return Err(format!("it holds {f}, which the agreement does not name"));
+    }
+    if let Some(f) = set.iter().find(|f| !got.contains(f)) {
+        return Err(format!("no certificate in it has {f}"));
+    }
+    Ok(())
+}
+
 /// Phase 10 by the command: stage what our core will load, show it, take the
 /// approval bound to its digest, then place, dry-run, check slots, restart.
 /// An admission already placed and restarted, byte for byte, is not done
@@ -695,13 +727,22 @@ pub fn admit(
             "run phase 9 again",
         );
     };
-    // Their CA: exactly the one certificate the agreement names.
+    // Their CA set: one certificate per fingerprint the agreement names for
+    // them, the current CA and on v2 the next CA (ADR 1242).
     let their_ca = std::fs::read(&paths.their_ca).unwrap_or_default();
-    if pem_fingerprints(&their_ca) != [agreed_fp.clone()] {
+    let set = their_ca_set(&party, &ag);
+    if set.first().is_none_or(|f| f.is_empty() || *f != agreed_fp) {
         return fail(
             "GB-194",
-            format!("{} must hold exactly one certificate, the CA the agreement names for {them} ({agreed_fp})", paths.their_ca.display()),
-            "do not admit the edge; ask the partner which CA is current",
+            format!("{} names no CA fingerprint for {them}", paths.agreement.display()),
+            "run phase 6 again",
+        );
+    }
+    if let Err(e) = check_their_ca(&their_ca, &set) {
+        return fail(
+            "GB-194",
+            format!("{} must hold exactly one certificate per CA the agreement names for {them} ({}): {e}", paths.their_ca.display(), set.join(", ")),
+            "do not admit the edge; ask the partner which CAs their package names, and place exactly those certificates",
         );
     }
     let role = match role_core(repo, with, env) {

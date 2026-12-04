@@ -19,12 +19,14 @@ unchanged, and v1 remains the version a party emits unless it selects v2.
   announces a next CA is confirmed with both fingerprints, `--partner-ca-fingerprint` given once
   for each (any order), each read aloud and each certificate present in their CA file; the keys
   confirmation records the set, and the checks before each later phase hold the set.
+- Built in admission (`crates/goatbuilder/src/federate/admit.rs`): their CA file must hold one
+  certificate per CA fingerprint the agreement names for them (the next CA read only from an
+  agreement/v2), in any order; that file is what admission places for the edge.
 - Not built:
   - a next CA in our package (phase 3 announces one only for the `rotate … ca` stage);
-  - carrying the CA set through admission and the edge role, which read the current CA only.
-    Until then a confirmed next CA is trusted nowhere: admission refuses their CA file while it
-    holds the set (GB-194), and the edge role installs only the current CA, so a certificate the
-    next CA signed is refused at the partner listener;
+  - carrying the CA set through the edge role, which reads the current CA only. Until then the
+    edge refuses their CA file while it holds the set, so a certificate the next CA signed is
+    refused at the partner listener;
   - the `rotate … ca` stage;
   - v2 in the Go reference implementation;
   - v2 in the partner bundle.
