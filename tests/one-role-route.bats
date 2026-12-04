@@ -143,7 +143,7 @@ route() {
 @test "a listed role on named hosts passes, and says it took the route" {
   route ./one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 0 ]
-  [ "$output" = one-role ]
+  [ "${lines[0]}" = one-role ]
 }
 
 @test "the role must be named" {
@@ -175,14 +175,14 @@ route() {
   for h in zagros_hosts zagros-core-a.example.org 'g1,g2' 'g1:g2'; do
     route one-role.yml -e goat_one_role=app -e "goat_one_role_hosts=$h"
     [ "$status" -eq 0 ]
-    [ "$output" = one-role ]
+    [ "${lines[0]}" = one-role ]
   done
 }
 
 @test "the route is found whatever comes before the playbook" {
   route --inventory=inventory/mgmt-hosts.ini one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 0 ]
-  [ "$output" = one-role ]
+  [ "${lines[0]}" = one-role ]
   route -e@vars.yml one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 1 ]
   [[ "$output" == *"GB-537"* ]]
@@ -267,11 +267,26 @@ route() {
 }
 
 @test "on the route, a variable in an Ansible path, or tags set in the environment, is refused" {
-  for e in 'ANSIBLE_ROLES_PATH=$HOME/evil' 'ANSIBLE_LIBRARY=$HOME/lib' 'ANSIBLE_SKIP_TAGS=config' 'ANSIBLE_RUN_TAGS=install'; do
+  for e in 'ANSIBLE_ROLES_PATH=$HOME/evil' 'ANSIBLE_LIBRARY=$HOME/lib' 'ANSIBLE_SKIP_TAGS=config' 'ANSIBLE_RUN_TAGS=install' "ANSIBLE_HOME=$BATS_TEST_TMPDIR/evil"; do
     ROUTE_ENV="$e" route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
     [ "$status" -eq 1 ]
     [[ "$output" == *"GB-537"* ]]
   done
+}
+
+@test "the route pins Ansible's module and plugin paths to this tree, keeping ansible.cfg's own" {
+  route_repo
+  printf '[defaults]\nfilter_plugins = ./filter_plugins\n' > "$R/ops/ansible/ansible.cfg"
+  route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = one-role ]
+  real="$(cd "$R/ops/ansible" && pwd -P)"
+  [[ "$output" == *"ANSIBLE_LIBRARY=$real/library"* ]]
+  [[ "$output" == *"ANSIBLE_ACTION_PLUGINS=$real/action_plugins"* ]]
+  [[ "$output" == *"ANSIBLE_FILTER_PLUGINS=$real/filter_plugins"* ]]
+  [[ "$output" == *"ANSIBLE_MODULE_UTILS=$real/module_utils"* ]]
+  # ansible-preflight.sh exports exactly those lines on the route.
+  grep -q 'ANSIBLE_\*=\*) export "\$line"' "$ROOT/ops/scripts/ansible-preflight.sh"
 }
 
 @test "on the route, a run from outside ops/ansible (no ansible.cfg of this tree) is refused" {
@@ -442,6 +457,16 @@ fresh() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1
   [ "$status" -eq 1 ]
   [[ "$output" == *"GB-537"* ]]
   [[ "$output" == *"ops/netbird/bin"* ]]
+}
+
+@test "clone: the controller's own build output under ops/ is not a dirty source" {
+  clone_fixture
+  printf 'ops/enrollment/bin/\nops/time-hygiene/bin/\nops/onboard-runner/onboard-runner\n' >> "$C/.git/info/exclude"
+  mkdir -p "$C/ops/enrollment/bin" "$C/ops/time-hygiene/bin/linux-amd64" "$C/ops/onboard-runner"
+  : > "$C/ops/enrollment/bin/cert-sign"; : > "$C/ops/time-hygiene/bin/linux-amd64/ntp-health-agent"; : > "$C/ops/onboard-runner/onboard-runner"
+  fresh --reviewed
+  echo "$output"
+  [ "$status" -eq 0 ]
 }
 
 @test "clone: a pinned trunk that is not on the trunk does not make a commit reviewed" {
