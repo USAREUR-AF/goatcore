@@ -381,7 +381,7 @@ console's resolution queue page (§4); schema files and bundles in `bytea` (step
 Built, not measured on a goatnet. Each version below is a file in
 `ops/goat-zenoh-portal/internal/registry/migrations/`; every site reaches it before the
 registry joins a replication set, and `spock-mesh-peering` refuses to wire the registry
-while any site is below version 11 (`spock_mesh_schema_floor`).
+while any site is below version 12 (`spock_mesh_schema_floor`).
 
 - **Version 6, slot ranges at the hub.** The hub is the site each site's installer
   records from `goatnet_hub_site` (version 11); a portal whose
@@ -463,6 +463,19 @@ while any site is below version 11 (`spock_mesh_schema_floor`).
   the missing record and the role that writes it. Where the installer has not
   run, no hub is named: a portal with a site does not start (`ErrHubUnset`) and every
   hub-only write is refused.
+- **Version 12, a slot's claim, identity and lifecycle class at its owning site.** At a
+  portal with a site name, a trigger on `slots` refuses (`GP001`) a local write of a new
+  assignment to a slot outside this site's range (a claim, `portal_slot_claimable`), and,
+  within one assignment, a change of the slot's `identity_id` or `lifecycle_class` at a
+  site that does not own the slot (`PUT /api/slots/{anchor}/identity` and
+  `PUT /api/slots/{anchor}/lifecycle`; `Registry.SetSlotLifecycleClass` returns
+  `ErrNotOwnerSite`). A machine grant's affiliation is repaired only at the hub
+  (`portal_repair_grant_affiliation`, the grant half of
+  `POST /api/machines/affiliation/repair`; the slot half is version 10's re-stamp). The
+  site is this site's stored row, a slot's owner the stored ranges, and the hub the
+  installer's record: no session, database or role setting is read. The trigger fires on
+  this site's own writes and not inside Spock's apply, so the owner's change reaches every
+  site.
 
 ---
 
