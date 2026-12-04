@@ -8,8 +8,9 @@
 //! with `roles/goat-zenoh/files/acl-assemble.py` (when the deployment
 //! assembles one), their CA certificate, and our core certificate and key.
 //! The summary shows the fragment as rendered, region by region, the
-//! certificates, and where each staged file goes. Approval binds to a digest
-//! over every staged file, the fragment, the agreement digest, the plan hash
+//! certificates (every one their CA file holds, in the file's order, with its
+//! role, subject, fingerprint and validity), and where each staged file goes.
+//! Approval binds to a digest over every staged file, that certificate list, the fragment, the agreement digest, the plan hash
 //! (in `deploy`) and the targets and restart route. A changed input is a
 //! different digest, so an old approval never carries over to it.
 //!
@@ -629,6 +630,101 @@ pub(super) fn check_their_ca(pem: &[u8], set: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// One certificate of their CA file as the review names it, in the file's
+/// order: its role in the agreement's set, subject, fingerprint, validity.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct CaLine {
+    pub role: &'static str,
+    pub subject: String,
+    pub fingerprint: String,
+    pub validity: String,
+}
+
+/// Every certificate in `pem`, in the file's order, with its role in `set`
+/// (the first is the current CA, the second the next).
+pub(super) fn ca_list(pem: &[u8], set: &[String]) -> Vec<CaLine> {
+    let text = String::from_utf8_lossy(pem);
+    let mut blocks = Vec::new();
+    let mut cur: Option<String> = None;
+    for line in text.lines() {
+        let l = line.trim();
+        if l == "-----BEGIN CERTIFICATE-----" {
+            cur = Some(format!("{l}\n"));
+        } else if let Some(b) = cur.as_mut() {
+            b.push_str(l);
+            b.push('\n');
+            if l == "-----END CERTIFICATE-----" {
+                blocks.extend(cur.take());
+            }
+        }
+    }
+    blocks
+        .iter()
+        .map(|b| {
+            let fingerprint = pem_fingerprints(b.as_bytes()).into_iter().next().unwrap_or_default();
+            let role = match set.iter().position(|f| *f == fingerprint) {
+                Some(0) => "current",
+                Some(_) => "next",
+                None => "not in the agreement",
+            };
+            let (subject, validity) = cert_facts(b.as_bytes());
+            CaLine { role, subject, fingerprint, validity }
+        })
+        .collect()
+}
+
+/// The subject and the validity of one PEM certificate, as openssl reads them.
+fn cert_facts(pem: &[u8]) -> (String, String) {
+    use std::io::Write;
+    let child = crate::federate::runenv::command("openssl")
+        .args(["x509", "-noout", "-subject", "-startdate", "-enddate", "-nameopt", "RFC2253"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let out = child.and_then(|mut c| {
+        if let Some(mut i) = c.stdin.take() {
+            i.write_all(pem)?;
+        }
+        c.wait_with_output()
+    });
+    let Some(o) = out.ok().filter(|o| o.status.success()) else {
+        return ("not a readable certificate".into(), "unknown".into());
+    };
+    let text = String::from_utf8_lossy(&o.stdout).to_string();
+    let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string()).unwrap_or_default();
+    (get("subject="), format!("valid from {} until {}", get("notBefore="), get("notAfter=")))
+}
+
+/// The certificate section of the summary: one line per certificate, in the
+/// file's order.
+pub(super) fn review_lines(list: &[CaLine]) -> String {
+    list.iter()
+        .enumerate()
+        .map(|(n, l)| {
+            format!(
+                "    their CA {} of {}, {:<8} {}\n                     fingerprint {}\n                     {}\n",
+                n + 1,
+                list.len(),
+                l.role,
+                l.subject,
+                groups(&l.fingerprint),
+                l.validity
+            )
+        })
+        .collect()
+}
+
+/// The digest of the list as reviewed: role, subject, fingerprint and
+/// validity of each certificate, in the file's order.
+pub(super) fn list_digest(list: &[CaLine]) -> String {
+    let body: String = list
+        .iter()
+        .map(|l| format!("{}\t{}\t{}\t{}\n", l.role, l.subject, l.fingerprint, l.validity))
+        .collect();
+    sha256(body.as_bytes())
+}
+
 /// Phase 10 by the command: stage what our core will load, show it, take the
 /// approval bound to its digest, then place, dry-run, check slots, restart.
 /// An admission already placed and restarted, byte for byte, is not done
@@ -949,6 +1045,11 @@ pub fn admit(
         .collect();
     parts.push(("fragment".into(), fragment.clone().into_bytes()));
     parts.push(("partner-ca".into(), their_ca.clone()));
+    // The certificates as the summary names them: the approval binds to this
+    // list, so a file holding anything else, or the same set in another order,
+    // is not what was approved.
+    let their_list = ca_list(&their_ca, &set);
+    parts.push(("partner-ca-list".into(), list_digest(&their_list).into_bytes()));
     parts.push(("agreement".into(), agreement_digest.clone().into_bytes()));
     parts.push(("plan".into(), plan_hash.clone().into_bytes()));
     parts.push(("targets".into(), targets.into_bytes()));
@@ -986,8 +1087,8 @@ pub fn admit(
     // The summary a person approves.
     let mut sum = format!("What our core will admit for {them}\n\n  The access-control fragment, as rendered from the agreement:\n{}", fragment_text(&fragment));
     sum.push_str(&format!(
-        "\n  Certificates:\n    their CA         {} (the one the agreement names)\n    our core         {}\n\n  Staged in {} (compare each with what is in place before approving):\n",
-        groups(&agreed_fp),
+        "\n  Certificates, every one their CA file holds, in the file's order:\n{}    our core         {}\n\n  Staged in {} (compare each with what is in place before approving):\n",
+        review_lines(&their_list),
         cert_line(&core_pem),
         staged.display()
     ));
