@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # tasks/hub-record.yml against a real Postgres (a throwaway container): it
-# records the hub and epoch the play names, reports a change only when the
+# records the hub and epoch the play names, and this site's name, reports a change only when the
 # record changes, replaces it on a re-run, empties it when goatnet_hub_site is
-# unset, lets only portal_db_user call the readers, leaves the login that owns
+# unset (the site's name when goatnet_site is), lets only portal_db_user call the readers, leaves the login that owns
 # the database unable to read or write the table, and fails where that login
 # made the schema first, resolves names only through pg_catalog, and fails
 # where the role it connects as is not the database's bootstrap role. Each
@@ -52,8 +52,18 @@ w="$(sql "UPDATE goat_installer.hub SET site = 'site_c'" portal)"
 check "the database owner's login cannot write it" "denied" "$([[ "$w" == *"permission denied"* ]] && echo denied || echo "$w")"
 r="$(sql 'SELECT site FROM goat_installer.hub' portal)"
 check "the database owner's login cannot read the table" "denied" "$([[ "$r" == *"permission denied"* ]] && echo denied || echo "$r")"
+play -e goatnet_hub_site=site_a -e goatnet_site=site_b
+check "records this site's name" "site_b" "$(sql 'SELECT name FROM goat_installer.site')"
+play -e goatnet_hub_site=site_a -e goatnet_site=site_b
+check "the same site again reports no change" "changed=0" "$(changed)"
+check "the site reader returns it" "site_b" "$(sql 'SELECT goat_installer.site_name()' portal)"
+o="$(sql 'SELECT goat_installer.site_name()' other)"
+check "another login cannot call the site reader" "denied" "$([[ "$o" == *"permission denied"* ]] && echo denied || echo "$o")"
+w="$(sql "UPDATE goat_installer.site SET name = 'site_c'" portal)"
+check "the database owner's login cannot write the site record" "denied" "$([[ "$w" == *"permission denied"* ]] && echo denied || echo "$w")"
 play
 check "goatnet_hub_site unset empties it" "0" "$(sql 'SELECT count(*) FROM goat_installer.hub')"
+check "goatnet_site unset empties the site record" "0" "$(sql 'SELECT count(*) FROM goat_installer.site')"
 "$DOCKER" exec "$PG" psql -U portal -d portal_early -qc "CREATE SCHEMA goat_installer" >/dev/null || fail=1
 if ansible-playbook -i localhost, playbook.yml -e portal_db_name=portal_early -e goatnet_hub_site=site_a > "$PG.log" 2>&1; then
   echo "  FAIL a schema the portal's login made first is accepted"; fail=1

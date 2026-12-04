@@ -4,11 +4,12 @@
 # §5.2). Included from postgres-db.yml with portal_pg_env, the postgres role's
 # 0600 env file.
 #
-# Installs installer/hub.sql as the postgres role, then writes its one row from
-# goatnet_hub_site and goatnet_hub_epoch, emptied when goatnet_hub_site is
-# unset. The portal reads the hub only from this
-# record (schema version 11), never from a setting. Only portal_db_user may
-# call the two readers; it can neither read nor write the table. hub.sql
+# Installs installer/hub.sql as the postgres role, then writes the hub's row
+# from goatnet_hub_site and goatnet_hub_epoch, emptied when goatnet_hub_site is
+# unset, and this site's name from goatnet_site, emptied when it is unset. The portal reads the hub only from this
+# record (schema version 11), and its site from it where it names one (schema
+# version 13), never from a setting. Only portal_db_user may call the
+# readers; it can neither read nor write the tables. hub.sql
 # refuses to install over objects another role made, and the task fails
 # unless the postgres role owns the schema, the table and both readers. Its
 # session starts with search_path pg_catalog, pg_temp (PGOPTIONS, which wins
@@ -40,6 +41,8 @@
       - -v
       - "epoch={{ goatnet_hub_epoch | default('') }}"
       - -v
+      - "site={{ goatnet_site | default('') }}"
+      - -v
       - "login={{ portal_db_user }}"
       - -qtA
     stdin: |
@@ -51,16 +54,27 @@
       \else
       SELECT 'state=absent';
       \endif
+      SELECT pg_catalog.to_regprocedure('goat_installer.site_name()') IS NOT NULL AS site_installed \gset
+      \if :site_installed
+      SELECT 'site=' || coalesce((SELECT name FROM goat_installer.site), '') || '|' ||
+        pg_catalog.has_function_privilege(:'login', 'goat_installer.site_name()', 'EXECUTE')::text;
+      \else
+      SELECT 'site=absent';
+      \endif
       {{ lookup('ansible.builtin.file', portal_hub_installer_sql) | indent(6) }}
       BEGIN;
       DELETE FROM goat_installer.hub;
       INSERT INTO goat_installer.hub (site, epoch)
         SELECT :'hub', nullif(:'epoch', '') WHERE :'hub' <> '';
+      DELETE FROM goat_installer.site;
+      INSERT INTO goat_installer.site (name) SELECT :'site' WHERE :'site' <> '';
       GRANT USAGE ON SCHEMA goat_installer TO :"login";
-      GRANT EXECUTE ON FUNCTION goat_installer.hub_site(), goat_installer.hub_epoch() TO :"login";
+      GRANT EXECUTE ON FUNCTION goat_installer.hub_site(), goat_installer.hub_epoch(), goat_installer.site_name() TO :"login";
       COMMIT;
       SELECT 'state=' || coalesce((SELECT site || '|' || coalesce(epoch, '') FROM goat_installer.hub), '') || '|' ||
         pg_catalog.has_function_privilege(:'login', 'goat_installer.hub_site()', 'EXECUTE')::text;
+      SELECT 'site=' || coalesce((SELECT name FROM goat_installer.site), '') || '|' ||
+        pg_catalog.has_function_privilege(:'login', 'goat_installer.site_name()', 'EXECUTE')::text;
       SELECT 'not_installer_owned=' || pg_catalog.count(*) FROM (
         SELECT nspowner AS o FROM pg_catalog.pg_namespace WHERE nspname = 'goat_installer'
         UNION ALL SELECT c.relowner FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -70,6 +84,7 @@
         WHERE x.o <> (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = current_user);
   register: gzps_hub_record
   changed_when: >-
-    (gzps_hub_record.stdout_lines | select('match', '^state=') | list | unique | length) > 1
+    (gzps_hub_record.stdout_lines | select('match', '^state=') | list | unique | length) > 1 or
+    (gzps_hub_record.stdout_lines | select('match', '^site=') | list | unique | length) > 1
   failed_when: >-
     gzps_hub_record.rc != 0 or 'not_installer_owned=0' not in gzps_hub_record.stdout_lines
