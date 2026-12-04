@@ -156,6 +156,15 @@ checkpoint still has no filer and nobody can decide it (GHSA-2w7v). A key row th
 a site before its filer row is refused there as unverifiable until the filer row arrives;
 it is never decided under a weaker rule.
 
+Built, for class 1 (inventory C21): a probation reactivation request's id is derived from
+the hold it asks about, `react-` and the first 16 hex digits of the SHA-256 of the peer id,
+a newline and the hold's start in epoch seconds (`onboardstore.ReactivationRequestID`).
+Two sites that each take a request for the same hold while cut off write the same row, so
+after heal there is one request, keyed by the pair `(peer_id, hold_entered_at)` through its
+id. A row written before ids were derived keeps its random id; a later request for that
+hold updates that row, as before. Not yet run in the partition harness
+(`console-c1-reactivation-request-both-sides`).
+
 Not built: `owner_site` on the other class 2 records; a check that `GOAT_SITE` names this
 database's Spock node (with the replication sets, P3); slot ranges; and
 `ownership_takeovers`.
@@ -186,7 +195,7 @@ the handover for these records is not built.
 | Mechanism | Where | Scope | Status |
 |---|---|---|---|
 | Directives accepted only from the hub's replication origin; `sever_site`, `restore_site`, owner-site precedence, identity ownership (D1 to D7) | `goat_hub_directives` (`ops/postgres/spock/hub-authority/netbird.sql`), role `spock-hub-directives` | In 1.0 | built; proven by the harness; applied by no play until PR #596 |
-| The first site declares itself the hub at standup, and a joining site inherits the value; the hub's name is read only from each site's configuration (D8) | `goatbuilder standup` writes `goatnet_hub_site` beside `goatnet_founder`; the config preflight refuses a joiner that declares no hub or another; the D10 guard reads the Postgres setting `goat.hub_site`, which role `ory-narrow-repset` writes from `goatnet_hub_site` | In 1.0 | `goat.hub_site` and its writer: built, run in the partition harness; the standup and preflight parts: designed, not built |
+| The first site declares itself the hub at standup, and a joining site inherits the value; the hub's name is read only from each site's configuration (D8) | `goatbuilder standup` writes `goatnet_hub_site` beside `goatnet_founder`; the config preflight refuses a joiner that declares no hub or another; the D10 guard and the owner rule read the Kratos table `goat_hub_site` (ADR 1285) and the portal registry the Postgres setting `goat.hub_site`, both written by role `ory-narrow-repset` from `goatnet_hub_site` | In 1.0 | `goat_hub_site`, `goat.hub_site` and their writer: built, run in the partition harness; the standup and preflight parts: designed, not built |
 | A platform-admin grant is made only at the hub (D10, and the amendment proposed in [ADR 1240](../adr/1240-a-platform-admin-grant-not-made-at-the-hub-arrives-without-the-group-and-is-recorded.md)) | grant paths refuse at a non-hub site; a trigger on Kratos `identities` (`ops/postgres/spock/hub-authority/kratos.sql`, installed by `ory-narrow-repset`) refuses a local grant of `PLATFORM-ADMIN` at a non-hub site, applies a replicated one whose sending node is not the hub without the group, and logs it in `goat_ceiling_refused`, which alerts; an alert on `netbird_admin_reconcile_stray_admins`; the sponsor ceiling at a non-hub site stops at `iam-admin` | In 1.0 (gate row I4) | the trigger and `goat_ceiling_refused`: built, run in the partition harness (`kratos-c2-platform-admin-grant-hub-only`); the grant-path refusals and the sponsor ceiling: built in the console (`ops/goat-id-console/internal/handlers/platform_admin_hub.go`): a console that knows its site and is not the hub refuses, naming the hub, a group change or new identity that adds `PLATFORM-ADMIN` or `ADMINS`, an invite bound to that tier, and an approval, vouch, restore or retry that queues a platform-tier mint, for every actor; `goat admin platform-admin grant`, `goat admin role set` and the onboarding plays write through those paths. Tested in the console suite, not measured on a two-site goatnet; the stray-admin alert (`NetBirdStrayAdmin`, `ops/compose/mgmt-host/monitoring/rules/netbird-admin.yml`, on the reconciler's `netbird_admin_reconcile_stray_admins`): built, with a promtool test |
 | A join or rejoin needs an applied `admit_site` (or a later `restore_site`) for the joining node (D9) | a new directive kind; `spock-mesh-peering` checks the local applied-directives table before `spock.sub_create` from a node; `standup` and `join-node` for a joining site stop before their Spock step and print the hub's command; the role refuses a non-empty `spock_mesh_forward_origins` | After 1.0 | designed, not built |
 | After a sever, the hub lists the rows whose current version the severed node committed since a stated time, by commit origin, and revokes them (D11) | a function installed with the hub-authority SQL, run at the hub | After 1.0 | designed, not built |
@@ -195,8 +204,8 @@ How the D10 trigger decides. It reads only `metadata_public->'groups'`, the
 admin-managed groups (ADR 1182). A grant is a row whose groups hold `PLATFORM-ADMIN`
 where the site's previous row did not, or a new row that holds it; a removal is never
 touched. A local grant is allowed at the hub and at a site with no Spock node, and raises
-an error at any other site, and at a Spock site with no `goat.hub_site`; the error names
-the role that writes the setting. A replicated grant is applied as is only when its
+an error at any other site, and at a Spock site whose `goat_hub_site` names no hub; the
+error names the role that writes it. A replicated grant is applied as is only when its
 sending node is the hub, read from the Spock apply backend's server-set `backend_type`
 and the subscription's `sub_origin`. A re-seed's table copy (`goatbuilder join-node
 --reseed`, [spock-site-rebuild.md](../operations/spock-site-rebuild.md)) writes through a
@@ -212,9 +221,11 @@ out and the other groups kept, so the rest of the row still replicates, and logg
 as received and the commit timestamp of the sending site's commit. The trigger enforces
 D9's empty `forward_origins` itself: while any subscription at the site forwards origins,
 the sending node is not always the node that made the commit, so every replicated grant
-there is treated as not from the hub. `goat.hub_site` is cluster-wide, written with
-`ALTER SYSTEM` and reloaded, so running apply workers read a new value without a restart.
-It holds `goatnet_hub_site`, the hub's node name as `spock-mesh-peering` names it; in the
+there is treated as not from the hub. The hub's name is the one row of `goat_hub_site`
+(ADR 1285), in no replication set, which only the installer may write; `ory-narrow-repset`
+writes it, and every check reads it through `goat_hub_name()`; running apply workers read a
+new value at once. It holds
+`goatnet_hub_site`, the hub's node name as `spock-mesh-peering` names it; in the
 `kratos` database the same site's node is `<name>_kratos`, and the trigger accepts either
 name by equality only (`goat_is_hub_node`): `<name>_other`, a prefix or a pattern is not the
 hub. `ops/postgres/spock/tests/hub-authority/unit.sh` checks that, in CI before the harness.
@@ -379,10 +390,10 @@ console's resolution queue page (§4); schema files and bundles in `bytea` (step
 Built, not measured on a goatnet. Each version below is a file in
 `ops/goat-zenoh-portal/internal/registry/migrations/`; every site reaches it before the
 registry joins a replication set, and `spock-mesh-peering` refuses to wire the registry
-while any site is below version 10 (`spock_mesh_schema_floor`).
+while any site is below version 12 (`spock_mesh_schema_floor`).
 
-- **Version 6, slot ranges at the hub.** The hub is the server setting `goat.hub_site`,
-  which `ory-narrow-repset` writes from `goatnet_hub_site`; a portal whose
+- **Version 6, slot ranges at the hub.** The hub is the site each site's installer
+  records from `goatnet_hub_site` (version 11); a portal whose
   `GOAT_HUB_SITE` names another hub does not start (`Registry.RequireHub`). `slot_ranges`
   is written only at the hub: a local write elsewhere is refused (`GP001`). At start the
   hub writes each declared range it does not hold and refuses one that overlaps a held
@@ -425,9 +436,9 @@ while any site is below version 10 (`spock_mesh_schema_floor`).
   - `portal_restamp_slot`, the custody re-stamp (`PUT /api/slots/{anchor}/custody`,
     `Registry.RestampMachineCustody`), the affiliation repair of a live slot, and the
     hub's start rekey of custody stamps (version 7): only at the hub, and only with
-    `goat.hub_epoch` set (128 bits of hex; no role writes it yet, so until one does a
-    re-stamp at a portal with a site is refused and the start rekey changes the grants
-    and leaves the stamps). Each is captured as an insert-only row of
+    the hub epoch recorded (`goatnet_hub_epoch`, 128 bits of hex, version 11; while none
+    is recorded a re-stamp at a portal with a site is refused and the start rekey changes
+    the grants and leaves the stamps). Each is captured as an insert-only row of
     `portal_slot_restamps` (replicated) with the slot's `assignment_id`, the values, the
     actor, the site and the epoch. Within that assignment the re-stamp overrides the
     owner: the owner's later enrolment of it is refused (`GP004`, 409 `not_owner_site`)
@@ -445,6 +456,51 @@ while any site is below version 10 (`spock_mesh_schema_floor`).
   (`portal-c2-custody-restamp-by-hub`, `portal-c2-restamp-after-reallocation`, listed
   as expected to fail). That check must also accept a custody end from the site that
   ended the custodian's anchor.
+- **Version 11, the hub from the installer's record.** `portal_hub_site()` and
+  `portal_hub_epoch()` read only the record in `goat_installer.hub`
+  (`ops/goat-zenoh-portal/installer/hub.sql`), which the `goat-zenoh-portal-store` role
+  installs as the database's postgres role and writes from `goatnet_hub_site` and
+  `goatnet_hub_epoch` (`tasks/hub-record.yml`), emptying it when `goatnet_hub_site` is
+  unset. The schema, the table and the readers belong to the installer and are in no
+  replication set. `hub.sql` refuses to install over any of them that another role made,
+  and the portal reads a reader only when the installer owns it and its schema. The
+  installer is the database's bootstrap role (oid 10), which this assumes is the role the
+  store role connects as (`postgres`, made by initdb in its container); `hub.sql` stops
+  when any other role runs it, so a different installer fails the deploy. Only
+  `portal_db_user` may call the readers; it can neither read nor write the table. The
+  portal no longer reads the server setting `goat.hub_site`; its hub-only refusals name
+  the missing record and the role that writes it. Where the installer has not
+  run, no hub is named: a portal with a site does not start (`ErrHubUnset`) and every
+  hub-only write is refused.
+- **Version 12, a slot's claim, identity, lifecycle class and enrolment record at its
+  owning site.** At a portal with a site name, a trigger on `slots` refuses (`GP001`) a
+  write for a slot whose stored owner is another site: a claim (the slot gets a holder) of
+  a slot outside this site's range (`portal_slot_claimable`); a change of the slot's
+  `assignment_id`, `identity_id` or `lifecycle_class`; an inserted row that carries a
+  holder, an assignment, an identity or a lifecycle class; and a deleted row. A slot's
+  anchor and index never change, a row is not inserted at an index another slot already
+  holds (inserts take one lock, so at the default isolation level two inserts at one new
+  index are decided one after the other), `slots` is not truncated, and `slot_ranges` is
+  truncated only at the hub. The portal answers 409 `not_owner_site` on
+  `PUT /api/slots/{anchor}/identity` and `PUT /api/slots/{anchor}/lifecycle`.
+  - The enrolment guard reads the slot's owner from the stored row. Version 10's enrolment
+    and re-stamp functions write the record, each holding a marker for its one write: a
+    temporary table, which needs the database's `TEMPORARY` privilege (PostgreSQL grants it
+    to every role by default). The guard takes such a write only at the slot's stored owner
+    (refused, `GP004`, once the hub has re-stamped the assignment), at the hub for an
+    assignment it has re-stamped or a slot with no live assignment, and at any site for an
+    end of custody. What refuses another site's write is the slot's stored owner.
+  - A slot's stored owner is the site whose stored range holds it, or, for a slot in no
+    single range, the hub the installer records while every site names that hub. The site
+    is this site's stored row; once a name is set it is not emptied, and the row is not
+    deleted or truncated. A site name held by the installer is designed, not built.
+  - The grant half of `POST /api/machines/affiliation/repair` runs only at the hub
+    (`portal_repair_grant_affiliation`, 409 `not_owner_site` elsewhere; the slot half is
+    version 10's re-stamp).
+  - Each function this version creates or replaces runs with a search_path of `pg_catalog`,
+    the registry's schema and then `pg_temp`, fixed when the migration runs. The triggers
+    fire on this site's own writes and not inside Spock's apply, so the owner's change
+    reaches every site.
 
 ---
 
@@ -526,7 +582,7 @@ admin surfaces stay single-homed (ADR 1084 §D3) until 9.2's switch names a clas
 |---|---|---|---|---|
 | P1 | Gate G0: the ADR 1193 revocation guard and the `postgres-spock` image with the apply settings (`discard`, `save_resolutions = on`) on every replicating node | goatnet group_vars, rolled per site with the operator present | `00-verify-config.sql` at start; the harness's own check of the two settings | the previous image pin; the guard stays (it only refuses) |
 | P2 | Every site subscribes to every other site. With `forward_origins` empty, a write made at one non-hub site reaches the hub and not a third site | `spock-mesh-peering` per database, goatnet group_vars | `spock.sub_show_status()` `replicating` for every pair | drop the added subscriptions |
-| P3 | The portal and console databases (`portal_registry`, `id_console_onboard`, `id_console_orgs`) in their own repsets, holding each store's declared tables (`Tables`; for the portal, `ReplicatedTables` and `TablesSince1`; for the onboarding store, also its `ReplicatedTables`) less the §3.2 local tables (the portal's `LocalTables`). The lists are written (`spock_mesh_portal_registry_tables`, `spock_mesh_id_console_onboard_tables`, `spock_mesh_id_console_orgs_tables` in the `spock-mesh-peering` defaults, held to the Go source by `ops/ci/check-admin-repset-tables.py`); no goatnet uses them yet. The harness (§6, `admin-stores.sh`) replicates every declared table, the local ones included. The role refuses to wire a database whose schema (`schema_migrations`) is below its floor at this site or any peer, or cannot be read there (`spock_mesh_schema_floor`, `tasks/schema-floor.yml`); built. The portal registry's floor is version 10 (§5.1, §5.2); the console's stores have none yet: a store gets one with the first migration an older copy could not apply beside it | `spock-mesh-peering` databases list, goatnet group_vars | drift-watch over every table of the three databases (§4), equal at every pair | remove the databases from the list; each site keeps its rows |
+| P3 | The portal and console databases (`portal_registry`, `id_console_onboard`, `id_console_orgs`) in their own repsets, holding each store's declared tables (`Tables`; for the portal, `ReplicatedTables` and `TablesSince1`; for the onboarding store, also its `ReplicatedTables`) less the §3.2 local tables (the portal's `LocalTables`). The lists are written (`spock_mesh_portal_registry_tables`, `spock_mesh_id_console_onboard_tables`, `spock_mesh_id_console_orgs_tables` in the `spock-mesh-peering` defaults, held to the Go source by `ops/ci/check-admin-repset-tables.py`); no goatnet uses them yet. The harness (§6, `admin-stores.sh`) replicates every declared table, the local ones included. The role refuses to wire a database whose schema (`schema_migrations`) is below its floor at this site or any peer, or cannot be read there (`spock_mesh_schema_floor`, `tasks/schema-floor.yml`); built. The portal registry's floor is version 12 (§5.1, §5.2); the console's stores have none yet: a store gets one with the first migration an older copy could not apply beside it | `spock-mesh-peering` databases list, goatnet group_vars | drift-watch over every table of the three databases (§4), equal at every pair | remove the databases from the list; each site keeps its rows |
 | P4 | Drift-watch reads `spock.resolutions` as well as rows. A row that last-write-wins replaced on heal compares equal afterwards, so a rows-only compare passes over a lost write (registered as `portal-c1-same-topic-both-sides-loss-reported`) | `spock-drift-watch` role | a harness scenario that loses a row on heal and must fail drift-watch | the previous role version |
 | P5 | Each site's name and the goatnet's hub: the per-host Spock node name (`site_<x>`) and `goatnet_hub_site` (ADR 1205 D1), passed by the portal, console and runner roles as `GOAT_SITE` and `GOAT_HUB_SITE`. A surface given one without the other refuses to start, and a host that declares its site with no hub fails the deploy. Built in the three binaries and roles; no goatnet sets it yet | site: `goatnet_site` in host vars; hub: `goatnet_hub_site` in goatnet group_vars | each surface logs its site and the hub at start | remove `goatnet_site`; the surfaces then run single-site |
 
@@ -576,7 +632,7 @@ Status: built in code; no goatnet sets the list.
   unchanged since that commit, so a later change to any of them holds the class until a
   new run is attested (the filter holds every path the harness reads while it runs, each
   directory whole, and every `.gitattributes`; no file or directory where it reads may be a
-  symlink, at the attested commit or at HEAD; every Python the harness job runs ignores the
+  symlink or gitlink, at the attested commit or at HEAD; every Python the harness job runs ignores the
   working directory (`-I`) or runs a script by its path; and the check runs on every pull
   request and every push to main); a bump of a
   pinned action makes the record refuse until the script's pin list is edited to match),
