@@ -17,7 +17,7 @@ unchanged, and v1 remains the version a party emits unless it selects v2.
   peering's phases are unchanged.
 - Built in phase 5 (`crates/goatbuilder/src/federate/confirm.rs`): a partner whose v2 package
   announces a next CA is confirmed with both fingerprints, `--partner-ca-fingerprint` given once
-  for each (any order), each read aloud and each certificate present in their CA file; the keys
+  for each (any order), each read aloud, and their CA file holds exactly those certificates; the keys
   confirmation records the set, and the checks before each later phase hold the set.
 - Built in admission (`crates/goatbuilder/src/federate/admit.rs`): their CA file must hold one
   certificate per CA fingerprint the agreement names for them (the next CA read only from an

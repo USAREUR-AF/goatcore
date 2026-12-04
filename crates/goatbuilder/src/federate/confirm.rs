@@ -110,6 +110,41 @@ pub fn pem_fingerprints(pem: &[u8]) -> Vec<String> {
     out
 }
 
+/// `sha256:<hex>` over DER for every certificate in a PEM file, refusing a
+/// CERTIFICATE block that does not decode or is not closed: a file read for
+/// trust is the set its blocks are, or it is not used.
+pub fn pem_fingerprints_strict(pem: &[u8]) -> Result<Vec<String>, String> {
+    let text = String::from_utf8_lossy(pem);
+    let mut out = Vec::new();
+    let mut body: Option<String> = None;
+    for (n, line) in text.lines().enumerate() {
+        let l = line.trim();
+        if l == "-----BEGIN CERTIFICATE-----" {
+            if body.is_some() {
+                return Err(format!("a certificate block opened at line {} is not closed", n + 1));
+            }
+            body = Some(String::new());
+        } else if l == "-----END CERTIFICATE-----" {
+            let Some(b) = body.take() else {
+                return Err(format!("line {} closes a certificate block never opened", n + 1));
+            };
+            let der = base64::engine::general_purpose::STANDARD
+                .decode(b.as_bytes())
+                .map_err(|_| format!("the certificate block ending at line {} does not decode", n + 1))?;
+            if der.is_empty() {
+                return Err(format!("the certificate block ending at line {} is empty", n + 1));
+            }
+            out.push(sha256(&der));
+        } else if let Some(b) = body.as_mut() {
+            b.push_str(l);
+        }
+    }
+    if body.is_some() {
+        return Err("the last certificate block is not closed".into());
+    }
+    Ok(out)
+}
+
 /// Our verifying key, base64, from the Ed25519 seed that signs our package
 /// (FED_SIGNING_KEY: 64 hex characters or 32 bytes base64, as the directory
 /// step reads it).
@@ -416,7 +451,7 @@ pub fn exchange(
     // in the CA rotation record; any other combination is GB-319.
     let held_path = paths.their_ca.with_file_name("theirs-ca.pem.replacement");
     let same_set = |pem: &[u8]| {
-        let mut got = pem_fingerprints(pem);
+        let Ok(mut got) = pem_fingerprints_strict(pem) else { return false };
         let mut want = their_set.clone();
         got.sort();
         want.sort();
@@ -446,17 +481,37 @@ pub fn exchange(
             }
             replacing = Some((pem_fingerprints(&pem), held));
         }
-        Ok(pem) if their_set.iter().all(|f| pem_fingerprints(&pem).contains(f)) => {}
+        Ok(pem) if same_set(&pem) => {}
         Ok(pem) => {
+            let got = match pem_fingerprints_strict(&pem) {
+                Ok(g) => g,
+                Err(e) => return fail(
+                    "GB-191",
+                    format!("{} is not a file of certificates: {e}", ca_file.display()),
+                    "do not use it; ask the partner which CAs their package names and place each certificate there",
+                ),
+            };
             let missing: Vec<String> = their_set
                 .iter()
-                .filter(|f| !pem_fingerprints(&pem).contains(f))
+                .filter(|f| !got.contains(f))
                 .map(|f| if Some(f) == their_next.as_ref() { format!("{f} (the next CA it announces)") } else { f.clone() })
                 .collect();
+            let why = if !missing.is_empty() {
+                format!("no certificate in {} has their package's CA fingerprint {}", ca_file.display(), missing.join(" or "))
+            } else {
+                // A certificate the package does not name, or one held twice.
+                let mut extra: Vec<String> = Vec::new();
+                for (i, f) in got.iter().enumerate() {
+                    if (!their_set.contains(f) || got[..i].contains(f)) && !extra.contains(f) {
+                        extra.push(f.clone());
+                    }
+                }
+                format!("{} holds {}, beyond the CA set their package names ({})", ca_file.display(), extra.join(", "), their_set.join(", "))
+            };
             return fail(
                 "GB-191",
-                format!("no certificate in {} has their package's CA fingerprint {}", ca_file.display(), missing.join(" or ")),
-                "do not use it; ask the partner which CAs their package names and place each certificate there",
+                why,
+                "do not use it; ask the partner which CAs their package names and place exactly those certificates there",
             );
         }
         Err(_) => {
@@ -598,9 +653,7 @@ pub fn exchange(
     // bundle it held as `.unconfirmed`.
     if ca_unconfirmed || paths.work.join("theirs.spiffe-bundle.unconfirmed").exists() {
         let _ = rerun_directory();
-        let ok_now = std::fs::read(&paths.their_ca)
-            .map(|pem| pem_fingerprints(&pem).contains(&their_fp))
-            .unwrap_or(false);
+        let ok_now = std::fs::read(&paths.their_ca).map(|pem| same_set(&pem)).unwrap_or(false);
         if !ok_now {
             return fail(
                 "GB-191",

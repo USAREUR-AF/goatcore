@@ -59,7 +59,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::confirm::{pem_fingerprints, sha256, Step, Verdict};
+use super::confirm::{pem_fingerprints, pem_fingerprints_strict, sha256, Step, Verdict};
 use super::prompt::{self, groups};
 use super::run::{Paths, Surface};
 use super::state::{digest, State};
@@ -613,7 +613,7 @@ pub(super) fn their_ca_set(party: &serde_json::Value, agreement: &serde_json::Va
 /// any order: every certificate in it is trusted on the partner-facing
 /// listener, so one the agreement does not name is refused, not ignored.
 pub(super) fn check_their_ca(pem: &[u8], set: &[String]) -> Result<(), String> {
-    let got = pem_fingerprints(pem);
+    let got = pem_fingerprints_strict(pem)?;
     let mut seen: Vec<&String> = Vec::new();
     for f in &got {
         if seen.contains(&f) {
