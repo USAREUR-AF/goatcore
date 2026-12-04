@@ -698,6 +698,16 @@ fn announce_world() -> Announce {
     std::fs::write(&next, &cert).unwrap();
     std::fs::write(keep.join("next-ca-key.pem"), &key).unwrap();
     let next_fp = federate_world::sha256_hex(&der_of(&cert));
+    // The agreement in force, whose term --next-ca must outlive.
+    std::fs::write(
+        w.work.join("agreement.json"),
+        format!(
+            r#"{{"spec":"federation-agreement/v1","expires":"2099-12-31","parties":[{{"sovereign_id":"xaa","ca_fingerprint":"{}"}},{{"sovereign_id":"xab","ca_fingerprint":"{}"}}]}}"#,
+            federate_world::sha256_hex(b"our-ca-der"),
+            federate_world::sha256_hex(b"fake-ca-der")
+        ),
+    )
+    .unwrap();
     Announce { w, record, state, next, next_fp, next_key: key }
 }
 
@@ -1184,4 +1194,26 @@ fn a_gap_rotation_names_the_gap_records_first_and_reissues_our_leaves() {
     assert!(!t.contains("GB-318") && !t.contains("GB-189"), "{t}");
     let r: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).unwrap()).unwrap();
     assert_eq!((r["stage"].as_str(), r["compromised"].as_bool()), (Some("gap"), Some(true)), "{r}");
+}
+
+/// announce refuses (GB-318) a next CA that ends inside the agreement's term
+/// (its `expires`) plus a leaf's lifetime, naming the term, and nothing is
+/// written or run.
+#[test]
+fn announcing_a_next_ca_that_ends_inside_the_agreements_term_changes_nothing() {
+    let a = announce_world();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
+    p.distinguished_name.push(rcgen::DnType::CommonName, "a short next CA");
+    p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let now = time::OffsetDateTime::now_utc();
+    p.not_before = now - time::Duration::days(1);
+    p.not_after = now + time::Duration::days(400);
+    let short = a.w.root.path().join("operator/short-ca.pem");
+    std::fs::write(&short, p.self_signed(&key).unwrap().pem()).unwrap();
+    let out = a.run(&["rotate", "hello-ally", "ca", "announce", "--next-ca", &short.display().to_string()]);
+    let t = text(&out);
+    assert!(!out.status.success() && t.contains("GB-318") && t.contains("term"), "{t}");
+    assert!(!a.record.exists(), "a record was written");
+    assert!(a.w.log().is_empty(), "something ran: {}", a.w.log());
 }

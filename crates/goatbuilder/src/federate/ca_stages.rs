@@ -95,8 +95,12 @@ pub struct Facts {
     /// The leaves our hosts present for this peering, read back: (which, the
     /// fingerprint of the CA that issued it). `None`: not read back.
     pub leaves: Option<Vec<(String, String)>>,
-    /// How long `--next-ca` must still be valid.
+    /// How long `--next-ca` must still be valid beyond the agreement's term: a
+    /// leaf's lifetime (FED_LEAF_DAYS).
     pub min_valid_seconds: i64,
+    /// Seconds from now to the end of the agreement's term (the day its
+    /// `expires` names), or why it cannot be read.
+    pub term_seconds: std::result::Result<i64, String>,
     /// Our CA as the goat profile derives it (`identity.ca_fingerprint`, what
     /// phase 3 puts in our package), or why it could not be derived.
     pub profile_ca: std::result::Result<String, String>,
@@ -430,6 +434,12 @@ pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
 }
 
 
+/// Seconds from now to the end of the agreement's term, the day its
+/// `expires` names (UTC); 0 when that is past.
+pub(crate) fn term_left(_agreement: &Path) -> std::result::Result<i64, String> {
+    Err("not read".into())
+}
+
 /// The CA rotation record's place: FED_CA_ROTATION_RECORD, else the edge
 /// group's goat_federation_ca_rotation_record, else beside our CA state. One
 /// inside the working folder is refused (GB-319).
@@ -495,6 +505,7 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         // The read-back of the leaves our hosts present is not built.
         leaves: None,
         min_valid_seconds: leaf_days * 86_400,
+        term_seconds: Ok(0),
         leaf_faults: Vec::new(),
         profile_ca: super::verbs::resolve_site(&super::verbs::SiteArgs::default())
             .map_err(|e| e.to_string())
@@ -766,6 +777,7 @@ mod tests {
             phase_14_since_stage: false,
             leaves: None,
             min_valid_seconds: 86_400,
+            term_seconds: Ok(0),
             profile_ca: Err("no goat profile in this test".into()),
             leaf_faults: Vec::new(),
         }
@@ -1172,5 +1184,47 @@ mod tests {
         crate::federate::ca_rotation::write(&place, &record("announced", Some(new))).unwrap();
         after_phase_14(&paths);
         assert_eq!(crate::federate::ca_rotation::read(&place).unwrap().unwrap().stage, "announced");
+    }
+
+    // --- --next-ca outlives the agreement's term and a leaf -------------------------
+
+    /// --next-ca must be valid for the agreement's term plus a leaf's lifetime:
+    /// one that ends inside the term is refused naming both, an agreement whose
+    /// term cannot be read is refused, and one valid long enough is taken.
+    #[test]
+    fn the_next_ca_must_outlive_the_agreements_term_and_a_leaf() {
+        let short = cert("next", false, 300);
+        let mut f = facts(true, None);
+        f.next_ca = Some(short.clone().into_bytes());
+        f.term_seconds = Ok(400 * 86_400);
+        let e = check(Stage::Announce, &f).unwrap_err();
+        assert_eq!(code(&e), "GB-318");
+        assert!(e.to_string().contains("term") && e.to_string().contains(&(400 * 86_400 + 86_400).to_string()), "{e}");
+        f.term_seconds = Err("no agreement at /w/agreement.json".into());
+        let e = check(Stage::Announce, &f).unwrap_err();
+        assert_eq!(code(&e), "GB-318");
+        assert!(e.to_string().contains("no agreement at /w/agreement.json"), "{e}");
+        f.term_seconds = Ok(200 * 86_400);
+        assert_eq!(check(Stage::Announce, &f).unwrap(), Some(fp(&short)));
+    }
+
+    /// The term is read from the agreement's `expires` (YYYY-MM-DD, the end of
+    /// that day UTC); a missing file, a missing member or a malformed date is
+    /// named, and a term already past counts as none left.
+    #[test]
+    fn the_agreements_term_is_read_from_its_expires() {
+        let d = tempfile::tempdir().unwrap();
+        let ag = d.path().join("agreement.json");
+        assert!(term_left(&ag).unwrap_err().contains("no agreement"));
+        std::fs::write(&ag, r#"{"parties":[]}"#).unwrap();
+        assert!(term_left(&ag).unwrap_err().contains("expires"));
+        std::fs::write(&ag, r#"{"expires":"31/12/2099"}"#).unwrap();
+        assert!(term_left(&ag).unwrap_err().contains("31/12/2099"));
+        std::fs::write(&ag, r#"{"expires":"2000-01-01"}"#).unwrap();
+        assert_eq!(term_left(&ag).unwrap(), 0);
+        let in_ten = (chrono::Utc::now() + chrono::Duration::days(10)).format("%Y-%m-%d").to_string();
+        std::fs::write(&ag, format!(r#"{{"expires":"{in_ten}"}}"#)).unwrap();
+        let left = term_left(&ag).unwrap();
+        assert!(left > 10 * 86_400 - 86_400 && left <= 11 * 86_400, "{left}");
     }
 }
