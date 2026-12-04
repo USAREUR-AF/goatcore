@@ -164,7 +164,8 @@ func WithSite(site siteid.Identity) Option {
 }
 
 // Open connects to the Postgres database at dsn and applies any migration not
-// yet recorded, then the idempotent data backfills. Safe to call repeatedly.
+// yet recorded, then the idempotent data backfills (single-site or at the hub).
+// Safe to call repeatedly.
 func Open(dsn string, opts ...Option) (*Store, error) {
 	st := &Store{Now: time.Now}
 	for _, o := range opts {
@@ -221,13 +222,20 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 			return nil, fmt.Errorf("add orgs.%s: %w", col.name, err)
 		}
 	}
-	if err := backfillSectorFromKind(db); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
-	if err := backfillNationAlpha3(db); err != nil {
-		_ = db.Close()
-		return nil, err
+	// The backfills rewrite replicated rows, so on a goatnet they run once, at
+	// the hub (inventory C37, class 5): a site that is not the hub, started
+	// while cut off, would rewrite the same rows and heal would resolve the two
+	// updates against each other. The hub's rewrite reaches the other sites by
+	// replication.
+	if st.site.SingleSite() || st.site.IsHub() {
+		if err := backfillSectorFromKind(db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		if err := backfillNationAlpha3(db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 	}
 	st.db = db
 	return st, nil

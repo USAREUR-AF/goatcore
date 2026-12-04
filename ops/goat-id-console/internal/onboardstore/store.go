@@ -200,9 +200,16 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if err := backfillOrgSource(ctx, db); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("backfill onboard_proposals.org_source: %w", err)
+	// The backfill rewrites replicated rows, so on a goatnet it runs once, at
+	// the hub (inventory C30, class 5): a site that is not the hub, started
+	// while cut off, would rewrite the same rows and heal would resolve the two
+	// updates against each other. The hub's rewrite reaches the other sites by
+	// replication.
+	if st.site.SingleSite() || st.site.IsHub() {
+		if err := backfillOrgSource(ctx, db); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("backfill onboard_proposals.org_source: %w", err)
+		}
 	}
 	st.db = db
 	return st, nil
@@ -238,8 +245,8 @@ const (
 // batch intakes) keeps an empty value, which the review page reads as a claim:
 // the conservative default, left only where the truth cannot be recovered.
 //
-// Runs on every Open and only ever fills an empty value, so it is idempotent
-// and never overwrites a recorded provenance.
+// Runs on every Open single-site or at the hub, and only ever fills an empty
+// value, so it is idempotent and never overwrites a recorded provenance.
 func backfillOrgSource(ctx context.Context, db *sqlx.DB) error {
 	if _, err := db.ExecContext(ctx, backfillOrgSourceSponsor, OrgSourceSponsor); err != nil {
 		return fmt.Errorf("sponsor-pinned rows: %w", err)
