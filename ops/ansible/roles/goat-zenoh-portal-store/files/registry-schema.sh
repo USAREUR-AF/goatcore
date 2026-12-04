@@ -96,7 +96,7 @@ ready_public() {
                        FROM pg_catalog.pg_namespace n,
                             pg_catalog.aclexplode(coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))) a
                       WHERE n.nspname = 'public' AND a.privilege_type = 'CREATE'
-                        AND a.grantee NOT IN (10, 'pg_catalog.pg_database_owner'::regrole,
+                        AND a.grantee NOT IN (10, 'pg_database_owner'::pg_catalog.regrole::pg_catalog.oid,
                                               (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = '$owner'))")
   [ -z "$creators" ] || refuse "$1's public schema lets $creators create in it; revoke that before the schema is installed"
   so=$(q "$1" "SELECT pg_catalog.pg_get_userbyid(nspowner) FROM pg_catalog.pg_namespace WHERE nspname = 'public'")
