@@ -510,6 +510,7 @@ issued to two subjects.
 | `netbird-x6-role-demote-at-a-login-at-b` | N6 | Role stays demoted after B's login and after a stale save at B; the hub's reinstatement and grant after heal is the role at both sites |
 | `netbird-x6-group-remove-at-a-edit-at-b` | N10, N11 | Peer stays out of the group |
 | `netbird-x15-enrol-both-sides-serial` | N19 | Every peer receives a network map after heal |
+| `netbird-x15-apply-notifies-receiving-site` | N19 | A peer registered at A while cut off notifies B's management on `goat_netbird_applied` with its account id once Spock applies it at B; B's own peer notifies nothing |
 | `kratos-c2-trait-edit-owner-only` | K2, K12 | The non-owner edit is refused |
 | `kratos-c2-reset-2fa-owner-only` | C46 | The non-owner reset is refused |
 | `kratos-c2-owner-edit-at-a-save-at-b` | K2, K12 | The owner's trait edit and credentials are the value at both sites after a later password change at a non-owner in the same cut, which is lost at heal |
