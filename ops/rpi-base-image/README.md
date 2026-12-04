@@ -397,18 +397,22 @@ On Ubuntu 26.04, which builds its initramfs with dracut, the same step is
 `dracut/03b-headless-unlock.sh`. It takes the same `PUBKEY` and addresses. It
 adds a small dracut module (`dracut/modules.d/60goat-dropbear/`) that runs
 dropbear in the initramfs, and every login there answers the disk passphrase
-prompt and nothing else. It also checks the initramfs the Pi loads from
+prompt and nothing else. It also checks the initramfs the next boot loads from
 `/boot/firmware` before it changes `cmdline.txt`. goatbuilder does not run it
 yet.
 
-On 26.04 the Pi 5 boots through `piboot-try`: flash-kernel writes the new
-kernel and initramfs to `/boot/firmware/new/`, and `config.txt` boots
-`current/` normally and `new/` on a tryboot. After the step, a plain reboot
-boots `current/`, then `piboot-try-reboot` reboots into `new/`: two passphrase
-prompts. `sudo piboot-try --reboot` goes straight to `new/`. Unlock the `new/`
-boot so it reaches `multi-user.target`, where `piboot-try-validate` makes `new/`
-the `current/` copy. If the Pi restarts before that, it boots `current/` and
-marks `new/` bad; `sudo piboot-try --reset-new` tries it again.
+On 26.04 the Pi 5 boots through `piboot-try`. `config.txt` boots
+`/boot/firmware/current/` normally and `/boot/firmware/new/` on a tryboot, and
+flash-kernel writes the new initramfs to `new/` only. So the step requires the
+tryboot copy, `new/initrd.img`, to hold the unlock, writes the network words to
+`new/cmdline.txt` only, and reports whether `current/` holds it. `current/`
+gets the unlock only after a validated tryboot: boot `new/` with
+`sudo piboot-try --reboot` (not a plain reboot, which boots `current/` first),
+unlock it over SSH, and once it reaches `multi-user.target`
+`piboot-try-validate` makes `new/` the `current/` copy. If the tryboot fails, is
+interrupted or the Pi restarts before that, it boots `current/`, which has no
+SSH unlock: unlock at the console, then `sudo piboot-try --reset-new` and run
+the step again.
 
 ```bash
 # 3. Reboot into the initramfs, then unlock the encryption from your workstation

@@ -82,10 +82,19 @@ STUBS = {
         [ -z "${STUB_FLASH_NOOP:-}" ] || exit 0
         r="$GOAT_TEST_ROOT"
         newest="$(ls -d "$r"/boot/initrd.img-* | grep -vE '\\.(list|d)$' | sort -V | tail -1)"
-        rm -rf "$r/boot/firmware/initrd.img" "$r/boot/firmware/initrd.img.list" "$r/boot/firmware/initrd.img.d"
-        cp "$newest" "$r/boot/firmware/initrd.img"
-        cp "$newest.list" "$r/boot/firmware/initrd.img.list"
-        cp -R "$newest.d" "$r/boot/firmware/initrd.img.d"
+        fw="$r/boot/firmware"
+        if [ -d "$fw/current" ]; then
+            # Method pi-try: the image goes to new/, with current/'s cmdline.txt,
+            # and new/ is marked for the tryboot boot.
+            mkdir -p "$fw/new"
+            cp "$fw/current/cmdline.txt" "$fw/new/cmdline.txt"
+            fw="$fw/new"
+            echo unknown > "$fw/state"
+        fi
+        rm -rf "$fw/initrd.img" "$fw/initrd.img.list" "$fw/initrd.img.d"
+        cp "$newest" "$fw/initrd.img"
+        cp "$newest.list" "$fw/initrd.img.list"
+        cp -R "$newest.d" "$fw/initrd.img.d"
     """,
     "lsinitrd": """
         #!/usr/bin/env bash
@@ -108,6 +117,32 @@ STUBS = {
 }
 
 
+# Test-local stand-in for the shared helper lib/boot-files.sh
+# (firmware_files <bootdir> <name>: each copy of <name> the firmware reads, one
+# "<role> <path>" a line: "all" under [all]'s os_prefix, "tryboot" under
+# [tryboot]'s, or "top <bootdir>/<name>" with no os_prefix; non-zero if
+# config.txt cannot be read). The real helper replaces it once it is on main.
+FIRMWARE_FILES_STANDIN = r"""
+firmware_files() {
+    local dir="$1" name="$2" sect="[all]" line all="" try=""
+    [ -r "$dir/config.txt" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "["*"]") sect="$line" ;;
+            os_prefix=*)
+                case "$sect" in
+                    "[all]") all="${line#os_prefix=}" ;;
+                    "[tryboot]") try="${line#os_prefix=}" ;;
+                esac ;;
+        esac
+    done < "$dir/config.txt"
+    if [ -z "$all$try" ]; then echo "top $dir/$name"; return 0; fi
+    echo "all $dir/$all$name"
+    [ -z "$try" ] || echo "tryboot $dir/$try$name"
+}
+"""
+
+
 def keygen(d, name, comment="operator@zagros"):
     k = Path(d) / name
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(k)],
@@ -124,6 +159,15 @@ class Pi:
         self.bin = self.d / "bin"
         self.log = self.d / "log"
         self.bin.mkdir()
+        # The step runs from a copy of dracut/ that carries the helper stand-in,
+        # unless the real helper is in the tree.
+        self.step_dir = self.d / "dracut"
+        shutil.copytree(DRACUT_DIR, self.step_dir)
+        helper = self.step_dir / "lib" / "boot-files.sh"
+        if not helper.exists():
+            helper.parent.mkdir(exist_ok=True)
+            helper.write_text(FIRMWARE_FILES_STANDIN)
+        self.step = self.step_dir / STEP.name
         for name, body in STUBS.items():
             p = self.bin / name
             p.write_text(textwrap.dedent(body).lstrip())
@@ -145,7 +189,7 @@ class Pi:
              "STUB_LOG": str(self.log), "STUB_HOSTPUB": self.hostpub, "CIP": CIP, "GW": GW, "MASK": MASK, "PUBKEY": self.key}
         e.update(env)
         e = {k: v for k, v in e.items() if v is not None}
-        return subprocess.run([BASH, str(STEP)], capture_output=True, text=True, timeout=60, env=e)
+        return subprocess.run([BASH, str(self.step)], capture_output=True, text=True, timeout=60, env=e)
 
     def path(self, rel):
         return self.root / rel
@@ -261,6 +305,7 @@ class Run(unittest.TestCase):
         self.assertEqual(words[:len(CMDLINE.split())], CMDLINE.split())
         self.assertRegex(r.stdout, rf"(?m)^ +ssh -p 22 (-o \S+ )?root@{CIP}$")
         self.assertIn("Safe to reboot", r.stdout)
+        self.assertNotIn("piboot-try", r.stdout)
         self.assertIn(f"{CIP}-initramfs " + " ".join(self.pi.hostpub.split()[:2]), r.stdout)
         # Packages already there: no apt-get.
         self.assertFalse([c for c in self.pi.calls() if c.startswith("apt-get")])
@@ -383,6 +428,84 @@ class BlankFirstLine(unittest.TestCase):
             text = c.read_text()
             self.assertEqual(text.count("\n"), 1, text)
             self.assertEqual(text.split(), CMDLINE.split() + ["rd.neednet=1", IP_WORD])
+
+
+PIBOOT_CONFIG = ("[all]\nos_prefix=current/\n\n[tryboot]\nos_prefix=new/\n\n"
+                 "[all]\nkernel=vmlinuz\ninitramfs initrd.img followkernel\ndtparam=watchdog=on\n")
+
+
+class PibootTry(unittest.TestCase):
+    """26.04's Pi 5 boots by flash-kernel's pi-try method (piboot-try): the
+    firmware reads current/ for a normal boot and new/ for the tryboot boot
+    (config.txt os_prefix), and flash-kernel writes the image to new/ only.
+    The step requires new/ and reports current/; it writes new/cmdline.txt only."""
+
+    def setUp(self):
+        self.t = tempfile.TemporaryDirectory()
+        self.pi = Pi(self.t.name)
+        fw = self.fw = self.pi.path("boot/firmware")
+        (fw / "config.txt").write_text(PIBOOT_CONFIG)
+        (fw / "current").mkdir()
+        (fw / "current/cmdline.txt").write_text(CMDLINE + "\n")
+        (fw / "current/state").write_text("good\n")
+        # current/ before a validated tryboot: an image without the unlock.
+        (fw / "current/initrd.img").write_text("old\n")
+        Path(str(fw / "current/initrd.img") + ".list").write_text(
+            "-rwxr-xr-x 1 root root 1 Dec  4 00:00 usr/bin/systemd-cryptsetup\n")
+        # The top-level cmdline.txt the migration left behind: the firmware does not read it.
+        (fw / "cmdline.txt").write_text("stale top-level\n")
+
+    def tearDown(self):
+        self.t.cleanup()
+
+    def test_new_passes_and_current_is_reported(self):
+        r = self.pi.run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"{self.fw / 'current/initrd.img'} does NOT hold the unlock yet", r.stdout)
+        self.assertRegex(r.stdout, r"(?m)^ +sudo piboot-try --reboot$")
+        self.assertIn("CONSOLE", r.stdout)
+        self.assertNotIn("Safe to reboot", r.stdout)
+
+    def test_only_the_tryboot_cmdline_is_written(self):
+        r = self.pi.run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        words = (self.fw / "new/cmdline.txt").read_text().split()
+        self.assertEqual([w for w in words if w.startswith("ip=")], [IP_WORD])
+        self.assertEqual(words.count("rd.neednet=1"), 1)
+        self.assertEqual((self.fw / "current/cmdline.txt").read_text(), CMDLINE + "\n")
+        self.assertEqual((self.fw / "cmdline.txt").read_text(), "stale top-level\n")
+
+    def test_current_holding_the_unlock_is_reported_as_such(self):
+        self.pi.run()
+        for ext in ("", ".list"):
+            shutil.copy(str(self.fw / "new/initrd.img") + ext, str(self.fw / "current/initrd.img") + ext)
+        shutil.copytree(str(self.fw / "new/initrd.img") + ".d", str(self.fw / "current/initrd.img") + ".d")
+        r = self.pi.run()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"{self.fw / 'current/initrd.img'} holds the unlock", r.stdout)
+
+    def test_a_stale_new_copy_fails_the_step(self):
+        (self.fw / "new").mkdir()
+        (self.fw / "new/cmdline.txt").write_text(CMDLINE + "\n")
+        (self.fw / "new/initrd.img").write_text("old\n")
+        Path(str(self.fw / "new/initrd.img") + ".list").write_text(
+            "-rwxr-xr-x 1 root root 1 Dec  4 00:00 usr/bin/systemd-cryptsetup\n")
+        r = self.pi.run(STUB_FLASH_NOOP="1")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("DO NOT REBOOT", r.stderr)
+        self.assertIn(str(self.fw / "new/initrd.img"), r.stderr)
+        self.assertEqual((self.fw / "new/cmdline.txt").read_text(), CMDLINE + "\n")
+        self.assertEqual((self.fw / "current/cmdline.txt").read_text(), CMDLINE + "\n")
+
+    def test_current_alone_is_required(self):
+        # os_prefix under [all] only: no tryboot copy, so current/ is the next boot.
+        (self.fw / "config.txt").write_text("[all]\nos_prefix=current/\ninitramfs initrd.img followkernel\n")
+        (self.pi.bin / "flash-kernel").write_text("#!/usr/bin/env bash\nexit 0\n")
+        r = self.pi.run()
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("DO NOT REBOOT", r.stderr)
+        self.assertIn(str(self.fw / "current/initrd.img"), r.stderr)
+        self.assertEqual((self.fw / "current/cmdline.txt").read_text(), CMDLINE + "\n")
 
 
 class Module(unittest.TestCase):

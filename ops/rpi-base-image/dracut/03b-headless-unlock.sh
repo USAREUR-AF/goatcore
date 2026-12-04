@@ -28,11 +28,14 @@ set -euo pipefail
 #   /etc/dracut.conf.d/92-goat-ssh-unlock.conf   network + goat-dropbear
 #                                                + the NIC driver
 # Then it rebuilds the initramfs of every installed kernel, runs
-# flash-kernel, and REFUSES to go on unless the initramfs the
-# bootloader loads (config.txt's initramfs line) holds dropbear,
-# the unit enabled, goat-unlock, the host key, the NIC driver and
-# exactly this authorized_keys. Only then does it write
-#   /boot/firmware/cmdline.txt   rd.neednet=1 and the static ip=
+# flash-kernel, and REFUSES to go on unless the initramfs the next
+# boot loads (config.txt's initramfs line and os_prefix: new/, the
+# tryboot copy, under 26.04's piboot-try) holds dropbear, the unit
+# enabled, goat-unlock, the host key, the NIC driver and exactly this
+# authorized_keys. Only then does it write
+#   cmdline.txt                  rd.neednet=1 and the static ip=, in the
+#                                copy that boot reads (new/ under pi-try;
+#                                current/ is left as it is)
 # (one line, through a temp file moved in only after a whole write).
 #
 # The host key sits unencrypted in the initramfs on the boot
@@ -246,10 +249,29 @@ SRC="$HERE/modules.d/$MODULE_NAME"
 for f in module-setup.sh goat-dropbear.service goat-unlock.sh; do
     [ -f "$SRC/$f" ] || { error "$SRC/$f is missing: copy the whole dracut/ directory"; exit 1; }
 done
-CMDLINE="$R/boot/firmware/cmdline.txt"
-[ -f "$CMDLINE" ] || { error "$CMDLINE not found"; exit 1; }
-grep -qE '(^| )rd\.luks\.(name|uuid)=' "$CMDLINE" \
-    || info "$CMDLINE names no LUKS root yet (rd.luks.name=): the unlock is used once the root is encrypted"
+# The firmware's files: config.txt's os_prefix decides which copies it reads.
+# On 26.04 the Pi 5 boots by flash-kernel's pi-try method (piboot-try):
+# current/ for a normal boot, new/ for the tryboot boot.
+BOOTFILES="$HERE/lib/boot-files.sh"
+[ -f "$BOOTFILES" ] || { error "$BOOTFILES is missing: copy the whole dracut/ directory"; exit 1; }
+# shellcheck source=/dev/null # the shared helper, checked on its own
+. "$BOOTFILES"
+BOOTDIR="$R/boot/firmware"
+[ -f "$BOOTDIR/config.txt" ] || BOOTDIR="$R/boot"
+# Each copy of file $1 the firmware reads, one "<role> <absolute path>" a
+# line, role tryboot (os_prefix under [tryboot]), all (under [all]) or top
+# (no os_prefix); non-zero if config.txt cannot be read. The one call into
+# the shared helper.
+_boot_files() { firmware_files "$BOOTDIR" "$1"; }
+CMDLINES="$(_boot_files cmdline.txt)" || { error "cannot read $BOOTDIR/config.txt"; exit 1; }
+have_cmdline=0
+while read -r _ c; do
+    [ -n "${c:-}" ] && [ -f "$c" ] || continue
+    have_cmdline=1
+    grep -qE '(^| )rd\.luks\.(name|uuid)=' "$c" \
+        || info "$c names no LUKS root yet (rd.luks.name=): the unlock is used once the root is encrypted"
+done <<< "$CMDLINES"
+[ "$have_cmdline" = 1 ] || { error "no cmdline.txt the firmware reads: $(awk '{printf "%s ", $2}' <<< "$CMDLINES")"; exit 1; }
 
 step "Step 1/6: dropbear and dracut's network module"
 need=""
@@ -323,37 +345,97 @@ ok "$built initramfs rebuilt; flash-kernel ran"
 # Fail closed. A reboot whose loaded initramfs lacks any piece leaves a
 # console-less Pi waiting at a prompt nobody can reach. Check the image the
 # BOOTLOADER loads, not /boot/initrd.img-<kver>.
-step "Step 5/6: Fail-closed check of the LOADED initramfs"
-CONFIGTXT="$R/boot/firmware/config.txt"
-[ -f "$CONFIGTXT" ] || CONFIGTXT="$R/boot/config.txt"
-INITRD_NAME="$(grep -oE '^[[:space:]]*initramfs[[:space:]]+[^[:space:]]+' "$CONFIGTXT" 2>/dev/null | awk '{print $2}' | tail -1 || true)"
+step "Step 5/6: Fail-closed check of every initramfs the bootloader loads"
+INITRD_NAME="$(grep -oE '^[[:space:]]*initramfs[[:space:]]+[^[:space:]]+' "$BOOTDIR/config.txt" 2>/dev/null | awk '{print $2}' | tail -1 || true)"
 INITRD_NAME="${INITRD_NAME:-initrd.img}"
 case "$INITRD_NAME" in */*|..) error "config.txt names the initramfs '$(shown "$INITRD_NAME")'"; exit 1 ;; esac
-LOADED="$(dirname "$CONFIGTXT")/$INITRD_NAME"
-info "Bootloader loads: $LOADED (per $CONFIGTXT)"
-if [ ! -f "$LOADED" ]; then
-    error "The initramfs the bootloader loads ($LOADED) does not exist."
-    error "DO NOT REBOOT: the Pi would wait at a prompt nobody can reach."
-    exit 1
-fi
-if ! initramfs_has_unlock "$LOADED" "$AKEYS" "$NICDRV"; then
+# Which copy must hold the unlock. Ubuntu 26.04 boots the Pi 5 by
+# flash-kernel's pi-try method (piboot-try 1.1ubuntu0.1, flash-kernel
+# 3.110ubuntu2.3): config.txt boots current/ normally and new/ on a tryboot
+# (migrate-config:3-11); flash-kernel writes the new image to new/ only and
+# marks it unknown (functions:1242-1289); current/ becomes that image only
+# after a tryboot of new/ reaches multi-user.target and piboot-try-validate
+# swaps it in (functions-piboot:462-468). So the tryboot copy is the one this
+# step can make safe and REQUIRES; current/ is reported. With no tryboot copy,
+# every copy the firmware reads (top level, or current/ alone) is required.
+LOADED_ALL="$(_boot_files "$INITRD_NAME")" || { error "cannot read $BOOTDIR/config.txt"; exit 1; }
+PITRY=0
+grep -q '^tryboot ' <<< "$LOADED_ALL" && PITRY=1
+unsafe=0
+CURRENT_SAFE=""
+while read -r role LOADED; do
+    [ -n "${LOADED:-}" ] || continue
+    if [ "$PITRY" = 1 ] && [ "$role" != tryboot ]; then
+        info "Normal boot loads: $LOADED (reported, not required: it gets this step's image only after a validated tryboot)"
+        if [ -f "$LOADED" ] && initramfs_has_unlock "$LOADED" "$AKEYS" "$NICDRV" >/dev/null 2>&1; then
+            ok "$LOADED holds the unlock"
+            CURRENT_SAFE="${CURRENT_SAFE:-yes}"
+        else
+            info "$LOADED does NOT hold the unlock yet: a normal boot of it needs the console"
+            CURRENT_SAFE=no
+        fi
+        continue
+    fi
+    info "Bootloader loads ($role): $LOADED (per $BOOTDIR/config.txt)"
+    if [ ! -f "$LOADED" ]; then
+        error "The initramfs the bootloader loads ($LOADED) does not exist."
+        unsafe=1
+    elif ! initramfs_has_unlock "$LOADED" "$AKEYS" "$NICDRV"; then
+        error "Read it:  lsinitrd $LOADED | grep -E 'dropbear|goat|authorized_keys|$NICDRV'"
+        unsafe=1
+    fi
+done <<< "$LOADED_ALL"
+if [ "$unsafe" -ne 0 ]; then
     echo ""
-    error "The loaded initramfs is not safe to boot headless. DO NOT REBOOT."
-    error "Read it:  lsinitrd $LOADED | grep -E 'dropbear|goat|authorized_keys|$NICDRV'"
-    error "If /boot/initrd.img-<kver> has them, the firmware copy is stale: run flash-kernel, then this step again."
+    error "The initramfs the next boot loads is not safe to boot headless. DO NOT REBOOT:"
+    error "the Pi would wait at a prompt nobody can reach."
+    error "If /boot/initrd.img-<kver> has the pieces, the firmware copy is stale: run flash-kernel, then this step again."
     exit 1
 fi
 
 # The command line last: a step that stopped above leaves it as it was.
 step "Step 6/6: The kernel command line: the network up in the initramfs"
+# Under pi-try only the tryboot copy (new/cmdline.txt) changes: current/
+# boots with its own cmdline.txt and initramfs (no dropbear yet), and a
+# failed tryboot falls back to it (functions-piboot:416-423), so it stays as
+# it was. new/ becomes current/ at validation, words included, and
+# flash-kernel copies current/cmdline.txt to new/ on every later run
+# (functions:1261).
 IPW="$(ip_word "$CIP" "$GW" "$MASK" "$NIC")"
-headless_cmdline "$CMDLINE" "$IPW"
-ok "$CMDLINE: rd.neednet=1 $IPW"
+CMDLINES="$(_boot_files cmdline.txt)" || { error "cannot read $BOOTDIR/config.txt"; exit 1; }
+wrote=0
+while read -r role c; do
+    [ -n "${c:-}" ] || continue
+    if [ "$PITRY" = 1 ] && [ "$role" != tryboot ]; then
+        info "$c left as it is (the normal boot's; it has no SSH unlock until a validated tryboot)"
+        continue
+    fi
+    [ -f "$c" ] || { error "$c not found: run flash-kernel, then this step again"; exit 1; }
+    headless_cmdline "$c" "$IPW"
+    ok "$c: rd.neednet=1 $IPW"
+    wrote=1
+done <<< "$CMDLINES"
+[ "$wrote" = 1 ] || { error "no cmdline.txt written"; exit 1; }
 
 HOSTPUB="$(dropbearkey -y -f "$HOSTKEY" | grep -E '^(ssh-|ecdsa-)' | awk '{print $1, $2}')"
 echo ""
 echo "========================================="
-ok "Headless unlock verified. Safe to reboot."
+if [ "$PITRY" = 1 ]; then
+    ok "Headless unlock verified in the tryboot copy (new/). Boot it with a tryboot:"
+    echo ""
+    echo "    sudo piboot-try --reboot"
+    echo ""
+    echo "  NOT a plain reboot: that boots current/ first, and current/ $( [ "$CURRENT_SAFE" = yes ] && echo 'holds the unlock, but a plain reboot still boots twice' || echo 'has no SSH unlock: console only')."
+    echo "  (piboot-try --reboot: new/ marked trying, then reboot \"<partition> tryboot\";"
+    echo "  piboot-try 1.1ubuntu0.1, functions-piboot:406-411.)"
+    echo "  Unlock the tryboot over SSH so it reaches multi-user.target: piboot-try-validate"
+    echo "  then makes new/ the current/ copy. If the tryboot fails, is interrupted or the"
+    echo "  Pi restarts before that, it boots current/ and marks new/ bad: unlock at the"
+    echo "  CONSOLE, then 'sudo piboot-try --reset-new' and this step again."
+    echo "  A kernel update before validation rewrites new/: run this step again after it."
+else
+    ok "Headless unlock verified. Safe to reboot."
+fi
 echo ""
 echo "  At boot the Pi waits for the disk passphrase, with SSH on ${CIP}:${SSH_PORT}."
 echo "  From your workstation:"
