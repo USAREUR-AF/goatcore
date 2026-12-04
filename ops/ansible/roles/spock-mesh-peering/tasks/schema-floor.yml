@@ -37,7 +37,7 @@
         IF s IS NOT NULL THEN RAISE EXCEPTION 'GB-497: the database % carries %: a database-wide role setting applies to every session in it; the schema version is not read while it does. Find out who set it; then, as postgres, run ALTER DATABASE % RESET role (and RESET session_authorization), and run again.', current_database(), s, current_database(); END IF;
         END $$
       - -c
-      - "SELECT coalesce(max(version), 0) FROM public.schema_migrations"
+      - COPY public.schema_migrations (version) TO STDOUT
   register: spock_mesh_schema_floor_read
   changed_when: false
   failed_when: false
@@ -50,14 +50,19 @@
   ansible.builtin.assert:
     that:
       - item.rc == 0
-      - (item.stdout | trim) is match('^[0-9]+$')
-      - (item.stdout | trim | int) >= (spock_mesh_schema_floor[spock_db.name] | int)
+      - item.stdout_lines | reject('match', '^[0-9]+$') | list | length == 0
+      - spock_mesh_schema_floor_version | int >= (spock_mesh_schema_floor[spock_db.name] | int)
     fail_msg: >-
       {{ spock_db.name }} at {{ item.item.node_name }} ({{ item.item.inventory_hostname }}) is at schema
-      version {{ (item.stdout | trim) if item.rc == 0 else 'unknown (' ~ (item.stderr | default('') | trim) ~ ')' }};
+      version {{ spock_mesh_schema_floor_version if item.rc == 0 else 'unknown (' ~ (item.stderr | default('') | trim) ~ ')' }};
       it joins replication only at version {{ spock_mesh_schema_floor[spock_db.name] }} or later at every site.
       Upgrade that site's schema first.
     quiet: true
   loop: "{{ spock_mesh_schema_floor_read.results }}"
   loop_control:
     label: "[{{ spock_db.name }}] {{ item.item.node_name }}"
+  vars:
+    # The highest version among the COPY's lines, taken here; 0 for no rows.
+    spock_mesh_schema_floor_version: >-
+      {{ (item.stdout_lines | select('match', '^[0-9]+$') | map('int') | max)
+         if (item.stdout_lines | select('match', '^[0-9]+$') | list) else 0 }}

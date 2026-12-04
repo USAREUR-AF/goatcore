@@ -261,6 +261,10 @@ BEGIN
   END IF;
 END $f$;
 """
+# Over the table owner's own connection the check holds no catalog row (the
+# owner may not lock one); the read runs with the owner's own rights.
+READ_CHECK_OWNER = "".join(line for line in READ_CHECK.splitlines(keepends=True) if "FOR SHARE OF n" not in line)
+assert READ_CHECK_OWNER != READ_CHECK
 
 
 class Side:
@@ -272,6 +276,8 @@ class Side:
         self.rels = {}
         self.floor_checked = False
         self.settings_checked = set()
+        self.users = {}
+        self.owner_side = False
 
     def check_floor(self):
         """The server takes SESSION's options (16.4 or later), else GB-490."""
@@ -299,10 +305,12 @@ class Side:
         if len(idx) != 1:
             raise RuntimeError(f"{self.name}: the connection command must give the user postgres with one -U, so the rebuild can connect as {user} instead")
         p[idx[0] + 1] = user
-        other = Side(f"{self.name} as {user}", "")
-        other.prefix, other.floor_checked = p, self.floor_checked
-        other.settings_checked = self.settings_checked
-        return other
+        if user not in self.users:
+            other = Side(f"{self.name} as {user}", "")
+            other.prefix, other.floor_checked = p, self.floor_checked
+            other.settings_checked, other.owner_side = self.settings_checked, True
+            self.users[user] = other
+        return self.users[user]
 
     def rel(self, db, t):
         """(oid, owner) of the table `t` names in `db`, looked up once."""
@@ -330,16 +338,32 @@ WHERE r.setdatabase = (SELECT d.oid FROM pg_database d WHERE d.datname = {lit(db
                                     "session_authorization), and run the step again")
         self.settings_checked.add(db)
 
-    def read(self, db, t, sql, prelude=""):
-        """`sql` (reading `t`) in one transaction after `t`'s lock and READ_CHECK."""
+    def read(self, db, t, sql, prelude="", raw=False):
+        """`sql` (reading `t`) in one transaction after `t`'s lock and READ_CHECK.
+        With raw, psql's output as it is (the check's own line goes nowhere)."""
         self.check_settings(db)
         oid, owner = self.rel(db, t)
-        return self.q(db, READ_CHECK + prelude + f"""BEGIN;
+        check = READ_CHECK_OWNER if self.owner_side else READ_CHECK
+        return self.q(db, check + prelude + f"""BEGIN;
 LOCK TABLE ONLY {t} IN ACCESS SHARE MODE;
-SELECT pg_temp.reseed_check({lit(t)}, {lit(oid)}::oid, {lit(owner)});
+SELECT pg_temp.reseed_check({lit(t)}, {lit(oid)}::oid, {lit(owner)}) \\g /dev/null
 {sql}
 COMMIT;
-""")
+""", raw=raw)
+
+    def read_copy(self, db, t):
+        """`t`'s rows as the lines of COPY's text format (one line per row; COPY
+        reads the table alone), read as read() reads."""
+        out = self.read(db, t, f"COPY {t} TO STDOUT;", raw=True)
+        return out.split("\n")[:-1] if out else []
+
+    def owner_read(self, db, t, sql, prelude=""):
+        """read(), over the connection of `t`'s owner: its row expressions run
+        as that owner. A table postgres owns is read as postgres."""
+        oid, owner = self.rel(db, t)
+        side = self.as_user(owner)
+        side.rels.setdefault((db, t), (oid, owner))
+        return side.read(db, t, sql, prelude)
 
     def path_line(self, db):
         """CATALOG_PATH for a database postgres does not own, else nothing."""
@@ -348,10 +372,10 @@ COMMIT;
             self.owners[db] = rows[0][0] if rows and rows[0] else ""
         return "" if self.owners[db] == "postgres" else CATALOG_PATH
 
-    def q(self, db, sql):
-        return self._q(db, self.path_line(db) + sql)
+    def q(self, db, sql, raw=False):
+        return self._q(db, self.path_line(db) + sql, raw=raw)
 
-    def _q(self, db, sql):
+    def _q(self, db, sql, raw=False):
         self.check_floor()
         # -z separates fields with a zero byte: no argument that a shell on the
         # way (ssh) would split or interpret.
@@ -365,6 +389,8 @@ COMMIT;
             if m:
                 raise Refused("GB-495", f"{db}: {m.group(1)}")
             raise RuntimeError(f"{self.name}: psql in {db} failed: {err or r.returncode}")
+        if raw:
+            return r.stdout
         return [line.split("\0") for line in r.stdout.splitlines() if line != ""]
 
     def run(self, db, script):
@@ -624,11 +650,11 @@ def classify(node, site, d):
         if not cols:
             raise Refused("GB-390", f"{db} {t} has no primary key: the rebuild cannot tell which of its rows only the node holds, so it does not truncate it")
         key = row_key(cols)
-        mine = {r[0]: r[1:] for r in node.read(db, t, f"""SELECT {key}, {ROW_MD5}, coalesce(c.roident::text, ''),
+        mine = {r[0]: r[1:] for r in node.owner_read(db, t, f"""SELECT {key}, {ROW_MD5}, coalesce(c.roident::text, ''),
                                                                 coalesce({newer}, false)::text
                                                          FROM ONLY {t} x LEFT JOIN LATERAL pg_temp.cts(x.xmin) c ON true;""",
                                                     prelude=CTS)}
-        theirs = {r[0]: r[1] for r in site.read(db, t, f"SELECT {key}, {ROW_MD5} FROM ONLY {t} x;")}
+        theirs = {r[0]: r[1] for r in site.owner_read(db, t, f"SELECT {key}, {ROW_MD5} FROM ONLY {t} x;")}
         replay, review, replaced = [], [], []
         for k in sorted(mine):
             md5, ro, new = mine[k]
@@ -649,7 +675,7 @@ def classify(node, site, d):
         added = sorted(k for k in theirs if k not in mine)
         keep = replay + review
         if keep:
-            rows = {r[0]: json.loads(r[1]) for r in node.read(db, t, f"SELECT {key}, row_to_json(x)::text FROM ONLY {t} x WHERE {key} = ANY({arr([r['key'] for r in keep])});")}
+            rows = {r[0]: json.loads(r[1]) for r in node.owner_read(db, t, f"SELECT {key}, row_to_json(x)::text FROM ONLY {t} x WHERE {key} = ANY({arr([r['key'] for r in keep])});")}
             for r in keep:
                 r["row"] = rows.get(r["key"])
             out["site_only"][t] = {"key": cols, "replay": replay, "review": review}
@@ -1499,7 +1525,7 @@ def step_replay(node, site, peers, j, a):
             keys = [r["key"] for r in rows]
 
             def present():
-                return {r[0]: r[1] for r in node.read(db, t, f"SELECT {key}, {ROW_MD5} FROM ONLY {t} x WHERE {key} = ANY({arr(keys)});")}
+                return {r[0]: r[1] for r in node.owner_read(db, t, f"SELECT {key}, {ROW_MD5} FROM ONLY {t} x WHERE {key} = ANY({arr(keys)});")}
 
             have = present()
             todo = [r for r in rows if r["key"] not in have]
@@ -1538,13 +1564,16 @@ def row_key(cols):
 
 
 def count_rows(side, db, t):
-    rows = side.read(db, t, f"SELECT pg_catalog.count(*) FROM ONLY {t};")
-    return rows[0][0] if rows and rows[0] else 0
+    """The number of `t`'s rows: the lines of a COPY of it, counted here."""
+    return len(side.read_copy(db, t))
 
 
 def digest(side, db, t):
-    rows = side.read(db, t, f"SELECT pg_catalog.count(*) || ' ' || coalesce(md5(string_agg({ROW_MD5}, ',' ORDER BY {ROW_MD5})), '') FROM ONLY {t} x;")
-    return rows[0][0] if rows and rows[0] else ""
+    """`t`'s row count and an md5 over its rows' COPY lines, each hashed and
+    sorted here: equal on two sides when they hold the same rows."""
+    lines = side.read_copy(db, t)
+    each = sorted(hashlib.md5(line.encode()).hexdigest() for line in lines)
+    return f"{len(lines)} {hashlib.md5(','.join(each).encode()).hexdigest() if each else ''}"
 
 
 def replay_rows(node, db, t, rows):
@@ -1935,9 +1964,8 @@ def self_test():
                 return [["b", "a"], ["audit", "x"], ["sess", "a"]]
             raise AssertionError(sql)
 
-        def read(self, db, t, sql, prelude=""):
-            assert f"FROM ONLY {t}" in sql, sql
-            return [[{"audit": "5", "sess": "2"}[t]]]
+        def read_copy(self, db, t):
+            return ["row"] * {"audit": 5, "sess": 2}[t]
     fd = {"founder_sub": {"sets": ["default"]}}
     assert emptied_by(FakeSide(), "kratos", fd, ["a", "b"]) == {"sess": 2}
     assert emptied_by(FakeSide(), "kratos", fd, ["a", "b", "x"]) == {"audit": 5, "sess": 2}
