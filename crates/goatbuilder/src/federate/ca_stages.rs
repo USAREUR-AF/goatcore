@@ -454,6 +454,18 @@ mod tests {
         assert!(e.to_string().contains("compromised"), "{e}");
     }
 
+    /// The same announce again, the record naming this exact file, is the
+    /// resume of the stage under way, not another rotation.
+    #[test]
+    fn announce_with_the_file_the_record_names_resumes_it() {
+        let next = cert("next", false, 400);
+        let mut r = record("announced", Some(&fp(&next)));
+        r.next_cert_sha256 = Some(sha256_of(next.as_bytes()));
+        let mut f = facts(true, Some(r));
+        f.next_ca = Some(next.clone().into_bytes());
+        assert_eq!(check(Stage::Announce, &f).unwrap(), Some(fp(&next)));
+    }
+
     #[test]
     fn announce_refuses_a_next_ca_that_is_not_one_ca_certificate() {
         let a = cert("a", false, 400);

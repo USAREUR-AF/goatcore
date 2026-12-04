@@ -632,3 +632,167 @@ fn a_rotation_from_after_phase_11_records_nothing() {
     assert!(!w.work.join(".rotation-ipsec").exists());
     assert!(!w.work.join("ipsec-rotations.json").exists());
 }
+
+// --- `rotate <partner> ca announce` (ADR 1242 P6, design §2.2) ---------------------
+
+/// A CA certificate and its key, both PEM.
+fn ca_pair(cn: &str) -> (String, String) {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
+    p.distinguished_name.push(rcgen::DnType::CommonName, cn);
+    p.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    (p.self_signed(&key).unwrap().pem(), key.serialize_pem())
+}
+
+fn der_of(pem: &str) -> Vec<u8> {
+    use base64::Engine;
+    let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    base64::engine::general_purpose::STANDARD.decode(b64).unwrap()
+}
+
+/// Every file under `root` holding a private key, with its bytes.
+fn key_files(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+            if m.is_dir() {
+                dirs.push(p);
+            } else if m.is_file() {
+                let b = std::fs::read(&p).unwrap_or_default();
+                if b.windows(11).any(|w| w == b"PRIVATE KEY") {
+                    out.insert(p, b);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The world with hello-ally on package v2, its CA rotation record kept
+/// beside a CA state folder outside the working folder, and our next CA's
+/// certificate and key where the operator keeps them.
+struct Announce {
+    w: federate_world::World,
+    record: std::path::PathBuf,
+    state: std::path::PathBuf,
+    next: std::path::PathBuf,
+    next_fp: String,
+    next_key: String,
+}
+
+fn announce_world() -> Announce {
+    let w = world();
+    let cfg = w.repo.join("ops/goatbuilder/goatbuilder.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    let text = text.replacen("  - with: hello-ally\n", "  - with: hello-ally\n    package: v2\n", 1);
+    std::fs::write(&cfg, text).unwrap();
+    let state = w.root.path().join("state/alpha-ca");
+    let record = state.join("hello-ally-ca-rotation.json");
+    let keep = w.root.path().join("operator");
+    std::fs::create_dir_all(&keep).unwrap();
+    let (cert, key) = ca_pair("our next CA");
+    let next = keep.join("next-ca.pem");
+    std::fs::write(&next, &cert).unwrap();
+    std::fs::write(keep.join("next-ca-key.pem"), &key).unwrap();
+    let next_fp = federate_world::sha256_hex(&der_of(&cert));
+    Announce { w, record, state, next, next_fp, next_key: key }
+}
+
+impl Announce {
+    fn run(&self, extra: &[&str]) -> std::process::Output {
+        self.w
+            .command_with(&[], extra)
+            .env("FED_CA_ROTATION_RECORD", &self.record)
+            .output()
+            .unwrap()
+    }
+}
+
+/// announce writes the record first (stage announced, our next CA, the digest
+/// of the exact file given), keeps a copy of the next CA's certificate beside
+/// it (0600), records the rotation in `<work>/rotation.json` so phase 3
+/// measures a new package, and runs from phase 3, whose `init` announces our
+/// next CA. No CA key is read or written: no file under the working folder or
+/// the record's folder holds the next CA's key, and no new file there holds
+/// any private key.
+#[test]
+fn announcing_our_next_ca_records_it_first_and_phase_3_announces_it_with_no_key_written() {
+    let a = announce_world();
+    let before: Vec<_> = key_files(&a.w.work).into_keys().collect();
+    let next = a.next.display().to_string();
+    let out = a.run(&["rotate", "hello-ally", "ca", "announce", "--next-ca", &next]);
+    let t = text(&out);
+    assert!(!t.contains("GB-318") && !t.contains("GB-189") && !t.contains("GB-319"), "{t}");
+    let r: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).expect("the record")).unwrap();
+    assert_eq!(r["stage"], "announced", "{r}");
+    assert_eq!(r["next"], a.next_fp.as_str(), "{r}");
+    assert_eq!(
+        r["next_cert_sha256"],
+        federate_world::sha256_hex(&std::fs::read(&a.next).unwrap()).as_str(),
+        "{r}"
+    );
+    assert!(r["id"].as_str().unwrap_or_default().starts_with("ca-"), "{r}");
+    assert!(!r["since"].as_str().unwrap_or_default().is_empty(), "{r}");
+    use std::os::unix::fs::PermissionsExt;
+    let copy = a.record.with_extension("next-ca.pem");
+    assert_eq!(std::fs::read(&copy).unwrap(), std::fs::read(&a.next).unwrap());
+    assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o600);
+    let rot = std::fs::read_to_string(a.w.work.join("rotation.json")).expect("rotation.json");
+    assert!(rot.contains("\"key\":\"ca\""), "{rot}");
+    let log = a.w.log();
+    assert!(log.contains(&format!("--next-ca-fingerprint {}", a.next_fp)), "phase 3 did not announce: {log}\n{t}");
+    assert!(!log.contains("preflight "), "a phase before 3 ran: {log}");
+    // The CA key stays where the operator keeps it.
+    for root in [&a.w.work, &a.state] {
+        let after = key_files(root);
+        for (p, b) in &after {
+            assert_ne!(b, a.next_key.as_bytes(), "the next CA's key is at {}", p.display());
+        }
+        if root == &a.w.work {
+            let now: Vec<_> = after.into_keys().collect();
+            assert_eq!(now, before, "a new file under the working folder holds a private key");
+        } else {
+            assert!(after.is_empty(), "the record's folder holds a private key: {after:?}");
+        }
+    }
+}
+
+/// The same announce again resumes it: the record keeps its id. Another next
+/// CA while it is under way is refused (GB-318), and nothing changes.
+#[test]
+fn announcing_again_resumes_the_same_rotation_and_refuses_another_next_ca() {
+    let a = announce_world();
+    let next = a.next.display().to_string();
+    a.run(&["rotate", "hello-ally", "ca", "announce", "--next-ca", &next]);
+    let first = std::fs::read(&a.record).unwrap();
+    let id = serde_json::from_slice::<serde_json::Value>(&first).unwrap()["id"].clone();
+    let out = a.run(&["rotate", "hello-ally", "ca", "announce", "--next-ca", &next]);
+    let t = text(&out);
+    assert!(!t.contains("GB-318"), "the same announce is a resume: {t}");
+    let again: serde_json::Value = serde_json::from_slice(&std::fs::read(&a.record).unwrap()).unwrap();
+    assert_eq!(again["id"], id, "the resumed stage keeps its id");
+    let (other, _) = ca_pair("another CA");
+    let other_p = a.w.root.path().join("operator/other-ca.pem");
+    std::fs::write(&other_p, other).unwrap();
+    let before = std::fs::read(&a.record).unwrap();
+    let out = a.run(&["rotate", "hello-ally", "ca", "announce", "--next-ca", &other_p.display().to_string()]);
+    let t = text(&out);
+    assert!(!out.status.success() && t.contains("GB-318") && t.contains("under way"), "{t}");
+    assert_eq!(std::fs::read(&a.record).unwrap(), before);
+}
+
+/// A later plain run of the peering keeps announcing: phase 3 takes our next
+/// CA from the record, and phase 8 its certificate (FED_NEXT_CA_CERT).
+#[test]
+fn a_plain_run_after_announce_keeps_our_next_ca_from_the_record() {
+    let a = announce_world();
+    let next = a.next.display().to_string();
+    a.run(&["rotate", "hello-ally", "ca", "announce", "--next-ca", &next]);
+    a.w.clear_log();
+    let out = a.run(&["hello-ally", "--from", "3", "--to", "3"]);
+    let t = text(&out);
+    assert!(a.w.log().contains(&format!("--next-ca-fingerprint {}", a.next_fp)), "{}\n{t}", a.w.log());
+}
