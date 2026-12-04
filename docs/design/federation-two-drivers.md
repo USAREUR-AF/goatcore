@@ -659,14 +659,16 @@ must not be called, once for each way of setting a value that Ansible honours, a
 of its two guards alone: no facts gathered, and `ansible_connection=local`). Not measured: the
 test environment's two-driver scenario has not run phase 13.
 
-### Phase 12: the edge router on the edge, its core checks from the controller
+### Phase 12's core checks, from the controller
 
-**The role's half is built; goatbuilder's half is designed, not built.** Built: goat-zenoh-edge's
-`tasks/core-checks.yml` holds both checks, `main.yml` reaches the core only through it, the
-controller's play is `ops/ansible/peering-zenoh-core-checks.yml`, and the skip and the GB-550
-refusal are tested (`tests/test_zenoh_core_checked.py`, localhost with a stand-in `docker`). Not
-built: goatbuilder running that play before phase 12's stop, journaling its record, passing the
-digest in the stop's command, and running the checks again at `--from 12` (phase 12's hand-off).
+**Built.** goat-zenoh-edge's `tasks/core-checks.yml` holds both checks, `main.yml` reaches the
+core only through it, the controller's play is `ops/ansible/peering-zenoh-core-checks.yml`, and
+the skip and the GB-550 refusal are tested (`tests/test_zenoh_core_checked.py`, localhost with a
+stand-in `docker`). goatbuilder runs that play before phase 12's stop, carries its record, tells
+the edge play its grant and runs the checks again at `--from 12` ("Phase 12: the edge router on
+the edge, the republisher on the core"; `federate/handoff.rs`, `phase_12_core_checks`,
+`phase_12_core_again`; tests in `crates/goatbuilder/tests/federate_two_drivers.rs` against
+stand-in plays). Not measured.
 
 Phase 12's edge play, `peering-zenoh-edge.yml`, runs two read-only
 checks against our core router before it writes anything: that the core's key storage is covered
@@ -688,15 +690,17 @@ their result:
    `fed_edge_group` and exactly one core host, and a run given `goat_zenoh_edge_core_checked`
    refuses and writes nothing: the record comes only from a run that read the core.
    A check that fails is phase 12 failed, and no stop is made.
-2. The stop journals that file's digest beside its commit and carried set, and its `command`
-   passes the grant digest to the edge play as `goat_zenoh_edge_core_checked`.
+2. The stop carries that file by sha256 like its other carried files, so its digest is journaled
+   in the carried set beside the commit, and the edge driver's run passes the grant in it to the
+   edge play as `goat_zenoh_edge_core_checked`.
 3. On the edge, goat-zenoh-edge computes the same digest from the values it was given. When it
    equals `goat_zenoh_edge_core_checked`, the role skips `find-core.yml` and both checks and says
    so with the digest; when it differs, the role refuses before its first write. Without
    `goat_zenoh_edge_core_checked` the role runs the checks as today.
-4. `--from 12` runs the checks on the core again before the republisher. A grant digest or core
-   configuration that differs from the stop's sets the import aside and makes a new stop, as a
-   changed commit does.
+4. `--from 12` runs the checks on the core again before the republisher, into
+   `handoff/12/core-checks.again.json`. A record that differs from the one the stop carried (a
+   grant digest or core configuration) exits 75 before the republisher: phase 12 fails, and the
+   next run sets the import aside and makes a new stop, as a changed commit does.
 
 The edge's skip rests on the controller's checks: the digest binds them to the values the edge
 play uses, and the stop binds them to its commit and carried files. A grant the edge driver
@@ -717,7 +721,7 @@ entry. Every `import` is `["goatbuilder", "federate", "import", "xab", "<N>",
 | 2 | the federation interface and its key, and the edge's two leaf keys and their certificate requests (built: `peering-prepare.yml` with `peering_prepare_half=edge` and `peering_prepare_edge_keys`, which runs goat-zenoh-edge's `tasks/edge-keys.yml`: each key made once under umask 077 in the role's certificate directory (0700), 0600 as made; refused while `goat_zenoh_edge_install_certs` is off) | none | `handoff/2/edge.json` (`goatbuilder.phase2-edge/v2`: the interface and its public key, or none on an edge with no WireGuard interface, and one certificate request per edge leaf, `peering-outward` and `peering-inward`, each exactly `CN=<the name phase 8 derives>`; no private key; the import refuses a v1 result, a `PRIVATE KEY` block, another leaf's request or a body that is not one request) | `--from 2`: the SPIRE bundle export on the SPIRE server host (`peering_prepare_half=core`), which reaches no edge host |
 | 3 | the edge half above | none | `handoff/3/edge-half.json` (`goatbuilder.phase3-edge-half/v1`) | `--from 3`: the core half, then phases 4 to 10 on the controller |
 | 11 | the transport: `peering-wg.yml` (wireguard) or `peering-edge.yml` (ipsec-fips) with `peering_transport_result` | every file phase 9 rendered for the edge group, `applied/ops/ansible/group_vars/<edge>/federation-xab.yml` and `…/federation-xab-transport.yml` (`work`: the play's pre-task reads that folder under `fed_work`, `ops/ansible/tasks/peering-applied-vars.yml`, not the copies phase 10 places in the checkout); `agreement.json` (`work`: the edge driver's plan reads its transport to choose the play); `theirs.canonical.json` (`work`: the partner's package, `fed_counterparty`, whose offered key the role dials). Over ipsec-fips, `agreement.json` alone (`peering-edge.yml` reads the checkout and nothing from `<work>`) | `handoff/11/edge.json` (`goatbuilder.phase11-edge/v1`: wireguard, the interface, each peer's public key and allowed addresses, the interface's addresses; ipsec-fips, the link interface, its service, the two peering identities, our leaf's subject, sha256 and certificate, the partner CA's sha256, the interface's addresses) | `--from 12`: phase 11 has no core half; its import journals it passed; `--from 12` stops at phase 12's hand-off |
-| 12 | the edge router: `peering-zenoh-edge.yml` with `goat_zenoh_edge_keys_on_edge`, `peering_edge_router_result` and `peering_edge_router_peering` (built) | every file phase 9 rendered for the edge group (`work`, as at 11); `agreement.json` (`work`: the role checks the leaves against the identities it derives); `pki/peering-outward.pem` and `pki/peering-inward.pem` (`work`: the two edge certificates phase 8 signed from phase 2's requests; the edge's keys never left it); `pki/our-ca.pem` (`work`); `theirs-ca.pem` (`work`: the partner CA, `goat_zenoh_edge_partner_ca_src`, installed at `goat_zenoh_edge_partner_ca_path`). Never a key: a carried file that holds one is refused (GB-344) | `handoff/12/edge.json` (`goatbuilder.phase12-edge/v2`: by edge host, whether the router runs, its configuration's sha256, the sha256 of the leaf its partner-facing listener presents, and of the inward leaf and partner CA files) | `--from 12`: the republisher on the core alone, `peering-republisher.yml` with `--limit <with>_core` |
+| 12 | the edge router: `peering-zenoh-edge.yml` with `goat_zenoh_edge_keys_on_edge`, `peering_edge_router_result` and `peering_edge_router_peering` (built) | every file phase 9 rendered for the edge group (`work`, as at 11); `agreement.json` (`work`: the role checks the leaves against the identities it derives); `pki/peering-outward.pem` and `pki/peering-inward.pem` (`work`: the two edge certificates phase 8 signed from phase 2's requests; the edge's keys never left it); `pki/our-ca.pem` (`work`); `theirs-ca.pem` (`work`: the partner CA, `goat_zenoh_edge_partner_ca_src`, installed at `goat_zenoh_edge_partner_ca_path`); `handoff/12/core-checks.json` (`work`: the record of the controller's checks against our core, whose grant the edge play is told). Never a key: a carried file that holds one is refused (GB-344) | `handoff/12/edge.json` (`goatbuilder.phase12-edge/v2`: by edge host, whether the router runs, its configuration's sha256, the sha256 of the leaf its partner-facing listener presents, and of the inward leaf and partner CA files) | `--from 12`: the core checks again, compared with the carried record, then the republisher on the core alone, `peering-republisher.yml` with `--limit <with>_core` |
 | 13 | the edge's SPIRE forwards (`goat-peering-bundle-in-xab`, `goat-peering-bundle-out-xab`): `peering-spire.yml` with `peering_spire_half=edge` and `peering_spire_result` (built) | every file phase 9 rendered for the edge group, `applied/ops/ansible/group_vars/<edge>/federation-xab.yml` and `…/federation-xab-transport.yml` (`work`, as for 11): the partner, its trust domain and the two link addresses (`goat_peering_partner_trust_domain`, `goat_peering_local_link_ip`, `goat_peering_remote_link_ip`, `crates/goat-federation/src/render.rs`; the SPIRE role reads them through its own `peering_spire_*` defaults). The bundle endpoint (`peering_spire_server_addr`, `peering_spire_bundle_port`) is set in the deployment's own variables; each driver's Ansible reads it, and the import compares the two readings for each edge host (the controller's answer and the edge result each hold every forward's target), so a value set on one driver only is refused. The bundle files `ours.spiffe-bundle` and `theirs.spiffe-bundle` are not carried: only the tasks delegated to the SPIRE server host read them, and those run in the controller's half | `handoff/13/edge.json` (`goatbuilder.phase13-edge/v2`: for each edge host, where it listens for our SPIRE server, and each forward socket's unit, listen address, target and whether it is active; or SPIRE off) | `--from 13`: `peering_spire_half=core` with `peering_spire_outbound_listen`, the tasks delegated to the SPIRE server host |
 | 14 | the edge's log, filtered as below (built: `ops/federation/standup/edge-trace.sh`, which reads our edge router's log where acceptance.sh reads it and keeps what `edge_trace_filter.py --from-ids` keeps) | `acceptance/ids.json` (`work`: the ids and the window the controller's half fired, `goatbuilder.acceptance-ids/v1`) | `handoff/14/edge.json` (`goatbuilder.phase14-edge/v1`: only the edge's log lines that carry those ids; the import refuses a file for other ids, another window, or with a line the filter would not keep) | `--from 14`: hashes the file again and decides the pending checks from it (`FED_EDGE_TRACE_FILE`), firing nothing |
 
