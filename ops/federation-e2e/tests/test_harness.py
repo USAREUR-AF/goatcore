@@ -38,7 +38,10 @@
    partner's step after a transport rotation does. Every file in units/rotation-keys.d/
    is read in name order, none when the directory is empty or absent; a key whose file
    defines rot_partner_step_<key> has that function run as the partner's step, in place
-   of the unit's own step or BLOCKED mark for that key.
+   of the unit's own step or BLOCKED mark for that key. The leaves leg runs phase 10's
+   admission on the rotating side (the setup's review_and_admit) and then phases 11 to 13,
+   each its own step, before acceptance; samples-<key> takes --gap for leaves, carrier and
+   transport.
 7. lib/hostfw.sh's edge values, rendered by roles/goat-host-firewall and read by
    lib/fwdeclared.py: the probe sessions' REST ports (PL_PORT to PL_PORT+2) are admitted
    from the docker host and from the ops host, the driver's address when FE2E_DRIVER is
@@ -1070,6 +1073,77 @@ def rotation_confirmed_checks():
             check(p.returncode == 0 and want in out, f"rotation.sh: {s}'s confirmations are not journaled as the partner step's are: {p.returncode} {out!r}")
 
 
+def rotation_leaves_leg_checks():
+    """The leaves leg of units/rotation.sh does what an operator does after
+    `goatbuilder federate rotate <partner> leaves` stops at phase 10: phase 10's admission on
+    the rotating side, the same review_and_admit the setup runs, then phases 11 to 13, each
+    its own step, after the kept checks and before acceptance. Another key runs neither. The
+    samples check of leaves, carrier and transport takes --gap and the rotated sides' windows."""
+    u = read_text(os.path.join(ROOT, "units", "rotation.sh"))
+    # rot_one, run with every helper stubbed: each rec step's name and its bash -c command,
+    # in order.
+    stubs = ('set -u; NATED=xaa; PARTNER=xab; AVENUE=goatbuilder; N=fwd; FAILS=0; ROT_REFUSED=""; RECORD="$1"\n'
+             'other() { [ "$1" = xaa ] && echo xab || echo xaa; }; drv_host() { echo "drv-$1"; }\n'
+             'rec() { local n="$1" c=""; shift; while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; shift\n'
+             '  [ "$1" = bash ] && [ "${2:-}" = -c ] && c="$3"; printf "STEP %s :: %s\\n" "$n" "$c"; }\n'
+             'mark() { :; }; say() { :; }; die() { echo "die $*"; exit 1; }; rot_die() { die "$@"; }\n'
+             'rot_all_material() { :; }; rot_keep_old_leaf() { :; }; rot_drop_old_leaf() { :; }\n'
+             'drive_rotate() { echo rotated; }; rot_checks() { :; }; rot_refused_marks() { :; }\n'
+             'docker() { echo x; }; date() { echo 1; }\n'
+             'eval "$(sed -n \'/^rot_snap()/,/^}/p\' units/rotation.sh)"\n'
+             'eval "$(sed -n \'/^rot_one()/,/^}/p\' units/rotation.sh)"\n')
+    with tempfile.TemporaryDirectory() as d:
+        steps = {}
+        for k in ("leaves", "carrier"):
+            p = subprocess.run(["bash", "-c", stubs + f"rot_one {k} xaa", "x", d], cwd=ROOT, capture_output=True, text=True)
+            steps[k] = [l[5:].split(" :: ", 1) for l in p.stdout.splitlines() if l.startswith("STEP ")]
+            check(p.returncode == 0, f"rotation leaves leg: rot_one {k} did not run with stubs: {p.returncode} {p.stderr.strip()[-300:]}")
+        names = [n for n, _ in steps["leaves"]]
+        cmd = dict((n, c) for n, c in steps["leaves"])
+
+        def at(n):
+            return names.index(n) if n in names else -1
+        kept, admit, on, acc = (at("rot-partner-kept-leaves-xaa"), at("rot-admit-leaves-xaa"),
+                                at("rot-from-11-leaves-xaa"), at("rot-acceptance-leaves-xaa"))
+        check(0 <= kept < admit < on < acc,
+              f"rotation leaves leg: phase 10's admission and phases 11 to 13 do not run after the kept checks and before acceptance: {names}")
+        check("review_and_admit 'xaa' 'xab'" in cmd.get("rot-admit-leaves-xaa", ""),
+              f"rotation leaves leg: phase 10 is not the setup's review_and_admit on the rotating side: {cmd.get('rot-admit-leaves-xaa')!r}")
+        check(cmd.get("rot-from-11-leaves-xaa", "").strip() == "drive 'xaa' 'xab' 'goatbuilder' 11 13",
+              f"rotation leaves leg: phases 11 to 13 are not driven on the rotating side: {cmd.get('rot-from-11-leaves-xaa')!r}")
+        other_names = [n for n, _ in steps["carrier"]]
+        check(other_names and not any(n.startswith(("rot-admit-", "rot-from-11-")) for n in other_names),
+              f"rotation leaves leg: a carrier rotation runs the leaves leg's admission or phases 11 to 13: {other_names}")
+    # The admission step runs through rec.py in a child shell, so review_and_admit and what it
+    # calls are exported, and a failed step inside it (admit_by_role records its own) fails it.
+    line = next((l.strip() for l in u.splitlines() if 'rec "rot-admit-leaves-' in l), "")
+    exported = " ".join(l for l in u.splitlines() if l.lstrip().startswith("export"))
+    for f in ("review_and_admit", "admit_by_role", "core_declare", "rec", "ACL_ASSEMBLE", "REC"):
+        check(re.search(r"\b%s\b" % f, exported), f"rotation leaves leg: {f} is not exported for the admission step's child shell")
+    with tempfile.TemporaryDirectory() as d:
+        for fails, want in ((0, "FAILS=0"), (1, "FAILS=1")):
+            script = (f'REC={os.path.join(os.path.dirname(ROOT), "e2e", "rec.py")!r}; export E2E_RECORD_DIR={d!r}; FAILS=0\n'
+                      'rec() { python3 "$REC" "$@" || FAILS=$((FAILS + 1)); }\n'
+                      f'review_and_admit() {{ echo "admit $*" > "$E2E_RECORD_DIR/admit.called"; FAILS=$((FAILS + {fails})); }}; export -f review_and_admit\n'
+                      'k=leaves s=xaa them=xab N=fwd\n'
+                      f'{line}\n'
+                      'echo "FAILS=$FAILS"\n')
+            p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True)
+            called = os.path.join(d, "admit.called")
+            got = pathlib.Path(called).read_text().strip() if os.path.exists(called) else ""
+            check(line and want in p.stdout and got.startswith("admit xaa xab"),
+                  f"rotation leaves leg: the admission step through rec.py (inner failures {fails}) is not {want}: {line!r} {got!r} {p.stdout.strip()} {p.stderr.strip()[-300:]}")
+    # samples-<key>: --gap for every key whose leg restarts what carries the flow.
+    m = re.search(r'\$\(case "\$k" in ([^)]+)\) echo --gap ;; esac\)', u)
+    got = {}
+    if m:
+        p = subprocess.run(["bash", "-c", f'for k in leaves carrier transport signing; do case "$k" in {m.group(1)}) echo "$k gap" ;; *) echo "$k none" ;; esac; done'],
+                           capture_output=True, text=True)
+        got = dict(l.split() for l in p.stdout.splitlines())
+    check(got == {"leaves": "gap", "carrier": "gap", "transport": "gap", "signing": "none"},
+          f"rotation leaves leg: samples-<key> does not pass --gap for leaves, carrier and transport only: {got}")
+
+
 def rotate_refusal_checks():
     """units/rotation.sh reads a key the goatbuilder under test refuses to rotate
     from the refusal's code, and marks that key's checks BLOCKED instead of
@@ -1628,6 +1702,7 @@ refused_marks_checks()
 rotation_key_steps_checks()
 refused_changed_nothing_checks()
 rotate_refusal_checks()
+rotation_leaves_leg_checks()
 live_images_checks()
 live_clone_gc_checks()
 twodriver_end_state_checks()
