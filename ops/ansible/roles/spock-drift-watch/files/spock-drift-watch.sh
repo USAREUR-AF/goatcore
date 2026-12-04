@@ -83,6 +83,8 @@ emit() { printf '%s\n' "$*" >>"$TMP_OUT"; }
 
 emit "# HELP spock_ace_drift_rows Per-table-pair drift count (rows differing or count mismatch)."
 emit "# TYPE spock_ace_drift_rows gauge"
+emit "# HELP spock_ace_drift_readable 1 when the table pair was compared, 0 when an entry was skipped because a peer's user may not read it (GB-537)."
+emit "# TYPE spock_ace_drift_readable gauge"
 emit "# HELP spock_ace_drift_watch_last_run_seconds Unix epoch of last successful run."
 emit "# TYPE spock_ace_drift_watch_last_run_seconds gauge"
 emit "# HELP spock_ace_drift_watch_peers Number of peers configured (drift-watch is dormant when <2)."
@@ -121,25 +123,32 @@ fi
 # Helper: query one peer for (count, hash) on a (db, table). Resolves
 # password from the peer's named env var. 3-attempt retry on psql
 # error (network blips, brief postgres bounce). Echoes
-# "<count>|<hash>" or "ERR" on persistent failure.
+# "<count>|<hash>", "ERR" on persistent failure, or "REFUSED".
 #
 # The table is read with COPY public."<table>" TO STDOUT, one line per row,
 # and counted and hashed here: the lines sorted, each one's md5 joined with
 # ',', and the md5 of that (empty for no rows). Both peers must run the same
 # version for their hashes to compare. A `where` needs a query on the table,
-# so it runs only for a peer whose user is not postgres; with postgres the
-# table is refused (ERR, the reason on stderr).
+# so it runs only for a peer whose user is not a superuser, which a catalog
+# session asks first; for a superuser (postgres or any other) the entry is
+# refused: GB-537 on stderr, "REFUSED".
 peer_query() {
   local peer_json="$1" db="$2" table="$3" where="${4:-}"
-  local sql user
+  local sql su peer_name user
   # Identifier interpolation: table comes from config (operator-controlled,
   # not user input), so direct interpolation is safe; we still use
   # quote_ident-equivalent defensive double-quoting.
   if [[ -n "$where" ]]; then
-    user=$(jq -r '.user' <<<"$peer_json")
-    if [[ "$user" == postgres ]]; then
-      echo "spock-drift-watch: ${db}.${table}: a 'where' is read with a query on the table; set this peer's user to a login other than postgres" >&2
+    su=$(peer_sql "$peer_json" "$db" "SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user;" catalog)
+    if [[ "$su" == ERR ]]; then
       echo "ERR"
+      return
+    fi
+    if [[ "$su" != f ]]; then
+      peer_name=$(jq -r '.name' <<<"$peer_json")
+      user=$(jq -r '.user' <<<"$peer_json")
+      echo "spock-drift-watch: GB-537: ${peer_name}/${db}.${table}: the entry has a 'where', which is read with a query on the table, and this peer's user ${user} is a superuser; set a login that is not a superuser as the drift-watch peer user for ${db}, or drop the 'where' from the entry. The entry is skipped." >&2
+      echo "REFUSED"
       return
     fi
     sql="SELECT COUNT(*)::text || '|' || COALESCE(md5(string_agg(md5(format('%s', t)), ',' ORDER BY format('%s', t))), '') FROM public.\"${table//\"/\"\"}\" t WHERE $where;"
@@ -279,6 +288,13 @@ for ((i=0; i<${#PEERS_LIST[@]}; i++)); do
       a_out=$(peer_query "$a_json" "$db" "$table" "$where")
       b_out=$(peer_query "$b_json" "$db" "$table" "$where")
 
+      labels="site=\"${SPOCK_DRIFT_SITE}\",db=\"${db}\",table_pair=\"${pair}/${table}\""
+      if [[ "$a_out" == "REFUSED" || "$b_out" == "REFUSED" ]]; then
+        # A configuration the operator fixes (GB-537), reported on its own
+        # metric; not a failed query, so it does not fail the run.
+        emit "spock_ace_drift_readable{${labels}} 0"
+        continue
+      fi
       if [[ "$a_out" == "ERR" || "$b_out" == "ERR" ]]; then
         # Skip — keep going. Heartbeat still emits at end iff at
         # least one pair completed cleanly. Track failure for exit.
@@ -304,7 +320,8 @@ for ((i=0; i<${#PEERS_LIST[@]}; i++)); do
         drift=1
       fi
 
-      emit "spock_ace_drift_rows{site=\"${SPOCK_DRIFT_SITE}\",db=\"${db}\",table_pair=\"${pair}/${table}\"} ${drift}"
+      emit "spock_ace_drift_readable{${labels}} 1"
+      emit "spock_ace_drift_rows{${labels}} ${drift}"
     done
   done
 done

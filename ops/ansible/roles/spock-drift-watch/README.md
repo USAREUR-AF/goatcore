@@ -39,6 +39,15 @@ its own default row with a random id. That row is unused,
 since Hydra adopts the earliest row, but without the filter the table would
 show drift permanently on every goatnet that runs Ory on Spock.
 
+**A `where:` entry needs a peer user that is not a superuser.** Such an entry
+is read with a query on the table, so drift-watch reads it only as a peer
+user that is not a superuser (a catalog session asks `rolsuper` first). With
+postgres or another superuser as the peer user for that database, the entry is
+skipped with GB-537 on stderr and `spock_ace_drift_readable` 0 for its table
+pair; the other entries are compared and the run ends 0. Set a login that is
+not a superuser, with SELECT on the table, as the peer user for that database
+(for the default list, `hydra`), or drop the `where:`.
+
 ## How the diff works
 
 For each (peer-A, peer-B, db, table), each peer's table is read with
@@ -59,8 +68,8 @@ SELECT
 FROM public."<table>" t WHERE <where>
 ```
 
-and only for a peer whose user is not postgres; with postgres that table is
-refused for the run (the reason on stderr, exit 2).
+and only for a peer whose user is not a superuser; otherwise the entry is
+skipped with GB-537 (above).
 
 Every session starts with `PGOPTIONS=-c search_path=pg_catalog,pg_temp
 -c restrict_nonsystem_relation_kind=view,foreign-table
@@ -72,7 +81,9 @@ none. Compare:
 - If row counts match but hashes differ → drift count = 1 (column-level divergence; F-003 LWW silent loss class).
 - If both match → drift count = 0.
 
-Output one line per (db, table_pair, site_pair) to the textfile collector. The script does not attempt to identify *which* rows differ — that's L3 reconciler scope per ADR 0823.
+Output one line per (db, table_pair, site_pair) to the textfile collector:
+`spock_ace_drift_rows`, and `spock_ace_drift_readable` (1 compared, 0 skipped
+with GB-537; a skipped pair has no `spock_ace_drift_rows`). The script does not attempt to identify *which* rows differ — that's L3 reconciler scope per ADR 0823.
 
 ## Platform-admin grants refused
 

@@ -1,0 +1,13 @@
+code: GB-537
+tool: goatbuilder
+title: a drift-watch entry with a where needs a peer user that is not a superuser
+what: "spock-drift-watch reads a watched table whose entry has a `where` with a query on the table, so it reads such an entry only as a peer user that is not a superuser. The peer user for the database named in the message is a superuser (postgres or another), so that entry was skipped: it has no drift count, and spock_ace_drift_readable is 0 for its table pair. Every other entry was compared."
+causes:
+  - "the drift-watch peer user for <db> is postgres or another superuser, and an entry of SPOCK_DRIFT_TABLES (spock_drift_watch_tables) for <db> has a where"
+fixes:
+  - "set a login that is not a superuser, with SELECT on the table, as the drift-watch peer user for <db> (spock_drift_watch_peers), then run again"
+  - "or drop the where from that entry; the table is then read with COPY and compared whole"
+read: ops/ansible/roles/spock-drift-watch/README.md
+exit: 0
+matches:
+  - "GB-537: "
