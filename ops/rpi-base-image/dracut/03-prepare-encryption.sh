@@ -32,10 +32,24 @@ dracut_conf() {
 # opened by systemd-cryptsetup; the in-place encryption runs from this
 # initramfs's shell, so the image carries its tools.
 hostonly="no"
-add_dracutmodules+=" crypt dm rootfs-block systemd-cryptsetup "
+add_dracutmodules+=" bash crypt dm rootfs-block systemd-cryptsetup "
 add_drivers+=" dm-crypt dm-mod "
 install_items+=" /usr/sbin/cryptsetup /usr/sbin/e2fsck /usr/sbin/resize2fs /usr/sbin/blkid /usr/bin/mount /usr/bin/sync "
 CONF
+}
+
+# The initramfs holds the encryption's tools and bash (the helper's shell).
+# The listing is saved first: a reader that stops at its first match would
+# break lsinitrd's pipe, which pipefail reads as a failure.
+initrd_carries() {
+    local initrd="$1" list tool rc=0
+    list=$(mktemp)
+    lsinitrd "$initrd" > "$list" || { rm -f "$list"; echo "[error] lsinitrd could not read $initrd" >&2; return 1; }
+    for tool in usr/sbin/cryptsetup usr/sbin/e2fsck usr/sbin/resize2fs usr/bin/bash; do
+        grep -q " $tool\$" "$list" || { echo "[error] $tool is not in $initrd" >&2; rc=1; }
+    done
+    rm -f "$list"
+    return "$rc"
 }
 
 # cmdline.txt: the root from the mapping, and a shell before dracut waits for
@@ -102,11 +116,8 @@ main() {
     info "Rebuilding the initramfs with dracut..."
     dracut -f "$initrd" "$kver"
     flash-kernel
-    local tool
-    for tool in usr/sbin/cryptsetup usr/sbin/e2fsck usr/sbin/resize2fs; do
-        lsinitrd "$initrd" | grep -q " $tool\$" || { error "$tool is not in $initrd"; exit 1; }
-    done
-    ok "The initramfs carries cryptsetup, e2fsck and resize2fs"
+    initrd_carries "$initrd" || exit 1
+    ok "The initramfs carries cryptsetup, e2fsck, resize2fs and bash"
 
     cat <<NEXT
 
