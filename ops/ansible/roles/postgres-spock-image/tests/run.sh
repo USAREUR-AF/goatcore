@@ -59,8 +59,12 @@ services:
     command: postgres -c config_file=/etc/postgresql/postgresql.conf
     environment:
       POSTGRES_PASSWORD: t
+      # Case 8: a host whose .env names PGS_TEST_BREAK_IMAGE reports unhealthy
+      # while it runs that image, so a move to it fails after the recreate.
+      RUNNING_IMAGE: \${POSTGRES_SPOCK_IMAGE}
+      BREAK_IMAGE: \${PGS_TEST_BREAK_IMAGE:-none}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "test \"\$\$RUNNING_IMAGE\" != \"\$\$BREAK_IMAGE\" && pg_isready -U postgres"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -84,7 +88,7 @@ img() { docker inspect -f '{{.Config.Image}}' "$1"; }
 started() { docker inspect -f '{{.State.StartedAt}}' "$1"; }
 workers() { psql_in "$1" -c 'show max_worker_processes'; }
 # newest <ledger dir>: the newest row's "action ref"
-newest() { sudo tail -n 1 "$1/deploy-history.jsonl" 2>/dev/null | python3 -c 'import json,sys; r=json.loads(sys.stdin.read() or "{}"); print(r.get("action",""), r.get("ref",""))'; }
+newest() { sudo tail -n 1 "$1/deploy-history.jsonl" 2>/dev/null | python3 -c 'import json,sys; t=sys.stdin.read().strip(); r=json.loads(t) if t else {}; print(r.get("action",""), r.get("ref","")) if r else None'; }
 # deployed <ledger dir> <ref>: a `deploy` row for <ref>
 deployed() { sudo cat "$1/deploy-history.jsonl" 2>/dev/null | python3 -c 'import json,sys; ref=sys.argv[1]; sys.exit(0 if any(json.loads(l).get("ref")==ref and json.loads(l).get("action")=="deploy" for l in sys.stdin if l.strip()) else 1)' "$2"; }
 
@@ -177,11 +181,13 @@ if ! play "$I" "$HIGH" -e postgres_spock_verify_timeout=10 && grep -q "replay is
   ok "7 a paused standby replay fails verification"; else bad "7"; fi
 psql_in pgs-test-b -c 'select pg_wal_replay_resume()' >/dev/null
 
-# 8 the new image never reports healthy (no time allowed): the rescue path
-if ! play "$I" "$LOW" -e postgres_spock_healthy_timeout=0 && grep -q "back up and healthy on $HIGH" "$W/play.log" \
+# 8 the new image never reports healthy on the primary: the rescue path
+echo "PGS_TEST_BREAK_IMAGE=$LOW" >> "$W/ha/.env"
+if ! play "$I" "$LOW" -e postgres_spock_healthy_timeout=20 && grep -q "back up and healthy on $HIGH" "$W/play.log" \
    && [ "$(img pgs-test-a)" = "$HIGH" ] && [ "$(docker inspect -f '{{.State.Health.Status}}' pgs-test-a)" = healthy ] \
    && grep -q "^POSTGRES_SPOCK_IMAGE=$HIGH$" "$W/ha/.env" && [ "$(img pgs-test-b)" = "$HIGH" ]; then
   ok "8 a failed start restores the env file and brings postgres-a back, healthy, on the old image"; else bad "8"; fi
+sed -i '/^PGS_TEST_BREAK_IMAGE=/d' "$W/ha/.env"
 
 # 9 router_role says the reverse of Postgres; a lower recorded as a rollback
 if play "$W/inventory-swapped.ini" "$LOW" -e rollback_row_action=rollback \
