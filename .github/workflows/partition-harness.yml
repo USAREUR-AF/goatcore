@@ -251,6 +251,7 @@ jobs:
           portal-c2-machine-enroll-both-sides
           portal-c2-enrolment-owner-only
           portal-c3-grant-revoke-both-sides
+          portal-c3-offboard-at-a-edit-at-b
           portal-c4-probation-hold-both-sides
           portal-c5-affiliation-repair-hub-only
           portal-x1-rotate-at-a-edit-at-b
