@@ -30,6 +30,10 @@ cp "$dir/root/proc/cmdline" "$dir/root/boot/firmware/cmdline.txt"
 printf 'Include /etc/ssh/sshd_config.d/*.conf\nKbdInteractiveAuthentication no\nUsePAM yes\n' > "$dir/root/etc/ssh/sshd_config"
 printf 'PasswordAuthentication no\n' > "$dir/root/etc/ssh/sshd_config.d/50-cloud-init.conf"
 : > "$dir/root/var/lib/cloud/instance/boot-finished"
+# The image's login user; tests put the keys they list in its authorized_keys.
+mkdir -p "$dir/root/home/goatnet/.ssh"
+printf 'root:x:0:0:root:/root:/bin/bash\ngoatnet:x:1000:1000::/home/goatnet:/bin/bash\n' > "$dir/root/etc/passwd"
+: > "$dir/root/home/goatnet/.ssh/authorized_keys"
 
 tool() { printf '#!/bin/sh\n%s\n' "$2" > "$dir/bin/$1"; chmod +x "$dir/bin/$1"; }
 tool findmnt 'echo /dev/mapper/rootfs'

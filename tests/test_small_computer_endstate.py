@@ -165,6 +165,24 @@ def test_as_root_the_test_variables_are_ignored(tmp_path):
     assert f.get("boot_order") != "0xf416"
 
 
+@needs_cryptsetup
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="needs ssh-keygen")
+def test_the_login_users_authorized_keys_are_reported_by_type_key_and_comment(tmp_path):
+    d = machine(tmp_path / "m")
+    assert facts(d)["authorized_keys"] == {"user": "goatnet", "file": "/home/goatnet/.ssh/authorized_keys", "keys": []}
+    lines = []
+    for name, comment in (("k1", "zagros-operator-one"), ("k2", "")):
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(tmp_path / name)], check=True, capture_output=True)
+        lines.append((tmp_path / (name + ".pub")).read_text().strip())
+    # Options before a key, a comment line and a blank line.
+    (d / "root/home/goatnet/.ssh/authorized_keys").write_text('# keys\n\nno-pty,from="192.0.2.0/24" %s\n%s\n' % (lines[0], lines[1]))
+    got = facts(d)["authorized_keys"]["keys"]
+    assert got == [{"type": "ssh-ed25519", "key": lines[0].split()[1], "comment": "zagros-operator-one"},
+                   {"type": "ssh-ed25519", "key": lines[1].split()[1], "comment": ""}], got
+    (d / "root/etc/passwd").write_text("root:x:0:0:root:/root:/bin/bash\n")
+    assert "error" in facts(d)["authorized_keys"]
+
+
 def test_it_runs_on_this_machine_and_prints_json():
     # Unprivileged, on whatever this is: every fact is a value or an error.
     out = subprocess.run([sys.executable, str(SCRIPT)], capture_output=True, text=True, check=True, timeout=180)
