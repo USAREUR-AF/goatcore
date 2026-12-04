@@ -33,6 +33,12 @@
    arrived late, naming the gap, and fails one with a number lost, naming the gap's length.
    Every check units/rotation.sh marks for a refused key (rot_checks) is a check of the
    key-rotation scenario, so a refusal can never mark a check the catalog does not hold.
+   Before the first key turns, units/rotation.sh journals both sides' confirmations (phases
+   5 and 6, with the partner's key, its CA fingerprint and our agreement's digest), as the
+   partner's step after a transport rotation does. Every file in units/rotation-keys.d/
+   is read in name order, none when the directory is empty or absent; a key whose file
+   defines rot_partner_step_<key> has that function run as the partner's step, in place
+   of the unit's own step or BLOCKED mark for that key.
 7. lib/hostfw.sh's edge values, rendered by roles/goat-host-firewall and read by
    lib/fwdeclared.py: the probe sessions' REST ports (PL_PORT to PL_PORT+2) are admitted
    from the docker host and from the ops host, the driver's address when FE2E_DRIVER is
@@ -68,8 +74,12 @@
     _MEADOW move the laptop's forwards. prereqs keeps a Docker with its compose plugin that the
     host already runs, and installs Ubuntu's docker.io only where there is none.
     clone turns auto gc off in the repository it removes, between its init and its commit.
+13. Phase 14 on the host (lib/engine.sh's accept_as, units/solo.sh's accept_solo) runs
+    goatbuilder at verbose, where it prints the acceptance-counts line the checks read,
+    unless the caller set GOATBUILDER_LEVEL; under env run as under run.sh.
 Exit 0 when all hold; prints one line per failure otherwise.
 """
+import pathlib
 import json
 import os
 import re
@@ -330,7 +340,6 @@ table inet goat_host_firewall {
 
 def hostfw_checks():
     """lib/hostfw.sh: the edge's other-tcp override admits a side's own driver to its probe ports."""
-    import re
     with open(os.path.join(ROOT, "lib", "engine.sh"), encoding="utf-8") as fh:
         engine = fh.read()
     helpers = []
@@ -388,9 +397,8 @@ def hostfw_checks():
         check(not (want & tcp("10.77.1.99")), "hostfw: an address the values do not name reaches the probe ports")
 def launcher_key_mode_checks():
     """A launcher folder's private keys stay 0600; only certificates are opened to 0644."""
-    import re
     for unit in ("bilateral.sh", "onecmd.sh", "nohand-loop.sh"):
-        text = open(os.path.join(ROOT, "units", unit), encoding="utf-8").read()
+        text = pathlib.Path(os.path.join(ROOT, "units", unit)).read_text(encoding="utf-8")
         check(not re.search(r'chmod 0644 "\$pl"/\*(\s|;|$)', text, re.M),
               f"launcher keys: units/{unit} makes the whole launcher folder 0644, private keys included")
         check(re.search(r'chmod 0600 "\$pl"/\*-key\.pem', text) is not None,
@@ -647,7 +655,7 @@ def samples_checks():
     check(p.returncode == 0 and len(names) == 4 and len(set(names)) == 4
           and names[0] == "/r/rot-transport-xaa-before.txt" and names[2] == "/r/rot-transport-xab-before.txt",
           f"rotation: rot_snap does not keep each side's own snapshot apart from the partner's: {names} {p.stderr.strip()}")
-    unit = open(os.path.join(ROOT, "units", "rotation.sh"), encoding="utf-8").read()
+    unit = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
     body = re.sub(r"(?ms)^rot_snap\(\).*?^}\n", "", unit)
     raw = [l.strip() for l in body.splitlines() if re.search(r"-(before|after)\.txt", l)]
     check(not raw, f"rotation: a snapshot path is spelled outside rot_snap: {raw}")
@@ -676,7 +684,7 @@ def samples_checks():
                   'echo "FAILS=$FAILS"\n')
         p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True)
         called = os.path.join(d, "drive.called")
-        got = open(called).read().strip() if os.path.exists(called) else ""
+        got = pathlib.Path(called).read_text().strip() if os.path.exists(called) else ""
         check(line and "FAILS=0" in p.stdout and got == "drive xab xaa wg 11 13",
               f"rotation: the partner's step from phase 11 does not start through rec.py: {line!r} {got!r} {p.stdout.strip()} {p.stderr.strip()[-300:]}")
     # The samples check is given each rotated side's window: from the side's rotation to
@@ -962,11 +970,46 @@ def refused_marks_checks():
           f"refused marks: a first side's refusal marks the second side, which still runs its own rotate: {sorted(c for c in m if 'second' in c)}")
     # The second side still attempts its own rotate after the first side's refusal (a refusal
     # changes nothing), so one run shows each side's own refusal.
-    src = open(os.path.join(ROOT, "units", "rotation.sh"), encoding="utf-8").read()
+    src = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
     body = src.split("rot_one() {", 1)[1].split("\n}\n", 1)[0] if "rot_one() {" in src else ""
     check(body and 'case " $ROT_REFUSED " in *" $k "*) return 0' not in body.split("drive_rotate", 1)[0],
           "refused marks: rot_one still skips the second side's rotate once the first side was refused")
 
+
+def rotation_key_steps_checks():
+    """units/rotation.sh reads every units/rotation-keys.d/*.sh in name order (none when the
+    directory is absent or empty), and rot_one hands the partner's step for a key to
+    rot_partner_step_<key> when such a file defines it, with the rotating side, the
+    partner and the side's order; without it, the unit's own step or BLOCKED mark stands."""
+    load = 'eval "$(sed -n \'/^rot_load_key_steps()/,/^}/p\' units/rotation.sh)"; rot_load_key_steps; '
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "units"))
+        p = subprocess.run(["bash", "-c", "set -eu; " + load + "echo loaded"], cwd=ROOT,
+                           capture_output=True, text=True, env={**os.environ, "HERE": d})
+        check(p.returncode == 0 and p.stdout.strip() == "loaded",
+              f"key steps: an absent units/rotation-keys.d stops the unit: rc {p.returncode} {p.stderr.strip()}")
+        kd = os.path.join(d, "units", "rotation-keys.d")
+        os.makedirs(kd)
+        with open(os.path.join(kd, "b-second.sh"), "w") as f:
+            f.write('ORDER="${ORDER:-}b"\n')
+        with open(os.path.join(kd, "a-first.sh"), "w") as f:
+            f.write('ORDER="${ORDER:-}a"\nrot_partner_step_signing() { echo "step $*"; }\n')
+        with open(os.path.join(kd, "notes.txt"), "w") as f:
+            f.write("ORDER=x\n")
+        p = subprocess.run(["bash", "-c", "set -eu; " + load + 'echo "$ORDER"; declare -F rot_partner_step_signing'],
+                           cwd=ROOT, capture_output=True, text=True, env={**os.environ, "HERE": d})
+        check(p.returncode == 0 and p.stdout.split() == ["ab", "rot_partner_step_signing"],
+              f"key steps: units/rotation-keys.d/*.sh not read in name order, or a file not ending .sh read: {p.stdout!r} {p.stderr.strip()}")
+    src = open(os.path.join(ROOT, "units", "rotation.sh"), encoding="utf-8").read()
+    check(re.search(r"^rot_load_key_steps$", src, re.M) is not None,
+          "key steps: units/rotation.sh defines rot_load_key_steps but never calls it")
+    body = src.split("rot_one() {", 1)[1].split("\n}\n", 1)[0] if "rot_one() {" in src else ""
+    hook = 'if declare -F "rot_partner_step_$k" >/dev/null; then\n    "rot_partner_step_$k" "$s" "$them" "$ord"\n  else'
+    at = body.find(hook)
+    rest = body[at:] if at >= 0 else ""
+    check(at >= 0 and rest.find("partner-keyring-$ord\" BLOCKED") > 0 and rest.find('case "$k" in') > 0
+          and rest.find("signing) rot_die") > 0,
+          "key steps: rot_one does not run rot_partner_step_<key> in place of its own partner step and BLOCKED mark")
 
 def refused_changed_nothing_checks():
     """A refused rotation's proof that it changed nothing counts in the verdict: the catalog
@@ -980,12 +1023,47 @@ def refused_changed_nothing_checks():
             cid = f"refused-changed-nothing-{k}-{o}"
             check(checks.get(cid) == f"rot-refused-{k}-{side}-changed-nothing",
                   f"refused changed nothing: key-rotation has no check {cid} on step rot-refused-{k}-{side}-changed-nothing (got {checks.get(cid)!r})")
-    src = open(os.path.join(ROOT, "units", "rotation.sh"), encoding="utf-8").read()
+    src = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
     body = src.split("rot_one() {", 1)[1].split("\n}\n", 1)[0] if "rot_one() {" in src else ""
     after = body.split("local f0=", 1)[-1] if "local f0=" in body else ""
     ran = body.split("local f0=", 1)[0].rsplit("return 0\n  fi", 1)[-1] + after.split('rec "rot-rotate-$k-$s-ran"', 1)[0]
     check('mark "key-rotation.refused-changed-nothing-$k-$ord" "NOT APPLICABLE"' in ran,
           "refused changed nothing: a rotation that runs does not mark its refused-changed-nothing check NOT APPLICABLE before it records rotate-<key>-ran")
+
+
+def rotation_confirmed_checks():
+    """units/rotation.sh journals each side's two confirmations before the first key turns, the
+    way the partner's step after a transport rotation does: phases 5 and 6 with the partner's
+    verifying key, the partner's CA fingerprint from the partner's package, and our agreement's
+    digest. The lab binds the keyring by hand, so without this the first side to rotate
+    transport has no confirmation on record and stops at phase 5 for the call."""
+    u = read_text(os.path.join(ROOT, "units", "rotation.sh"))
+    main = re.search(r"^unit_main\(\) \{.*?^\}$", u, re.S | re.M)
+    body = main.group(0) if main else ""
+    check(0 <= body.find("rot_confirmed") < body.find("for k in $ROT_KEYS"),
+          "rotation.sh: unit_main does not journal the confirmations before the first key")
+    with tempfile.TemporaryDirectory() as d:
+        for s in ("xaa", "xab"):
+            os.makedirs(os.path.join(d, s, "keys"))
+            write_text(os.path.join(d, s, "keys", "signing.pub"), f"PUB-{s}\n")
+        # docker stands in for each driver: the partner's package carries its CA fingerprint,
+        # our agreement's digest comes from sha256sum, each read on the host that holds it.
+        script = ('set -u; NATED=xaa; PARTNER=xab; AVENUE=goatbuilder; RECORD="$1"; '
+                  'other() { [ "$1" = xaa ] && echo xab || echo xaa; }; drv_host() { echo "drv-$1"; }; '
+                  'rec() { shift; [ "$1" = -- ] && shift; "$@"; }; '
+                  'docker() { case "$*" in '
+                  '*sha256sum*) echo "DIGEST-on-$2-$(basename "$(dirname "$4")")  x" ;; '
+                  '*ca_fingerprint*) echo "FP-on-$2" ;; *) echo "docker $*" ;; esac; }; '
+                  'drive_x() { echo "drive_x $* :: $DRIVE_EXTRA"; }; '
+                  'export -f other drv_host docker drive_x; '
+                  'eval "$(sed -n \'/^rot_confirmed()/,/^}/p\' units/rotation.sh)"; '
+                  'WORK="$1"; rot_confirmed xaa; rot_confirmed xab')
+        p = subprocess.run(["bash", "-c", script, "x", d], cwd=ROOT, capture_output=True, text=True)
+        out = (p.stdout + p.stderr).strip()
+        for s, them in (("xaa", "xab"), ("xab", "xaa")):
+            want = (f"drive_x {s} {them} goatbuilder 5 6 :: --partner-key PUB-{them} "
+                    f"--partner-ca-fingerprint FP-on-drv-{them} --agreement-digest DIGEST-on-drv-{s}-{them}")
+            check(p.returncode == 0 and want in out, f"rotation.sh: {s}'s confirmations are not journaled as the partner step's are: {p.returncode} {out!r}")
 
 
 def rotate_refusal_checks():
@@ -994,13 +1072,13 @@ def rotate_refusal_checks():
     failing the unit. Every code `rotate` refuses with before anything runs
     (each goat_errors::coded in crates/goatbuilder/src/federate/rotation.rs) must
     be one it reads: a hand-declared forwarder's GB-312, for one."""
-    unit = open(os.path.join(ROOT, "units", "rotation.sh")).read()
+    unit = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text()
     m = re.search(r"why=\"\$\(grep -m1 -oE '([^']+)' \"\$out\"", unit)
     check(m is not None, "rotate refusals: units/rotation.sh has no refusal grep")
     if m is None:
         return
     pattern = m.group(1)
-    src = open(os.path.join(ROOT, "..", "..", "crates", "goatbuilder", "src", "federate", "rotation.rs")).read()
+    src = pathlib.Path(os.path.join(ROOT, "..", "..", "crates", "goatbuilder", "src", "federate", "rotation.rs")).read_text()
     # A run's own fault is not a refusal of the key, and the unit fails on it:
     # a file it could not write (GB-254), a rotation id file that is not one
     # (GB-321), a state the code rules out (GB-322).
@@ -1076,7 +1154,7 @@ def live_images_checks():
 
 def live_clone_gc_checks():
     """live-host.sh clone turns auto gc off in the repository it removes, before the commit that would start one."""
-    src = open(os.path.join(ROOT, "live-host.sh"), encoding="utf-8").read()
+    src = pathlib.Path(os.path.join(ROOT, "live-host.sh")).read_text(encoding="utf-8")
     body = src.split("\nclone)\n", 1)[1].split("\n  ;;\n", 1)[0] if "\nclone)\n" in src else ""
     lines = [l.strip() for l in body.splitlines()]
     def at(text):
@@ -1327,6 +1405,32 @@ def twodriver_end_state_checks():
     check("is measured once the hand-offs run end to end" not in u, "twodrivers.sh: the killed-and-resumed step is still a fixed failure")
 
 
+def acceptance_level_checks():
+    """Phase 14's checks read goatbuilder's acceptance-counts line, which it prints at verbose.
+    lib/engine.sh's accept_as and units/solo.sh's accept_solo run goatbuilder on the host with
+    an env list of their own, so each names the level: verbose unless the caller set one, as
+    run.sh and the containers' drive() do, under env run as under run.sh."""
+    for path, fn_name in (("lib/engine.sh", "accept_as"), ("units/solo.sh", "accept_solo")):
+        with tempfile.TemporaryDirectory() as d:
+            gb = os.path.join(d, "goatbuilder")
+            write_text(gb, '#!/bin/sh\necho "level=${GOATBUILDER_LEVEL:-unset}"\n')
+            os.chmod(gb, 0o755)
+            os.makedirs(os.path.join(d, "work", "xaa"))
+            write_text(os.path.join(d, "work", "xaa", "agreement-xab.json"), "{}\n")
+            script = ('core_ip() { echo 192.0.2.1; }; edge_ip() { echo 192.0.2.2; }; '
+                      'probe_port() { echo 8101; }; probe_zid() { echo z; }; '
+                      f'eval "$(sed -n \'/^{fn_name}()/,/^}}/p\' {path})"; '
+                      f'{fn_name} xaa xab goatbuilder')
+            base = {k: v for k, v in os.environ.items() if k != "GOATBUILDER_LEVEL"}
+            base.update(GB=gb, WORK=os.path.join(d, "work"), HP="fe2e")
+            for given, want in ((None, "level=verbose"), ("quiet", "level=quiet")):
+                e = dict(base) if given is None else {**base, "GOATBUILDER_LEVEL": given}
+                p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True, env=e)
+                out = (p.stdout + p.stderr).strip()
+                check(p.returncode == 0 and out == want,
+                      f"{fn_name} ({path}): goatbuilder ran at {out!r}, not {want!r} (GOATBUILDER_LEVEL {given or 'unset'})")
+
+
 catalog_checks()
 backout_edge_check()
 srctree_checks()
@@ -1339,15 +1443,18 @@ handoff_checks()
 samples_checks()
 burst_checks()
 drive_rotate_checks()
+rotation_confirmed_checks()
 gbrelease_checks()
 joinsite_checks()
 joinsite_lab_checks()
 refused_marks_checks()
+rotation_key_steps_checks()
 refused_changed_nothing_checks()
 rotate_refusal_checks()
 live_images_checks()
 live_clone_gc_checks()
 twodriver_end_state_checks()
+acceptance_level_checks()
 for f in FAIL:
     print(f"FAIL {f}")
 print("ok: federation e2e harness checks" if not FAIL else f"{len(FAIL)} harness check(s) failed")

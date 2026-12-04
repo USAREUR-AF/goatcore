@@ -48,6 +48,10 @@
 #   HARNESS_PORT_PG_B (55433), HARNESS_PORT_KRATOS_A (54434),
 #   HARNESS_PORT_KRATOS_B (54534), HARNESS_PORT_HYDRA (54445),
 #   HARNESS_PORT_CONSOLE_A (58080), HARNESS_PORT_CONSOLE_B (58081).
+#   HARNESS_SHARD=i/n, with no scenario named, runs every n-th scenario file
+#   starting at the i-th (0-based, in sorted order), so n runs with i = 0..n-1
+#   run each scenario exactly once between them. HARNESS_LIST=1 prints the
+#   scenarios this run would take, one per line, and exits before any container.
 #   A host port held by a client connection (open, or in TIME-WAIT) is waited
 #   for, up to TS_PORT_WAIT seconds (default 120); see ts_run_published in
 #   ../lib/two-site.sh.
@@ -56,6 +60,20 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../../../../.." && pwd)"
 cd "$HERE"
+
+# The scenario files this run takes: the named ones, or all of them, or this
+# run's share of all of them (HARNESS_SHARD).
+select_scenarios() {
+  local all=(scenarios/*.sh) i n k
+  if [[ $# -gt 0 ]]; then for k in "$@"; do echo "scenarios/$k.sh"; done; return; fi
+  if [[ -z "${HARNESS_SHARD:-}" ]]; then printf '%s\n' "${all[@]}"; return; fi
+  [[ "$HARNESS_SHARD" =~ ^([0-9]+)/([1-9][0-9]*)$ ]] || { echo "HARNESS_SHARD is i/n with 0 <= i < n, not '$HARNESS_SHARD'" >&2; return 2; }
+  i="${BASH_REMATCH[1]}"; n="${BASH_REMATCH[2]}"
+  (( i < n )) || { echo "HARNESS_SHARD is i/n with 0 <= i < n, not '$HARNESS_SHARD'" >&2; return 2; }
+  for k in "${!all[@]}"; do (( k % n == i )) && echo "${all[$k]}"; done
+  return 0
+}
+if [[ "${HARNESS_LIST:-}" == 1 ]]; then select_scenarios "$@"; exit; fi
 
 IMAGE="${IMAGE:?set IMAGE to a postgres-spock image}"
 PFX="${HARNESS_PFX:-ph}"
@@ -273,25 +291,36 @@ done
 admin_stores_wire
 ts_wait_replicating "${DBS[@]}"
 echo "  replicating: ${DBS[*]}"
-# Each site's own configuration names the hub (ADR 1205 D8), as the server
-# setting goat.hub_site, written as ory-narrow-repset writes it from
-# goatnet_hub_site; never a replicated row. Set after the subscriptions, so
-# the scenarios also show that running apply workers read it after a reload.
+# Each site's own configuration names the hub (ADR 1205 D8), never a
+# replicated row: the table goat_hub_site, which the Kratos guards read, and
+# the server setting goat.hub_site, both written as ory-narrow-repset writes
+# them from goatnet_hub_site. Set after the subscriptions, so the scenarios
+# also show that running apply workers read them (the setting after a reload).
 # The hub epoch (goatnet_hub_epoch, 128 bits of random hex, new at every hub
 # move) the same way: the portal registry's re-stamps of a slot's enrolment
 # record carry it (schema version 10). One value per run, at both sites.
 HUB_EPOCH="$(openssl rand -hex 16)"
 for s in a b; do
+  q "$s" kratos "DELETE FROM goat_hub_site; INSERT INTO goat_hub_site (name) VALUES ('site_a');" >/dev/null
   printf '%s\n' "SET goat.hub_site = '';" "ALTER SYSTEM SET goat.hub_site = 'site_a';" \
     "SET goat.hub_epoch = '';" "ALTER SYSTEM SET goat.hub_epoch = '$HUB_EPOCH';" "SELECT pg_reload_conf();" \
     | docker exec -i "$PFX-$s" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q >/dev/null
+  [[ "$(q "$s" kratos "SELECT goat_hub_name();")" == site_a ]] \
+    || { echo "::error::$PFX-$s does not read goat_hub_site"; exit 1; }
 done
-sleep 1
+echo "  goat_hub_site = site_a at both sites"
+# The portal registry reads the hub only from the record the installer keeps
+# in its database (ops/goat-zenoh-portal/installer/hub.sql), written here as
+# the goat-zenoh-portal-store role writes it (tasks/hub-record.yml).
 for s in a b; do
-  [[ "$(q "$s" kratos "SELECT current_setting('goat.hub_site', true);")" == site_a ]] \
-    || { echo "::error::$PFX-$s does not read goat.hub_site"; exit 1; }
+  { cat "$HERE/../../../../goat-zenoh-portal/installer/hub.sql"
+    printf '%s\n' "BEGIN;" "DELETE FROM goat_installer.hub;" \
+      "INSERT INTO goat_installer.hub (site, epoch) VALUES ('site_a', '$HUB_EPOCH');" "COMMIT;"
+  } | docker exec -i "$PFX-$s" psql -U postgres -d portal_registry -v ON_ERROR_STOP=1 -q >/dev/null
+  [[ "$(q "$s" portal_registry "SELECT portal_hub_site();")" == site_a ]] \
+    || { echo "::error::$PFX-$s: the portal registry does not read the recorded hub"; exit 1; }
 done
-echo "  goat.hub_site = site_a at both sites"
+echo "  portal registry: hub site_a recorded at both sites"
 
 # Every site's slots have confirmed the other's current WAL, twice: once for
 # the writes, once for what the guard's re-apply triggers wrote on arrival.
@@ -336,9 +365,14 @@ hapi() { # hapi <METHOD> <path> [json]   (Hydra runs at the hub only)
   curl -fsS -X "$1" "http://127.0.0.1:$HYDRA_ADMIN$2" -H 'Content-Type: application/json' ${3:+-d "$3"}
 }
 kratos_create() { # kratos_create <site> <email> <name> [metadata_public json]  -> prints the identity id; the creating site owns it (ADR 1205 D5)
-  kapi "$1" POST /admin/identities "$(jq -cn --arg e "$2" --arg n "$3" --arg o "site_$1" --argjson m "${4:-null}" \
-    '{schema_id:"default", traits:{email:$e, name:$n}, metadata_admin:{owner_site:$o},
-      credentials:{password:{config:{password:"harness-Passw0rd-not-secret"}}}} + (if $m then {metadata_public:$m} else {} end)')" | jq -r .id
+  local id own
+  id=$(kapi "$1" POST /admin/identities "$(jq -cn --arg e "$2" --arg n "$3" --argjson m "${4:-null}" \
+    '{schema_id:"default", traits:{email:$e, name:$n},
+      credentials:{password:{config:{password:"harness-Passw0rd-not-secret"}}}} + (if $m then {metadata_public:$m} else {} end)')" | jq -r .id)
+  # The store stamps the creating site (goat_owner_stamp); a create without it is a broken harness.
+  own=$(kr "$1" "SELECT metadata_admin->>'owner_site' FROM identities WHERE id = '$id';")
+  [[ "$own" == "site_$1" ]] || { echo "kratos_create: identity $id at site_$1 has owner_site '$own'" >&2; return 1; }
+  echo "$id"
 }
 kname() { kr "$1" "SELECT traits->>'name' FROM identities WHERE id='$2';"; }
 pa_admin() { # pa_admin <site> <identity id>  -> yes|no: metadata_public.groups holds PLATFORM-ADMIN
@@ -556,8 +590,9 @@ run_scenario() { # run_scenario <file>
   fi
 }
 
-if [[ $# -gt 0 ]]; then files=(); for n in "$@"; do files+=("scenarios/$n.sh"); done
-else files=(scenarios/*.sh); fi
+files=()
+while IFS= read -r f; do files+=("$f"); done < <(select_scenarios "$@")
+[[ ${#files[@]} -gt 0 ]] || { echo "no scenario selected" >&2; exit 2; }
 for f in "${files[@]}"; do run_scenario "$f"; done
 
 # Soak (SOAK_SECONDS > 0): run the same scenarios again, each pass with fresh

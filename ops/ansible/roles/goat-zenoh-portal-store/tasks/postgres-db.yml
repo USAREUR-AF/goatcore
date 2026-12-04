@@ -178,11 +178,16 @@
       when: gzps_pg_owner.stdout | trim != portal_db_user
       changed_when: true
 
+    # The portal login owns this database, so the query starts with
+    # search_path pg_catalog, pg_temp: names resolve only from pg_catalog,
+    # whatever path the database sets.
     - name: goat-zenoh-portal-store | postgres — the database does not carry the spock extension
       ansible.builtin.command:
         argv:
           - docker
           - exec
+          - -e
+          - PGOPTIONS=-c search_path=pg_catalog,pg_temp
           - --env-file
           - "{{ portal_pg_env.path }}"
           - "{{ portal_db_container }}"
@@ -196,6 +201,10 @@
       register: gzps_pg_spock
       changed_when: false
       failed_when: gzps_pg_spock.rc != 0 or (gzps_pg_spock.stdout | trim) != '0'
+
+    # This site's own record of the goatnet's hub (tasks/hub-record.yml).
+    - name: goat-zenoh-portal-store | postgres — record the hub in the registry database
+      ansible.builtin.include_tasks: hub-record.yml
   always:
     - name: goat-zenoh-portal-store | postgres — remove the postgres env file
       ansible.builtin.file:
