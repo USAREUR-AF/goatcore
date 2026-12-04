@@ -24,6 +24,7 @@ Needs docker, ansible-playbook, PyYAML and Jinja2. Exit 0 pass, 1 fail, 2 setup.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -154,6 +155,9 @@ def render(v, ctx):
 def argv_of(path, name, ctx, container):
     doc = yaml.load((CO / path).read_text(), Loader=loader())
     t = next(t for t in tasks_of(doc) if t.get("name") == name)
+    if "ansible.builtin.shell" in t:  # the task's script, run as Ansible runs it
+        body = t["ansible.builtin.shell"]
+        return [body.get("executable", "/bin/sh"), "-c", render(body["cmd"], ctx).replace("postgres-a", container)]
     body = t.get("ansible.builtin.command")
     argv = render(body["argv"], ctx)
     return [container if a == "postgres-a" else a for a in argv]
@@ -573,7 +577,7 @@ def g_touched_once():
              '"errorMsg" text, "argsDigest" text, "forwardedAt" timestamptz, "createdAt" timestamptz DEFAULT now());',
          db="herd_db", user=login)
     r = sh(["bash", str(CO / "ops/scripts/herd-audit-forward.sh")],
-           env=dict(os.environ, GOAT_ENV="zagros", HERD_PG_CONTAINER=PG, HERD_PG_USER="postgres", HERD_PG_DB="herd_db"))
+           env=dict(os.environ, GOAT_ENV="zagros", HERD_PG_CONTAINER=PG, HERD_PG_USER=login, HERD_PG_DB="herd_db"))
     ok = r.returncode == 0 and "nothing to forward" in r.stdout
     record("herd-audit-forward.sh", PG, login, [r.returncode])
     results.append(("herd-audit-forward.sh reads the audit table", "PASS" if ok else "FAIL", r.stdout.strip()[:120]))
@@ -584,7 +588,7 @@ def g_touched_once():
                 INSERT INTO public."AuditLog" (id, actor, action) VALUES ($i$a' OR public.q() IS NOT NULL OR id = '$i$, 'someone', 'act'), ('b', 'someone', 'act');""",
          db="herd_db", user=login)
     r = sh(["bash", str(CO / "ops/scripts/herd-audit-forward.sh")],
-           env=dict(os.environ, GOAT_ENV="zagros", GOAT_BIN="true", HERD_PG_CONTAINER=PG, HERD_PG_USER="postgres",
+           env=dict(os.environ, GOAT_ENV="zagros", GOAT_BIN="true", HERD_PG_CONTAINER=PG, HERD_PG_USER=login,
                     HERD_PG_DB="herd_db"))
     marked = psql(PG, 'SET search_path = pg_catalog, pg_temp; SELECT count(*) FROM public."AuditLog" WHERE "forwardedAt" IS NOT NULL',
                   db="herd_db")
@@ -768,9 +772,10 @@ CREATE FUNCTION public.trg() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN PERFO
 CREATE TABLE public.rp (id int PRIMARY KEY, v int CHECK (public.chk(v)), d public.posint);
 CREATE TRIGGER rp_t BEFORE INSERT ON public.rp FOR EACH ROW EXECUTE FUNCTION public.trg();
 """, db=db, user=login)
-    before = psql(PG, "SET search_path = pg_catalog, pg_temp; SELECT pg_catalog.count(*) || ' ' || "
-                      "coalesce(pg_catalog.md5(pg_catalog.string_agg(pg_catalog.md5(pg_catalog.format('%s', x)), ',' "
-                      "ORDER BY pg_catalog.md5(pg_catalog.format('%s', x)))), '') FROM ONLY public.items x", db=db)
+    # The digest's definition: the rows' COPY lines, each hashed, sorted, hashed again.
+    lines = psql(PG, "SET ROLE NONE; COPY public.items TO STDOUT", db=db).split("\n")
+    each = sorted(hashlib.md5(x.encode()).hexdigest() for x in lines)
+    before = f"{len(lines)} {hashlib.md5(','.join(each).encode()).hexdigest()}"
     psql(PG, f"""CREATE CAST (public.items AS text) WITH FUNCTION public.items_txt(public.items);
 CREATE CAST (public.e AS json) WITH FUNCTION public.ej(public.e);
 ALTER DATABASE {db} SET standard_conforming_strings = off;""", db=db, user=login)
@@ -794,7 +799,7 @@ ALTER DATABASE {db} SET standard_conforming_strings = off;""", db=db, user=login
             want_refused=True)
     attempt("digest of a table with a domain column", lambda: R.digest(side, db, "public.dt"), want_refused=True)
     attempt("digest of a view", lambda: R.digest(side, db, "public.vw"), want_refused=True)
-    attempt("count of a plain table", lambda: R.count_rows(side, db, "public.vendors"), want="2")
+    attempt("count of a plain table", lambda: R.count_rows(side, db, "public.vendors"), want=2)
     # names that close a string when the database reads a backslash as an escape
     hostile = "y\\' || public.q()) IS NULL;--"
     attempt("to_regclass of a name ending in a backslash", lambda: side.one(db, f"SELECT to_regclass({R.lit(hostile)}) IS NULL;"),

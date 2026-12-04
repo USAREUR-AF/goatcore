@@ -63,13 +63,14 @@
     idcc_repo: "{{ playbook_dir | dirname | dirname }}"
     id_console_cutover_backup_max_age_hours: 26
     idcc_stamp: "{{ now(utc=true).strftime('%Y%m%dT%H%M%SZ') }}"
-    # Postgres-side row count of every console table in one database, one
-    # "table|rows" line each (query_to_xml runs the per-table count). The console
-    # login owns both databases, so every query into them starts with
-    # search_path pg_catalog, pg_temp and names anything outside pg_catalog in full;
-    # these reads also refuse a non-system view (restrict_nonsystem_relation_kind).
+    # The console tables of one database, from the catalog; the row gates count
+    # each one from a COPY of its rows (COPY <table> TO STDOUT, one line per row)
+    # and print one "table|rows" line each. The console login owns both
+    # databases, so every session into them starts with search_path pg_catalog,
+    # pg_temp and role none and names anything outside pg_catalog in full; COPY
+    # reads only a plain table and refuses a view.
     idcc_rows_sql: >-
-      SELECT table_name || '|' || (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM ONLY %I.%I', table_schema, table_name), false, true, '')))[1]::text
+      SELECT table_name
       FROM information_schema.tables
       WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name <> 'schema_migrations'
       ORDER BY 1
@@ -346,8 +347,17 @@
       tags: [phase0]
 
     - name: "gate | rows already in an existing target database"
-      ansible.builtin.command:
-        argv: ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none", "{{ id_admin_console_db_container }}", "psql", "-X", "-U", "postgres", "-d", "{{ item }}", "-tAc", "{{ idcc_rows_sql }}"]
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -o pipefail
+          q() { docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' {{ id_admin_console_db_container | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -d {{ item | quote }} "$@"; }
+          tables=$(q -tA -c {{ idcc_rows_sql | quote }}) || exit 1
+          while IFS= read -r t; do
+            [ -n "$t" ] || continue
+            n=$(printf '%s\n' 'COPY public.:"t" TO STDOUT;' | q -v t="$t" | wc -l) || exit 1
+            printf '%s|%s\n' "$t" "$((n))"
+          done <<< "$tables"
       loop: "{{ idcc_existing_dbs.stdout_lines | default([]) }}"
       register: idcc_pre_rows
       changed_when: false
@@ -403,8 +413,17 @@
       tags: [phase1]
 
     - name: "gate | rows in the target databases after provisioning"
-      ansible.builtin.command:
-        argv: ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none", "{{ id_admin_console_db_container }}", "psql", "-X", "-U", "postgres", "-d", "{{ item }}", "-tAc", "{{ idcc_rows_sql }}"]
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -o pipefail
+          q() { docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' {{ id_admin_console_db_container | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -d {{ item | quote }} "$@"; }
+          tables=$(q -tA -c {{ idcc_rows_sql | quote }}) || exit 1
+          while IFS= read -r t; do
+            [ -n "$t" ] || continue
+            n=$(printf '%s\n' 'COPY public.:"t" TO STDOUT;' | q -v t="$t" | wc -l) || exit 1
+            printf '%s|%s\n' "$t" "$((n))"
+          done <<< "$tables"
       loop:
         - "{{ id_admin_console_onboard_db_name }}"
         - "{{ id_admin_console_org_db_name }}"
@@ -758,12 +777,21 @@
       tags: [phase7]
 
     # Counted only when the name is a plain table the console's login owns; anything
-    # else under that name is refused, not counted. The session refuses to read a
-    # non-system view (restrict_nonsystem_relation_kind), so a view put under the
-    # name while the count waits is refused too. FROM ONLY counts the table alone.
+    # else under that name is refused, not counted. The count is the number of
+    # lines a COPY of the table's rows gives (COPY <table> TO STDOUT reads that
+    # table alone and refuses a view, so a view put under the name while the
+    # count waits fails the task).
     - name: "gate | proposals and orgs in Postgres now"
-      ansible.builtin.command:
-        argv: ["docker", "exec", "-e", "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none", "{{ id_admin_console_db_container }}", "psql", "-X", "-U", "postgres", "-d", "{{ item.db }}", "-tAc", "SELECT CASE WHEN c.relkind = 'r' AND pg_get_userbyid(c.relowner) = '{{ id_admin_console_db_user }}' THEN (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM ONLY %I.%I', n.nspname, c.relname), false, true, '')))[1]::text ELSE 'refused: relkind ' || c.relkind::text || ' owned by ' || pg_get_userbyid(c.relowner) END FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = '{{ item.table }}'"]
+      ansible.builtin.shell:
+        executable: /bin/bash
+        cmd: |
+          set -o pipefail
+          q() { docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' {{ id_admin_console_db_container | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -d {{ item.db | quote }} "$@"; }
+          k=$(printf '%s\n' "SELECT CASE WHEN c.relkind = 'r' AND pg_get_userbyid(c.relowner) = :'o' THEN 'ok' ELSE 'refused: relkind ' || c.relkind::text || ' owned by ' || pg_get_userbyid(c.relowner) END FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = :'t';" \
+            | q -tA -v t={{ item.table | quote }} -v o={{ id_admin_console_db_user | quote }}) || exit 1
+          if [ "$k" != ok ]; then echo "${k:-refused: no table public.{{ item.table }}}"; exit 0; fi
+          n=$(printf '%s\n' 'COPY public.:"t" TO STDOUT;' | q -v t={{ item.table | quote }} | wc -l) || exit 1
+          echo "$((n))"
       loop:
         - {store: onboard, db: "{{ id_admin_console_onboard_db_name }}", table: onboard_proposals}
         - {store: org, db: "{{ id_admin_console_org_db_name }}", table: orgs}
