@@ -420,7 +420,7 @@ fn assert_no_secret_in_any_record(s: &Site, printed: &str) {
     ];
     texts_under(&s.root.join(".goat"), &mut places);
     for (where_, text) in &places {
-        for secret in [SETUP_KEY, NODE_PASS, MINTED_KEY, PG_PASS, SPIRE_DB_PASS, FOUNDER_SPIRE_DB_PASS, FOUNDER_PG_PASS].into_iter().chain(STORAGE_SECRETS.iter().map(|(_, v)| *v)) {
+        for secret in [SETUP_KEY, NODE_PASS, MINTED_KEY, PG_PASS, SPIRE_DB_PASS, FOUNDER_SPIRE_DB_PASS, FOUNDER_PG_PASS].into_iter().chain(STORAGE_SECRETS.iter().map(|(_, v)| *v)).chain(SITE_SERVICE_SECRETS.iter().map(|(_, v)| *v)) {
             assert!(
                 !text.contains(secret),
                 "{secret} is in {}:\n{text}",
@@ -1037,54 +1037,53 @@ fn a_joiners_core_node_runs_its_declared_minio_and_audit_subscriber() {
 }
 
 /// Gate row I3: gamma declares the site services that write no identity
-/// client (its LAN DNS, the docs and CLI download surfaces, the log shipper,
-/// the consistency aggregator), with the real plays and roles copied, so the
-/// credentials the run requires are the ones they read. This test's copy
+/// client (its LAN DNS, the docs surface, the log shipper), with the real
+/// plays and roles copied, so the credentials the run requires are the ones
+/// they read. `more` is added to gamma's group_vars as is. This test's copy
 /// only.
-fn declare_site_services_at_gamma(checkout: &Path) {
-    let pins = checkout.join("ops/pins/fleet-pins.yaml");
-    let mut text = std::fs::read_to_string(&pins).unwrap();
-    text.push_str("  consistency-aggregator: {}\n");
-    std::fs::write(&pins, text).unwrap();
+fn declare_site_services_at_gamma(checkout: &Path, more: &str) {
     let gv = checkout.join("ops/ansible/group_vars/gamma_hosts/vars.yml");
     let mut text = std::fs::read_to_string(&gv).unwrap();
     for on in SITE_SERVICE_SWITCHES {
         text.push_str(&format!("{on}: true\n"));
     }
+    text.push_str(more);
     std::fs::write(&gv, text).unwrap();
     let r = repo_root();
     for (_, play) in SITE_SERVICE_PLAYS {
         std::fs::copy(r.join("ops/ansible").join(play), checkout.join("ops/ansible").join(play)).unwrap();
     }
-    for role in ["lan-coredns", "goat-docs", "goat-get", "goat-logship", "consistency-console"] {
+    for role in ["lan-coredns", "goat-docs", "goat-logship"] {
         copy_tree(&r.join("ops/ansible/roles").join(role), &checkout.join("ops/ansible/roles").join(role));
     }
 }
 
 /// The switches gamma turns on for its site services, and each service's
 /// play, in the order join-node runs them.
-const SITE_SERVICE_SWITCHES: [&str; 5] = ["lan_coredns_enabled", "goat_docs_enabled", "goat_get_enabled", "goat_logship_enabled", "consistency_aggregator_enabled"];
-/// The credentials gamma's site services read, as the roles name them, with
-/// the stand-in value each run holds; and the phase 3 gate each one is (one
-/// name, or the alternatives a role accepts, the first that holds a value).
-const SITE_SERVICE_SECRETS: [(&str, &str); 1] = [("GOAT_CLI_RELEASE_TOKEN", "CLITOKEN-SENTINEL-0011")];
-const SITE_SERVICE_GATES: [&str; 1] = ["GOAT_CLI_RELEASE_TOKEN|GH_TOKEN|GHCR_READ_TOKEN"];
-const SITE_SERVICE_PLAYS: [(&str, &str); 5] = [
-    ("lan-coredns", "lan-coredns-deploy.yml"),
-    ("goat-docs", "goat-docs-deploy.yml"),
-    ("goat-get", "goat-get-deploy.yml"),
-    ("goat-logship", "goat-logship-deploy.yml"),
-    ("consistency-aggregator", "consistency-aggregator-deploy.yml"),
+const SITE_SERVICE_SWITCHES: [&str; 3] = ["lan_coredns_enabled", "goat_docs_enabled", "goat_logship_enabled"];
+/// What gamma declares when its docs come from a private release and its log
+/// shipper writes to S3; the credentials the roles then read, with the
+/// stand-in value each run holds; and the phase 3 gate each one is (one name,
+/// or the alternatives a role accepts, the first that holds a value).
+const PRIVATE_AND_S3: &str = "goat_docs_release_private: true\nlogship_durable_sink_mode: s3\n";
+const SITE_SERVICE_SECRETS: [(&str, &str); 3] = [
+    ("GOAT_CLI_RELEASE_TOKEN", "CLITOKEN-SENTINEL-0011"),
+    ("LOGSHIP_S3_ACCESS_KEY_ID", "LOGSHIPKEY-SENTINEL-0012"),
+    ("LOGSHIP_S3_SECRET_ACCESS_KEY", "LOGSHIPSECRET-SENTINEL-0013"),
 ];
+const SITE_SERVICE_GATES: [&str; 3] = ["GOAT_CLI_RELEASE_TOKEN|GH_TOKEN|GHCR_READ_TOKEN", "LOGSHIP_S3_ACCESS_KEY_ID", "LOGSHIP_S3_SECRET_ACCESS_KEY"];
+const SITE_SERVICE_PLAYS: [(&str, &str); 3] = [("lan-coredns", "lan-coredns-deploy.yml"), ("goat-docs", "goat-docs-deploy.yml"), ("goat-logship", "goat-logship-deploy.yml")];
 
 /// Gate row I3, the site services: each one gamma declares runs its own play
 /// on gamma's core node after the site's storage, the LAN DNS first, and each
 /// is named built, none as a gap; one gamma does not declare runs nothing.
 #[test]
 fn a_joiners_core_node_runs_the_site_services_it_declares() {
+    // A public docs release and the mock log sink: no credential is read, so
+    // none is required.
     let s = site();
-    declare_site_services_at_gamma(&s.checkout);
-    let (out, v) = join_node_env(&s, Some("2"), &[], &SITE_SERVICE_SECRETS);
+    declare_site_services_at_gamma(&s.checkout, "");
+    let (out, v) = join_node(&s, Some("2"));
     assert!(out.status.success(), "{}", says(&out));
     let log = std::fs::read_to_string(&s.log).unwrap();
     let plays: Vec<&str> = log.lines().filter(|l| l.starts_with("play ")).collect();
@@ -1101,25 +1100,33 @@ fn a_joiners_core_node_runs_the_site_services_it_declares() {
     for (svc, _) in SITE_SERVICE_PLAYS {
         assert!(!named.iter().any(|d| d.starts_with(&format!("{svc} \u{2014} "))), "{svc} is built and named: {named:#?}");
     }
-    // Exactly the credentials the plays and roles read, each a phase 3 gate.
-    let required: std::collections::BTreeSet<String> = v["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|c| c["detail"].as_str())
-        .filter_map(|d| d.strip_prefix("=== Phase 3 [GATE] [site services] "))
-        .map(|d| d.split(' ').next().unwrap().to_string())
-        .collect();
-    assert_eq!(required, SITE_SERVICE_GATES.iter().map(|g| g.to_string()).collect(), "{v:#}");
+    let gates = |v: &serde_json::Value| -> std::collections::BTreeSet<String> {
+        v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["detail"].as_str())
+            .filter_map(|d| d.strip_prefix("=== Phase 3 [GATE] [site services] "))
+            .map(|d| d.split(' ').next().unwrap().to_string())
+            .collect()
+    };
+    assert!(gates(&v).is_empty(), "{v:#}");
+    // A private docs release and an S3 log sink: exactly the credentials the
+    // roles then read, each a phase 3 gate.
+    let s = site();
+    declare_site_services_at_gamma(&s.checkout, PRIVATE_AND_S3);
+    let (out, v) = join_node_env(&s, Some("2"), &[], &SITE_SERVICE_SECRETS);
+    assert!(out.status.success(), "{}", says(&out));
+    assert_eq!(gates(&v), SITE_SERVICE_GATES.iter().map(|g| g.to_string()).collect(), "{v:#}");
     assert_no_secret_in_any_record(&s, &says(&out));
     // One credential missing: phase 3 stops the run with GB-512, naming it,
     // and no site service's play runs.
     let s = site();
-    declare_site_services_at_gamma(&s.checkout);
-    let (out, _) = join_node_env(&s, Some("2"), &[], &[]);
+    declare_site_services_at_gamma(&s.checkout, PRIVATE_AND_S3);
+    let (out, _) = join_node_env(&s, Some("2"), &[], &SITE_SERVICE_SECRETS[..2]);
     assert!(!out.status.success(), "{}", says(&out));
     let text = says(&out);
-    assert!(text.contains("GB-512: GOAT_CLI_RELEASE_TOKEN is not set"), "{text}");
+    assert!(text.contains("GB-512: LOGSHIP_S3_SECRET_ACCESS_KEY is not set"), "{text}");
     let log = std::fs::read_to_string(&s.log).unwrap_or_default();
     for (_, play) in SITE_SERVICE_PLAYS {
         assert!(!log.contains(play), "{play} ran after phase 3 refused:\n{log}");

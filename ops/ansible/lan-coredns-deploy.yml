@@ -6,6 +6,22 @@
 #
 # Usage: ansible-playbook lan-coredns-deploy.yml -e target=<site>_hosts
 
+- name: "lan-coredns: target is one inventory group"
+  hosts: localhost
+  gather_facts: false
+  connection: local
+  tasks:
+    - name: Refuse to run against anything but a named group
+      ansible.builtin.assert:
+        that:
+          - target is defined and target | length > 0
+          - target != "all"
+          - target in groups
+        fail_msg: >-
+          Pass -e target=<the site's inventory group>, never "all": the LAN DNS
+          belongs to one site, and an unguarded run would reach every host.
+      tags: [always]
+
 - name: "lan-coredns: the site's LAN DNS"
   hosts: "{{ target | mandatory }}"
   gather_facts: true
