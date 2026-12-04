@@ -295,10 +295,23 @@ fn plan_verbs(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &s
 /// `plan_verbs`, and whether phase 3 measures over SSH (FED_MEASURE=ssh): then
 /// phase 3 runs `goatbuilder federate init --over-ssh` in process, whoever runs
 /// the other verbs, and no DOCKER_HOST is handed to it.
+/// One peering play on `limit`, the command line every phase that runs a play
+/// uses: the deployment's inventory and this peering's own, the run's working
+/// folder, edge group and counterparty, and `extra` (`-e` words) before the play.
+pub(super) fn peering_play(repo: &Path, work: &str, edge_group: &str, limit: &str, extra: &str, name: &str) -> String {
+    let r = repo.display().to_string();
+    let aws = crate::settings::aws_profile(repo);
+    let counterparty = env_or("FED_COUNTERPARTY", format!("{work}/theirs.canonical.json"));
+    // This peering's own inventory file (`goatbuilder federate allocate`, when
+    // not every peering declares hosts:), read beside the hand-written one.
+    let own_inv = format!("inventory/peering-{edge_group}.ini");
+    let more_inv = if repo.join("ops/ansible").join(&own_inv).is_file() { format!(" -i {own_inv}") } else { String::new() };
+    format!("cd '{r}/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws {aws} -- ../scripts/ansible-preflight.sh -i inventory/peering-edges.ini{more_inv} --limit '{limit}' -e fed_edge_group='{edge_group}' -e fed_work='{work}' -e fed_counterparty='{counterparty}'{extra} {name}")
+}
+
 fn plan_with(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &str, in_process: bool, measure_ssh: bool) -> Vec<Phase> {
     let r = repo.display().to_string();
     let goat = goat_bin();
-    let aws = crate::settings::aws_profile(repo);
     let signing = env_or("FED_SIGNING_KEY", String::new());
     let counterparty = env_or("FED_COUNTERPARTY", format!("{work}/theirs.canonical.json"));
     let keyring = env_or("FED_KEYRING", format!("{work}/keys.txt"));
@@ -346,11 +359,7 @@ fn plan_with(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &st
         init_words.extend(w(&["--declaration", &declaration]));
     }
     init_words.extend(w(&["--out", &ours]));
-    // This peering's own inventory file (`goatbuilder federate allocate`, when
-    // not every peering declares hosts:), read beside the hand-written one.
-    let own_inv = format!("inventory/peering-{edge_group}.ini");
-    let more_inv = if repo.join("ops/ansible").join(&own_inv).is_file() { format!(" -i {own_inv}") } else { String::new() };
-    let play_on = |limit: &str, name: &str| format!("cd '{r}/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws {aws} -- ../scripts/ansible-preflight.sh -i inventory/peering-edges.ini{more_inv} --limit '{limit}' -e fed_edge_group='{edge_group}' -e fed_work='{work}' -e fed_counterparty='{counterparty}' {name}");
+    let play_on = |limit: &str, name: &str| peering_play(repo, work, edge_group, limit, "", name);
     let play = |name: &str| play_on(edge_group, name);
     // The core host the edge dials: the outbound republisher runs there, beside
     // our core router, and both of its sessions dial that router (phase 12).

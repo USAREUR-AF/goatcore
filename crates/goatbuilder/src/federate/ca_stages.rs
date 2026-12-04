@@ -123,8 +123,95 @@ pub const LEAVES: &[&str] = &["edge outward", "edge inward", "core republisher"]
 /// The leaves read back, judged: (`<which> on <host>`, the CA that issued it:
 /// `next_fp` when `next_ca_pem`'s key signed it), and the faults retire refuses
 /// on.
-pub fn judge_readback(_rows: &[ReadBack], _next_ca_pem: &[u8], _next_fp: &str) -> (Vec<(String, String)>, Vec<String>) {
-    (Vec::new(), Vec::new())
+pub fn judge_readback(rows: &[ReadBack], next_ca_pem: &[u8], next_fp: &str) -> (Vec<(String, String)>, Vec<String>) {
+    use base64::Engine;
+    let next_der = x509_parser::pem::Pem::iter_from_buffer(next_ca_pem).filter_map(|b| b.ok()).find(|b| b.label == "CERTIFICATE").map(|b| b.contents);
+    let next_cert = next_der.as_deref().and_then(|d| x509_parser::parse_x509_certificate(d).ok().map(|(_, c)| c));
+    let mut leaves = Vec::new();
+    let mut faults = Vec::new();
+    for r in rows {
+        let label = format!("{} on {}", r.which, r.host);
+        if r.read_rc != 0 {
+            faults.push(format!("{label}: the read from inside {} failed ({}); retire never falls back to the host's file", r.container, r.read_error.trim()));
+            continue;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD.decode(r.inside_b64.trim()).unwrap_or_default();
+        let read_digest = sha256_of(&bytes);
+        if bytes.is_empty() || read_digest.trim_start_matches("sha256:") != r.inside_sha256 {
+            faults.push(format!("{label}: the read-back from {} is damaged (its bytes do not match the digest taken beside them)", r.container));
+            continue;
+        }
+        if r.host_sha256.is_empty() || r.host_sha256 != r.inside_sha256 {
+            faults.push(format!(
+                "{label}: {} reads a leaf (sha256 {}) that differs from the host's file {} (sha256 {}); the running process presents what it reads, so retire decides on neither until they are the same (restart it, or run phase 12 again)",
+                r.container,
+                r.inside_sha256,
+                r.path,
+                if r.host_sha256.is_empty() { "none: no file" } else { r.host_sha256.as_str() }
+            ));
+            continue;
+        }
+        let parsed = x509_parser::pem::Pem::iter_from_buffer(&bytes).filter_map(|b| b.ok()).find(|b| b.label == "CERTIFICATE");
+        let Some(pem) = parsed else {
+            faults.push(format!("{label}: what {} reads at {} is not a certificate", r.container, r.path));
+            continue;
+        };
+        let Ok((_, leaf)) = x509_parser::parse_x509_certificate(&pem.contents) else {
+            faults.push(format!("{label}: what {} reads at {} is not a readable certificate", r.container, r.path));
+            continue;
+        };
+        let by_next = next_cert.as_ref().is_some_and(|ca| leaf.issuer() == ca.subject() && leaf.verify_signature(Some(ca.public_key())).is_ok());
+        let by = if by_next { next_fp.to_string() } else { format!("another CA than {next_fp} (issuer {})", leaf.issuer()) };
+        leaves.push((label, by));
+    }
+    for w in LEAVES {
+        if !rows.iter().any(|r| r.which == *w) {
+            faults.push(format!("{w}: not read back; no host answered for it"));
+        }
+    }
+    (leaves, faults)
+}
+
+/// Read back the leaves our hosts present for the peering, from the running
+/// containers, with `peering-leaf-readback.yml` on the edge and core groups,
+/// into a new folder under `<work>`. A play that fails is a fault, with what
+/// it printed last.
+fn read_back(repo: &Path, o: &super::Options, work: &Path) -> (Vec<ReadBack>, Vec<String>) {
+    let edge_group = o.edge_group.map(String::from).unwrap_or_else(|| format!("{}_edge", o.with));
+    let core_group = format!("{}_core", o.with);
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let mut dir = work.join(format!("readback-{stamp}"));
+    let mut n = 1;
+    while dir.exists() {
+        n += 1;
+        dir = work.join(format!("readback-{stamp}-{n}"));
+    }
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return (Vec::new(), vec![format!("the read-back folder {} cannot be made ({e})", dir.display())]);
+    }
+    let work_s = work.display().to_string();
+    let cmd = super::peering_play(repo, &work_s, &edge_group, &format!("{edge_group},{core_group}"), &format!(" -e fed_readback_dir='{}'", dir.display()), "peering-leaf-readback.yml");
+    let out = crate::runner::Cmd::new("sh").arg("-c").arg(&cmd).stdin(std::process::Stdio::null()).output();
+    match out {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            let said = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+            let tail: Vec<&str> = said.lines().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect();
+            return (Vec::new(), vec![format!("the read-back play failed (exit {}): {}; it ran: {cmd}", o.status.code().unwrap_or(-1), tail.join(" | "))]);
+        }
+        Err(e) => return (Vec::new(), vec![format!("the read-back play could not start ({e}): {cmd}")]),
+    }
+    let mut rows = Vec::new();
+    let mut faults = Vec::new();
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    files.sort();
+    for f in files {
+        match std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Vec<ReadBack>>(&b).ok()) {
+            Some(mut r) => rows.append(&mut r),
+            None => faults.push(format!("the read-back file {} is not readable", f.display())),
+        }
+    }
+    (rows, faults)
 }
 
 fn refuse(code: &str, msg: String) -> anyhow::Error {
@@ -294,6 +381,9 @@ pub fn check(stage: Stage, f: &Facts) -> Result<Option<String>> {
             }
             let next = r.next.clone().unwrap_or_default();
             profile_derives(f, w, &next)?;
+            if !f.leaf_faults.is_empty() {
+                return Err(not_yet(p, w, format!("retire is decided on the leaves read back from the running containers, and the read-back shows: {}. Nothing ran", f.leaf_faults.join("; "))));
+            }
             let Some(leaves) = f.leaves.as_ref() else {
                 return Err(not_yet(p, w, format!("the leaves our hosts present for {p} were not read back; retire is decided on the leaves read back from the hosts, never on the controller's copy. Nothing ran")));
             };
@@ -395,6 +485,21 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         let checks = vec![crate::Check { name: "ca rotation".into(), ok: true, detail: format!("{} (record: {})", status(&f), place.display()), fix: None }];
         return Ok(crate::Report::new("federate-rotate", checks, crate::EXIT_REFUSED));
     };
+    // retire reads our leaves back from the running containers, once the
+    // record and the profile allow it (nothing is read for a retire refused
+    // on those).
+    let mut f = f;
+    if stage == Stage::Retire {
+        let ready = f.record.as_ref().filter(|r| r.stage == "switched").and_then(|r| r.next.clone()).filter(|next| profile_derives(&f, "retire", next).is_ok());
+        if let Some(next) = ready {
+            let (rows, mut faults) = read_back(repo, o, &work);
+            let next_pem = std::fs::read(ca_rotation::next_cert_path(&place)).unwrap_or_default();
+            let (leaves, more) = judge_readback(&rows, &next_pem, &next);
+            faults.extend(more);
+            f.leaves = Some(leaves);
+            f.leaf_faults = faults;
+        }
+    }
     if stage == Stage::Switch && ca.back {
         return switch_back(repo, o, &f, &place, &work);
     }
