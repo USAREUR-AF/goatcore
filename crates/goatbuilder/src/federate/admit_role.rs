@@ -3530,9 +3530,9 @@ mod tests {
             shown.ends_with("/.goat/state/zagros-leaves/router-cert.pem") && !shown.contains('~') && !shown.contains("{{"),
             "{shown}"
         );
-        let e = state("{{ lookup('env', 'XDG_STATE_HOME') }}/goat").unwrap_err();
+        let e = state("{{ goat_state_root }}/goat").unwrap_err();
         assert!(
-            e.contains("GB-236") && e.contains("goat_controller_state_dir") && e.contains("XDG_STATE_HOME"),
+            e.contains("GB-236") && e.contains("goat_controller_state_dir") && e.contains("goat_state_root"),
             "{e}"
         );
         set_test_host_vars(None);
