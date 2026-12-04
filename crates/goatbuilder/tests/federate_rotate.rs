@@ -1241,3 +1241,15 @@ fn announcing_checks_the_ca_key_reaches_our_next_ca_first() {
     let init = log.find("federate init").unwrap_or_else(|| panic!("phase 3 ran: {log}"));
     assert!(check < init && a.record.exists(), "{log}");
 }
+
+/// `rotate <partner> ca distrust` is refused with GB-189 (its run is not
+/// built): no record is written and nothing runs.
+#[test]
+fn distrust_is_refused_as_not_built_and_changes_nothing() {
+    let a = announce_world();
+    let out = a.run(&["rotate", "hello-ally", "ca", "distrust"]);
+    let t = text(&out);
+    assert!(!out.status.success() && t.contains("GB-189") && t.contains("not built"), "{t}");
+    assert!(!a.record.exists(), "a record was written");
+    assert!(a.w.log().is_empty(), "something ran: {}", a.w.log());
+}

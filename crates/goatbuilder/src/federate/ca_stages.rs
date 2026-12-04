@@ -1044,6 +1044,19 @@ mod tests {
         assert_eq!(check(Stage::Retire, &f).unwrap(), Some(next.to_string()));
     }
 
+    // --- distrust -----------------------------------------------------------------
+
+    /// Distrust's run is not built: refused with GB-189 whatever the record
+    /// says.
+    #[test]
+    fn distrust_is_refused_as_not_built() {
+        for r in [None, Some(record("announced", Some("sha256:22"))), Some(record("retired", None))] {
+            let e = check(Stage::Distrust, &facts(true, r)).unwrap_err();
+            assert_eq!(code(&e), "GB-189", "{e}");
+            assert!(e.to_string().contains("not built"), "{e}");
+        }
+    }
+
     // --- gap ----------------------------------------------------------------------
 
     #[test]
