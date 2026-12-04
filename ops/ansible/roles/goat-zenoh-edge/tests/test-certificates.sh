@@ -702,8 +702,10 @@ D="$T/edge/keys-enc/tls"; edge_keys_dir "$D"; W="$T/keys-work-enc"; signed_for "
   && mv "$D/enc.pem" "$D/peering-outward-key.pem"
 keys_refusal "keys on the edge: an encrypted key is refused, not waited on" "$W" "$D" "cannot be read as a key"
 
-# Another peering's directory is named as such before any key is read.
+# Another peering's directory is named as such before any key is read: its key also
+# has no marker, and the directory's refusal still comes first.
 D="$T/edge/keys-otherpeer/tls"; edge_keys_dir "$D"; W="$T/keys-work-otherpeer"; signed_for "$W" "$D"; echo xac > "$D/.peering"
+rm -f "$D/.edge-made-peering-outward"
 keys_refusal "keys on the edge: another peering's directory is refused as such, before the key checks" "$W" "$D" "holds the certificates of the peering with 'xac'"
 
 if [ "$FAILS" -eq 0 ]; then
