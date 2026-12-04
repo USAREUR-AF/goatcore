@@ -9,10 +9,12 @@
 --     extend is written only at the owner (class 2, GP001 elsewhere). A revoke
 --     is a goat_revocations row of kind portal.carriage_rule, at any site, and
 --     carriage_rules_effective reads it, as grants_effective reads a grant's
---     (class 3). The archive of a rule past its end date writes archived_at and
---     updated_at = the rule's end date, and the archive of a revoked rule the
---     time and actor of its first revocation, so two sites that archive one
---     rule write the same row; either archive is made at any site (class 5).
+--     (class 3). A rule past its end date reads as archived, as expired, at
+--     every site; its row is archived only at the owner, with archived_at and
+--     updated_at = its end date, so an extend the owner made before that date
+--     is not undone by another site's archive of an older copy. The archive of
+--     a revoked rule writes the time and actor of its first revocation, at any
+--     site, so two sites that archive it write the same row (class 5).
 --     One live org rule per org is kept per site, and value_collisions lists
 --     an org with more than one for the operator to archive all but one
 --     (class 4, as probation's holds at version 9). A rule is never deleted.
@@ -54,21 +56,30 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 -- Each rule as the portal reads it: a rule revoked in the ledger is archived
--- as revoked, whatever its row says.
+-- as revoked, and a rule past its end date archived as expired, whatever its
+-- row says.
 CREATE VIEW carriage_rules_effective AS
 SELECT c.id, c.kind, c.source_slot, c.source_org, c.pod_slot, c.pod_org, c.until, c.reason,
        c.granted_by, c.accepted_by,
-       CASE WHEN c.state <> 'archived' AND v.at IS NOT NULL THEN 'archived' ELSE c.state END AS state,
-       CASE WHEN c.state <> 'archived' AND v.at IS NOT NULL THEN v.at ELSE c.archived_at END AS archived_at,
-       CASE WHEN c.state <> 'archived' AND v.at IS NOT NULL THEN 'revoked' ELSE c.archive_reason END AS archive_reason,
-       CASE WHEN c.state <> 'archived' AND v.at IS NOT NULL THEN v.actor ELSE c.archived_by END AS archived_by,
+       CASE WHEN c.state = 'archived' THEN c.state
+            WHEN v.at IS NOT NULL OR c.until <= floor(extract(epoch FROM now())) THEN 'archived'
+            ELSE c.state END AS state,
+       CASE WHEN c.state = 'archived' THEN c.archived_at
+            WHEN v.at IS NOT NULL THEN v.at
+            WHEN c.until <= floor(extract(epoch FROM now())) THEN c.until END AS archived_at,
+       CASE WHEN c.state = 'archived' THEN c.archive_reason
+            WHEN v.at IS NOT NULL THEN 'revoked'
+            WHEN c.until <= floor(extract(epoch FROM now())) THEN 'expired' END AS archive_reason,
+       CASE WHEN c.state = 'archived' THEN c.archived_by
+            WHEN v.at IS NOT NULL THEN v.actor
+            WHEN c.until <= floor(extract(epoch FROM now())) THEN 'expiry' END AS archived_by,
        c.reactivated_from, c.origin, c.created_at, c.updated_at, c.owner_site
   FROM carriage_rules c
   LEFT JOIN LATERAL portal_carriage_rule_revocation(c.id) v ON true;
 
--- Archive every rule revoked in the ledger, and every rule whose end date is
--- at or before p_now, each with values every site computes alike. Returns how
--- many rules it archived.
+-- Archive every rule revoked in the ledger, with values every site computes
+-- alike, and every rule this site owns whose end date is at or before p_now.
+-- Returns how many rules it archived.
 CREATE FUNCTION portal_archive_carriage_rules(p_now bigint) RETURNS integer
 LANGUAGE plpgsql AS $$
 DECLARE n integer; m integer;
@@ -82,7 +93,8 @@ BEGIN
   GET DIAGNOSTICS n = ROW_COUNT;
   UPDATE carriage_rules
      SET state = 'archived', archived_at = until, archive_reason = 'expired', archived_by = 'expiry', updated_at = until
-   WHERE state <> 'archived' AND until IS NOT NULL AND until <= p_now;
+   WHERE state <> 'archived' AND until IS NOT NULL AND until <= p_now
+     AND (portal_site() = '' OR portal_carriage_rule_owner(owner_site) = portal_site());
   GET DIAGNOSTICS m = ROW_COUNT;
   RETURN n + m;
 END $$;
@@ -95,10 +107,9 @@ LANGUAGE sql STABLE AS $$
                   CASE WHEN portal_hub_site() IS NOT DISTINCT FROM portal_hub() THEN portal_hub_site() END)
 $$;
 
--- Whether an UPDATE is one of the two archives any site makes (class 5): the
--- rule goes from live to archived, as expired at its end date once that has
--- passed, or as revoked at its first revocation in the ledger, and nothing
--- else changes.
+-- Whether an UPDATE is the archive any site makes (class 5): the rule goes
+-- from live to archived, as revoked at its first revocation in the ledger, and
+-- nothing else changes. The archive of an expired rule is the owner's.
 CREATE FUNCTION portal_carriage_rule_archive_any_site(o carriage_rules, n carriage_rules) RETURNS boolean
 LANGUAGE plpgsql STABLE AS $$
 DECLARE v record;
@@ -107,10 +118,6 @@ BEGIN
      OR (to_jsonb(n) - ARRAY['state', 'archived_at', 'archive_reason', 'archived_by', 'updated_at'])
         IS DISTINCT FROM (to_jsonb(o) - ARRAY['state', 'archived_at', 'archive_reason', 'archived_by', 'updated_at']) THEN
     RETURN false;
-  END IF;
-  IF n.archive_reason = 'expired' THEN
-    RETURN o.until IS NOT NULL AND o.until <= floor(extract(epoch FROM clock_timestamp()))
-       AND n.archived_at = o.until AND n.updated_at = o.until AND n.archived_by = 'expiry';
   END IF;
   IF n.archive_reason = 'revoked' THEN
     SELECT * INTO v FROM portal_carriage_rule_revocation(o.id);

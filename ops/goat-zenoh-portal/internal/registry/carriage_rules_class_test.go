@@ -115,8 +115,10 @@ func TestCarriageRuleRevokedAtAnySiteInTheLedger(t *testing.T) {
 	}
 }
 
-// Inventory rows P55 and P53: the archive any site makes writes the same row.
-func TestCarriageRuleArchiveWritesTheSameRowAtEverySite(t *testing.T) {
+// Inventory row P55: a rule past its end date reads as archived at every site,
+// and only its owner writes the archive, at the end date, so another site's
+// archive of an older copy cannot undo the owner's earlier extend.
+func TestCarriageRuleExpiryReadEverywhereWrittenAtTheOwner(t *testing.T) {
 	r, _ := openWithHubEpoch(t, "site_a", testEpoch)
 	ctx := t.Context()
 	c := newRuleAt(t, r, "site_a")
@@ -125,26 +127,40 @@ func TestCarriageRuleArchiveWritesTheSameRowAtEverySite(t *testing.T) {
 	if _, err := r.DB().ExecContext(ctx, `UPDATE carriage_rules SET until = $1 WHERE id = $2`, past, c.ID); err != nil {
 		t.Fatal(err)
 	}
+	row := func() string {
+		t.Helper()
+		var s string
+		if err := r.DB().GetContext(ctx, &s,
+			`SELECT state || '/' || coalesce(archive_reason, '') || '/' || coalesce(archived_at::text, '') || '/' || updated_at FROM carriage_rules WHERE id = $1`, c.ID); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := row()
+
 	atSite(t, r, "site_b")
-	if n, err := r.ArchiveExpiredCarriageRules(ctx); err != nil || n != 1 {
-		t.Fatalf("site_b archives site_a's expired rule: %d, %v", n, err)
+	if n, err := r.ArchiveExpiredCarriageRules(ctx); err != nil || n != 0 {
+		t.Fatalf("site_b archives site_a's expired rule: %d, %v; want 0 archived", n, err)
 	}
-	var row string
-	if err := r.DB().GetContext(ctx, &row,
-		`SELECT state || '/' || archive_reason || '/' || archived_at || '/' || updated_at || '/' || archived_by FROM carriage_rules WHERE id = $1`, c.ID); err != nil {
-		t.Fatal(err)
+	if got := row(); got != before {
+		t.Fatalf("site_a's row after site_b's archive = %q, want it unchanged (%q)", got, before)
 	}
-	want := strings.Join([]string{"archived", "expired", strconv.FormatInt(past, 10), strconv.FormatInt(past, 10), "expiry"}, "/")
-	if row != want {
-		t.Fatalf("archived row = %q, want %q", row, want)
+	got, err := r.CarriageRule(ctx, c.ID)
+	if err != nil || got.State != registry.CarriageArchived || *got.ArchiveReason != "expired" || *got.ArchivedAt != past {
+		t.Fatalf("site_a's expired rule read at site_b: %+v, %v", got, err)
+	}
+	if _, err := r.DB().ExecContext(ctx,
+		`UPDATE carriage_rules SET state = 'archived', archived_at = until, archive_reason = 'expired', archived_by = 'expiry', updated_at = until WHERE id = $1`, c.ID); !refusedHere(err) {
+		t.Fatalf("site_b writes the archive of site_a's rule: %v, want the refusal", err)
 	}
 
-	// Any other change away from the owner, archive-shaped or not, is refused.
-	d := newRuleAt(t, r, "site_a")
-	atSite(t, r, "site_b")
-	if _, err := r.DB().ExecContext(ctx,
-		`UPDATE carriage_rules SET state = 'archived', archived_at = 1, archive_reason = 'expired', archived_by = 'expiry', updated_at = 1 WHERE id = $1`, d.ID); !refusedHere(err) {
-		t.Fatalf("site_b archives a rule that has not expired: %v, want the refusal", err)
+	atSite(t, r, "site_a")
+	if n, err := r.ArchiveExpiredCarriageRules(ctx); err != nil || n != 1 {
+		t.Fatalf("site_a archives its expired rule: %d, %v", n, err)
+	}
+	p := strconv.FormatInt(past, 10)
+	if got := row(); got != strings.Join([]string{"archived", "expired", p, p}, "/") {
+		t.Fatalf("archived row = %q", got)
 	}
 }
 
