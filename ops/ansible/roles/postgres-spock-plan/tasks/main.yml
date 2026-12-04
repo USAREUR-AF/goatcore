@@ -110,7 +110,7 @@
     _pgs_direction: >-
       {%- set ns = namespace(lo=false, hi=false) -%}
       {%- for h in _pgp_site | selectattr('recovery', 'equalto', 'f') -%}
-      {%- for p in postgres_spock_standby_params if p in _pgs_image_limits | default({}) and p in h.settings -%}
+      {%- for p in postgres_spock_standby_params if p not in postgres_spock_site_set_params and p in _pgs_image_limits | default({}) and p in h.settings -%}
       {%- if (_pgs_image_limits[p] | int) < (h.settings[p] | int) -%}{%- set ns.lo = true -%}
       {%- elif (_pgs_image_limits[p] | int) > (h.settings[p] | int) -%}{%- set ns.hi = true -%}{%- endif -%}
       {%- endfor -%}

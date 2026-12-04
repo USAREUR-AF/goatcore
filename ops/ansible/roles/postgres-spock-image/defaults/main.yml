@@ -38,6 +38,14 @@ postgres_spock_standby_params:
   - max_wal_senders
   - max_worker_processes
 
+# Limits a site sets itself, not the image: postgres-streaming-replication puts
+# max_connections in postgresql.auto.conf on both sides of a pair (ALTER SYSTEM
+# on the primary, the standby's written auto.conf). They are left out of the
+# image's checks (no auto.conf override, equal to the image's) and of the order
+# decision; a standby is still held at or above its primary's for them.
+postgres_spock_site_set_params:
+  - max_connections
+
 # Seconds to wait for the recreated container to report healthy, and, when the
 # move fails, for the container brought back on the earlier image.
 postgres_spock_healthy_timeout: 180

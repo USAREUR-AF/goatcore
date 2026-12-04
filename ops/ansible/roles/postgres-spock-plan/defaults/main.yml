@@ -33,5 +33,13 @@ postgres_spock_limit_params:
   - max_worker_processes
   - max_replication_slots
 
+# Limits a site sets itself, not the image: postgres-streaming-replication puts
+# max_connections in postgresql.auto.conf on both sides of a pair (ALTER SYSTEM
+# on the primary, the standby's written auto.conf). They are left out of the
+# image's checks (no auto.conf override, equal to the image's) and of the order
+# decision; a standby is still held at or above its primary's for them.
+postgres_spock_site_set_params:
+  - max_connections
+
 # Privilege escalation for docker. Tests set false.
 postgres_spock_become: true

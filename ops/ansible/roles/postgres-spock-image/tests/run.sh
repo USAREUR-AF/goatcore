@@ -17,6 +17,8 @@
 #   5  a lower, the pair                 -> primary first; the standby streams, its replay not paused
 #   6  a limit set in postgresql.auto.conf on the primary -> the primary fails verification
 #   7  the standby's replay paused       -> the standby fails verification
+#   7b the pair's max_connections set in auto.conf on both sides, as postgres-streaming-replication
+#      does -> a lower and a raise both pass verification, max_connections kept
 #   8  the new image never reports healthy -> the env file restored, postgres-a back up, healthy, on the old image
 #   9  router_role says the reverse of Postgres, a lower recorded as a rollback -> the real primary first; rollback rows
 #  10  a site with one host and the pair flag -> moves alone, no stream required
@@ -180,6 +182,19 @@ psql_in pgs-test-b -c 'select pg_wal_replay_pause()' >/dev/null
 if ! play "$I" "$HIGH" -e postgres_spock_verify_timeout=10 && grep -q "replay is paused" "$W/play.log"; then
   ok "7 a paused standby replay fails verification"; else bad "7"; fi
 psql_in pgs-test-b -c 'select pg_wal_replay_resume()' >/dev/null
+
+# 7b max_connections in auto.conf on both sides, as postgres-streaming-replication
+#    sets it: the standby's written into its data directory (raised first), the
+#    primary's by ALTER SYSTEM. Not the image's to check: a lower and a raise pass.
+docker exec pgs-test-b sh -c "echo \"max_connections = '400'\" >> /var/lib/pgsql/16/data/postgresql.auto.conf"
+docker restart pgs-test-b >/dev/null; waithealthy pgs-test-b
+psql_in pgs-test-a -c 'alter system set max_connections = 400' >/dev/null
+docker restart pgs-test-a >/dev/null; waithealthy pgs-test-a
+if play "$I" "$LOW" && [ "$(img pgs-test-a)" = "$LOW" ] && [ "$(img pgs-test-b)" = "$LOW" ] \
+   && [ "$(psql_in pgs-test-a -c 'show max_connections')" = 400 ] && [ "$(psql_in pgs-test-b -c 'show max_connections')" = 400 ] \
+   && play "$I" "$HIGH" && [ "$(img pgs-test-a)" = "$HIGH" ] && [ "$(img pgs-test-b)" = "$HIGH" ] \
+   && [ "$(workers pgs-test-a)" = 48 ]; then
+  ok "7b max_connections from auto.conf on both sides (the pair role's) passes a lower and a raise"; else bad "7b"; fi
 
 # 8 the new image never reports healthy on the primary: the rescue path
 echo "PGS_TEST_BREAK_IMAGE=$LOW" >> "$W/ha/.env"

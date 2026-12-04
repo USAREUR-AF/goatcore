@@ -59,7 +59,7 @@
     _pgs_auto: >-
       {{ _pgs_state.settings | dict2items
          | selectattr('value.sourcefile', 'search', 'postgresql\.auto\.conf$')
-         | map(attribute='key') | list }}
+         | map(attribute='key') | reject('in', postgres_spock_site_set_params) | list }}
     _pgs_differ: []
     _pgs_below: []
 
@@ -70,6 +70,7 @@
   loop_control:
     label: "{{ item.key }}"
   when:
+    - item.key not in postgres_spock_site_set_params
     - item.value.sourcefile == postgres_spock_conf_path
     - item.key in (_pgs_image_limits | default({}))
     - (item.value.setting | int) != (_pgs_image_limits[item.key] | int)
