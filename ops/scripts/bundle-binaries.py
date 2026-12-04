@@ -75,7 +75,9 @@ def lookup(kind, name, *rest, **kw):
     return os.environ.get(name, "")
 
 
-ENV = jinja2.Environment(undefined=jinja2.StrictUndefined)
+# Renders URLs and digests, not HTML: autoescape stays on only for .html, as in Ansible.
+ENV = jinja2.Environment(undefined=jinja2.StrictUndefined,
+                         autoescape=jinja2.select_autoescape(enabled_extensions=("html",), default_for_string=False))
 ENV.globals["lookup"] = lookup
 ENV.filters.update(regex_replace=regex_replace, ternary=ternary, mandatory=mandatory,
                    bool=lambda v: str(v).lower() in ("1", "true", "yes", "on"))
