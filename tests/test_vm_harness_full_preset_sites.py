@@ -118,7 +118,7 @@ class FullPresetSites(unittest.TestCase):
             self.assertIn(want, p.stdout, p.stderr)
 
     def test_full_box_is_larger(self):
-        line = re.search(r'\nif \[ "\$\{PRESET:-lite\}" = full \]; then BOX_MEM=.*\n', self.src).group(0)
+        line = re.search(r'\nif \[ "\$PRESET" = full \]; then BOX_MEM=.*\n', self.src).group(0)
         for preset, mem, disk in (("lite", "8192", ""), ("full", "12288", "80G")):
             script = f'BOX_MEM="${{FOUNDER_BOX_MB:-8192}}"; BOX_DISK=""\nPRESET={preset}{line}echo "$BOX_MEM ${{BOX_DISK:+$BOX_DISK}}"\n'
             p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)

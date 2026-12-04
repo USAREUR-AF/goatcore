@@ -249,7 +249,7 @@ mkdir -p "$RECORD"; RECORD="$(cd "$RECORD" && pwd)"
 BOX_MEM="${FOUNDER_BOX_MB:-8192}"; BOX_DISK=""; LAPTOP_MEM="${FOUNDER_LAPTOP_MB:-2560}"; NODE_MEM="${FOUNDER_NODE_MB:-3072}"
 # A full-preset founder runs every component of the full preset on the one box: more
 # memory than a goatlite, and an 80G disk (cloud-init grows the root to it on first boot).
-if [ "${PRESET:-lite}" = full ]; then BOX_MEM="${FOUNDER_BOX_MB:-12288}"; BOX_DISK=80G; fi
+if [ "$PRESET" = full ]; then BOX_MEM="${FOUNDER_BOX_MB:-12288}"; BOX_DISK=80G; fi
 NB_VERSION="0.75.1"   # the NetBird client every machine of the run is pinned to
 NODE_N=3; NODE_ADDR="10.88.0.$NODE_N"   # the node VM: seed() gives it 10.88.0.<n>
 PORT="${FOUNDER_SSH_PORT:-2331}"; SEG="${FOUNDER_SEGMENT_PORT:-23310}"; NODE=$NET-node-2
@@ -398,7 +398,7 @@ on_laptop() { ssh "${SSH_O[@]}" -i "$WORK/laptop-key" -p "$PORT" lab@127.0.0.1 "
 # wrote: the run's sites go into it, grow's preset, secrets store and deploy facts stay,
 # and each GROUP joins the goatnet's groups.
 gb_yaml() {
-  if [ "${PRESET:-lite}" = full ]; then
+  if [ "$PRESET" = full ]; then
     local g a=""; for g in "$@"; do a="$a --group $g"; done
     on_laptop "cd ~/goatcore && python3 ops/e2e/vm/goatbuilder-yaml-merge.py ops/goatbuilder/goatbuilder.yaml$a"
   else
@@ -1047,7 +1047,7 @@ EOF
     # reads its deploy ledgers under the goatnet's environment.
     # A full-preset goatnet's members are its environment's groups in goatbuilder.yaml,
     # where gb_yaml put $JG above.
-    if [ "${PRESET:-lite}" = full ]; then
+    if [ "$PRESET" = full ]; then
       DECLS+=("the joining site's group, $JG, a member of the goatnet $NET: in its environment's groups in goatbuilder.yaml")
     else
     on_laptop "cd ~/goatcore && sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $JG/}}' ops/pins/lite-pins.yaml && grep -qx '      - $JG' ops/pins/lite-pins.yaml"
