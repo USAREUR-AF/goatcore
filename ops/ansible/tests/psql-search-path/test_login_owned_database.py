@@ -1336,6 +1336,56 @@ def g_role_setting():
         print(f"  {'ok  ' if ok else 'FAIL'} {Path(path).name}: {name}: {got}", flush=True)
 
 
+OWNED_OBJECT_SITES = [
+    # (file, task name, context with DB for the database it reads)
+    ("ops/ansible/site-bootstrap.yml", "databases | nothing in NetBird's databases is owned by a login",
+     {"item": "DB"}),
+    ("ops/ansible/roles/spock-mesh-peering/tasks/per-database.yml",
+     "spock-mesh | [{{ spock_db.name }}] nothing in the database is owned by a login",
+     {"spock_mesh_postgres_container": PG, "spock_db": {"name": "DB"}}),
+    ("ops/ansible/site-seed-from-peer.yml", "seed | nothing in each seed database is owned by a login, at the peer and here",
+     {"postgres_container": PG, "item": ["h", "DB"]}),
+    ("ops/ansible/roles/revocation-ledger-bootstrap/tasks/main.yml",
+     "Revocation history | nothing in the database is owned by a login at the provider or here",
+     {"item": {"host": "h", "container": PG}, "revocation_database": "DB"}),
+    ("ops/ansible/roles/ory-narrow-repset/tasks/main.yml", "ory-narrow-repset | nothing in each database is owned by a login",
+     {"ory_spock_postgres_container": PG, "item": "DB"}),
+    ("ops/ansible/roles/ory/tasks/main.yml", "Nothing in the Kratos and Hydra databases is owned by a login",
+     {"item": "DB"}),
+]
+
+
+def g_owned_objects():
+    """Each role that checks a database is owned by postgres before running SQL
+    that resolves names through the database's own path also checks that no
+    table, index, sequence, view or schema in it is owned by a role that is not
+    a superuser: a clean database passes, one holding a login-owned table fails
+    and names it."""
+    login = "store_login"
+    psql(PG, "CREATE DATABASE owned_clean")
+    psql(PG, "CREATE DATABASE owned_dirty")
+    psql(PG, f"CREATE TABLE public.peers (id int); ALTER TABLE public.peers OWNER TO {login};", db="owned_dirty")
+
+    def sub(v, db):
+        if isinstance(v, dict):
+            return {k: sub(x, db) for k, x in v.items()}
+        if isinstance(v, list):
+            return [sub(x, db) for x in v]
+        return db if v == "DB" else v
+    for path, name, ctx0 in OWNED_OBJECT_SITES:
+        for db, want_fail in [("owned_clean", False), ("owned_dirty", True)]:
+            ctx = sub(ctx0, db)
+            try:
+                r = sh(argv_of(path, name, ctx, PG))
+                failed = task_failed(path, name, ctx, r)
+                ok = failed == want_fail and (not want_fail or "public.peers" in r.stdout)
+                got = f"rc {r.returncode} failed {failed} {(r.stdout.strip() or r.stderr.strip())[:120]!r}"
+            except StopIteration:
+                ok, got = False, "no such task"
+            results.append((f"{path}: {name} ({db})", "PASS" if ok else "FAIL", got))
+            print(f"  {'ok  ' if ok else 'FAIL'} {Path(path).name}: {name} ({db}): {got}", flush=True)
+
+
 def main():
     start(PG, "postgres:16")
     psql(PG, f"CREATE ROLE store_login LOGIN PASSWORD '{PW}'; CREATE DATABASE store_db OWNER store_login;")
@@ -1360,6 +1410,7 @@ def main():
     g_touched_once()
     g_planner_and_role()
     g_role_setting()
+    g_owned_objects()
     if SPOCK:
         g_planner_and_role_spock()
     bad = [r for r in results if r[1] in ("FAIL", "SETUP-FAIL")]
