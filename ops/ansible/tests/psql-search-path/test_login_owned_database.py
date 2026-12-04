@@ -1645,7 +1645,7 @@ CREATE INDEX goat_utf8_probe_ix ON public.goat_utf8_probe (node) WHERE public.lo
     print(f"  {'ok  ' if ok else 'FAIL'} finish.yml probe: read {seen!r} rc {rcs}")
     # drift-watch with a `where` entry: read with a query only as a peer user that is
     # not a superuser; for postgres or another superuser the entry is skipped with
-    # GB-537 and its readable metric 0, and the run still ends 0
+    # GB-544 and its readable metric 0, and the run still ends 0
     psql(c, f"CREATE ROLE check_admin LOGIN SUPERUSER PASSWORD '{PW}'")
     for user, refused in (("check_admin", True), ("postgres", True), (login, False)):
         peers = [{"name": n, "host": "127.0.0.1", "port": 5432, "dbname": "owned_db", "user": user, "password_env": "PW"}
@@ -1661,9 +1661,9 @@ CREATE INDEX goat_utf8_probe_ix ON public.goat_utf8_probe (node) WHERE public.lo
         readable = re.findall(r'^spock_ace_drift_readable\{[^}]*\} (\d+)$', prom, re.M)
         drift = re.findall(r'^spock_ace_drift_rows\{[^}]*\} (\d+)$', prom, re.M)
         if refused:
-            ok = r.returncode == 0 and "GB-537" in r.stderr and readable == ["0"] and drift == []
+            ok = r.returncode == 0 and "GB-544" in r.stderr and readable == ["0"] and drift == []
         else:
-            ok = r.returncode == 0 and "GB-537" not in r.stderr and readable == ["1"] and drift == ["0"]
+            ok = r.returncode == 0 and "GB-544" not in r.stderr and readable == ["1"] and drift == ["0"]
         results.append((f"spock-drift-watch.sh where entry as {user}: {'refused' if refused else 'compared'}",
                         "PASS" if ok else "FAIL", f"rc {r.returncode} readable {readable} drift {drift}"))
         print(f"  {'ok  ' if ok else 'FAIL'} spock-drift-watch.sh where entry as {user}: rc {r.returncode} "

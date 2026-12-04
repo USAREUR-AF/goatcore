@@ -83,7 +83,7 @@ emit() { printf '%s\n' "$*" >>"$TMP_OUT"; }
 
 emit "# HELP spock_ace_drift_rows Per-table-pair drift count (rows differing or count mismatch)."
 emit "# TYPE spock_ace_drift_rows gauge"
-emit "# HELP spock_ace_drift_readable 1 when the table pair was compared, 0 when an entry was skipped because a peer's user may not read it (GB-537)."
+emit "# HELP spock_ace_drift_readable 1 when the table pair was compared, 0 when an entry was skipped because a peer's user may not read it (GB-544)."
 emit "# TYPE spock_ace_drift_readable gauge"
 emit "# HELP spock_ace_drift_watch_last_run_seconds Unix epoch of last successful run."
 emit "# TYPE spock_ace_drift_watch_last_run_seconds gauge"
@@ -131,7 +131,7 @@ fi
 # version for their hashes to compare. A `where` needs a query on the table,
 # so it runs only for a peer whose user is not a superuser, which a catalog
 # session asks first; for a superuser (postgres or any other) the entry is
-# refused: GB-537 on stderr, "REFUSED".
+# refused: GB-544 on stderr, "REFUSED".
 peer_query() {
   local peer_json="$1" db="$2" table="$3" where="${4:-}"
   local sql su peer_name user
@@ -147,7 +147,7 @@ peer_query() {
     if [[ "$su" != f ]]; then
       peer_name=$(jq -r '.name' <<<"$peer_json")
       user=$(jq -r '.user' <<<"$peer_json")
-      echo "spock-drift-watch: GB-537: ${peer_name}/${db}.${table}: the entry has a 'where', which is read with a query on the table, and this peer's user ${user} is a superuser; set a login that is not a superuser as the drift-watch peer user for ${db}, or drop the 'where' from the entry. The entry is skipped." >&2
+      echo "spock-drift-watch: GB-544: ${peer_name}/${db}.${table}: the entry has a 'where', which is read with a query on the table, and this peer's user ${user} is a superuser; set a login that is not a superuser as the drift-watch peer user for ${db}, or drop the 'where' from the entry. The entry is skipped." >&2
       echo "REFUSED"
       return
     fi
@@ -290,7 +290,7 @@ for ((i=0; i<${#PEERS_LIST[@]}; i++)); do
 
       labels="site=\"${SPOCK_DRIFT_SITE}\",db=\"${db}\",table_pair=\"${pair}/${table}\""
       if [[ "$a_out" == "REFUSED" || "$b_out" == "REFUSED" ]]; then
-        # A configuration the operator fixes (GB-537), reported on its own
+        # A configuration the operator fixes (GB-544), reported on its own
         # metric; not a failed query, so it does not fail the run.
         emit "spock_ace_drift_readable{${labels}} 0"
         continue
