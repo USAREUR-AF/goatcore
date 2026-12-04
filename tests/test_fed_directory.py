@@ -1821,3 +1821,62 @@ def test_a_ca_set_on_disk_is_never_replaced(server, tmp_path):
     (work / "theirs-ca.pem").write_bytes(pems["next"] + pems["cur"])
     rc, out = lookup_xab(server, work)
     assert rc == 0 and "WARN    theirs-ca.pem" not in out, out
+
+
+# ---- ADR 1242 decision 5, announce: our side uploads its next CA beside the current one
+
+@needs_ed25519
+@needs_openssl
+def test_our_announced_next_ca_is_uploaded_beside_the_current_one(server, tmp_path):
+    cur, fp = mint_ca(tmp_path, "xaa-cur")
+    nxt, nfp = mint_ca(tmp_path, "xaa-next")
+    other, _ = mint_ca(tmp_path, "xaa-other")
+    (tmp_path / "cur.pem").write_bytes(other + cur)
+    (tmp_path / "next.pem").write_bytes(nxt)
+    ours = package_v2_with_next(tmp_path, "xaa", fp, nfp)
+    rc, out = run("--url", server, "--ours", ours, "--key", KEY["xaa"], "--ca", tmp_path / "cur.pem",
+                  "--next-ca", tmp_path / "next.pem")
+    assert rc == 0, out
+    # The set the package names, current first; never the rest of the bundle.
+    assert d.pem_certificates(Server.hosted["xaa/ca"]) == d.pem_certificates(cur) + d.pem_certificates(nxt), out
+    assert f"our CA fingerprint, to read aloud: {d.fingerprint_groups(fp)}" in out
+    assert f"our next CA, to read aloud:       {d.fingerprint_groups(nfp)}" in out
+
+
+@needs_ed25519
+@needs_openssl
+def test_a_bundle_holding_both_cas_is_enough_without_next_ca(server, tmp_path):
+    cur, fp = mint_ca(tmp_path, "xaa-cur")
+    nxt, nfp = mint_ca(tmp_path, "xaa-next")
+    (tmp_path / "both.pem").write_bytes(nxt + cur)
+    ours = package_v2_with_next(tmp_path, "xaa", fp, nfp)
+    rc, out = run("--url", server, "--ours", ours, "--key", KEY["xaa"], "--ca", tmp_path / "both.pem")
+    assert rc == 0, out
+    assert d.pem_certificates(Server.hosted["xaa/ca"]) == d.pem_certificates(cur) + d.pem_certificates(nxt), out
+
+
+@needs_ed25519
+@needs_openssl
+def test_our_next_ca_missing_uploads_nothing_and_names_it(server, tmp_path):
+    cur, fp = mint_ca(tmp_path, "xaa-cur")
+    _, nfp = mint_ca(tmp_path, "xaa-next")
+    (tmp_path / "cur.pem").write_bytes(cur)
+    ours = package_v2_with_next(tmp_path, "xaa", fp, nfp)
+    rc, out = run("--url", server, "--ours", ours, "--key", KEY["xaa"], "--ca", tmp_path / "cur.pem")
+    assert rc == 0 and "xaa/ca" not in Server.hosted, out
+    assert nfp in out and "next CA" in out, out
+    # The package is still published: the CA upload is the only thing held back.
+    assert Server.hosted["xaa/package"] == ours.read_bytes()
+
+
+@needs_ed25519
+@needs_openssl
+def test_a_v1_package_uploads_its_one_ca_even_with_next_ca_given(server, tmp_path):
+    cur, fp = mint_ca(tmp_path, "xaa-cur")
+    nxt, _ = mint_ca(tmp_path, "xaa-next")
+    (tmp_path / "cur.pem").write_bytes(cur)
+    (tmp_path / "next.pem").write_bytes(nxt)
+    rc, out = run("--url", server, "--ours", package_with_ca(tmp_path, "xaa", fp), "--key", KEY["xaa"],
+                  "--ca", tmp_path / "cur.pem", "--next-ca", tmp_path / "next.pem")
+    assert rc == 0, out
+    assert d.pem_certificates(Server.hosted["xaa/ca"]) == d.pem_certificates(cur), out
