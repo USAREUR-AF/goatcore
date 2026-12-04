@@ -109,12 +109,19 @@ PY
 
 # --- the route's own checks in ansible-preflight.sh ------------------------------
 
-route() {
+route_repo() {
   R="$BATS_TEST_TMPDIR/routerepo"
-  mkdir -p "$R/ops/ansible/roles/app" "$R/ops/ansible/roles/other" "$R/ops/scripts/lib"
+  mkdir -p "$R/ops/ansible/roles/app" "$R/ops/ansible/roles/other" "$R/ops/ansible/inventory" "$R/ops/scripts/lib"
   cp "$ROOT/ops/scripts/lib/one_role.py" "$R/ops/scripts/lib/"
-  printf '# role  its own play\napp app-deploy.yml\n' > "$R/ops/ansible/one-role-roles.txt"
-  run python3 "$R/ops/scripts/lib/one_role.py" check --repo "$R" -- "$@"
+  printf '# role  its own play  the extra vars it takes\napp app-deploy.yml app_enabled\n' > "$R/ops/ansible/one-role-roles.txt"
+  : > "$R/ops/ansible/one-role.yml"; : > "$R/ops/ansible/ansible.cfg"; : > "$R/ops/ansible/inventory/hosts.ini"
+}
+
+# The route check as ansible-preflight.sh runs it: from ops/ansible, with no
+# ANSIBLE_* in the environment unless the test sets one (ROUTE_ENV).
+route() {
+  route_repo
+  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" ${ROUTE_ENV:-} bash -c 'cd "$1/ops/ansible" && shift && exec python3 ../scripts/lib/one_role.py check --repo "$OLDPWD" -- "$@"' _ "$R" "$@"
 }
 
 @test "a play other than one-role.yml is not the route's concern" {
@@ -124,7 +131,7 @@ route() {
 }
 
 @test "a listed role on named hosts passes, and says it took the route" {
-  route -i inv.ini ops/ansible/one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  route -i inventory/hosts.ini ../ansible/one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 0 ]
   [ "$output" = one-role ]
 }
@@ -184,6 +191,55 @@ route() {
   done
 }
 
+@test "on the route, an option that could set extra vars, skip tasks or load code from elsewhere is refused" {
+  for opt in '-vve @vars.yml' '--e @vars.yml' '-ve goat_one_role_hosts=g2' '--tags x' '--skip-tags x' '--start-at-task x' \
+             '-M /tmp/modules' '--inv=/tmp/inv' '-c local' '--step'; do
+    # shellcheck disable=SC2086
+    route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts $opt
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"GB-537"* ]]
+  done
+  for opt in '-vvv' '--limit=zagros-core-a' '-l zagros-core-a' '--check' '--diff' '-K' '--forks=5' '-i inventory/hosts.ini' '--inventory=inventory/hosts.ini'; do
+    # shellcheck disable=SC2086
+    route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts $opt
+    [ "$status" -eq 0 ]
+  done
+}
+
+@test "on the route, an extra var the role's line does not list is refused" {
+  route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts -e app_enabled=false
+  [ "$status" -eq 0 ]
+  route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts -e app_src=/tmp/evil.sh
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"app_src"* ]]
+}
+
+@test "on the route, the play, the inventory, the config and Ansible's search paths are this tree's" {
+  T2="$BATS_TEST_TMPDIR/elsewhere"; mkdir -p "$T2/roles"; : > "$T2/one-role.yml"; : > "$T2/ansible.cfg"; : > "$T2/hosts.ini"
+  route "$T2/one-role.yml" -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  route -i "$T2/hosts.ini" one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 1 ]
+  for e in "ANSIBLE_ROLES_PATH=$T2/roles" "ANSIBLE_CONFIG=$T2/ansible.cfg" "ANSIBLE_COLLECTIONS_PATH=$T2" "ANSIBLE_CALLBACK_PLUGINS=$T2" "ANSIBLE_INVENTORY=$T2/hosts.ini"; do
+    ROUTE_ENV="$e" route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"GB-537"* ]]
+  done
+  ROUTE_ENV="ANSIBLE_ROLES_PATH=$BATS_TEST_TMPDIR/routerepo/ops/ansible/roles" route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 0 ]
+}
+
+@test "on the route, a run from outside ops/ansible (no ansible.cfg of this tree) is refused" {
+  route_repo
+  run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" bash -c 'cd "$1" && shift && exec python3 ops/scripts/lib/one_role.py check --repo "$PWD" -- "$@"' _ "$R" \
+    ops/ansible/one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-537"* ]]
+  [[ "$output" == *"ansible.cfg"* ]]
+}
+
 @test "on the route, one-role.yml is the only playbook" {
   route one-role.yml other.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 1 ]
@@ -191,11 +247,9 @@ route() {
 }
 
 @test "the route does not take the bypass switch" {
-  R="$BATS_TEST_TMPDIR/routerepo"
   route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 0 ]
-  run env GOAT_SKIP_ANSIBLE_PREFLIGHT=1 python3 "$R/ops/scripts/lib/one_role.py" check --repo "$R" -- \
-    one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
+  ROUTE_ENV=GOAT_SKIP_ANSIBLE_PREFLIGHT=1 route one-role.yml -e goat_one_role=app -e goat_one_role_hosts=zagros_hosts
   [ "$status" -eq 1 ]
   [[ "$output" == *"GB-537"* ]]
   [[ "$output" == *"GOAT_SKIP_ANSIBLE_PREFLIGHT"* ]]
@@ -325,6 +379,16 @@ fresh() { run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" GIT_CONFIG_NOSYSTEM=1
   [ "$status" -eq 1 ]
   [[ "$output" == *"GB-537"* ]]
   [[ "$output" == *"group_vars/zagros_hosts/local.yml"* ]]
+}
+
+@test "clone: test caches and editor files left among the roles are not a dirty source" {
+  clone_fixture
+  printf '.pytest_cache/\n.DS_Store\n*.swp\n' >> "$C/.git/info/exclude"
+  mkdir -p "$C/ops/ansible/roles/app/tests/.pytest_cache"
+  : > "$C/ops/ansible/roles/app/tests/.pytest_cache/README.md"; : > "$C/ops/ansible/roles/app/.DS_Store"; : > "$C/ops/ansible/roles/app/tasks/.main.yml.swp"
+  fresh --reviewed
+  echo "$output"
+  [ "$status" -eq 0 ]
 }
 
 @test "clone: a pinned trunk that is not on the trunk does not make a commit reviewed" {
