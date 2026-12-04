@@ -11,12 +11,17 @@
 //	harness-schema render <dsn> <config> <storage dir> the portal's renderACL: the approved orgs read
 //	                                                   from that registry, rendered into the router
 //	                                                   config by acl.Render, with no router to signal
+//	harness-schema slot-pool <dsn> <salt> <size>       the portal's boot bake of the slot pool
+//	                                                   (InitializeSlotPool); prints the slots it wrote
+//	harness-schema start-fills <dsn>                   the portal's start fills (RunStartFills); prints
+//	                                                   the rows they wrote
 package main
 
 import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/acl"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
@@ -25,6 +30,14 @@ import (
 func fail(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "harness-schema: "+format+"\n", a...)
 	os.Exit(1)
+}
+
+func open(dsn string) *registry.Registry {
+	reg, err := registry.Open(dsn)
+	if err != nil {
+		fail("%v", err)
+	}
+	return reg
 }
 
 func main() {
@@ -52,8 +65,29 @@ func main() {
 		if err := r.Render(ctx, prefixes); err != nil {
 			fail("render: %v", err)
 		}
+	case len(os.Args) == 5 && os.Args[1] == "slot-pool":
+		size, err := strconv.Atoi(os.Args[4])
+		if err != nil {
+			fail("size: %v", err)
+		}
+		reg := open(os.Args[2])
+		defer func() { _ = reg.Close() }()
+		n, err := reg.InitializeSlotPool(context.Background(), os.Args[3], size)
+		if err != nil {
+			fail("slot pool: %v", err)
+		}
+		fmt.Println(n)
+	case len(os.Args) == 3 && os.Args[1] == "start-fills":
+		reg := open(os.Args[2])
+		defer func() { _ = reg.Close() }()
+		n, err := reg.RunStartFills(context.Background())
+		if err != nil {
+			fail("start fills: %v", err)
+		}
+		fmt.Printf("labels=%d grants=%d stamps=%d\n", n.Labels, n.Grants, n.Stamps)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: harness-schema <postgres dsn>\n       harness-schema render <postgres dsn> <config path> <storage dir>")
+		fmt.Fprintln(os.Stderr, "usage: harness-schema <postgres dsn>\n       harness-schema render <postgres dsn> <config path> <storage dir>\n"+
+			"       harness-schema slot-pool <postgres dsn> <salt> <size>\n       harness-schema start-fills <postgres dsn>")
 		os.Exit(2)
 	}
 }
