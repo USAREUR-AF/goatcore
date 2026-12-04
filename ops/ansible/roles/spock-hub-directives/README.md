@@ -51,9 +51,9 @@ queue. Each run exports, whether or not the flag is on:
 | Metric | Counts |
 |---|---|
 | `goat_owner_reassert_pending` | identities queued to re-issue |
-| `goat_owner_reassert_capped` | queued identities with 3 attempts in the last hour: a person looks at these |
+| `goat_owner_reassert_capped` | queued identities with 3 attempts in the last hour; alert `GoatOwnerReassertCapped` |
 | `goat_owner_reassert_failing` | queued identities with a failed attempt |
-| `goat_owner_reship_short` | re-issues received here in the last day that left an identity without its password or an identifier it had here (`goat_owner_reship_short` in the Kratos database names them) |
+| `goat_owner_reship_short` | re-issues received here in the last day that left an identity without a first-factor credential, an identifier or an address it had here (`goat_owner_reship_short` in the Kratos database names them); alert `GoatOwnerReshipShort` |
 
 `site-bootstrap.yml` applies the role at every site that replicates with Spock and names
 its hub; run it alone with `--tags hub-directives`. The role refuses to run without `goatnet_hub_site`. psql runs inside the local Postgres

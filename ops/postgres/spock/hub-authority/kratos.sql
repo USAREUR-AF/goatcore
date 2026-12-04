@@ -628,6 +628,11 @@ BEGIN
         OR (op - 'groups') IS DISTINCT FROM (np - 'groups'))
     THEN
       PERFORM goat_owner_reassert_consider(NEW.id, 'fields', OLD.metadata_admin::jsonb, NEW.metadata_admin::jsonb);
+    ELSIF coalesce(goat_is_this_node(goat_identity_owner(goat_meta_object(OLD.metadata_admin::jsonb))), false)
+          AND (SELECT reissued FROM public.goat_owner_tries_hour(NEW.id)) THEN
+      -- This site re-issued the identity in the last hour: the save may have
+      -- crossed the re-issue at its sender, so the next re-issue carries it.
+      PERFORM public.goat_owner_reassert_queue(NEW.id, 'fields', goat_owner_epoch(OLD.metadata_admin::jsonb), false);
     END IF;
     NEW.traits := OLD.traits;
     NEW.metadata_admin := OLD.metadata_admin;
@@ -691,10 +696,13 @@ CREATE TABLE IF NOT EXISTS public.goat_owner_reassert_tries (
 CREATE TABLE IF NOT EXISTS public.goat_owner_reship_short (
   identity_id uuid        NOT NULL,
   cred_type   text        NOT NULL,
-  reason      text        NOT NULL CHECK (reason IN ('type_gone', 'identifier_gone')),
+  reason      text        NOT NULL,
   sender      text,
   at          timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+ALTER TABLE public.goat_owner_reship_short DROP CONSTRAINT IF EXISTS goat_owner_reship_short_reason_check;
+ALTER TABLE public.goat_owner_reship_short ADD CONSTRAINT goat_owner_reship_short_reason_check
+  CHECK (reason IN ('type_gone', 'identifier_gone', 'address_gone'));
 ALTER TABLE public.goat_owner_txn            OWNER TO goat_owner_receiver;
 ALTER TABLE public.goat_owner_reassert_due   OWNER TO goat_owner_receiver;
 ALTER TABLE public.goat_owner_reassert_tries OWNER TO goat_owner_receiver;
@@ -788,12 +796,14 @@ LANGUAGE sql VOLATILE SET search_path = pg_catalog, public AS $$
   SELECT public.goat_owner_txn_get(p_kind, p_ref) IS NOT NULL;
 $$;
 
--- The credential types this site held of an identity when a re-issue
--- received in this transaction dropped them, with their identifier count.
+-- The credential types (and, as @<table>, the address tables) this site held
+-- of an identity when a re-issue received in this transaction dropped them,
+-- with their identifier (or address) count and the lookup codes used here.
+DROP FUNCTION IF EXISTS goat_owner_txn_aside(uuid);
 CREATE OR REPLACE FUNCTION goat_owner_txn_aside(p_identity uuid)
-RETURNS TABLE (cred_type text, idents integer, sender text)
+RETURNS TABLE (cred_type text, idents integer, sender text, used jsonb)
 LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
-  SELECT split_part(ref, ':', 2), (md ->> 'idents')::integer, md ->> 'sender' FROM public.goat_owner_txn
+  SELECT split_part(ref, ':', 2), (md ->> 'idents')::integer, md ->> 'sender', md -> 'used' FROM public.goat_owner_txn
    WHERE xact = pg_current_xact_id() AND kind = 'aside' AND ref LIKE p_identity::text || ':%' AND goat_owner_txn_mine(xmin);
 $$;
 
@@ -817,26 +827,27 @@ LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public AS $$
 $$;
 
 -- Marks used, in this site's lookup_secret rows of the identity, each code
--- that the dropped row's config marks used.
-CREATE OR REPLACE FUNCTION goat_owner_merge_used_codes(p_identity uuid, p_type anyelement, p_config jsonb) RETURNS void
+-- that p_config marks used. p_type is the credential type id as text.
+DROP FUNCTION IF EXISTS goat_owner_merge_used_codes(uuid, anyelement, jsonb);
+CREATE OR REPLACE FUNCTION goat_owner_merge_used_codes(p_identity uuid, p_type text, p_config jsonb) RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
 BEGIN
   IF p_config IS NULL OR jsonb_typeof(p_config -> 'recovery_codes') <> 'array'
      OR to_regclass('public.identity_credential_types') IS NULL
      OR NOT EXISTS (SELECT 1 FROM public.identity_credential_types
-                     WHERE id = p_type AND name = 'lookup_secret') THEN
+                     WHERE id::text = p_type AND name = 'lookup_secret') THEN
     RETURN;
   END IF;
   UPDATE public.identity_credentials c
      SET config = (SELECT jsonb_set(c.config::jsonb, '{recovery_codes}',
                      coalesce(jsonb_agg(
-                       CASE WHEN goat_code_used(e) THEN e
+                       CASE WHEN public.goat_code_used(e) THEN e
                             ELSE coalesce((SELECT e || jsonb_build_object('used_at', r -> 'used_at')
                                              FROM jsonb_array_elements(p_config -> 'recovery_codes') r
-                                            WHERE r ->> 'code' = e ->> 'code' AND goat_code_used(r) LIMIT 1), e) END
+                                            WHERE r ->> 'code' = e ->> 'code' AND public.goat_code_used(r) LIMIT 1), e) END
                        ORDER BY o), '[]'::jsonb))::json
                      FROM jsonb_array_elements(c.config::jsonb -> 'recovery_codes') WITH ORDINALITY AS x(e, o))
-   WHERE c.identity_id = p_identity AND c.identity_credential_type_id = p_type
+   WHERE c.identity_id = p_identity AND c.identity_credential_type_id::text = p_type
      AND jsonb_typeof(c.config::jsonb -> 'recovery_codes') = 'array';
 END $$;
 
@@ -991,7 +1002,7 @@ BEGIN
       -- did not delete here: the owner saved the identity again in the same
       -- cut. The owner's row stands; a lookup code used in the dropped row
       -- stays used.
-      PERFORM goat_owner_merge_used_codes(NEW.identity_id, NEW.identity_credential_type_id, to_jsonb(NEW) -> 'config');
+      PERFORM public.goat_owner_merge_used_codes(NEW.identity_id, NEW.identity_credential_type_id::text, to_jsonb(NEW) -> 'config');
     ELSIF public.goat_owner_txn_noted('held', NEW.identity_id || ':' || NEW.identity_credential_type_id) THEN
       RETURN NEW;
     END IF;
@@ -1135,21 +1146,33 @@ BEGIN
     END IF;
     IF to_regclass('public.identity_credentials') IS NOT NULL THEN
       FOR r IN SELECT c.identity_credential_type_id::text AS t,
-                      count(ci.identity_credential_id)::integer AS n
+                      (SELECT count(*) FROM public.identity_credential_identifiers ci
+                        WHERE ci.identity_credential_id IN (SELECT c2.id FROM public.identity_credentials c2
+                                                             WHERE c2.identity_id = NEW.id
+                                                               AND c2.identity_credential_type_id = c.identity_credential_type_id))::integer AS n,
+                      coalesce(jsonb_agg(e) FILTER (WHERE public.goat_code_used(e)), '[]'::jsonb) AS used
                  FROM public.identity_credentials c
-                 LEFT JOIN public.identity_credential_identifiers ci ON ci.identity_credential_id = c.id
-                WHERE c.identity_id = NEW.id GROUP BY 1 LOOP
+                 LEFT JOIN LATERAL jsonb_array_elements(
+                        CASE WHEN jsonb_typeof(to_jsonb(c) -> 'config' -> 'recovery_codes') = 'array'
+                             THEN to_jsonb(c) -> 'config' -> 'recovery_codes' ELSE '[]'::jsonb END) e ON true
+                WHERE c.identity_id = NEW.id GROUP BY c.identity_credential_type_id LOOP
         PERFORM public.goat_owner_txn_note('aside', NEW.id || ':' || r.t,
-                                           jsonb_build_object('idents', r.n, 'sender', goat_sending_node()));
+                                           jsonb_build_object('idents', r.n, 'sender', goat_sending_node(), 'used', r.used));
       END LOOP;
       DELETE FROM public.identity_credential_identifiers
        WHERE identity_credential_id IN (SELECT id FROM public.identity_credentials WHERE identity_id = NEW.id);
       DELETE FROM public.identity_credentials WHERE identity_id = NEW.id;
     END IF;
     IF to_regclass('public.identity_verifiable_addresses') IS NOT NULL THEN
+      PERFORM public.goat_owner_txn_note('aside', NEW.id || ':@identity_verifiable_addresses',
+        jsonb_build_object('idents', (SELECT count(*) FROM public.identity_verifiable_addresses WHERE identity_id = NEW.id),
+                           'sender', goat_sending_node()));
       DELETE FROM public.identity_verifiable_addresses WHERE identity_id = NEW.id;
     END IF;
     IF to_regclass('public.identity_recovery_addresses') IS NOT NULL THEN
+      PERFORM public.goat_owner_txn_note('aside', NEW.id || ':@identity_recovery_addresses',
+        jsonb_build_object('idents', (SELECT count(*) FROM public.identity_recovery_addresses WHERE identity_id = NEW.id),
+                           'sender', goat_sending_node()));
       DELETE FROM public.identity_recovery_addresses WHERE identity_id = NEW.id;
     END IF;
     RETURN NEW;
@@ -1159,45 +1182,57 @@ BEGIN
     FOR EACH ROW EXECUTE FUNCTION goat_owner_reship_take();
   ALTER TABLE public.identities ENABLE ALWAYS TRIGGER goat_owner_reship_take;
 
-  -- At the commit of a re-issue received here: records the identity when it
-  -- is left without a first-factor credential type it had here (a second
-  -- factor, totp or lookup_secret, is the owner's to reset), or with a
-  -- credential of a type whose rows had identifiers here and have none now.
-  -- A change Spock's apply could not make is skipped alone, so this is where
-  -- a re-issue that would lock the person out at this site shows.
-  IF to_regclass('public.identity_credentials') IS NOT NULL
-     AND to_regclass('public.identity_credential_identifiers') IS NOT NULL
-     AND to_regclass('public.identity_credential_types') IS NOT NULL THEN
-    CREATE OR REPLACE FUNCTION goat_owner_reship_check() RETURNS trigger
-    LANGUAGE plpgsql SET search_path = pg_catalog, public AS $f$
-    DECLARE
-      r record;
-    BEGIN
-      IF goat_sending_node() IS NULL THEN
-        RETURN NULL;
-      END IF;
-      FOR r IN SELECT * FROM public.goat_owner_txn_aside(NEW.id) LOOP
-        IF NOT EXISTS (SELECT 1 FROM public.identity_credentials
-                        WHERE identity_id = NEW.id AND identity_credential_type_id::text = r.cred_type) THEN
-          IF NOT EXISTS (SELECT 1 FROM public.identity_credential_types
-                          WHERE id::text = r.cred_type AND name IN ('totp', 'lookup_secret')) THEN
-            PERFORM public.goat_owner_reship_short_note(NEW.id, r.cred_type, 'type_gone', r.sender);
-          END IF;
-        ELSIF r.idents > 0
-              AND NOT EXISTS (SELECT 1 FROM public.identity_credentials c
-                                JOIN public.identity_credential_identifiers ci ON ci.identity_credential_id = c.id
-                               WHERE c.identity_id = NEW.id AND c.identity_credential_type_id::text = r.cred_type) THEN
-          PERFORM public.goat_owner_reship_short_note(NEW.id, r.cred_type, 'identifier_gone', r.sender);
-        END IF;
-      END LOOP;
-      PERFORM public.goat_owner_txn_forget_aside(NEW.id);
+  -- At the commit of a re-issue received here: marks used, in the owner's
+  -- lookup_secret rows, each code this site's dropped rows had used; and
+  -- records the identity when it is left without a first-factor credential
+  -- type it had here (a second factor, totp or lookup_secret, is the owner's
+  -- to reset), with a credential of a type whose rows had identifiers here and
+  -- have none now, or without the addresses of a table it had here. A change
+  -- Spock's apply could not make is skipped alone, so this is where a re-issue
+  -- that would lock the person out at this site shows.
+  CREATE OR REPLACE FUNCTION goat_owner_reship_check() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog, public AS $f$
+  DECLARE
+    r record;
+    n bigint;
+  BEGIN
+    IF goat_sending_node() IS NULL THEN
       RETURN NULL;
-    END $f$;
-    DROP TRIGGER IF EXISTS goat_owner_reship_check ON public.identities;
-    CREATE CONSTRAINT TRIGGER goat_owner_reship_check AFTER INSERT ON public.identities
-      DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION goat_owner_reship_check();
-    ALTER TABLE public.identities ENABLE ALWAYS TRIGGER goat_owner_reship_check;
-  END IF;
+    END IF;
+    FOR r IN SELECT * FROM public.goat_owner_txn_aside(NEW.id) LOOP
+      IF left(r.cred_type, 1) = '@' THEN
+        IF r.idents > 0 AND to_regclass('public.' || substr(r.cred_type, 2)) IS NOT NULL THEN
+          EXECUTE format('SELECT count(*) FROM public.%I WHERE identity_id = $1', substr(r.cred_type, 2)) INTO n USING NEW.id;
+          IF n = 0 THEN
+            PERFORM public.goat_owner_reship_short_note(NEW.id, r.cred_type, 'address_gone', r.sender);
+          END IF;
+        END IF;
+        CONTINUE;
+      END IF;
+      IF jsonb_array_length(coalesce(r.used, '[]'::jsonb)) > 0 THEN
+        PERFORM public.goat_owner_merge_used_codes(NEW.id, r.cred_type, jsonb_build_object('recovery_codes', r.used));
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM public.identity_credentials
+                      WHERE identity_id = NEW.id AND identity_credential_type_id::text = r.cred_type) THEN
+        IF to_regclass('public.identity_credential_types') IS NULL
+           OR NOT EXISTS (SELECT 1 FROM public.identity_credential_types
+                           WHERE id::text = r.cred_type AND name IN ('totp', 'lookup_secret')) THEN
+          PERFORM public.goat_owner_reship_short_note(NEW.id, r.cred_type, 'type_gone', r.sender);
+        END IF;
+      ELSIF r.idents > 0 AND to_regclass('public.identity_credential_identifiers') IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM public.identity_credentials c
+                              JOIN public.identity_credential_identifiers ci ON ci.identity_credential_id = c.id
+                             WHERE c.identity_id = NEW.id AND c.identity_credential_type_id::text = r.cred_type) THEN
+        PERFORM public.goat_owner_reship_short_note(NEW.id, r.cred_type, 'identifier_gone', r.sender);
+      END IF;
+    END LOOP;
+    PERFORM public.goat_owner_txn_forget_aside(NEW.id);
+    RETURN NULL;
+  END $f$;
+  DROP TRIGGER IF EXISTS goat_owner_reship_check ON public.identities;
+  CREATE CONSTRAINT TRIGGER goat_owner_reship_check AFTER INSERT ON public.identities
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION goat_owner_reship_check();
+  ALTER TABLE public.identities ENABLE ALWAYS TRIGGER goat_owner_reship_check;
 END $$;
 
 -- ADR 1205 D6: an administrator signs a person in by a recovery code or link

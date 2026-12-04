@@ -195,7 +195,7 @@ if [[ -n "${HUB_DIRECTIVES_TEXTFILE:-}" ]]; then
       echo "# HELP goat_owner_reassert_failing Queued identities whose last re-issue attempt failed."
       echo "# TYPE goat_owner_reassert_failing gauge"
       echo "goat_owner_reassert_failing{site=\"$HUB_DIRECTIVES_SITE\"} $c_failing"
-      echo "# HELP goat_owner_reship_short Re-issues received here in the last day that left an identity without its password or an identifier it had here."
+      echo "# HELP goat_owner_reship_short Re-issues received here in the last day that left an identity without a first-factor credential, an identifier or an address it had here."
       echo "# TYPE goat_owner_reship_short gauge"
       echo "goat_owner_reship_short{site=\"$HUB_DIRECTIVES_SITE\"} $c_short"
     fi
