@@ -34,6 +34,12 @@ pub struct InitArgs {
     #[arg(long, value_enum, default_value_t = super::PackageVersion::V1)]
     pub package_version: super::PackageVersion,
 
+    /// Our next CA's fingerprint (`sha256:<hex>`), announced in a v2 package
+    /// as `identity.ca_fingerprint_next` while our CA's rotation is announced
+    /// (ADR 1242). A v1 package carries one CA, so it is refused there.
+    #[arg(long, value_name = "FINGERPRINT")]
+    pub next_ca_fingerprint: Option<String>,
+
     /// Our Ed25519 signing key: 64 hex characters (the RFC 8032 seed) or 44
     /// base64 characters. Without it this prints the exact bytes to sign and
     /// stops — it will not invent a key.
@@ -324,12 +330,10 @@ pub fn run_init_measured(
     let td_v = take(&td, &mut outcomes, &mut underived, JVal::Str);
     let cafp_v = take(&cafp, &mut outcomes, &mut underived, JVal::Str);
     if let (Some(t), Some(c)) = (td_v, cafp_v) {
+        let next = next_ca_of(a).map_err(|e| anyhow::anyhow!(e))?;
         members.push((
             "identity".into(),
-            JVal::Obj(vec![
-                ("ca_fingerprint".into(), c),
-                ("trust_domain".into(), t),
-            ]),
+            identity_obj(c, t, next.as_deref()).map_err(|e| anyhow::anyhow!(e))?,
         ));
     }
 
@@ -763,6 +767,34 @@ fn upgrade_to_composed(work: &std::path::Path) -> Result<(), String> {
 
 /// Phase 6's copy of our package as composed into the agreement, in `<work>`.
 const COMPOSED: &str = "ours.composed.json";
+
+/// The next CA `--next-ca-fingerprint` names, checked: a v2 package only,
+/// in the package's fingerprint form.
+fn next_ca_of(a: &InitArgs) -> Result<Option<String>, String> {
+    let Some(n) = a.next_ca_fingerprint.as_ref() else { return Ok(None) };
+    if a.package_version != super::PackageVersion::V2 {
+        return Err("--next-ca-fingerprint is announced only in a package v2 (--package-version v2); a v1 package carries one CA".into());
+    }
+    let hex = n.strip_prefix("sha256:");
+    if !matches!(hex, Some(h) if h.len() == 64 && h.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))) {
+        return Err(format!("--next-ca-fingerprint `{n}` is not sha256:<64 lowercase hex>"));
+    }
+    Ok(Some(n.clone()))
+}
+
+/// Our identity: the current CA, the next one when announced, the trust
+/// domain. A next CA equal to the current is refused.
+fn identity_obj(cafp: JVal, td: JVal, next: Option<&str>) -> Result<JVal, String> {
+    let mut m = vec![("ca_fingerprint".to_string(), cafp.clone())];
+    if let Some(n) = next {
+        if matches!(&cafp, JVal::Str(c) if c == n) {
+            return Err(format!("--next-ca-fingerprint {n} is our current CA; a next CA is a different CA"));
+        }
+        m.push(("ca_fingerprint_next".into(), JVal::Str(n.to_string())));
+    }
+    m.push(("trust_domain".into(), td));
+    Ok(JVal::Obj(m))
+}
 
 fn finish_init(
     out: &mut dyn Write,

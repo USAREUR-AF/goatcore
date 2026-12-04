@@ -330,6 +330,12 @@ fn plan_with(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &st
     let v2 = env_or("FED_PACKAGE_VERSION", String::new()) == "v2";
     if v2 {
         init_words.extend(w(&["--package-version", "v2"]));
+        // While our CA's rotation is announced (ADR 1242): our next CA, which
+        // goatbuilder derives from the CA rotation record.
+        let next = env_or("FED_NEXT_CA_FINGERPRINT", String::new());
+        if !next.is_empty() {
+            init_words.extend(w(&["--next-ca-fingerprint", &next]));
+        }
     }
     if !signing.is_empty() {
         init_words.extend(w(&["--signing-key", &signing]));
