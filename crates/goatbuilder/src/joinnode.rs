@@ -1594,7 +1594,7 @@ impl Converge<'_> {
                 needed.extend(["LOGSHIP_S3_ACCESS_KEY_ID".to_string(), "LOGSHIP_S3_SECRET_ACCESS_KEY".to_string()]);
             }
         };
-        self.require_credentials(ev, &present, &site_service_ledger, &adjust, "GB-512", "the site's services", "[site services]")?;
+        self.require_credentials(ev, &present, &site_service_ledger, &adjust, ("GB-512", "the site's services", "[site services]"))?;
         for (name, play) in present {
             ev.push(p13("A", &format!("[site services] {name} ({play}), limited to the node: the end-state model marks it present at {site}"), format!("cd '{r}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}")));
         }
@@ -1634,7 +1634,7 @@ impl Converge<'_> {
                 return Err(goat_errors::coded("GB-463", format!("the end-state model marks audit-subscriber present at {site}, and ops/enrollment/manifests/{site}-certs.yaml carries no leaf for it: join-node deploys it with the leaf it mints from that manifest. Add a leaf named audit-subscriber to the manifest, as ops/enrollment/manifests/TEMPLATE-certs.yaml shows, or declare audit-subscriber absent at {site} in ops/pins/fleet-pins.yaml with its reason")).into());
             }
         }
-        self.require_credentials(ev, &present, &|name| if name == "minio" { "minio" } else { "audit-subscriber" }, &|_| {}, "GB-462", "the site's storage", "[site storage]")?;
+        self.require_credentials(ev, &present, &|name| if name == "minio" { "minio" } else { "audit-subscriber" }, &|_| {}, ("GB-462", "the site's storage", "[site storage]"))?;
         for (name, play) in present {
             ev.push(p13("A", &format!("[site storage] {name} ({play}), limited to the node: the end-state model marks it present at {site}"), format!("cd '{r}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}")));
         }
@@ -1690,7 +1690,7 @@ impl Converge<'_> {
         if !absent.is_empty() {
             return Err(goat_errors::coded("GB-463", format!("the end-state model marks {} present at {site}, and this checkout has no play for {}: join-node deploys each site service the site declares. Bring the play into the checkout, or declare the service absent at {site} in ops/pins/fleet-pins.yaml (or turn its switch off in group_vars/{site_group}/) with its reason", absent.join(", "), if absent.len() == 1 { "it" } else { "them" })).into());
         }
-        self.require_credentials(ev, &present, &admin_ledger, &|_| {}, "GB-480", "the site's admin surfaces", "[admin surfaces]")?;
+        self.require_credentials(ev, &present, &admin_ledger, &|_| {}, ("GB-480", "the site's admin surfaces", "[admin surfaces]"))?;
         for (name, play) in present {
             ev.push(p13("A", &format!("[admin surfaces] {name} ({play}), limited to the node: the goatnet opens a write class, and {node} declares its site; away from the hub it refuses every write whose class is not open"), format!("cd '{}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}", self.r)));
         }
@@ -1699,9 +1699,11 @@ impl Converge<'_> {
 
     /// Each credential the plays of `present` read, required by name (never by
     /// value) through the declared secrets posture in phase 3, before phase 4
-    /// changes the node: one gate per variable, refusing with `code`. A name
-    /// that is not a variable name is refused before any command is built.
-    fn require_credentials(&self, ev: &mut Vec<Phase>, present: &[(&str, &str)], ledger_of: &dyn Fn(&str) -> &'static str, adjust: &dyn Fn(&mut std::collections::BTreeSet<String>), code: &str, reader: &str, tag: &str) -> Result<()> {
+    /// changes the node: one gate per variable, refusing with `code`, the
+    /// label tagged `tag` and the message naming `reader`; `adjust` edits the
+    /// set first. A name that is not a variable name is refused before any
+    /// command is built.
+    fn require_credentials(&self, ev: &mut Vec<Phase>, present: &[(&str, &str)], ledger_of: &dyn Fn(&str) -> &'static str, adjust: &dyn Fn(&mut std::collections::BTreeSet<String>), (code, reader, tag): (&str, &str, &str)) -> Result<()> {
         let Converge { repo, r, site_group, .. } = *self;
         let site = self.o.site;
         // Each credential the plays read, by name, never by value: required
