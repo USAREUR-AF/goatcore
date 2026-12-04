@@ -278,9 +278,9 @@ fn replacement_record(paths: &Paths) -> std::result::Result<Option<(PathBuf, sup
 }
 
 /// The first CA of `set` the peering's CA rotation record names as
-/// distrusted (a CA this peering distrusted is never trusted again), read on
-/// every path that trusts their CA set. No place for the record, or no record
-/// there: none. A message without its code when the record cannot be read.
+/// distrusted (a CA this peering distrusted is never trusted again), read by
+/// phase 5 on its normal path and its fast path (`keys_unchanged`) and by
+/// admission. No place for the record, or no record there: none. A message without its code when the record cannot be read.
 pub(super) fn distrusted_in(paths: &Paths, set: &[String]) -> std::result::Result<Option<String>, String> {
     if paths.ca_rotation.is_none() {
         return Ok(None);
@@ -1333,6 +1333,12 @@ pub fn agreement_unchanged(paths: &Paths, st: &State) -> bool {
 /// the CA fingerprint the placed package carries, and our own verifying key
 /// and CA fingerprint as they are now. Then confirmation 1 is not asked
 /// again: the digest compared on the call was the new question.
+/// The CA fingerprints a partner's package names: its current CA and, on v2,
+/// the next CA it announces.
+fn fps_named(pkg: &serde_json::Value) -> Vec<String> {
+    field(pkg, &["identity", "ca_fingerprint"]).into_iter().chain(next_ca(pkg)).collect()
+}
+
 pub fn keys_unchanged(paths: &Paths, st: &State) -> bool {
     let Some(keys) = st
         .confirmations
@@ -1369,14 +1375,20 @@ pub fn keys_unchanged(paths: &Paths, st: &State) -> bool {
     // normal path checks it: one certificate per fingerprint, those ones.
     let ca_same = match (got("partner_ca_fingerprint"), std::fs::read(&paths.their_ca)) {
         (Some(fp), Ok(pem)) => {
-            let fps = pem_fingerprints(&pem);
+            let Ok(fps) = pem_fingerprints_strict(&pem) else {
+                return false;
+            };
             let mut want: Vec<&String> = vec![fp];
             want.extend(got("partner_ca_fingerprint_next"));
             fps.len() == want.len() && want.iter().all(|w| fps.iter().any(|f| prompt::same_value(f, w)))
         }
         _ => false,
     };
-    keys_same && fps_same && ca_same
+    // A CA the record names as distrusted ends the fast path; the normal path
+    // then refuses it by name. A record that cannot be read ends it too.
+    let set: Vec<String> = fps_named(&theirs);
+    let trusted = matches!(distrusted_in(paths, &set), Ok(None));
+    keys_same && fps_same && ca_same && trusted
 }
 
 /// Phase 5, before the keys: a new package from the partner under the key
