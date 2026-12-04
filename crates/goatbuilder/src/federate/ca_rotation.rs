@@ -1,5 +1,6 @@
 //! The CA rotation record of one peering (ADR 1242 step P6, design §2.1): a
-//! library, not yet called by any stage.
+//! library. Phase 5 writes it when it places a partner's changed CA set; no
+//! `rotate … ca` stage calls it yet.
 //!
 //! It lives beside our CA state, `<deploy.state_dir>/<site>-ca/<partner>-ca-rotation.json`,
 //! one place and one rule for CA custody records, with the leaf key record. An
@@ -11,8 +12,10 @@
 //! whole, under a lock, to a temporary file in its folder that is then renamed
 //! over it (mode 0600, folder 0700). It is written BEFORE anything a stage
 //! places or mints, so a killed stage is finished from it, never decided again.
-//! A missing record is refused for the stages that need one (GB-319); only the
-//! stages that start a rotation create it.
+//! A missing record is refused for the stages that need one (GB-319). Of the
+//! stages, only those that start a rotation and distrust create it; phase 5
+//! creates it too when it places a partner's changed CA set, with the stage
+//! `retired`, the word for no rotation of ours under way.
 // The `rotate … ca` stages that call it come in the next steps; until then
 // only the tests do.
 #![allow(dead_code)]
@@ -229,7 +232,7 @@ pub fn require(p: &Path, stage: &str) -> Result<Option<Record>> {
         Some(r) => Ok(Some(r)),
         None if CREATES.contains(&stage) => Ok(None),
         None => Err(refuse(format!(
-            "`rotate … ca {stage}` needs the peering's CA rotation record, and there is none at {}; it is never rebuilt from the package or the agreement. Only announce, gap or distrust creates one",
+            "`rotate … ca {stage}` needs the peering's CA rotation record, and there is none at {}; it is never rebuilt from the package or the agreement. Of the stages, only announce, gap or distrust creates one",
             p.display()
         ))),
     }
