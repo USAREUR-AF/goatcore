@@ -25,3 +25,4 @@ console-c3-offboard-runs-at-both-sites	inventory C11 not built: no console_local
 console-x12-merge-refused-while-cut-off	inventory rule X12 not built: no refusal of an org merge while an orgs subscription is not replicating
 console-c3-operator-key-revoke-both-sides	inventory class 3 not built for the console: no goat_revocations ledger kind console.operator_key
 console-c5-operator-key-dir-converges	inventory C29 not built: no site reconciles its operator-key directory from the replicated rows; only the approving site writes the key file
+netbird-x15-enrol-both-sides-serial	inventory rule X15 not built: accounts.network_serial goes backwards at the site that served more while cut off (last-write-wins keeps the later, lower write), and the NetBird store has no value_collisions view for a one-off key enrolled at both sites
