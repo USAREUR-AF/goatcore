@@ -1180,9 +1180,12 @@ INCOMING = "theirs.incoming.json"
 # Beside INCOMING when the package came through their single pointer (no slot for us): it
 # may be the package of another of their peerings, and phase 5 says so.
 INCOMING_POINTER = INCOMING + ".pointer"
-# Beside INCOMING when the package is signed by a key other than the one bound for the partner
-# (ADR 1289): it holds that key, and phase 5 binds it only when a person gives it on the call.
-INCOMING_REKEY = INCOMING + ".rekey"
+# A package from the partner signed by the key the directory now binds for them, not the one
+# in the keyring (ADR 1289), and beside it that key. Its own name, never INCOMING: phase 5
+# reads INCOMING under the keyring key alone. It binds the new key only when a person gives
+# both the key and the digest on the call.
+REKEY = "theirs.rekey.json"
+REKEY_KEY = REKEY + ".key"
 
 
 def changed_members(a, b, at=""):
@@ -1215,6 +1218,20 @@ def _issued(package) -> str:
     return v
 
 
+
+def _rekey_warning(a, their_id: str, new_key: str, body: bytes, theirs: dict, on_disk: dict, saved: str,
+                   warnings: list):
+    changed = ", ".join(changed_members(on_disk, theirs)) or "(nothing but the signature)"
+    warnings.append(
+        f"`{their_id}` serves a new package signed by a NEW signing key, {key_groups(new_key)}, the key the "
+        f"directory now binds for them; it differs from {a.theirs} in {changed}. It is saved at {saved} and NOT "
+        f"placed, and the key you recorded is unchanged. On the call, read back their new key and the digest "
+        f"{sha256_of(body)}. A goatbuilder whose phase 5 takes a new signing key (ADR 1289) binds it only with "
+        f"both, --partner-key <their new key> and --accept-partner-package {sha256_of(body)}; an earlier one does "
+        f"not read {saved}. If `{their_id}` has not told you of a new key, do not bind it: the directory may be "
+        "serving a key of its own")
+
+
 def offer_new_package(a, their_id: str, bound_key, body: bytes, theirs: dict, on_disk: dict, warnings: list,
                       via_their_pointer: bool = False, new_key: str | None = None):
     """ADR 1229: a package from the partner that verifies under the key bound for them and
@@ -1227,18 +1244,22 @@ def offer_new_package(a, their_id: str, bound_key, body: bytes, theirs: dict, on
     working folder, the file on disk is what composes and the run says so, as before.
 
     ADR 1289: with new_key, the package was signed by the key the directory now binds for the
-    partner (rebound_package), and bound_key is that key. It is saved the same way, with
-    INCOMING_REKEY naming the key, and phase 5 binds it only when a person gives both the key
-    and the digest on the call."""
+    partner (rebound_package), and bound_key is that key. It is saved at <work>/theirs.rekey.json
+    (REKEY), with REKEY_KEY naming the key, and never as INCOMING, which phase 5 reads under
+    the keyring key alone. Phase 5 binds it only when a person gives both the key and the
+    digest on the call. A package under the bound key ends any re-binding saved before."""
     incoming = os.path.join(a.work, INCOMING) if a.work else None
     marker = os.path.join(a.work, INCOMING_POINTER) if a.work else None
-    rekey = os.path.join(a.work, INCOMING_REKEY) if a.work else None
+    rekey = [os.path.join(a.work, f) for f in (REKEY, REKEY_KEY)] if a.work else []
+    if new_key:
+        # A re-binding is saved under its own name and touches nothing of INCOMING's.
+        incoming, marker = rekey[0], None
     try:
         same = read_bytes(a.theirs) == body
     except OSError:
         return
     if same:
-        for f in (incoming, marker, rekey):
+        for f in [incoming, marker] + rekey:
             if f and os.path.isfile(f):
                 with contextlib.suppress(OSError):
                     os.remove(f)
@@ -1285,11 +1306,14 @@ def offer_new_package(a, their_id: str, bound_key, body: bytes, theirs: dict, on
                         "to publish their current package again")
         return
     try:
-        if new_key:
-            _write(rekey, (new_key + "\n").encode(), exclusive=False)
-        elif os.path.isfile(rekey):
-            os.remove(rekey)
         _write(incoming, body, exclusive=False)
+        if new_key:
+            _write(rekey[1], (new_key + "\n").encode(), exclusive=False)
+            return _rekey_warning(a, their_id, new_key, body, theirs, on_disk, incoming, warnings)
+        # A package under the key we hold: any re-binding saved before is over.
+        for f in rekey:
+            if os.path.isfile(f):
+                os.remove(f)
         if via_their_pointer:
             _write(marker, b"", exclusive=False)
         elif os.path.isfile(marker):
@@ -1298,15 +1322,6 @@ def offer_new_package(a, their_id: str, bound_key, body: bytes, theirs: dict, on
         warnings.append(f"`{their_id}` serves a new package, and it could not be saved at {incoming}: {e}")
         return
     changed = ", ".join(changed_members(on_disk, theirs)) or "(nothing but the signature)"
-    if new_key:
-        warnings.append(
-            f"`{their_id}` serves a new package signed by a NEW signing key, {key_groups(new_key)}, the key the "
-            f"directory now binds for them; it differs from {a.theirs} in {changed}. It is saved at {incoming} and NOT "
-            f"placed, and the key you recorded is unchanged. On the call, read back their new key and the digest "
-            f"{sha256_of(body)}; phase 5 binds the new key only with both, --partner-key <their new key> and "
-            f"--accept-partner-package {sha256_of(body)} (ADR 1289). If `{their_id}` has not told you of a new key, "
-            "do not bind it: the directory may be serving a key of its own")
-        return
     warnings.append(
         f"`{their_id}` serves a new package signed by the key you recorded for them; it differs from {a.theirs} in "
         f"{changed}. It is saved at {incoming} and NOT placed: compare its digest {sha256_of(body)} with "

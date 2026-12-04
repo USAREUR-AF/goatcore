@@ -1985,8 +1985,9 @@ def test_a_package_signed_by_the_partners_newly_bound_key_is_saved_as_incoming_w
     rc, out = run(*args)
     assert rc == 0, out
     assert (work / "theirs.canonical.json").read_bytes() == first, "the package on disk is not replaced"
-    assert (work / "theirs.incoming.json").read_bytes() == new, out
-    assert (work / "theirs.incoming.json.rekey").read_text().strip() == new_pub, out
+    assert (work / "theirs.rekey.json").read_bytes() == new, out
+    assert (work / "theirs.rekey.json.key").read_text().strip() == new_pub, out
+    assert not (work / "theirs.incoming.json").exists(), "phase 5 reads incoming under the keyring key alone"
     assert (tmp_path / "keys.txt").read_text() == f"xaa={PUB['xaa']}\n", "the keyring is not touched"
     assert d.key_groups(new_pub) in out and d.sha256_of(new) in out, out
     assert "--partner-key" in out and "--accept-partner-package" in out, out
@@ -1997,18 +1998,18 @@ def test_a_package_signed_by_the_partners_newly_bound_key_is_saved_as_incoming_w
 def test_once_the_new_key_is_bound_and_the_package_placed_the_saved_rekey_copy_goes(server, tmp_path):
     args, work, first, new, new_pub, _ = rebound_partner(server, tmp_path)
     rc, out = run(*args)
-    assert (work / "theirs.incoming.json.rekey").exists(), out
+    assert (work / "theirs.rekey.json.key").exists(), out
     (work / "theirs.canonical.json").write_bytes(new)
     (tmp_path / "keys.txt").write_text(f"xaa={new_pub}\n")
     rc, out = run(*args)
     assert rc == 0, out
-    assert not (work / "theirs.incoming.json").exists(), out
-    assert not (work / "theirs.incoming.json.rekey").exists(), out
+    assert not (work / "theirs.rekey.json").exists(), out
+    assert not (work / "theirs.rekey.json.key").exists(), out
 
 
 @needs_ed25519
-def test_a_same_key_incoming_package_leaves_no_rekey_marker(server, tmp_path):
-    """A stale marker from an earlier re-binding never travels with a package under the bound key."""
+def test_a_package_under_the_bound_key_ends_a_saved_rebinding(server, tmp_path):
+    """A re-binding saved earlier is over once the partner serves a new package under the key we hold."""
     work = tmp_path / "w"
     work.mkdir()
     first = peering_package(tmp_path, "xaa", "xab", "192.0.2.10:51821", "169.254.10.0/31").read_bytes()
@@ -2017,7 +2018,8 @@ def test_a_same_key_incoming_package_leaves_no_rekey_marker(server, tmp_path):
     run("--url", server, "--ours", publish, "--key", KEY["xaa"], "--their-id", "xab", "--per-counterparty")
     theirs = work / "theirs.canonical.json"
     theirs.write_bytes(first)
-    (work / "theirs.incoming.json.rekey").write_text(PUB["xab"] + "\n")
+    (work / "theirs.rekey.json").write_bytes(first)
+    (work / "theirs.rekey.json.key").write_text(PUB["xab"] + "\n")
     new = peering_package(tmp_path, "xaa", "xab", "192.0.2.10:51831", "169.254.10.0/31").read_bytes()
     publish.write_bytes(new)
     run("--url", server, "--ours", publish, "--key", KEY["xaa"], "--their-id", "xab", "--per-counterparty")
@@ -2025,7 +2027,8 @@ def test_a_same_key_incoming_package_leaves_no_rekey_marker(server, tmp_path):
                   "--keyring", keyring_for(tmp_path, "xaa"), "--work", work, "--per-counterparty")
     assert rc == 0, out
     assert (work / "theirs.incoming.json").read_bytes() == new, out
-    assert not (work / "theirs.incoming.json.rekey").exists(), out
+    assert not (work / "theirs.rekey.json").exists(), out
+    assert not (work / "theirs.rekey.json.key").exists(), out
 
 
 @needs_ed25519
@@ -2038,8 +2041,8 @@ def test_a_package_under_a_key_the_directory_does_not_bind_is_not_saved(server, 
     finally:
         Server.bound_override.pop("xaa", None)
     assert rc == 0, out
-    assert not (work / "theirs.incoming.json").exists(), out
-    assert not (work / "theirs.incoming.json.rekey").exists(), out
+    assert not (work / "theirs.rekey.json").exists(), out
+    assert not (work / "theirs.rekey.json.key").exists(), out
     assert (work / "theirs.canonical.json").read_bytes() == first
     assert "FAIL" in out and "slot signature" in out, out
 
@@ -2055,8 +2058,8 @@ def test_an_upload_under_the_new_key_of_a_package_signed_by_another_key_is_not_s
     Server.signed[resource] = (new_pub, d.b64(d.sign(s_, d.request_statement("PUT", resource, forged, new_pub))))
     rc, out = run(*args)
     assert rc == 0, out
-    assert not (work / "theirs.incoming.json").exists(), out
-    assert not (work / "theirs.incoming.json.rekey").exists(), out
+    assert not (work / "theirs.rekey.json").exists(), out
+    assert not (work / "theirs.rekey.json.key").exists(), out
 
 
 @needs_ed25519
@@ -2073,9 +2076,20 @@ def test_a_rebound_package_for_another_party_or_issued_before_the_held_one_is_no
         Server.signed[resource] = (new_pub, d.b64(d.sign(s_, d.request_statement("PUT", resource, body, new_pub))))
         rc, out = run(*args)
         assert rc == 0, out
-        assert not (work / "theirs.incoming.json").exists(), out
+        assert not (work / "theirs.rekey.json").exists(), out
     # Their id on the command line is xaa; a run declaring another partner saves nothing.
     other_args = list(args)
     other_args[other_args.index("--their-id") + 1] = "xac"
     rc, out = run(*other_args)
-    assert not (work / "theirs.incoming.json.rekey").exists(), out
+    assert not (work / "theirs.rekey.json.key").exists(), out
+
+
+@needs_ed25519
+def test_a_rebinding_leaves_a_package_waiting_under_the_bound_key_as_it_is(server, tmp_path):
+    args, work, first, new, new_pub, _ = rebound_partner(server, tmp_path)
+    waiting = b'{"waiting": true}'
+    (work / "theirs.incoming.json").write_bytes(waiting)
+    rc, out = run(*args)
+    assert rc == 0, out
+    assert (work / "theirs.incoming.json").read_bytes() == waiting, out
+    assert (work / "theirs.rekey.json").read_bytes() == new, out
