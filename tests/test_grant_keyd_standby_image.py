@@ -172,6 +172,15 @@ class RepoListing(unittest.TestCase):
             self.assertRegex(x, r"^sha256:[0-9a-f]{64}$")
         self.assertEqual(images[0], f"sha256:{self.STANDBY_6A34536}", images)
 
+    def test_a_joining_site_on_the_goatnet_wide_pin_runs_the_standby(self):
+        """join-node's key service step (keyd_pinned_digest, then known.contains):
+        a site whose own group_vars pin no grant_keyd_image takes group_vars/all's,
+        and runs the standby only when that digest is listed."""
+        listed = {x.split(":", 1)[1] for x in yaml.safe_load(
+            (ROOT / "ops/goatbuilder/image-features.yaml").read_text())["grant-keyd"]["standby"]["images"]}
+        pin = yaml.safe_load((ROOT / "ops/ansible/group_vars/all.yml").read_text())["grant_keyd_image"]
+        self.assertIn(pin.rsplit("@sha256:", 1)[1].lower(), listed, pin)
+
 
 if __name__ == "__main__":
     unittest.main()
