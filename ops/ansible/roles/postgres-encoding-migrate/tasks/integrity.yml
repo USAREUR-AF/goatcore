@@ -29,13 +29,13 @@
       set -euo pipefail
       # A table's or column's name is chosen by whoever made it: it travels as
       # an oid and psql variables, never inside SQL text.
-      # P lists the replicated tables (spock.tables is a view); Q reads them and
+      # The list of replicated tables is read in a session of its own, without
+      # the restrict option (spock.tables is a view); Q reads the tables and
       # refuses anything but a table. The list is taken before the loop, so a
       # failed list stops the task.
       # Each table's primary key columns (every column without one) are read
       # with COPY <table> (<columns>) TO STDOUT, one line per row; the key set's
       # hash is computed here, the same method on every member.
-      P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on -c role=none' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
       Q=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
       K='import hashlib, json, sys
       b = sys.stdin.buffer
@@ -48,7 +48,9 @@
                         "hash": hashlib.md5(b"\n".join(keys)).hexdigest(),
                         "keys": [k.decode("utf-8", "backslashreplace") for k in keys] if len(keys) <= 500 else None}))'
       for d in {{ pem_key_dbs | map('quote') | join(' ') }}; do
-        oids=$("${P[@]}" -d "$d" -c "SELECT relid FROM spock.tables WHERE set_name IS NOT NULL GROUP BY relid, nspname, relname ORDER BY nspname, relname" </dev/null)
+        oids=$(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on -c role=none' -u postgres {{ _pem_c | quote }} \
+          psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA -d "$d" \
+          -c "SELECT relid FROM spock.tables WHERE set_name IS NOT NULL GROUP BY relid, nspname, relname ORDER BY nspname, relname" </dev/null)
         for oid in $oids; do
           "${Q[@]}" -d "$d" -v oid="$oid" <<'SQL' | python3 -c "$K" "$d"
       SELECT format('%I.%I', n.nspname, c.relname) AS t, c.relkind::text AS kind,

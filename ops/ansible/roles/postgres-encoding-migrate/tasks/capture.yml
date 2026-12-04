@@ -47,13 +47,13 @@
       set -euo pipefail
       # A table's name is chosen by whoever made it: it travels as an oid and
       # a psql variable, never inside SQL text.
-      # P lists the replicated tables (spock.tables is a view); Q reads them and
+      # The list of replicated tables is read in a session of its own, without
+      # the restrict option (spock.tables is a view); Q reads the tables and
       # refuses anything but a table. The list is taken before the loop, so a
       # failed list stops the task.
       # Each table is read with COPY <table> TO STDOUT, one line per row; the
       # rows and hash are computed here: the hash is the md5 of the sorted md5s
       # of the lines, the same method on every member.
-      P=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on -c role=none' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
       Q=(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' -u postgres {{ _pem_c | quote }} psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA)
       H='import hashlib, json, sys
       b = sys.stdin.buffer
@@ -65,7 +65,9 @@
       h = hashlib.md5("".join(sorted(hashlib.md5(r).hexdigest() for r in rows)).encode()).hexdigest()
       print(json.dumps({"db": sys.argv[1], "table": t, "rows": len(rows), "hash": h}))'
       for d in {{ _pem_pre.spock | default([]) | map(attribute='db') | map('quote') | join(' ') }}; do
-        oids=$("${P[@]}" -d "$d" -c "SELECT relid FROM spock.tables WHERE set_name IS NOT NULL GROUP BY relid, nspname, relname ORDER BY nspname, relname" </dev/null)
+        oids=$(docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c standard_conforming_strings=on -c role=none' -u postgres {{ _pem_c | quote }} \
+          psql -X -q -v ON_ERROR_STOP=1 -U postgres -tA -d "$d" \
+          -c "SELECT relid FROM spock.tables WHERE set_name IS NOT NULL GROUP BY relid, nspname, relname ORDER BY nspname, relname" </dev/null)
         for oid in $oids; do
           "${Q[@]}" -d "$d" -v oid="$oid" <<'SQL' | python3 -c "$H" "$d"
       SET TimeZone = 'UTC'; SET DateStyle = 'ISO, YMD'; SET extra_float_digits = 3;
