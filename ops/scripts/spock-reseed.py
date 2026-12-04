@@ -1213,6 +1213,18 @@ def owner_copy_script_head(fsub, origin, marker):
     return "\n".join(lines) + "\n"
 
 
+def owner_copy_script_start(fsub, origin, marker):
+    """The node session's script up to its first COPY, with the session
+    options every session here starts with and each value bound."""
+    return bind(SESSION + owner_copy_script_head(fsub, origin, marker))
+
+
+def founder_copy_script(t):
+    """The founder session that streams the rows of `t` (schema-qualified,
+    quoted), with the session options every session here starts with."""
+    return SESSION + "SET search_path = pg_catalog, pg_temp;\n" + f"COPY (SELECT * FROM {t}) TO STDOUT;\n"
+
+
 def owner_copy_script_tail():
     return "COMMIT;\nSELECT pg_replication_origin_session_reset();\n"
 
@@ -1234,12 +1246,13 @@ def owner_copy(node, site, db, fsub, tables, marker):
     w = subprocess.Popen(node.prefix + ["-d", db, "-tAXq", "-v", "ON_ERROR_STOP=1"],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        w.stdin.write(owner_copy_script_head(fsub, origin, marker).encode())
+        w.stdin.write(owner_copy_script_start(fsub, origin, marker).encode())
         for t in tables:
             w.stdin.write(f"DELETE FROM {t};\nCOPY {t} FROM STDIN;\n".encode())
-            r = subprocess.Popen(site.prefix + ["-d", db, "-tAXq", "-v", "ON_ERROR_STOP=1",
-                                                "-c", f"COPY (SELECT * FROM {t}) TO STDOUT"],
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            r = subprocess.Popen(site.prefix + ["-d", db, "-tAXq", "-v", "ON_ERROR_STOP=1"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            r.stdin.write(founder_copy_script(t).encode())
+            r.stdin.close()
             for chunk in iter(lambda: r.stdout.read(1 << 16), b""):
                 w.stdin.write(chunk)
             r.stdout.close()
@@ -2236,15 +2249,20 @@ def self_test():
         assert "sub_enabled" not in swept["other"], swept
     finally:
         globals().update(saved)
-    head = owner_copy_script_head("sub_a_to_b", "spk_origin", True)
+    start = owner_copy_script_start("sub_a_to_b", "spk_origin", True)
+    assert "\x01" not in start and start.index("SET ROLE NONE;") < start.index("SET application_name"), start
+    assert "\\set reseed_v0 'sub_a_to_b_copy'" in start and "SET application_name = :'reseed_v0';" in start, start
+    fcs = founder_copy_script('"public"."t"')
+    assert fcs.startswith(SESSION) and fcs.endswith('COPY (SELECT * FROM "public"."t") TO STDOUT;\n'), fcs
+    head = shown(owner_copy_script_head("sub_a_to_b", "spk_origin", True))
     assert head.startswith("\\set ON_ERROR_STOP on\nSET search_path = pg_catalog, pg_temp;\n"), head
     assert "SET application_name = 'sub_a_to_b_copy';" in head, head
     assert "pg_replication_origin_session_setup('spk_origin')" in head, head
     assert head.index("BEGIN;") < head.index("spock.repair_mode(true)") < head.index("session_replication_role = replica"), head
     assert "INSERT INTO public.goat_reseed_copy (sub_name, copy_user) VALUES ('sub_a_to_b', session_user)" in head, head
-    assert "goat_reseed_copy" not in owner_copy_script_head("sub_a_to_b", "spk_origin", False)
+    assert "goat_reseed_copy" not in shown(owner_copy_script_head("sub_a_to_b", "spk_origin", False))
     long_sub = "s" * 70
-    assert f"SET application_name = '{(long_sub + '_copy')[:63]}';" in owner_copy_script_head(long_sub, "o", False)
+    assert f"SET application_name = '{(long_sub + '_copy')[:63]}';" in shown(owner_copy_script_head(long_sub, "o", False))
     assert owner_copy_script_tail() == "COMMIT;\nSELECT pg_replication_origin_session_reset();\n"
     class WritersSide:
         def __init__(self, pending):
