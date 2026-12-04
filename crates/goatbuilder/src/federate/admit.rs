@@ -59,7 +59,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::confirm::{pem_fingerprints, pem_fingerprints_strict, sha256, Step, Verdict};
+use super::confirm::{pem_fingerprints, pem_fingerprints_strict, pem_reencoded, sha256, Step, Verdict};
 use super::prompt::{self, groups};
 use super::run::{Paths, Surface};
 use super::state::{digest, State};
@@ -852,6 +852,12 @@ pub fn admit(
             "do not admit the edge; ask the partner which CAs their package names, and place exactly those certificates",
         );
     }
+    // What is placed for the edge, digested and reviewed is the certificates the
+    // check read, in standard form.
+    let their_ca = match pem_reencoded(&their_ca) {
+        Ok(p) => p,
+        Err(e) => return fail("GB-194", format!("{}: {e}", paths.their_ca.display()), "do not admit the edge; ask the partner which CA is current"),
+    };
     let role = match role_core(repo, with, env) {
         Ok(r) => r,
         Err(e) => return fail("GB-236", e, "declare what it names, or set FED_CORE_PLAY or FED_CORE_RESTART, make a new plan, and deploy again"),

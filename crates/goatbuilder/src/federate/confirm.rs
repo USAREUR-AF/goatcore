@@ -110,39 +110,78 @@ pub fn pem_fingerprints(pem: &[u8]) -> Vec<String> {
     out
 }
 
-/// `sha256:<hex>` over DER for every certificate in a PEM file, refusing a
-/// CERTIFICATE block that does not decode or is not closed: a file read for
-/// trust is the set its blocks are, or it is not used.
-pub fn pem_fingerprints_strict(pem: &[u8]) -> Result<Vec<String>, String> {
+/// What every refusal of a CA file's form says.
+pub const STANDARD_FORM: &str = "a CA file holds only CERTIFICATE blocks in the standard form";
+
+/// The DER of every certificate in a CA file read for trust. The file holds
+/// only CERTIFICATE blocks in the standard form, with blank lines between them
+/// (CRLF line ends are accepted); anything else in it is refused, and so is a
+/// block that does not decode or is not closed: a file read for trust is the
+/// set its blocks are, or it is not used.
+pub fn pem_ders_strict(pem: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
     let text = String::from_utf8_lossy(pem);
     let mut out = Vec::new();
     let mut body: Option<String> = None;
-    for (n, line) in text.lines().enumerate() {
-        let l = line.trim();
-        if l == "-----BEGIN CERTIFICATE-----" {
-            if body.is_some() {
-                return Err(format!("a certificate block opened at line {} is not closed", n + 1));
+    for (n, raw) in text.split('\n').enumerate() {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        match body.as_mut() {
+            None if line.trim().is_empty() => {}
+            None if line == BEGIN => body = Some(String::new()),
+            None if line == END => {
+                return Err(format!("line {} closes a certificate block never opened; {STANDARD_FORM}", n + 1))
             }
-            body = Some(String::new());
-        } else if l == "-----END CERTIFICATE-----" {
-            let Some(b) = body.take() else {
-                return Err(format!("line {} closes a certificate block never opened", n + 1));
-            };
-            let der = base64::engine::general_purpose::STANDARD
-                .decode(b.as_bytes())
-                .map_err(|_| format!("the certificate block ending at line {} does not decode", n + 1))?;
-            if der.is_empty() {
-                return Err(format!("the certificate block ending at line {} is empty", n + 1));
+            None => return Err(format!("line {} is not part of a CERTIFICATE block; {STANDARD_FORM}", n + 1)),
+            Some(_) if line == BEGIN => {
+                return Err(format!("a certificate block opened before line {} is not closed; {STANDARD_FORM}", n + 1))
             }
-            out.push(sha256(&der));
-        } else if let Some(b) = body.as_mut() {
-            b.push_str(l);
+            Some(b) if line == END => {
+                let der = base64::engine::general_purpose::STANDARD
+                    .decode(b.as_bytes())
+                    .map_err(|_| format!("the certificate block ending at line {} does not decode; {STANDARD_FORM}", n + 1))?;
+                if der.is_empty() {
+                    return Err(format!("the certificate block ending at line {} is empty; {STANDARD_FORM}", n + 1));
+                }
+                out.push(der);
+                body = None;
+            }
+            Some(b) if !line.is_empty() && line.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=')) => {
+                b.push_str(line)
+            }
+            Some(_) => {
+                return Err(format!("line {} inside a certificate block is not base64, so the block does not decode; {STANDARD_FORM}", n + 1))
+            }
         }
     }
     if body.is_some() {
-        return Err("the last certificate block is not closed".into());
+        return Err(format!("the last certificate block is not closed; {STANDARD_FORM}"));
     }
     Ok(out)
+}
+
+/// `sha256:<hex>` over DER for every certificate in a CA file read for trust
+/// (`pem_ders_strict`).
+pub fn pem_fingerprints_strict(pem: &[u8]) -> Result<Vec<String>, String> {
+    Ok(pem_ders_strict(pem)?.iter().map(|d| sha256(d)).collect())
+}
+
+/// The certificates a CA file holds, as `pem_ders_strict` read them, written
+/// again in standard form (64-column base64, LF line ends), in the file's order:
+/// the edge's CA files are written from the certificates the check read, in
+/// standard form.
+pub fn pem_reencoded(pem: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = String::new();
+    for der in pem_ders_strict(pem)? {
+        let b = base64::engine::general_purpose::STANDARD.encode(der);
+        out.push_str("-----BEGIN CERTIFICATE-----\n");
+        for chunk in b.as_bytes().chunks(64) {
+            out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+            out.push('\n');
+        }
+        out.push_str("-----END CERTIFICATE-----\n");
+    }
+    Ok(out.into_bytes())
 }
 
 /// Our verifying key, base64, from the Ed25519 seed that signs our package
@@ -323,6 +362,9 @@ fn replace_their_ca(paths: &Paths, from: &[String], to: &[String], set: &[u8], h
             format!("the CA rotation record {} names this replacement, but {what} failed ({e}); {} is as it was", p.display(), paths.their_ca.display()),
         ))
     };
+    let set = &pem_reencoded(set).map_err(|e| {
+        anyhow::Error::from(goat_errors::coded("GB-319", format!("the confirmed set cannot be read again ({e}); {} is as it was", paths.their_ca.display())))
+    })?;
     let mode = std::fs::metadata(&paths.their_ca).map(|m| m.permissions().mode() & 0o777).map_err(|e| moved("reading their CA file", e))?;
     std::fs::copy(&paths.their_ca, &kept).map_err(|e| moved("keeping a copy of the old file", e))?;
     std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).map_err(|e| moved("making the kept copy 0600", e))?;

@@ -57,6 +57,8 @@ private temporary directory and checks those copies:
 - each leaf carries the identity the agreement derives, as phase 8 mints it:
   outward subject `CN=fed.<us>.<them>.01`, inward `CN=fed.<them>.<us>.01`, the
   same DNS SAN, `CA:FALSE`, and is neither CA certificate itself;
+- a CA file holds only CERTIFICATE blocks in the standard form, and the edge's
+  CA files are written from the certificates the check read, in standard form;
 - our CA file, `goat_zenoh_edge_our_ca_path` (read from
   `goat_zenoh_edge_our_ca_src` on the controller when the role installs it, else
   from the edge), holds a certificate for each CA the agreement names for us: our

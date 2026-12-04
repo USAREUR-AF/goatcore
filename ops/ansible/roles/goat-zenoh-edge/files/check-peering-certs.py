@@ -51,6 +51,8 @@ Exit 0, one `ok:` line per check and a `checksums:` line (JSON, SHA-1 of each
 source file as checked), or exit 1 and one `refused:` line per failure.
 """
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -65,6 +67,9 @@ FINGERPRINT = re.compile(r"^sha256:[0-9a-f]{64}$")
 SOVEREIGN_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 PEM_CERT = re.compile(rb"-----BEGIN CERTIFICATE-----\s.*?-----END CERTIFICATE-----", re.S)
 MAX_BYTES = 1 << 20
+PEM_BEGIN, PEM_END = b"-----BEGIN CERTIFICATE-----", b"-----END CERTIFICATE-----"
+STANDARD_FORM = "a CA file holds only CERTIFICATE blocks in the standard form"
+BASE64_LINE = re.compile(rb"^[A-Za-z0-9+/=]+$")
 
 
 class Refused(Exception):
@@ -103,6 +108,43 @@ def read_once(path):
         return data, stat.S_IMODE(st.st_mode)
     finally:
         os.close(fd)
+
+
+def ca_file_ders(pem):
+    """The DER of each certificate in a CA file. The file holds only CERTIFICATE
+    blocks in the standard form, with blank lines between them (CRLF line ends
+    are accepted); anything else in it is refused."""
+    ders, body = [], None
+    for n, line in enumerate(pem.split(b"\n"), 1):
+        line = line[:-1] if line.endswith(b"\r") else line
+        if body is None:
+            if not line.strip():
+                continue
+            if line != PEM_BEGIN:
+                raise Refused(f"line {n} is not part of a CERTIFICATE block; {STANDARD_FORM}")
+            body = []
+        elif line == PEM_END:
+            try:
+                der = base64.b64decode(b"".join(body), validate=True)
+            except (ValueError, binascii.Error):
+                raise Refused(f"the certificate block ending at line {n} does not decode; {STANDARD_FORM}") from None
+            if not der:
+                raise Refused(f"the certificate block ending at line {n} is empty; {STANDARD_FORM}")
+            ders.append(der)
+            body = None
+        elif BASE64_LINE.match(line):
+            body.append(line)
+        else:
+            raise Refused(f"line {n} inside a certificate block is not base64, so the block does not decode; {STANDARD_FORM}")
+    if body is not None:
+        raise Refused(f"the last certificate block is not closed; {STANDARD_FORM}")
+    return ders
+
+
+def standard_pem(der):
+    """One certificate in standard form: 64-column base64, LF line ends."""
+    b = base64.b64encode(der)
+    return PEM_BEGIN + b"\n" + b"\n".join(b[i:i + 64] for i in range(0, len(b), 64)) + b"\n" + PEM_END + b"\n"
 
 
 def der_of(pem):
@@ -188,6 +230,7 @@ def main():
 
     ok, refused = [], []
     sums = {}
+    written = {}  # the edge's CA files, written from the certificates read
 
     def emit():
         for line in ok:
@@ -196,6 +239,7 @@ def main():
             print("refused: " + line)
         if not refused:
             print("checksums: " + json.dumps(sums, sort_keys=True))
+            print("ca-files: " + json.dumps(written, sort_keys=True))
         return 1 if refused else 0
 
     # Read our CA from stdin before anything can return early: a writer whose
@@ -257,7 +301,8 @@ def main():
         names = ", ".join(theirs_set)
         try:
             _, partner_pem, _ = stage(a.partner_ca, "partner-ca.pem")
-            certs = PEM_CERT.findall(partner_pem)
+            certs = [standard_pem(d) for d in ca_file_ders(partner_pem)]
+            written["partner-ca.pem"] = b"".join(certs).decode()
             if len(certs) != len(theirs_set):
                 raise Refused(f"holds {len(certs)} certificates; it must hold exactly {len(theirs_set)}, one per CA "
                               f"whose fingerprint the agreement names for '{a.partner_id}' ({names}). Every "
@@ -297,7 +342,12 @@ def main():
             our_pem = stdin_ca if stdin_ca is not None else read_once(a.our_ca)[0]
             where = (f"goat_zenoh_edge_our_ca_path {a.our_ca_name}, read from the edge" if a.our_ca_name
                      else "goat_zenoh_edge_our_ca_path, read from the edge") if a.our_ca == "-" else a.our_ca
-            certs = PEM_CERT.findall(our_pem)
+            try:
+                certs = [standard_pem(d) for d in ca_file_ders(our_pem)]
+            except Refused as e:
+                refused.append(f"our CA ({where}): {e}")
+                certs = []
+            written["our-ca.pem"] = b"".join(certs).decode()
             if (a.our_ca_mode == "exact") and len(certs) != len(ours_set):
                 refused.append(f"our CA ({where}) holds {len(certs)} certificates; it must hold exactly "
                                f"{len(ours_set)}, one per CA the agreement names for us ({', '.join(ours_set)}). "
