@@ -500,6 +500,7 @@ PA=55555555-5555-4555-8555-555555555555
 q "CREATE UNIQUE INDEX IF NOT EXISTS unit_identifier_unique ON identity_credential_identifiers (identifier);
    CREATE TABLE IF NOT EXISTS identity_credential_types (id integer PRIMARY KEY, name text NOT NULL);
    INSERT INTO identity_credential_types VALUES (1, 'password'), (2, 'totp'), (3, 'webauthn'), (4, 'lookup_secret') ON CONFLICT DO NOTHING;
+   CREATE TABLE IF NOT EXISTS identity_verifiable_addresses (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), identity_id uuid NOT NULL, value text);
    CREATE TABLE IF NOT EXISTS unit_reissues (identity_id uuid);
    CREATE OR REPLACE FUNCTION goat_identity_reissue(p uuid) RETURNS integer LANGUAGE plpgsql AS
      \$f\$ BEGIN IF p = '77777777-7777-4777-8777-777777777777' THEN RAISE EXCEPTION 'unit: re-issue fails'; END IF;
@@ -620,6 +621,10 @@ cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
 q "SELECT goat_owner_reassert_queue('$X', 'fields', 0, false); SELECT goat_owner_reassert('$X');" >/dev/null 2>&1
 repq "$OWNPW"
 check "another site's save of an identity this site re-issued in the last hour: taken, and queued again" "$(types "$X") $(due "$X")" "1:a,4:8 1"
+cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
+q "SELECT goat_owner_reassert_queue('$X', 'fields', 0, false); SELECT goat_owner_reassert('$X');" >/dev/null 2>&1
+repq "UPDATE identities SET metadata_public = '{\"groups\":[\"g1\",\"g2\",\"g3\"],\"k\":1}' WHERE id = '$X';"
+check "another site's save of the identity row alone, after a re-issue here in the last hour: queued again" "$(due "$X")" 1
 cleardue; mkat "$X" '{"owner_site":"zagros_a"}'
 repq "$CROSS"
 check "a site that is neither owner nor former owner queues nothing"     "$(due "$X")" 0
@@ -821,6 +826,26 @@ from_owner "$(reship '{"owner_site":"zagros_a"}' '["g1"]' '')" >/dev/null
 check "a re-issue that leaves no password is recorded" "$(shortrec)" "1:type_gone"
 q "SET session_replication_role = replica; DELETE FROM identity_credential_identifiers WHERE identity_credential_id = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1';
    DELETE FROM identity_credentials WHERE identity_id = '$N'; DELETE FROM identities WHERE id = '$N';" >/dev/null
+# A lookup code used here stays used when the owner's re-issue replaces this
+# site's lookup_secret row with its own.
+cleardue; mkat "$X" '{"owner_site":"zagros_a"}'; local_rows
+q "SET session_replication_role = replica;
+   INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES
+     ('cccccccc-cccc-4ccc-8ccc-ccccccccccc4', '$X', 4, '{\"recovery_codes\":[{\"code\":\"c1\",\"used_at\":\"2026-12-03T00:00:00Z\"},{\"code\":\"c2\"}]}');" >/dev/null
+from_owner "$(reship '{"owner_site":"zagros_a"}' '["g1"]' "INSERT INTO identity_credentials (id, identity_id, identity_credential_type_id, config) VALUES
+    ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', '$X', 1, '{}'),
+    ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4', '$X', 4, '{\"recovery_codes\":[{\"code\":\"c1\"},{\"code\":\"c2\"}]}');
+  INSERT INTO identity_credential_identifiers (identity_credential_id, identifier) VALUES ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1', 'person');")" >/dev/null
+check "the owner's re-issue: a lookup code used here stays used" \
+  "$(q "SELECT string_agg(e->>'code' || '=' || CASE WHEN e ? 'used_at' THEN 'used' ELSE 'free' END, ',')
+          FROM identity_credentials c, jsonb_array_elements(c.config::jsonb -> 'recovery_codes') e WHERE c.id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4';")" \
+  "c1=used,c2=free"
+cleardue; mkat "$X" '{"owner_site":"zagros_a"}'; local_rows
+q "SET session_replication_role = replica; DELETE FROM identity_verifiable_addresses WHERE identity_id = '$X';
+   INSERT INTO identity_verifiable_addresses (identity_id, value) VALUES ('$X', 'person@example.org');" >/dev/null
+from_owner "$(reship '{"owner_site":"zagros_a"}')" >/dev/null
+check "a re-issue that leaves no verifiable address it had here is recorded" "$(shortrec)" "@identity_verifiable_addresses:address_gone"
+q "SET session_replication_role = replica; DELETE FROM identity_verifiable_addresses WHERE identity_id = '$X';" >/dev/null
 # The ceiling at the receiver: a re-issue of a row that held the group keeps
 # it; one that adds it is still refused (the hub here is zagros_c).
 sethub zagros_c

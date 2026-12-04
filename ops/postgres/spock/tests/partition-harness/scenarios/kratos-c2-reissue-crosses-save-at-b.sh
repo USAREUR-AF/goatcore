@@ -11,7 +11,8 @@
 # settings flow (a password change). A owns the identity.
 #
 # Pass beyond the common conditions: B's new password signs in at both sites,
-# and each site holds one password row.
+# each site holds one password row, and the session B held before the cut
+# still answers there after the re-issues.
 
 EMAIL="o4-$RUN@harness.test"
 # B's save replaced the credential ids the owner's re-issue deletes and
@@ -54,6 +55,8 @@ check() {
   local s id; id=$(cat "$SCRATCH/id")
   expect_eq "a: the owner's re-issue" "$(cat "$SCRATCH/a-reissue")" resaved
   expect_eq "b: the person's password change" "$(cat "$SCRATCH/b-pw")" success
+  expect_eq "b: the session held before the cut" \
+    "$(kpub b -H "X-Session-Token: $(cat "$SCRATCH/tok")" http://127.0.0.1:4433/sessions/whoami | jq -r '.identity.id // .error.code // "none"')" "$id"
   for s in a b; do
     if [[ -n "$(login_token "$s" harness-Passw0rd-4-not-secret)" ]]; then ok "$s: B's new password signs in"
     else fail "$s: B's new password does not sign in"; fi
