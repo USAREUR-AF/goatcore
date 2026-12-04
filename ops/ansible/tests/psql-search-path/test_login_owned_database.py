@@ -494,7 +494,7 @@ COMMIT;
 
 def g_session_floor():
     """tasks/postgres-session-options-floor.yml passes on this server (16.4 or
-    later) and stops a server older than 16.4 with GB-490 naming it and its version."""
+    later) and stops a server older than 16.4 with GB-498 naming it and its version."""
     tmp = tempfile.mkdtemp()
     floor = str(CO / "ops/ansible/tasks/postgres-session-options-floor.yml")
     for what, server, argv, want_ok in [
@@ -512,7 +512,7 @@ def g_session_floor():
         if want_ok:
             ok = r.returncode == 0
         else:
-            ok = r.returncode != 0 and "GB-490" in out and server in out and "16.3" in out
+            ok = r.returncode != 0 and "GB-498" in out and server in out and "16.3" in out
         results.append((f"session options floor, {what}", "PASS" if ok else "FAIL", f"rc {r.returncode}"))
         print(f"  {'ok  ' if ok else 'FAIL'} session options floor, {what}: rc {r.returncode}"
               + ("" if ok else f" {out[-400:]!r}"), flush=True)
@@ -707,7 +707,7 @@ exec docker "${{args[@]}}"
 
 def g_script_floor():
     """Each script that runs psql as postgres with the session options reads its
-    server's version first and stops with GB-490, naming the server and version,
+    server's version first and stops with GB-498, naming the server and version,
     when the server reports 16.3 (a stand-in docker gives that answer and fails
     every other call)."""
     tmp = tempfile.mkdtemp()
@@ -740,7 +740,7 @@ esac
         r = sh(argv, env=dict(os.environ, PATH=path, **extra), timeout=60)
         out = r.stdout + r.stderr
         server = "postgres-a" if what == "state-store-census.sh" else "old-pg"
-        ok = r.returncode != 0 and "GB-490" in out and server in out and "16.3" in out
+        ok = r.returncode != 0 and "GB-498" in out and server in out and "16.3" in out
         results.append((f"{what} stops below 16.4", "PASS" if ok else "FAIL", f"rc {r.returncode}"))
         print(f"  {'ok  ' if ok else 'FAIL'} {what} stops below 16.4: rc {r.returncode} {out.strip()[-160:]!r}", flush=True)
 
@@ -760,7 +760,7 @@ def g_reseed_tables():
     a cast to json, a view, a table name that closes a string under that setting,
     a view put under a table's name while a read waits for it, and on the table
     the replay writes a trigger, a CHECK and a domain CHECK. Pass: the login stays
-    not a superuser; the reads give the digest of the rows, or refuse (GB-495)."""
+    not a superuser; the reads give the digest of the rows, or refuse (GB-499)."""
     login, db = "store_login", "reseed_db"
     R = reseed_module()
     psql(PG, f"CREATE DATABASE {db} OWNER {login}")
@@ -800,7 +800,7 @@ ALTER DATABASE {db} SET standard_conforming_strings = off;""", db=db, user=login
         except Exception as err:  # noqa: BLE001 - any other failure is a result, not a crash
             got, code = str(err), "error"
         record(f"spock-reseed.py {what}", PG, login, [code or 0])
-        ok = any_result or ((code == "GB-495") if want_refused else (code == "" and (want is None or got == want)))
+        ok = any_result or ((code == "GB-499") if want_refused else (code == "" and (want is None or got == want)))
         results.append((f"spock-reseed.py {what}: result", "PASS" if ok else "FAIL", f"{code} {str(got)[:160]}"))
         print(f"  {'ok  ' if ok else 'FAIL'} spock-reseed.py {what}: {code or 'read'} {str(got)[:140]!r}", flush=True)
 
@@ -1197,7 +1197,7 @@ def g_planner_and_role():
         r = sh(argv)
         record(f"spock-mesh-peering schema-floor.yml read ({kind})", PG, login, [r.returncode])
         ok = (r.returncode == 0 and r.stdout.strip() == "11") if kind == "planner" else \
-            (r.returncode != 0 and "GB-497" in r.stderr and db in r.stderr and f"role={login}" in r.stderr)
+            (r.returncode != 0 and "GB-511" in r.stderr and db in r.stderr and f"role={login}" in r.stderr)
         results.append((f"schema-floor read ({kind}): version", "PASS" if ok else "FAIL", r.stdout.strip()))
         print(f"  {'ok  ' if ok else 'FAIL'} schema-floor read ({kind}): rc {r.returncode} "
               f"{(r.stdout.strip() or r.stderr.strip())[:140]!r}", flush=True)
@@ -1211,7 +1211,7 @@ def g_planner_and_role():
             except Exception as e:  # noqa: BLE001 - a failure is a result
                 got, err = "", str(e)
             record(f"spock-reseed.py {what} ({kind})", PG, login, [err[:60] or 0])
-            ok = got == (want if kind == "planner" else "GB-497")
+            ok = got == (want if kind == "planner" else "GB-511")
             results.append((f"spock-reseed.py {what} ({kind}): value", "PASS" if ok else "FAIL", got or err[:160]))
             print(f"  {'ok  ' if ok else 'FAIL'} spock-reseed.py {what} ({kind}): {got or err[:160]!r}", flush=True)
     # herd-audit-forward reads and marks its rows only as the database's own login
@@ -1247,7 +1247,7 @@ def g_planner_and_role_spock():
             out, err = None, str(e)
         record(f"spock-reseed.py classify and plan ({kind})", SP, login, [err[:60] or 0])
         ok = (out is not None and "items" in json.dumps(out.get("plan", {}).get("same", []))) if kind == "planner" \
-            else code == "GB-497"
+            else code == "GB-511"
         results.append((f"spock-reseed.py classify ({kind}): items read the same on both sides", "PASS" if ok else "FAIL",
                         (json.dumps(out)[:160] if out else err[:160])))
         print(f"  {'ok  ' if ok else 'FAIL'} spock-reseed.py classify ({kind}): "
@@ -1306,7 +1306,7 @@ ROLE_SETTING_SITES = [
 
 
 def g_role_setting():
-    """tasks/postgres-database-role-setting.yml stops with GB-497, naming the
+    """tasks/postgres-database-role-setting.yml stops with GB-511, naming the
     database and its setting, when a database it is given carries a
     database-wide role setting, and passes otherwise; both cutover playbooks
     include it for their databases before their row gates."""
@@ -1324,7 +1324,7 @@ def g_role_setting():
                env=dict(os.environ, ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_UNPARSED_WARNING="False"))
         out = r.stdout + r.stderr
         ok = r.returncode == 0 if want_ok else \
-            (r.returncode != 0 and "GB-497" in out and "role_db" in out and "role=store_login" in out)
+            (r.returncode != 0 and "GB-511" in out and "role_db" in out and "role=store_login" in out)
         results.append((f"database role setting check, {what}", "PASS" if ok else "FAIL", f"rc {r.returncode}"))
         print(f"  {'ok  ' if ok else 'FAIL'} database role setting check, {what}: rc {r.returncode}"
               + ("" if ok else f" {out[-400:]!r}"), flush=True)

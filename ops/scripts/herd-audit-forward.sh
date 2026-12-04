@@ -42,7 +42,7 @@ pg_floor() { # pg_floor <server name> <psql command...>: read in the postgres da
     || { echo "$0: cannot read the server version of $1" >&2; return 1; }
   case "${v%%|*}" in ''|*[!0-9]*) echo "$0: cannot read the server version of $1" >&2; return 1 ;; esac
   [ "${v%%|*}" -ge 160004 ] && return 0
-  echo "GB-490: the Postgres server $1 runs version ${v#*|} (server_version_num ${v%%|*}); this script's sessions start with restrict_nonsystem_relation_kind, which needs 16.4 (160004) or later" >&2
+  echo "GB-498: the Postgres server $1 runs version ${v#*|} (server_version_num ${v%%|*}); this script's sessions start with restrict_nonsystem_relation_kind, which needs 16.4 (160004) or later" >&2
   return 1
 }
 pg_floor "$PG_CONTAINER" docker exec "$PG_CONTAINER" psql -X -U "$PG_USER" || exit 1

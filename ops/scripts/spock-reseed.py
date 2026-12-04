@@ -227,7 +227,7 @@ SESSION_FLOOR = 160004
 # transaction that the name still means the plain table first looked up, with the
 # same owner, and that each column's type (with a domain's base type, an array's
 # element type, a composite type's members and a range's subtype) is defined in
-# pg_catalog; otherwise it refuses (GB-495) before reading. Rows are read only as
+# pg_catalog; otherwise it refuses (GB-499) before reading. Rows are read only as
 # pg_catalog.format('%s', ...) or row_to_json, which use the columns' own output
 # functions; with every type in pg_catalog no cast is defined by the table's owner.
 # The check holds the row of the table's schema in pg_namespace (FOR SHARE), so
@@ -242,7 +242,7 @@ BEGIN
   t := to_regclass(rel);
   SELECT c.oid, c.relkind::text AS kind, pg_get_userbyid(c.relowner) AS who INTO r FROM pg_class c WHERE c.oid = t;
   IF r.oid IS DISTINCT FROM want OR r.kind IS DISTINCT FROM 'r' OR r.who IS DISTINCT FROM owner THEN
-    RAISE EXCEPTION 'GB-495: % is not the plain table owned by % that the rebuild looked up (relkind %, owner %)',
+    RAISE EXCEPTION 'GB-499: % is not the plain table owned by % that the rebuild looked up (relkind %, owner %)',
       rel, owner, r.kind, r.who;
   END IF;
   WITH RECURSIVE ty(oid, col) AS (
@@ -257,7 +257,7 @@ BEGIN
   SELECT string_agg(DISTINCT format('%s (%s)', ty.col, format_type(ty.oid, NULL)), ', ') INTO bad
     FROM ty JOIN pg_type y ON y.oid = ty.oid WHERE y.typnamespace <> 'pg_catalog'::regnamespace;
   IF bad IS NOT NULL THEN
-    RAISE EXCEPTION 'GB-495: % has a column whose type is defined outside pg_catalog: %', t, bad;
+    RAISE EXCEPTION 'GB-499: % has a column whose type is defined outside pg_catalog: %', t, bad;
   END IF;
 END $f$;
 """
@@ -280,7 +280,7 @@ class Side:
         self.owner_side = False
 
     def check_floor(self):
-        """The server takes SESSION's options (16.4 or later), else GB-490."""
+        """The server takes SESSION's options (16.4 or later), else GB-498."""
         if self.floor_checked:
             return
         r = subprocess.run(self.prefix + ["-d", "postgres", "-tAXq"],
@@ -291,7 +291,7 @@ class Side:
             err = redact(" ".join(r.stderr.split()))[-600:]
             raise RuntimeError(f"{self.name}: reading the server version failed: {err or r.returncode}")
         if int(num) < SESSION_FLOOR:
-            raise Refused("GB-490", f"the Postgres server at the {self.name} runs version {ver} (server_version_num {num}); "
+            raise Refused("GB-498", f"the Postgres server at the {self.name} runs version {ver} (server_version_num {num}); "
                                     "the rebuild's sessions start with restrict_nonsystem_relation_kind, which needs 16.4 (160004) or later")
         self.floor_checked = True
 
@@ -322,7 +322,7 @@ class Side:
         return self.rels[(db, t)]
 
     def check_settings(self, db):
-        """GB-497 when `db` carries a database-wide role or session_authorization
+        """GB-511 when `db` carries a database-wide role or session_authorization
         setting; read in the catalog, once per database."""
         if db in self.settings_checked:
             return
@@ -332,7 +332,7 @@ WHERE r.setdatabase = (SELECT d.oid FROM pg_database d WHERE d.datname = {lit(db
   AND (u.c LIKE 'role=%' OR u.c LIKE 'session_authorization=%') ORDER BY 1;""")
         found = [r[0] for r in rows if r and r[0]]
         if found:
-            raise Refused("GB-497", f"the database {db} at the {self.name} carries {', '.join(found)}: a database-wide role setting "
+            raise Refused("GB-511", f"the database {db} at the {self.name} carries {', '.join(found)}: a database-wide role setting "
                                     "applies to every session in it, and the rebuild does not read its tables while it does. Find out "
                                     f"who set it; then, as postgres, run ALTER DATABASE {qi(db)} RESET role (and RESET "
                                     "session_authorization), and run the step again")
@@ -385,9 +385,9 @@ COMMIT;
             # psql's own error, without the SQL (it may carry a connection string).
             # psql's error lines, with any password in them removed.
             err = redact(" ".join(r.stderr.split()))[-600:]
-            m = re.search(r"GB-495: (.*?)(?: CONTEXT:|$)", err)
+            m = re.search(r"GB-499: (.*?)(?: CONTEXT:|$)", err)
             if m:
-                raise Refused("GB-495", f"{db}: {m.group(1)}")
+                raise Refused("GB-499", f"{db}: {m.group(1)}")
             raise RuntimeError(f"{self.name}: psql in {db} failed: {err or r.returncode}")
         if raw:
             return r.stdout

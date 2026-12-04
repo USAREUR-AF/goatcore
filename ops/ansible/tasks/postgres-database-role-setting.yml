@@ -4,7 +4,7 @@
 # postgres-database-role-setting.yml: before a role reads a store database's
 # tables as postgres, check in the catalog (in the postgres database) that none
 # of the databases it names carries a database-wide role or
-# session_authorization setting, and stop with GB-497 naming the database and
+# session_authorization setting, and stop with GB-511 naming the database and
 # the setting when one does:
 #
 #   - name: <role> | no database-wide role setting in <db>
@@ -39,7 +39,7 @@
     that:
       - pgrs_found | length == 0
     fail_msg: >-
-      GB-497: on {{ pgrs_server }}, {{ pgrs_found | join('; ') }}: a database-wide
+      GB-511: on {{ pgrs_server }}, {{ pgrs_found | join('; ') }}: a database-wide
       role setting applies to every session in that database. Nothing here reads
       its tables while it does. Find out who set it; then, as postgres, run
       ALTER DATABASE <db> RESET role (and RESET session_authorization), and run again.

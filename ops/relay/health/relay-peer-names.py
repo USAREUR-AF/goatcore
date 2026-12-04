@@ -99,7 +99,7 @@ SESSION_FLOOR = 160004
 
 
 def check_floor():
-    """Stop with GB-490, naming the server and its version, below 16.4."""
+    """Stop with GB-498, naming the server and its version, below 16.4."""
     out = subprocess.check_output(
         ["docker", "exec", PG_C, "psql", "-X", "-U", PG_U, "-d", "postgres", "-tA", "-c",
          "SELECT current_setting('server_version_num') || '|' || current_setting('server_version')"],
@@ -109,7 +109,7 @@ def check_floor():
     if not num.isdigit():
         sys.exit(f"relay-peer-names: cannot read the server version of {PG_C}")
     if int(num) < SESSION_FLOOR:
-        sys.exit(f"GB-490: the Postgres server {PG_C} runs version {ver} (server_version_num {num}); "
+        sys.exit(f"GB-498: the Postgres server {PG_C} runs version {ver} (server_version_num {num}); "
                  "this script's sessions start with restrict_nonsystem_relation_kind, which needs 16.4 (160004) or later")
 
 
