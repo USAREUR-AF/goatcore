@@ -56,9 +56,12 @@ STUBS = {
     # The apt repository's candidate: the pin unless the case names another
     # (none: the host has no netbird apt source, and the role takes the release .deb).
     "apt-cache": """\
-        [ "$1" = madison ] || exit 0
         v="$(cat "$NB_STATE/apt_candidate" 2>/dev/null || cat "$NB_STATE/candidate")"
-        [ -n "$v" ] && printf '   netbird | %s | https://pkgs.example.org/debian stable/main amd64 Packages\\n' "$v"
+        [ -n "$v" ] || exit 0
+        case "$1" in
+          madison) printf '   netbird | %s | https://pkgs.example.org/debian stable/main amd64 Packages\\n' "$v" ;;
+          policy) printf 'netbird:\\n  Candidate: %s\\n  Version table:\\n     %s 500\\n' "$v" "$v" ;;
+        esac
         exit 0
         """,
     "apt-mark": """\

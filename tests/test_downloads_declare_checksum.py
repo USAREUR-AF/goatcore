@@ -292,7 +292,7 @@ class DownloadsDeclareChecksum(unittest.TestCase):
                     problems.append(f"{rel}: {name!r}: {var} is not declared as a digest, or a mapping of digests, in the play's vars or the role's defaults")
         self.assertEqual(problems, [], "\n".join(problems))
 
-    def test_no_shell_task_downloads_over_https(self):
+    def test_no_shell_task_downloads(self):
         problems = []
         for f in files():
             rel = str(f.relative_to(ANSIBLE))
