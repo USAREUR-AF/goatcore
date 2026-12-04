@@ -1,0 +1,84 @@
+[
+  {
+    "name": "duplicate topic",
+    "status": 409,
+    "headers": {"Content-Type": "application/problem+json"},
+    "body": {
+      "type": "urn:goat:portal:problem:exists",
+      "title": "Conflict",
+      "status": 409,
+      "detail": "topic with this key_pattern already exists for this vendor",
+      "code": "exists",
+      "error": {"code": "exists", "message": "topic with this key_pattern already exists for this vendor"},
+      "recovery": {"action": "review_topic_key", "message": "Review the existing topic or choose a different key."}
+    },
+    "apiCode": "exists",
+    "cliCode": "E_TOPIC_CONFLICT",
+    "exit": 1,
+    "guidance": "Review the existing topic or choose a different key."
+  },
+  {
+    "name": "two invalid fields",
+    "status": 400,
+    "headers": {"Content-Type": "application/problem+json"},
+    "body": {
+      "type": "urn:goat:portal:problem:validate",
+      "title": "Bad Request",
+      "status": 400,
+      "detail": "format must be at most 32 characters",
+      "code": "validate",
+      "error": {"code": "validate", "message": "format must be at most 32 characters"},
+      "recovery": {"action": "correct_fields", "message": "Correct the listed fields and submit again."},
+      "field_errors": [
+        {"field": "format", "code": "too_long", "message": "format must be at most 32 characters"},
+        {"field": "description", "code": "too_long", "message": "description must be at most 2000 characters"}
+      ]
+    },
+    "apiCode": "validate",
+    "cliCode": "E_PORTAL_REFUSED",
+    "exit": 4,
+    "guidance": "Correct the listed fields and submit again."
+  },
+  {
+    "name": "unknown code without detail",
+    "status": 422,
+    "headers": {"Content-Type": "application/problem+json"},
+    "body": {
+      "type": "urn:goat:portal:problem:future_validation",
+      "title": "Unprocessable Entity",
+      "status": 422,
+      "code": "future_validation"
+    },
+    "apiCode": "future_validation",
+    "cliCode": "E_PORTAL_REFUSED",
+    "exit": 4,
+    "guidance": "HTTP 422"
+  },
+  {
+    "name": "legacy validation envelope",
+    "status": 400,
+    "headers": {"Content-Type": "application/json"},
+    "body": {"error": {"code": "validate", "message": "description must be at most 2000 characters"}},
+    "apiCode": "validate",
+    "cliCode": "E_PORTAL_REFUSED",
+    "exit": 4,
+    "guidance": "Correct the topic fields and submit again."
+  },
+  {
+    "name": "service busy with Retry-After",
+    "status": 503,
+    "headers": {"Content-Type": "application/problem+json", "Retry-After": "7"},
+    "body": {
+      "type": "urn:goat:portal:problem:auth_busy",
+      "title": "Service Unavailable",
+      "status": 503,
+      "detail": "the API key could not be checked now; retry after the Retry-After interval",
+      "code": "auth_busy",
+      "error": {"code": "auth_busy", "message": "the API key could not be checked now; retry after the Retry-After interval"}
+    },
+    "apiCode": "auth_busy",
+    "cliCode": "E_PORTAL_SERVER_ERROR",
+    "exit": 9,
+    "guidance": "retry after 7"
+  }
+]
