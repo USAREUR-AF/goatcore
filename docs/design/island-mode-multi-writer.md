@@ -500,11 +500,15 @@ while any site is below version 13 (`spock_mesh_schema_floor`).
   `goat_installer.site_name()`). Where the installer records a name, `portal_site()`
   returns it, so every owner, range and hub check reads it, and a write of another name to
   the portal's own site row changes none of them. A start whose `GOAT_SITE` is not that
-  name is refused. A database with no installer record reads its own row, as before. The
-  enrolment writers' marker is the installer's too: `goat_installer.enrolment_mark()` and
-  `enrolment_unmark()` run as `goat_installer_mark`, a role `installer/hub.sql` makes and
-  keeps without login, members or attributes, and write a row naming the session and its
-  transaction; only the portal's login calls them, or the reader
+  name is refused. Where the installer records the hub but no name for this site,
+  `portal_site()` refuses, and with it every write that reads the site, and a start is
+  refused; the store role fails a run that names a hub and no site, and records
+  `portal_site` (default `goatnet_site`), trimmed, the value the portal is given as
+  `GOAT_SITE`. A database where the installer records no hub reads its own row, as before.
+  The enrolment writers' marker is the installer's too: `goat_installer.enrolment_mark()`
+  and `enrolment_unmark()` run as `goat_installer_mark`, a role `installer/hub.sql` makes
+  and keeps without login, members or attributes, and write a row naming the session and
+  its transaction; only the portal's login calls them, or the reader
   `goat_installer.enrolment_marked()`. Where the installer has made them, the enrolment
   guard reads only that marker, and a temporary table counts for nothing. A database
   without them keeps version 12's temporary table.

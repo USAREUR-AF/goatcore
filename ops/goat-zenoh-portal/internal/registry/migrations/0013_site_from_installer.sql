@@ -3,8 +3,9 @@
 -- goatnet_site by the goat-zenoh-portal-store role), when it records one.
 -- Every owner, range and hub check reads the site through portal_site(), so a
 -- write of another name to the portal's own row (portal_site) changes none of
--- them. A database the installer recorded no name for reads its own row, as
--- before. The enrolment writers' mark is the installer's too, where it has
+-- them. Where the installer records the goatnet's hub but no name for this
+-- site, portal_site() refuses, and with it every write that reads the site. A
+-- database where the installer records no hub reads its own row, as before. The enrolment writers' mark is the installer's too, where it has
 -- made it (below).
 
 -- The installer's name for this site, or NULL: read only from the installer's
@@ -18,10 +19,30 @@ BEGIN
   RETURN nullif(goat_installer.site_name(), '');
 END $$;
 
-CREATE OR REPLACE FUNCTION portal_site() RETURNS text
+-- Whether the site is the installer's alone: the installer's site reader is
+-- installed and the installer records the goatnet's hub at this site.
+CREATE FUNCTION portal_site_from_installer_only() RETURNS boolean
 LANGUAGE sql STABLE AS $$
-  SELECT coalesce(portal_installer_site(), (SELECT site FROM portal_site), '')
+  SELECT portal_hub_reader_is_installed('goat_installer.site_name()') AND portal_hub_site() IS NOT NULL
 $$;
+
+-- Where the installer records the hub, the site is the installer's name, and
+-- with no name recorded nothing that reads the site is taken. Elsewhere it is
+-- the portal's own row, as before.
+CREATE OR REPLACE FUNCTION portal_site() RETURNS text
+LANGUAGE plpgsql STABLE AS $$
+DECLARE v_site text := portal_installer_site();
+BEGIN
+  IF v_site IS NOT NULL THEN
+    RETURN v_site;
+  END IF;
+  IF portal_site_from_installer_only() THEN
+    RAISE EXCEPTION USING ERRCODE = 'object_not_in_prerequisite_state',
+      MESSAGE = format('the installer records the goatnet''s hub (%s) in this database but no name for this site', portal_hub_site()),
+      HINT = 'run the goat-zenoh-portal-store role with goatnet_site set to this site''s name';
+  END IF;
+  RETURN coalesce((SELECT site FROM portal_site), '');
+END $$;
 
 -- The mark the enrolment writers hold for their one write (schema version 12)
 -- is the installer's, where it has made it (installer/hub.sql:
@@ -116,7 +137,8 @@ END $$;
 DO $$
 DECLARE f text;
 BEGIN
-  FOREACH f IN ARRAY ARRAY['portal_installer_site()', 'portal_site()', 'portal_enrolment_mark_is_installed()',
+  FOREACH f IN ARRAY ARRAY['portal_installer_site()', 'portal_site_from_installer_only()', 'portal_site()',
+                           'portal_enrolment_mark_is_installed()',
                            'portal_enrolment_marked()', 'portal_enrolment_write_begin()',
                            'portal_enrolment_write_end()', 'portal_slot_enrolment_refuse()'] LOOP
     EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, %I, pg_temp', f, current_schema());

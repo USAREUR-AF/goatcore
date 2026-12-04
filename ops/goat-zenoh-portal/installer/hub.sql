@@ -5,15 +5,19 @@
 -- and goatnet_hub_epoch and this site's name from goatnet_site, and lets the
 -- portal's login call the readers.
 --
--- The schema, the table and the readers belong to the installer, the role
+-- The schema, the tables and the readers belong to the installer, the role
 -- running this file. The portal owns its database, so the record is in a
 -- schema of its own, and this file refuses to install over a schema, table or
--- reader that another role made. No other role reads or writes the table;
--- only the role the installer names calls the readers, which run as the
--- installer with a fixed search_path. Nothing here is in a replication set:
--- each site keeps its own rows. The portal's hub checks (portal_hub_site(),
--- portal_hub_epoch(), schema version 11) and its site (portal_site(), schema
--- version 13) read only these readers.
+-- function that another role made. The one exception is the enrolment
+-- writers' mark: enrolment_mark() and enrolment_unmark() run as
+-- goat_installer_mark, a role this file makes and keeps without login,
+-- members or attributes, which may write enrolment_marks and nothing else.
+-- No other role reads or writes the tables; only the role the installer names
+-- calls the functions, each with a fixed search_path. Nothing here is in a
+-- replication set: each site keeps its own rows. The portal's hub checks
+-- (portal_hub_site(), portal_hub_epoch(), schema version 11), its site
+-- (portal_site()) and the enrolment guard's mark (schema version 13) read only
+-- these functions.
 --
 -- Idempotent: the installer runs it on every apply.
 
@@ -89,25 +93,44 @@ DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'goat_installer_mark') THEN
     BEGIN
-      CREATE ROLE goat_installer_mark NOLOGIN;
+      CREATE ROLE goat_installer_mark NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT
+        NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 0;
     EXCEPTION WHEN duplicate_object OR unique_violation THEN
       NULL;  -- another database's install made it first
     END;
   END IF;
 END $$;
-ALTER ROLE goat_installer_mark NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT
-  NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 0 PASSWORD NULL;
--- No role is its member, and it is a member of none.
+-- The role is the server's, shared by every database: it is changed only when
+-- it is not as made, so installs into several databases at once do not
+-- contend for it. Two installs that both find it changed may meet on the
+-- same row ("tuple concurrently updated"); the later one looks again.
 DO $$
 DECLARE m record;
 BEGIN
-  FOR m IN
-    SELECT pg_catalog.pg_get_userbyid(a.roleid) AS granted, pg_catalog.pg_get_userbyid(a.member) AS member,
-           pg_catalog.pg_get_userbyid(a.grantor) AS grantor
-      FROM pg_catalog.pg_auth_members a
-     WHERE a.roleid = 'goat_installer_mark'::pg_catalog.regrole OR a.member = 'goat_installer_mark'::pg_catalog.regrole
-  LOOP
-    EXECUTE pg_catalog.format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.granted, m.member, m.grantor);
+  FOR attempt IN 1..5 LOOP
+    BEGIN
+      IF EXISTS (SELECT 1 FROM pg_catalog.pg_authid a WHERE a.rolname = 'goat_installer_mark'
+                  AND (a.rolcanlogin OR a.rolsuper OR a.rolcreatedb OR a.rolcreaterole OR a.rolinherit
+                       OR a.rolreplication OR a.rolbypassrls OR a.rolconnlimit <> 0 OR a.rolpassword IS NOT NULL)) THEN
+        ALTER ROLE goat_installer_mark NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT
+          NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 0 PASSWORD NULL;
+      END IF;
+      -- No role is its member, and it is a member of none.
+      FOR m IN
+        SELECT pg_catalog.pg_get_userbyid(a.roleid) AS granted, pg_catalog.pg_get_userbyid(a.member) AS member,
+               pg_catalog.pg_get_userbyid(a.grantor) AS grantor
+          FROM pg_catalog.pg_auth_members a
+         WHERE a.roleid = 'goat_installer_mark'::pg_catalog.regrole OR a.member = 'goat_installer_mark'::pg_catalog.regrole
+      LOOP
+        EXECUTE pg_catalog.format('REVOKE %I FROM %I GRANTED BY %I CASCADE', m.granted, m.member, m.grantor);
+      END LOOP;
+      RETURN;
+    EXCEPTION WHEN internal_error THEN
+      IF attempt = 5 OR SQLERRM <> 'tuple concurrently updated' THEN
+        RAISE;
+      END IF;
+      PERFORM pg_catalog.pg_sleep(0.05 * attempt);
+    END;
   END LOOP;
 END $$;
 GRANT USAGE ON SCHEMA goat_installer TO goat_installer_mark;
