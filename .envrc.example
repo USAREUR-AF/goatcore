@@ -2745,6 +2745,9 @@ export POSTGRES_INITDB_ARGS=""
 # ops/compose/mgmt-host/docker-compose.phase2.yml, ops/compose/mgmt-host/docker-compose.yml
 export POSTGRES_SPOCK_IMAGE=""
 
+# ops/e2e/platform-admin-hub-probe.sh
+export PROBE_IDENTITY=""
+
 # ops/zenoh/pqc-image/smoke-fips.sh
 export PROBE_IMAGE=""
 
@@ -3020,6 +3023,9 @@ export SCENARIO=""
 
 # ops/loadtest/rca-throughput-decomposition.sh
 export SCRATCH_ROCKSDB=""
+
+# ops/e2e/platform-admin-web-hub-probe.sh
+export SEED_FILE=""
 
 # ops/e2e/vm/founder.sh
 export SELF11=""
