@@ -199,10 +199,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/netbird" && cd "$RUNNER_TEMP/netbird"
           git init -q . && git fetch -q --depth 1 https://github.com/netbirdio/netbird.git "$NETBIRD_REF" && git checkout -q FETCH_HEAD
           for p in skip-migrations auto-peer-name peer-id-bound-relay-tokens setupkey-user-id-stamp \
-                   client-signal-backoff-jitter client-offer-circuit-breaker service-user-token-bootstrap; do
+                   client-signal-backoff-jitter client-offer-circuit-breaker service-user-token-bootstrap \
+                   replicated-apply-push; do
             git apply "$GITHUB_WORKSPACE/ops/netbird/patches/$p.patch"
           done
           CGO_ENABLED=1 go test -count=1 -run '^TestServiceUser' ./management/cmd/
+          CGO_ENABLED=1 go test -count=1 -v ./management/server/applynotify/
 
   publish:
     needs: [resolve, build, service-user-integration]

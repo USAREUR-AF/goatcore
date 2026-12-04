@@ -51,7 +51,8 @@ RUN git apply --verbose /build/patches/skip-migrations.patch \
     && git apply --verbose /build/patches/setupkey-user-id-stamp.patch \
     && git apply --verbose /build/patches/client-signal-backoff-jitter.patch \
     && git apply --verbose /build/patches/client-offer-circuit-breaker.patch \
-    && git apply --verbose /build/patches/service-user-token-bootstrap.patch
+    && git apply --verbose /build/patches/service-user-token-bootstrap.patch \
+    && git apply --verbose /build/patches/replicated-apply-push.patch
 
 # Resolve module dependencies (including the netbirdio/dex replace
 # directive) before compilation. Upstream's Dockerfile.multistage does the

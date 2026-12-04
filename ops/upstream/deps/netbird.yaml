@@ -42,6 +42,9 @@ patches:
   - file: ops/netbird/patches/service-user-token-bootstrap.patch
     purpose: offline bootstrap admin token, switched on only once stored (ADR 1274)
     fixed_in: null
+  - file: ops/netbird/patches/replicated-apply-push.patch
+    purpose: push network maps for rows Spock applies from another site (island-mode-multi-writer.md section 3.4)
+    fixed_in: null
   - file: ops/netbird/patches/setupkey-user-id-stamp.patch
     finding: F-237
     purpose: stamp the creating user on setup keys (unused today)

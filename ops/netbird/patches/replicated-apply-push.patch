@@ -1,0 +1,340 @@
+diff --git a/management/internals/server/server.go b/management/internals/server/server.go
+index 9b8716da..4a32c3ac 100644
+--- a/management/internals/server/server.go
++++ b/management/internals/server/server.go
+@@ -20,9 +20,11 @@ import (
+ 
+ 	"github.com/netbirdio/netbird/encryption"
+ 	nbconfig "github.com/netbirdio/netbird/management/internals/server/config"
++	"github.com/netbirdio/netbird/management/server/applynotify"
+ 	"github.com/netbirdio/netbird/management/server/idp"
+ 	"github.com/netbirdio/netbird/management/server/metrics"
+ 	"github.com/netbirdio/netbird/management/server/store"
++	"github.com/netbirdio/netbird/management/server/types"
+ 	"github.com/netbirdio/netbird/util/wsproxy"
+ 	wsproxyserver "github.com/netbirdio/netbird/util/wsproxy/server"
+ 	"github.com/netbirdio/netbird/version"
+@@ -129,6 +131,18 @@ func (s *BaseServer) Start(ctx context.Context) error {
+ 	}
+ 	s.EphemeralManager().LoadInitialPeers(srvCtx)
+ 
++	// Changes that reach a Postgres store without passing through this server
++	// (rows another site wrote, applied by replication) are pushed to peers
++	// when the store's trigger notifies them (package applynotify).
++	if s.Store().GetStoreEngine() == types.PostgresStoreEngine {
++		if dsn := applynotify.DSNFromEnv(); dsn != "" {
++			reason := types.UpdateReason{Resource: "replicated_apply", Operation: types.UpdateOperationUpdate}
++			go applynotify.Run(srvCtx, dsn, func(ctx context.Context, accountID string) {
++				s.AccountManager().BufferUpdateAccountPeers(ctx, accountID, reason)
++			})
++		}
++	}
++
+ 	var tlsConfig *tls.Config
+ 	tlsEnabled := false
+ 	if s.Config.HttpConfig.LetsEncryptDomain != "" {
+diff --git a/management/server/applynotify/listener.go b/management/server/applynotify/listener.go
+new file mode 100644
+index 00000000..1042349f
+--- /dev/null
++++ b/management/server/applynotify/listener.go
+@@ -0,0 +1,119 @@
++// Package applynotify pushes network maps for changes that reach the store
++// without passing through this management server, such as rows another site
++// wrote and database replication applied here.
++//
++// A trigger installed by the deployment sends
++//
++//	NOTIFY goat_netbird_applied, '<account id>'
++//
++// for each such change; an empty payload means every account. Run holds a
++// LISTEN connection to the store and calls push for each account named.
++// Notifications sent while no connection is listening are lost, so every new
++// connection, at start or after a dropped one, pushes every account once.
++// With no trigger installed nothing is sent and Run only holds its connection.
++package applynotify
++
++import (
++	"context"
++	"os"
++	"time"
++
++	"github.com/jackc/pgx/v5"
++	log "github.com/sirupsen/logrus"
++)
++
++// Channel is the notification channel the trigger sends on.
++const Channel = "goat_netbird_applied"
++
++// applicationName marks the listening connection in pg_stat_activity.
++const applicationName = "netbird-applynotify"
++
++const (
++	minBackoff = time.Second
++	maxBackoff = 30 * time.Second
++)
++
++// DSNFromEnv returns the Postgres store DSN, read from the variables the
++// store itself reads, or "" when neither is set.
++func DSNFromEnv() string {
++	for _, k := range []string{"NB_STORE_ENGINE_POSTGRES_DSN", "NETBIRD_STORE_ENGINE_POSTGRES_DSN"} {
++		if v := os.Getenv(k); v != "" {
++			return v
++		}
++	}
++	return ""
++}
++
++// Run listens until ctx ends, reconnecting with backoff when the connection
++// fails or drops. push is called for each account to update.
++func Run(ctx context.Context, dsn string, push func(ctx context.Context, accountID string)) {
++	backoff := minBackoff
++	for ctx.Err() == nil {
++		start := time.Now()
++		err := listen(ctx, dsn, push)
++		if ctx.Err() != nil {
++			return
++		}
++		if time.Since(start) > maxBackoff {
++			backoff = minBackoff
++		}
++		log.WithContext(ctx).Warnf("applynotify: listening on %s stopped: %v; retrying in %s", Channel, err, backoff)
++		select {
++		case <-ctx.Done():
++			return
++		case <-time.After(backoff):
++		}
++		backoff = min(2*backoff, maxBackoff)
++	}
++}
++
++func listen(ctx context.Context, dsn string, push func(ctx context.Context, accountID string)) error {
++	cfg, err := pgx.ParseConfig(dsn)
++	if err != nil {
++		return err
++	}
++	cfg.RuntimeParams["application_name"] = applicationName
++	conn, err := pgx.ConnectConfig(ctx, cfg)
++	if err != nil {
++		return err
++	}
++	defer conn.Close(context.WithoutCancel(ctx))
++
++	if _, err := conn.Exec(ctx, "LISTEN "+pgx.Identifier{Channel}.Sanitize()); err != nil {
++		return err
++	}
++	log.WithContext(ctx).Infof("applynotify: listening on %s", Channel)
++	// LISTEN is in force before this read, so a change committed after the
++	// read is notified and one committed before it is in the read.
++	if err := pushAll(ctx, conn, push); err != nil {
++		return err
++	}
++	for {
++		n, err := conn.WaitForNotification(ctx)
++		if err != nil {
++			return err
++		}
++		if n.Payload == "" {
++			if err := pushAll(ctx, conn, push); err != nil {
++				return err
++			}
++			continue
++		}
++		push(ctx, n.Payload)
++	}
++}
++
++func pushAll(ctx context.Context, conn *pgx.Conn, push func(ctx context.Context, accountID string)) error {
++	rows, err := conn.Query(ctx, "SELECT id FROM accounts")
++	if err != nil {
++		return err
++	}
++	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
++	if err != nil {
++		return err
++	}
++	for _, id := range ids {
++		push(ctx, id)
++	}
++	return nil
++}
+diff --git a/management/server/applynotify/listener_test.go b/management/server/applynotify/listener_test.go
+new file mode 100644
+index 00000000..05005081
+--- /dev/null
++++ b/management/server/applynotify/listener_test.go
+@@ -0,0 +1,174 @@
++package applynotify
++
++import (
++	"context"
++	"os"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/jackc/pgx/v5"
++
++	"github.com/netbirdio/netbird/management/server/testutil"
++)
++
++// The tests need a Postgres they may create a table in: the DSN in
++// APPLYNOTIFY_TEST_DSN, or with NETBIRD_STORE_ENGINE=postgres the test
++// container the store's own tests use.
++func testDSN(t *testing.T) string {
++	t.Helper()
++	if dsn := os.Getenv("APPLYNOTIFY_TEST_DSN"); dsn != "" {
++		return dsn
++	}
++	if os.Getenv("NETBIRD_STORE_ENGINE") != "postgres" {
++		t.Skip("set APPLYNOTIFY_TEST_DSN, or NETBIRD_STORE_ENGINE=postgres for a test container")
++	}
++	_, dsn, err := testutil.CreatePostgresTestContainer()
++	if err != nil || dsn == "" {
++		t.Fatalf("postgres test container: %v", err)
++	}
++	return dsn
++}
++
++type recorder struct {
++	mu  sync.Mutex
++	got []string
++}
++
++func (r *recorder) push(_ context.Context, accountID string) {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	r.got = append(r.got, accountID)
++}
++
++func (r *recorder) take() []string {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	out := r.got
++	r.got = nil
++	return out
++}
++
++// waitFor returns once the pushes recorded so far include every id in want.
++func (r *recorder) waitFor(t *testing.T, what string, want ...string) {
++	t.Helper()
++	seen := map[string]bool{}
++	deadline := time.Now().Add(10 * time.Second)
++	for time.Now().Before(deadline) {
++		for _, id := range r.take() {
++			seen[id] = true
++		}
++		all := true
++		for _, w := range want {
++			all = all && seen[w]
++		}
++		if all {
++			return
++		}
++		time.Sleep(50 * time.Millisecond)
++	}
++	t.Fatalf("%s: pushed %v, want every one of %v", what, seen, want)
++}
++
++func setup(t *testing.T, dsn string) *pgx.Conn {
++	t.Helper()
++	ctx := context.Background()
++	c, err := pgx.Connect(ctx, dsn)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { c.Close(context.Background()) })
++	for _, q := range []string{
++		"DROP TABLE IF EXISTS accounts",
++		"CREATE TABLE accounts (id text PRIMARY KEY)",
++		"INSERT INTO accounts VALUES ('acct-1'), ('acct-2')",
++	} {
++		if _, err := c.Exec(ctx, q); err != nil {
++			t.Fatal(err)
++		}
++	}
++	return c
++}
++
++func notify(t *testing.T, c *pgx.Conn, payload string) {
++	t.Helper()
++	if _, err := c.Exec(context.Background(), "SELECT pg_notify($1, $2)", Channel, payload); err != nil {
++		t.Fatal(err)
++	}
++}
++
++func TestListenerPushesEveryAccountOnConnect(t *testing.T) {
++	dsn := testDSN(t)
++	setup(t, dsn)
++	r := &recorder{}
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	go Run(ctx, dsn, r.push)
++	r.waitFor(t, "on connect", "acct-1", "acct-2")
++}
++
++func TestListenerPushesTheNamedAccount(t *testing.T) {
++	dsn := testDSN(t)
++	c := setup(t, dsn)
++	r := &recorder{}
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	go Run(ctx, dsn, r.push)
++	r.waitFor(t, "on connect", "acct-1", "acct-2")
++	notify(t, c, "acct-2")
++	r.waitFor(t, "named account", "acct-2")
++	time.Sleep(300 * time.Millisecond)
++	for _, id := range r.take() {
++		if id != "acct-2" {
++			t.Fatalf("a notification naming acct-2 pushed %q too", id)
++		}
++	}
++}
++
++func TestListenerPushesEveryAccountOnEmptyPayload(t *testing.T) {
++	dsn := testDSN(t)
++	c := setup(t, dsn)
++	r := &recorder{}
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	go Run(ctx, dsn, r.push)
++	r.waitFor(t, "on connect", "acct-1", "acct-2")
++	notify(t, c, "")
++	r.waitFor(t, "empty payload", "acct-1", "acct-2")
++}
++
++func TestListenerReconnectsAndPushesEveryAccount(t *testing.T) {
++	dsn := testDSN(t)
++	c := setup(t, dsn)
++	r := &recorder{}
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	go Run(ctx, dsn, r.push)
++	r.waitFor(t, "on connect", "acct-1", "acct-2")
++	// Drop the listening connection: notifications sent while it is gone are
++	// lost, so the new connection must push every account.
++	tag, err := c.Exec(context.Background(),
++		"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1", applicationName)
++	if err != nil || tag.RowsAffected() != 1 {
++		t.Fatalf("terminate the listener: %v, %d rows", err, tag.RowsAffected())
++	}
++	r.waitFor(t, "after reconnect", "acct-1", "acct-2")
++	notify(t, c, "acct-1")
++	r.waitFor(t, "named account after reconnect", "acct-1")
++}
++
++func TestListenerStopsWhenContextEnds(t *testing.T) {
++	dsn := testDSN(t)
++	setup(t, dsn)
++	r := &recorder{}
++	ctx, cancel := context.WithCancel(context.Background())
++	done := make(chan struct{})
++	go func() { Run(ctx, dsn, r.push); close(done) }()
++	r.waitFor(t, "on connect", "acct-1", "acct-2")
++	cancel()
++	select {
++	case <-done:
++	case <-time.After(5 * time.Second):
++		t.Fatal("Run did not return after its context ended")
++	}
++}

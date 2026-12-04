@@ -75,6 +75,19 @@ Patched build of Netbird. Four **management-server** deltas plus two
    send. Breaker state machine is unit-tested. Turns retry from a poll into
    the void into an event-driven re-dial.
 
+7. **`patches/replicated-apply-push.patch`** (management) — pushes network
+   maps for NetBird rows that reach the store without passing through this
+   management server: rows another site wrote, applied here by Spock. Package
+   `management/server/applynotify` holds a `LISTEN goat_netbird_applied`
+   connection to the Postgres store (the DSN the store reads) and calls
+   `BufferUpdateAccountPeers` for the account each notification names, or for
+   every account on an empty payload. Each new connection, at start or after a
+   dropped one, pushes every account once, since notifications sent while
+   nobody listens are lost. The notifications come from the row trigger in
+   `ops/postgres/spock/apply-notify/netbird.sql`, which `spock-mesh-peering`
+   installs; without it the listener only holds its connection. Postgres store
+   only. Tested against Postgres in `netbird-mgmt.yml`.
+
 Patches 5–6 change the **client** (agent) build path, not the management
 server; `go build ./management` in the Dockerfile does not compile them (they
 are applied there only to keep the whole patch set verified-appliable against
