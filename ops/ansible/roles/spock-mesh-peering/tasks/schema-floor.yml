@@ -5,8 +5,9 @@
 # per-database.yml for a database that has a floor (loop var `spock_db`).
 # A site where the version cannot be read (no schema_migrations table, no
 # database, no container) is refused too. A store's login owns its database,
-# so the read starts with search_path pg_catalog, pg_temp and names the table
-# in full.
+# so the read starts with search_path pg_catalog, pg_temp and role none and
+# names the table in full, and the same session first stops with GB-497 when the
+# database carries a database-wide role setting.
 
 - name: "spock-mesh | [{{ spock_db.name }}] read the schema version at this site and every peer"
   ansible.builtin.command:
@@ -23,7 +24,19 @@
       - postgres
       - -d
       - "{{ spock_db.name }}"
-      - -tAc
+      - -v
+      - ON_ERROR_STOP=1
+      - -qtA
+      - -c
+      - >-
+        DO $$ DECLARE s text; BEGIN
+        SELECT string_agg(u.c, ', ') INTO s FROM pg_db_role_setting r CROSS JOIN LATERAL unnest(r.setconfig) AS u(c)
+        WHERE r.setdatabase = (SELECT d.oid FROM pg_database d WHERE d.datname = current_database())
+        AND (r.setrole = 0 OR r.setrole = (SELECT o.oid FROM pg_roles o WHERE o.rolname = session_user))
+        AND (u.c LIKE 'role=%' OR u.c LIKE 'session_authorization=%');
+        IF s IS NOT NULL THEN RAISE EXCEPTION 'GB-497: the database % carries %: a database-wide role setting applies to every session in it; the schema version is not read while it does. Find out who set it; then, as postgres, run ALTER DATABASE % RESET role (and RESET session_authorization), and run again.', current_database(), s, current_database(); END IF;
+        END $$
+      - -c
       - "SELECT coalesce(max(version), 0) FROM public.schema_migrations"
   register: spock_mesh_schema_floor_read
   changed_when: false

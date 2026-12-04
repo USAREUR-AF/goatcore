@@ -289,7 +289,10 @@ is the way back.
    (databases postgres owns, each checked by the role that creates it), and
    `ops/ansible/tests/psql-search-path/` runs the commands in a login-owned database.
    The same sessions start with `restrict_nonsystem_relation_kind=view,foreign-table`,
-   `standard_conforming_strings=on` and `role=none`, and each role checks first that its server
+   `standard_conforming_strings=on` and `role=none`; before the cutover gates, schema-floor
+   and spock-reseed read a store database's tables, a catalog check stops the run when the
+   database carries a database-wide `role` or `session_authorization` setting (GB-497)
+   (built); and each role checks first that its server
    runs Postgres 16.4 or later (GB-490) (built). Beyond name lookup: the cutover count
    gates count a name only when it is a plain table the store's login owns, and refuse
    a view, including one put under that name while the count waits (built); `postgres-encoding-migrate` passes table and column names as
