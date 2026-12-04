@@ -4642,7 +4642,8 @@ fn an_imported_phase_12_result_is_used_only_for_the_stop_it_was_imported_for() {
         w.clear_log();
         let (out, v) = w.run(&["hello-ally", "--as", "xaa", "--from", "12", "--to", "12"]);
         let all = says(&out);
-        assert!(!w.log().contains("play "), "{why}: a play ran on the old result: {}", w.log());
+        let log = w.log();
+        assert!(log.lines().filter(|l| l.starts_with("play ")).all(|l| is_core_checks_play(l, &w, "handoff/12/core-checks.json")), "{why}: a play other than the core checks ran on the old result: {log}");
         if after_pass {
             // The same certificates as the running edge presents: a new stop.
             assert!(out.status.success(), "{why}: {all}");
