@@ -592,6 +592,9 @@ struct Trust {
     compose_text: String,
     /// The router's container, as the compose file names it.
     container: String,
+    /// The TLS folder and the configuration the router's mounts bind.
+    tls: String,
+    cfg: String,
 }
 
 impl Trust {
@@ -615,6 +618,21 @@ fn fetch_certs(
         .map_err(|rc| format!("{remote} could not be read from the core host (exit {rc})"))?;
     let pem = std::fs::read(local).map_err(|e| format!("{} cannot be read ({e})", local.display()))?;
     super::admit_role::pem_certs(&pem).map_err(|e| format!("{remote} on the core host: {e}"))
+}
+
+/// Neither the configuration admission renders nor the TLS folder, nor
+/// anything in that folder, is a symbolic link on the core host: Ansible
+/// reads a link on the host, while the router resolves one inside its
+/// container, where another mount can put another file at its target.
+fn no_links(repo: &Path, r: &super::admit_role::RoleCore, cfg: &str, tls: &str) -> Result<(), String> {
+    for p in [cfg, tls] {
+        let out = capture(repo, &r.stat_cmd(repo, p))
+            .map_err(|rc| format!("{p} could not be read on the core host (exit {rc})"))?;
+        super::admit_role::not_a_link(&super::admit_role::module_result(&out)?, p)?;
+    }
+    let out = capture(repo, &r.links_cmd(repo, tls))
+        .map_err(|rc| format!("the symbolic links in {tls} on the core host could not be listed (exit {rc})"))?;
+    super::admit_role::no_links_found(&super::admit_role::module_result(&out)?, tls)
 }
 
 /// The compose file on the core host, fetched to `local`, is the one
@@ -780,6 +798,13 @@ fn role_trust(
             ));
         }
     }
+    no_links(repo, r, cfg, &tls).map_err(|e| {
+        fail(
+            "GB-195",
+            format!("the files our core router loads cannot be bound: {e}; the router resolves a link inside its container, so it may load another file than the one admission reads; nothing on the core changed"),
+            format!("replace the link with the file it points to on [{}] (the role delivers regular files), then run this admission again", r.group),
+        )
+    })?;
     let stack = r.resolved(repo, "zenoh_stack").map_err(|e| {
         fail("GB-236", e, "declare zenoh_stack as a plain value for the core router")
     })?;
@@ -819,6 +844,8 @@ fn role_trust(
         compose_sha: sha256(&bytes),
         compose_text: String::from_utf8_lossy(&bytes).into_owned(),
         container: format!("{stack}-router"),
+        tls,
+        cfg: cfg.to_string(),
     })
 }
 
@@ -1792,6 +1819,14 @@ pub fn admit(
         }
     }
     if let (Some(t), Some(r)) = (&trust, &core.role) {
+        if let Err(e) = no_links(repo, r, &t.cfg, &t.tls) {
+            let back = back_all(&backups);
+            return fail(
+                "GB-195",
+                format!("the files our core router loads cannot be bound: {e}; the router resolves a link inside its container, so it may load another file than the one approved; {back}"),
+                format!("replace the link with the file it points to, then run it again: {again}"),
+            );
+        }
         let now = dir.join("ca-bundle-restart.pem");
         match fetch_certs(repo, r, &t.path, &now) {
             Ok(c) if c == t.certs => {}

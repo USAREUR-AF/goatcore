@@ -843,7 +843,7 @@ fn role_core(w: &World) -> std::path::PathBuf {
     federate_world::exe(
         &bin.join("ansible"),
         &format!(
-            "#!/bin/sh\necho \"ansible $*\" >> '{log}'\nwhile [ $# -gt 0 ]; do case $1 in -m) m=$2; shift;; -a) a=$2; shift;; esac; shift; done\nsrc=$(echo \"$a\" | sed 's/.*src=\\([^ ]*\\).*/\\1/'); dest=$(echo \"$a\" | sed 's/.*dest=\\([^ ]*\\).*/\\1/')\ncase $m in *fetch) cp '{rem}'\"$src\" \"$dest\";; *copy) mkdir -p \"$(dirname '{rem}'\"$dest\")\"; cp \"$src\" '{rem}'\"$dest\";; *command) case $a in 'docker inspect '*) [ -f '{root}/docker.json' ] || {{ echo 'xaa-core | FAILED | rc=1 >>'; echo 'Error: No such object'; exit 2; }}; echo 'xaa-core | CHANGED | rc=0 >>'; cat '{root}/docker.json';; *) exit 2;; esac;; esac\n",
+            "#!/bin/sh\necho \"ansible $*\" >> '{log}'\nwhile [ $# -gt 0 ]; do case $1 in -m) m=$2; shift;; -a) a=$2; shift;; esac; shift; done\nsrc=$(echo \"$a\" | sed 's/.*src=\\([^ ]*\\).*/\\1/'); dest=$(echo \"$a\" | sed 's/.*dest=\\([^ ]*\\).*/\\1/')\ncase $m in *fetch) cp '{rem}'\"$src\" \"$dest\";; *copy) mkdir -p \"$(dirname '{rem}'\"$dest\")\"; cp \"$src\" '{rem}'\"$dest\";; *stat) p=$(echo \"$a\" | sed 's/.*path=\\([^ ]*\\).*/\\1/'); if [ -L '{rem}'\"$p\" ]; then l=true; else l=false; fi; if [ -e '{rem}'\"$p\" ] || [ -L '{rem}'\"$p\" ]; then e=true; else e=false; fi; echo \"xaa-core | SUCCESS => {{\\\"changed\\\": false, \\\"stat\\\": {{\\\"exists\\\": $e, \\\"islnk\\\": $l}}}}\";; *find) p=$(echo \"$a\" | sed 's/.*paths=\\([^ ]*\\).*/\\1/'); n=$(find '{rem}'\"$p\" -type l | wc -l | tr -d ' '); f=$(find '{rem}'\"$p\" -type l | sed \"s#^{rem}##\" | sed 's/.*/{{\"path\": \"&\"}}/' | paste -sd, -); echo \"xaa-core | SUCCESS => {{\\\"changed\\\": false, \\\"matched\\\": $n, \\\"files\\\": [$f]}}\";; *command) case $a in 'docker inspect '*) [ -f '{root}/docker.json' ] || {{ echo 'xaa-core | FAILED | rc=1 >>'; echo 'Error: No such object'; exit 2; }}; echo 'xaa-core | CHANGED | rc=0 >>'; cat '{root}/docker.json';; *) exit 2;; esac;; esac\n",
             log = w.log.display(),
             rem = r.join("remote").display(),
             root = r.display()
@@ -1180,7 +1180,14 @@ def transport(side):
         mtls = "false"
     if side != "live" and "endpoint-mtls" in md:
         eps += ', "tls/192.0.2.9:7447#enable_mtls=false"'
-    return ('  listen: {\n    endpoints: [' + eps + '],\n  },\n  transport: {\n    link: {\n      tls: {\n'
+    if side != "live" and "tcp-listen" in md:
+        eps += ', "tcp/0.0.0.0:7449"'
+    if side != "live" and "ws-listen" in md:
+        eps += ', "ws/0.0.0.0:7450"'
+    conn = ''
+    if side != "live" and "tcp-connect" in md:
+        conn = '  connect: {\n    endpoints: ["tcp/198.51.100.7:7447"],\n  },\n'
+    return ('  listen: {\n    endpoints: [' + eps + '],\n  },\n' + conn + '  transport: {\n    link: {\n      tls: {\n'
             '        root_ca_certificate: "' + ca + '",\n        enable_mtls: ' + mtls + ',\n      },\n    },\n  },\n')
 
 def render(ps, side):
@@ -1247,6 +1254,10 @@ def drift_compose(flag):
     if os.path.exists(ROOT + "/" + flag):
         with open(COMPOSE, "a") as f:
             f.write("      - /srv/extra:/srv/extra\n")
+def drift_link(flag):
+    to = os.path.join(os.path.dirname(BUNDLE), "linked.pem")
+    if os.path.exists(ROOT + "/" + flag) and not os.path.lexists(to):
+        os.symlink("ca-root-cert.pem", to)
 def drift_bundle(flag):
     if os.path.exists(ROOT + "/" + flag):
         with open(BUNDLE, "a") as f:
@@ -1260,6 +1271,7 @@ if "zenoh-deploy.yml" in a and "--check" in a:
     if not vars_:
         drift_bundle("bundle-drift")
         drift_compose("compose-drift")
+        drift_link("link-drift")
     log("diff size " + os.environ.get("ANSIBLE_MAX_DIFF_SIZE", "unset"))
     md = mode()
     after = render(peers(vars_ or PF), "vars" if vars_ else "placed")
@@ -1439,9 +1451,9 @@ fn slot_pool_core(w: &World) -> (std::path::PathBuf, std::path::PathBuf) {
     (bin, r.join("drift"))
 }
 
-/// The core host's compose file, as the role renders it (the mounts that
-/// matter here).
-const COMPOSE: &str = "# Rendered by ops/ansible/roles/goat-zenoh/. Do not edit on host.\n\nservices:\n  xaa-zenoh-router:\n    image: ghcr.io/example-org/zenoh@sha256:00\n    container_name: xaa-zenoh-router\n    restart: unless-stopped\n    command:\n      - --config\n      - /etc/zenoh/config.json5\n    environment:\n      RUST_LOG: \"info\"\n      ZENOH_RUNTIME: \"(rx: (worker_threads: 8))\"\n    volumes:\n      - \"/etc/xaa-zenoh/config.json5:/etc/zenoh/config.json5:ro\"\n      - \"/opt/xaa-zenoh/plugins:/opt/zenoh/plugins:ro\"\n      - \"/etc/xaa-zenoh/tls:/etc/xaa-zenoh/tls:ro\"\n";
+/// The core host's compose file, as the role's template renders it (its
+/// volumes written last, so a test can add one).
+const COMPOSE: &str = "# Rendered by ops/ansible/roles/goat-zenoh/. Do not edit on host.\n\nservices:\n  xaa-zenoh-router:\n    image: ghcr.io/example-org/zenoh@sha256:00\n    container_name: xaa-zenoh-router\n    labels:\n      org.goat.component: zenoh-core\n    restart: unless-stopped\n    ulimits:\n      nofile:\n        soft: 1048576\n        hard: 1048576\n    deploy:\n      resources:\n        limits:\n          cpus: \"6.0\"\n          memory: \"4G\"\n        reservations:\n          memory: \"512M\"\n    command:\n      - --config\n      - /etc/zenoh/config.json5\n    environment:\n      RUST_LOG: \"info\"\n      ZENOH_RUNTIME: \"(rx: (worker_threads: 8))\"\n    ports:\n      - \"192.0.2.11:7447:7447\"\n      - \"127.0.0.1:8000:8000\"\n    healthcheck:\n      test: [\"CMD\", \"wget\", \"-qO-\", \"http://127.0.0.1:8000/@/local/router/config\"]\n      interval: 30s\n      timeout: 5s\n      retries: 3\n      start_period: 180s\n    volumes:\n      - \"/etc/xaa-zenoh/config.json5:/etc/zenoh/config.json5:ro\"\n      - \"/opt/xaa-zenoh/plugins:/opt/zenoh/plugins:ro\"\n      - \"/etc/xaa-zenoh/tls:/etc/xaa-zenoh/tls:ro\"\n      - \"/var/lib/xaa-zenoh/rocksdb:/var/lib/xaa-zenoh/rocksdb\"\n";
 
 /// `docker inspect` of the router container, the `n`th one created.
 fn docker_json(n: u32, running: bool) -> String {
@@ -2372,6 +2384,112 @@ fn a_render_without_mtls_is_refused() {
         let (out, _) = review(&w, &bin, &plan);
         assert!(!out.status.success(), "{mode}: {}", says(&out));
         assert!(says(&out).contains("GB-195") && says(&out).contains("enable_mtls"), "{mode}: {}", says(&out));
+        assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
+    }
+}
+
+/// The router resolves a symbolic link inside its container, where another
+/// mount can put another file at its target, while admission reads it on
+/// the host: a link as the CA bundle, anywhere in the TLS folder, as the
+/// TLS folder or as the configuration is refused before anything is
+/// placed, and one that appears after approval is refused just before the
+/// restart, with the placed files put back.
+#[test]
+fn a_symbolic_link_where_the_router_reads_is_refused() {
+    let link = |dir: &Path, from: &str, to: &str| {
+        std::fs::rename(dir.join(from), dir.join(to)).unwrap();
+        std::os::unix::fs::symlink(to, dir.join(from)).unwrap();
+    };
+    for (case, what) in [
+        ("bundle", "ca-root-cert.pem"),
+        ("other", "other.pem"),
+        ("folder", "/etc/xaa-zenoh/tls on the core host is a symbolic link"),
+        ("config", "/etc/xaa-zenoh/config.json5 on the core host is a symbolic link"),
+    ] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        let etc = w.root.path().join("remote/etc/xaa-zenoh");
+        match case {
+            "bundle" => link(&etc.join("tls"), "ca-root-cert.pem", "real.pem"),
+            "other" => std::os::unix::fs::symlink("/etc/hostname", etc.join("tls/other.pem")).unwrap(),
+            "folder" => link(&etc, "tls", "tls-real"),
+            _ => link(&etc, "config.json5", "config-real.json5"),
+        }
+        let plan = ready(&w, true);
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(!out.status.success(), "{case}: {}", says(&out));
+        assert!(says(&out).contains("GB-195") && says(&out).contains("symbolic link") && says(&out).contains(what), "{case}: {}", says(&out));
+        assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
+    }
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    let plan = ready(&w, true);
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    let digest = digest_of(&w);
+    std::fs::write(w.root.path().join("link-drift"), "").unwrap();
+    w.clear_log();
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(says(&out).contains("GB-195") && says(&out).contains("linked.pem"), "{}", says(&out));
+    assert!(
+        !w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists() && !w.log().contains("play zenoh-deploy.yml"),
+        "put back, nothing restarted: {}",
+        w.log()
+    );
+}
+
+/// The compose file's tree below the service's keys is the template's: a
+/// device request a filled value broke out into, a healthcheck command
+/// other than the template's, a port published on every interface, a label
+/// the template does not write, and a merge key in flow style are each
+/// refused before anything is placed.
+#[test]
+fn a_compose_file_that_is_not_the_templates_tree_is_refused() {
+    let res = "          memory: \"512M\"\n";
+    for (compose, what) in [
+        (
+            COMPOSE.replace(res, &format!("{res}          devices:\n            - driver: cdi\n              capabilities: [gpu]\n              device_ids:\n                - \"zagros.example/cfg=router\"\n")),
+            "devices",
+        ),
+        (
+            COMPOSE.replace("[\"CMD\", \"wget\", \"-qO-\", \"http://127.0.0.1:8000/@/local/router/config\"]", "[\"CMD-SHELL\", \"wget -qO- http://127.0.0.1:8000/@/local/router/config || true\"]"),
+            "healthcheck.test",
+        ),
+        (COMPOSE.replace("      - \"127.0.0.1:8000:8000\"\n", "      - \"8000:8000\"\n"), "ports"),
+        (
+            COMPOSE.replace("      org.goat.component: zenoh-core\n", "      org.goat.component: zenoh-core\n      com.example.injected: \"1\"\n"),
+            "com.example.injected",
+        ),
+        (
+            COMPOSE.replace("    labels:\n      org.goat.component: zenoh-core\n", "    labels: {<<: {com.example.injected: \"1\"}, org.goat.component: zenoh-core}\n"),
+            "merge key",
+        ),
+    ] {
+        assert_ne!(compose, COMPOSE, "{what}");
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        std::fs::write(w.root.path().join("remote/opt/xaa-zenoh/docker-compose.yml"), &compose).unwrap();
+        let plan = ready(&w, true);
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(!out.status.success(), "{what}: {}", says(&out));
+        assert!(says(&out).contains("GB-195") && says(&out).contains(what), "{what}: {}", says(&out));
+        assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
+    }
+}
+
+/// A listen or connect endpoint that is not TLS or QUIC carries no
+/// certificate: refused before anything is placed.
+#[test]
+fn a_render_with_an_endpoint_that_is_not_tls_is_refused() {
+    for (mode, what) in [("tcp-listen", "tcp/0.0.0.0:7449"), ("tcp-connect", "tcp/198.51.100.7:7447"), ("ws-listen", "ws/0.0.0.0:7450")] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        std::fs::write(w.root.path().join("mode"), mode).unwrap();
+        let plan = ready(&w, true);
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(!out.status.success(), "{mode}: {}", says(&out));
+        assert!(says(&out).contains("GB-195") && says(&out).contains(what), "{mode}: {}", says(&out));
         assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
     }
 }
