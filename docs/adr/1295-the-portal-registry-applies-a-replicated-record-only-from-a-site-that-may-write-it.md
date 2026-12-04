@@ -1,4 +1,4 @@
-# ADR 1294 — The portal registry applies a replicated record only from a site that may write it
+# ADR 1295 — The portal registry applies a replicated record only from a site that may write it
 
 | Field | Value |
 |---|---|

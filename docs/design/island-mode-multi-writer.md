@@ -588,7 +588,7 @@ while any site is below version 15 (`spock_mesh_schema_floor`).
   with a function whose `search_path` does not end in `pg_temp`
   (`files/registry-schema.sh`, GB-538).
 - **Version 15, an owned record checked at Spock's apply**
-  ([ADR 1294](../adr/1294-the-portal-registry-applies-a-replicated-record-only-from-a-site-that-may-write-it.md),
+  ([ADR 1295](../adr/1295-the-portal-registry-applies-a-replicated-record-only-from-a-site-that-may-write-it.md),
   Proposed). Measured in the partition harness (`portal-c2-enrolment-arrives-from-non-owner`,
   `portal-c2-restamp-arrives-from-non-hub`).
   - `slots_apply`, `BEFORE INSERT OR UPDATE OR DELETE`, enabled `ALWAYS`, acts only in a
