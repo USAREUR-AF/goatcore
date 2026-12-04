@@ -3394,6 +3394,23 @@ xac=x"}"#[..]] {
         assert_eq!(code(&exchange(&w.paths, &mut s, &mut st, "r1", &place)), "GB-191");
     }
 
+    /// A CA this peering distrusted is never trusted again: phase 5 refuses a
+    /// package naming it on every path, not only when it replaces a set.
+    #[test]
+    fn a_package_naming_a_distrusted_ca_is_refused_even_with_the_set_unchanged() {
+        let mut w = world();
+        let state = tempfile::tempdir().unwrap();
+        let rec = state.path().join("xaa-ca/xab-ca-rotation.json");
+        w.paths.ca_rotation = Some(rec.clone());
+        let mut r = super::super::ca_rotation::Record::new("retired", &sha256(b"our-ca-der"));
+        r.distrust_partner(&w.their_fp, "2026-11-15T00:00:00Z");
+        super::super::ca_rotation::write(&rec, &r).unwrap();
+        let mut st = State::new("xab");
+        let step = exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp]), &mut st, "r1", &|| true);
+        assert_eq!(code(&step), "GB-319", "{:?}", step.rows);
+        assert!(st.confirmations.is_empty(), "nothing is confirmed");
+    }
+
     #[test]
     fn a_ca_certificate_that_is_not_theirs_fails() {
         let w = world();
