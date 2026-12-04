@@ -652,12 +652,17 @@ END $$;
 -- island-mode-write-inventory.md section 11): its local state. These tables
 -- are in no replication set (ory-narrow-repset lists them as excluded) and
 -- belong to goat_owner_receiver, a role no one logs in as. Only the functions
--- below, which run as that role, write them; EXECUTE on each is the
--- installer's alone.
+-- below, which run as that role, write them. EXECUTE on each is the
+-- installer's alone, except goat_owner_txn_add_used and goat_owner_txn_used,
+-- which every save calls, Kratos's own included: they note and read the used
+-- lookup codes of the caller's own transaction only, and a note can only mark
+-- more codes used. A Kratos login keeps EXECUTE on those two.
 --
---   goat_owner_txn             what a replicated transaction noted while it
---                              was applied here, tagged with its id, read by
---                              that transaction only and cleared at its commit
+--   goat_owner_txn             what a transaction noted, a replicated one
+--                              while it was applied here, or any save of a
+--                              lookup_secret row with used codes; tagged with
+--                              its id, read by that transaction only and
+--                              cleared at its commit
 --   goat_owner_reassert_due    one row per identity this site re-issues
 --   goat_owner_reassert_tries  each re-issue attempt, for the cap of 3 an hour
 --   goat_owner_reship_short    a re-issue received here that left the
