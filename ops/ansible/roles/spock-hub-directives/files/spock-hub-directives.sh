@@ -160,13 +160,13 @@ reasserted=0 reassert_failed=0
 if [[ "${HUB_DIRECTIVES_OWNER_REASSERT:-false}" == true && -n "${HUB_DIRECTIVES_KRATOS:-}" ]]; then
   while IFS=$'\t' read -r rid reason attempts; do
     [[ -n "$rid" ]] || continue
-    result=$(sql kratos "SELECT goat_owner_reassert($(lit "$rid")::uuid);" 2>/dev/null) || result=failed
+    result=$(sql kratos "SELECT public.goat_owner_reassert($(lit "$rid")::uuid);" 2>/dev/null) || result=failed
     case "$result" in
       resaved) reasserted=$((reasserted+1)) ;;
       failed)  reassert_failed=$((reassert_failed+1)) ;;
     esac
     echo "spock-hub-directives: reassert $rid $reason $result attempt $((attempts+1))"
-  done < <(sql kratos "SELECT identity_id, reason, attempts FROM goat_owner_reassert_due ORDER BY first_seen;" | tr '|' '\t')
+  done < <(sql kratos "SELECT identity_id, reason, attempts FROM public.goat_owner_reassert_list();" | tr '|' '\t')
 fi
 
 if [[ -n "${HUB_DIRECTIVES_TEXTFILE:-}" ]]; then
@@ -181,13 +181,23 @@ if [[ -n "${HUB_DIRECTIVES_TEXTFILE:-}" ]]; then
     echo "# HELP goat_hub_directives_pending Directives this site has not yet decided on."
     echo "# TYPE goat_hub_directives_pending gauge"
     echo "goat_hub_directives_pending{site=\"$HUB_DIRECTIVES_SITE\"} $(sql netbird "SELECT count(*) FROM goat_hub_directives_pending;")"
-    if [[ "${HUB_DIRECTIVES_OWNER_REASSERT:-false}" == true && -n "${HUB_DIRECTIVES_KRATOS:-}" ]]; then
+    # The re-assert's counts, whether or not the flag is on: identities this
+    # site has queued wait for it.
+    if [[ -n "${HUB_DIRECTIVES_KRATOS:-}" ]] \
+       && counts=$(sql kratos "SELECT pending, capped, failing, short FROM public.goat_owner_reassert_counts();" 2>/dev/null); then
+      IFS='|' read -r c_pending c_capped c_failing c_short <<<"$counts"
       echo "# HELP goat_owner_reassert_pending Identities this site has queued to re-issue after a partition healed."
       echo "# TYPE goat_owner_reassert_pending gauge"
-      echo "goat_owner_reassert_pending{site=\"$HUB_DIRECTIVES_SITE\"} $(sql kratos "SELECT count(*) FROM goat_owner_reassert_due;")"
-      echo "# HELP goat_owner_reassert_capped Queued identities re-issued 3 times in the last hour; a person looks at these."
+      echo "goat_owner_reassert_pending{site=\"$HUB_DIRECTIVES_SITE\"} $c_pending"
+      echo "# HELP goat_owner_reassert_capped Queued identities with 3 attempts in the last hour; a person looks at these."
       echo "# TYPE goat_owner_reassert_capped gauge"
-      echo "goat_owner_reassert_capped{site=\"$HUB_DIRECTIVES_SITE\"} $(sql kratos "SELECT goat_owner_reassert_capped();")"
+      echo "goat_owner_reassert_capped{site=\"$HUB_DIRECTIVES_SITE\"} $c_capped"
+      echo "# HELP goat_owner_reassert_failing Queued identities whose last re-issue attempt failed."
+      echo "# TYPE goat_owner_reassert_failing gauge"
+      echo "goat_owner_reassert_failing{site=\"$HUB_DIRECTIVES_SITE\"} $c_failing"
+      echo "# HELP goat_owner_reship_short Re-issues received here in the last day that left an identity without its password or an identifier it had here."
+      echo "# TYPE goat_owner_reship_short gauge"
+      echo "goat_owner_reship_short{site=\"$HUB_DIRECTIVES_SITE\"} $c_short"
     fi
     echo "# HELP goat_hub_directives_last_run_seconds Unix time of the last completed run."
     echo "# TYPE goat_hub_directives_last_run_seconds gauge"

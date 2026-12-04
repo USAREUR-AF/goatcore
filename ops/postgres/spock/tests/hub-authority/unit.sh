@@ -509,6 +509,8 @@ q "CREATE UNIQUE INDEX IF NOT EXISTS unit_identifier_unique ON identity_credenti
                DELETE FROM identities WHERE id = p; INSERT INTO identities SELECT * FROM unit_r;
              END IF;
              INSERT INTO unit_reissues (identity_id) VALUES (p); RETURN 1; END \$f\$;" >/dev/null
+# Again, now that identity_credential_types is here (the check at commit).
+docker exec -i "$C" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q -c "SET client_min_messages = warning;" -f - < "$GUARD"
 due() { # due <id>  -> the identity's queue entries
   q "SELECT count(*) FROM goat_owner_reassert_due WHERE identity_id = '$1';" 2>/dev/null || echo "no queue"
 }
@@ -520,7 +522,7 @@ queue() { # queue <id> <former owner t|f> [row epoch]
   q "SELECT goat_owner_reassert_queue('$1', 'fields', ${3:-0}, $2);" >/dev/null 2>&1
 }
 mkat() { # mkat <id> <metadata_admin json>  an identity holding a password (L1) and a lookup secret (L4), as the apply would write it
-  local p=8; [[ "$1" == 7* ]] && p=e
+  local p=8; [[ "$1" == 7* ]] && p=e; [[ "$1" == 5* ]] && p=f
   q "SET session_replication_role = replica;
      DELETE FROM identity_credential_identifiers WHERE identity_credential_id IN (SELECT id FROM identity_credentials WHERE identity_id = '$1')
         OR identity_credential_id NOT IN (SELECT id FROM identity_credentials);
@@ -627,10 +629,10 @@ NEWTYPE="INSERT INTO identity_credentials (id, identity_id, identity_credential_
          INSERT INTO identity_credential_identifiers (identity_credential_id, identifier) VALUES ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 'new-type');"
 newtype_in() { echo "$(types "$X") $(q "SELECT count(*) FROM identity_credential_identifiers WHERE identifier = 'new-type';")"; }
 cleardue; mkat "$X" '{"owner_site":"zagros_b"}'
-q "ALTER TABLE goat_owner_txn DISABLE TRIGGER goat_owner_txn_tag;
-   INSERT INTO goat_owner_txn (xact, kind, ref)
-     SELECT (pg_current_xact_id()::text::bigint + g)::text::xid8, 'held', '$X:2' FROM generate_series(1, 50) g;
-   ALTER TABLE goat_owner_txn ENABLE ALWAYS TRIGGER goat_owner_txn_tag;" >/dev/null
+q "ALTER TABLE goat_owner_txn DISABLE TRIGGER goat_owner_txn_tag;" >/dev/null
+q "INSERT INTO goat_owner_txn (xact, kind, ref)
+     SELECT (pg_current_xact_id()::text::bigint + g)::text::xid8, 'held', '$X:2' FROM generate_series(1, 50) g;" >/dev/null
+q "ALTER TABLE goat_owner_txn ENABLE ALWAYS TRIGGER goat_owner_txn_tag;" >/dev/null
 for _ in 1 2 3; do repq "$NEWTYPE"; done
 check "rows written ahead for the next transactions' ids: another site's new type is dropped" "$(newtype_in)" "1:8,4:8 0"
 q "DELETE FROM goat_owner_txn;" >/dev/null
@@ -688,7 +690,9 @@ check "goat_owner_reassert: no EXECUTE for PUBLIC" \
 # A platform admin owned by a site that is not the hub: its owner's re-issue
 # of the stored row is not a new grant.
 cleardue; mkat "$PA" '{"owner_site":"zagros_b"}'
+sethub zagros_b
 q "SET session_replication_role = replica; UPDATE identities SET metadata_public = '{\"groups\":[\"PLATFORM-ADMIN\"]}' WHERE id = '$PA';" >/dev/null
+sethub zagros_a
 queue "$PA" false
 check "the owner re-issues a platform admin it holds (the hub is another site)" "$(q "SELECT goat_owner_reassert('$PA');" 2>&1)" resaved
 check "  and the group stays" "$(q "SELECT metadata_public->'groups' FROM identities WHERE id = '$PA';")" '["PLATFORM-ADMIN"]'
@@ -791,11 +795,11 @@ from_owner "INSERT INTO identity_credentials (id, identity_id, identity_credenti
 check "an owner's write that does not re-issue the identity leaves this site's rows" "$(creds)" "1:c:person,2:c:second,3:d:-"
 cleardue; mkat "$X" '{"owner_site":"zagros_a"}'; local_rows
 q "SET session_replication_role = replica; DELETE FROM identities WHERE id = '$X';" >/dev/null
-q "ALTER TABLE goat_owner_txn DISABLE TRIGGER goat_owner_txn_tag;
-   INSERT INTO goat_owner_txn (xact, kind, ref, md)
+q "ALTER TABLE goat_owner_txn DISABLE TRIGGER goat_owner_txn_tag;" >/dev/null
+q "INSERT INTO goat_owner_txn (xact, kind, ref, md)
      SELECT (pg_current_xact_id()::text::bigint + g)::text::xid8, 'stash', '$X',
-            '{\"metadata_admin\":{\"owner_site\":\"zagros_a\"}}' FROM generate_series(0, 50) g;
-   ALTER TABLE goat_owner_txn ENABLE ALWAYS TRIGGER goat_owner_txn_tag;" >/dev/null
+            '{\"metadata_admin\":{\"owner_site\":\"zagros_a\"}}' FROM generate_series(0, 50) g;" >/dev/null
+q "ALTER TABLE goat_owner_txn ENABLE ALWAYS TRIGGER goat_owner_txn_tag;" >/dev/null
 from_owner "INSERT INTO identities (id, traits, metadata_public, metadata_admin)
               VALUES ('$X', '{\"name\":\"owner\"}', '{\"groups\":[\"g1\"],\"k\":1}', '{\"owner_site\":\"zagros_a\"}');" >/dev/null
 check "a deleted row noted ahead for the next transactions' ids: the owner's later insert is not a re-issue" "$(creds)" "1:c:person,2:c:second"
@@ -821,7 +825,9 @@ q "SET session_replication_role = replica; DELETE FROM identity_credential_ident
 # it; one that adds it is still refused (the hub here is zagros_c).
 sethub zagros_c
 cleardue; mkat "$X" '{"owner_site":"zagros_a"}'
+sethub zagros_b
 q "SET session_replication_role = replica; UPDATE identities SET metadata_public = '{\"groups\":[\"PLATFORM-ADMIN\"],\"k\":1}' WHERE id = '$X';" >/dev/null
+sethub zagros_c
 from_owner "$(reship '{"owner_site":"zagros_a"}' '["PLATFORM-ADMIN"]')" >/dev/null
 check "a re-issue keeps PLATFORM-ADMIN the row held here" "$(q "SELECT metadata_public->'groups' FROM identities WHERE id = '$X';")" '["PLATFORM-ADMIN"]'
 cleardue; mkat "$X" '{"owner_site":"zagros_a"}'

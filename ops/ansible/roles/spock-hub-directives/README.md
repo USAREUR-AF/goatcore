@@ -34,16 +34,26 @@ INSERT INTO goat_hub_directives (kind, subject, actor) VALUES ('sever_site', 'za
 ```
 
 With `spock_hub_directives_owner_reassert: true` each run also re-issues the identities
-this site queued in `goat_owner_reassert_due` (Kratos database, not replicated) after a
-partition healed: an identity this site owns, or holds a higher `owner_epoch` of, for
-which it rejected another site's row (`goat_owner_reassert`, in
-`ops/postgres/spock/hub-authority/kratos.sql`). Each re-issue is its own transaction and
-removes the identity's queue entry; a failure counts an attempt and is retried on the
-next run, and an identity re-issued 3 times in one hour waits and is counted in
-`goat_owner_reassert_capped` for a person to look at. Pending entries are counted in
-`goat_owner_reassert_pending`. The log line names the identity id, the queue reason, the
-result and the attempt number only. The flag is off by default: turn it on once every
-site runs the receiving triggers in that file.
+this site queued after a partition healed: an identity this site owns, or owned before a
+transfer the other site had not seen, for which it rejected another site's row
+(`goat_owner_reassert`, in `ops/postgres/spock/hub-authority/kratos.sql`). Each re-issue
+is its own transaction and removes the identity's queue entry; a failed attempt is
+counted and retried on the next run, and an identity with 3 attempts in one hour waits.
+The log line names the identity id, the queue reason, the result and the attempt number
+only.
+
+The flag is off by default: turn it on once every site runs the receiving triggers in
+that file. The owner's rule for credentials (within one cut its rows win) applies from
+install, so until the flag is on, the owner and another site each keep their own
+credentials of an identity whose save crossed the owner's, and the identity waits in the
+queue. Each run exports, whether or not the flag is on:
+
+| Metric | Counts |
+|---|---|
+| `goat_owner_reassert_pending` | identities queued to re-issue |
+| `goat_owner_reassert_capped` | queued identities with 3 attempts in the last hour: a person looks at these |
+| `goat_owner_reassert_failing` | queued identities with a failed attempt |
+| `goat_owner_reship_short` | re-issues received here in the last day that left an identity without its password or an identifier it had here (`goat_owner_reship_short` in the Kratos database names them) |
 
 `site-bootstrap.yml` applies the role at every site that replicates with Spock and names
 its hub; run it alone with `--tags hub-directives`. The role refuses to run without `goatnet_hub_site`. psql runs inside the local Postgres
