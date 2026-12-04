@@ -1524,6 +1524,30 @@ def verdict(f):
             "the rebuild of this node re-creates its founder's subscription, and another peer's is rebuilt with that peer")
 
 
+PENDING_COPY_SQL = """SELECT ls.sync_nspname || '.' || ls.sync_relname FROM spock.local_sync_status ls
+                        JOIN spock.subscription s ON s.sub_id = ls.sync_subid
+                       WHERE s.sub_enabled AND ls.sync_relname IS NOT NULL AND ls.sync_status <> 'r' ORDER BY 1;"""
+
+
+def step_writers(node, a):
+    """Read-only: may the site's services start again? Refused while any table
+    an enabled subscription copies is not finished in any database with a
+    Spock node, and, when a journal is given, until its synced step passed.
+    A service started on a short table writes its own first rows there: an
+    empty Hydra creates its own network and signing keys, and those replicate
+    to every site."""
+    why = "a service started now writes its own first rows to a table still being copied (an empty Hydra creates its own network and signing keys) and they replicate to every site"
+    if a.journal and not Journal(a.journal).get("synced").get("ok"):
+        raise Refused("GB-348", f"the synced step has not passed in this journal: keep the site's services stopped; {why}; run synced first")
+    short = []
+    for db in spock_dbs(node):
+        short += [f"{db} {r[0]}" for r in node.q(db, PENDING_COPY_SQL)]
+    if short:
+        raise Refused("GB-348", f"tables still being copied: {', '.join(short)}: keep the site's services stopped; {why}; run synced, then this check again")
+    print("writers: every table every enabled subscription copies is finished; the site's services may start")
+    return 0
+
+
 def step_slots(node, others, a):
     found = detect(node, others)
     lost = [f for f in found if f["wal_status"] == "lost"]
@@ -1953,6 +1977,37 @@ def self_test():
     long_sub = "s" * 70
     assert f"SET application_name = '{(long_sub + '_copy')[:63]}';" in owner_copy_script_head(long_sub, "o", False)
     assert owner_copy_script_tail() == "COMMIT;\nSELECT pg_replication_origin_session_reset();\n"
+    class WritersSide:
+        def __init__(self, pending):
+            self.pending = pending
+        def q(self, db, sql):
+            if "pg_database" in sql:
+                return [["hydra"], ["postgres"]]
+            if "local_sync_status" in sql:
+                return [[t] for t in self.pending] if db == "hydra" else []
+            return []
+        def one(self, db, sql):
+            if "pg_extension" in sql:
+                return "1" if db == "hydra" else "0"
+            if "spock.local_node" in sql or "local_node" in sql:
+                return "site_b_hydra" if db == "hydra" else ""
+            return ""
+    try:
+        step_writers(WritersSide(["public.networks", "public.hydra_jwk"]), argparse.Namespace(journal=None))
+        raise AssertionError("writers passed while hydra tables were still being copied")
+    except Refused as e:
+        assert e.code == "GB-348" and "hydra public.networks" in e.line and "network and signing keys" in e.line, e.line
+    assert step_writers(WritersSide([]), argparse.Namespace(journal=None)) == 0
+    with tempfile.TemporaryDirectory() as d:
+        jp = os.path.join(d, "w.json")
+        Journal(jp).put("lost", ok=True)
+        try:
+            step_writers(WritersSide([]), argparse.Namespace(journal=jp))
+            raise AssertionError("writers passed before synced")
+        except Refused as e:
+            assert "synced step has not passed" in e.line, e.line
+        Journal(jp).put("synced", ok=True)
+        assert step_writers(WritersSide([]), argparse.Namespace(journal=jp)) == 0
     print("spock-reseed: self-test ok")
     return 0
 
@@ -1961,7 +2016,7 @@ def main():
     if sys.argv[1:] == ["--self-test"]:
         return self_test()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("step", choices=STEPS + ("slots",))
+    ap.add_argument("step", choices=STEPS + ("slots", "writers"))
     ap.add_argument("--node-psql", required=True)
     ap.add_argument("--site-psql")
     ap.add_argument("--peer-psql", action="append", default=[], metavar="NAME=CMD")
@@ -1982,6 +2037,15 @@ def main():
             print(f"spock-reseed: --peer-psql takes NAME=CMD, not {p!r}", file=sys.stderr)
             return 2
         peers[name] = Side(name, cmd)
+    if a.step == "writers":
+        try:
+            return step_writers(node, a)
+        except Refused as e:
+            print(f"{e.code}: {e.line}", file=sys.stderr)
+            return 1
+        except RuntimeError as e:
+            print(f"spock-reseed: writers: {e}", file=sys.stderr)
+            return 2
     if a.step == "slots":
         others = dict(peers)
         if a.site_psql:

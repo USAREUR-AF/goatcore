@@ -22,7 +22,9 @@
 #      through Spock as before;
 #   6  spock-drift-watch's copy count (SYNC_PENDING_SQL, read from the
 #      script) counts a table an enabled subscription has not finished
-#      copying, and not one it has, nor one of a disabled subscription.
+#      copying, and not one it has, nor one of a disabled subscription;
+#   7  spock-reseed.py writers refuses (exit 1, GB-348) while that table's
+#      copy is unfinished, and passes (exit 0) once it is.
 # 1 otherwise.
 #
 #   IMAGE   postgres-spock image (required)
@@ -147,8 +149,14 @@ n_stuck="$(q b kratos "$PENDING_SQL")"
 q b kratos "SELECT spock.sub_disable('sub_a_to_b', immediate := true);" >/dev/null
 n_off="$(q b kratos "$PENDING_SQL")"
 q b kratos "SELECT spock.sub_enable('sub_a_to_b', immediate := true);" >/dev/null
+set +e; python3 "$HELPER" writers --node-psql "$(psql_of b)" > /tmp/ocw-$$.txt 2>&1; w_stuck=$?; set -e
 q b kratos "UPDATE spock.local_sync_status SET sync_status = 'r' WHERE sync_subid = $subid AND sync_relname = 'identities';" >/dev/null
 n_done="$(q b kratos "$PENDING_SQL")"
+set +e; python3 "$HELPER" writers --node-psql "$(psql_of b)" >/dev/null 2>&1; w_done=$?; set -e
+if [[ "$w_stuck" == 1 && "$w_done" == 0 ]] && grep -q "GB-348: tables still being copied: kratos public.identities" /tmp/ocw-$$.txt; then
+  pass "7 writers refuses while a copy is unfinished (GB-348) and passes once it is"
+else fail "7 writers exit stuck=$w_stuck done=$w_done: $(cat /tmp/ocw-$$.txt)"; fi
+rm -f /tmp/ocw-$$.txt
 if [[ "$n_stuck" == 1 && "$n_off" == 0 && "$n_done" == 0 ]]; then pass "6 drift-watch counts an unfinished copy (1), not a disabled subscription's (0) nor a finished one (0)"
 else fail "6 counts stuck=$n_stuck disabled=$n_off done=$n_done"; fi
 

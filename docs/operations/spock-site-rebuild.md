@@ -206,7 +206,15 @@ also keeps the `review` rows from step 3 for the record.
 
 ### 5. Start the writers and confirm
 
+Start nothing until every table is copied. A service started on a table that
+is still being copied writes its own first rows there, and they replicate to
+every site: an empty Hydra creates its own network and signing keys. The check
+below refuses (GB-348) while any table an enabled subscription copies is not
+finished, or, given the journal, while the synced step has not passed; start
+the services only when it exits 0.
+
 ```bash
+python3 ops/scripts/spock-reseed.py writers --node-psql "<the node's psql command>" --journal <the reseed journal>
 cd /opt/mgmt-host
 sudo docker compose -f docker-compose.yml -f docker-compose.ory.yml -f docker-compose.obs.yml \
   -f docker-compose.admit-audit.yml start postgres-exporter admit-audit hydra kratos management-a
