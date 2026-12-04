@@ -25,7 +25,9 @@ pub const SLOT_POOL: &str = "per-uuid-slot-pool";
 /// The diff an `ansible-playbook --check --diff` run printed for the file
 /// `path`: every block from its `--- before: <path>` line up to the task's
 /// result line (`changed:`, `ok:`, `fatal:` ...), the next task or the next
-/// diff, with colour codes and trailing blank lines taken out. The lines a
+/// diff, with trailing blank lines taken out and nothing else: every ansible
+/// call admission makes runs with colour off ([`ANSIBLE_ENV`]), and a control
+/// byte in a diff is refused ([`render_diff`]), never edited away. The lines a
 /// hunk's `@@` header counts are the hunk's whatever they read like, and a
 /// next diff starts only with Ansible's `--- before` / `+++ after` pair, so a
 /// configuration line that reads like a header stays in. Ansible names
@@ -33,8 +35,6 @@ pub const SLOT_POOL: &str = "per-uuid-slot-pool";
 /// `+++ after: <path>` line is kept as `+++ after` alone: the same inputs
 /// give the same text. Empty when the run would not change the file.
 pub fn file_diff(output: &str, path: &str) -> String {
-    let colour = regex::Regex::new("\x1b\\[[0-9;]*m").expect("regex");
-    let clean = colour.replace_all(output, "");
     let start = format!("--- before: {path}");
     // Ansible's own lines start at the first column; a line of the diff
     // starts with ' ', '+', '-', '@' or '\\', so a configuration line that
@@ -56,17 +56,16 @@ pub fn file_diff(output: &str, path: &str) -> String {
     };
     let mut out = String::new();
     let mut block: Option<Vec<&str>> = None;
-    let all: Vec<&str> = clean.lines().collect();
+    let all: Vec<&str> = output.split('\n').collect();
     let kinds = line_kinds(&all);
     for (i, &line) in all.iter().enumerate() {
         if let Some(b) = block.as_mut() {
             if kinds[i] == LineKind::Hunk {
-                b.push(line.trim_end_matches('\r'));
+                b.push(line);
                 continue;
             }
             // A new file's diff starts only with Ansible's header pair.
             if !(kinds[i] == LineKind::Header || (ends(line) && !line.starts_with("--- before"))) {
-                let line = line.trim_end_matches('\r');
                 b.push(if b.len() == 1 && line.starts_with("+++ after") {
                     "+++ after"
                 } else {
@@ -83,8 +82,8 @@ pub fn file_diff(output: &str, path: &str) -> String {
             }
             block = None;
         }
-        if kinds[i] == LineKind::Header && line.trim_end() == start {
-            block = Some(vec![line.trim_end()]);
+        if kinds[i] == LineKind::Header && line == start {
+            block = Some(vec![line]);
         }
     }
     if let Some(mut b) = block {
@@ -149,28 +148,87 @@ fn line_kinds(all: &[&str]) -> Vec<LineKind> {
 /// slot-pool core's configuration renders larger than that.
 pub const MAX_DIFF_SIZE: &str = "16777216";
 
+/// What every ansible call admission makes on the core runs under: colour
+/// off (`ANSIBLE_NOCOLOR`, which wins over any forced colour, and
+/// `ANSIBLE_FORCE_COLOR` taken out of the environment), so the output read is
+/// the text Ansible renders, with no escape sequence to take out.
+pub const ANSIBLE_ENV: &str =
+    "env -u ANSIBLE_FORCE_COLOR ANSIBLE_NOCOLOR=1 OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES";
+
+/// The tasks and handlers of the goat-zenoh role the restart's play may
+/// change, by name: the render of the configuration, the router leaf
+/// certificate and key admission places, and the restart they notify. Any
+/// other task the dry run reports changed (a trust root, the compose file, an
+/// image) would be applied by the restart unshown and unbound.
+pub const CHANGES_ALLOWED: &[&str] = &[
+    "Render zenoh config.json5 directly (slot-pool mode)",
+    "Deliver the goatnet's router leaf cert to host",
+    "Deliver the goatnet's router leaf key to host",
+    "Restart zenoh router",
+];
+
 /// The diff of `path` from a slot-pool role core's dry run ([`file_diff`]),
-/// read from the role's render task. Refused, with the reason: a diff Ansible
-/// skipped ("diff skipped"), the render task skipped on the host, a render
-/// that changes a file other than `path`, and a render that reports a change
-/// but prints no diff of `path`.
+/// read from the role's render task. Refused, with the reason: an ESC
+/// anywhere in the output, and any other control byte but tab in a diff it
+/// printed; a
+/// task or handler outside [`CHANGES_ALLOWED`] that reports a change; a diff
+/// Ansible skipped ("diff skipped"), the render task skipped on the host, a
+/// render that changes a file other than `path`, and a render that reports a
+/// change but prints no diff of `path`.
 pub fn render_diff(output: &str, path: &str) -> Result<String, String> {
-    let colour = regex::Regex::new("\x1b\\[[0-9;]*m").expect("regex");
-    let clean = colour.replace_all(output, "");
     // The render task's own output: from its `TASK [` line to the next task.
     let mut render = false;
     let mut seen = false;
     let mut changed = false;
-    let all: Vec<&str> = clean.lines().collect();
+    let mut task = String::new();
+    let all: Vec<&str> = output.split('\n').collect();
+    // Colour is off for every call; an escape anywhere means it is not, and
+    // a coloured header or result line would not be read as one.
+    if let Some(i) = all.iter().position(|l| l.contains('\u{1b}')) {
+        return Err(format!(
+            "the dry run's output holds the control character U+001B (an escape sequence) on its line {} ({}), though ansible runs with colour off; it cannot be read as printed",
+            i + 1,
+            all[i].escape_debug()
+        ));
+    }
     let kinds = line_kinds(&all);
     for (i, &l) in all.iter().enumerate() {
+        let in_diff = kinds[i] != LineKind::Other || (i > 0 && kinds[i - 1] == LineKind::Header);
+        if in_diff {
+            if let Some(c) = l.chars().find(|c| c.is_control() && *c != '\t') {
+                return Err(format!(
+                    "the dry run's diff holds the control character U+{:04X} on its output line {} ({}), which the router reads as part of the text and a reader of the diff does not see",
+                    c as u32,
+                    i + 1,
+                    l.escape_debug()
+                ));
+            }
+        }
         if kinds[i] == LineKind::Hunk {
             continue;
         }
         if l.starts_with("TASK [") || l.starts_with("RUNNING HANDLER [") || l.starts_with("PLAY ") {
             render = l.starts_with("TASK [") && l.contains("Render zenoh config.json5");
             seen |= render;
-        } else if !render {
+            // `TASK [<role> : <name>] ****`: the name.
+            task = l
+                .split_once('[')
+                .and_then(|(_, r)| r.rsplit_once(']'))
+                .map(|(n, _)| n.split_once(" : ").map_or(n, |(_, n)| n).to_string())
+                .unwrap_or_default();
+            if l.starts_with("PLAY ") {
+                task.clear();
+            }
+            continue;
+        }
+        if l.starts_with("changed: [") && !CHANGES_ALLOWED.contains(&task.as_str()) {
+            return Err(format!(
+                "the role's dry run also changes '{task}' ({}), which the restart would apply and this admission neither shows nor places; only {} may change",
+                l.trim_end(),
+                CHANGES_ALLOWED.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if !render {
             continue;
         } else if l.contains("diff skipped") {
             return Err(format!(
@@ -501,7 +559,7 @@ impl RoleCore {
     fn play_cmd_with(&self, repo: &Path, check: bool, vars: Option<&Path>) -> String {
         let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
         format!(
-            "cd {} && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws {} -- ../scripts/ansible-preflight.sh -i {} -e target={} -e site_id={} {}{}{}",
+            "cd {} && {ANSIBLE_ENV} ../scripts/with-aws {} -- ../scripts/ansible-preflight.sh -i {} -e target={} -e site_id={} {}{}{}",
             q(&repo.join("ops/ansible").display().to_string()),
             q(&crate::settings::aws_profile(repo)),
             q(&self.inventory),
@@ -557,8 +615,9 @@ impl RoleCore {
 
     /// The group's machines, by their inventory names, as Ansible lists them
     /// ([`Self::inventory_hosts`]: host ranges expanded, child groups'
-    /// machines counted); when the inventory cannot be read, the group's own
-    /// lines in its inventory file.
+    /// machines counted); none when the inventory cannot be listed. A count of
+    /// machines reads [`Self::inventory_hosts`] itself, and refuses when it
+    /// fails: the inventory file's own lines are never counted instead.
     pub fn hosts(&self, repo: &Path) -> Vec<String> {
         self.hosts_listed(repo).0
     }
@@ -567,16 +626,35 @@ impl RoleCore {
     pub fn hosts_listed(&self, repo: &Path) -> (Vec<String>, Result<(), String>) {
         match self.inventory_hosts(repo) {
             Ok(h) => (h, Ok(())),
-            Err(e) => {
-                let text = std::fs::read_to_string(repo.join("ops/ansible").join(&self.inventory))
-                    .unwrap_or_default();
-                let h = super::site_hosts::groups(&text)
-                    .into_iter()
-                    .filter(|(g, _)| *g == self.group)
-                    .flat_map(|(_, ms)| ms.into_iter().map(|m| m.name))
-                    .collect();
-                (h, Err(e))
-            }
+            Err(e) => (Vec::new(), Err(e)),
+        }
+    }
+
+    /// `ansible-inventory -i <inventory> --playbook-dir . <args>` from
+    /// `ops/ansible`, through the same wrapper and environment as every other
+    /// ansible call admission makes ([`ANSIBLE_ENV`], `with-aws`): its
+    /// output, or why it failed.
+    #[cfg(not(test))]
+    fn inventory(&self, repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+        let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+        let cmd = format!(
+            "cd {} && {ANSIBLE_ENV} ../scripts/with-aws {} -- ansible-inventory -i {} --playbook-dir . {}",
+            q(&repo.join("ops/ansible").display().to_string()),
+            q(&crate::settings::aws_profile(repo)),
+            q(&self.inventory),
+            args.iter().map(|a| q(a)).collect::<Vec<_>>().join(" ")
+        );
+        let what = format!("ansible-inventory {}", args.join(" "));
+        let out = crate::federate::runenv::command("bash")
+            .args(["-c", &cmd])
+            .current_dir(repo)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("{what} could not start: {e}"))?;
+        if out.status.success() {
+            Ok(out.stdout)
+        } else {
+            Err(format!("{what} exited {}", out.status.code().unwrap_or(1)))
         }
     }
 
@@ -593,25 +671,8 @@ impl RoleCore {
         };
         #[cfg(not(test))]
         let list: serde_json::Value = {
-            let out = crate::federate::runenv::command("ansible-inventory")
-                .args([
-                    "-i",
-                    self.inventory.as_str(),
-                    "--playbook-dir",
-                    ".",
-                    "--list",
-                ])
-                .current_dir(repo.join("ops/ansible"))
-                .stderr(std::process::Stdio::null())
-                .output()
-                .map_err(|e| format!("ansible-inventory could not start: {e}"))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "ansible-inventory --list exited {}",
-                    out.status.code().unwrap_or(1)
-                ));
-            }
-            serde_json::from_slice(&out.stdout)
+            let out = self.inventory(repo, &["--list"])?;
+            serde_json::from_slice(&out)
                 .map_err(|_| "ansible-inventory --list printed no JSON".to_string())?
         };
         Ok(listed_hosts(&list, &self.group))
@@ -644,26 +705,8 @@ impl RoleCore {
         }
         #[cfg(not(test))]
         {
-            let out = crate::federate::runenv::command("ansible-inventory")
-                .args([
-                    "-i",
-                    self.inventory.as_str(),
-                    "--playbook-dir",
-                    ".",
-                    "--host",
-                    host,
-                ])
-                .current_dir(repo.join("ops/ansible"))
-                .stderr(std::process::Stdio::null())
-                .output()
-                .map_err(|e| format!("ansible-inventory could not start: {e}"))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "ansible-inventory --host {host} exited {}",
-                    out.status.code().unwrap_or(1)
-                ));
-            }
-            serde_json::from_slice::<serde_json::Value>(&out.stdout)
+            let out = self.inventory(repo, &["--host", host])?;
+            serde_json::from_slice::<serde_json::Value>(&out)
                 .ok()
                 .and_then(|v| v.as_object().cloned())
                 .ok_or_else(|| format!("ansible-inventory --host {host} printed no object"))
@@ -751,7 +794,7 @@ impl RoleCore {
     fn module_cmd(&self, repo: &Path, module: &str, args: &str) -> String {
         let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
         format!(
-            "cd {} && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws {} -- ansible {} -i {} -b -m {} -a {}",
+            "cd {} && {ANSIBLE_ENV} ../scripts/with-aws {} -- ansible {} -i {} -b -m {} -a {}",
             q(&repo.join("ops/ansible").display().to_string()),
             q(&crate::settings::aws_profile(repo)),
             q(&self.group),
@@ -1932,7 +1975,7 @@ mod tests {
 
     #[test]
     fn the_diff_of_one_file_is_taken_from_a_check_run_and_nothing_else() {
-        let out = "PLAY [all] ****\n\nTASK [goat-zenoh : Deliver the goatnet's router leaf cert to host] ****\n--- before: /etc/xaa-zenoh/tls/router-cert.pem\n+++ after: /w/core.pem\n@@ -1 +1 @@\n-old\n+new\n\nchanged: [xaa-core]\n\nTASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\n\x1b[0;31m--- before: /etc/xaa-zenoh/config.json5\x1b[0m\n+++ after: /repo/ops/ansible/roles/goat-zenoh/templates/config.json5.j2\n@@ -10,3 +10,4 @@\n   rules: [\n+    { id: \"sovereign-xab\" },\n   ],\n\n\x1b[0;33mchanged: [xaa-core]\x1b[0m\n\nRUNNING HANDLER [goat-zenoh : Restart zenoh router] ****\n";
+        let out = "PLAY [all] ****\n\nTASK [goat-zenoh : Deliver the goatnet's router leaf cert to host] ****\n--- before: /etc/xaa-zenoh/tls/router-cert.pem\n+++ after: /w/core.pem\n@@ -1 +1 @@\n-old\n+new\n\nchanged: [xaa-core]\n\nTASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\n--- before: /etc/xaa-zenoh/config.json5\n+++ after: /repo/ops/ansible/roles/goat-zenoh/templates/config.json5.j2\n@@ -10,3 +10,4 @@\n   rules: [\n+    { id: \"sovereign-xab\" },\n   ],\n\nchanged: [xaa-core]\n\nRUNNING HANDLER [goat-zenoh : Restart zenoh router] ****\n";
         assert_eq!(
             file_diff(out, "/etc/xaa-zenoh/config.json5"),
             "--- before: /etc/xaa-zenoh/config.json5\n+++ after\n@@ -10,3 +10,4 @@\n   rules: [\n+    { id: \"sovereign-xab\" },\n   ],\n"
@@ -2000,7 +2043,7 @@ mod tests {
         }
         // Under another task, a skipped diff is not the configuration's.
         let elsewhere = format!(
-            "TASK [goat-zenoh : Deliver a binary] ****\ndiff skipped: source file appears to be binary\nchanged: [xaa-core]\n\n{}",
+            "TASK [goat-zenoh : Deliver the goatnet's router leaf cert to host] ****\ndiff skipped: source file appears to be binary\nchanged: [xaa-core]\n\n{}",
             check_run("ok: [xaa-core]\n")
         );
         assert!(render_diff(&elsewhere, CFG).is_ok());
@@ -2071,6 +2114,9 @@ mod tests {
             ),
         ]);
         let c = find(r.path(), "zagros_core").unwrap().unwrap();
+        set_test_inventory_list(Some(
+            serde_json::json!({"core_router": {"hosts": ["zagros-core"]}}),
+        ));
         assert_eq!(
             c.host(r.path()).as_deref(),
             Some("zagros-core"),
@@ -2114,6 +2160,7 @@ mod tests {
             "/etc/zagros-zfab/config.json5"
         );
         set_test_host_vars(None);
+        set_test_inventory_list(None);
     }
 
     /// A removed or added line of the configuration that reads like a diff
@@ -2146,9 +2193,65 @@ mod tests {
         assert_eq!(c.host(r.path()), None, "two machines: no one machine");
         set_test_inventory_list(None);
         let (h, listed) = c.hosts_listed(r.path());
-        assert_eq!(h, ["zagros-core"], "the group's own lines");
+        assert!(h.is_empty(), "never the inventory file's own lines: {h:?}");
         assert!(listed.is_err());
         set_test_host_vars(None);
         assert!(c.mode(r.path()).1.unwrap().contains("could not be read"));
+    }
+
+    /// Output in colour (an ESC anywhere) is refused: admission runs ansible
+    /// with colour off, and a coloured header or result line would not be
+    /// read as one.
+    #[test]
+    fn output_in_colour_is_refused() {
+        let out = "TASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\n\x1b[0;31m--- before: /etc/x/config.json5\x1b[0m\n+++ after: /tmp/a\n@@ -1,1 +1,1 @@\n-a\n+b\n\n\x1b[0;33mchanged: [h]\x1b[0m\n";
+        let e = render_diff(out, "/etc/x/config.json5").unwrap_err();
+        assert!(e.contains("U+001B"), "{e}");
+    }
+
+    /// A control byte in a diff (an ESC inside a configuration string) is
+    /// refused, never taken out: the router reads the render with it.
+    #[test]
+    fn a_control_byte_in_a_diff_is_refused_and_never_taken_out() {
+        let out = "TASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\n--- before: /etc/x/config.json5\n+++ after: /tmp/a/config.json5.j2\n@@ -1,1 +1,1 @@\n-        cert_common_names: [\"op\"],\n+        cert_common_names: [\"x\\\u{1b}[m\", 'fed.xab.xaa.01'], //\"],\n\nchanged: [h]\n";
+        let e = render_diff(out, "/etc/x/config.json5").unwrap_err();
+        assert!(e.contains("U+001B"), "{e}");
+        assert!(
+            file_diff(out, "/etc/x/config.json5").contains('\u{1b}'),
+            "never edited"
+        );
+    }
+
+    /// The restart runs the whole play: its dry run may change the render and
+    /// the router leaf admission places (and the restart handler), nothing
+    /// else.
+    #[test]
+    fn a_dry_run_may_change_the_render_and_the_router_leaf_only() {
+        let render = "TASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\n--- before: /etc/x/config.json5\n+++ after: /tmp/a\n@@ -1,1 +1,1 @@\n-a\n+b\n\nchanged: [h]\n";
+        let leaf = "TASK [goat-zenoh : Deliver the goatnet's router leaf cert to host] ****\nchanged: [h]\nTASK [goat-zenoh : Deliver the goatnet's router leaf key to host] ****\nchanged: [h]\n";
+        let handler = "RUNNING HANDLER [goat-zenoh : Restart zenoh router] ****\nchanged: [h]\n";
+        assert!(render_diff(&format!("{leaf}{render}{handler}"), "/etc/x/config.json5").is_ok());
+        for other in [
+            "TASK [goat-zenoh : Render zenoh docker-compose.yml] ****\nchanged: [h]\n",
+            "TASK [goat-zenoh : Deliver repo-side extra trust roots to host] ****\nchanged: [h] => (item=a.pem)\n",
+            "TASK [goat-zenoh : Deliver the goatnet's CA root cert to host] ****\nchanged: [h]\n",
+        ] {
+            let e = render_diff(&format!("{render}{other}"), "/etc/x/config.json5").unwrap_err();
+            let name = other.split(" : ").nth(1).unwrap().split(']').next().unwrap();
+            assert!(e.contains(name), "{e}");
+        }
+        // The names allowed are the role's own task and handler names.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../ops/ansible/roles/goat-zenoh");
+        let tasks = std::fs::read_to_string(root.join("tasks/main.yml")).unwrap();
+        let handlers = std::fs::read_to_string(root.join("handlers/main.yml")).unwrap();
+        for n in [
+            "Render zenoh config.json5 directly (slot-pool mode)",
+            "Deliver the goatnet's router leaf cert to host",
+            "Deliver the goatnet's router leaf key to host",
+        ] {
+            assert!(tasks.contains(&format!("- name: {n}\n")), "{n}");
+        }
+        assert!(handlers.contains("name: Restart zenoh router\n"));
     }
 }

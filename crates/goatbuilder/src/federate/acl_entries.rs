@@ -118,10 +118,16 @@ impl Node {
     }
 }
 
+/// The deepest nesting of objects and arrays read; a rendered configuration
+/// nests a few levels, and deeper text is refused before it can exhaust the
+/// stack.
+pub const MAX_DEPTH: usize = 64;
+
 struct Parser<'a> {
     s: &'a [u8],
     i: usize,
     line: usize,
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -236,6 +242,13 @@ impl Parser<'_> {
                 Some(c) => out.push(c),
             }
         }
+        // What an escape decodes to is held to the same: an id, CN or name
+        // is the text shown and bound, split on tab and newline nowhere.
+        if let Some(c) = out.iter().find(|c| !(0x20..0x7f).contains(*c)) {
+            return Err(self.err(&format!(
+                "a string whose escape decodes to the byte 0x{c:02X}, outside the printable ASCII a string holds here"
+            )));
+        }
         String::from_utf8(out).map_err(|_| self.err("a string that is not UTF-8"))
     }
 
@@ -262,7 +275,27 @@ impl Parser<'_> {
     fn value(&mut self) -> Result<Node, String> {
         self.skip()?;
         let start = self.line;
-        let kind = match self.peek() {
+        if matches!(self.peek(), Some(b'{' | b'[')) {
+            if self.depth >= MAX_DEPTH {
+                return Err(self.err(&format!(
+                    "objects and arrays nested deeper than {MAX_DEPTH} levels, deeper than any rendered configuration"
+                )));
+            }
+            self.depth += 1;
+        }
+        let nested = matches!(self.peek(), Some(b'{' | b'['));
+        let kind = self.kind();
+        if nested {
+            self.depth -= 1;
+        }
+        Ok(Node {
+            lines: (start, self.line),
+            kind: kind?,
+        })
+    }
+
+    fn kind(&mut self) -> Result<Kind, String> {
+        Ok(match self.peek() {
             None => return Err(self.err("the file ends where a value is expected")),
             Some(b'{') => {
                 self.bump();
@@ -335,27 +368,72 @@ impl Parser<'_> {
             }
             _ => {
                 let w = self.word();
-                Kind::Scalar(match w.as_str() {
-                    "true" => serde_json::Value::Bool(true),
-                    "false" => serde_json::Value::Bool(false),
-                    "null" => serde_json::Value::Null,
-                    _ => match serde_json::from_str::<serde_json::Value>(w.trim_start_matches('+'))
-                    {
-                        Ok(v @ serde_json::Value::Number(_)) => v,
-                        _ => {
-                            // Hex, Infinity, NaN: kept as their text.
-                            if w.is_empty() {
-                                return Err(self.err("a value is expected"));
-                            }
-                            serde_json::Value::String(format!("<{w}>"))
-                        }
-                    },
-                })
+                Kind::Scalar(self.bare(&w)?)
             }
+        })
+    }
+
+    /// A value written without quotes, as JSON5 reads it: true, false, null,
+    /// a number (decimal or hex, with a sign), Infinity or NaN. Infinity and
+    /// NaN have no JSON number: they are kept as their word after a NUL,
+    /// which no string holds ([`Parser::string`]), so they never equal a
+    /// quoted string. Any other word is refused, as the router refuses it.
+    fn bare(&self, w: &str) -> Result<serde_json::Value, String> {
+        if w.is_empty() {
+            return Err(self.err("a value is expected"));
+        }
+        let (neg, body) = match w.as_bytes()[0] {
+            b'-' => (true, &w[1..]),
+            b'+' => (false, &w[1..]),
+            _ => (false, w),
         };
-        Ok(Node {
-            lines: (start, self.line),
-            kind,
+        let signed = w.starts_with(['-', '+']);
+        Ok(match body {
+            "true" | "false" | "null" if signed => {
+                return Err(self.err(&format!("a bare word '{w}', which is not a JSON5 value")))
+            }
+            "true" => serde_json::Value::Bool(true),
+            "false" => serde_json::Value::Bool(false),
+            "null" => serde_json::Value::Null,
+            "Infinity" | "NaN" => {
+                serde_json::Value::String(format!("\0{}{body}", if neg { "-" } else { "" }))
+            }
+            _ if body.starts_with("0x") || body.starts_with("0X") => {
+                let v = i128::from_str_radix(&body[2..], 16).map_err(|_| {
+                    self.err(&format!("a bare word '{w}', which is not a JSON5 number"))
+                })?;
+                let v = if neg { -v } else { v };
+                serde_json::Number::from_i128(v)
+                    .map(serde_json::Value::Number)
+                    .ok_or_else(|| {
+                        self.err(&format!("the number '{w}', outside the range read here"))
+                    })?
+            }
+            _ if !body.is_empty()
+                && body
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || b".eE+-".contains(&c))
+                && body.as_bytes()[0] != b'+'
+                && body.as_bytes()[0] != b'-' =>
+            {
+                let text = if neg {
+                    format!("-{body}")
+                } else {
+                    body.to_string()
+                };
+                match serde_json::from_str::<serde_json::Value>(&text) {
+                    Ok(v @ serde_json::Value::Number(_)) => v,
+                    _ => text
+                        .parse::<f64>()
+                        .ok()
+                        .and_then(serde_json::Number::from_f64)
+                        .map(serde_json::Value::Number)
+                        .ok_or_else(|| {
+                            self.err(&format!("a bare word '{w}', which is not a JSON5 number"))
+                        })?,
+                }
+            }
+            _ => return Err(self.err(&format!("a bare word '{w}', which is not a JSON5 value"))),
         })
     }
 }
@@ -399,6 +477,7 @@ pub fn parse(text: &str) -> Result<Node, String> {
         s: text.as_bytes(),
         i: 0,
         line: 1,
+        depth: 0,
     };
     let v = p.value()?;
     p.skip()?;
@@ -435,6 +514,8 @@ pub struct Entry {
     /// A subject that names no certificate CN: Zenoh matches it against
     /// every certificate, this partner's and every sovereign's.
     pub wildcard: bool,
+    /// The sovereigns whose CN a subject names, whatever else it names.
+    pub named: BTreeSet<String>,
     /// A policy's subjects and rules.
     pub subjects: Vec<String>,
     pub rules: Vec<String>,
@@ -480,27 +561,32 @@ fn join(a: Owner, b: Owner, what: &str) -> Owner {
 pub fn entries(text: &str, cns: &BTreeMap<String, String>) -> Result<Vec<Entry>, String> {
     let root = parse(text)?;
     let mut out: Vec<Entry> = Vec::new();
-    let mut push =
-        |key: String, n: &Node, owner: Owner, id: &str, extra: (bool, Vec<String>, Vec<String>)| {
-            let n_same = out
-                .iter()
-                .filter(|e| e.key == key || e.key.starts_with(&format!("{key} #")))
-                .count();
-            let key = if n_same == 0 {
-                key
-            } else {
-                format!("{key} #{}", n_same + 1)
-            };
-            out.push(Entry {
-                key,
-                canon: n.to_json().to_string(),
-                owner,
-                id: id.to_string(),
-                wildcard: extra.0,
-                subjects: extra.1,
-                rules: extra.2,
-            });
+    let mut push = |key: String,
+                    n: &Node,
+                    owner: Owner,
+                    id: &str,
+                    extra: (bool, Vec<String>, Vec<String>),
+                    named: BTreeSet<String>| {
+        let n_same = out
+            .iter()
+            .filter(|e| e.key == key || e.key.starts_with(&format!("{key} #")))
+            .count();
+        let key = if n_same == 0 {
+            key
+        } else {
+            format!("{key} #{}", n_same + 1)
         };
+        out.push(Entry {
+            key,
+            canon: n.to_json().to_string(),
+            owner,
+            id: id.to_string(),
+            wildcard: extra.0,
+            named,
+            subjects: extra.1,
+            rules: extra.2,
+        });
+    };
     let ac = root.get("access_control");
     let id_of = |n: &Node, what: &str| -> Result<String, String> {
         n.get("id")
@@ -514,17 +600,31 @@ pub fn entries(text: &str, cns: &BTreeMap<String, String>) -> Result<Vec<Entry>,
             })
     };
     let mut subject_owner: BTreeMap<String, Owner> = BTreeMap::new();
+    // Zenoh refuses two rules or two subjects with one id.
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    let mut once = |what: &str, id: &str, line: usize| -> Result<(), String> {
+        if ids.insert(format!("{what} {id}")) {
+            Ok(())
+        } else {
+            Err(format!(
+                "a duplicate {what} id '{id}' (line {line}), which the router refuses"
+            ))
+        }
+    };
     if let Some(Kind::Array(a)) = ac.and_then(|a| a.get("subjects")).map(|n| &n.kind) {
         for n in a {
             let id = id_of(n, "subject")?;
+            once("subject", &id, n.lines.0)?;
             let mut o = id_owner(&id, true);
             let names = n
                 .get("cert_common_names")
                 .map(Node::strings)
                 .unwrap_or_default();
+            let mut named = BTreeSet::new();
             for cn in &names {
                 if let Some(s) = cns.get(cn) {
                     o = join(o, Owner::Sovereign(s.clone()), &format!("subject {id}"));
+                    named.insert(s.clone());
                 }
             }
             subject_owner.insert(id.clone(), o.clone());
@@ -534,18 +634,21 @@ pub fn entries(text: &str, cns: &BTreeMap<String, String>) -> Result<Vec<Entry>,
                 o,
                 &id,
                 (names.is_empty(), Vec::new(), Vec::new()),
+                named,
             );
         }
     }
     if let Some(Kind::Array(a)) = ac.and_then(|a| a.get("rules")).map(|n| &n.kind) {
         for n in a {
             let id = id_of(n, "rule")?;
+            once("rule", &id, n.lines.0)?;
             push(
                 format!("rule {id}"),
                 n,
                 id_owner(&id, false),
                 &id,
                 (false, Vec::new(), Vec::new()),
+                BTreeSet::new(),
             );
         }
     }
@@ -553,8 +656,10 @@ pub fn entries(text: &str, cns: &BTreeMap<String, String>) -> Result<Vec<Entry>,
         for n in a {
             let subjects = n.get("subjects").map(Node::strings).unwrap_or_default();
             let rules = n.get("rules").map(Node::strings).unwrap_or_default();
-            // Known by what it links, not by its place in the list.
-            let what = format!("policy {} -> {}", subjects.join(","), rules.join(","));
+            // Known by what it links, not by its place in the list: each list
+            // as JSON, so no id can make two lists read alike.
+            let json = |l: &Vec<String>| serde_json::to_string(l).unwrap_or_default();
+            let what = format!("policy {} -> {}", json(&subjects), json(&rules));
             let mut o = Owner::Nobody;
             for s in &subjects {
                 let so = subject_owner
@@ -566,7 +671,7 @@ pub fn entries(text: &str, cns: &BTreeMap<String, String>) -> Result<Vec<Entry>,
             for r in &rules {
                 o = join(o, id_owner(r, false), &what);
             }
-            push(what, n, o, "", (false, subjects, rules));
+            push(what, n, o, "", (false, subjects, rules), BTreeSet::new());
         }
     }
     for k in ["enabled", "default_permission"] {
@@ -577,6 +682,7 @@ pub fn entries(text: &str, cns: &BTreeMap<String, String>) -> Result<Vec<Entry>,
                 Owner::Nobody,
                 "",
                 (false, Vec::new(), Vec::new()),
+                BTreeSet::new(),
             );
         }
     }
@@ -598,6 +704,7 @@ pub fn entries(text: &str, cns: &BTreeMap<String, String>) -> Result<Vec<Entry>,
                 o,
                 name,
                 (false, Vec::new(), Vec::new()),
+                BTreeSet::new(),
             );
         }
     }
@@ -630,24 +737,29 @@ pub fn entries(text: &str, cns: &BTreeMap<String, String>) -> Result<Vec<Entry>,
         owner: Owner::Nobody,
         id: String::new(),
         wildcard: false,
+        named: BTreeSet::new(),
         subjects: Vec::new(),
         rules: Vec::new(),
     });
     Ok(out)
 }
 
-/// The keys of the entries of `es` this partner (`mine`) can reach: its own;
-/// every subject that names no certificate CN (it matches the partner's);
-/// every policy that links one of those subjects, or is the partner's; every
-/// rule such a policy names; and the access-control settings.
-fn reach(es: &[Entry], mine: &Owner) -> BTreeSet<String> {
+/// The keys of the entries of `es` this partner (`them`) can reach: its own;
+/// every subject that names one of its CNs, whatever else it names; every
+/// subject that names no certificate CN (it matches the partner's); every
+/// policy that links one of those subjects, or is the partner's; every rule
+/// such a policy names; and the access-control settings.
+fn reach(es: &[Entry], them: &str) -> BTreeSet<String> {
+    let mine = &Owner::Sovereign(them.to_string());
     let mut keys: BTreeSet<String> = BTreeSet::new();
     let mut subjects: BTreeSet<&str> = BTreeSet::new();
     for e in es {
         if e.owner == *mine || e.key.starts_with("setting ") {
             keys.insert(e.key.clone());
         }
-        if e.key.starts_with("subject ") && (e.owner == *mine || e.wildcard) {
+        if e.key.starts_with("subject ")
+            && (e.owner == *mine || e.wildcard || e.named.contains(them))
+        {
             keys.insert(e.key.clone());
             subjects.insert(&e.id);
         }
@@ -791,6 +903,8 @@ pub struct Changes {
     pub other: Vec<String>,
     /// The diff's hunks, each whole, as shown.
     pub hunks: Vec<String>,
+    /// The rendered configuration: the live one with the diff applied.
+    pub after: String,
 }
 
 impl Changes {
@@ -826,8 +940,23 @@ pub fn changes(
     keys.sort();
     keys.dedup();
     let mine = Owner::Sovereign(them.to_string());
-    let mut reached = reach(&b, &mine);
-    reached.extend(reach(&a, &mine));
+    let mut reached = reach(&b, them);
+    reached.extend(reach(&a, them));
+    // A subject that names no certificate CN matches every certificate: one
+    // the render adds (or turns into one) changes what every sovereign can
+    // reach, which no admission of one partner carries. One already live
+    // stays bound and shown.
+    for e in a
+        .iter()
+        .filter(|e| e.key.starts_with("subject ") && e.wildcard)
+    {
+        if !bm.get(e.key.as_str()).is_some_and(|x| x.wildcard) {
+            return Err(format!(
+                "the dry run adds {}, a subject with no certificate CN, which matches every certificate and so changes what every sovereign can reach; no admission of one partner carries that",
+                e.key
+            ));
+        }
+    }
     let mut out = Changes::default();
     let mut others: Vec<String> = Vec::new();
     for k in keys {
@@ -882,41 +1011,31 @@ pub fn changes(
         return Err("the dry run's diff changes lines of the configuration but no parsed value (a comment or the layout only); such a diff cannot be told from one that hides a change".into());
     }
     out.hunks = hunks.into_iter().map(|h| h.text).collect();
+    out.after = after;
     Ok(out)
 }
 
-/// The live configuration `text` read after the restart: the entries this
-/// partner can reach must be the ones `bound` ([`Changes::bound`]) says the
-/// core holds. `Err` names the entries that differ, or why the text could
-/// not be read.
-pub fn held(
-    text: &str,
-    them: &str,
-    cns: &BTreeMap<String, String>,
-    bound: &str,
-) -> Result<(), String> {
+/// The live configuration `text` read after the restart against `approved`,
+/// the rendered side of the dry run after placing ([`Changes::after`]): every
+/// entry, the partner's, every other and the rest of the document, must be
+/// the one approved. `Err` names the entries that differ, or why the text
+/// could not be read.
+pub fn held(text: &str, approved: &str, cns: &BTreeMap<String, String>) -> Result<(), String> {
     check_text(text, "the live configuration")?;
-    let es =
-        entries(text, cns).map_err(|e| format!("the live configuration does not parse: {e}"))?;
-    let r = reach(&es, &Owner::Sovereign(them.to_string()));
-    let now: BTreeMap<&str, &str> = es
-        .iter()
-        .filter(|e| r.contains(&e.key))
-        .map(|e| (e.key.as_str(), e.canon.as_str()))
-        .collect();
-    let want: BTreeMap<&str, &str> = bound
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.splitn(3, '\t');
-            let (k, st, c) = (f.next()?, f.next()?, f.next()?);
-            (st != "removed").then_some((k, c))
-        })
-        .collect();
+    let read = |t: &str, what: &str| -> Result<BTreeMap<String, String>, String> {
+        Ok(entries(t, cns)
+            .map_err(|e| format!("{what} does not parse: {e}"))?
+            .into_iter()
+            .map(|e| (e.key, e.canon))
+            .collect())
+    };
+    let now = read(text, "the live configuration")?;
+    let want = read(approved, "the approved render")?;
     let mut differ: Vec<&str> = now
         .keys()
         .chain(want.keys())
-        .copied()
-        .filter(|k| now.get(k) != want.get(k))
+        .map(String::as_str)
+        .filter(|k| now.get(*k) != want.get(*k))
         .collect();
     differ.sort();
     differ.dedup();
@@ -1009,7 +1128,7 @@ mod tests {
             Owner::Sovereign("xab".into())
         );
         assert_eq!(
-            get("policy sovereign-xab -> sovereign-xab-r").owner,
+            get(r#"policy ["sovereign-xab"] -> ["sovereign-xab-r"]"#).owner,
             Owner::Sovereign("xab".into())
         );
         assert_eq!(
@@ -1232,29 +1351,43 @@ mod tests {
             "    policies: [\n      { rules: [\"operator-w\"], subjects: [\"operator\"] },\n",
         );
         let rule = r#" { id: "all", messages: ["put"], flows: ["ingress"], permission: "allow", key_exprs: ["**"] },"#;
-        let subject = r#" { id: "any", link_protocols: ["tls"] },"#;
-        let policy = r#" { rules: ["all"], subjects: ["any"] },"#;
         let op_rule = r#"      /* another */ { id: 'operator-w', key_exprs: ["ops/**"], },"#;
         let op_subject = r#"      { id: "operator", cert_common_names: ["op"] },"#;
         let op_policy = r#"      { rules: ["operator-w"], subjects: ["operator"] },"#;
         let xab_policy = r#"      { rules: ["sovereign-xab-r"], subjects: ["sovereign-xab"] },"#;
-        for policy_on in [op_policy, xab_policy] {
+        for (subject, policy_on) in [
+            // A subject with no CN, added: it reaches every sovereign, refused.
+            (r#" { id: "any", link_protocols: ["tls"] },"#, op_policy),
+            (r#" { id: "any", link_protocols: ["tls"] },"#, xab_policy),
+            // A subject with another CN: read and shown, wherever its lines are.
+            (r#" { id: "any", cert_common_names: ["op2"] },"#, op_policy),
+            (r#" { id: "any", cert_common_names: ["op2"] },"#, xab_policy),
+        ] {
+            let policy = r#" { rules: ["all"], subjects: ["any"] },"#;
             let after = base
                 .replacen(op_rule, &format!("{op_rule}{rule}"), 1)
                 .replacen(op_subject, &format!("{op_subject}{subject}"), 1)
                 .replacen(policy_on, &format!("{policy_on}{policy}"), 1);
-            let c = changes(&base, &diff(&base, &after), "xab", &cns()).unwrap();
+            let r = changes(&base, &diff(&base, &after), "xab", &cns());
+            if subject.contains("link_protocols") {
+                let e = r.unwrap_err();
+                assert!(
+                    e.contains("subject any") && e.contains("no certificate CN"),
+                    "{e}"
+                );
+                continue;
+            }
+            let c = r.unwrap();
+            let other = c.other_text();
             for k in ["rule all\tadded\t", "subject any\tadded\t"] {
-                assert!(c.bound.contains(k), "{k}: {}", c.bound);
+                assert!(other.contains(k), "{k}: {other}");
             }
             assert!(
-                c.bound.lines().any(|l| l.starts_with("policy ")
+                other.lines().any(|l| l.starts_with("policy ")
                     && l.contains("any")
                     && l.contains("\tadded\t")),
-                "{}",
-                c.bound
+                "{other}"
             );
-            assert!(c.partner_changed >= 3, "{}", c.bound);
         }
     }
 
@@ -1368,5 +1501,141 @@ mod tests {
     #[test]
     fn a_raw_newline_inside_a_string_is_refused() {
         assert!(parse("{a: \"x\ny\"}").is_err());
+    }
+
+    /// A policy is keyed by its subject and rule lists as JSON, so lists that
+    /// read alike joined by commas are two policies.
+    #[test]
+    fn policy_keys_are_their_lists_as_json() {
+        let t = r#"{ access_control: { policies: [
+          { subjects: ["a,b"], rules: ["x"] },
+          { subjects: ["a", "b"], rules: ["x"] },
+        ] } }"#;
+        let keys: Vec<String> = entries(t, &BTreeMap::new())
+            .unwrap()
+            .into_iter()
+            .map(|e| e.key)
+            .filter(|k| k.starts_with("policy "))
+            .collect();
+        assert_eq!(keys.len(), 2, "{keys:?}");
+        assert!(keys.iter().all(|k| !k.contains(" #")), "{keys:?}");
+        assert_ne!(keys[0], keys[1]);
+    }
+
+    /// Zenoh refuses two rules or two subjects with one id.
+    #[test]
+    fn a_duplicate_rule_or_subject_id_is_refused() {
+        for t in [
+            r#"{ access_control: { rules: [ { id: "a" }, { id: "a" } ] } }"#,
+            r#"{ access_control: { subjects: [ { id: "s", cert_common_names: ["x"] }, { id: "s", cert_common_names: ["y"] } ] } }"#,
+        ] {
+            let e = entries(t, &BTreeMap::new()).unwrap_err();
+            assert!(e.contains("duplicate"), "{e}");
+        }
+    }
+
+    /// A string decodes to printable ASCII only: an escape that decodes to a
+    /// control character or anything outside ASCII is refused, so an id, CN
+    /// or name is the text shown and bound.
+    #[test]
+    fn a_string_that_decodes_outside_printable_ascii_is_refused() {
+        for t in [
+            r#"{a: "x\nb"}"#,
+            r#"{a: "x\u0001"}"#,
+            r#"{a: 'x\x7f'}"#,
+            r#"{a: "\u202e"}"#,
+            r#"{"a\tb": 1}"#,
+        ] {
+            assert!(parse(t).is_err(), "{t}");
+        }
+        assert_eq!(
+            parse(r#"{a: "fed\u002exab"}"#).unwrap().to_json()["a"],
+            "fed.xab"
+        );
+    }
+
+    /// A bare word is its JSON5 value: a hex number is the number, and
+    /// Infinity, NaN and other words never equal a quoted string.
+    #[test]
+    fn a_bare_word_is_never_a_string() {
+        let v = parse(r#"{a: 0x10, b: Infinity, c: "<Infinity>", d: "Infinity", e: +1}"#)
+            .unwrap()
+            .to_json();
+        assert_eq!(v["a"], serde_json::json!(16));
+        assert_eq!(v["e"], serde_json::json!(1));
+        assert_ne!(v["b"], v["c"]);
+        assert_ne!(v["b"], v["d"]);
+    }
+
+    /// A subject that names this partner's CN reaches the partner whatever
+    /// else it names: its policies and their rules are bound.
+    #[test]
+    fn a_subject_naming_the_partners_cn_beside_another_is_reached() {
+        let base = CONFIG
+            .replace(
+                r#"cert_common_names: ["op"]"#,
+                r#"cert_common_names: ["op", "fed.xab.xaa.01", "fed.xac.xaa.01"]"#,
+            )
+            .replace(
+                "    policies: [\n",
+                "    policies: [\n      { rules: [\"operator-w\"], subjects: [\"operator\"] },\n",
+            );
+        let after = base.replace(r#"key_exprs: ["ops/**"]"#, r#"key_exprs: ["**"]"#);
+        let c = changes(&base, &diff(&base, &after), "xab", &cns()).unwrap();
+        assert!(
+            c.bound.contains("rule operator-w\tchanged\t"),
+            "{}",
+            c.bound
+        );
+        assert!(c.bound.contains("subject operator\tsame\t"), "{}", c.bound);
+    }
+
+    /// Nesting deeper than any rendered configuration is refused, never a
+    /// stack overflow.
+    #[test]
+    fn nesting_deeper_than_the_limit_is_refused() {
+        let deep = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        let e = parse(&deep(200)).unwrap_err();
+        assert!(e.contains("deep"), "{e}");
+        assert!(parse(&deep(1_000_000)).unwrap_err().contains("deep"));
+        assert!(parse(&deep(20)).is_ok());
+    }
+
+    /// A subject that names no certificate CN matches every certificate, so
+    /// one an admission adds changes every sovereign's reach: refused. One
+    /// already live stays bound and shown.
+    #[test]
+    fn a_subject_without_a_cn_added_by_the_render_is_refused() {
+        for any in [
+            r#"{ id: "any", link_protocols: ["tls"] },"#,
+            r#"{ id: "any", cert_common_names: [] },"#,
+        ] {
+            let after = CONFIG.replace(
+                "    subjects: [\n",
+                &format!("    subjects: [\n      {any}\n"),
+            );
+            let e = changes(CONFIG, &diff(CONFIG, &after), "xab", &cns()).unwrap_err();
+            assert!(
+                e.contains("subject any") && e.contains("no certificate CN"),
+                "{e}"
+            );
+        }
+        // Already live: bound and shown, with what its policies link.
+        let live = CONFIG.replace(
+            "    subjects: [\n",
+            "    subjects: [\n      { id: \"any\", link_protocols: [\"tls\"] },\n",
+        );
+        let after = live.replace(
+            "    policies: [\n",
+            "    policies: [\n      { rules: [\"operator-w\"], subjects: [\"any\"] },\n",
+        );
+        let c = changes(&live, &diff(&live, &after), "xab", &cns()).unwrap();
+        for k in [
+            "subject any\tsame\t",
+            "rule operator-w\tsame\t",
+            "policy [\"any\"] -> [\"operator-w\"]\tadded\t",
+        ] {
+            assert!(c.bound.contains(k), "{k}: {}", c.bound);
+        }
     }
 }

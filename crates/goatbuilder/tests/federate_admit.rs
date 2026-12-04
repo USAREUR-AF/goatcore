@@ -1106,9 +1106,13 @@ fn an_admission_whose_restart_failed_is_restarted_by_the_next_run() {
 /// between the run with extra variables and the one after placing), foreign
 /// (xac's write rule widened), hide-cr / hide-ls / hide-ps (the operator
 /// subject gains a CN behind a `//` comment that a carriage return, U+2028 or
-/// U+2029 ends for the router); `<root>/drift` widens xab's write rule in the
-/// run after placing, `<root>/deploy-drift` in what the deploy writes. Lines
-/// are split at newlines only, as the configuration's own lines are.
+/// U+2029 ends for the router), esc (the operator subject's CN list holds an
+/// ESC byte inside a string), trustroot / compose (the play also changes the
+/// extra trust roots or the compose file); `<root>/drift` widens xab's write
+/// rule in the run after placing, `<root>/deploy-drift` in what the deploy
+/// writes, `<root>/deploy-other` changes the operator subject's CN in what the
+/// deploy writes. Lines are split at newlines only, as the configuration's own
+/// lines are. Each run logs its colour settings.
 const FAKE_ROLE: &str = r##"#!/usr/bin/env python3
 import difflib, json, os, re, sys
 ROOT, LOG, LIVE, PF = "{root}", "{log}", "{live}", "{pf}"
@@ -1175,6 +1179,10 @@ def render(ps, side):
     for k, sep in seps.items():
         if side != "live" and k in md:
             ops = '[\n          "' + op + '", // n' + sep + '"evil",\n        ]'
+    if side != "live" and "esc" in md:
+        ops = '["x\\\x1b[m", \'fed.xab.xaa.01\'], //"]'
+    if side == "deployed" and os.path.exists(ROOT + "/deploy-other"):
+        ops = '["slot-deployed"]'
     stores = rules = subjects = policies = ""
     for p in ps:
         s, rel, rp = p["sovereign"], p.get("release_key_exprs") or [], p.get("republisher_cn", "")
@@ -1212,6 +1220,7 @@ if a and a[0] == "render":
     sys.stdout.write(render(peers(a[1]), a[2]))
     sys.exit(0)
 log("play " + (a[-1] if a else ""))
+log("colour %s %s" % (os.environ.get("ANSIBLE_NOCOLOR", "unset"), os.environ.get("ANSIBLE_FORCE_COLOR", "unset")))
 vars_ = None
 for i, x in enumerate(a):
     if x == "-e" and i + 1 < len(a) and a[i + 1].startswith("@"):
@@ -1224,9 +1233,14 @@ if "zenoh-deploy.yml" in a and "--check" in a:
     before = open(LIVE).read()
     d = list(difflib.unified_diff(before.split("\n"), after.split("\n"), lineterm="", n=3))[2:]
     tmp = "+++ after: /tmp/ansible-local-%d/config.json5.j2" % os.getpid()
-    out = ["PLAY [core_router] ****", "", "TASK [goat-zenoh : Deliver the router leaf] ****",
+    out = ["PLAY [core_router] ****", "", "TASK [goat-zenoh : Deliver the goatnet's router leaf cert to host] ****",
            "--- before: /etc/xaa-zenoh/tls/router-cert.pem", "+++ after: /w/core.pem", "@@ -1 +1 @@", "-a", "+b", "",
-           "changed: [xaa-core]", "", "TASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****"]
+           "changed: [xaa-core]", ""]
+    if "trustroot" in md:
+        out += ["TASK [goat-zenoh : Deliver repo-side extra trust roots to host] ****", "changed: [xaa-core] => (item=extra-ca.pem)", ""]
+    if "compose" in md:
+        out += ["TASK [goat-zenoh : Render zenoh docker-compose.yml] ****", "changed: [xaa-core]", ""]
+    out += ["TASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****"]
     if "unrendered" in md:
         out += ["skipping: [xaa-core]"]
     elif "skip" in md:
@@ -1332,6 +1346,11 @@ fn slot_pool_core(w: &World) -> (std::path::PathBuf, std::path::PathBuf) {
     };
     federate_world::exe(&w.repo.join("ops/scripts/ansible-preflight.sh"), &fill(FAKE_ROLE));
     federate_world::exe(&bin.join("ansible-inventory"), &fill(FAKE_INVENTORY));
+    // The wrapper every ansible call goes through, logging what it runs.
+    federate_world::exe(
+        &w.repo.join("ops/scripts/with-aws"),
+        &fill("#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift; echo \"with-aws -> $*\" >> '{log}'; exec \"$@\"\n"),
+    );
     seed_live(w, None);
     (bin, r.join("drift"))
 }
@@ -1409,14 +1428,14 @@ fn a_slot_pool_role_core_shows_the_roles_dry_run_as_the_rules_and_needs_no_org_f
         "rule sovereign-xab-w (added)",
         "rule sovereign-xab-w-interest (added)",
         "subject sovereign-xab (added): {\"id\":\"sovereign-xab\",\"cert_common_names\":[\"fed.xab.xaa.01\"]}",
-        "policy sovereign-xab -> sovereign-xab-w,sovereign-xab-w-interest (added)",
+        r#"policy ["sovereign-xab"] -> ["sovereign-xab-w","sovereign-xab-w-interest"] (added)"#,
         "storage sovereign_from_xab (added)",
     ] {
         assert!(review.contains(k), "{k}: {review}");
     }
     assert!(review.contains("changes 5 of xab's entries"), "{review}");
     assert!(review.contains("+        cert_common_names: [\"fed.xab.xaa.01\"],"), "the diff is shown: {review}");
-    assert!(review.contains(": 0 entry(ies), applied by this restart, not part of this admission"), "{review}");
+    assert!(review.contains(": 0 entry(ies), applied by this restart, not this partner's"), "{review}");
     let kept: Vec<_> = walk(&w.work.join("admission")).into_iter().filter(|p| p.ends_with("role-dry-run-approved.diff")).collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
     let diff = std::fs::read_to_string(&kept[0]).unwrap();
@@ -1517,11 +1536,11 @@ fn a_slot_pool_dry_run_that_shows_no_rules_is_refused_before_anything_is_placed(
     }
 }
 
-/// Only this partner's entries are bound. Another change (the operator
-/// subject's CN here, as a portal's slot assignment would be) is shown and
-/// counted, labelled as applied by the restart, and not bound; but the one
-/// shown must be the one applied, both when the approval is given by flag
-/// and after placing.
+/// Another change than the partner's (the operator subject's CN here, as a
+/// portal's slot assignment would be) is shown and counted, labelled as
+/// applied by the restart, and its digest is part of the approval digest:
+/// another set of other changes needs another approval, both when the
+/// approval is given by flag and after placing.
 #[test]
 fn a_slot_pool_approval_binds_this_partners_entries_and_checks_the_other_changes() {
     let w = world();
@@ -1534,30 +1553,32 @@ fn a_slot_pool_approval_binds_this_partners_entries_and_checks_the_other_changes
     set("churn");
     let (out, text) = review(&w, &bin, &plan);
     assert!(out.status.success(), "{}", says(&out));
-    assert!(text.contains(": 1 entry(ies), applied by this restart, not part of this admission"), "{text}");
+    assert!(text.contains(": 1 entry(ies), applied by this restart, not this partner's"), "{text}");
     assert!(text.contains("    subject operator (changed)"), "the other change is shown: {text}");
     assert!(text.contains("+        cert_common_names: [\"slot-assigned\"],"), "and its diff: {text}");
-    assert_eq!(digest_of(&w), base, "another change is not bound");
+    let churn = digest_of(&w);
+    assert_ne!(churn, base, "the other changes are in the approval digest");
     // What the summary showed changed before the approval: refused.
     set("churn2");
-    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &base]);
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &churn]);
     assert!(!out.status.success(), "{}", says(&out));
-    assert!(says(&out).contains("GB-194") && says(&out).contains("not the ones the summary showed"), "{}", says(&out));
+    assert!(says(&out).contains("GB-194") && says(&out).contains("is not the digest of what would be admitted now"), "{}", says(&out));
     assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
     // It changes between the dry run approved and the one after placing:
     // refused, and taken back.
     set("churn-moves");
     let (out, _) = review(&w, &bin, &plan);
     assert!(out.status.success(), "{}", says(&out));
-    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &base]);
+    let moves = digest_of(&w);
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &moves]);
     assert!(!out.status.success(), "{}", says(&out));
-    assert!(says(&out).contains("GB-195") && says(&out).contains("not the ones the summary showed"), "{}", says(&out));
+    assert!(says(&out).contains("GB-195") && says(&out).contains("otherwise than the dry run that was approved"), "{}", says(&out));
     assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists());
     // The same change shown and applied: admitted.
     set("churn");
     let (out, _) = review(&w, &bin, &plan);
     assert!(out.status.success(), "{}", says(&out));
-    let (out, v) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &base]);
+    let (out, v) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &churn]);
     assert!(out.status.success(), "{}", says(&out));
     assert!(rows(&v, "dry-run").iter().any(|d| d.contains("exactly as approved")), "{}", says(&out));
     assert!(w.log().contains("play zenoh-deploy.yml"), "{}", w.log());
@@ -1679,23 +1700,6 @@ fn a_slot_pool_core_refuses_an_acl_seed_or_out_and_more_than_one_machine() {
     assert!(!w.log().contains("role dry run"), "no dry run on two machines: {}", w.log());
 }
 
-/// When the inventory cannot be read, the group's own files decide, and the
-/// run says so.
-#[test]
-fn when_the_inventory_cannot_be_read_the_run_says_so() {
-    let w = world();
-    let (bin, _) = slot_pool_core(&w);
-    std::fs::write(w.root.path().join("inventory-fails"), "").unwrap();
-    let plan = ready(&w, true);
-    let (out, text) = review(&w, &bin, &plan);
-    assert!(out.status.success(), "{}", says(&out));
-    assert!(
-        text.contains("Note: the core machine's variables could not be read (ansible-inventory --list exited 1); the group's own files and the role's defaults decide."),
-        "{text}"
-    );
-    assert!(text.contains("per-uuid-slot-pool mode"), "{text}");
-}
-
 /// A `//` comment ends at a carriage return, U+2028 or U+2029 for the
 /// router's JSON5 reader, so a CN behind one is loaded. A configuration that
 /// holds such a character, on either side of the dry run, is refused before
@@ -1769,7 +1773,7 @@ fn after_the_restart_the_core_must_hold_the_partners_entries_as_approved() {
             assert!(w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists(), "nothing is said to be put back");
         } else {
             assert!(out.status.success(), "{}", says(&out));
-            assert!(rows(&v, "live").iter().any(|d| d.contains("holds xab's entries as approved")), "{}", says(&out));
+            assert!(rows(&v, "live").iter().any(|d| d.contains("holds the render approved and read after placing, every entry")), "{}", says(&out));
         }
     }
 }
@@ -1795,11 +1799,67 @@ fn the_core_groups_machines_are_counted_as_ansible_inventory_lists_them() {
     }
 }
 
-/// The other changes are recorded in review.md next to the approval digest;
-/// an approval by flag needs the other changes review.md recorded with that
-/// digest, whatever a later run without the flag showed.
+/// Every ansible call admission makes runs with colour off, so no escape
+/// sequence is ever taken out of a diff; a control byte in a diff (an ESC
+/// inside a configuration string, which the router reads as part of the
+/// string) is refused, never edited away.
 #[test]
-fn an_approval_from_review_md_needs_the_other_changes_it_recorded() {
+fn an_escape_byte_in_the_render_is_refused_and_ansible_runs_without_colour() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    std::fs::write(w.root.path().join("mode"), "esc").unwrap();
+    let plan = ready(&w, true);
+    w.clear_log();
+    let one = Path::new("1");
+    let (out, _) = role_run_env(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--review-in-pr"], &[("ANSIBLE_FORCE_COLOR", one)]);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(says(&out).contains("GB-195") && says(&out).contains("U+001B"), "{}", says(&out));
+    assert!(w.log().contains("colour 1 unset"), "colour off, forced colour unset: {}", w.log());
+    assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists(), "nothing placed");
+}
+
+/// The restart runs the whole play. Its dry run may change the render and
+/// the router leaf admission places, nothing else: a trust root or the
+/// compose file it would also change is refused, naming the task.
+#[test]
+fn a_dry_run_that_changes_more_than_the_render_and_the_leaf_is_refused() {
+    for (mode, task) in [
+        ("trustroot", "Deliver repo-side extra trust roots to host"),
+        ("compose", "Render zenoh docker-compose.yml"),
+    ] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        std::fs::write(w.root.path().join("mode"), mode).unwrap();
+        let plan = ready(&w, true);
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(!out.status.success(), "{mode}: {}", says(&out));
+        assert!(says(&out).contains("GB-195") && says(&out).contains(task), "{mode}: {}", says(&out));
+        assert!(!w.repo.join("ops/ansible/group_vars/core_router/peerings.yml").exists(), "{mode}: nothing placed");
+    }
+}
+
+/// The read-back after the restart compares the whole configuration with the
+/// render approved: an entry outside the partner's reach that differs is
+/// reported too.
+#[test]
+fn after_the_restart_the_whole_configuration_must_be_the_approved_render() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    let plan = ready(&w, true);
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    let digest = digest_of(&w);
+    std::fs::write(w.root.path().join("deploy-other"), "").unwrap();
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(says(&out).contains("GB-196") && says(&out).contains("subject operator"), "{}", says(&out));
+}
+
+/// The other changes are part of the approval digest: another set of other
+/// changes gives another digest, and an approval of the earlier one is
+/// refused.
+#[test]
+fn another_set_of_other_changes_needs_another_approval() {
     let w = world();
     let (bin, _) = slot_pool_core(&w);
     let plan = ready(&w, true);
@@ -1807,13 +1867,32 @@ fn an_approval_from_review_md_needs_the_other_changes_it_recorded() {
     set("churn");
     let (out, text) = review(&w, &bin, &plan);
     assert!(out.status.success(), "{}", says(&out));
-    let digest = digest_of(&w);
-    let rec = text.lines().find(|l| l.trim_start().starts_with("Other changes:")).unwrap_or_default();
-    assert!(rec.contains("sha256:"), "recorded next to the digest: {text}");
+    assert!(text.contains("Other changes:     sha256:"), "{text}");
+    let first = digest_of(&w);
     set("churn2");
-    let _ = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan]);
-    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    assert_ne!(digest_of(&w), first, "a --review-in-pr run with other changes gives another digest");
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &first]);
     assert!(!out.status.success(), "{}", says(&out));
-    assert!(says(&out).contains("GB-194") && says(&out).contains("review.md"), "{}", says(&out));
-    assert!(!w.log().contains("play zenoh-deploy.yml"), "{}", w.log());
+    assert!(says(&out).contains("GB-194"), "{}", says(&out));
+    assert!(!w.log().contains("play zenoh-deploy.yml\n"), "{}", w.log());
+}
+
+/// The core group's machines are listed by ansible-inventory through the same
+/// wrapper as every other ansible call; when it cannot list them, admission
+/// stops, saying so, and never counts the inventory file's lines instead.
+#[test]
+fn when_ansible_inventory_cannot_list_the_core_group_admission_stops() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    let plan = ready(&w, true);
+    w.clear_log();
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    assert!(w.log().contains("with-aws -> ansible-inventory -i inventory/core-router.ini --playbook-dir . --list"), "{}", w.log());
+    std::fs::write(w.root.path().join("inventory-fails"), "").unwrap();
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(says(&out).contains("GB-236") && says(&out).contains("ansible-inventory --list"), "{}", says(&out));
 }

@@ -969,9 +969,17 @@ pub fn core_files(repo: &Path, t: &mut Target) -> Result<()> {
     // resolves, for any rule of the partner still in it (by its rule ids, and
     // by the CN its entry declares, when one does).
     if core.slot_pool(repo) {
-        let declared =
-            std::fs::read_to_string(super::admit_role::peerings_file(repo, &core.group)).unwrap_or_default();
-        super::admit_role::check_peerings(&declared, &t.partner).map_err(refuse)?;
+        let file = super::admit_role::peerings_file(repo, &core.group);
+        let declared = std::fs::read_to_string(&file).unwrap_or_default();
+        // Any entry's value the role renders raw stops the back-out (the
+        // role's run would render it); the refusal names the file, the
+        // entry and the field to correct.
+        super::admit_role::check_peerings(&declared, &t.partner).map_err(|e| {
+            refuse(format!(
+                "in {}: {e}; correct that field of that entry there, since the role renders it as written",
+                file.display()
+            ))
+        })?;
         let cfg = core.resolved(repo, "goat_zenoh_config_path").map_err(refuse)?;
         let cn = super::admit_role::declared_cn(repo, &core.group, &t.partner);
         for (k, v) in [("goat_zenoh_config_path", Some(&cfg)), ("the partner's CN", cn.as_ref())] {
@@ -3509,9 +3517,11 @@ mod tests {
         .map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string())))
         .collect();
         super::super::admit_role::set_test_host_vars(Some(Ok(vars)));
+        super::super::admit_role::set_test_inventory_list(Some(serde_json::json!({"core_router": {"hosts": ["xaa-core"]}})));
         let (ran, _c, _k, r, _d) =
             role_back_out_with(Some(b"THE-LEAF-BEFORE"), Some(before), false, &mode);
         super::super::admit_role::set_test_host_vars(None);
+        super::super::admit_role::set_test_inventory_list(None);
         let drop: Vec<&String> = ran.iter().filter(|c| c.contains("zenoh-drop-partner-store.yml")).collect();
         assert_eq!(drop.len(), 1, "{ran:?} {:?}", r.checks);
         for want in [
@@ -3539,6 +3549,27 @@ mod tests {
             Ok((ran, _, _, r, _)) => format!("{ran:?} {:?}", r.checks),
         };
         assert!(msg.contains("'Xac'") && msg.contains("GB-221"), "{msg}");
+    }
+
+    /// A bad key expression in another partner's entry still stops the
+    /// back-out (the role renders it raw), and the refusal names the file,
+    /// the entry and the field to correct.
+    #[test]
+    fn a_bad_key_expression_in_another_entry_is_named_by_entry_and_field() {
+        let mode = [("mode.yml", "zenoh_identity_model: per-uuid-slot-pool\n")];
+        let before = "zenoh_sovereign_peerings:\n- sovereign: hello-ally\n  cn: fed.hello-ally.zagros.01\n- sovereign: xac\n  cn: fed.xac.zagros.01\n  release_key_exprs: ['a b']\n";
+        let r = std::panic::catch_unwind(|| role_back_out_with(Some(b"THE-LEAF-BEFORE"), Some(before), false, &mode));
+        let msg = match r {
+            Err(p) => p.downcast_ref::<String>().cloned().unwrap_or_default(),
+            Ok((ran, _, _, r, _)) => format!("{ran:?} {:?}", r.checks),
+        };
+        assert!(
+            msg.contains("GB-221")
+                && msg.contains("sovereign xac")
+                && msg.contains("release_key_exprs")
+                && msg.contains("group_vars/core_router/peerings.yml"),
+            "{msg}"
+        );
     }
 
     #[test]
