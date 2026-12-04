@@ -821,6 +821,16 @@ LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
   ON CONFLICT (xact, kind, ref) DO UPDATE SET md = jsonb_build_object('used', (t.md -> 'used') || (excluded.md -> 'used'));
 $$;
 
+-- What this transaction noted as used for the identity's credential type,
+-- or NULL. Any login may read it: it is this transaction's own note, and it
+-- only ever marks more codes used.
+CREATE OR REPLACE FUNCTION goat_owner_txn_used(p_identity uuid, p_type text) RETURNS jsonb
+LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+  SELECT md -> 'used' FROM public.goat_owner_txn
+   WHERE xact = pg_current_xact_id() AND kind = 'used' AND ref = p_identity || ':' || p_type AND goat_owner_txn_mine(xmin)
+   LIMIT 1;
+$$;
+
 CREATE OR REPLACE FUNCTION goat_owner_reship_short_note(p_identity uuid, p_type text, p_reason text, p_sender text) RETURNS void
 LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
   INSERT INTO public.goat_owner_reship_short (identity_id, cred_type, reason, sender)
@@ -961,7 +971,6 @@ DECLARE
 BEGIN
   FOREACH f IN ARRAY ARRAY['goat_owner_txn_note(text,text,jsonb)', 'goat_owner_txn_mark_reissue(uuid)',
                            'goat_owner_txn_get(text,text)', 'goat_owner_txn_aside(uuid)', 'goat_owner_txn_forget_aside(uuid)',
-                           'goat_owner_txn_add_used(uuid,text,jsonb)',
                            'goat_owner_reship_short_note(uuid,text,text,text)', 'goat_owner_reassert_queue(uuid,text,bigint,boolean)',
                            'goat_owner_due(uuid)', 'goat_owner_due_end(uuid,text)', 'goat_owner_tries_hour(uuid)',
                            'goat_owner_reassert_list()', 'goat_owner_reassert_counts()'] LOOP
@@ -969,6 +978,11 @@ BEGIN
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC', f);
   END LOOP;
 END $$;
+-- Called by the credential triggers on every save, Kratos's own included: a
+-- note of used codes, in and for the caller's own transaction only.
+ALTER FUNCTION goat_owner_txn_add_used(uuid,text,jsonb) OWNER TO goat_owner_receiver;
+ALTER FUNCTION goat_owner_txn_used(uuid,text) OWNER TO goat_owner_receiver;
+GRANT EXECUTE ON FUNCTION goat_owner_txn_add_used(uuid,text,jsonb), goat_owner_txn_used(uuid,text) TO PUBLIC;
 
 DO $$
 BEGIN
@@ -988,17 +1002,18 @@ BEGIN
   DECLARE
     md jsonb;
   BEGIN
+    -- A lookup code used here stays used: whichever row of the type the
+    -- transaction inserts next carries the mark (goat_owner_receive_creds),
+    -- in a received transaction and in a save made here alike.
+    IF jsonb_typeof(to_jsonb(OLD) -> 'config' -> 'recovery_codes') = 'array'
+       AND EXISTS (SELECT 1 FROM jsonb_array_elements(to_jsonb(OLD) -> 'config' -> 'recovery_codes') e
+                    WHERE public.goat_code_used(e)) THEN
+      PERFORM public.goat_owner_txn_add_used(OLD.identity_id, OLD.identity_credential_type_id::text,
+        (SELECT jsonb_agg(e) FROM jsonb_array_elements(to_jsonb(OLD) -> 'config' -> 'recovery_codes') e
+          WHERE public.goat_code_used(e)));
+    END IF;
     IF goat_sending_node() IS NOT NULL THEN
       PERFORM public.goat_owner_txn_note('held', OLD.identity_id || ':' || OLD.identity_credential_type_id);
-      -- A lookup code used here stays used: whichever row of the type the
-      -- transaction inserts next carries the mark (goat_owner_receive_creds).
-      IF jsonb_typeof(to_jsonb(OLD) -> 'config' -> 'recovery_codes') = 'array'
-         AND EXISTS (SELECT 1 FROM jsonb_array_elements(to_jsonb(OLD) -> 'config' -> 'recovery_codes') e
-                      WHERE public.goat_code_used(e)) THEN
-        PERFORM public.goat_owner_txn_add_used(OLD.identity_id, OLD.identity_credential_type_id::text,
-          (SELECT jsonb_agg(e) FROM jsonb_array_elements(to_jsonb(OLD) -> 'config' -> 'recovery_codes') e
-            WHERE public.goat_code_used(e)));
-      END IF;
       IF goat_local_node() IS NOT NULL THEN
         SELECT metadata_admin::jsonb INTO md FROM public.identities WHERE id = OLD.identity_id;
         IF FOUND AND NOT goat_row_from_owner(goat_sending_node(), md, md)
@@ -1021,15 +1036,26 @@ BEGIN
     md jsonb;
     u  jsonb;
   BEGIN
-    IF goat_sending_node() IS NULL THEN
-      RETURN NEW;
+    -- Codes used in a row of the type this transaction deleted, or in one
+    -- this site still holds (written here after the sender's last sight of
+    -- it), stay used in the row inserted.
+    IF jsonb_typeof(to_jsonb(NEW) -> 'config' -> 'recovery_codes') = 'array' THEN
+      u := public.goat_owner_txn_used(NEW.identity_id, NEW.identity_credential_type_id::text);
+      IF u IS NOT NULL THEN
+        NEW := jsonb_populate_record(NEW, jsonb_build_object('config',
+                 public.goat_config_with_used(to_jsonb(NEW) -> 'config', u)));
+      END IF;
+      SELECT jsonb_agg(e) INTO u FROM public.identity_credentials c,
+             jsonb_array_elements(CASE WHEN jsonb_typeof(c.config::jsonb -> 'recovery_codes') = 'array'
+                                       THEN c.config::jsonb -> 'recovery_codes' ELSE '[]'::jsonb END) e
+       WHERE c.identity_id = NEW.identity_id AND c.identity_credential_type_id = NEW.identity_credential_type_id
+         AND public.goat_code_used(e);
+      IF u IS NOT NULL THEN
+        NEW := jsonb_populate_record(NEW, jsonb_build_object('config',
+                 public.goat_config_with_used(to_jsonb(NEW) -> 'config', u)));
+      END IF;
     END IF;
-    u := public.goat_owner_txn_get('used', NEW.identity_id || ':' || NEW.identity_credential_type_id);
-    IF u IS NOT NULL AND jsonb_typeof(to_jsonb(NEW) -> 'config' -> 'recovery_codes') = 'array' THEN
-      NEW := jsonb_populate_record(NEW, jsonb_build_object('config',
-               public.goat_config_with_used(to_jsonb(NEW) -> 'config', u -> 'used')));
-    END IF;
-    IF goat_local_node() IS NULL THEN
+    IF goat_sending_node() IS NULL OR goat_local_node() IS NULL THEN
       RETURN NEW;
     END IF;
     SELECT metadata_admin::jsonb INTO md FROM public.identities WHERE id = NEW.identity_id;

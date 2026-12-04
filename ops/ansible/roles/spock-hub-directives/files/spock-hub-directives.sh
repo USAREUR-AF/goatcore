@@ -170,17 +170,27 @@ if [[ "${HUB_DIRECTIVES_OWNER_REASSERT:-false}" == true && -n "${HUB_DIRECTIVES_
 fi
 
 if [[ -n "${HUB_DIRECTIVES_TEXTFILE:-}" ]]; then
+  # A count this run cannot read fails the run and leaves the last file, whose
+  # goat_hub_directives_last_run_seconds then ages: a file with a line without
+  # a value would be refused whole by node_exporter, every series with it.
+  n_refused=$(sql netbird "SELECT count(*) FROM goat_hub_directive_applied WHERE verdict = 'refused_origin';") || n_refused=
+  n_failed=$(sql netbird "SELECT count(*) FROM goat_hub_directive_applied WHERE verdict = 'failed';") || n_failed=
+  n_pending=$(sql netbird "SELECT count(*) FROM goat_hub_directives_pending;") || n_pending=
+  if [[ -z "$n_refused" || -z "$n_failed" || -z "$n_pending" ]]; then
+    echo "spock-hub-directives: could not read the directive counts; metrics file left as it was" >&2
+    exit 1
+  fi
   tmp=$(mktemp)
   {
     echo "# HELP goat_hub_directives_refused_total Directives this site refused because the hub did not commit them (ADR 1205)."
     echo "# TYPE goat_hub_directives_refused_total gauge"
-    echo "goat_hub_directives_refused_total{site=\"$HUB_DIRECTIVES_SITE\"} $(sql netbird "SELECT count(*) FROM goat_hub_directive_applied WHERE verdict = 'refused_origin';")"
+    echo "goat_hub_directives_refused_total{site=\"$HUB_DIRECTIVES_SITE\"} $n_refused"
     echo "# HELP goat_hub_directives_failed_total Directives that failed at this site."
     echo "# TYPE goat_hub_directives_failed_total gauge"
-    echo "goat_hub_directives_failed_total{site=\"$HUB_DIRECTIVES_SITE\"} $(sql netbird "SELECT count(*) FROM goat_hub_directive_applied WHERE verdict = 'failed';")"
+    echo "goat_hub_directives_failed_total{site=\"$HUB_DIRECTIVES_SITE\"} $n_failed"
     echo "# HELP goat_hub_directives_pending Directives this site has not yet decided on."
     echo "# TYPE goat_hub_directives_pending gauge"
-    echo "goat_hub_directives_pending{site=\"$HUB_DIRECTIVES_SITE\"} $(sql netbird "SELECT count(*) FROM goat_hub_directives_pending;")"
+    echo "goat_hub_directives_pending{site=\"$HUB_DIRECTIVES_SITE\"} $n_pending"
     # The re-assert's counts, whether or not the flag is on: identities this
     # site has queued wait for it.
     # A counts query that fails is written as goat_owner_reassert_counts_ok 0,
