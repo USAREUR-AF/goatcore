@@ -26,8 +26,10 @@ Checks, all of them, reporting every failure rather than the first:
     for us: our ca_fingerprint, and on an agreement v2 our ca_fingerprint_next
     (ADR 1242 decision 4: our-ca.pem follows our own set). With --our-ca-mode
     exact (the role installs the file) it holds those and nothing else; without it (a
-    file placed by hand) it may also hold others, as an operator bundle naming our
-    CA as an intermediate does. It never holds a CA of the partner's set, and the
+    file placed by hand) it may also hold the issuers in our set's own chain (a root
+    above our CA named as an intermediate), each verified as signing a member of our
+    set or another such issuer, and no other certificate: any other CA in it could
+    issue leaves taken as ours. It never holds a CA of the partner's set, and the
     agreement never names one CA in both parties' sets;
   - each leaf chains to one CA of OUR set as the agreement names it, for TLS
     client and server use, with default trust locations disabled, and is valid
@@ -292,6 +294,7 @@ def main():
             our_pem = stdin_ca if stdin_ca is not None else read_once(a.our_ca)[0]
             where = "goat_zenoh_edge_our_ca_path, read from the edge" if a.our_ca == "-" else a.our_ca
             certs = PEM_CERT.findall(our_pem)
+            others = []  # (fingerprint, PEM) of certificates outside our set
             if (a.our_ca_mode == "exact") and len(certs) != len(ours_set):
                 refused.append(f"our CA ({where}) holds {len(certs)} certificates; it must hold exactly "
                                f"{len(ours_set)}, one per CA the agreement names for us ({', '.join(ours_set)}). "
@@ -309,6 +312,34 @@ def main():
                 elif (a.our_ca_mode == "exact"):
                     refused.append(f"our CA ({where}) holds {fp}, which the agreement does not name for us "
                                    f"({', '.join(ours_set)}), or holds one of ours twice.")
+                elif fp not in ours_set:
+                    others.append((fp, c))
+            # Placed by hand, the file may also hold the issuers in our set's own chain
+            # (a root above our CA named as an intermediate), each verified as signing a
+            # member of our set or another such issuer, and nothing else: any other CA
+            # in it could issue leaves taken as ours.
+            signed = [anchors[fp] for fp in anchors]
+            pending = list(others)
+            grew = True
+            while pending and grew:
+                grew = False
+                for fp, c in list(pending):
+                    issuer = os.path.join(tmp, f"issuer-{fp[7:23]}.pem")
+                    with open(issuer, "wb") as f:
+                        f.write(c + b"\n")
+                    bc = extension(text_of(issuer), "Basic Constraints") or ""
+                    if bc.startswith("CA:TRUE") and any(
+                            openssl("verify", "-no-CAfile", "-no-CApath", "-partial_chain", "-trusted", issuer,
+                                    s_)[0] == 0 for s_ in signed):
+                        signed.append(issuer)
+                        pending.remove((fp, c))
+                        grew = True
+            for fp, c in pending:
+                rc, subj, _ = openssl("x509", "-noout", "-subject", "-nameopt", "RFC2253", data=c + b"\n")
+                name = subj.decode(errors="replace").strip().partition("=")[2].strip() if rc == 0 else "?"
+                refused.append(f"our CA ({where}) holds {fp} ({name}), which is not an issuer in our CA set's chain: "
+                               "a file placed by hand holds our CAs and only the CAs that sign them, because any "
+                               "other CA in it could issue leaves taken as ours. Remove it.")
             for fp in ours_set:
                 if fp not in our_ders:
                     refused.append(f"our CA ({where}) holds no certificate with the fingerprint the agreement names "

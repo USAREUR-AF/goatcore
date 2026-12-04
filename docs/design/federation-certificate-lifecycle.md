@@ -221,8 +221,11 @@ acceptance from both sides. `allocate`'s own render of those paths did not run t
      `ca_fingerprint` and, on an agreement v2, our `ca_fingerprint_next` (ADR 1242
      decision 4, our CA file follows our own set). When the role installs it
      (`--our-ca-mode exact`) it holds exactly those, one each, in any order; a
-     file placed by hand may also hold others (an operator bundle naming our CA
-     as an intermediate). It never holds a CA of the partner's set, and an
+     file placed by hand may also hold the issuers in our set's own chain (an
+     operator bundle naming our CA as an intermediate under its root), each
+     verified as signing a member of our set or another such issuer, and nothing
+     else: any other CA in it could issue leaves taken as ours, so it is refused,
+     named by fingerprint and subject. It never holds a CA of the partner's set, and an
      agreement naming one CA in both parties' sets is refused;
    - each leaf verifies against one CA of our set, each tried as the only anchor,
      for `sslserver` and `sslclient`, with default trust locations disabled and
