@@ -2,7 +2,7 @@ package registry_test
 
 // The resolution queue (value_collisions, design island-mode-multi-writer.md
 // §3.1 class 4) lists the values two sites can each take once while cut off
-// (registry schema version 16): an alias with more than one live slot, and a
+// (registry schema version 14): an alias with more than one live slot, and a
 // custodian whose machines exceed the grant's quota.
 
 import (
