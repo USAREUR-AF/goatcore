@@ -493,6 +493,18 @@ pub fn verdict(text: &str) {
     }
 }
 
+/// The open step does not run: the plan holds it, and `why` says why.
+pub fn skipped(why: &str) {
+    verdict(why);
+}
+
+/// Step `id`, named `name`, ends the run on purpose (the operator step): `why`
+/// says what the person does next.
+pub fn stopped(id: &str, name: &str, why: &str) {
+    phase(id, name, "");
+    verdict(why);
+}
+
 /// The commands that follow belong to no phase.
 pub fn no_phase() {
     if let Some(r) = lock_run().as_mut() {
@@ -1647,6 +1659,86 @@ mod tests {
         assert_eq!(finishes[2]["step"], "observability-leg-stack", "{f}");
         assert_eq!(finishes[2]["result"], "not-waited", "{f}");
         assert_eq!(failed_step().as_deref(), Some("12"));
+    }
+
+    /// A step the plan holds that does not run prints its heading and
+    /// `skipped: <why>`, and the run's record keeps the reason as its verdict.
+    #[test]
+    fn a_skipped_step_says_so_and_why() {
+        let (_g, _sink) = capture();
+        crate::progress::set_level_in_test(Some(Level::Normal));
+        let t = tempfile::tempdir().unwrap();
+        let dir = begin(t.path(), "deploy", vec![], None);
+        phase("verify:core", "every host of core names the declared ref", "");
+        skipped("--skip-verify was given");
+        end();
+        let f = frame();
+        assert!(f.contains("Phase verify:core \u{b7} every host of core names the declared ref"), "{f}");
+        assert!(f.contains("  skipped: --skip-verify was given"), "{f}");
+        let rec = std::fs::read_to_string(dir.join("run.json")).unwrap();
+        assert!(rec.contains("--skip-verify was given"), "{rec}");
+    }
+
+    /// Under --progress json a skipped step ends with a step-finish whose result
+    /// is `skipped`, with its reason in `why` and no exit.
+    #[test]
+    fn progress_json_a_skipped_step_finishes_skipped_with_why() {
+        let (_g, _sink) = capture();
+        crate::progress::set_level_in_test(Some(Level::Normal));
+        crate::progress::set_json_in_test(Some(true));
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "deploy", vec![], None);
+        phase("verify:core", "every host of core names the declared ref", "");
+        skipped("--skip-verify was given");
+        end();
+        crate::progress::set_json_in_test(None);
+        let f = frame();
+        let events: Vec<serde_json::Value> = f.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"))).collect();
+        let start = events.iter().find(|e| e["event"] == "step-start").unwrap_or_else(|| panic!("{f}"));
+        assert_eq!(start["step"], "verify:core", "{f}");
+        let finishes: Vec<&serde_json::Value> = events.iter().filter(|e| e["event"] == "step-finish").collect();
+        assert_eq!(finishes.len(), 1, "{f}");
+        assert_eq!(finishes[0]["result"], "skipped", "{f}");
+        assert_eq!(finishes[0]["why"], serde_json::json!(["--skip-verify was given"]), "{f}");
+        assert!(finishes[0].get("exit").is_none_or(|e| e.is_null()), "{f}");
+    }
+
+    /// A step that ends the run on purpose (the operator step) prints its heading
+    /// and `stopped: <why>`.
+    #[test]
+    fn a_stopped_step_says_so_and_why() {
+        let (_g, _sink) = capture();
+        crate::progress::set_level_in_test(Some(Level::Normal));
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "standup", vec![], None);
+        stopped("11", "the operator step", "run the step above, then resume with --from 12");
+        end();
+        let f = frame();
+        assert!(f.contains("Phase 11 \u{b7} the operator step"), "{f}");
+        assert!(f.contains("  stopped: run the step above, then resume with --from 12"), "{f}");
+    }
+
+    /// Under --progress json a stopped step ends with a step-finish whose result
+    /// is `stopped`, with its reason in `why`; a stop on purpose is not a failure.
+    #[test]
+    fn progress_json_a_stopped_step_finishes_stopped_and_is_not_a_failure() {
+        let (_g, _sink) = capture();
+        crate::progress::set_level_in_test(Some(Level::Normal));
+        crate::progress::set_json_in_test(Some(true));
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "standup", vec![], None);
+        stopped("11", "the operator step", "run the step above, then resume with --from 12");
+        end();
+        crate::progress::set_json_in_test(None);
+        let f = frame();
+        let events: Vec<serde_json::Value> = f.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"))).collect();
+        let start = events.iter().find(|e| e["event"] == "step-start").unwrap_or_else(|| panic!("{f}"));
+        assert_eq!((start["step"].as_str(), start["name"].as_str()), (Some("11"), Some("the operator step")), "{f}");
+        let finishes: Vec<&serde_json::Value> = events.iter().filter(|e| e["event"] == "step-finish").collect();
+        assert_eq!(finishes.len(), 1, "{f}");
+        assert_eq!(finishes[0]["result"], "stopped", "{f}");
+        assert_eq!(finishes[0]["why"], serde_json::json!(["run the step above, then resume with --from 12"]), "{f}");
+        assert_eq!(failed_step(), None, "a stop on purpose is not a failure");
     }
 
     fn frame_peek() -> String {
