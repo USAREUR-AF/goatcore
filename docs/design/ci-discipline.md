@@ -133,7 +133,7 @@ The slowest jobs can run on a self-hosted runner pool instead of GitHub-hosted r
 
 | Part | Where |
 |---|---|
-| Opt in | A job sets `runs-on` to the one canonical expression in `ops/ci/check-self-hosted-jobs.py`. Today: `rust`, `go`, `python-and-ansible` and `python-tests` in `ci.yml` |
+| Opt in | A job sets `runs-on` to the one canonical expression in `ops/ci/check-self-hosted-jobs.py`. Today: `python-tests` in `ci.yml`, the one job measured faster on the pool than on a GitHub-hosted runner. `rust`, `go` and `python-and-ansible` measured slower on the pool and stay GitHub-hosted |
 | Which machine | The pool, labels `self-hosted` and the value of the repository variable `GOAT_CI_POOL`, for push, merge group, manual and scheduled runs and for pull requests whose branch is in this repository. A pull request from a fork always runs on `ubuntu-24.04`, and fork pull requests also wait for a maintainer's approval (repository setting: approval for all outside contributors) |
 | Kill switch | Delete the repository variable `GOAT_CI_POOL` (or set it empty): every opted-in job goes back to `ubuntu-24.04` on its next run. No workflow edit |
 | Runner group | An organization runner group that admits this repository only |
@@ -148,7 +148,7 @@ The slowest jobs can run on a self-hosted runner pool instead of GitHub-hosted r
 | S3 | The job and its workflow reference no secret but `secrets.GITHUB_TOKEN`. | A pool machine runs code from any branch a maintainer pushed; it is given nothing it could leak. |
 | S4 | Neither the workflow nor the job grants a write permission. | The job's token stays read-only on the pool. |
 
-To move another job: give it the canonical `runs-on`, keep S2 to S4, and check the job needs nothing a fresh Ubuntu 24.04 machine with Docker, build tools and rustup lacks. A pool job that uses `actions/setup-python` first makes `/opt/hostedtoolcache` its tool cache (`AGENT_TOOLSDIRECTORY`): the Python builds setup-python installs find their `libpython` by that path, and installed anywhere else, a subprocess started without `LD_LIBRARY_PATH` loads the system's `libpython` and loses the job's packages, or does not start. Built: the step "tool cache at the path setup-python's builds are made for" in `python-and-ansible` and `python-tests`.
+To move another job: give it the canonical `runs-on`, keep S2 to S4, and check the job needs nothing a fresh Ubuntu 24.04 machine with Docker, build tools and rustup lacks. A pool job that uses `actions/setup-python` first makes `/opt/hostedtoolcache` its tool cache (`AGENT_TOOLSDIRECTORY`): the Python builds setup-python installs find their `libpython` by that path, and installed anywhere else, a subprocess started without `LD_LIBRARY_PATH` loads the system's `libpython` and loses the job's packages, or does not start. Built: the step "tool cache at the path setup-python's builds are made for" in `python-tests`.
 
 ## Where they run
 

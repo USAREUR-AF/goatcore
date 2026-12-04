@@ -95,8 +95,7 @@ jobs:
   rust:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    # ephemeral pool for trusted events, else GitHub-hosted: ops/ci/check-self-hosted-jobs.py
-    runs-on: ${{ vars.GOAT_CI_POOL != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(format('["self-hosted","{0}"]', vars.GOAT_CI_POOL)) || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -126,8 +125,7 @@ jobs:
     needs: changes
     # Runs when the pull request touches Go: a module or a path its code reads.
     if: needs.changes.outputs.go == 'true'
-    # ephemeral pool for trusted events, else GitHub-hosted: ops/ci/check-self-hosted-jobs.py
-    runs-on: ${{ vars.GOAT_CI_POOL != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(format('["self-hosted","{0}"]', vars.GOAT_CI_POOL)) || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: read
@@ -170,8 +168,7 @@ jobs:
   python-and-ansible:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    # ephemeral pool for trusted events, else GitHub-hosted: ops/ci/check-self-hosted-jobs.py
-    runs-on: ${{ vars.GOAT_CI_POOL != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(format('["self-hosted","{0}"]', vars.GOAT_CI_POOL)) || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: read
@@ -179,16 +176,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/apt-failover
-      - name: tool cache at the path setup-python's builds are made for
-        # The Python builds setup-python installs find libpython by the path they
-        # were built for, /opt/hostedtoolcache. Installed elsewhere (a self-hosted
-        # runner's own tool cache), a subprocess a test starts without
-        # LD_LIBRARY_PATH loads the system's libpython and loses the job's
-        # packages, or starts not at all. On a GitHub-hosted runner this is
-        # already the tool cache, and the step changes nothing.
-        run: |
-          [ -w /opt/hostedtoolcache ] || sudo install -d -o "$(id -u)" -g "$(id -g)" /opt/hostedtoolcache
-          echo "AGENT_TOOLSDIRECTORY=/opt/hostedtoolcache" >> "$GITHUB_ENV"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
