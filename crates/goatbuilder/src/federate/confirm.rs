@@ -3303,6 +3303,44 @@ xac=x"}"#[..]] {
         );
     }
 
+    const JUNK_BLOCK: &str = "-----BEGIN CERTIFICATE-----\n!!!not base64!!!\n-----END CERTIFICATE-----\n";
+
+    /// Their CA file holds exactly the set their package names: a certificate
+    /// beyond it, or a certificate block that is not a certificate, is
+    /// refused, and nothing is confirmed.
+    #[test]
+    fn their_ca_file_holding_more_than_the_set_is_refused() {
+        for extra in [pems_of(&[b"fake-ca-der", b"extra-ca-der"]), format!("{}{JUNK_BLOCK}", pems_of(&[b"fake-ca-der"]))] {
+            let w = world();
+            std::fs::write(&w.paths.their_ca, &extra).unwrap();
+            let mut st = State::new("xab");
+            let step = exchange(&w.paths, &mut with_fps(&w, &[&w.their_fp]), &mut st, "r1", &|| true);
+            assert_eq!(code(&step), "GB-191", "{extra}: {:?}", step.rows);
+            assert!(st.confirmations.is_empty(), "{extra}: confirmed");
+        }
+    }
+
+    /// After the directory step places their CA once their key is bound, the
+    /// file must hold exactly the set too.
+    #[test]
+    fn a_ca_placed_after_the_key_is_bound_must_hold_exactly_the_set() {
+        let w = world();
+        let unconfirmed = w.paths.their_ca.with_file_name("theirs-ca.pem.unconfirmed");
+        std::fs::rename(&w.paths.their_ca, &unconfirmed).unwrap();
+        let to = w.paths.their_ca.clone();
+        let place = move || std::fs::write(&to, pems_of(&[b"fake-ca-der", b"extra-ca-der"])).is_ok();
+        let mut st = State::new("xab");
+        let mut s = surface(
+            Values {
+                partner_key: Some(w.their_key.clone()),
+                partner_ca_fingerprint: vec![w.their_fp.clone()],
+                ..Default::default()
+            },
+            &[],
+        );
+        assert_eq!(code(&exchange(&w.paths, &mut s, &mut st, "r1", &place)), "GB-191");
+    }
+
     #[test]
     fn a_ca_certificate_that_is_not_theirs_fails() {
         let w = world();
