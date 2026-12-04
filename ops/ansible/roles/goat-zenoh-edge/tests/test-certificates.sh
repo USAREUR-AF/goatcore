@@ -16,9 +16,11 @@
 #   - keys on the edge (goat_zenoh_edge_keys_on_edge, a two-driver peering): the
 #     certificates install beside the edge's own keys and no key is copied, and a
 #     re-run with the same files changes nothing; a key on the driver, a
-#     certificate for another key, a missing, linked or readable key, a key no
-#     .edge-made marker names, an unmarked directory, and an installed leaf or
-#     partner CA that differs from the one checked are each refused, writing nothing;
+#     certificate for another key, a missing, symlinked, hard-linked, encrypted
+#     or readable key, a key another user owns, a key no .edge-made marker names,
+#     an unmarked directory or another peering's (named before any key check),
+#     and an installed leaf, partner CA or our CA that differs from the one
+#     checked are each refused, writing nothing;
 #   - a failed restart or a half-done install leaves .restart-pending, and the
 #     next run restarts the edge once;
 # then tests/main.yml (the whole role) for where the check and the install sit in

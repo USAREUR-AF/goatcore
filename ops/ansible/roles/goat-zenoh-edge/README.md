@@ -49,12 +49,14 @@ With `goat_zenoh_edge_keys_on_edge: true` as well (a peering declared
 `drivers: two`), the edge made its own two keys in phase 2 (`tasks/edge-keys.yml`)
 and phase 8 signed their requests, so the driver's `<fed_work>/pki/` holds the two
 certificates and no key. The role reads no key on the driver and copies none. A
-key file beside the certificates there is refused. On the edge, each key must be
-a regular file of mode 0600 that is the key of the certificate phase 8 signed and
-that its `.edge-made-<leaf>` marker names, in a directory carrying this peering's
-`.peering` marker. Each certificate is installed once: an installed leaf or
-partner CA whose bytes differ from the one checked is refused, and the same files
-again change nothing. Every refusal comes before the first write.
+key file beside the certificates there is refused. The directory must carry this
+peering's `.peering` marker, checked before any key. On the edge, each key must be
+a regular file of mode 0600 owned by `goat_zenoh_edge_cert_owner`, with no second
+hard link, readable by openssl without a passphrase, the key of the certificate
+phase 8 signed, and named by its `.edge-made-<leaf>` marker. Each certificate is
+installed once: an installed leaf, partner CA or our CA (when the role installs
+it) whose bytes differ from the one checked is refused (GB-267), and the same
+files again change nothing. Every refusal comes before the first write.
 
 Before the role writes anything on the edge, `tasks/certificates-check.yml`
 runs `files/check-peering-certs.py` on the controller, and the role stops on any

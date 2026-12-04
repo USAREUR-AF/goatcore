@@ -263,9 +263,11 @@
     that:
       - item.rc == 0
     fail_msg: >-
-      {{ item.item.key }} ({{ item.item.leaf }}) cannot be read as a key (an
-      encrypted key, or not a private key): the edge driver's phase 2 makes it
-      unencrypted. Run the edge driver's phase 2 again with
+      {{ item.item.key }} ({{ item.item.leaf }}) cannot be read as a key by openssl
+      on the edge: {{ (item.stderr_lines | default([]) | first) | default(item.msg | default('openssl failed'), true) }}.
+      If openssl is missing on the edge, install it and run this phase again. If
+      the key is encrypted or is not a private key (the edge driver's phase 2
+      makes it unencrypted), run the edge driver's phase 2 again with
       peering_prepare_new_edge_keys: true for that one run, then phase 8 and this
       phase. Nothing was written.
     quiet: true
