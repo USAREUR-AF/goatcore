@@ -442,7 +442,7 @@ if [ -f "$SCRIPT_DIR/lib/one_role.py" ]; then
   # On the route: Ansible's module and plugin paths, pinned to this tree.
   if [ "$ONE_ROLE" = one-role ]; then
     while IFS= read -r line; do
-      case "$line" in ANSIBLE_*=*) export "$line" ;; esac
+      case "$line" in ANSIBLE_*=*) export "${line%%=*}=${line#*=}" ;; esac
     done <<< "$ONE_ROLE_OUT"
   fi
 else

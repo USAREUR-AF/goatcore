@@ -286,7 +286,7 @@ route() {
   [[ "$output" == *"ANSIBLE_FILTER_PLUGINS=$real/filter_plugins"* ]]
   [[ "$output" == *"ANSIBLE_MODULE_UTILS=$real/module_utils"* ]]
   # ansible-preflight.sh exports exactly those lines on the route.
-  grep -q 'ANSIBLE_\*=\*) export "\$line"' "$ROOT/ops/scripts/ansible-preflight.sh"
+  grep -qF 'ANSIBLE_*=*) export "${line%%=*}=${line#*=}"' "$ROOT/ops/scripts/ansible-preflight.sh"
 }
 
 @test "on the route, a run from outside ops/ansible (no ansible.cfg of this tree) is refused" {
