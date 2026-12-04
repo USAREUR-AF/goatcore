@@ -20,11 +20,13 @@ turning the switch off removes the rule as well as the bind (c).
 
     spire-mesh-rule-check.py SITE --url https://<mgmt> --token-env VAR
         [--ca-site FOUNDER] --jump-group <group> --server-host <host>
-        [--inventory-dir inventory] [--port 8081] [--absent]
+        [--inventory-dir inventory] --inventory <file> [--inventory ...] [--port 8081] [--absent]
 
-This site's network-jump peers are every host of --jump-group, and the server
-the host --server-host, each by the mesh address phase 12 recorded in
-<inventory-dir>/mgmt-hosts-mesh.ini; a host of the group with none recorded
+This site's network-jump peers are every host of --jump-group in the
+inventories the play is given (--inventory, repeated), and the server the host
+--server-host, each by the mesh address phase 12 recorded in
+<inventory-dir>/mgmt-hosts-mesh.ini; a host of the group with none recorded,
+a named inventory that is not plain INI, or a [group:children] section in one
 leaves the check undecided. (--jump-ip and --server-ip give the addresses
 directly instead.) Peers are matched by their mesh address. Read-only: three
 GETs (/api/peers, /api/groups, /api/policies), verified against the system
@@ -69,23 +71,30 @@ def _ini_hosts(path: Path):
         yield section, parts[0], kv.get("ansible_host", "").strip("'\"")
 
 
-def addresses(inv_dir: Path, group: str, server_host: str):
-    """The mesh addresses of every host of `group` (in any inventory file of
-    `inv_dir`) and of `server_host`, as mgmt-hosts-mesh.ini records them."""
+def addresses(inv_dir: Path, inventories, group: str, server_host: str):
+    """The mesh addresses of every host of `group`, as the play's own
+    `inventories` hold it, and of `server_host`, as
+    `inv_dir`/mgmt-hosts-mesh.ini records them."""
+    inventories = [Path(i) for i in inventories]
+    if not inventories:
+        raise Undecided(f"no inventory is named, so the hosts of {group} cannot be read")
     # Ansible also takes members through [group:children] and from YAML, JSON
     # or TOML inventories; this check reads only hosts listed directly, so a
     # group it cannot read whole is left undecided rather than judged short.
-    other = sorted(f.name for f in inv_dir.iterdir() if f.is_file() and f.suffix in (".yml", ".yaml", ".json", ".toml"))
+    other = [i.name for i in inventories if i.suffix != ".ini"]
     if other:
-        raise Undecided(f"{inv_dir} holds an inventory that is not plain INI ({', '.join(other)}), so the hosts of "
+        raise Undecided(f"the play is given an inventory that is not plain INI ({', '.join(other)}), so the hosts of "
                         f"{group} cannot all be read; list them in INI files only")
-    for f in sorted(inv_dir.glob("*.ini")):
+    missing_files = [str(i) for i in inventories if not i.is_file()]
+    if missing_files:
+        raise Undecided(f"the play's inventory {', '.join(missing_files)} is not there, so the hosts of {group} cannot all be read")
+    for f in inventories:
         for raw in f.read_text().splitlines():
             if raw.strip().replace(" ", "") == f"[{group}:children]":
                 raise Undecided(f"{f.name} gives {group} child groups, whose hosts this check does not resolve; "
                                 f"list every network-jump machine of the site directly under [{group}]")
     names = []
-    for f in sorted(inv_dir.glob("*.ini")):
+    for f in inventories:
         for section, host, _ in _ini_hosts(f):
             if section == group and host not in names:
                 names.append(host)
@@ -250,7 +259,9 @@ def main() -> int:
     ap.add_argument("--ca-site", default="", help="the site whose root verifies the management (default: SITE)")
     ap.add_argument("--jump-group", help="the site's network-jump group: every host of it is a jump peer")
     ap.add_argument("--server-host", help="the SPIRE server's inventory host")
-    ap.add_argument("--inventory-dir", default="inventory", help="where the inventories and mgmt-hosts-mesh.ini are")
+    ap.add_argument("--inventory-dir", default="inventory", help="where mgmt-hosts-mesh.ini is")
+    ap.add_argument("--inventory", action="append", default=[],
+                    help="an inventory the play is given (repeat): the group's hosts are read from these alone")
     ap.add_argument("--server-bind-ip", default="", help="the mesh address the server binds (mesh_ip_a); must be the recorded one")
     ap.add_argument("--jump-ip", action="append", default=[], help="a network-jump machine's mesh address")
     ap.add_argument("--server-ip", default="", help="the SPIRE server's mesh address")
@@ -263,7 +274,7 @@ def main() -> int:
         if not (a.jump_group and a.server_host) or a.jump_ip or a.server_ip:
             ap.error("give --jump-group with --server-host, or --jump-ip with --server-ip")
         try:
-            a.jump_ip, a.server_ip = addresses(Path(a.inventory_dir), a.jump_group, a.server_host)
+            a.jump_ip, a.server_ip = addresses(Path(a.inventory_dir), a.inventory, a.jump_group, a.server_host)
         except Undecided as e:
             print(f"{head}: undecided, {e}", file=sys.stderr)
             return 2

@@ -2094,7 +2094,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && '<repo>/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py zagros --url https://zagros.example.org --token-env ZAGROS_NB_API_TOKEN --ca-site zagros --jump-group zagros_network_jump_hosts --server-host mgmt-zagros-01-a --inventory-dir inventory --port 8081 --absent"
+      "detail": "cd '<repo>/ops/ansible' && '<repo>/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py zagros --url https://zagros.example.org --token-env ZAGROS_NB_API_TOKEN --ca-site zagros --jump-group zagros_network_jump_hosts --server-host mgmt-zagros-01-a --inventory-dir inventory --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --port 8081 --absent"
     },
     {
       "name": "phase",
@@ -5104,7 +5104,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && '<repo>/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py zagros-b --url https://zagros.example.org --token-env ZAGROS_NB_API_TOKEN --ca-site zagros --jump-group zagros_b_network_jump_hosts --server-host mgmt-zagros-b-01-a --inventory-dir inventory --port 8081 --absent"
+      "detail": "cd '<repo>/ops/ansible' && '<repo>/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py zagros-b --url https://zagros.example.org --token-env ZAGROS_NB_API_TOKEN --ca-site zagros --jump-group zagros_b_network_jump_hosts --server-host mgmt-zagros-b-01-a --inventory-dir inventory --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --port 8081 --absent"
     },
     {
       "name": "phase",
@@ -8064,7 +8064,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && '<repo>/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py zagros-c --url https://zagros.example.org --token-env ZAGROS_NB_API_TOKEN --ca-site zagros --jump-group zagros_c_network_jump_hosts --server-host mgmt-zagros-c-01-a --inventory-dir inventory --port 8081 --absent"
+      "detail": "cd '<repo>/ops/ansible' && '<repo>/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py zagros-c --url https://zagros.example.org --token-env ZAGROS_NB_API_TOKEN --ca-site zagros --jump-group zagros_c_network_jump_hosts --server-host mgmt-zagros-c-01-a --inventory-dir inventory --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --port 8081 --absent"
     },
     {
       "name": "phase",
@@ -10542,7 +10542,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && '<repo>/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py zagros --url https://zagros.example.org --token-env ZAGROS_NB_API_TOKEN --ca-site zagros --jump-group zagros_network_jump_hosts --server-host mgmt-zagros-01-a --inventory-dir inventory --port 8081 --absent"
+      "detail": "cd '<repo>/ops/ansible' && '<repo>/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py zagros --url https://zagros.example.org --token-env ZAGROS_NB_API_TOKEN --ca-site zagros --jump-group zagros_network_jump_hosts --server-host mgmt-zagros-01-a --inventory-dir inventory --inventory inventory/mgmt-hosts.ini --inventory inventory/doors-groupvars.ini --port 8081 --absent"
     },
     {
       "name": "phase",
