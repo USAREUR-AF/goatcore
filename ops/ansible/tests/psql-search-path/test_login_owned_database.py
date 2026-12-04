@@ -1617,8 +1617,13 @@ CREATE TRIGGER rt_trg BEFORE INSERT ON public.rt FOR EACH ROW EXECUTE FUNCTION p
     text = "goat UTF-8 probe — Zürich"
     ctx = dict(pem_facts(c), _pem_c=c, inventory_hostname="node-a", _pem_probe_text=text,
                item={"db": "owned_db", "set": "default", "owner": login, "expect": 1})
+    t = task_of(fin, "finish | the owner of each probe database")
+    r = sh(task_argv(fin, "finish | the owner of each probe database", ctx), stdin=render(t["ansible.builtin.command"]["stdin"], ctx))
+    ok = r.returncode == 0 and r.stdout.strip() == login
+    results.append(("finish.yml probe: the database owner is read", "PASS" if ok else "FAIL", f"{r.stdout.strip()!r}"))
+    print(f"  {'ok  ' if ok else 'FAIL'} finish.yml probe: owner {r.stdout.strip()!r} rc {r.returncode}")
     rcs = []
-    for name in ("finish | probe table in the replication set", "finish | write this node's row",
+    for name in ("finish | create the probe table", "finish | probe table in the replication set", "finish | write this node's row",
                  "finish | every peer's row arrives intact"):
         if name == "finish | write this node's row":
             psql(c, """
@@ -1635,7 +1640,7 @@ CREATE INDEX goat_utf8_probe_ix ON public.goat_utf8_probe (node) WHERE public.lo
         if name == "finish | every peer's row arrives intact":
             seen = r.stdout.strip()
     record("finish.yml probe: write and read after the login replaced the probe table", c, login, rcs)
-    ok = rcs == [0, 0, 0] and seen == "1 1"
+    ok = rcs == [0, 0, 0, 0] and seen == "1 1"
     results.append(("finish.yml probe: the row is read back", "PASS" if ok else "FAIL", f"{seen!r} rc {rcs}"))
     print(f"  {'ok  ' if ok else 'FAIL'} finish.yml probe: read {seen!r} rc {rcs}")
 

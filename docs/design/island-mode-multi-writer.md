@@ -303,8 +303,9 @@ is the way back.
    the table owner's own connection (built); `postgres-encoding-migrate`'s capture rows
    and hash, key sets, foreign-key orphan check and row counts read each table with
    `COPY <table> TO STDOUT` and count, hash or compare the lines on the host, and its
-   reconcile reads and inserts a table's rows over the table owner's own connection
-   (built); `spock-drift-watch` reads a watched table with `COPY` and hashes the lines
+   reconcile reads and inserts a table's rows over the table owner's own connection,
+   and its phase-9 probe table is created, written and read over the database owner's
+   own connection (built); `spock-drift-watch` reads a watched table with `COPY` and hashes the lines
    locally, and reads a table with a `where` only as a peer user other than postgres
    (built); `herd-audit-forward.sh` runs as the herd
    database's own login and refuses postgres or any superuser (built); `postgres-encoding-migrate` passes table and column names as
