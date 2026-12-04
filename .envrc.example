@@ -32,6 +32,9 @@ export ADMIT_AUDIT_PASSWORD=""  # SECRET
 # .github/workflows/docs-translation-gate.yml, ops/scripts/translate-ftl.py …
 export ANTHROPIC_API_KEY=""  # SECRET
 
+# ops/rpi-base-image/00-prerequisites.sh, ops/rpi-base-image/01-flash.sh …
+export AUTHORIZED_KEYS_FILE=""  # SECRET
+
 # ops/relay/health/serve.sh
 export AWS_ACCESS_KEY_ID=""  # SECRET
 
@@ -278,7 +281,7 @@ export LOGSHIP_S3_ACCESS_KEY_ID=""  # SECRET
 # ops/ansible/roles/goat-logship/tasks/deploy.yml, ops/ansible/roles/goat-logship/templates/env.j2
 export LOGSHIP_S3_SECRET_ACCESS_KEY=""  # SECRET
 
-# ops/rpi-base-image/04-bind-tang.sh
+# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/dracut/04-bind-tang.sh
 export LUKS_KEY_FILE=""  # SECRET
 
 # ops/ci/check-membership-reconcile.py
@@ -2979,7 +2982,7 @@ export ROLE_MAP=""
 # ops/ci/test-rpi-flash-linux.sh
 export ROOT_DISK=""
 
-# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/04-enroll-yubikey.sh
+# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/04-enroll-yubikey.sh …
 export ROOT_PART=""
 
 # ops/observability/wide-events/spike/run-spike.sh
@@ -3121,6 +3124,9 @@ export SKIP_ACK=""
 export SKIP_REASON=""
 
 # ops/scripts/small-computer-endstate.py
+export SMALL_COMPUTER_HOME=""
+
+# ops/scripts/small-computer-endstate.py
 export SMALL_COMPUTER_PATH=""
 
 # ops/scripts/small-computer-endstate.py
@@ -3219,6 +3225,9 @@ export STUB_START_SLEEP=""
 # ops/relay/update-stun-config.sh
 export STUN_IPS=""
 
+# ops/scripts/small-computer-endstate.py
+export SUDO_USER=""
+
 # ops/netbird/netbird-boot-selfheal.sh
 export SUSTAINED_CHECKS=""
 
@@ -3237,10 +3246,10 @@ export T2_BASE_URL=""
 # ops/bootstrap/pull-image.sh
 export T3_BASE_URL=""
 
-# ops/rpi-base-image/04-bind-tang.sh
+# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/dracut/04-bind-tang.sh
 export TANG_THP=""
 
-# ops/rpi-base-image/04-bind-tang.sh
+# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/dracut/04-bind-tang.sh
 export TANG_URL=""
 
 # ops/e2e/vm/tap-count.py
@@ -3491,6 +3500,27 @@ export WORK_DIR=""
 
 # ops/enrollment/cmd/wg-cp0/audit.go
 export WORK_TRACK=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_CONNECTED=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_CONTAINER=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_DEGRADED=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_DEGRADE_SEGMENTS=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_DOCKER=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_QUERY_TIMEOUT=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_RECOVER_SEGMENTS=""
 
 # ops/rpi-base-image/01-flash.sh
 export WRITE_STARTED=""
