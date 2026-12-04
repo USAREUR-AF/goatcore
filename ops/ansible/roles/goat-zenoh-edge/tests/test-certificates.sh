@@ -879,6 +879,20 @@ first_install_refusal "keys on the edge: an installed leaf that differs is refus
 first_install_refusal "keys on the edge: an installed partner CA that differs is refused, first install only" ca
 first_install_refusal "keys on the edge: an installed our CA that differs is refused, first install only" ours
 
+# The edge's CA files are written in standard form, so a re-run from the same CA
+# files in another line form is the same install: nothing changes.
+D="$T/edge/keys-crlf/tls"; edge_keys_dir "$D"; W="$T/keys-work-crlf"; signed_for "$W" "$D"
+sed 's/$/\r/' "$T/theirs-ca.pem" > "$W/theirs-ca.pem"; sed 's/$/\r/' "$T/ours-ca.pem" > "$W/pki/our-ca.pem"
+if ! play "$W" "$D" -e goat_zenoh_edge_keys_on_edge=true -e "goat_zenoh_edge_our_ca_path=$D/our-ca.pem"; then
+  fail "keys on the edge: CA files with CRLF line ends: the first install failed"; tail -20 "$LOG"
+elif play "$W" "$D" -e goat_zenoh_edge_keys_on_edge=true -e "goat_zenoh_edge_our_ca_path=$D/our-ca.pem" \
+     && [ "$(changed)" = 0 ]; then
+  pass "keys on the edge: a re-run from CA files with CRLF line ends changes nothing"
+else
+  fail "keys on the edge: a re-run from CA files with CRLF line ends was refused or changed something (changed=$(changed))"
+  { grep -o -E 'GB-[0-9]+: [^"]{0,160}' "$LOG" | head -4 || true; }
+fi
+
 # The key's owner is the certificates' owner, as the one-driver install sets it.
 D="$T/edge/keys-owner/tls"; edge_keys_dir "$D"; W="$T/keys-work-owner"; signed_for "$W" "$D"
 keys_refusal "keys on the edge: a key owned by another user is refused" "$W" "$D" "is not owned by" \
