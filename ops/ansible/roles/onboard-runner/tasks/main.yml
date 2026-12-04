@@ -392,7 +392,7 @@
   ansible.builtin.set_fact:
     onboard_runner_kratos_revoker_password: >-
       {{ (onboard_runner_kratos_revoker_file.content | b64decode
-          | regex_search('GOAT_KRATOS_REVOKER_PASSWORD=([0-9a-f]+)', '\\1') | default([''], true) | first)
+          | regex_search('(?m)^GOAT_KRATOS_REVOKER_PASSWORD=([0-9a-f]+)$', '\1') | default([''], true) | first)
          if onboard_runner_kratos_revoker_file.content is defined else '' }}
   no_log: true
 
