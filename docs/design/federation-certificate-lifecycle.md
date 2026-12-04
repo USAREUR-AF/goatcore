@@ -184,6 +184,19 @@ switch on and the paths `allocate` would render (`ops/federation-e2e/overlay.py
 acceptance from both sides. `allocate`'s own render of those paths did not run there
 (the hand group_vars make the peering hand-run) and is covered by unit tests only.
 
+Keys on the edge, for a peering declared `drivers: two`
+([federation-two-drivers.md](federation-two-drivers.md)). With
+`goat_zenoh_edge_keys_on_edge: true` the edge holds the two keys it made in phase 2,
+and the role installs the certificates beside them. The check reads no key on the
+driver and refuses one found beside the certificates. On the edge, each key must be
+a regular file of mode 0600, the key of the certificate phase 8 signed, and named by
+its `.edge-made-<leaf>` marker, and the directory must carry this peering's
+`.peering` marker. The certificates are installed once: an installed leaf or partner
+CA whose bytes differ from the one checked is refused, and the same files again
+change nothing. The install copies no key. **Built**, localhost tests
+(`roles/goat-zenoh-edge/tests/test-certificates.sh`, the "keys on the edge" cases);
+phase 12's hand-off, which turns it on, is not built.
+
 `tasks/certificates-check.yml` runs before the role's first write and only reads:
 
 1. The five path variables must equal `<cert_dir>/<file>` (the defaults derive
