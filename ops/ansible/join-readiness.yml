@@ -24,8 +24,11 @@
         # Every session reads with a fixed, catalog-first search path, no
         # non-system views or foreign tables, standard strings and no role a
         # database owner could set: a database a login owns cannot steer it.
-        o='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none'
-        q() { docker exec -e PGOPTIONS="$o" "$c" psql -X -v ON_ERROR_STOP=1 -U postgres -d "$1" -AtF'|' -c "$2"; }
+        q() {
+          docker exec \
+            -e PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' \
+            "$c" psql -X -v ON_ERROR_STOP=1 -U postgres -d "$1" -AtF'|' -c "$2"
+        }
         q postgres "SELECT 'max', setting FROM pg_settings WHERE name = 'max_replication_slots'"
         q postgres "SELECT 'slots', count(*) FROM pg_replication_slots"
         q postgres "SELECT 'lost', slot_name FROM pg_replication_slots WHERE wal_status = 'lost' AND NOT active"
