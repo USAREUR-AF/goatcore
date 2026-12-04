@@ -36,7 +36,9 @@ Usage (from a repository root or an assembled tree):
 
 The holder is --holder, else GOAT_LOCK_HOLDER, else the overlay checkout's git
 user.email, else user@host. The session is --session, else GOAT_LOCK_SESSION,
-else <host>:<the tree's resolved path>, so two sessions in two worktrees of the
+else <machine>:<the tree's resolved path>, where <machine> is a hash of this
+machine's stable identifier (never the identifier itself, and unchanged when
+the machine roams), so two sessions in two worktrees of the
 same person are two holders: take the lock from the tree you will run from. A
 lock is yours when the holder matches and, where the lock names a session, the
 session matches too.
@@ -50,11 +52,17 @@ the origin cannot be reached do the checks pass, with a line saying the lock was
 not checked. A tree that is not the overlay (an assembled tree whose overlay is
 missing, or an origin whose push URL is no-push://) is refused in every mode.
 Taking and releasing a lock always need the origin.
+
+Writes go only to an overlay. take, release and break refuse a tree with no
+.goat-assembled marker whose goatbuilder.yaml declares no environment, or whose
+origin is a repository of the public organization (USAREUR-AF): a lock record
+names a person, a machine and a path, and never goes to a public repository.
 """
 from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import json
 import os
 import re
@@ -350,11 +358,18 @@ def mine(rec: dict, who: Holder) -> bool:
     return not rec.get("session") or rec.get("session") == who.session
 
 
+def release_command(env_name: str, rec: dict) -> str:
+    """The exact command the holder releases this lock with."""
+    sess = f"--session {shlex.quote(rec['session'])} " if rec.get("session") else ""
+    return f"goatbuilder lock {sess}release {env_name}"
+
+
 def held_text(env_name: str, rec: dict) -> str:
     sess = f" (session {rec['session']})" if rec.get("session") else ""
     return (f"GB-510: goatnet {env_name} is locked by {rec['holder']}{sess} for: {rec['purpose']}; "
             f"taken {rec['taken_at']}, expires {rec['expires_at']}. Nothing was changed. Wait for its release or "
-            f"expiry, or ask the holder; break it only with a reason: goatbuilder lock break {env_name} --reason '...'")
+            f"expiry, or ask the holder, who releases it with: {release_command(env_name, rec)}; "
+            f"break it only with a reason: goatbuilder lock break {env_name} --reason '...'")
 
 
 def unreadable_text(env_name: str, err: Exception) -> str:
@@ -581,10 +596,65 @@ def default_holder(repo: Path) -> str:
     return f"{getpass.getuser()}@{socket.gethostname()}"
 
 
+def _raw_machine_id() -> str:
+    """This machine's stable identifier: IOPlatformUUID on macOS, /etc/machine-id
+    on Linux; the host name only where neither exists."""
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.run(["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], capture_output=True, text=True, timeout=10).stdout
+            m = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', out)
+            if m:
+                return m.group(1)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    for f in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            v = Path(f).read_text().strip()
+            if v:
+                return v
+        except OSError:
+            pass
+    return socket.gethostname()
+
+
+def machine_id() -> str:
+    """A hash of this machine's stable identifier: the same wherever the machine
+    roams, and never the identifier itself."""
+    return hashlib.sha256(("goatnet-lock:" + _raw_machine_id()).encode()).hexdigest()[:12]
+
+
 def default_session(tree: Path) -> str:
-    """GOAT_LOCK_SESSION, else this host and the tree's resolved path: two
+    """GOAT_LOCK_SESSION, else this machine and the tree's resolved path: two
     worktrees of one person are two sessions."""
-    return os.environ.get("GOAT_LOCK_SESSION", "").strip() or f"{socket.gethostname()}:{tree.resolve()}"
+    return os.environ.get("GOAT_LOCK_SESSION", "").strip() or f"{machine_id()}:{tree.resolve()}"
+
+
+# The organization's path on any host: a clone's URL may name GitHub through an
+# SSH host alias (ssh://git@<alias>/USAREUR-AF/...).
+PUBLIC_ORG = re.compile(r"[:/]USAREUR-AF/", re.I)
+
+
+def write_refusal(tree: Path, store: "Store") -> str | None:
+    """Why take, release and break must not write from this tree, or None. A tree
+    with no .goat-assembled marker is its own overlay; one that declares no
+    environment, or whose origin is a public-organization repository, is a plain
+    goatcore clone, and a lock record (a person, a machine, a path) never goes there."""
+    if (tree / ".goat-assembled").is_file():
+        return None
+    if not environments(tree):
+        return (f"goatnet-lock: {tree} declares no environment in ops/goatbuilder/goatbuilder.yaml, so it is not an "
+                f"overlay; take, release and break run from an assembled tree (or the overlay checkout)")
+    urls = []
+    for args in (("config", "--get", "remote.origin.url"), ("remote", "get-url", "origin"), ("remote", "get-url", "--push", "origin")):
+        try:
+            urls.append(store.git(*args).strip())
+        except StoreError:
+            pass
+    url = next((u for u in urls if PUBLIC_ORG.search(u)), "")
+    if url:
+        return (f"goatnet-lock: {tree}'s origin is a public repository ({url}); a lock record names a person, a machine "
+                f"and a path, so take, release and break run from an assembled tree (or the overlay checkout)")
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -624,6 +694,11 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(a, "environment", None):
         a.environment = resolve_env(tree, a.environment)
     who = Holder(a.holder or default_holder(store.repo), a.session if a.session is not None else default_session(tree))
+    if a.verb in ("take", "release", "break"):
+        why = write_refusal(tree, store)
+        if why:
+            print(why, file=sys.stderr)
+            return USAGE
     if a.verb == "take":
         try:
             span = duration(a.span)

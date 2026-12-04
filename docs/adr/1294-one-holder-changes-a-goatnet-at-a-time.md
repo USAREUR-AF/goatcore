@@ -37,12 +37,20 @@ goatnet, and the record has to be visible from every machine that deploys.
   resolves to its underscored environment. `check` refuses a name that is not
   an environment. The record holds the holder (a person, from `--holder`,
   `GOAT_LOCK_HOLDER` or the overlay checkout's git `user.email`), the session
-  (from `--session`, else `GOAT_LOCK_SESSION`, else the host and the resolved
-  path of the tree the command runs from), the purpose, the host, when it was
-  taken and when it expires. A lock is the caller's own when the holder matches
-  and, where the record names a session, the session matches too. Two worktrees
-  of one person are two sessions, so take the lock from the tree the change
-  will run from.
+  (from `--session`, else `GOAT_LOCK_SESSION`, else a hash of the machine's
+  stable identifier (IOPlatformUUID on macOS, `/etc/machine-id` on Linux; the
+  identifier itself is never recorded) and the resolved path of the tree the
+  command runs from), the purpose, the host, when it was taken and when it
+  expires. A lock is the caller's own when the holder matches and, where the
+  record names a session, the session matches too. Two worktrees of one person
+  are two sessions, and a machine that roams keeps its session, so take the lock
+  from the tree the change will run from. GB-510 prints the exact command the
+  holder releases the lock with: `goatbuilder lock --session '<session>'
+  release <environment>`.
+  `take`, `release` and `break` write only to an overlay: from a tree with no
+  `.goat-assembled` marker whose `goatbuilder.yaml` declares no environment, or
+  whose origin is a repository of the public organization, they refuse. A record
+  names a person, a machine and a path, and never goes to a public repository.
 
 - **D2. The record lives on the overlay's `goatnet-locks` branch.** One file per
   environment, `locks/<environment>.json`, on the branch `goatnet-locks` of the

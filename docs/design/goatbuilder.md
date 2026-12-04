@@ -527,9 +527,11 @@ seven days); `lock break <environment> --reason TEXT` removes another holder's
 lock and records why. `ops/scripts/goatnet-lock.py` is the implementation;
 `goatbuilder lock` runs it from the tree it is pointed at. A goatlite, one box and one
 operator, has no lock gate in its standup, and the checks pass on its tree.
-A lock is the session's that took it: the session is the host and the tree's
-path unless `GOAT_LOCK_SESSION` names one, so take it from the tree the change
-runs from. A standup resumed with `--from N` checks the lock before its first
+A lock is the session's that took it: the session is a hash of the machine's
+stable identifier and the tree's path unless `GOAT_LOCK_SESSION` names one, so
+take it from the tree the change runs from. `take`, `release` and `break` refuse
+a tree that is not an overlay (no marker, and no declared environment or a
+public-organization origin): a lock record never goes to a public repository. A standup resumed with `--from N` checks the lock before its first
 step, and phase 12's controller-side ACL play checks it in its own command. An
 assembled tree whose overlay cannot be found is refused, never read as free.
 

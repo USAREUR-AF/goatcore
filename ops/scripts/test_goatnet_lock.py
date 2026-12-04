@@ -7,6 +7,7 @@ compare-and-swap is exercised through real git pushes.
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -355,6 +356,40 @@ class LockTest(unittest.TestCase):
     def test_nit_check_refuses_an_environment_that_does_not_exist(self):
         r = gl.check(store(self.b), "no_such_net", who("bob"))
         self.assertEqual(r.code, gl.USAGE, r.text)
+
+    # -- review 2073: N1 and N2
+
+    def test_n1_a_tree_that_declares_no_environment_refuses_every_write(self):
+        (Path(self.b) / "ops/goatbuilder/goatbuilder.yaml").write_text("schema: 1\n")
+        for verb in (["take", "zagros_prod", "--purpose", "p", "--for", "1h"], ["release", "zagros_prod"], ["break", "zagros_prod", "--reason", "r"]):
+            self.assertEqual(gl.main(["--repo", str(self.b), "--holder", "bob", *verb]), gl.USAGE, verb)
+        self.assertEqual(git(self.o.origin, "for-each-ref", gl.REF).strip(), "", "nothing was pushed")
+
+    def test_n1_a_public_repository_origin_refuses_every_write(self):
+        for url in ("https://github.com/USAREUR-AF/goatcore.git", "git@github.com:USAREUR-AF/goatcore.git"):
+            git(self.b, "remote", "set-url", "origin", url)
+            for verb in (["take", "alpha_net", "--purpose", "p", "--for", "1h"], ["release", "alpha_net"], ["break", "alpha_net", "--reason", "r"]):
+                self.assertEqual(gl.main(["--repo", str(self.b), "--holder", "bob", *verb]), gl.USAGE, (url, verb))
+
+    def test_n1_an_assembled_tree_whose_overlay_is_found_may_write(self):
+        t = self.assembled(f"overlay_path={self.b}")
+        self.assertEqual(gl.main(["--repo", str(t), "--holder", "bob", "take", "alpha_net", "--purpose", "p", "--for", "1h"]), gl.OK)
+        self.assertEqual(gl.main(["--repo", str(t), "--holder", "bob", "release", "alpha_net"]), gl.OK)
+
+    def test_n2_the_session_names_the_machine_by_a_stable_hash_never_its_raw_id(self):
+        os.environ.pop("GOAT_LOCK_SESSION", None)
+        mid = gl.machine_id()
+        self.assertRegex(mid, r"^[0-9a-f]{12}$")
+        self.assertEqual(mid, gl.machine_id(), "stable")
+        s = gl.default_session(Path(self.a))
+        self.assertTrue(s.startswith(mid + ":"), s)
+        self.assertNotIn(socket.gethostname(), s.split(":", 1)[0])
+
+    def test_n2_a_held_lock_names_the_exact_release_command(self):
+        gl.take(store(self.a), "alpha_net", who("ann", "m1:/w/tree a"), "p", timedelta(hours=1))
+        r = gl.check(store(self.b), "alpha_net", who("bob"))
+        self.assertEqual(r.code, gl.HELD)
+        self.assertIn("goatbuilder lock --session 'm1:/w/tree a' release alpha_net", r.text)
 
     def test_durations_parse(self):
         self.assertEqual(gl.duration("90m"), timedelta(minutes=90))
