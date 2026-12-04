@@ -33,8 +33,10 @@ whose file the same source writes with that line (a comment does not count).
 
 A session that must read an extension's own view (spock.tables, which the
 restrict option refuses) may leave restrict_nonsystem_relation_kind out only where
-`view_listings` in the database list names its file with a reason, and only when the
-command's own text reads such a view.
+`view_listings` in the database list names its file with the exact SQL of that
+listing and a reason, and only when the command's one -c argument is that SQL,
+character for character. Where an option is given more than once in a command, the
+last setting is the one the session gets, and the one checked.
 
 It also refuses, whatever the option:
   - a psql run as postgres that reads a pg_restore or pg_dump stream: a restore
@@ -79,6 +81,8 @@ OPTIONS_TEXT = " ".join("-c " + o for o in OPTION_PARTS)
 ENV_FILE_LINE = re.compile(r"(?:^|\\n|[\s\"'])PGOPTIONS=(-c " + re.escape(OPTION_VALUE) + r"[^\"'\n\\]*)(?:\\n|[\"']|$)")
 # Views an extension installs; a non-system view, so the restrict option refuses them.
 EXTENSION_VIEWS = re.compile(r"\bspock\.(?:tables|lag_tracker|channel_summary_stats|channel_table_stats)\b")
+# One option setting in a PGOPTIONS value: -c name=value, -cname=value or --name=value.
+OPTION_SETTING = re.compile(r"(?:-c\s*|--)([A-Za-z_][\w.]*)=(\S+)")
 
 
 def missing_options(values) -> list[str] | None:
@@ -88,10 +92,40 @@ def missing_options(values) -> list[str] | None:
     for v in values:
         if OPTION_VALUE not in v:
             continue
-        m = [o for o in OPTION_PARTS if not re.search(re.escape(o) + r"(?![\w,=-])", v)]
+        # a later setting of the same option wins (-c role=none -c role=x runs as x)
+        last: dict[str, str] = {}
+        for key, val in OPTION_SETTING.findall(v):
+            last[key] = val.rstrip("'\"")
+        m = [o for o in OPTION_PARTS if last.get(o.split("=", 1)[0]) != o.split("=", 1)[1]]
         if best is None or len(m) < len(best):
             best = m
     return best
+
+
+def command_sql(args: list[str]) -> list[str]:
+    """Every -c / --command argument of a psql argv, in order."""
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a.startswith("--"):
+            name, eq, val = a[2:].partition("=")
+            if name in LONG_WITH_VALUE and not eq:
+                val = args[i + 1] if i + 1 < len(args) else ""
+                i += 1
+            if name == "command":
+                out.append(val)
+        elif a.startswith("-") and len(a) > 1:
+            for j in range(1, len(a)):
+                if a[j] in SHORT_WITH_VALUE:
+                    val = a[j + 1:]
+                    if not val:
+                        val = args[i + 1] if i + 1 < len(args) else ""
+                        i += 1
+                    if a[j] == "c":
+                        out.append(val)
+                    break
+        i += 1
+    return out
 ENV_FILE_USER = re.compile(r"(?:^|\\n|[\s\"'])PGUSER=postgres(?:\\n|[\"']|$)")
 RESTORE_WORDS = ("pg_restore", "pg_dump", "pg_dumpall")
 VAR = "\x00V\x00"  # stands for any templated or shell-expanded value
@@ -444,10 +478,15 @@ def load_databases(repo: Path) -> dict[str, set[str]]:
             raise ValueError(f"{DATABASES_FILE}: restores.{path} has no reason")
         RESTORES[path] = why.strip()
     VIEW_LISTINGS.clear()
-    for path, why in (doc.get("view_listings") or {}).items():
+    for path, entry in (doc.get("view_listings") or {}).items():
+        if not isinstance(entry, dict):
+            raise ValueError(f"{DATABASES_FILE}: view_listings.{path} needs sql and why")
+        sql, why = entry.get("sql"), entry.get("why")
         if not isinstance(why, str) or not why.strip():
             raise ValueError(f"{DATABASES_FILE}: view_listings.{path} has no reason")
-        VIEW_LISTINGS[path] = why.strip()
+        if not isinstance(sql, str) or not EXTENSION_VIEWS.search(sql):
+            raise ValueError(f"{DATABASES_FILE}: view_listings.{path}.sql names no extension view")
+        VIEW_LISTINGS[path] = (sql, why.strip())
     return out
 
 
@@ -614,8 +653,8 @@ def check(repo: Path, report: bool = False) -> tuple[list[str], int]:
             state = "FAIL" if verdict else "ok"
             missing = LAST["missing"]
             if verdict and missing == [RESTRICT_VALUE] and str(rel) in listings \
-                    and EXTENSION_VIEWS.search(" ".join(args or [])):
-                verdict, state = "", "ok (view_listings: " + listings[str(rel)] + ")"
+                    and command_sql(args or []) == [listings[str(rel)][0]]:
+                verdict, state = "", "ok (view_listings: " + listings[str(rel)][1] + ")"
             if verdict and db == "(restore)":
                 if str(rel) in restores:
                     verdict, state = "", "ok (restores: " + restores[str(rel)] + ")"
@@ -652,7 +691,7 @@ def check(repo: Path, report: bool = False) -> tuple[list[str], int]:
 MARKER = re.compile(r"psql-search-path:\s*only\s+([a-z0-9_]+(?:\s*,\s*[a-z0-9_]+)*)?")
 NOT_POSTGRES = re.compile(r"psql-search-path:\s*not postgres\b\s*\S")
 RESTORES: dict[str, str] = {}
-VIEW_LISTINGS: dict[str, str] = {}
+VIEW_LISTINGS: dict[str, tuple[str, str]] = {}
 
 
 def literal_postgres(prefix: list[str], args: list[str], extra: dict) -> bool:
@@ -724,6 +763,10 @@ def self_test() -> int:
          "- name: a\n  ansible.builtin.command:\n    argv:\n      - docker\n      - exec\n      - postgres-a\n      - psql\n      - -U\n      - postgres\n      - -d\n      - \"{{ item }}\"\n      - -tAc\n      - SELECT 1\n", 1),
         ("argv list carrying the option", "r/tasks/a.yml",
          f"- name: a\n  ansible.builtin.command:\n    argv: [docker, exec, -e, '{opt}', postgres-a, psql, -U, postgres, -d, '{{{{ item }}}}', -tAc, 'SELECT 1']\n", 0),
+        ("argv list, role=none then a login's role", "r/tasks/a.yml",
+         f"- name: a\n  ansible.builtin.command:\n    argv: [docker, exec, -e, '{opt} -c role=lg', postgres-a, psql, -U, postgres, -d, '{{{{ item }}}}', -tAc, 'SELECT 1']\n", 1),
+        ("argv list, a login's role then role=none", "r/tasks/a.yml",
+         f"- name: a\n  ansible.builtin.command:\n    argv: [docker, exec, -e, 'PGOPTIONS=-c role=lg {OPTIONS_TEXT}', postgres-a, psql, -U, postgres, -d, '{{{{ item }}}}', -tAc, 'SELECT 1']\n", 0),
         ("env file written with the option", "r/tasks/a.yml",
          f"- ansible.builtin.copy:\n    dest: /x\n    content: \"PGPASSWORD=x\\n{opt}\\n\"\n- ansible.builtin.command:\n    argv: [docker, exec, --env-file, /x, postgres-a, psql, -U, postgres, -d, '{{{{ db }}}}', -c, 'SELECT 1']\n", 0),
         ("env file without the option", "r/tasks/a.yml",
@@ -865,21 +908,36 @@ def self_test() -> int:
         if problems:
             failures.append(f"a restore stream in a file under restores: {problems}")
     listing = f"PGOPTIONS=-c {OPTION_VALUE} -c standard_conforming_strings=on -c role=none"
-    for what, sql, cmd_opt, want in [
-        ("an extension view listing in a file under view_listings", "SELECT relid FROM spock.tables", listing, 0),
-        ("a file under view_listings, a read that names no extension view", "SELECT count(*) FROM public.t", listing, 1),
-        ("a file under view_listings, without standard_conforming_strings", "SELECT relid FROM spock.tables",
+    listed_sql = "SELECT relid FROM spock.tables WHERE set_name IS NOT NULL ORDER BY relid"
+    listing_cases = [
+        ("the listing in a file under view_listings, its exact SQL", [], listed_sql, listing, 0),
+        ("a file under view_listings, the listing's SQL changed by one character", [],
+         listed_sql.replace("relid", "relid ", 1), listing, 1),
+        ("a file under view_listings, a read that names no extension view", [], "SELECT count(*) FROM public.t", listing, 1),
+        ("a file under view_listings, a comment naming the view", [],
+         "SELECT count(*) FROM public.ta /* spock.tables */", listing, 1),
+        ("a file under view_listings, the view named in a -v argument", ["-v", "x=spock.tables"],
+         "SELECT count(*) FROM public.ta", listing, 1),
+        ("a file under view_listings, another extension view joined with a table", [],
+         "SELECT relid FROM spock.lag_tracker, public.ta", listing, 1),
+        ("a file under view_listings, the listing twice", ["-c", listed_sql], listed_sql, listing, 1),
+        ("a file under view_listings, without standard_conforming_strings", [], listed_sql,
          f"PGOPTIONS=-c {OPTION_VALUE}", 1),
-        ("a file under view_listings, without role=none", "SELECT relid FROM spock.tables",
+        ("a file under view_listings, without role=none", [], listed_sql,
          f"PGOPTIONS=-c {OPTION_VALUE} -c standard_conforming_strings=on", 1),
-    ]:
+        ("a file under view_listings, role=none then a login's role", [], listed_sql, listing + " -c role=portal", 1),
+    ]
+    for what, extra, sql, cmd_opt, want in listing_cases:
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
             (repo / "ops/ci").mkdir(parents=True)
-            (repo / DATABASES_FILE).write_text(DB_LIST + "view_listings:\n  ops/ansible/roles/r/tasks/a.yml: listed\n")
+            (repo / DATABASES_FILE).write_text(
+                DB_LIST + f"view_listings:\n  ops/ansible/roles/r/tasks/a.yml:\n    sql: \"{listed_sql}\"\n    why: listed\n")
             f = repo / "ops/ansible/roles/r/tasks/a.yml"
             f.parent.mkdir(parents=True)
-            f.write_text(f"- ansible.builtin.command:\n    argv: [docker, exec, -e, '{cmd_opt}', c, psql, -U, postgres, -d, '{{{{ db }}}}', -c, '{sql}']\n")
+            more = "".join(f"'{x}', " for x in extra)
+            f.write_text(f"- ansible.builtin.command:\n    argv: [docker, exec, -e, '{cmd_opt}', c, psql, -U, postgres, "
+                         f"-d, '{{{{ db }}}}', {more}-c, '{sql}']\n")
             problems, _ = check(repo)
             if len(problems) != want:
                 failures.append(f"{what}: {len(problems)} finding(s), want {want}: {problems}")
@@ -888,7 +946,7 @@ def self_test() -> int:
     if failures:
         print(f"check-postgres-psql-search-path: self-test FAILED ({len(failures)})")
         return 1
-    print(f"check-postgres-psql-search-path: self-test passed ({len(cases) + 6} cases)")
+    print(f"check-postgres-psql-search-path: self-test passed ({len(cases) + 2 + len(listing_cases)} cases)")
     return 0
 
 
