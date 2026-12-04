@@ -51,4 +51,4 @@ jobs:
       - name: the partition drill's preflight reads the record (gate row I5)
         run: python3 tests/test_partition_drill.py
       - name: the drills' synthetic platform administrator (gate rows I4 and I5)
-        run: python3 -W error::ResourceWarning tests/test_seed_platform_admin.py
+        run: python3 -I -W error::ResourceWarning tests/test_seed_platform_admin.py
