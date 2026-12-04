@@ -3,9 +3,11 @@ package onboardstore
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -103,6 +105,18 @@ const actionSelect = `SELECT a.id, a.proposal_id, a.kind, a.status, a.requested_
 	COALESCE(NULLIF(a.target_env, ''), p.env, '') AS env
 	FROM onboard_actions a LEFT JOIN onboard_proposals p ON p.id = a.proposal_id`
 
+// HoldActionID is the id of a release of one exact hold: derived from the
+// goatnet, the peer, the time the hold began and how many releases of that hold
+// the store already holds. Two sites that each release the same hold while cut
+// off write the same row, so after heal there is one release for a runner to
+// carry out (inventory C17); a release asked again after a finished one is the
+// next attempt, a new row.
+func HoldActionID(env, peerID string, enteredAt time.Time, attempt int) string {
+	sum := sha256.Sum256([]byte(ActionReleaseHold + "\n" + env + "\n" + peerID + "\n" +
+		strconv.FormatInt(enteredAt.UTC().Unix(), 10) + "\n" + strconv.Itoa(attempt)))
+	return "act-" + hex.EncodeToString(sum[:])[:16]
+}
+
 // EnqueueHoldAction queues one exact lifecycle release without requiring an
 // onboarding proposal. Machines and members enrolled before the console are
 // therefore first-class subjects. The exact hold key is checked in the same
@@ -127,22 +141,23 @@ func (s *Store) EnqueueHoldAction(ctx context.Context, env, peerID string, enter
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "onboard_actions/release_hold\n"+holdKey); err != nil {
 		return nil, fmt.Errorf("lock hold action: %w", err)
 	}
-	var pending int
-	if err := tx.GetContext(ctx, &pending, `SELECT COUNT(*) FROM onboard_actions
-		WHERE kind = $1 AND status IN ($2, $3)
-		AND target_env = $4
+	var held struct {
+		Releases int `db:"releases"`
+		Pending  int `db:"pending"`
+	}
+	if err := tx.GetContext(ctx, &held, `SELECT COUNT(*) AS releases,
+		COUNT(*) FILTER (WHERE status IN ($2, $3)) AS pending
+		FROM onboard_actions
+		WHERE kind = $1 AND target_env = $4
 		AND params::jsonb->>'peer_id' = $5
 		AND params::jsonb->>'hold_entered_at' = $6`,
 		ActionReleaseHold, ActionQueued, ActionClaimed, env, peerID, enteredAt.UTC().Format(time.RFC3339)); err != nil {
 		return nil, fmt.Errorf("pending hold-action check: %w", err)
 	}
-	if pending > 0 {
+	if held.Pending > 0 {
 		return nil, ErrActionPending
 	}
-	id, err := newActionID()
-	if err != nil {
-		return nil, fmt.Errorf("action id: %w", err)
-	}
+	id := HoldActionID(env, peerID, enteredAt, held.Releases)
 	if strings.TrimSpace(params) == "" {
 		params = "{}"
 	}
