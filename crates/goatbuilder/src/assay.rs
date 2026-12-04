@@ -430,6 +430,19 @@ mod tests {
     }
 
     #[test]
+    fn a_warn_row_is_shown_and_keeps_exit_0() {
+        // run-acceptance.py records a failing `severity: warn` row as WARN: it does not
+        // fail the gate, so it does not fail the assay either.
+        let rows = parse(&[row("a", "PASS", "host"), row("w", "WARN", "identity")].join("\n"));
+        let r = grade("zagros", &rows, true);
+        assert_eq!(r.exit, 0);
+        assert!(r.ok);
+        let w = r.checks.iter().find(|c| c.name == "identity:w").unwrap();
+        assert!(w.ok);
+        assert!(w.detail.starts_with("WARN "));
+    }
+
+    #[test]
     fn an_unknown_is_not_green() {
         // A row nobody could answer is not a row that passed.
         let rows = parse(&[row("a", "PASS", "host"), row("b", "UNKNOWN", "fabric")].join("\n"));
