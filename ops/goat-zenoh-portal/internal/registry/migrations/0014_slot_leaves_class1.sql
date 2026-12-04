@@ -19,11 +19,12 @@ ALTER TABLE slot_leaves ALTER COLUMN id TYPE TEXT COLLATE "C"
 ALTER TABLE slot_leaves ALTER COLUMN id SET DEFAULT gen_random_uuid()::text;
 
 -- A leaf row is never deleted, and an update changes only what the design
--- lets it change, each once: superseded_at from NULL; issued_for_identity
+-- lets it change: superseded_at, once, from NULL; issued_for_identity, once,
 -- from empty, by a late linkage, which also sets late_attributed; and
--- issued_for_custodian from empty, by the hub's start fill (versions 7 and
--- 10). Enabled ALWAYS, so a row applied from another site is held to the
--- same rule.
+-- issued_for_custodian, which only the hub's start fill writes (versions 7
+-- and 10: a handle becomes its anchor), so only at the hub, or applied from
+-- it. Enabled ALWAYS, so a row applied from another site is held to the same
+-- rule.
 CREATE FUNCTION portal_slot_leaves_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -35,12 +36,13 @@ BEGIN
      IS DISTINCT FROM (OLD.id, OLD.slot_id, OLD.generation, OLD.serial, OLD.not_before, OLD.not_after, OLD.issued_at)
   OR (NEW.superseded_at IS DISTINCT FROM OLD.superseded_at AND OLD.superseded_at IS NOT NULL)
   OR (NEW.issued_for_identity <> OLD.issued_for_identity AND OLD.issued_for_identity <> '')
-  OR (NEW.issued_for_custodian <> OLD.issued_for_custodian AND OLD.issued_for_custodian <> '')
+  OR (NEW.issued_for_custodian <> OLD.issued_for_custodian
+      AND current_setting('session_replication_role') <> 'replica' AND NOT portal_at_hub())
   OR (NEW.late_attributed <> OLD.late_attributed
       AND NOT (OLD.late_attributed = 0 AND NEW.late_attributed = 1
                AND OLD.issued_for_identity = '' AND NEW.issued_for_identity <> '')) THEN
     RAISE EXCEPTION USING ERRCODE = 'GP001',
-      MESSAGE = format('slot leaf %s of slot %s: only superseded_at, a late identity and the hub''s custodian are set, each once',
+      MESSAGE = format('slot leaf %s of slot %s: only superseded_at and a late identity are set, each once, and the custodian only at the hub',
                        OLD.id, OLD.slot_id);
   END IF;
   RETURN NEW;

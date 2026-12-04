@@ -86,11 +86,13 @@ func TestSlotLeafRowsChangeOnlyAsTheDesignAllows(t *testing.T) {
 	if _, err := r.db.ExecContext(ctx, `UPDATE slot_leaves SET issued_for_identity = 'id-2' WHERE id = $1`, id); err == nil {
 		t.Error("a second identity accepted over the first")
 	}
+	// The custodian is the hub's start fill (a handle becomes its anchor): a
+	// portal with no site name is its own hub.
 	if _, err := r.db.ExecContext(ctx, `UPDATE slot_leaves SET issued_for_custodian = 'c-1' WHERE id = $1`, id); err != nil {
-		t.Errorf("custodian fill refused: %v", err)
+		t.Errorf("custodian fill refused at the hub: %v", err)
 	}
-	if _, err := r.db.ExecContext(ctx, `UPDATE slot_leaves SET issued_for_custodian = 'c-2' WHERE id = $1`, id); err == nil {
-		t.Error("a second custodian accepted over the first")
+	if _, err := r.db.ExecContext(ctx, `UPDATE slot_leaves SET issued_for_custodian = 'c-anchor' WHERE id = $1`, id); err != nil {
+		t.Errorf("custodian rewrite refused at the hub: %v", err)
 	}
 	// superseded_at is set once, from NULL, by the slot write that owns it.
 	if err := r.RevokeSlot(ctx, slot); err != nil {
@@ -105,6 +107,13 @@ func TestSlotLeafRowsChangeOnlyAsTheDesignAllows(t *testing.T) {
 	}
 	if _, err := r.db.ExecContext(ctx, `UPDATE slot_leaves SET superseded_at = superseded_at + 1 WHERE id = $1`, id); err == nil {
 		t.Error("superseded_at moved once set")
+	}
+	// A site that is not the hub does not write the custodian.
+	if err := r.SetSite(ctx, "site_b"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.ExecContext(ctx, `UPDATE slot_leaves SET issued_for_custodian = 'c-other' WHERE id = $1`, id); err == nil {
+		t.Error("custodian written at a site that is not the hub")
 	}
 }
 
