@@ -1511,6 +1511,62 @@ def acceptance_level_checks():
                       f"{fn_name} ({path}): goatbuilder ran at {out!r}, not {want!r} (GOATBUILDER_LEVEL {given or 'unset'})")
 
 
+def rotation_carrier_by_goatbuilder_checks():
+    """key-rotation's carrier is rotated: the peering comes up with the forwarder goatbuilder
+    declares and applies (units/forwarder-gb.sh), not the hand-declared one of
+    units/forwarder.sh, which goatbuilder refuses to rotate (GB-312). The side with no
+    forwarder has no carrier (GB-317): its own carrier checks are NOT APPLICABLE, and the
+    key's checks still read the forwarder side's rotation. First and second are {A} and {B},
+    the catalog's, whichever side is behind the NAT."""
+    u = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
+    check('. "$HERE/units/forwarder-gb.sh"' in u and '. "$HERE/units/forwarder.sh"' not in u,
+          "carrier: units/rotation.sh still brings its peering up with the hand-declared forwarder (units/forwarder.sh)")
+    cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
+    check(cat.get("units", {}).get("rotation", {}).get("parties") == "xaa xab",
+          f"carrier: the rotation unit's parties are not forwarder-gb's two: {cat.get('units', {}).get('rotation')}")
+    fns = ('eval "$(sed -n \'/^rot_ord()/,/^}/p; /^rot_checks()/,/^}/p; /^rot_refused_marks()/,/^}/p; /^rot_one()/,/^}/p\' units/rotation.sh)"; ')
+    def run(side, code):
+        script = ('set -euo pipefail; A=xaa; B=xab; NATED=xab; PARTNER=xaa; HP=fe; RECORD="$1"; ROT_REFUSED=""; '
+                  'other() { [ "$1" = xaa ] && echo xab || echo xaa; }; drv_host() { echo "fe-$1-ops"; }; '
+                  'rot_snap() { echo "$RECORD/snap-$1-$2-$3-$4"; }; rot_all_material() { echo m > "$2"; }; '
+                  'rot_keep_old_leaf() { :; }; rot_drop_old_leaf() { :; }; say() { :; }; '
+                  'rec() { :; }; mark() { printf "%s\\t%s\\n" "$1" "$2" >> "$RECORD/marks.txt"; }; '
+                  'drive_rotate() { echo "Nothing ran ($CODE). x"; return 1; }; '
+                  + fns + 'rot_one carrier "$SIDE"; echo "REFUSED=[$ROT_REFUSED]"')
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run(["bash", "-c", script, "x", d], cwd=ROOT, capture_output=True, text=True,
+                               env={**os.environ, "SIDE": side, "CODE": code})
+            mk = os.path.join(d, "marks.txt")
+            marks = dict(l.split("\t", 1) for l in read_text(mk).splitlines()) if os.path.exists(mk) else {}
+            return p, marks
+    # {A} (xaa) is not behind the NAT here: it has no forwarder, so no carrier.
+    p, marks = run("xaa", "GB-317")
+    check(p.returncode == 0, f"carrier: a GB-317 refusal stops the unit: {p.stderr[-300:]}")
+    check(marks.get("key-rotation.rotate-carrier-first-ran") == "NOT APPLICABLE"
+          and all(v == "NOT APPLICABLE" for v in marks.values()),
+          f"carrier: the side with no forwarder does not read NOT APPLICABLE: {marks}")
+    check(not any(k.endswith(("samples-carrier", "old-retired-carrier")) or "-second" in k for k in marks),
+          f"carrier: GB-317 on the side with no forwarder marks the key's or the other side's checks: {sorted(marks)}")
+    check("REFUSED=[]" in p.stdout, f"carrier: GB-317 on the side with no forwarder counts the key as refused: {p.stdout[-200:]}")
+    # The forwarder's own side refused, by GB-312 or GB-317 alike, is still BLOCKED and the key refused.
+    for code in ("GB-312", "GB-317"):
+        p, marks = run("xab", code)
+        check(marks.get("key-rotation.rotate-carrier-second-ran") == "BLOCKED" and "carrier" in p.stdout.split("REFUSED=", 1)[-1],
+              f"carrier: {code} on the forwarder's side is not BLOCKED: {marks} {p.stdout[-200:]}")
+    # First and second follow the catalog's {A} and {B}, not which side is behind the NAT.
+    check(re.search(r'for s in "\$A" "\$B"; do', u) is not None and 'ord="$([ "$s" = "$NATED" ]' not in u,
+          "carrier: the rotation order or first/second still follows the NAT side, not {A} then {B}")
+
+
+def samples_loss_decided_checks():
+    """The operator decided the loss tolerance (4 Dec): each rotating side may have one gap of
+    5 to 60 s, and nothing is lost outside it, which samples.py check --gap judges. So
+    samples-loss is a result, passing only when every key's samples row passed, never BLOCKED."""
+    u = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
+    check('mark "key-rotation.samples-loss" BLOCKED' not in u, "samples-loss: still BLOCKED on a decision the operator has made")
+    check(re.search(r'rec "rot-samples-loss"', u) is not None, "samples-loss: no rot-samples-loss step is recorded")
+
+
 def old_retired_leaves_checks():
     """old-retired-leaves is driven, not BLOCKED (federation-key-rotation.md §6): before a side
     rotates its leaves, its old peering-outward pair is kept on its edge (goatbuilder removes
@@ -1634,6 +1690,8 @@ twodriver_end_state_checks()
 rest_relay_checks()
 acceptance_level_checks()
 old_retired_leaves_checks()
+rotation_carrier_by_goatbuilder_checks()
+samples_loss_decided_checks()
 for f in FAIL:
     print(f"FAIL {f}")
 print("ok: federation e2e harness checks" if not FAIL else f"{len(FAIL)} harness check(s) failed")
