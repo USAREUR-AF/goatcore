@@ -168,11 +168,11 @@ class Sensor(unittest.TestCase):
         self.assertIsNone(report["spoken_to_by"])
 
 
-def scenario(*names):
-    """The values the type's file sets, as run.sh sources it (on amd64)."""
-    script = 'VM_ARCH=amd64; NODE=vm-node-1; SITE=zagros; HERE="$1"; . "$2"; ' + \
+def scenario(*names, host=""):
+    """The values the type's file sets, as run.sh sources it (on amd64; RUN_HOST=host)."""
+    script = 'VM_ARCH=amd64; NODE=vm-node-1; SITE=zagros; RUN_HOST="$3"; HERE="$1"; . "$2"; ' + \
         "; ".join('printf "%%s\\0" "$%s"' % n for n in names)
-    out = subprocess.run(["bash", "-c", script, "-", str(FAREND.parent), str(TYPE)],
+    out = subprocess.run(["bash", "-c", script, "-", str(FAREND.parent), str(TYPE), host],
                          capture_output=True, text=True, check=True).stdout
     return out.split("\0")[:len(names)]
 
@@ -189,6 +189,17 @@ class Declaration(unittest.TestCase):
         self.assertEqual(s["local"].split(":")[0], socket.inet_ntoa(MACHINE_IP))
         self.assertEqual(s["peer"], "%s:%s" % (socket.inet_ntoa(SENSOR_IP), port))
         self.assertTrue(s["forward"] and all(f.startswith("127.0.0.1:") for f in s["forward"]))
+
+    def test_on_a_real_host_the_session_is_on_its_loopback(self):
+        import tomllib
+        import yaml
+        host_vars, port = scenario("HOST_VARS", "SG_SENSOR_PORT", host="ubuntu@192.0.2.40")
+        hv = yaml.safe_load(host_vars)
+        self.assertEqual(hv["platform_family"], "host-class")
+        s = tomllib.loads(hv["scapegoat_toml"])["sessions"]["sensor"]
+        self.assertEqual(s["local"].split(":")[0], "127.0.0.1")
+        self.assertEqual(s["peer"], "127.0.0.1:%s" % port)
+        self.assertIn("scapegoat sim toy --bind 127.0.0.1:", TYPE.read_text())
 
     def test_the_scenario_parses_and_is_clean(self):
         subprocess.run(["bash", "-n", str(TYPE)], check=True)
