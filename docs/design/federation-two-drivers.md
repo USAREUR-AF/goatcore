@@ -954,7 +954,11 @@ command on the same machine, which must finish (`edgekill.sh`, `td_kill_resume`)
 packages are exchanged by hand as for the one-driver scenarios, each side runs phase 5 again over
 what the exchange placed (goatbuilder records the step done by hand at `--from 6` only while phase 5
 reads what it read when it stopped), each side is followed from 6 to
-the phase-10 stop, both cores are reviewed and admitted, and each side is followed from 11; each
+the phase-10 stop, both cores are reviewed and admitted, each side is followed from 11 to 13, and then, with
+the round-trip responder started on each core and the three probes on each edge as the one-driver
+scenarios start them, each side's phase 14 is followed with the environment those scenarios give
+acceptance (`accept_as`), less our edge's log, which is the edge driver's trace (built, not
+measured); each
 stop is read from the same status, with that phase stopped, every phase before it passed (phase
 5 still reads stopped at the phase-10 stop) and no hand-off waiting (`handoff.py stopped`). The
 edge driver runs the edge's plays over SSH from its own address, so the scenario adds that

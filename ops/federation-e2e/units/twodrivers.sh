@@ -103,7 +103,13 @@ unit_main() {
   for s in "$A" "$B"; do td_follow "$s" "$(other "$s")" 6 10; done
   review_and_admit "$A" "$B" td
   review_and_admit "$B" "$A" td
-  for s in "$A" "$B"; do td_follow "$s" "$(other "$s")" 11 ""; done
+  # Each side to phase 13 only: phase 14's acceptance needs both peerings up, the responders
+  # and the probes, as the one-driver units give it before accept_as.
+  for s in "$A" "$B"; do td_follow "$s" "$(other "$s")" 11 "" 13; done
+  for s in "$A" "$B"; do td_acceptance_ready "$s"; done
+  export TD_ACCEPT=1
+  for s in "$A" "$B"; do td_follow "$s" "$(other "$s")" 14 ""; done
+  unset TD_ACCEPT
   td_end_state
 }
 
@@ -131,6 +137,38 @@ print(f"declared drivers: two for the peering with {them}")
 PY
   core_declare "$s" ops/goatbuilder/goatbuilder.yaml "$f" "$s: the peering with $them is run from two drivers"
   docker exec "$HP-$s-ops" git -C /opt/goat log --oneline -1
+}
+
+# Phase 14's environment on the controller: what accept_as (lib/engine.sh) gives acceptance in
+# the one-driver units, less what the two-driver contract replaces. Our edge's log is the edge
+# driver's trace (phase 14's hand-off), so FED_EDGE_LOG_OURS is not given; FED_WORK and the
+# rest are td_ctl_exec's own. The controller runs SPIRE's command on each core over SSH.
+td_accept_args() { # $1 us, $2 them; sets TD_ACC
+  local s="$1" them="$2" ssh="ssh -o BatchMode=yes -o ConnectTimeout=5"
+  TD_ACC=(
+    -e "FED_ACCEPTANCE_STRICT=1"
+    -e "FED_OURS_REST=http://$(core_ip "$s"):8000" -e "FED_THEIRS_REST=http://$(core_ip "$them"):8000"
+    -e "FED_PROBE_THEIRS_REST=http://$(edge_ip "$them"):$(probe_port "$them" "$s" 8101)"
+    -e "FED_PROBE_FORGED_REST=http://$(edge_ip "$them"):$(probe_port "$them" "$s" 8102)" -e "FED_PROBE_FORGED_ZID=$(probe_zid "$them-$s" forged)"
+    -e "FED_PROBE_IMPERSONATE_REST=http://$(edge_ip "$them"):$(probe_port "$them" "$s" 8103)" -e "FED_PROBE_IMPERSONATE_ZID=$(probe_zid "$them-$s" impersonate)"
+    -e "FED_SPIRE_OURS=$ssh goat@$(core_ip "$s") docker exec spire-server /opt/spire/bin/spire-server"
+    -e "FED_SPIRE_THEIRS=$ssh goat@$(core_ip "$them") docker exec spire-server /opt/spire/bin/spire-server"
+  )
+}
+
+# Before phase 14 on either side: the round-trip responder on each core, and the three probes on
+# each edge, as the one-driver units start them. The agreed probe holds the edge's outward leaf,
+# whose key the edge driver made (phase 2) and holds; the forged and impersonating identities
+# are the lab's own.
+td_acceptance_ready() { # $1 sovereign
+  local s="$1" them w; them="$(other "$1")"; w="/var/lib/goat-federation/$them"
+  host_exec "$HP-$s-core" sh -c 'cat > /usr/local/bin/fed-responder.py' < "$SRC/ops/federation/roundtrip/responder.py"
+  docker exec -d "$HP-$s-core" python3 /usr/local/bin/fed-responder.py "from/$them" "release/all"
+  ( drv_host() { echo "$HP-$1-edrv"; }
+    start_probe "$s" "$them" agreed "$w/pki/peering-outward.pem" "$w/pki/peering-outward-key.pem" "$(probe_port "$s" "$them" 8101)" ) \
+    || die "the agreed probe on $s did not start"
+  start_probe "$s" "$them" forged /etc/fed-e2e/forged.pem /etc/fed-e2e/forged-key.pem "$(probe_port "$s" "$them" 8102)"
+  start_probe "$s" "$them" impersonate "/etc/fed-e2e/impersonate-$them.pem" "/etc/fed-e2e/impersonate-$them-key.pem" "$(probe_port "$s" "$them" 8103)"
 }
 
 # The controller's goatbuilder, as an operator runs it there; $1 us, $2 them, then arguments.
@@ -168,6 +206,8 @@ td_ctl_exec() { # $1 us, $2 them, then the argv to run on the controller
     -e "FED_COUNTERPARTY_ID=$them" -e SSL_CERT_FILE=/etc/fed-e2e/directory-ca.pem
   )
   if nodir "$s" "$them"; then env+=(-e FED_NO_DIRECTORY=1); else env+=(-e "FED_DIRECTORY_URL=https://$DIRECTORY_IP:8443"); fi
+  # Phase 14: what acceptance reads, as accept_as gives it (td_accept_args).
+  if [ "${TD_ACCEPT:-0}" = 1 ]; then td_accept_args "$s" "$them"; env+=("${TD_ACC[@]}"); fi
   docker exec "${env[@]}" -w /opt/goat "$HP-$s-ops" "$@"
 }
 td_ctl() {
@@ -207,12 +247,12 @@ td_run_logs() {
 }
 
 # One side, from a phase to the next stop for a person or the end, following every hand-off.
-td_follow() { # $1 us, $2 them, [$3 the phase to start from], [$4 the phase that stops for a person]
+td_follow() { # $1 us, $2 them, [$3 the phase to start from], [$4 the phase that stops for a person], [$5 the last phase]
   # Each hand-off in turn, until a run hands none off: at a phase that stops for a person
   # (5, the packages exchanged by hand; 10, review and admission) the status must show that stop.
-  local s="$1" them="$2" from="${3:-}" stop="${4:-}" i=0 out nx way run_on cmd commit res code imp thn rp f0 phase cl il tl
+  local s="$1" them="$2" from="${3:-}" stop="${4:-}" to="${5:-}" i=0 out nx way run_on cmd commit res code imp thn rp f0 phase cl il tl
   out="$RECORD/td-$s-ctl-${from:-1}-0.json"
-  rec "td-$s-controller-run-from-${from:-1}" -- bash -c "td_ctl '$s' '$them' -o json federate '$them' --as '$s' ${from:+--from $from} > '$out'; rc=\$?; tail -c 2000 '$out'; exit \$rc"
+  rec "td-$s-controller-run-from-${from:-1}" -- bash -c "td_ctl '$s' '$them' -o json federate '$them' --as '$s' ${from:+--from $from} ${to:+--to $to} > '$out'; rc=\$?; tail -c 2000 '$out'; exit \$rc"
   while [ "$i" -lt 20 ]; do
     i=$((i + 1))
     nx="$(python3 "$TD_HANDOFF" next "$out")" || { rec "td-$s-handoff-$i-reads" -- false; return 0; }
@@ -273,6 +313,8 @@ td_follow() { # $1 us, $2 them, [$3 the phase to start from], [$4 the phase that
     docker cp -q "$WORK/$s/td-result-$phase" "$HP-$s-ops:/root/td-result-$phase"
     imp="$(python3 "$TD_HANDOFF" fill "$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["import"]))' "$nx")" --result "/root/td-result-$phase" --code "$code")"
     thn="$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["then"]))' "$nx")"
+    # A hand-off's then runs from the next phase to the end; this follow ends at its last phase.
+    [ -z "$to" ] || thn="$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]) + ["--to", sys.argv[2]]))' "$thn" "$to")"
     il="$(python3 "$TD_HANDOFF" run-line "$imp")" && tl="$(python3 "$TD_HANDOFF" run-line "$thn")" \
       || { rec "td-$s-handoff-$phase-import-then-read" -- false; return 0; }
     rec "td-$s-handoff-$phase-imported" -- bash -c \
@@ -305,4 +347,4 @@ td_end_state() {
   [ -e "$RECORD/td-kill-tried" ] || rec "td-edge-half-killed-and-resumed" -- bash -c \
     "echo 'phase ${TD_KILL_PHASE:-11}: $A never handed its edge half off, so nothing was killed'; exit 1"
 }
-export -f td_ctl_exec td_ctl td_edge td_sync_checkout td_kill_resume
+export -f td_ctl_exec td_ctl td_edge td_sync_checkout td_kill_resume td_accept_args
