@@ -20,12 +20,18 @@
 # a few seconds apart, which a sweep that runs each minute cannot give. The
 # first stale claim reaches B before the window opens, with A's console paused
 # (docker pause) so that A's sweep cannot act on it before then; the second is
-# made and goes stale at A inside the window.
+# made and goes stale at A inside the window. Each console logs "stale claim
+# re-queued" with the proposal's id, which says which site's sweep acted.
 
 WHO="x10-reaper-$RUN"
 EXPECT=""
 
 status_at() { cdb "$1" "SELECT status FROM onboard_proposals WHERE id = '$(cat "$SCRATCH/id")';"; }
+# requeues_at <site>: the stale-claim requeues that site's console logged for the proposal.
+requeues_at() {
+  { docker logs "$PFX-console-$1" 2>&1 | grep -F '"stale claim re-queued"' \
+      | grep -cF "\"proposal_id\":\"$(cat "$SCRATCH/id")\""; } || true
+}
 
 claim() { # A's runner claims the proposal
   con a POST "/api/onboard/proposals/$(cat "$SCRATCH/id")/claim" '{}' > /dev/null
@@ -68,6 +74,8 @@ check() {
   expect_eq "a: the proposal after A's first sweep" "$(cat "$SCRATCH/a1")" approved
   expect_eq "a: the proposal after A's second sweep" "$(cat "$SCRATCH/a")" approved
   expect_eq "b: the proposal while cut off" "$(cat "$SCRATCH/b")" onboarding
+  expect_eq "a: stale-claim requeues A's console logged" "$(requeues_at a)" 2
+  expect_eq "b: stale-claim requeues B's console logged" "$(requeues_at b)" 0
   for s in a b; do
     expect_eq "$s: the proposal after heal" "$(status_at "$s")" approved
   done
