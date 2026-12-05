@@ -14,7 +14,7 @@ outside address or asks DNS for an outside name.** A run that passes this also p
 account", since an account is always reached over the network.
 
 - **The machines:** the laptop that runs `goatbuilder` and the box it stands up.
-- **The clock:** from `goatbuilder standup` starting to `goatbuilder verify` finishing,
+- **The clock:** from `goatbuilder standup` starting to `goatbuilder assay`, the acceptance gate of tutorial 00 section 7, finishing,
   including phase 11.
 - **Outside the clock, as for every timed run:** building the box image
   (`ops/vm-image/build.sh`, which pulls every image) and preparing the laptop
@@ -88,7 +88,11 @@ Tailscale is not carried: only breakglass-node installs it, and the lab does not
 ## Run it
 
 It needs Linux, `qemu-system-x86_64` (KVM if it can, emulation is very slow), `qemu-img`,
-`xorriso` or `cloud-localds`, `ssh`, `curl` and `python3`. It needs no root.
+`xorriso` or `cloud-localds`, `ssh`, `curl` and `python3`. It needs no root. With `--arch arm64`
+(on `prepare-laptop` and `run`) it boots `qemu-system-aarch64`'s virt machine with UEFI
+firmware instead, which wants an arm64 machine with KVM; `run` refuses an `--arch` other than
+the one the laptop was prepared for. `--ubuntu` on `prepare-laptop` names the laptop's Ubuntu
+release and the site bundle's (24.04 unless given).
 
 ```bash
 ops/vm-image/build.sh --out /path/image                              # the box image
