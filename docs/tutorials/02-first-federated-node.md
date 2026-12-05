@@ -302,8 +302,8 @@ environment's `groups`, and the site under its `sites`:
    whose group is in no goatnet's members (GB-582). For a goatlite, and a
    goatlite grown to a full goatnet, the goatnet's row is in
    `ops/pins/lite-pins.yaml`, where the render wrote it: add the joiner's group
-   there. Then write the group's pins, which phase 5 reads for the images it
-   starts:
+   there. Then write the group's pins, which the plays read for the images they
+   start:
 
    ```bash
    python3 ops/pins/generate-pins.py
