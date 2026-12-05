@@ -14,7 +14,7 @@
 # POST /api/carriage/pods/{pod_slot}/ledger, and of DecideLocalRule through
 # portal_decide_local_rule (POST /api/carriage/local-rules/{id}/ratify). The
 # arrival lapse is the insert into carriage_local_rule_decisions that
-# RecordLocalRule makes; from schema version 19 the store refuses it away from
+# RecordLocalRule makes; from schema version 20 the store refuses it away from
 # the pod slot's owner site, and RecordLocalRule writes it only there, keeping
 # the reason in arrival_note. A store without arrival_note records the line
 # without it.

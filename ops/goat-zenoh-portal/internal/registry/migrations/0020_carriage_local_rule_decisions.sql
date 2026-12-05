@@ -1,4 +1,4 @@
--- Schema version 19: a pod's local rules (carriage_local_rules) take a multi-writer
+-- Schema version 20: a pod's local rules (carriage_local_rules) take a multi-writer
 -- class (design island-mode-multi-writer.md §5.3; inventory rows P59, P60).
 --
 -- Class 1. A local rule recorded with no id takes one derived from the pod's slot

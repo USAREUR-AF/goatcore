@@ -869,7 +869,7 @@ type NewLocalRule struct {
 }
 
 // RecordLocalRule stores a ledger entry under the id derived from its pod and
-// seq (schema version 19), so a line sent to two sites is one row. The same
+// seq (schema version 20), so a line sent to two sites is one row. The same
 // entry at the same seq is a duplicate (returned with dup=true, nothing
 // written); a different entry at a seq already on file is
 // ErrCarriageLedgerConflict. A line recorded lapsed gets its decision here, at
@@ -901,7 +901,7 @@ func (r *Registry) RecordLocalRule(ctx context.Context, n NewLocalRule) (lr *Loc
 		return nil, false, fmt.Errorf("record local rule: %w", err)
 	}
 	// A lapse on arrival is a decision, made only at the site that owns the
-	// pod's slot (schema version 19). Elsewhere the line stays pending, with the
+	// pod's slot (schema version 20). Elsewhere the line stays pending, with the
 	// reason in arrival_note, until the owner decides.
 	here := false
 	if n.State == LocalLapsed {

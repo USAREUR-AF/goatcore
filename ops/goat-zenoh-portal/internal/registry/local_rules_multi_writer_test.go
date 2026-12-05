@@ -1,6 +1,6 @@
 package registry_test
 
-// A pod's local rules at more than one site (schema version 19; design
+// A pod's local rules at more than one site (schema version 20; design
 // island-mode-multi-writer.md §5.3, inventory rows P59 and P60): a ledger line
 // recorded at two sites is one row under one id, and the decision on it is one
 // insert-only row made at the site that owns the pod's slot. One database
@@ -102,7 +102,7 @@ func TestALocalRuleIsDecidedOnlyAtThePodsOwnerSite(t *testing.T) {
 
 // A line that arrives lapsed is a decision only at the pod's owner site.
 // Elsewhere it stays pending with the reason as its note, and the store
-// refuses a decision row written there by any path (schema version 19).
+// refuses a decision row written there by any path (schema version 20).
 func TestALineRecordedLapsedIsDecidedOnlyAtThePodsOwnerSite(t *testing.T) {
 	r, _ := openWithHubEpoch(t, "site_a", testEpoch)
 	ctx := t.Context()
