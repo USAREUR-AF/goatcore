@@ -72,5 +72,56 @@ class PiStepsOnAGrubMachine(unittest.TestCase):
         self.assertIn("GRUB_CMDLINE_LINUX=\"$GRUB_CMDLINE_LINUX fips=1\"", src)
 
 
+def judge(doctor_output):
+    """sc_one_refusal, the doctor-live step's judge, run on a doctor output."""
+    script = 'REPO="$1"; HERE="$1/ops/e2e/vm"; WORK=/nonexistent; . "$HERE/types/small-computer.sh"; sc_one_refusal vm-node-1'
+    return subprocess.run(["bash", "-c", script, "judge", str(ROOT)], input=doctor_output, capture_output=True, text=True)
+
+
+ROWS = ["os", "board", "root", "primitives", "unlock", "fips", "ssh", "first boot", "keys"]
+
+
+def doctor(failing):
+    lines = ["%s  small-computer vm-node-1 %s  detail" % ("FAIL" if r in failing else "ok  ", r) for r in ROWS]
+    return "\n".join(lines) + "\n\ndoctor: refused (%d checks, %d problem)\n" % (len(ROWS), len(failing))
+
+
+class DoctorLiveJudge(unittest.TestCase):
+    def test_the_board_alone_refused_passes(self):
+        r = judge(doctor({"board"}))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("the one refused row: small-computer vm-node-1 board", r.stdout)
+
+    def test_a_second_refused_row_fails_the_step(self):
+        for other in ("root", "fips", "unlock", "ssh", "primitives"):
+            r = judge(doctor({"board", other}))
+            self.assertNotEqual(r.returncode, 0, other)
+            self.assertIn("small-computer vm-node-1 %s" % other, r.stdout)
+
+    def test_no_refused_row_fails_the_step(self):
+        self.assertNotEqual(judge(doctor(set())).returncode, 0)
+
+    def test_the_step_runs_the_judge(self):
+        src = TYPE.read_text()
+        self.assertIn('step doctor-live 0 "the one refused row: small-computer $NODE board" -- sc_doctor_live', src)
+
+
+class TheRecordSaysWhatIsNotRun(unittest.TestCase):
+    def test_every_builder_step_the_vm_does_not_run_is_named(self):
+        src = TYPE.read_text()
+        cases = src[src.index("type_cases() {"):]
+        for name in ("00-prerequisites.sh", "01-flash.sh", "01b-verify-image.sh", "02-clone-to-nvme.sh", "03-prepare-encryption.sh",
+                     "03b-headless-dropbear-unlock.sh", "verify-box", "goatbuilder image rpi5"):
+            self.assertRegex(cases, r'not_run "[^"]*%s' % re.escape(name), name)
+
+
+class TangdGoesWithTheRun(unittest.TestCase):
+    def test_run_sh_calls_a_types_cleanup_on_exit(self):
+        src = (ROOT / "ops/e2e/vm/run.sh").read_text()
+        trap = next(l for l in src.splitlines() if l.startswith("trap 'rc=$?"))
+        self.assertIn("type_cleanup", trap)
+        self.assertIn("type_cleanup() {", TYPE.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
