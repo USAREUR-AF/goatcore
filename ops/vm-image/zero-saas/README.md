@@ -74,8 +74,9 @@ network, runs `goatbuilder bundle zsaas --site zsaas --ubuntu 24.04 --out ~/site
 the laptop; the provisioning installs `docker.io` and `crane` for it, and docker is
 stopped and disabled before the laptop image is saved. Both standup calls on the clock
 pass `--bundle ~/site-bundle`, and with `--offline` the bundle's `apt/` is the box's only
-apt source for the run. The bundle does not yet carry the binaries (`bin/`), so a
-download a role makes outside apt is still in the record.
+apt source for the run. The bundle's `bin/` holds the files the roles download, and
+the run puts each where its role looks. Packages from other apt sources (Docker's) are
+not built into the bundle, so the offline standup refuses them before phase 1 (GB-548).
 
 ## Run it
 
