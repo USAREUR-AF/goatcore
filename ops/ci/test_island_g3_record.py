@@ -5,6 +5,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import re
 import tempfile
 import unittest
@@ -991,7 +992,12 @@ class Record(unittest.TestCase):
 
 class Committed(unittest.TestCase):
     def test_the_committed_record_is_current(self):
-        self.assertEqual(g3.main([]), 0)
+        # The same check as CI's 'record is current' step: an attestation
+        # counts only once the Actions API confirms it, so without a token
+        # there is no check to repeat here.
+        if not os.environ.get("GITHUB_TOKEN"):
+            self.skipTest("GITHUB_TOKEN is not set: CI's 'record is current' step checks the record with --verify")
+        self.assertEqual(g3.main(["--verify"]), 0)
 
     def test_each_verdict_is_measured_by_a_scenario_its_path_row_names(self):
         """A §11 row counts its path measured by the scenario in its cut cell,
