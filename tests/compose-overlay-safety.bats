@@ -73,7 +73,7 @@ def task(word):
     found = [t for t in tasks if word in t.get("name", "")]
     assert found, f"no task named with {word!r}"
     return found[0]
-pin = task("COMPOSE_FILE")["ansible.builtin.lineinfile"]
+pin = task("pin COMPOSE_FILE")["ansible.builtin.lineinfile"]
 assert pin["path"].endswith("/.env"), pin
 assert "docker-compose.lan-tls.yml" in pin["line"], pin
 read = task("read management-a's trust")
