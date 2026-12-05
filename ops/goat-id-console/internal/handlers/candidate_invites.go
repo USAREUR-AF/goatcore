@@ -92,7 +92,7 @@ func (s *Server) handleInviteAcceptSubmit(w http.ResponseWriter, r *http.Request
 	// We emit using a synthesized actor distinguished by a literal value
 	// so the audit shows "invite redemption" without lying that an admin did it.
 	systemActor := Actor{Email: "<invite-redemption>", AAL: "n/a", SourceIP: firstSet(r.Header.Get("X-Real-IP"), r.Header.Get("X-Forwarded-For"), r.RemoteAddr)}
-	s.emitAuditWithInviteToken(r, systemActor, "accept_invite", tokPrefix, idp.Key, nil, map[string]interface{}{"email": email, "groups": inv.PresetGroups}, false, "ok", "")
+	s.emitAuditWithInviteToken(r, systemActor, "accept_invite", tokPrefix, idp.Key, nil, map[string]interface{}{"email": email, "groups": inv.PresetGroups, "invite_id": inv.ID}, false, "ok", "")
 	s.emitAudit(r, systemActor, "create_identity", identity, idp.Key, nil, map[string]interface{}{"email": email, "groups": inv.PresetGroups, "via": "invite", "email_verified": bound}, false, "ok", "")
 	s.emitAudit(r, systemActor, "mint_recovery_link", identity, idp.Key, nil, nil, false, "ok", "")
 
