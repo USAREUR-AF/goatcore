@@ -4,10 +4,17 @@
 # The writer flushes on SIGINT and drains for up to 60 s. A plain `docker stop`
 # sends SIGTERM, which it does not handle, and a 30 s limit can cut the drain.
 #   stop_resume_epoch   optional: when an earlier run was interrupted after it
-#                       began this stop, the time that run began it. A
-#                       container that is no longer running is then not
-#                       signalled again, and the stop counts from that time.
-# Sets cutover_stop: {started_epoch, started_at, ended_epoch, stop_seconds, exit_code, killed, upload_failed_lines, resumed}.
+#                       began this stop, the time that run began it. The stop
+#                       counts from that time. A container that is no longer
+#                       running is not signalled again. One that still runs
+#                       (it may still drain after the earlier signal) is
+#                       signalled again, and the stop still counts from the
+#                       earlier time: the writer may have stopped taking
+#                       events then.
+# Sets cutover_stop: {started_epoch, started_at, signalled_epoch, ended_epoch, stop_seconds, exit_code, killed, upload_failed_lines, resumed}.
+# started_epoch is the earliest time the writer may have stopped taking events.
+# signalled_epoch is when this run signalled it (the earlier run's time when
+# this run did not): a batch stored after it is its last batch.
 - name: stop writer | is the writer still running?
   ansible.builtin.command:
     argv: [docker, inspect, --format, !unsafe '{{.State.Status}}', "{{ stop_container }}"]
@@ -24,10 +31,12 @@
 
 - name: stop writer | when the stop began
   vars:
-    _resumed: "{{ _stop_before.stdout | trim != 'running' and (stop_resume_epoch | default(0) | int) > 0 }}"
+    _earlier: "{{ stop_resume_epoch | default(0) | int }}"
+    _resumed: "{{ _stop_before.stdout | trim != 'running' and (_earlier | int) > 0 }}"
   ansible.builtin.set_fact:
     _stop_resumed: "{{ _resumed | bool }}"
-    _stop_begin_epoch: "{{ (stop_resume_epoch | int) if _resumed | bool else (_stop_clock_now.stdout | int) }}"
+    _stop_begin_epoch: "{{ ([_earlier | int, _stop_clock_now.stdout | int] | min) if (_earlier | int) > 0 else (_stop_clock_now.stdout | int) }}"
+    _stop_signal_epoch: "{{ (_earlier | int) if _resumed | bool else (_stop_clock_now.stdout | int) }}"
 
 - name: stop writer | send SIGINT and wait for the last batch
   ansible.builtin.command:
@@ -68,6 +77,7 @@
       container: "{{ stop_container }}"
       started_epoch: "{{ _stop_begin_epoch | int }}"
       started_at: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime(_stop_begin_epoch | int, utc=true) }}"
+      signalled_epoch: "{{ _stop_signal_epoch | int }}"
       # The writer has exited by this time, so an object stored after it is
       # not this writer's last batch.
       ended_epoch: "{{ _stop_clock_end.stdout | int }}"
