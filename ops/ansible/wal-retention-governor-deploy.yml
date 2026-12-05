@@ -24,6 +24,10 @@
   hosts: "{{ target | mandatory }}"
   become: true
   gather_facts: false
+  vars:
+    # The role's rollback-ledger row records pgbackrest.conf and the backup
+    # schedule, which this play does not deploy: no pgbackrest row is written.
+    pgbackrest_governor_only: true
 
   pre_tasks:
     - name: wal-retention-governor | this site takes no backups; nothing changes here
