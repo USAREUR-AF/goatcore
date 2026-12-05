@@ -3,7 +3,6 @@ package onboardstore
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -178,43 +177,61 @@ func TestAdminInviteRevokeWithoutALedger(t *testing.T) {
 	}
 }
 
-// adminInviteResolution records, in the stand-in for Spock's resolutions
-// table, the update_update Spock logs when a site applies another site's
-// update to an admin_invites row it had updated too.
-func adminInviteResolution(t *testing.T, s *Store, local, remote string) {
-	t.Helper()
-	ctx := context.Background()
-	spockResolutionsStandIn(t, s.DB())
-	if _, err := s.DB().ExecContext(ctx, `INSERT INTO spock.resolutions (relname, conflict_type, local_tuple, remote_tuple, remote_origin, log_time)
-		VALUES ('public.admin_invites', 'update_update', $1, $2, 1, now())`, local, remote); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_, _ = s.DB().ExecContext(context.Background(), `DELETE FROM spock.resolutions WHERE remote_tuple = $1`, remote)
-	})
-}
-
 // C39 (class 4): two sites that each accepted one admin invite while cut off
-// each created an identity. Heal leaves one row, so the double accept is read
-// from the resolution Spock logged, and the invite is a queue entry under its
-// id (design island-mode-multi-writer.md §3.1, class 4).
+// each created an identity. Each accept writes an admin_invite_uses row for
+// its site, in MarkUsed's transaction; the rows replicate, so after heal
+// every site holds both, and the invite is one queue entry under its id at
+// whichever site reads it (design island-mode-multi-writer.md §3.1, class 4).
 func TestAdminInviteAcceptedAtBothSitesIsAQueueEntry(t *testing.T) {
 	s := openAt(t, pgtest.DSN(t), siteHub)
-	inv, err := s.AdminInvites().Create("tenant", "admin@example.org", "", []string{"OBSERVERS"}, time.Hour)
+	ai := s.AdminInvites()
+	inv, err := ai.Create("tenant", "admin@example.org", "", []string{"OBSERVERS"}, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := func(usedAt, usedBy, revokedAt string) string {
-		return fmt.Sprintf(`{"id":%q,"used_at":%s,"used_by_email":%q,"revoked_at":%s}`, inv.ID, usedAt, usedBy, revokedAt)
+	if _, err := ai.MarkUsed(inv.Token, "pat@example.org"); err != nil {
+		t.Fatal(err)
 	}
-	// A revoke at one site and an accept at the other is C40's, settled by
-	// the ledger: no queue entry.
-	adminInviteResolution(t, s, row("null", "", "1700000000"), row("1700000001", "pat@example.org", "null"))
+	var uses []string
+	if err := s.DB().SelectContext(context.Background(), &uses,
+		`SELECT site || ' ' || used_by_email FROM admin_invite_uses WHERE invite_id = $1`, inv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(uses) != 1 || uses[0] != siteHub.Site+" pat@example.org" {
+		t.Fatalf("uses after one accept = %v, want this site's one", uses)
+	}
 	if got := collisionsFor(t, s, "admin_invites", inv.ID); len(got) != 0 {
-		t.Fatalf("revoke against accept: queue = %v, want no entry", got)
+		t.Fatalf("one accept: queue = %v, want no entry", got)
 	}
-	adminInviteResolution(t, s, row("1700000002", "sam@example.org", "null"), row("1700000001", "pat@example.org", "null"))
+	// The other site's use, as replication brings it after heal.
+	if _, err := s.DB().ExecContext(context.Background(),
+		`INSERT INTO admin_invite_uses (invite_id, site, used_at, used_by_email) VALUES ($1, $2, 1700000001, 'sam@example.org')`,
+		inv.ID, siteOther.Site); err != nil {
+		t.Fatal(err)
+	}
 	if got := collisionsFor(t, s, "admin_invites", inv.ID); len(got) != 1 || got[0] != "collision accepted at two sites" {
 		t.Fatalf("accepted at both sites: queue = %v, want one collision entry", got)
+	}
+}
+
+// A use is insert-only: it is the record that an identity was created, so a
+// later write cannot erase it, also when replication applies it.
+func TestAdminInviteUseIsInsertOnly(t *testing.T) {
+	s := openAt(t, pgtest.DSN(t), siteHub)
+	ai := s.AdminInvites()
+	inv, err := ai.Create("tenant", "admin@example.org", "", []string{"OBSERVERS"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ai.MarkUsed(inv.Token, "pat@example.org"); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`UPDATE admin_invite_uses SET used_by_email = 'x@example.org' WHERE invite_id = $1`,
+		`DELETE FROM admin_invite_uses WHERE invite_id = $1`,
+	} {
+		if _, err := s.DB().ExecContext(context.Background(), q, inv.ID); err == nil {
+			t.Fatalf("%s: accepted, want refused", q)
+		}
 	}
 }
