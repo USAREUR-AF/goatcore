@@ -244,5 +244,29 @@ class BundlePackages(unittest.TestCase):
             self.assertIn("vpn-client", run(root, "--group", "pasture_hosts").stdout.split())
 
 
+    def test_a_condition_with_parentheses_around_and_is_undecided(self):
+        # x and y on, z off: each of these is true, or not a plain switch, so the
+        # list stays. A split on "and" that ignored the parentheses would drop it.
+        for cond in ("not (y and z)", "x and not (y and z)", "not(y and z)", "(y and z) and x", "not (z) and (y"):
+            with self.subTest(cond=cond), tempfile.TemporaryDirectory() as d:
+                root = Path(d)
+                gated(root)
+                main = root / "ops/ansible/roles/vpn/tasks/main.yml"
+                main.write_text(main.read_text().replace("when: vpn_installed | bool", f'when: "{cond}"'))
+                defaults = root / "ops/ansible/roles/vpn/defaults/main.yml"
+                defaults.write_text(defaults.read_text() + "x: true\ny: true\nz: false\n")
+                self.assertIn("vpn-client", run(root, "--group", "pasture_hosts").stdout.split())
+
+    def test_a_balanced_switch_in_parentheses_is_still_decided(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            gated(root)
+            main = root / "ops/ansible/roles/vpn/tasks/main.yml"
+            main.write_text(main.read_text().replace("when: vpn_installed | bool", 'when: "(z | bool) and x"'))
+            defaults = root / "ops/ansible/roles/vpn/defaults/main.yml"
+            defaults.write_text(defaults.read_text() + "x: true\nz: false\n")
+            self.assertNotIn("vpn-client", run(root, "--group", "pasture_hosts").stdout.split())
+
+
 if __name__ == "__main__":
     unittest.main()
