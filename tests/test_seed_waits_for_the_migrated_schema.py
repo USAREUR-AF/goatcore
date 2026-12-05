@@ -50,7 +50,7 @@ if sys.argv[1:2] == ["logs"]:
 '''
 LATE_STAND = STAND.replace("a = sys.argv[1:]\n", INSPECT.strip("\n") + "\na = sys.argv[1:]\n", 1)
 LATE_STAND = LATE_STAND.replace('if "count(*) FROM accounts" in sql:', LATE.strip("\n") + '\nif "count(*) FROM accounts" in sql:', 1)
-assert LATE_STAND.count("SCHEMA_FROM_PROBE") == 1 and LATE_STAND.count('["inspect"]') == 1
+assert LATE_STAND.count("SCHEMA_FROM_PROBE") == 1 and LATE_STAND.count("MGMT_STATE") == 1
 
 
 class SeedWaitsForTheSchema(unittest.TestCase):
