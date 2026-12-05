@@ -989,9 +989,7 @@ breakglass_absent_reason: the lab's operator machine sits on the same segment
 has_network_jump_node: false
 network_jump_absent_reason: the lab has no switch or router of its own
 signal_proto: https
-auth_issuer: https://oauth2.$NET.$zone/
 auth_audience: netbird-dashboard
-auth_oidc_config_endpoint: https://oauth2.$NET.$zone/.well-known/openid-configuration
 netbird_mgmt_trust_certs:
   - "{{ playbook_dir }}/../enrollment/ca/$NET/root-cert.pem"
 kratos_secrets_cookie_env: ${UPN}_KRATOS_COOKIE
@@ -1028,10 +1026,12 @@ open(out, "w").write("\n".join(kept).rstrip("\n") + "\n\n# The joining site: wha
 PY
     DECLS+=("the site's group_vars: the founder's, with the joining site's own facts (founder, site, the node's own address for its binds, sign-in at the founder's public address, the goatnet's CA for management, signal federation off with its reason)")
     # Its LAN zone: the copied group_vars turn the site's LAN DNS on, and join-node
-    # builds it from the site's own ops/dns/<site>/<zone>.hosts (GB-520): the founder's
-    # names, and the name the play's smoke test asks at the node's own address.
-    on_laptop "cd ~/goatcore && mkdir -p ops/dns/$JSITE && f=ops/dns/$JSITE/$zone.hosts && { [ ! -f ops/dns/$NET/$zone.hosts ] || grep -v ' mgmt-$JSITE-01.$zone\$' ops/dns/$NET/$zone.hosts; printf '%s    mgmt-%s-01.%s\n' $NODE_ADDR $JSITE $zone; } > \$f && grep -c ' mgmt-$JSITE-01.$zone\$' \$f | grep -qx 1"
-    DECLS+=("the site's LAN zone ops/dns/$JSITE/$zone.hosts: the founder's zone file, with mgmt-$JSITE-01.$zone at $NODE_ADDR")
+    # builds it from the site's own ops/dns/<site>/<zone>.hosts (GB-520, GB-584): the
+    # founder's names, then every name the site serves at the node's own address, as
+    # tutorial 2 has an operator write it. Its identity pages are its own, under
+    # oauth2.<site>.<zone>: the site keeps the issuer its group_vars derive from site_id.
+    on_laptop "cd ~/goatcore && python3 ops/e2e/vm/joiner-lan-zone.py ops/dns/$NET/$zone.hosts $JSITE $zone $NODE_ADDR ops/dns/$JSITE/$zone.hosts && grep -c ' oauth2.$JSITE.$zone\$' ops/dns/$JSITE/$zone.hosts | grep -qx 1"
+    DECLS+=("the site's LAN zone ops/dns/$JSITE/$zone.hosts: the founder's zone file, with the site's own names (mgmt-$JSITE-01.$zone, oauth2.$JSITE.$zone and the rest the goatlite render lists) at $NODE_ADDR")
     # The joining site's oauth2 name, which its acceptance (oidc-dashboard-login-flow) asks
     # from this laptop: the site's own node serves it.
     on_laptop "echo '$NODE_ADDR oauth2.$JSITE.$zone' | sudo tee -a /etc/hosts >/dev/null"
@@ -1355,7 +1355,7 @@ EOF
     # pins.yml. So the jump group joins the goatnet's members in the goatlite's pin
     # sidecar, as the other legs' groups do; pins renders its pins.yml and the
     # goatnet's intent, and the goatnet's CA signs that intent again (GB-383).
-    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { grep -qx '      - $NJG' ops/pins/lite-pins.yaml || sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $NJG/}}' ops/pins/lite-pins.yaml; } && grep -qx '      - $NJG' ops/pins/lite-pins.yaml" || STOPPED="making $NJG a member of $NET"
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { sed -n '/^  $NET:\$/,/^# END goatlite $NET\$/p' ops/pins/lite-pins.yaml | grep -qx '      - $NJG' || sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $NJG/}}' ops/pins/lite-pins.yaml; } && sed -n '/^  $NET:\$/,/^# END goatlite $NET\$/p' ops/pins/lite-pins.yaml | grep -qx '      - $NJG'" || STOPPED="making $NJG a member of $NET"
     [ -n "$STOPPED" ] || sign_intent_script nj-sign-intent.py || STOPPED="the intent signer for $NET"
     [ -n "$STOPPED" ] || step nj-pins "goatbuilder -v --offline pins --yes && python3 ~/nj-sign-intent.py $NET && goatbuilder -v --offline pins --check && grep -q ^spire_server_image: ops/ansible/group_vars/$NJG/pins.yml && grep -q ^spire_agent_image: ops/ansible/group_vars/$NJG/pins.yml" || STOPPED="the pins and the signed intent with $NJG"
     DECLS+=("the network-jump machine's group $NJG a member of the goatnet $NET in lite-pins.yaml, its pins.yml (spire_server_image, spire_agent_image) and the goatnet's intent rendered by goatbuilder pins, and the intent signed again with the goatnet's CA")
