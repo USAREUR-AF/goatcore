@@ -20,10 +20,11 @@
 # directives applier. Peers publish nothing.
 #
 # Scenario API:
-#   nbc_up [site ...]            in seed: the account's All group and an
-#                                All-to-All accept policy at A (as an account
-#                                is created with them), then management at
-#                                each site named (default a b), ready for gRPC
+#   nbc_up [site ...]            in seed: the account's All group at A, then
+#                                management at each site named (default a b),
+#                                ready for gRPC, then an All-to-All accept
+#                                policy made through the first site's API (as
+#                                an account is created with one)
 #   nbc_key <site> <name>        a reusable setup key written at <site> as
 #                                management stores it; prints the key itself
 #   nbc_enrol <site> <name> <key>  a peer <name> registers with <site>'s
@@ -94,18 +95,32 @@ nbc_mgmt_start() { # nbc_mgmt_start <site>   management at the pinned image on <
   return 1
 }
 
-nbc_up() { # nbc_up [site ...]
+nbc_up() { # nbc_up [site ...]   the first site named makes the All->All policy
   local s
   [[ $# -gt 0 ]] || set -- a b
   q a netbird "INSERT INTO groups (id, account_id, name, issued, resources)
-               VALUES ('$NBC_ALL_GROUP', '$ACCT', 'All', 'api', '[]') ON CONFLICT (id) DO NOTHING;
-               INSERT INTO policies (id, account_id, name, description, enabled, source_posture_checks)
-               VALUES ('$NBC_POLICY', '$ACCT', 'Default', 'harness', true, '[]') ON CONFLICT (id) DO NOTHING;
-               INSERT INTO policy_rules (id, policy_id, name, description, enabled, action, destinations, sources,
-                                         bidirectional, protocol, ports, port_ranges)
-               VALUES ('$NBC_POLICY', '$NBC_POLICY', 'Default', 'harness', true, 'accept', '[\"$NBC_ALL_GROUP\"]',
-                       '[\"$NBC_ALL_GROUP\"]', true, 'all', '[]', '[]') ON CONFLICT (id) DO NOTHING;" >/dev/null
-  for s in "$@"; do nbc_mgmt_running "$s" || nbc_mgmt_start "$s"; done
+               VALUES ('$NBC_ALL_GROUP', '$ACCT', 'All', 'api', '[]') ON CONFLICT (id) DO NOTHING;" >/dev/null
+  for s in "$@"; do nbc_mgmt_running "$s" || nbc_mgmt_start "$s" || return 1; done
+  nbc_policy "$1"
+}
+
+nbc_policy() { # nbc_policy <site>   the account's All->All policy, once, through that site's management API
+  # Policies come from the declared ACL through the API, never raw SQL
+  # (ADR 1185, ops/ci/check-no-default-allow.sh); the token is the
+  # harness's service user's (run.sh), sent from a header file, never argv.
+  local port="NBC_PORT_$1" hdr body rc=0
+  [[ "$(q "$1" netbird "SELECT count(*) FROM policies WHERE account_id = '$ACCT' AND name = '$NBC_POLICY';")" == 0 ]] \
+    || return 0
+  body=$(jq -cn --arg all "$NBC_ALL_GROUP" --arg name "$NBC_POLICY" '{name: $name, description: "harness", enabled: true,
+           rules: [{name: $name, description: "harness", enabled: true, action: "accept", bidirectional: true,
+                    protocol: "all", sources: [$all], destinations: [$all]}]}')
+  hdr=$(mktemp); chmod 600 "$hdr"
+  printf 'Authorization: Token %s\n' "$(tr -d '[:space:]' < "$NB_TOKEN_FILE")" > "$hdr"
+  curl -fsS --max-time 30 -X POST "http://127.0.0.1:${!port}/api/policies" -H @"$hdr" \
+    -H 'Content-Type: application/json' -d "$body" >/dev/null || rc=$?
+  rm -f "$hdr"
+  [[ "$rc" == 0 ]] || echo "nbc: site $1's management refused the All->All policy (curl exit $rc)" >&2
+  return "$rc"
 }
 
 nbc_key() { # nbc_key <site> <name>  -> the setup key; management stores base64(sha256(upper(key)))
