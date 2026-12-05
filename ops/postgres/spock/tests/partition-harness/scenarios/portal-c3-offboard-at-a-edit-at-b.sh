@@ -4,7 +4,7 @@
 # Pass beyond the common conditions (inventory §10, "Org revoked at both sites
 # after B's edit"): A offboards an org while cut off and B edits it; after heal
 # the org row is gone and its slot is back in the pool at both sites, and each
-# site's ledger holds the revocation.
+# site's ledger holds the revocation, naming the org's id.
 #
 # Driven by: SQL in the shape of deleteVendor's writes
 # (ops/goat-zenoh-portal/internal/api/handlers.go): DeleteVendor's hard delete
@@ -22,6 +22,7 @@ seed() {
   reg_pool 2
   reg_claim a "$SYS" > "$SCRATCH/anchor"
   reg_org a "$(cat "$SCRATCH/anchor")"
+  reg a "SELECT id FROM vendors WHERE prefix = '$(cat "$SCRATCH/anchor")';" > "$SCRATCH/org"
 }
 write_a() {
   local anchor; anchor="$(cat "$SCRATCH/anchor")"
@@ -34,11 +35,11 @@ write_b() {
 }
 
 check() {
-  local s anchor; anchor="$(cat "$SCRATCH/anchor")"
+  local s anchor org; anchor="$(cat "$SCRATCH/anchor")" org="$(cat "$SCRATCH/org")"
   for s in a b; do
     expect_eq "$s: org rows for $anchor" "$(reg "$s" "SELECT count(*) FROM vendors WHERE prefix = '$anchor';")" 0
     expect_eq "$s: $anchor back in the pool" \
       "$(reg "$s" "SELECT count(*) FROM slots WHERE slot_id = '$anchor' AND assigned_to IS NULL AND revoked_at IS NOT NULL;")" 1
-    expect_eq "$s: ledger rows for $anchor" "$(reg_ledger "$s" portal.vendor "$anchor")" 1
+    expect_eq "$s: ledger rows for org $org" "$(reg_ledger "$s" portal.vendor "$org")" 1
   done
 }
