@@ -688,14 +688,18 @@
     - name: Dormancy-report — install (configured envs only)
       when: dormancy_report_netbird_mgmt_url is defined
       tags: [dormancy-report]
+      vars:
+        # The founder's token at a joining site, which uses the founder's
+        # NetBird; elsewhere site_id_upper, else the site's own name.
+        dormancy_report_netbird_token_env: "{{ (join_founder_site | default(site_id_upper | default(site_id | upper), true)) | upper | replace('-', '_') }}_NB_API_TOKEN"
       block:
         - name: Assert the NetBird API token is present in the controller env
           ansible.builtin.assert:
             that:
-              - lookup('env', site_id_upper | default(site_id | upper) + '_NB_API_TOKEN') | length > 0
+              - lookup('env', dormancy_report_netbird_token_env) | length > 0
             fail_msg: >-
               dormancy_report_netbird_mgmt_url is set but
-              {{ site_id_upper | default(site_id | upper) }}_NB_API_TOKEN is unset
+              {{ dormancy_report_netbird_token_env }} is unset
               in the controller environment.
 
         # The env var is per-OPERATOR: whatever token the deploying operator
@@ -708,7 +712,7 @@
           ansible.builtin.uri:
             url: "{{ dormancy_report_netbird_mgmt_url }}/api/users"
             headers:
-              Authorization: "Token {{ lookup('env', site_id_upper | default(site_id | upper) + '_NB_API_TOKEN') }}"
+              Authorization: "Token {{ lookup('env', dormancy_report_netbird_token_env) }}"
             return_content: true
           register: dormancy_nb_whoami
           no_log: true
@@ -721,7 +725,7 @@
                 | selectattr('is_current') | map(attribute='is_service_user')
                 | list | first | default(false)
             fail_msg: >-
-              {{ site_id_upper | default(site_id | upper) }}_NB_API_TOKEN resolves
+              {{ dormancy_report_netbird_token_env }} resolves
               to a human account's personal PAT, not a service user. The
               dormancy-report cron must run on a service-user token
               (svc-<site>-netbird-infra class): a personal token records the
@@ -738,7 +742,7 @@
             group: root
             content: |
               NETBIRD_MGMT_URL={{ dormancy_report_netbird_mgmt_url }}
-              NETBIRD_API_TOKEN={{ lookup('env', site_id_upper | default(site_id | upper) + '_NB_API_TOKEN') }}
+              NETBIRD_API_TOKEN={{ lookup('env', dormancy_report_netbird_token_env) }}
               KRATOS_ADMIN_URL={{ dormancy_report_kratos_admin_url | default('http://127.0.0.1:4434') }}
               GOAT_ENV={{ site_id }}
               DORMANCY_THRESHOLDS={{ dormancy_report_thresholds | default('7,14,30') }}

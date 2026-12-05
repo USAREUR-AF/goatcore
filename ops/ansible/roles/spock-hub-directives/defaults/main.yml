@@ -41,7 +41,8 @@ spock_hub_directives_portal_db: "{{ (portal_db_name | default('portal_registry')
 # With either empty the applier records a netbird_push directive refused
 # (GB-575) and the run fails.
 spock_hub_directives_netbird_url: "{{ ('https://' ~ public_mgmt_fqdn) if (public_mgmt_fqdn | default('', true)) else '' }}"
-spock_hub_directives_netbird_token_env: "{{ (site_id | upper | replace('-', '_')) ~ '_NB_API_TOKEN' }}"
+# The founder's token at a joining site, which uses the founder's NetBird.
+spock_hub_directives_netbird_token_env: "{{ ((join_founder_site | default(site_id, true)) | upper | replace('-', '_')) ~ '_NB_API_TOKEN' }}"
 spock_hub_directives_netbird_token: "{{ lookup('env', spock_hub_directives_netbird_token_env) | default('', true) }}"
 spock_hub_directives_netbird_token_file: /etc/spock-hub-directives.netbird-token
 

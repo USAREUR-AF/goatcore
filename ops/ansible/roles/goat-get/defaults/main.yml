@@ -448,7 +448,8 @@ goat_get_goatnet_facts:
   # without portal_router_endpoint in its group_vars (zagros-prod) runs on.
   router_endpoint: "{{ portal_router_endpoint | default('tls/zenoh.' ~ site_id ~ '.' ~ site_dns_zone ~ ':7447', true) }}"
   netbird_mgmt_url: "https://{{ public_mgmt_fqdn }}"
-  netbird_token_env: "{{ (site_id | upper | replace('-', '_')) ~ '_NB_API_TOKEN' }}"
+  # The founder's at a joining site, which uses the founder's NetBird.
+  netbird_token_env: "{{ ((join_founder_site | default(site_id, true)) | upper | replace('-', '_')) ~ '_NB_API_TOKEN' }}"
   netbird_site_prefix: "{{ site_id | upper }}"
   netbird_rosenpass: "{{ rosenpass_enabled | default('') | string | lower }}"
   ory_auth_url: "https://auth.{{ site_id }}.{{ site_dns_zone }}"
