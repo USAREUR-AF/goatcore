@@ -211,5 +211,38 @@ class BundlePackages(unittest.TestCase):
             self.assertIn(s["key_sha256"].partition(":")[2], tasks, f"{name}: the role checks its key against the pin")
 
 
+    def test_it_needs_only_pyyaml_and_renders_no_template(self):
+        # It runs where only PyYAML is installed (the site-bundle-no-network job), and
+        # decides a condition without a template engine.
+        self.assertNotIn("jinja2", SCRIPT.read_text())
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            gated(root)
+            for args in ([], ["--group", "pasture_hosts"], ["--group", "vpnsite_hosts", "--sources"]):
+                r = subprocess.run([sys.executable, "-c", "import runpy, sys; sys.modules['jinja2'] = None; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')",
+                                    str(SCRIPT), "--repo", str(root), *args], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, f"{args}: {r.stderr}")
+
+    def test_a_condition_it_cannot_decide_keeps_the_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            gated(root)
+            main = root / "ops/ansible/roles/vpn/tasks/main.yml"
+            main.write_text(main.read_text().replace("when: vpn_installed | bool", "when: vpn_mode == 'client'"))
+            self.assertIn("vpn-client", run(root, "--group", "pasture_hosts").stdout.split())
+
+    def test_a_negated_flag_is_decided(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            gated(root)
+            main = root / "ops/ansible/roles/vpn/tasks/main.yml"
+            main.write_text(main.read_text().replace("when: vpn_installed | bool", "when: not (vpn_off | bool)"))
+            defaults = root / "ops/ansible/roles/vpn/defaults/main.yml"
+            defaults.write_text(defaults.read_text() + "vpn_off: true\n")
+            self.assertNotIn("vpn-client", run(root, "--group", "pasture_hosts").stdout.split())
+            defaults.write_text(defaults.read_text().replace("vpn_off: true", "vpn_off: false"))
+            self.assertIn("vpn-client", run(root, "--group", "pasture_hosts").stdout.split())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -120,6 +120,10 @@ class BundleApt(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("docker", r.stderr)
             self.assertFalse((out / "apt/packages.tsv").exists() and (out / "apt/packages.tsv").read_text(), "nothing is mirrored")
+            # A build that stops leaves what it wrote owned by the owner of OUT, so the
+            # person who ran it can remove it.
+            for p in [out / "apt", *(out / "apt").rglob("*")]:
+                self.assertEqual(p.stat().st_uid, out.stat().st_uid, p)
 
 
 if __name__ == "__main__":
