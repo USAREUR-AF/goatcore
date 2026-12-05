@@ -5628,8 +5628,8 @@ mod tests {
         assert_eq!(p13.phase.to_string(), "13");
     }
 
-    /// GBI-17: in island mode (`inter_site_spock_topology: explicit`) a
-    /// joiner's own Spock wiring checks a reverse subscription on every peer
+    /// In island mode (`inter_site_spock_topology: explicit`) a joiner's own
+    /// Spock wiring checks a reverse subscription on every peer
     /// its `inter_site_spock_peers` names, but phase 13 mirrored only on the
     /// founder, so the wiring failed at the first other peer. Each other peer
     /// it names now gets the same mirror, after the founder's and before the
