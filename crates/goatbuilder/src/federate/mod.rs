@@ -1923,7 +1923,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             }
             // Phase 12 restarted the core router admission owed: it runs now.
             if ph.n == 12 {
-                if let Some(owed) = s.owed_core.take() {
+                if let Some(owed) = admit::owed_core_from_journal(&r.state) {
                     let c = admit::owed_core_check(repo, &owed);
                     let failed = (!c.ok).then(|| c.detail.clone());
                     checks.push(c);

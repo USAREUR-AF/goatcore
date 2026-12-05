@@ -2050,6 +2050,9 @@ pub fn admit(
     }
     .or_else(|| core.restart.clone())
     .unwrap_or_default();
+    // With the restart owed, the journal carries what phase 12's check reads
+    // (owed_core_from_journal): the router's inspect and its state before.
+    let mut owed_values: BTreeMap<String, String> = BTreeMap::new();
     let ran = if trust.is_some() {
         capture(repo, &restart)
     } else {
@@ -2086,13 +2089,12 @@ pub fn admit(
             );
         }
         if owe {
-            s.owed_core = Some(OwedCore {
-                inspect: r.inspect_cmd(repo, &t.container),
-                container: t.container.clone(),
-                before: before.clone(),
-                placed: placed.clone(),
-                partner: them.clone(),
-            });
+            owed_values.extend([
+                ("inspect".to_string(), r.inspect_cmd(repo, &t.container)),
+                ("container".to_string(), t.container.clone()),
+                ("before_id".to_string(), before.as_ref().map(|b| b.0.clone()).unwrap_or_default()),
+                ("before_started".to_string(), before.as_ref().map(|b| b.1.clone()).unwrap_or_default()),
+            ]);
         }
         let waited = super::admit_role::wait_passed(&ran, &r.host(repo).unwrap_or_default());
         let after = capture(repo, &r.inspect_cmd(repo, &t.container))
@@ -2191,7 +2193,11 @@ pub fn admit(
         PLACED,
         if owe { RESTART_OWED_HOW } else { "restarted" },
         &placed,
-        BTreeMap::from([("partner".to_string(), them.clone())]),
+        {
+            let mut v = owed_values;
+            v.insert("partner".to_string(), them.clone());
+            v
+        },
     );
     Step {
         rows,
@@ -2213,6 +2219,25 @@ pub struct OwedCore {
 /// The journal's word for an admission placed with its restart owed to phase
 /// 12: not done until phase 12's check passes ([`owed_core_done`]).
 pub const RESTART_OWED_HOW: &str = "placed, restart owed to phase 12";
+
+/// The core router whose restart an admission owed and no phase 12 has
+/// checked yet, from the journal: a run that stopped between admission and
+/// phase 12 leaves it there, and the next run's phase 12 checks it.
+pub fn owed_core_from_journal(st: &State) -> Option<OwedCore> {
+    let c = st
+        .confirmations
+        .iter()
+        .find(|c| c.kind == PLACED && c.phase == 10 && c.how == RESTART_OWED_HOW)?;
+    let v = |k: &str| c.values.get(k).cloned().unwrap_or_default();
+    let before = (!v("before_id").is_empty()).then(|| (v("before_id"), v("before_started"), true));
+    Some(OwedCore {
+        inspect: v("inspect"),
+        container: v("container"),
+        before,
+        placed: c.bound_to.clone(),
+        partner: v("partner"),
+    })
+}
 
 /// Phase 12's check passed: the admission is placed and restarted.
 pub fn owed_core_done(st: &mut State, run: &str, o: &OwedCore) {
