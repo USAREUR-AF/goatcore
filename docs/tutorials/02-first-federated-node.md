@@ -88,8 +88,7 @@ checkpoint 2 on hardware proves.
 ## Before the real run
 
 A founder that started as a goatlite has `goatlite.yaml` and no
-`ops/goatbuilder/goatbuilder.yaml`, so `standup --site` and `join-node` stop
-with GB-244. Grow it first, then declare the joining site in the grown config,
+`ops/goatbuilder/goatbuilder.yaml`, so `join-node` stops with GB-244. Grow it first, then declare the joining site in the grown config,
 as the fixture's `02-first-federated-node/goatbuilder.yaml` does:
 
 ```bash
@@ -274,8 +273,9 @@ environment's `groups`, and the site under its `sites`:
      bidirectional: true
    ```
 
-   With `assay_probe_enabled` on, as a goatlite renders it, the standup
-   preflight also refuses a joining site with no assertions of its own. In the
+   With `assay_probe_enabled` on, as a goatlite renders it, the config
+   preflight that `join-node` runs in phase 3 also refuses a joining site with
+   no assertions of its own. In the
    same file, under `netbird_acl_tests`, give `<joiner-site>:` the founder's
    assertions, plus one for the new rule:
 
