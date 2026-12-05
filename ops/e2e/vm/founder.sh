@@ -701,12 +701,12 @@ TAP
 }
 # tp_recorded <feed step> <line>...: how many frames of that step's feed the tap recorded
 # on each port, once each recorder has written out what it holds (tcpdump writes its
-# buffer on SIGUSR2).
+# buffer on SIGUSR2; to tcpdump alone, since `goatrope record` would end on it).
 tp_recorded() {
   local run feed="$1"; shift
   run="$(sed -n 's/^run \([0-9a-f]\{16\}\):.*/\1/p' "$RECORD/$feed.log")"
   [ -n "$run" ] || { echo "no run id in $feed's log"; return 1; }
-  on_laptop "ssh -o BatchMode=yes -o ConnectTimeout=10 $TP_USER@$TP_ADDR 'sudo systemctl kill -s USR2 goatrope-record@tap0 goatrope-record@tap1 && sleep 2 && sudo python3 - $run tap0 tap1'" < "$HERE/tap-count.py" > "$R/$feed-count.txt" || return 1
+  on_laptop "ssh -o BatchMode=yes -o ConnectTimeout=10 $TP_USER@$TP_ADDR 'sudo pkill -USR2 -x tcpdump && sleep 2 && sudo python3 - $run tap0 tap1'" < "$HERE/tap-count.py" > "$R/$feed-count.txt" || return 1
   tp_expect "$R/$feed-count.txt" "$@"
 }
 # The tap stops: every recorder stopped and both ports down; the link is the far ends'.
@@ -1063,8 +1063,16 @@ PY
     # every site, the founder's own included (ops/postgres/spock/hub-authority/kratos.sql).
     # join-node phase 13 writes goat_hub_site from it at both sites: spock-mesh-wire, on the
     # founder (its mirror) and on the joiner, runs ory-narrow-repset.
-    on_laptop "cd ~/goatcore/ops/ansible/group_vars && for g in ${NET}_hosts $JG; do grep -qs '^goatnet_hub_site:' \$g/zz-vm-hub.yml || printf 'goatnet_hub_site: $NET\n' >> \$g/zz-vm-hub.yml; done"
-    DECLS+=("the goatnet's hub, the founder site $NET: goatnet_hub_site in group_vars/${NET}_hosts and group_vars/$JG (zz-vm-hub.yml), which ory-narrow-repset writes into goat_hub_site at each site (ADR 1205 D8, D10)")
+    # Each site names itself beside the hub (goatnet_site): the portal store records
+    # both, and refuses a run that names a hub and no site (goat-zenoh-portal-store
+    # tasks/hub-record.yml; design island-mode-multi-writer.md, schema version 13).
+    # Both are Spock node names, as spock-mesh-peering derives them: site_id with - as _.
+    # A site with a name needs the goatnet's slot ranges too (goat-zenoh-portal, "Require
+    # the goatnet's slot ranges when this host declares its site"): the same list at both
+    # sites, keyed by those names, the founder's portal pool split in half.
+    HUBN="$(printf '%s' "$NET" | tr '-' '_')"; JN="$(printf '%s' "$JSITE" | tr '-' '_')"
+    on_laptop "cd ~/goatcore/ops/ansible/group_vars && pool=\$(sed -n 's/^portal_slot_pool_size: *//p' ${NET}_hosts/vars.yml | tail -1) && [ -n \"\$pool\" ] && half=\$((pool / 2)) && ranges=\"$HUBN:0-\$((half - 1)),$JN:\$half-\$((pool - 1))\" && for p in ${NET}_hosts:$HUBN $JG:$JN; do g=\${p%%:*}; f=\$g/zz-vm-hub.yml; grep -qs '^goatnet_hub_site:' \$f || printf 'goatnet_hub_site: $HUBN\n' >> \$f; grep -qs '^goatnet_site:' \$f || printf 'goatnet_site: %s\n' \${p#*:} >> \$f; grep -qs '^goatnet_slot_ranges:' \$f || printf 'goatnet_slot_ranges: \"%s\"\n' \$ranges >> \$f; done"
+    DECLS+=("the goatnet's hub, the founder site $HUBN, and each site's own name: goatnet_hub_site, goatnet_site and the goatnet's slot ranges (goatnet_slot_ranges, the founder's portal pool split in half) in group_vars/${NET}_hosts and group_vars/$JG (zz-vm-hub.yml), which ory-narrow-repset writes into goat_hub_site at each site (ADR 1205 D8, D10)")
     # The joining site and the founder recognise each other's SPIRE trust domains by
     # federation (ADR 1164 D2; join-node refuses without it, GB-467): each publishes
     # its bundle endpoint on its mesh address and takes the other's bundle from the
