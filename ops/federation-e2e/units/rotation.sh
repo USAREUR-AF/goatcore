@@ -107,10 +107,12 @@ rot_load_key_steps
 
 # FE2E_ROT_KEYS: a subset of the keys, in this order, for a run that measures some of them
 # (a key left out is not rotated and its checks are not recorded). ca is our CA's rotation in
-# stages (announce, switch, retire) and ca-gap its gap rotation with --compromised, both from
-# units/rotation-keys.d/ca.sh.
+# stages (announce, switch, retire), ca-gap its gap rotation with --compromised, and
+# ca-distrust the partner distrusting a CA we announced, all from units/rotation-keys.d/ca.sh.
+# ca-distrust runs before ca: it leaves each side announcing another next CA, which ca's own
+# announce replaces.
 # Every key the scenario knows; the kept checks read all of them, whichever the run rotates.
-ROT_ALL_KEYS="leaves carrier transport signing ca ca-gap"
+ROT_ALL_KEYS="leaves carrier transport signing ca-distrust ca ca-gap"
 ROT_KEYS="${FE2E_ROT_KEYS:-$ROT_ALL_KEYS}"
 
 # drive with more arguments for the command (DRIVE_EXTRA, split on spaces): the partner's
@@ -162,7 +164,7 @@ rot_material() {
       # verifying key as the partner's keyring holds it (spec §5.1).
       docker exec "$h" sh -c "k=\$(grep -hoE '^goat_federation_signing_key:[[:space:]]*\\S+' /opt/goat/ops/ansible/group_vars/${them}_edge/*.yml 2>/dev/null | head -1 | sed 's/^[^:]*:[[:space:]]*//; s/[\"\x27]//g'); k=\${k:-$(fe2e_signing_key "$s")}; printf 'seed %s\n' \"\$(sha256sum \"\$k\" | cut -d' ' -f1)\""
       docker exec "$(drv_host "$them")" sh -c "grep -E '^$s=' /var/lib/goat-federation/$s/keys.txt | sed 's/^/in the partner keyring: /'" ;;
-    ca|ca-gap) rot_ca_material "$s" ;;
+    ca|ca-gap|ca-distrust) rot_ca_material "$s" ;;
   esac
 }
 export -f rot_material
@@ -192,6 +194,8 @@ rot_checks() { # $1 key, $2 first|second
     ca) for c in announced partner-step-announce file-both switch-ran switched leaves-next kept-switch profile-next retire-ran retired partner-step-retire file-next kept-retire; do echo "ca-$c-$o"; done
         echo "acceptance-ca-announce-$o"; echo "acceptance-ca-switch-$o" ;;
     ca-gap) for c in profile-next recorded partner-step resumed-ran leaves-next file-next; do echo "ca-gap-$c-$o"; done ;;
+    ca-distrust) for c in announced partner-step ran refuses-package reannounced partner-step-after recovered; do echo "ca-distrust-$c-$o"; done
+        echo "ca-distrusted-$o"; echo "acceptance-ca-distrusted-$o" ;;
   esac
   [ "$o" = first ] && { echo "samples-$k"; case "$k" in leaves|carrier|transport|ca|ca-gap) echo "old-retired-$k" ;; esac; }
   return 0
@@ -530,9 +534,6 @@ unit_main() {
     printf '%s\tend\n' "$(date +%s.%N)" >> "$RECORD/rot-$k.window"
     rot_retired "$k"
   done
-  case " $ROT_KEYS " in
-    *" ca "*|*" ca-gap "*) mark "key-rotation.ca-distrust" BLOCKED "\`rotate <partner> ca distrust\` is refused by the goatbuilder under test with GB-189 (designed, not built), so the unit does not drive it" ;;
-  esac
   mark "key-rotation.spire-ca-rotation" BLOCKED "the forced SPIRE CA rotation (localauthority x509 prepare, then activate, then a phase 13 rerun) is not driven by the harness yet"
   sleep 20 # values after the last rotation, before the flows stop
   flow_stop a2b; flow_stop b2a
