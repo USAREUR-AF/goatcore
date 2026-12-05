@@ -51,6 +51,16 @@ class RoutersDialEachOther(unittest.TestCase):
         self.assertIn("GB-602", t)
         self.assertIn("hostvars['<founder host>'].mesh_ip_a", t)
 
+    def test_the_tutorial_redeploys_the_founder_router_between_phase_12_and_13(self):
+        # join-node never redeploys the founder's router, so the tutorial's run stops
+        # after phase 12 (the joiner's mesh address is recorded), redeploys it, and
+        # resumes at phase 13, the order founder.sh runs.
+        t = TUTORIAL.read_text()
+        to12 = t.find("--yes --to 12")
+        deploy = t.find("zenoh-deploy.yml -e target=<founder-site>_hosts -l <founder host>", to12)
+        from13 = t.find("--yes --from 13", deploy)
+        self.assertTrue(0 <= to12 < deploy < from13, (to12, deploy, from13))
+
 
 if __name__ == "__main__":
     unittest.main()
