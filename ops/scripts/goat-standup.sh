@@ -419,7 +419,7 @@ if grep -qE '^[[:space:]]*goatnet_founder:[[:space:]]*false' "$GV_FILE" 2>/dev/n
   # (phases 1 to 15); this driver builds a founder site only. Refused before any
   # phase, as the binary does.
   echo "GB-611: group_vars/$GROUP/vars.yml declares goatnet_founder: false, so $SITE joins a goatnet that has a founder: join-node builds its first machine and every later one, and standup builds only a founder site. Run: goatbuilder join-node <env> --site $SITE --node <first core> --class core --dry-run, then the same without --dry-run (docs/tutorials/02-first-federated-node.md)" >&2
-  exit 1
+  exit 2
 fi
 
 # Phase 11 automated (ADR 1274): a founder that declares goatnet_founder: true,

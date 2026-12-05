@@ -8,6 +8,6 @@ fixes:
 - "run goatbuilder join-node <env> --site <site> --node <first core> --class core --dry-run, then the same without --dry-run"
 - "if the site is the goatnet's first, set goatnet_founder: true in group_vars/<site>_hosts/vars.yml and run standup again"
 read: docs/tutorials/02-first-federated-node.md
-exit: 1
+exit: 2
 matches:
 - 'GB-611: '
