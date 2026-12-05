@@ -127,6 +127,33 @@ fn a_run_without_the_play_is_refused_before_its_first_phase() {
     assert!(rc != 0 && out.contains("GB-377") && out.contains("--to 13"), "{rc} {out}");
 }
 
+/// The goatnet's SPIRE images, as `goatbuilder pins` writes them into a member group's pins.yml (synthetic digests).
+const SPIRE_PINS: &str = "spire_server_image: \"ghcr.io/spiffe/spire-server:1.11.2@sha256:0000000000000000000000000000000000000000000000000000000000000002\"\nspire_agent_image: \"ghcr.io/spiffe/spire-agent:1.11.2@sha256:0000000000000000000000000000000000000000000000000000000000000003\"\n";
+
+/// Phase 13 installs a network-jump machine's SPIRE agent (spire-agent-deploy.yml),
+/// whose role reads the goatnet's SPIRE images. They reach the machine only through
+/// its group's pins.yml, which `goatbuilder pins` writes for a member group of the
+/// goatnet. A group that is no member had neither, and the run stopped in phase 13
+/// at "'spire_server_image' is undefined". The plan refuses it before any phase.
+#[test]
+fn a_network_jump_machine_without_the_goatnets_spire_images_is_refused_before_any_phase() {
+    let t = checkout();
+    write(t.path(), "ops/ansible/inventory/mgmt-hosts.ini", "[zagros_hosts]\nmgmt-zagros-01-a\n[zagros_network_jump_hosts]\nnj-1\n");
+    write(t.path(), "ops/ansible/group_vars/zagros_network_jump_hosts/vars.yml", &format!("herd_connector_image: \"{IMAGE}\"\n"));
+    let plan = join("network-jump", "nj-1", &["--dry-run"]);
+    let (rc, out) = run(t.path(), &plan);
+    assert!(rc == 2 && out.contains("GB-414") && out.contains("nj-1, a network-jump machine, needs spire_server_image: it is not set") && !out.contains("=== Phase"), "{rc} {out}");
+    assert!(out.contains("goatbuilder pins") && out.contains("member"), "the refusal names the pins step: {out}");
+    // The server image alone is not enough: the agent's is read too.
+    write(t.path(), "ops/ansible/group_vars/zagros_network_jump_hosts/pins.yml", SPIRE_PINS.lines().next().unwrap());
+    let (rc, out) = run(t.path(), &plan);
+    assert!(rc == 2 && out.contains("needs spire_agent_image: it is not set"), "{rc} {out}");
+    // Both, in the group's pins.yml as goatbuilder pins writes them: planned.
+    write(t.path(), "ops/ansible/group_vars/zagros_network_jump_hosts/pins.yml", SPIRE_PINS);
+    let (rc, out) = run(t.path(), &plan);
+    assert!(rc == 0 && out.contains("nj-1: spire_server_image: ") && out.contains("nj-1: spire_agent_image: "), "{rc} {out}");
+}
+
 /// An image an operator supplies, pinned by digest (synthetic).
 const IMAGE: &str = "ghcr.io/example-org/herd-connector:1.0@sha256:0000000000000000000000000000000000000000000000000000000000000001";
 
@@ -143,6 +170,7 @@ fn a_machine_without_its_types_input_is_refused_before_any_phase() {
     assert!(rc == 2 && out.contains("sets it to 'PENDING', which is a placeholder") && out.contains("group_vars/zagros_network_jump_hosts/vars.yml"), "{rc} {out}");
     // Set where Ansible reads it for the machine: its group's vars, or its own host_vars, which win.
     write(t.path(), "ops/ansible/group_vars/zagros_network_jump_hosts/vars.yml", &format!("herd_connector_image: \"{IMAGE}\"\n"));
+    write(t.path(), "ops/ansible/group_vars/zagros_network_jump_hosts/pins.yml", SPIRE_PINS);
     let (rc, out) = run(t.path(), &plan);
     assert!(rc == 0 && out.contains(&format!("nj-1: herd_connector_image: {IMAGE} (ops/ansible/group_vars/zagros_network_jump_hosts/vars.yml)")), "{rc} {out}");
     write(t.path(), "ops/ansible/host_vars/nj-1.yml", "herd_connector_image: PENDING\n");
