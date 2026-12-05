@@ -423,6 +423,7 @@
    "--side": true,
    "--ssh-core-group": true,
    "--ssh-edge-group": true,
+   "--stop": true,
    "--to": true,
    "--work": true
   },
@@ -864,14 +865,20 @@
    {
     "name": "KEY",
     "required": true
+   },
+   {
+    "name": "STAGE",
+    "required": true
    }
   ],
   "flags": {
    "--as": true,
+   "--compromised": false,
    "--dry-run": false,
    "--edge-group": true,
    "--env": true,
    "--from": true,
+   "--next-ca": true,
    "--partner-holds-ipsec-ca": true,
    "--retire": true,
    "--work": true
@@ -988,6 +995,7 @@
    }
   ],
   "flags": {
+   "--authorized-key": true,
    "--check": false,
    "--device": true,
    "--dry-run": false,
@@ -995,6 +1003,7 @@
    "--host": true,
    "--image": true,
    "--step": true,
+   "--ubuntu": true,
    "--unlock": true
   },
   "values": {
