@@ -15,13 +15,24 @@ components:
     fleet: ghcr.io/{{ ghcr_org }}/netbird-mgmt@sha256:7174a067664d70758930a34ce2b63a11740d45c06bcfd88d1fbf430274f1b87d
   postgres-spock:
     owns_state: true
-    rollback: restore-required
+    # The image swap is a pin revert: postgres-spock-deploy.yml changes only
+    # POSTGRES_SPOCK_IMAGE and recreates postgres-a on its own data directory,
+    # and the previous pin is in each host's ledger. A change that alters the
+    # data (an extension upgrade, a schema migration) is not this component's
+    # pin and goes through its own path; the stanza below is the floor for it.
+    rollback: pin-revert
+    # The revert runs through the deploy play, never a container flip: each
+    # host's previous image goes back in the play's order (a site's standbys and
+    # primary, by which way the limits move) and is verified as a deploy is
+    # (goatbuilder rollback / rollback.sh; src/play_rollback.rs).
+    rollback_via: play
     restore_from:
       pointer: pgBackRest stanza {{ site_id }}-netbird
       retention_days: 28
     var: postgres_spock_image
     image_workflow: .github/workflows/postgres-spock.yml
-    ledger_component: null
+    deploy_playbook: postgres-spock-deploy.yml
+    ledger_component: postgres-spock
     fleet: ghcr.io/{{ ghcr_org }}/postgres-spock@sha256:038f12f0e5339b2722754c06273a2277fcc4e4e17056c8afd2f52f28ed16e56c
   signal-server:
     owns_state: false
@@ -538,10 +549,10 @@ components:
     rollback: pin-revert
     var: goatrope_release
     artifact_type: release
-    fleet: "USAREUR-AF/goatrope@goatrope-v0.3.0@sha256:490cccc8d857d468b09c507ebec811fc0f1f8b6054283085134c65f000f60902"
+    fleet: "USAREUR-AF/goatrope@goatrope-v0.4.0@sha256:7be02b9710b15f2b7e53e419c826a9203fadbf4c7dce473fb71df8710a404461"
     release:
       checksums: SHA256SUMS
-      files: {amd64: goatrope-0.3.0.tar.gz, arm64: goatrope-0.3.0.tar.gz}
+      files: {amd64: goatrope-0.4.0.tar.gz, arm64: goatrope-0.4.0.tar.gz}
       signer: https://github.com/USAREUR-AF/goatrope/.github/workflows/release.yml
       play: deploy/ansible/goatrope-deploy.yml
   # first-bite (gate J20), the decoder: it decodes binary messages captured on a

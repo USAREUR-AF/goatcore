@@ -43,9 +43,11 @@ mod inspect;
 mod joinmany;
 mod joinnode;
 mod labels;
+mod lock;
 mod ladder;
 mod output;
 mod pins;
+mod play_rollback;
 mod preflight;
 mod progress;
 mod promote;
@@ -639,7 +641,8 @@ pub enum Cmd {
     /// the site's pins name, copied by digest with crane into one OCI layout, and
     /// a manifest of every item, for a stand-up that downloads nothing. With
     /// --ubuntu, a partial mirror of that release's archive holding the site's
-    /// packages and their dependencies. The binaries are not in it yet.
+    /// packages and their dependencies. Each file the roles download with a
+    /// declared digest, fetched into bin/<sha256> and checked.
     Bundle(BundleArgs),
     /// Hand a goatlite over to the full preset (gate row G1): goatlite.yaml grown
     /// into ops/goatbuilder/goatbuilder.yaml with the same values, the generated
@@ -800,6 +803,13 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: promote::Sub,
     },
+    /// One holder changes a goatnet at a time (ADR 1294). `lock take <env>
+    /// --purpose TEXT --for 4h`, `lock release <env>`, `lock status [<env>]`,
+    /// `lock break <env> --reason TEXT`, `lock check <env>`. The record is on the
+    /// overlay's `goatnet-locks` branch; join-node, standup, deploy and
+    /// ansible-preflight refuse a goatnet another holder has locked (GB-510), and
+    /// refuse when the lock cannot be read (GB-517).
+    Lock(LockArgs),
     /// Interpret an error: a code (`GB-007`, `X-SSH-001`, `E_OFF_MESH`), or any
     /// error text — this binary's own, or a tool's words it carried (ansible,
     /// ssh, op, aws, git, gh, cosign, docker, netbird). Prints what happened,
@@ -1425,6 +1435,15 @@ fn takes_fixture(cmd: &Cmd) -> bool {
     )
 }
 
+/// `goatbuilder lock`'s arguments, built by their own function so the verb
+/// adds nothing to the frame of the command tree's builder.
+#[derive(clap::Args, Debug)]
+pub struct LockArgs {
+    /// The lock verb and its arguments, passed to ops/scripts/goatnet-lock.py.
+    #[arg(value_name = "ARGS", trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
+    pub args: Vec<String>,
+}
+
 /// `goatbuilder bundle`'s arguments, built by their own function so the verb
 /// adds nothing to the frame of the command tree's builder.
 #[derive(clap::Args, Debug)]
@@ -1536,6 +1555,7 @@ fn verb_name(cmd: &Cmd) -> &'static str {
         Cmd::Grow { .. } => "grow",
         Cmd::Bundle(_) => "bundle",
         Cmd::Explain { .. } => "explain",
+        Cmd::Lock(_) => "lock",
         _ => "this verb",
     }
 }
@@ -1944,6 +1964,7 @@ fn main() {
         Cmd::Make { .. } | Cmd::Argan | Cmd::Bound | Cmd::AcceptanceResult { .. } => unreachable!("the hidden verbs exit above"),
         Cmd::Completion { .. } | Cmd::Docs { .. } | Cmd::Complete { .. } => unreachable!("the machine surfaces exit above"),
         Cmd::SourcePlay { component, record } => std::process::exit(source::run(&repo, component, *record)),
+        Cmd::Lock(LockArgs { args }) => std::process::exit(lock::run(&repo, args)),
         Cmd::TypeSource { type_name, play, commit, pin } => std::process::exit(targets::source_check(&repo, type_name, play, commit.as_deref(), pin.as_deref())),
         Cmd::ReleaseFile { cmd } => std::process::exit(release_deploy::run(&repo, cmd)),
         Cmd::Validate { config: path } => {
@@ -1956,7 +1977,7 @@ fn main() {
         }
         Cmd::Image { model, step, check, host, device, image, unlock, headless, dry_run, ubuntu, keys } => image::run(
             &repo,
-            &image::Options { model, step: step.as_deref(), check: *check, host: host.as_deref(), device: device.as_deref(), image: image.as_deref(), unlock: *unlock, headless: *headless, dry_run: *dry_run, ubuntu: ubuntu.as_deref(), authorized_keys: &keys.authorized_key },
+            &image::Options { model, step: step.as_deref(), check: *check, host: host.as_deref(), device: device.as_deref(), image: image.as_deref(), unlock: *unlock, headless: *headless, dry_run: *dry_run, ubuntu: ubuntu.as_deref(), authorized_keys: &keys.authorized_key, yes: cli.yes },
         ),
         Cmd::Doctor { site: Some(site), target: Some(target), node, live, .. } => doctor::target(&repo, target, site, node.as_deref(), *live),
         Cmd::Doctor { env, site, all, credentials, browser_tests, .. } => doctor::run(&repo, env.as_deref(), cli.frozen, *credentials, *browser_tests).map(|mut r| {
@@ -2220,7 +2241,7 @@ fn main() {
                 // `rotate <partner> ca` with no stage only reads: it is not a mutation.
                 Err(goat_errors::coded("GB-008", "federate rotate is a mutation: pass --yes without a terminal (C10)").into())
             } else {
-                federate::rotation::rotate(&repo, &r.options(cli.mock.as_deref(), matches!(cli.output, OutputFormat::Table)), &r.key, r.partner_holds_ipsec_ca.as_deref(), r.retire.as_deref(), &r.ca_args())
+                federate::rotation::rotate(&repo, &r.options(cli.mock.as_deref(), matches!(cli.output, OutputFormat::Table)), &r.key, r.partner_holds_ipsec_ca.as_deref(), r.retire.as_deref(), r.new_seed.as_deref(), &r.ca_args())
             }
         }
         Cmd::Federate { verb: Some(stage), site, measure, .. } => {

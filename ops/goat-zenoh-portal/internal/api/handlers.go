@@ -1215,6 +1215,9 @@ func (s *Server) updateVendor(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "notfound", "vendor not found")
 			return
 		}
+		if writeNotOwnerSite(w, err) {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "db", err.Error())
 		return
 	}
@@ -1289,6 +1292,9 @@ func (s *Server) setVendorSponsorship(w http.ResponseWriter, r *http.Request) {
 	if err := s.reg.UpdateVendorSponsorship(r.Context(), prefix, req.Authorized, maxTier, email); err != nil {
 		if err == registry.ErrNotFound {
 			writeError(w, http.StatusNotFound, "notfound", "identity not found")
+			return
+		}
+		if writeNotOwnerSite(w, err) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "db", err.Error())
@@ -1607,11 +1613,7 @@ func bundleURL(vendor, token string) string {
 // renderACL pulls the approved-vendor list out of the registry and asks
 // the renderer to write + reload zenohd's config.
 func (s *Server) renderACL(ctx context.Context) error {
-	prefixes, err := s.reg.ApprovedVendorPrefixes(ctx)
-	if err != nil {
-		return err
-	}
-	return s.aclRender.Render(ctx, prefixes)
+	return RenderApprovedOrgs(ctx, s.reg, s.aclRender)
 }
 
 // handleAuditEvents serves the durable audit rows (operator-gated). The

@@ -36,8 +36,10 @@ set -euo pipefail
 # user-data must carry a key already (00-prerequisites.sh can put one there).
 #
 # A real run asks for root once: after you confirm, the whole step (the write,
-# the boot files, the read-back with 01b-verify-image.sh, and the unmount or
-# eject) runs as one root process, so nothing in it asks again. With no
+# the boot files, the read-back with 01b-verify-image.sh, and the unmount)
+# runs as one root process, so nothing in it asks again. On macOS the card is
+# unmounted at the end, not ejected: /dev/diskN stays, so goatbuilder's
+# verify-image can read it again, and the card can be removed. With no
 # terminal (a launcher or an agent driving it) sudo asks through SUDO_ASKPASS.
 #
 # Prerequisites:
@@ -550,10 +552,18 @@ main() {
         exit 1
     fi
 
-    # Safety check
+    # Safety check: a person confirms at a terminal; goatbuilder's --yes confirms
+    # by naming the same disk in FLASH_ERASE_CONFIRMED. With neither, nothing is written.
     printf "${YELLOW}${BOLD}WARNING:${NC} This will erase ${BOLD}%s${NC}\n" "$disk"
-    echo "Press Ctrl+C to cancel, Enter to continue..."
-    read -r
+    if [ "${FLASH_ERASE_CONFIRMED:-}" = "$disk" ]; then
+        info "Erasing $disk: confirmed with --yes"
+    elif [ -t 0 ]; then
+        echo "Press Ctrl+C to cancel, Enter to continue..."
+        read -r
+    else
+        error "There is no terminal to confirm erasing $disk: run it at a terminal, or confirm it with goatbuilder's --yes"
+        exit 1
+    fi
 
     # One elevation for the whole step, asked before any progress output.
     if [ "$(id -u)" -ne 0 ]; then
@@ -759,7 +769,8 @@ read_back() {
 }
 
 # flash_step <os> <disk> <image>, as root: write, copy the boot files, read the
-# card back, then eject it (macOS). Exit 1 when the card does not hold the image.
+# card back, then unmount it (macOS) without ejecting, so /dev/diskN stays for a
+# later read-back. Exit 1 when the card does not hold the image.
 flash_step() {
     local os="$1" disk="$2" image="$3" rc=0
     # The key list is read before anything is written.
@@ -772,10 +783,10 @@ flash_step() {
     step "Reading $disk back"
     read_back "$disk" "$image" || rc=$?
     if [ "$os" = darwin ]; then
-        if diskutil eject "$disk"; then
-            ok "Ejected"
+        if diskutil unmountDisk "$disk"; then
+            ok "Unmounted $disk: it stays attached for a later read-back, and the SD card can be removed."
         else
-            warn "Could not eject $disk"
+            warn "Could not unmount $disk: unmount it (diskutil unmountDisk $disk) before removing the SD card"
         fi
     elif [ "$rc" = 0 ]; then
         ok "The SD card can be removed."
