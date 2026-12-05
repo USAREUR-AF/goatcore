@@ -313,11 +313,10 @@ func TestHoldReleaseAtTwoCutOffSitesIsOneAction(t *testing.T) {
 }
 
 // A site that has not seen the other site's finished release of a hold derives
-// the id of that release for its own ask: the two asks are one release action,
-// and last write wins at heal keeps either the finished outcome or the new
-// queued ask, one row either way (inventory C17). A hold still in place after a
-// failed release stays in the hold group, which the holds page reads live, so
-// the release is offered again.
+// the id of that release for its own ask: the two asks are one release action
+// (inventory C17). The finished release's outcome is a row of its own, so heal
+// keeps it whichever copy of the action row last write wins keeps
+// (TestHoldReleaseOutcomeSurvivesHealInEitherOrder).
 func TestHoldReleaseAskedBeforeTheOtherSiteFinishedIsThatRelease(t *testing.T) {
 	ctx := t.Context()
 	a := openAt(t, pgtest.DSN(t), siteHub)
