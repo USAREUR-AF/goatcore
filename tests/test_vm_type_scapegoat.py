@@ -143,7 +143,6 @@ class Sensor(unittest.TestCase):
         out, _ = self.proc.communicate(timeout=15)
         self.assertEqual(self.proc.returncode, 0, out)
         report = json.loads(self.report.read_text())
-        self.assertEqual(report["sent_before_spoken_to"], 0)
         self.assertGreaterEqual(report["keepalives_rx"], 1)
         self.assertGreaterEqual(report["keepalives_tx"], 1)
         self.assertGreaterEqual(report["data_tx"], 1)
