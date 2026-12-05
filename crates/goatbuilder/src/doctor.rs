@@ -218,14 +218,7 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
                 .args(["collection", "list", "--format", "json"])
                 .output()
                 .map_err(|e| e.to_string())
-                .and_then(|o| {
-                    if o.status.success() {
-                        Ok(String::from_utf8_lossy(&o.stdout).to_string())
-                    } else {
-                        let err = String::from_utf8_lossy(&o.stderr);
-                        Err(err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output").trim().to_string())
-                    }
-                });
+                .and_then(|o| galaxy_listing(o.status.success(), &String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr)));
             checks.push(collections_row(&required, &galaxy, listed));
         }
     }
@@ -1794,6 +1787,20 @@ fn ansible_python(version_text: &str) -> Option<String> {
     let start = line.rfind(" (")? + 2;
     let path = line[start..].strip_suffix(')')?;
     path.starts_with('/').then(|| path.to_string())
+}
+
+/// `ansible-galaxy collection list --format json`'s answer: its JSON, or why it
+/// gave none. On a machine where no collection was ever installed, no collection
+/// directory exists and it refuses with "None of the provided paths were usable":
+/// that is an empty listing, so the row names every collection as missing.
+fn galaxy_listing(success: bool, stdout: &str, stderr: &str) -> std::result::Result<String, String> {
+    if success {
+        return Ok(stdout.to_string());
+    }
+    if stderr.contains("None of the provided paths were usable") {
+        return Ok("{}".to_string());
+    }
+    Err(stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output").trim().to_string())
 }
 
 /// Every collection requirements.yml lists is installed where the ansible-galaxy
@@ -3462,6 +3469,16 @@ mod tests {
         assert!(collections_row(&req, galaxy, Ok(both.to_string())).ok);
         assert!(!collections_row(&req, galaxy, Ok("{}".to_string())).ok);
         assert!(!collections_row(&req, galaxy, Err("No such file".to_string())).ok);
+    }
+
+    #[test]
+    fn a_machine_with_no_collection_directory_lists_every_collection_as_missing() {
+        let err = "[ERROR]: - None of the provided paths were usable. Please specify a valid path with --collections-path\n";
+        let listed = galaxy_listing(false, "", err);
+        assert_eq!(listed.as_deref(), Ok("{}"));
+        let r = collections_row(&["ansible.posix".to_string()], Path::new("/venv/bin/ansible-galaxy"), listed);
+        assert!(!r.ok && r.detail.starts_with("not installed for /venv/bin/ansible-galaxy: ansible.posix"), "{}", r.detail);
+        assert_eq!(galaxy_listing(false, "", "boom\n"), Err("boom".to_string()));
     }
 
     #[test]
