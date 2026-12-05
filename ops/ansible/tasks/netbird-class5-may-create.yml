@@ -4,32 +4,39 @@
 # design island-mode-multi-writer.md §3; ADR 1165). Included by
 # netbird-acl-cutover.yml before its first write. It writes nothing.
 #
-# On a goatnet that declares a hub (goatnet_hub_site), only the hub creates or
-# deletes, and only while every Spock subscription of its NetBird database is
-# replicating: inside the replication delay two sites both read as
-# replicating, so a cut-off read alone would let each create the same object
-# (F-591). The hub's state is read on the site's primary with
-# ops/postgres/spock/cut-off/spock-cut-off.sh; a state it cannot read counts
-# as cut off. A goatnet with no hub declared is one site: neither applies.
+# On a goatnet of more than one site, only the hub creates or deletes, and only
+# while every Spock subscription of its NetBird database is replicating: inside
+# the replication delay two sites both read as replicating, so a cut-off read
+# alone would let each create the same object (F-591). goatnet_hub_site names
+# the hub's Spock node; this site's node is built as the *-at-hub plays build
+# it, from the site primary's hostvars: site_id with '-' as '_', plus '_a'
+# when intra_site_pair. The site's Spock state is read on its primary with
+# ops/postgres/spock/cut-off/spock-cut-off.sh; at the hub a state it cannot
+# read counts as cut off. A goatnet is of more than one site when the site
+# declares a netbird_mgmt replication set (spock_mesh_databases) or its
+# NetBird database subscribes to another site; with no goatnet_hub_site there
+# it refuses, as the *-at-hub plays do. One site: nothing applies.
 #
-# Needs: target_site. Sets:
-#   _c5_hub, _c5_site       the hub and this site's name ('' hub: one site)
-#   _c5_away_from_hub       this site is not the hub
-#   _c5_hub_unseen          this site is the hub, but no host of <site>_hosts to read on
-#   _c5_hub_cut_off         the hub's read found a subscription not replicating, or failed
-#   _c5_spock_line          that read's last line, for the refusal message
-#   _c5_refuse              any of the three: the caller refuses a create or delete (GB-295)
-- name: "Class 5: which site is the hub, and where the site's primary is"
+# Needs: target_site, or class5_hosts_group (the inventory group of the site's
+# hosts, for a play that runs on them). Sets:
+#   _c5_hub, _c5_node       goatnet_hub_site and this site's Spock node name
+#   _c5_refuse              this run may not create or delete (the caller's refusal)
+#   _c5_why                 why, for the caller's message: "<node> is not the
+#                           goatnet's hub (<hub>)", and so on
+- name: "Class 5: this site's Spock node, its primary, and the hub"
   vars:
-    _site_hosts: "{{ groups[(target_site | replace('-', '_')) ~ '_hosts'] | default([]) }}"
+    _site_hosts: "{{ groups[class5_hosts_group if class5_hosts_group is defined else ((target_site | replace('-', '_')) ~ '_hosts')] | default([]) }}"
     _primaries: "{{ _site_hosts | map('extract', hostvars) | selectattr('router_role', 'defined') | selectattr('router_role', 'equalto', 'A') | map(attribute='inventory_hostname') | list }}"
+    _first: "{{ (_primaries + _site_hosts + ['localhost'])[0] }}"
+    _h: "{{ hostvars[_first] }}"
   ansible.builtin.set_fact:
     _c5_site_host: "{{ (_primaries + _site_hosts + [''])[0] }}"
-    _c5_hub: "{{ (hostvars[(_primaries + _site_hosts + ['localhost'])[0]].goatnet_hub_site | default(goatnet_hub_site | default(''))) | string | trim }}"
-    _c5_site: "{{ (hostvars[(_primaries + _site_hosts + ['localhost'])[0]].goatnet_site | default(target_site)) | string | trim }}"
+    _c5_hub: "{{ (_h.goatnet_hub_site | default(goatnet_hub_site | default(''))) | string | trim }}"
+    _c5_node: "{{ ((_h.site_id | default(target_site if target_site is defined else '')) | string | trim | replace('-', '_')) ~ ('_a' if (_h.intra_site_pair | default(false) | bool) else '') }}"
+    _c5_declared_mesh: "{{ (_h.spock_mesh_databases | default([])) | selectattr('replication_sets', 'defined') | selectattr('replication_sets', 'contains', 'netbird_mgmt') | list | length > 0 }}"
 
-- name: "Class 5: read the hub's Spock subscriptions for the NetBird database"
-  when: _c5_hub | length > 0 and _c5_hub == _c5_site and _c5_site_host | length > 0
+- name: "Class 5: read this site's Spock subscriptions for the NetBird database"
+  when: _c5_site_host | length > 0
   # delegate_to is templated before when: a run with no site host names localhost here and is skipped.
   delegate_to: "{{ _c5_site_host if _c5_site_host | length > 0 else 'localhost' }}"
   become: "{{ _c5_site_host | length > 0 and (hostvars[_c5_site_host].ansible_connection | default('ssh')) != 'local' }}"
@@ -42,13 +49,25 @@
   changed_when: false
   failed_when: false
 
-- name: "Class 5: decide which refusal applies"
+- name: "Class 5: decide"
+  vars:
+    _rc: "{{ _c5_spock.rc | default(-1) if _c5_spock is not skipped else -1 }}"
+    _line: "{{ (_c5_spock.stdout | default('') | trim).splitlines() | last | default('') }}"
+    _subscribes: "{{ (_rc | int) == 3 or ((_rc | int) == 0 and _line is match('replicating: ')) }}"
+    _multi: "{{ _c5_declared_mesh | bool or _subscribes | bool }}"
   ansible.builtin.set_fact:
-    _c5_away_from_hub: "{{ _c5_hub | length > 0 and _c5_hub != _c5_site }}"
-    _c5_hub_unseen: "{{ _c5_hub | length > 0 and _c5_hub == _c5_site and _c5_site_host | length == 0 }}"
-    _c5_hub_cut_off: "{{ (_c5_spock.rc | default(0)) != 0 }}"
-    _c5_spock_line: "{{ (_c5_spock.stdout | default('') | trim).splitlines() | last | default('') }}"
+    _c5_why: >-
+      {%- if _c5_hub | length == 0 -%}
+      {{- (_c5_node ~ ' is one of several sites (' ~ ('it declares a netbird_mgmt replication set' if _c5_declared_mesh | bool else _line) ~ '), and the goatnet declares no hub (goatnet_hub_site)') if _multi | bool else '' -}}
+      {%- elif _c5_hub != _c5_node -%}
+      {{- _c5_node ~ " is not the goatnet's hub (" ~ _c5_hub ~ ")" -}}
+      {%- elif _c5_site_host | length == 0 -%}
+      {{- _c5_node ~ ' is the hub, but this run has no host of the site to read its Spock subscriptions on' -}}
+      {%- elif (_rc | int) != 0 -%}
+      {{- _c5_node ~ ' is the hub and is cut off from the other sites (' ~ _line ~ ')' -}}
+      {%- endif -%}
 
 - name: "Class 5: any refusal"
   ansible.builtin.set_fact:
-    _c5_refuse: "{{ _c5_away_from_hub | bool or _c5_hub_unseen | bool or _c5_hub_cut_off | bool }}"
+    # An empty reason templates to None in ansible-core 2.20.
+    _c5_refuse: "{{ (_c5_why | default('', true) | length) > 0 }}"

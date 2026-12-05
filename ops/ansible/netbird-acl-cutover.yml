@@ -67,9 +67,10 @@
 #                   would have deleted. The hub makes those changes after the
 #                   heal (F-591; island-mode write inventory, N15).
 #
-#   Class 5 without the flag. On a goatnet that declares a hub
-#                   (goatnet_hub_site), the play decides the same by itself:
-#                   a site that is not the hub never creates or deletes, and
+#   Class 5 without the flag. On a goatnet of more than one site the
+#                   play decides the same by itself: a site whose Spock node
+#                   is not goatnet_hub_site never creates or deletes (nor
+#                   does any site while no hub is declared), and
 #                   the hub does so only while its Spock subscriptions for the
 #                   NetBird database all replicate
 #                   (ops/postgres/spock/cut-off/spock-cut-off.sh, run on the
@@ -650,7 +651,7 @@
           - _would_create | length == 0
           - _would_delete | length == 0
         fail_msg: |
-          GB-295: {% if _c5_away_from_hub %}'{{ target_site }}' is not the goatnet's hub ({{ _c5_hub }}){% elif _c5_hub_unseen %}'{{ target_site }}' is the hub, but this run has no host of {{ target_site | replace('-', '_') }}_hosts to read its Spock subscriptions on{% elif _c5_hub_cut_off %}'{{ target_site }}' is the hub and is cut off from the other sites ({{ _c5_spock_line }}){% else %}'{{ target_site }}' runs cut off (cut_off=true){% endif %}, so this run may only update the policies it already has, by their ids. It would have:
+          GB-295: {% if _c5_refuse | default(false) | bool %}{{ _c5_why }}{% else %}'{{ target_site }}' runs cut off (cut_off=true){% endif %}, so this run may only update the policies it already has, by their ids. It would have:
           {% for n in _would_create %}
             created policy '{{ n }}' (NetBird assigns its id)
           {% endfor %}
