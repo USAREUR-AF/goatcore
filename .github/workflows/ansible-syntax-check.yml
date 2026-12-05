@@ -48,6 +48,7 @@ on:
       - 'ops/ci/check-pin-source-commits.py'
       - 'tests/test_pin_source_commits.py'
       - 'tests/test_portal_install_sql_refusal.py'
+      - 'tests/test_postgres_cutover_shared_database.py'
       - 'ops/pins/fleet-pins.yaml'
       - 'ops/ci/postgres-search-path-databases.yaml'
       # The registry schema test builds the portal and installs its migrations.
@@ -239,6 +240,17 @@ jobs:
       - name: Spock mesh refuses to wire a database below its schema floor at any site (stand-in docker, localhost only)
         run: bash ops/ansible/roles/spock-mesh-peering/tests/schema-floor/run.sh
 
+      - name: Spock drift-watch names the portal registry where the store role puts it (localhost only)
+        run: bash ops/ansible/roles/spock-drift-watch/tests/env-render.sh
+
+      - name: Spock drift-watch reads the admin stores in their own databases and in goat_admin (throwaway Postgres containers)
+        # BASE: the pull request's base, whose script the old layout's metrics must equal.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          BASE="$BASE_SHA" bash ops/ansible/roles/spock-drift-watch/tests/admin-stores.sh
+
       - name: Portal store records the hub in the registry database (throwaway Postgres container)
         run: bash ops/ansible/roles/goat-zenoh-portal-store/tests/hub-record/run.sh
 
@@ -325,6 +337,9 @@ jobs:
         run: |
           python3 -m pytest -q tests/test_pin_source_commits.py tests/test_portal_install_sql_refusal.py
           python3 ops/ci/check-pin-source-commits.py --base "$BASE_SHA"
+
+      - name: The SQLite-to-Postgres cutover and rollback refuse the shared admin database (localhost only)
+        run: GOAT_TEST_REQUIRE_ANSIBLE=1 python3 -m pytest -q tests/test_postgres_cutover_shared_database.py
 
   # Its own job: the stand-in Hydra runs take minutes, and per-role-syntax-check
   # is near its limit.
