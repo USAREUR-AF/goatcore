@@ -313,17 +313,20 @@ def object_store_retention_gate(retention_text, written, expect_days=30, toleran
             "locked_days": round(span / 86400.0, 5) if span is not None else None}
 
 
-def object_store_compare_verdict(reports, overlap_start, days_required=7, now=None):
+def object_store_compare_verdict(reports, overlap_start, days_required=7, now=None, max_age_seconds=None):
     """Do the event comparison reports cover the overlap, each one clean?
 
     reports: a list of {since, until, status, missing_in_target, source_events,
     target_events}, one per compared window. The windows must be whole days,
-    consecutive, start at or after overlap_start, and number days_required. Each
+    consecutive, the first starting at overlap_start (within 60 s), and number at
+    least days_required, so no hour of the overlap goes uncompared. Each
     must be PASS with nothing missing in the target, a source that is not empty,
     and a target total at or above the source total: a PASS with fewer target
     events is a failure, whatever the status line says. With `now` given, a
     window that has not ended yet is a problem: a day that is not over cannot
-    have been compared.
+    have been compared. With max_age_seconds also given, the newest window must
+    have ended no longer ago than that: the days since then were not compared.
+    compared_until is the end of the newest window, for stage 5 to compare from.
     """
     problems = []
     start = _parse_time(overlap_start)
@@ -340,6 +343,15 @@ def object_store_compare_verdict(reports, overlap_start, days_required=7, now=No
             continue
         windows.append((since, until, rep, i + 1))
     windows.sort(key=lambda w: w[0])
+    if windows and abs((windows[0][0] - start).total_seconds()) > 60:
+        problems.append("the first report starts at %s, not at the start of the overlap (%s): the time between "
+                        "was not compared" % (windows[0][0].isoformat(), start.isoformat()))
+    if windows and current is not None and max_age_seconds not in (None, ""):
+        newest = max(w[1] for w in windows)
+        age = (current - newest).total_seconds()
+        if age > int(max_age_seconds):
+            problems.append("the newest report ends at %s, %.1f hours ago: the events since then were not compared"
+                            % (newest.isoformat(), age / 3600.0))
     clean = 0
     previous_until = None
     for since, until, rep, n in windows:
@@ -371,7 +383,10 @@ def object_store_compare_verdict(reports, overlap_start, days_required=7, now=No
             clean += 1
     if clean < int(days_required) and not problems:
         problems.append("%d clean daily comparison(s), %d required" % (clean, int(days_required)))
-    return {"ok": not problems and clean >= int(days_required), "problems": problems, "clean_days": clean}
+    until = max((w[1] for w in windows), default=None)
+    return {"ok": not problems and clean >= int(days_required), "problems": problems, "clean_days": clean,
+            "compared_until": until.isoformat() if until else None,
+            "compared_until_epoch": int(until.timestamp()) if until else None}
 
 
 def object_store_soak_verdict(rows, now, days_required=7, soak_start=None):

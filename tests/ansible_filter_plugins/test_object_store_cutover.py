@@ -196,7 +196,9 @@ def day(n, status="PASS", missing=0, source=1000, target=1000):
 
 
 class CompareVerdict(unittest.TestCase):
-    START = "2026-12-05T13:10:00Z"
+    # The overlap starts at the first full hour after the first RustFS object.
+    # The fixtures use whole UTC days, so the overlap starts at a midnight.
+    START = "2026-12-06T00:00:00Z"
 
     def test_seven_clean_days_pass(self):
         got = osc.object_store_compare_verdict([day(n) for n in range(6, 13)], self.START, 7)
@@ -216,6 +218,32 @@ class CompareVerdict(unittest.TestCase):
     def test_a_gap_between_windows_is_refused(self):
         got = osc.object_store_compare_verdict([day(n) for n in (6, 7, 8, 10, 11, 12, 13)], self.START, 7)
         self.assertIn("does not follow the window before it", " ".join(got["problems"]))
+
+    def test_a_first_window_after_the_overlap_start_is_refused(self):
+        # Review of 626adcda5: days 10 to 16 passed for an overlap that began on
+        # day 6, so days 6 to 9 were never compared.
+        got = osc.object_store_compare_verdict([day(n) for n in range(10, 17)], self.START, 7)
+        self.assertFalse(got["ok"])
+        self.assertIn("not at the start of the overlap", " ".join(got["problems"]))
+
+    def test_an_overlap_that_starts_mid_day_needs_a_window_from_that_hour(self):
+        start = "2026-12-05T13:00:00Z"
+        late = osc.object_store_compare_verdict([day(n) for n in range(6, 13)], start, 7)
+        self.assertIn("not at the start of the overlap", " ".join(late["problems"]))
+        first = {"since": start, "until": "2026-12-06T13:00:00Z", "status": "PASS",
+                 "missing_in_target": 0, "source_events": 1000, "target_events": 1000}
+        self.assertTrue(osc.object_store_compare_verdict([first], start, 1)["ok"])
+
+    def test_old_reports_are_refused_when_a_maximum_age_is_given(self):
+        # Review of 626adcda5: reports ending weeks before the handover passed.
+        reports = [day(n) for n in range(6, 13)]
+        stale = osc.object_store_compare_verdict(reports, self.START, 7, "2026-12-20T00:00:00Z", 93600)
+        self.assertFalse(stale["ok"])
+        self.assertIn("were not compared", " ".join(stale["problems"]))
+        fresh = osc.object_store_compare_verdict(reports, self.START, 7, "2026-12-13T20:00:00Z", 93600)
+        self.assertTrue(fresh["ok"], fresh)
+        self.assertEqual(fresh["compared_until"], "2026-12-13T00:00:00+00:00")
+        self.assertEqual(fresh["compared_until_epoch"], 1797120000)
 
     def test_a_window_before_the_overlap_is_refused(self):
         got = osc.object_store_compare_verdict([day(n) for n in range(5, 12)], self.START, 7)

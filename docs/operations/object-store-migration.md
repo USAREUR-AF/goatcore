@@ -335,7 +335,7 @@ Each report is a JSON object with `since`, `until`, `status`, `missing_in_target
 It asserts:
 
 - **Retention gate.** The newest object that the second writer stored on RustFS is locked in GOVERNANCE mode, and its lock ends 30 days after it was written, within 60 seconds.
-- **Event comparison.** Seven reports cover seven days in a row, starting at or after the start of the overlap. Each report says PASS, misses nothing in RustFS, compared a source that is not empty, and counts at least as many events in RustFS as in MinIO. A PASS with fewer events in RustFS is a failure. The play refuses a report for a day that has not ended.
+- **Event comparison.** The reports cover at least seven days in a row. The first report starts at the start of the overlap, so no hour goes uncompared. Create each report for a 24 hour window that starts at the overlap start plus a whole number of days. The newest report ended no more than 26 hours ago (`rustfs_cutover_compare_max_age_seconds`). Each report says PASS, misses nothing in RustFS, compared a source that is not empty, and counts at least as many events in RustFS as in MinIO. A PASS with fewer events in RustFS is a failure. The play refuses a report for a day that has not ended.
 - **Writers.** Since stage 2, neither writer has failed a write, dropped an event, or restarted. A restart resets the counters, so it counts as unknown.
 
 The stage changes nothing except the record.
@@ -377,6 +377,7 @@ OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inven
 It asserts, before the stop:
 
 - Stages 2, 3 and 4 are complete in the record, and the portal reads RustFS.
+- MinIO holds no event that RustFS lacks, from the end of the newest comparison report until a few minutes ago. The play compares the two stores by event itself, because days can pass between stage 3 and stage 5.
 - The second writer is running, has not restarted, has 0 write errors and 0 drops, and stored an object in the last two batch intervals.
 
 Then it records the first writer's counters and stops the first writer with an interrupt signal and a limit of 70 seconds. The writer needs up to 60 seconds to store its last batch.
@@ -397,7 +398,7 @@ The first writer is running again. The point of no return is not passed. The rec
 
 Stage 5 is not in the record as begun. You do not edit the record. There are two ways on.
 
-**Try stage 5 again.** Read both writers' logs and counters first. Then run the stage 5 command again. Before it stops the first writer, the play compares the two stores by event since the failed attempt. It refuses if MinIO holds an event that RustFS lacks. A second writer that hung can miss events and count no error, and this check finds that. If it refuses, RustFS is not a complete copy. Go back with the return, find the cause, and start the overlap again from stage 2.
+**Try stage 5 again.** Read both writers' logs and counters first. Then run the stage 5 command again. Before it stops the first writer, the play compares the two stores by event since the failed attempt, or since the end of the newest comparison report if that is earlier. It refuses if MinIO holds an event that RustFS lacks. A second writer that hung can miss events and count no error, and this check finds that. If it refuses, RustFS is not a complete copy. Go back with the return, find the cause, and start the overlap again from stage 2.
 
 **Go back.** Run the [return to MinIO](#return-to-minio). `--tags rollback` refuses while a gap is recorded, because MinIO is then not the complete copy.
 
@@ -658,7 +659,7 @@ Copy these files into the deployment log entry for the site. Keep operator appro
 
 - **They do not copy history.** The method is a parallel run. A site that needs its full history in RustFS on the day of the move needs a copy, which is a separate tool and a separate plan.
 - **They do not build storage monitoring.** RustFS serves no MinIO metrics, so the MinIO alert rules have no input on RustFS. The replacement probe and rules must be in place before stage 5.
-- **They do not compare events for the overlap.** Stage 3 judges the comparison reports that you give it. The plays compare the stores themselves in two places only: the return to MinIO, and a second attempt at stage 5 after a failed handover. Both compare the objects since one moment, not seven days.
+- **They do not compare events for the overlap.** Stage 3 judges the comparison reports that you give it. The plays compare the stores themselves in two places only: the return to MinIO, and stage 5, from the end of the newest report (or the first failed handover, if earlier) until the stop. Both compare the objects since one moment, not seven days.
 - **They do not take a backup before a step.** No step deletes or overwrites data. See [Recovery rules](#recovery-rules).
 - **They do not return a site whose RustFS cannot be read.**
 - **They do not move readers that another repository deploys.** Move each one with its own role, then list it in `rustfs_cutover_extra_readers`, and stage 4 checks it.

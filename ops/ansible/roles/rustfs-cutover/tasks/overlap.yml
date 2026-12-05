@@ -78,7 +78,7 @@
         cutover_compare: >-
           {{ (_reports | from_json) | object_store_compare_verdict(
                cutover_stages['second-writer'].overlap_start | default(''), rustfs_cutover_overlap_days,
-               now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ')) }}
+               now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ'), rustfs_cutover_compare_max_age_seconds) }}
         cutover_first_probe: "{{ cutover_probe }}"
 
     - name: overlap | a header-less object from the real writer is locked for the retention period
