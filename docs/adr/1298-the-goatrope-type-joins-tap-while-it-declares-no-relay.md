@@ -5,7 +5,7 @@
 | Status | Proposed (2026-12-05). Decided by the goatrope type's owner, under the maintainer delegation of 29 Nov 2026, for later review; reverting this change reopens it. Becomes Accepted in the change that lets the goatrope type declare `TAP` |
 | Date | 2026-12-05 |
 | Repo scope | goat core |
-| Amends | [ADR 1275](1275-a-machine-join-node-adds-joins-the-netbird-group-its-type-declares.md) (row 2b: `TAP` is no longer the network-tap type's alone) |
+| Amends | [ADR 1275](1275-a-machine-join-node-adds-joins-the-netbird-group-its-type-declares.md) (rows 2b and 2e: `TAP` is no longer the network-tap type's alone, and so is the one reserved tier two of goatcore's types declare) |
 | Supersedes | — |
 | Superseded by | — |
 | Related | [ADR 1257](1257-every-machine-kind-is-a-goatbuilder-build-target-type-declared-as-data.md) (target types as data), [`../design/goatbuilder-build-targets.md`](../design/goatbuilder-build-targets.md) (the network tap, the goatrope type) |
@@ -25,7 +25,7 @@ The goatrope target type (`ops/goatbuilder/targets/goatrope.yaml`) is a machine 
 ## Decision
 
 1. **The goatrope type declares `mesh_groups: [TAP]`.** The class, its reach and its rule intents are 2b's, unchanged. A machine of the type has exactly the network tap's reach. Operators enrol it, because it sees a whole link. `INFRA` and `PLATFORM-ADMIN` reach it, so `join-node` finishes it over the mesh. It initiates only to `INFRA`, which is where decode-and-send delivers.
-2. **2b's last rule changes from "only that type may declare it" to "only the network-tap and goatrope types may declare it".** `TAP` stays one of goatcore's reserved tiers (2e): an overlay's type never declares it.
+2. **2b's last rule changes from "only that type may declare it" to "only the network-tap and goatrope types may declare it".** `TAP` stays one of goatcore's reserved tiers (2e): an overlay's type never declares it. 2e says the reserved tiers "are the groups goatcore's own types declare, each for its one type"; `TAP` is the exception, declared by the network-tap and goatrope types.
 3. **The goatrope type declares no relay.** `join-node` refuses, before any phase, a goatrope machine whose goatrope declaration holds a `[relay]` table. A relay accepts traffic from named mesh peers and sends it onto the link. That reach into a link is not `TAP`'s, and it is not decided here. A relay row of ADR 1275 decides it, with its own class and rule intents.
 4. **In listen mode the machine still sends no frame on its tap ports.** Decode-and-send reaches its destinations through the management interface, and in listen mode the tap ports' egress is dropped, so `doctor --target`'s listen-mode check applies to a goatrope machine unchanged.
 
