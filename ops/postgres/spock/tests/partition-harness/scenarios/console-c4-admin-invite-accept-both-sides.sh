@@ -13,8 +13,9 @@
 # stays in the scenario's scratch directory and is never printed.
 
 TAG="c39-$RUN"
-# Set from the cut probe against C38's head.
-EXPECT=""
+# Both sites update one row (used_at, used_by_email); B, which applies A's
+# update after its own, keeps its own by last write.
+EXPECT="b id_console_onboard resolution admin_invites update_update:keep_local 1"
 
 seed() {
   # op runs curl in the proxy container, so the page is written here, from its output.
