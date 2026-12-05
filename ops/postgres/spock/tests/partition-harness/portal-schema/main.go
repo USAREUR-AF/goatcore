@@ -22,6 +22,12 @@
 //	                                                   the registry's InsertSchema as uploadSchema calls it,
 //	                                                   for the org's topic; prints the row id, or "refused:
 //	                                                   <reason>"
+//	harness-schema slot-pool <dsn> <salt> <size>       the portal's boot bake of the slot pool
+//	                                                   (InitializeSlotPool); prints the slots it wrote
+//	harness-schema start-fills <dsn>                   the portal's start fills (RunStartFills); prints
+//	                                                   the rows they wrote
+//	harness-schema rerender <dsn> <config> <storage>   the portal's periodic router config render
+//	                                                   (api.KeepACLRendered), every second for 2.5 s
 package main
 
 import (
@@ -31,14 +37,25 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
+	"time"
 
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/acl"
+	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/api"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
 )
 
 func fail(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "harness-schema: "+format+"\n", a...)
 	os.Exit(1)
+}
+
+func open(dsn string) *registry.Registry {
+	reg, err := registry.Open(dsn)
+	if err != nil {
+		fail("%v", err)
+	}
+	return reg
 }
 
 func main() {
@@ -67,7 +84,7 @@ func main() {
 			fail("render: %v", err)
 		}
 	case len(os.Args) == 6 && os.Args[1] == "multipub":
-		reg := open(os.Args[2])
+		reg := openExisting(os.Args[2])
 		defer func() { _ = reg.Close() }()
 		st, err := reg.CreateMultipubTopic(context.Background(), os.Args[3], os.Args[4], "", os.Args[5], false)
 		if err != nil {
@@ -75,7 +92,7 @@ func main() {
 		}
 		fmt.Println(st.PoolHandle, st.TopicID)
 	case len(os.Args) == 5 && os.Args[1] == "govern-first-member":
-		reg := open(os.Args[2])
+		reg := openExisting(os.Args[2])
 		defer func() { _ = reg.Close() }()
 		g := &registry.GovernAdmin{Org: os.Args[3], IdentityID: os.Args[4], NominatedBy: registry.SystemNominator + "govern-first-member"}
 		err := reg.NominateGovernAdmin(context.Background(), g)
@@ -88,7 +105,7 @@ func main() {
 			fmt.Println(g.ID)
 		}
 	case len(os.Args) == 8 && os.Args[1] == "schema-upload":
-		reg := open(os.Args[2])
+		reg := openExisting(os.Args[2])
 		defer func() { _ = reg.Close() }()
 		ctx := context.Background()
 		t, err := reg.GetTopicByVendorKey(ctx, os.Args[3], os.Args[4])
@@ -107,8 +124,36 @@ func main() {
 			return
 		}
 		fmt.Println(id)
+	case len(os.Args) == 5 && os.Args[1] == "slot-pool":
+		size, err := strconv.Atoi(os.Args[4])
+		if err != nil {
+			fail("size: %v", err)
+		}
+		reg := open(os.Args[2])
+		defer func() { _ = reg.Close() }()
+		n, err := reg.InitializeSlotPool(context.Background(), os.Args[3], size)
+		if err != nil {
+			fail("slot pool: %v", err)
+		}
+		fmt.Println(n)
+	case len(os.Args) == 3 && os.Args[1] == "start-fills":
+		reg := open(os.Args[2])
+		defer func() { _ = reg.Close() }()
+		n, err := reg.RunStartFills(context.Background())
+		if err != nil {
+			fail("start fills: %v", err)
+		}
+		fmt.Printf("labels=%d grants=%d stamps=%d\n", n.Labels, n.Grants, n.Stamps)
+	case len(os.Args) == 5 && os.Args[1] == "rerender":
+		reg := open(os.Args[2])
+		defer func() { _ = reg.Close() }()
+		ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+		defer cancel()
+		api.KeepACLRendered(ctx, reg, &acl.Renderer{ConfigPath: os.Args[3], StorageDirPrefix: os.Args[4], ReloadFake: true}, time.Second)
 	default:
 		fmt.Fprintln(os.Stderr, "usage: harness-schema <postgres dsn>\n       harness-schema render <postgres dsn> <config path> <storage dir>\n"+
+			"       harness-schema slot-pool <postgres dsn> <salt> <size>\n       harness-schema start-fills <postgres dsn>\n"+
+			"       harness-schema rerender <postgres dsn> <config path> <storage dir>\n"+
 			"       harness-schema multipub <postgres dsn> <org> <display name> <created by>\n"+
 			"       harness-schema govern-first-member <postgres dsn> <org> <identity>\n"+
 			"       harness-schema schema-upload <postgres dsn> <org> <key pattern> <version> <bytes> <uploaded by>")
@@ -116,9 +161,9 @@ func main() {
 	}
 }
 
-// open connects to a registry the harness has already migrated and changes
-// nothing on the way in, so a scenario's write is the subcommand's alone.
-func open(dsn string) *registry.Registry {
+// openExisting connects to a registry the harness has already migrated and
+// changes nothing on the way in, so a scenario's write is the subcommand's alone.
+func openExisting(dsn string) *registry.Registry {
 	reg, err := registry.OpenExisting(dsn)
 	if err != nil {
 		fail("%v", err)
