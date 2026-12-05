@@ -17,9 +17,10 @@ TAG="c39-$RUN"
 EXPECT=""
 
 seed() {
-  op a POST /invites -o "$SCRATCH/minted" \
+  # op runs curl in the proxy container, so the page is written here, from its output.
+  op a POST /invites \
     --data-urlencode "csrf=$(op_csrf a)" --data-urlencode "preset_groups=data.view.notional" \
-    --data-urlencode "ttl_hours=24"
+    --data-urlencode "ttl_hours=24" > "$SCRATCH/minted"
   sed -n 's#.*/invites/\([^/"?]*\)/accept.*#\1#p' "$SCRATCH/minted" | head -1 > "$SCRATCH/token"
   rm -f "$SCRATCH/minted"
   # The stored hash, made here, so the token itself never reaches a query.
