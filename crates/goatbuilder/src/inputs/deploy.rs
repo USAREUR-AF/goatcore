@@ -376,7 +376,7 @@ mod tests {
             ladder: Default::default(),
         };
         let env = |_: &str| None;
-        let inputs = inputs(&repo, &o, &env).unwrap();
+        let inputs = plan_inputs(&repo, &o, &push::plan(&repo, &o).unwrap(), &env);
         let render = |n: &str| {
             inputs
                 .iter()
