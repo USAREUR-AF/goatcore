@@ -2960,6 +2960,35 @@ mod tests {
         assert!(!got.contains_key("goat_get_github_token"));
     }
 
+    /// A group's env lookup with a literal fallback is not a need, as for role
+    /// defaults, and a single-file group_vars/<group>.yml is read as Ansible reads
+    /// it: only when there is no group_vars/<group>/ directory (issue #2395).
+    #[test]
+    fn a_group_fallback_is_optional_and_a_group_file_is_read() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        let play = r.join("ops/ansible/app-deploy.yml");
+        write(r, "ops/ansible/app-deploy.yml", "- hosts: \"{{ target }}\"\n  roles: [app]\n");
+        write(r, "ops/ansible/roles/app/tasks/main.yml", "- debug: msg=\"{{ app_org }} {{ app_repo }} {{ app_bare }} {{ app_token }} {{ app_wrap }}\"\n");
+        let env = |n: &str| format!("lookup('env', '{n}')");
+        let vars = [
+            format!("app_org: \"{{{{ {} or 'example' }}}}\"", env("FIXTURE_ORG")),
+            format!("app_repo: \"{{{{ {} | default('example/repo', true) }}}}\"", env("FIXTURE_REPO")),
+            format!("app_bare: \"{{{{ {} | default('') }}}}\"", env("FIXTURE_BARE")),
+            format!("app_wrap: \"{{% if {} %}}{{% else %}}wrapped {{% endif %}}\"", env("FIXTURE_WRAP")),
+            format!("app_token: \"{{{{ {} }}}}\"", env("FIXTURE_TOKEN")),
+        ]
+        .join("\n")
+            + "\n";
+        let only_token: BTreeMap<String, String> = [("app_token".to_string(), "FIXTURE_TOKEN".to_string())].into();
+        write(r, "ops/ansible/group_vars/dir_hosts/vars.yml", &vars);
+        assert_eq!(secrets_needed(r, &["dir_hosts".into()], "app", "app", &play), only_token, "a literal fallback is not a need");
+        write(r, "ops/ansible/group_vars/file_hosts.yml", &vars);
+        assert_eq!(secrets_needed(r, &["file_hosts".into()], "app", "app", &play), only_token, "a group file is read");
+        write(r, "ops/ansible/group_vars/file_hosts/vars.yml", "site_id: dev-a\n");
+        assert!(secrets_needed(r, &["file_hosts".into()], "app", "app", &play).is_empty(), "a directory hides the file");
+    }
+
     /// A component the environment's groups turn off by its catalog flag
     /// (ops/goatbuilder/endstate/catalog.yaml `present: {var: ...}`) deploys
     /// nothing, so none of its secrets is needed: its row is skipped, as declared.
