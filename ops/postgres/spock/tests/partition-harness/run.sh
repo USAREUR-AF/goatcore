@@ -469,7 +469,7 @@ DIRECTIVES_SH="$REPO/ops/ansible/roles/spock-hub-directives/files/spock-hub-dire
 # replicate), in a file only this user reads, as the role writes the site's
 # token.
 NB_TOKEN_FILE="$WORK/netbird-api-token"
-python3 - "$NB_TOKEN_FILE" <<'PY'
+python3 -I - "$NB_TOKEN_FILE" <<'PY'
 import base64, hashlib, secrets, string, sys, zlib
 alnum = string.digits + string.ascii_uppercase + string.ascii_lowercase  # NetBird's base62 alphabet
 secret = "".join(secrets.choice(alnum) for _ in range(30))
