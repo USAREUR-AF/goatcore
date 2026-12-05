@@ -11,7 +11,7 @@
 # site (reg_go schema-upload). Before the cut the org, the topic and v1 are
 # registered at A. topic_schemas.id is derived from (topic_id, version)
 # (schema version 5) and the bytes are in the row's content column (schema
-# version 16, design §5 B4), so the site that did not upload a version can
+# version 17, design §5 B4), so the site that did not upload a version can
 # serve it.
 
 V="h$(xid | cut -c1-9)"

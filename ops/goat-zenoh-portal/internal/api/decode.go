@@ -25,7 +25,7 @@ import (
 //	   without needing schema fetch.
 //	3. Look up the schema row for the topic. 409 if no body uploaded yet.
 //	4. Read the descriptor bytes from the schema row (from disk via the
-//	   schemastore for a row uploaded before registry schema version 16).
+//	   schemastore for a row uploaded before registry schema version 17).
 //	5. Fetch n recent samples from Zenoh.
 //	6. For each sample, extract the payload bytes from sample.Value and
 //	   decode against the descriptor. Report per-sample error rather than

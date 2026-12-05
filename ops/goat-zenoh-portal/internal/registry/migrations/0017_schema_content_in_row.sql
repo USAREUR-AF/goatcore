@@ -1,4 +1,4 @@
--- Schema version 16: an uploaded schema's bytes are in its topic_schemas row
+-- Schema version 17: an uploaded schema's bytes are in its topic_schemas row
 -- (design docs/design/island-mode-multi-writer.md §5 B4), so a site that holds
 -- the row by replication can serve the schema. Before this version the bytes
 -- were only a file under the uploading site's SchemaDir.
