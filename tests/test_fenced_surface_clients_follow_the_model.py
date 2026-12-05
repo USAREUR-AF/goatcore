@@ -86,6 +86,32 @@ class MinioClientFollowsItsSwitch(unittest.TestCase):
     def test_a_switch_the_model_cannot_decide_keeps_the_client(self):
         self.assertEqual(self.minio("minio_operator_idp_enabled: \"{{ some_fact }}\"\n"), ["minio"])
 
+    def minio_with(self, joiner_vars, files):
+        """The joiner's minio clients with more files in the checkout: a parent group's
+        group_vars, a host's host_vars, and the inventory line that makes the parent."""
+        root = site(self.tmp.name, "minio_enabled: true\n" + joiner_vars)
+        for rel, text in files.items():
+            f = root / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text((f.read_text() if f.exists() else "") + text)
+        return ENDSTATE.model("zagros-b", root)["services"]["minio"]["oidc_clients"]
+
+    def test_a_switch_set_where_the_model_does_not_read_keeps_the_client(self):
+        parent = {"ops/ansible/inventory/mgmt-hosts.ini": "[core_sites:children]\nzagros_b_hosts\n",
+                  "ops/ansible/group_vars/core_sites.yml": "operator_idp_enabled: true\n"}
+        self.assertEqual(self.minio_with("", parent), ["minio"], "a parent group sets the switch")
+        host = {"ops/ansible/host_vars/zagros-b-core-1.yml": "minio_operator_idp_enabled: true\n"}
+        self.assertEqual(self.minio_with("minio_operator_idp_enabled: false\n", host), ["minio"], "host_vars outrank the group")
+        self.assertEqual(self.minio_with("", {"ops/ansible/group_vars/all/idp.yml": "operator_idp_enabled: true\n"}), ["minio"],
+                         "group_vars/all/ sets the switch")
+
+    def test_the_sites_own_group_outranks_a_parent(self):
+        parent = {"ops/ansible/inventory/mgmt-hosts.ini": "[core_sites:children]\nzagros_b_hosts\n",
+                  "ops/ansible/group_vars/core_sites.yml": "minio_operator_idp_enabled: true\n"}
+        self.assertEqual(self.minio_with("minio_operator_idp_enabled: false\n", parent), [])
+        unrelated = {"ops/ansible/group_vars/zagros_hosts/idp.yml": "operator_idp_enabled: true\n"}
+        self.assertEqual(self.minio_with("", unrelated), [], "another site's group is not the joiner's parent")
+
 
 class TheProbeFollowsTheModel(unittest.TestCase):
     """oidc-flow with clients_from_containers, the host's containers and Hydra stood in."""
