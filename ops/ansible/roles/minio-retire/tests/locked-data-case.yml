@@ -1,0 +1,32 @@
+---
+- name: "case | {{ case.name }} | journal"
+  ansible.builtin.copy:
+    dest: "{{ _dir.path }}/journal-{{ case.name | regex_replace('[^a-z]+', '-') }}.tsv"
+    content: "{{ case.journal }}"
+    mode: "0600"
+  when: case.journal is defined
+
+- name: "case | {{ case.name }} | what the host reported"
+  ansible.builtin.set_fact:
+    _retire_minio: {rc: "{{ case.rc }}", stdout: "{{ case.state }}"}
+    _retire_locked: {results: "{{ case.locked }}"}
+    retire_done: "{{ case.done | default({}) }}"
+    minio_retire_journal_path: "{{ _dir.path }}/journal-{{ case.name | regex_replace('[^a-z]+', '-') }}.tsv"
+    minio_retire_ack_locked_data: "{{ case.ack | default('') }}"
+    _got: refuse
+
+- name: "case | {{ case.name }} | the gate"
+  block:
+    - name: "case | {{ case.name }} | gate tasks"
+      ansible.builtin.include_tasks: ../tasks/gates-locked-data.yml
+    - name: "case | {{ case.name }} | passed"
+      ansible.builtin.set_fact:
+        _got: pass
+  rescue:
+    - name: "case | {{ case.name }} | refused"
+      ansible.builtin.set_fact:
+        _got: refuse
+
+- name: "case | {{ case.name }} | record"
+  ansible.builtin.set_fact:
+    _results: "{{ (_results | default([])) + [{'name': case.name, 'expect': case.expect, 'got': _got, 'ok': _got == case.expect}] }}"

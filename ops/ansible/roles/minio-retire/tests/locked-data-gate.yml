@@ -1,0 +1,65 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# The locked-data gate of minio-retire, driven with fixed inputs. Each case
+# stands in for what the host would report: MinIO's container state, what
+# `mc find --newer-than` printed per bucket, an earlier run's record, and the
+# migration journal. Run: ansible-playbook -i 'localhost,' -c local locked-data-gate.yml
+- name: minio-retire | locked-data gate cases
+  hosts: localhost
+  gather_facts: false
+  vars:
+    site_id: fixture-site
+    minio_retire_container: minio
+    minio_retire_ack_locked_data: ""
+    minio_retire_locked_buckets:
+      - {bucket: audit-integrity, days: 30}
+      - {bucket: runtime-detection-archive, days: 90}
+    _skipped: [{skipped: true}, {skipped: true}]
+    _clean:
+      - {item: {bucket: audit-integrity, days: 30}, rc: 0, stdout_lines: []}
+      - {item: {bucket: runtime-detection-archive, days: 90}, rc: 0, stdout_lines: []}
+    _young:
+      - {item: {bucket: audit-integrity, days: 30}, rc: 0, stdout_lines: ["local/audit-integrity/a.jsonl"]}
+      - {item: {bucket: runtime-detection-archive, days: 90}, rc: 0, stdout_lines: []}
+    _unreadable:
+      - {item: {bucket: audit-integrity, days: 30}, rc: 1, stdout_lines: []}
+      - {item: {bucket: runtime-detection-archive, days: 90}, rc: 0, stdout_lines: []}
+    cases:
+      - {name: running and nothing locked, rc: 0, state: running, locked: "{{ _clean }}", expect: pass}
+      - {name: stopped by hand and nothing journaled, rc: 0, state: exited, locked: "{{ _skipped }}", expect: refuse}
+      - {name: container gone and nothing journaled, rc: 1, state: "", locked: "{{ _skipped }}", expect: refuse}
+      - {name: stopped after an earlier run journaled retire start, rc: 0, state: exited, locked: "{{ _skipped }}",
+         journal: "2026-12-05T10:00:00Z\tretire\tstart\t\n", expect: pass}
+      - {name: gone after an earlier run finished, rc: 1, state: "", locked: "{{ _skipped }}", done: {retired_at: x}, expect: pass}
+      - {name: journal holds only cutover stages, rc: 0, state: exited, locked: "{{ _skipped }}",
+         journal: "2026-12-05T10:00:00Z\tstop-first-writer\tok\t\n", expect: refuse}
+      - {name: running with a young object and no site name, rc: 0, state: running, locked: "{{ _young }}", expect: refuse}
+      - {name: running with a young object and the site named, rc: 0, state: running, locked: "{{ _young }}",
+         ack: fixture-site, expect: pass}
+      - {name: running and one bucket unreadable, rc: 0, state: running, locked: "{{ _unreadable }}", expect: refuse}
+  tasks:
+    - name: a scratch directory for the journals
+      ansible.builtin.tempfile:
+        state: directory
+      register: _dir
+
+    - name: run each case
+      ansible.builtin.include_tasks: locked-data-case.yml
+      loop: "{{ cases }}"
+      loop_control:
+        loop_var: case
+        label: "{{ case.name }}"
+
+    - name: every case got the expected answer
+      ansible.builtin.assert:
+        that: _wrong | length == 0
+        fail_msg: "Wrong answers: {{ _wrong }}"
+        success_msg: "locked-data gate: {{ _results | length }} cases PASS"
+      vars:
+        _wrong: "{{ _results | rejectattr('ok') | list }}"
+
+    - name: remove the scratch directory
+      ansible.builtin.file:
+        path: "{{ _dir.path }}"
+        state: absent

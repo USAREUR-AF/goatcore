@@ -1,0 +1,51 @@
+---
+# The newest object in each locked bucket must be past its retention before
+# MinIO is retired, or the operator names the site to accept the loss of reach.
+# A MinIO that is not running cannot be read, so it refuses like an unreadable
+# bucket: a crashed or hand-stopped MinIO must not let locked history through.
+# The exception is a rerun after this gate already passed and the removal began.
+- name: gates | the journal, to see whether the removal already began
+  ansible.builtin.slurp:
+    src: "{{ minio_retire_journal_path }}"
+  register: _retire_journal
+  failed_when: false
+  check_mode: false
+
+- name: gates | the newest MinIO object is past its retention, or the operator named the site
+  vars:
+    _ran: "{{ _retire_locked.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+    _minio_up: "{{ _retire_minio.rc | default(1) == 0 and _retire_minio.stdout | default('') | trim == 'running' }}"
+    # Once a run has passed this gate and begun the removal, MinIO is meant to
+    # be gone: an earlier run finished (retire_done) or stopped after `retire
+    # start` was journaled.
+    _began: "{{ retire_done | default({}) | length > 0 or (_retire_journal.content | default('') | b64decode) is search('(?m)^[^\\t]*\\tretire\\tstart\\t') }}"
+    _unread: >-
+      {{ (_ran | rejectattr('rc', 'equalto', 0) | map(attribute='item.bucket') | list)
+         + ([] if (_minio_up | bool) or (_began | bool) else (minio_retire_locked_buckets | map(attribute='bucket') | list)) }}
+    _inside: >-
+      {%- set out = [] -%}
+      {%- for r in _ran if (r.rc | default(1)) == 0 and r.stdout_lines | length > 0 -%}
+      {%- set _ = out.append(r.item.bucket ~ ': ' ~ (r.stdout_lines | length) ~ ' object(s) younger than ' ~ r.item.days ~ ' days') -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+  block:
+    - name: gates | remember what is still locked
+      ansible.builtin.set_fact:
+        retire_locked: "{{ _inside | from_json }}"
+        retire_locked_unread: "{{ _unread }}"
+
+    - name: gates | locked data needs the site's name
+      ansible.builtin.assert:
+        that:
+          - retire_locked_unread | length == 0
+          - retire_locked | length == 0 or minio_retire_ack_locked_data | string == site_id
+        fail_msg: >-
+          {{ ('MinIO is not running (' ~ (_retire_minio.stdout | default('') | trim | default('no container', true)) ~ '), so the lock state of ' ~ (retire_locked_unread | join(', ')) ~ ' could not be read. Start it (docker start ' ~ minio_retire_container ~ ') and run this play again. ')
+             if retire_locked_unread | length > 0 and not (_minio_up | bool) else
+             ('The lock state of ' ~ (retire_locked_unread | join(', ')) ~ ' could not be read. ') if retire_locked_unread | length > 0 else '' }}MinIO
+          still holds objects inside their lock period: {{ retire_locked | join('; ') | default('none read', true) }}.
+          After a parallel run they are audit history that only MinIO holds, and no
+          reader reaches them once MinIO stops (the data stays on disk). Wait until
+          they are past their retention, or accept that by naming the site:
+          -e minio_retire_ack_locked_data={{ site_id }}. Nothing was changed.
+        quiet: true
