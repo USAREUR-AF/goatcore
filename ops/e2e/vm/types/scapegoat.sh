@@ -184,8 +184,9 @@ type_cases() {
   step service-stopped-caught 1 "FAIL  scapegoat-service-runs" -- \
     rows_with "sudo systemctl stop scapegoat" "sudo systemctl start scapegoat"
   step re-established 0 "established" -- sg_status
-  # The sensor spoke only after it was spoken to, and only to the machine's session.
-  step sensor-stopped 0 "spoken_to_by: 198.51.100.1:$SG_PORT" "sent_before_spoken_to: 0" -- sg_sensor_stop
+  # The sensor was spoken to by the machine's session (it sends no toy message before
+  # that, tests/test_vm_type_scapegoat.py), and it answered there.
+  step sensor-stopped 0 "spoken_to_by: 198.51.100.1:$SG_PORT" -- sg_sensor_stop
   # Two keepalive intervals and the margin with nothing from the sensor: the link is lost.
   step sensor-gone-caught 1 "FAIL  scapegoat-sensor-links-established" "PASS  scapegoat-service-runs" -- \
     rows_with "sleep 15" true
