@@ -997,11 +997,6 @@ mesh_ip_a: TBD_${JUP}_MESH_IP_A
 # LAN resolver. goatlite_host stays the founder's goatlite (resolver, STUN, registry).
 lan_bind_ip: $NODE_ADDR
 zenoh_listen_host_override: $NODE_ADDR
-# Its data router dials the founder router's mesh address, and the founder's dials it
-# back (below), as tutorial 2 has an operator declare both (join-node refuses a joiner
-# with none, GB-602).
-goat_zenoh_connect_endpoints:
-  - "tls/{{ hostvars['mgmt-$NET-01'].mesh_ip_a }}:7447"
 has_breakglass_node: false
 breakglass_absent_reason: the lab's operator machine sits on the same segment
 has_network_jump_node: false
@@ -1025,6 +1020,11 @@ spock_mesh_databases:
     repset:
       name: netbird_mgmt
       tables: "{{ spock_mesh_netbird_mgmt_tables }}"
+# Its data router dials the founder router's mesh address, and the founder's dials it
+# back (below), as tutorial 2 has an operator declare both (join-node refuses a joiner
+# with none, GB-602).
+goat_zenoh_connect_endpoints:
+  - "tls/{{ hostvars['mgmt-$NET-01'].mesh_ip_a }}:7447"
 EOF
     on_laptop "cd ~/goatcore/ops/ansible/group_vars && python3 - ${NET}_hosts/vars.yml /tmp/joiner.yml $JG/vars.yml" <<'PY'
 import re, sys
