@@ -27,9 +27,9 @@
 # or one of the IPsec rotation's refusals, GB-298, GB-303, GB-309 and GB-328; a
 # build before GB-317 refused that with GB-189) is not a failure of the run: its checks are marked
 # BLOCKED with the refusal's own words, and the unit goes on to the next key. A rotation that
-# is attempted and fails stops the unit. The partner's step for transport and signing waits
-# on §5; the unit names it where it is reached. The forced SPIRE CA rotation that §6 puts
-# last is not driven yet, and its check reads BLOCKED.
+# is attempted and fails stops the unit. The partner's step after a signing rotation is
+# units/rotation-keys.d/signing.sh's (§5, ADR 1289). The forced SPIRE CA rotation that §6
+# puts last is not driven yet, and its check reads BLOCKED.
 # shellcheck source=/dev/null
 . "$HERE/units/pair.sh"
 # shellcheck source=/dev/null
@@ -63,7 +63,7 @@ rot_here() { local o="$1"; shift; ( "$@" ) > "$o" 2>&1; }
 # so they read BLOCKED with this reason instead.
 rot_admit() { # $1 step, $2 side, $3 partner
   local f="$FAILS"
-  rec "$1" -- bash -c "FAILS=0; review_and_admit '$2' '$3' '$N-rot'; [ \"\$FAILS\" = 0 ]"
+  rec "$1" -- bash -c "FAILS=0; ADMIT_READMIT=1 review_and_admit '$2' '$3' '$N-rot'; [ \"\$FAILS\" = 0 ]"
   [ "$FAILS" = "$f" ] || die "$1 failed: $2's admission of its peering with $3 did not complete, so the steps after it are not run"
 }
 # shellcheck source=/dev/null
@@ -107,10 +107,12 @@ rot_load_key_steps
 
 # FE2E_ROT_KEYS: a subset of the keys, in this order, for a run that measures some of them
 # (a key left out is not rotated and its checks are not recorded). ca is our CA's rotation in
-# stages (announce, switch, retire) and ca-gap its gap rotation with --compromised, both from
-# units/rotation-keys.d/ca.sh.
+# stages (announce, switch, retire), ca-gap its gap rotation with --compromised, and
+# ca-distrust the partner distrusting a CA we announced, all from units/rotation-keys.d/ca.sh.
+# ca-distrust runs before ca: it leaves each side announcing another next CA, which ca's own
+# announce replaces.
 # Every key the scenario knows; the kept checks read all of them, whichever the run rotates.
-ROT_ALL_KEYS="leaves carrier transport signing ca ca-gap"
+ROT_ALL_KEYS="leaves carrier transport signing ca-distrust ca ca-gap"
 ROT_KEYS="${FE2E_ROT_KEYS:-$ROT_ALL_KEYS}"
 
 # drive with more arguments for the command (DRIVE_EXTRA, split on spaces): the partner's
@@ -157,11 +159,12 @@ rot_material() {
     signing)
       # What a signing rotation changes: the seed this side signs for this peering with (this
       # peering's edge group's goat_federation_signing_key, else FED_SIGNING_KEY as the drive
-      # passes it), by digest,
-      # and this party's verifying key as the partner's keyring holds it (spec §5.1).
-      docker exec "$h" sh -c "k=\$(grep -hoE '^goat_federation_signing_key:[[:space:]]*\\S+' /opt/goat/ops/ansible/group_vars/${them}_edge/*.yml 2>/dev/null | head -1 | sed 's/^[^:]*:[[:space:]]*//; s/[\"\x27]//g'); k=\${k:-/etc/fed-e2e/signing.key}; printf 'seed %s %s\n' \"\$k\" \"\$(sha256sum \"\$k\" | cut -d' ' -f1)\""
+      # passes it, fe2e_signing_key), by digest alone, since the writable copy signing.sh makes
+      # before the rotation holds the same seed under another path; and this party's
+      # verifying key as the partner's keyring holds it (spec §5.1).
+      docker exec "$h" sh -c "k=\$(grep -hoE '^goat_federation_signing_key:[[:space:]]*\\S+' /opt/goat/ops/ansible/group_vars/${them}_edge/*.yml 2>/dev/null | head -1 | sed 's/^[^:]*:[[:space:]]*//; s/[\"\x27]//g'); k=\${k:-$(fe2e_signing_key "$s")}; printf 'seed %s\n' \"\$(sha256sum \"\$k\" | cut -d' ' -f1)\""
       docker exec "$(drv_host "$them")" sh -c "grep -E '^$s=' /var/lib/goat-federation/$s/keys.txt | sed 's/^/in the partner keyring: /'" ;;
-    ca|ca-gap) rot_ca_material "$s" ;;
+    ca|ca-gap|ca-distrust) rot_ca_material "$s" ;;
   esac
 }
 export -f rot_material
@@ -191,6 +194,8 @@ rot_checks() { # $1 key, $2 first|second
     ca) for c in announced partner-step-announce file-both switch-ran switched leaves-next kept-switch profile-next retire-ran retired partner-step-retire file-next kept-retire; do echo "ca-$c-$o"; done
         echo "acceptance-ca-announce-$o"; echo "acceptance-ca-switch-$o" ;;
     ca-gap) for c in profile-next recorded partner-step resumed-ran leaves-next file-next; do echo "ca-gap-$c-$o"; done ;;
+    ca-distrust) for c in announced partner-step ran refuses-package recovery-gap recovery-recorded partner-step-after recovery-resumed recovery-leaves recovered; do echo "ca-distrust-$c-$o"; done
+        echo "ca-distrusted-$o"; echo "acceptance-ca-distrusted-$o" ;;
   esac
   [ "$o" = first ] && { echo "samples-$k"; case "$k" in leaves|carrier|transport|ca|ca-gap) echo "old-retired-$k" ;; esac; }
   return 0
@@ -334,10 +339,6 @@ PY
   if declare -F "rot_partner_step_$k" >/dev/null; then
     "rot_partner_step_$k" "$s" "$them" "$ord"
   else
-    if [ "$k" = signing ]; then
-      # Our new verifying key in the partner's keyring is the partner's step (§5), not built yet.
-      mark "key-rotation.partner-keyring-$ord" BLOCKED "the partner's step that takes our new verifying key into its keyring waits on the operator's decision in docs/design/federation-key-rotation.md §5"
-    fi
     case "$k" in
       # LAB TRIAL (ADR 1229, local only): the partner's step after a transport rotation, as
       # §5 and the K4 row give it: the partner's phase 5 takes our new package once its digest
@@ -374,7 +375,6 @@ PY
            docker exec $HP-$s-edge wg show \$i latest-handshakes; printf 'first handshake after the partner step began: %s (step began %s)\\n' \"\${t:-none}\" '${t0%%.*}'
            [ \"\${t:-0}\" -gt '${t0%%.*}' ] 2>/dev/null"
         ;;
-      signing) rot_die "the partner's step after a $k rotation waits on the operator's decision in docs/design/federation-key-rotation.md §5" ;;
     esac
   fi
   local ao arc
@@ -534,9 +534,6 @@ unit_main() {
     printf '%s\tend\n' "$(date +%s.%N)" >> "$RECORD/rot-$k.window"
     rot_retired "$k"
   done
-  case " $ROT_KEYS " in
-    *" ca "*|*" ca-gap "*) mark "key-rotation.ca-distrust" BLOCKED "\`rotate <partner> ca distrust\` is refused by the goatbuilder under test with GB-189 (designed, not built), so the unit does not drive it" ;;
-  esac
   mark "key-rotation.spire-ca-rotation" BLOCKED "the forced SPIRE CA rotation (localauthority x509 prepare, then activate, then a phase 13 rerun) is not driven by the harness yet"
   sleep 20 # values after the last rotation, before the flows stop
   flow_stop a2b; flow_stop b2a
@@ -577,7 +574,7 @@ PY
     rots="$(awk -F'\t' '$2 == "side-start" { a[$3] = $1 } $2 == "side-end" && ($3 in a) { printf "--rotation %s %s ", a[$3], $1 }' "$RECORD/rot-$k.window")"
     rec "rot-samples-$k" -- bash -c \
       "lo=\$(cut -f1 '$RECORD/rot-$k.window' | sort -n | head -1); hi=\$(cut -f1 '$RECORD/rot-$k.window' | sort -n | tail -1)
-       python3 '$HERE/lib/samples.py' check --from \$lo --to \$hi $(case "$k" in leaves|transport|carrier|ca|ca-gap) echo --gap ;; esac) $rots \
+       python3 '$HERE/lib/samples.py' check --from \$lo --to \$hi $(case "$k" in leaves|transport|carrier|ca|ca-gap|ca-distrust) echo --gap ;; esac) $rots \
          --sent '$RECORD/flow-a2b.sent' --arrived '$RECORD/flow-a2b.arrived' --sent '$RECORD/flow-b2a.sent' --arrived '$RECORD/flow-b2a.arrived'"
   done
   # How much a flow may lose across a rotation, the operator's criterion (4 Dec, rows B3 and

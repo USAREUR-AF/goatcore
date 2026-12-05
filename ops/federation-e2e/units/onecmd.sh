@@ -33,7 +33,7 @@ oc_env() { # $1 us, $2 them
   OC_ENV=(
     -e "GOAT_CONTEXT=$(ctx_of "$s" "$them")"
     -e "FED_WORK=/var/lib/goat-federation/$them"
-    -e "FED_SIGNING_KEY=/etc/fed-e2e/signing.key"
+    -e "FED_SIGNING_KEY=$(fe2e_signing_key "$s")"
     -e "FED_CA_CERT=/etc/fed-e2e/${FE2E_CA_FILE:-ca}.pem" -e "FED_CA_KEY=/etc/fed-e2e/${FE2E_CA_FILE:-ca}-key.pem"
     -e "FED_CORE_CN=core-$s" -e "FED_CORE_SAN=$(core_ip "$s")"
     -e "FED_ROUTER_DOCKER_HOST=ssh://goat@$(core_ip "$s")"
@@ -322,6 +322,15 @@ oc_accept() { # $1 us, $2 them
   done
   stage=(test "$them"); "$GB" federate --help 2>/dev/null | grep -q 'test <partner>' || stage=("$them" --from 14 --to 14)
   oc_env "$s" "$them"
+  # OC_ACCEPT_CMD: a goatbuilder command that runs phase 14 itself (`rotate <partner> ca
+  # distrust` runs phases 11 to 14 in one call), run in place of phase 14 alone, with the drive's
+  # environment (oc_env_more, where the unit has one) beside the acceptance surfaces.
+  if [ -n "${OC_ACCEPT_CMD:-}" ]; then
+    read -r -a stage <<EOF_CMD
+$OC_ACCEPT_CMD
+EOF_CMD
+    if declare -F oc_env_more >/dev/null; then oc_env_more "$s" "$them"; fi
+  fi
   # shellcheck disable=SC2046 # oc_as gives nothing or two words (--as <us>)
   docker exec "${OC_ENV[@]}" -e FED_ACCEPTANCE_STRICT=1 \
     -e "FED_THEIRS_REST=http://127.0.0.1:8000" -e "FED_SSH_THEIRS=ssh://goat@$(core_ip "$them")" \

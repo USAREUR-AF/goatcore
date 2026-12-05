@@ -5,6 +5,7 @@
 #
 #   founder.sh --work DIR --image GOATLITE.qcow2 --record DIR [--phase-11-stand-in --joiner-site NAME [--then obs|breakglass|network-jump|simple-boundary|vendor-gateway|goat-processors|federation-boundary|overlay|network-tap|first-bite]]
 #              [--avenue cli|scripts] [--mode sequential|max-speed] [--acceptance] [--assay] [--keep]
+#   founder.sh ... --phase-11-stand-in --joiner-site NAME --write-classes N[,N...]
 #   founder.sh ... --phase-11-stand-in --joiner-site NAME --then network-tap|network-jump --node-address USER@ADDRESS
 #   founder.sh ... --phase-11-self --joiner-site NAME
 #   founder.sh ... --phase-11-stand-in --joiner-site NAME --class phone --node-image debian-13
@@ -185,18 +186,26 @@
 # the other way round. The wire NIC's MAC ends in the address's last byte, so the two
 # ends differ. Unset, the box has its LAN alone.
 #
+# --write-classes N[,N...] (with --joiner-site) opens those write classes on the
+# goatnet: island_write_classes, once in group_vars/all, which every host of the
+# goatnet reads, so join-node builds the joining site's admin surfaces
+# (gate rows I3 and I4). Whether a class may be opened is the gate G3 record's
+# (ops/ansible/files/island-write-class-g3.json): join-node refuses one it has not
+# passed (GB-475), and the harness leaves that record as it is.
+#
 # Needs Linux, qemu, KVM (emulation is refused: it would show nothing in the time),
 # about 14 GB of memory. No root. Exit 0: every phase that ran passed; 1: one did
 # not; 2: usage or environment.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-WORK=""; IMAGE=""; RECORD=""; KEEP=0; ANSWER11=0; JSITE=""; CLASS=core; AVENUE=cli; CHECK=""; ASSAY=0; PRESET="${FOUNDER_PRESET:-lite}"; THEN=""; SELF11=0; NODE_IMAGE=""; MODE=""; REAL=""
+WORK=""; IMAGE=""; RECORD=""; WRITE_CLASSES=""; KEEP=0; ANSWER11=0; JSITE=""; CLASS=core; AVENUE=cli; CHECK=""; ASSAY=0; PRESET="${FOUNDER_PRESET:-lite}"; THEN=""; SELF11=0; NODE_IMAGE=""; MODE=""; REAL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --work) WORK="$2"; shift 2 ;;
     --image) IMAGE="$2"; shift 2 ;;
     --record) RECORD="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
+    --write-classes) WRITE_CLASSES="${2:-}"; shift 2 ;;
     --phase-11-stand-in) ANSWER11=1; shift ;;
     --phase-11-self) SELF11=1; shift ;;
     --joiner-site) JSITE="$2"; shift 2 ;;
@@ -209,11 +218,15 @@ while [ $# -gt 0 ]; do
     --acceptance) CHECK=" --check"; shift ;;
     --assay) ASSAY=1; shift ;;
     --preset) PRESET="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,184p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,198p' "$0"; exit 0 ;;
     *) echo "founder: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 die() { echo "founder: $*" >&2; exit 2; }
+if [ -n "$WRITE_CLASSES" ]; then
+  printf '%s' "$WRITE_CLASSES" | grep -Eqx '[1-5](,[1-5])*' || die "--write-classes is a comma-separated list of write classes 1 to 5: $WRITE_CLASSES"
+  [ -n "$JSITE" ] || die "--write-classes needs --joiner-site <site>: it opens the classes at both sites of a two-site goatnet"
+fi
 NET="${FOUNDER_NET:-zagros}"
 printf '%s' "$NET" | grep -Eqx '[a-z][a-z0-9]{1,15}' || die "FOUNDER_NET is lowercase letters and digits, starting with a letter: $NET"
 # --preset (FOUNDER_PRESET): lite, the default, stands the founder up as a goatlite; full
@@ -980,10 +993,12 @@ site_dns_zone: $zone
 obs_colocated_site_zones:
   $JSITE: $zone
 mesh_ip_a: TBD_${JUP}_MESH_IP_A
-# The node's own LAN address for what binds on it: the router's listener and the
-# LAN resolver. goatlite_host stays the founder's goatlite (resolver, STUN, registry).
+# The node's own LAN address for the LAN resolver; the router binds the node's mesh
+# address, as a site's router does (zenoh-deploy.yml, ADR 0844), where the founder's
+# copied override would name the founder's goatlite. goatlite_host stays the founder's
+# goatlite (resolver, STUN, registry).
 lan_bind_ip: $NODE_ADDR
-zenoh_listen_host_override: $NODE_ADDR
+zenoh_listen_host_override: "{{ mesh_ip_a }}"
 has_breakglass_node: false
 breakglass_absent_reason: the lab's operator machine sits on the same segment
 has_network_jump_node: false
@@ -1007,6 +1022,11 @@ spock_mesh_databases:
     repset:
       name: netbird_mgmt
       tables: "{{ spock_mesh_netbird_mgmt_tables }}"
+# Its data router dials the founder router's mesh address, and the founder's dials it
+# back (below), as tutorial 2 has an operator declare both (join-node refuses a joiner
+# with none, GB-602).
+goat_zenoh_connect_endpoints:
+  - "tls/{{ hostvars['mgmt-$NET-01'].mesh_ip_a }}:7447"
 EOF
     on_laptop "cd ~/goatcore/ops/ansible/group_vars && python3 - ${NET}_hosts/vars.yml /tmp/joiner.yml $JG/vars.yml" <<'PY'
 import re, sys
@@ -1032,9 +1052,10 @@ PY
     # oauth2.<site>.<zone>: the site keeps the issuer its group_vars derive from site_id.
     on_laptop "cd ~/goatcore && python3 ops/e2e/vm/joiner-lan-zone.py ops/dns/$NET/$zone.hosts $JSITE $zone $NODE_ADDR ops/dns/$JSITE/$zone.hosts && grep -c ' oauth2.$JSITE.$zone\$' ops/dns/$JSITE/$zone.hosts | grep -qx 1"
     DECLS+=("the site's LAN zone ops/dns/$JSITE/$zone.hosts: the founder's zone file, with the site's own names (mgmt-$JSITE-01.$zone, oauth2.$JSITE.$zone and the rest the goatlite render lists) at $NODE_ADDR")
-    # The joining site's oauth2 name, which its acceptance (oidc-dashboard-login-flow) asks
-    # from this laptop: the site's own node serves it.
-    on_laptop "echo '$NODE_ADDR oauth2.$JSITE.$zone' | sudo tee -a /etc/hosts >/dev/null"
+    # The joining site's own service names, as the founder's line above has them: its
+    # acceptance (oidc-dashboard-login-flow) asks them from this laptop, and its Hydra
+    # sends a login to auth.<site>.<zone>. The site's own node serves them.
+    on_laptop "echo '$NODE_ADDR dashboard.$JSITE.$zone auth.$JSITE.$zone oauth2.$JSITE.$zone portal.$JSITE.$zone mgmt.$JSITE.$zone' | sudo tee -a /etc/hosts >/dev/null"
     # --then goat-processors: the runner publishes on this site's own router, which
     # grants a peer its own namespace by the seed-vendor rule (CN <vendor>-trial-peer
     # writes <vendor>/** and volatile/<vendor>/**). Declared before the core joins, so
@@ -1057,6 +1078,15 @@ PY
     # Written after the copy above: a copied file sorts after the site's vars.yml and
     # would name the joining site as its own peer.
     on_laptop "cd ~/goatcore && printf 'participates_in_spock: true\ninter_site_spock_topology: explicit\ninter_site_spock_peers: [$JSITE]\nory_spock_enabled: true\n' >> ops/ansible/group_vars/${NET}_hosts/zz-vm-founder.yml"
+    # The founder's router dials the joining site's mesh address, so its router-peer
+    # subject admits the joining site's dial (GB-508). Written after the copy above, as
+    # the replication lines are; the founder's router takes it once join-node has
+    # recorded the site's mesh address (the founder-router-peers step after phase 12).
+    on_laptop "cat > ~/goatcore/ops/ansible/group_vars/${NET}_hosts/zz-vm-router-peers.yml" <<EOF
+goat_zenoh_connect_endpoints:
+  - "tls/{{ hostvars['$NODE'].mesh_ip_a }}:7447"
+EOF
+    DECLS+=("the two data routers dial each other's mesh address: goat_zenoh_connect_endpoints at $JSITE names hostvars['mgmt-$NET-01'].mesh_ip_a, and at the founder (group_vars/${NET}_hosts/zz-vm-router-peers.yml) hostvars['$NODE'].mesh_ip_a; the founder's router is redeployed after $JSITE's phase 12")
     # The goatnet's hub (ADR 1205 D8, D10): the founder site, named the same in both sites'
     # group_vars, as every site of a goatnet names its hub. Without it ory-narrow-repset
     # leaves goat_hub_site empty and the Kratos store refuses every PLATFORM-ADMIN grant at
@@ -1073,6 +1103,14 @@ PY
     HUBN="$(printf '%s' "$NET" | tr '-' '_')"; JN="$(printf '%s' "$JSITE" | tr '-' '_')"
     on_laptop "cd ~/goatcore/ops/ansible/group_vars && pool=\$(sed -n 's/^portal_slot_pool_size: *//p' ${NET}_hosts/vars.yml | tail -1) && [ -n \"\$pool\" ] && half=\$((pool / 2)) && ranges=\"$HUBN:0-\$((half - 1)),$JN:\$half-\$((pool - 1))\" && for p in ${NET}_hosts:$HUBN $JG:$JN; do g=\${p%%:*}; f=\$g/zz-vm-hub.yml; grep -qs '^goatnet_hub_site:' \$f || printf 'goatnet_hub_site: $HUBN\n' >> \$f; grep -qs '^goatnet_site:' \$f || printf 'goatnet_site: %s\n' \${p#*:} >> \$f; grep -qs '^goatnet_slot_ranges:' \$f || printf 'goatnet_slot_ranges: \"%s\"\n' \$ranges >> \$f; done"
     DECLS+=("the goatnet's hub, the founder site $HUBN, and each site's own name: goatnet_hub_site, goatnet_site and the goatnet's slot ranges (goatnet_slot_ranges, the founder's portal pool split in half) in group_vars/${NET}_hosts and group_vars/$JG (zz-vm-hub.yml), which ory-narrow-repset writes into goat_hub_site at each site (ADR 1205 D8, D10)")
+    # --write-classes: one island_write_classes for every host of the goatnet. The
+    # admin-write guard reads the list from every host of the inventory, the obs
+    # and network-jump hosts too, and refuses a play whose hosts carry different
+    # lists, so it goes in group_vars/all, which every one of them reads.
+    if [ -n "$WRITE_CLASSES" ]; then
+      on_laptop "cd ~/goatcore/ops/ansible/group_vars && mkdir -p all && printf 'island_write_classes: [%s]\n' \"$WRITE_CLASSES\" > all/zz-vm-write-classes.yml"
+      DECLS+=("island_write_classes: [$WRITE_CLASSES] in group_vars/all (zz-vm-write-classes.yml), read by every host of the goatnet: the goatnet opens those write classes, so join-node builds the joining site's admin surfaces; the gate G3 record decides whether each may open (GB-475)")
+    fi
     # The joining site and the founder recognise each other's SPIRE trust domains by
     # federation (ADR 1164 D2; join-node refuses without it, GB-467): each publishes
     # its bundle endpoint on its mesh address and takes the other's bundle from the
@@ -1228,7 +1266,13 @@ EOF
   fi
   [ -n "$STOPPED" ] || for n in $(seq 1 "$LAST"); do
     [ "$CLASS:$n" != phone:2 ] || continue
+    # Before a joining site's acceptance: a goat context for each site, its own pointed at its router (tutorial 2, checkpoint 2).
+    if [ "$n" = 15 ] && [ -n "$JSITE" ] && [ "$NODE_SITE" = "$JSITE" ]; then step goat-contexts "bash ops/e2e/vm/joiner-goat-contexts.sh $NET $JSITE" || { STOPPED="the goat contexts for $NET and $JSITE"; break; }; fi
     step "join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $NODE_SITE --node $NODE --class $CLASS $REACH --from $n --to $n" || { [ "$n" -lt 13 ] || node_diag "join-$n"; STOPPED="join-node phase $n"; break; }
+    # The site's mesh address is recorded now: the founder's router takes its entry for it.
+    if [ "$n" = 12 ] && [ -n "$JSITE" ]; then
+      step founder-router-peers "env -C ops/ansible GOAT_AWS_MODE=none ../scripts/with-aws default -- ansible-playbook -i inventory/mgmt-hosts.ini zenoh-deploy.yml -e target=${NET}_hosts -l mgmt-$NET-01" || { STOPPED="the founder's router dialling $JSITE's"; break; }
+    fi
   done
   [ -n "$STOPPED" ] || [ "$ANSWER11" = 0 ] || step doctor-target "goatbuilder -v --offline doctor --target $CLASS --site $NODE_SITE --node $NODE --all --live" || STOPPED="doctor --target $CLASS"
   # --then obs: an observability machine joins the site once its core has, declared as a

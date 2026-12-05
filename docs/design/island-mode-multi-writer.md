@@ -777,8 +777,17 @@ while any site is below version 26 (`spock_mesh_schema_floor`; version 19 is §5
   with their schemas and code examples, its envelope, its topic activity and its API
   keys; `portal_resave_vendor` (the hub's re-issue of an org row) keeps them. A row
   another site makes for the org while cut off, and that arrives after the org's row is
-  gone, is not removed: designed, not built. A site below version 24 would refuse that
-  ledger kind, so the floor is 24.
+  gone, stays with no org: Spock's apply inserts it with no foreign-key check. Such an
+  API key authenticates no one: both legs of the portal's key check read the org row
+  (`VendorByAPIKeySHA256` and `LegacyAPIKeyFor` in
+  `ops/goat-zenoh-portal/internal/registry/registry.go`, and the liveness check
+  `portal_api_key_live` both call, in `migrations/0005_multi_writer.sql`), measured by
+  `TestResolvePrincipal_KeyOfADeletedOrgIsRefused`. Removing these rows is designed, not
+  built: a reaper at each site deletes a topic, envelope or key row whose org row has
+  been absent longer than a grace period. The design is a reaper, not a refusal at apply
+  time, because a third site can receive a row before the org row it references, from
+  two origins in either order, and a refusal would drop that row. A site below version
+  24 would refuse that ledger kind, so the floor is 24.
   Partition-harness case `portal-c3-offboard-at-a-edit-at-b`.
 - **Version 25, two allowed writers of one slot across a cut** (the remote half of
   version 10). Built; measured in the partition harness
@@ -991,7 +1000,7 @@ Gates G2 to G4 are rows of the goatbuilder 1.0 gate, group I ([goatbuilder-v1-ga
 | G1 step A | Round-trip rehearsal byte-equal on the dev goatnet; three goatnets on Postgres |
 | G2 step B | Migration table at the §3 schema on three goatnets; SQLite gone from main |
 | G3 per class | Harness scenarios for that class green; ADR 1084 D3 lifted for that class in group_vars. Computed per class, built: `ops/ci/island-g3-record.py` (§9.2, the gate) |
-| G4 drills | Partition drill passes on a two-node dev goatnet, then on preprod. Its preflight is built (`ops/e2e/partition-drill.py preflight`): it stops the drill until every class is open at every site and has passed G3; the steps after it (cut, admit and enrol at each side, heal, agree) are built and tested against stand-in sites, not run on a goatnet |
+| G4 drills | Partition drill passes on a two-node dev goatnet, then on preprod. Its preflight is built (`ops/e2e/partition-drill.py preflight`): it stops the drill until each write class the drill file names (`write_classes`) is open at every site and has passed G3. The drill's own writes use classes 1, 2 and 4: intake (inventory C1) and the runner's Kratos identity (K1) are class 4, approve, claim and result (C4, C7, C8) and the portal's enrolment (P9) class 2, the runner's setup key (N1) class 1. Enrolment at a site that is not the hub also needs the portal to accept a write there, which no class opens yet (`siteid.RefuseWritesAwayFromHub`); the steps after it (cut, admit and enrol at each side, heal, agree) are built and tested against stand-in sites, not run on a goatnet |
 
 ## 9. Turning on a write class (program step 6)
 
@@ -1104,10 +1113,24 @@ Status: built in code; no goatnet sets the list.
     enrollment watcher, the stale-invite and stale-claim sweeps) run away from the hub
     only while class 2 is open.
   - The onboard-runner reads and states the list; it writes through the console.
-  - The portal refuses every request that is not a read (GET, HEAD, OPTIONS) away from
-    the hub, whatever the list holds: none of its write classes is built for two writers
-    (§9.3), and it has no route table yet. Three reads still write the registry at any
-    site: a bundle download stamps its count and time on `vendors`
+  - The portal classes every route that writes in one table
+    (`internal/api/write_classes.go`), read from the P rows of the inventory, and a test
+    fails when a mutating route has no entry, or an entry names a route the portal does
+    not register. Away from the hub a write is accepted only when every class its entry
+    names is open; otherwise, and for a class 5 write (P13), the trashgoat specs (P33)
+    and any route with no entry, it is answered 409 `write_class_closed`, naming the
+    site and the class, before its handler runs. A route under both `/api/vendors` and
+    `/api/orgs` has one entry. A route that writes no replicated store (the browser
+    session, the peering workbench) is not gated. Built; no class passes G3 today, so
+    away from the hub every portal write is still refused. Reads are not gated, by
+    design, including the three reads that write: gating them would refuse the read
+    itself at a site that is not the hub, and a class 5 read (P55) for good. What guards
+    each: P48, the pod's generation, is numbered only at the pod's owner site, and
+    refused by the registry elsewhere (built, schema version 23); P55, the rule archive,
+    is written only at the rule's owner (built, schema version 16); P34, the bundle
+    download counter, moves to `portal_local` (not built; inventory row P34), and until
+    then the registry is in no replication set, so the counter lands only at this site.
+    The three reads that write the registry at any site: a bundle download stamps its count and time on `vendors`
     (`RecordBundleDownload`); a carriage pull numbers the pod's generation and stamps
     its time on `carriage_pods` (`IssueCarriageGeneration`, `RecordCarriagePull`); and a
     list of carriage rules archives the rules past their end date
@@ -1156,7 +1179,8 @@ class starts from:
 
 - The outbound mail queue (program step 7) and per-site SPIRE (step 8). A class opened
   without them still needs mail and workload identity from the hub.
-- Drills (gate G4) run after a goatnet has every class open.
+- Drills (gate G4) run once the classes their writes use are open at every site; a drill
+  with every class open is a later step.
 
 ---
 
