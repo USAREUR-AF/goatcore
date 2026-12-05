@@ -38,7 +38,15 @@
    partner's step after a transport rotation does. Every file in units/rotation-keys.d/
    is read in name order, none when the directory is empty or absent; a key whose file
    defines rot_partner_step_<key> has that function run as the partner's step, in place
-   of the unit's own step or BLOCKED mark for that key.
+   of the unit's own step or BLOCKED mark for that key. The leaves leg runs phase 10's
+   admission on the rotating side (the setup's review_and_admit) and then phases 11 to 13,
+   each its own step, before acceptance; samples-<key> takes --gap for leaves, carrier,
+   transport, ca and ca-gap. drive_rotate passes a key's stage words after it (ROT_ARGS),
+   and none for a key without them; units/rotation-keys.d/ca.sh gives ca's announce
+   --next-ca and ca-gap's gap --compromised --next-ca, runs switch and then retire after the
+   partner's step, resumes the gap after the partner takes our package, gives the partner
+   one --partner-ca-fingerprint per CA our package names, and asks for package v2 on both
+   sides (units/nohand.sh, NH_PACKAGE_<side>).
 7. lib/hostfw.sh's edge values, rendered by roles/goat-host-firewall and read by
    lib/fwdeclared.py: the probe sessions' REST ports (PL_PORT to PL_PORT+2) are admitted
    from the docker host and from the ops host, the driver's address when FE2E_DRIVER is
@@ -81,12 +89,17 @@
     run with a recording stand-in for docker and a goatbuilder that refuses everything,
     the stand-in records no call. The negative control, the same run without
     --prepare-only's exit path (KEEP unset, its teardown run directly), does record one.
+15. With FE2E_CORE=role, lib/engine.sh's start_core_role declares the CA root it places at
+    ops/enrollment/ca/<site>/root-cert.pem through the trunk (core_declare) and writes nothing
+    into the controller's checkout itself, so a two-driver phase 1 finds the checkout clean.
 Exit 0 when all hold; prints one line per failure otherwise.
 """
 import pathlib
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -598,7 +611,7 @@ def samples_checks():
         check(rc == 1 and "1 number(s) lost outside a rotation's gap" in last, f"samples --gap: a number lost in a run too short for a gap is not a FAIL: {rc} {last}")
 
         # A transport rotation's gap loses what was released while the tunnel was down
-        # (measured, §6): the numbers of each run at least GAP_MIN_S long are recorded
+        # (measured, §6): the numbers of each run inside a rotated side's window are recorded
         # with the run's length and count, and pass; a loss outside such a run fails.
         def run_window(sent, arrived, t0, t1, *extra):
             fs, fa = flow(sent, arrived)
@@ -617,7 +630,8 @@ def samples_checks():
               f"samples --gap: the report does not list each gap: {rep}")
         stray = [a for a in two_gaps if a[1] != 76]
         rc, last, out = run_window(long_sent, stray, 100, 180, "--gap", *rots)
-        check(rc == 1 and "1 number(s) lost outside a rotation's gap" in last and json.loads((out.strip().splitlines() or ["{}"])[0]).get("lost_outside") == [76],
+        # 76 is a second loss in the second side's window: that window holds no gap.
+        check(rc == 1 and 76 in json.loads((out.strip().splitlines() or ["{}"])[0]).get("lost_outside", []),
               f"samples --gap: a loss outside the gaps is not a FAIL naming it: {rc} {last}")
         rc, last = run([(t + 50, n, c) for t, n, c in sent], [])
         check(rc == 1 and "no sample was released inside the window" in last, f"samples: an empty window is not a FAIL: {rc} {last}")
@@ -639,7 +653,7 @@ def samples_checks():
         check(rc == 1 and "longer than" in last,
               f"samples --gap: a 100 s outage is not a FAIL: {rc} {last}")
         rc, last, out = run_window(many, keep(lambda n: 46 <= n <= 51 or 61 <= n <= 66), 100, 220, "--gap", *one_rot)
-        check(rc == 1 and "more lossy runs than rotated sides" in last,
+        check(rc == 1 and "lossy runs inside one rotated side's window" in last,
               f"samples --gap: two 6 s losses in one rotation (flapping) are not a FAIL: {rc} {last}")
         rc, last, out = run_window(many, [], 100, 220, "--gap", *one_rot)
         check(rc == 1 and "lost outside a rotation's gap" in last,
@@ -647,6 +661,41 @@ def samples_checks():
         rc, last, out = run_window(many, keep(lambda n: 16 <= n <= 35), 100, 220, "--gap", *one_rot)
         check(rc == 1 and "outside every rotation's window" in last,
               f"samples --gap: a gap outside the rotation's window is not a FAIL: {rc} {last}")
+        # A release the sending core refused while it restarted inside a rotated side's
+        # window is a number lost in that side's gap: with --gap it joins the run of lost
+        # numbers, under the same rules. Outside every window, or without --gap, a refused
+        # release fails.
+        def refuse(ns):
+            return [(t, n, "000" if n in ns else c) for t, n, c in many]
+        rc, last, out = run_window(refuse({64, 65}), keep(lambda n: 46 <= n <= 65), 100, 220, "--gap", *one_rot)
+        rep = json.loads((out.strip().splitlines() or ["{}"])[0])
+        check(rc == 0 and [(g["first"], g["last"], g["s"], g["lost"]) for g in rep.get("gaps", [])] == [(46, 65, 21.0, 20)]
+              and rep.get("refused_by_sender") == [] and rep.get("refused_in_window") == [64, 65],
+              f"samples --gap: refused releases inside the window that extend a lost run are not one gap that passes: {rc} {last} {rep}")
+        rc, last, out = run_window(refuse({60, 61}), keep(lambda n: n in (60, 61)), 100, 220, "--gap", *one_rot)
+        check(rc == 0 and "2 number(s) lost in a gap of 3.0 s" in last,
+              f"samples --gap: two refused releases inside the window are not the side's one gap that passes: {rc} {last}")
+        # The criterion bounds loss: at most one gap per rotated side, at most GAP_MAX_S long,
+        # an on-time number after it, and nothing lost outside it. A gap has no lower bound.
+        rc, last, out = run_window(many, keep(lambda n: n == 50), 100, 220, "--gap", *one_rot)
+        rep = json.loads((out.strip().splitlines() or ["{}"])[0])
+        check(rc == 0 and [(g["first"], g["last"], g["s"], g["lost"]) for g in rep.get("gaps", [])] == [(50, 50, 2.0, 1)],
+              f"samples --gap: one number lost, a 2.0 s gap inside the window, is not a PASS: {rc} {last}")
+        rc, last, out = run_window(many, keep(lambda n: n in (45, 60)), 100, 220, "--gap", *one_rot)
+        check(rc == 1 and "lost outside a rotation's gap" in last,
+              f"samples --gap: two short gaps inside one side's window are not a FAIL: {rc} {last}")
+        rc, last, out = run_window(many, keep(lambda n: 40 <= n <= 99), 100, 220, "--gap", "--rotation", "130", "210")
+        check(rc == 1 and "longer than 60 s" in last,
+              f"samples --gap: a 61 s gap is not a FAIL: {rc} {last}")
+        rc, last, out = run_window(many, keep(lambda n: 46 <= n <= 65 or n == 90), 100, 220, "--gap", *one_rot)
+        check(rc == 1 and json.loads((out.strip().splitlines() or ["{}"])[0]).get("lost_outside") == [90],
+              f"samples --gap: one number lost outside every window, beside the side's gap, is not a FAIL: {rc} {last}")
+        rc, last, out = run_window(refuse({10}), keep(lambda n: 46 <= n <= 65 or n == 10), 100, 220, "--gap", *one_rot)
+        check(rc == 1 and "did not accept 1 release" in last,
+              f"samples --gap: a refused release outside every rotated side's window is not a FAIL: {rc} {last}")
+        rc, last, out = run_window(refuse({64, 65}), keep(lambda n: n in (64, 65)), 100, 220)
+        check(rc == 1 and "did not accept 2 release" in last,
+              f"samples: refused releases without --gap are not a FAIL: {rc} {last}")
     # Each rotation records the rotating side's material before and after, and the
     # partner's. A side's own snapshot keeps its name across both sides' rotations:
     # the second rotation once overwrote the first side's before-file with the key it
@@ -669,22 +718,22 @@ def samples_checks():
     # covers 14, and phase 14 through drive has no acceptance surfaces.
     one = re.search(r"(?ms)^rot_one\(\).*?^}\n", unit)
     body1 = one.group(0) if one else ""
-    step = body1.find("drive_x '$them' '$s' '$AVENUE' 5 14")
+    step = body1.find('drive_x "$them" "$s" "$AVENUE" 5 14')
     back = body1.find('rec "rot-tunnel-back-$k-$s"')
-    on = body1.find("drive '$them' '$s' '$AVENUE' 11 13", step if step >= 0 else 0)
+    on = body1.find('drive "$them" "$s" "$AVENUE" 11 13', step if step >= 0 else 0)
     check(step >= 0 and back > step and step < on < back,
           "rotation: the partner's step does not go on from phase 11 (drive $them $s $AVENUE 11 13) before the tunnel check")
-    # The partner's step from phase 11 runs through rec.py, which starts its command as
-    # a program: a shell function named there is not found and the step never starts.
-    # The line is run here through the real rec.py, with `drive` a stub exported the
-    # way lib/engine.sh's export_helpers exports it.
+    # The partner's step from phase 11 runs drive in the unit's own shell (rot_here), and
+    # rec.py, which starts its command as a program, records its output. The line is run
+    # here through the real rec.py, with `drive` a stub that is NOT exported.
     line = next((l.strip() for l in unit.splitlines() if 'rec "rot-partner-step-from-11-' in l), "")
     with tempfile.TemporaryDirectory() as d:
         script = (f'REC={os.path.join(os.path.dirname(ROOT), "e2e", "rec.py")!r}; export E2E_RECORD_DIR={d!r}; FAILS=0\n'
                   'rec() { python3 "$REC" "$@" || FAILS=$((FAILS + 1)); }\n'
-                  'drive() { echo "drive $*" > "$E2E_RECORD_DIR/drive.called"; }; export -f drive\n'
-                  'k=transport s=xaa them=xab AVENUE=wg\n'
-                  f'{line}\n'
+                  'drive() { echo "drive $*" > "$E2E_RECORD_DIR/drive.called"; }\n'
+                  'rot_here() { local o="$1"; shift; ( "$@" ) > "$o" 2>&1; }\n'
+                  'RECORD="$E2E_RECORD_DIR"; k=transport s=xaa them=xab AVENUE=wg\n'
+                  f'{line.replace("local ", "")}\n'
                   'echo "FAILS=$FAILS"\n')
         p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True)
         called = os.path.join(d, "drive.called")
@@ -693,7 +742,8 @@ def samples_checks():
               f"rotation: the partner's step from phase 11 does not start through rec.py: {line!r} {got!r} {p.stdout.strip()} {p.stderr.strip()[-300:]}")
     # The samples check is given each rotated side's window: from the side's rotation to
     # the end of its partner's step, recorded around rot_one.
-    check(re.search(r"side-start\\t%s\\n' \"\$\(date [^)]*\)\" \"\$s\"", unit) and re.search(r"side-end\\t%s\\n' \"\$\(date [^)]*\)\" \"\$s\"", unit) and "--rotation" in unit,
+    kr = unit.split("rot_key_round() {", 1)[1].split("\n}\n", 1)[0] if "rot_key_round() {" in unit else ""
+    check("side-start" in kr and "side-end" in kr and "rot_one" in kr and "--rotation" in unit,
           "rotation: each side's rotation window is not recorded and passed to samples.py (--rotation)")
     cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
     ids = {c["id"] for sc in cat["scenarios"] if sc["id"] == "key-rotation" for c in sc.get("checks", [])}
@@ -1035,11 +1085,55 @@ def refused_changed_nothing_checks():
           "refused changed nothing: a rotation that runs does not mark its refused-changed-nothing check NOT APPLICABLE before it records rotate-<key>-ran")
 
 
+def mint_ca(keys, name):
+    """A throwaway CA at <keys>/<name>.pem; returns its fingerprint as goatbuilder gives it."""
+    os.makedirs(keys, exist_ok=True)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                    "-keyout", os.path.join(keys, name + "-key.pem"), "-out", os.path.join(keys, name + ".pem"),
+                    "-days", "2", "-subj", "/CN=" + name], capture_output=True, check=True)
+    der = subprocess.run(["openssl", "x509", "-in", os.path.join(keys, name + ".pem"), "-outform", "DER"],
+                         capture_output=True, check=True).stdout
+    return "sha256:" + hashlib.sha256(der).hexdigest()
+
+
+def rotation_partner_fps_checks():
+    """Every phase 5 the unit drives is given our CA fingerprint read from the CA file the lab
+    minted for the side, the CA it issues under now (ca, or the one the CA leg moved it to,
+    keys/ca-now), never from the package phase 5 compares it with: rot_confirmed and the
+    transport partner step use rot_ca_partner_fps, which rotation.sh itself defines. And
+    rot_ca_kept fails when it compares nothing."""
+    u = read_text(os.path.join(ROOT, "units", "rotation.sh"))
+    check('["identity"]["ca_fingerprint"]' not in u,
+          "partner fps: units/rotation.sh still reads a CA fingerprint from a package")
+    one = u.split("rot_one() {", 1)[1].split("\n}\n", 1)[0] if "rot_one() {" in u else ""
+    tr = one.split("      transport)", 1)[-1].split("\n        ;;", 1)[0]
+    check('fp="$(rot_ca_partner_fps "$s" "$(rot_ca_now "$s")")"' in tr,
+          "partner fps: the transport partner step does not read our CA fingerprint from the minted CA file")
+    with tempfile.TemporaryDirectory() as d:
+        keys = os.path.join(d, "xaa", "keys")
+        ca, nxt = mint_ca(keys, "ca"), mint_ca(keys, "ca-next")
+        script = ('set -u; eval "$(sed -n \'/^rot_ca_fp()/,/^}/p; /^rot_ca_now()/,/^}/p; /^rot_ca_partner_fps()/,/^}/p\' units/rotation.sh)"; '
+                  'rot_ca_partner_fps xaa "$(rot_ca_now xaa)"; echo ca-next > "$WORK/xaa/keys/ca-now"; rot_ca_partner_fps xaa "$(rot_ca_now xaa)"')
+        p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True, env={**os.environ, "WORK": d})
+        check(p.returncode == 0 and p.stdout.split("\n")[:2] == [f"--partner-ca-fingerprint {ca}", f"--partner-ca-fingerprint {nxt}"],
+              f"partner fps: rotation.sh does not give the minted current CA's fingerprint: {p.stdout!r} {p.stderr.strip()[-300:]}")
+    # rot_ca_kept with no material sections compares nothing, and must fail.
+    with tempfile.TemporaryDirectory() as d:
+        before = os.path.join(d, "before.txt")
+        write_text(before, "")
+        script = ('set -u; RECORD="$1"; rot_all_material() { : > "$2"; }; '
+                  'rec() { while [ "$1" != -- ]; do shift; done; shift; "$@"; }; '
+                  'eval "$(sed -n \'/^rot_ca_kept()/,/^}/p\' units/rotation-keys.d/ca.sh)"; rot_ca_kept xaa switch "$2"')
+        p = subprocess.run(["bash", "-c", script, "x", d, before], cwd=ROOT, capture_output=True, text=True)
+        check(p.returncode != 0 and "compared is not empty" in p.stdout,
+              f"partner fps: rot_ca_kept passes when it compares nothing: rc {p.returncode} {p.stdout.strip()!r}")
+
+
 def rotation_confirmed_checks():
     """units/rotation.sh journals each side's two confirmations before the first key turns, the
     way the partner's step after a transport rotation does: phases 5 and 6 with the partner's
-    verifying key, the partner's CA fingerprint from the partner's package, and our agreement's
-    digest. The lab binds the keyring by hand, so without this the first side to rotate
+    verifying key, the partner's CA fingerprint read from the partner's minted CA file (never
+    from the package phase 5 confirms), and our agreement's digest. The lab binds the keyring by hand, so without this the first side to rotate
     transport has no confirmation on record and stops at phase 5 for the call."""
     u = read_text(os.path.join(ROOT, "units", "rotation.sh"))
     main = re.search(r"^unit_main\(\) \{.*?^\}$", u, re.S | re.M)
@@ -1050,7 +1144,8 @@ def rotation_confirmed_checks():
         for s in ("xaa", "xab"):
             os.makedirs(os.path.join(d, s, "keys"))
             write_text(os.path.join(d, s, "keys", "signing.pub"), f"PUB-{s}\n")
-        # docker stands in for each driver: the partner's package carries its CA fingerprint,
+        fps = {s: mint_ca(os.path.join(d, s, "keys"), "ca") for s in ("xaa", "xab")}
+        # docker stands in for each driver: a package would carry another CA fingerprint,
         # our agreement's digest comes from sha256sum, each read on the host that holds it.
         script = ('set -u; NATED=xaa; PARTNER=xab; AVENUE=goatbuilder; RECORD="$1"; '
                   'other() { [ "$1" = xaa ] && echo xab || echo xaa; }; drv_host() { echo "drv-$1"; }; '
@@ -1060,14 +1155,174 @@ def rotation_confirmed_checks():
                   '*ca_fingerprint*) echo "FP-on-$2" ;; *) echo "docker $*" ;; esac; }; '
                   'drive_x() { echo "drive_x $* :: $DRIVE_EXTRA"; }; '
                   'export -f other drv_host docker drive_x; '
-                  'eval "$(sed -n \'/^rot_confirmed()/,/^}/p\' units/rotation.sh)"; '
+                  'eval "$(sed -n \'/^rot_here()/p; /^rot_ca_fp()/,/^}/p; /^rot_ca_now()/,/^}/p; /^rot_ca_partner_fps()/,/^}/p; /^rot_confirmed()/,/^}/p\' units/rotation.sh)"; '
                   'WORK="$1"; rot_confirmed xaa; rot_confirmed xab')
         p = subprocess.run(["bash", "-c", script, "x", d], cwd=ROOT, capture_output=True, text=True)
         out = (p.stdout + p.stderr).strip()
         for s, them in (("xaa", "xab"), ("xab", "xaa")):
             want = (f"drive_x {s} {them} goatbuilder 5 6 :: --partner-key PUB-{them} "
-                    f"--partner-ca-fingerprint FP-on-drv-{them} --agreement-digest DIGEST-on-drv-{s}-{them}")
+                    f"--partner-ca-fingerprint {fps[them]} --agreement-digest DIGEST-on-drv-{s}-{them}")
             check(p.returncode == 0 and want in out, f"rotation.sh: {s}'s confirmations are not journaled as the partner step's are: {p.returncode} {out!r}")
+
+
+def rotation_leaves_leg_checks():
+    """The leaves leg of units/rotation.sh does what an operator does after
+    `goatbuilder federate rotate <partner> leaves` stops at phase 10: phase 10's admission on
+    the rotating side, the same review_and_admit the setup runs, then phases 11 to 13, each
+    its own step, after the kept checks and before acceptance. Another key runs neither. The
+    samples check of leaves, carrier and transport takes --gap and the rotated sides' windows."""
+    u = read_text(os.path.join(ROOT, "units", "rotation.sh"))
+    # rot_one, run with every helper stubbed: each rec step's name and its bash -c command,
+    # in order.
+    stubs = ('set -u; NATED=xaa; PARTNER=xab; AVENUE=goatbuilder; N=fwd; FAILS=0; ROT_REFUSED=""; RECORD="$1"; WORK="$1"; HP=fed\n'
+             'other() { [ "$1" = xaa ] && echo xab || echo xaa; }; drv_host() { echo "drv-$1"; }\n'
+             'rec() { local n="$1" c=""; shift; while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; shift\n'
+             '  [ "$1" = bash ] && [ "${2:-}" = -c ] && c="$3"; printf "STEP %s :: %s\\n" "$n" "$(printf %s "$c" | tr "\\n" " ")"; printf %s "$c" > "$RECORD/cmd-$n"; }\n'
+             'mark() { :; }; say() { :; }; die() { echo "die $*"; exit 1; }; rot_die() { die "$@"; }\n'
+             'rot_all_material() { :; }; rot_keep_old_leaf() { :; }; rot_drop_old_leaf() { :; }\n'
+             'drive_rotate() { echo rotated; }; rot_checks() { :; }; rot_refused_marks() { :; }\n'
+             'docker() { echo x; }; date() { echo 1; }; accept_as() { :; }\n'
+             # A step that reaches goatbuilder runs in the unit's shell (rot_here), its
+             # output recorded by rec: each such command, named by its output file.
+             'rot_here() { local o="$1"; shift; printf "HERE %s :: %s\\n" "$(basename "$o" .out)" "$*"; }\n'
+             'eval "$(sed -n \'/^rot_snap()/,/^}/p\' units/rotation.sh)"\n'
+             'eval "$(sed -n \'/^rot_one()/,/^}/p\' units/rotation.sh)"\n')
+    with tempfile.TemporaryDirectory() as d:
+        steps, here = {}, {}
+        os.makedirs(os.path.join(d, "xaa", "keys"))
+        write_text(os.path.join(d, "xaa", "keys", "signing.pub"), "PUB\n")
+        for k in ("leaves", "carrier", "transport"):
+            p = subprocess.run(["bash", "-c", stubs + f"rot_one {k} xaa", "x", d], cwd=ROOT, capture_output=True, text=True)
+            steps[k] = [l[5:].split(" :: ", 1) for l in p.stdout.splitlines() if l.startswith("STEP ")]
+            here[k] = dict(l[5:].split(" :: ", 1) for l in p.stdout.splitlines() if l.startswith("HERE "))
+            check(p.returncode == 0, f"rotation leaves leg: rot_one {k} did not run with stubs: {p.returncode} {p.stderr.strip()[-300:]}")
+        names = [n for n, _ in steps["leaves"]]
+        cmd = dict((n, c) for n, c in steps["leaves"])
+
+        def at(n):
+            return names.index(n) if n in names else -1
+        kept, admit, on, acc = (at("rot-partner-kept-leaves-xaa"), at("rot-admit-leaves-xaa"),
+                                at("rot-from-11-leaves-xaa"), at("rot-acceptance-leaves-xaa"))
+        check(0 <= kept < admit < on < acc,
+              f"rotation leaves leg: phase 10's admission and phases 11 to 13 do not run after the kept checks and before acceptance: {names}")
+        check("review_and_admit 'xaa' 'xab'" in cmd.get("rot-admit-leaves-xaa", ""),
+              f"rotation leaves leg: phase 10 is not the setup's review_and_admit on the rotating side: {cmd.get('rot-admit-leaves-xaa')!r}")
+        check(here["leaves"].get("rot-from-11-leaves-xaa", "").strip() == "drive xaa xab goatbuilder 11 13",
+              f"rotation leaves leg: phases 11 to 13 are not driven on the rotating side: {here['leaves'].get('rot-from-11-leaves-xaa')!r}")
+        # The ordinary command again runs phases 1 to 13: drive has no acceptance surfaces for
+        # phase 14, and the acceptance steps before it cover 14.
+        for k in ("leaves", "carrier"):
+            rr = dict((n, c) for n, c in steps[k]).get(f"rot-rerun-after-{k}-xaa", "")
+            check(here[k].get(f"rot-rerun-after-{k}-xaa", "").strip() == "drive xaa xab goatbuilder 1 13"
+                  and "for n in 3 6 9" in rr and "--rotate" in rr
+                  and "grep -q 'Phase 13 '" in rr and "phase 13 unchanged since it passed" in rr,
+                  f"rotation: rerun-after-{k} does not drive phases 1 to 13 with its skip, phase-13-ran and no-rotate checks: {rr!r}")
+        # rerun-after's verdict on the ordinary command's output. Phase 13 runs after the
+        # leaves leg, which ran phase 10 itself; after another key the run may stop instead at
+        # phase 10's operator step. Either way 3, 6 and 9 are skipped and nothing rotates.
+        skips = "".join(f"  skipped: phase {n} unchanged since it passed at t; not run again\n" for n in (3, 6, 9))
+        ran13 = "Phase 13 \u00b7 federate the SPIRE trust domains\n  ok\n"
+        stop10 = ("Phase 10 \u00b7 review what apply rendered\n  stopped: an operator step: do it as the run's "
+                  "table shows, then re-run with --from 11\nfederate: ok\n")
+        for k, out, want in (("leaves", skips + ran13, 0), ("leaves", skips + stop10, 1), ("transport", skips + stop10, 0),
+                             ("transport", skips + ran13, 0), ("transport", stop10, 1), ("transport", skips + ran13 + "--rotate\n", 1)):
+            cf = os.path.join(d, f"cmd-rot-rerun-after-{k}-xaa")
+            c = pathlib.Path(cf).read_text() if os.path.exists(cf) else "exit 9"
+            write_text(os.path.join(d, f"rot-rerun-after-{k}-xaa.out"), out)
+            q = subprocess.run(["bash", "-c", c], capture_output=True, text=True)
+            check((q.returncode == 0) == (want == 0),
+                  f"rotation: rerun-after-{k} on {'phase 13 run' if 'Phase 13' in out else 'the stop at 10'}"
+                  f"{'' if '3 unchanged' in out else ' without the skips'}{' with a rotation' if '--rotate' in out else ''} "
+                  f"exits {q.returncode}, want {'0' if want == 0 else 'non-zero'}: {q.stdout.strip()[-200:]}")
+        other_names = [n for n, _ in steps["carrier"]]
+        check(other_names and not any(n.startswith(("rot-admit-", "rot-from-11-")) for n in other_names),
+              f"rotation leaves leg: a carrier rotation runs the leaves leg's admission or phases 11 to 13: {other_names}")
+    # The admission step runs through rec.py in a child shell, so review_and_admit and what it
+    # calls are exported, and a failed step inside it (admit_by_role records its own) fails it.
+    line = next((l.strip() for l in u.splitlines() if 'rec "rot-admit-leaves-' in l), "")
+    exported = " ".join(l for l in u.splitlines() if l.lstrip().startswith("export"))
+    for f in ("review_and_admit", "admit_by_role", "core_declare", "rec", "ACL_ASSEMBLE", "REC"):
+        check(re.search(r"\b%s\b" % f, exported), f"rotation leaves leg: {f} is not exported for the admission step's child shell")
+    with tempfile.TemporaryDirectory() as d:
+        for fails, want in ((0, "FAILS=0"), (1, "FAILS=1")):
+            script = (f'REC={os.path.join(os.path.dirname(ROOT), "e2e", "rec.py")!r}; export E2E_RECORD_DIR={d!r}; FAILS=0\n'
+                      'rec() { python3 "$REC" "$@" || FAILS=$((FAILS + 1)); }\n'
+                      f'review_and_admit() {{ echo "admit $*" > "$E2E_RECORD_DIR/admit.called"; FAILS=$((FAILS + {fails})); }}; export -f review_and_admit\n'
+                      'k=leaves s=xaa them=xab N=fwd\n'
+                      f'{line}\n'
+                      'echo "FAILS=$FAILS"\n')
+            p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True)
+            called = os.path.join(d, "admit.called")
+            got = pathlib.Path(called).read_text().strip() if os.path.exists(called) else ""
+            check(line and want in p.stdout and got.startswith("admit xaa xab"),
+                  f"rotation leaves leg: the admission step through rec.py (inner failures {fails}) is not {want}: {line!r} {got!r} {p.stdout.strip()} {p.stderr.strip()[-300:]}")
+    # samples-<key>: --gap for every key whose leg restarts what carries the flow.
+    m = re.search(r'\$\(case "\$k" in ([^)]+)\) echo --gap ;; esac\)', u)
+    got = {}
+    if m:
+        p = subprocess.run(["bash", "-c", f'for k in leaves carrier transport signing; do case "$k" in {m.group(1)}) echo "$k gap" ;; *) echo "$k none" ;; esac; done'],
+                           capture_output=True, text=True)
+        got = dict(l.split() for l in p.stdout.splitlines())
+    check(got == {"leaves": "gap", "carrier": "gap", "transport": "gap", "signing": "none"},
+          f"rotation leaves leg: samples-<key> does not pass --gap for leaves, carrier and transport only: {got}")
+
+
+def flow_reader_checks():
+    """lib/flow.sh's reader opens the receiving core's subscription again whenever its stream
+    ends, until flow_stop, all through one samples.py recorder; flow_stop leaves no reader or
+    curl running. Numbers released while the reader was away count as lost: the gap across a
+    reconnect is reported with its first and last number and its seconds, and passes only
+    inside a rotated side's window."""
+    lib = os.path.join(ROOT, "lib", "samples.py")
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "bin"))
+        # curl stands in for the core's REST subscription: each connection sends one sample;
+        # the first two connections then end (the router restarting), the third stays open.
+        fake = os.path.join(d, "bin", "curl")
+        write_text(fake, '#!/bin/sh\nc=$(cat "$FAKE/count" 2>/dev/null || echo 0); c=$((c + 1)); echo "$c" > "$FAKE/count"\n'
+                         'printf \'data: {"key": "from/xaa/all/flt1100n%s"}\\n\' "$c"\n'
+                         '[ "$c" -ge 3 ] || exit 0\nwhile :; do sleep 1; done\n')
+        os.chmod(fake, 0o755)
+        script = ('set -euo pipefail; export FAKE="$1" RECORD="$1" HERE="$2" PATH="$1/bin:$PATH"\n'
+                  'core_ip() { echo 127.0.0.1; }; put_release() { echo 200; }; stored_at() { :; }\n'
+                  'sleep() { command sleep 0.2; }\n'
+                  '. "$HERE/lib/flow.sh"\n'
+                  'flow_start xaa xab t1 reader\n'
+                  'for _ in $(seq 1 50); do [ "$(cat "$FAKE/count" 2>/dev/null)" = 3 ] && grep -q n3 "$RECORD/flow-t1.arrived" && break; command sleep 0.2; done\n'
+                  'flow_stop t1\n'
+                  'command sleep 0.5\n'
+                  'kill -0 "$(cat "$RECORD/flow-t1.reader.pid")" 2>/dev/null && echo "READER LEFT" || true\n'
+                  'pgrep -f "$FAKE/bin/curl" >/dev/null && echo "CURL LEFT" || true\n'
+                  'cut -f2 "$RECORD/flow-t1.arrived" | tr "\\n" " "; echo\n')
+        p = subprocess.run(["bash", "-c", script, "x", d, ROOT], capture_output=True, text=True, timeout=60)
+        out = p.stdout
+        check("flt1100n1 flt1100n2 flt1100n3" in out,
+              f"flow reader: the reader does not open the subscription again after its stream ends: {out.strip()!r} {p.stderr.strip()[-300:]}")
+        check("READER LEFT" not in out and "CURL LEFT" not in out,
+              f"flow reader: flow_stop leaves the reader or its curl running: {out.strip()!r}")
+        subprocess.run(["pkill", "-f", os.path.join(d, "bin", "curl")], capture_output=True)
+    # The recorder fed two streams in turn, the first cut mid-event: what was released while
+    # the reader was away never arrives, so it counts as lost and the gap is reported.
+    with tempfile.TemporaryDirectory() as d:
+        arrived, sent = os.path.join(d, "arrived"), os.path.join(d, "sent")
+        base = time.time() - 2
+        ev = lambda n: f'data: {{"key": "from/xaa/all/flt1{int(base) + n}n{n}"}}\n'
+        stream = "".join(ev(n) for n in range(1, 41)) + 'data: {"key": "from/xaa/al' + "\n" + "".join(ev(n) for n in range(61, 101))
+        p = subprocess.run([sys.executable, lib, "record", arrived, "--prefix", "flt1"], input=stream, capture_output=True, text=True)
+        write_text(sent, "".join(f"{base + n:.3f}\tflt1{int(base) + n}n{n}\t200\n" for n in range(1, 101)))
+
+        def judge(*rot):
+            q = subprocess.run([sys.executable, lib, "check", "--sent", sent, "--arrived", arrived, "--from", str(base),
+                                "--to", str(base + 101), "--gap", *rot], capture_output=True, text=True)
+            lines = q.stdout.strip().splitlines()
+            return q.returncode, json.loads(lines[0]) if lines else {}, lines[-1] if lines else q.stderr
+        rc, rep, last = judge("--rotation", str(base + 30), str(base + 70))
+        check(p.returncode == 0 and rc == 0 and rep.get("missing") == list(range(41, 61))
+              and [(g["first"], g["last"], g["s"], g["lost"]) for g in rep.get("gaps", [])] == [(41, 60, 21.0, 20)],
+              f"flow reader: the gap across a reconnect is not counted lost and reported in the side's window: {rc} {rep} {last}")
+        rc, rep, last = judge("--rotation", str(base + 70), str(base + 90))
+        check(rc == 1 and rep.get("lost_outside") == list(range(41, 61)),
+              f"flow reader: a gap across a reconnect outside every rotated side's window is not a FAIL: {rc} {rep} {last}")
 
 
 def rotate_refusal_checks():
@@ -1485,6 +1740,91 @@ def rest_relay_checks():
               f"relay: RELAY_RUNNING judges the pid file wrongly: {got}")
 
 
+def twodriver_phase_14_checks():
+    """units/twodrivers.sh's phase 14 (gate row B10): each side is followed to phase 13 only, the
+    round-trip responders and the probes are started as the one-driver units start them, and then
+    each side's phase 14 runs through its hand-off with the environment accept_as gives acceptance
+    (lib/engine.sh), less what the two-driver contract replaces: the edge log is the edge
+    driver's trace (phase 14's hand-off), and the run's own values are td_ctl_exec's."""
+    u = read_text(os.path.join(ROOT, "units", "twodrivers.sh"))
+    eng = read_text(os.path.join(ROOT, "lib", "engine.sh"))
+    um = re.search(r"^unit_main\(\) \{.*?^\}$", u, re.S | re.M)
+    body = um.group(0) if um else ""
+    # The full run: what follows setup_hosts (TD_PHASE_14_ONLY's steps come before it).
+    full = body[body.find('setup_hosts "$n"'):] if 'setup_hosts "$n"' in body else ""
+    to13 = full.find('td_follow "$s" "$(other "$s")" 11 "" 13')
+    ready = full.find('td_acceptance_ready "$s"')
+    p14 = full.find('td_follow "$s" "$(other "$s")" 14')
+    end = full.find("td_end_state")
+    check(0 <= to13 < ready < p14 < end,
+          "twodrivers.sh: the sides are not followed to 13, then made ready for acceptance, then each run at 14, before the end state")
+    check("TD_ACCEPT=1" in full[ready:end], "twodrivers.sh: phase 14 runs without the acceptance environment (TD_ACCEPT=1)")
+    fm = re.search(r"^td_follow\(\) \{.*?^\}$", u, re.S | re.M)
+    f = fm.group(0) if fm else ""
+    check("${to:+--to $to}" in f, "twodrivers.sh: td_follow's first run does not stop at its --to")
+    check(re.search(r'thn=.*"--to"', f) is not None, "twodrivers.sh: a hand-off's then runs past td_follow's --to")
+    rm = re.search(r"^td_acceptance_ready\(\) \{.*?^\}$", u, re.S | re.M)
+    r = rm.group(0) if rm else ""
+    check("fed-responder.py" in r and all(f"start_probe \"$s\" \"$them\" {n}" in r for n in ("agreed", "forged", "impersonate")),
+          "twodrivers.sh: td_acceptance_ready does not start the responder and the three probes")
+    # The edge made its outward key (goat_zenoh_edge_keys_on_edge) and keeps it: the agreed probe
+    # reads the leaf, its key and the partner CA where the edge's router reads them, on the edge.
+    check('drv_host() { echo "$HP-$1-edge"; }' in r and '"/etc/goat-zenoh-edge-$them/tls/peering-outward-key.pem"' in r
+          and '"/etc/goat-zenoh-edge-$them/tls/partner-ca.pem"' in r,
+          "twodrivers.sh: the agreed probe does not read the edge's own leaf, key and partner CA on the edge")
+    check('core_rest_relay "$s"' in r, "twodrivers.sh: td_acceptance_ready does not make sure the core's REST relay runs")
+    # The partner's surfaces (its core's REST and SPIRE server, its edge's probes) are read from the
+    # controller, as accept_as reads them from the lab's own host: for phase 14 only, the
+    # controller joins the partner's network and its key is let in on the partner's core, and
+    # td_acceptance_done takes both back after phase 14, in the full run and in TD_PHASE_14_ONLY.
+    # At the partner's drill reach address (drill_reach_ip), the one the partner edge's host
+    # firewall admits to its probe ports, as units/onecmd.sh attaches a partner's host.
+    check('docker network connect --ip "$(drill_reach_ip "$them" "$s")" "$NP-$them" "$HP-$s-ops"' in r and '"$HP-$them-core"' in r and "authorized_keys" in r,
+          "twodrivers.sh: the controller does not reach the partner's surfaces for phase 14")
+    dm = re.search(r"^td_acceptance_done\(\) \{.*?^\}$", u, re.S | re.M)
+    d = dm.group(0) if dm else ""
+    check('docker network disconnect "$NP-$them" "$HP-$s-ops"' in d and "authorized_keys" in d,
+          "twodrivers.sh: td_acceptance_done does not take the controller's reach to the partner back")
+    check(body.count('td_acceptance_done "$s"') == 2, "twodrivers.sh: the partner reach is not taken back after phase 14 in both paths")
+    # Phase 14's edge half reads the edge router's log over ssh and checks the edge host's key
+    # (FED_SSH_KNOWN_HOSTS): the file holds the edge host's own host key, read on the edge host,
+    # never a key scanned over the network; the edge driver's phase 14 run is given it.
+    check("ssh_host_ed25519_key.pub" in r and '"$HP-$s-edrv"' in r and "fed-edge-known-hosts" in r and "ssh-keyscan" not in r,
+          "twodrivers.sh: the edge driver gets no known_hosts holding the edge host's own key")
+    # With two drivers the edge's trace is read later, by the edge driver, and keeps only the
+    # lines that carry an id the controller named: the agreed probe's session id is one of them,
+    # or the allowed control's line never reaches the controller.
+    check('"FED_PROBE_THEIRS_ZID=$(probe_zid "$them-$s" agreed)"' in u,
+          "twodrivers.sh: phase 14 does not name the partner's agreed probe session (FED_PROBE_THEIRS_ZID)")
+    # Phase 14's verdict is the run after the import, which decides the edge's lines; its
+    # acceptance-counts line is on that run's stderr, kept beside its JSON, and the end state
+    # reads it there. TD_PHASE_14_ONLY never runs phase 11, so it records no kill either way.
+    check("""2> '$out.err'""" in u and """cat '$out.err' >&2""" in u
+          and "td-$s-ctl-14.json.err" in u,
+          "twodrivers.sh: the acceptance verdict is not read from phase 14's run after the import (its stderr)")
+    check('[ "${TD_PHASE_14_ONLY:-0}" = 1 ] || [ -e "$RECORD/td-kill-tried" ] || rec "td-edge-half-killed-and-resumed"' in u,
+          "twodrivers.sh: TD_PHASE_14_ONLY records the phase 11 kill as failed")
+    ran = [x for x in f.splitlines() if "$HP-$s-edrv $cl -o json" in x]
+    check(len(ran) == 1 and "${TD_ACCEPT:+-e FED_SSH_KNOWN_HOSTS=/root/fed-edge-known-hosts}" in ran[0],
+          "twodrivers.sh: phase 14's edge run is not given FED_SSH_KNOWN_HOSTS")
+    sp = re.search(r"^start_probe\(\) \{.*?^\}$", eng, re.S | re.M)
+    check(sp is not None and 'far_ca="${7:-$w/pki/partner-ca.pem}"' in sp.group(0) and '"far-ca.pem:$far_ca"' in sp.group(0),
+          "engine.sh: start_probe takes no partner CA path (its 7th argument, default <work>/pki/partner-ca.pem)")
+    # TD_PHASE_14_ONLY=1, on a lab env up kept at phase 13: the acceptance steps alone.
+    only = body.find("TD_PHASE_14_ONLY")
+    setup = body.find('setup_hosts "$n"')
+    check(0 <= only < setup and "td_acceptance_ready" in body[only:setup] and "td_end_state" in body[only:setup] and "return" in body[only:setup],
+          "twodrivers.sh: TD_PHASE_14_ONLY does not run phase 14 alone, before the lab would be set up again")
+    am = re.search(r"^accept_as\(\) \{.*?^\}$", eng, re.S | re.M)
+    want = set(re.findall(r'"(FED_[A-Z_]+)=', am.group(0) if am else "")) - {"FED_WORK", "FED_EDGE_LOG_OURS"}
+    tm = re.search(r"^td_accept_args\(\) \{.*?^\}$", u, re.S | re.M)
+    have = set(re.findall(r'"(FED_[A-Z_]+)=', tm.group(0) if tm else ""))
+    check(want and want <= have, f"twodrivers.sh: td_accept_args lacks what accept_as gives acceptance: {sorted(want - have)}")
+    cm = re.search(r"^td_ctl_exec\(\) \{.*?^\}$", u, re.S | re.M)
+    check(cm is not None and "TD_ACCEPT" in cm.group(0) and "td_accept_args" in cm.group(0),
+          "twodrivers.sh: td_ctl_exec does not add td_accept_args when TD_ACCEPT=1")
+
+
 def acceptance_level_checks():
     """Phase 14's checks read goatbuilder's acceptance-counts line, which it prints at verbose.
     lib/engine.sh's accept_as and units/solo.sh's accept_solo run goatbuilder on the host with
@@ -1509,6 +1849,151 @@ def acceptance_level_checks():
                 out = (p.stdout + p.stderr).strip()
                 check(p.returncode == 0 and out == want,
                       f"{fn_name} ({path}): goatbuilder ran at {out!r}, not {want!r} (GOATBUILDER_LEVEL {given or 'unset'})")
+
+
+def rotation_carrier_by_goatbuilder_checks():
+    """key-rotation's carrier is rotated: the peering comes up with the forwarder goatbuilder
+    declares and applies (units/forwarder-gb.sh), not the hand-declared one of
+    units/forwarder.sh, which goatbuilder refuses to rotate (GB-312). The side with no
+    forwarder has no carrier (GB-317): its own carrier checks are NOT APPLICABLE, and the
+    key's checks still read the forwarder side's rotation. First and second are {A} and {B},
+    the catalog's, whichever side is behind the NAT."""
+    u = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
+    check('. "$HERE/units/forwarder-gb.sh"' in u and '. "$HERE/units/forwarder.sh"' not in u,
+          "carrier: units/rotation.sh still brings its peering up with the hand-declared forwarder (units/forwarder.sh)")
+    cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
+    check(cat.get("units", {}).get("rotation", {}).get("parties") == "xaa xab",
+          f"carrier: the rotation unit's parties are not forwarder-gb's two: {cat.get('units', {}).get('rotation')}")
+    fns = ('eval "$(sed -n \'/^rot_ord()/,/^}/p; /^rot_checks()/,/^}/p; /^rot_refused_marks()/,/^}/p; /^rot_one()/,/^}/p\' units/rotation.sh)"; ')
+    def run(side, code):
+        script = ('set -euo pipefail; A=xaa; B=xab; NATED=xab; PARTNER=xaa; HP=fe; RECORD="$1"; ROT_REFUSED=""; '
+                  'other() { [ "$1" = xaa ] && echo xab || echo xaa; }; drv_host() { echo "fe-$1-ops"; }; '
+                  'rot_snap() { echo "$RECORD/snap-$1-$2-$3-$4"; }; rot_all_material() { echo m > "$2"; }; '
+                  'rot_keep_old_leaf() { :; }; rot_drop_old_leaf() { :; }; say() { :; }; '
+                  'rec() { :; }; mark() { printf "%s\\t%s\\n" "$1" "$2" >> "$RECORD/marks.txt"; }; '
+                  'drive_rotate() { echo "Nothing ran ($CODE). x"; return 1; }; '
+                  + fns + 'rot_one carrier "$SIDE"; echo "REFUSED=[$ROT_REFUSED]"')
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run(["bash", "-c", script, "x", d], cwd=ROOT, capture_output=True, text=True,
+                               env={**os.environ, "SIDE": side, "CODE": code})
+            mk = os.path.join(d, "marks.txt")
+            marks = dict(l.split("\t", 1) for l in read_text(mk).splitlines()) if os.path.exists(mk) else {}
+            return p, marks
+    # {A} (xaa) is not behind the NAT here: it has no forwarder, so no carrier.
+    p, marks = run("xaa", "GB-317")
+    check(p.returncode == 0, f"carrier: a GB-317 refusal stops the unit: {p.stderr[-300:]}")
+    check(marks.get("key-rotation.rotate-carrier-first-ran") == "NOT APPLICABLE"
+          and all(v == "NOT APPLICABLE" for v in marks.values()),
+          f"carrier: the side with no forwarder does not read NOT APPLICABLE: {marks}")
+    check(not any(k.endswith(("samples-carrier", "old-retired-carrier")) or "-second" in k for k in marks),
+          f"carrier: GB-317 on the side with no forwarder marks the key's or the other side's checks: {sorted(marks)}")
+    check("REFUSED=[]" in p.stdout, f"carrier: GB-317 on the side with no forwarder counts the key as refused: {p.stdout[-200:]}")
+    # acceptance-carrier-first is recorded during {B}'s rotation (both sides' acceptance after
+    # each rotation): a real result, which a mark would outrank.
+    check("key-rotation.acceptance-carrier-first" not in marks,
+          f"carrier: GB-317 on the side with no forwarder marks acceptance-carrier-first, which {{B}}'s rotation records: {sorted(marks)}")
+    # The forwarder's own side refused, by GB-312 or GB-317 alike, is still BLOCKED and the key refused.
+    for code in ("GB-312", "GB-317"):
+        p, marks = run("xab", code)
+        check(marks.get("key-rotation.rotate-carrier-second-ran") == "BLOCKED" and "carrier" in p.stdout.split("REFUSED=", 1)[-1],
+              f"carrier: {code} on the forwarder's side is not BLOCKED: {marks} {p.stdout[-200:]}")
+    # First and second follow the catalog's {A} and {B}, not which side is behind the NAT.
+    check(re.search(r'for s in "\$A" "\$B"; do', u) is not None and 'ord="$([ "$s" = "$NATED" ]' not in u,
+          "carrier: the rotation order or first/second still follows the NAT side, not {A} then {B}")
+
+
+def rotation_goatbuilder_route_checks():
+    """The rotation unit's peering is forwarder-gb's (goatbuilder's own route, units/nohand.sh):
+    every goatbuilder call the unit makes after it, the rotate, the partner's steps and the
+    rerun, carries that route's environment (oc_env, then oc_env_more), never the engine
+    route's drive() values (FED_CORE_CN=core-<s>, FED_CORE_CONFIG_PATH), and acceptance is
+    the route's own strict run with the probe launcher (oc_accept), and the far edge is read
+    from the agreement on the side's driver host, which the engine route's agreement-<them>.json
+    copy never holds on this route."""
+    with tempfile.TemporaryDirectory() as d:
+        for x in ("bin", "rec", "work"):
+            os.makedirs(os.path.join(d, x))
+        ag = {"transport": {"link_subnet": "169.254.40.0/30"}, "parties": [{"sovereign_id": "xaa"}, {"sovereign_id": "xab"}]}
+        write_text(os.path.join(d, "ag.json"), json.dumps(ag))
+        write_text(os.path.join(d, "bin", "docker"), '#!/bin/sh\ncase "$*" in *agreement.json*) cat "%s/ag.json" ;; esac\nexit 0\n' % d)
+        write_text(os.path.join(d, "bin", "gbx"), "#!/bin/sh\nexit 0\n")
+        for f in ("docker", "gbx"):
+            os.chmod(os.path.join(d, "bin", f), 0o755)
+        env = dict(os.environ, PATH=os.path.join(d, "bin") + os.pathsep + os.environ["PATH"], SRC=os.path.dirname(os.path.dirname(ROOT)),
+                   GOAT=os.path.join(d, "bin", "gbx"), GB=os.path.join(d, "bin", "gbx"), AVENUE="goatbuilder",
+                   WORK=os.path.join(d, "work"), RECORD=os.path.join(d, "rec"), RP_IMAGE="x", FE2E_PARTIES="xaa xab")
+        script = (f'set -euo pipefail; HERE={ROOT}; REPO={os.path.dirname(os.path.dirname(ROOT))}; UNIT=rotation; '
+                  f'. "$HERE/lib/engine.sh"; mark() {{ :; }}; . "$HERE/units/rotation.sh"; '
+                  'for f in drive drive_x drive_rotate accept_as; do echo "== $f"; declare -f "$f"; done; '
+                  'echo "== far"; rot_far_edge xaa xab; rot_far_edge xab xaa')
+        p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, cwd=ROOT, timeout=120)
+        out = p.stdout
+        parts = dict((b.split("\n", 1)[0].strip(), b.split("\n", 1)[1] if "\n" in b else "") for b in out.split("== ")[1:])
+        for f in ("drive", "drive_x", "drive_rotate"):
+            body = parts.get(f, "")
+            check("OC_ENV" in body and "oc_env_more" in body and "FED_CORE_CONFIG_PATH" not in body,
+                  f"goatbuilder route: {f} does not carry forwarder-gb's environment (oc_env, oc_env_more): rc {p.returncode} {p.stderr[-300:]}")
+        check("oc_accept" in parts.get("accept_as", ""), "goatbuilder route: acceptance is not the route's own strict run (oc_accept)")
+        check(parts.get("far", "").split() == ["169.254.40.1", "169.254.40.0"] or parts.get("far", "").split() == ["169.254.40.2", "169.254.40.1"],
+              f"goatbuilder route: the far edge is not read from the agreement on the driver host: {parts.get('far', '')!r} {p.stderr[-300:]}")
+
+
+def rotation_route_in_child_shells_checks():
+    """rec runs a step's command as a program (bash -c), where the route's helpers (oc_env,
+    the loop's oc_env_more, oc_accept) and the values they read are not defined. So every
+    step that reaches goatbuilder (drive, drive_x, accept_as) runs in a subshell of the unit's
+    own shell, and rec records its output: there the route's -e words are made."""
+    with tempfile.TemporaryDirectory() as d:
+        for x in ("bin", "rec", "work"):
+            os.makedirs(os.path.join(d, x))
+        write_text(os.path.join(d, "bin", "docker"), '#!/bin/sh\necho "DOCKER $*"\nexit 0\n')
+        write_text(os.path.join(d, "bin", "gbx"), "#!/bin/sh\nexit 0\n")
+        for f in ("docker", "gbx"):
+            os.chmod(os.path.join(d, "bin", f), 0o755)
+        env = dict(os.environ, PATH=os.path.join(d, "bin") + os.pathsep + os.environ["PATH"], SRC=os.path.dirname(os.path.dirname(ROOT)),
+                   GOAT=os.path.join(d, "bin", "gbx"), GB=os.path.join(d, "bin", "gbx"), AVENUE="goatbuilder",
+                   WORK=os.path.join(d, "work"), RECORD=os.path.join(d, "rec"), RP_IMAGE="x", FE2E_PARTIES="xaa xab")
+        script = (f'set -euo pipefail; HERE={ROOT}; REPO={os.path.dirname(os.path.dirname(ROOT))}; UNIT=rotation; '
+                  f'. "$HERE/lib/engine.sh"; mark() {{ :; }}; . "$HERE/units/rotation.sh"; '
+                  'set_partners xaa xab; set_partners xab xaa; NH_CORE_CN=core-from-run; '
+                  'rot_here "$RECORD/one" drive xaa xab goatbuilder 1 14; cat "$RECORD/one"; echo ==; '
+                  'DRIVE_EXTRA="--partner-key K" rot_here "$RECORD/two" drive_x xab xaa goatbuilder 5 14; cat "$RECORD/two"')
+        p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, cwd=ROOT, timeout=120)
+    one, _, two = p.stdout.partition("==")
+    check(p.returncode == 0 and "command not found" not in p.stdout + p.stderr,
+          f"route: a step lacks the route's helpers: rc {p.returncode} {(p.stdout + p.stderr)[-400:]}")
+    for label, out, them in (("drive", one, "xab"), ("drive_x", two, "xaa")):
+        check("GOAT_CONTEXT=" in out and "FED_SIGNING_KEY=/etc/fed-e2e/signing.key" in out and "FED_CORE_CN=core-from-run" in out
+              and f"federate {them}" in out and (label == "drive" or "--partner-key K" in out),
+              f"route: {label} does not carry the route's environment: {out.strip()[-400:]}")
+    unit = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
+    bad = [l.strip() for l in unit.splitlines() if re.search(r'bash -c\s.*\b(drive|drive_x|accept_as)\s', l)]
+    check(not bad, f"route: a step runs drive, drive_x or accept_as under rec's bash -c: {bad}")
+
+
+def rotation_windows_checks():
+    """samples.py --gap takes a lossy gap only inside a rotating side's window: a side whose
+    rotation did not run (its carrier checks NOT APPLICABLE) writes no window, so a gap there
+    is not excused and one gap per rotating side holds."""
+    fns = 'eval "$(sed -n \'/^rot_key_round()/,/^}/p\' units/rotation.sh)"; '
+    script = ('set -euo pipefail; A=xaa; B=xab; RECORD="$1"; '
+              'rot_one() { ROT_NA=""; [ "$2" = xab ] || ROT_NA=1; }; '
+              + fns + 'rot_key_round carrier; cat "$RECORD/rot-carrier.window"')
+    with tempfile.TemporaryDirectory() as d:
+        p = subprocess.run(["bash", "-c", script, "x", d], cwd=ROOT, capture_output=True, text=True)
+    lines = [l.split("\t") for l in p.stdout.splitlines()]
+    sides = [l[2] for l in lines if len(l) > 2 and l[1] in ("side-start", "side-end")]
+    check(p.returncode == 0 and sides == ["xab", "xab"],
+          f"windows: a side whose rotation did not run writes a rotation window, or the round is missing: rc {p.returncode} {sides} {p.stderr[-200:]}")
+
+
+def samples_loss_decided_checks():
+    """The operator decided the loss tolerance (4 Dec): each rotating side may have at most one gap
+    of at most 60 s, and nothing is lost outside it, which samples.py check --gap judges. So
+    samples-loss is a result, passing only when every key's samples row passed, never BLOCKED."""
+    u = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
+    check('mark "key-rotation.samples-loss" BLOCKED' not in u, "samples-loss: still BLOCKED on a decision the operator has made")
+    check(re.search(r'rec "rot-samples-loss"', u) is not None, "samples-loss: no rot-samples-loss step is recorded")
 
 
 def old_retired_leaves_checks():
@@ -1608,6 +2093,202 @@ def old_retired_leaves_checks():
 
 
 catalog_checks()
+
+def rotation_ca_checks():
+    """Our CA's rotation in stages (ADR 1242) is a key of the scenario: units/rotation-keys.d/ca.sh
+    gives each stage's command line after `rotate <partner>` (announce with --next-ca, switch,
+    retire; gap --compromised with --next-ca for the gap leg), and drive_rotate passes those
+    words to goatbuilder after the key, one argument each, while a key with no stage words
+    passes none. Every ca and ca-gap check rot_checks names is a check of the scenario, the
+    partner is given one --partner-ca-fingerprint per CA our package names, the peering runs
+    package v2 when a ca key is driven, and samples-ca and samples-ca-gap take --gap."""
+    engine = os.path.join(ROOT, "lib", "engine.sh")
+    real = subprocess.run(["sed", "-n", "/^drive()/,/^}/p", engine], capture_output=True, text=True).stdout
+    stubs = ('die() { echo "DIE $*"; exit 3; }; ctx_of() { echo default; }; core_ip() { echo 192.0.2.1; }; '
+             'core_config() { echo /c; }; nodir() { return 1; }; percp() { return 1; }; drv_host() { echo h-$1; }; '
+             'docker() { shift; while [ "$1" = -e ] || [ "$1" = -w ]; do shift 2; done; shift; echo "ARGV $*"; }; DIRECTORY_IP=192.0.2.9; ')
+    def argv(env):
+        script = ('set -u; ' + stubs + 'eval "$(sed -n \'/^make_drive_rotate()/,/^}/p\' units/rotation.sh)"; '
+                  'eval "$DRIVE"; make_drive_rotate; drive_rotate xaa xab goatbuilder 0 0')
+        p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True,
+                           env={**os.environ, "DRIVE": real, **env})
+        return p.returncode, (p.stdout + p.stderr).strip()
+    rc, out = argv({"ROT_KEY": "ca", "ROT_ARGS": "announce --next-ca /etc/fed-e2e/ca-next.pem"})
+    check(rc == 0 and out.endswith("ARGV goatbuilder -C /opt/goat --yes federate rotate xab ca announce --next-ca /etc/fed-e2e/ca-next.pem --as xaa"),
+          f"ca: drive_rotate does not pass a stage's words after the key: {rc} {out}")
+    rc, out = argv({"ROT_KEY": "leaves"})
+    check(rc == 0 and out.endswith("ARGV goatbuilder -C /opt/goat --yes federate rotate xab leaves --as xaa"),
+          f"ca: drive_rotate passes words for a key with none, or fails under set -u: {rc} {out}")
+    ca = os.path.join(ROOT, "units", "rotation-keys.d", "ca.sh")
+    check(os.path.isfile(ca), "ca: no units/rotation-keys.d/ca.sh")
+    if not os.path.isfile(ca):
+        return
+    load = ('A=xaa; B=xab; HERE="$PWD"; drive_rotate() { echo "ROTATE $ROT_KEY ${ROT_ARGS-}"; }; '
+            'eval "$(sed -n \'/^rot_ca_fp()/,/^}/p; /^rot_ca_now()/,/^}/p; /^rot_ca_partner_fps()/,/^}/p; /^rot_load_key_steps()/,/^}/p\' units/rotation.sh)"; rot_load_key_steps; ')
+    p = subprocess.run(["bash", "-c", "set -u; " + load +
+                        'for k in ca ca-gap; do "rot_rotate_args_$k" xaa; done; '
+                        'for f in rot_partner_step_ca rot_partner_step_ca-gap rot_before_ca rot_before_ca-gap rot_ca_material rot_ca_old_retired; do declare -F "$f" >/dev/null || echo "MISSING $f"; done; '
+                        'rot_setup_ca; echo "PKG $NH_PACKAGE_xaa $NH_PACKAGE_xab"; '
+                        'true'],
+                       cwd=ROOT, capture_output=True, text=True)
+    lines = p.stdout.splitlines()
+    check(p.returncode == 0 and lines[:2] == ["ca announce --next-ca /etc/fed-e2e/ca-next.pem",
+                                             "ca gap --compromised --next-ca /etc/fed-e2e/ca-gap.pem"],
+          f"ca: the stage words are not announce --next-ca and gap --compromised --next-ca: {p.stdout!r} {p.stderr.strip()[-300:]}")
+    check(not [l for l in lines if l.startswith("MISSING")], f"ca: ca.sh does not define {[l for l in lines if l.startswith('MISSING')]}")
+    check("PKG v2 v2" in lines, f"ca: rot_setup_ca does not make both sides' peering package v2: {lines}")
+    # The partner's phase 5 compares the fingerprints read aloud with our package's CA set, so
+    # they come from the CA files the lab minted, as an operator reads their own CA aloud, never
+    # from the package they confirm: a package naming another CA is then refused at phase 5.
+    with tempfile.TemporaryDirectory() as d:
+        keys = os.path.join(d, "xaa", "keys")
+        os.makedirs(keys)
+        fps = {}
+        for n in ("ca", "ca-next", "other"):
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                            "-keyout", os.path.join(keys, n + "-key.pem"), "-out", os.path.join(keys, n + ".pem"),
+                            "-days", "2", "-subj", "/CN=" + n], capture_output=True, check=True)
+            der = subprocess.run(["openssl", "x509", "-in", os.path.join(keys, n + ".pem"), "-outform", "DER"],
+                                 capture_output=True, check=True).stdout
+            fps[n] = "sha256:" + hashlib.sha256(der).hexdigest()
+        p = subprocess.run(["bash", "-c", "set -u; " + load +
+                            'rot_ca_partner_fps xaa ca ca-next; rot_ca_partner_fps xaa ca-next'],
+                           cwd=ROOT, capture_output=True, text=True, env={**os.environ, "WORK": d})
+        got = p.stdout.splitlines()
+        check(p.returncode == 0 and got[:2] == [f"--partner-ca-fingerprint {fps['ca']} --partner-ca-fingerprint {fps['ca-next']}",
+                                                f"--partner-ca-fingerprint {fps['ca-next']}"],
+              f"ca: the partner's fingerprints are not those of the minted CA files: {got} {p.stderr.strip()[-300:]}")
+        # A package naming another CA: the flags still name the minted CA, so phase 5 sees the difference.
+        check(fps["other"] not in p.stdout, "ca: the partner's fingerprints follow a CA the package names")
+    src = open(ca, encoding="utf-8").read()
+    step = src.split("rot_ca_partner_takes() {", 1)[1].split("\n}\n", 1)[0] if "rot_ca_partner_takes() {" in src else ""
+    check(step and "ours.canonical.json | " not in step and "rot_ca_partner_fps" in step,
+          "ca: rot_ca_partner_takes builds the partner's fingerprints from our package, the thing they confirm")
+    for stage, names in (("announce", '"$cur" ca-next'), ("retire", "ca-next"), ("gap", "ca-gap")):
+        check(f"rot_ca_partner_takes \"$s\" \"$them\" {stage} {names}" in src,
+              f"ca: the partner step after {stage} is not given the CA files {names}")
+    # Switch and retire run outside rot_one's kept compare: each has its own, every other key's
+    # material unchanged (leaves excepted at switch, which re-issues them).
+    one2 = src.split("rot_partner_step_ca() {", 1)[1].split("\n}\n", 1)[0] if "rot_partner_step_ca() {" in src else ""
+    check('rot_ca_kept "$s" switch' in one2 and 'rot_ca_kept "$s" retire' in one2,
+          "ca: switch and retire have no kept compare of the other keys")
+    # The stages after announce, in order, through drive_rotate: switch, then retire; the gap
+    # leg resumes the same gap after the partner's step.
+    src = open(ca, encoding="utf-8").read()
+    one = src.split("rot_partner_step_ca() {", 1)[1].split("\n}\n", 1)[0] if "rot_partner_step_ca() {" in src else ""
+    i_sw, i_re = one.find('"ca switch"'), one.find('"ca retire"')
+    check(0 <= i_sw < i_re, "ca: the partner step after announce does not run switch and then retire")
+    gap = src.split("rot_partner_step_ca-gap() {", 1)[1].split("\n}\n", 1)[0] if "rot_partner_step_ca-gap() {" in src else ""
+    check("rot_ca_partner_takes" in gap and gap.find("rot_ca_partner_takes") < gap.find("rot_rotate_args_ca-gap"),
+          "ca: the gap leg does not resume the same gap after the partner takes our new package")
+    nohand = open(os.path.join(ROOT, "units", "nohand.sh"), encoding="utf-8").read()
+    check("NH_PACKAGE_" in nohand and 'entry["package"]' in nohand,
+          "ca: units/nohand.sh does not write the peering's package version from NH_PACKAGE_<side>")
+    unit = open(os.path.join(ROOT, "units", "rotation.sh"), encoding="utf-8").read()
+    body = unit.split("rot_one() {", 1)[1].split("\n}\n", 1)[0] if "rot_one() {" in unit else ""
+    check('rot_rotate_args_$k' in body and 'ROT_ARGS="$ra"' in body and 'rot_before_$k' in body,
+          "ca: rot_one does not take a key's stage words and its preparation from rotation-keys.d")
+    setup = unit.split("rot_setup_keys() {", 1)[-1].split("\n}\n", 1)[0] if "rot_setup_keys() {" in unit else ""
+    check('"rot_setup_$k"' in setup and "rot_setup_keys" in unit.split("unit_main() {", 1)[-1].split("rot_peering_up", 1)[0],
+          "ca: unit_main does not run each key's setup before the peering is stood up")
+    check(re.search(r"leaves\|transport\|carrier\|ca\|ca-gap\) echo --gap", unit) is not None,
+          "ca: samples-ca and samples-ca-gap do not take --gap")
+    check('mark "key-rotation.ca-distrust" BLOCKED' in unit and "GB-189" in unit.split('mark "key-rotation.ca-distrust"', 1)[-1][:300],
+          "ca: ca-distrust is not marked BLOCKED with GB-189")
+    cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
+    ids = {c["id"] for sc in cat["scenarios"] if sc["id"] == "key-rotation" for c in sc.get("checks", [])}
+    script = ('eval "$(sed -n \'/^rot_checks()/,/^}/p\' units/rotation.sh)"; '
+              'for k in ca ca-gap; do for o in first second; do rot_checks $k $o; done; done')
+    p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True)
+    marked = set(p.stdout.split())
+    want = {"ca-announced-first", "ca-file-both-first", "ca-switch-ran-first", "ca-switched-first", "ca-leaves-next-first",
+            "ca-profile-next-first", "ca-retire-ran-first", "ca-retired-first", "ca-file-next-first",
+            "acceptance-ca-announce-second", "acceptance-ca-switch-second", "ca-partner-step-announce-second",
+            "ca-partner-step-retire-second", "samples-ca", "old-retired-ca", "samples-ca-gap", "old-retired-ca-gap",
+            "ca-gap-recorded-first", "ca-gap-partner-step-second", "ca-gap-resumed-ran-first", "ca-gap-leaves-next-second",
+            "ca-gap-file-next-first", "ca-gap-profile-next-second", "ca-kept-switch-first", "ca-kept-retire-second"}
+    check(want <= marked, f"ca: rot_checks does not name {sorted(want - marked)}")
+    check(marked <= ids, f"ca: rot_checks names checks the catalog does not hold: {sorted(marked - ids)}")
+    for k in ("ca", "ca-gap"):
+        for o in ("first", "second"):
+            check(f"refused-changed-nothing-{k}-{o}" in ids, f"ca: the catalog has no refused-changed-nothing-{k}-{o}")
+    check("ca-distrust" in ids, "ca: the catalog has no ca-distrust")
+
+
+def rotation_ca_placement_checks():
+    """The driver host mounts $WORK/<side>/keys read-only at /etc/fed-e2e (lib/engine.sh
+    start_host), so ca.sh writes each new CA file on this host under keys/ with its own name,
+    and the mount shows it: no docker cp into the mount. The setup's ca.pem and ca-key.pem
+    are never written: the drive's CA is its own pair, keys/ca-current.pem and
+    keys/ca-current-key.pem (FE2E_CA_FILE, set by rot_setup_ca, made by gen_sovereign from
+    the setup's CA, named as FED_CA_CERT/FED_CA_KEY by oc_env and in goatbuilder.yaml by
+    units/nohand.sh), and only that pair follows the CA leg."""
+    ca = os.path.join(ROOT, "units", "rotation-keys.d", "ca.sh")
+    src = read_text(ca)
+    bad = [l.strip() for l in src.splitlines() if re.search(r"docker cp\b.*:\$ROT_CA_DIR|docker cp\b.*:/etc/fed-e2e", l)]
+    check(not bad, f"ca placement: ca.sh copies into the read-only /etc/fed-e2e mount: {bad}")
+    with tempfile.TemporaryDirectory() as d:
+        keys = os.path.join(d, "xaa", "keys")
+        mint_ca(keys, "ca")
+        subprocess.run(["openssl", "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                        "-keyout", os.path.join(keys, "profile-key.pem"), "-out", os.path.join(keys, "profile.csr"),
+                        "-subj", "/CN=operator-xaa"], capture_output=True, check=True)
+        write_text(os.path.join(keys, "profile.ext"), "basicConstraints=CA:FALSE\n")
+        for n in ("ca", "ca-key"):
+            shutil.copy(os.path.join(keys, n + ".pem"), os.path.join(keys, n.replace("ca", "ca-current", 1) + ".pem"))
+        before = {n: open(os.path.join(keys, n), "rb").read() for n in ("ca.pem", "ca-key.pem")}
+        # docker refuses a copy into the mount, as a read-only bind mount does.
+        script = ('set -u; WORK="$1"; RECORD="$1"; A=xaa; B=xab; FE2E_CA_FILE=ca-current; '
+                  'die() { echo "DIE $*"; exit 3; }; rot_die() { die "$@"; }; '
+                  'other() { [ "$1" = xaa ] && echo xab || echo xaa; }; drv_host() { echo "h-$1"; }; ctx_of() { echo default; }; '
+                  'host_exec() { echo "host_exec $*"; }; rec() { echo "rec $1"; }; '
+                  'docker() { if [ "$1" = cp ]; then case "$*" in *:/etc/fed-e2e*) echo "Error response from daemon: mounted volume is marked read-only"; return 1 ;; esac; fi; echo "docker $*"; }; '
+                  'eval "$(sed -n \'/^rot_ca_fp()/,/^}/p\' units/rotation.sh)"; '
+                  '. units/rotation-keys.d/ca.sh; '
+                  'rot_ca_mint xaa ca-next && rot_ca_key_to xaa ca-next && rot_ca_as_goatbuilder_reads xaa ca-next step-x ca && echo PLACED')
+        p = subprocess.run(["bash", "-c", script, "x", d], cwd=ROOT, capture_output=True, text=True)
+        out = (p.stdout + p.stderr).strip()
+        check(p.returncode == 0 and "PLACED" in out, f"ca placement: the CA leg's placement fails on a read-only mount: {p.returncode} {out[-400:]}")
+        after = {n: open(os.path.join(keys, n), "rb").read() for n in ("ca.pem", "ca-key.pem")}
+        check(after == before, "ca placement: the setup's ca.pem or ca-key.pem changed")
+        def same(a, b):
+            pa, pb = os.path.join(keys, a), os.path.join(keys, b)
+            return os.path.exists(pa) and os.path.exists(pb) and open(pa, "rb").read() == open(pb, "rb").read()
+        check(same("ca-current.pem", "ca-next.pem") and same("ca-current-key.pem", "ca-next-key.pem"),
+              "ca placement: the drive's pair keys/ca-current*.pem does not follow the CA leg to ca-next")
+        check("/etc/fed-e2e/profile-ca-next.pem" in out and "/etc/fed-e2e/ca-roots-ca-next.pem" in out,
+              f"ca placement: the profile and roots are not installed from the mount's own files: {out[-400:]}")
+    eng = read_text(os.path.join(ROOT, "lib", "engine.sh"))
+    gen = re.search(r"^gen_sovereign\(\) \{.*?^\}$", eng, re.S | re.M)
+    check(gen is not None and "FE2E_CA_FILE" in gen.group(0), "ca placement: gen_sovereign does not make the drive's CA pair")
+    one = read_text(os.path.join(ROOT, "units", "onecmd.sh"))
+    check('FED_CA_CERT=/etc/fed-e2e/${FE2E_CA_FILE:-ca}.pem' in one and 'FED_CA_KEY=/etc/fed-e2e/${FE2E_CA_FILE:-ca}-key.pem' in one,
+          "ca placement: oc_env does not name the drive's CA pair")
+    nh = read_text(os.path.join(ROOT, "units", "nohand.sh"))
+    check("FE2E_CA_FILE" in nh and '"ca_cert": f"/etc/fed-e2e/{ca}.pem"' in nh,
+          "ca placement: goatbuilder.yaml's secrets.federation does not name the drive's CA pair")
+    p = subprocess.run(["bash", "-c", 'A=xaa; B=xab; . units/rotation-keys.d/ca.sh; rot_setup_ca; echo "$FE2E_CA_FILE"'],
+                       cwd=ROOT, capture_output=True, text=True)
+    check(p.stdout.strip() == "ca-current", f"ca placement: rot_setup_ca does not name the drive's CA pair: {p.stdout!r} {p.stderr.strip()[-200:]}")
+
+
+def role_core_commits_ca_root_checks():
+    """With FE2E_CORE=role, lib/engine.sh's start_core_role puts the CA root where the
+    goat-zenoh role reads it, ops/enrollment/ca/<site>/root-cert.pem, which a deployment
+    commits (.gitignore keeps it). It reaches the controller's checkout through its trunk
+    (core_declare: commit in the clone, push to origin, fast-forward the driver), so the
+    checkout stays clean and a two-driver phase 1 can pin the edge driver to its commit
+    (GB-266)."""
+    eng = read_text(os.path.join(ROOT, "lib", "engine.sh"))
+    m = re.search(r"^start_core_role\(\) \{.*?^\}$", eng, re.S | re.M)
+    body = m.group(0) if m else ""
+    check(m is not None, "engine.sh defines no start_core_role()")
+    check('core_declare "$s" "ops/enrollment/ca/$s/root-cert.pem"' in body,
+          "engine.sh: start_core_role does not declare the CA root through the trunk (core_declare)")
+    check("/opt/goat/ops/enrollment" not in body,
+          "engine.sh: start_core_role writes the CA root into the controller's checkout uncommitted (GB-266)")
+
+
 prepare_only_runs_no_docker_checks()
 backout_edge_check()
 srctree_checks()
@@ -1623,17 +2304,29 @@ drive_rotate_checks()
 rotation_confirmed_checks()
 gbrelease_checks()
 joinsite_checks()
+twodriver_phase_14_checks()
 joinsite_lab_checks()
 refused_marks_checks()
 rotation_key_steps_checks()
 refused_changed_nothing_checks()
 rotate_refusal_checks()
+rotation_leaves_leg_checks()
+flow_reader_checks()
 live_images_checks()
 live_clone_gc_checks()
 twodriver_end_state_checks()
 rest_relay_checks()
 acceptance_level_checks()
 old_retired_leaves_checks()
+rotation_carrier_by_goatbuilder_checks()
+samples_loss_decided_checks()
+rotation_goatbuilder_route_checks()
+rotation_windows_checks()
+rotation_route_in_child_shells_checks()
+role_core_commits_ca_root_checks()
+rotation_ca_checks()
+rotation_ca_placement_checks()
+rotation_partner_fps_checks()
 for f in FAIL:
     print(f"FAIL {f}")
 print("ok: federation e2e harness checks" if not FAIL else f"{len(FAIL)} harness check(s) failed")

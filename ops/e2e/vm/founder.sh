@@ -584,6 +584,22 @@ on_laptop 'out=$(ip -o -4 addr | awk "/10.0.2.15/{print \$2}"); lan=$(ip -o -4 a
 for h in $HOSTS; do wait_for on_laptop "ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=5 -o BatchMode=yes $(host_user "$h")@10.88.0.$h 'cloud-init status --wait >/dev/null 2>&1; true'"; done
 
 STEPS="$RECORD/steps.jsonl"; : > "$STEPS"; FAILS=0; STOPPED=""; NOT_RUN=(); STAND_INS=(); DECLS=()
+# lab_clock <n>: set lab VM 10.88.0.<n>'s clock from this machine's, once, before the
+# standup. A QEMU guest boots from an emulated RTC that counts whole seconds, so a box can
+# start up to a second out. Chrony first starts in phase 5 (site-bootstrap.yml, role
+# ntp-hygiene), which steps the clock only while no container runs, so a lab box could
+# meet phase 5's smoke-test ceiling (0.1 s, unchanged) still slewing. The time goes on
+# standard input after both ssh hops are open, so connection time is not in it. The
+# box answers with its own time on receipt, which the record keeps as the offset after
+# the set (it includes one pipe crossing). LAB ONLY: the real machine keeps its clock.
+lab_clock() {
+  [ -n "$REAL" ] && [ "$1" = "$REAL_N" ] && return 0
+  local out
+  out=$({ sleep 3; date -u +%s.%N; sleep 1; date -u +%s.%N; } | on_laptop "ssh -o BatchMode=yes -o ConnectTimeout=10 $(host_user "$1")@10.88.0.$1 'read t && sudo -n date -u -s @\$t >/dev/null && read t2 && echo \"\$t2 \$(date -u +%s.%N)\"'") || die "could not set lab VM 10.88.0.$1's clock from this machine's"
+  echo "10.88.0.$1 $out" | awk '{ printf "%s clock set from this machine; offset after the set %+.3f s\n", $1, $3 - $2 }' >> "$RECORD/lab-clock.log"
+}
+for h in $HOSTS; do lab_clock "$h"; done
+DECLS+=("each lab VM's clock was set from this machine's clock after boot, before the standup ($RECORD/lab-clock.log; this machine: $(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo unknown) NTP-synchronized): a QEMU guest boots from a whole-second RTC, and phase 5's 0.1 s NTP smoke-test ceiling is unchanged")
 [ -z "$REAL" ] || STAND_INS+=("the real machine's link to the lab's LAN segment: ops/e2e/vm/node-link.py carries the segment's frames between this machine (the segment end, port $LINK_PORT) and $REAL_ADDR, where the unit goat-lab-link makes lan0 at 10.88.0.$REAL_N; the machine is otherwise as it was, $(tr '\n' ';' < "$RECORD/real-node.txt")")
 # step <name> <command on the laptop>
 step() {
@@ -821,6 +837,13 @@ fi
 on_laptop "cd ~/goatcore && cp goatlite.yaml ~/vm-founder-facts.yaml"
 if [ "$PRESET" = full ]; then
   on_laptop "bash -lc 'cd ~/goatcore && python3 ops/scripts/goatlite-render.py --site $NET --config goatlite.yaml && goatbuilder grow --yes && goatbuilder secrets init --env $NET && echo export GOAT_SECRET_STORE=env-file >> ~/.profile'" > "$RECORD/full-preset.log" 2>&1 || die "the full preset: render, grow or secrets init failed ($RECORD/full-preset.log)"
+  # Phase 13's vantage is this laptop, and relay-cert-system-trust (ops/validation/
+  # acceptance-tests.yaml) asks its system store. A lab goatnet has no public CA, so the
+  # laptop trusts the goatnet's own root, as 00-goatlite section 6 has the person do; the
+  # row still checks the chain, the name and the dates. founder-trusts-root below does the
+  # same later, for --assay and --then, and finds it done.
+  on_laptop "cd ~/goatcore && sudo -n cp ops/enrollment/ca/$NET/root-cert.pem /usr/local/share/ca-certificates/$NET-root.crt && sudo -n update-ca-certificates" >> "$RECORD/full-preset.log" 2>&1 || die "the goatnet's root CA did not go into the laptop's system trust store ($RECORD/full-preset.log)"
+  DECLS+=("the laptop's system trust store holds the goatnet's own root (ops/enrollment/ca/$NET/root-cert.pem): relay-cert-system-trust passes under a lab-managed trust store, not a public CA, so this run does not show F-188 is avoided")
   # standup reads the bootstrap owner from $OWNER_EMAIL under full (goatlite.yaml is gone):
   # the address grow wrote as deploy.owner, in the profile each step's bash -lc reads.
   on_laptop "cd ~/goatcore && o=\$(sed -n 's/^  owner: //p' ops/goatbuilder/goatbuilder.yaml) && [ -n \"\$o\" ] && echo \"export OWNER_EMAIL=\$o\" >> ~/.profile" >> "$RECORD/full-preset.log" 2>&1 || die "no deploy.owner in the goatbuilder.yaml grow wrote"
@@ -832,6 +855,9 @@ on_laptop "echo '10.88.0.2 dashboard.$NET.$zone auth.$NET.$zone oauth2.$NET.$zon
 on_laptop "mkdir -p ~/goatcore/ops/ansible/group_vars/${NET}_hosts && cat > ~/goatcore/ops/ansible/group_vars/${NET}_hosts/zz-vm-founder.yml" <<EOF
 mesh_enrollment_url: "https://netbird.$zone:443"
 netbird_version: "$NB_VERSION"
+# Only this harness writes this key; ops/e2e/vm/seed-platform-admin.py runs on no goatnet without it (GB-556).
+goat_lab_harness: vm-founder
+goat_lab_harness_zone: $zone
 EOF
 # A full founder declares its disk as the goatlite does (no time on disk encryption, the
 # operator 4 Dec 2026): the lab's cloud image is not encrypted (GB-481).
@@ -1006,6 +1032,9 @@ PY
     # names, and the name the play's smoke test asks at the node's own address.
     on_laptop "cd ~/goatcore && mkdir -p ops/dns/$JSITE && f=ops/dns/$JSITE/$zone.hosts && { [ ! -f ops/dns/$NET/$zone.hosts ] || grep -v ' mgmt-$JSITE-01.$zone\$' ops/dns/$NET/$zone.hosts; printf '%s    mgmt-%s-01.%s\n' $NODE_ADDR $JSITE $zone; } > \$f && grep -c ' mgmt-$JSITE-01.$zone\$' \$f | grep -qx 1"
     DECLS+=("the site's LAN zone ops/dns/$JSITE/$zone.hosts: the founder's zone file, with mgmt-$JSITE-01.$zone at $NODE_ADDR")
+    # The joining site's oauth2 name, which its acceptance (oidc-dashboard-login-flow) asks
+    # from this laptop: the site's own node serves it.
+    on_laptop "echo '$NODE_ADDR oauth2.$JSITE.$zone' | sudo tee -a /etc/hosts >/dev/null"
     # --then goat-processors: the runner publishes on this site's own router, which
     # grants a peer its own namespace by the seed-vendor rule (CN <vendor>-trial-peer
     # writes <vendor>/** and volatile/<vendor>/**). Declared before the core joins, so
@@ -1028,6 +1057,22 @@ PY
     # Written after the copy above: a copied file sorts after the site's vars.yml and
     # would name the joining site as its own peer.
     on_laptop "cd ~/goatcore && printf 'participates_in_spock: true\ninter_site_spock_topology: explicit\ninter_site_spock_peers: [$JSITE]\nory_spock_enabled: true\n' >> ops/ansible/group_vars/${NET}_hosts/zz-vm-founder.yml"
+    # The goatnet's hub (ADR 1205 D8, D10): the founder site, named the same in both sites'
+    # group_vars, as every site of a goatnet names its hub. Without it ory-narrow-repset
+    # leaves goat_hub_site empty and the Kratos store refuses every PLATFORM-ADMIN grant at
+    # every site, the founder's own included (ops/postgres/spock/hub-authority/kratos.sql).
+    # join-node phase 13 writes goat_hub_site from it at both sites: spock-mesh-wire, on the
+    # founder (its mirror) and on the joiner, runs ory-narrow-repset.
+    # Each site names itself beside the hub (goatnet_site): the portal store records
+    # both, and refuses a run that names a hub and no site (goat-zenoh-portal-store
+    # tasks/hub-record.yml; design island-mode-multi-writer.md, schema version 13).
+    # Both are Spock node names, as spock-mesh-peering derives them: site_id with - as _.
+    # A site with a name needs the goatnet's slot ranges too (goat-zenoh-portal, "Require
+    # the goatnet's slot ranges when this host declares its site"): the same list at both
+    # sites, keyed by those names, the founder's portal pool split in half.
+    HUBN="$(printf '%s' "$NET" | tr '-' '_')"; JN="$(printf '%s' "$JSITE" | tr '-' '_')"
+    on_laptop "cd ~/goatcore/ops/ansible/group_vars && pool=\$(sed -n 's/^portal_slot_pool_size: *//p' ${NET}_hosts/vars.yml | tail -1) && [ -n \"\$pool\" ] && half=\$((pool / 2)) && ranges=\"$HUBN:0-\$((half - 1)),$JN:\$half-\$((pool - 1))\" && for p in ${NET}_hosts:$HUBN $JG:$JN; do g=\${p%%:*}; f=\$g/zz-vm-hub.yml; grep -qs '^goatnet_hub_site:' \$f || printf 'goatnet_hub_site: $HUBN\n' >> \$f; grep -qs '^goatnet_site:' \$f || printf 'goatnet_site: %s\n' \${p#*:} >> \$f; grep -qs '^goatnet_slot_ranges:' \$f || printf 'goatnet_slot_ranges: \"%s\"\n' \$ranges >> \$f; done"
+    DECLS+=("the goatnet's hub, the founder site $HUBN, and each site's own name: goatnet_hub_site, goatnet_site and the goatnet's slot ranges (goatnet_slot_ranges, the founder's portal pool split in half) in group_vars/${NET}_hosts and group_vars/$JG (zz-vm-hub.yml), which ory-narrow-repset writes into goat_hub_site at each site (ADR 1205 D8, D10)")
     # The joining site and the founder recognise each other's SPIRE trust domains by
     # federation (ADR 1164 D2; join-node refuses without it, GB-467): each publishes
     # its bundle endpoint on its mesh address and takes the other's bundle from the
@@ -1047,15 +1092,31 @@ EOF
     # The joining site's group is a member of the goatnet in the goatlite's pin
     # sidecar: the end-state model then reads its services as the goatnet's (a
     # service the goatlite declares absent is absent here too), and goatbuilder
-    # reads its deploy ledgers under the goatnet's environment.
-    # A full-preset goatnet's members are its environment's groups in goatbuilder.yaml,
-    # where gb_yaml put $JG above.
-    if [ "$PRESET" = full ]; then
-      DECLS+=("the joining site's group, $JG, a member of the goatnet $NET: in its environment's groups in goatbuilder.yaml")
-    else
+    # and the acceptance values (ops/validation/generate-values.py) read its deploy
+    # ledgers under the goatnet's environment. The pins' members are the source
+    # (docs/tutorials/01-new-goatnet.md, the goatnet's entries), under both presets:
+    # grow leaves the goatnet's row where the render wrote it, and neither reads the
+    # goatnet's groups in a full preset's goatbuilder.yaml (gb_yaml above).
     on_laptop "cd ~/goatcore && sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $JG/}}' ops/pins/lite-pins.yaml && grep -qx '      - $JG' ops/pins/lite-pins.yaml"
     DECLS+=("the joining site's group, $JG, a member of the goatnet $NET in ops/pins/lite-pins.yaml")
-    fi
+    # The joining site's ACL assertions: its group_vars are the founder's, so it declares
+    # assay_probe_enabled, and phase 1 refuses a site with the probe on until
+    # netbird_acl_tests holds assertions for it (docs/tutorials/01-new-goatnet.md, the
+    # goatnet's ACL rules and assertions). Written as the render writes the founder's:
+    # goatlite-render.py's acl_tests_block in its acl-tests block; a rerun changes nothing.
+    on_laptop "cd ~/goatcore && python3 - $JSITE" <<'PY' || STOPPED="the joining site's ACL assertions"
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("goatlite_render", "ops/scripts/goatlite-render.py")
+r = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+site = sys.argv[1]
+intents = r.REPO / "ops/warrant/rule-intents/netbird-acl.yaml"
+r.ensure_acl_tests_key(intents, r.Report(), False)
+r.marker_block(intents, site, r.acl_tests_block({"name": site}), r.Report(), False,
+               tag="acl-tests", insert_after=r"^netbird_acl_tests:\s*$")
+PY
+    DECLS+=("the joining site's ACL assertions: netbird_acl_tests.$JSITE in ops/warrant/rule-intents/netbird-acl.yaml, from goatlite-render.py's acl_tests_block, as the render writes the founder's")
     # The founder's management host and the joining site's reach each other (ADR 1131:
     # a management host is INFRA, and INFRA reaches INFRA; ADR 1114): the rule growth
     # declares in the founder's rule intents, applied by standup phase 12 again,

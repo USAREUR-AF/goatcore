@@ -21,6 +21,11 @@ components:
     # data (an extension upgrade, a schema migration) is not this component's
     # pin and goes through its own path; the stanza below is the floor for it.
     rollback: pin-revert
+    # The revert runs through the deploy play, never a container flip: each
+    # host's previous image goes back in the play's order (a site's standbys and
+    # primary, by which way the limits move) and is verified as a deploy is
+    # (goatbuilder rollback / rollback.sh; src/play_rollback.rs).
+    rollback_via: play
     restore_from:
       pointer: pgBackRest stanza {{ site_id }}-netbird
       retention_days: 28
@@ -107,6 +112,9 @@ components:
     # the label (#1027). Moving the pin to an image built with the label means
     # setting required in the same change.
     storage_tls: none
+    # This digest has no install-sql, so the store role's portal_store_install_sql
+    # is false. Moving the pin means recording the new digest in
+    # ops/ci/check-portal-install-sql-pin.py and setting that default to match.
     fleet: ghcr.io/{{ ghcr_org }}/goat-zenoh-portal@sha256:6cf2252dc27403da513907f2e97c2af5e20d2aaa9b2c57adbae1ea6b18e586b5
   consistency-health:
     owns_state: false
@@ -544,10 +552,10 @@ components:
     rollback: pin-revert
     var: goatrope_release
     artifact_type: release
-    fleet: "USAREUR-AF/goatrope@goatrope-v0.3.0@sha256:490cccc8d857d468b09c507ebec811fc0f1f8b6054283085134c65f000f60902"
+    fleet: "USAREUR-AF/goatrope@goatrope-v0.4.1@sha256:469be7448b4d92120eeb903b19fbd7cf018601e603f7c8cadc342635526bf507"
     release:
       checksums: SHA256SUMS
-      files: {amd64: goatrope-0.3.0.tar.gz, arm64: goatrope-0.3.0.tar.gz}
+      files: {amd64: goatrope-0.4.1.tar.gz, arm64: goatrope-0.4.1.tar.gz}
       signer: https://github.com/USAREUR-AF/goatrope/.github/workflows/release.yml
       play: deploy/ansible/goatrope-deploy.yml
   # first-bite (gate J20), the decoder: it decodes binary messages captured on a
