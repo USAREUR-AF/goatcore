@@ -800,6 +800,7 @@ fn made_by_joiner_phase3(var: &str, joiners: &BTreeMap<String, std::collections:
 /// the site `var` belongs to (`var` less its suffix is the site upper-cased,
 /// `-` as `_`): None when there is no record for the site on this machine,
 /// Some(true) when `phase` or a later one finished with exit 0, else Some(false).
+#[cfg(test)]
 fn standup_phase_done(state: &Path, var: &str, phase: u32) -> Option<bool> {
     site_phase_done(state, var.strip_suffix(NB_TOKEN_SUFFIX)?, phase)
 }
