@@ -23,6 +23,9 @@ import yaml
 
 from test_dashboard_client_at_hub import Hydra as AdminHydra, writes
 
+# The hub-only gate each Hydra client writer runs first (roles/ory/tasks/hub-only.yml)
+# reads the site's hub record through docker; a stand-in answers as the hub.
+HUB_RECORD_PATH = f"{Path(__file__).resolve().parents[1] / 'hub-record'}{os.pathsep}{os.environ.get('PATH', '')}"
 ANSIBLE = Path(__file__).resolve().parents[2]
 SECRET = "s" * 40
 URL = "https://dashboard.zagros.zagros.example.org"
@@ -96,7 +99,7 @@ class ConfidentialClientSecret(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "play.yml").write_text(yaml.safe_dump(play))
             (Path(tmp) / "extra.yml").write_text(yaml.safe_dump(extra))
-            env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="False",
+            env = dict(os.environ, PATH=HUB_RECORD_PATH, ANSIBLE_BECOME="False", ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="False",
                        ANSIBLE_ROLES_PATH=str(ANSIBLE / "roles"))
             p = subprocess.run(["ansible-playbook", "-i", "localhost,", str(Path(tmp) / "play.yml"),
                                 "-e", f"@{Path(tmp) / 'extra.yml'}"],

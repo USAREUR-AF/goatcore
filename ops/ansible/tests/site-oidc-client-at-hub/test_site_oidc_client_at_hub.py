@@ -24,6 +24,9 @@ import threading
 import unittest
 from urllib.parse import parse_qs, unquote
 
+# The hub-only gate each Hydra client writer runs first (roles/ory/tasks/hub-only.yml)
+# reads the site's hub record through docker; a stand-in answers as the hub.
+HUB_RECORD_PATH = f"{Path(__file__).resolve().parents[1] / 'hub-record'}{os.pathsep}{os.environ.get('PATH', '')}"
 PLAY = Path(__file__).resolve().parents[2] / "site-oidc-client-at-hub.yml"
 ZONE = "zagros.example.org"
 SECRET = "S" * 40
@@ -137,7 +140,7 @@ class SiteOidcClientAtHub(unittest.TestCase):
             del inv["all"]["vars"]["goatnet_hub_site"]
         if expected_hub is None:
             expected_hub = inv["all"]["vars"].get("goatnet_hub_site") or "zagros"
-        run_env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_RETRY_FILES_ENABLED="0",
+        run_env = dict(os.environ, PATH=HUB_RECORD_PATH, ANSIBLE_NOCOLOR="1", ANSIBLE_RETRY_FILES_ENABLED="0",
                        ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_ENABLED="yaml,ini",
                        ANSIBLE_ROLES_PATH=str(PLAY.parent / "roles"),
                        COMPLIANCE_PROXY_OIDC_CLIENT_SECRET=secret)

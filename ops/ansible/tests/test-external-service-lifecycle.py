@@ -77,6 +77,11 @@ for task in tasks:
     uri = task.get("ansible.builtin.uri")
     if uri:
         uri["url"] = uri["url"].replace("https://api.cloudflare.com/client/v4", endpoint)
+    # The hub-only gate (roles/ory/tasks/hub-only.yml) runs from the repository;
+    # its docker call goes to tests/hub-record/docker, which answers as the hub.
+    include = task.get("ansible.builtin.include_tasks")
+    if isinstance(include, str) and include.endswith("roles/ory/tasks/hub-only.yml"):
+        task["ansible.builtin.include_tasks"] = str(ROOT / "ops/ansible" / include)
 ext = {"name": "example", "hostnames": ["example"], "tls": "partner",
        "acme_delegate": "acme.partner.invalid", "client": {"id": "fixture-client",
        "secret_env": "ARCHIVE_FIXTURE_SECRET", "token_lifespan": "8h"}}
@@ -93,7 +98,8 @@ try:
                          "site_env_prefix": "FIXTURE", "target": "localhost"}
             path.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False,
                                              "vars": variables, "tasks": tasks}], sort_keys=False))
-            env = dict(os.environ, ARCHIVE_FIXTURE_SECRET=SENTINEL)
+            env = dict(os.environ, ARCHIVE_FIXTURE_SECRET=SENTINEL,
+                       PATH=f"{ROOT / 'ops/ansible/tests/hub-record'}{os.pathsep}{os.environ.get('PATH', '')}")
             run = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", "-vvv", str(path)],
                                  capture_output=True, text=True, env=env)
             output = run.stdout + run.stderr
