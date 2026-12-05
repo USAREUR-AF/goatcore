@@ -409,7 +409,9 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
                 clock_step = _extract(layer, "breakglass_clock_step_enabled") or clock_step
         values["breakglass_clock_step_armed"] = bool(bg) and _bool(http_time) and _bool(clock_step)
         oob = oob.strip("\"'")
-        values["breakglass_has_oob"] = bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", oob))
+        # Asked of the node itself, so only where a machine is in its group: an
+        # interface declared before the box arrives leaves these rows N/A.
+        values["breakglass_has_oob"] = bool(bg) and bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", oob))
         if values["breakglass_has_oob"]:
             values["breakglass_oob_interface"] = oob
         # network_jump_host: the network-gear jump box's own SSH target (ADR 1131).

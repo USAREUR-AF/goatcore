@@ -31,13 +31,14 @@ SITE_LEDGERS = "deploy-ledgers-match-main"
 NET_LEDGERS = "deploy-ledgers-match-main-goatnet"
 
 
-def values(vars_yml, inventory):
-    """generate-values for a site `zagros_b` of goatnet `zagros`, from these files."""
+def values(vars_yml, inventory, extra=None):
+    """generate-values for a site `zagros_b` of goatnet `zagros`, from these files
+    (and `extra`, more files under ops/ansible)."""
     gen = runpy.run_path(str(REPO / "ops/validation/generate-values.py"))
     with tempfile.TemporaryDirectory() as d:
         ansible = Path(d) / "ops/ansible"
         for rel, text in {"group_vars/zagros_b_hosts/vars.yml": vars_yml,
-                          "inventory/mgmt-hosts.ini": inventory}.items():
+                          "inventory/mgmt-hosts.ini": inventory, **(extra or {})}.items():
             (ansible / rel).parent.mkdir(parents=True, exist_ok=True)
             (ansible / rel).write_text(text)
         pins = Path(d) / "ops/pins/fleet-pins.yaml"
@@ -79,6 +80,17 @@ class BreakGlassDeclaredNotBuilt(unittest.TestCase):
                    INVENTORY + "[zagros_b_breakglass_hosts]\nbg-zagros-b-01 ansible_host=192.0.2.20\n")
         self.assertNotIn("breakglass_node_unbuilt", v)
         self.assertEqual(ROWS[BG].get("declared_off_by"), "breakglass_node_unbuilt")
+
+    def test_an_out_of_band_interface_declared_before_the_machine_is_not_asked(self):
+        # The out-of-band rows probe the node itself; with no machine in its
+        # group there is nothing to probe, so they read N/A, not UNKNOWN or FAIL.
+        oob = {"group_vars/zagros_b_breakglass_hosts.yml": "breakglass_oob_interface: eth1\n"}
+        v = values("site_id: zagros-b\nhas_breakglass_node: true\n", INVENTORY, oob)
+        self.assertFalse(v["breakglass_has_oob"])
+        with_machine = values("site_id: zagros-b\nhas_breakglass_node: true\n",
+                              INVENTORY + "[zagros_b_breakglass_hosts]\nbg-zagros-b-01 ansible_host=192.0.2.20\n", oob)
+        self.assertTrue(with_machine["breakglass_has_oob"])
+        self.assertEqual(with_machine["breakglass_oob_interface"], "eth1")
 
     def test_not_declared_stays_not_applicable(self):
         v = values("site_id: zagros-b\nhas_breakglass_node: false\nbreakglass_absent_reason: none here\n", INVENTORY)
