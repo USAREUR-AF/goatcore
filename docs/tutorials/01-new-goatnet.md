@@ -48,22 +48,25 @@ REL="https://github.com/usareur-af/goatcore/releases/download/$TAG"
 curl -fsSLO "$REL/goatbuilder-<os>-<arch>"
 curl -fsSLO "$REL/SHA256SUMS"
 curl -fsSLO "$REL/SHA256SUMS.cosign-bundle"
-COSIGN="https://github.com/sigstore/cosign/releases/latest/download"
+COSIGN="https://github.com/sigstore/cosign/releases/download/v3.1.6"
 curl -fsSLO "$COSIGN/cosign-<os>-<arch>"
 curl -fsSL "$COSIGN/cosign_checksums.txt" | grep " cosign-<os>-<arch>$" | shasum -a 256 -c
-install -m 0755 cosign-<os>-<arch> ~/.local/bin/cosign
+install -D -m 0755 cosign-<os>-<arch> ~/.local/bin/cosign
+export PATH="$HOME/.local/bin:$PATH"
 cosign verify-blob --bundle SHA256SUMS.cosign-bundle \
   --certificate-identity-regexp '^https://github\.com/USAREUR-AF/goatcore/\.github/workflows/_release-binary\.yml@refs/tags/goatbuilder/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
 shasum -a 256 -c --ignore-missing SHA256SUMS
-install -m 0755 goatbuilder-<os>-<arch> ~/.local/bin/goatbuilder
+install -D -m 0755 goatbuilder-<os>-<arch> ~/.local/bin/goatbuilder
 goatbuilder --version
 ```
 
 `goatbuilder --version` prints the version in the tag. `cosign` is Sigstore's
 verifier, a single binary from its releases page,
-https://github.com/sigstore/cosign/releases; the lines above take the newest one
-and check it against that release's checksums. It is the check on a first
+https://github.com/sigstore/cosign/releases; the lines above take v3.1.6 and
+check it against that release's checksums. `~/.local/bin` must be on your `PATH`:
+the `export` line does it for this terminal; Ubuntu adds it at the next login
+once the directory exists, and on macOS tutorial 0's `~/.zprofile` line does. It is the check on a first
 install. Once a verified goatbuilder is installed, it checks each newer release
 you download into a directory, without cosign:
 `goatbuilder update verify-release <dir> --signer USAREUR-AF/goatcore --version <version>`.

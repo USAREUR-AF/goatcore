@@ -91,7 +91,8 @@ class TutorialOneWithoutATeamStore(unittest.TestCase):
         self.assertRegex(cp3, r"(?i)second goatnet", "checkpoint 3 does not say it waits for a second goatnet")
 
     def test_section_1_downloads_and_checks_cosign(self):
-        for needed in ("sigstore/cosign/releases/latest/download", "cosign_checksums.txt", "~/.local/bin/cosign"):
+        for needed in ("sigstore/cosign/releases/download/v", "cosign_checksums.txt",
+                       "install -D -m 0755 cosign-<os>-<arch> ~/.local/bin/cosign", 'PATH="$HOME/.local/bin:$PATH"'):
             self.assertIn(needed, self.s1, f"section 1 does not download and check cosign ({needed})")
 
     def test_section_3_says_the_scaffold_exits_1_until_every_tbd_is_filled(self):
