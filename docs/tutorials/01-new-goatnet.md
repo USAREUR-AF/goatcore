@@ -58,19 +58,22 @@ goatbuilder --version
 
 `goatbuilder --version` prints the version in the tag. `cosign` is Sigstore's
 verifier, a single binary from its releases page,
-https://github.com/sigstore/cosign/releases; `goatbuilder update
-verify-release <dir>` makes the same signature check without it. From source
+https://github.com/sigstore/cosign/releases, and it is the check on a first
+install. Once a verified goatbuilder is installed, it checks each newer release
+you download into a directory, without cosign:
+`goatbuilder update verify-release <dir> --signer USAREUR-AF/goatcore --version <version>`.
+From source
 instead, in any checkout: `cd crates && cargo build --release --locked -p goatbuilder`.
 
 Install the `goat` client too: phase 12's acceptance probe and the assay's goat
 CLI rows run it on this machine. Take the release the checkout serves to the
-goatnet's users, from the root of the checkout:
+goatnet's users. Run this from the root of the checkout; the download goes to
+`~/.local/bin`, outside the checkout:
 
 ```text
 GOAT_TAG="$(sed -n 's/^goat_get_release_tag: "\(.*\)"$/\1/p' ops/ansible/roles/goat-get/defaults/main.yml)"
-curl -fsSLO "https://github.com/usareur-af/goatcore/releases/download/$GOAT_TAG/goat-<os>-<arch>"
-curl -fsSL "https://github.com/usareur-af/goatcore/releases/download/$GOAT_TAG/SHA256SUMS" | shasum -a 256 -c --ignore-missing
-install -m 0755 goat-<os>-<arch> ~/.local/bin/goat
+GOAT_REL="https://github.com/usareur-af/goatcore/releases/download/$GOAT_TAG"
+(mkdir -p ~/.local/bin && cd ~/.local/bin && curl -fsSL -o goat "$GOAT_REL/goat-<os>-<arch>" && curl -fsSL "$GOAT_REL/SHA256SUMS" | sed -n "s/ goat-<os>-<arch>\$/ goat/p" | shasum -a 256 -c && chmod 0755 goat)
 goat --version
 ```
 
@@ -191,7 +194,7 @@ procedure behind it is the standup runbook (`docs/operations/goatnet-standup.md`
    generated file, and `python3 ops/pins/generate-pins.py` writes the site's
    `pins.yml`. A component of the fleet that this site does not run is declared
    absent for the goatnet, or the generator stops naming it
-   (`has fleet: null but '<site>_hosts' ... carries no deviation`). Item 2's
+   (`<component>: '<site>_hosts' (goatnet '<env>') carries no deviation`). Item 2's
    scaffold prints the block; under each such component in
    `ops/pins/fleet-pins.yaml` it reads:
 
@@ -274,8 +277,9 @@ echo '<core-host-address> netbird.<zone> dashboard.<site>.<zone> auth.<site>.<zo
 ```
 
 Phase 13's assay reads the goatnet over TLS from this laptop, so the laptop
-must also trust the goatnet's root certificate, which the run uses from
-`ops/enrollment/ca/<env>/root-cert.pem`. When it reads right, run to phase 12:
+must also trust the goatnet's root certificate: the file the founder site's cert
+manifest names as `ca.root_cert`, `ops/enrollment/ca/<founder-site>/root-cert.pem`
+when the manifest was written from the template. When it reads right, run to phase 12:
 
 ```text
 ops/scripts/with-secrets \
@@ -286,7 +290,7 @@ then trust the root (on Ubuntu; tutorial 0's section 6 has macOS and Fedora)
 and run the rest:
 
 ```text
-sudo cp ops/enrollment/ca/<env>/root-cert.pem /usr/local/share/ca-certificates/<env>-root.crt
+sudo cp ops/enrollment/ca/<founder-site>/root-cert.pem /usr/local/share/ca-certificates/<founder-site>-root.crt
 sudo update-ca-certificates
 ops/scripts/with-secrets \
   goatbuilder standup <env> --site <founder-site> --ack "<your name>" --yes --from 13
