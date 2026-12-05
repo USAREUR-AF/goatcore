@@ -22,7 +22,18 @@ fn blob_path(layout: &Path, digest: &str) -> Option<PathBuf> {
     (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| layout.join("blobs/sha256").join(hex))
 }
 
-/// The bytes of a blob of `layout`, only when they have the digest that names them.
+/// Whether a blob of `layout` has the bytes its digest names, hashed as it streams (a
+/// layer can be large).
+fn intact(layout: &Path, digest: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let Some(p) = blob_path(layout, digest) else { return false };
+    let Ok(mut f) = std::fs::File::open(p) else { return false };
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h).is_ok() && format!("sha256:{:x}", h.finalize()) == digest
+}
+
+/// The bytes of a manifest or index blob of `layout` (small JSON), only when they have
+/// the digest that names them.
 fn verified(layout: &Path, digest: &str) -> Option<Vec<u8>> {
     use sha2::{Digest, Sha256};
     let b = std::fs::read(blob_path(layout, digest)?).ok()?;
@@ -41,7 +52,7 @@ fn closure(layout: &Path, digest: &str) -> Option<Vec<String>> {
         if c.get("mediaType").and_then(|m| m.as_str()).is_some_and(|m| m.contains("manifest") || m.contains("index")) {
             out.extend(closure(layout, d)?);
         } else {
-            verified(layout, d)?;
+            intact(layout, d).then_some(())?;
             out.push(d.to_string());
         }
     }
@@ -79,7 +90,7 @@ pub(crate) fn copy(from: &Path, to: &Path, digest: &str, shared: bool) -> std::i
     std::fs::create_dir_all(to.join("blobs/sha256"))?;
     for d in &blobs {
         let (src, dst) = (blob_path(from, d).unwrap(), blob_path(to, d).unwrap());
-        if verified(to, d).is_some() {
+        if intact(to, d) {
             continue;
         }
         let part = part_name(&dst);
