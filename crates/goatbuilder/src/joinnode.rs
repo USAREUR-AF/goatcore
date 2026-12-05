@@ -6118,6 +6118,15 @@ mod tests {
         let (c, m) = code(core()).expect("refused");
         assert_eq!(c, "GB-582", "{m}");
         assert!(m.contains("ops/pins/lite-pins.yaml") && m.contains("does not parse"), "{m}");
+        // The lite sidecar is there and cannot be read as text: refused, naming
+        // it and the read error. Only a table that is not in the checkout is
+        // read as listing no one.
+        std::fs::write(pins.join("lite-pins.yaml"), [0x67u8, 0x6f, 0xff, 0xfe, 0x0a]).unwrap();
+        let (c, m) = code(core()).expect("refused");
+        assert_eq!(c, "GB-582", "{m}");
+        assert!(m.contains("ops/pins/lite-pins.yaml") && m.contains("cannot be read"), "{m}");
+        std::fs::remove_file(pins.join("lite-pins.yaml")).unwrap();
+        assert!(code(core()).is_none_or(|(c, m)| c != "GB-582" || panic!("{m}")), "a table not in the checkout lists none");
     }
 
     /// ADR 1164 D1: a joining site runs SPIRE under its own trust domain. A
