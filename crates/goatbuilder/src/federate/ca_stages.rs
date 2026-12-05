@@ -606,7 +606,7 @@ fn declared_term_days(repo: &Path, peering: &crate::config::Peering) -> (std::re
 }
 
 fn term_days_at(path: &Path) -> std::result::Result<i64, String> {
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("no declaration at {} ({e})", path.display()))?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("no declaration at {} ({e})", path.display()))?;
     let v: toml::Value = toml::from_str(&text).map_err(|e| format!("the declaration {} is not TOML ({e})", path.display()))?;
     v.get("term_days").and_then(|d| d.as_integer()).ok_or_else(|| format!("the declaration {} carries no integer term_days", path.display()))
 }
