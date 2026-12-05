@@ -363,8 +363,14 @@ rot_partner_step_ca-distrust() { # $1 side, $2 partner, $3 first|second
   rot_ca_record_is "$s" "rot-ca-distrust-announced-$s" announced "current=$(rot_ca_fp "$WORK/$s/keys/$cur.pem")" "next=$fp"
   rot_ca_partner_takes "$s" "$them" distrust "$cur" ca-distrusted
   rot_ca_ours_on "$s" "$them" distrust "$(rot_rotate_args_ca-distrust "$s")"
-  # The partner distrusts it; our leaves stay on our current CA.
-  rot_ca_stage "$them" "$s" "ca distrust --fingerprint $fp" "rot-ca-distrust-ran-$s"
+  # The partner distrusts it; our leaves stay on our current CA. Distrust runs phases 11 to 14
+  # in one call, so it runs as phase 14 does (accept_as, with the acceptance surfaces): its own
+  # phase 14 is strict acceptance from the partner's side.
+  o="$RECORD/rot-ca-distrust-ran-$s.out"; rc=0
+  OC_ACCEPT_CMD="rotate $s ca distrust --fingerprint $fp" rot_here "$o" accept_as "$them" "$s" "$AVENUE" || rc=$?
+  rec "rot-ca-distrust-ran-$s" -- bash -c "tail -40 '$o'; exit $rc"
+  [ "$rc" = 0 ] || rot_die "\`goatbuilder federate rotate $s ca distrust\` failed on $them (exit $rc): $o"
+  rc=0
   rot_ca_distrusted_is "$them" "$s" "rot-ca-distrusted-$s" "$fp" "$cur"
   rot_ca_accept "$s" "$them" distrusted
   # The partner's phase 5 refuses our package while it names the distrusted CA (GB-319).

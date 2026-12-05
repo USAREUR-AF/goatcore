@@ -454,6 +454,46 @@ def accept_far_ca_checks():
         check(fm is not None and bad.returncode != 0 and not os.path.exists(dest)
               and "/var/lib/goat-federation/xaa/pki/partner-ca.pem" in bad.stderr and "holds no CA set" in bad.stderr,
               f"engine.sh: far_ca_from leaves an old far-ca.pem or does not name the missing set: rc {bad.returncode} {bad.stderr.strip()[-200:]}")
+def accept_runs_a_given_command_checks():
+    """oc_accept runs phase 14 as the route does: `federate test <partner>` with the drill's
+    acceptance surfaces (FED_ACCEPTANCE_STRICT, FED_THEIRS_REST, the probe launcher). A
+    goatbuilder command that runs phase 14 itself, such as `rotate <partner> ca distrust`,
+    which runs phases 11 to 14 in one call, is given to oc_accept as OC_ACCEPT_CMD: it runs
+    with the same surfaces and the drive's environment (oc_env_more), so its own phase 14 is
+    strict acceptance and not a check that lacks its surfaces."""
+    oc = read_text(os.path.join(ROOT, "units", "onecmd.sh"))
+    m = re.search(r"^oc_accept\(\) \{.*?^\}$", oc, re.S | re.M)
+    stub = r"""set -u; T="$1"; WORK="$1/work"; HERE="$1/here"; HP=hp; NP=np; PL_PORT=1; ZENOH_IMAGE=z; GB=gb
+gb() { echo "usage: federate test <partner>"; }
+drv_host() { echo "drv-$1"; }; core_ip() { echo 192.0.2.1; }; edge_ip() { echo 192.0.2.2; }; drill_reach_ip() { echo 192.0.2.3; }
+host_exec() { :; }; far_ca_from() { echo CA > "$3"; }
+oc_env() { OC_ENV=(-e BASE=1); }; oc_env_more() { OC_ENV+=(-e MORE=1); }; oc_as() { echo "--as $1"; }
+docker() {
+  case "$1" in
+    cp) case "$4" in *agreement.json) echo '{"transport":{"link_subnet":"192.0.2.0/30"},"parties":[{"sovereign_id":"xaa"},{"sovereign_id":"xab"}]}' > "$4" ;;
+                    *:*) ;; *) echo x > "$4" ;; esac ;;
+    exec) case " $* " in *" goatbuilder "*) echo "EXEC $*" >> "$T/log" ;; esac ;;
+  esac
+  return 0
+}
+mkdir -p "$WORK/xab/keys" "$WORK/xaa/keys"; for f in forged forged-key impersonate-xaa impersonate-xaa-key; do echo k > "$WORK/xab/keys/$f.pem"; done
+echo pub > "$WORK/xaa/keys/id_ed25519.pub"
+"""
+    def run(env):
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run(["bash", "-c", stub + (m.group(0) if m else "") + "\noc_accept xaa xab", "x", d],
+                               capture_output=True, text=True, env={**os.environ, **env})
+            log = read_text(os.path.join(d, "log")) if os.path.exists(os.path.join(d, "log")) else ""
+            return p, log
+    p, log = run({})
+    check(m is not None and p.returncode == 0 and "federate test xab --as xaa" in log and "FED_ACCEPTANCE_STRICT=1" in log and "MORE=1" not in log,
+          f"onecmd.sh: oc_accept without OC_ACCEPT_CMD does not run `federate test` with the acceptance surfaces alone: rc {p.returncode} {log.strip()[-300:]} {p.stderr.strip()[-300:]}")
+    p, log = run({"OC_ACCEPT_CMD": "rotate xab ca distrust --fingerprint sha256:ab"})
+    check(m is not None and p.returncode == 0 and "federate rotate xab ca distrust --fingerprint sha256:ab --as xaa" in log
+          and "FED_ACCEPTANCE_STRICT=1" in log and "FED_PROBE_LAUNCHER=" in log and "MORE=1" in log,
+          f"onecmd.sh: oc_accept does not run OC_ACCEPT_CMD with the acceptance surfaces and the drive's environment: rc {p.returncode} {log.strip()[-400:]} {p.stderr.strip()[-300:]}")
+
+
 def launcher_far_ca_checks():
     """The drill's probes run on the partner's edge host and dial our edge. They trust our edge
     by the CA set the partner holds for us, read from the partner's driver at each phase 14
@@ -2230,6 +2270,8 @@ def rotation_ca_leg_follows_the_phase_5_stop_checks():
              '  if "$@" > "$RECORD/$n.rec" 2>&1; then echo "STEP $n ok" >> "$T/log"; else echo "STEP $n FAIL" >> "$T/log"; FAILS=$((FAILS + 1)); fi; }\n'
              'review_and_admit() { echo "ADMIT $1 $2" >> "$T/log"; }\n'
              'rot_die() { echo "DIE $*" >> "$T/log"; exit 3; }\n'
+             # Phase 14 as the unit runs it; a command given as OC_ACCEPT_CMD (distrust) runs through it.
+             'accept_as() { [ -n "${OC_ACCEPT_CMD:-}" ] || return 0; local w; read -r -a w <<< "$OC_ACCEPT_CMD"; ROT_KEY="${w[2]}" ROT_ARGS="${w[*]:3}" drive_rotate "$1" "$2" goatbuilder 0 0; }\n'
              'export T; export -f gb drive drive_x drive_rotate other drv_host docker review_and_admit\n'
              'rot_here() { local o="$1"; shift; ( "$@" ) > "$o" 2>&1; }\n'
              'rot_ca_fp() { echo "fp-$(basename "$1" .pem)"; }; rot_ca_now() { echo ca; }\n'
@@ -2618,6 +2660,7 @@ fwdeclared_checks()
 hostfw_checks()
 launcher_key_mode_checks()
 accept_far_ca_checks()
+accept_runs_a_given_command_checks()
 launcher_far_ca_checks()
 handoff_checks()
 samples_checks()
