@@ -42,11 +42,13 @@ The drill file (--drill, YAML) names the goatnet's two sites and how to reach th
     probe_port: 5432                   # a port each site serves the other on (Spock)
     timeout_s: 600                     # per wait: a runner's mint, the agreement after heal
     ssh: [ssh, -o, BatchMode=yes]      # prefix of the command that runs on a site's host
+    ssh_timeout_s: 120                 # optional: one command on a host, then it has failed
     sites:                             # exactly two: the steps' a and b, in order
       - name: zagros
         host: ubuntu@10.88.0.2         # the site's core node, reached from the drill's machine
                                        # not through the other site; its user may sudo iptables
-        addresses: [10.88.0.2]         # every address the other site reaches it on
+        addresses: [10.88.0.2]         # every address the other site reaches it on: single
+                                       # hosts, none of them the drill machine's own
         console: https://...           # the site's id console (machine API)
         console_token_file: PATH       # a bearer token for it, 0600, never printed
         portal: https://...            # the site's portal
@@ -63,12 +65,20 @@ The steps after preflight:
             the other site must not have its slot.
   heal      remove exactly the rules the cut added; each host reaches the other again.
   agree     within timeout_s, every site reads both people onboarded and both machines.
+The probe that judges the cut and the heal prints its own verdict on the host
+(REACHED or BLOCKED); an ssh that loses the host (exit 255), a timed-out command
+or no verdict line is a failure, never a cut that holds.
+
 A step that fails stops the drill; once any cut rule went in, heal runs whatever
 happens, then teardown. The record holds ids and results, never a token, key or
-bundle credential."""
+bundle credential. Each run leaves its two people (onboarded) and two machines on
+the goatnet; the record names them under left_on_goatnet."""
 import argparse
+import ipaddress
 import json
+import re
 import secrets
+import socket
 import subprocess
 import sys
 import time
@@ -107,6 +117,33 @@ def load_drill(path):
         missing += [f"sites[{i}].{k}" for k in SITE_FIELDS if not (site or {}).get(k)]
     if missing:
         raise DrillFileError(f"{path} lacks {', '.join(missing)}")
+    bad = []
+    port = doc["probe_port"]
+    if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
+        bad.append(f"probe_port {port!r} is not a port number")
+    for k in ("timeout_s", "ssh_timeout_s"):
+        v = doc.setdefault(k, 120)
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or v <= 0:
+            bad.append(f"{k} {v!r} is not a number of seconds")
+    if not isinstance(doc["ssh"], list) or not all(isinstance(w, str) for w in doc["ssh"]):
+        bad.append("ssh must be a list of words")
+    own = own_addresses()
+    for i, site in enumerate(sites):
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+", str(site["host"])):
+            bad.append(f"sites[{i}].host {site['host']!r} must be user@host")
+        if not isinstance(site["addresses"], list):
+            bad.append(f"sites[{i}].addresses must be a list")
+            continue
+        for addr in site["addresses"]:
+            try:
+                ip = ipaddress.ip_address(str(addr))
+            except ValueError:
+                bad.append(f"sites[{i}].addresses: {addr!r} is not one host address (no names, no networks)")
+                continue
+            if ip.is_loopback or ip.is_unspecified or str(ip) in own:
+                bad.append(f"sites[{i}].addresses: {addr} is the drill machine's own; the cut would cut the drill off")
+    if bad:
+        raise DrillFileError(f"{path}: " + "; ".join(bad))
     try:
         doc["person"] = json.loads(Path(doc["manifest"]).read_text())
         for site in sites:
@@ -114,6 +151,14 @@ def load_drill(path):
     except (OSError, ValueError) as e:
         raise DrillFileError(f"{path}: {e}")
     return doc
+
+
+def own_addresses():
+    """The drill machine's own addresses, as its resolver names them."""
+    try:
+        return {a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None)}
+    except OSError:
+        return set()
 
 
 def call(method, url, token, body=None):
@@ -141,7 +186,14 @@ def refusal(what, status, doc):
 
 
 def on_host(drill, host, cmd):
-    return subprocess.run(list(drill["ssh"]) + [host, cmd], capture_output=True, text=True, timeout=120).returncode
+    """(exit code, stdout, why); exit None when the command timed out."""
+    t = drill["ssh_timeout_s"]
+    try:
+        p = subprocess.run(list(drill["ssh"]) + [host, cmd], capture_output=True, text=True, timeout=t)
+    except subprocess.TimeoutExpired:
+        return None, "", f"{host}: timed out after {t} s"
+    why = f"{host}: ssh exit 255, the host was lost" if p.returncode == 255 else f"{host}: exit {p.returncode}"
+    return p.returncode, p.stdout, why
 
 
 def rules(peer):
@@ -149,23 +201,32 @@ def rules(peer):
             for addr in peer["addresses"] for chain, flag in (("INPUT", "-s"), ("OUTPUT", "-d"))]
 
 
-def reached(drill, site, peer):
-    """The other site's addresses this site's host still reaches on probe_port."""
-    port = drill["probe_port"]
-    return [a for a in peer["addresses"]
-            if on_host(drill, site["host"], f"timeout 3 bash -c '</dev/tcp/{a}/{port}'") == 0]
+def verdicts(drill, site, peer):
+    """{address: REACHED | BLOCKED | why there is no verdict} for each of the other site's
+    addresses, from this site's host on probe_port. The verdict is the probe's own line."""
+    port, out = drill["probe_port"], {}
+    for a in peer["addresses"]:
+        rc, stdout, why = on_host(drill, site["host"],
+                                  f"timeout 3 bash -c '</dev/tcp/{a}/{port}' && echo REACHED || echo BLOCKED")
+        last = (stdout.strip().splitlines() or [""])[-1]
+        out[a] = last if rc == 0 and last in ("REACHED", "BLOCKED") else f"no verdict ({why})"
+    return out
+
+
+def judge(drill, sites, want):
+    """Each host's verdict on each of the other site's addresses that is not `want`."""
+    return [f"{site['host']} -> {a}:{drill['probe_port']}: {v}"
+            for site, peer in ((sites[0], sites[1]), (sites[1], sites[0]))
+            for a, v in verdicts(drill, site, peer).items() if v != want]
 
 
 def step_cut(drill, sites):
     for site, peer in ((sites[0], sites[1]), (sites[1], sites[0])):
-        cmd = "; ".join("sudo iptables -I " + r for r in rules(peer))
-        if on_host(drill, site["host"], cmd) != 0:
-            return {"result": "failed", "why": f"{site['host']}: the DROP rules for {peer['name']} did not go in"}
-    open_ = [f"{site['host']} still reaches {a}:{drill['probe_port']}"
-             for site, peer in ((sites[0], sites[1]), (sites[1], sites[0])) for a in reached(drill, site, peer)]
-    if open_:
-        return {"result": "failed", "why": "the cut does not hold: " + "; ".join(open_)}
-    return {"result": "ok"}
+        rc, _, why = on_host(drill, site["host"], "; ".join("sudo iptables -I " + r for r in rules(peer)))
+        if rc != 0:
+            return {"result": "failed", "why": f"the DROP rules for {peer['name']} did not go in ({why})"}
+    off = judge(drill, sites, "BLOCKED")
+    return {"result": "failed", "why": "the cut does not hold: " + "; ".join(off)} if off else {"result": "ok"}
 
 
 def step_heal(drill, sites):
@@ -173,11 +234,10 @@ def step_heal(drill, sites):
     for site, peer in ((sites[0], sites[1]), (sites[1], sites[0])):
         # A rule the cut never put in makes its -D fail; what counts is that none is left.
         cmd = "; ".join("sudo iptables -D " + r for r in rules(peer)) + f"; ! sudo iptables -S | grep -q {TAG}"
-        if on_host(drill, site["host"], cmd) != 0:
-            bad.append(f"{site['host']}: a rule with comment {TAG} is still in place")
-    for site, peer in ((sites[0], sites[1]), (sites[1], sites[0])):
-        back = reached(drill, site, peer)
-        bad += [f"{site['host']} does not reach {a}:{drill['probe_port']} again" for a in peer["addresses"] if a not in back]
+        rc, _, why = on_host(drill, site["host"], cmd)
+        if rc != 0:
+            bad.append(f"the drill's rules for {peer['name']} may still be in place ({why})")
+    bad += judge(drill, sites, "REACHED")
     return {"result": "failed", "why": "; ".join(bad)} if bad else {"result": "ok"}
 
 
@@ -202,7 +262,7 @@ def step_admit(drill, site, peer, run, side):
     pid = doc["id"]
     st, doc = call("POST", f"{base}/api/onboard/proposals/{pid}/approve", tok, {"note": "partition drill"})
     if st != 200:
-        return {"result": "failed", "proposal": pid, "why": refusal(f"{site['name']} approve", st, doc)}
+        return {"result": "failed", "proposal": pid, "handle": handle, "why": refusal(f"{site['name']} approve", st, doc)}
 
     def onboarded():
         st, doc = call("GET", f"{base}/api/onboard/proposals/{pid}", tok)
@@ -210,11 +270,11 @@ def step_admit(drill, site, peer, run, side):
         return status in ("onboarded", "failed"), status or f"HTTP {st}"
     _, status = wait(drill["timeout_s"], onboarded)
     if status != "onboarded":
-        return {"result": "failed", "proposal": pid,
+        return {"result": "failed", "proposal": pid, "handle": handle,
                 "why": f"{site['name']}: proposal {pid} is {status} after {drill['timeout_s']} s, not onboarded"}
     st, _ = call("GET", f"{peer['console'].rstrip('/')}/api/onboard/proposals/{pid}", peer["tokens"]["console"])
     if st != 404:
-        return {"result": "failed", "proposal": pid,
+        return {"result": "failed", "proposal": pid, "handle": handle,
                 "why": f"{peer['name']} answers {st} for {pid} while cut off from {site['name']}: the cut does not hold"}
     return {"result": "ok", "proposal": pid, "handle": handle, "absent_at": peer["name"]}
 
@@ -327,6 +387,7 @@ def drill_steps(a):
         print(f"partition-drill: the drill file is not usable: {e}", file=sys.stderr)
         return 2
     sites, run, done = drill["sites"], secrets.token_hex(3), {}
+    rec["left_on_goatnet"] = {"people": [], "machines": []}
     try:
         if not put("cut", step_cut(drill, sites)):
             return 1
@@ -334,6 +395,10 @@ def drill_steps(a):
             side = name[-1]
             site, peer = (sites[0], sites[1]) if side == "a" else (sites[1], sites[0])
             out = fn(drill, site, peer, run, side)
+            if out.get("handle"):
+                rec["left_on_goatnet"]["people"].append(out["handle"] + "@example.org")
+            if out.get("slot"):
+                rec["left_on_goatnet"]["machines"].append(out["slot"])
             if not put(name, out):
                 return 1
             done[name] = out
