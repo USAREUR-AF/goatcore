@@ -176,7 +176,7 @@ type CarriagePod struct {
 	CreatedBy      string `db:"created_by"      json:"created_by"`
 	CreatedAt      int64  `db:"created_at"      json:"created_at"`
 	UpdatedAt      int64  `db:"updated_at"      json:"updated_at"`
-	// What this site last saw of the pod (migration 4; from migration 18 in
+	// What this site last saw of the pod (migration 4; from migration 23 in
 	// carriage_pod_visits, this site's own): the generation it last served
 	// the pod and when, and when the pod last posted its ledger.
 	LastPulledAt         *int64 `db:"last_pulled_at"         json:"last_pulled_at,omitempty"`
@@ -339,7 +339,7 @@ func (r *Registry) RegisterCarriagePod(ctx context.Context, podSlot, org string,
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO carriage_pods (pod_slot, org, local_authority, created_by, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $5)`,
 			podSlot, org, string(la), actor, now); err != nil {
-			return nil, nil, mapSiteError(err) // refused away from the slot's owner (schema version 18)
+			return nil, nil, mapSiteError(err) // refused away from the slot's owner (schema version 23)
 		}
 	case err != nil:
 		return nil, nil, fmt.Errorf("register pod: %w", err)
@@ -348,7 +348,7 @@ func (r *Registry) RegisterCarriagePod(ctx context.Context, podSlot, org string,
 	default:
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE carriage_pods SET local_authority = $1, updated_at = $2 WHERE pod_slot = $3`, string(la), now, podSlot); err != nil {
-			return nil, nil, mapSiteError(err) // refused away from the pod's owner (schema version 18)
+			return nil, nil, mapSiteError(err) // refused away from the pod's owner (schema version 23)
 		}
 	}
 
@@ -786,7 +786,7 @@ func (r *Registry) LiveCarriageSlots(ctx context.Context) ([]CarriageSlot, error
 // content. When contentHash equals the stored hash nothing changes and the
 // stored number and issue time come back, at any site; otherwise the number
 // goes up by one and the issue time is now, only at the site that owns the
-// pod (ErrNotOwnerSite elsewhere, schema version 18). Monotonic per pod.
+// pod (ErrNotOwnerSite elsewhere, schema version 23). Monotonic per pod.
 func (r *Registry) IssueCarriageGeneration(ctx context.Context, podSlot, contentHash string) (gen int64, issuedAt int64, err error) {
 	tx, err := r.beginLocked(ctx)
 	if err != nil {
@@ -850,7 +850,7 @@ func (r *Registry) PendingLocalRuleCounts(ctx context.Context) (map[string]int64
 		N   int64  `db:"n"`
 	}
 	if err := r.reader().SelectContext(ctx, &rows,
-		`SELECT pod_slot, COUNT(*) AS n FROM carriage_local_rules WHERE state = 'pending' GROUP BY pod_slot`); err != nil {
+		`SELECT pod_slot, COUNT(*) AS n FROM carriage_local_rules_effective WHERE state = 'pending' GROUP BY pod_slot`); err != nil {
 		return nil, fmt.Errorf("pending local rules: %w", err)
 	}
 	out := make(map[string]int64, len(rows))
@@ -877,9 +877,12 @@ type NewLocalRule struct {
 	StateNote         string
 }
 
-// RecordLocalRule stores a ledger entry. The same entry at the same seq is a
-// duplicate (returned with dup=true, nothing written); a different entry at a
-// seq already on file is ErrCarriageLedgerConflict.
+// RecordLocalRule stores a ledger entry under the id derived from its pod and
+// seq (schema version 20), so a line sent to two sites is one row. The same
+// entry at the same seq is a duplicate (returned with dup=true, nothing
+// written); a different entry at a seq already on file is
+// ErrCarriageLedgerConflict. A line recorded lapsed gets its decision here, at
+// the site it arrived at.
 func (r *Registry) RecordLocalRule(ctx context.Context, n NewLocalRule) (lr *LocalRule, dup bool, err error) {
 	tx, err := r.beginLocked(ctx)
 	if err != nil {
@@ -887,7 +890,7 @@ func (r *Registry) RecordLocalRule(ctx context.Context, n NewLocalRule) (lr *Loc
 	}
 	defer func() { _ = tx.Rollback() }()
 	var have LocalRule
-	err = tx.GetContext(ctx, &have, `SELECT * FROM carriage_local_rules WHERE pod_slot = $1 AND seq = $2`, n.PodSlot, n.Seq)
+	err = tx.GetContext(ctx, &have, `SELECT * FROM carriage_local_rules_effective WHERE pod_slot = $1 AND seq = $2`, n.PodSlot, n.Seq)
 	if err == nil {
 		if have.Entry == n.Entry {
 			return &have, true, nil
@@ -897,22 +900,30 @@ func (r *Registry) RecordLocalRule(ctx context.Context, n NewLocalRule) (lr *Loc
 	if !errors.Is(err, sqlErrNoRows()) {
 		return nil, false, fmt.Errorf("record local rule: %w", err)
 	}
-	id, err := newCarriageID("lr_")
-	if err != nil {
-		return nil, false, err
-	}
 	now := CarriageClock().Unix()
-	var decidedAt any
-	var decidedBy any
-	if n.State == LocalLapsed {
-		decidedAt, decidedBy = now, "portal"
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO carriage_local_rules (id, pod_slot, seq, entry, action, pod_rule_id, source_slot, until, reason, authority_identity, authority_cn, entry_ts, state, state_note, received_at, decided_at, decided_by)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
-		id, n.PodSlot, n.Seq, n.Entry, n.Action, n.PodRuleID, n.SourceSlot, n.Until, n.Reason, n.AuthorityIdentity, n.AuthorityCN,
-		n.EntryTS, n.State, n.StateNote, now, decidedAt, decidedBy); err != nil {
+	var id string
+	if err := tx.GetContext(ctx, &id,
+		`INSERT INTO carriage_local_rules (pod_slot, seq, entry, action, pod_rule_id, source_slot, until, reason, authority_identity, authority_cn, entry_ts, received_at, arrival_note)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
+		n.PodSlot, n.Seq, n.Entry, n.Action, n.PodRuleID, n.SourceSlot, n.Until, n.Reason, n.AuthorityIdentity, n.AuthorityCN,
+		n.EntryTS, now, arrivalNote(n)); err != nil {
 		return nil, false, fmt.Errorf("record local rule: %w", err)
+	}
+	// A lapse on arrival is a decision, made only at the site that owns the
+	// pod's slot (schema version 20). Elsewhere the line stays pending, with the
+	// reason in arrival_note, until the owner decides.
+	here := false
+	if n.State == LocalLapsed {
+		if err := tx.GetContext(ctx, &here, `SELECT portal_local_rule_decided_here($1)`, id); err != nil {
+			return nil, false, fmt.Errorf("record local rule: owner: %w", err)
+		}
+	}
+	if here {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO carriage_local_rule_decisions (local_rule_id, state, note, decided_at, decided_by) VALUES ($1, $2, $3, $4, 'portal')`,
+			id, LocalLapsed, n.StateNote, now); err != nil {
+			return nil, false, fmt.Errorf("record local rule: lapse: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, false, fmt.Errorf("record local rule: commit: %w", err)
@@ -921,10 +932,18 @@ func (r *Registry) RecordLocalRule(ctx context.Context, n NewLocalRule) (lr *Loc
 	return got, false, err
 }
 
+// arrivalNote is the reason a line lapses on arrival, kept on the line.
+func arrivalNote(n NewLocalRule) string {
+	if n.State == LocalLapsed {
+		return n.StateNote
+	}
+	return ""
+}
+
 // LocalRule returns one local rule, or ErrNotFound.
 func (r *Registry) LocalRule(ctx context.Context, id string) (*LocalRule, error) {
 	var l LocalRule
-	err := r.reader().GetContext(ctx, &l, `SELECT * FROM carriage_local_rules WHERE id = $1`, id)
+	err := r.reader().GetContext(ctx, &l, `SELECT * FROM carriage_local_rules_effective WHERE id = $1`, id)
 	if errors.Is(err, sqlErrNoRows()) {
 		return nil, ErrNotFound
 	}
@@ -937,7 +956,7 @@ func (r *Registry) LocalRule(ctx context.Context, id string) (*LocalRule, error)
 // ListLocalRules returns local rules in a state ("" = all), optionally for
 // one pod, oldest first.
 func (r *Registry) ListLocalRules(ctx context.Context, state, podSlot string) ([]LocalRule, error) {
-	q := `SELECT * FROM carriage_local_rules`
+	q := `SELECT * FROM carriage_local_rules_effective`
 	var where []string
 	var args []any
 	if state != "" {
@@ -1000,23 +1019,29 @@ func (r *Registry) CreateCarriageExclusion(ctx context.Context, sourceSlot, podS
 	return r.CarriageRule(ctx, id)
 }
 
-// DecideLocalRule moves a pending local rule to ratified or lapsed.
+// RequireLocalRuleOwner refuses (ErrNotOwnerSite) a decision on a local rule
+// whose pod's slot another site owns, before the caller acts on it.
+func (r *Registry) RequireLocalRuleOwner(ctx context.Context, id string) error {
+	if _, err := r.db.ExecContext(ctx, `SELECT portal_require_local_rule_owner($1)`, id); err != nil {
+		return mapSiteError(err)
+	}
+	return nil
+}
+
+// DecideLocalRule ratifies a pending local rule or lets it lapse: one
+// insert-only decision, made at the site that owns the pod's slot
+// (ErrNotOwnerSite elsewhere).
 func (r *Registry) DecideLocalRule(ctx context.Context, id, state, note, by, ratifiedRuleID string) (*LocalRule, error) {
 	if state != LocalRatified && state != LocalLapsed {
 		return nil, invalid(fmt.Errorf("state %q is not ratified or lapsed", state))
 	}
-	res, err := r.db.ExecContext(ctx,
-		`UPDATE carriage_local_rules SET state = $1, state_note = $2, decided_at = $3, decided_by = $4, ratified_rule_id = $5
-		  WHERE id = $6 AND state = 'pending'`,
-		state, note, CarriageClock().Unix(), by, strPtr(ratifiedRuleID), id)
-	if err != nil {
-		return nil, fmt.Errorf("decide local rule: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		if _, err := r.LocalRule(ctx, id); err != nil {
-			return nil, err
+	if _, err := r.db.ExecContext(ctx, `SELECT portal_decide_local_rule($1, $2, $3, $4, $5, $6)`,
+		id, state, note, by, ratifiedRuleID, CarriageClock().Unix()); err != nil {
+		err = mapSiteError(err)
+		if errors.Is(err, ErrAlreadyDone) {
+			return nil, ErrCarriageLocalNotPending
 		}
-		return nil, ErrCarriageLocalNotPending
+		return nil, fmt.Errorf("decide local rule: %w", err)
 	}
 	return r.LocalRule(ctx, id)
 }

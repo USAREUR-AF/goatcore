@@ -169,7 +169,7 @@ func TestOrgRuleKeptPerSiteAndListedInValueCollisions(t *testing.T) {
 	r, _ := openWithHubEpoch(t, "site_a", testEpoch)
 	ctx := t.Context()
 	// Each site registers a pod on a slot of its own range: a pod is
-	// registered only at its slot's owner (schema version 18).
+	// registered only at its slot's owner (schema version 23).
 	podA, podB := podSlots(t, r)
 	for _, p := range []struct{ site, pod string }{{"site_a", podA}, {"site_b", podB}} {
 		atHubSite(t, r, p.site)
