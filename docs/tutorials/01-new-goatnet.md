@@ -48,16 +48,17 @@ REL="https://github.com/usareur-af/goatcore/releases/download/$TAG"
 curl -fsSLO "$REL/goatbuilder-<os>-<arch>"
 curl -fsSLO "$REL/SHA256SUMS"
 curl -fsSLO "$REL/SHA256SUMS.cosign-bundle"
+mkdir -p ~/.local/bin
 COSIGN="https://github.com/sigstore/cosign/releases/download/v3.1.6"
 curl -fsSLO "$COSIGN/cosign-<os>-<arch>"
 curl -fsSL "$COSIGN/cosign_checksums.txt" | grep " cosign-<os>-<arch>$" | shasum -a 256 -c
-install -D -m 0755 cosign-<os>-<arch> ~/.local/bin/cosign
+install -m 0755 cosign-<os>-<arch> ~/.local/bin/cosign
 export PATH="$HOME/.local/bin:$PATH"
 cosign verify-blob --bundle SHA256SUMS.cosign-bundle \
   --certificate-identity-regexp '^https://github\.com/USAREUR-AF/goatcore/\.github/workflows/_release-binary\.yml@refs/tags/goatbuilder/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
 shasum -a 256 -c --ignore-missing SHA256SUMS
-install -D -m 0755 goatbuilder-<os>-<arch> ~/.local/bin/goatbuilder
+install -m 0755 goatbuilder-<os>-<arch> ~/.local/bin/goatbuilder
 goatbuilder --version
 ```
 
