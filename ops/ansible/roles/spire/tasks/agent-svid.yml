@@ -12,7 +12,8 @@
 # agent was evicted or the server's datastore was re-created; an agent the
 # server refused may also have removed its SVID itself. In each such case the
 # play mints a token, and a stored SVID that has not expired is first moved
-# aside (kept beside it), because the agent would keep using it.
+# aside (kept beside it): the agent would keep using it, and the trust bundle
+# stored with it may be one the server no longer holds.
 
 - name: spire | read the agent's stored SVID (agent-data.json)
   ansible.builtin.script:
@@ -36,9 +37,9 @@
   # not answering) leaves the question open, so the run stops.
   failed_when:
     - spire_agent_svid_known.rc != 0
-    - "'NotFound' not in spire_agent_svid_known.stderr"
+    - "'code = NotFound' not in spire_agent_svid_known.stderr"
   delegate_to: "{{ spire_agent_svid_server }}"
-  when: spire_agent_svid.state in ['valid', 'expired']
+  when: spire_agent_svid.state == 'valid'
 
 # Every agent the server attested for this node: each token was minted for the
 # node's ID, so each node agent is the parent of an entry for that ID.
@@ -62,12 +63,14 @@
 
 - name: spire | the node's banned agents
   ansible.builtin.set_fact:
+    # An ID in the server's JSON is {"trust_domain": ..., "path": ...}.
     spire_agent_svid_banned: >-
       {{ ((spire_agent_svid_agents.stdout | from_json).agents | default([], true)
           | selectattr('banned', 'defined') | selectattr('banned')
-          | map(attribute='id') | map('spire_id_text') | list)
+          | map(attribute='id') | list)
          | intersect((spire_agent_svid_entries.stdout | from_json).entries | default([], true)
-          | map(attribute='parent_id') | map('spire_id_text') | list) }}
+          | map(attribute='parent_id') | list)
+         | map(attribute='path') | map('regex_replace', '^', 'spiffe://' ~ spire_trust_domain) | list }}
 
 - name: spire | refuse a node the server has banned
   ansible.builtin.fail:
@@ -104,7 +107,7 @@
     - "'No such container' not in spire_agent_svid_stop.stderr"
   when:
     - not spire_agent_svid_usable
-    - spire_agent_svid.state in ['valid', 'expired', 'unreadable']
+    - spire_agent_svid.state != 'absent'
 
 - name: spire | move the unusable agent-data.json aside, so the agent attests with the new token
   ansible.builtin.command:
@@ -114,4 +117,4 @@
   changed_when: true
   when:
     - not spire_agent_svid_usable
-    - spire_agent_svid.state in ['valid', 'expired', 'unreadable']
+    - spire_agent_svid.state != 'absent'

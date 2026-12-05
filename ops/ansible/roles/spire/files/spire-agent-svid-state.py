@@ -3,7 +3,7 @@
 
 The agent keeps what it has attested in `agent-data.json` in its data dir
 (SPIRE 1.11): `svid` is the SVID chain and `bundle` the trust bundle, each a
-list of base64 DER certificates. The agent uses a stored SVID that has not
+list of base64-encoded PEM certificates. The agent uses a stored SVID that has not
 expired and never attests again while it holds one; with an expired SVID, or
 none, it attests with its join token.
 
@@ -28,9 +28,9 @@ def say(state, **fields):
     sys.exit(0)
 
 
-def x509(der, *args):
-    return subprocess.run(["openssl", "x509", "-inform", "DER", "-noout", *args],
-                          input=der, capture_output=True, check=False)
+def x509(pem, *args):
+    return subprocess.run(["openssl", "x509", "-noout", *args],
+                          input=pem, capture_output=True, check=False)
 
 
 def main(path):
@@ -47,11 +47,11 @@ def main(path):
     if not svid:
         say("no-svid")
     try:
-        der = base64.b64decode(svid[0], validate=True)
+        pem = base64.b64decode(svid[0], validate=True)
     except (TypeError, binascii.Error) as e:
         say("unreadable", error="svid[0]: %s" % e)
-    end = x509(der, "-enddate")
-    san = x509(der, "-ext", "subjectAltName")
+    end = x509(pem, "-enddate")
+    san = x509(pem, "-ext", "subjectAltName")
     if end.returncode != 0 or san.returncode != 0:
         say("unreadable", error=(end.stderr or san.stderr).decode(errors="replace").strip())
     not_after = end.stdout.decode().strip().partition("=")[2]
@@ -59,7 +59,7 @@ def main(path):
     if not uri:
         say("unreadable", error="the SVID names no SPIFFE ID")
     # -checkend 0 exits 0 while the certificate is still valid.
-    state = "valid" if x509(der, "-checkend", "0").returncode == 0 else "expired"
+    state = "valid" if x509(pem, "-checkend", "0").returncode == 0 else "expired"
     say(state, spiffe_id=uri.group(1).rstrip(","), not_after=not_after)
 
 
