@@ -409,9 +409,9 @@ rot_partner_step_ca-distrust() { # $1 side, $2 partner, $3 first|second
   rot_ca_mint_after_distrust "$s" "$cur"
   rot_ca_stage "$s" "$them" "ca gap --compromised --next-ca $ROT_CA_DIR/ca-after-distrust.pem" "rot-ca-distrust-recovery-gap-$s"
   rot_ca_record_is "$s" "rot-ca-distrust-recovery-recorded-$s" gap "next=$(rot_ca_fp "$WORK/$s/keys/ca-after-distrust.pem")" compromised "retired=$(rot_ca_fp "$WORK/$s/keys/$cur.pem")"
-  rot_ca_partner_takes "$s" "$them" after-distrust ca-after-distrust
+  ROT_CA_PARTNER_FROM_11=0 rot_ca_partner_takes "$s" "$them" after-distrust ca-after-distrust
   rot_ca_stage "$s" "$them" "ca gap --compromised --next-ca $ROT_CA_DIR/ca-after-distrust.pem --from 7" "rot-ca-distrust-recovery-resumed-$s"
-  rot_ca_ours_on "$s" "$them" after-distrust
+  rot_ca_both_from_11 "$s" "$them" after-distrust
   rot_ca_leaves_under "$s" "rot-ca-distrust-recovery-leaves-$s" ca-after-distrust
   rot_ca_file_is "$s" "rot-ca-distrust-recovered-$s" ca-after-distrust
 }

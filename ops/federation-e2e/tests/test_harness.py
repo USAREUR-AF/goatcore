@@ -2523,6 +2523,12 @@ def distrust_recovery_moves_site_ca_checks():
           "ca.sh: the distrust recovery does not move the core's roots and the site's CA as goatbuilder reads it to ca-after-distrust before its gap")
     i_setup = ca.find('rot_ca_mint_after_distrust "$s"'); i_gap = ca.find('rot-ca-distrust-recovery-gap-$s')
     check(0 <= i_setup < i_gap, "ca.sh: the distrust recovery's setup does not run before its gap stage")
+    # The recovery's gap moves both sides at once, as the ca-gap key's does: the partner's
+    # phases 11-13 are left to rot_ca_both_from_11, which runs them beside ours.
+    rec_body = ca[ca.find('rot_ca_mint_after_distrust "$s"'):ca.find('rot-ca-distrust-recovered-$s')]
+    check('ROT_CA_PARTNER_FROM_11=0 rot_ca_partner_takes "$s" "$them" after-distrust' in rec_body
+          and 'rot_ca_both_from_11 "$s" "$them" after-distrust' in rec_body and "rot_ca_ours_on" not in rec_body,
+          "ca.sh: the distrust recovery runs the partner's phases 11-13, our admission and ours one after the other")
     cat = read_text(os.path.join(ROOT, "scenarios", "catalog.yaml"))
     check('step: "rot-ca-distrust-recovery-profile-{A}"' in cat and 'step: "rot-ca-distrust-recovery-profile-{B}"' in cat,
           "catalog.yaml: no row for the distrust recovery's profile move on each side")
