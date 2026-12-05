@@ -104,8 +104,10 @@ checkpoint 2 on hardware proves.
    [ADR 1165](../adr/1165-island-mode-multi-writer-every-site-admits.md) lifts
    their write class; their intended placement is every site. The model decides
    what the site runs from this membership, so `join-node` refuses a joiner
-   whose group is in no goatnet's members (GB-582). A grown goatlite's goatnet
-   row is in `ops/pins/lite-pins.yaml`.
+   whose group is in no goatnet's members (GB-582). For a goatlite, and a
+   goatlite grown to a full goatnet, the goatnet's row is in
+   `ops/pins/lite-pins.yaml`, where the render wrote it: add the joiner's group
+   there.
 4. **Signal federation, declared on both sides.** Each site's group_vars name
    the other's mesh address and federation hostname, the shared token by
    reference, the proxy and the ingress
