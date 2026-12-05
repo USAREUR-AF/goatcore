@@ -38,7 +38,10 @@
    partner's step after a transport rotation does. Every file in units/rotation-keys.d/
    is read in name order, none when the directory is empty or absent; a key whose file
    defines rot_partner_step_<key> has that function run as the partner's step, in place
-   of the unit's own step or BLOCKED mark for that key.
+   of the unit's own step or BLOCKED mark for that key. The leaves leg runs phase 10's
+   admission on the rotating side (the setup's review_and_admit) and then phases 11 to 13,
+   each its own step, before acceptance; samples-<key> takes --gap for leaves, carrier and
+   transport.
 7. lib/hostfw.sh's edge values, rendered by roles/goat-host-firewall and read by
    lib/fwdeclared.py: the probe sessions' REST ports (PL_PORT to PL_PORT+2) are admitted
    from the docker host and from the ops host, the driver's address when FE2E_DRIVER is
@@ -81,6 +84,9 @@
     run with a recording stand-in for docker and a goatbuilder that refuses everything,
     the stand-in records no call. The negative control, the same run without
     --prepare-only's exit path (KEEP unset, its teardown run directly), does record one.
+15. With FE2E_CORE=role, lib/engine.sh's start_core_role declares the CA root it places at
+    ops/enrollment/ca/<site>/root-cert.pem through the trunk (core_declare) and writes nothing
+    into the controller's checkout itself, so a two-driver phase 1 finds the checkout clean.
 Exit 0 when all hold; prints one line per failure otherwise.
 """
 import pathlib
@@ -598,7 +604,7 @@ def samples_checks():
         check(rc == 1 and "1 number(s) lost outside a rotation's gap" in last, f"samples --gap: a number lost in a run too short for a gap is not a FAIL: {rc} {last}")
 
         # A transport rotation's gap loses what was released while the tunnel was down
-        # (measured, §6): the numbers of each run at least GAP_MIN_S long are recorded
+        # (measured, §6): the numbers of each run inside a rotated side's window are recorded
         # with the run's length and count, and pass; a loss outside such a run fails.
         def run_window(sent, arrived, t0, t1, *extra):
             fs, fa = flow(sent, arrived)
@@ -617,7 +623,8 @@ def samples_checks():
               f"samples --gap: the report does not list each gap: {rep}")
         stray = [a for a in two_gaps if a[1] != 76]
         rc, last, out = run_window(long_sent, stray, 100, 180, "--gap", *rots)
-        check(rc == 1 and "1 number(s) lost outside a rotation's gap" in last and json.loads((out.strip().splitlines() or ["{}"])[0]).get("lost_outside") == [76],
+        # 76 is a second loss in the second side's window: that window holds no gap.
+        check(rc == 1 and 76 in json.loads((out.strip().splitlines() or ["{}"])[0]).get("lost_outside", []),
               f"samples --gap: a loss outside the gaps is not a FAIL naming it: {rc} {last}")
         rc, last = run([(t + 50, n, c) for t, n, c in sent], [])
         check(rc == 1 and "no sample was released inside the window" in last, f"samples: an empty window is not a FAIL: {rc} {last}")
@@ -639,7 +646,7 @@ def samples_checks():
         check(rc == 1 and "longer than" in last,
               f"samples --gap: a 100 s outage is not a FAIL: {rc} {last}")
         rc, last, out = run_window(many, keep(lambda n: 46 <= n <= 51 or 61 <= n <= 66), 100, 220, "--gap", *one_rot)
-        check(rc == 1 and "more lossy runs than rotated sides" in last,
+        check(rc == 1 and "lossy runs inside one rotated side's window" in last,
               f"samples --gap: two 6 s losses in one rotation (flapping) are not a FAIL: {rc} {last}")
         rc, last, out = run_window(many, [], 100, 220, "--gap", *one_rot)
         check(rc == 1 and "lost outside a rotation's gap" in last,
@@ -647,6 +654,41 @@ def samples_checks():
         rc, last, out = run_window(many, keep(lambda n: 16 <= n <= 35), 100, 220, "--gap", *one_rot)
         check(rc == 1 and "outside every rotation's window" in last,
               f"samples --gap: a gap outside the rotation's window is not a FAIL: {rc} {last}")
+        # A release the sending core refused while it restarted inside a rotated side's
+        # window is a number lost in that side's gap: with --gap it joins the run of lost
+        # numbers, under the same rules. Outside every window, or without --gap, a refused
+        # release fails.
+        def refuse(ns):
+            return [(t, n, "000" if n in ns else c) for t, n, c in many]
+        rc, last, out = run_window(refuse({64, 65}), keep(lambda n: 46 <= n <= 65), 100, 220, "--gap", *one_rot)
+        rep = json.loads((out.strip().splitlines() or ["{}"])[0])
+        check(rc == 0 and [(g["first"], g["last"], g["s"], g["lost"]) for g in rep.get("gaps", [])] == [(46, 65, 21.0, 20)]
+              and rep.get("refused_by_sender") == [] and rep.get("refused_in_window") == [64, 65],
+              f"samples --gap: refused releases inside the window that extend a lost run are not one gap that passes: {rc} {last} {rep}")
+        rc, last, out = run_window(refuse({60, 61}), keep(lambda n: n in (60, 61)), 100, 220, "--gap", *one_rot)
+        check(rc == 0 and "2 number(s) lost in a gap of 3.0 s" in last,
+              f"samples --gap: two refused releases inside the window are not the side's one gap that passes: {rc} {last}")
+        # The criterion bounds loss: at most one gap per rotated side, at most GAP_MAX_S long,
+        # an on-time number after it, and nothing lost outside it. A gap has no lower bound.
+        rc, last, out = run_window(many, keep(lambda n: n == 50), 100, 220, "--gap", *one_rot)
+        rep = json.loads((out.strip().splitlines() or ["{}"])[0])
+        check(rc == 0 and [(g["first"], g["last"], g["s"], g["lost"]) for g in rep.get("gaps", [])] == [(50, 50, 2.0, 1)],
+              f"samples --gap: one number lost, a 2.0 s gap inside the window, is not a PASS: {rc} {last}")
+        rc, last, out = run_window(many, keep(lambda n: n in (45, 60)), 100, 220, "--gap", *one_rot)
+        check(rc == 1 and "lost outside a rotation's gap" in last,
+              f"samples --gap: two short gaps inside one side's window are not a FAIL: {rc} {last}")
+        rc, last, out = run_window(many, keep(lambda n: 40 <= n <= 99), 100, 220, "--gap", "--rotation", "130", "210")
+        check(rc == 1 and "longer than 60 s" in last,
+              f"samples --gap: a 61 s gap is not a FAIL: {rc} {last}")
+        rc, last, out = run_window(many, keep(lambda n: 46 <= n <= 65 or n == 90), 100, 220, "--gap", *one_rot)
+        check(rc == 1 and json.loads((out.strip().splitlines() or ["{}"])[0]).get("lost_outside") == [90],
+              f"samples --gap: one number lost outside every window, beside the side's gap, is not a FAIL: {rc} {last}")
+        rc, last, out = run_window(refuse({10}), keep(lambda n: 46 <= n <= 65 or n == 10), 100, 220, "--gap", *one_rot)
+        check(rc == 1 and "did not accept 1 release" in last,
+              f"samples --gap: a refused release outside every rotated side's window is not a FAIL: {rc} {last}")
+        rc, last, out = run_window(refuse({64, 65}), keep(lambda n: n in (64, 65)), 100, 220)
+        check(rc == 1 and "did not accept 2 release" in last,
+              f"samples: refused releases without --gap are not a FAIL: {rc} {last}")
     # Each rotation records the rotating side's material before and after, and the
     # partner's. A side's own snapshot keeps its name across both sides' rotations:
     # the second rotation once overwrote the first side's before-file with the key it
@@ -1070,6 +1112,161 @@ def rotation_confirmed_checks():
             check(p.returncode == 0 and want in out, f"rotation.sh: {s}'s confirmations are not journaled as the partner step's are: {p.returncode} {out!r}")
 
 
+def rotation_leaves_leg_checks():
+    """The leaves leg of units/rotation.sh does what an operator does after
+    `goatbuilder federate rotate <partner> leaves` stops at phase 10: phase 10's admission on
+    the rotating side, the same review_and_admit the setup runs, then phases 11 to 13, each
+    its own step, after the kept checks and before acceptance. Another key runs neither. The
+    samples check of leaves, carrier and transport takes --gap and the rotated sides' windows."""
+    u = read_text(os.path.join(ROOT, "units", "rotation.sh"))
+    # rot_one, run with every helper stubbed: each rec step's name and its bash -c command,
+    # in order.
+    stubs = ('set -u; NATED=xaa; PARTNER=xab; AVENUE=goatbuilder; N=fwd; FAILS=0; ROT_REFUSED=""; RECORD="$1"; WORK="$1"; HP=fed\n'
+             'other() { [ "$1" = xaa ] && echo xab || echo xaa; }; drv_host() { echo "drv-$1"; }\n'
+             'rec() { local n="$1" c=""; shift; while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done; shift\n'
+             '  [ "$1" = bash ] && [ "${2:-}" = -c ] && c="$3"; printf "STEP %s :: %s\\n" "$n" "$(printf %s "$c" | tr "\\n" " ")"; printf %s "$c" > "$RECORD/cmd-$n"; }\n'
+             'mark() { :; }; say() { :; }; die() { echo "die $*"; exit 1; }; rot_die() { die "$@"; }\n'
+             'rot_all_material() { :; }; rot_keep_old_leaf() { :; }; rot_drop_old_leaf() { :; }\n'
+             'drive_rotate() { echo rotated; }; rot_checks() { :; }; rot_refused_marks() { :; }\n'
+             'docker() { echo x; }; date() { echo 1; }\n'
+             'eval "$(sed -n \'/^rot_snap()/,/^}/p\' units/rotation.sh)"\n'
+             'eval "$(sed -n \'/^rot_one()/,/^}/p\' units/rotation.sh)"\n')
+    with tempfile.TemporaryDirectory() as d:
+        steps = {}
+        os.makedirs(os.path.join(d, "xaa", "keys"))
+        write_text(os.path.join(d, "xaa", "keys", "signing.pub"), "PUB\n")
+        for k in ("leaves", "carrier", "transport"):
+            p = subprocess.run(["bash", "-c", stubs + f"rot_one {k} xaa", "x", d], cwd=ROOT, capture_output=True, text=True)
+            steps[k] = [l[5:].split(" :: ", 1) for l in p.stdout.splitlines() if l.startswith("STEP ")]
+            check(p.returncode == 0, f"rotation leaves leg: rot_one {k} did not run with stubs: {p.returncode} {p.stderr.strip()[-300:]}")
+        names = [n for n, _ in steps["leaves"]]
+        cmd = dict((n, c) for n, c in steps["leaves"])
+
+        def at(n):
+            return names.index(n) if n in names else -1
+        kept, admit, on, acc = (at("rot-partner-kept-leaves-xaa"), at("rot-admit-leaves-xaa"),
+                                at("rot-from-11-leaves-xaa"), at("rot-acceptance-leaves-xaa"))
+        check(0 <= kept < admit < on < acc,
+              f"rotation leaves leg: phase 10's admission and phases 11 to 13 do not run after the kept checks and before acceptance: {names}")
+        check("review_and_admit 'xaa' 'xab'" in cmd.get("rot-admit-leaves-xaa", ""),
+              f"rotation leaves leg: phase 10 is not the setup's review_and_admit on the rotating side: {cmd.get('rot-admit-leaves-xaa')!r}")
+        check(cmd.get("rot-from-11-leaves-xaa", "").strip() == "drive 'xaa' 'xab' 'goatbuilder' 11 13",
+              f"rotation leaves leg: phases 11 to 13 are not driven on the rotating side: {cmd.get('rot-from-11-leaves-xaa')!r}")
+        # The ordinary command again runs phases 1 to 13: drive has no acceptance surfaces for
+        # phase 14, and the acceptance steps before it cover 14.
+        for k in ("leaves", "carrier"):
+            rr = dict((n, c) for n, c in steps[k]).get(f"rot-rerun-after-{k}-xaa", "")
+            check("drive 'xaa' 'xab' 'goatbuilder' 1 13 >" in rr and "for n in 3 6 9" in rr and "--rotate" in rr
+                  and "grep -q 'Phase 13 '" in rr and "phase 13 unchanged since it passed" in rr,
+                  f"rotation: rerun-after-{k} does not drive phases 1 to 13 with its skip, phase-13-ran and no-rotate checks: {rr!r}")
+        # rerun-after's verdict on the ordinary command's output. Phase 13 runs after the
+        # leaves leg, which ran phase 10 itself; after another key the run may stop instead at
+        # phase 10's operator step. Either way 3, 6 and 9 are skipped and nothing rotates.
+        skips = "".join(f"  skipped: phase {n} unchanged since it passed at t; not run again\n" for n in (3, 6, 9))
+        ran13 = "Phase 13 \u00b7 federate the SPIRE trust domains\n  ok\n"
+        stop10 = ("Phase 10 \u00b7 review what apply rendered\n  stopped: an operator step: do it as the run's "
+                  "table shows, then re-run with --from 11\nfederate: ok\n")
+        for k, out, want in (("leaves", skips + ran13, 0), ("leaves", skips + stop10, 1), ("transport", skips + stop10, 0),
+                             ("transport", skips + ran13, 0), ("transport", stop10, 1), ("transport", skips + ran13 + "--rotate\n", 1)):
+            cf = os.path.join(d, f"cmd-rot-rerun-after-{k}-xaa")
+            c = pathlib.Path(cf).read_text() if os.path.exists(cf) else "exit 9"
+            q = subprocess.run(["bash", "-c", 'drive() { printf %s "$OUT"; }; export -f drive\n' + c],
+                               env=dict(os.environ, OUT=out), capture_output=True, text=True)
+            check((q.returncode == 0) == (want == 0),
+                  f"rotation: rerun-after-{k} on {'phase 13 run' if 'Phase 13' in out else 'the stop at 10'}"
+                  f"{'' if '3 unchanged' in out else ' without the skips'}{' with a rotation' if '--rotate' in out else ''} "
+                  f"exits {q.returncode}, want {'0' if want == 0 else 'non-zero'}: {q.stdout.strip()[-200:]}")
+        other_names = [n for n, _ in steps["carrier"]]
+        check(other_names and not any(n.startswith(("rot-admit-", "rot-from-11-")) for n in other_names),
+              f"rotation leaves leg: a carrier rotation runs the leaves leg's admission or phases 11 to 13: {other_names}")
+    # The admission step runs through rec.py in a child shell, so review_and_admit and what it
+    # calls are exported, and a failed step inside it (admit_by_role records its own) fails it.
+    line = next((l.strip() for l in u.splitlines() if 'rec "rot-admit-leaves-' in l), "")
+    exported = " ".join(l for l in u.splitlines() if l.lstrip().startswith("export"))
+    for f in ("review_and_admit", "admit_by_role", "core_declare", "rec", "ACL_ASSEMBLE", "REC"):
+        check(re.search(r"\b%s\b" % f, exported), f"rotation leaves leg: {f} is not exported for the admission step's child shell")
+    with tempfile.TemporaryDirectory() as d:
+        for fails, want in ((0, "FAILS=0"), (1, "FAILS=1")):
+            script = (f'REC={os.path.join(os.path.dirname(ROOT), "e2e", "rec.py")!r}; export E2E_RECORD_DIR={d!r}; FAILS=0\n'
+                      'rec() { python3 "$REC" "$@" || FAILS=$((FAILS + 1)); }\n'
+                      f'review_and_admit() {{ echo "admit $*" > "$E2E_RECORD_DIR/admit.called"; FAILS=$((FAILS + {fails})); }}; export -f review_and_admit\n'
+                      'k=leaves s=xaa them=xab N=fwd\n'
+                      f'{line}\n'
+                      'echo "FAILS=$FAILS"\n')
+            p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True)
+            called = os.path.join(d, "admit.called")
+            got = pathlib.Path(called).read_text().strip() if os.path.exists(called) else ""
+            check(line and want in p.stdout and got.startswith("admit xaa xab"),
+                  f"rotation leaves leg: the admission step through rec.py (inner failures {fails}) is not {want}: {line!r} {got!r} {p.stdout.strip()} {p.stderr.strip()[-300:]}")
+    # samples-<key>: --gap for every key whose leg restarts what carries the flow.
+    m = re.search(r'\$\(case "\$k" in ([^)]+)\) echo --gap ;; esac\)', u)
+    got = {}
+    if m:
+        p = subprocess.run(["bash", "-c", f'for k in leaves carrier transport signing; do case "$k" in {m.group(1)}) echo "$k gap" ;; *) echo "$k none" ;; esac; done'],
+                           capture_output=True, text=True)
+        got = dict(l.split() for l in p.stdout.splitlines())
+    check(got == {"leaves": "gap", "carrier": "gap", "transport": "gap", "signing": "none"},
+          f"rotation leaves leg: samples-<key> does not pass --gap for leaves, carrier and transport only: {got}")
+
+
+def flow_reader_checks():
+    """lib/flow.sh's reader opens the receiving core's subscription again whenever its stream
+    ends, until flow_stop, all through one samples.py recorder; flow_stop leaves no reader or
+    curl running. Numbers released while the reader was away count as lost: the gap across a
+    reconnect is reported with its first and last number and its seconds, and passes only
+    inside a rotated side's window."""
+    lib = os.path.join(ROOT, "lib", "samples.py")
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "bin"))
+        # curl stands in for the core's REST subscription: each connection sends one sample;
+        # the first two connections then end (the router restarting), the third stays open.
+        fake = os.path.join(d, "bin", "curl")
+        write_text(fake, '#!/bin/sh\nc=$(cat "$FAKE/count" 2>/dev/null || echo 0); c=$((c + 1)); echo "$c" > "$FAKE/count"\n'
+                         'printf \'data: {"key": "from/xaa/all/flt1100n%s"}\\n\' "$c"\n'
+                         '[ "$c" -ge 3 ] || exit 0\nwhile :; do sleep 1; done\n')
+        os.chmod(fake, 0o755)
+        script = ('set -euo pipefail; export FAKE="$1" RECORD="$1" HERE="$2" PATH="$1/bin:$PATH"\n'
+                  'core_ip() { echo 127.0.0.1; }; put_release() { echo 200; }; stored_at() { :; }\n'
+                  'sleep() { command sleep 0.2; }\n'
+                  '. "$HERE/lib/flow.sh"\n'
+                  'flow_start xaa xab t1 reader\n'
+                  'for _ in $(seq 1 50); do [ "$(cat "$FAKE/count" 2>/dev/null)" = 3 ] && grep -q n3 "$RECORD/flow-t1.arrived" && break; command sleep 0.2; done\n'
+                  'flow_stop t1\n'
+                  'command sleep 0.5\n'
+                  'kill -0 "$(cat "$RECORD/flow-t1.reader.pid")" 2>/dev/null && echo "READER LEFT" || true\n'
+                  'pgrep -f "$FAKE/bin/curl" >/dev/null && echo "CURL LEFT" || true\n'
+                  'cut -f2 "$RECORD/flow-t1.arrived" | tr "\\n" " "; echo\n')
+        p = subprocess.run(["bash", "-c", script, "x", d, ROOT], capture_output=True, text=True, timeout=60)
+        out = p.stdout
+        check("flt1100n1 flt1100n2 flt1100n3" in out,
+              f"flow reader: the reader does not open the subscription again after its stream ends: {out.strip()!r} {p.stderr.strip()[-300:]}")
+        check("READER LEFT" not in out and "CURL LEFT" not in out,
+              f"flow reader: flow_stop leaves the reader or its curl running: {out.strip()!r}")
+        subprocess.run(["pkill", "-f", os.path.join(d, "bin", "curl")], capture_output=True)
+    # The recorder fed two streams in turn, the first cut mid-event: what was released while
+    # the reader was away never arrives, so it counts as lost and the gap is reported.
+    with tempfile.TemporaryDirectory() as d:
+        arrived, sent = os.path.join(d, "arrived"), os.path.join(d, "sent")
+        base = time.time() - 2
+        ev = lambda n: f'data: {{"key": "from/xaa/all/flt1{int(base) + n}n{n}"}}\n'
+        stream = "".join(ev(n) for n in range(1, 41)) + 'data: {"key": "from/xaa/al' + "\n" + "".join(ev(n) for n in range(61, 101))
+        p = subprocess.run([sys.executable, lib, "record", arrived, "--prefix", "flt1"], input=stream, capture_output=True, text=True)
+        write_text(sent, "".join(f"{base + n:.3f}\tflt1{int(base) + n}n{n}\t200\n" for n in range(1, 101)))
+
+        def judge(*rot):
+            q = subprocess.run([sys.executable, lib, "check", "--sent", sent, "--arrived", arrived, "--from", str(base),
+                                "--to", str(base + 101), "--gap", *rot], capture_output=True, text=True)
+            lines = q.stdout.strip().splitlines()
+            return q.returncode, json.loads(lines[0]) if lines else {}, lines[-1] if lines else q.stderr
+        rc, rep, last = judge("--rotation", str(base + 30), str(base + 70))
+        check(p.returncode == 0 and rc == 0 and rep.get("missing") == list(range(41, 61))
+              and [(g["first"], g["last"], g["s"], g["lost"]) for g in rep.get("gaps", [])] == [(41, 60, 21.0, 20)],
+              f"flow reader: the gap across a reconnect is not counted lost and reported in the side's window: {rc} {rep} {last}")
+        rc, rep, last = judge("--rotation", str(base + 70), str(base + 90))
+        check(rc == 1 and rep.get("lost_outside") == list(range(41, 61)),
+              f"flow reader: a gap across a reconnect outside every rotated side's window is not a FAIL: {rc} {rep} {last}")
+
+
 def rotate_refusal_checks():
     """units/rotation.sh reads a key the goatbuilder under test refuses to rotate
     from the refusal's code, and marks that key's checks BLOCKED instead of
@@ -1434,6 +1631,57 @@ def twodriver_end_state_checks():
     check("is measured once the hand-offs run end to end" not in u, "twodrivers.sh: the killed-and-resumed step is still a fixed failure")
 
 
+def rest_relay_checks():
+    """The lab's REST relays (lib/engine.sh core_rest_relay) are stopped on every core host
+    of the run, and a pid file that names no running relay is neither killed nor taken for
+    one: RELAY_RUNNING, run here against a stand-in pid file and relay."""
+    with open(os.path.join(ROOT, "lib", "engine.sh"), encoding="utf-8") as fh:
+        e = fh.read()
+    m = re.search(r"^RELAY_RUNNING='(.*)'$", e, re.M)
+    check(m is not None, "relay: engine.sh defines no one-line RELAY_RUNNING")
+    fin = re.search(r"^final\(\) \{\n(.*?)\n\}", e, re.M | re.S)
+    check(fin is not None and "partner_list" not in fin.group(1) and "docker ps" not in fin.group(1)
+          and '"${HOSTS[@]}"' in fin.group(1) and "*-core)" in fin.group(1)
+          and "$RELAY_RUNNING" in fin.group(1),
+          "relay: final() does not stop the relay on each of this run's own core hosts (HOSTS) through RELAY_RUNNING")
+    # The loop itself, run with docker standing in: a lab beside this one under another
+    # prefix (fed-nh beside fed) is never touched.
+    if fin is not None:
+        with tempfile.TemporaryDirectory() as d:
+            write_text(os.path.join(d, "docker"), "#!/bin/sh\n[ \"$1\" = exec ] && echo \"$2\" >> \"%s/touched\"\n[ \"$1\" = ps ] && printf 'fed-xaa-core\\nfed-nh-xaa-core\\nfed-xaa-edge\\n'\nexit 0\n" % d)
+            os.chmod(os.path.join(d, "docker"), 0o755)
+            script = ("HP=fed; HOSTS=(fed-xaa-core fed-xaa-edge fed-xaa-ops fed-xab-core); KEEP=1; RELAY_RUNNING=true\n"
+                      "teardown() { :; }\nfinal() {\n" + fin.group(1) + "\n}\nfinal\n")
+            p = subprocess.run(["bash", "-c", script], env=dict(os.environ, PATH=d + ":" + os.environ["PATH"]),
+                               capture_output=True, text=True)
+            got = read_text(os.path.join(d, "touched")).split() if os.path.exists(os.path.join(d, "touched")) else []
+            check(p.returncode == 0 and got == ["fed-xaa-core", "fed-xab-core"],
+                  f"relay: final() stopped relays on {got} (rc {p.returncode}), not on this run's own cores fed-xaa-core fed-xab-core")
+    start = re.search(r"^core_rest_relay\(\) \{.*?^\}", e, re.M | re.S)
+    check(start is not None and 'sh -c "$RELAY_RUNNING" && return 0' in start.group(0),
+          "relay: core_rest_relay does not check the pid file names a running relay")
+    if m is None:
+        return
+    with tempfile.TemporaryDirectory() as d:
+        pidf, relay = os.path.join(d, "pid"), os.path.join(d, "relay.py")
+        write_text(relay, "import time\ntime.sleep(30)\n")
+        snip = m.group(1).replace("/run/fe2e-rest-relay.pid", pidf).replace("/usr/local/bin/fe2e-rest-relay.py", relay)
+        run = lambda: subprocess.run(["sh", "-c", snip], capture_output=True).returncode
+        proc = subprocess.Popen([sys.executable, relay])
+        try:
+            got = {}
+            for case, pid in (("relay", str(proc.pid)), ("other", str(os.getpid())), ("dead", "999999999"), ("empty", "")):
+                write_text(pidf, pid + "\n")
+                got[case] = run()
+            os.remove(pidf)
+            got["absent"] = run()
+        finally:
+            proc.kill()
+            proc.wait()
+        check(got["relay"] == 0 and all(got[k] != 0 for k in ("other", "dead", "empty", "absent")),
+              f"relay: RELAY_RUNNING judges the pid file wrongly: {got}")
+
+
 def acceptance_level_checks():
     """Phase 14's checks read goatbuilder's acceptance-counts line, which it prints at verbose.
     lib/engine.sh's accept_as and units/solo.sh's accept_solo run goatbuilder on the host with
@@ -1460,7 +1708,121 @@ def acceptance_level_checks():
                       f"{fn_name} ({path}): goatbuilder ran at {out!r}, not {want!r} (GOATBUILDER_LEVEL {given or 'unset'})")
 
 
+def old_retired_leaves_checks():
+    """old-retired-leaves is driven, not BLOCKED (federation-key-rotation.md §6): before a side
+    rotates its leaves, its old peering-outward pair is kept on its edge (goatbuilder removes
+    the old pairs once the new ones are installed); once both sides rotated, each edge opens a
+    session to the far edge presenting the old leaf. The design says the old leaf still
+    authenticates until its notAfter, so the check passes when the far edge accepts it, the
+    installed leaf is another one and notAfter is still ahead, and it records the exposure
+    left in seconds. A refused old leaf, an unchanged leaf or a passed notAfter fails it."""
+    u = read_text(os.path.join(ROOT, "units", "rotation.sh"))
+    one = u.split("rot_one() {", 1)[1].split("\n}\n", 1)[0] if "rot_one() {" in u else ""
+    keep, drive = one.find("rot_keep_old_leaf"), one.find("drive_rotate")
+    check(0 <= keep < drive, "old-retired-leaves: rot_one does not keep the old leaf before drive_rotate")
+    check(re.search(r'if \[ "\$k" = leaves \]; then rot_keep_old_leaf "\$s"; fi', one) is not None,
+          "old-retired-leaves: rot_one keeps the old leaf for a key other than leaves, or without a guard")
+    ret = re.search(r"^rot_retired\(\) \{.*?^\}$", u, re.S | re.M)
+    leaves = ret.group(0).split("leaves)", 1)[-1] if ret else ""
+    check(ret is not None and "BLOCKED" not in leaves,
+          "old-retired-leaves: rot_retired still marks the leaves' check BLOCKED")
+    fns = 'eval "$(sed -n \'/^rot_keep_old_leaf()/,/^}/p; /^rot_drop_old_leaf()/,/^}/p; /^rot_old_leaf_verdict()/,/^}/p; /^rot_retired()/,/^}/p\' units/rotation.sh)"; '
+    with tempfile.TemporaryDirectory() as d:
+        def run(refused="", serial_new="serial=02", end="Jan  1 00:00:00 2099 GMT", missing=""):
+            for f in ("rec.txt", "rm.txt"):
+                if os.path.exists(os.path.join(d, f)):
+                    os.remove(os.path.join(d, f))
+            rec = os.path.join(d, "rec.txt")
+            script = ('set -euo pipefail; NATED=xaa; PARTNER=xab; HP=fe; RECORD="$1"; ROT_REFUSED=""; '
+                      'other() { [ "$1" = xaa ] && echo xab || echo xaa; }; '
+                      'rot_far_edge() { echo "far-of-$2"; }; rot_die() { echo "DIE $*"; exit 9; }; '
+                      'mark() { echo "MARK $*" >> "$RECORD/rec.txt"; }; '
+                      'rec() { local n="$1"; shift; [ "$1" = -- ] && shift; local o rc=0; o="$("$@" 2>&1)" || rc=$?; '
+                      'printf "REC %s rc=%s\\n%s\\n" "$n" "$rc" "$o" >> "$RECORD/rec.txt"; }; '
+                      'docker() { case "$*" in '
+                      '*s_client*) echo "CONNECTED(00000003)"; echo "$*" >> "$RECORD/sclient.txt"; echo "Resumption PSK: 5EC2E7"; '
+                      '[ -z "$REFUSE" ] || { echo "SSL alert number 48: tlsv1 alert unknown ca"; return 1; } ;; '
+                      '*" rm -f "*) echo "$*" >> "$RECORD/rm.txt" ;; '
+                      '*rot-old-leaf*-serial*) [ -z "$MISSING" ] || return 1; echo "serial=01" ;; *-serial*) echo "$SERIAL_NEW" ;; '
+                      '*-enddate*) echo "notAfter=$END" ;; *cp*) echo "kept: $*" >> "$RECORD/kept.txt" ;; *) echo "docker $*" ;; esac; }; '
+                      'export -f other rot_far_edge docker; '
+                      + fns +
+                      'rot_keep_old_leaf xaa; rot_keep_old_leaf xab; rot_retired leaves')
+            p = subprocess.run(["bash", "-c", script, "x", d], cwd=ROOT, capture_output=True, text=True,
+                               env={**os.environ, "REFUSE": refused, "SERIAL_NEW": serial_new, "END": end, "MISSING": missing})
+            out = read_text(rec) if os.path.exists(rec) else ""
+            return p, out
+        p, out = run()
+        kept = read_text(os.path.join(d, "kept.txt")) if os.path.exists(os.path.join(d, "kept.txt")) else ""
+        check(p.returncode == 0 and "REC rot-old-retired-leaves rc=0" in out,
+              f"old-retired-leaves: an accepted old leaf does not pass: {p.returncode} {p.stderr[-400:]} {out[-600:]}")
+        check("MARK" not in out, f"old-retired-leaves: a driven check is still marked: {out[-400:]}")
+        check("peering-outward.pem" in kept and "peering-outward-key.pem" in kept and "/root/rot-old-leaf-xaa" in kept,
+              f"old-retired-leaves: the old peering-outward pair is not kept on the edge: {kept!r}")
+        lg = os.path.join(d, "rot-leaves-old-leaf-xaa.log")
+        lg = read_text(lg) if os.path.exists(lg) else ""
+        sc = os.path.join(d, "sclient.txt")
+        sc = read_text(sc) if os.path.exists(sc) else ""
+        check("far-of-xab:7448" in sc and "/root/rot-old-leaf-xaa.pem" in sc and "/root/rot-old-leaf-xaa-key.pem" in sc,
+              f"old-retired-leaves: the session does not present the kept old leaf to the far edge: {sc[-600:]}")
+        exp = os.path.join(d, "rot-leaves-exposure.txt")
+        e = read_text(exp) if os.path.exists(exp) else ""
+        check(re.search(r"^xaa .*serial=01.*serial=02.*exposure [0-9]+ s", e, re.M) is not None
+              and re.search(r"^xab ", e, re.M) is not None,
+              f"old-retired-leaves: the exposure is not recorded per side: {e!r}")
+        check("5EC2E7" not in lg, "old-retired-leaves: the session log keeps the s_client transcript's session lines")
+        def dropped():
+            r = os.path.join(d, "rm.txt")
+            r = read_text(r) if os.path.exists(r) else ""
+            return all(f"fe-{x}-edge rm -f /root/rot-old-leaf-{x}.pem /root/rot-old-leaf-{x}-key.pem" in r for x in ("xaa", "xab"))
+        check(dropped(), "old-retired-leaves: the kept old leaves are not removed from the edges after the session")
+        # A refused old leaf or a kept file gone (s_client or openssl exits non-zero under the
+        # unit's set -euo pipefail) is the check's FAIL row, never a stopped unit.
+        for why, kw in (("a refused old leaf", {"refused": "1"}),
+                        ("an unchanged leaf", {"serial_new": "serial=01"}),
+                        ("a passed notAfter", {"end": "Jan  1 00:00:00 2001 GMT"}),
+                        ("a kept leaf that is gone", {"missing": "1"})):
+            p, out = run(**kw)
+            check(p.returncode == 0 and "REC rot-old-retired-leaves rc=1" in out,
+                  f"old-retired-leaves: {why} does not record a failing check (exit {p.returncode}): {p.stderr[-300:]} {out[-600:]}")
+            check(dropped(), f"old-retired-leaves: {why} leaves the kept old leaves on the edges")
+    # Every other path removes the kept leaves too: a refused leaves rotation (rot_one's refusal
+    # branch and rot_retired's early return) and the unit's exit, by any path (final, which the
+    # EXIT trap runs, also after rot_die or a signal, and under --keep).
+    refusal = one.split("local f0=", 1)[0]
+    check("rot_drop_old_leaf" in refusal, "old-retired-leaves: a refused rotation leaves the kept old leaf on the edge")
+    check(ret is not None and "rot_drop_old_leaf" in ret.group(0).split("leaves)", 1)[0],
+          "old-retired-leaves: rot_retired's early return for a refused key leaves the kept old leaves on the edges")
+    fin = re.search(r"^final\(\) \{.*?^\}$", u, re.S | re.M)
+    check(fin is not None and "rot_drop_old_leaf" in fin.group(0) and "rot_final_before" in fin.group(0)
+          and re.search(r"declare -f final \| sed '1s/\^final /rot_final_before /'", u) is not None,
+          "old-retired-leaves: the unit's exit (final) does not remove the kept old leaves before its own teardown")
+    cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
+    sc = [s for s in cat["scenarios"] if s["id"] == "key-rotation"]
+    pc = sc[0].get("pass_condition", "") if sc else ""
+    check("not driven yet and\n      reads BLOCKED" not in pc and "old leaf's exposure until notAfter is not driven" not in " ".join(pc.split()),
+          "old-retired-leaves: the catalog still says the old leaf's exposure is not driven")
+
+
 catalog_checks()
+
+def role_core_commits_ca_root_checks():
+    """With FE2E_CORE=role, lib/engine.sh's start_core_role puts the CA root where the
+    goat-zenoh role reads it, ops/enrollment/ca/<site>/root-cert.pem, which a deployment
+    commits (.gitignore keeps it). It reaches the controller's checkout through its trunk
+    (core_declare: commit in the clone, push to origin, fast-forward the driver), so the
+    checkout stays clean and a two-driver phase 1 can pin the edge driver to its commit
+    (GB-266)."""
+    eng = read_text(os.path.join(ROOT, "lib", "engine.sh"))
+    m = re.search(r"^start_core_role\(\) \{.*?^\}$", eng, re.S | re.M)
+    body = m.group(0) if m else ""
+    check(m is not None, "engine.sh defines no start_core_role()")
+    check('core_declare "$s" "ops/enrollment/ca/$s/root-cert.pem"' in body,
+          "engine.sh: start_core_role does not declare the CA root through the trunk (core_declare)")
+    check("/opt/goat/ops/enrollment" not in body,
+          "engine.sh: start_core_role writes the CA root into the controller's checkout uncommitted (GB-266)")
+
+
 prepare_only_runs_no_docker_checks()
 backout_edge_check()
 srctree_checks()
@@ -1481,10 +1843,15 @@ refused_marks_checks()
 rotation_key_steps_checks()
 refused_changed_nothing_checks()
 rotate_refusal_checks()
+rotation_leaves_leg_checks()
+flow_reader_checks()
 live_images_checks()
 live_clone_gc_checks()
 twodriver_end_state_checks()
+rest_relay_checks()
 acceptance_level_checks()
+old_retired_leaves_checks()
+role_core_commits_ca_root_checks()
 for f in FAIL:
     print(f"FAIL {f}")
 print("ok: federation e2e harness checks" if not FAIL else f"{len(FAIL)} harness check(s) failed")

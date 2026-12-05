@@ -169,7 +169,8 @@ func WithSite(site siteid.Identity) Option {
 }
 
 // Open connects to the Postgres database at dsn and applies any migration not
-// yet recorded, then the idempotent data backfills. Safe to call repeatedly.
+// yet recorded, then the idempotent data backfills (where orgs replicates, of
+// the orgs this site owns). Safe to call repeatedly.
 func Open(dsn string, opts ...Option) (*Store, error) {
 	st := &Store{Now: time.Now}
 	for _, o := range opts {
@@ -226,11 +227,30 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 			return nil, fmt.Errorf("add orgs.%s: %w", col.name, err)
 		}
 	}
-	if err := backfillSectorFromKind(db); err != nil {
+	// Where orgs replicates, each org is backfilled once per goatnet, at its
+	// owner site, and one with no owner at the hub (inventory C37, class 5).
+	// A backfill writes the whole row, so a rewrite at another site would both
+	// conflict with the owner's on heal and, committed after an edit the owner
+	// made while cut off, replace that edit. Where orgs does not replicate,
+	// every org here is this site's to backfill, as single-site.
+	owned := false
+	if !st.site.SingleSite() {
+		if owned, err = pgstore.Replicated(ctx, db, "orgs"); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("org registry: %w", err)
+		}
+	}
+	scope := func(args []any) (string, []any) {
+		if !owned {
+			return "", args
+		}
+		return st.ownerFilter(args)
+	}
+	if err := backfillSectorFromKind(db, scope); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	if err := backfillNationAlpha3(db); err != nil {
+	if err := backfillNationAlpha3(db, scope); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -258,9 +278,10 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 // Idempotent by construction: folding an alpha-3 value returns it unchanged, so
 // the second run updates nothing. NATO, EU and any unrecognized string pass
 // through untouched, which is what keeps the multinational markers working.
-func backfillNationAlpha3(db *sqlx.DB) error {
+func backfillNationAlpha3(db *sqlx.DB, scope func([]any) (string, []any)) error {
 	var stored []string
-	if err := db.Select(&stored, `SELECT DISTINCT nation FROM orgs WHERE COALESCE(nation, '') != ''`); err != nil {
+	filter, args := scope(nil)
+	if err := db.Select(&stored, `SELECT DISTINCT nation FROM orgs WHERE COALESCE(nation, '') != ''`+filter, args...); err != nil {
 		return fmt.Errorf("read orgs.nation for fold: %w", err)
 	}
 	for _, was := range stored {
@@ -268,7 +289,8 @@ func backfillNationAlpha3(db *sqlx.DB) error {
 		if is == was {
 			continue
 		}
-		if _, err := db.ExecContext(context.Background(), `UPDATE orgs SET nation = $1 WHERE nation = $2`, is, was); err != nil {
+		filter, args := scope([]any{is, was})
+		if _, err := db.ExecContext(context.Background(), `UPDATE orgs SET nation = $1 WHERE nation = $2`+filter, args...); err != nil {
 			return fmt.Errorf("fold orgs.nation %q to %q: %w", was, is, err)
 		}
 	}
@@ -305,7 +327,8 @@ func backfillNationAlpha3(db *sqlx.DB) error {
 // must also change the kind, which is the correct forcing function anyway,
 // because a row asserting kind=vendor with no sector is asserting less than it
 // knows.
-func backfillSectorFromKind(db *sqlx.DB) error {
+func backfillSectorFromKind(db *sqlx.DB, scope func([]any) (string, []any)) error {
+	filter, args := scope(nil)
 	res, err := db.ExecContext(context.Background(), `
 		UPDATE orgs
 		   SET sector = CASE kind
@@ -315,7 +338,7 @@ func backfillSectorFromKind(db *sqlx.DB) error {
 		                  WHEN 'partner' THEN 'state'
 		                END
 		 WHERE COALESCE(sector, '') = ''
-		   AND kind IN ('vendor', 'civil', 'organic', 'partner')`)
+		   AND kind IN ('vendor', 'civil', 'organic', 'partner')`+filter, args...)
 	if err != nil {
 		return fmt.Errorf("backfill orgs.sector from kind: %w", err)
 	}
