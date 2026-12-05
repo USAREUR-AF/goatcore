@@ -1094,10 +1094,6 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     ev
 }
 
-/// Every command the plan runs, in order: each phase that is not a manual
-/// step (whose text is instructions for a person), each leg and the image
-/// pull. What `goatbuilder inputs standup` must give a source for.
-
 /// The acceptance probe identity, and with it the goat CLI, on the site's first
 /// management machine, where the acceptance rows run `goat` when the site's
 /// group declares assay_probe_enabled (`ops/scripts/create-assay-probe-identity.sh`);
@@ -1106,6 +1102,10 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
 pub(crate) fn assay_probe_identity_cmd(r: &str, site: &str, g: &str) -> String {
     format!("if grep -qE '^[[:space:]]*assay_probe_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' '{r}/ops/ansible/group_vars/{g}/vars.yml' 2>/dev/null; then '{r}/ops/scripts/create-assay-probe-identity.sh' {site} --from-config; else echo 'assay_probe_enabled not true for {g} — no probe identity requested, skipping'; fi")
 }
+
+/// Every command the plan runs, in order: each phase that is not a manual
+/// step (whose text is instructions for a person), each leg and the image
+/// pull. What `goatbuilder inputs standup` must give a source for.
 #[cfg(test)]
 pub(crate) fn plan_commands(repo: &Path, s: &Site, o: &Options) -> Vec<String> {
     plan(repo, s, o, "goatbuilder standup")
