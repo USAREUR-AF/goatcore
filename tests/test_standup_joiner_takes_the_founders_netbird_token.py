@@ -65,7 +65,9 @@ def binary_phase11(root: Path, site: str, profile: str, extra=None):
         return None
     r = subprocess.run([gb, "-C", str(root), "-o", "json", "standup", "zagros", "--site", site, "--profile", profile,
                         "--dry-run"], capture_output=True, text=True, env=env(extra), timeout=180)
-    checks = json.loads(r.stdout)["checks"]
+    doc = json.loads(r.stdout)
+    assert "checks" in doc, f"the binary's dry run failed: {doc.get('code')}: {doc.get('error')}\n{r.stderr[-800:]}"
+    checks = doc["checks"]
     rows = []
     for i, c in enumerate(checks):
         d = c.get("detail", "")
