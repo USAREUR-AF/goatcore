@@ -17,16 +17,19 @@
 #   B, cut off, a second later: peer pb1 enrols with the same one-off key
 #     (N+1). B's row is the later write, so last-write-wins keeps B's N+1,
 #     below what A served.
+#   The hub (A), after heal: a netbird_push directive, which each site's
+#     directives timer carries out once through its own management's API,
+#     so management pushes maps holding what arrived by replication.
 # Pass beyond the common conditions (inventory §10 "Every peer receives a
 # network map after heal"; rule X15):
-#   - network_serial at each site equals the highest either site served, and
-#     is not below what that site served (SQL);
+#   - network_serial is the same at both sites and at or above the highest
+#     either site served (SQL; the push after heal raises it again);
 #   - every peer holds a map whose serial is at least the highest served, and
 #     that map holds every other peer, the other site's included (client);
 #   - the key enrolled above its usage_limit is listed in the NetBird store's
 #     value_collisions view, the resolution queue's input (SQL).
 
-K="harness-x15-key-$RUN"; KEY=""; KEY_A=""
+K="harness-x15-key-$RUN"; KEY=""; KEY_A=""; PUSH=""
 PEERS="home-a-$RUN home-b-$RUN pa1-$RUN pa2-$RUN pb1-$RUN"
 SERVED_A=""; SERVED_B=""
 EXPECT="
@@ -66,14 +69,17 @@ write_b() {
   SERVED_B=$(serial b)
 }
 
+after_heal() { PUSH=$(directive a netbird_push "$ACCT"); }
+
 check() {
   local top=$(( SERVED_A > SERVED_B ? SERVED_A : SERVED_B )) s got served p
   local others=$(( $(wc -w <<<"$PEERS") - 1 ))
   expect_eq "A served above B while cut off" "$(( SERVED_A > SERVED_B ))" 1
   for s in a b; do
+    expect_eq "$s: netbird_push carried out" "$(verdict "$s" "$PUSH" | cut -d' ' -f1)" applied
     got=$(serial "$s")
     served=$SERVED_A; [[ "$s" == b ]] && served=$SERVED_B
-    expect_eq "$s: network_serial is the highest either site served" "$got" "$top"
+    expect_eq "$s: network_serial at or above the highest either site served ($top)" "$(( got >= top ))" 1
     expect_eq "$s: network_serial not below what $s served ($served)" "$(( got >= served ))" 1
     if [[ -z "$(nb "$s" "SELECT to_regclass('public.value_collisions');")" ]]; then
       fail "$s: the NetBird store has no value_collisions view"
@@ -82,6 +88,7 @@ check() {
         "$(nb "$s" "SELECT count(*) FROM value_collisions WHERE table_name = 'setup_keys' AND value = '$K';")" 1
     fi
   done
+  expect_eq "network_serial the same at both sites" "$(serial a)" "$(serial b)"
   for p in $PEERS; do
     nbc_wait_serial "$p" "$top" 30 || true
     expect_eq "$p: holds a map at or above the highest served ($top)" "$(( $(nbc_serial "$p") >= top ))" 1

@@ -49,7 +49,9 @@
 #   (partition-harness-net), and the host ports HARNESS_PORT_PG_A (55432),
 #   HARNESS_PORT_PG_B (55433), HARNESS_PORT_KRATOS_A (54434),
 #   HARNESS_PORT_KRATOS_B (54534), HARNESS_PORT_HYDRA (54445),
-#   HARNESS_PORT_CONSOLE_A (58080), HARNESS_PORT_CONSOLE_B (58081).
+#   HARNESS_PORT_CONSOLE_A (58080), HARNESS_PORT_CONSOLE_B (58081),
+#   HARNESS_PORT_NBM_A (58090), HARNESS_PORT_NBM_B (58091): a site's NetBird
+#   management API, for the hub directives applier (netbird-client.sh).
 #   A scenario argument with a slash is a file run as a scenario but outside
 #   inventory §10's coverage: the harness's own self-tests, selftest/*.sh.
 #   HARNESS_SHARD=i/n, with no scenario named, runs every n-th scenario file
@@ -62,7 +64,7 @@
 #   network map serial and remote peer count a NetBird peer enrolled at a
 #   site's own management last accepted. Built and started only for a
 #   scenario that calls them; containers $PFX-nbm-<site> and $PFX-nbc-<name>,
-#   on HARNESS_NET, no host port.
+#   on HARNESS_NET; management's HTTP API on 127.0.0.1:HARNESS_PORT_NBM_<site>.
 #   A host port held by a client connection (open, or in TIME-WAIT) is waited
 #   for, up to TS_PORT_WAIT seconds (default 120); see ts_run_published in
 #   ../lib/two-site.sh.
@@ -421,13 +423,36 @@ pa_admin() { # pa_admin <site> <identity id>  -> yes|no: metadata_public.groups 
 # spock-hub-directives role installs, run here against one site.
 HUB=site_a
 DIRECTIVES_SH="$REPO/ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh"
+# The NetBird API token the applier carries out netbird_push with: a service
+# user's personal access token, written at A in the baseline (its rows
+# replicate), in a file only this user reads, as the role writes the site's
+# token.
+NB_TOKEN_FILE="$WORK/netbird-api-token"
+python3 - "$NB_TOKEN_FILE" <<'PY'
+import base64, hashlib, secrets, string, sys, zlib
+alnum = string.digits + string.ascii_uppercase + string.ascii_lowercase  # NetBird's base62 alphabet
+secret = "".join(secrets.choice(alnum) for _ in range(30))
+n, enc = zlib.crc32(secret.encode()), ""
+while n:
+    n, r = divmod(n, 62)
+    enc = alnum[r] + enc
+token = "nbp_" + secret + enc.rjust(6, "0")
+with open(sys.argv[1], "w") as f:
+    f.write(token)
+with open(sys.argv[1] + ".hash", "w") as f:
+    f.write(base64.b64encode(hashlib.sha256(token.encode()).digest()).decode())
+PY
+chmod 600 "$NB_TOKEN_FILE"
 for s in a b; do
   kport="KRATOS_ADMIN_$s"
+  nport="NBC_PORT_$s"
   cat > "$WORK/directives-$s.env" <<ENV
 HUB_DIRECTIVES_SITE=site_$s
 HUB_DIRECTIVES_HUB=$HUB
 HUB_DIRECTIVES_DBS="${DBS[*]}"
 HUB_DIRECTIVES_KRATOS=http://127.0.0.1:${!kport}
+HUB_DIRECTIVES_NETBIRD=http://127.0.0.1:${!nport}
+HUB_DIRECTIVES_NETBIRD_TOKEN_FILE=$NB_TOKEN_FILE
 HUB_DIRECTIVES_TEXTFILE=
 HUB_DIRECTIVES_POSTGRES=$PFX-$s
 HUB_DIRECTIVES_OWNER_REASSERT=true
@@ -525,6 +550,13 @@ nb a "INSERT INTO accounts (id, created_by, created_at, domain, domain_category,
                             network_identifier, network_net, network_serial)
       VALUES ('$ACCT', 'harness', now(), 'harness.test', 'private', true, 'harness-net',
               '{\"IP\":\"100.64.0.0\",\"Mask\":\"//8AAA==\"}', 0);"
+# The service user and token the hub directives applier calls management as.
+nb a "INSERT INTO users (id, account_id, role, is_service_user, non_deletable, service_user_name,
+                         auto_groups, blocked, pending_approval, created_at, issued)
+      VALUES ('harness-directives', '$ACCT', 'admin', true, false, 'harness-directives', '[]', false, false, now(), 'api');
+      INSERT INTO personal_access_tokens (id, user_id, name, hashed_token, expiration_date, created_by, created_at)
+      VALUES ('harness-directives', 'harness-directives', 'harness-directives', '$(cat "$NB_TOKEN_FILE.hash")',
+              now() + interval '1 day', 'harness-directives', now());"
 admin_stores_seed
 sync_all
 admin_stores_check_proxy

@@ -14,8 +14,10 @@
 # Opt-in: run.sh builds the peer (in the background, while the sites come up)
 # only when a scenario it runs calls an nbc_ function, and starts management
 # only when a scenario calls nbc_up or nbc_enrol. After each scenario
-# nbc_down removes the scenario's management and peers. Nothing is published
-# on a host port; every container is on $NET under $PFX.
+# nbc_down removes the scenario's management and peers. Every container is
+# on $NET under $PFX; management's HTTP API is also on
+# 127.0.0.1:$NBC_PORT_<site> (HARNESS_PORT_NBM_A, _B), for the hub
+# directives applier. Peers publish nothing.
 #
 # Scenario API:
 #   nbc_up [site ...]            in seed: the account's All group and an
@@ -41,6 +43,8 @@
 # Inputs: run.sh's WORK, PFX, NET, PW, IMAGE, NB_IMAGE, REPO and ACCT.
 
 NBC_DIR="$WORK/nbc"
+NBC_PORT_a="${HARNESS_PORT_NBM_A:-58090}"
+NBC_PORT_b="${HARNESS_PORT_NBM_B:-58091}"
 NBC_BUILT="$WORK/nbc.built"
 NBC_ALL_GROUP="harness-nbc-all"
 NBC_POLICY="harness-nbc-all-to-all"
@@ -73,9 +77,10 @@ nbc_ready_build() { # run.sh waits for the build with its other background steps
 nbc_mgmt_running() { [[ "$(docker inspect -f '{{.State.Running}}' "$PFX-nbm-$1" 2>/dev/null)" == true ]]; }
 
 nbc_mgmt_start() { # nbc_mgmt_start <site>   management at the pinned image on <site>'s database, migrations skipped
-  local s="$1" _
+  local s="$1" _ port="NBC_PORT_$1"
   docker rm -fv "$PFX-nbm-$s" >/dev/null 2>&1 || true
-  docker run -d --name "$PFX-nbm-$s" --network "$NET" -e NETBIRD_STORE_ENGINE=postgres -e NB_DISABLE_GEOLOCATION=true \
+  ts_run_published "${!port}" docker run -d --name "$PFX-nbm-$s" --network "$NET" -p "127.0.0.1:${!port}:80" \
+    -e NETBIRD_STORE_ENGINE=postgres -e NB_DISABLE_GEOLOCATION=true \
     -e NB_STORE_ENGINE_POSTGRES_DSN="host=$PFX-$s user=postgres password=$PW dbname=netbird port=5432 sslmode=disable" \
     -v "$WORK/management.json:/etc/netbird/management.json:ro" \
     "$NB_IMAGE" management --log-file console --disable-anonymous-metrics >/dev/null
