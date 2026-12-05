@@ -3,10 +3,22 @@
 """check-no-quoted-chat.py — a document states its requirements in its own voice.
 
 A design, an ADR or a comment says what is required and what was decided, with
-the date where the date matters ("Decided 4 Dec 2026: ..."). It does not quote
-the messages a person typed into a working session, and it does not credit a
-requirement to a person's words. This check refuses the forms such a quotation
-takes, where the person is the operator, the owner or the maintainer:
+the date where the date matters ("Decided 4 Dec 2026: ..."). Words a person
+typed into a working session as local context never go into the repository.
+Words deliberately meant to be carried forward as a record, a stated
+requirement for example, may be quoted, cleaned up (spelling and grammar
+corrected, shorthand expanded, filler dropped, meaning kept), in one form: a
+Markdown blockquote introduced by a line reading "Stated requirement:", with
+no person or date credited:
+
+  Stated requirement:
+
+  > A joining site builds every service it declares, with no step outside the
+  > command.
+
+This check refuses the forms that mark an uncleaned quotation or a credited
+ruling, where the person is the operator, the owner or the maintainer, inside
+a stated requirement too:
 
   - the person's "words" (possessive), as a heading or a lead-in;
   - the person and a date in one attribution, such as a parenthesis that holds
@@ -17,7 +29,8 @@ takes, where the person is the operator, the owner or the maintainer:
 
 "Operator" is also a role in goat (an operator-only command, the operator step);
 the role alone is not refused, only these forms. The self-test below holds one
-example of each refused form and of each permitted use.
+example of each refused form and of each permitted use, the stated
+requirement among them.
 
 Scans every tracked text file. Exit 0 clean, 1 with each hit named.
 
@@ -80,7 +93,8 @@ def main(root: str) -> int:
         print(
             f"\nrefused: {bad} line(s) quote or credit a person's words. State the requirement or the\n"
             "decision in the document's own voice, with its date where the date matters\n"
-            '("Decided 4 Dec 2026: ..."), and leave out who said it.',
+            '("Decided 4 Dec 2026: ..."), and leave out who said it. Words meant as a record\n'
+            'may be quoted, cleaned up, in a blockquote after a line "Stated requirement:".',
             file=sys.stderr,
         )
         return 1
@@ -101,6 +115,7 @@ def self_test() -> int:
         f"Accepted-direction (identity-{ow} decision 2026-07-09);",
         f'Accepted (2026-11-28, {op}: "go ahead")',
         f'The hypothesis, {vb}: "most biases"',
+        f"> A joining site builds every service it declares (the {op}, 5 Dec 2026).",
     ]
     passed = [
         "Decided 4 Dec 2026: the goals are met.",
@@ -119,6 +134,8 @@ def self_test() -> int:
         '- { path: "/var/lib/x", owner: "{{ the_user }}" }',
         '- { path: "/etc/x", owner: "root", mode: "0755" }',
         f'println!("shown {vb}:");',
+        "Stated requirement:",
+        "> A joining site builds every service it declares, with no step outside the command.",
     ]
     fails = [s for s in refused if not hits(s)] + [s for s in passed if hits(s)]
     for s in fails:
