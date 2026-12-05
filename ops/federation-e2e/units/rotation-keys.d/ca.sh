@@ -287,18 +287,19 @@ rot_ca_partner_takes() { # $1 rotating side, $2 partner, $3 stage, $4... our CA 
   rec "rot-ca-partner-from-11-$t-$s" -- bash -c "cat '$o'; exit $rc"
 }
 
-# After a gap's partner step, both sides move at once: the partner's phases 11 to 13 (its edge
-# drops our old CA, so our data stops) run in the background while our admission and our phases
-# 11 to 13 run (our edge restarts with leaves under the new CA, and the data resumes). One after
-# the other, the gap was the sum of the three runs. The partner's run is recorded after the wait,
-# from this shell, so the step records are written one at a time.
+# After a gap's partner step, both sides move at once. Our admission runs first: its core
+# restart starts the gap (our edge reaches the core again only once it restarts with leaves
+# under the new CA, in our phase 12). Then the partner's phases 11 to 13 (its edge drops our old
+# CA) run in the background while ours run, so the partner's restart falls inside that one gap.
+# One after the other, the gap was the sum of the three runs. Nothing between the background
+# start and the wait can stop the unit, and both runs are recorded after the wait, from this
+# shell, so the step records are written one at a time.
 rot_ca_both_from_11() { # $1 side, $2 partner, $3 stage
   local s="$1" them="$2" t="$3" o op prc=0 rc=0 pid
-  op="$RECORD/rot-ca-partner-from-11-$t-$s.out"
+  rot_admit "rot-ca-admit-$t-$s" "$s" "$them"
+  op="$RECORD/rot-ca-partner-from-11-$t-$s.out"; o="$RECORD/rot-ca-from-11-$t-$s.out"
   ( rc=0; rot_here "$op" drive "$them" "$s" "$AVENUE" 11 13 || rc=$?; echo "$rc" > "$op.rc" ) &
   pid=$!
-  rot_admit "rot-ca-admit-$t-$s" "$s" "$them"
-  o="$RECORD/rot-ca-from-11-$t-$s.out"
   rot_here "$o" drive "$s" "$them" "$AVENUE" 11 13 || rc=$?
   wait "$pid" || true
   prc="$(cat "$op.rc" 2>/dev/null || echo 1)"
