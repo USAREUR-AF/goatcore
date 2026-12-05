@@ -3325,14 +3325,14 @@ mod tests {
             "SPEC=$(cat <<EOF\n${S}_PG_PASS|hex32|postgres superuser\n${S}_KRATOS_COOKIE|hex32|\n${S}_PORTAL_OPERATOR_API_KEYS|pair:|optional\nEOF\n)\n",
         )
         .unwrap();
-        for (g, site, founder) in [("alpha_hosts", "alpha", "true"), ("beta_hosts", "beta", "false")] {
+        for (g, site, founder) in [("alpha_hosts", "alpha", "true"), ("beta_hosts", "beta", "false"), ("beta_x_hosts", "beta-x", "true")] {
             std::fs::create_dir_all(repo.join("ops/ansible/group_vars").join(g)).unwrap();
             std::fs::write(repo.join("ops/ansible/group_vars").join(g).join("vars.yml"), format!("site_id: {site}\ngoatnet_founder: {founder}\n")).unwrap();
         }
         let state = t.path().join("state");
         std::fs::create_dir_all(&state).unwrap();
         let mut e = env("zagros");
-        e.groups = vec!["alpha_hosts".to_string(), "beta_hosts".to_string()];
+        e.groups = vec!["alpha_hosts".to_string(), "beta_hosts".to_string(), "beta_x_hosts".to_string()];
         let none: std::collections::HashSet<String> = std::collections::HashSet::new();
         let needed = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<String, String>>();
 
