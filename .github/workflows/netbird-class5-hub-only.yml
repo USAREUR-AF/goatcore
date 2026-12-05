@@ -47,6 +47,8 @@ jobs:
           python-version: "3.12"
       - name: ansible-core, PyYAML and pytest
         run: python -m pip install -q 'ansible-core==2.20.11' pyyaml pytest
+      - name: ansible-playbook is on PATH, so no test below skips
+        run: command -v ansible-playbook && ansible-playbook --version
       - name: the cutover and the bootstrap create or delete only at a replicating hub (N15, N16)
         run: python -m pytest -q tests/test_acl_cutover_cut_off.py
       - name: the role realign lowers a role only at a replicating hub (N7)
