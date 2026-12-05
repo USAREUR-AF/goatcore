@@ -249,7 +249,7 @@ for where, console in (("SITE", seed["SITE_CONSOLE_URL"]), ("HUB", seed["HUB_CON
     if stop:
         result(False, "login " + where, stop)
         continue
-    result(True, "login " + where, "signed in to " + console + " as " + seed["ADMIN_EMAIL"])
+    result(True, "login " + where, "signed in to " + console)
     st, url, body, _ = invite(s, console, page)
     text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body)).replace("&#39;", "'").replace("&amp;", "&")
     if where == "SITE":
