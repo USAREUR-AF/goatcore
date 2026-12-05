@@ -180,6 +180,72 @@ New package `internal/audittail/`:
   audit data on nova-a is bounded by the 7-day MinIO lifecycle rule on
   this bucket + the per-bucket 12 GiB cap, so the replay is small.
 
+### Repeated audit events
+
+Status: built and tested against Postgres in the module's tests; not yet
+measured on a store that holds known duplicates.
+
+The tailer adds one to an org's `publish_count` for each publish it reads. The
+cursor stops it reading one object twice, but the audit bucket can hold one
+event in two objects. During an object-store move, two writers store the same
+events for about one batch interval, a reader that moves between stores reads
+both writers' objects, and a return to the first store copies whole objects
+back (the object-store migration guide that comes with the RustFS plays, #47,
+"Readers must tolerate duplicate events"). Each copy used to count again: a lab
+run counted 474,565 publishes for 470,086 distinct events, 0.95% high.
+
+The writer gives an event no id that survives a copy. `event_id` names the
+object the copy is in, and a writer stamps an event that has no time of its own
+when it receives it, so two writers' copies can differ in `ts` by a millisecond
+or two. The tailer therefore identifies an event the way the object-store
+comparison does: a hash of every field of the record except `event_id` and
+`ts`, with `ts` compared apart. For example, two copies of one wind reading,
+`ts` 12:00:10.000 in one object and 12:00:10.001 in another, are one event; the
+same reading on the same key at 12:00:11.000 is a second publish.
+
+How the count works (built, schema version 28):
+
+- For each object, the tailer passes a mark per counted publish: the first 16
+  bytes of that hash and the event time in milliseconds.
+- `ApplyAuditObject` reads, in the object's own transaction, the marks already
+  counted near the object's times (table `audit_counted_events`, one row per
+  object). A publish whose mark matches one of them, same hash and times at
+  most 100 ms apart, is not counted. Each counted mark matches one publish of
+  an object at most, closest times first.
+- Two equal publishes in one object both count: a writer stores an event once.
+- The marks of the publishes that did count are stored under the object's key.
+- Rows whose newest mark is more than the window older than the newest event
+  in the object are deleted. The window is `--audit-duplicate-window`
+  (`PORTAL_AUDIT_DUPLICATE_WINDOW`), one hour by default. The newest time is
+  capped at the present, so an event stamped in the future cannot empty the
+  table.
+
+The tolerance is 100 ms, not the comparison's 2 seconds. The comparison only
+decides what to copy, and erring there copies more. A count that merged
+publishes 2 seconds apart would lose, at each object boundary, real repeats
+from any publisher that sends the same payload on one key every second or two.
+At 100 ms, fifty times the measured skew, two real publishes merge only when
+one source repeats one payload on one key more than ten times a second and the
+two fall in different objects. Nothing in the record tells those apart from
+two copies.
+
+Limits:
+
+- A copy read more than one window after its original counts again. The
+  copies a move makes are minutes apart, so one hour covers them. An operator
+  who clears the cursor re-reads the bucket: events inside the window are not
+  counted again, older ones are.
+- Copies further apart in `ts` than 100 ms count twice, as before. The lab
+  measured a millisecond or two.
+- The table starts empty when the portal moves to schema version 28, so a copy
+  of an event counted before the upgrade counts once more.
+- Objects that a return copies under keys older than the cursor are still never
+  read; their events were counted from the other store.
+- The table holds about 24 bytes per publish for one window, one row per
+  object, and adds one indexed read, one insert and one indexed delete to each
+  object's commit.
+- The portal's audit search reads the bucket directly and is not changed here.
+
 ### Hello-world fingerprint
 
 The bundle's `first-publisher.py` publishes (see
