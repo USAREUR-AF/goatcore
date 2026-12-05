@@ -280,7 +280,7 @@ var ReplicatedTables = []string{
 // §3.2): the site's name, the API-key digests a site learns on first use,
 // the audit log and its cursor, progress counters, trashgoat specs,
 // vendor_topic_activity, which nothing writes, the changes this site's apply
-// did not take (schema version 19), and a re-seed's copy markers.
+// did not take (schema version 22), and a re-seed's copy markers.
 var LocalTables = []string{
 	"portal_site",
 	"portal_apply_refused",
@@ -299,7 +299,7 @@ var LocalTables = []string{
 // version 4 (ops/ci/check-admin-repset-tables.py).
 var Tables = append(append([]string{}, ReplicatedTables...), LocalTables...)
 
-// ApplyOnlyTables are the local tables of schema version 19 that only Spock's
+// ApplyOnlyTables are the local tables of schema version 22 that only Spock's
 // apply and a re-seed write. The portal's login has no grant on them, so it
 // cannot see them, and Open does not look for them.
 var ApplyOnlyTables = []string{"portal_apply_refused", "goat_reseed_copy"}

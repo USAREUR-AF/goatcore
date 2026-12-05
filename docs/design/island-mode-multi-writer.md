@@ -478,7 +478,7 @@ console's resolution queue page (§4); schema files and bundles in `bytea` (step
 Built, not measured on a goatnet. Each version below is a file in
 `ops/goat-zenoh-portal/internal/registry/migrations/`; every site reaches it before the
 registry joins a replication set, and `spock-mesh-peering` refuses to wire the registry
-while any site is below version 21 (`spock_mesh_schema_floor`; version 19 is §5.3's `slot_leaves`, version 20 its `carriage_local_rules`, version 21 a schema's bytes in its row).
+while any site is below version 22 (`spock_mesh_schema_floor`; version 19 is §5.3's `slot_leaves`, version 20 its `carriage_local_rules`, version 21 a schema's bytes in its row, version 22 the check at Spock's apply).
 
 - **Version 6, slot ranges at the hub.** The hub is the site each site's installer
   records from `goatnet_hub_site` (version 11); a portal whose
@@ -536,7 +536,7 @@ while any site is below version 21 (`spock_mesh_schema_floor`; version 19 is §5
     GHSA-fghv). It runs at any site: it only removes authority, and the anchor's slot and
     its machines' slots can belong to different sites.
 
-  The half at Spock's apply is version 19 below: a record or re-stamp row from a site
+  The half at Spock's apply is version 22 below: a record or re-stamp row from a site
   that may not write it is not applied. Not built: precedence between two writers that
   are both allowed, when each writes on one side of a cut. The later write decides, last
   write wins per row: the hub's re-stamp against the owner's later enrolment
@@ -683,7 +683,7 @@ while any site is below version 21 (`spock_mesh_schema_floor`; version 19 is §5
   has no bytes in the row and is read from its file, at the site that has the file. A site
   at version 20 cannot apply a replicated row that carries `content`, so every site reaches
   version 21 before the registry is wired into replication.
-- **Version 19, an owned record checked at Spock's apply**
+- **Version 22, an owned record checked at Spock's apply**
   ([ADR 1295](../adr/1295-the-portal-registry-applies-a-replicated-record-only-from-a-site-that-may-write-it.md),
   Proposed). Measured in the partition harness (`portal-c2-enrolment-arrives-from-non-owner`,
   `portal-c2-restamp-arrives-from-non-hub`).

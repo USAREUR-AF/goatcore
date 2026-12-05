@@ -169,7 +169,7 @@ REVOKE ALL ON FUNCTION goat_installer.enrolment_mark(), goat_installer.enrolment
 -- Every object in the schema is the installer's, but for mark() and unmark(),
 -- which are goat_installer_mark's; otherwise nothing above is kept.
 -- The Spock node a replicated change being applied in this session came from
--- (schema version 19, the check at Spock's apply; ADR 1205 D10 reads it the
+-- (schema version 22, the check at Spock's apply; ADR 1205 D10 reads it the
 -- same way in the kratos database, ops/postgres/spock/hub-authority/kratos.sql).
 -- NULL for a local write. Inside Spock's apply the server sets this backend's
 -- backend_type to "spock apply <database oid>:<subscription id>", and the

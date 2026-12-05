@@ -15,7 +15,7 @@
 # stands, so an alert fires on an increase.
 #
 # For every peer whose portal_registry database is watched it also reports the
-# changes that peer's apply did not take (registry schema version 19): the rows
+# changes that peer's apply did not take (registry schema version 22): the rows
 # of its portal_apply_refused, spock_apply_refused_rows, stamped the same way.
 #
 # A heal can lose a row that the diff then reports as equal: when two sites

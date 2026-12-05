@@ -114,7 +114,7 @@ increase of `spock_ceiling_refused_rows` over 2h.
 
 ## Portal registry changes not applied
 
-The portal registry (schema version 19, ADR 1295) does not apply a replicated
+The portal registry (schema version 22, ADR 1295) does not apply a replicated
 slot enrolment record from a site that does not own the slot, nor a re-stamp
 from a site that is not the hub; it keeps its own values and logs the change in
 `portal_apply_refused` in the `portal_registry` database. When

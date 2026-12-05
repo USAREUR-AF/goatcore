@@ -1,4 +1,4 @@
--- Schema version 19: the check of an arriving record at Spock's apply (design
+-- Schema version 22: the check of an arriving record at Spock's apply (design
 -- island-mode-multi-writer.md §5.2; ADR 1295). Versions 10 and 12 guard a
 -- slot's enrolment record on this site's own writes; their triggers do not fire
 -- inside Spock's apply. This version checks what arrives:
