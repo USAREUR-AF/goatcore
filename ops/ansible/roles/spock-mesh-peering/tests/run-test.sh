@@ -16,6 +16,9 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 PROJECT="spock-mesh-test"
+# The role includes sibling roles (goat-zenoh-portal-store and the other admin
+# stores) for their defaults, so the roles directory is on the path.
+export ANSIBLE_ROLES_PATH="${ANSIBLE_ROLES_PATH:-$(cd ../.. && pwd)}"
 TEST_PASSWORD="spockmeshtest"
 
 dc() { docker compose -p "$PROJECT" "$@"; }
