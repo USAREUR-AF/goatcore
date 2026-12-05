@@ -8,9 +8,13 @@
 # (lib/flow.sh), with a reader on each receiving core that records each number's arrival
 # time (lib/samples.py), for the whole scenario. For each key in turn (leaves, carrier,
 # transport, signing), {A} rotates it and then {B}: the material is read before and after,
-# `goatbuilder federate rotate <partner> <key>` runs on the rotating side, and the checks of
+# `goatbuilder federate rotate <partner> <key>` runs on the rotating side (for the leaves,
+# followed by phase 10's admission and phases 11 to 13, as an operator does), and the checks of
 # §6 read what changed, what did not, what was retired, what a rerun of the ordinary command
-# does, and which numbers each reader missed during the key's step (samples-<key>).
+# does, and which numbers each reader missed during the key's step (samples-<key>). For the
+# leaves, "retired" is the exposure the design states: the old leaf, kept before the side
+# rotates, still authenticates at the far edge until its notAfter, and the seconds left are
+# recorded (old-retired-leaves, rot-leaves-exposure.txt).
 #
 # A key the goatbuilder under test refuses to rotate (GB-189, designed and not built,
 # GB-282, the CA rotation, decided in ADR 1242 and not built yet,
@@ -53,6 +57,9 @@ ROT_KEYS="${FE2E_ROT_KEYS:-leaves carrier transport signing}"
 # shellcheck disable=SC2016 # $DRIVE_EXTRA is written into drive_x's body, expanded when it runs
 eval "$(declare -f drive | sed '1s/^drive /drive_x /; s/\(goatbuilder -C \/opt\/goat --yes federate .*--to "\$to"\)$/\1 $DRIVE_EXTRA/')"
 export -f drive_x
+# Phase 10 of the leaves leg runs lib/engine.sh's review_and_admit in rec's child shell.
+export -f review_and_admit admit_by_role core_declare rec
+export ACL_ASSEMBLE REC
 # drive's environment for `goatbuilder federate rotate <partner> <key>` (ROT_KEY): the rotation
 # re-runs phases (8 for the leaves, 3 after a carrier or transport key), which read the same
 # values as the command does (FED_CA_CERT/KEY, FED_WORK, GOAT_CONTEXT, the signing key, the
@@ -141,8 +148,9 @@ rot_one() { # $1 key, $2 side
   rot_all_material "$s" "$sb"
   rot_all_material "$them" "$pb"
   out="$RECORD/rot-$k-$s-rotate.out"
+  if [ "$k" = leaves ]; then rot_keep_old_leaf "$s"; fi
   rc=0; ROT_KEY="$k" drive_rotate "$s" "$them" goatbuilder 0 0 > "$out" 2>&1 || rc=$?
-  why="$(grep -m1 -oE '(GB-189|GB-282|GB-298|GB-303|GB-309|GB-312|GB-317|GB-328)[^|]*' "$out" || true)"
+  why="$(grep -m1 -oE '(GB-189|GB-282|GB-298|GB-303|GB-309|GB-312|GB-317|GB-328|GB-495|GB-496)[^|]*' "$out" || true)"
   if [ "$rc" != 0 ] && [ -n "$why" ]; then
     # A refusal changes nothing: both sides' material is read again and compared with the
     # material before it, the edge's live carrier pair is shown, and no carrier key was set
@@ -156,6 +164,7 @@ rot_one() { # $1 key, $2 side
     # Refused, by this build's own word: the refused side's checks and the key's wait for a
     # build that rotates it; the other side runs its own rotate and records its own result.
     ROT_REFUSED="$ROT_REFUSED $k"
+    if [ "$k" = leaves ]; then rot_drop_old_leaf "$s"; fi
     local ord c kind
     ord="$([ "$s" = "$NATED" ] && echo first || echo second)"
     while IFS="$(printf '\t')" read -r c kind; do
@@ -203,6 +212,16 @@ sys.exit(1 if problems else 0)
 PY
   rot_all_material "$them" "$pa"
   rec "rot-partner-kept-$k-$s" -- diff "$pb" "$pa"
+  if [ "$k" = leaves ]; then
+    # The rotate stops at phase 10's operator step. The leaves leg goes on as an operator
+    # does: phase 10's admission on this side, the setup's review_and_admit, which places
+    # the new core leaf and restarts the router on it; then phases 11 to 13, where phase 12
+    # places the new edge and republisher leaves. The partner's edge trusts our CA, which a
+    # leaves rotation keeps, so the partner runs nothing. Both steps fall in this side's
+    # window. review_and_admit records its own steps through rec, so a failed one fails this.
+    rec "rot-admit-leaves-$s" -- bash -c "FAILS=0; review_and_admit '$s' '$them' '$N-rot'; [ \"\$FAILS\" = 0 ]"
+    rec "rot-from-11-leaves-$s" -- bash -c "drive '$s' '$them' '$AVENUE' 11 13"
+  fi
   if declare -F "rot_partner_step_$k" >/dev/null; then
     "rot_partner_step_$k" "$s" "$them" "$ord"
   else
@@ -249,20 +268,75 @@ PY
     rec "rot-acceptance-$k-$x" --expect-in "acceptance-counts:" --expect-in "skip=0" --expect-in "fail=0" \
       --expect-not-in "ACCEPTANCE FAILED" --expect-not-in "ACCEPTANCE INCOMPLETE" -- bash -c "accept_as '$x' '$(other "$x")' '$AVENUE'"
   done
-  # The ordinary command again, from phase 1 with nothing changed: the resume skips 3, 6
+  # The ordinary command again, phases 1 to 13 with nothing changed: the resume skips 3, 6
   # and 9 (and the stops at 5 and 10, unchanged since they passed), and nothing rotates.
+  # After the leaves leg, which ran phase 10 itself, phase 13 runs (its heading printed,
+  # and no skip). After another key the run either runs phase 13 or stops at phase 10's
+  # operator step.
+  # It stops at 13: phase 14 through drive has no acceptance surfaces, and the acceptance
+  # steps above cover 14.
   local ro="$RECORD/rot-rerun-after-$k-$s.out"
   rec "rot-rerun-after-$k-$s" -- bash -c \
-    "drive '$s' '$them' '$AVENUE' 1 14 > '$ro' 2>&1; rc=\$?; tail -40 '$ro'
+    "drive '$s' '$them' '$AVENUE' 1 13 > '$ro' 2>&1; rc=\$?; tail -40 '$ro'
      [ \$rc = 0 ] || exit \$rc
      for n in 3 6 9; do grep -q \"phase \$n unchanged since it passed\" '$ro' || { echo \"phase \$n was not skipped\"; exit 1; }; done
+     if grep -q 'Phase 13 ' '$ro' && ! grep -q 'phase 13 unchanged since it passed' '$ro'; then echo 'phase 13 ran'
+     elif [ '$k' != leaves ] && grep -q 'stopped: an operator step.*re-run with --from 11' '$ro'; then echo \"stopped at phase 10's operator step\"
+     else echo 'phase 13 did not run'; exit 1; fi
      ! grep -qF -- '--rotate' '$ro' || { echo 'the ordinary command rotated something'; exit 1; }"
+}
+
+# The far edge's address on side $1's link to $2: the partner's host in the agreement's link
+# subnet, as pair.sh's wrong-CA handshake reaches it.
+rot_far_edge() { # $1 side, $2 partner
+  python3 -c 'import json,sys,ipaddress as i; ag=json.load(open(sys.argv[1])); h=list(i.ip_network(ag["transport"]["link_subnet"])); ps=[p["sovereign_id"] for p in ag["parties"]]; print(h[ps.index(sys.argv[2])])' "$WORK/$1/agreement-$2.json" "$2"
+}
+
+# §6 old-retired-leaves needs the old leaf after the rotation, and goatbuilder removes the old
+# pairs once the new ones are installed: side $1's peering-outward pair is kept on its edge,
+# owner-only, before the side rotates.
+rot_keep_old_leaf() { # $1 side
+  local s="$1" w; w="/var/lib/goat-federation/$(other "$s")/pki"
+  docker exec "$HP-$s-edge" sh -c "umask 077; cp $w/peering-outward.pem /root/rot-old-leaf-$s.pem && cp $w/peering-outward-key.pem /root/rot-old-leaf-$s-key.pem" \
+    || rot_die "rotation.sh: could not keep $s's old peering leaf before its rotation"
+}
+
+# The kept old leaf is still valid at the far edge until its notAfter, so it leaves the edge
+# as soon as its session is read, on a refused rotation, and at the unit's exit by any path.
+rot_drop_old_leaf() { # $1 side
+  docker exec "$HP-$1-edge" rm -f "/root/rot-old-leaf-$1.pem" "/root/rot-old-leaf-$1-key.pem" >/dev/null 2>&1 || true
+}
+# The EXIT trap runs final (after rot_die and a signal too); it tears the lab down unless
+# --keep, so a kept environment would hold the old key without this.
+if declare -F final >/dev/null; then eval "$(declare -f final | sed '1s/^final /rot_final_before /')"; else rot_final_before() { :; }; fi
+final() {
+  local s; for s in ${NATED-} ${PARTNER-}; do rot_drop_old_leaf "$s"; done
+  rot_final_before
+}
+
+# The verdict on one side's session presenting its old leaf ($1 the s_client log, $2 the old
+# leaf's serial, $3 the installed leaf's serial, $4 the old leaf's notAfter and $5 now, both
+# in seconds since the epoch). The design states the old leaf still authenticates until its
+# notAfter (§3, "Retiring the old material"), so the far edge accepting it is the pass, and the
+# seconds left are the exposure recorded.
+rot_old_leaf_verdict() {
+  local log="$1" old="$2" new="$3" end="$4" now="$5"
+  local pat='alert (unknown ca|bad certificate|certificate unknown|certificate required|certificate revoked|certificate expired|decrypt error|handshake failure)'
+  [ -n "$old" ] && [ -n "$new" ] || { echo "no serial was read"; return 1; }
+  [ "$old" != "$new" ] || { echo "the installed leaf is still the old one ($old): nothing rotated"; return 1; }
+  [ -n "$end" ] && [ -n "$now" ] || { echo "the old leaf's notAfter was not read"; return 1; }
+  grep -q 'CONNECTED' "$log" || { echo "the session did not reach the far edge"; return 1; }
+  ! grep -qiE "$pat" "$log" || { echo "the far edge refused the old leaf: $(grep -iE "$pat" "$log" | head -1)"; return 1; }
+  [ "$end" -gt "$now" ] || { echo "the old leaf's notAfter has passed"; return 1; }
+  echo "old leaf $old still authenticates beside the installed $new; exposure $((end - now)) s, until notAfter"
 }
 
 # What a key's rotation retires, once both sides have rotated it (§6 old-retired-<key>).
 rot_retired() { # $1 key
   local k="$1" s them old
-  case " $ROT_REFUSED " in *" $k "*) return 0 ;; esac
+  case " $ROT_REFUSED " in
+    *" $k "*) if [ "$k" = leaves ]; then rot_drop_old_leaf "$NATED"; rot_drop_old_leaf "$PARTNER"; fi; return 0 ;;
+  esac
   case "$k" in
     transport)
       for s in "$NATED" "$PARTNER"; do them="$(other "$s")"
@@ -280,7 +354,27 @@ rot_retired() { # $1 key
          [ -n '$old' ] || { echo 'no old carrier key was read'; exit 1; }
          ! printf '%s\\n' \"\$p\" | grep -qxF '$old' || { echo 'the forwarder still holds the old carrier key'; exit 1; }; echo 'the old carrier key is in no peer list on the forwarder'" ;;
     leaves)
-      mark "key-rotation.old-retired-$k" BLOCKED "a session presenting the old leaf until its notAfter (the exposure §3 states) is not driven by the harness yet" ;;
+      # Each side presents its kept old leaf to the far edge, the handshake pair.sh's wrong-CA
+      # control uses (the client stays open a few seconds: under TLS 1.3 a refused client
+      # certificate draws its alert after the handshake). The exposure goes to its own file.
+      local far w log end now ser_old ser_new rc=0 v
+      : > "$RECORD/rot-leaves-exposure.txt"
+      for s in "$NATED" "$PARTNER"; do them="$(other "$s")"; w="/var/lib/goat-federation/$them/pki"
+        far="$(rot_far_edge "$s" "$them")"; log="$RECORD/rot-leaves-old-leaf-$s.log"
+        docker exec "$HP-$s-edge" bash -c "(sleep 4) | timeout 15 openssl s_client -connect $far:7448 -CAfile $w/partner-ca.pem -cert /root/rot-old-leaf-$s.pem -key /root/rot-old-leaf-$s-key.pem" > "$log.full" 2>&1 || true
+        # Only the lines the verdict reads are kept: the transcript holds the session's tickets.
+        grep -E 'CONNECTED|alert' "$log.full" > "$log" || true; rm -f "$log.full"
+        ser_old="$(docker exec "$HP-$s-edge" openssl x509 -in "/root/rot-old-leaf-$s.pem" -noout -serial 2>/dev/null || true)"
+        ser_new="$(docker exec "$HP-$s-edge" openssl x509 -in "$w/peering-outward.pem" -noout -serial 2>/dev/null || true)"
+        end="$(docker exec "$HP-$s-edge" openssl x509 -in "/root/rot-old-leaf-$s.pem" -noout -enddate 2>/dev/null | sed 's/^notAfter=//' || true)"
+        rot_drop_old_leaf "$s"
+        end="$(python3 -c 'import sys, calendar, time; print(calendar.timegm(time.strptime(" ".join(sys.argv[1].split()), "%b %d %H:%M:%S %Y GMT")))' "$end" 2>/dev/null || true)"
+        now="$(date -u +%s)"
+        v="$(rot_old_leaf_verdict "$log" "$ser_old" "$ser_new" "$end" "$now")" || rc=1
+        printf '%s %s\n' "$s" "$v" >> "$RECORD/rot-leaves-exposure.txt"
+      done
+      rec "rot-old-retired-$k" -- bash -c \
+        "cat '$RECORD/rot-leaves-exposure.txt'; for s in $NATED $PARTNER; do echo \"## \$s\"; grep -E 'CONNECTED|alert' '$RECORD/rot-leaves-old-leaf-'\$s'.log' | head -5; done; exit $rc" ;;
   esac
 }
 
@@ -345,15 +439,16 @@ for l in ("a2b", "b2a"):
 print(open(os.path.join(d, "rot-samples.json")).read().strip()); print("problems:", bad or "none")
 sys.exit(1 if bad else 0)
 PY
-  # Per key, at both readers: no number missing across the step, and for transport and
-  # carrier, whose step has a gap by design (§3), every number re-delivered after it.
+  # Per key, at both readers: no number missing across the step. Leaves, carrier and
+  # transport restart what carries the flow, so each rotating side may have at most one
+  # gap of at most 60 s inside its window, and nothing is lost outside it.
   for k in $ROT_KEYS; do
     case " $ROT_REFUSED " in *" $k "*) continue ;; esac
     local rots
     rots="$(awk -F'\t' '$2 == "side-start" { a[$3] = $1 } $2 == "side-end" && ($3 in a) { printf "--rotation %s %s ", a[$3], $1 }' "$RECORD/rot-$k.window")"
     rec "rot-samples-$k" -- bash -c \
       "lo=\$(cut -f1 '$RECORD/rot-$k.window' | sort -n | head -1); hi=\$(cut -f1 '$RECORD/rot-$k.window' | sort -n | tail -1)
-       python3 '$HERE/lib/samples.py' check --from \$lo --to \$hi $(case "$k" in transport|carrier) echo --gap ;; esac) $rots \
+       python3 '$HERE/lib/samples.py' check --from \$lo --to \$hi $(case "$k" in leaves|transport|carrier) echo --gap ;; esac) $rots \
          --sent '$RECORD/flow-a2b.sent' --arrived '$RECORD/flow-a2b.arrived' --sent '$RECORD/flow-b2a.sent' --arrived '$RECORD/flow-b2a.arrived'"
   done
   # Not decidable yet: how much may be lost across a rotation (the same question as B4's).

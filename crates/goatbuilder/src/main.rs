@@ -43,9 +43,11 @@ mod inspect;
 mod joinmany;
 mod joinnode;
 mod labels;
+mod lock;
 mod ladder;
 mod output;
 mod pins;
+mod play_rollback;
 mod preflight;
 mod progress;
 mod promote;
@@ -637,25 +639,11 @@ pub enum Cmd {
     },
     /// Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image
     /// the site's pins name, copied by digest with crane into one OCI layout, and
-    /// a manifest of every item, for a stand-up that downloads nothing. The
-    /// package mirror and the binaries are not in it yet.
-    Bundle {
-        /// The environment (goatnet).
-        env: String,
-        /// The site the bundle is for.
-        #[arg(long)]
-        site: String,
-        /// The architecture of the site's machines.
-        #[arg(long, default_value = "amd64")]
-        arch: String,
-        /// Where to write the bundle (default: the state directory,
-        /// site-bundle-<env>-<site>-<arch>).
-        #[arg(long)]
-        out: Option<PathBuf>,
-        /// Print what would be copied; write nothing.
-        #[arg(long)]
-        dry_run: bool,
-    },
+    /// a manifest of every item, for a stand-up that downloads nothing. With
+    /// --ubuntu, a partial mirror of that release's archive holding the site's
+    /// packages and their dependencies. Each file the roles download with a
+    /// declared digest, fetched into bin/<sha256> and checked.
+    Bundle(BundleArgs),
     /// Hand a goatlite over to the full preset (gate row G1): goatlite.yaml grown
     /// into ops/goatbuilder/goatbuilder.yaml with the same values, the generated
     /// headers taken off the files its render wrote, and goatlite.yaml removed.
@@ -815,6 +803,13 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: promote::Sub,
     },
+    /// One holder changes a goatnet at a time (ADR 1294). `lock take <env>
+    /// --purpose TEXT --for 4h`, `lock release <env>`, `lock status [<env>]`,
+    /// `lock break <env> --reason TEXT`, `lock check <env>`. The record is on the
+    /// overlay's `goatnet-locks` branch; join-node, standup, deploy and
+    /// ansible-preflight refuse a goatnet another holder has locked (GB-510), and
+    /// refuse when the lock cannot be read (GB-517).
+    Lock(LockArgs),
     /// Interpret an error: a code (`GB-007`, `X-SSH-001`, `E_OFF_MESH`), or any
     /// error text — this binary's own, or a tool's words it carried (ansible,
     /// ssh, op, aws, git, gh, cosign, docker, netbird). Prints what happened,
@@ -1440,6 +1435,41 @@ fn takes_fixture(cmd: &Cmd) -> bool {
     )
 }
 
+/// `goatbuilder lock`'s arguments, built by their own function so the verb
+/// adds nothing to the frame of the command tree's builder.
+#[derive(clap::Args, Debug)]
+pub struct LockArgs {
+    /// The lock verb and its arguments, passed to ops/scripts/goatnet-lock.py.
+    #[arg(value_name = "ARGS", trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
+    pub args: Vec<String>,
+}
+
+/// `goatbuilder bundle`'s arguments, built by their own function so the verb
+/// adds nothing to the frame of the command tree's builder.
+#[derive(clap::Args, Debug)]
+pub struct BundleArgs {
+    /// The environment (goatnet).
+    pub env: String,
+    /// The site the bundle is for.
+    #[arg(long)]
+    pub site: String,
+    /// The architecture of the site's machines.
+    #[arg(long, default_value = "amd64")]
+    pub arch: String,
+    /// Where to write the bundle (default: the state directory,
+    /// site-bundle-<env>-<site>-<arch>).
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    /// The Ubuntu release of the site's machines, as ops/goatbuilder/bundle-ubuntu.yaml
+    /// names it (for example 24.04): the bundle mirrors the site's packages
+    /// from that release's archive, resolved in its container with docker.
+    #[arg(long)]
+    pub ubuntu: Option<String>,
+    /// Print what would be copied; write nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
 /// `goatbuilder labels`' arguments, built by their own function so the verb
 /// adds nothing to the frame of the command tree's builder.
 #[derive(clap::Args, Debug)]
@@ -1523,8 +1553,9 @@ fn verb_name(cmd: &Cmd) -> &'static str {
         Cmd::Assay { .. } => "assay",
         Cmd::JoinNode { .. } => "join-node",
         Cmd::Grow { .. } => "grow",
-        Cmd::Bundle { .. } => "bundle",
+        Cmd::Bundle(_) => "bundle",
         Cmd::Explain { .. } => "explain",
+        Cmd::Lock(_) => "lock",
         _ => "this verb",
     }
 }
@@ -1933,6 +1964,7 @@ fn main() {
         Cmd::Make { .. } | Cmd::Argan | Cmd::Bound | Cmd::AcceptanceResult { .. } => unreachable!("the hidden verbs exit above"),
         Cmd::Completion { .. } | Cmd::Docs { .. } | Cmd::Complete { .. } => unreachable!("the machine surfaces exit above"),
         Cmd::SourcePlay { component, record } => std::process::exit(source::run(&repo, component, *record)),
+        Cmd::Lock(LockArgs { args }) => std::process::exit(lock::run(&repo, args)),
         Cmd::TypeSource { type_name, play, commit, pin } => std::process::exit(targets::source_check(&repo, type_name, play, commit.as_deref(), pin.as_deref())),
         Cmd::ReleaseFile { cmd } => std::process::exit(release_deploy::run(&repo, cmd)),
         Cmd::Validate { config: path } => {
@@ -2176,7 +2208,7 @@ fn main() {
                 joinnode::join_node(&repo, &o)
             }
         }
-        Cmd::Bundle { env, site, arch, out, dry_run } => bundle::bundle(&repo, &bundle::Options { env, site, arch, out: out.as_deref(), dry_run: *dry_run }),
+        Cmd::Bundle(BundleArgs { env, site, arch, out, ubuntu, dry_run }) => bundle::bundle(&repo, &bundle::Options { env, site, arch, out: out.as_deref(), ubuntu: ubuntu.as_deref(), dry_run: *dry_run }),
         Cmd::Grow { dry_run } => {
             if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 Err(goat_errors::coded("GB-008", "grow is a mutation: pass --yes without a terminal (C10)").into())
@@ -2201,12 +2233,15 @@ fn main() {
         }
         Cmd::Federate { verb: Some(federate::plan::Stage::Rotate(r)), .. } => {
             // A key this build does not rotate is refused before anything else.
-            if let Err(e) = federate::rotation::refused(&r.partner, &r.key) {
+            if let Err(e) = federate::rotation::refused(&r.partner, &r.key)
+                .and_then(|()| federate::rotation::refused_stage(&r.partner, &r.key, r.stage.as_deref()))
+            {
                 Err(e)
-            } else if !cli.yes && !r.dry_run && cli.mock.is_none() && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            } else if !cli.yes && !r.dry_run && cli.mock.is_none() && !(r.key == "ca" && r.stage.is_none()) && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                // `rotate <partner> ca` with no stage only reads: it is not a mutation.
                 Err(goat_errors::coded("GB-008", "federate rotate is a mutation: pass --yes without a terminal (C10)").into())
             } else {
-                federate::rotation::rotate(&repo, &r.options(cli.mock.as_deref(), matches!(cli.output, OutputFormat::Table)), &r.key, r.partner_holds_ipsec_ca.as_deref(), r.retire.as_deref())
+                federate::rotation::rotate(&repo, &r.options(cli.mock.as_deref(), matches!(cli.output, OutputFormat::Table)), &r.key, r.partner_holds_ipsec_ca.as_deref(), r.retire.as_deref(), r.new_seed.as_deref(), &r.ca_args())
             }
         }
         Cmd::Federate { verb: Some(stage), site, measure, .. } => {

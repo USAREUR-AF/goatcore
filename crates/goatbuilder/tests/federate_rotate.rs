@@ -35,14 +35,13 @@ fn rotating_the_leaves_starts_at_phase_8_and_asks_the_helper_to_rotate() {
     );
 }
 
-/// A key this build does not rotate is refused before anything runs, and the
-/// refusal says why.
+/// A key this build does not rotate, or `signing` without its new seed, is
+/// refused before anything runs, and the refusal says why.
 #[test]
 fn a_key_this_build_does_not_rotate_is_refused_before_anything_runs() {
     let w = world();
     for (key, code, why) in [
-        ("signing", "GB-189", "previous seed"),
-        ("ca", "GB-282", "is decided, not built: rotating our CA"),
+        ("signing", "GB-496", "nothing changed"),
         ("everything", "GB-189", "takes one of"),
     ] {
         let (out, _) = w.run(&["rotate", "hello-ally", key]);
@@ -55,6 +54,62 @@ fn a_key_this_build_does_not_rotate_is_refused_before_anything_runs() {
             "{key}: a run was journaled"
         );
     }
+}
+
+/// `rotate <partner> signing --new-seed <file> --dry-run` runs nothing and
+/// changes no file: the seed keeps its bytes, and no copy aside, temporary
+/// file or rotation record is left.
+#[test]
+fn a_dry_run_signing_rotation_changes_no_file() {
+    let w = world();
+    let dir = w.root.path();
+    let seed = dir.join("signing.key");
+    let old = std::fs::read(&seed).unwrap();
+    let new = dir.join("new.seed");
+    std::fs::write(&new, format!("{}\n", federate_world::seed_hex("xab"))).unwrap();
+    let files = || {
+        // The seed's own folder: the seed and anything named after it.
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("signing.key"))
+            .collect();
+        v.sort();
+        v
+    };
+    let before = files();
+    let (out, _) = w.run(&["rotate", "hello-ally", "signing", "--new-seed", new.to_str().unwrap(), "--dry-run"]);
+    let t = text(&out);
+    assert_eq!(std::fs::read(&seed).unwrap(), old, "the seed changed: {t}");
+    assert_eq!(files(), before, "{t}");
+    assert!(!w.work.join("rotation.json").exists(), "{t}");
+    assert!(w.log().is_empty(), "something ran: {}", w.log());
+}
+
+/// `rotate <partner> ca` runs in stages (ADR 1242). With no stage word it
+/// prints where the rotation stands and changes nothing; an unknown word is
+/// GB-282; a stage whose precondition fails is GB-318. Nothing runs, and no
+/// run is journaled.
+#[test]
+fn our_ca_rotation_prints_its_state_and_refuses_an_unknown_or_unready_stage() {
+    let w = world();
+    let (out, _) = w.run(&["rotate", "hello-ally", "ca"]);
+    let t = text(&out);
+    assert!(out.status.success(), "{t}");
+    assert!(t.contains("no rotation of our CA is under way"), "{t}");
+    for (args, code, why) in [
+        (vec!["rotate", "hello-ally", "ca", "annouce"], "GB-282", "names no stage of the CA rotation"),
+        (vec!["rotate", "hello-ally", "ca", "announce"], "GB-318", "--next-ca"),
+        (vec!["rotate", "hello-ally", "ca", "switch"], "GB-319", "CA rotation record"),
+        (vec!["rotate", "hello-ally", "leaves", "announce"], "GB-189", "takes no stage word"),
+    ] {
+        let (out, _) = w.run(&args);
+        let t = text(&out);
+        assert!(!out.status.success(), "{args:?}: {t}");
+        assert!(t.contains(code) && t.contains(why), "{args:?}: {t}");
+        assert!(w.log().is_empty(), "{args:?}: something ran: {}", w.log());
+    }
+    assert!(!w.work.join("state.json").exists(), "a run was journaled");
 }
 
 /// `rotate <partner> carrier` on a peering no forwarder relays is refused
