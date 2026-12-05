@@ -719,7 +719,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.join("ops/pins/fleet-pins.yaml"),
-            "components:\n  goat-zenoh:\n    image_workflow: .github/workflows/goat-zenoh.yml\n    var: GOAT_ZENOH_IMAGE\n  goat-relay:\n    image_workflow: .github/workflows/goat-relay.yml\n    ledger_component: relay\n",
+            "components:\n  goat-zenoh:\n    image_workflow: .github/workflows/goat-zenoh.yml\n    var: goat_zenoh_image\n  goat-relay:\n    image_workflow: .github/workflows/goat-relay.yml\n    ledger_component: relay\n",
         )
         .unwrap();
         grow(&dir, false).unwrap();
@@ -736,7 +736,7 @@ mod tests {
             grown.pointer("/components"),
             Some(&serde_json::json!({
                 "goat-relay": {"image_workflow": "goat-relay.yml", "declared_in": "ops/pins/fleet-pins.yaml", "ledger": "relay"},
-                "goat-zenoh": {"image_workflow": "goat-zenoh.yml", "declared_in": "ops/pins/fleet-pins.yaml", "var": "GOAT_ZENOH_IMAGE"}
+                "goat-zenoh": {"image_workflow": "goat-zenoh.yml", "declared_in": "ops/pins/fleet-pins.yaml", "var": "goat_zenoh_image"}
             }))
         );
     }
