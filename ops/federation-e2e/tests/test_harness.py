@@ -2262,7 +2262,8 @@ def driver_pull_meets_staged_copy_checks():
     # admit_by_role declares goatbuilder's staged copy when its list is the reviewed one.
     render = "# Each admitted peering, from the subject of its reviewed fragment (phase 10).\n" + declared
     gb = "# Each partner this core admits (the goat-zenoh role's zenoh_sovereign_peerings),\n# goatbuilder admission.\n" + declared
-    for name, staged, want in (("none", None, "render"), ("same list", gb, "staged"), ("other list", gb.replace("fed-xab", "fed-other"), None)):
+    for name, staged, want in (("none", None, "render"), ("same list", gb, "staged"), ("other list", gb.replace("fed-xab", "fed-other"), None),
+                              ("same list, another key", gb + "zenoh_other: unreviewed\n", None)):
         with tempfile.TemporaryDirectory() as d:
             drv = os.path.join(d, "drv"); os.makedirs(drv)
             subprocess.run(["git", "init", "-q", drv], check=True, env=genv)
@@ -2282,7 +2283,7 @@ def driver_pull_meets_staged_copy_checks():
                       f"admit_by_role ({name}): goatbuilder's staged copy is not what is declared: {out!r} {p.stderr.strip()[-200:]}")
             else:
                 check(p.returncode != 0 and f"/opt/goat/{rel}" in p.stderr and r in p.stderr,
-                      f"admit_by_role ({name}): a staged list that is not the reviewed one does not stop, naming both: rc {p.returncode} {p.stderr.strip()[-300:]}")
+                      f"admit_by_role ({name}): a staged document that is not the reviewed one does not stop, naming both: rc {p.returncode} {p.stderr.strip()[-300:]}")
     check("role_peerings_declared" in read_text(eng).split("admit_by_role() {", 1)[-1].split("\n}\n", 1)[0],
           "admit_by_role: does not declare through role_peerings_declared")
 
