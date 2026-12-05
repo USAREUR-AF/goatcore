@@ -169,3 +169,10 @@
       bundle PINNED at {{ spire_agent_trust_bundle_path }}. Workload API socket
       at {{ spire_socket_dir }}/agent.sock — a workload on THIS host can now get
       an SVID. No server, no CA, no registration entries here.
+
+# The role ends this host next (tasks/main.yml, `meta: end_host`), and Ansible runs
+# no handler a host notified before end_host: rollback-ledger's promote would never
+# run, and the node's spire row would stay `pending`. This is the end of the role's
+# work on an agent-only node, so its handlers run here.
+- name: spire agent-only | run the notified handlers before the role ends this host
+  ansible.builtin.meta: flush_handlers
