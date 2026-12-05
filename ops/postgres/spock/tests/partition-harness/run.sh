@@ -173,7 +173,11 @@ goat_table() { [[ "$1" == goat_* ]]; }
 # Insert-only tables stay across scenarios, as the ledgers do: a trigger fired
 # ALWAYS refuses their DELETE, in replica mode too. Their rows have random ids
 # and replicate, so they are equal at both sites (onboardstore.ReplicatedTables).
-insert_only_table() { goat_table "$1" || [[ "$1" == operator_key_requesters || "$1" == onboard_action_outcomes ]]; }
+# slot_leaves rows therefore outlive a scenario. A leaf's not_after is a year
+# out, so a later scenario's free pool skips the slots earlier scenarios
+# minted leaves for: a scenario asserts the slot it claimed, never a fixed idx
+# after another scenario has minted.
+insert_only_table() { goat_table "$1" || [[ "$1" == operator_key_requesters || "$1" == slot_leaves || "$1" == onboard_action_outcomes ]]; }
 while read -r t; do goat_table "$t" || NB_TABLES+=("$t"); done < <("${PY[@]}" tables netbird)
 nb_list="'$(IFS=,; echo "${NB_TABLES[*]}" | sed "s/,/','/g")'"
 for s in a b; do
@@ -325,6 +329,14 @@ for s in a b; do
     | docker exec -i "$PFX-$s" psql -U postgres -d kratos -v ON_ERROR_STOP=1 -q >/dev/null
   [[ "$(q "$s" kratos "SELECT goat_hub_name();")" == site_a ]] \
     || { echo "::error::$PFX-$s does not read goat_hub_site"; exit 1; }
+done
+# The offboard's Kratos revoke calls goat_revoke_identity as
+# goat_identity_revoker, which each site gives a login of its own, as
+# ory-narrow-repset does; admin_stores_apply_revokes connects with it.
+KRATOS_REVOKER_PW="$(openssl rand -hex 32)"
+for s in a b; do
+  printf "ALTER ROLE goat_identity_revoker LOGIN PASSWORD '%s';\n" "$KRATOS_REVOKER_PW" \
+    | docker exec -i "$PFX-$s" psql -X -U postgres -d kratos -v ON_ERROR_STOP=1 -q >/dev/null
 done
 echo "  goat_hub_site = site_a at both sites"
 # The portal registry reads the hub and this site's name only from the record
@@ -539,8 +551,9 @@ fi
 # one fail on its drift. After each scenario, both sites go back to the rows
 # they held at baseline, the tables a store keeps at each site included
 # (harness.py reset-tables). The revocation ledgers, the operator-key filer
-# table and the console's release outcomes are insert-only and keep every row;
-# no scenario reuses an id.
+# table, the portal's slot leaves (whose guard refuses a delete) and the
+# console's release outcomes are insert-only and keep every row; no scenario
+# reuses an id.
 snapshot_baseline() {
   local s db t
   for s in a b; do for db in "${DBS[@]}"; do
