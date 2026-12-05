@@ -21,10 +21,13 @@
 # re-issues our leaves; admission and phases 11 to 13 follow.
 #
 # The lab mints each new CA as the setup mints the first (lib/engine.sh gen_sovereign), with
-# the operator's profile certificate re-issued under it, and places it on the side's driver
-# host: the certificate beside the others in /etc/fed-e2e, and its key at the path FED_CA_KEY
-# names, which from the announce on is the next CA's key (announce checks the key it reaches
-# signs for the next CA, and the switch signs with it). `rotate <partner> ca distrust` is
+# the operator's profile certificate re-issued under it, under $WORK/<side>/keys with its own
+# name: the driver host mounts that folder read-only at /etc/fed-e2e, so it shows there with no
+# copy. The setup's ca.pem and ca-key.pem are never written. The drive names its own CA pair,
+# keys/ca-current.pem and keys/ca-current-key.pem (FE2E_CA_FILE, made by gen_sovereign from the
+# setup's CA), as FED_CA_CERT and FED_CA_KEY; from the announce on the key of that pair is the
+# next CA's (announce checks the key it reaches signs for the next CA, and the switch signs
+# with it), and the certificate moves with the site's CA as goatbuilder reads it. `rotate <partner> ca distrust` is
 # refused with GB-189 and is not driven (rotation.sh marks ca-distrust BLOCKED).
 
 ROT_CA_DIR=/etc/fed-e2e
@@ -156,14 +159,14 @@ rot_ca_mint() { # $1 side, $2 name
       -CAcreateserial -out "$d/profile-$n.pem" -days 30 -extfile "$d/profile.ext" 2>/dev/null; }; then
     rot_die "ca.sh: could not mint $s's CA $n"
   fi
-  chmod 0644 "$d/$n.pem" "$d/profile-$n.pem"; chmod 0600 "$d/$n-key.pem"
-  docker cp -q "$d/$n.pem" "$(drv_host "$s"):$ROT_CA_DIR/$n.pem" || rot_die "ca.sh: could not place $s's CA $n"
+  # 0644: the mount shows the key to the driver's root as this host's file mode allows.
+  chmod 0644 "$d/$n.pem" "$d/profile-$n.pem" "$d/$n-key.pem"
 }
 
-# From here on the key at FED_CA_KEY's path is CA $2's.
+# From here on the drive's CA key (FED_CA_KEY, keys/<FE2E_CA_FILE>-key.pem) is CA $2's.
 rot_ca_key_to() { # $1 side, $2 name
-  docker cp -q "$WORK/$1/keys/$2-key.pem" "$(drv_host "$1"):$ROT_CA_DIR/ca-key.pem" \
-    || rot_die "ca.sh: could not place $1's key of CA $2 where FED_CA_KEY names it"
+  cp "$WORK/$1/keys/$2-key.pem" "$WORK/$1/keys/$FE2E_CA_FILE-key.pem" \
+    || rot_die "ca.sh: could not make $1's key of CA $2 the drive's CA key"
 }
 
 # The site's core router trusts these CAs (the CA root the core role reads, committed as the
@@ -188,16 +191,17 @@ rot_ca_as_goatbuilder_reads() { # $1 side, $2 new CA name, $3 step, $4... other 
   p="/root/.goat/contexts/$(ctx_of "$s" "$(other "$s")")"
   cat "$d/$n.pem" > "$d/ca-roots-$n.pem"
   local o; for o in "$@"; do cat "$d/$o.pem" >> "$d/ca-roots-$n.pem"; done
-  if ! { docker cp -q "$d/$n.pem" "$h:$ROT_CA_DIR/ca.pem" \
-    && docker cp -q "$d/profile-$n.pem" "$h:$ROT_CA_DIR/profile.pem" \
-    && host_exec "$h" install -m 0644 "$ROT_CA_DIR/profile.pem" "$p/mtls.cert.pem" \
-    && docker cp -q "$d/ca-roots-$n.pem" "$h:$p/ca-roots.pem"; }; then
+  # The drive's CA certificate (keys/<FE2E_CA_FILE>.pem) is written here; the profile and the
+  # roots go into the context from the mount's own files.
+  if ! { cp "$d/$n.pem" "$d/$FE2E_CA_FILE.pem" && chmod 0644 "$d/ca-roots-$n.pem" \
+    && host_exec "$h" install -m 0644 "$ROT_CA_DIR/profile-$n.pem" "$p/mtls.cert.pem" \
+    && host_exec "$h" install -m 0644 "$ROT_CA_DIR/ca-roots-$n.pem" "$p/ca-roots.pem"; }; then
     rot_die "ca.sh: could not move the site's CA as goatbuilder reads it on $s to $n"
   fi
   echo "$n" > "$d/ca-now"
-  rec "$step" -- bash -c "docker exec '$h' sh -c 'openssl verify -CAfile $ROT_CA_DIR/ca.pem $p/mtls.cert.pem && openssl x509 -in $p/mtls.cert.pem -noout -issuer'
-    printf 'the CA the drive names: %s, want %s\n' \"\$(docker exec '$h' cat $ROT_CA_DIR/ca.pem | rot_ca_fps)\" '$(rot_ca_fp "$d/$n.pem")'
-    [ \"\$(docker exec '$h' cat $ROT_CA_DIR/ca.pem | rot_ca_fps)\" = '$(rot_ca_fp "$d/$n.pem")' ]"
+  rec "$step" -- bash -c "docker exec '$h' sh -c 'openssl verify -CAfile $ROT_CA_DIR/$FE2E_CA_FILE.pem $p/mtls.cert.pem && openssl x509 -in $p/mtls.cert.pem -noout -issuer'
+    printf 'the CA the drive names: %s, want %s\n' \"\$(docker exec '$h' cat $ROT_CA_DIR/$FE2E_CA_FILE.pem | rot_ca_fps)\" '$(rot_ca_fp "$d/$n.pem")'
+    [ \"\$(docker exec '$h' cat $ROT_CA_DIR/$FE2E_CA_FILE.pem | rot_ca_fps)\" = '$(rot_ca_fp "$d/$n.pem")' ]"
 }
 
 # One stage on side $1: `rotate <partner> <words>`, recorded as step $4; a stage that fails
@@ -284,8 +288,9 @@ rot_ca_ours_on() { # $1 side, $2 partner, $3 stage, [$4 confirm]
   rec "rot-ca-from-11-$t-$s" -- bash -c "cat '$o'; exit $rc"
 }
 
-# Both sides' peerings emit package v2, the version that carries a next CA.
-rot_setup_ca() { export "NH_PACKAGE_$A=v2" "NH_PACKAGE_$B=v2"; }
+# Both sides' peerings emit package v2, the version that carries a next CA, and the drive
+# names its own CA pair, ca-current, which the CA leg moves (lib/engine.sh gen_sovereign).
+rot_setup_ca() { export "NH_PACKAGE_$A=v2" "NH_PACKAGE_$B=v2" FE2E_CA_FILE=ca-current; }
 rot_setup_ca-gap() { rot_setup_ca; }
 
 rot_rotate_args_ca() { echo "ca announce --next-ca $ROT_CA_DIR/ca-next.pem"; }
