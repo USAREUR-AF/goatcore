@@ -189,7 +189,7 @@ open(log, "a").write(host + "\\t" + cmd + "\\n")
 f = os.path.join(rules, host)
 cur = open(f).read().splitlines() if os.path.exists(f) else []
 down_now = any(open(os.path.join(rules, h)).read().strip() for h in os.listdir(rules))
-if lost and down_now:
+if lost and down_now and "/dev/tcp/" in cmd:
     sys.exit(255)  # ssh's own code: the host is lost, its command never ran
 if hang and "iptables -D" in cmd:
     import time
