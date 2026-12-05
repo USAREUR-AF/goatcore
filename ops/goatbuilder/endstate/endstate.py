@@ -130,7 +130,16 @@ def parent_groups(root, group):
 def set_where_unread(root, group, key):
     """Whether `key` is set for the site's hosts somewhere site_vars does not read:
     a host's host_vars (they outrank the group), group_vars/all/, or a parent
-    group's group_vars (they outrank all.yml, not the site's own group)."""
+    group's group_vars (they outrank all.yml, not the site's own group). An
+    inventory file the model cannot read may name either, so it counts as set
+    there: join-node refuses that file itself, naming it (GB-513)."""
+    try:
+        return _set_where_unread(root, group, key)
+    except OSError:
+        return True
+
+
+def _set_where_unread(root, group, key):
     gv, hv = root / "ops/ansible/group_vars", root / "ops/ansible/host_vars"
     if any(_sets(hv / h, key) or _sets(hv / f"{h}.yml", key) for h in inventory_hosts(root, group)):
         return True
