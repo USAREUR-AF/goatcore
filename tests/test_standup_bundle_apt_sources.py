@@ -129,26 +129,69 @@ class OtherAptSources(unittest.TestCase):
         self.assertEqual(play["vars"]["standup_bundle_sources_lister"], "{{ playbook_dir }}/../scripts/bundle-packages.py")
 
 
-class DockerEngineOfflineReadsTheBundle(unittest.TestCase):
+OFFLINE = "lookup('env', 'GOAT_DEPLOY_OFFLINE')"
+
+
+def tasks_with_conditions(node, when, out):
+    """(task, every condition it runs under) for each task under node, blocks included."""
+    if isinstance(node, list):
+        for x in node:
+            tasks_with_conditions(x, when, out)
+    elif isinstance(node, dict):
+        w = node.get("when", [])
+        here = when + [str(c) for c in (w if isinstance(w, list) else [w])]
+        nested = [k for k in ("block", "rescue", "always") if k in node]
+        for k in nested:
+            tasks_with_conditions(node[k], here, out)
+        if not nested:
+            out.append((node, here))
+    return out
+
+
+class TheRolesOfOtherSourcesReachNothingOffline(unittest.TestCase):
     """Offline (GOAT_DEPLOY_OFFLINE=1, as goatbuilder --offline sets it) the bundle's
-    mirror of Docker's source, listed by the play, is where Docker's packages come
-    from. docker-engine does not list Docker's internet source or refresh against
-    it: with no route out that refresh fails, and the install would stop there."""
+    mirror of each other apt source, listed by the play with the key the checkout
+    pins, is where its packages come from. The roles that install from those sources
+    (ops/goatbuilder/apt-sources.yaml) reach no internet address: every task naming
+    one is gated off offline (the key download, the internet source line), and no
+    apt task refreshes its cache offline. The packages still install from the indexes
+    the play's apt-get update read."""
 
-    def tasks(self):
-        return {t["name"]: t for t in yaml.safe_load((ANSIBLE / "roles/docker-engine/tasks/main.yml").read_text())}
+    def roles(self):
+        decl = yaml.safe_load((ROOT / "ops/goatbuilder/apt-sources.yaml").read_text())["sources"]
+        return sorted({s["packages"].partition(":")[0] for s in decl.values()})
 
-    def test_offline_the_role_lists_no_internet_source_and_refreshes_nothing(self):
-        t = self.tasks()
-        for name in ("Add Docker apt source list", "Refresh apt cache after adding Docker source"):
-            when = t[name]["when"]
-            when = when if isinstance(when, list) else [when]
-            self.assertIn("lookup('env', 'GOAT_DEPLOY_OFFLINE') != '1'", when, name)
+    def each_task(self):
+        for role in self.roles():
+            for f in sorted((ANSIBLE / "roles" / role / "tasks").rglob("*.yml")):
+                for task, when in tasks_with_conditions(yaml.safe_load(f.read_text()), [], []):
+                    yield f"{role}/{f.name}: {task.get('name', '?')}", task, when
 
-    def test_the_install_reads_the_indexes_apt_already_has(self):
-        apt = self.tasks()["Install Docker CE + Compose plugin"]["ansible.builtin.apt"]
-        self.assertFalse(apt.get("update_cache", False), "an offline install would refresh against the internet")
+    def test_the_roles_are_docker_engine_and_breakglass_node(self):
+        self.assertEqual(self.roles(), ["breakglass-node", "docker-engine"])
 
+    def test_every_task_naming_an_internet_address_is_gated_off_offline(self):
+        seen = 0
+        for label, task, when in self.each_task():
+            body = json.dumps({k: v for k, v in task.items() if k not in ("name", "when")}, default=str)
+            if "http://" in body or "https://" in body:
+                seen += 1
+                self.assertTrue(any(OFFLINE in c and "!= '1'" in c for c in when), f"{label} reaches the internet offline: {when}")
+        self.assertGreaterEqual(seen, 4, "the key downloads and the source lines of both roles")
+
+    def test_no_apt_task_refreshes_offline(self):
+        for label, task, when in self.each_task():
+            apt = task.get("ansible.builtin.apt") or task.get("apt")
+            if not isinstance(apt, dict) or not apt.get("update_cache"):
+                continue
+            gated = any(OFFLINE in c and "!= '1'" in c for c in when)
+            self.assertTrue(gated or (isinstance(apt["update_cache"], str) and OFFLINE in apt["update_cache"]),
+                            f"{label} refreshes apt offline: update_cache {apt['update_cache']!r}")
+
+    def test_the_install_from_docker_s_source_runs_offline(self):
+        for label, task, when in self.each_task():
+            if label.endswith("Install Docker CE + Compose plugin") or label.endswith("breakglass-node | tailscale installed"):
+                self.assertFalse(any(OFFLINE in c for c in when), f"{label} is skipped offline: {when}")
 
 if __name__ == "__main__":
     unittest.main()
