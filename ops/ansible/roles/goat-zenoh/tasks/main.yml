@@ -252,15 +252,14 @@
 # So the render refuses rather than reverts. Regenerate, commit, deploy — in
 # that order, always. Advisory-only would be useless here: the whole failure is
 # that nobody notices.
+# Where the portal registry is: goat-zenoh-portal-store's defaults
+# (portal_db_database, portal_db_tables_schema), which the pre-flight below
+# reads. A static import, untagged: the defaults are the play's from the start,
+# so a run under --tags zenoh-admit has them without running anything here.
 - name: Pre-flight | lazy storage — where the portal registry is (goat-zenoh-portal-store's defaults)
-  tags: [zenoh-admit]
-  ansible.builtin.include_role:
+  ansible.builtin.import_role:
     name: goat-zenoh-portal-store
     tasks_from: location.yml
-    public: true
-  when:
-    - zenoh_identity_model == 'per-uuid-slot-pool'
-    - zenoh_lazy_slot_storage | default(false) | bool
 
 - name: Pre-flight | lazy storage — read the live slot set from the portal registry
   tags: [zenoh-admit]
