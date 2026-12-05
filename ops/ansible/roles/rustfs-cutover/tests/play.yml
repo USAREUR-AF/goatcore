@@ -1,0 +1,16 @@
+---
+# The rustfs-cutover role against the stand-in host. No real host, container or
+# store: `docker`, `df`, `du` and `stat` are the stubs in stubs/bin, and the
+# consumer roles are the stubs in stubs/roles.
+- name: rustfs-cutover against the stand-in host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  # The fixture site's values are play variables, as a site's group_vars are:
+  # below the variables the cutover passes to a consumer role. Given as extra
+  # variables they would override what the cutover passes.
+  vars_files:
+    - "{{ lookup('env', 'STUB_SITE_VARS') }}"
+  roles:
+    - role: rustfs-cutover

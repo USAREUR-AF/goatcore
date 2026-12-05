@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# object-store-probe: store-neutral monitoring of the S3 object store.
+#
+# WHY THIS EXISTS. The storage alerts read minio_* series that MinIO serves
+# about itself. RustFS 1.0.6 has no scrape route, so after a move every one of
+# those rules has no input, and a rule with no input reports no problem
+# (ADR 1222). This role measures the store from outside, over S3, with the
+# same client and the same checks for MinIO and RustFS, and writes goat_s3_*
+# series with a `store` label to node_exporter's textfile directory. The rules
+# in ops/compose/goat-obs/prometheus/rules/object-store.yml read only those.
+#
+# WHAT IT DOES. One systemd timer per store runs files/probe.py every minute,
+# in the same form as the evictor: a signed listing request over verified TLS,
+# and each bucket's quota, default retention and lifecycle rules. Once every
+# object_store_probe_usage_interval_seconds the same run also measures each
+# bucket's bytes, versions and delete markers by listing.
+#
+# WHAT IT DOES NOT DO. It writes nothing to the store and cannot read an
+# audit object: one read-only identity. Whether the store accepts an audit
+# write is answered by the audit writers' own counters (rules/
+# audit-subscriber.yml), which is why every writer is scraped. A write test
+# with its own bucket was considered and not adopted: its bucket has no part
+# in the audit bucket's quota, so it succeeds while the audit bucket refuses
+# writes (measured: docs/operations/object-store-monitoring.md).
+# Runbook: docs/operations/object-store-monitoring.md.
+
+# The stores this host probes. During a move (ADR 1222) both run on one host
+# and both are probed; minio-retire.yml ends the MinIO probe.
+object_store_probe_stores: >-
+  {{ (['minio'] if (minio_enabled | default(true) | bool) else [])
+     + (['rustfs'] if (rustfs_enabled | default(false) | bool) else []) }}
+
+# Stores whose timer and output file this run removes. The retire play sets
+# it to ['minio'] so the MinIO series end with the store, in one converge.
+object_store_probe_absent_stores: []
+
+# How often the timer runs. ObjectStoreProbeStale assumes it: a pass older
+# than 3 minutes is stale. Raise it only together with that rule.
+object_store_probe_interval: "1min"
+# How often a run also lists the buckets. The probe writes this number as
+# goat_s3_bucket_usage_interval_seconds and ObjectStoreUsageStale compares
+# with it, so it can change without a rule change. One hour is the design
+# review's choice, because a full version listing on arm64 hardware is not
+# measured yet. Measured on the amd64 lab VM: a bucket of 50,000 versions
+# takes about 6 s on MinIO and 7 to 11 s on RustFS 1.0.6, in about 105
+# requests (two listings of 52 or 53 pages).
+object_store_probe_usage_interval_seconds: 3600
+# One client command may take this long. A stopped store costs one timeout.
+object_store_probe_command_timeout: 20
+# One bucket listing may take this long. No fast pass runs while a listing
+# runs (one timer, one script), and ObjectStoreProbeStale fires 8 minutes
+# after the last pass, so keep the listings of all buckets together well
+# under 7 minutes. At the slowest lab rate (0.22 s per 1,000 versions on
+# RustFS) 300 s covers a bucket of about 1.3 million versions.
+object_store_probe_usage_timeout: 300
+
+# Identity. ONE READ-ONLY user, separate from the writer, the reader and the
+# evictor. It may list the monitored buckets and read their quota, retention
+# and lifecycle settings. It cannot read, write or delete any object. The
+# policy files are
+# ops/minio/policies/s3-probe-minio.json and s3-probe-rustfs.json: the two
+# stores name the lifecycle and quota read actions differently, so one file
+# cannot serve both. Declare the user in minio_extra_users / rustfs_extra_users.
+object_store_probe_access_key: goat-s3-probe
+# The operator-environment variables that hold the secret, one per store.
+object_store_probe_secret_envvars:
+  minio: "{{ site_id | upper | replace('-', '_') }}_S3_PROBE_SECRET_KEY"
+  rustfs: "{{ site_id | upper | replace('-', '_') }}_RUSTFS_S3_PROBE_SECRET_KEY"
+
+# Endpoint and trust per store: the same verified HTTPS endpoint and site CA
+# the evictor uses (roles/audit-fifo-evict).
+object_store_probe_endpoints:
+  minio: "{{ (minio_s3_endpoint | default('')) if (minio_tls_enabled | default(false) | bool) else 'http://127.0.0.1:9000' }}"
+  rustfs: "{{ rustfs_s3_endpoint | default('') }}"
+object_store_probe_tls_enabled:
+  minio: "{{ minio_tls_enabled | default(false) | bool }}"
+  rustfs: "{{ rustfs_tls_enabled | default(false) | bool }}"
+object_store_probe_ca_paths:
+  minio: "{{ minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt') }}"
+  rustfs: "{{ rustfs_client_ca_path | default(minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt')) }}"
+
+# What each store should hold, from the store role's own variables. The probe
+# writes these beside what it measures, so one rule file serves every site: a
+# rule compares measured with declared and never carries a site's numbers.
+#   expect_quota            the site sets a hard quota on the bucket
+#   expect_retention_mode   GOVERNANCE, COMPLIANCE or none
+#   expect_retention_days   0 with mode none
+#   expect_lifecycle        the bucket must have at least one enabled rule
+#   measure_usage           list the bucket in the usage pass
+object_store_probe_buckets:
+  minio:
+    - name: "{{ minio_audit_bucket | default('audit-integrity') }}"
+      expect_quota: "{{ (minio_audit_bucket_quota_gib | default(0, true) | int) > 0 }}"
+      expect_retention_mode: "{{ minio_audit_object_lock_mode | default('GOVERNANCE') }}"
+      expect_retention_days: "{{ minio_audit_retention_days | default(30) | int }}"
+      expect_lifecycle: true
+      measure_usage: true
+    - name: "{{ minio_telemetry_bucket | default('telemetry-otlp') }}"
+      expect_quota: "{{ (minio_telemetry_bucket_quota_gib | default(0, true) | int) > 0 }}"
+      expect_retention_mode: none
+      expect_retention_days: 0
+      expect_lifecycle: true
+      measure_usage: true
+  rustfs:
+    - name: "{{ rustfs_audit_bucket | default('audit-integrity') }}"
+      expect_quota: "{{ (rustfs_audit_bucket_quota_gib | default(0, true) | int) > 0 }}"
+      expect_retention_mode: "{{ rustfs_audit_object_lock_mode | default('GOVERNANCE') }}"
+      expect_retention_days: "{{ rustfs_audit_retention_days | default(30) | int }}"
+      expect_lifecycle: true
+      measure_usage: true
+    - name: "{{ rustfs_telemetry_bucket | default('telemetry-otlp') }}"
+      expect_quota: "{{ (rustfs_telemetry_bucket_quota_gib | default(0, true) | int) > 0 }}"
+      expect_retention_mode: none
+      expect_retention_days: 0
+      expect_lifecycle: true
+      measure_usage: true
+
+object_store_probe_dir: /opt/object-store-probe
+# The mc client, run with `--entrypoint mc`: the same Chainguard image and
+# digest the minio, rustfs and audit-fifo-evict roles pin. Change it with a
+# ledger row in deploy-history.yml.
+object_store_probe_mc_image: "cgr.dev/chainguard/minio-client:latest-dev@sha256:9dc099d7951b8e1b257042713a3b1bfbf231fb21dc60455c6c349a29d2b42ad9"
+# node_exporter textfile dir differs per goatnet; declare it with the host.
+object_store_probe_textfile_dir: /var/lib/node_exporter/textfile_collector
+# The docker network the client container joins. `host` reaches the store on
+# the address its certificate names, as the evictor does.
+object_store_probe_network: host

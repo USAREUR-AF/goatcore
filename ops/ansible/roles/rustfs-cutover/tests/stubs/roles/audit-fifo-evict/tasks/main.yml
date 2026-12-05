@@ -1,0 +1,10 @@
+---
+# Stand-in for roles/audit-fifo-evict.
+- name: stub evictor | deploy
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ stub_dir }}/role.py"
+      - audit-fifo-evict
+      - "{{ {'store': audit_fifo_evict_object_store | default('minio'), 'enabled': audit_fifo_evict_enabled | default(false) | bool, 'guard_moving': object_store_guard_moving | default(false) | bool} | to_json }}"
+  changed_when: true

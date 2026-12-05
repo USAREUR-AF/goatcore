@@ -20,6 +20,8 @@ import shutil
 import sys
 import tempfile
 
+import yaml
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 RELEASE = os.path.normpath(os.path.join(HERE, ".."))
 spec = importlib.util.spec_from_file_location("ladder_gate", os.path.join(RELEASE, "ladder_gate.py"))
@@ -159,6 +161,76 @@ res = lg.play_decisions(r, ["other-play.yml", "-e", "target=zagros_prod_hosts"])
 check("a play that deploys no fleet component is not gated", res == [], res)
 res = lg.play_decisions(r, ["app-deploy.yml", "-e", "target=zagros_prod_hosts", "--list-tasks"])
 check("a listing run is not gated", res == [], res)
+shutil.rmtree(r)
+
+# 9. An opt-in storage component is held by the same gate with no special case:
+#    rustfs (ADR 1222), deployed by rustfs-bootstrap.yml, on goatnets that opt in.
+#    The synthetic repository is the real pins row for rustfs with three goatnets.
+def make_rustfs_repo(dev, pre, prod, pre_opted=True):
+    root = tempfile.mkdtemp(prefix="ladder-gate-rustfs-")
+    os.makedirs(os.path.join(root, "ops/release"))
+    os.makedirs(os.path.join(root, "ops/pins"))
+    with open(os.path.join(RELEASE, "..", "pins", "fleet-pins.yaml")) as f:
+        real = yaml.safe_load(f)
+    row = real["components"]["rustfs"]
+    for g, v in (("zagros_dev_hosts", dev), ("zagros_hosts", pre), ("zagros_prod_hosts", prod)):
+        d = os.path.join(root, "ops/ansible/group_vars", g)
+        os.makedirs(d)
+        with open(os.path.join(d, "pins.yml"), "w") as f:
+            # An opt-in component is rendered only into the pins of a goatnet that lists it.
+            f.write('%s: "%s"\n' % (row["var"], v) if v else "other_image: \"x\"\n")
+    with open(os.path.join(root, "ops/pins/fleet-pins.yaml"), "w") as f:
+        yaml.safe_dump({"goatnets": {
+            "zagros_dev": {"members": ["zagros_dev_hosts"], "opt_in": ["rustfs"]},
+            "zagros": {"members": ["zagros_hosts"], "opt_in": ["rustfs"] if pre_opted else []},
+            "zagros_prod": {"members": ["zagros_prod_hosts"], "opt_in": ["rustfs"]}},
+            "components": {"rustfs": row}}, f)
+    with open(os.path.join(root, "ops/release/ladder.yaml"), "w") as f:
+        f.write("rungs:\n"
+                "  - {name: dev, goatnet: zagros_dev, status: live}\n"
+                "  - {name: preprod, goatnet: zagros, status: live}\n"
+                "  - {name: prod, goatnet: zagros_prod, status: live}\n"
+                "hops: []\n")
+    return root, row
+
+
+
+
+R106 = "rustfs/rustfs:1.0.6@sha256:" + "c" * 64
+R107 = "rustfs/rustfs:1.0.7@sha256:" + "d" * 64
+r, row = make_rustfs_repo(dev=R107, pre=R106, prod=R107)
+check("the real pins row for rustfs is opt-in, restore-required and names its play",
+      row.get("opt_in") is True and row.get("rollback") == "restore-required" and row.get("owns_state") is True
+      and row.get("var") == "rustfs_image" and row.get("ledger_component") == "rustfs"
+      and row.get("deploy_playbook") == "rustfs-bootstrap.yml" and (row.get("restore_from") or {}).get("pointer"), row)
+d = lg.decide(r, "rustfs", "zagros_prod", lg.digest_of(R107))
+check("rustfs: prod refused while preprod pins the earlier digest", d["decision"] == "refuse" and "GB-373" in d["message"], d)
+check("rustfs: the refusal names the command for the rung below",
+      "deploy-component.sh rustfs --goatnet zagros" in d["message"], d["message"])
+d = lg.decide(r, "rustfs", "zagros", lg.digest_of(R107))
+check("rustfs: preprod passes statically once dev pins the digest, and dev must be shown converged",
+      d["decision"] == "lower" and d["lower_goatnet"] == "zagros_dev", d)
+d = lg.decide(r, "rustfs", "zagros_dev", lg.digest_of(R107))
+check("rustfs: the lowest rung has nothing below it", d["decision"] == "pass", d)
+res = lg.play_decisions(r, ["-i", "inv.ini", "rustfs-bootstrap.yml", "-e", "target=zagros_prod_hosts"])
+check("rustfs: a direct rustfs-bootstrap.yml on prod is refused too (deploy_playbook maps the play)",
+      any(x["decision"] == "refuse" and x["component"] == "rustfs" for x in res), res)
+res = lg.play_decisions(r, ["rustfs-cutover.yml", "-e", "target=zagros_prod_hosts"])
+check("rustfs: rustfs-cutover.yml is not a pin, so the pin gate does not judge it (the play carries its own rung rule)",
+      res == [], res)
+shutil.rmtree(r)
+
+# A rung that has not opted in pins nothing and is passed over; the rung below it decides.
+r, _row = make_rustfs_repo(dev=R107, pre=None, prod=R107, pre_opted=False)
+d = lg.decide(r, "rustfs", "zagros_prod", lg.digest_of(R107))
+check("rustfs: a rung that has not opted in is passed over, dev decides",
+      d["decision"] == "lower" and d["lower_goatnet"] == "zagros_dev", d)
+shutil.rmtree(r)
+
+# No lower rung runs RustFS at all: prod cannot be the first place it runs.
+r, _row = make_rustfs_repo(dev=None, pre=None, prod=R107, pre_opted=False)
+d = lg.decide(r, "rustfs", "zagros_prod", lg.digest_of(R107))
+check("rustfs: refused on prod when no lower rung pins it", d["decision"] == "refuse" and "has not run anywhere first" in d["message"], d)
 shutil.rmtree(r)
 
 print("\n%d failure(s)" % len(FAILURES))

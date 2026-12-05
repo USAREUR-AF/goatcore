@@ -33,14 +33,25 @@ audit_fifo_evict_alias: evictor
 # no admin rights. Keep it equal to minio_audit_bucket_quota_gib for the same
 # host — the assertion in tasks/main.yml fails the run if they disagree, because
 # a service evicting against the wrong ceiling is worse than one not running.
-audit_fifo_evict_quota_gib: "{{ minio_audit_bucket_quota_gib | default(0) }}"
+audit_fifo_evict_quota_gib: "{{ (rustfs_audit_bucket_quota_gib | default(0)) if audit_fifo_evict_object_store == 'rustfs' else (minio_audit_bucket_quota_gib | default(0)) }}"
 
-# The quota the server enforces on the bucket this service evicts from. Unset,
-# it is minio_audit_bucket_quota_gib. A site whose evictor points at RustFS
-# (ADR 1222) sets it to rustfs_audit_bucket_quota_gib, together with
-# audit_fifo_evict_quota_gib, audit_fifo_evict_endpoint and the secret env var
-# of the evictor user on that store.
-# audit_fifo_evict_server_quota_gib: "{{ rustfs_audit_bucket_quota_gib }}"
+# -- Object store selection (ADR 1222) ----------------------------------------
+# Which object store this service measures and evicts from: minio (the default)
+# or rustfs. It is the one input that decides the quota above, the endpoint and
+# the storage CA below, so they always change together:
+# an evictor measuring one store against the other store's quota is worse than
+# one not running. A goatnet that has not started its move leaves it unset and
+# renders what it rendered before. rustfs-cutover.yml is the only play that
+# moves it (docs/operations/object-store-migration.md).
+#
+# The secret name (audit_fifo_evict_secret_envvar, below) is not derived from
+# it: goatbuilder doctor and deploy-secrets-needed.py read that default in one
+# shape only. A site whose evictor selects rustfs sets the name itself, to
+# <SITE>_RUSTFS_AUDIT_EVICTOR_S3_SECRET_KEY, and the role refuses an evictor
+# that selects rustfs with a name that lacks _RUSTFS_.
+audit_fifo_evict_object_store: "minio"
+audit_fifo_evict_store_tls_enabled: "{{ (rustfs_tls_enabled | default(false)) if audit_fifo_evict_object_store == 'rustfs' else (minio_tls_enabled | default(false)) }}"
+audit_fifo_evict_store_ca_src: "{{ (rustfs_tls_ca_src | default(minio_tls_ca_src | default(''))) if audit_fifo_evict_object_store == 'rustfs' else (minio_tls_ca_src | default('')) }}"
 
 # Water marks, as a percentage of the quota.
 #
@@ -84,8 +95,14 @@ audit_fifo_evict_secret_envvar: "{{ site_id | upper | replace('-', '_') }}_AUDIT
 # GHSA-9qmp) it is the same verified HTTPS endpoint every other storage client
 # uses, and the evictor trusts the site CA at audit_fifo_evict_ca_path; with
 # storage TLS off it stays on the loopback HTTP listener.
-audit_fifo_evict_endpoint: "{{ minio_s3_endpoint if (minio_tls_enabled | default(false) | bool) else 'http://127.0.0.1:9000' }}"
-audit_fifo_evict_ca_path: "{{ (minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt')) if (minio_tls_enabled | default(false) | bool) else '' }}"
+# Each of the next two renders from the store role's own variables alone, so
+# it can be read without this role's other defaults.
+audit_fifo_evict_endpoint: "{{ (rustfs_s3_endpoint | default('')) if (audit_fifo_evict_object_store | default('minio')) == 'rustfs' else (minio_s3_endpoint if (minio_tls_enabled | default(false) | bool) else 'http://127.0.0.1:9000') }}"
+audit_fifo_evict_ca_path: >-
+  {{ ((rustfs_client_ca_path | default(minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt')))
+      if (rustfs_tls_enabled | default(false) | bool) else '')
+     if (audit_fifo_evict_object_store | default('minio')) == 'rustfs'
+     else ((minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt')) if (minio_tls_enabled | default(false) | bool) else '') }}
 audit_fifo_evict_dir: /opt/audit-fifo-evict
 # The MinIO client the role runs with `--entrypoint mc`: the same Chainguard
 # image and digest the minio role pins as minio_mc_image (amd64 + arm64 index).

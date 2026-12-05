@@ -10,6 +10,7 @@ on:
     paths:
       - 'ops/ci/check-mc-trust.py'
       - 'ops/ansible/roles/audit-fifo-evict/**'
+      - 'ops/ansible/roles/object-store-probe/**'
       - 'ops/ansible/roles/pubsub-state-repo/**'
       - 'ops/ansible/pubsub-state-mirror-deploy.yml'
       - 'ops/ansible/roles/minio/defaults/main.yml'
@@ -21,6 +22,7 @@ on:
     paths:
       - 'ops/ci/check-mc-trust.py'
       - 'ops/ansible/roles/audit-fifo-evict/**'
+      - 'ops/ansible/roles/object-store-probe/**'
       - 'ops/ansible/roles/pubsub-state-repo/**'
       - 'ops/ansible/pubsub-state-mirror-deploy.yml'
       - 'ops/ansible/roles/minio/defaults/main.yml'

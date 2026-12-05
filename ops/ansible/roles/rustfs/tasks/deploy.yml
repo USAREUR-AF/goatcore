@@ -5,7 +5,8 @@
 # (audit-integrity bucket, Object Lock).
 #
 # These tasks follow ops/ansible/roles/minio/tasks/deploy.yml step for step:
-#   1. Pre-flight (root credentials set; data volume mounted).
+#   1. Pre-flight (root credentials set; data volume mounted), then native TLS
+#      staging where the site turns it on (tls.yml).
 #   2. Storage layout under the data volume, owned by the container UID.
 #   3. Render compose (server + one-shot mc-init container).
 #   4. Bring up the RustFS server and wait for /health.
@@ -26,10 +27,14 @@
   ansible.builtin.assert:
     that:
       - rustfs_root_user | length > 0
+      # RustFS 1.0.7 refuses to start with a root user name under 3 bytes.
+      - rustfs_root_user | length >= 3
     fail_msg: |
-      Env var {{ rustfs_root_user_envvar }} is not exported. Set it in
-      .envrc.local (1Password-backed) and re-run with `direnv allow`
-      active. The role will not start RustFS with an empty root identity.
+      Env var {{ rustfs_root_user_envvar }} is not exported, or its value is
+      shorter than 3 characters. Set it in .envrc.local (1Password-backed) and
+      re-run with `direnv allow` active. The role will not start RustFS with an
+      empty root identity, and RustFS 1.0.7 does not start with a root user
+      name under 3 bytes. The container was not started.
 
 - name: Pre-flight, rustfs_root_password is set + meets minimum length
   ansible.builtin.assert:
@@ -37,8 +42,10 @@
       - rustfs_root_password | length >= 8
     fail_msg: |
       Env var {{ rustfs_root_password_envvar }} is missing or shorter
-      than 8 chars. The MinIO role holds the same floor, and a short
-      root secret is not acceptable on an audit store. Set a strong value in .envrc.local.
+      than 8 chars. The MinIO role holds the same floor, a short root secret
+      is not acceptable on an audit store, and RustFS 1.0.7 does not start
+      with a root password under 8 bytes. Set a strong value in .envrc.local.
+      The container was not started.
 
 - name: Pre-flight, NVMe data root parent exists
   ansible.builtin.stat:
@@ -53,6 +60,23 @@
     fail_msg: |
       /opt/docker-data is missing on this host. The RustFS data path requires
       the LUKS-mounted NVMe per ADR 0826. Run mgmt-host-luks.yml first.
+
+# A plain HTTP store beside a TLS store would be the weaker copy of the audit
+# data, and the V2 audit writer and the portal audit reader refuse http.
+- name: Pre-flight, RustFS serves TLS where MinIO serves TLS
+  ansible.builtin.assert:
+    that:
+      - (rustfs_tls_enabled | bool) or not (minio_tls_enabled | default(false) | bool)
+    fail_msg: |
+      minio_tls_enabled is true and rustfs_tls_enabled is false. Set
+      rustfs_tls_enabled, rustfs_service_host, rustfs_tls_cert_src and
+      rustfs_tls_key_src in this site's group_vars. Do not turn MinIO's TLS
+      off to pass this check: that removes TLS from the live MinIO on its next
+      deploy and breaks every HTTPS client. Nothing was changed.
+
+- name: Prepare native RustFS TLS
+  ansible.builtin.include_tasks: tls.yml
+  when: rustfs_tls_enabled | bool
 
 # 2. Storage layout
 
@@ -95,6 +119,7 @@
     owner: root
     group: root
     mode: "0600"
+  diff: false
   no_log: true
   notify: rustfs compose changed
 
@@ -140,6 +165,7 @@
     owner: root
     group: root
     mode: "0600"
+  diff: false
   no_log: true
   when: rustfs_extra_users | length > 0
   notify: rustfs compose changed
@@ -159,22 +185,28 @@
 # ---------------------------------------------------------------------------
 # 4. Bring up
 # ---------------------------------------------------------------------------
-- name: Pull RustFS + mc images
-  ansible.builtin.command:
-    cmd: docker compose pull
+# Pull only an image the host does not hold by digest, as the minio role does:
+# a site with no route to the registry converges from the images it already has.
+- name: Pull RustFS + mc images the host does not already hold
+  ansible.builtin.script:
+    cmd: "{{ (role_path ~ '/../../files/pull-needed.py') | quote }} compose"
     chdir: "{{ rustfs_compose_dir }}"
-  changed_when: true
+    executable: python3
+  register: _rustfs_pull
+  changed_when: "'pulled: 0' not in _rustfs_pull.stdout"
 
 - name: Bring up RustFS server (mc-init runs only on demand below)
   ansible.builtin.command:
-    cmd: docker compose up -d rustfs
+    cmd: "docker compose up -d {{ '--force-recreate' if (rustfs_tls_enabled | bool and _rustfs_tls_material is changed) else '' }} rustfs"
     chdir: "{{ rustfs_compose_dir }}"
   register: _rustfs_up
   changed_when: "'Started' in _rustfs_up.stderr or 'Created' in _rustfs_up.stderr or 'Recreated' in _rustfs_up.stderr"
 
 - name: Wait for RustFS /health
   ansible.builtin.uri:
-    url: "http://127.0.0.1:{{ rustfs_api_port }}/health"
+    url: "{{ rustfs_s3_endpoint if rustfs_tls_enabled | bool else 'http://127.0.0.1:' ~ rustfs_api_port }}/health"
+    ca_path: "{{ rustfs_client_ca_path if rustfs_tls_enabled | bool else omit }}"
+    validate_certs: true
     status_code: 200
   register: _rustfs_ready
   retries: "{{ rustfs_health_retries }}"

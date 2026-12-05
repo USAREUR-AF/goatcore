@@ -32,6 +32,7 @@ THREE = ("MC_CONFIG_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR")
 # the three settings; never narrow it.
 COVERED = [
     "ops/ansible/roles/audit-fifo-evict",
+    "ops/ansible/roles/object-store-probe",
     "ops/ansible/roles/pubsub-state-repo",
     "ops/ansible/pubsub-state-mirror-deploy.yml",
 ]

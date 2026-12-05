@@ -1,0 +1,98 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# defaults for ops/ansible/roles/minio-retire
+#
+# Anchor: ADR 1222. Step 3 of three (docs/operations/object-store-migration.md).
+# The role stops and removes the MinIO containers and what points at them. It
+# NEVER deletes the MinIO data directory: it prints its path and size, and
+# deleting it is a separate decision a person makes and carries out.
+
+minio_retire_ledger_component: minio-retire
+minio_retire_procedure: "minio-retire/1"
+# The ledger ref names the MinIO image that is retired: the pin when the site's
+# pin table renders one, else the image the running container was started from
+# (tasks/main.yml reads it), else the ref an earlier run recorded.
+minio_retire_ref: "{{ minio_retire_procedure }}@{{ minio_image | default(minio_retire_running_image | default('unpinned', true)) }}"
+minio_retire_record_dir: "/var/lib/goat/{{ minio_retire_ledger_component }}"
+minio_retire_record_path: "{{ minio_retire_record_dir }}/retire.json"
+
+# What the cutover left on this host (roles/rustfs-cutover).
+minio_retire_cutover_record_path: "/var/lib/goat/rustfs-cutover/cutover.json"
+minio_retire_soak_path: "/var/lib/goat/rustfs-cutover/soak.jsonl"
+# Clean soak days in a row the retirement needs, the newest no more than a day old.
+minio_retire_soak_days: 7
+
+# MinIO as the minio role deployed it.
+minio_retire_compose_dir: "{{ minio_compose_dir | default('/opt/minio') }}"
+minio_retire_data_root: "{{ minio_data_root | default('/opt/docker-data/minio') }}"
+minio_retire_container: "minio"
+
+# Buckets whose objects are locked, with the days of the lock. While MinIO holds
+# an object newer than its lock period, that object is audit history no reader
+# can reach once MinIO stops (after a parallel run RustFS holds only what was
+# written since the second writer started). The play refuses then, unless the
+# operator names the site:
+#   -e minio_retire_ack_locked_data=<site id>
+minio_retire_locked_buckets:
+  - {bucket: "{{ minio_audit_bucket | default('audit-integrity') }}", days: "{{ minio_audit_retention_days | default(30) }}"}
+  - {bucket: "{{ minio_runtime_detection_bucket | default('runtime-detection-archive') }}", days: "{{ minio_runtime_detection_retention_days | default(90) }}"}
+minio_retire_ack_locked_data: ""
+
+# The consumers that must all point at RustFS.
+minio_retire_rustfs_endpoint: "{{ rustfs_s3_endpoint | default('') }}"
+minio_retire_writer_container: "audit-subscriber"
+minio_retire_portal_container: "{{ portal_container_name | default('goat-zenoh-portal') }}"
+minio_retire_evictor_dir: "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}"
+# Other containers that read the store directly, as rustfs_cutover_extra_readers.
+minio_retire_extra_readers: "{{ rustfs_cutover_extra_readers | default([]) }}"
+# Strings that name the MinIO endpoint in a container's environment. No running
+# container other than MinIO's own may carry one.
+minio_retire_endpoint_needles:
+  - "{{ (minio_s3_endpoint | default('https://minio.invalid:9000')) | regex_replace('^https?://', '') }}"
+  - "{{ mesh_ip_a | default('127.0.0.1') }}:{{ minio_api_port | default(9000) }}"
+  - "minio:{{ minio_api_port | default(9000) }}"
+
+# RustFS health, as a client on this host reaches it.
+minio_retire_health_url: "{{ rustfs_s3_endpoint | default('') }}/health"
+minio_retire_ca_path: "{{ rustfs_client_ca_path | default(minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt')) }}"
+
+# What points at MinIO and is removed with it.
+minio_retire_rules_file: "/opt/obs-host/rules/minio.yml"
+minio_retire_console_route: "{{ minio_console_traefik_dynamic_dir | default('/etc/traefik/dynamic') }}/{{ minio_console_traefik_dynamic_filename | default('minio-console-' ~ site_id ~ '.yml') }}"
+minio_retire_hydra_admin: "http://127.0.0.1:{{ operator_idp_hydra_admin_host_port | default(4447) }}"
+minio_retire_hydra_client_id: "{{ minio_oidc_client_id | default('minio') }}"
+# Files on the host that hold a MinIO credential.
+minio_retire_secret_files:
+  - "{{ minio_retire_compose_dir }}/.env"
+  - "{{ minio_retire_compose_dir }}/mc-extra-users.env"
+  - "{{ audit_subscriber_lifecycle_mc_env_path | default('/root/.audit-lifecycle-mc.env') }}"
+# The inventory group of the obs host. When set, the play refuses while that
+# host still declares a MinIO scrape job in obs_scrape_targets.
+minio_retire_obs_group: "{{ rustfs_cutover_obs_group | default('') }}"
+# The Prometheus of this site, as stage 2 of the cutover asked it. When set,
+# the play refuses while it still scrapes a MinIO job. A site that runs
+# monitoring on the same host has no obs group, so this is its check.
+minio_retire_prometheus_url: "{{ rustfs_cutover_prometheus_url | default('') }}"
+
+# Release ladder (ADR 1120): as rustfs_cutover_skip_rung_reason and _ack.
+minio_retire_skip_rung_reason: ""
+minio_retire_skip_rung_ack: ""
+minio_retire_goatnet: "{{ consistency_goatnet | default('') }}"
+minio_retire_repo_root: "{{ role_path }}/../../../.."
+
+# -- Recovery (docs/design/staged-delivery-pattern.md) --------------------------
+# The retirement is the last step of the object store migration and keeps the
+# same four rules as the cutover.
+#
+# The drill comes first: as rustfs_cutover_drill and rustfs_cutover_drill_record.
+minio_retire_drill: "{{ rustfs_cutover_drill | default(false) }}"
+minio_retire_drill_record: "{{ rustfs_cutover_drill_record | default(minio_retire_repo_root ~ '/ops/drills/object-store-migration/record.json') }}"
+# The journal of the migration on this host, shared with the cutover: one line
+# per start, end and stop. `rustfs-cutover.yml --tags status` prints it.
+minio_retire_journal_path: "{{ minio_retire_cutover_record_path | dirname }}/journal.tsv"
+# The command the cutover play runs with. A stop prints the way back as this
+# command plus a tag.
+minio_retire_cutover_command: >-
+  {{ rustfs_cutover_command | default('OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh'
+     ~ ' -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini rustfs-cutover.yml -e target=' ~ (target | default('<site>_hosts'))) }}

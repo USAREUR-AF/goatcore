@@ -1,0 +1,83 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# ops/ansible/roles/minio-retire
+#
+# Retire MinIO at one site (ADR 1222). Everything up to "stop MinIO" reads only
+# and refuses with the reason. The data directory is never deleted.
+#
+# Recovery (docs/design/staged-delivery-pattern.md). The run writes one line to
+# the migration's journal when it starts, one when it ends, and on any failed
+# task one `stopped` line and the way back from the state the site is in
+# (stop.yml). After MinIO's containers are removed there is none: the return to
+# MinIO (rustfs-cutover.yml --tags return) refuses once this play has run.
+
+# The ledger ref names the image that is retired. `.Config.Image` is the image
+# string the container was started from; the role deploys MinIO by digest. A
+# string with no digest is followed by the image id.
+- name: minio-retire | the image of the running MinIO, for the ledger ref
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.Config.Image}} {{.Image}}', "{{ minio_retire_container }}"]
+  register: _retire_image
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: minio-retire | the ref an earlier run recorded
+  ansible.builtin.slurp:
+    src: "{{ minio_retire_record_path }}"
+  register: _retire_earlier
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: minio-retire | the image this retirement names
+  vars:
+    _f: "{{ (_retire_image.stdout | default('')).split() if (_retire_image.rc | default(1)) == 0 else [] }}"
+    _earlier: "{{ ((_retire_earlier.content | b64decode | from_json).ledger_ref | default('')) if _retire_earlier.content is defined else '' }}"
+  ansible.builtin.set_fact:
+    minio_retire_running_image: >-
+      {{ ((_f[0] if '@sha256:' in _f[0] else (_f[0] ~ '@' ~ (_f[1] | default('')))) if _f | length > 0
+          else (_earlier.split('@', 1)[1] if '@' in _earlier else '')) }}
+
+- name: minio-retire | the ledger row for a retirement that has begun
+  ansible.builtin.include_role:
+    name: rollback-ledger
+  vars:
+    rollback_component: "{{ minio_retire_ledger_component }}"
+    rollback_artifact_type: forward-only
+    rollback_reversible: false
+    rollback_ref: "{{ minio_retire_ref }}"
+    rollback_promote_mode: explicit
+    rollback_restore_pointer: "MinIO is retired at this site. Its data directory was left in place; RustFS is the object store (docs/operations/object-store-migration.md)"
+  when: rustfs_enabled | default(false) | bool
+
+- name: minio-retire | check that the site is ready
+  block:
+    - name: minio-retire | the gates
+      ansible.builtin.import_tasks: gates.yml
+  rescue:
+    - name: minio-retire | a gate refused
+      ansible.builtin.import_tasks: stop.yml
+      vars:
+        retire_stop_stage: retire-gates
+
+- name: minio-retire | stop MinIO and remove what points at it
+  block:
+    - name: minio-retire | retire begins
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: retire
+        journal_result: start
+    - name: minio-retire | retire
+      ansible.builtin.import_tasks: retire.yml
+    - name: minio-retire | retire ends
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: retire
+        journal_result: ok
+  rescue:
+    - name: minio-retire | retire stopped
+      ansible.builtin.import_tasks: stop.yml
+      vars:
+        retire_stop_stage: retire

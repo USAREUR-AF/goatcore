@@ -1,0 +1,89 @@
+---
+# The portal audit reader uses the store it was given. Reads only.
+#   reader_expect_endpoint   the endpoint its environment must name
+# Three facts: the running container's environment names the endpoint (the
+# rendered file alone proves nothing: with storage TLS the earlier template
+# rendered MinIO whatever the site set); the portal answers its health path;
+# and over three tail intervals its log shows no failed audit read. The reader
+# logs a read that worked only at debug level, so this is the absence of a
+# failure, not a count of reads.
+# `docker inspect`, not `docker exec ... printenv`: the writer and portal images
+# hold no shell and no printenv (lab run, 2026-12-05). The format prints the
+# value of the one named variable and nothing else, and only for a running
+# container, as printenv did.
+- name: reader check | the endpoint in the running portal's environment
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - --format
+      - !unsafe '{{if .State.Running}}{{range .Config.Env}}{{if eq (index (split . "=") 0) "PORTAL_AUDIT_S3_ENDPOINT"}}{{join (slice (split . "=") 1) "="}}{{end}}{{end}}{{end}}'
+      - "{{ rustfs_cutover_portal_container }}"
+  register: _reader_env
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: reader check | when the portal started
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.State.Status}} {{.State.StartedAt}}', "{{ rustfs_cutover_portal_container }}"]
+  register: _reader_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: reader check | watch three tail intervals
+  ansible.builtin.wait_for:
+    timeout: "{{ rustfs_cutover_portal_watch_seconds | int }}"
+  check_mode: false
+
+- name: reader check | the portal answers its health path
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ rustfs_cutover_portal_container }}"
+      - /usr/local/bin/goat-zenoh-portal
+      - healthcheck
+      - "--url=http://127.0.0.1:{{ portal_listen_port | default(8090) }}/api/health"
+  register: _reader_health
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: reader check | the portal's log since it started
+  ansible.builtin.command:
+    argv: [docker, logs, --since, "{{ (_reader_state.stdout | default('')).split() | last | default('1m') }}", "{{ rustfs_cutover_portal_container }}"]
+  register: _reader_logs
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: reader check | the result
+  vars:
+    _log: "{{ (_reader_logs.stdout | default('')) ~ '\n' ~ (_reader_logs.stderr | default('')) }}"
+  ansible.builtin.set_fact:
+    cutover_reader_check:
+      endpoint: "{{ _reader_env.stdout | default('') | trim }}"
+      status: "{{ (_reader_state.stdout | default('absent')).split() | first }}"
+      started_at: "{{ (_reader_state.stdout | default('')).split() | last | default('') }}"
+      health_rc: "{{ _reader_health.rc | default(-1) }}"
+      failed_reads: "{{ _log | regex_findall('audit tail failed') | length }}"
+      rejected_config: "{{ _log | regex_findall('audit storage configuration rejected') | length }}"
+      watched_seconds: "{{ rustfs_cutover_portal_watch_seconds | int }}"
+
+- name: reader check | the portal reads the expected store and no audit read failed
+  ansible.builtin.assert:
+    that:
+      - (cutover_reader_check.endpoint | regex_replace('/+$', '')) == (reader_expect_endpoint | regex_replace('/+$', ''))
+      - cutover_reader_check.status == 'running'
+      - cutover_reader_check.health_rc | int == 0
+      - cutover_reader_check.failed_reads | int == 0
+      - cutover_reader_check.rejected_config | int == 0
+    fail_msg: >-
+      The portal audit reader is not reading {{ reader_expect_endpoint }}:
+      {{ cutover_reader_check | to_json }}. Do not record the portal as moved. Both
+      writers are running and MinIO is complete, so `--tags rollback` returns the
+      readers with no loss.
+    quiet: true

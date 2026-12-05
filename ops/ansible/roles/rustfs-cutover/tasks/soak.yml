@@ -1,0 +1,127 @@
+---
+# One soak check, only with --tags soak. Run it once a day after stage 5. It
+# appends one row to soak.jsonl and fails when the day is not clean, so a
+# scheduled run that fails is the alert. minio-retire.yml reads the rows: it
+# needs the soak days in a row, clean, the newest no more than a day old.
+#
+# A day is clean when: RustFS is healthy over TLS; the writer is running, has
+# not restarted, and has failed no write and dropped no event since the row
+# before; an object newer than two batch intervals is on RustFS; the disk is
+# above the low-disk line; RustFS memory is under the set fraction of its limit.
+
+- name: soak | the first writer has stopped on this host
+  ansible.builtin.assert:
+    that:
+      - cutover_first_writer_stopped | bool
+    fail_msg: "The soak starts when stage 5 is complete. The record shows it is not. Nothing was changed."
+    quiet: true
+
+- name: soak | gather and judge
+  ansible.builtin.import_tasks: measure.yml
+
+- name: soak | probe the working writer
+  ansible.builtin.include_tasks:
+    file: writer-probe.yml
+    apply: {tags: [never, soak]}
+  vars:
+    probe_metrics_url: "{{ rustfs_cutover_first_writer_metrics_url if cutover_consolidated | bool else rustfs_cutover_second_writer_metrics_url }}"
+    probe_container: "{{ rustfs_cutover_first_writer_container if cutover_consolidated | bool else rustfs_cutover_second_writer_container }}"
+
+- name: soak | RustFS memory against its limit
+  ansible.builtin.command:
+    argv: [docker, stats, --no-stream, --format, !unsafe '{{.MemPerc}}', "{{ rustfs_cutover_rustfs_container }}"]
+  register: _soak_mem
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: soak | the rows so far
+  ansible.builtin.slurp:
+    src: "{{ rustfs_cutover_soak_path }}"
+  register: _soak_raw
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: soak | today, and the row before
+  ansible.builtin.command:
+    argv: [date, -u, +%Y-%m-%d]
+  register: _soak_day
+  changed_when: false
+  check_mode: false
+
+- name: soak | judge today
+  vars:
+    _rows: "{{ ((_soak_raw.content | b64decode) if _soak_raw.content is defined else '').splitlines() | select('match', '^[ ]*[{]') | map('from_json') | list }}"
+    _prev: "{{ (_rows | selectattr('writer.container', 'defined') | selectattr('writer.container', 'equalto', cutover_probe_container_name) | list | last) | default({}) }}"
+    cutover_probe_container_name: "{{ rustfs_cutover_first_writer_container if cutover_consolidated | bool else rustfs_cutover_second_writer_container }}"
+    _mem: "{{ (_soak_mem.stdout | default('') | regex_replace('[^0-9.]', '')) | default('', true) }}"
+    _problems: >-
+      {%- set out = [] -%}
+      {%- if _cutover_health.status | default(0) != 200 -%}{%- set _ = out.append('RustFS health answered ' ~ (_cutover_health.status | default('nothing'))) -%}{%- endif -%}
+      {%- if cutover_probe.status != 'running' -%}{%- set _ = out.append('the writer is ' ~ cutover_probe.status) -%}{%- endif -%}
+      {%- if not cutover_probe.fresh | bool -%}{%- set _ = out.append('no RustFS object newer than ' ~ rustfs_cutover_fresh_object_seconds ~ ' s') -%}{%- endif -%}
+      {%- if cutover_probe.counters.write_errors is none or cutover_probe.counters.drops is none -%}{%- set _ = out.append('the writer counters could not be read') -%}
+      {%- elif _prev | length > 0 and _prev.writer.started_at == cutover_probe.started_at -%}
+      {%- if cutover_probe.counters.write_errors | int > _prev.writer.counters.write_errors | int -%}{%- set _ = out.append('write errors rose from ' ~ _prev.writer.counters.write_errors ~ ' to ' ~ cutover_probe.counters.write_errors) -%}{%- endif -%}
+      {%- if cutover_probe.counters.drops | int > _prev.writer.counters.drops | int -%}{%- set _ = out.append('drops rose from ' ~ _prev.writer.counters.drops ~ ' to ' ~ cutover_probe.counters.drops) -%}{%- endif -%}
+      {%- else -%}
+      {%- if _prev | length > 0 -%}{%- set _ = out.append('the writer restarted since the row before (' ~ _prev.writer.started_at ~ ' to ' ~ cutover_probe.started_at ~ '); its counters started again') -%}{%- endif -%}
+      {%- if cutover_probe.counters.write_errors | int > 0 -%}{%- set _ = out.append(cutover_probe.counters.write_errors ~ ' write error(s) since the writer started') -%}{%- endif -%}
+      {%- if cutover_probe.counters.drops | int > 0 -%}{%- set _ = out.append(cutover_probe.counters.drops ~ ' drop(s) since the writer started') -%}{%- endif -%}
+      {%- endif -%}
+      {%- if cutover_budget.fs_avail_bytes | int < cutover_budget.line_bytes | int -%}{%- set _ = out.append('the disk has ' ~ cutover_budget.fs_avail_bytes ~ ' B available, under the line of ' ~ cutover_budget.line_bytes ~ ' B') -%}{%- endif -%}
+      {%- if _mem | length == 0 -%}{%- set _ = out.append('RustFS memory could not be read') -%}
+      {%- elif _mem | float > (rustfs_cutover_soak_memory_fraction | float) * 100 -%}{%- set _ = out.append('RustFS memory is at ' ~ _mem ~ '% of its limit') -%}{%- endif -%}
+      {{ out | to_json }}
+  ansible.builtin.set_fact:
+    cutover_soak_rows: "{{ _rows }}"
+    cutover_soak_row:
+      day: "{{ _soak_day.stdout | trim }}"
+      ts: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+      site_id: "{{ site_id }}"
+      clean: "{{ (_problems | from_json) | length == 0 }}"
+      problems: "{{ _problems | from_json }}"
+      writer:
+        container: "{{ cutover_probe_container_name }}"
+        started_at: "{{ cutover_probe.started_at }}"
+        restarts: "{{ cutover_probe.restarts }}"
+        counters: "{{ cutover_probe.counters }}"
+      newest_object: "{{ cutover_probe.newest }}"
+      fs_avail_bytes: "{{ cutover_budget.fs_avail_bytes }}"
+      line_bytes: "{{ cutover_budget.line_bytes }}"
+      rustfs_memory_percent: "{{ _mem }}"
+      rustfs_used_bytes: "{{ cutover_host_facts.stores.rustfs.used_bytes }}"
+      minio_used_bytes: "{{ cutover_host_facts.stores.minio.used_bytes }}"
+
+- name: soak | make the record directory
+  ansible.builtin.file:
+    path: "{{ rustfs_cutover_record_dir }}"
+    state: directory
+    mode: "0750"
+
+- name: soak | append today's row
+  ansible.builtin.lineinfile:
+    path: "{{ rustfs_cutover_soak_path }}"
+    line: "{{ cutover_soak_row | to_json(sort_keys=True) }}"
+    insertafter: EOF
+    create: true
+    mode: "0640"
+
+- name: soak | the soak so far
+  vars:
+    _verdict: >-
+      {{ (cutover_soak_rows + [cutover_soak_row]) | object_store_soak_verdict(
+           cutover_soak_row.ts, rustfs_cutover_soak_days, cutover_stages['stop-first-writer'].completed_at | default('')) }}
+  ansible.builtin.debug:
+    msg: "Soak for {{ site_id }}: {{ _verdict.clean_days }} clean day(s) in a row of {{ rustfs_cutover_soak_days }}. {{ _verdict.problems | join('. ') }}"
+
+- name: soak | today is clean
+  ansible.builtin.assert:
+    that:
+      - cutover_soak_row.clean | bool
+    fail_msg: >-
+      Today is not a clean soak day for {{ site_id }}: {{ cutover_soak_row.problems | join('. ') }}.
+      The row is written and the count of clean days starts again. MinIO is still
+      running; decide by where the data is (docs/operations/object-store-migration.md, "After stage 5").
+    quiet: true

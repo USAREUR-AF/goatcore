@@ -1,0 +1,153 @@
+---
+# Stage 4. Order, as the plan states it: the evictor points at RustFS in
+# measure-only mode (and only when no pass on MinIO is pending); each reader
+# moves and is checked through its own interface before the next; eviction is
+# enabled on RustFS last. Both writers keep running throughout.
+
+- name: readers | rung
+  ansible.builtin.import_tasks: rung-gate.yml
+
+- name: readers | nothing to do once the first writer has stopped
+  ansible.builtin.debug:
+    msg: "The record shows the first writer stopped; the readers moved before it and stage 4 is skipped."
+  when: cutover_first_writer_stopped | bool
+
+- name: readers | move them
+  when: not (cutover_first_writer_stopped | bool)
+  block:
+    - name: readers | stage 3 is complete
+      ansible.builtin.assert:
+        that:
+          - cutover_stages.overlap.completed_at is defined
+        fail_msg: >-
+          The record shows no completed overlap stage on this host. A reader moved
+          before the overlap check reads a store that is not shown to hold every
+          event. Run `--tags overlap` first. Nothing was changed.
+        quiet: true
+
+    - name: readers | preflight
+      ansible.builtin.include_tasks:
+        file: preflight.yml
+        apply: {tags: [readers]}
+      when: not (cutover_preflight_passed | default(false) | bool)
+
+    - name: readers | is the evictor installed on this host, and is a pass pending?
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/config.json"
+        - "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/pending-pass.json"
+      register: _readers_evictor
+
+    - name: readers | no eviction pass on MinIO is pending
+      ansible.builtin.assert:
+        that:
+          - not _readers_evictor.results[1].stat.exists
+        fail_msg: >-
+          {{ _readers_evictor.results[1].item }} exists: an eviction pass on the
+          current store has not finished. Moving the evictor now would resume that
+          pass against the other store. Let the next timer pass finish it, then run
+          this stage again. Nothing was changed.
+        quiet: true
+      when: _readers_evictor.results[0].stat.exists
+
+    # The record is written before each move, not after it. A run that is killed
+    # between the two then leaves a record that says RustFS, and the rollback
+    # returns that consumer. Written after, a killed run would leave a consumer
+    # on RustFS that the record places on MinIO, and the rollback would skip it.
+    - name: readers | record the evictor's store, before it moves
+      ansible.builtin.include_tasks:
+        file: record-patch.yml
+        apply: {tags: [readers]}
+      vars:
+        cutover_patch:
+          consumers: {audit_fifo_evict: rustfs}
+          stages: {readers: {evictor: "{{ 'measure-only on rustfs' if _readers_evictor.results[0].stat.exists else 'not installed on this host' }}"}}
+
+    - name: readers | point the evictor at RustFS, measure only
+      ansible.builtin.include_role:
+        name: audit-fifo-evict
+        apply: {tags: [readers]}
+      vars:
+        audit_fifo_evict_object_store: rustfs
+        audit_fifo_evict_enabled: false
+        object_store_guard_moving: true
+        # Given explicitly, for a site that sets any of them literally.
+        audit_fifo_evict_endpoint: "{{ rustfs_s3_endpoint }}"
+        audit_fifo_evict_quota_gib: "{{ rustfs_audit_bucket_quota_gib }}"
+        audit_fifo_evict_secret_envvar: "{{ rustfs_cutover_secret_prefix }}_AUDIT_EVICTOR_S3_SECRET_KEY"
+      when: _readers_evictor.results[0].stat.exists
+
+    - name: readers | record the portal's store, before it moves
+      ansible.builtin.include_tasks:
+        file: record-patch.yml
+        apply: {tags: [readers]}
+      vars:
+        cutover_patch:
+          consumers: {portal_audit: rustfs}
+
+    - name: readers | move the portal audit reader to RustFS
+      ansible.builtin.include_role:
+        name: goat-zenoh-portal
+        apply: {tags: [readers]}
+      vars:
+        portal_audit_object_store: rustfs
+        object_store_guard_moving: true
+        portal_audit_s3_secret_key_envvar: "{{ rustfs_cutover_secret_prefix }}_PORTAL_AUDIT_S3_SECRET_KEY"
+
+    # The portal role restarts the portal from a handler when its .env changed.
+    # Run it now: left to the end of the play, the restart comes after the check
+    # below, and the portal that keeps running is one nobody watched (lab run,
+    # 2026-12-05).
+    - name: readers | restart the portal now, before it is checked
+      ansible.builtin.meta: flush_handlers
+
+    - name: readers | check the portal reads RustFS
+      ansible.builtin.include_tasks:
+        file: reader-check.yml
+        apply: {tags: [readers]}
+      vars:
+        reader_expect_endpoint: "{{ rustfs_s3_endpoint }}"
+
+    - name: readers | each other reader on this host names the RustFS endpoint
+      vars:
+        # docker inspect, not `docker exec ... printenv`: an image may hold no printenv.
+        _env_format: !unsafe '{{if .State.Running}}{{range .Config.Env}}{{if eq (index (split . "=") 0) "@NAME@"}}{{join (slice (split . "=") 1) "="}}{{end}}{{end}}{{end}}'
+      ansible.builtin.command:
+        argv: [docker, inspect, --format, "{{ _env_format | replace('@NAME@', item.endpoint_env) }}", "{{ item.container }}"]
+      loop: "{{ rustfs_cutover_extra_readers }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: _readers_extra
+      changed_when: false
+      failed_when: _readers_extra.rc != 0 or (_readers_extra.stdout | trim | regex_replace('/+$', '')) != (rustfs_s3_endpoint | regex_replace('/+$', ''))
+      check_mode: false
+
+    # Eviction is enabled on RustFS only after every reader is checked, and only
+    # where the site declares it. Without it a full bucket refuses audit writes.
+    - name: readers | enable eviction on RustFS where the site declares it
+      ansible.builtin.include_role:
+        name: audit-fifo-evict
+        apply: {tags: [readers]}
+      vars:
+        audit_fifo_evict_object_store: rustfs
+        object_store_guard_moving: true
+        audit_fifo_evict_endpoint: "{{ rustfs_s3_endpoint }}"
+        audit_fifo_evict_quota_gib: "{{ rustfs_audit_bucket_quota_gib }}"
+        audit_fifo_evict_secret_envvar: "{{ rustfs_cutover_secret_prefix }}_AUDIT_EVICTOR_S3_SECRET_KEY"
+      when:
+        - _readers_evictor.results[0].stat.exists
+        - audit_fifo_evict_enabled | default(false) | bool
+
+    - name: readers | record the stage
+      ansible.builtin.include_tasks:
+        file: record-patch.yml
+        apply: {tags: [readers]}
+      vars:
+        cutover_patch:
+          stages:
+            readers:
+              completed_at: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+              portal: "{{ cutover_reader_check }}"
+              extra_readers: "{{ rustfs_cutover_extra_readers | map(attribute='name') | list }}"
+              eviction_enabled: "{{ _readers_evictor.results[0].stat.exists and (audit_fifo_evict_enabled | default(false) | bool) }}"

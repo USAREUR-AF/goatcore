@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Store-neutral object store monitoring (ADR 1222).
+#   ansible-playbook ops/ansible/object-store-probe.yml -e target=<site>_hosts
+# Run it on the host that runs the store, after the store role has created the
+# probe bucket and the probe user, and BEFORE the obs host loads
+# rules/object-store.yml. Runbook: docs/operations/object-store-monitoring.md.
+- name: object store probe
+  hosts: "{{ target | mandatory }}"
+  become: true
+  gather_facts: true
+
+  roles:
+    - role: object-store-probe

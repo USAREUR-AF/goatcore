@@ -1,0 +1,10 @@
+---
+# One line in the migration's journal on this host (the cutover's journal.tsv):
+# UTC time, stage, result (start, ok, stopped), detail.
+- name: journal | one line
+  ansible.builtin.lineinfile:
+    path: "{{ minio_retire_journal_path }}"
+    line: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}\t{{ journal_stage }}\t{{ journal_result }}\t{{ journal_detail | default('') | string | regex_replace('[\\t\\r\\n]+', ' ') | truncate(400, true, '...') }}"
+    insertafter: EOF
+    create: true
+    mode: "0640"

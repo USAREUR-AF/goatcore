@@ -1,0 +1,143 @@
+# promtool unit tests for rules/object-store-native.yml (ADR 1222).
+#
+#   promtool test rules ops/compose/goat-obs/prometheus/tests/object-store-native.test.yml
+#
+# Pushed series do not go stale like scraped ones: when a push stops, the
+# series simply ends. The fixtures model that with series that end, and the
+# stale rule must fire on that, clear when the push returns, and stay quiet on
+# a site that never received a native series.
+rule_files:
+  - ../rules/object-store-native.yml
+
+evaluation_interval: 1m
+
+tests:
+
+  - name: no native series ever arrived, nothing fires (the opt-in is off)
+    interval: 1m
+    input_series:
+      - series: 'goat_s3_bucket_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '1000000000x300'
+      - series: 'goat_s3_bucket_quota_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '2000000000x300'
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x300'
+    promql_expr_test:
+      - expr: ALERTS
+        eval_time: 30m
+        exp_samples: []
+      - expr: ALERTS
+        eval_time: 290m
+        exp_samples: []
+
+  - name: the push stops, the stale rule fires in 8 minutes and clears when it returns
+    interval: 15s
+    input_series:
+      # Arrives until t=10m, nothing for 20 minutes, arrives again from 30m.
+      - series: 'rustfs_system_process_uptime_seconds{job="rustfs",instance="store-1"}'
+        values: '0+15x40 _x80 0+15x40'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 9m
+        exp_samples: []
+      # Last sample 10m. Nothing within 3m from 13m15s; for: 5m.
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 18m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 19m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreNativeMetricsStale",alertstate="firing",component="object-store",severity="warning",store="rustfs",job="rustfs"}'
+            value: 1
+      - expr: ALERTS
+        eval_time: 31m
+        exp_samples: []
+
+  - name: a recreated container gets a new instance label, the stale rule stays quiet
+    interval: 15s
+    input_series:
+      - series: 'rustfs_system_process_uptime_seconds{job="rustfs",instance="store-1"}'
+        values: '0+15x40'
+      - series: 'rustfs_system_process_uptime_seconds{job="rustfs",instance="store-2"}'
+        values: '_x41 0+15x80'
+    promql_expr_test:
+      - expr: ALERTS
+        eval_time: 25m
+        exp_samples: []
+
+  - name: another sender's series does not keep the rule quiet, and is not judged
+    interval: 15s
+    input_series:
+      - series: 'rustfs_system_process_uptime_seconds{job="rustfs",instance="store-1"}'
+        values: '0+15x40'
+      - series: 'rustfs_system_process_uptime_seconds{job="something-else",instance="x"}'
+        values: '0+15x160'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 20m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreNativeMetricsStale",alertstate="firing",component="object-store",severity="warning",store="rustfs",job="rustfs"}'
+            value: 1
+
+  - name: store and probe disagree on bucket bytes for 3 hours
+    interval: 1m
+    input_series:
+      # The probe counts 10 GiB. The store reports 6 GiB from t=30m on.
+      - series: 'goat_s3_bucket_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '10737418240x300'
+      - series: 'rustfs_cluster_usage_buckets_total_bytes{job="rustfs",instance="store-1",bucket="audit-integrity"}'
+        values: '10737418240x29 6442450944x270'
+      - series: 'rustfs_system_process_uptime_seconds{job="rustfs",instance="store-1"}'
+        values: '0+60x300'
+      # A second bucket within tolerance (5% and under 64 MiB apart): quiet.
+      - series: 'goat_s3_bucket_bytes{store="rustfs",bucket="telemetry-otlp"}'
+        values: '1073741824x300'
+      - series: 'rustfs_cluster_usage_buckets_total_bytes{job="rustfs",instance="store-1",bucket="telemetry-otlp"}'
+        values: '1127428915x300'
+      # The same bucket name on MinIO is not compared with RustFS's number.
+      - series: 'goat_s3_bucket_bytes{store="minio",bucket="audit-integrity"}'
+        values: '1x300'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 209m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 211m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreNativeUsageDisagrees",alertstate="firing",component="object-store",severity="warning",store="rustfs",bucket="audit-integrity"}'
+            value: 1
+
+  - name: a fast fill between two hourly listings does not fire the comparison
+    interval: 1m
+    input_series:
+      # The store's number rises at once; the probe catches up at its next
+      # hourly listing, 60 minutes later.
+      - series: 'goat_s3_bucket_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '1073741824x89 5368709120x150'
+      - series: 'rustfs_cluster_usage_buckets_total_bytes{job="rustfs",instance="store-1",bucket="audit-integrity"}'
+        values: '1073741824x29 5368709120x210'
+      - series: 'rustfs_system_process_uptime_seconds{job="rustfs",instance="store-1"}'
+        values: '0+60x240'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 239m
+        exp_samples: []
+
+  - name: store and probe disagree on the quota
+    interval: 1m
+    input_series:
+      - series: 'goat_s3_bucket_quota_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '2147483648x60'
+      - series: 'rustfs_cluster_usage_buckets_quota_total_bytes{job="rustfs",instance="store-1",bucket="audit-integrity"}'
+        values: '2147483648x9 1073741824x50'
+      - series: 'rustfs_system_process_uptime_seconds{job="rustfs",instance="store-1"}'
+        values: '0+60x60'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 39m
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 41m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreNativeQuotaDisagrees",alertstate="firing",component="object-store",severity="warning",store="rustfs",bucket="audit-integrity"}'
+            value: 1

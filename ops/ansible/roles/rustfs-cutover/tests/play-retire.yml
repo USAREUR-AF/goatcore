@@ -1,0 +1,11 @@
+---
+# The minio-retire role against the stand-in host (see play.yml).
+- name: minio-retire against the stand-in host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars_files:
+    - "{{ lookup('env', 'STUB_SITE_VARS') }}"
+  roles:
+    - role: minio-retire

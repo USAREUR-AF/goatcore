@@ -1,0 +1,36 @@
+---
+# The drill comes first (docs/design/staged-delivery-pattern.md, "A drilled
+# restore"; ADR 1296 words the same rule for the admin-stores move). A run is
+# allowed only as the drill itself, on the goatnet the drill record names as
+# drill_goatnet, or with a complete drill record: the goatnet it ran on, its
+# date, the measured recovery time in seconds, the audit events lost, and the
+# verdict `pass`. The record is read on the controller (a lookup). It lives in
+# the deployment overlay's state.
+#
+# This gate and the rung gate are two rules. The rung gate orders the sites.
+# The drill gate requires that the stages, each rollback and the return were
+# run and timed once on a development goatnet. Neither replaces the other.
+- name: drill gate | read and judge the drill record
+  ansible.builtin.set_fact:
+    cutover_drill: >-
+      {{ (lookup('ansible.builtin.file', rustfs_cutover_drill_record, errors='ignore') | default('', true))
+         | object_store_drill_gate(rustfs_cutover_drill | bool, rustfs_cutover_goatnet, rustfs_cutover_drill_record) }}
+
+- name: drill gate | this run is the drill, or a complete drill record exists
+  ansible.builtin.assert:
+    that:
+      - cutover_drill.ok
+    fail_msg: >-
+      Drill gate: {{ cutover_drill.problems | join('. ') }}. A live data migration
+      runs on a goatnet only after its drill: the stages, each rollback and the
+      return to MinIO, run and timed on a development goatnet, with the result
+      written to a drill record (goatnet, date, recovery_time_seconds,
+      audit_events_lost, verdict pass). Name the record with
+      -e rustfs_cutover_drill_record=<file>, or run the drill itself with
+      -e rustfs_cutover_drill=true on the goatnet the record names as
+      drill_goatnet. Nothing was changed.
+    quiet: true
+
+- name: drill gate | note it for the journal
+  ansible.builtin.set_fact:
+    cutover_notes: "{{ cutover_notes | default({}) | combine({'preflight': cutover_drill.note}) }}"

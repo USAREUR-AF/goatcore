@@ -1,0 +1,10 @@
+---
+# Stand-in for roles/rollback-ledger tasks_from promote.
+- name: stub ledger | promote
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ stub_dir }}/role.py"
+      - rollback-ledger
+      - "{{ {'action': 'deploy', 'component': rollback_component, 'ref': rollback_ref} | to_json }}"
+  changed_when: false

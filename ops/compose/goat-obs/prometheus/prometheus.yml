@@ -24,6 +24,22 @@ alerting:
 
 rule_files:
   - /etc/prometheus/rules/*.yml
+{% if obs_otlp_receiver_enabled | default(false) | bool %}
+
+# RustFS pushes its own metrics here over OTLP (ADR 1222); it has no scrape
+# route. Opt-in: obs_otlp_receiver_enabled also adds the receiver flag in
+# docker-compose.yml. Pushed samples carry the sender's timestamps and can
+# arrive late or out of order after a restart on either side, so the TSDB
+# accepts them within a window, as the Prometheus OTLP guide recommends.
+#
+# No `otlp:` block: Prometheus v2.54.1 (this stack's pin) rejects it. Resource
+# attributes are therefore not promoted to labels here. A pushed series
+# carries job (service.name) and instance (service.instance.id); the rest is
+# on target_info. rules/object-store-native.yml sets the `store` label itself.
+storage:
+  tsdb:
+    out_of_order_time_window: {{ obs_otlp_out_of_order_window | default('30m') }}
+{% endif %}
 
 scrape_configs:
 
@@ -140,9 +156,26 @@ scrape_configs:
   # goat_audit_batches_uploaded_total / write_errors_total / drop_total,
   # goat_audit_subscriber_session_state. Container `audit-subscriber`
   # runs in the goat-zenoh_default docker network; scraped at :9303.
+  #
+  # Every writer is a target, and each target says which object store it
+  # writes to (ADR 1222). rules/object-store.yml reads the `store` label:
+  # AuditWriterDown pages for any target of this job after 5 minutes, and
+  # AuditWriterNotScraped fires when a probed store has no writer target.
+  # While a goatnet moves its store, stage 2 of rustfs-cutover.yml starts a
+  # second writer (container audit-subscriber-rustfs; it listens on 9303 inside
+  # its container and publishes 9304 on the host); set
+  # audit_subscriber_second_writer_target to audit-subscriber-rustfs:9303 for it. An unscraped writer fails
+  # with no alert.
   - job_name: audit-subscriber
     static_configs:
       - targets: ["audit-subscriber:9303"]
+        labels:
+          store: "{{ audit_subscriber_object_store | default('minio') }}"
+{% if audit_subscriber_second_writer_target | default('') | length > 0 %}
+      - targets: ["{{ audit_subscriber_second_writer_target }}"]
+        labels:
+          store: "{{ audit_subscriber_second_writer_store | default('rustfs') }}"
+{% endif %}
 
   # goat-logship — the off-box cyber-logging collector (Vector, ADR 1078).
   # Runs in its own compose project (goat-logship-net). Its metrics port is
@@ -170,6 +203,12 @@ scrape_configs:
   # runs in its own compose project on minio-net, which the roles/minio
   # network model deliberately keeps isolated from mgmt — the in-network
   # name `minio:9000` does not resolve from this stack.
+  #
+  # Both MinIO jobs are rendered only while the site runs MinIO. A site that has
+  # moved to RustFS declares minio_enabled: false before minio-retire.yml, and
+  # the next run of this stack drops the jobs: a scrape of a store that is gone
+  # is a permanent `up == 0` (ADR 1222).
+{% if minio_enabled | default(true) | bool %}
   - job_name: minio
 {% if minio_tls_enabled | default(false) | bool %}
     scheme: https
@@ -200,6 +239,7 @@ scrape_configs:
     metrics_path: /minio/v2/metrics/bucket
     static_configs:
       - targets: ["{{ (minio_service_host ~ ':' ~ (minio_api_port | string)) if minio_tls_enabled | default(false) | bool else 'host.docker.internal:9000' }}"]
+{% endif %}
 
   # grant-keyd — the E1 key-distribution daemon. It serves /metrics on
   # :9464 and the grant-keyd role joins it to the `mgmt` network so this job

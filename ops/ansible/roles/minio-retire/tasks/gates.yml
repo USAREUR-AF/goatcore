@@ -1,0 +1,368 @@
+---
+# Reads only. Each refusal says what to do. "Nothing was changed" in a message
+# means nothing was stopped or removed: the ledger's `pending` row, written when
+# the role was entered, stays as the record of a run that did not finish.
+
+- name: gates | the site runs RustFS and names itself
+  ansible.builtin.assert:
+    that:
+      - rustfs_enabled | default(false) | bool
+      - site_id is defined
+      - site_id | length > 0
+    fail_msg: "minio-retire refuses: this host's site does not set rustfs_enabled: true (or names no site_id). Nothing was changed."
+    quiet: true
+
+- name: gates | read the cutover record, the soak rows and this role's own record
+  ansible.builtin.slurp:
+    src: "{{ item }}"
+  loop:
+    - "{{ minio_retire_cutover_record_path }}"
+    - "{{ minio_retire_soak_path }}"
+    - "{{ minio_retire_record_path }}"
+  register: _retire_files
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: gates | parse them
+  ansible.builtin.set_fact:
+    retire_cutover: "{{ (_retire_files.results[0].content | b64decode | from_json) if _retire_files.results[0].content is defined else {} }}"
+    retire_soak_rows: >-
+      {{ ((_retire_files.results[1].content | b64decode) if _retire_files.results[1].content is defined else '').splitlines()
+         | select('match', '^[ ]*[{]') | map('from_json') | list }}
+    retire_done: "{{ (_retire_files.results[2].content | b64decode | from_json) if _retire_files.results[2].content is defined else {} }}"
+
+- name: gates | the cutover finished on this host
+  ansible.builtin.assert:
+    that:
+      - retire_cutover.site_id | default('') == site_id
+      - retire_cutover.stages.record.completed_at is defined
+      - retire_cutover.stages['stop-first-writer'].completed_at is defined
+      # A return to MinIO that began and did not finish: the site is between stores.
+      - retire_cutover.return_in_progress is not defined
+    fail_msg: >-
+      {{ minio_retire_cutover_record_path }} does not show a finished cutover for
+      {{ site_id }} (site in the record: {{ retire_cutover.site_id | default('none') }}; stages:
+      {{ (retire_cutover.stages | default({})).keys() | list | sort | join(', ') | default('none', true) }}).
+      {{ 'A return to MinIO was begun on this host and has not finished: finish it (rustfs-cutover.yml --tags return) or run the cutover again. '
+         if retire_cutover.return_in_progress is defined else '' }}Step 2 comes first: rustfs-cutover.yml through its record stage. Nothing was changed.
+    quiet: true
+
+# The drill comes first (docs/design/staged-delivery-pattern.md): as in the
+# cutover's preflight, and with the same record. The retirement is the step
+# after which the return to MinIO refuses, so it is held to the same rule.
+- name: gates | read and judge the drill record
+  ansible.builtin.set_fact:
+    retire_drill: >-
+      {{ (lookup('ansible.builtin.file', minio_retire_drill_record, errors='ignore') | default('', true))
+         | object_store_drill_gate(minio_retire_drill | bool, minio_retire_goatnet, minio_retire_drill_record) }}
+
+- name: gates | this run is the drill, or a complete drill record exists
+  ansible.builtin.assert:
+    that:
+      - retire_drill.ok
+    fail_msg: >-
+      Drill gate: {{ retire_drill.problems | join('. ') }}. MinIO is retired on a
+      goatnet only after the drill of the whole migration: the stages, each
+      rollback and the return to MinIO, run and timed on a development goatnet.
+      Name the record with -e rustfs_cutover_drill_record=<file>, or run the drill
+      itself with -e rustfs_cutover_drill=true on the goatnet the record names as
+      drill_goatnet. Nothing was changed.
+    quiet: true
+
+# Release ladder (ADR 1120), as in the cutover: the lowest rung retires first.
+- name: gates | ask the release ladder gate about this site's rung
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ minio_retire_repo_root }}/ops/release/ladder_gate.py"
+      - component
+      - --repo
+      - "{{ minio_retire_repo_root }}"
+      - --component
+      - rustfs
+      - --goatnet
+      - "{{ minio_retire_goatnet }}"
+      - --ref
+      - "{{ rustfs_image | default('') }}"
+  delegate_to: localhost
+  become: false
+  register: _retire_ladder_raw
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: minio_retire_goatnet | length > 0
+
+- name: gates | above the lowest rung, the retirement needs a stated reason and an operator
+  vars:
+    _answered: "{{ (_retire_ladder_raw.stdout | default('') | trim).startswith('{') }}"
+    _decision: "{{ (_retire_ladder_raw.stdout | from_json).decision if _answered | bool else ('pass' if minio_retire_goatnet | length == 0 else 'unknown') }}"
+    _message: "{{ (_retire_ladder_raw.stdout | from_json).message if _answered | bool else 'the ladder gate gave no answer' }}"
+  ansible.builtin.assert:
+    that:
+      - _decision == 'pass'
+        or (minio_retire_skip_rung_reason | trim | length > 0 and minio_retire_skip_rung_ack | trim | length > 0)
+    fail_msg: >-
+      GB-373 ladder: {{ _message }} MinIO is retired on the lowest rung first, and
+      this play cannot read the rung below to confirm that its retirement is
+      recorded. Confirm it yourself (the rung's retire.json and its deployment log
+      entry), then pass both -e minio_retire_skip_rung_reason="<what you confirmed,
+      with its reference>" and -e minio_retire_skip_rung_ack="<operator>". Nothing
+      was changed.
+    quiet: true
+
+# Declared end state (ADR 1206). A site that still declares MinIO on would have
+# it started again by the next play that reaches the minio role.
+- name: gates | the site declares MinIO off and every consumer on RustFS
+  ansible.builtin.assert:
+    that:
+      - not (minio_enabled | default(true) | bool)
+      - audit_subscriber_object_store | default('minio') == 'rustfs'
+      - portal_audit_object_store | default('minio') == 'rustfs'
+      - audit_fifo_evict_object_store | default('minio') == 'rustfs'
+    fail_msg: >-
+      This site's group_vars must declare the end state before MinIO is retired:
+      minio_enabled: false (found {{ minio_enabled | default('unset, which means true') }}),
+      audit_subscriber_object_store: rustfs (found {{ audit_subscriber_object_store | default('unset') }}),
+      portal_audit_object_store: rustfs (found {{ portal_audit_object_store | default('unset') }}),
+      audit_fifo_evict_object_store: rustfs (found {{ audit_fifo_evict_object_store | default('unset') }}).
+      Commit them through the normal review route. Nothing was changed.
+    quiet: true
+
+- name: gates | the cutover record shows every consumer on RustFS
+  ansible.builtin.assert:
+    that:
+      - (retire_cutover.consumers | default({})).audit_subscriber | default('minio') == 'rustfs'
+      - (retire_cutover.consumers | default({})).portal_audit | default('minio') == 'rustfs'
+      - (retire_cutover.consumers | default({})).audit_fifo_evict | default('minio') == 'rustfs'
+    fail_msg: >-
+      The cutover record on this host does not show all three consumers on RustFS:
+      {{ retire_cutover.consumers | default({}) | to_json }}. Nothing was changed.
+    quiet: true
+
+- name: gates | the soak shows the required clean days in a row
+  vars:
+    _verdict: >-
+      {{ retire_soak_rows | object_store_soak_verdict(now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ'),
+           minio_retire_soak_days, retire_cutover.stages['stop-first-writer'].completed_at) }}
+  ansible.builtin.assert:
+    that:
+      - _verdict.ok or retire_done | length > 0
+    fail_msg: >-
+      The soak record {{ minio_retire_soak_path }} does not show {{ minio_retire_soak_days }} clean
+      days in a row: {{ _verdict.problems | join('. ') }} ({{ _verdict.clean_days }} clean day(s) up to
+      {{ _verdict.newest_day | default('no row') }}). Run `rustfs-cutover.yml --tags soak` once a
+      day. MinIO is the only fallback until the soak passes. Nothing was changed.
+    quiet: true
+
+- name: gates | RustFS answers its health path over TLS, verified with the site CA
+  ansible.builtin.uri:
+    url: "{{ minio_retire_health_url }}"
+    ca_path: "{{ minio_retire_ca_path if minio_retire_health_url is match('^https://') else omit }}"
+    validate_certs: true
+    status_code: 200
+    timeout: 10
+  register: _retire_health
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: gates | the endpoint in the running writer, portal and other readers
+  vars:
+    # docker inspect, not `docker exec ... printenv`: the writer and portal images
+    # hold no printenv (lab run, 2026-12-05). The format prints one value only.
+    _env_format: !unsafe '{{if .State.Running}}{{range .Config.Env}}{{if eq (index (split . "=") 0) "@NAME@"}}{{join (slice (split . "=") 1) "="}}{{end}}{{end}}{{end}}'
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, "{{ _env_format | replace('@NAME@', item.endpoint_env) }}", "{{ item.container }}"]
+  loop: >-
+    {{ [{'name': 'audit writer', 'container': minio_retire_writer_container, 'endpoint_env': 'AUDIT_SUBSCRIBER_S3_ENDPOINT'},
+        {'name': 'portal audit reader', 'container': minio_retire_portal_container, 'endpoint_env': 'PORTAL_AUDIT_S3_ENDPOINT'}]
+       + minio_retire_extra_readers }}
+  loop_control:
+    label: "{{ item.name }}"
+  register: _retire_endpoints
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: gates | is the evictor installed, and does its credential file name RustFS?
+  ansible.builtin.command:
+    argv: [grep, -c, -F, "@{{ minio_retire_rustfs_endpoint | regex_replace('^https?://', '') }}", "{{ minio_retire_evictor_dir }}/evictor.env"]
+  register: _retire_evictor
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+# Names only: the environments themselves hold credentials and are not printed.
+- name: gates | running containers whose environment names the MinIO endpoint
+  ansible.builtin.shell:
+    cmd: !unsafe |
+      set -eu
+      ids=$(docker ps -q)
+      for id in $ids; do
+        # No pipe from docker: a failed inspect must fail the scan, not shorten it.
+        # One environment entry per line. Only the container name and the NAMES
+        # of the variables are printed, never a value.
+        lines=$(docker inspect --format '{{.Name}}{{range .Config.Env}}{{println}}{{.}}{{end}}' "$id")
+        name=$(printf '%s\n' "$lines" | head -n 1)
+        name=${name#/}
+        vars=""
+        while IFS= read -r entry; do
+          for needle in $NEEDLES; do
+            case "${entry#*=}" in *"$needle"*) vars="$vars${vars:+,}${entry%%=*}"; break ;; esac
+          done
+        done <<EOF
+      $(printf '%s\n' "$lines" | tail -n +2)
+      EOF
+        [ -z "$vars" ] || printf '%s (%s)\n' "$name" "$vars"
+      done
+    executable: /bin/sh
+  environment:
+    NEEDLES: "{{ minio_retire_endpoint_needles | join(' ') }}"
+  register: _retire_scan
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: gates | RustFS is the only store any consumer on this host points at
+  vars:
+    _want: "{{ minio_retire_rustfs_endpoint | regex_replace('/+$', '') }}"
+    _wrong: >-
+      {%- set out = [] -%}
+      {%- for r in _retire_endpoints.results if (r.rc | default(1)) != 0 or (r.stdout | default('') | trim | regex_replace('/+$', '')) != _want -%}
+      {%- set _ = out.append(r.item.name ~ ' (' ~ (r.stdout | default('') | trim | default('not running', true)) ~ ')') -%}
+      {%- endfor -%}
+      {{ out | join(', ') }}
+    _evictor_missing: "{{ (_retire_evictor.rc | default(2)) == 2 }}"
+    _others: "{{ (_retire_scan.stdout_lines | default([])) | reject('match', '^' ~ (minio_retire_container | regex_escape) ~ '(-mc-init)? ') | list }}"
+  ansible.builtin.assert:
+    that:
+      - _want is match('^https://')
+      - _retire_health.status | default(0) == 200
+      - _wrong | trim | length == 0
+      - (_evictor_missing | bool) or (_retire_evictor.stdout | default('0') | trim | int) > 0
+      - (_retire_scan.rc | default(1)) == 0
+      - _others | length == 0
+    fail_msg: >-
+      MinIO still has a consumer on this host, or RustFS is not healthy. RustFS health
+      at {{ minio_retire_health_url }}: {{ _retire_health.status | default('no answer') }}.
+      Not on {{ _want }}: {{ _wrong | trim | default('none', true) }}. Evictor credential file names
+      RustFS: {{ 'not installed' if _evictor_missing | bool else ((_retire_evictor.stdout | default('0') | trim | int) > 0) }}.
+      Containers whose environment names the MinIO endpoint: {{ _others | join(', ') | default('none', true) }}
+      (scan exit {{ _retire_scan.rc | default('none') }}). Each entry is a service and, in brackets, the
+      variables of its environment that hold the MinIO address. Find the setting of
+      that service that renders each variable (for example microscope_audit_endpoint
+      or stethoscope_audit_endpoint in the site's group_vars), remove it or point it
+      at RustFS, and deploy that service through its own role. Nothing was changed.
+    quiet: true
+
+- name: gates | the obs host declares no MinIO scrape job
+  vars:
+    _jobs: >-
+      {{ (hostvars[groups[minio_retire_obs_group][0]].obs_scrape_targets | default([])
+          if (groups[minio_retire_obs_group] | default([]) | length > 0) else [])
+         | map(attribute='job') | select('in', ['minio', 'minio-bucket']) | unique | list }}
+  ansible.builtin.assert:
+    that:
+      - _jobs | length == 0
+    fail_msg: >-
+      The obs host group {{ minio_retire_obs_group }} still declares the scrape job(s)
+      {{ _jobs | join(', ') }} in obs_scrape_targets. A scrape of a store that is gone
+      is a permanent `up == 0`. Remove the entries from its group_vars, deploy the obs
+      host, then run this play again. Nothing was changed.
+    quiet: true
+  when: minio_retire_obs_group | length > 0
+
+# A site that runs monitoring on the same host has no obs group to read. Its
+# Prometheus renders the two MinIO scrape jobs while the site declares
+# minio_enabled, and drops them at the next run of the monitoring play once the
+# site declares minio_enabled: false. So the play asks Prometheus itself.
+- name: gates | ask Prometheus for its targets
+  ansible.builtin.uri:
+    url: "{{ minio_retire_prometheus_url | regex_replace('/+$', '') }}/api/v1/targets?state=active"
+    return_content: true
+    timeout: 10
+  register: _retire_targets
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  when: minio_retire_prometheus_url | length > 0
+
+- name: gates | Prometheus scrapes no MinIO job
+  vars:
+    _jobs: >-
+      {{ (_retire_targets.json.data.activeTargets | default([]))
+         | map(attribute='labels.job', default='') | select('in', ['minio', 'minio-bucket']) | unique | list }}
+  ansible.builtin.assert:
+    that:
+      - _retire_targets.status | default(0) == 200
+      - _jobs | length == 0
+    fail_msg: >-
+      {{ ('Prometheus at ' ~ minio_retire_prometheus_url ~ ' still scrapes the job(s) ' ~ (_jobs | join(', ')) ~ '.')
+         if _retire_targets.status | default(0) == 200 else
+         ('Prometheus at ' ~ minio_retire_prometheus_url ~ ' did not answer (status ' ~ (_retire_targets.status | default('none')) ~ '), so its scrape jobs could not be read.') }}
+      A scrape of a store that is gone is a permanent `up == 0`. This site already
+      declares minio_enabled: false, and the monitoring templates render the two
+      MinIO jobs only while MinIO is enabled. Run the monitoring play for this site
+      (it restarts Prometheus), or on a site with a monitoring host remove the
+      entries from obs_scrape_targets and deploy that host. Then run this play
+      again. Nothing was changed.
+    quiet: true
+  when: minio_retire_prometheus_url | length > 0
+
+- name: gates | is MinIO still there?
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.State.Status}}', "{{ minio_retire_container }}"]
+  register: _retire_minio
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# `mc find --newer-than <days>d` prints every object younger than the lock
+# period. No line means the newest object is past its retention.
+- name: gates | objects in MinIO that are still inside their lock period
+  ansible.builtin.command:
+    argv: [docker, compose, run, --rm, -T, --entrypoint, mc, mc-init, find, "local/{{ item.bucket }}", --newer-than, "{{ item.days }}d"]
+    chdir: "{{ minio_retire_compose_dir }}"
+  loop: "{{ minio_retire_locked_buckets }}"
+  loop_control:
+    label: "{{ item.bucket }} ({{ item.days }} d)"
+  register: _retire_locked
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - _retire_minio.rc == 0
+    - _retire_minio.stdout | trim == 'running'
+
+- name: gates | the newest MinIO object is past its retention, or the operator named the site
+  vars:
+    _ran: "{{ _retire_locked.results | default([]) | rejectattr('skipped', 'defined') | list }}"
+    _unread: "{{ _ran | rejectattr('rc', 'equalto', 0) | map(attribute='item.bucket') | list }}"
+    _inside: >-
+      {%- set out = [] -%}
+      {%- for r in _ran if (r.rc | default(1)) == 0 and r.stdout_lines | length > 0 -%}
+      {%- set _ = out.append(r.item.bucket ~ ': ' ~ (r.stdout_lines | length) ~ ' object(s) younger than ' ~ r.item.days ~ ' days') -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+  block:
+    - name: gates | remember what is still locked
+      ansible.builtin.set_fact:
+        retire_locked: "{{ _inside | from_json }}"
+        retire_locked_unread: "{{ _unread }}"
+
+    - name: gates | locked data needs the site's name
+      ansible.builtin.assert:
+        that:
+          - retire_locked_unread | length == 0
+          - retire_locked | length == 0 or minio_retire_ack_locked_data | string == site_id
+        fail_msg: >-
+          {{ ('The lock state of ' ~ (retire_locked_unread | join(', ')) ~ ' could not be read. ') if retire_locked_unread | length > 0 else '' }}MinIO
+          still holds objects inside their lock period: {{ retire_locked | join('; ') | default('none read', true) }}.
+          After a parallel run they are audit history that only MinIO holds, and no
+          reader reaches them once MinIO stops (the data stays on disk). Wait until
+          they are past their retention, or accept that by naming the site:
+          -e minio_retire_ack_locked_data={{ site_id }}. Nothing was changed.
+        quiet: true

@@ -1,0 +1,266 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# ops/ansible/roles/rustfs-cutover
+#
+# Move one site's object store consumers from MinIO to RustFS (ADR 1222), in
+# stages. Each stage is a tagged file that asserts before it changes anything,
+# and reads the host's record first, so a second run continues from the state
+# it finds:
+#
+#   preflight          changes nothing on the host but its journal line. It
+#                      refuses without the drill record (or the drill flag on
+#                      the drill goatnet)
+#   second-writer      a second audit writer stores to RustFS beside the first
+#   overlap            the retention gate, the event comparison, both writers clean
+#   readers            the evictor (measure only), the portal, then eviction
+#   stop-first-writer  THE POINT OF NO RETURN. Needs
+#                      -e rustfs_cutover_confirm_stop_first_writer=<site id>;
+#                      after it, no rollback by configuration exists
+#   consolidate        the main writer takes over on RustFS; the second stops
+#   record             the ledger row and the record of every measured value
+#
+#   status             (only with --tags status) print the journal and the
+#                      state. Changes nothing.
+#   rollback           (only with --tags rollback) return the readers to MinIO
+#                      and stop the second writer. Refuses once the first
+#                      writer has stopped.
+#   return             (only with --tags return) after the first writer has
+#                      stopped: writer, readers and evictor back to MinIO. It
+#                      refuses while RustFS holds events MinIO lacks, unless
+#                      the operator accepts the count; then it copies them
+#                      first. Refuses after minio-retire.yml.
+#   soak               (only with --tags soak) one row for today's soak check
+#
+# Recovery (docs/design/staged-delivery-pattern.md). Every stage is wrapped the
+# same way below: one journal line when it starts, one when it ends, and on any
+# failed task one `stopped` line and the rollback command for the state the run
+# reached. stop.yml builds that text for every stage; no task repeats it.
+#
+# The role does nothing on a host whose site does not set rustfs_enabled.
+
+- name: rustfs-cutover | read the record, the site and the rung
+  tags: [always]
+  block:
+    - name: rustfs-cutover | load
+      ansible.builtin.import_tasks: load.yml
+  rescue:
+    - name: rustfs-cutover | load stopped
+      ansible.builtin.import_tasks: stop.yml
+      vars:
+        cutover_stop_stage: load
+        cutover_stop_journal: false
+
+- name: rustfs-cutover | status, read only
+  ansible.builtin.import_tasks: status.yml
+  tags: [never, status]
+
+- name: rustfs-cutover | stage 1, preflight
+  tags: [preflight]
+  block:
+    - name: rustfs-cutover | preflight begins
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: preflight
+        journal_result: start
+    - name: rustfs-cutover | preflight
+      ansible.builtin.import_tasks: preflight.yml
+    - name: rustfs-cutover | preflight ends
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: preflight
+        journal_result: ok
+  rescue:
+    - name: rustfs-cutover | preflight stopped
+      ansible.builtin.import_tasks: stop.yml
+      vars:
+        cutover_stop_stage: preflight
+
+- name: rustfs-cutover | stage 2, second writer
+  tags: [second-writer]
+  block:
+    - name: rustfs-cutover | second-writer begins
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: second-writer
+        journal_result: start
+    - name: rustfs-cutover | second-writer
+      ansible.builtin.import_tasks: second-writer.yml
+    - name: rustfs-cutover | second-writer ends
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: second-writer
+        journal_result: ok
+  rescue:
+    - name: rustfs-cutover | second-writer stopped
+      ansible.builtin.import_tasks: stop.yml
+      vars:
+        cutover_stop_stage: second-writer
+
+- name: rustfs-cutover | stage 3, overlap check
+  tags: [overlap]
+  block:
+    - name: rustfs-cutover | overlap begins
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: overlap
+        journal_result: start
+    - name: rustfs-cutover | overlap
+      ansible.builtin.import_tasks: overlap.yml
+    - name: rustfs-cutover | overlap ends
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: overlap
+        journal_result: ok
+  rescue:
+    - name: rustfs-cutover | overlap stopped
+      ansible.builtin.import_tasks: stop.yml
+      vars:
+        cutover_stop_stage: overlap
+
+- name: rustfs-cutover | stage 4, readers move
+  tags: [readers]
+  block:
+    - name: rustfs-cutover | readers begins
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: readers
+        journal_result: start
+    - name: rustfs-cutover | readers
+      ansible.builtin.import_tasks: readers.yml
+    - name: rustfs-cutover | readers ends
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: readers
+        journal_result: ok
+  rescue:
+    - name: rustfs-cutover | readers stopped
+      ansible.builtin.import_tasks: stop.yml
+      vars:
+        cutover_stop_stage: readers
+
+- name: rustfs-cutover | stage 5, stop the first writer (the point of no return)
+  tags: [stop-first-writer]
+  block:
+    - name: rustfs-cutover | stop-first-writer begins
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: stop-first-writer
+        journal_result: start
+    - name: rustfs-cutover | stop-first-writer
+      ansible.builtin.import_tasks: stop-first-writer.yml
+    - name: rustfs-cutover | stop-first-writer ends
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: stop-first-writer
+        journal_result: ok
+  rescue:
+    - name: rustfs-cutover | stop-first-writer stopped
+      ansible.builtin.import_tasks: stop.yml
+      vars:
+        cutover_stop_stage: stop-first-writer
+
+- name: rustfs-cutover | stage 6, consolidate on one writer
+  tags: [consolidate]
+  block:
+    - name: rustfs-cutover | consolidate begins
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: consolidate
+        journal_result: start
+    - name: rustfs-cutover | consolidate
+      ansible.builtin.import_tasks: consolidate.yml
+    - name: rustfs-cutover | consolidate ends
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: consolidate
+        journal_result: ok
+  rescue:
+    - name: rustfs-cutover | consolidate stopped
+      ansible.builtin.import_tasks: stop.yml
+      vars:
+        cutover_stop_stage: consolidate
+
+- name: rustfs-cutover | stage 7, record
+  tags: [record]
+  block:
+    - name: rustfs-cutover | record begins
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: record
+        journal_result: start
+    - name: rustfs-cutover | record
+      ansible.builtin.import_tasks: record.yml
+    - name: rustfs-cutover | record ends
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: record
+        journal_result: ok
+  rescue:
+    - name: rustfs-cutover | record stopped
+      ansible.builtin.import_tasks: stop.yml
+      vars:
+        cutover_stop_stage: record
+
+- name: rustfs-cutover | rollback of stages 2 to 4
+  tags: [never, rollback]
+  block:
+    - name: rustfs-cutover | rollback begins
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: rollback
+        journal_result: start
+    - name: rustfs-cutover | rollback
+      ansible.builtin.import_tasks: rollback.yml
+    - name: rustfs-cutover | rollback ends
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: rollback
+        journal_result: ok
+  rescue:
+    - name: rustfs-cutover | rollback stopped
+      ansible.builtin.import_tasks: stop.yml
+      vars:
+        cutover_stop_stage: rollback
+
+- name: rustfs-cutover | return to MinIO after the first writer has stopped
+  tags: [never, return]
+  block:
+    - name: rustfs-cutover | return begins
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: return
+        journal_result: start
+    - name: rustfs-cutover | return
+      ansible.builtin.import_tasks: return.yml
+    - name: rustfs-cutover | return ends
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: return
+        journal_result: ok
+  rescue:
+    - name: rustfs-cutover | return stopped
+      ansible.builtin.import_tasks: stop.yml
+      vars:
+        cutover_stop_stage: return
+
+- name: rustfs-cutover | soak check for today
+  tags: [never, soak]
+  block:
+    - name: rustfs-cutover | soak begins
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: soak
+        journal_result: start
+    - name: rustfs-cutover | soak
+      ansible.builtin.import_tasks: soak.yml
+    - name: rustfs-cutover | soak ends
+      ansible.builtin.import_tasks: journal.yml
+      vars:
+        journal_stage: soak
+        journal_result: ok
+  rescue:
+    - name: rustfs-cutover | soak stopped
+      ansible.builtin.import_tasks: stop.yml
+      vars:
+        cutover_stop_stage: soak

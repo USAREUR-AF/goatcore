@@ -1,0 +1,10 @@
+---
+# Stand-in for roles/rollback-ledger: the row a role entry writes.
+- name: stub ledger | pending row
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ stub_dir }}/role.py"
+      - rollback-ledger
+      - "{{ {'action': 'pending', 'component': rollback_component, 'ref': rollback_ref, 'artifact_type': rollback_artifact_type | default('image'), 'reversible': rollback_reversible | default(true)} | to_json }}"
+  changed_when: false

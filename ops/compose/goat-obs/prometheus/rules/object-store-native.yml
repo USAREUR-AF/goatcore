@@ -1,0 +1,132 @@
+# Native RustFS metrics as a second source beside the probe (ADR 1222).
+#
+# RustFS serves no Prometheus scrape route. It can push its own metrics over
+# OTLP to Prometheus's OTLP receiver (roles/rustfs: rustfs_obs_metrics_endpoint;
+# obs stack: obs_otlp_receiver_enabled). Both are opt-in. Where they are off,
+# no rustfs_* series exists and every rule here is quiet: each one needs a
+# native series that is present now or was present within 24 hours.
+#
+# NO RULE HERE PAGES, AND NO OTHER RULE READS A NATIVE SERIES. The rules that
+# page are in object-store.yml and read the probe (goat_s3_*). The reasons:
+#
+#   - The push has no authentication. Whoever can reach the receiver can write
+#     a series with any name and value.
+#   - The native bucket numbers come from the store's own scanner. They trail
+#     a change by up to about 2 minutes in the lab, and earlier RustFS releases
+#     reported bucket usage as 0.
+#   - A store that is down cannot report that it is down.
+#
+# So the native numbers are used for one thing: to notice when the probe and
+# the store disagree, which means one of the two is wrong.
+#
+# PUSHED SERIES DO NOT GO STALE LIKE SCRAPED ONES. There is no `up` for a
+# sender, and Prometheus writes no staleness marker when a push stops: the
+# last value stays visible for 5 minutes and then the series is simply absent.
+# ObjectStoreNativeMetricsStale therefore compares "arrived within 24 hours"
+# with "arrived within 3 minutes" and does not use up or absent().
+#
+# Labels: a pushed series carries job (the sender's service.name, set to
+# "rustfs" by the rustfs role) and instance. The rules set store="rustfs"
+# themselves, so they do not depend on resource attribute promotion, which
+# Prometheus v2.54 does not have.
+#
+# Runbook: docs/operations/object-store-monitoring.md
+# Tests: tests/object-store-native.test.yml
+
+groups:
+  - name: object-store.native
+    rules:
+
+      # Native metrics arrived within the last 24 hours and none arrived in
+      # the last 3 minutes (RustFS 1.0.6 and 1.0.7 push every 30 seconds). The
+      # store stopped, lost its path to Prometheus, or lost its RUSTFS_OBS_*
+      # settings in a re-render. Not a page: ObjectStoreDown, from the probe,
+      # pages for a stopped store. This says the second source is gone.
+      # Clears by itself 24 hours after a planned removal.
+      - alert: ObjectStoreNativeMetricsStale
+        expr: >
+          count by (job) (last_over_time(rustfs_system_process_uptime_seconds{job="rustfs"}[24h]))
+            unless count by (job) (last_over_time(rustfs_system_process_uptime_seconds{job="rustfs"}[3m]))
+        for: 5m
+        labels:
+          severity: warning
+          component: object-store
+          store: rustfs
+        annotations:
+          summary: "RustFS stopped pushing its own metrics"
+          description: |
+            Prometheus received native RustFS metrics within the last
+            24 hours and none in the last 3 minutes. The probe still watches
+            the store (goat_s3_*); the cross-check against the store's own
+            numbers is gone.
+
+            Check, in this order:
+              - `goat_s3_up{store="rustfs"}`: if 0, the store itself is down
+                and ObjectStoreDown covers it.
+              - `docker inspect rustfs` still shows RUSTFS_OBS_METRIC_ENDPOINT
+                (names only), and the Prometheus container is on the store's
+                network.
+              - `docker logs --tail 50 rustfs | grep -i -E 'otlp|export'`.
+              - Prometheus still runs with its OTLP receiver flag.
+            Runbook: docs/operations/object-store-monitoring.md#objectstorenativemetricsstale
+
+      # The store's own count of bytes in a bucket and the probe's listing of
+      # the same bucket differ by more than a tenth plus 64 MiB for 3 hours.
+      # One of them is wrong: a listing that silently misses versions, or a
+      # store scanner that has stopped. The quota alerts read the probe, so a
+      # wrong probe number here means a wrong quota alert.
+      # The probe lists every hour by default and the store's number moves
+      # within minutes, so a short difference is normal during a fast fill.
+      - alert: ObjectStoreNativeUsageDisagrees
+        expr: |
+          abs(
+            max by (bucket) (rustfs_cluster_usage_buckets_total_bytes{job="rustfs"})
+              - on (bucket) max by (bucket) (goat_s3_bucket_bytes{store="rustfs"})
+          )
+          > on (bucket)
+          (0.1 * max by (bucket) (goat_s3_bucket_bytes{store="rustfs"}) + 67108864)
+        for: 3h
+        labels:
+          severity: warning
+          component: object-store
+          store: rustfs
+        annotations:
+          summary: "RustFS and the probe disagree on the size of {{ $labels.bucket }}"
+          description: |
+            For 3 hours the bytes RustFS reports for bucket {{ $labels.bucket }}
+            and the bytes the probe counted by listing have differed by
+            {{ $value | humanize1024 }}B. One of the two is wrong, and the
+            quota alerts read the probe.
+
+            Compare by hand:
+              mc du --versions <alias>/{{ $labels.bucket }}
+              rustfs_cluster_usage_buckets_total_bytes{bucket="{{ $labels.bucket }}"}
+              goat_s3_bucket_bytes{store="rustfs",bucket="{{ $labels.bucket }}"}
+            If `mc du` agrees with the probe, the store's scanner is behind
+            or broken: check rustfs_cluster_usage_objects_since_last_update_seconds.
+            If it agrees with RustFS, the probe's listing is incomplete:
+            check goat_s3_bucket_usage_success and the probe's journal.
+            Runbook: docs/operations/object-store-monitoring.md#objectstorenativeusagedisagrees
+
+      # The quota the store reports about itself and the quota the probe read
+      # through the S3 API differ. Both come from the same store, so this is
+      # a defect in one of the two paths, or a forged pushed series.
+      - alert: ObjectStoreNativeQuotaDisagrees
+        expr: |
+          max by (bucket) (rustfs_cluster_usage_buckets_quota_total_bytes{job="rustfs"})
+            != on (bucket) max by (bucket) (goat_s3_bucket_quota_bytes{store="rustfs"})
+        for: 30m
+        labels:
+          severity: warning
+          component: object-store
+          store: rustfs
+        annotations:
+          summary: "RustFS and the probe disagree on the quota of {{ $labels.bucket }}"
+          description: |
+            RustFS reports a quota of {{ $value | humanize1024 }}B for bucket
+            {{ $labels.bucket }} and the probe read a different value through
+            the S3 API, for 30 minutes.
+
+            Read it by hand: `mc quota info <alias>/{{ $labels.bucket }}`.
+            The probe value is the one the quota alerts use.
+            Runbook: docs/operations/object-store-monitoring.md#objectstorenativequotadisagrees

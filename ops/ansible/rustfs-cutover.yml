@@ -1,0 +1,77 @@
+---
+# ops/ansible/rustfs-cutover.yml
+#
+# Step 2 of the object store migration (ADR 1222): move one site's consumers
+# from MinIO to RustFS. It runs once per site, is safe to run again, and
+# continues from the state it finds on the host. The operator page is
+# docs/operations/object-store-migration.md.
+#
+#   step 1   ops/scripts/deploy-component.sh rustfs --goatnet <goatnet>
+#   step 2   this play, a stage at a time or all stages
+#   step 3   minio-retire.yml, after the soak
+#
+# Run it through the preflight wrapper, from ops/ansible:
+#
+#   OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh \
+#     -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini \
+#     rustfs-cutover.yml -e target=<site>_hosts --tags preflight
+#
+# Stages (tags), in order. Each asserts before it changes anything:
+#   preflight          changes nothing. Refuses without the drill record, or
+#                      the drill flag on the drill goatnet
+#   second-writer      a second audit writer stores to RustFS beside the first
+#   overlap            retention gate, event comparison, both writers clean
+#   readers            evictor (measure only), portal, then eviction
+#   stop-first-writer  THE POINT OF NO RETURN. Needs
+#                      -e rustfs_cutover_confirm_stop_first_writer=<site id>.
+#                      After it, a rollback by configuration is no longer possible.
+#   consolidate        the main writer takes over on RustFS; the second stops
+#   record             the ledger row and every measured value
+#
+# With no --tags the play runs every stage in order and stops at the first one
+# that is not ready: at `overlap` until the comparison covers the overlap, and
+# at `stop-first-writer` until the confirmation is given.
+#
+# More entry points, each only with its tag:
+#   --tags status      print the journal and the state. Changes nothing.
+#   --tags rollback    stages 2 to 4 only: readers back to MinIO, second writer
+#                      stopped. It refuses once the first writer has stopped.
+#   --tags return      after the first writer has stopped: writer, readers and
+#                      evictor back to MinIO. It refuses while RustFS holds
+#                      events MinIO lacks, and names the count. With
+#                      -e rustfs_cutover_return_accept_rustfs_only_events=<site id>
+#                      it copies those objects to MinIO first and reads each
+#                      copy back. It deletes nothing. It refuses after
+#                      minio-retire.yml.
+#   --tags soak        one daily soak row, after stage 5
+#
+# Recovery (docs/design/staged-delivery-pattern.md): every stop prints the
+# rollback command for the state the run reached; every stage writes its start,
+# end or stop to journal.tsv beside the record; the drill comes first
+# (-e rustfs_cutover_drill=true on the drill goatnet, or a drill record in the
+# deployment overlay: ops/drills/object-store-migration/record.json).
+#
+# The play does nothing on a goatnet that has not opted in to rustfs and set
+# rustfs_enabled: it refuses in its first task.
+
+- name: move one site's object store consumers from MinIO to RustFS (ADR 1222)
+  hosts: "{{ target | mandatory }}"   # -e target=<site>_hosts
+  become: true
+  gather_facts: true
+  # One host at a time: the audit writer and the portal are single-homed.
+  serial: 1
+  vars:
+    cloudflare_api_token: "{{ lookup('env', 'CLOUDFLARE_API_TOKEN') | default('') }}"
+    admin_write_surface: "object store cutover (audit writer and portal audit reader)"
+
+  pre_tasks:
+    - name: "Guard: the audit writer and the portal are single-homed (ADR 1084 §D3)"
+      ansible.builtin.include_tasks:
+        file: tasks/assert-admin-write-host.yml
+        apply: {tags: [always]}
+      vars:
+        admin_write_island_surface: true
+      tags: [always]
+
+  roles:
+    - role: rustfs-cutover

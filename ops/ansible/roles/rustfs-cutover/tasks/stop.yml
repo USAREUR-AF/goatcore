@@ -1,0 +1,37 @@
+---
+# A task of a stage failed. This file is the rescue of every stage (main.yml):
+# it writes the `stopped` line to the journal and ends the run with the
+# rollback for the state the run reached. The text comes from one filter,
+# object_store_cutover_rollback, so no stage writes its own.
+#   cutover_stop_stage     the stage that stopped
+#   cutover_stop_journal   false for the load step, which must write nothing
+- name: stop | is MinIO retired on this host?
+  ansible.builtin.stat:
+    path: "{{ rustfs_cutover_retire_record_path }}"
+  register: _stop_retired
+  failed_when: false
+
+- name: stop | the rollback from the state this run reached
+  ansible.builtin.set_fact:
+    cutover_stop_rollback: >-
+      {{ cutover_record | default({})
+         | object_store_cutover_rollback(rustfs_cutover_command, site_id | default(''),
+                                         _stop_retired.stat.exists | default(false), rustfs_cutover_minio_data_root) }}
+    cutover_stop_task: "{{ ansible_failed_task.name | default('a task') }}"
+    cutover_stop_reason: "{{ (ansible_failed_result.msg | default('the task failed') | string) | regex_replace('\\s+', ' ') | truncate(240, true, '...') }}"
+
+- name: stop | journal the stop
+  ansible.builtin.import_tasks: journal.yml
+  vars:
+    journal_stage: "{{ cutover_stop_stage }}"
+    journal_result: stopped
+    journal_detail: "{{ cutover_stop_task }}: {{ cutover_stop_reason }} | rollback: {{ cutover_stop_rollback.kind }}"
+  when: cutover_stop_journal | default(true) | bool
+
+- name: stop | STOPPED, with the rollback
+  ansible.builtin.fail:
+    msg:
+      - "STOPPED at {{ cutover_stop_stage }} for site {{ site_id | default('unknown') }}, in the task \"{{ cutover_stop_task }}\". The reason is in the failed task above."
+      - "ROLLBACK: {{ cutover_stop_rollback.text }}"
+      - "STATE: {{ rustfs_cutover_command }} --tags status   (prints the journal {{ rustfs_cutover_journal_path }} and the state; it changes nothing)"
+      - "DECISION: the goatnet's platform admin on duty, then the operator. Do not run a later stage until one of them decides."

@@ -9,7 +9,10 @@
 # never embedded here.
 
 services:
-  audit-subscriber:
+{# The service name is a DNS alias on every network the container joins. Two #}
+{# writers on the shared mgmt network must not share one: Prometheus scrapes  #}
+{# the first writer by that name. The default name renders as it always has.  #}
+  {{ audit_subscriber_container_name }}:
     image: {{ audit_subscriber_image }}
     # GHSA-6x9h: no CAP_NET_RAW, so this container cannot ARP-spoof a
     # neighbour on the shared mgmt bridge. Nothing here uses raw sockets.

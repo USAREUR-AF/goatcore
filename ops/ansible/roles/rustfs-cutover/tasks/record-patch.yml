@@ -1,0 +1,28 @@
+---
+# Merge cutover_patch into the host's record. The record is the only file the
+# cutover owns: 0640 root, no secret in it.
+- name: record | make the record directory
+  ansible.builtin.file:
+    path: "{{ rustfs_cutover_record_dir }}"
+    state: directory
+    mode: "0750"
+
+- name: record | merge into the record
+  vars:
+    _base: {schema: goat-object-store-cutover/v1, site_id: "{{ site_id }}", procedure: "{{ rustfs_cutover_procedure }}"}
+  ansible.builtin.set_fact:
+    cutover_record: >-
+      {{ cutover_patch if (cutover_replace | default(false) | bool)
+         else (_base | combine(cutover_record | default({}), recursive=True) | combine(cutover_patch, recursive=True)) }}
+
+- name: record | write the record
+  ansible.builtin.copy:
+    dest: "{{ rustfs_cutover_record_path }}"
+    content: "{{ cutover_record | to_nice_json(sort_keys=True) }}\n"
+    mode: "0640"
+
+# A later stage of the same run reads the stages from here, not from the file
+# as it was when the run began.
+- name: record | the stages as they are now
+  ansible.builtin.set_fact:
+    cutover_stages: "{{ cutover_record.stages | default({}) }}"

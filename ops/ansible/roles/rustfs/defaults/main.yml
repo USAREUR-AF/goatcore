@@ -11,6 +11,9 @@
 # minio.yml. RustFS runs beside MinIO while a goatnet moves, so every path,
 # port and name here is distinct from MinIO's.
 #
+# TLS is native and follows the MinIO role's staging (tasks/tls.yml): a leaf
+# from the same storage CA as MinIO, verified on the controller first.
+#
 # What is NOT ported yet, on purpose (each is a verification item in ADR 1222):
 #   - operator sign-in for the web console (the console stays disabled);
 #   - the Traefik route for the console;
@@ -39,11 +42,37 @@ rustfs_gid: 10001
 # Upstream image, pinned by the multi-arch index digest (ADR 0703). ADR 1222
 # decision 6 prefers a Chainguard build; none was confirmed when this role was
 # written, so the upstream image is the fallback that decision names.
-# 1.0.6 is the release the compatibility and rehearsal runs used.
-rustfs_image: "rustfs/rustfs:1.0.6@sha256:ee717072290bec9b11abfc0365f8310b00df1cd9b3639943edae47bdef05044a"
+# 1.0.7 is the pin. The compatibility and rehearsal runs used 1.0.6, and the
+# fixture and the migration plays were run again on 1.0.7 (lab, 2026-12-05).
+# 1.0.7 refuses to start with a root user name under 3 bytes or a root
+# password under 8 bytes; tasks/deploy.yml refuses those before the start.
+rustfs_image: "rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c"
 # Same S3 client image, same digest, as the MinIO role (ADR 1222 decision 3:
 # clients stay generic S3).
 rustfs_mc_image: "cgr.dev/chainguard/minio-client:latest-dev@sha256:9dc099d7951b8e1b257042713a3b1bfbf231fb21dc60455c6c349a29d2b42ad9"
+
+# -- Native TLS --------------------------------------------------------------
+# Off by default, as in the minio role. A site whose MinIO serves TLS
+# (minio_tls_enabled) must turn this on: the V2 audit writer and the portal
+# audit reader refuse an http store, and the role refuses to deploy a plain
+# HTTP store beside a TLS one.
+#
+# rustfs_service_host is the one name the certificate carries and every client
+# uses. Set these in the site's group_vars, not only here: a consumer role in
+# another play reads rustfs_tls_enabled and rustfs_s3_endpoint from there.
+rustfs_tls_enabled: false
+rustfs_service_host: ""
+rustfs_tls_dir: /etc/rustfs/tls
+rustfs_tls_cert_src: ""
+rustfs_tls_key_src: ""
+# The same storage CA as MinIO unless the site names another.
+rustfs_tls_ca_src: "{{ minio_tls_ca_src | default('') }}"
+# The endpoint every consumer of RustFS uses. With TLS it is the certificate's
+# name; without, the host's mesh address, as the MinIO consumers use.
+rustfs_s3_endpoint: "{{ ('https://' ~ rustfs_service_host) if (rustfs_tls_enabled | bool) else ('http://' ~ (mesh_ip_a | default('127.0.0.1'))) }}:{{ rustfs_api_port }}"
+# The CA file host clients verify the store against. One file for both stores,
+# because both leaves come from one CA. tasks/tls.yml never replaces it.
+rustfs_client_ca_path: "{{ minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt') }}"
 
 # -- Port --------------------------------------------------------------------
 # MinIO holds 9000 and 9001 on the same host. The API port is the only one
@@ -106,3 +135,26 @@ rustfs_health_delay_seconds: 2
 #     secret_envvar: <SITE>_RUSTFS_AUDIT_SUBSCRIBER_S3_SECRET_KEY
 # The policy files are the ones MinIO uses. Give each user a new secret.
 rustfs_extra_users: []
+
+# -- Native metrics over OTLP (ADR 1222) ---------------------------------------
+# RustFS serves no Prometheus scrape route; it pushes OTLP. Empty (the
+# default) sets no RUSTFS_OBS_* endpoint and renders the compose file as
+# before. To turn it on, set the full OTLP/HTTP metrics URL of a Prometheus
+# that runs its OTLP receiver (obs_otlp_receiver_enabled), for example
+#   http://<obs prefix>-prometheus:9090/api/v1/otlp/v1/metrics
+# when that Prometheus has joined this role's network (obs_otlp_receiver_network:
+# "{{ rustfs_network_name }}"). The push is plain HTTP with no authentication,
+# so keep it on a Docker network of this host. Do not point it across hosts:
+# docs/operations/object-store-monitoring.md explains why.
+#
+# The native metrics are a SECOND source. The alert rules that page read the
+# object-store-probe role's goat_s3_* series; rules/object-store-native.yml
+# only compares the two and watches that the push keeps arriving.
+rustfs_obs_metrics_endpoint: ""
+# Becomes the `job` label of every pushed series. The native rules select it.
+rustfs_obs_service_name: "rustfs"
+# Resource attributes of the pushed metrics. Prometheus v2.55 and later
+# copies them onto every series as the labels `store` and `site`
+# (obs_otlp_promote_resource_attributes; lab-proven on v2.55.0); on v2.54 they
+# are on target_info only.
+rustfs_obs_resource_attributes: "store=rustfs,site={{ site_id | default('') }}"

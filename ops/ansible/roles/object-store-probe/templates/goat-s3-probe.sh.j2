@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# usage: goat-s3-probe.sh <store> [--usage-now]
+set -euo pipefail
+store="${1:?usage: goat-s3-probe.sh <store> [--usage-now]}"
+shift
+exec python3 '{{ object_store_probe_dir }}/probe.py' --config "{{ object_store_probe_dir }}/${store}.json" "$@"

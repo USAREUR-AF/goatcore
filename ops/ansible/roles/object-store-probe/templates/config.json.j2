@@ -1,0 +1,26 @@
+{
+  "store": {{ probe_store | to_json }},
+  "alias": "probe",
+  "env_file": {{ (object_store_probe_dir ~ "/" ~ probe_store ~ ".env") | to_json }},
+  "ca_path": {{ (object_store_probe_ca_paths[probe_store] if (object_store_probe_tls_enabled[probe_store] | bool) else "") | to_json }},
+  "mc_image": {{ object_store_probe_mc_image | to_json }},
+  "textfile_dir": {{ object_store_probe_textfile_dir | to_json }},
+  "state_dir": {{ object_store_probe_dir | to_json }},
+  "network": {{ object_store_probe_network | to_json }},
+  "container_prefix": "goat-s3-probe",
+  "command_timeout": {{ object_store_probe_command_timeout | int | to_json }},
+  "usage_timeout": {{ object_store_probe_usage_timeout | int | to_json }},
+  "usage_interval_seconds": {{ object_store_probe_usage_interval_seconds | int | to_json }},
+  "buckets": [
+{% for bucket in object_store_probe_buckets[probe_store] %}
+    {
+      "name": {{ bucket.name | to_json }},
+      "expect_quota": {{ bucket.expect_quota | bool | to_json }},
+      "expect_retention_mode": {{ bucket.expect_retention_mode | string | lower | to_json }},
+      "expect_retention_days": {{ bucket.expect_retention_days | int | to_json }},
+      "expect_lifecycle": {{ bucket.expect_lifecycle | bool | to_json }},
+      "measure_usage": {{ bucket.measure_usage | default(true) | bool | to_json }}
+    }{{ "," if not loop.last else "" }}
+{% endfor %}
+  ]
+}

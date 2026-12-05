@@ -4,12 +4,14 @@
 # After `docker compose up`: the subscriber must still be running, and not
 # restarting, once a settle window has passed. `up -d` returns 0 as soon as the
 # container is created, so a binary that exits at startup would otherwise leave
-# a crash loop behind a green play. audit_subscriber_container names another
-# container (tests only).
+# a crash loop behind a green play. The container checked is the one this role
+# instance deployed (audit_subscriber_container_name): a second writer deployed
+# beside the first is judged by its own state, not the first writer's.
+# audit_subscriber_container names another container (tests only).
 
 - name: audit-subscriber | verify — container state right after up
   ansible.builtin.command:
-    argv: ["docker", "inspect", "--format", !unsafe '{{json .State}} {{.RestartCount}}', "{{ audit_subscriber_container | default('audit-subscriber') }}"]
+    argv: ["docker", "inspect", "--format", !unsafe '{{json .State}} {{.RestartCount}}', "{{ audit_subscriber_container | default(audit_subscriber_container_name) }}"]
   register: audit_subscriber_state_0
   changed_when: false
   check_mode: false
@@ -21,7 +23,7 @@
 
 - name: audit-subscriber | verify — container state after the settle window
   ansible.builtin.command:
-    argv: ["docker", "inspect", "--format", !unsafe '{{json .State}} {{.RestartCount}}', "{{ audit_subscriber_container | default('audit-subscriber') }}"]
+    argv: ["docker", "inspect", "--format", !unsafe '{{json .State}} {{.RestartCount}}', "{{ audit_subscriber_container | default(audit_subscriber_container_name) }}"]
   register: audit_subscriber_state_1
   changed_when: false
   check_mode: false
@@ -37,11 +39,11 @@
       - not (_s.Restarting | bool)
       - _r1 | int == _r0 | int
     fail_msg: >-
-      {{ audit_subscriber_container | default('audit-subscriber') }} is
+      {{ audit_subscriber_container | default(audit_subscriber_container_name) }} is
       {{ _s.Status }}, last exit code
       {{ _s.ExitCode }}, {{ _r1 | int - _r0 | int }} restart(s) in
       {{ audit_subscriber_settle_seconds }}s. The site has no running audit
-      writer. Read `docker logs {{ audit_subscriber_container | default('audit-subscriber') }}`;
+      writer. Read `docker logs {{ audit_subscriber_container | default(audit_subscriber_container_name) }}`;
       the usual causes are a missing V2 cutover step
       (docs/operations/audit-replay-cutover.md) or storage TLS.
     quiet: true
@@ -77,10 +79,10 @@
     that:
       - not ((_ok | float) == 0 and (_err | float) >= 1)
     fail_msg: >-
-      {{ audit_subscriber_container | default('audit-subscriber') }} is running but has
+      {{ audit_subscriber_container | default(audit_subscriber_container_name) }} is running but has
       stored no batch and failed {{ _err | float | int }} upload(s) to
       {{ audit_subscriber_s3_endpoint }}. The site's durable audit copy is not being
-      written. Read `docker logs {{ audit_subscriber_container | default('audit-subscriber') }}`;
+      written. Read `docker logs {{ audit_subscriber_container | default(audit_subscriber_container_name) }}`;
       the usual cause is storage TLS: an endpoint name the certificate does not carry,
       or the wrong CA bundle (docs/operations/audit-replay-cutover.md).
     quiet: true

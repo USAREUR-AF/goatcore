@@ -1,0 +1,142 @@
+---
+# Rollback of stages 2 to 4, only with --tags rollback. It returns the readers
+# to MinIO and stops the second writer. It is valid while the first writer has
+# run without a break since before stage 2: MinIO is then complete, and nothing
+# is copied.
+#
+# IT DOES NOT COVER THE TIME AFTER THE FIRST WRITER HAS STOPPED. RustFS then
+# holds events that MinIO lacks, and returning the readers to MinIO would hide
+# those events from every reader. The play refuses then and names the entry
+# point that does cover it: `--tags return` counts those events, refuses while
+# there are any, and with the operator's acceptance copies them to MinIO first.
+#
+# A stage 5 that began and was interrupted before it stopped the first writer
+# is covered: the check below reads the first writer itself, and it has then
+# run without a break.
+#
+# RustFS itself is left running with its data. Stopping it is a separate
+# decision, and nothing depends on it once this play ends.
+
+- name: rollback | refuse after the first writer has stopped
+  ansible.builtin.assert:
+    that:
+      - not (cutover_first_writer_stopped | bool)
+      - cutover_record.minio_gaps | default([]) | length == 0
+      - cutover_record.return_in_progress is not defined
+    fail_msg: >-
+      Refused: this rollback covers stages 2 to 4 only.
+      {{ ('The record shows that stage 5, the point of no return, is complete (handover boundary '
+          ~ (cutover_stages['stop-first-writer'].handover_boundary | default('not recorded')) ~ '). ')
+         if cutover_first_writer_stopped | bool else '' }}{{
+         ('The record shows that MinIO had no writer for a time ('
+          ~ (cutover_record.minio_gaps | default([]) | map(attribute='from') | join(', ')) ~ '). ')
+         if cutover_record.minio_gaps | default([]) | length > 0 else '' }}{{
+         'A return to MinIO was begun and has not finished. ' if cutover_record.return_in_progress is defined else '' }}RustFS
+      holds, or may hold, events that MinIO lacks, and pointing the readers back
+      would hide them. Use the return named below: it counts those events first.
+      Nothing was changed.
+    quiet: true
+
+- name: rollback | probe the first writer
+  ansible.builtin.include_tasks:
+    file: writer-probe.yml
+    apply: {tags: [never, rollback]}
+  vars:
+    probe_metrics_url: "{{ rustfs_cutover_first_writer_metrics_url }}"
+    probe_container: "{{ rustfs_cutover_first_writer_container }}"
+
+- name: rollback | MinIO and the first writer are running
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.State.Status}}', "{{ rustfs_cutover_minio_container }}"]
+  register: _rollback_minio
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Returning readers to a store nobody writes to would trade one fault for
+# another. The baseline shows whether the first writer ran without a break.
+- name: rollback | MinIO is the complete copy
+  vars:
+    _base: "{{ cutover_stages['second-writer'].first_writer_baseline | default({}) }}"
+  ansible.builtin.assert:
+    that:
+      - _rollback_minio.stdout | default('') | trim == 'running'
+      - cutover_probe.status == 'running'
+      - cutover_probe.counters.uploaded is not none
+      - _base | length == 0 or (cutover_probe.restarts | int == _base.restarts | int and cutover_probe.started_at == _base.started_at)
+      - _base | length == 0 or cutover_probe.counters.drops | default(0, true) | int == _base.counters.drops | default(0, true) | int
+      - _base | length == 0 or cutover_probe.counters.write_errors | default(0, true) | int == _base.counters.write_errors | default(0, true) | int
+    fail_msg: >-
+      MinIO is {{ _rollback_minio.stdout | default('absent') | trim }} and the first writer is
+      {{ cutover_probe | to_json }}; before stage 2 it was {{ _base | to_json }}. This rollback
+      assumes the first writer stored every event to MinIO without a break. It did
+      not, or that cannot be shown, so MinIO may be the incomplete copy. Nothing
+      was changed. Use `--tags return`: it compares the two stores by event before
+      it moves anything.
+    quiet: true
+
+- name: rollback | return the readers to MinIO
+  ansible.builtin.include_tasks:
+    file: readers-back.yml
+    apply: {tags: [never, rollback]}
+
+- name: rollback | is the second writer there?
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.State.Status}}', "{{ rustfs_cutover_second_writer_container }}"]
+  register: _rollback_second
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: rollback | stop the second writer
+  ansible.builtin.include_tasks:
+    file: stop-writer.yml
+    apply: {tags: [never, rollback]}
+  vars:
+    stop_container: "{{ rustfs_cutover_second_writer_container }}"
+  when:
+    - _rollback_second.rc == 0
+    - _rollback_second.stdout | trim == 'running'
+
+- name: rollback | remove the second writer's container
+  ansible.builtin.command:
+    argv: [docker, compose, down]
+    chdir: "{{ rustfs_cutover_second_writer_compose_dir }}"
+  changed_when: true
+  when: _rollback_second.rc == 0
+
+# The stages are cleared, so a later cutover starts again from stage 2 with a
+# new baseline and a new overlap. What was undone is kept under `rollbacks`.
+# A second run finds nothing to undo and adds no entry (lab run, 2026-12-05:
+# it had added an empty one each time).
+- name: rollback | record the rollback
+  ansible.builtin.include_tasks:
+    file: record-patch.yml
+    apply: {tags: [never, rollback]}
+  when: >-
+    cutover_stages | length > 0 or cutover_rollback_portal | bool or cutover_rollback_evictor | bool
+    or _rollback_second.rc == 0 or cutover_record.rollbacks | default([]) | length == 0
+  vars:
+    cutover_replace: true
+    cutover_patch:
+      schema: goat-object-store-cutover/v1
+      site_id: "{{ site_id }}"
+      procedure: "{{ rustfs_cutover_procedure }}"
+      consumers: {audit_subscriber: minio, portal_audit: minio, audit_fifo_evict: minio}
+      stages: {}
+      returns: "{{ cutover_record.returns | default([]) }}"
+      rollbacks: >-
+        {{ (cutover_record.rollbacks | default([]))
+           + [{'at': now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ'),
+               'stages_undone': cutover_stages,
+               'portal_returned': cutover_rollback_portal | bool,
+               'evictor_returned': cutover_rollback_evictor | bool,
+               'second_writer_stop': (cutover_stop | default({})),
+               'first_writer': cutover_probe}] }}
+
+- name: rollback | done
+  ansible.builtin.debug:
+    msg:
+      - "Site {{ site_id }}: the readers use MinIO and the second writer is stopped. MinIO is the store of record, as before stage 2."
+      - "RustFS is still running with the objects the second writer stored. They are locked for the retention period. Leave it, or stop its compose project; nothing depends on it."
+      - "Remove any *_object_store: rustfs line from this site's group_vars."

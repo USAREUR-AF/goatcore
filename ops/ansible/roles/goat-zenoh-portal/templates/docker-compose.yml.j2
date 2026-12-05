@@ -134,7 +134,7 @@ services:
       - --kratos-admin-url={{ portal_kratos_admin_url }}
 {% endif %}
     volumes:
-{% if minio_tls_enabled | default(false) | bool %}
+{% if portal_audit_store_tls_enabled | bool %}
       - "{{ portal_audit_s3_ca_bundle }}:/storage-ca/ca.crt:ro"
 {% endif %}
       - "{{ portal_data_dir }}:{{ portal_data_dir }}"

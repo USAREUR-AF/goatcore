@@ -1,0 +1,95 @@
+---
+# Return the portal audit reader and the evictor to MinIO. The rollback of
+# stages 2 to 4 and the return to MinIO both use it. Each role is given the
+# MinIO values itself: after stage 7 the site's group_vars name RustFS.
+#
+# Order: a consumer is moved first and recorded after. A run that is killed
+# between the two leaves a record that says RustFS, and the next run moves that
+# consumer again, which changes nothing.
+- name: readers back | which store the running portal reads
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, "{{ rustfs_cutover_env_format | replace('@NAME@', 'PORTAL_AUDIT_S3_ENDPOINT') }}", "{{ rustfs_cutover_portal_container }}"]
+  register: _back_portal_env
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: readers back | is the evictor installed, and is a pass pending?
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/config.json"
+    - "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/pending-pass.json"
+  register: _back_evictor
+
+- name: readers back | what moved
+  ansible.builtin.set_fact:
+    cutover_rollback_portal: >-
+      {{ (cutover_record.consumers | default({})).portal_audit | default('minio') == 'rustfs'
+         or (_back_portal_env.stdout | default('') | trim | regex_replace('/+$', '')) == (rustfs_s3_endpoint | default('unset') | regex_replace('/+$', '')) }}
+    cutover_rollback_evictor: >-
+      {{ _back_evictor.results[0].stat.exists
+         and (cutover_record.consumers | default({})).audit_fifo_evict | default('minio') == 'rustfs' }}
+
+- name: readers back | no eviction pass on RustFS is pending
+  ansible.builtin.assert:
+    that:
+      - not _back_evictor.results[1].stat.exists
+    fail_msg: >-
+      {{ _back_evictor.results[1].item }} exists: an eviction pass on RustFS has
+      not finished, and moving the evictor now would resume it against MinIO. Let
+      the next timer pass finish it, then run this again. No reader was moved.
+    quiet: true
+  when: cutover_rollback_evictor | bool
+
+- name: readers back | return the portal audit reader to MinIO
+  ansible.builtin.include_role:
+    name: goat-zenoh-portal
+    apply: {tags: [always]}
+  vars:
+    portal_audit_object_store: minio
+    object_store_guard_moving: true
+    portal_audit_s3_secret_key_envvar: "{{ rustfs_cutover_minio_portal_secret_key_envvar }}"
+  when: cutover_rollback_portal | bool
+
+# As in stage 4: the portal role's restart handler runs now, before the check.
+- name: readers back | restart the portal now, before it is checked
+  ansible.builtin.meta: flush_handlers
+
+- name: readers back | check the portal reads MinIO
+  ansible.builtin.include_tasks:
+    file: reader-check.yml
+    apply: {tags: [always]}
+  vars:
+    reader_expect_endpoint: "{{ rustfs_cutover_minio_reader_endpoint }}"
+  when: cutover_rollback_portal | bool
+
+- name: readers back | record the portal's store
+  ansible.builtin.include_tasks:
+    file: record-patch.yml
+    apply: {tags: [always]}
+  vars:
+    cutover_patch:
+      consumers: {portal_audit: minio}
+  when: cutover_rollback_portal | bool
+
+- name: readers back | return the evictor to MinIO, as the site declares it
+  ansible.builtin.include_role:
+    name: audit-fifo-evict
+    apply: {tags: [always]}
+  vars:
+    audit_fifo_evict_object_store: minio
+    object_store_guard_moving: true
+    audit_fifo_evict_endpoint: "{{ rustfs_cutover_minio_evictor_endpoint }}"
+    audit_fifo_evict_quota_gib: "{{ minio_audit_bucket_quota_gib | default(0) }}"
+    audit_fifo_evict_secret_envvar: "{{ rustfs_cutover_minio_evictor_secret_envvar }}"
+  when: cutover_rollback_evictor | bool
+
+- name: readers back | record the evictor's store
+  ansible.builtin.include_tasks:
+    file: record-patch.yml
+    apply: {tags: [always]}
+  vars:
+    cutover_patch:
+      consumers: {audit_fifo_evict: minio}
+  when: cutover_rollback_evictor | bool

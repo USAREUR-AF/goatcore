@@ -1,0 +1,54 @@
+---
+# Is one writer storing right now? Reads only.
+#   probe_metrics_url   the writer's metrics URL on this host
+#   probe_container     its container
+#   probe_compose_dir   optional: the compose directory of the store to list.
+#                       Unset, it is RustFS.
+# Sets cutover_probe: {counters, restarts, started_at, status, newest (object of that store), now_epoch, fresh}.
+- name: writer probe | the writer's counters
+  ansible.builtin.uri:
+    url: "{{ probe_metrics_url }}"
+    return_content: true
+    timeout: 10
+  register: _probe_metrics
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: writer probe | the writer's container
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.State.Status}} {{.RestartCount}} {{.State.StartedAt}}', "{{ probe_container }}"]
+  register: _probe_inspect
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: writer probe | the newest object under the writer prefix on the store
+  ansible.builtin.command:
+    argv: [docker, compose, run, --rm, -T, --entrypoint, mc, mc-init, --json, ls, --recursive, "local/{{ rustfs_cutover_bucket }}/{{ rustfs_cutover_writer_prefix }}/"]
+    chdir: "{{ probe_compose_dir | default(rustfs_cutover_rustfs_compose_dir) }}"
+  register: _probe_ls
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: writer probe | this host's clock
+  ansible.builtin.command:
+    argv: [date, -u, +%s]
+  register: _probe_now
+  changed_when: false
+  check_mode: false
+
+- name: writer probe | the result
+  vars:
+    _f: "{{ (_probe_inspect.stdout | default('')).split() }}"
+    _newest: "{{ (_probe_ls.stdout | default('') if (_probe_ls.rc | default(1)) == 0 else '') | object_store_newest_object }}"
+  ansible.builtin.set_fact:
+    cutover_probe:
+      counters: "{{ (_probe_metrics.content | default('')) | audit_writer_counters }}"
+      status: "{{ _f[0] | default('absent') }}"
+      restarts: "{{ _f[1] | default(-1) | int }}"
+      started_at: "{{ _f[2] | default('') }}"
+      newest: "{{ _newest }}"
+      now_epoch: "{{ _probe_now.stdout | int }}"
+      fresh: "{{ (_newest.epoch is defined) and ((_probe_now.stdout | int) - (_newest.epoch | int)) <= (rustfs_cutover_fresh_object_seconds | int) }}"

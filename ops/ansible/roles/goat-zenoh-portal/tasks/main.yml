@@ -34,19 +34,52 @@
 - name: portal | storage-TLS cutover gate
   ansible.builtin.include_tasks: storage-tls-gate.yml
 
+- name: portal | the object store selector names a store this role knows
+  ansible.builtin.assert:
+    that:
+      - portal_audit_object_store in ['minio', 'rustfs']
+    fail_msg: >-
+      portal_audit_object_store is {{ portal_audit_object_store }}; it is minio or
+      rustfs. The running portal is untouched.
+    quiet: true
+
+# A selector moved by hand would point the audit reader at a store outside
+# rustfs-cutover.yml's order and checks. Only evaluated where the site runs
+# RustFS or selects it.
+- name: portal | the selector agrees with this host's cutover record
+  ansible.builtin.include_tasks: ../../../tasks/object-store-selector-guard.yml
+  vars:
+    object_store_guard_consumer: portal_audit
+    object_store_guard_selected: "{{ portal_audit_object_store }}"
+    object_store_guard_variable: portal_audit_object_store
+  when: (rustfs_enabled | default(false) | bool) or portal_audit_object_store != 'minio'
+
+- name: portal | an audit reader on RustFS uses the RustFS secret name
+  ansible.builtin.assert:
+    that:
+      - "'_RUSTFS_' in portal_audit_s3_secret_key_envvar"
+    fail_msg: >-
+      portal_audit_object_store is rustfs, and portal_audit_s3_secret_key_envvar is
+      {{ portal_audit_s3_secret_key_envvar }}, which names the MinIO secret: RustFS
+      would refuse every read. Set it in this site's group_vars to
+      {{ site_id | upper | replace('-', '_') }}_RUSTFS_PORTAL_AUDIT_S3_SECRET_KEY. The
+      running portal is untouched.
+    quiet: true
+  when: portal_audit_object_store == 'rustfs'
+
 - name: Prepare public storage trust directory
   ansible.builtin.file:
-    path: "{{ minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt') | dirname }}"
+    path: "{{ portal_audit_store_client_ca_path | dirname }}"
     state: directory
     mode: "0755"
-  when: minio_tls_enabled | default(false) | bool
+  when: portal_audit_store_tls_enabled | bool
 
 - name: Install organization storage trust on this consumer
   ansible.builtin.copy:
-    src: "{{ minio_tls_ca_src }}"
-    dest: "{{ minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt') }}"
+    src: "{{ portal_audit_store_ca_src }}"
+    dest: "{{ portal_audit_store_client_ca_path }}"
     mode: "0644"
-  when: minio_tls_enabled | default(false) | bool
+  when: portal_audit_store_tls_enabled | bool
 
 
 - name: portal | validate separate replay credentials
