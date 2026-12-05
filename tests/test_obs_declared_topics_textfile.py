@@ -83,6 +83,16 @@ class NoMountInsideAnother(unittest.TestCase):
         self.assertTrue(any(str(v).startswith(f"./{COLLECTOR}:/textfile") for v in ne["volumes"]))
 
 
+class EveryImageIsPinned(unittest.TestCase):
+    """Each image is pinned by digest (test_obs_compose_pins_are_multiarch.py checks
+    each digest is a multi-platform index)."""
+
+    def test_every_image_names_a_digest(self):
+        unpinned = [f"{n}: {s['image']}" for n, s in {**services(), **services(minio_tls_enabled=True)}.items()
+                    if "image" in s and not re.search(r"@sha256:[0-9a-f]{64}$", s["image"])]
+        self.assertEqual(unpinned, [])
+
+
 @unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
 class ObsPlacesTheTopicsFile(unittest.TestCase):
     def setUp(self):
@@ -110,7 +120,7 @@ class ObsPlacesTheTopicsFile(unittest.TestCase):
         at = [i for i, t in enumerate(text) if "obs-declared-topics.yml" in t]
         self.assertEqual(len(at), 1, "obs.yml includes tasks/obs-declared-topics.yml once")
         made = min(i for i, t in enumerate(text) if "node-exporter-textfile-dir.yml" in t and "expected-vendors/textfile" in t)
-        up = min(i for i, t in enumerate(text) if "compose" in t and "up" in t and "-d" in t)
+        up = min(i for i, t in enumerate(tasks) if t.get("name") == "docker compose up -d")
         self.assertLess(made, at[0])
         self.assertLess(at[0], up)
 
