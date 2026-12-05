@@ -817,8 +817,8 @@ fn known_sites(repo: &Path, env: &config::Environment) -> Vec<String> {
 fn join_record_site_is(rest: &str, site_upper: &str, sites: &[String]) -> bool {
     rest.match_indices('-')
         .map(|(i, _)| rest[..i].to_uppercase().replace('-', "_"))
-        .filter(|p| p == site_upper || sites.contains(p))
-        .last()
+        .rev()
+        .find(|p| p == site_upper || sites.contains(p))
         .is_some_and(|p| p == site_upper)
 }
 
