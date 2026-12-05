@@ -1388,7 +1388,9 @@ EOF
     # the lab's unencrypted VM it refuses on that one check (as types/breakglass.sh
     # expects); the step passes when that is the only check it refuses.
     [ -n "$STOPPED" ] || step bg-doctor-target "goatbuilder -v --offline doctor --target breakglass --site $NET --node $BG --all > /tmp/bg-doctor.txt 2>&1; cat /tmp/bg-doctor.txt; [ \"\$(grep -c ^FAIL /tmp/bg-doctor.txt)\" = 1 ] && grep -q \"^FAIL  *encryption  *UNKNOWN\" /tmp/bg-doctor.txt" || STOPPED="doctor --target breakglass"
-    [ -n "$STOPPED" ] || NOT_RUN+=("doctor --target breakglass's encryption check: the lab VM has no encrypted root, so it reads UNKNOWN and is the one check doctor refuses; a builder-made board is the check")
+    BG_ROOT_SAYS="the lab VM has no encrypted root"
+    [ -z "$REAL" ] || BG_ROOT_SAYS="the real machine's disk is left as it is and not measured (GB-481)"
+    [ -n "$STOPPED" ] || NOT_RUN+=("doctor --target breakglass's encryption check: $BG_ROOT_SAYS, so it reads UNKNOWN and is the one check doctor refuses; a builder-made board is the check")
   fi
   # --then network-jump: a network-gear jump box joins the founder's site, declared as a
   # person adds one (ADR 1183): the site says it has one, the class at the site, the

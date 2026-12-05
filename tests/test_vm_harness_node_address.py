@@ -79,6 +79,9 @@ class NodeAddress(unittest.TestCase):
         for s in ("ansible_host=$BG_ADDR ansible_user=$BG_USER", "platform_family: $BG_FAMILY", "breakglass_oob_interface: $BG_OOB"):
             self.assertIn(s, self.src)
         self.assertIn('[ -n "$STOPPED" ] || if [ -n "$REAL" ]; then real_disk_unmanaged "$BGG"; else lab_disk_unencrypted "$BGG"; fi', self.src)
+        # The record says why the encryption check reads UNKNOWN for the machine it ran on.
+        self.assertIn('[ -z "$REAL" ] || BG_ROOT_SAYS="the real machine\'s disk is left as it is and not measured (GB-481)"', self.src)
+        self.assertIn("encryption check: $BG_ROOT_SAYS, so it reads UNKNOWN", self.src)
 
     def test_the_user_is_the_lab_projects_first_reach_account(self):
         # join-node reaches every new machine as the project's deploy.ssh_user, the
