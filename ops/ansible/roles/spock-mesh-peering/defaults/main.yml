@@ -118,11 +118,12 @@ spock_mesh_databases:
 # carriage_local_rules, whose rows a site below it would write with the
 # decision columns still in them; version 21 adds a schema's bytes to its
 # topic_schemas row, a column a site below it could not apply a replicated
-# row with; and version 22 keeps a slot's enrolment record and the hub's
+# row with; version 22 keeps a slot's enrolment record and the hub's
 # re-stamps from being applied when they arrive from a site that may not
-# write them, which a site below it would apply; and version 24 writes ledger
-# rows of kind portal.vendor, which a site below it refuses to apply. The floor
-# names a migration in
+# write them, which a site below it would apply; version 23 drops the
+# three visit columns of carriage pods, which a site below it still carries;
+# and version 24 writes ledger rows of kind portal.vendor, which a site below
+# it refuses to apply. The floor names a migration in
 # ops/goat-zenoh-portal/internal/registry/migrations/
 # (tests/schema-floor/run.sh).
 spock_mesh_schema_floor:
@@ -174,6 +175,10 @@ spock_mesh_netbird_mgmt_tables:
   - goat_revocations
   # Not a NetBird table: the hub's directives (ADR 1205), installed below.
   - goat_hub_directives
+  # Not NetBird tables: per-site counters (inventory rule X15), installed
+  # below. Each site writes only its own rows, so they never conflict.
+  - goat_network_serial_served
+  - goat_setup_key_used
 
 # Island mode, design 9.1 P3 (ADR 1165): the portal registry and the id
 # console's two stores, each in its own replication set. With these in a
@@ -283,6 +288,7 @@ spock_mesh_admin_local_tables:
     - audit_replay_cursor
     - vendor_progress
     - trashgoat_specs
+    - carriage_pod_visits
     - vendor_topic_activity
   # onboardstore.LocalTables: an installer's reports on an ssh key, at the
   # site the host reached (inventory C24, rule X9).
@@ -306,6 +312,16 @@ spock_mesh_revocation_guard_sql:
 spock_mesh_hub_authority: true
 spock_mesh_hub_authority_sql:
   netbird: "{{ role_path }}/../../../postgres/spock/hub-authority/netbird.sql"
+
+# Counters on shared rows (inventory rule X15). accounts.network_serial never
+# goes down at a site and every site ends on the highest any site served;
+# value_collisions lists a setup key enrolled above its usage_limit across
+# sites. Its two tables are netbird_mgmt members, so the file is installed
+# before the repset is curated. Shared with the partition harness. Keyed by
+# database name.
+spock_mesh_network_serial: true
+spock_mesh_network_serial_sql:
+  netbird: "{{ role_path }}/../../../postgres/spock/network-serial/netbird.sql"
 
 # Where the expected-subscriptions metric goes (tasks/expected-metrics.yml):
 # node-exporter's textfile directory, root's on a host. The write takes its own
