@@ -24,11 +24,40 @@ if shutil.which("go"):
     GO_ENV = dict(zip(("GOPATH", "GOMODCACHE", "GOCACHE"), _vals))
 
 
+def build_tools(dest, env):
+    """Build ca-init and cert-sign into dest (mint-site-certs.sh takes them from PATH).
+    None when both build; otherwise why not. Both import piv-go, which compiles only
+    with cgo and the PC/SC headers (libpcsclite-dev), which some CI jobs do not install."""
+    for tool in ("ca-init", "cert-sign"):
+        p = subprocess.run(["go", "build", "-o", os.path.join(dest, tool), f"./cmd/{tool}"], cwd=ENROLL,
+                           capture_output=True, text=True, env=env)
+        if p.returncode:
+            return (f"{tool} does not build here (it needs cgo and libpcsclite-dev for piv-go): "
+                    + " ".join(p.stderr.strip().splitlines()[-2:]))
+    return None
+
+
+@unittest.skipUnless(shutil.which("go"), "needs go")
+class ToolBuild(unittest.TestCase):
+    def test_a_tool_that_cannot_build_is_named_with_its_cause(self):
+        # Without cgo, piv-go (ca-init's smart-card path) does not compile: the reason
+        # names the tool and the package the build needs.
+        with tempfile.TemporaryDirectory() as d:
+            why = build_tools(d, dict(os.environ, CGO_ENABLED="0", **GO_ENV))
+        self.assertIsNotNone(why)
+        self.assertIn("ca-init", why)
+        self.assertIn("libpcsclite-dev", why)
+
+
 @unittest.skipUnless(shutil.which("go") and shutil.which("yq"), "needs go and yq")
 class MintCAWithEitherKey(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.bins = tempfile.TemporaryDirectory()
+        why = build_tools(cls.bins.name, dict(os.environ, **GO_ENV))
+        if why:
+            cls.bins.cleanup()
+            raise unittest.SkipTest(why)
         subprocess.run(["go", "build", "-o", os.path.join(cls.bins.name, "age-keygen"),
                         "filippo.io/age/cmd/age-keygen"], cwd=ENROLL, check=True)
 
