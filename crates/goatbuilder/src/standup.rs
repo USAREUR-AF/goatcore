@@ -709,8 +709,10 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     }
     ev.push(p(3, "T", "generate per-instance secrets".into(), format!("'{r}/ops/scripts/newsite-secrets.sh' {site}")));
     // goatlite (goatlite.md §5 row 5): no CA root is handed out of band; phase 4
-    // mints one when the manifest's root does not exist, then the leaves.
-    let mint_ca = if s.lite { " --mint-ca-if-missing" } else { "" };
+    // mints one when the manifest's root does not exist, then the leaves. A
+    // joiner's leaves are signed by its founder's CA, so it never asks for one
+    // (GB-588; mint-site-certs.sh refuses it too).
+    let mint_ca = if s.lite && !s.joiner { " --mint-ca-if-missing" } else { "" };
     ev.push(p(4, "T", "mint leaf certs".into(), format!("'{r}/ops/scripts/mint-site-certs.sh' {site}{mint_ca}")));
     let state = crate::settings::state_dir(repo);
     let ca_key = sh_word(&format!("{state}/{site}-ca/ca.key.age"));
