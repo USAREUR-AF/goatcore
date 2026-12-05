@@ -764,6 +764,7 @@
           ansible.builtin.set_fact:
             _mgmt_wait_for_issuer: >-
               {{ (auth_oidc_config_endpoint | default('')) is search('^http://hydra:')
+                 and (router_role | default('A') | upper) == 'A'
                  and not ansible_check_mode
                  and (_mgmt_issuer_probe.status | default(-1)) != 200
                  and (_mgmt_management_running.stdout | default('') | trim) != 'true' }}

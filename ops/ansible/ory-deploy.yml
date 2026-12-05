@@ -158,9 +158,13 @@
       when: _ory_management_started is changed
 
     - name: Wait until management-a stays running
-      ansible.builtin.command:
-        cmd: docker inspect -f '{{ '{{' }}.State.Status{{ '}}' }} {{ '{{' }}.RestartCount{{ '}}' }}' management-a
+      ansible.builtin.shell:
+        cmd: >-
+          s=$(docker inspect -f '{{ '{{' }}.State.Status{{ '}}' }} {{ '{{' }}.RestartCount{{ '}}' }}' management-a 2>&1);
+          [ "$s" = "running 0" ] && exit 0;
+          echo "management-a is '$s' (status, restarts) 20 s after its start, not 'running 0'. Its last 20 log lines:";
+          docker logs --tail 20 management-a 2>&1;
+          exit 1
       register: _ory_management_after
       changed_when: false
-      failed_when: (_ory_management_after.stdout | trim) != 'running 0'
       when: _ory_management_started is changed
