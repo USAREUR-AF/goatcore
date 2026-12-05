@@ -1985,7 +1985,7 @@ fn main() {
             &image::Options { model, step: step.as_deref(), check: *check, host: host.as_deref(), device: device.as_deref(), image: image.as_deref(), unlock: *unlock, headless: *headless, dry_run: *dry_run, ubuntu: ubuntu.as_deref(), authorized_keys: &keys.authorized_key, yes: cli.yes },
         ),
         Cmd::Doctor { site: Some(site), target: Some(target), node, live, .. } => doctor::target(&repo, target, site, node.as_deref(), *live),
-        Cmd::Doctor { env, site, all, credentials, browser_tests, .. } => doctor::run(&repo, env.as_deref(), cli.frozen, *credentials, *browser_tests).map(|mut r| {
+        Cmd::Doctor { env, site, all, credentials, browser_tests, .. } => doctor::run(&repo, env.as_deref(), site.as_deref(), cli.frozen, *credentials, *browser_tests).map(|mut r| {
             if let Some(site) = site {
                 let extra = doctor::site_inputs(&repo, site);
                 r = r.with_checks(extra);
@@ -2363,6 +2363,11 @@ fn main() {
                 (code.as_deref().and_then(goat_errors::explain).and_then(|x| x.exit).unwrap_or(EXIT_USAGE), Some(format!("{e:#}")), Vec::new())
             }
         };
+        // What the steps left owed prints where the run ends, so a run that
+        // passed with a peer it could not read does not read as complete.
+        for o in &run.owed {
+            progress::human(&format!("owed (phase {}): {}", o.phase, o.line));
+        }
         match runs::write(&run, exit, error.as_deref(), &stop) {
             Ok(path) => progress::human(&format!("run record: {}", path.display())),
             Err(e) => progress::human(&format!("goatbuilder: the run record was not written: {e:#}")),
