@@ -5812,7 +5812,7 @@ mod tests {
         let gate = ph.iter().position(|p| p.kind == "GATE" && p.cmd.contains("GB-281")).expect("the token gate");
         assert!(ph[gate + 1].cmd.contains("mesh_dns_register_group=false"), "the gate comes before the node's run: {}", ph[gate + 1].cmd);
         assert!(!node.contains("netbird-nameserver"), "{node}");
-        for want in [" goat-coredns.yml -l zagros_hosts --tags netbird-nameserver ", "-e netbird_nameserver_group_name=zagros-b-mesh-dns ", "-e netbird_nameserver_domain=zagros.example.org ",
+        for want in [" goat-coredns.yml -l zagros_hosts --tags netbird-nameserver ", "-e netbird_nameserver_group_name=zagros-b-mesh-dns ", "-e mesh_dns_group_site=zagros-b ", "-e netbird_nameserver_domain=zagros.example.org ",
                      "-e netbird_api=https://netbird.zagros.example.org/api ", "-e netbird_api_token_envvar=ZAGROS_NB_API_TOKEN ", "-e handset_dns_enabled=false",
                      r#"'{"mesh_dns_servers": [{"host": "node-x", "mesh_ip": "{{ hostvars[\"node-x\"].mesh_ip_a }}"}, {"host": "{{ groups[\"zagros_hosts\"][0] }}", "mesh_ip": "{{ hostvars[groups[\"zagros_hosts\"][0]].mesh_ip_a }}"}]}'"#] {
             assert!(hub.contains(want), "{want:?} in {hub}");
