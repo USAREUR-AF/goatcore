@@ -345,8 +345,8 @@ pub const ADMIT_TASKS: &[(&str, &str, TaskClass)] = &[
 /// tags, after the subset, only on the restart (skipped in check mode).
 pub const RESTART_HANDLERS: &[&str] = &[
     "Restart zenoh router",
-    "Owe zenoh router restart",
     "Wait for zenoh router after restart",
+    "Owe zenoh router restart",
 ];
 
 /// Whether a task or handler (`role : name` banner) may report a change in
