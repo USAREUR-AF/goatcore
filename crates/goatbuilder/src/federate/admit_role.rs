@@ -2864,15 +2864,30 @@ mod tests {
         let r = checkout(&[("ops/ansible/inventory/mgmt-hosts.ini", "[zagros_hosts]\nmgmt-zagros-01 ansible_host=192.0.2.10\n[beta_hosts]\nbeta-core-1 ansible_host=192.0.2.11\n")]);
         let both = "-i 'inventory/mgmt-hosts.ini' -i 'inventory/doors-groupvars.ini' ";
         let play = core.play_cmd(r.path(), true);
-        assert!(play.contains(&format!("ansible-preflight.sh {both}-e target='zagros_hosts'")), "{play}");
+        assert!(
+            play.contains(&format!(
+                "ansible-preflight.sh {both}-e target='zagros_hosts'"
+            )),
+            "{play}"
+        );
         let fetch = core.fetch_cmd(r.path(), "/etc/x", Path::new("/w/x"));
-        assert!(fetch.contains(&format!("ansible 'zagros_hosts' {both}-b ")), "{fetch}");
+        assert!(
+            fetch.contains(&format!("ansible 'zagros_hosts' {both}-b ")),
+            "{fetch}"
+        );
         // No mgmt-hosts.ini in the checkout: the door inventory alone, as before.
         let bare = checkout(&[]);
-        assert!(core.play_cmd(bare.path(), true).contains("ansible-preflight.sh -i 'inventory/doors-groupvars.ini' -e "));
+        assert!(core
+            .play_cmd(bare.path(), true)
+            .contains("ansible-preflight.sh -i 'inventory/doors-groupvars.ini' -e "));
         // Any other inventory is read alone.
-        let other = RoleCore { inventory: "inventory/core-router.ini".into(), ..core };
-        assert!(other.play_cmd(r.path(), true).contains("ansible-preflight.sh -i 'inventory/core-router.ini' -e "));
+        let other = RoleCore {
+            inventory: "inventory/core-router.ini".into(),
+            ..core
+        };
+        assert!(other
+            .play_cmd(r.path(), true)
+            .contains("ansible-preflight.sh -i 'inventory/core-router.ini' -e "));
     }
 
     /// A core whose fleet pins deploy the router with another play is
