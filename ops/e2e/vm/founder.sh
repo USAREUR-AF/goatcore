@@ -1013,9 +1013,6 @@ PY
     # names, and the name the play's smoke test asks at the node's own address.
     on_laptop "cd ~/goatcore && mkdir -p ops/dns/$JSITE && f=ops/dns/$JSITE/$zone.hosts && { [ ! -f ops/dns/$NET/$zone.hosts ] || grep -v ' mgmt-$JSITE-01.$zone\$' ops/dns/$NET/$zone.hosts; printf '%s    mgmt-%s-01.%s\n' $NODE_ADDR $JSITE $zone; } > \$f && grep -c ' mgmt-$JSITE-01.$zone\$' \$f | grep -qx 1"
     DECLS+=("the site's LAN zone ops/dns/$JSITE/$zone.hosts: the founder's zone file, with mgmt-$JSITE-01.$zone at $NODE_ADDR")
-    # The joining site's oauth2 name, which its acceptance (oidc-dashboard-login-flow) asks
-    # from this laptop: the site's own node serves it.
-    on_laptop "echo '$NODE_ADDR oauth2.$JSITE.$zone' | sudo tee -a /etc/hosts >/dev/null"
     # --then goat-processors: the runner publishes on this site's own router, which
     # grants a peer its own namespace by the seed-vendor rule (CN <vendor>-trial-peer
     # writes <vendor>/** and volatile/<vendor>/**). Declared before the core joins, so
