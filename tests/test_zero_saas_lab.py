@@ -170,6 +170,15 @@ class LabFinishesWithTheAcceptanceGate(unittest.TestCase):
         self.assertIn('gb "${offline_env}ops/scripts/create-assay-probe-identity.sh $NAME"', run)
         self.assertIn('gb "${offline_env}python3 ops/validation/generate-values.py $NAME"', run, "nor does the values step ask an outside resolver")
 
+    def test_the_laptop_trusts_the_goatnet_s_root_before_the_assay(self):
+        # Tutorial 00 has the person trust the goatnet's root on the laptop before the
+        # assay; without it every HTTPS row the laptop runs answers HTTP 000.
+        run = function_body("run")
+        trust = run.find("sudo cp ops/enrollment/ca/$NAME/root-cert.pem /usr/local/share/ca-certificates/$NAME-root.crt && sudo update-ca-certificates")
+        self.assertTrue(0 < trust < run.find("goatbuilder $GB_FLAGS assay $NAME"), "the root is trusted, as the tutorial says, before the assay")
+        tut = (ROOT / "docs/tutorials/00-goatlite.md").read_text()
+        self.assertIn("sudo cp ops/enrollment/ca/pasture/root-cert.pem /usr/local/share/ca-certificates/pasture-root.crt", tut)
+
     def test_the_tutorial_still_finishes_that_way(self):
         tut = (ROOT / "docs/tutorials/00-goatlite.md").read_text()
         for line in ("python3 ops/validation/generate-values.py pasture", "ops/scripts/create-assay-probe-identity.sh pasture", "goatbuilder assay pasture"):
