@@ -348,6 +348,31 @@ mod tests {
         assert!(drift(&d).unwrap().unwrap()[0].contains("is missing"));
     }
 
+    /// gen-config.py and `generate` are two copies of one set of rules: this
+    /// runs the repository's gen-config.py on a tree that reaches every branch
+    /// (a live and a retired rung, a goatnet off the ladder with members and
+    /// one without, a live hop with gates and a retired one, a workflow path, a
+    /// ledger named and one equal to the component, every project.yml and
+    /// posture.yml key, a goatnet order that is not sorted) and compares.
+    #[test]
+    fn generate_matches_gen_config_py_on_every_branch() {
+        const PINS_ALL: &str = "goatnets:\n  zagros:\n    members: [zagros_hosts, zagros_b_hosts]\n  pasture:\n    members: [pasture_hosts]\n  bench: {}\n  dev:\n    members: [dev_hosts]\ncomponents:\n  gamma:\n    image_workflow: ''\n    ledger_component: ''\n  alpha:\n    var: alpha_image\n    image_workflow: .github/workflows/alpha.yml\n    ledger_component: alpha-ledger\n  beta:\n    image_workflow: beta.yml\n    ledger_component: beta\n";
+        const LADDER_ALL: &str = "rungs:\n  - {name: dev, goatnet: dev, status: live}\n  - {name: staging, goatnet: bench, status: retired}\n  - {name: prod, goatnet: zagros, status: live}\nhops:\n  - from: dev\n    to: prod\n    status: live\n    gates:\n      - {id: soak, min_days: '3'}\n      - {id: review}\n  - {from: dev, to: staging, status: retired, gates: [{id: old}]}\n";
+        const PROJECT_ALL: &str = "repo:\n  source: example-org/zagros-core\n  image_namespace: ghcr.io/example-org\n  release_source: example-org/zagros-releases\ndeploy:\n  aws_profile: zagros\n  ssh_user: goat\n  state_dir: ''\n";
+        const POSTURE_ALL: &str = "store: 1password\nop_account: example.1password.com\nvault: ''\n";
+        let d = tree("parity", None, LADDER_ALL);
+        std::fs::write(d.join(PINS), PINS_ALL).unwrap();
+        std::fs::write(d.join(PROJECT), PROJECT_ALL).unwrap();
+        std::fs::write(d.join(POSTURE), POSTURE_ALL).unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/goatbuilder/gen-config.py");
+        std::fs::copy(&script, d.join("ops/goatbuilder/gen-config.py")).unwrap();
+        let out = std::process::Command::new("python3").arg("-I").arg(d.join("ops/goatbuilder/gen-config.py")).output().unwrap();
+        assert!(out.status.success(), "gen-config.py: {}", String::from_utf8_lossy(&out.stderr));
+        let written = read_yaml(&d.join(CONFIG)).unwrap();
+        assert_eq!(generate(&d).unwrap(), Some(written));
+        assert_eq!(drift(&d).unwrap(), Some(vec![]));
+    }
+
     /// The public tree and a goatlite generate no config: no row.
     #[test]
     fn a_checkout_with_no_live_rung_generates_nothing_and_gets_no_row() {
