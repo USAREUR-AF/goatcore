@@ -19,10 +19,14 @@ runs on the machine, as root (founder.sh installs it as the unit goat-lab-link).
 makes the tap device --dev with --mac and --address, and carries frames between it and
 --peer, the segment end. Datagrams from any other address are dropped and counted.
 
-    node-link.py unit --script PATH --dev lan0 --mac MAC --address A.B.C.D/N --peer ADDRESS:PORT --port PORT
+    node-link.py unit --script PATH --dev lan0 --mac MAC --address A.B.C.D/N --peer ADDRESS:PORT --listen ADDRESS:PORT
 
 prints the systemd unit that runs the tap end from --script at boot, and again when it
-stops, listening on --port.
+stops, listening at --listen.
+
+Both ends listen on one address, never on all of them: a frame that reaches the tap end
+goes onto the lab's segment, so the port stays off every network but the one the run's
+host reaches. 0.0.0.0 is refused.
 
 Both ends print what they carried when they stop (SIGTERM or SIGINT). Exit 0; 2 for a
 usage error or an end that could not start. LAB ONLY: the frames cross the network
@@ -60,6 +64,14 @@ def endpoint(text):
     return m.group(1), int(m.group(2))
 
 
+def listen_endpoint(text):
+    """An endpoint to listen at: one address, not 0.0.0.0, which is every interface."""
+    address, port = endpoint(text)
+    if address == "0.0.0.0":
+        fail(f"listen at the one address the other end reaches, not every interface ({text!r})")
+    return address, port
+
+
 def mac(text):
     if not re.fullmatch(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}", text or ""):
         fail(f"a MAC is six lower-case hex pairs, such as 52:54:00:00:09:02, not {text!r}")  # opsec-allow: QEMU's own prefix
@@ -73,7 +85,7 @@ def cidr(text):
     return text
 
 
-def unit(script, dev, hw, address, peer, port):
+def unit(script, dev, hw, address, peer, listen):
     """The systemd unit that runs the tap end on the machine, at boot and again if it stops."""
     return (
         "[Unit]\n"
@@ -81,7 +93,7 @@ def unit(script, dev, hw, address, peer, port):
         "Wants=network-online.target\n"
         "After=network-online.target\n\n"
         "[Service]\n"
-        f"ExecStart=/usr/bin/python3 {script} tap --dev {dev} --mac {hw} --address {address} --peer {peer} --listen 0.0.0.0:{port}\n"
+        f"ExecStart=/usr/bin/python3 {script} tap --dev {dev} --mac {hw} --address {address} --peer {peer} --listen {listen}\n"
         "Restart=always\n"
         "RestartSec=2\n\n"
         "[Install]\n"
@@ -176,10 +188,14 @@ def summary(end, counts):
 
 def open_tap(dev, hw, address):
     fd = os.open("/dev/net/tun", os.O_RDWR)
-    fcntl.ioctl(fd, TUNSETIFF, struct.pack("16sH", dev.encode(), IFF_TAP | IFF_NO_PI))
-    for args in (["link", "set", "dev", dev, "address", hw], ["address", "replace", address, "dev", dev],
-                 ["link", "set", "dev", dev, "up"]):
-        subprocess.run(["ip", *args], check=True)
+    try:
+        fcntl.ioctl(fd, TUNSETIFF, struct.pack("16sH", dev.encode(), IFF_TAP | IFF_NO_PI))
+        for args in (["link", "set", "dev", dev, "address", hw], ["address", "replace", address, "dev", dev],
+                     ["link", "set", "dev", dev, "up"]):
+            subprocess.run(["ip", *args], check=True)
+    except BaseException:
+        os.close(fd)
+        raise
     return fd
 
 
@@ -202,19 +218,19 @@ def main(argv=None):
     u.add_argument("--mac", required=True)
     u.add_argument("--address", required=True)
     u.add_argument("--peer", required=True)
-    u.add_argument("--port", required=True, type=int)
+    u.add_argument("--listen", required=True)
     a = ap.parse_args(argv)
     counts = {}
     if a.end == "unit":
         if not re.fullmatch(r"/[A-Za-z0-9._/-]+", a.script) or not re.fullmatch(r"[a-z][a-z0-9]{0,14}", a.dev):
             fail("--script is an absolute path and --dev a device name such as lan0")
         endpoint(a.peer)
-        endpoint(f"0.0.0.0:{a.port}")
-        print(unit(a.script, a.dev, mac(a.mac), cidr(a.address), a.peer, a.port), end="")
+        listen_endpoint(a.listen)
+        print(unit(a.script, a.dev, mac(a.mac), cidr(a.address), a.peer, a.listen), end="")
         return 0
     if a.end == "segment":
         group, seg_port = endpoint(a.group)
-        node, listen = endpoint(a.node), endpoint(a.listen)
+        node, listen = endpoint(a.node), listen_endpoint(a.listen)
         stop = stop_on_signal()
         print(f"node-link segment: {a.group} <-> {a.node}, listening at {a.listen}", flush=True)
         try:
@@ -226,18 +242,24 @@ def main(argv=None):
     if not re.fullmatch(r"[a-z][a-z0-9]{0,14}", a.dev):
         fail(f"a device name is lower-case letters and digits, such as lan0, not {a.dev!r}")
     hw, address = mac(a.mac), cidr(a.address)
-    peer, listen = endpoint(a.peer), endpoint(a.listen)
+    peer, listen = endpoint(a.peer), listen_endpoint(a.listen)
     if os.geteuid() != 0:
         fail("the tap end needs root: it makes a tap device")
     try:
         fd = open_tap(a.dev, hw, address)
-        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        udp.bind(listen)
     except (OSError, subprocess.CalledProcessError) as e:
         fail(f"the tap end could not start: {e}")
-    stop = stop_on_signal()
-    print(f"node-link tap: {a.dev} {hw} {address} <-> {a.peer}, listening at {a.listen}", flush=True)
-    relay_tap(fd, udp, peer, stop, counts)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+            try:
+                udp.bind(listen)
+            except OSError as e:
+                fail(f"the tap end could not start: {e}")
+            stop = stop_on_signal()
+            print(f"node-link tap: {a.dev} {hw} {address} <-> {a.peer}, listening at {a.listen}", flush=True)
+            relay_tap(fd, udp, peer, stop, counts)
+    finally:
+        os.close(fd)
     summary("tap", counts)
     return 0
 
