@@ -40,7 +40,7 @@ class NodeAddress(unittest.TestCase):
     def run_checks(self, then, real, env=None):
         p = sh('die() { echo "$*" >&2; exit 2; }\nTHEN=%s; REAL=%s; SEG=23310; TP_N=9; NJ_N=6; BG_N=5\n%s\n'
                'echo "n=$REAL_N tp=$TP_USER nj=$NJ_USER mode=$TAP_MODE ports=$TAP_PORTS port=$LINK_PORT"\n'
-               'echo "bg=$BG_USER oob=$BG_OOB"\n'
+               'echo "bg=$BG_USER oob=$BG_OOB luks=$BG_LUKS"\n'
                % (then, real, self.checks()), env=env)
         return p.returncode, p.stdout + p.stderr
 
@@ -72,13 +72,61 @@ class NodeAddress(unittest.TestCase):
             self.assertEqual(rc, 2, (oob, out))
             self.assertIn("needs FOUNDER_OOB_INTERFACE", out)
 
+    def test_a_real_break_glass_machine_may_name_a_blank_disk_for_its_luks_volume(self):
+        # Gate row J14's encryption on hardware: join-node phase 5 makes the named disk a
+        # LUKS2 volume unlocked by the machine's TPM, as a host-class machine's data
+        # volume is made; only with a real break-glass machine.
+        oob = {"FOUNDER_OOB_INTERFACE": "ens6"}
+        rc, out = self.run_checks("breakglass", "ubuntu@192.0.2.10", oob)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("luks=\n", out + "\n")
+        rc, out = self.run_checks("breakglass", "ubuntu@192.0.2.10", {**oob, "FOUNDER_REAL_LUKS_DEVICE": "/dev/nvme1n1"})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("luks=/dev/nvme1n1", out)
+        for dev in ("nvme1n1", "/dev/nvme1n1 x", "/dev/../sda", "/dev/nvme1n1p1x" + "1" * 10):
+            rc, out = self.run_checks("breakglass", "ubuntu@192.0.2.10", {**oob, "FOUNDER_REAL_LUKS_DEVICE": dev})
+            self.assertEqual(rc, 2, (dev, out))
+            self.assertIn("FOUNDER_REAL_LUKS_DEVICE names a whole disk", out)
+        for then, real, env in (("breakglass", '""', {}), ("network-jump", "ubuntu@192.0.2.10", {})):
+            rc, out = self.run_checks(then, real, {**env, "FOUNDER_REAL_LUKS_DEVICE": "/dev/nvme1n1"})
+            self.assertEqual(rc, 2, (then, out))
+            self.assertIn("FOUNDER_REAL_LUKS_DEVICE is for a real break-glass machine", out)
+
+    def test_the_luks_volume_is_declared_as_a_host_class_data_volume_with_a_tpm_unlock(self):
+        with tempfile.TemporaryDirectory() as home:
+            (Path(home) / "goatcore/ops/ansible").mkdir(parents=True)
+            p = sh('DECLS=(); REAL=ubuntu@192.0.2.10\non_laptop() { bash -c "$*"; }\n%s\n'
+                   'real_disk_luks g_breakglass_hosts /dev/nvme1n1\necho "${DECLS[0]}"' % function(self.src, "real_disk_luks"),
+                   env={"HOME": home})
+            self.assertEqual(p.returncode, 0, p.stderr)
+            got = yaml.safe_load((Path(home) / "goatcore/ops/ansible/group_vars/g_breakglass_hosts/zz-real-disk.yml").read_text())
+            vol, = got["luks_volumes_mgmt_host"]
+            self.assertEqual(vol["device"], "/dev/nvme1n1")
+            self.assertEqual(vol["unlock_modes"], ["passphrase", "tpm2"])
+            self.assertIs(vol["format_if_unformatted"], True)
+            self.assertEqual(vol["passphrase"], "{{ lookup('env', 'FOUNDER_LUKS_PASS') }}")
+            # The passphrase is made on the controller for this run alone and never printed.
+            pw = Path(home) / ".lab-luks-pass"
+            self.assertEqual(pw.stat().st_mode & 0o777, 0o600)
+            self.assertGreaterEqual(len(pw.read_text().strip()), 24)
+            self.assertNotIn(pw.read_text().strip(), p.stdout + p.stderr)
+            self.assertIn("/dev/nvme1n1", p.stdout)
+
+    def test_the_luks_volume_is_refused_unless_blank_and_read_back_after_a_reboot(self):
+        self.assertIn('if [ -n "$BG_LUKS" ]; then real_disk_luks "$BGG" "$BG_LUKS"; elif [ -n "$REAL" ]; then real_disk_unmanaged "$BGG"; else lab_disk_unencrypted "$BGG"; fi', self.src)
+        # Never a disk that holds anything: no signature on it and not the root's disk.
+        self.assertIn("sudo -n wipefs -n $BG_LUKS", self.src)
+        self.assertIn("BG_JOIN_ENV=\"FOUNDER_LUKS_PASS=\\$(cat ~/.lab-luks-pass) \"", self.src)
+        self.assertIn("${BG_JOIN_ENV}goatbuilder -v --offline --yes join-node", self.src)
+        for s in ("bg-luks-reboot", "systemd-tpm2", "cryptsetup status docker-data", "findmnt -n /opt/docker-data"):
+            self.assertIn(s, self.src)
+
     def test_the_real_break_glass_machine_is_declared_as_reached(self):
         self.assertIn('if [ "$THEN" = breakglass ] && [ -z "$REAL" ]; then', self.src)
         self.assertIn('[ "$THEN" != breakglass ] || [ -n "$REAL" ] || boot bg', self.src)
         self.assertIn("TP_FAMILY=$REAL_FAMILY; NJ_FAMILY=$REAL_FAMILY; BG_FAMILY=$REAL_FAMILY", self.src)
         for s in ("ansible_host=$BG_ADDR ansible_user=$BG_USER", "platform_family: $BG_FAMILY", "breakglass_oob_interface: $BG_OOB"):
             self.assertIn(s, self.src)
-        self.assertIn('[ -n "$STOPPED" ] || if [ -n "$REAL" ]; then real_disk_unmanaged "$BGG"; else lab_disk_unencrypted "$BGG"; fi', self.src)
         # The record says why the encryption check reads UNKNOWN for the machine it ran on.
         self.assertIn('[ -z "$REAL" ] || BG_ROOT_SAYS="the real machine\'s disk is left as it is and not measured (GB-481)"', self.src)
         self.assertIn("encryption check: $BG_ROOT_SAYS, so it reads UNKNOWN", self.src)

@@ -375,6 +375,11 @@ TP_USER=ubuntu; NJ_USER=ubuntu; BG_USER=ubuntu; REAL_USER=""; REAL_ADDR=""; REAL
 # The break-glass machine's out-of-band interface: the VM's oob0, or the real machine's
 # second interface, which the person names (FOUNDER_OOB_INTERFACE).
 BG_OOB=oob0
+# A blank disk of the real break-glass machine that join-node makes its LUKS2 volume,
+# unlocked by the machine's TPM (FOUNDER_REAL_LUKS_DEVICE); none by default.
+BG_LUKS=""
+[ -z "${FOUNDER_REAL_LUKS_DEVICE:-}" ] || { [ "$THEN" = breakglass ] && [ -n "$REAL" ]; } \
+  || die "FOUNDER_REAL_LUKS_DEVICE is for a real break-glass machine (--then breakglass --node-address): a VM's disk is the lab's"
 TAP_MODE="${FOUNDER_TAP_MODE:-listen}"; TAP_PORTS="${FOUNDER_TAP_PORTS:-}"; TAP_WATCHDOG="${FOUNDER_TAP_WATCHDOG_MODULE:-}"
 LINK_PORT="${FOUNDER_NODE_LINK_PORT:-$((SEG + 200))}"
 if [ -n "$REAL" ]; then
@@ -391,7 +396,10 @@ if [ -n "$REAL" ]; then
     breakglass)
       REAL_N=$BG_N; BG_USER=$REAL_USER; BG_OOB="${FOUNDER_OOB_INTERFACE:-}"
       printf '%s' "$BG_OOB" | grep -Eqx '[a-z][a-z0-9]{0,14}' \
-        || die "--node-address with --then breakglass needs FOUNDER_OOB_INTERFACE: the real machine's out-of-band interface, its second one, such as ens6" ;;
+        || die "--node-address with --then breakglass needs FOUNDER_OOB_INTERFACE: the real machine's out-of-band interface, its second one, such as ens6"
+      BG_LUKS="${FOUNDER_REAL_LUKS_DEVICE:-}"
+      [ -z "$BG_LUKS" ] || printf '%s' "$BG_LUKS" | grep -Eqx '/dev/[a-z][a-z0-9]{0,14}' \
+        || die "FOUNDER_REAL_LUKS_DEVICE names a whole disk, such as /dev/nvme1n1, blank, that join-node makes the machine's LUKS volume: not $BG_LUKS" ;;
     *) die "--node-address takes the machine of --then network-tap, network-jump or breakglass: the real machine joins in place of its VM" ;;
   esac
   printf '%s' "$LINK_PORT" | grep -Eqx '[0-9]{4,5}' || die "FOUNDER_NODE_LINK_PORT is a UDP port: $LINK_PORT"
@@ -644,6 +652,26 @@ step() {
   python3 -c 'import json,sys; print(json.dumps({"step": sys.argv[1], "ok": sys.argv[2] == "0", "exit": int(sys.argv[2]), "seconds": int(sys.argv[3])}))' "$1" "$rc" "$(( $(date +%s) - t0 ))" >> "$STEPS"
   if [ "$rc" = 0 ]; then echo "PASS $1 ($(( $(date +%s) - t0 )) s)"; else echo "FAIL $1: exit $rc"; mask "$RECORD/$1.log"; tail -25 "$RECORD/$1.log" | cut -c1-240 | sed 's/^/     | /'; FAILS=$((FAILS + 1)); return 1; fi
 }
+# bg_luks_blank: the real machine's BG_LUKS carries no signature and nothing is mounted from it.
+bg_luks_blank() {
+  local out
+  out="$(on_real "sudo -n wipefs -n $BG_LUKS && lsblk -no MOUNTPOINT $BG_LUKS")" || return 1
+  echo "$out"; [ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ]
+}
+# bg_luks_reboot: reboot the real machine; it comes back, and BG_LUKS is LUKS2 with a
+# systemd-tpm2 token, open as docker-data and mounted at /opt/docker-data, which only the
+# TPM can have done (no one was there to type the passphrase).
+bg_luks_reboot() {
+  local boot0 t b=""
+  boot0="$(on_real 'cat /proc/sys/kernel/random/boot_id')" || return 1
+  on_real 'sudo -n systemctl reboot' || true
+  for t in $(seq 1 60); do
+    sleep 10
+    b="$(on_real 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)" && [ -n "$b" ] && [ "$b" != "$boot0" ] && break
+  done
+  [ -n "${b:-}" ] && [ "$b" != "$boot0" ] || { echo "the machine did not come back within 600 s"; return 1; }
+  on_real "sudo -n cryptsetup luksDump --dump-json-metadata $BG_LUKS | python3 -c 'import json,sys; m=json.load(sys.stdin); t=[v[\"type\"] for v in m[\"tokens\"].values()]; print(\"tokens:\", t); sys.exit(0 if \"systemd-tpm2\" in t else 1)' && sudo -n cryptsetup status docker-data && findmnt -n /opt/docker-data && journalctl -b -u 'systemd-cryptsetup@docker*' --no-pager | tail -5"
+}
 # host_step <name> <command and its arguments>: as step, for a check this host runs
 # itself (one that reads a public source the laptop need not reach).
 host_step() {
@@ -811,6 +839,15 @@ lab_disk_unencrypted() {
 real_disk_unmanaged() {
   on_laptop "cd ~/goatcore/ops/ansible && mkdir -p group_vars/$1 && printf '%s\n' '# The real machine'\''s disk is not managed by this run: join-node leaves it as it is (GB-481).' 'luks_volumes_mgmt_host: []' > group_vars/$1/zz-real-disk.yml" || return 1
   DECLS+=("group_vars/$1/zz-real-disk.yml: luks_volumes_mgmt_host: [], the real machine's disk ($REAL) left as it is: join-node is told not to manage it, whatever it holds; the run measures the machine's enrolment, not its encryption; its root device is in real-node.txt (GB-481)")
+}
+# real_disk_luks <group> <device>: the real break-glass machine's blank disk is declared as
+# a host-class machine's data volume is: join-node phase 5 (mgmt-host-luks.yml) formats it
+# LUKS2 and enrols the machine's TPM beside the passphrase. The passphrase is made on the
+# controller for this run alone (~/.lab-luks-pass) and reaches ansible through the
+# environment only; the rest of the machine's disk is left as it is (GB-481).
+real_disk_luks() {
+  on_laptop "umask 077 && python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > ~/.lab-luks-pass && cd ~/goatcore/ops/ansible && mkdir -p group_vars/$1 && printf '%s\n' '# The real machine'\''s blank disk, made a LUKS2 volume unlocked by its TPM.' 'luks_volumes_mgmt_host:' '  - name: docker-data' '    device: $2' '    mount_point: /opt/docker-data' '    filesystem: ext4' '    unlock_modes: [passphrase, tpm2]' '    format_if_unformatted: true' \"    passphrase: \\\"{{ lookup('env', 'FOUNDER_LUKS_PASS') }}\\\"\" '    systemd_requires: [docker.service, containerd.service]' > group_vars/$1/zz-real-disk.yml" || return 1
+  DECLS+=("group_vars/$1/zz-real-disk.yml: luks_volumes_mgmt_host with one entry, docker-data on the real machine's blank disk $2 ($REAL), unlock_modes passphrase and tpm2, format_if_unformatted, mounted at /opt/docker-data: join-node phase 5 makes it LUKS2 and enrols the TPM; its passphrase is made on the controller for this run alone; the machine's root is left as it is (GB-481)")
 }
 # class_acl <SUFFIX> <what the class is>: a class the goatlite's ACL does not carry, added
 # as a person adds one: the group in the goatlite's taxonomy block, and in its rule
@@ -1410,9 +1447,13 @@ EOF
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '[$BGG]\n$BG ansible_host=$BG_ADDR ansible_user=$BG_USER\n' > inventory/$NET-breakglass-nodes.ini && sed -i 's/^has_breakglass_node: false\$/has_breakglass_node: true/' group_vars/${NET}_hosts/vars.yml && grep -qx 'has_breakglass_node: true' group_vars/${NET}_hosts/vars.yml && mkdir -p group_vars/$BGG && printf 'site_id: $NET\nplatform_family: $BG_FAMILY\nbreakglass_oob_interface: $BG_OOB\nnetbird_version: \"$NB_VERSION\"\n' > group_vars/$BGG/vars.yml" || STOPPED="declaring the break-glass machine"
     DECLS+=("the break-glass machine $BG: the breakglass class at $NET in goatbuilder.yaml, has_breakglass_node: true for $NET in its vars.yml, where $ORIGIN declares false and where the acceptance values are read, its line in inventory/$NET-breakglass-nodes.ini under [$BGG], and group_vars/$BGG with its site (site_id, which mesh-enroll-host.yml reads to give the NetBird client the goatnet's root), the NetBird client the run pins ($NB_VERSION, which the host baseline installs only where the machine's group declares it), its out-of-band interface $BG_OOB ($BG_OOB_SAYS) and the $BG_FAMILY family")
     [ -n "$REAL" ] || STAND_INS+=("the break-glass machine's out-of-band bearer: QEMU's user network on its second interface, DHCP at route metric 2000; no separate overlay VPN rides it (ADR 1114 section 4's interim bad-day path is not installed in the lab)")
-    [ -n "$STOPPED" ] || if [ -n "$REAL" ]; then real_disk_unmanaged "$BGG"; else lab_disk_unencrypted "$BGG"; fi || STOPPED="declaring $BGG's disk"
+    # A LUKS disk is never one that holds anything: no signature on it and nothing mounted from it.
+    [ -n "$STOPPED" ] || [ -z "$BG_LUKS" ] || host_step bg-luks-blank bg_luks_blank || STOPPED="$BG_LUKS blank on the real machine"
+    BG_JOIN_ENV=""
+    [ -z "$BG_LUKS" ] || BG_JOIN_ENV="FOUNDER_LUKS_PASS=\$(cat ~/.lab-luks-pass) "
+    [ -n "$STOPPED" ] || if [ -n "$BG_LUKS" ]; then real_disk_luks "$BGG" "$BG_LUKS"; elif [ -n "$REAL" ]; then real_disk_unmanaged "$BGG"; else lab_disk_unencrypted "$BGG"; fi || STOPPED="declaring $BGG's disk"
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
-      step "bg-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $NET --node $BG --class breakglass --address $BG_ADDR --from $n --to $n" || { STOPPED="join-node --class breakglass phase $n"; break; }
+      step "bg-join-$n" "env OWNER_EMAIL=admin@example.org ${BG_JOIN_ENV}goatbuilder -v --offline --yes join-node $NET$MODEARG --site $NET --node $BG --class breakglass --address $BG_ADDR --from $n --to $n" || { STOPPED="join-node --class breakglass phase $n"; break; }
     done
     # breakglass requires an encrypted root and doctor --target reads the checkout, so on
     # the lab's unencrypted VM it refuses on that one check (as types/breakglass.sh
@@ -1421,6 +1462,8 @@ EOF
     BG_ROOT_SAYS="the lab VM has no encrypted root"
     [ -z "$REAL" ] || BG_ROOT_SAYS="the real machine's disk is left as it is and not measured (GB-481)"
     [ -n "$STOPPED" ] || NOT_RUN+=("doctor --target breakglass's encryption check: $BG_ROOT_SAYS, so it reads UNKNOWN and is the one check doctor refuses; a builder-made board is the check")
+    # The LUKS volume after a reboot: it opens at boot by the TPM with no one there, and is mounted.
+    [ -n "$STOPPED" ] || [ -z "$BG_LUKS" ] || host_step bg-luks-reboot bg_luks_reboot || STOPPED="$BG_LUKS opened by the TPM after a reboot"
   fi
   # --then network-jump: a network-gear jump box joins the founder's site, declared as a
   # person adds one (ADR 1183): the site says it has one, the class at the site, the

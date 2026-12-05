@@ -161,6 +161,9 @@ export FED_TEST_SIG_KEYS=""  # SECRET
 # ops/ansible/roles/pubsub-state-checkout/defaults/main.yml, ops/ansible/roles/pubsub-state-repo/defaults/main.yml …
 export FORGEJO_PUBSUB_TOKEN=""  # SECRET
 
+# ops/e2e/vm/founder.sh
+export FOUNDER_LUKS_PASS=""  # SECRET
+
 # docs/design/ghcr-private-pull.md, ops/ansible/roles/docker-engine/tasks/main.yml …
 export GHCR_READ_TOKEN=""  # SECRET
 
@@ -1514,6 +1517,9 @@ export FOUNDER_OOB_INTERFACE=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_PRESET=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_REAL_LUKS_DEVICE=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_SB_MB=""
