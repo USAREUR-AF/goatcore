@@ -771,8 +771,29 @@ PY
   [ "$FE2E_CORE_IDENTITY" = slot-pool ] || docker cp -q "$d/fragment.json5" "$HP-$s-core:/etc/$s-zenoh/acl-org-fragment.json5"
   host_exec "$e" sh -c "install -m 0644 $w/pki/core.pem /root/.goat/state/$s-leaves/router-cert.pem && install -m 0600 $w/pki/core-key.pem /root/.goat/state/$s-leaves/router-key.pem"
   rec "s$n-$s-$them-core-role-dry-run" -- bash -c "core_deploy $s --check --diff"
-  rec "s$n-$s-$them-core-role-admits" --expect-in "Restart zenoh router" -- bash -c "core_deploy $s"
+  if [ "${ADMIT_READMIT:-}" = 1 ]; then
+    # A rotation admits the same peering again (rot_admit): the core may hold the same
+    # peering, fragment and leaf, and then no restart is owed (core_readmit_judge).
+    local co="$WORK/$s/core-readmit-$them.out"
+    rec "s$n-$s-$them-core-role-admits" -- bash -c "core_deploy $s > '$co' 2>&1; rc=\$?; cat '$co'; core_readmit_judge '$co' \$rc"
+  else
+    rec "s$n-$s-$them-core-role-admits" --expect-in "Restart zenoh router" -- bash -c "core_deploy $s"
+  fi
 }
+
+# The verdict on a core deploy that admits a peering again ($1 its output, $2 its exit): it
+# succeeded, and when it changed the router's live config (the role's F-258 publish task) it
+# restarted the router; when it changed nothing the router reads, no restart is owed.
+core_readmit_judge() { # $1 output file, $2 exit status
+  [ "$2" = 0 ] || { echo "the core deploy exited $2"; return 1; }
+  if sed 's/\x1b\[[0-9;]*m//g' "$1" | awk '/^TASK /{t=$0} /^changed:/ && t ~ /F-258 \| publish assembled live config/ {f=1} END {exit !f}'; then
+    grep -q 'Restart zenoh router' "$1" || { echo "the live config changed and the router was not restarted"; return 1; }
+    echo "the live config changed and the router restarted"
+  else
+    echo "this admission changes nothing the router reads: no restart owed"
+  fi
+}
+export -f core_readmit_judge
 
 prepare_edge() { # $1 sovereign, $2 them, $3 "true" when this side listens
   # Each peering's declaration lives in its own goat context: the first in `default`,
@@ -818,6 +839,14 @@ TOML
   host_exec "$h" install -m 0644 /etc/fed-e2e/ca.pem "/var/lib/goat-federation/$them/pki/our-ca.pem"
 }
 
+# The seed side $1 signs with, as the drive names it (FED_SIGNING_KEY): the setup's, in the
+# keys folder the driver host mounts read-only, until a unit makes the side's seed writable
+# (the host-side mark $WORK/<side>/signing.rw, units/rotation-keys.d/signing.sh); then the
+# copy on the driver host, which `rotate <partner> signing` writes its new seed over.
+fe2e_signing_key() { # $1 side
+  if [ -e "$WORK/$1/signing.rw" ]; then echo /var/lib/fed-e2e/signing.key; else echo /etc/fed-e2e/signing.key; fi
+}
+
 # --- the driver, unmodified -----------------------------------------------------------
 # ONE invocation shape per avenue. The environment is what an operator's would be; the
 # only thing specific to a hermetic host is GOAT_AWS_MODE=none, the mode ADR 1204
@@ -829,7 +858,7 @@ drive() { # $1 sovereign, $2 them, $3 avenue, $4 from, $5 to
   local env=(
     -e "GOAT_CONTEXT=$(ctx_of "$s" "$them")"
     -e "FED_WORK=/var/lib/goat-federation/$them"
-    -e "FED_SIGNING_KEY=/etc/fed-e2e/signing.key"
+    -e "FED_SIGNING_KEY=$(fe2e_signing_key "$s")"
     -e "FED_CA_CERT=/etc/fed-e2e/ca.pem" -e "FED_CA_KEY=/etc/fed-e2e/ca-key.pem"
     -e "FED_CORE_CN=core-$s" -e "FED_CORE_SAN=$(core_ip "$s")"
     -e "FED_ROUTER_DOCKER_HOST=ssh://goat@$(core_ip "$s")"
@@ -1048,7 +1077,7 @@ accept_as() { # $1 sovereign, $2 them, $3 avenue
 export_helpers() {
   export -f drive host_exec other party_pos octet core_ip edge_ip boundary_ip die partners pidx iface wgport \
     spire_out rp_metrics probe_port ctx_of pair_subnet nodir percp partner_list accept_as probe_zid td round_trip round_trip_eventually \
-    core_deploy core_ca core_config drv_host ops_ip link_state
+    core_deploy core_ca core_config drv_host ops_ip link_state fe2e_signing_key
   for _p in $PARTIES; do export "P_$_p"; done
   export NODIR PERCP WORK GB REPO HERE SRC RECORD DIRECTORY_IP FE2E_DRIVER
 }

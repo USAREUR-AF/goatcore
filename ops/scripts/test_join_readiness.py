@@ -45,7 +45,12 @@ GAMMA_VARS = textwrap.dedent("""\
     luks_passphrase_envvar: "{{ site_id_upper }}_{{ router_role | upper }}_LUKS_PASS"
     mesh_ip_a: "198.51.100.5"
     mesh_ip_b: ""
+    goat_zenoh_connect_endpoints:
+      - "tls/{{ hostvars['alpha-core'].mesh_ip_a }}:7447"
     """)
+GAMMA_VARS_NO_DIAL = GAMMA_VARS.replace("goat_zenoh_connect_endpoints:\n  - \"tls/{{ hostvars['alpha-core'].mesh_ip_a }}:7447\"\n", "")
+# The founder lists the joiner's router back by its mesh address (GB-508).
+ALPHA_ZENOH = "site_id: alpha\ngoat_zenoh_connect_endpoints:\n  - \"tls/{{ hostvars['gamma-core-a'].mesh_ip_a }}:7447\"\n"
 
 MANIFEST = textwrap.dedent("""\
     leaves:
@@ -62,6 +67,10 @@ ENV = {
     "CLOUDFLARE_API_TOKEN_X": "x", "GAMMA_A_LUKS_PASS": "x",
 }
 
+# A peer's disk facts: a 4 GiB slot WAL cap and 100 GiB free under PGDATA. The
+# run helper adds them to any fixture that does not state its own, so each test
+# states only what it is about; the GB-585 tests state them.
+DISK = "walcap|4294967296\npgfree|107374182400\n"
 HEALTHY = "max|32\nslots|6\norigins|6\nsub|netbird|sub_beta_to_alpha|replicating|beta\n"
 
 
@@ -71,6 +80,9 @@ class Repo:
         gv = self.dir / "ops/ansible/group_vars/gamma_hosts"
         gv.mkdir(parents=True)
         (gv / "vars.yml").write_text(gvars)
+        fv = self.dir / "ops/ansible/group_vars/alpha_hosts"
+        fv.mkdir(parents=True)
+        (fv / "zenoh.yml").write_text(ALPHA_ZENOH)
         if manifest is not None:
             m = self.dir / "ops/enrollment/manifests"
             m.mkdir(parents=True)
@@ -79,6 +91,8 @@ class Repo:
     def run(self, env=ENV, facts=None, usage=PLENTY, node="gamma-core-a"):
         if facts is None:
             facts = {"alpha-core": {"stdout": HEALTHY}, "beta-core": {"stdout": HEALTHY}}
+        facts = {h: (dict(f, stdout=f["stdout"] + DISK) if "stdout" in f and "walcap|" not in f["stdout"] and "pgfree|" not in f["stdout"] else f)
+                 for h, f in facts.items()}
         return jr.evaluate(self.dir, "gamma", node, "core", env, self.dir / "state", facts, INVENTORY, usage)
 
     def close(self):
@@ -146,7 +160,9 @@ class ReadinessTest(unittest.TestCase):
         res = self.repo.run(facts={"alpha-core": {"stdout": full}, "beta-core": {"stdout": HEALTHY}})
         self.assertEqual(codes(res), ["GB-504"])
         self.assertIn("peer alpha", res.findings[0].text)
-        self.assertIn("ALTER SYSTEM SET max_replication_slots = 32", res.findings[0].text)
+        self.assertIn("postgres_spock_image pin", res.findings[0].text)
+        self.assertIn("postgres-spock-deploy.yml", res.findings[0].text)
+        self.assertIn("Do not ALTER SYSTEM a primary", res.findings[0].text)
 
     def test_room_already_taken_by_this_site_counts(self):
         # A re-run: gamma's three subscriptions already exist on the peer.
@@ -182,6 +198,29 @@ class ReadinessTest(unittest.TestCase):
         self.assertEqual(codes(res), ["GB-506"])
         self.assertIn("timed out", res.findings[0].text)
 
+    def test_a_peer_short_of_disk_for_its_wal_cap_is_refused(self):
+        # 4 GiB cap needs 8 GiB (twice the cap, and the 8 GiB floor); 6 GiB free is short.
+        short = HEALTHY + "walcap|4294967296\npgfree|6442450944\n"
+        res = self.repo.run(facts={"alpha-core": {"stdout": short}, "beta-core": {"stdout": HEALTHY}})
+        self.assertEqual(codes(res), ["GB-585"])
+        self.assertIn("needs 8 GiB", res.findings[0].text)
+
+    def test_a_larger_cap_needs_twice_its_size(self):
+        big = HEALTHY + "walcap|8589934592\npgfree|12884901888\n"  # 8 GiB cap, 12 GiB free, needs 16
+        res = self.repo.run(facts={"alpha-core": {"stdout": big}, "beta-core": {"stdout": HEALTHY}})
+        self.assertEqual(codes(res), ["GB-585"])
+        self.assertIn("needs 16 GiB", res.findings[0].text)
+
+    def test_unread_disk_facts_are_refused(self):
+        unread = HEALTHY + "walcap|4294967296\npgfree|\n"
+        res = self.repo.run(facts={"alpha-core": {"stdout": unread}, "beta-core": {"stdout": HEALTHY}})
+        self.assertEqual(codes(res), ["GB-585"])
+
+    def test_an_unlimited_wal_cap_is_refused(self):
+        unlimited = HEALTHY + "walcap|-1\npgfree|107374182400\n"
+        res = self.repo.run(facts={"alpha-core": {"stdout": unlimited}, "beta-core": {"stdout": HEALTHY}})
+        self.assertEqual(codes(res), ["GB-585"])
+
     def test_low_disk_is_refused(self):
         res = self.repo.run(usage=lambda _p: Usage(0, 0, 1 * 1024 ** 3))
         self.assertEqual(codes(res), ["GB-507"])
@@ -212,6 +251,30 @@ class ReadinessTest(unittest.TestCase):
         self.assertIn("group_vars/alpha_hosts/zenoh.yml", res.findings[0].text)
         self._peer_vars("alpha_hosts", 'site_id: alpha\ngoat_zenoh_connect_endpoints:\n  - "tls/192.0.2.30:7447"\n')
         self.assertEqual(codes(self.repo.run()), [])
+
+    def test_a_joiner_whose_router_dials_no_site_is_refused(self):
+        self.repo.close()
+        self.repo = Repo(gvars=GAMMA_VARS_NO_DIAL)
+        res = self.repo.run()
+        self.assertEqual(codes(res), ["GB-602"])
+        text = res.findings[0].text
+        self.assertIn("group_vars/gamma_hosts/zenoh.yml", text)
+        self.assertIn("goat_zenoh_connect_endpoints", text)
+        self.assertIn("tls/{{ hostvars['alpha-core'].mesh_ip_a }}:7447", text, "names the founder router's mesh address to dial")
+        self.assertIn("group_vars/alpha_hosts/zenoh.yml", text, "names where the founder lists the joiner back")
+        self.assertIn("tls/{{ hostvars['gamma-core-a'].mesh_ip_a }}:7447", text, "by the joiner's mesh address")
+
+    def test_a_router_named_by_its_mesh_address_is_a_dialled_site(self):
+        # GB-508 reads a dial written as a reference to the other host's mesh_ip_a.
+        self._peer_vars("alpha_hosts", "site_id: alpha\n")
+        res = self.repo.run()
+        self.assertEqual(codes(res), ["GB-508"])
+        self.assertIn("group_vars/alpha_hosts/zenoh.yml", res.findings[0].text)
+
+    def test_a_founder_running_join_readiness_owes_no_dial(self):
+        self.repo.close()
+        self.repo = Repo(gvars=GAMMA_VARS_NO_DIAL.replace("goatnet_founder: false\n", "goatnet_founder: true\n"))
+        self.assertNotIn("GB-602", codes(self.repo.run()))
 
     def test_a_joiner_does_not_take_identity_from_spire(self):
         self._peer_vars("gamma_hosts", 'fabric_health_identity_source: "spire"\n')
