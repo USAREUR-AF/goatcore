@@ -168,6 +168,7 @@ class LabFinishesWithTheAcceptanceGate(unittest.TestCase):
         run = function_body("run")
         self.assertIn('*" --offline "*) offline_env="env GOAT_DEPLOY_OFFLINE=1 "', run)
         self.assertIn('gb "${offline_env}ops/scripts/create-assay-probe-identity.sh $NAME"', run)
+        self.assertIn('gb "${offline_env}python3 ops/validation/generate-values.py $NAME"', run, "nor does the values step ask an outside resolver")
 
     def test_the_tutorial_still_finishes_that_way(self):
         tut = (ROOT / "docs/tutorials/00-goatlite.md").read_text()
