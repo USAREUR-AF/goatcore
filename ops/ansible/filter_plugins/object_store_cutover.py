@@ -62,15 +62,16 @@ def _json_rows(text):
 
 
 def _parse_time(value):
-    """An ISO 8601 instant as an aware datetime, or None. Nanosecond fractions
-    (RustFS prints nine digits) are cut to microseconds."""
+    """An ISO 8601 instant as an aware datetime, or None. The fraction is padded
+    or cut to six digits: mc drops trailing zeros (".5"), RustFS prints nine,
+    and fromisoformat before Python 3.11 accepts only three or six."""
     if isinstance(value, (int, float)):
         return _dt.datetime.fromtimestamp(float(value), _dt.timezone.utc)
     m = _ISO.search(str(value or ""))
     if not m:
         return None
     text = m.group(0).replace("Z", "+00:00")
-    text = re.sub(r"\.(\d{6})\d+", r".\1", text)
+    text = re.sub(r"\.(\d+)", lambda frac: "." + (frac.group(1) + "000000")[:6], text)
     text = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", text)
     try:
         return _dt.datetime.fromisoformat(text)
