@@ -280,9 +280,31 @@ rot_ca_partner_takes() { # $1 rotating side, $2 partner, $3 stage, $4... our CA 
   DRIVE_EXTRA="--agreement-digest $ad" rot_here "$o" drive_x "$them" "$s" "$AVENUE" 6 14 || rc=$?
   rec "rot-ca-partner-step-$t-$s" -- bash -c "cat '$o'; exit $rc"
   rot_admit "rot-ca-partner-admit-$t-$s" "$them" "$s"
+  # ROT_CA_PARTNER_FROM_11=0: the caller runs the partner's phases 11 to 13 (rot_ca_both_from_11).
+  [ "${ROT_CA_PARTNER_FROM_11:-1}" = 1 ] || return 0
   o="$RECORD/rot-ca-partner-from-11-$t-$s.out"; rc=0
   rot_here "$o" drive "$them" "$s" "$AVENUE" 11 13 || rc=$?
   rec "rot-ca-partner-from-11-$t-$s" -- bash -c "cat '$o'; exit $rc"
+}
+
+# After a gap's partner step, both sides move at once. Our admission runs first: its core
+# restart starts the gap (our edge reaches the core again only once it restarts with leaves
+# under the new CA, in our phase 12). Then the partner's phases 11 to 13 (its edge drops our old
+# CA) run in the background while ours run, so the partner's restart falls inside that one gap.
+# One after the other, the gap was the sum of the three runs. Nothing between the background
+# start and the wait can stop the unit, and both runs are recorded after the wait, from this
+# shell, so the step records are written one at a time.
+rot_ca_both_from_11() { # $1 side, $2 partner, $3 stage
+  local s="$1" them="$2" t="$3" o op prc=0 rc=0 pid
+  rot_admit "rot-ca-admit-$t-$s" "$s" "$them"
+  op="$RECORD/rot-ca-partner-from-11-$t-$s.out"; o="$RECORD/rot-ca-from-11-$t-$s.out"
+  ( rc=0; rot_here "$op" drive "$them" "$s" "$AVENUE" 11 13 || rc=$?; echo "$rc" > "$op.rc" ) &
+  pid=$!
+  rot_here "$o" drive "$s" "$them" "$AVENUE" 11 13 || rc=$?
+  wait "$pid" || true
+  prc="$(cat "$op.rc" 2>/dev/null || echo 1)"
+  rec "rot-ca-partner-from-11-$t-$s" -- bash -c "cat '$op'; exit $prc"
+  rec "rot-ca-from-11-$t-$s" -- bash -c "cat '$o'; exit $rc"
 }
 
 # Our side goes on after stage $3: with $4, the command the stage's stop names carries on from
@@ -447,9 +469,9 @@ rot_partner_step_ca-gap() { # $1 side, $2 partner, $3 first|second
   local s="$1" them="$2" old new; old="$(cat "$WORK/$s/keys/ca-gap-replaces")"
   new="$(rot_ca_fp "$WORK/$s/keys/ca-gap.pem")"
   rot_ca_record_is "$s" "rot-ca-gap-recorded-$s" gap "next=$new" compromised "retired=$(rot_ca_fp "$WORK/$s/keys/$old.pem")"
-  rot_ca_partner_takes "$s" "$them" gap ca-gap
+  ROT_CA_PARTNER_FROM_11=0 rot_ca_partner_takes "$s" "$them" gap ca-gap
   rot_ca_stage "$s" "$them" "$(rot_rotate_args_ca-gap "$s") --from 7" "rot-ca-gap-resumed-$s-ran"
-  rot_ca_ours_on "$s" "$them" gap
+  rot_ca_both_from_11 "$s" "$them" gap
   rot_ca_leaves_under "$s" "rot-ca-gap-leaves-next-$s" ca-gap
   rot_ca_file_is "$s" "rot-ca-gap-file-next-$s" ca-gap
 }
