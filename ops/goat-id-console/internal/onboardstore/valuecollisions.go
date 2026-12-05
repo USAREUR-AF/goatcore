@@ -1,5 +1,12 @@
 package onboardstore
 
+import (
+	"context"
+	"fmt"
+
+	"github.com/jmoiron/sqlx"
+)
+
 // valueCollisionsSQL is migration version 4, applied only by a store opened
 // with a site (design island-mode-multi-writer.md §3.1, class 4: unique by
 // value). It adds the value_collisions view, the resolution queue's input for
@@ -15,6 +22,12 @@ package onboardstore
 //   - collision: an ssh key row both sites wrote under its derived id
 //     (SSHKeyID, inventory C23), which Spock resolved as insert_exists and
 //     recorded in spock.resolutions, the row as JSON. The value is the handle.
+//   - collision: an admin invite (admin_invites, inventory C39) two sites
+//     each accepted while cut off: each created an identity, and heal leaves
+//     one row. Spock resolved the two updates as update_update and recorded
+//     both tuples in spock.resolutions; both carry a used_at. The value is
+//     the invite's id. (A revoke at one site against an accept at the other
+//     is settled by the revocation ledger, C40, and is not listed.)
 //   - collision: a unique violation Spock logged in spock.exception_log for a
 //     table of this store, with the value of the index that refused it, as
 //     the portal registry's view reads it.
@@ -23,9 +36,17 @@ package onboardstore
 // primary key refuses the second site's row on arrival, and the two sites
 // then hold different rows for good (design §3.1: each secondary unique index
 // becomes the primary key or is removed).
+//
+// The function is remade by every Open of a database that has it
+// (openValueCollisions), so a database migrated before a branch was added
+// lists what the current one lists.
 const valueCollisionsSQL = `
 DROP INDEX IF EXISTS operator_keys_live;
+` + valueCollisionsFuncSQL + `
+CREATE OR REPLACE VIEW value_collisions AS SELECT * FROM onboard_value_collisions();
+`
 
+const valueCollisionsFuncSQL = `
 CREATE OR REPLACE FUNCTION onboard_value_collisions()
 RETURNS TABLE (kind text, table_name text, value text, detail text, remote_origin text, logged_at timestamptz)
 LANGUAGE plpgsql STABLE AS $$
@@ -50,6 +71,18 @@ BEGIN
         FROM spock.resolutions r
        WHERE regexp_replace(r.relname, '^.*\.', '') = 'ssh_keys' AND r.conflict_type = 'insert_exists'
     $q$;
+    IF EXISTS (SELECT 1 FROM information_schema.columns c
+                WHERE c.table_schema = 'spock' AND c.table_name = 'resolutions' AND c.column_name = 'local_tuple') THEN
+      RETURN QUERY EXECUTE $q$
+        SELECT 'collision'::text, 'admin_invites'::text, r.remote_tuple::jsonb ->> 'id',
+               'accepted at two sites'::text, r.remote_origin::text, r.log_time
+          FROM spock.resolutions r
+         WHERE regexp_replace(r.relname, '^.*\.', '') = 'admin_invites' AND r.conflict_type = 'update_update'
+           AND r.local_tuple IS JSON OBJECT AND r.remote_tuple IS JSON OBJECT
+           AND r.local_tuple::jsonb ->> 'used_at' IS NOT NULL
+           AND r.remote_tuple::jsonb ->> 'used_at' IS NOT NULL
+      $q$;
+    END IF;
   END IF;
   IF to_regclass('spock.exception_log') IS NOT NULL THEN
     RETURN QUERY EXECUTE $q$
@@ -71,6 +104,32 @@ BEGIN
     $q$;
   END IF;
 END $$;
-
-CREATE OR REPLACE VIEW value_collisions AS SELECT * FROM onboard_value_collisions();
 `
+
+// valueCollisionsLock serializes the function's remaking between consoles
+// that open the store at once.
+const valueCollisionsLock = 0x676f617476616c63 // "goatvalc"
+
+// openValueCollisions remakes onboard_value_collisions where the database
+// has it (schema version 4, a console with a site).
+func openValueCollisions(ctx context.Context, db *sqlx.DB) error {
+	var present bool
+	if err := db.GetContext(ctx, &present, `SELECT to_regprocedure('onboard_value_collisions()') IS NOT NULL`); err != nil {
+		return fmt.Errorf("look up onboard_value_collisions: %w", err)
+	}
+	if !present {
+		return nil
+	}
+	tx, err := db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("value collisions: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(valueCollisionsLock)); err != nil {
+		return fmt.Errorf("value collisions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, valueCollisionsFuncSQL); err != nil {
+		return fmt.Errorf("value collisions: %w", err)
+	}
+	return tx.Commit()
+}

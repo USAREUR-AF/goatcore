@@ -244,6 +244,10 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("backfill onboard_proposals.org_source: %w", err)
 	}
+	if err := openValueCollisions(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	if st.ledger, err = openLedger(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, err

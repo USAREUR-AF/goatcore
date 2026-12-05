@@ -3,6 +3,7 @@ package onboardstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -71,10 +72,14 @@ func TestAdminInviteAcceptsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ai.MarkUsed(inv.Token, "pat@example.org"); err != nil {
+	taken, err := ai.MarkUsed(inv.Token, "pat@example.org")
+	if err != nil {
 		t.Fatalf("first accept: %v", err)
 	}
-	if err := ai.MarkUsed(inv.Token, "sam@example.org"); !errors.Is(err, store.ErrInviteUsed) {
+	if taken.ID != inv.ID || taken.IdPKey != "tenant" || len(taken.PresetGroups) != 1 || taken.UsedAt == nil {
+		t.Fatalf("first accept returned %+v, want the invite as taken", taken)
+	}
+	if _, err := ai.MarkUsed(inv.Token, "sam@example.org"); !errors.Is(err, store.ErrInviteUsed) {
 		t.Fatalf("second accept = %v, want ErrInviteUsed", err)
 	}
 	if _, err := ai.GetForAccept(inv.Token); !errors.Is(err, store.ErrInviteUsed) {
@@ -95,7 +100,7 @@ func TestAdminInviteRefusesAnExpiredOrUnknownToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ai.MarkUsed(inv.Token, "pat@example.org"); !errors.Is(err, store.ErrInviteExpired) {
+	if _, err := ai.MarkUsed(inv.Token, "pat@example.org"); !errors.Is(err, store.ErrInviteExpired) {
 		t.Fatalf("accept of an expired invite = %v, want ErrInviteExpired", err)
 	}
 	if _, err := ai.GetForAccept("no-such-token"); !errors.Is(err, store.ErrInviteNotFound) {
@@ -121,7 +126,7 @@ func TestAdminInviteRevokeWritesOneLedgerRow(t *testing.T) {
 	if n := ledgerRows(t, s, LedgerInvite, inv.ID); n != 1 {
 		t.Fatalf("ledger rows after two revokes = %d, want 1", n)
 	}
-	if err := ai.MarkUsed(inv.Token, "pat@example.org"); !errors.Is(err, store.ErrInviteRevoked) {
+	if _, err := ai.MarkUsed(inv.Token, "pat@example.org"); !errors.Is(err, store.ErrInviteRevoked) {
 		t.Fatalf("accept of a revoked invite = %v, want ErrInviteRevoked", err)
 	}
 }
@@ -147,7 +152,7 @@ func TestAdminInviteRevokedInTheLedgerStaysRevoked(t *testing.T) {
 	if _, err := ai.GetForAccept(inv.Token); !errors.Is(err, store.ErrInviteRevoked) {
 		t.Fatalf("read = %v, want ErrInviteRevoked from the ledger", err)
 	}
-	if err := ai.MarkUsed(inv.Token, "pat@example.org"); !errors.Is(err, store.ErrInviteRevoked) {
+	if _, err := ai.MarkUsed(inv.Token, "pat@example.org"); !errors.Is(err, store.ErrInviteRevoked) {
 		t.Fatalf("accept = %v, want ErrInviteRevoked from the ledger", err)
 	}
 	all, _ := ai.List()
@@ -168,7 +173,48 @@ func TestAdminInviteRevokeWithoutALedger(t *testing.T) {
 	if err := ai.Revoke(inv.ID, "admin@example.org"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ai.MarkUsed(inv.Token, "pat@example.org"); !errors.Is(err, store.ErrInviteRevoked) {
+	if _, err := ai.MarkUsed(inv.Token, "pat@example.org"); !errors.Is(err, store.ErrInviteRevoked) {
 		t.Fatalf("accept = %v, want ErrInviteRevoked", err)
+	}
+}
+
+// adminInviteResolution records, in the stand-in for Spock's resolutions
+// table, the update_update Spock logs when a site applies another site's
+// update to an admin_invites row it had updated too.
+func adminInviteResolution(t *testing.T, s *Store, local, remote string) {
+	t.Helper()
+	ctx := context.Background()
+	spockResolutionsStandIn(t, s.DB())
+	if _, err := s.DB().ExecContext(ctx, `INSERT INTO spock.resolutions (relname, conflict_type, local_tuple, remote_tuple, remote_origin, log_time)
+		VALUES ('public.admin_invites', 'update_update', $1, $2, 1, now())`, local, remote); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.DB().ExecContext(context.Background(), `DELETE FROM spock.resolutions WHERE remote_tuple = $1`, remote)
+	})
+}
+
+// C39 (class 4): two sites that each accepted one admin invite while cut off
+// each created an identity. Heal leaves one row, so the double accept is read
+// from the resolution Spock logged, and the invite is a queue entry under its
+// id (design island-mode-multi-writer.md §3.1, class 4).
+func TestAdminInviteAcceptedAtBothSitesIsAQueueEntry(t *testing.T) {
+	s := openAt(t, pgtest.DSN(t), siteHub)
+	inv, err := s.AdminInvites().Create("tenant", "admin@example.org", "", []string{"OBSERVERS"}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := func(usedAt, usedBy, revokedAt string) string {
+		return fmt.Sprintf(`{"id":%q,"used_at":%s,"used_by_email":%q,"revoked_at":%s}`, inv.ID, usedAt, usedBy, revokedAt)
+	}
+	// A revoke at one site and an accept at the other is C40's, settled by
+	// the ledger: no queue entry.
+	adminInviteResolution(t, s, row("null", "", "1700000000"), row("1700000001", "pat@example.org", "null"))
+	if got := collisionsFor(t, s, "admin_invites", inv.ID); len(got) != 0 {
+		t.Fatalf("revoke against accept: queue = %v, want no entry", got)
+	}
+	adminInviteResolution(t, s, row("1700000002", "sam@example.org", "null"), row("1700000001", "pat@example.org", "null"))
+	if got := collisionsFor(t, s, "admin_invites", inv.ID); len(got) != 1 || got[0] != "collision accepted at two sites" {
+		t.Fatalf("accepted at both sites: queue = %v, want one collision entry", got)
 	}
 }

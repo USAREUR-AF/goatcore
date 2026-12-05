@@ -63,7 +63,10 @@ type InviteStore interface {
 	Get(token string) (*Invite, error)
 	GetForAccept(token string) (*Invite, error)
 	List() ([]Invite, error)
-	MarkUsed(token, byEmail string) error
+	// MarkUsed takes the invite for its one accept and returns it as taken,
+	// or the reason it cannot be accepted. The accept route calls it before
+	// it creates the identity (inventory C39).
+	MarkUsed(token, byEmail string) (*Invite, error)
 	// Revoke takes the invite's ID, not its token: the list page that
 	// revokes never holds the token.
 	Revoke(id, byEmail string) error
@@ -145,26 +148,27 @@ func (m *Memory) List() ([]Invite, error) {
 	return out, nil
 }
 
-func (m *Memory) MarkUsed(token, byEmail string) error {
+func (m *Memory) MarkUsed(token, byEmail string) (*Invite, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	inv, ok := m.invites[token]
 	if !ok {
-		return ErrInviteNotFound
+		return nil, ErrInviteNotFound
 	}
 	if inv.RevokedAt != nil {
-		return ErrInviteRevoked
+		return nil, ErrInviteRevoked
 	}
 	if inv.UsedAt != nil {
-		return ErrInviteUsed
+		return nil, ErrInviteUsed
 	}
 	if time.Now().After(inv.TTLAt) {
-		return ErrInviteExpired
+		return nil, ErrInviteExpired
 	}
 	now := time.Now().UTC()
 	inv.UsedAt = &now
 	inv.UsedByEmail = byEmail
-	return nil
+	cp := *inv
+	return &cp, nil
 }
 
 func (m *Memory) Revoke(id, byEmail string) error {
