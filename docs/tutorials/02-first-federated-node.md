@@ -161,9 +161,11 @@ checkpoint 2 on hardware proves.
 
    `ory_spock_enabled` gives the founder an Ory replication node; the
    `netbird_mgmt` set is the NetBird tables the seed copies and both sites
-   then compare (ADR 1084 D1). `join-node` checks both sites for all four
-   before phase 13 changes anything, and refuses, naming each missing value,
-   with GB-417. Why each one is needed:
+   then compare (ADR 1084 D1). `inter_site_spock_peers` names the other site
+   for the `explicit` topology. `join-node` checks both sites for the other
+   four, `participates_in_spock`, a topology other than `none`,
+   `ory_spock_enabled` and the `netbird_mgmt` set, before phase 13 changes
+   anything, and refuses, naming each missing value, with GB-417. Why each one is needed:
    [goatlite-growth.md](../design/goatlite-growth.md#5-the-database-one-site-to-two).
 4. **INFRA reaches INFRA.** The founder's management host and the joiner's
    replicate over the mesh, and a management host is INFRA. A goatlite's first
