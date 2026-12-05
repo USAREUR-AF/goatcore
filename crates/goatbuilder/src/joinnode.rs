@@ -612,12 +612,17 @@ const PIN_TABLES: [&str; 2] = ["ops/pins/lite-pins.yaml", "ops/pins/fleet-pins.y
 
 /// Every goatnet the pin tables list, as (goatnet, members, table), in the
 /// order the end-state model reads them. A table that is not in the checkout
-/// lists none; one that is there and does not parse is refused (GB-582): read
-/// as listing no one, it would let the membership check pass unread.
+/// lists none; one that is there and cannot be read, or does not parse, is
+/// refused (GB-582): read as listing no one, it would let the membership check
+/// pass unread.
 fn goatnet_rows(repo: &Path, site: &str) -> Result<Vec<(String, Vec<String>, &'static str)>> {
     let mut rows = Vec::new();
     for rel in PIN_TABLES {
-        let Ok(text) = std::fs::read_to_string(repo.join(rel)) else { continue };
+        let text = match std::fs::read_to_string(repo.join(rel)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(goat_errors::coded("GB-582", format!("{rel} cannot be read ({e}), and join-node reads the goatnet {site} joins, and its members, there. Make {rel} readable YAML, then run join-node again. Nothing was changed")).into()),
+        };
         let doc: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| goat_errors::coded("GB-582", format!("{rel} does not parse ({e}), and join-node reads the goatnet {site} joins, and its members, there. Correct {rel}, then run join-node again. Nothing was changed")))?;
         for (k, v) in doc.get("goatnets").and_then(|g| g.as_mapping()).into_iter().flatten() {
             let members = v.get("members").and_then(|m| m.as_sequence()).into_iter().flatten().filter_map(|m| m.as_str().map(str::to_string)).collect();
