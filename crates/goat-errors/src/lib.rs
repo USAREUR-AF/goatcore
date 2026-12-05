@@ -255,6 +255,11 @@ impl Matcher for ExactCode {
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
         for m in code_regex().find_iter(text) {
+            // An Ansible task header names the check the task makes; the task is
+            // not the failure (a_code_in_a_task_name_is_not_a_hit).
+            if line_at(text, m.start()).starts_with("TASK [") {
+                continue;
+            }
             if let Some(e) = cat.get(m.as_str()) {
                 if seen.insert(e.code.clone()) {
                     out.push(Hit { code: e.code.clone(), layer: Layer::Code, evidence: line_at(text, m.start()), at: m.start(), score: None, entry: e.clone() });
