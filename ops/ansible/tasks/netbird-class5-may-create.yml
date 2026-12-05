@@ -1,0 +1,54 @@
+---
+# netbird-class5-may-create.yml: whether a NetBird access-rule run on the
+# operator's machine may create or delete state at target_site now (class 5,
+# design island-mode-multi-writer.md §3; ADR 1165). Included by
+# netbird-acl-cutover.yml before its first write. It writes nothing.
+#
+# On a goatnet that declares a hub (goatnet_hub_site), only the hub creates or
+# deletes, and only while every Spock subscription of its NetBird database is
+# replicating: inside the replication delay two sites both read as
+# replicating, so a cut-off read alone would let each create the same object
+# (F-591). The hub's state is read on the site's primary with
+# ops/postgres/spock/cut-off/spock-cut-off.sh; a state it cannot read counts
+# as cut off. A goatnet with no hub declared is one site: neither applies.
+#
+# Needs: target_site. Sets:
+#   _c5_hub, _c5_site       the hub and this site's name ('' hub: one site)
+#   _c5_away_from_hub       this site is not the hub
+#   _c5_hub_unseen          this site is the hub, but no host of <site>_hosts to read on
+#   _c5_hub_cut_off         the hub's read found a subscription not replicating, or failed
+#   _c5_spock_line          that read's last line, for the refusal message
+#   _c5_refuse              any of the three: the caller refuses a create or delete (GB-295)
+- name: "Class 5: which site is the hub, and where the site's primary is"
+  vars:
+    _site_hosts: "{{ groups[(target_site | replace('-', '_')) ~ '_hosts'] | default([]) }}"
+    _primaries: "{{ _site_hosts | map('extract', hostvars) | selectattr('router_role', 'defined') | selectattr('router_role', 'equalto', 'A') | map(attribute='inventory_hostname') | list }}"
+  ansible.builtin.set_fact:
+    _c5_site_host: "{{ (_primaries + _site_hosts + [''])[0] }}"
+    _c5_hub: "{{ (hostvars[(_primaries + _site_hosts + ['localhost'])[0]].goatnet_hub_site | default(goatnet_hub_site | default(''))) | string | trim }}"
+    _c5_site: "{{ (hostvars[(_primaries + _site_hosts + ['localhost'])[0]].goatnet_site | default(target_site)) | string | trim }}"
+
+- name: "Class 5: read the hub's Spock subscriptions for the NetBird database"
+  when: _c5_hub | length > 0 and _c5_hub == _c5_site and _c5_site_host | length > 0
+  # delegate_to is templated before when: a run with no site host names localhost here and is skipped.
+  delegate_to: "{{ _c5_site_host if _c5_site_host | length > 0 else 'localhost' }}"
+  become: "{{ _c5_site_host | length > 0 and (hostvars[_c5_site_host].ansible_connection | default('ssh')) != 'local' }}"
+  vars:
+    _nb_db: "{{ ((hostvars[_c5_site_host].spock_mesh_databases | default([])) | selectattr('replication_sets', 'defined') | selectattr('replication_sets', 'contains', 'netbird_mgmt') | map(attribute='name') | list + ['netbird'])[0] }}"
+    _container: "{{ hostvars[_c5_site_host].postgres_streaming_container | default(hostvars[_c5_site_host].postgres_primary_container | default('postgres-a')) }}"
+  ansible.builtin.script:
+    cmd: "{{ playbook_dir }}/../postgres/spock/cut-off/spock-cut-off.sh {{ _container | quote }} {{ _nb_db | quote }}"
+  register: _c5_spock
+  changed_when: false
+  failed_when: false
+
+- name: "Class 5: decide which refusal applies"
+  ansible.builtin.set_fact:
+    _c5_away_from_hub: "{{ _c5_hub | length > 0 and _c5_hub != _c5_site }}"
+    _c5_hub_unseen: "{{ _c5_hub | length > 0 and _c5_hub == _c5_site and _c5_site_host | length == 0 }}"
+    _c5_hub_cut_off: "{{ (_c5_spock.rc | default(0)) != 0 }}"
+    _c5_spock_line: "{{ (_c5_spock.stdout | default('') | trim).splitlines() | last | default('') }}"
+
+- name: "Class 5: any refusal"
+  ansible.builtin.set_fact:
+    _c5_refuse: "{{ _c5_away_from_hub | bool or _c5_hub_unseen | bool or _c5_hub_cut_off | bool }}"
