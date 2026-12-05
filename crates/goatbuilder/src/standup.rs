@@ -3604,7 +3604,7 @@ mod tests {
         assert_eq!(serde_json::to_string(&dns.dirs).unwrap(), r#"[{"var":"lan_coredns_dir","default":"/opt/lan-dns"}]"#);
         let routes = teardown_decl(&decls, "[lan] TLS routes for the mgmt stack (file certs)").unwrap();
         assert_eq!((routes.action.as_str(), routes.component.as_str()), ("service-stop", "traefik"));
-        let spire = teardown_decl(&decls, "SPIRE server on the founder (workload identity)").unwrap();
+        let spire = teardown_decl(&decls, "SPIRE server on this site, the founder (workload identity)").unwrap();
         assert_eq!(serde_json::to_string(&spire.services).unwrap(), r#"["spire-server","spire-agent"]"#);
     }
 
