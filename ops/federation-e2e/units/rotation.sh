@@ -19,7 +19,7 @@
 # recorded (old-retired-leaves, rot-leaves-exposure.txt).
 #
 # A key the goatbuilder under test refuses to rotate (GB-189, designed and not built,
-# GB-282, the CA rotation, decided in ADR 1242 and not built yet,
+# GB-282, our CA's rotation, from a build before ADR 1242's stages,
 # GB-312, a carrier whose forwarder is declared by hand,
 # GB-317, a carrier on a side with no forwarder (on the side the unit gives no forwarder,
 # {A}, that is the design: the carrier is the forwarder's, so that side's own carrier checks
@@ -61,6 +61,28 @@ rot_here() { local o="$1"; shift; ( "$@" ) > "$o" 2>&1; }
 # shellcheck source=/dev/null
 . "$HERE/lib/flow.sh"
 
+# Our CA fingerprints as an operator reads them aloud: from the CA files the lab minted for
+# a side ($WORK/<side>/keys), never from the package phase 5 compares them with.
+# The fingerprint goatbuilder gives a CA: sha256 over its DER.
+rot_ca_fp() { # $1 a PEM certificate on this host
+  printf 'sha256:%s\n' "$(openssl x509 -in "$1" -outform DER | sha256sum | cut -d' ' -f1)"
+}
+export -f rot_ca_fp
+# The CA side $1 issues under now: the setup's ca, then each new one the site's CA as
+# goatbuilder reads it moves to.
+rot_ca_now() { # $1 side (units/rotation-keys.d/ca.sh writes keys/ca-now)
+  cat "$WORK/$1/keys/ca-now" 2>/dev/null || echo ca
+}
+
+# The partner's phase 5 flags: one --partner-ca-fingerprint per CA of side $1 named, read
+# from the CA files the lab minted, as an operator reads their own CA aloud on the call. Phase 5
+# compares them with the CA set our package names, so they never come from the package.
+rot_ca_partner_fps() { # $1 side, $2... CA names
+  local s="$1" n out=""; shift
+  for n in "$@"; do out="$out --partner-ca-fingerprint $(rot_ca_fp "$WORK/$s/keys/$n.pem")"; done
+  echo "${out# }"
+}
+
 # Per-key extensions: every units/rotation-keys.d/*.sh, read in name order. A file that
 # defines rot_partner_step_<key> runs the partner's step for that key (arguments: the
 # rotating side, the partner, the side's order first or second) in place of the unit's own
@@ -76,8 +98,10 @@ rot_load_key_steps() {
 rot_load_key_steps
 
 # FE2E_ROT_KEYS: a subset of the keys, in this order, for a run that measures some of them
-# (a key left out is not rotated and its checks are not recorded).
-ROT_KEYS="${FE2E_ROT_KEYS:-leaves carrier transport signing}"
+# (a key left out is not rotated and its checks are not recorded). ca is our CA's rotation in
+# stages (announce, switch, retire) and ca-gap its gap rotation with --compromised, both from
+# units/rotation-keys.d/ca.sh.
+ROT_KEYS="${FE2E_ROT_KEYS:-leaves carrier transport signing ca ca-gap}"
 
 # drive with more arguments for the command (DRIVE_EXTRA, split on spaces): the partner's
 # step passes --accept-partner-package with it.
@@ -91,9 +115,11 @@ export ACL_ASSEMBLE REC
 # re-runs phases (8 for the leaves, 3 after a carrier or transport key), which read the same
 # values as the command does (FED_CA_CERT/KEY, FED_WORK, GOAT_CONTEXT, the signing key, the
 # directory). drive() is copied with only its goatbuilder command swapped, and the copy is
-# refused when the swap finds no line or changes any line but that one.
+# refused when the swap finds no line or changes any line but that one. ROT_ARGS, split on
+# spaces, follows the key: a ca stage's words (`ca announce --next-ca <pem>`,
+# units/rotation-keys.d/ca.sh); a key with none leaves it unset.
 make_drive_rotate() {
-  eval "$(declare -f drive | sed '1s/^drive /drive_rotate /; s/goatbuilder -C \/opt\/goat --yes federate "\$them" --as "\$s" --from "\$from" --to "\$to"$/goatbuilder -C \/opt\/goat --yes federate rotate "$them" "$ROT_KEY" --as "$s"/')"
+  eval "$(declare -f drive | sed '1s/^drive /drive_rotate /; s/goatbuilder -C \/opt\/goat --yes federate "\$them" --as "\$s" --from "\$from" --to "\$to"$/goatbuilder -C \/opt\/goat --yes federate rotate "$them" "$ROT_KEY" ${ROT_ARGS-} --as "$s"/')"
   # shellcheck disable=SC2016 # the literal text of the swapped line, not an expansion
   declare -f drive_rotate | grep -q 'federate rotate "\$them" "\$ROT_KEY"' \
     || die "rotation.sh: drive() no longer has the command line drive_rotate swaps; update the sed above"
@@ -125,6 +151,7 @@ rot_material() {
       # and this party's verifying key as the partner's keyring holds it (spec §5.1).
       docker exec "$h" sh -c "k=\$(grep -hoE '^goat_federation_signing_key:[[:space:]]*\\S+' /opt/goat/ops/ansible/group_vars/${them}_edge/*.yml 2>/dev/null | head -1 | sed 's/^[^:]*:[[:space:]]*//; s/[\"\x27]//g'); k=\${k:-/etc/fed-e2e/signing.key}; printf 'seed %s %s\n' \"\$k\" \"\$(sha256sum \"\$k\" | cut -d' ' -f1)\""
       docker exec "$(drv_host "$them")" sh -c "grep -E '^$s=' /var/lib/goat-federation/$s/keys.txt | sed 's/^/in the partner keyring: /'" ;;
+    ca|ca-gap) rot_ca_material "$s" ;;
   esac
 }
 export -f rot_material
@@ -149,7 +176,13 @@ rot_checks() { # $1 key, $2 first|second
   local k="$1" o="$2" c
   for c in "rotate-$k-$o-ran" "rotated-$k-$o" "kept-$k-$o" "partner-kept-$k-$o" "acceptance-$k-$o" "rerun-after-$k-$o"; do echo "$c"; done
   [ "$k" = signing ] && echo "partner-keyring-$o"
-  [ "$o" = first ] && { echo "samples-$k"; case "$k" in leaves|carrier|transport) echo "old-retired-$k" ;; esac; }
+  # Our CA's stages, each with its own checks (units/rotation-keys.d/ca.sh).
+  case "$k" in
+    ca) for c in announced partner-step-announce file-both switch-ran switched leaves-next kept-switch profile-next retire-ran retired partner-step-retire file-next kept-retire; do echo "ca-$c-$o"; done
+        echo "acceptance-ca-announce-$o"; echo "acceptance-ca-switch-$o" ;;
+    ca-gap) for c in profile-next recorded partner-step resumed-ran leaves-next file-next; do echo "ca-gap-$c-$o"; done ;;
+  esac
+  [ "$o" = first ] && { echo "samples-$k"; case "$k" in leaves|carrier|transport|ca|ca-gap) echo "old-retired-$k" ;; esac; }
   return 0
 }
 
@@ -193,7 +226,17 @@ rot_one() { # $1 key, $2 side
   rot_all_material "$them" "$pb"
   out="$RECORD/rot-$k-$s-rotate.out"
   if [ "$k" = leaves ]; then rot_keep_old_leaf "$s"; fi
-  rc=0; ROT_KEY="$k" drive_rotate "$s" "$them" goatbuilder 0 0 > "$out" 2>&1 || rc=$?
+  # A key's file in rotation-keys.d may give the words after `rotate <partner>` (rot_rotate_args_<key>:
+  # the key goatbuilder names, then its stage and flags) and prepare the side first
+  # (rot_before_<key>); without them the key is the harness's own name and nothing is prepared.
+  local rk="$k" ra=""
+  if declare -F "rot_rotate_args_$k" >/dev/null; then
+    read -r rk ra <<EOF_ARGS
+$("rot_rotate_args_$k" "$s")
+EOF_ARGS
+  fi
+  if declare -F "rot_before_$k" >/dev/null; then "rot_before_$k" "$s" "$them"; fi
+  rc=0; ROT_KEY="$rk" ROT_ARGS="$ra" drive_rotate "$s" "$them" goatbuilder 0 0 > "$out" 2>&1 || rc=$?
   why="$(grep -m1 -oE '(GB-189|GB-282|GB-298|GB-303|GB-309|GB-312|GB-317|GB-328|GB-495|GB-496)[^|]*' "$out" || true)"
   if [ "$rc" != 0 ] && [ -n "$why" ]; then
     # A refusal changes nothing: both sides' material is read again and compared with the
@@ -256,7 +299,8 @@ a, b, k = parts(sys.argv[1]), parts(sys.argv[2]), sys.argv[3]
 bad = re.compile(r"error|no such|not found|unable|cannot|permission denied|usage:", re.I)
 problems = []
 for x in a:
-    if x == k: continue
+    # ca and ca-gap read the same material, our CA's: one rotating changes the other's.
+    if x == k or x.split("-")[0] == k.split("-")[0] == "ca": continue
     body = "".join(a[x]).strip()
     if not body or bad.search(body): problems.append(f"{x}: no material read before ({body[:80]!r})")
     elif a.get(x) != b.get(x): problems.append(f"{x}: changed")
@@ -296,15 +340,16 @@ PY
         d="$(docker exec "$(drv_host "$s")" sha256sum "/var/lib/goat-federation/$them/ours.canonical.json" | cut -d' ' -f1)"
         # The lab binds the keyring by hand (lib/engine.sh), so no confirmation 1 is
         # journaled on the partner's side: its phase 5 asks the keys with the package. The
-        # values are the ones the call would read: our verifying key and our CA fingerprint.
+        # values are the ones the call would read: our verifying key and our CA fingerprint,
+        # read from our minted CA file, never from the package the partner confirms.
         pub="$(cat "$WORK/$s/keys/signing.pub")"
-        fp="$(docker exec "$(drv_host "$s")" python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["identity"]["ca_fingerprint"])' "/var/lib/goat-federation/$them/ours.canonical.json")"
+        fp="$(rot_ca_partner_fps "$s" "$(rot_ca_now "$s")")"
         # Nor is confirmation 2 journaled through the command: the agreement digest is
         # passed too. The agreement carries no WireGuard key, so it is the one held now.
         ad="$(docker exec "$(drv_host "$them")" sha256sum "/var/lib/goat-federation/$s/agreement.json" | cut -d' ' -f1)"
         t0="$(date +%s.%N)"; printf '%s\tpartner-step-start\n' "$t0" >> "$RECORD/rot-$k-$s.times"
         local po="$RECORD/rot-partner-step-$k-$s.out" prc=0
-        DRIVE_EXTRA="--accept-partner-package $d --partner-key $pub --partner-ca-fingerprint $fp --agreement-digest $ad" \
+        DRIVE_EXTRA="--accept-partner-package $d --partner-key $pub $fp --agreement-digest $ad" \
           rot_here "$po" drive_x "$them" "$s" "$AVENUE" 5 14 || prc=$?
         rec "rot-partner-step-$k-$s" -- bash -c "cat '$po'; exit $prc"
         # drive_x stops at phase 10's hand-off; phase 11 is where the partner replaces our
@@ -416,6 +461,7 @@ rot_retired() { # $1 key
         "p=\$(docker exec $FWD_HOST wg show wg-carry0 peers) || { echo 'could not read the forwarder peers'; exit 1; }
          [ -n '$old' ] || { echo 'no old carrier key was read'; exit 1; }
          ! printf '%s\\n' \"\$p\" | grep -qxF '$old' || { echo 'the forwarder still holds the old carrier key'; exit 1; }; echo 'the old carrier key is in no peer list on the forwarder'" ;;
+    ca|ca-gap) rot_ca_old_retired "$k" ;;
     leaves)
       # Each side presents its kept old leaf to the far edge, the handshake pair.sh's wrong-CA
       # control uses (the client stays open a few seconds: under TLS 1.3 a refused client
@@ -442,22 +488,30 @@ rot_retired() { # $1 key
 }
 
 # Both confirmations journaled on one side, as a call would leave them: phases 5 and 6 with
-# the partner's verifying key, the partner's CA fingerprint from its package, and our
+# the partner's verifying key, the partner's CA fingerprint read from its minted CA file (never
+# from the package phase 5 confirms), and our
 # agreement's digest, the values the partner's step after a transport rotation passes. The
 # lab binds the keyring by hand, so without this the side that rotates transport first has
 # none, and its rotate and the ordinary command after it stop at phase 5 for the call.
 rot_confirmed() { # $1 side
   local s="$1" them pub fp ad; them="$(other "$s")"
   pub="$(cat "$WORK/$them/keys/signing.pub")"
-  fp="$(docker exec "$(drv_host "$them")" python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["identity"]["ca_fingerprint"])' "/var/lib/goat-federation/$s/ours.canonical.json")"
+  fp="$(rot_ca_partner_fps "$them" "$(rot_ca_now "$them")")"
   ad="$(docker exec "$(drv_host "$s")" sha256sum "/var/lib/goat-federation/$them/agreement.json" | cut -d' ' -f1)"
   local co="$RECORD/rot-confirmed-$s.out" crc=0
-  DRIVE_EXTRA="--partner-key $pub --partner-ca-fingerprint $fp --agreement-digest $ad" \
+  DRIVE_EXTRA="--partner-key $pub $fp --agreement-digest $ad" \
     rot_here "$co" drive_x "$s" "$them" "$AVENUE" 5 6 || crc=$?
   rec "rot-confirmed-$s" -- bash -c "cat '$co'; exit $crc"
 }
 
+# Each key's setup before the peering is stood up (rot_setup_<key>: ca asks for package v2).
+rot_setup_keys() {
+  local k
+  for k in $ROT_KEYS; do if declare -F "rot_setup_$k" >/dev/null; then "rot_setup_$k"; fi; done
+}
+
 unit_main() {
+  rot_setup_keys
   rot_peering_up
   rot_confirmed "$NATED"; rot_confirmed "$PARTNER"
   say "rotation: a flow each way for the whole scenario, then each key in turn on each side"
@@ -470,6 +524,9 @@ unit_main() {
     printf '%s\tend\n' "$(date +%s.%N)" >> "$RECORD/rot-$k.window"
     rot_retired "$k"
   done
+  case " $ROT_KEYS " in
+    *" ca "*|*" ca-gap "*) mark "key-rotation.ca-distrust" BLOCKED "\`rotate <partner> ca distrust\` is refused by the goatbuilder under test with GB-189 (designed, not built), so the unit does not drive it" ;;
+  esac
   mark "key-rotation.spire-ca-rotation" BLOCKED "the forced SPIRE CA rotation (localauthority x509 prepare, then activate, then a phase 13 rerun) is not driven by the harness yet"
   sleep 20 # values after the last rotation, before the flows stop
   flow_stop a2b; flow_stop b2a
@@ -510,7 +567,7 @@ PY
     rots="$(awk -F'\t' '$2 == "side-start" { a[$3] = $1 } $2 == "side-end" && ($3 in a) { printf "--rotation %s %s ", a[$3], $1 }' "$RECORD/rot-$k.window")"
     rec "rot-samples-$k" -- bash -c \
       "lo=\$(cut -f1 '$RECORD/rot-$k.window' | sort -n | head -1); hi=\$(cut -f1 '$RECORD/rot-$k.window' | sort -n | tail -1)
-       python3 '$HERE/lib/samples.py' check --from \$lo --to \$hi $(case "$k" in leaves|transport|carrier) echo --gap ;; esac) $rots \
+       python3 '$HERE/lib/samples.py' check --from \$lo --to \$hi $(case "$k" in leaves|transport|carrier|ca|ca-gap) echo --gap ;; esac) $rots \
          --sent '$RECORD/flow-a2b.sent' --arrived '$RECORD/flow-a2b.arrived' --sent '$RECORD/flow-b2a.sent' --arrived '$RECORD/flow-b2a.arrived'"
   done
   # How much a flow may lose across a rotation, the operator's criterion (4 Dec, rows B3 and

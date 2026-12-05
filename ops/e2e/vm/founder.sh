@@ -1057,6 +1057,22 @@ PY
     # Written after the copy above: a copied file sorts after the site's vars.yml and
     # would name the joining site as its own peer.
     on_laptop "cd ~/goatcore && printf 'participates_in_spock: true\ninter_site_spock_topology: explicit\ninter_site_spock_peers: [$JSITE]\nory_spock_enabled: true\n' >> ops/ansible/group_vars/${NET}_hosts/zz-vm-founder.yml"
+    # The goatnet's hub (ADR 1205 D8, D10): the founder site, named the same in both sites'
+    # group_vars, as every site of a goatnet names its hub. Without it ory-narrow-repset
+    # leaves goat_hub_site empty and the Kratos store refuses every PLATFORM-ADMIN grant at
+    # every site, the founder's own included (ops/postgres/spock/hub-authority/kratos.sql).
+    # join-node phase 13 writes goat_hub_site from it at both sites: spock-mesh-wire, on the
+    # founder (its mirror) and on the joiner, runs ory-narrow-repset.
+    # Each site names itself beside the hub (goatnet_site): the portal store records
+    # both, and refuses a run that names a hub and no site (goat-zenoh-portal-store
+    # tasks/hub-record.yml; design island-mode-multi-writer.md, schema version 13).
+    # Both are Spock node names, as spock-mesh-peering derives them: site_id with - as _.
+    # A site with a name needs the goatnet's slot ranges too (goat-zenoh-portal, "Require
+    # the goatnet's slot ranges when this host declares its site"): the same list at both
+    # sites, keyed by those names, the founder's portal pool split in half.
+    HUBN="$(printf '%s' "$NET" | tr '-' '_')"; JN="$(printf '%s' "$JSITE" | tr '-' '_')"
+    on_laptop "cd ~/goatcore/ops/ansible/group_vars && pool=\$(sed -n 's/^portal_slot_pool_size: *//p' ${NET}_hosts/vars.yml | tail -1) && [ -n \"\$pool\" ] && half=\$((pool / 2)) && ranges=\"$HUBN:0-\$((half - 1)),$JN:\$half-\$((pool - 1))\" && for p in ${NET}_hosts:$HUBN $JG:$JN; do g=\${p%%:*}; f=\$g/zz-vm-hub.yml; grep -qs '^goatnet_hub_site:' \$f || printf 'goatnet_hub_site: $HUBN\n' >> \$f; grep -qs '^goatnet_site:' \$f || printf 'goatnet_site: %s\n' \${p#*:} >> \$f; grep -qs '^goatnet_slot_ranges:' \$f || printf 'goatnet_slot_ranges: \"%s\"\n' \$ranges >> \$f; done"
+    DECLS+=("the goatnet's hub, the founder site $HUBN, and each site's own name: goatnet_hub_site, goatnet_site and the goatnet's slot ranges (goatnet_slot_ranges, the founder's portal pool split in half) in group_vars/${NET}_hosts and group_vars/$JG (zz-vm-hub.yml), which ory-narrow-repset writes into goat_hub_site at each site (ADR 1205 D8, D10)")
     # The joining site and the founder recognise each other's SPIRE trust domains by
     # federation (ADR 1164 D2; join-node refuses without it, GB-467): each publishes
     # its bundle endpoint on its mesh address and takes the other's bundle from the
@@ -1076,15 +1092,13 @@ EOF
     # The joining site's group is a member of the goatnet in the goatlite's pin
     # sidecar: the end-state model then reads its services as the goatnet's (a
     # service the goatlite declares absent is absent here too), and goatbuilder
-    # reads its deploy ledgers under the goatnet's environment.
-    # A full-preset goatnet's members are its environment's groups in goatbuilder.yaml,
-    # where gb_yaml put $JG above.
-    if [ "$PRESET" = full ]; then
-      DECLS+=("the joining site's group, $JG, a member of the goatnet $NET: in its environment's groups in goatbuilder.yaml")
-    else
+    # and the acceptance values (ops/validation/generate-values.py) read its deploy
+    # ledgers under the goatnet's environment. The pins' members are the source
+    # (docs/tutorials/01-new-goatnet.md, the goatnet's entries), under both presets:
+    # grow leaves the goatnet's row where the render wrote it, and neither reads the
+    # goatnet's groups in a full preset's goatbuilder.yaml (gb_yaml above).
     on_laptop "cd ~/goatcore && sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $JG/}}' ops/pins/lite-pins.yaml && grep -qx '      - $JG' ops/pins/lite-pins.yaml"
     DECLS+=("the joining site's group, $JG, a member of the goatnet $NET in ops/pins/lite-pins.yaml")
-    fi
     # The joining site's ACL assertions: its group_vars are the founder's, so it declares
     # assay_probe_enabled, and phase 1 refuses a site with the probe on until
     # netbird_acl_tests holds assertions for it (docs/tutorials/01-new-goatnet.md, the

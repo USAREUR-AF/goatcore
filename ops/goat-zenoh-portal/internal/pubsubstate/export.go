@@ -63,7 +63,7 @@ func Snapshot(ctx context.Context, reg *registry.Registry, schemas SchemaBodyRea
 				return nil, fmt.Errorf("list schemas for topic %d: %w", t.ID, err)
 			}
 			for _, s := range schemaRows {
-				// A row from before schema version 19 has its bytes only in
+				// A row from before schema version 21 has its bytes only in
 				// its file, which needs the reader.
 				if s.Content == nil && schemas == nil {
 					return nil, fmt.Errorf("schema body reader is nil but topic %d schema %s is in a file", t.ID, s.Version)

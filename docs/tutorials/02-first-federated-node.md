@@ -97,12 +97,29 @@ checkpoint 2 on hardware proves.
    `[mgmt_hosts:children]` in `inventory/mgmt-hosts.ini`: replication finds its
    peers by walking that group, and the config preflight fails, naming the line
    to add, when a site running the management stack is missing from it.
+   Both sites also name the goatnet's hub, the founder site, with the same
+   `goatnet_hub_site: <founder node>` in their group_vars
+   ([`goatnet-hub.example.yml`](../../ops/ansible/group_vars/_examples/goatnet-hub.example.yml)),
+   and each names itself, `goatnet_site: <its own node>`. Both are Spock node
+   names: the site's `site_id` with `-` written as `_`. A site with a name
+   also declares each site's share of the portal's slot pool,
+   `goatnet_slot_ranges: "<founder node>:0-499,<joiner node>:500-999"` for a
+   pool of 1000 (`portal_slot_pool_size`), the same list at both sites. Without
+   the hub no site can make a platform admin, the founder included: the
+   identity store refuses the grant until the hub is named before `join-node`
+   wires replication (its phase 13 records the hub at both sites). Without its
+   own name, or without the ranges, the site's portal deploy refuses to run.
 3. **The pins.** The joiner's member group added to the goatnet's row in
    `ops/pins/fleet-pins.yaml`, with `absent: true` for components that are
    single-homed on the founder. The admin write components (portal, id console,
    onboarding runner) are single-homed only until
    [ADR 1165](../adr/1165-island-mode-multi-writer-every-site-admits.md) lifts
-   their write class; their intended placement is every site.
+   their write class; their intended placement is every site. The model decides
+   what the site runs from this membership, so `join-node` refuses a joiner
+   whose group is in no goatnet's members (GB-582). For a goatlite, and a
+   goatlite grown to a full goatnet, the goatnet's row is in
+   `ops/pins/lite-pins.yaml`, where the render wrote it: add the joiner's group
+   there.
 4. **Signal federation, declared on both sides.** Each site's group_vars name
    the other's mesh address and federation hostname, the shared token by
    reference, the proxy and the ingress

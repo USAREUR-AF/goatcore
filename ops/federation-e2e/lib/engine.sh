@@ -78,10 +78,10 @@ SPIRE_IMAGE="$(python3 -c 'import sys, yaml; print(((yaml.safe_load(open(sys.arg
 HOST_IMAGE="${FE2E_HOST_IMAGE:-fed-e2e-host}"
 # The peering directory both edges reach, and the TLS front that issues its certificate
 # from a local CA: saltlick refuses a pointer whose package_url is not https. The pinned
-# release by default (saltlick v0.5.0, its image index; revision 4a9c97f, one package per
-# counterparty); FE2E_SALTLICK_IMAGE names another (env --directory-ref builds one from
-# a saltlick commit).
-SALTLICK_IMAGE="${FE2E_SALTLICK_IMAGE:-ghcr.io/usareur-af/saltlick@sha256:80b3c9fa850d498cf9b22e44750721996c4e6760b3aec5e47ea823f8ebbf7c31}"
+# release by default (saltlick v0.7.0, its image index; revision 3b423a6, one package per
+# counterparty, a hosted package v1 or v2); FE2E_SALTLICK_IMAGE names another (env
+# --directory-ref builds one from a saltlick commit).
+SALTLICK_IMAGE="${FE2E_SALTLICK_IMAGE:-ghcr.io/usareur-af/saltlick@sha256:3ecde5262775ac467360b5af43d829ebabf90160f40413078cfe191dbe60ee9f}"
 DIRECTORY_TLS_IMAGE="caddy@sha256:c3d7ee5d2b11f9dc54f947f68a734c84e9c9666c92c88a7f30b9cba5da182adb"
 DIRECTORY_IP="$NB.3.40"; export DIRECTORY_IP
 # The republisher, built from this checkout and loaded into each core host's dockerd.
@@ -283,6 +283,12 @@ gen_sovereign() { # $1 sovereign: its CA, its signing key, its operator's identi
   done
   ssh-keygen -q -t ed25519 -N '' -f "$d/keys/id_ed25519" -C "fed-e2e-$s"
   chmod 0644 "$d/keys/"*.pem "$d/keys/signing.key" "$d/keys/id_ed25519"
+  # FE2E_CA_FILE (a name other than ca): the CA pair the drive names as FED_CA_CERT and
+  # FED_CA_KEY, made here from this CA, so a unit can move the drive's CA while ca.pem and
+  # ca-key.pem stay the setup's (units/rotation-keys.d/ca.sh).
+  if [ "${FE2E_CA_FILE:-ca}" != ca ]; then
+    cp "$d/keys/ca.pem" "$d/keys/$FE2E_CA_FILE.pem"; cp "$d/keys/ca-key.pem" "$d/keys/$FE2E_CA_FILE-key.pem"
+  fi
   # Its own repository, as two organisations would hold.
   git clone -q --depth 1 --single-branch "file://$SRC" "$d/clone"
   git -C "$d/clone" checkout -q -B main
