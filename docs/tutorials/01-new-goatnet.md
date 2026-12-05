@@ -161,7 +161,7 @@ procedure behind it is the standup runbook (`docs/operations/goatnet-standup.md`
    first administrator's email address, and `PLATFORM_ADMIN_SSH_PUBKEYS`, the SSH
    public key of each person who will SSH into the hosts, one per line.
    `goatbuilder secrets init` lists both as `OPERATOR` values and fills the second
-   from your own `~/.ssh/*.pub`.
+   from your own SSH public key when `~/.ssh` holds exactly one.
 
 ## 4. Run it on your hardware
 

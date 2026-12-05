@@ -899,15 +899,26 @@ OPERATOR_VALUES = {
 }
 
 
+# The key types an OpenSSH public key line starts with.
+SSH_PUBKEY = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+|sk-ssh-ed25519@openssh\.com|"
+                        r"sk-ecdsa-sha2-[a-z0-9-]+@openssh\.com) [A-Za-z0-9+/=]+( |$)")
+
+
 def own_ssh_pubkey():
-    """(path, first line) of the operator's own SSH public key, or (None, "")."""
-    for k in ("id_ed25519", "id_ecdsa", "id_rsa"):
-        f = os.path.expanduser(f"~/.ssh/{k}.pub")
-        if os.path.isfile(f):
-            line = next((l.strip() for l in _read(f).splitlines() if l.strip()), "")
-            if line:
-                return f, line
-    return None, ""
+    """(value, path, problem): the operator's own SSH public key line and its file, when exactly
+    one of ~/.ssh/id_ed25519.pub, id_ecdsa.pub, id_rsa.pub exists and holds a public key line.
+    Otherwise the value is "" and problem says why: none of them, several (the operator
+    chooses), or a file whose first line is not an SSH public key (nothing from it is written)."""
+    found = [f for f in (os.path.expanduser(f"~/.ssh/{k}.pub") for k in ("id_ed25519", "id_ecdsa", "id_rsa"))
+             if os.path.isfile(f)]
+    if not found:
+        return "", None, None
+    if len(found) > 1:
+        return "", None, f"several SSH public keys ({', '.join(found)}): set the one (or ones) for the hosts"
+    line = next((l.strip() for l in _read(found[0]).splitlines() if l.strip()), "")
+    if "PRIVATE KEY" in line or not SSH_PUBKEY.match(line):
+        return "", None, f"{found[0]} is not an SSH public key (its first line is no key type and key): nothing taken from it"
+    return line, found[0], None
 
 
 def init(goatnet: str, path: str, force: bool, repo: str = REPO, if_env_file: bool = False) -> int:
@@ -948,7 +959,7 @@ def init(goatnet: str, path: str, force: bool, repo: str = REPO, if_env_file: bo
             lines.append(f"{env}={generated_value(env)}")
     # A goatlite's phase 1 (if_env_file) has both already: lite.admin is its owner and
     # goatlite-render.py stores the administrator's key (admin_ssh_pubkey).
-    operator, from_key = [], None
+    operator, from_key, key_problem = [], None, None
     for env, why in ({} if if_env_file else OPERATOR_VALUES).items():
         if env in names:
             continue
@@ -958,7 +969,7 @@ def init(goatnet: str, path: str, force: bool, repo: str = REPO, if_env_file: bo
             continue
         value = ""
         if env == "PLATFORM_ADMIN_SSH_PUBKEYS":
-            from_key, value = own_ssh_pubkey()
+            value, from_key, key_problem = own_ssh_pubkey()
         lines.append(f"# OPERATOR: {why}")
         lines.append(f"{env}={value}")
         if not value:
@@ -992,10 +1003,11 @@ def init(goatnet: str, path: str, force: bool, repo: str = REPO, if_env_file: bo
     for env in external:
         print(f"  EXTERNAL  {env}  (issued by an outside service; see docs/design/pluggable-dependencies.md §Quickstart)")
     if from_key:
-        print(f"  OPERATOR  PLATFORM_ADMIN_SSH_PUBKEYS  written from {from_key}; add each other administrator's key "
-              "(one per line, in .envrc.local.d/45-platform-admin-keys.envrc)")
+        print(f"  OPERATOR  PLATFORM_ADMIN_SSH_PUBKEYS  written from {from_key}; each other administrator's key "
+              f"joins it, one per line, in a store that holds a multi-line value ({rel} holds one line per value)")
     for env in operator:
-        print(f"  OPERATOR  {env}  ({OPERATOR_VALUES[env]}): set it in {rel}")
+        why = f"{key_problem}; " if env == "PLATFORM_ADMIN_SSH_PUBKEYS" and key_problem else ""
+        print(f"  OPERATOR  {env}  ({why}{OPERATOR_VALUES[env]}): set it in {rel}")
     if not if_env_file:
         # A goatlite's phase 1 runs this only when env-file is already the store
         # in force, so it has nothing to declare (and no goatbuilder.yaml).
