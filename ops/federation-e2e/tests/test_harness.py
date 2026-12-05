@@ -422,6 +422,52 @@ def launcher_key_mode_checks():
               f"launcher keys: units/{unit} does not leave the launcher folder's private keys 0600")
 
 
+
+def accept_far_ca_checks():
+    """Phase 14's probes (units/onecmd.sh oc_accept, which the rotation's acceptance runs) run
+    on the partner's edge host and dial our edge. They trust it by the CA set the partner holds
+    for us, <work>/pki/partner-ca.pem on the partner's driver, as the partner's own edge does:
+    across our CA's rotation that set holds the next CA from announce on, where the CA our side
+    was minted with alone would refuse our edge after switch. A copy left by an earlier phase 14
+    is removed first, and when the partner holds no set the run says so."""
+    oc = pathlib.Path(os.path.join(ROOT, "units", "onecmd.sh")).read_text(encoding="utf-8")
+    m = re.search(r"^oc_accept\(\) \{.*?^\}$", oc, re.S | re.M)
+    body = m.group(0) if m else ""
+    check('far_ca_from "$(drv_host "$them")" "/var/lib/goat-federation/$s" "$pl/far-ca.pem"' in body
+          and 'keys/ca.pem" "$pl/far-ca.pem"' not in body,
+          "onecmd.sh: oc_accept does not give the probes the CA set the partner holds for us as far-ca.pem")
+    eng = read_text(os.path.join(ROOT, "lib", "engine.sh"))
+    fm = re.search(r"^far_ca_from\(\) \{.*?^\}$", eng, re.S | re.M)
+    with tempfile.TemporaryDirectory() as d:
+        dest = os.path.join(d, "far-ca.pem")
+        held = os.path.join(d, "held.pem")
+        write_text(held, "BOTH CAS\n")
+        stub = ('docker() { [ "$1" = cp ] || return 2; case "$3" in drv-ok:*) cp "%s" "$4" ;; *) return 1 ;; esac; }\n' % held)
+        def run(host):
+            write_text(dest, "AN OLD COPY\n")
+            return subprocess.run(["bash", "-c", stub + (fm.group(0) if fm else "") + '\nfar_ca_from "$1" /var/lib/goat-federation/xaa "$2"', "x", host, dest],
+                                  capture_output=True, text=True)
+        ok = run("drv-ok")
+        check(fm is not None and ok.returncode == 0 and read_text(dest) == "BOTH CAS\n",
+              f"engine.sh: far_ca_from does not copy the partner's held set: rc {ok.returncode} {ok.stderr.strip()[-200:]}")
+        bad = run("drv-none")
+        check(fm is not None and bad.returncode != 0 and not os.path.exists(dest)
+              and "/var/lib/goat-federation/xaa/pki/partner-ca.pem" in bad.stderr and "holds no CA set" in bad.stderr,
+              f"engine.sh: far_ca_from leaves an old far-ca.pem or does not name the missing set: rc {bad.returncode} {bad.stderr.strip()[-200:]}")
+def launcher_far_ca_checks():
+    """The drill's probes run on the partner's edge host and dial our edge. They trust our edge
+    by the CA set the partner holds for us, read from the partner's driver at each phase 14
+    (<work>/pki/partner-ca.pem), as the partner's own edge does: across our CA's rotation that
+    set holds the next CA from announce on, and a copy of the CA our side was minted with
+    would refuse our edge once switch re-issues its leaves under the next CA."""
+    text = pathlib.Path(os.path.join(ROOT, "units", "nohand-loop.sh")).read_text(encoding="utf-8")
+    m = re.search(r"^loop_reach_on\(\) \{.*?^\}$", text, re.S | re.M)
+    body = m.group(0) if m else ""
+    check('docker cp -q "$(drv_host "$them"):/var/lib/goat-federation/$s/pki/partner-ca.pem" "$pl/far-ca.pem"' in body
+          and 'keys/ca.pem" "$pl/far-ca.pem"' not in body,
+          "nohand-loop.sh: loop_reach_on does not give the probes the CA set the partner holds for us "
+          "(<partner's driver>:/var/lib/goat-federation/<us>/pki/partner-ca.pem) as far-ca.pem")
+
 def srctree_checks():
     """src_tree: the source tree of the commit under test holds every object of it."""
     with tempfile.TemporaryDirectory() as d:
@@ -2229,6 +2275,18 @@ def rotation_ca_leg_follows_the_phase_5_stop_checks():
                     side = l.split(" ")[1]
                     check(last == f"drv-{other[side]}",
                           f"{what} {side}'s --agreement-digest was not read from {other[side]}'s agreement (last read on {last}): {l}")
+    # A probe of the switch stage (FE2E_ROT_CA_STOP_AFTER=switch): the leg runs announce and
+    # switch with their checks, then ends the unit cleanly, saying why, before retire.
+    with tempfile.TemporaryDirectory() as d:
+        p = subprocess.run(["bash", "-c", "FE2E_ROT_CA_STOP_AFTER=switch\n" + stubs + legs["ca"] + '\necho "AFTER"', "x", d],
+                           cwd=ROOT, capture_output=True, text=True)
+        log = read_text(os.path.join(d, "log")) if os.path.exists(os.path.join(d, "log")) else ""
+        why = read_text(os.path.join(d, "rec", "stopped.reason")) if os.path.exists(os.path.join(d, "rec", "stopped.reason")) else ""
+        check(p.returncode == 0 and "AFTER" not in p.stdout and "STEP rot-ca-switch-xaa-ran ok" in log
+              and "retire" not in log and "FE2E_ROT_CA_STOP_AFTER" in why,
+              f"ca leg probe: FE2E_ROT_CA_STOP_AFTER=switch does not end the unit after switch, before retire, saying why: rc {p.returncode} {why!r} {[l for l in log.splitlines() if 'retire' in l or 'switch' in l][:6]} {p.stderr.strip()[-200:]}")
+
+
 def driver_pull_meets_staged_copy_checks():
     """goatbuilder's phase 10 stages peerings.yml in the driver's checkout, uncommitted, for
     review. core_declare then commits the reviewed copy to the trunk and pulls it on the driver:
@@ -2519,6 +2577,8 @@ verdict_checks()
 fwdeclared_checks()
 hostfw_checks()
 launcher_key_mode_checks()
+accept_far_ca_checks()
+launcher_far_ca_checks()
 handoff_checks()
 samples_checks()
 burst_checks()

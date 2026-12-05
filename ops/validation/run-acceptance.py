@@ -259,6 +259,7 @@ def run(argv=None):
     absent = declared_absent(args.endstate)
     gaps = declared_gaps(args.endstate)
     present = present_services(args.endstate)
+    clients = model_clients(args.endstate)
 
     if args.plan:
         return plan(args, tests, values, absent, gaps, present)
@@ -324,6 +325,16 @@ def run(argv=None):
         if not truthy_applies(t.get("applies_when"), values):
             results.append((vid, probes.Verdict(probes.NA, "applies_when false", probe_type), t))
             continue
+        # declared_off_by: <key>: the site wrote down why this does not run here
+        # (a reason, not a boolean). The row reads SKIP with that reason verbatim;
+        # with no reason it runs, so leaving the key out is never a pass.
+        # declared_on_by: <key>: the key that turns the thing on wins over the
+        # reason, so a site that turned it on and kept an old reason is checked.
+        off, on = t.get("declared_off_by"), t.get("declared_on_by")
+        if off and str(values.get(off) or "").strip() and not (on and str(values.get(on) or "").strip()):
+            results.append((vid, probes.Verdict(
+                probes.SKIPPED, f"declared off ({off}): {str(values[off]).strip()}", probe_type), t))
+            continue
         # eligibility (deploy-ledger gated); if no deployed set given, attempt anyway
         req = set(t.get("requires", []))
         if deployed and not req.issubset(deployed):
@@ -335,6 +346,11 @@ def run(argv=None):
             results.append((vid, probes.Verdict(probes.UNKNOWN, f"no probe type '{probe_type}'", probe_type), t))
             continue
         params = resolve(t.get("params", {}), values)
+        # A row that reads the clients from the running containers is told the
+        # clients the site's end state expects, so finding none is N/A only where
+        # the model expects none (and SKIPPED where its only ones are in a gap).
+        if params.get("clients_from_containers") and clients is not None:
+            params["expected_clients"], params["gap_clients"] = clients
         # inject a token from env if the row names auth: <ENVVAR>
         if "auth" in params:
             tok = os.environ.get(str(params["auth"]))
@@ -429,6 +445,27 @@ def declared_absent(path):
     for s in (m.get("services") or {}).values():
         (gone if s.get("present") is False else kept).update(s.get("assay") or [])
     return gone - kept
+
+
+def model_clients(path):
+    """The OIDC clients the site's end state expects of it: (the clients of the
+    services present and built here, {client: gap text} for the services
+    declared here and not yet built). None with no model."""
+    if not path:
+        return None
+    m = json.loads(Path(path).read_text())
+    built, gapped = set(), {}
+    for s in (m.get("services") or {}).values():
+        if s.get("present") is not True:
+            continue
+        g = s.get("gap")
+        for c in s.get("oidc_clients") or []:
+            if g:
+                closes = f"gate row {g['row']}" if g.get("row") else g.get("decision", "")
+                gapped[c] = f"declared, not yet built at this site: {g['why']} ({closes})"
+            else:
+                built.add(c)
+    return sorted(built), {c: w for c, w in sorted(gapped.items()) if c not in built}
 
 
 def declared_gaps(path):
@@ -592,7 +629,9 @@ def report(args, results):
     for vid, v, t in results:
         mark = {"PASS": "PASS ", "FAIL": "FAIL ", "UNKNOWN": "UNK  ",
                 "SKIPPED": "SKIP ", "N/A": "N/A  ", "WARN": "WARN "}.get(v.status, v.status)
-        line = f"  {mark} {vid:38s} {v.evidence[:90]}"
+        # A declared reason is the site's own words: printed whole, never cut.
+        shown = v.evidence if t.get("declared_off_by") and v.status == "SKIPPED" else v.evidence[:90]
+        line = f"  {mark} {vid:38s} {shown}"
         if v.status in ("FAIL", "WARN") and t.get("caught_would_have"):
             line += f"\n         ↳ would have caught: {t['caught_would_have']}"
         print(line)

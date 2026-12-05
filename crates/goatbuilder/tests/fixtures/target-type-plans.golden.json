@@ -1802,6 +1802,16 @@
       "detail": "node-x: herd_connector_image: ghcr.io/example-org/herd-connector:1.0@sha256:0000000000000000000000000000000000000000000000000000000000000001 (ops/ansible/group_vars/zagros_network_jump_hosts/vars.yml)"
     },
     {
+      "name": "declared",
+      "ok": true,
+      "detail": "node-x: spire_server_image: ghcr.io/spiffe/spire-server:1.11.2@sha256:0000000000000000000000000000000000000000000000000000000000000002 (ops/ansible/group_vars/zagros_network_jump_hosts/pins.yml)"
+    },
+    {
+      "name": "declared",
+      "ok": true,
+      "detail": "node-x: spire_agent_image: ghcr.io/spiffe/spire-agent:1.11.2@sha256:0000000000000000000000000000000000000000000000000000000000000003 (ops/ansible/group_vars/zagros_network_jump_hosts/pins.yml)"
+    },
+    {
       "name": "probe-ran",
       "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_NODE_PASS ZAGROS_PG_PASS ZAGROS_NB_ENCKEY ZAGROS_BKP_KEY OWNER_EMAIL"
@@ -4872,6 +4882,16 @@
       "detail": "node-x: herd_connector_image: ghcr.io/example-org/herd-connector:1.0@sha256:0000000000000000000000000000000000000000000000000000000000000001 (ops/ansible/group_vars/zagros_b_network_jump_hosts/vars.yml)"
     },
     {
+      "name": "declared",
+      "ok": true,
+      "detail": "node-x: spire_server_image: ghcr.io/spiffe/spire-server:1.11.2@sha256:0000000000000000000000000000000000000000000000000000000000000002 (ops/ansible/group_vars/zagros_b_network_jump_hosts/pins.yml)"
+    },
+    {
+      "name": "declared",
+      "ok": true,
+      "detail": "node-x: spire_agent_image: ghcr.io/spiffe/spire-agent:1.11.2@sha256:0000000000000000000000000000000000000000000000000000000000000003 (ops/ansible/group_vars/zagros_b_network_jump_hosts/pins.yml)"
+    },
+    {
       "name": "probe-ran",
       "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_B_NODE_PASS ZAGROS_B_PG_PASS ZAGROS_B_NB_ENCKEY ZAGROS_B_BKP_KEY OWNER_EMAIL"
@@ -7892,6 +7912,16 @@
       "detail": "node-x: herd_connector_image: ghcr.io/example-org/herd-connector:1.0@sha256:0000000000000000000000000000000000000000000000000000000000000001 (ops/ansible/group_vars/zagros_c_network_jump_hosts/vars.yml)"
     },
     {
+      "name": "declared",
+      "ok": true,
+      "detail": "node-x: spire_server_image: ghcr.io/spiffe/spire-server:1.11.2@sha256:0000000000000000000000000000000000000000000000000000000000000002 (ops/ansible/group_vars/zagros_c_network_jump_hosts/pins.yml)"
+    },
+    {
+      "name": "declared",
+      "ok": true,
+      "detail": "node-x: spire_agent_image: ghcr.io/spiffe/spire-agent:1.11.2@sha256:0000000000000000000000000000000000000000000000000000000000000003 (ops/ansible/group_vars/zagros_c_network_jump_hosts/pins.yml)"
+    },
+    {
       "name": "probe-ran",
       "ok": true,
       "detail": "python3 <repo>/ops/secrets/posture.py available ZAGROS_C_NODE_PASS ZAGROS_C_PG_PASS ZAGROS_C_NB_ENCKEY ZAGROS_C_BKP_KEY OWNER_EMAIL"
@@ -10418,6 +10448,16 @@
       "name": "declared",
       "ok": true,
       "detail": "node-x: herd_connector_image: ghcr.io/example-org/herd-connector:1.0@sha256:0000000000000000000000000000000000000000000000000000000000000001 (ops/ansible/group_vars/zagros_network_jump_hosts/vars.yml)"
+    },
+    {
+      "name": "declared",
+      "ok": true,
+      "detail": "node-x: spire_server_image: ghcr.io/spiffe/spire-server:1.11.2@sha256:0000000000000000000000000000000000000000000000000000000000000002 (ops/ansible/group_vars/zagros_network_jump_hosts/pins.yml)"
+    },
+    {
+      "name": "declared",
+      "ok": true,
+      "detail": "node-x: spire_agent_image: ghcr.io/spiffe/spire-agent:1.11.2@sha256:0000000000000000000000000000000000000000000000000000000000000003 (ops/ansible/group_vars/zagros_network_jump_hosts/pins.yml)"
     },
     {
       "name": "probe-ran",
@@ -19447,7 +19487,7 @@
     {
       "name": "graph",
       "ok": true,
-      "detail": "  3  generate per-instance secrets"
+      "detail": "  3  the site's secrets: the values every site shares (news..."
     },
     {
       "name": "graph",
@@ -19722,12 +19762,12 @@
     {
       "name": "phase",
       "ok": true,
-      "detail": "=== Phase 3 [T] generate per-instance secrets ==="
+      "detail": "=== Phase 3 [T] the site's secrets: the values every site shares (newsite-secrets.sh --cluster-json: NetBird's datastore key, the replicator, the relay secret, the relays' metrics bearer, Ory's network id, the Kratos cipher, the Hydra system secret) are taken from zagros's, as references or under a value store; newsite-secrets.sh mints the site's own; each shared value is compared with the founder's, by digest. Nothing is overwritten: a joiner value that differs is refused (GB-353) ==="
     },
     {
       "name": "cmd",
       "ok": true,
-      "detail": "'<repo>/ops/scripts/newsite-secrets.sh' zagros-b"
+      "detail": "python3 '<repo>/ops/scripts/join-site-secrets.py' zagros-b --founder zagros"
     },
     {
       "name": "phase",

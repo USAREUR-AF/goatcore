@@ -100,7 +100,9 @@ checkpoint 2 on hardware proves.
    ...`): the file is now yours, and the renderer never writes it. Copy
    `vars.yml` only; the joiner's `pins.yml` comes from the pins step below. In
    the copy, the site's own names become the joiner's: `site_id`,
-   `site_id_upper`, and `goatnet_site: <joiner node>`; and each secret the
+   `site_id_upper`, `goatnet_site: <joiner node>`, and
+   `goatlite_host: <joiner host address>`, the joiner's own machine, which
+   its router and its goat context use; and each secret the
    file reads, `lookup('env', '<FOUNDER>_...')`, takes the joiner's prefix,
    `<JOINER>_...`: `join-site-secrets.py` makes the joiner's name of each
    shared secret resolve to the founder's value, and mints the rest. Then add
@@ -123,6 +125,31 @@ checkpoint 2 on hardware proves.
    when it resolves to another machine, the founder's box on a LAN or the
    relays on the internet; `:8443` only when it resolves to the machine
    itself.
+
+   The joiner also needs its certificate manifest,
+   `ops/enrollment/manifests/<joiner-site>-certs.yaml`. Phase 4 runs
+   `mint-site-certs.sh <joiner-site>`, which mints the joiner's router and
+   service certificates from it and stops when the file is missing. Start from
+   a copy of the founder's:
+
+   ```bash
+   cp ops/enrollment/manifests/<founder-site>-certs.yaml ops/enrollment/manifests/<joiner-site>-certs.yaml
+   ```
+
+   In the copy, change the founder's site name to the joiner's in `site_id`,
+   `out_dir`, every URI SAN (`urn:goat:<joiner-site>:...`), the site part of
+   each DNS name (`zenoh.<joiner-site>.<founder zone>`; the zone stays the
+   founder's), and the router's mesh address marker (`TBD_<JOINER>_MESH_IP_A`,
+   filled from the joiner's `mesh_ip_a`). Leave the `ca:` block as it is. The
+   joiner's certificates are signed by the founder's CA, whose root the plays
+   read at `ops/enrollment/ca/<founder-site>/root-cert.pem`, so no CA is
+   created for the joiner: `mint-site-certs.sh` refuses a joiner's manifest
+   that names another CA, and never mints one for a joiner, with GB-588. The
+   CA's encrypted key (the block's `root_key`) and the age identity that opens
+   it must be on the machine that runs the joiner's standup. In this tutorial
+   that is the machine that stood up the founder.
+   [`joiner-certs.yaml.example`](../../ops/ansible/group_vars/_examples/zagros_hosts/site-files/joiner-certs.yaml.example)
+   is the result for a joiner `zagros-b` of the example goatnet `zagros`.
 2. **The founder names the joiner.** The founder's configuration must list the
    joiner as a replication peer before the mirror runs. The driver cannot
    supply this; the configuration must. Both sites' groups are children of
@@ -141,6 +168,21 @@ checkpoint 2 on hardware proves.
    identity store refuses the grant until the hub is named before `join-node`
    wires replication (its phase 13 records the hub at both sites). Without its
    own name, or without the ranges, the site's portal deploy refuses to run.
+   A goatlite renders none of these. For a founder `meadow` and a joiner
+   `meadow-b`, each one host, the founder's `vars.yml` adds
+
+   ```yaml
+   goatnet_hub_site: meadow
+   goatnet_site: meadow
+   goatnet_slot_ranges: "meadow:0-499,meadow_b:500-999"
+   ```
+
+   and the joiner's the same with `goatnet_site: meadow_b`. A site of one
+   host is its `site_id` with `-` written as `_` and no `_a`; the example
+   file's `zagros_a` is a site of two hosts. The render already sets
+   `portal_slot_pool_size: 1000`. The founder reruns nothing for this now:
+   the joiner runs no portal (item 5), `join-node` records the hub at both
+   sites, and the founder's portal takes its name and range at its next deploy.
 3. **The founder turns on replication.** A goatlite founder renders
    `participates_in_spock: false` and `inter_site_spock_topology: none`, so it
    has nothing for a joiner to subscribe to. In the founder's `vars.yml`, and
@@ -205,15 +247,32 @@ checkpoint 2 on hardware proves.
    its own node; the hostnames have A records over the relays, applied. Check
    with `ops/scripts/signal-federation-check.py <joiner-site> --resolve`. A
    joiner that stays off declares `signal_federation_absent_reason` instead.
+   That is the LAN pair's case: a goatlite founder on a LAN has no relays, no
+   public A records and no DNS-01 certificate, and its peers all home on the
+   founder's signal. The joiner's `vars.yml` then says why, in its own words:
+
+   ```yaml
+   signal_federation_absent_reason: "one LAN, no relays: every peer homes on the founder's signal"
+   ```
+
+   Checkpoint 3's signal federation row then reads SKIP and prints this line.
 7. **Reach.** The joiner's machines reachable for the first key seeding, and
    your laptop able to reach both sites: on the goatnet's mesh, or through its
    door (`join-node --via door`, below).
+6. **The site's own names.** A joiner that runs its LAN DNS serves
+   `ops/dns/<joiner-site_id>/<zone>.hosts`. Start from
+   `group_vars/_examples/zagros_hosts/site-files/lan.hosts.example` and keep the
+   founder's lines, then add every name the joiner serves at its own node's LAN
+   address: `mgmt-<site_id>-01.<zone>` (GB-520) and `<service>.<site_id>.<zone>`
+   for each service, `oauth2.<site_id>.<zone>` among them. The joiner serves its
+   own sign-in under that name, and its dashboard sends every login there;
+   `join-node` refuses a zone without it, naming the line to add (GB-584).
 
 ## Run it on your hardware
 
 Your hardware is any machine you reach over the network: a physical board or a cloud host.
 
-For a physical machine you also need a label printer with durable (laminated) tape: every network technician or administrator and every platform engineer or administrator carries one for site work. Name each machine in the inventory before power-on and label it at unboxing ([`bare-metal-install.md` section 5](../operations/bare-metal-install.md#5-standards-for-every-node-it-will-move), [ADR 1282](../adr/1282-machine-names-and-labels.md)), never later.
+For a physical machine, the site practice is to name each machine in the inventory before power-on and to label it at unboxing, with durable (laminated) tape from a label printer ([`bare-metal-install.md` section 5](../operations/bare-metal-install.md#5-standards-for-every-node-it-will-move), [ADR 1282](../adr/1282-machine-names-and-labels.md)). It is practice, not a prerequisite: nothing in this tutorial checks for a label, and a machine without one joins the same way.
 
 ```text
 goatbuilder doctor --env <env> --credentials
@@ -343,15 +402,39 @@ site declares absent reads N/A, not FAIL.
 
 **Checkpoint 2.** `goatbuilder assay <joiner-site>` is green for the joiner,
 with the fresh-peer rows run from the joiner's network and a goat context for
-each site on the machine that runs it. The cross-site round trip uses the
-contexts named after the two sites, `<joiner-site>` and `<founder-site>`; add
-`--var goat_context=<name> --var goat_context_peer=<name>` when yours are named
-otherwise. **Checkpoint 3**, the federation
+each site on the machine that runs it. The cross-site round trip publishes
+through one site's router and listens on the other's, with the contexts named
+after the two sites, `<joiner-site>` and `<founder-site>`. Without them its
+row is `UNKNOWN`, which is never a pass, and the assay exits 3 (GB-048). On a
+goatlite, install both on that machine, your laptop, from the goatnet's
+certificate authority:
+
+```text
+ops/scripts/create-founder-identity.sh <founder-site>
+ops/scripts/create-founder-identity.sh <joiner-site>
+```
+
+The first is the context tutorial 0 installed, and running it again changes
+nothing. The second reads the joiner's `vars.yml` and its certificate manifest,
+`ops/enrollment/manifests/<joiner-site>-certs.yaml`, and points the context at
+the router on the joiner's `goatlite_host` (port 7447). If the joiner's
+`vars.yml` still holds the founder's address there, the context reaches the
+founder's router, its `verified` line still prints, and the cross-site row
+proves only one router: set it as in step 1 of "Before the real run". Each ends `verified: goat --context <site> status opens an
+mTLS session to the router`; check the joiner's with
+`goat --context <joiner-site> status`. On a goatnet whose identity console
+issues welcome packages, each site's context comes from the package instead.
+Add `--var goat_context=<name> --var goat_context_peer=<name>` to the assay
+when your contexts are named otherwise. **Checkpoint 3**, the federation
 evidence: every replication subscription reports `replicating` in both
 directions (`goatbuilder assay <founder-site>` reads the founder's half); a write on the founder appears in the joiner's database; the
 same deletion replicates back; and `signal-federation-verify.yml` passes, naming
 which directions a forward proved (a direction whose target peer is homed on
-the sender's own signal reports UNPROVEN until peers home on the joiner).
+the sender's own signal reports UNPROVEN until peers home on the joiner). The
+assay's `fed-signal-federation-proven` row runs that play when the joiner sets
+`federation_peers_for_a`, reads SKIP with the joiner's
+`signal_federation_absent_reason` printed as written when it declares federation
+off (and runs the play when both are set), and fails when it declares neither.
 
 The write and the deletion have their own probe. It writes, so it is optional
 on a live goatnet and runs only with `--write`:
@@ -366,8 +449,18 @@ at the founder. It waits for that identity at the joiner, deletes it there,
 and waits for the deletion to reach the founder. It passes on exit 0 with
 `identity-roundtrip: PASS …`. It refuses, writing nothing, when the address
 already exists. When it fails part way, it still deletes what it created and
-says so. Each admin URL is that site's Kratos admin API, for example through
-`ssh -L` to the management host. **Checkpoint 4:**
+says so. Each admin URL is that site's Kratos admin API, which the management
+host publishes on `127.0.0.1:4434` only. Forward one local port to each site's
+management host, in a terminal you leave open:
+
+```text
+ssh -N -L 14434:127.0.0.1:4434 <user>@<founder host> &
+ssh -N -L 24434:127.0.0.1:4434 <user>@<joiner host> &
+```
+
+Then run the probe with
+`--founder http://127.0.0.1:14434 --joiner http://127.0.0.1:24434`, and stop
+both forwards when it is done (`kill %1 %2`). **Checkpoint 4:**
 
 ```text
 goatbuilder status --env <env>
