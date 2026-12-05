@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034 # read by ops/e2e/vm/run.sh
-# simple-boundary (gate J10, ADR 1253), on the host-class family: phase 13 runs
+# simple-boundary (gate J10, ADR 1253): phase 13 runs
 # simple-bn.yml from the group's simple_bn declaration, with notional input, at
 # each encryption stage in turn (docs/design/simple-boundary-node.md section 4):
 #   0  plain UDP to a listener on the machine itself;
@@ -11,8 +11,15 @@
 # machine, joined to it by a veth pair and never by the machine's own addresses.
 # Nothing enrols the machine here, so its mesh interface is a stand-in too: a
 # dummy wt0 with a mesh address, which the monitor binds to.
-# Its small-computer variant waits for the small-computer builder.
-HOST_VARS="platform_family: host-class"
+# VM_FAMILY picks the family the machine declares: host-class when unset, or
+# small-computer. On a small computer doctor --live's small-computer rows read the
+# cloud VM as what it is, not a Pi the builder made, and fail on its board and root.
+case "${VM_FAMILY:=host-class}" in
+  host-class) LIVE_EXIT=0; LIVE_SAYS=() ;;
+  small-computer) LIVE_EXIT=1; LIVE_SAYS=("small-computer $NODE board" "small-computer $NODE root" "is not on an encrypted device") ;;
+  *) echo "vm harness: VM_FAMILY is host-class or small-computer, the families simple-boundary declares, not $VM_FAMILY" >&2; exit 2 ;;
+esac
+HOST_VARS="platform_family: $VM_FAMILY"
 # sbn_vars <receiver's extra fields> <encryption lines>: the group's declaration.
 sbn_vars() {
   printf '%s\n' "simple_bn:
@@ -174,7 +181,7 @@ type_cases() {
   step receiver 0 "cat034 from 40011" "cat048 from 40011" "cat034 from 40012" "cat048 from 40012" -- vm_ssh 'sleep 5; cat /run/vm-receiver.json'
   step receiver-file-mode 0 "600 root" -- vm_ssh 'sudo stat -c "%a %U" /etc/simple-bn/receiver.env'
   # doctor --live reads the same on the machine, through the type's checks: [simple-boundary].
-  step doctor-live 0 "simple boundary $NODE" "the monitor answers on the mesh address only (100.127.0.9:8740)" "encryption stage 0" "!UNKNOWN" -- "${DOCTOR[@]}" --live
+  step doctor-live "$LIVE_EXIT" ${LIVE_SAYS[@]+"${LIVE_SAYS[@]}"} "simple boundary $NODE" "the monitor answers on the mesh address only (100.127.0.9:8740)" "encryption stage 0" "!UNKNOWN" -- "${DOCTOR[@]}" --live
   # Run it a second time: that run must report no changes.
   step phase-13-again 0 "Phase 13 " "changed=0" "!fatal:" -- "${JOIN[@]}" --from 13 --to 13
 
@@ -193,7 +200,7 @@ type_cases() {
   step stage-1-phase-13 0 "Phase 13 " "udp wireguard" "monitor ok on port 8740" "!fatal:" -- "${JOIN[@]}" --from 13 --to 13
   step stage-1-receiver 0 "cat034 from 40011" "cat048 from 40011" "cat034 from 40012" "cat048 from 40012" -- vm_ssh 'sleep 5; sudo cat /run/vm-receiver-1.json'
   step stage-1-plain-silent 0 "the plain receiver got nothing new" -- sbn_plain_silent
-  step stage-1-doctor-live 0 "stage 1: tunnel sbn-rcv up" "!UNKNOWN" -- "${DOCTOR[@]}" --live
+  step stage-1-doctor-live "$LIVE_EXIT" ${LIVE_SAYS[@]+"${LIVE_SAYS[@]}"} "stage 1: tunnel sbn-rcv up" "!UNKNOWN" -- "${DOCTOR[@]}" --live
 
   # Stage 2: IPsec to the receiver's gateway, our side the initiator.
   step stage-2-gateway 0 "loaded connection 'gw'" -- sbn_far_gateway
@@ -204,5 +211,5 @@ type_cases() {
     ipsec: {mode: policy, initiator: true, gateway_env: ZAGROS_SBN_GATEWAY, auth: psk, psk_env: ZAGROS_SBN_PSK}"
   step stage-2-phase-13 0 "Phase 13 " "udp ipsec" "up (IKE ESTABLISHED CHILD INSTALLED" "!fatal:" -- "${JOIN[@]}" --from 13 --to 13
   step stage-2-receiver 0 "cat034 from 40011" "cat048 from 40011" "cat034 from 40012" "cat048 from 40012" -- vm_ssh 'sleep 5; sudo cat /run/vm-receiver-2.json'
-  step stage-2-doctor-live 0 "stage 2: IPsec up" "!UNKNOWN" -- "${DOCTOR[@]}" --live
+  step stage-2-doctor-live "$LIVE_EXIT" ${LIVE_SAYS[@]+"${LIVE_SAYS[@]}"} "stage 2: IPsec up" "!UNKNOWN" -- "${DOCTOR[@]}" --live
 }
