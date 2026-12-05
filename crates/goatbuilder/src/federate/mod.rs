@@ -2603,8 +2603,8 @@ mod tests {
         assert!(cmds[11].contains("peering-zenoh-edge.yml"));
         // One driver: both plays owe their restarts, and the republisher's run,
         // limited to the edge and our core, restarts them together at its end.
-        let (edge, core) = cmds[11].split_once(" && ").unwrap();
-        assert!(edge.ends_with(" -e goat_peering_restart_together=true peering-zenoh-edge.yml"), "{edge}");
+        let (edge, core) = cmds[11].split_once(" peering-zenoh-edge.yml && ").unwrap();
+        assert!(edge.ends_with(" -e goat_peering_restart_together=true"), "{edge}");
         assert!(core.contains("--limit 'hello-ally_edge:hello-ally_core'") && core.ends_with(" -e goat_peering_restart_together=true peering-republisher.yml"), "{core}");
         assert!(!work.exists(), "a plan creates nothing");
     }
