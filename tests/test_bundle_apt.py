@@ -31,7 +31,18 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "ops/scripts/bundle-apt.sh"
 IMAGE = yaml.safe_load((ROOT / "ops/goatbuilder/bundle-ubuntu.yaml").read_text())["releases"]["24.04"]["image"]
+# Ubuntu's server image (and the goatlite image) has command-not-found, whose apt
+# configuration reads each suite's cnf/Commands-<arch> index as well as Packages.
+CNF = """Acquire::IndexTargets {
+    deb::CNF  {
+        MetaKey "$(COMPONENT)/cnf/Commands-$(NATIVE_ARCHITECTURE)";
+        ShortDescription "Commands-$(NATIVE_ARCHITECTURE)";
+        Description "$(RELEASE)/$(COMPONENT) $(NATIVE_ARCHITECTURE) c-n-f Metadata";
+    };
+};
+"""
 INSTALL = """set -e
+cp /out/50command-not-found /etc/apt/apt.conf.d/
 rm -f /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list /etc/apt/apt.conf.d/docker-gzip-indexes
 for s in noble noble-updates noble-security; do
     echo "deb file:/out/apt $s main restricted universe multiverse"
@@ -43,6 +54,7 @@ jq --version
 
 
 DOCKER_INSTALL = """set -e
+cp /out/50command-not-found /etc/apt/apt.conf.d/
 rm -f /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list /etc/apt/apt.conf.d/docker-gzip-indexes
 for s in noble noble-updates noble-security; do
     echo "deb file:/out/apt $s main restricted universe multiverse"
@@ -70,6 +82,7 @@ class BundleApt(unittest.TestCase):
             out.chmod(0o755)  # apt reads a file: source as its unprivileged _apt user
             (out / "packages.txt").write_text("chrony\ncron\njq\ngoat-not-a-package\n")
             (out / "install.sh").write_text(INSTALL)
+            (out / "50command-not-found").write_text(CNF)
             r = subprocess.run(["docker", "run", "--rm", "-v", f"{out}:/out", "-v", f"{SCRIPT}:/bundle-apt.sh:ro", IMAGE, "bash", "/bundle-apt.sh", "/out"], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual((out / "apt/not-in-archive.txt").read_text(), "goat-not-a-package\n")
@@ -81,6 +94,10 @@ class BundleApt(unittest.TestCase):
             for suite in ("noble", "noble-updates", "noble-security"):
                 self.assertTrue((out / f"apt/dists/{suite}/InRelease").is_file(), suite)
                 self.assertTrue((out / f"apt/dists/{suite}/main/binary-amd64/Packages.xz").is_file(), suite)
+                cnf = sorted((out / f"apt/dists/{suite}/main/cnf").glob("Commands-amd64*"))
+                self.assertEqual(len(cnf), 1, f"{suite}: the mirror holds the cnf/Commands-amd64 index its InRelease names")
+                release = (out / f"apt/dists/{suite}/InRelease").read_text().split("SHA256:")[1]
+                self.assertIn(hashlib.sha256(cnf[0].read_bytes()).hexdigest() + " ", release, f"{cnf[0].name} has the sha256 InRelease gives it")
             self.assertEqual((out / "apt").stat().st_uid, out.stat().st_uid, "apt/ is left owned by the owner of OUT")
             r = subprocess.run(["docker", "run", "--rm", "--network", "none", "-v", f"{out}:/out:ro", IMAGE, "bash", "/out/install.sh"], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-3000:])
@@ -108,6 +125,7 @@ class BundleApt(unittest.TestCase):
             self.assertTrue((out / "apt" / rows["docker-ce-cli"]).is_file())
             self.assertFalse((out / "apt/dists/noble/stable").exists(), "Docker's indexes are not mixed into the archive's")
             (out / "install.sh").write_text(DOCKER_INSTALL)
+            (out / "50command-not-found").write_text(CNF)
             r = subprocess.run(["docker", "run", "--rm", "--network", "none", "-v", f"{out}:/out:ro", IMAGE, "bash", "/out/install.sh"], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-3000:])
             self.assertIn("Docker version", r.stdout)

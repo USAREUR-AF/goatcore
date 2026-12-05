@@ -56,10 +56,12 @@ class BundleSources(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr[-3000:])
             # The manifest every bundle carries (goatbuilder bundle writes it); this one holds no download.
             (out / "manifest.json").write_text('{"arch": "amd64", "items": [], "not_in_bundle": []}\n')
-            # The host: the same release with python3 for Ansible, and without jq.
+            # The host: the same release with python3 for Ansible, and without jq. It has
+            # command-not-found, as Ubuntu's server image and the goatlite image do: its apt
+            # then reads each suite's cnf/Commands-<arch> too, which the mirror must hold.
             build = Path(d) / "host"
             build.mkdir()
-            (build / "Dockerfile").write_text(f"FROM {image}\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*\n")
+            (build / "Dockerfile").write_text(f"FROM {image}\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 command-not-found && rm -rf /var/lib/apt/lists/*\n")
             r = run(["docker", "build", "-q", "-t", tag, str(build)])
             self.assertEqual(r.returncode, 0, r.stderr[-3000:])
             try:
@@ -135,7 +137,7 @@ class BundleSources(unittest.TestCase):
             (out / "manifest.json").write_text('{"arch": "amd64", "items": [], "not_in_bundle": []}\n')
             build = Path(d) / "host"
             build.mkdir()
-            (build / "Dockerfile").write_text(f"FROM {image}\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*\n")
+            (build / "Dockerfile").write_text(f"FROM {image}\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3 command-not-found && rm -rf /var/lib/apt/lists/*\n")
             r = run(["docker", "build", "-q", "-t", tag, str(build)])
             self.assertEqual(r.returncode, 0, r.stderr[-3000:])
             try:
