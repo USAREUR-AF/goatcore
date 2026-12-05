@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed (2026-12-05). Decided by the goatrope type's owner, under the maintainer delegation of 29 Nov 2026, for later review; reverting this change reopens it. Becomes Accepted in the change that lets the goatrope type declare `TAP` |
+| Status | Proposed (2026-12-05). Becomes Accepted in the change that lets the goatrope type declare `TAP` |
 | Date | 2026-12-05 |
 | Repo scope | goat core |
 | Amends | [ADR 1275](1275-a-machine-join-node-adds-joins-the-netbird-group-its-type-declares.md) (rows 2b and 2e: `TAP` is no longer the network-tap type's alone, and so is the one reserved tier two of goatcore's types declare) |
@@ -50,4 +50,4 @@ Access control by group membership (AC-3, AC-4, AC-6) is unchanged: the goatrope
 
 - A goatrope relay is wanted on a goatnet: a new row of ADR 1275 gives it a class, and this decision's refusal of `[relay]` is lifted for that class only.
 - `TAP`'s rules are narrowed or widened for the network tap: the goatrope type moves with them, or gets its own class if the two must differ.
-- The maintainer, reviewing the delegated decisions, reverses this one: the goatrope type returns to declaring no group (GB-430).
+- This decision is reversed: the goatrope type returns to declaring no group (GB-430).
