@@ -470,7 +470,7 @@ CREATE OR REPLACE FUNCTION goat_netbird_row_in_subject(p_name text, p_subject te
 RETURNS boolean
 LANGUAGE plpgsql STABLE AS $$
 BEGIN
-  IF NOT goat_netbird_name_in_subject(p_name, p_subject) THEN RETURN false; END IF;
+  IF p_name IS NULL OR NOT goat_netbird_name_in_subject(p_name, p_subject) THEN RETURN false; END IF;
   IF left(p_subject, 8) <> 'machine-' OR p_name = p_subject THEN RETURN true; END IF;
   IF p_is_key THEN RETURN false; END IF;
   RETURN NOT EXISTS (SELECT 1 FROM public.setup_keys k
