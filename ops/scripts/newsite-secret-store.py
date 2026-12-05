@@ -142,8 +142,10 @@ def assignments(path, prefix=None):
     names = set()
     if not path.exists():
         return names
-    if not path.is_file() or path.is_symlink():
-        raise Failure("credential path must be a regular file, not a symlink")
+    # A link is followed, as with-secrets and direnv follow it; what it names
+    # must still be a regular file.
+    if not path.is_file():
+        raise Failure("credential path must be a regular file")
     with path.open() as stream:
         for line in stream:
             if not line.strip() or line.lstrip().startswith("#"):
@@ -347,8 +349,11 @@ def main():
     prefix = os.environ.get("GOAT_SECRET_REF_PREFIX", "bao://" if store == "openbao" else "op://")
     if not reference_ok(prefix + "test", prefix):
         raise Failure("invalid GOAT_SECRET_REF_PREFIX")
-    if not args.dry_run and (not target.parent.is_dir() or target.parent.is_symlink()):
-        raise Failure("reference directory must already exist and must not be a symlink")
+    # A linked folder or file is written through: the file it names is replaced,
+    # and the link stays.
+    target = target.resolve() if target.exists() or target.is_symlink() else target.parent.resolve() / target.name
+    if not args.dry_run and not target.parent.is_dir():
+        raise Failure("reference directory must already exist")
     lock = target.with_name(target.name + ".lock")
     locked = False
     try:
@@ -368,7 +373,7 @@ def main():
         if loader_dir != root / ".envrc.local.d":
             paths += list(loader_dir.glob("*.refs"))
         for path in paths:
-            if path != target:
+            if path.resolve() != target:
                 present |= assignments(path, prefix if path.suffix == ".refs" else None)
         # Existing values in the command environment also belong to the site.
         present |= {name for name in spec if os.environ.get(name)}
