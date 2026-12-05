@@ -19,7 +19,6 @@ mod exit_codes;
 mod fun;
 mod health_wire;
 mod i18n;
-mod mutator;
 mod names;
 mod narrator;
 mod output;
