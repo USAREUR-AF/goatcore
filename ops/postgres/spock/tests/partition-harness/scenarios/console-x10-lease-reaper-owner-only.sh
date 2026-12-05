@@ -21,6 +21,7 @@
 # Each sweep also logs "stale-claim requeue sweep pass", so B is read only
 # after a sweep of its own on the stale copy.
 
+CUT_ONLY='the sweep under test is a minute timer acting on a claim 10 minutes old, longer than any replication delay; with no cut, the requeue made at the owner reaches the other site within the delay'
 WHO="x10-reaper-$RUN"
 EXPECT=""
 
