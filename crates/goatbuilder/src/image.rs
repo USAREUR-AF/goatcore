@@ -146,6 +146,8 @@ pub struct Options<'a> {
     pub ubuntu: Option<&'a str>,
     /// The key lists (`--authorized-key`); none: the one GOATBUILDER_AUTHORIZED_KEYS names.
     pub authorized_keys: &'a [PathBuf],
+    /// `--yes`: flash erases the card it names without asking at a terminal.
+    pub yes: bool,
 }
 
 /// `--authorized-key`, flattened into `goatbuilder image`.
@@ -428,6 +430,10 @@ fn read_card(repo: &Path, o: &Options, g: &Golden, k: Option<&Keys>) -> Verdict 
     let Some(k) = k else {
         return Verdict::Unread(format!("the card is held to the key list, and there is none: {}", authorized_keys::how()));
     };
+    // A flash leaves the card attached (unmounted on macOS), so a card that is not there was taken out.
+    if !Path::new(dev).exists() {
+        return Verdict::Unread(format!("{dev} is not there: put the card in the reader again, find it with diskutil list or lsblk, and name it with --device"));
+    }
     // The card is held to the pinned image, never to whatever image is named.
     let img = match pinned(repo, o, g) {
         Ok(p) => p,
@@ -827,6 +833,17 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
                         if step.name == "prerequisites" {
                             c.env("IMAGE_FILE", &g.file).env("IMAGE_URL", &g.url);
                         } else {
+                            // --yes confirms erasing exactly this card. Without it the
+                            // variable is removed, so one inherited from the caller's
+                            // shell confirms nothing; with no terminal 01-flash.sh then
+                            // refuses before it writes.
+                            if step.name == "flash" {
+                                if o.yes {
+                                    c.env("FLASH_ERASE_CONFIRMED", o.device.unwrap_or_default());
+                                } else {
+                                    c.env_remove("FLASH_ERASE_CONFIRMED");
+                                }
+                            }
                             c.arg(o.device.unwrap_or_default()).arg(image_path(repo, o, &g).unwrap_or_default());
                         }
                         c
@@ -855,17 +872,17 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     }
     // 01-flash.sh reads the card back itself (01b-verify-image.sh, in its one
     // root process) and exits 0 only when the card holds: a second read here
-    // would ask for root again, and macOS has ejected the card by now.
+    // would ask for root again.
     let v = if ran && step.name == "flash" {
         Verdict::Holds(format!("{} holds {} and this checkout's boot files (01-flash.sh read it back after writing it)", o.device.unwrap_or_default(), g.file))
     } else {
         prove(repo, o, &g, &model, &d, step, &mut read, k)
     };
     match v {
-        // A system that ejects the card after writing it (macOS does) has nothing to read back.
+        // A card taken out of the reader after the write has nothing to read back.
         Verdict::Unread(why) if ran && step.proof == Proof::Card => Ok(Report::new(
             "image",
-            vec![Check { name: format!("step {} {}", step.number, step.name), ok: false, detail: format!("ran; the card cannot be read back now ({why}): put it in the reader again if it was ejected, then: {}", the_command(o, "verify-image", false)), fix: None }],
+            vec![Check { name: format!("step {} {}", step.number, step.name), ok: false, detail: format!("ran; the card cannot be read back now ({why}): put it in the reader again if it was taken out, then: {}", the_command(o, "verify-image", false)), fix: None }],
             crate::EXIT_NOT_CONVERGED,
         )),
         Verdict::Fails(why) if !o.check => Err(goat_errors::coded("GB-413", format!("image step {name} ran and its proof does not hold: {why}")).into()),
@@ -911,7 +928,7 @@ mod tests {
     }
 
     fn opts(step: Option<&'static str>) -> Options<'static> {
-        Options { model: "rpi5", step, check: false, host: None, device: None, image: None, unlock: Unlock::Yubikey, headless: false, dry_run: false, ubuntu: None, authorized_keys: &[] }
+        Options { model: "rpi5", step, check: false, host: None, device: None, image: None, unlock: Unlock::Yubikey, headless: false, dry_run: false, ubuntu: None, authorized_keys: &[], yes: false }
     }
 
     #[test]
