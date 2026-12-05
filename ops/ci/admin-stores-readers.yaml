@@ -119,6 +119,12 @@ files:
   - path: ops/goat-zenoh-portal/internal/registrytest/registrytest.go
     class: schema
     why: REGISTRYTEST_SCHEMA=portal_registry installs every test registry in that schema
+  - path: ops/ansible/roles/change-journal/vars/main.yml
+    class: old-layout
+    why: the change journal refuses the admin stores' databases by name, old and new; it opens none of them
+  - path: ops/ansible/roles/change-journal/README.md
+    class: old-layout
+    why: lists the databases the change journal refuses; opens nothing
   - path: ops/ci/check-postgres-psql-search-path.py
     class: old-layout
     why: its self-test fixtures name a database in psql command lines; no database is opened
