@@ -50,10 +50,19 @@
 #   HARNESS_PORT_PG_B (55433), HARNESS_PORT_KRATOS_A (54434),
 #   HARNESS_PORT_KRATOS_B (54534), HARNESS_PORT_HYDRA (54445),
 #   HARNESS_PORT_CONSOLE_A (58080), HARNESS_PORT_CONSOLE_B (58081).
+#   A scenario argument with a slash is a file run as a scenario but outside
+#   inventory §10's coverage: the harness's own self-tests, selftest/*.sh.
 #   HARNESS_SHARD=i/n, with no scenario named, runs every n-th scenario file
 #   starting at the i-th (0-based, in sorted order), so n runs with i = 0..n-1
 #   run each scenario exactly once between them. HARNESS_LIST=1 prints the
 #   scenarios this run would take, one per line, and exits before any container.
+#   NetBird clients (netbird-client.sh, opt-in per scenario): nbc_up,
+#   nbc_key, nbc_enrol <site> <name> <key>, then nbc_serial / nbc_peers /
+#   nbc_received / nbc_ignored <name> and nbc_wait_serial <name> <min>: the
+#   network map serial and remote peer count a NetBird peer enrolled at a
+#   site's own management last accepted. Built and started only for a
+#   scenario that calls them; containers $PFX-nbm-<site> and $PFX-nbc-<name>,
+#   on HARNESS_NET, no host port.
 #   A host port held by a client connection (open, or in TIME-WAIT) is waited
 #   for, up to TS_PORT_WAIT seconds (default 120); see ts_run_published in
 #   ../lib/two-site.sh.
@@ -67,7 +76,13 @@ cd "$HERE"
 # run's share of all of them (HARNESS_SHARD).
 select_scenarios() {
   local all=(scenarios/*.sh) i n k
-  if [[ $# -gt 0 ]]; then for k in "$@"; do echo "scenarios/$k.sh"; done; return; fi
+  if [[ $# -gt 0 ]]; then
+    for k in "$@"; do
+      # A name with a slash is a file (a harness self-test, selftest/*.sh), not an inventory scenario.
+      if [[ "$k" == */* ]]; then echo "$k"; else echo "scenarios/$k.sh"; fi
+    done
+    return
+  fi
   if [[ -z "${HARNESS_SHARD:-}" ]]; then printf '%s\n' "${all[@]}"; return; fi
   [[ "$HARNESS_SHARD" =~ ^([0-9]+)/([1-9][0-9]*)$ ]] || { echo "HARNESS_SHARD is i/n with 0 <= i < n, not '$HARNESS_SHARD'" >&2; return 2; }
   i="${BASH_REMATCH[1]}"; n="${BASH_REMATCH[2]}"
@@ -112,12 +127,19 @@ PRESEED_TS="$(python3 -c 'import yaml,sys; print(yaml.safe_load(open(sys.argv[1]
 EXTRA=("$PFX-nb-a" "$PFX-nb-b" "$PFX-kratos-a" "$PFX-kratos-b" "$PFX-hydra-a")
 # shellcheck source=admin-stores.sh
 source "$HERE/admin-stores.sh"
+# shellcheck source=netbird-client.sh
+source "$HERE/netbird-client.sh"
+files=()
+while IFS= read -r f; do files+=("$f"); done < <(select_scenarios "$@")
+[[ ${#files[@]} -gt 0 ]] || { echo "no scenario selected" >&2; exit 2; }
 cleanup() {
   [[ "${KEEP:-0}" == 1 ]] && { echo "KEEP=1, leaving containers up"; return; }
+  nbc_down
   ts_down "${EXTRA[@]}"
   rm -rf "$WORK"
 }
 trap cleanup EXIT
+nbc_down
 ts_down "${EXTRA[@]}"
 
 eval "$("${PY[@]}" pins)"
@@ -128,6 +150,8 @@ docker pull -q "$NB_IMAGE" >/dev/null &
 docker pull -q "$KRATOS_IMAGE" >/dev/null &
 docker pull -q "$HYDRA_IMAGE" >/dev/null &
 admin_stores_build &
+# The NetBird client (netbird-client.sh) is built only when a scenario run here uses it.
+if grep -l 'nbc_' "${files[@]}" >/dev/null 2>&1; then nbc_build & fi
 
 echo "== bring up two sites"
 ts_up
@@ -584,6 +608,9 @@ run_scenario() { # run_scenario <file>
   )
   rc=$?
   set -e
+  # A scenario's NetBird management and peers stop before the common
+  # conditions are read, so nothing they write lands after the compare.
+  if nbc_active; then nbc_down; sync_all; fi
   if [[ "$rc" != 0 ]]; then
     fail "harness error: the scenario's steps exited $rc"
     if [[ "$MODE" == delay ]]; then rd_clear "${DBS[@]}" 2>/dev/null || true; fi
@@ -608,9 +635,6 @@ run_scenario() { # run_scenario <file>
   fi
 }
 
-files=()
-while IFS= read -r f; do files+=("$f"); done < <(select_scenarios "$@")
-[[ ${#files[@]} -gt 0 ]] || { echo "no scenario selected" >&2; exit 2; }
 for f in "${files[@]}"; do run_scenario "$f"; done
 
 # Soak (SOAK_SECONDS > 0): run the same scenarios again, each pass with fresh
@@ -639,4 +663,15 @@ if [[ "${SOAK_SECONDS:-0}" -gt 0 ]]; then
   echo "== soak: ok"
 fi
 
-"${PY[@]}" coverage "$RESULTS"
+rc=0
+"${PY[@]}" coverage "$RESULTS" || rc=$?
+# A self-test is outside inventory §10, so the coverage gate does not read its
+# result: each one run is reported here, and one that failed fails the run.
+for f in "${files[@]}"; do
+  [[ "$f" == scenarios/* ]] && continue
+  n="$(basename "$f" .sh)"
+  st="$(awk -F'\t' -v n="$n" '$1 == n { print $2 }' "$RESULTS" | sort -u | paste -sd, -)"
+  echo "== self-test $n: ${st:-NOT RUN}"
+  [[ "$st" == PASS ]] || rc=1
+done
+exit "$rc"
