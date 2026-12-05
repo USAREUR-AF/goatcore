@@ -485,8 +485,9 @@ components:
   # true; a host without that flag is left as it is. The digest is the multi-arch
   # index of upstream 1.0.7. On 2026-12-05 the lab compatibility probes and the
   # role fixture gave the same results on 1.0.7 as on 1.0.6. The deploy play and
-  # the three migration plays have run in the lab on 1.0.6 only; their 1.0.7 run
-  # is still open. RustFS holds data, so an image re-pin does not restore objects.
+  # the three migration plays ran in the lab on 1.0.7 the same day, through every
+  # stage, rollback, return and the retirement, with kills during stages 4 to 6.
+  # RustFS holds data, so an image re-pin does not restore objects.
   # One lab run (one node, one drive) started 1.0.6 on a store 1.0.7 had written
   # and read every object back unchanged. That is one test, not a guarantee, so
   # treat a downgrade as a data step until it is repeated on the release in use.
