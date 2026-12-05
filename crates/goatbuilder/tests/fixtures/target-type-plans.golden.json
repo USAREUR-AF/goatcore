@@ -19907,6 +19907,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": " 10  [joiner] the goatnet's hub, where zagros-b's dashboard..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": " 10  [lan] dashboard"
     },
     {
@@ -20278,6 +20283,16 @@
       "name": "cmd",
       "ok": true,
       "detail": "cd '<repo>/ops/ansible' && python3 ../scripts/inventory-hosts.py zagros_b_hosts --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --match 'mgmt-zagros-b-01*' --require GB-355 >/dev/null && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini -l 'mgmt-zagros-b-01*' lan-traefik-routes.yml -e target=zagros_b_hosts -e site_id=zagros-b"
+    },
+    {
+      "name": "phase",
+      "ok": true,
+      "detail": "=== Phase 10 [GATE] [joiner] the goatnet's hub, where zagros-b's dashboard client is written ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "echo 'GB-476: zagros-b'\\''s NetBird dashboard client is written at the goatnet'\\''s hub, and the goatnet names no hub that a group of the inventory is: declare goatnet_hub_site (the hub'\\''s Spock node name) in group_vars/zagros_b_hosts/ or group_vars/all, then resume with --from 10' >&2; exit 1"
     },
     {
       "name": "phase",
