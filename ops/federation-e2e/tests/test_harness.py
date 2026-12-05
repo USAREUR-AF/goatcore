@@ -2021,7 +2021,7 @@ def rotation_ca_checks():
                                  capture_output=True, check=True).stdout
             fps[n] = "sha256:" + hashlib.sha256(der).hexdigest()
         p = subprocess.run(["bash", "-c", "set -u; " + load +
-                            'rot_ca_partner_fps xaa ca ca-next; echo; rot_ca_partner_fps xaa ca-next; echo'],
+                            'rot_ca_partner_fps xaa ca ca-next; rot_ca_partner_fps xaa ca-next'],
                            cwd=ROOT, capture_output=True, text=True, env={**os.environ, "WORK": d})
         got = p.stdout.splitlines()
         check(p.returncode == 0 and got[:2] == [f"--partner-ca-fingerprint {fps['ca']} --partner-ca-fingerprint {fps['ca-next']}",

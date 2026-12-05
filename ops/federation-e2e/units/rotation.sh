@@ -156,7 +156,7 @@ rot_checks() { # $1 key, $2 first|second
   [ "$k" = signing ] && echo "partner-keyring-$o"
   # Our CA's stages, each with its own checks (units/rotation-keys.d/ca.sh).
   case "$k" in
-    ca) for c in announced partner-step-announce file-both switch-ran switched leaves-next profile-next retire-ran retired partner-step-retire file-next; do echo "ca-$c-$o"; done
+    ca) for c in announced partner-step-announce file-both switch-ran switched leaves-next kept-switch profile-next retire-ran retired partner-step-retire file-next kept-retire; do echo "ca-$c-$o"; done
         echo "acceptance-ca-announce-$o"; echo "acceptance-ca-switch-$o" ;;
     ca-gap) for c in profile-next recorded partner-step resumed-ran leaves-next file-next; do echo "ca-gap-$c-$o"; done ;;
   esac

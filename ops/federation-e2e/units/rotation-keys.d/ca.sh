@@ -9,12 +9,14 @@
 #   switch    the site's core router trusts the next CA beside the current one first; then
 #             `rotate <partner> ca switch`, admission and phases 11 to 13, where our leaves
 #             move to the next CA; acceptance on both sides. The partner already trusts both.
-#   retire    the site's CA has rotated: the CA files the drive names (FED_CA_CERT) and the
-#             goat profile are the next CA's, so the profile derives it; then
+#   retire    the site's CA as goatbuilder reads it moves to the next CA (setup, not a stage):
+#             the CA certificate the drive names (FED_CA_CERT), the operator's profile
+#             certificate re-issued under it and the context's roots, so the profile derives
+#             it; then
 #             `rotate <partner> ca retire`, the partner confirms our package naming the next
 #             CA alone and admits it, and we confirm, admit and run phases 11 to 13.
-# `ca-gap` is the gap rotation of a CA that may be compromised: the site rotates to a new CA
-# first, then `rotate <partner> ca gap --compromised --next-ca <pem>` runs to the partner's
+# `ca-gap` is the gap rotation of a CA that may be compromised: the site's CA as goatbuilder
+# reads it moves to a new CA first (the same setup), then `rotate <partner> ca gap --compromised --next-ca <pem>` runs to the partner's
 # confirmation, the partner takes our package naming the new CA alone, and the same gap again
 # re-issues our leaves; admission and phases 11 to 13 follow.
 #
@@ -43,13 +45,36 @@ print(",".join(sorted("sha256:" + hashlib.sha256(ssl.PEM_cert_to_DER_cert(p)).he
 }
 export -f rot_ca_fps
 
-# The partner's phase 5 flags for our package on stdin: one --partner-ca-fingerprint per CA
-# it names, as read aloud on the call (the current CA, then the next during an overlap).
-rot_ca_fp_args() {
-  python3 -c '
-import json, sys
-i = json.load(sys.stdin)["identity"]
-print(" ".join("--partner-ca-fingerprint " + f for f in (i.get("ca_fingerprint"), i.get("ca_fingerprint_next")) if f))'
+# The partner's phase 5 flags: one --partner-ca-fingerprint per CA of side $1 named, read
+# from the CA files the lab minted, as an operator reads their own CA aloud on the call. Phase 5
+# compares them with the CA set our package names, so they never come from the package.
+rot_ca_partner_fps() { # $1 side, $2... CA names
+  local s="$1" n out=""; shift
+  for n in "$@"; do out="$out --partner-ca-fingerprint $(rot_ca_fp "$WORK/$s/keys/$n.pem")"; done
+  echo "${out# }"
+}
+
+# Every other key's material is unchanged across stage $2 of side $1 (rot_one's kept compare
+# brackets the announce; switch and retire run after it). The leaves change at switch, which
+# re-issues them, and are left out there. $3 the material before the stage.
+rot_ca_kept() { # $1 side, $2 stage, $3 before
+  local s="$1" t="$2" b="$3" a="$RECORD/rot-ca-$2-$1-after.txt"
+  rot_all_material "$s" "$a"
+  rec "rot-ca-kept-$t-$s" -- python3 - "$b" "$a" "$t" <<'PY'
+import sys
+def parts(p):
+    out, cur = {}, None
+    for l in open(p):
+        if l.startswith("## "): cur = l[3:].strip(); out[cur] = []
+        elif cur: out[cur].append(l)
+    return out
+a, b, t = parts(sys.argv[1]), parts(sys.argv[2]), sys.argv[3]
+skip = {x for x in a if x.split("-")[0] == "ca"} | ({"leaves"} if t == "switch" else set())
+problems = [f"{x}: changed" for x in a if x not in skip and a[x] != b.get(x)]
+problems += [f"{x}: no material read" for x in a if x not in skip and not "".join(a[x]).strip()]
+print("compared:", sorted(x for x in a if x not in skip), "; problems:", problems or "none")
+sys.exit(1 if problems else 0)
+PY
 }
 
 # Our CA rotation record of side $1's peering, as JSON, or nothing while there is none
@@ -115,7 +140,7 @@ PY
 }
 export -f rot_ca_judge
 
-# The CA side $1 issues under now (the setup's ca, then each new one as the site rotates to it).
+# The CA side $1 issues under now (the setup's ca, then each new one the site's CA as goatbuilder reads it moves to).
 rot_ca_now() { # $1 side
   cat "$WORK/$1/keys/ca-now" 2>/dev/null || echo ca
 }
@@ -153,11 +178,12 @@ rot_ca_core_roots() { # $1 side, $2... CA names
   fi
 }
 
-# The site's CA is now $2: the CA certificate the drive names (FED_CA_CERT) is $2's, and the
-# goat profile holds the operator's certificate re-issued under it, with the context's root
-# bundle $2 first and then any CA named after it, so the profile derives $2 (an operator
-# re-enrolls after the site rotates its CA). The step $3 shows what the profile derives.
-rot_ca_site_rotated() { # $1 side, $2 new CA name, $3 step, $4... other CAs the bundle keeps
+# Setup, not a goatbuilder stage: the site's CA as goatbuilder reads it moves to $2. The CA
+# certificate the drive names (FED_CA_CERT) is $2's, the goat profile holds the operator's
+# certificate re-issued under it, and the context's roots are $2 first and then any CA named
+# after it, so the profile derives $2. The core router's own leaf is not re-issued here
+# (admission places the one phase 8 minted). The step $3 checks the placement.
+rot_ca_as_goatbuilder_reads() { # $1 side, $2 new CA name, $3 step, $4... other CAs the bundle keeps
   local s="$1" n="$2" step="$3" h p d; shift 3; h="$(drv_host "$s")"; d="$WORK/$s/keys"
   p="/root/.goat/contexts/$(ctx_of "$s" "$(other "$s")")"
   cat "$d/$n.pem" > "$d/ca-roots-$n.pem"
@@ -166,7 +192,7 @@ rot_ca_site_rotated() { # $1 side, $2 new CA name, $3 step, $4... other CAs the 
     && docker cp -q "$d/profile-$n.pem" "$h:$ROT_CA_DIR/profile.pem" \
     && host_exec "$h" install -m 0644 "$ROT_CA_DIR/profile.pem" "$p/mtls.cert.pem" \
     && docker cp -q "$d/ca-roots-$n.pem" "$h:$p/ca-roots.pem"; }; then
-    rot_die "ca.sh: could not rotate $s's site CA to $n"
+    rot_die "ca.sh: could not move the site's CA as goatbuilder reads it on $s to $n"
   fi
   echo "$n" > "$d/ca-now"
   rec "$step" -- bash -c "docker exec '$h' sh -c 'openssl verify -CAfile $ROT_CA_DIR/ca.pem $p/mtls.cert.pem && openssl x509 -in $p/mtls.cert.pem -noout -issuer'
@@ -220,15 +246,16 @@ rot_ca_accept() { # $1 side, $2 partner, $3 stage
 }
 
 # The partner takes our new package after stage $3, as an operator does on the call: phase 5
-# confirms it by digest with our verifying key and one fingerprint per CA it names, phase 6's
-# agreement digest is the one our side composed, then the partner's admission (the setup's
-# review_and_admit, which installs the CA set phase 5 placed) and its phases 11 to 13.
-rot_ca_partner_takes() { # $1 rotating side, $2 partner, $3 stage
-  local s="$1" them="$2" t="$3" h w d pub fps ad o rc=0
+# confirms the package the partner fetched by our copy's digest, with our verifying key and one
+# fingerprint per CA we read aloud ($4..., the CA files the lab minted); phase 6 compares the
+# agreement the partner composes with the digest of ours; then the partner's admission (the
+# setup's review_and_admit, which installs the CA set phase 5 placed) and its phases 11 to 13.
+rot_ca_partner_takes() { # $1 rotating side, $2 partner, $3 stage, $4... our CA names
+  local s="$1" them="$2" t="$3" h w d pub fps ad o rc=0; shift 3
   h="$(drv_host "$s")"; w="/var/lib/goat-federation/$them"
   d="$(docker exec "$h" sha256sum "$w/ours.canonical.json" | cut -d' ' -f1)"
   pub="$(cat "$WORK/$s/keys/signing.pub")"
-  fps="$(docker exec "$h" cat "$w/ours.canonical.json" | rot_ca_fp_args)"
+  fps="$(rot_ca_partner_fps "$s" "$@")"
   ad="$(docker exec "$h" sha256sum "$w/agreement.json" | cut -d' ' -f1)"
   o="$RECORD/rot-ca-partner-step-$t-$s.out"
   DRIVE_EXTRA="--accept-partner-package $d --partner-key $pub $fps --agreement-digest $ad" \
@@ -271,14 +298,15 @@ rot_before_ca() { # $1 side, $2 partner
 }
 
 # Before the gap: a new CA, its key where FED_CA_KEY names it, the core trusting it beside the
-# CA it replaces, and the site rotated to it alone, so the profile derives it.
+# CA it replaces, and the site's CA as goatbuilder reads it moved to it alone, so the profile
+# derives it.
 rot_before_ca-gap() { # $1 side, $2 partner
   local s="$1" old; old="$(rot_ca_now "$s")"
   echo "$old" > "$WORK/$s/keys/ca-gap-replaces"
   rot_ca_mint "$s" ca-gap
   rot_ca_key_to "$s" ca-gap
   rot_ca_core_roots "$s" ca-gap "$old"
-  rot_ca_site_rotated "$s" ca-gap "rot-ca-gap-profile-next-$s"
+  rot_ca_as_goatbuilder_reads "$s" ca-gap "rot-ca-gap-profile-next-$s"
 }
 
 # After announce (rot_one's rotate): the partner, our side, then switch and retire.
@@ -286,23 +314,27 @@ rot_partner_step_ca() { # $1 side, $2 partner, $3 first|second
   local s="$1" them="$2" cur next; cur="$(rot_ca_now "$s")"
   next="$(rot_ca_fp "$WORK/$s/keys/ca-next.pem")"
   rot_ca_record_is "$s" "rot-ca-announced-$s" announced "current=$(rot_ca_fp "$WORK/$s/keys/$cur.pem")" "next=$next"
-  rot_ca_partner_takes "$s" "$them" announce
+  rot_ca_partner_takes "$s" "$them" announce "$cur" ca-next
   rot_ca_ours_on "$s" "$them" announce confirm
   rot_ca_file_is "$s" "rot-ca-file-both-$s" "$cur" ca-next
   rot_ca_accept "$s" "$them" announce
   # switch: the core trusts the next CA before our leaves move to it.
   rot_ca_core_roots "$s" "$cur" ca-next
+  rot_all_material "$s" "$RECORD/rot-ca-switch-$s-before.txt"
   rot_ca_stage "$s" "$them" "ca switch" "rot-ca-switch-$s-ran"
   rot_ca_record_is "$s" "rot-ca-switched-$s" switched "next=$next"
   rot_ca_ours_on "$s" "$them" switch
   rot_ca_leaves_under "$s" "rot-ca-leaves-next-$s" ca-next
+  rot_ca_kept "$s" switch "$RECORD/rot-ca-switch-$s-before.txt"
   rot_ca_accept "$s" "$them" switch
-  # retire: the site's CA has rotated to the next CA, then our package names it alone.
-  rot_ca_site_rotated "$s" ca-next "rot-ca-profile-next-$s" "$cur"
+  # retire: the site's CA as goatbuilder reads it moves to the next CA, then our package names it alone.
+  rot_ca_as_goatbuilder_reads "$s" ca-next "rot-ca-profile-next-$s" "$cur"
+  rot_all_material "$s" "$RECORD/rot-ca-retire-$s-before.txt"
   rot_ca_stage "$s" "$them" "ca retire" "rot-ca-retire-$s-ran"
   rot_ca_record_is "$s" "rot-ca-retired-$s" retired "current=$next" "next=" "retired=$(rot_ca_fp "$WORK/$s/keys/$cur.pem")"
-  rot_ca_partner_takes "$s" "$them" retire
+  rot_ca_partner_takes "$s" "$them" retire ca-next
   rot_ca_ours_on "$s" "$them" retire confirm
+  rot_ca_kept "$s" retire "$RECORD/rot-ca-retire-$s-before.txt"
   rot_ca_file_is "$s" "rot-ca-file-next-$s" ca-next
 }
 
@@ -312,7 +344,7 @@ rot_partner_step_ca-gap() { # $1 side, $2 partner, $3 first|second
   local s="$1" them="$2" old new; old="$(cat "$WORK/$s/keys/ca-gap-replaces")"
   new="$(rot_ca_fp "$WORK/$s/keys/ca-gap.pem")"
   rot_ca_record_is "$s" "rot-ca-gap-recorded-$s" gap "next=$new" compromised "retired=$(rot_ca_fp "$WORK/$s/keys/$old.pem")"
-  rot_ca_partner_takes "$s" "$them" gap
+  rot_ca_partner_takes "$s" "$them" gap ca-gap
   rot_ca_stage "$s" "$them" "$(rot_rotate_args_ca-gap "$s")" "rot-ca-gap-resumed-$s-ran"
   rot_ca_ours_on "$s" "$them" gap confirm
   rot_ca_leaves_under "$s" "rot-ca-gap-leaves-next-$s" ca-gap

@@ -1320,11 +1320,17 @@ scenarios:
       file holds exactly the current and next CA (ca-file-both), and acceptance passes on both
       sides; the site's core trusts the next CA, `rotate <partner> ca switch` runs, the record
       says switched, and after admission and phases 11 to 13 every leaf is issued by the next
-      CA (ca-leaves-next), with acceptance on both sides; the site rotates to the next CA (the
-      CA the drive names and the operator's profile, ca-profile-next), `rotate <partner> ca
-      retire` runs, the record says retired with the old CA retired, the partner takes our
-      package naming the next CA alone, and our CA file holds the next CA alone (ca-file-next).
-      ca-gap, for each side: the site rotates to a new CA first, `rotate <partner> ca gap
+      CA (ca-leaves-next), and every other key's material but the leaves is unchanged across
+      the switch (ca-kept-switch), with acceptance on both sides; the site's CA as goatbuilder
+      reads it moves to the next CA (FED_CA_CERT, the operator's profile certificate re-issued
+      under it and the context's roots; ca-profile-next is a setup check of that placement, not
+      a goatbuilder stage), `rotate <partner> ca retire` runs, the record says retired with the old CA retired, the partner takes our
+      package naming the next CA alone, our CA file holds the next CA alone (ca-file-next), and
+      every other key's material is unchanged across the retire (ca-kept-retire). kept-ca
+      compares across the announce. The partner's fingerprints are read from the CA files
+      the harness minted, as an operator reads their own CA aloud, never from our package.
+      ca-gap, for each side: the site's CA as goatbuilder reads it moves to a new CA first
+      (ca-gap-profile-next, a setup check), `rotate <partner> ca gap
       --compromised --next-ca <pem>` runs to the partner's confirmation, the record says gap,
       compromised, the old CA retired; the partner takes our package, the same gap again
       re-issues our leaves under the new CA, and our CA file holds it alone. Once both sides
@@ -1432,6 +1438,8 @@ scenarios:
       - {id: ca-retired-first, step: "rot-ca-retired-{A}"}
       - {id: ca-partner-step-retire-first, step: "rot-ca-partner-step-retire-{A}"}
       - {id: ca-file-next-first, step: "rot-ca-file-next-{A}"}
+      - {id: ca-kept-switch-first, step: "rot-ca-kept-switch-{A}"}
+      - {id: ca-kept-retire-first, step: "rot-ca-kept-retire-{A}"}
       - {id: ca-gap-profile-next-first, step: "rot-ca-gap-profile-next-{A}"}
       - {id: ca-gap-recorded-first, step: "rot-ca-gap-recorded-{A}"}
       - {id: ca-gap-partner-step-first, step: "rot-ca-partner-step-gap-{A}"}
@@ -1465,6 +1473,8 @@ scenarios:
       - {id: ca-retired-second, step: "rot-ca-retired-{B}"}
       - {id: ca-partner-step-retire-second, step: "rot-ca-partner-step-retire-{B}"}
       - {id: ca-file-next-second, step: "rot-ca-file-next-{B}"}
+      - {id: ca-kept-switch-second, step: "rot-ca-kept-switch-{B}"}
+      - {id: ca-kept-retire-second, step: "rot-ca-kept-retire-{B}"}
       - {id: ca-gap-profile-next-second, step: "rot-ca-gap-profile-next-{B}"}
       - {id: ca-gap-recorded-second, step: "rot-ca-gap-recorded-{B}"}
       - {id: ca-gap-partner-step-second, step: "rot-ca-partner-step-gap-{B}"}
