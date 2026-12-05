@@ -479,8 +479,12 @@ def check_assay_probe_blocks(v, raw, acl_tests=None):
     hold. group_vars/_examples/zagros_hosts carries both."""
     if str(v.get("assay_probe_enabled", "")).lower() != "true":
         return
-    probe = _load_module("check_assay_probe_identity", REPO / "ops/ci/check-assay-probe-identity.py")
-    why = probe.universal_read_error(raw)
+    rule = REPO / "ops/ci/check-assay-probe-identity.py"
+    why = None
+    if rule.is_file():
+        why = _load_module("check_assay_probe_identity", rule).universal_read_error(raw)
+    else:
+        warn(f"assay probe fabric-read check skipped: this tree has no {rule.relative_to(REPO)}")
     if why:
         fail(f"assay_probe_enabled is true, but {why}. Add it under zenoh_universal_read_cns, "
              "as group_vars/_examples/zagros_hosts/vars.yml does")
@@ -518,7 +522,11 @@ def check_compose_required_present(group, pins, compose):
 def _pin_tables():
     """fleet-pins.yaml merged with its lite sidecar, as the resolver reads them;
     None when they cannot be read here."""
-    sys.path.insert(0, str(REPO / "ops/consistency/python"))
+    lib = REPO / "ops/consistency/python"
+    if not (lib / "goat_consistency/resolve.py").is_file():
+        warn(f"compose-pins check skipped: this tree has no pin resolver ({lib.relative_to(REPO)})")
+        return None
+    sys.path.insert(0, str(lib))
     from goat_consistency import resolve
     try:
         t = resolve.load_tables()
@@ -993,10 +1001,10 @@ def main():
     check_assay_probe_blocks(v, raw)
 
     # [compose pins] nothing the management compose file requires is absent.
-    pins = _pin_tables()
+    compose = REPO / "ops/compose/mgmt-host/docker-compose.yml"
+    pins = _pin_tables() if compose.is_file() else None
     if pins is not None:
-        check_compose_required_present(
-            args.group, pins, (REPO / "ops/compose/mgmt-host/docker-compose.yml").read_text())
+        check_compose_required_present(args.group, pins, compose.read_text())
 
     # [54-class] six Class-A cert-identity strings (CI also gates these once
     # portal_image renders; assert here so it fails BEFORE generate-pins).
