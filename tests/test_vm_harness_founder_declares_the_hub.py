@@ -29,7 +29,7 @@ def lines():
 def hub_step():
     i, line = next((i, l) for i, l in enumerate(lines()) if "zz-vm-hub.yml" in l and "on_laptop" in l)
     cmd = re.search(r'on_laptop "cd ~/goatcore/ops/ansible/group_vars && (.*)"$', line).group(1)
-    for k, v in (("$JG", "beta_hosts"), ("${NET}", "zagros"), ("$NET", "zagros")):
+    for k, v in (("$JG", "beta_hosts"), ("$HUBN", "zagros"), ("$JN", "beta"), ("${NET}", "zagros"), ("$NET", "zagros")):
         cmd = cmd.replace(k, v)
     return i, cmd.replace("\\$", "$")
 
@@ -43,11 +43,33 @@ class FounderDeclaresTheHub(unittest.TestCase):
             p = subprocess.run(["bash", "-c", cmd], cwd=d, capture_output=True, text=True, timeout=30)
             self.assertEqual(p.returncode, 0, p.stderr)
             for g in ("zagros_hosts", "beta_hosts"):
-                self.assertEqual((Path(d) / g / "zz-vm-hub.yml").read_text().strip().splitlines()[-1],
-                                 "goatnet_hub_site: zagros", g)
+                self.assertIn("goatnet_hub_site: zagros", (Path(d) / g / "zz-vm-hub.yml").read_text().splitlines(), g)
             p = subprocess.run(["bash", "-c", cmd], cwd=d, capture_output=True, text=True, timeout=30)
-            self.assertEqual((Path(d) / "zagros_hosts/zz-vm-hub.yml").read_text().count("goatnet_hub_site:"), 1,
-                             "a second run names the hub once")
+            for g in ("zagros_hosts", "beta_hosts"):
+                text = (Path(d) / g / "zz-vm-hub.yml").read_text()
+                self.assertEqual(text.count("goatnet_hub_site:"), 1, f"{g}: a second run names the hub once")
+                self.assertEqual(text.count("goatnet_site:"), 1, f"{g}: a second run names the site once")
+
+    def test_each_site_names_itself_beside_the_hub(self):
+        # The portal store refuses a run that names a hub and no site
+        # (roles/goat-zenoh-portal-store/tasks/hub-record.yml): each site names
+        # its own Spock node name as goatnet_site.
+        _, cmd = hub_step()
+        with tempfile.TemporaryDirectory() as d:
+            for g in ("zagros_hosts", "beta_hosts"):
+                (Path(d) / g).mkdir()
+            p = subprocess.run(["bash", "-c", cmd], cwd=d, capture_output=True, text=True, timeout=30)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            for g, site in (("zagros_hosts", "zagros"), ("beta_hosts", "beta")):
+                lines = (Path(d) / g / "zz-vm-hub.yml").read_text().splitlines()
+                self.assertIn(f"goatnet_site: {site}", lines, g)
+
+    def test_the_names_are_spock_node_names(self):
+        # spock-mesh-peering names a site's node site_id with - as _ (and the
+        # render's sites are no intra-site pair), and the hub is named so.
+        text = SCRIPT.read_text()
+        self.assertIn('HUBN="$(printf \'%s\' "$NET" | tr \'-\' \'_\')"', text)
+        self.assertIn('JN="$(printf \'%s\' "$JSITE" | tr \'-\' \'_\')"', text)
 
     def test_it_is_declared_before_the_joining_site_runs_join_node(self):
         i, _ = hub_step()
