@@ -34,7 +34,9 @@ class RealNode(unittest.TestCase):
         self.key = d / "key"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(self.key)], check=True)
         self.known = d / "known_hosts"
-        self.known.write_text("192.0.2.10 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJd+uwQAwnNfAGTGT4hoVRJMKj5gXGuG8zbqStplCTSA\n")
+        host = d / "host"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host)], check=True)
+        self.known.write_text("192.0.2.10 " + " ".join((d / "host.pub").read_text().split()[:2]) + "\n")
         self.gb = d / "goatbuilder"
         self.gb.write_text("#!/bin/sh\n"); self.gb.chmod(0o755)
         self.env = {"VM_NODE_KEY": str(self.key), "VM_NODE_KNOWN_HOSTS": str(self.known)}
@@ -78,6 +80,17 @@ class RealNode(unittest.TestCase):
         self.assertIn('TCP-LISTEN:$TANG_PORT,bind=${TANG_BIND:-127.0.0.1}', tang)
         self.assertIn('${TANG_HOST:-10.0.2.2}', tang)
         self.assertIn('TANG_URL=http://${TANG_HOST:-10.0.2.2}:$TANG_PORT', function(src, "sc_bind_tang"))
+
+    def test_a_real_machine_needs_its_tang_address_before_anything_is_encrypted(self):
+        # tang-server is the type's first case: on a real machine with no TANG_HOST or
+        # TANG_BIND it stops there, before the root is touched.
+        tang = function(SC.read_text(), "sc_tang")
+        for env, ok in (("VM_HOST=192.0.2.10", False), ("VM_HOST=192.0.2.10 TANG_HOST=198.51.100.7", False),
+                        ("VM_HOST=192.0.2.10 TANG_BIND=198.51.100.7", False)):
+            p = subprocess.run(["bash", "-c", "%s\n%s sc_tang" % (tang, env)], capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(p.returncode, 0, (env, p.stdout))
+            self.assertIn("needs TANG_HOST and TANG_BIND", p.stdout)
+        self.assertLess(SC.read_text().index("step tang-server"), SC.read_text().index("step encrypt-rootfs"))
 
     def test_run_sh_makes_no_vm_for_a_real_machine_and_declares_it(self):
         src = RUN.read_text()

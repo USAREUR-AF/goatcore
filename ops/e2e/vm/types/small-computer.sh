@@ -66,6 +66,11 @@ sc_wait() {
 # tangd on this machine, on a free loopback port, which the VM reaches at 10.0.2.2.
 sc_tang() {
   local tangd="" keygen="" p
+  # A real machine reaches no loopback here: it needs the address the server listens at
+  # (TANG_BIND) and the one it reaches (TANG_HOST), before anything is encrypted.
+  if [ -n "${VM_HOST:-}" ] && { [ -z "${TANG_HOST:-}" ] || [ -z "${TANG_BIND:-}" ]; }; then
+    echo "a real machine needs TANG_HOST and TANG_BIND: the address it reaches the Tang server at, and the one the server listens at"; return 1
+  fi
   for p in /usr/libexec/tangd /usr/lib/x86_64-linux-gnu/tangd /usr/lib/aarch64-linux-gnu/tangd /usr/lib/tang/tangd; do [ -x "$p" ] && tangd="$p" && break; done
   for p in /usr/libexec/tangd-keygen /usr/lib/x86_64-linux-gnu/tangd-keygen /usr/lib/aarch64-linux-gnu/tangd-keygen /usr/lib/tang/tangd-keygen; do [ -x "$p" ] && keygen="$p" && break; done
   [ -n "$tangd" ] && [ -n "$keygen" ] || { echo "no tangd or tangd-keygen on this machine (package tang)"; return 1; }
