@@ -654,6 +654,16 @@ removed, and `spock_mesh_schema_floor` moves to the new version.
 
 Built ([ADR 1288](../adr/1288-the-installer-not-the-portal-moves-the-portal-registry-schema.md), Proposed); not measured on a goatnet.
 
+- **The switch.** The store role takes this path only when `portal_store_install_sql` is
+  true. Its default is false while the pinned portal image (`ops/pins/fleet-pins.yaml`,
+  `portal_image`) predates `install-sql`: the database then belongs to the portal's login
+  and that image migrates it at start, as before this section. The change that pins an
+  image built with `install-sql` sets the default to true in the same commit;
+  `ops/ci/check-portal-install-sql-pin.py` records for each pinned digest whether its
+  image has `install-sql` and fails when the default and the pin disagree. A goatnet that
+  runs a newer portal with the switch off is refused by that portal at start
+  (`X-PORTAL-001`).
+
 - **Owner and login.** The registry database, its `public` schema and every object a
   migration makes belong to `portal_db_owner` (default `portal_registry_owner`), a role
   that cannot log in and has no members. `portal_db_user`, the portal's login, holds
@@ -664,7 +674,7 @@ Built ([ADR 1288](../adr/1288-the-installer-not-the-portal-moves-the-portal-regi
   has, and none runs with its owner's rights; the install's check refuses either.
 - **The installer applies them.** `goat-zenoh-portal install-sql --owner <role> --login
   <login>` prints the build's install script (no database, no secret). The
-  `goat-zenoh-portal-store` role runs it on every Postgres deploy (`tasks/schema.yml`)
+  `goat-zenoh-portal-store` role runs it on every Postgres deploy (`tasks/schema-install.yml`)
   through `docker exec ... psql` over the database container's local socket, then
   records the hub (version 11 above). A new registry database is made from `template0`.
   Before any schema version is installed, `CREATE` on `public` is taken from `PUBLIC`

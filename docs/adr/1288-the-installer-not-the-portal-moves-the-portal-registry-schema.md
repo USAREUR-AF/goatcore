@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed. Built in the pull request that adds this record: `goat-zenoh-portal install-sql`, `registry.Open` and `registry.MigrateAndOpen` in `ops/goat-zenoh-portal`, and `tasks/schema.yml` with `files/registry-schema.sh` in the `goat-zenoh-portal-store` role |
+| Status | Proposed. Built in the pull request that adds this record: `goat-zenoh-portal install-sql`, `registry.Open` and `registry.MigrateAndOpen` in `ops/goat-zenoh-portal`, and `tasks/schema-install.yml` with `files/registry-schema.sh` in the `goat-zenoh-portal-store` role, which takes this path only when `portal_store_install_sql` is true: false while the pinned portal image has no `install-sql`, and set with the pin that moves to one (`ops/ci/check-portal-install-sql-pin.py`) |
 | Date | 2026-12-04 |
 | Repo scope | goat core |
 | Amends | [ADR 1165](1165-island-mode-multi-writer-every-site-admits.md) D2 (who applies step B's versioned migrations) |

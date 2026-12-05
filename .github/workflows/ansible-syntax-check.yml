@@ -43,6 +43,9 @@ on:
       - 'ops/goat-id-console/scripts/**'
       - 'ops/ci/check-postgres-psql-search-path.py'
       - 'ops/ci/check-portal-store-before-portal.py'
+      # The pinned portal image and portal_store_install_sql agree.
+      - 'ops/ci/check-portal-install-sql-pin.py'
+      - 'ops/pins/fleet-pins.yaml'
       - 'ops/ci/postgres-search-path-databases.yaml'
       # The registry schema test builds the portal and installs its migrations.
       - 'ops/goat-zenoh-portal/**'
@@ -252,6 +255,11 @@ jobs:
         run: |
           python3 ops/ci/check-portal-store-before-portal.py --self-test
           python3 ops/ci/check-portal-store-before-portal.py
+
+      - name: The pinned portal image and portal_store_install_sql agree
+        run: |
+          python3 ops/ci/check-portal-install-sql-pin.py --self-test
+          python3 ops/ci/check-portal-install-sql-pin.py
 
       - name: Each fixed command shows search_path pg_catalog,pg_temp in a login-owned database
         run: python3 ops/ansible/tests/psql-search-path/test_psql_search_path.py
