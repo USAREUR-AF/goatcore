@@ -185,8 +185,9 @@ rustfs_cutover_return_accept_rustfs_only_events: ""
 # Seconds between the moments the two writers store the same event: two batch
 # intervals, the stop limit, and a margin.
 rustfs_cutover_compare_margin_seconds: "{{ ((audit_subscriber_batch_interval_ms | default(60000) | int) // 1000) * 2 + (rustfs_cutover_stop_grace_seconds | int) }}"
-# Seconds after the MinIO writer starts before the last comparison: one batch
-# interval and a margin. Every event received earlier is in a RustFS object by then.
+# Seconds after the MinIO writer is seen storing its first batch before the last
+# comparison: one batch interval and a margin. Every event received earlier is
+# in a RustFS object by then.
 rustfs_cutover_return_settle_seconds: "{{ ((audit_subscriber_batch_interval_ms | default(60000) | int) // 1000) + 30 }}"
 # The list of copied objects (key, bytes, sha256, events) is kept here.
 rustfs_cutover_return_copy_list: "{{ rustfs_cutover_record_dir }}/return-copied.tsv"
