@@ -401,9 +401,6 @@ fn read_site_in(repo: &Path, o: &Options, env: &SiteEnv) -> Result<Site> {
     if profile != "lan" && profile != "internet" {
         return Err(goat_errors::coded("GB-242", format!("bad --profile '{profile}' (want lan|internet)")).into());
     }
-    // A LAN site pauses for the first login (phase 11) only while the bootstrap
-    // NetBird token is not available under the declared posture (ADR 1204).
-    let nb_token_available = profile == "lan" && crate::secrets::available(repo, &[format!("{upper}_NB_API_TOKEN")]).contains(&format!("{upper}_NB_API_TOKEN"));
     let joiner = gv_matches(&gv, "goatnet_founder", "false");
     // The posture is asked only where it decides phase 11: a declared founder
     // that is not also declared a joiner. A posture that cannot answer plans
@@ -411,6 +408,15 @@ fn read_site_in(repo: &Path, o: &Options, env: &SiteEnv) -> Result<Site> {
     let founder = declares_founder(&gv, lite);
     let phase11_mint = !joiner && founder && crate::secrets::store_declared(repo).is_some_and(|st| phase11_mints(founder, &st));
     let join_founder_site = if joiner { gv_first(&gv, "join_founder_site") } else { String::new() };
+    // A LAN site pauses for the first login (phase 11) only while the bootstrap
+    // NetBird token is not available under the declared posture (ADR 1204). A
+    // joining site, on either profile, takes the founder's (ADR 1274), so its
+    // pause waits on the founder's token, or its own where it holds one.
+    let nb_token_available = (profile == "lan" || joiner) && {
+        let names = nb_token_names(&upper, &join_founder_site);
+        let have = crate::secrets::available(repo, &names);
+        names.iter().any(|n| have.contains(n))
+    };
     let join_founder_group = if join_founder_site.is_empty() { String::new() } else { format!("{}_hosts", join_founder_site.replace('-', "_")) };
     let acl_site = if joiner { join_founder_site.clone() } else { site.clone() };
     // The ACL site names the token variable phase 12 reads (<SITE>_NB_API_TOKEN),
@@ -502,6 +508,27 @@ fn mgmt_fqdn(gv: &Path, lite: Option<&config::Lite>) -> String {
 /// the run carries out.
 fn declares_founder(gv: &Path, lite: bool) -> bool {
     gv_matches(gv, "goatnet_founder", "true") || (lite && !gv.is_file())
+}
+
+/// The variables that answer for a site's bootstrap NetBird token: its own
+/// `<SITE>_NB_API_TOKEN` and, on a joining site, the founder's, which it takes
+/// (ADR 1274: NetBird's users and tokens replicate from the founder, so a joiner
+/// never mints one). `founder_site` is empty on a founder.
+fn nb_token_names(upper: &str, founder_site: &str) -> Vec<String> {
+    let founder = (!founder_site.is_empty()).then(|| format!("{}_NB_API_TOKEN", founder_site.replace('-', "_").to_uppercase()));
+    std::iter::once(format!("{upper}_NB_API_TOKEN")).chain(founder).collect()
+}
+
+/// A joining site's founder's token variable, which its phases read under the
+/// site's own name; None on a founder.
+pub(crate) fn founder_nb_token(s: &Site) -> Option<String> {
+    if s.joiner { nb_token_names(&s.upper, &s.join_founder_site).into_iter().nth(1) } else { None }
+}
+
+/// Phase 11 on a joining site while the founder's token is not available: the
+/// person stores the founder's token, never a first login or a mint here.
+fn joiner_phase11_cmd(founder_token: &str, upper: &str, resume: &str) -> String {
+    format!("a joining site takes the founder's bootstrap NetBird token (ADR 1274): NetBird's users and tokens replicate from the founder, so this site never logs in first and never mints one. Store {founder_token} under the declared secrets posture (goatbuilder secrets hint {founder_token} says where); the founder site's standup made it in its phase 11. Each later phase of this run reads it as {upper}_NB_API_TOKEN, in its own environment only. THEN resume: {resume} --from 12")
 }
 
 /// Phase 11 on a founder whose posture keeps a store copy (ADR 1274): the
@@ -837,7 +864,11 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         if s.phase11_mint {
             ev.extend(phase11_mint_rows(r, site, g, &s.profile, resume, oe).map(Event::Phase));
         } else if !s.nb_token_available {
-            ev.push(p(11, "MANUAL", "[lan] first login, admin-promote, the bootstrap NetBird token".into(), format!("handbook §'Phase 11' has the exact block; on a LAN site the dashboard is the dashboard.* name under this site's zone (site_dns_zone in group_vars/{g}/vars.yml), resolved by the host's LAN CoreDNS: point the laptop's DNS at the host or pin the names in /etc/hosts. Read the one-time password from /opt/mgmt-host/.bootstrap-passwords/{oe}.txt on the host, log in; re-run the phase-10 LAN service line ONCE (promotes you to admin — the UI 403s until then); create service user svc-{site}-netbird-infra (Team > Service Users, role admin), create its token, and store it as {u}_NB_API_TOKEN under the declared secrets posture (goatbuilder secrets hint {u}_NB_API_TOKEN says where). THEN resume: {resume} --from 12")));
+            if let Some(f) = founder_nb_token(s) {
+                ev.push(p(11, "MANUAL", "[joiner] the founder's bootstrap NetBird token".into(), joiner_phase11_cmd(&f, &s.upper, resume)));
+            } else {
+                ev.push(p(11, "MANUAL", "[lan] first login, admin-promote, the bootstrap NetBird token".into(), format!("handbook §'Phase 11' has the exact block; on a LAN site the dashboard is the dashboard.* name under this site's zone (site_dns_zone in group_vars/{g}/vars.yml), resolved by the host's LAN CoreDNS: point the laptop's DNS at the host or pin the names in /etc/hosts. Read the one-time password from /opt/mgmt-host/.bootstrap-passwords/{oe}.txt on the host, log in; re-run the phase-10 LAN service line ONCE (promotes you to admin — the UI 403s until then); create service user svc-{site}-netbird-infra (Team > Service Users, role admin), create its token, and store it as {u}_NB_API_TOKEN under the declared secrets posture (goatbuilder secrets hint {u}_NB_API_TOKEN says where). THEN resume: {resume} --from 12")));
+            }
         }
     } else {
         ev.push(p(10, "A", "[internet] dashboard".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} -l '{lim}' dashboard-deploy.yml -e site_id={site}")));
@@ -848,6 +879,11 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         }
         if s.phase11_mint {
             ev.extend(phase11_mint_rows(r, site, g, &s.profile, resume, oe).map(Event::Phase));
+        } else if let Some(f) = founder_nb_token(s) {
+            // A joining internet site takes the founder's token too (ADR 1274).
+            if !s.nb_token_available {
+                ev.push(p(11, "MANUAL", "[joiner] the founder's bootstrap NetBird token".into(), joiner_phase11_cmd(&f, &s.upper, resume)));
+            }
         } else {
             ev.push(p(11, "MANUAL", "[internet] first login, admin-promote, the bootstrap NetBird token".into(), format!("handbook §'Phase 11' has the exact block. In short: enroll YOUR laptop (netbird up), pin the three dashboard hosts in /etc/hosts, read the one-time password from /opt/mgmt-host/.bootstrap-passwords/{oe}.txt, log in; re-run the phase-10 dashboard-deploy line ONCE (promotes you to admin — the UI 403s until then); create service user svc-{site}-netbird-infra (Team > Service Users, role admin), create its token, add 'export {u}_NB_API_TOKEN=<token>' to .envrc.local.d/30-site-services.envrc and store it in 1Password as {site}-netbird / api_token. THEN resume: {resume} --from 12")));
         }
@@ -2005,13 +2041,22 @@ fn owner_word(owner: &str) -> String {
 }
 
 /// The values a site's phases read from their environment rather than from
-/// their command line: a declared administrator address, as data.
+/// their command line: a declared administrator address, as data, and on a
+/// joining site the names of its NetBird token and the founder's it takes.
 fn phase_env(s: &Site) -> Vec<(&'static str, String)> {
-    if s.owner_email == "$OWNER_EMAIL" {
+    let mut env = if s.owner_email == "$OWNER_EMAIL" {
         Vec::new()
     } else {
         vec![(OWNER_VAR, s.owner_email.clone())]
+    };
+    // A joining site's NetBird token is the founder's (ADR 1274). The names only:
+    // standup-phase-run hands the founder's value over under the site's own name,
+    // after the store is loaded, in the phase's environment only.
+    if let Some(f) = founder_nb_token(s) {
+        env.push(("GOAT_JOINER_NB_TOKEN_AS", format!("{}_NB_API_TOKEN", s.upper)));
+        env.push(("GOAT_JOINER_NB_TOKEN_FROM", f));
     }
+    env
 }
 
 /// `standup` on real hosts: the plan, printed; executed unless `--dry-run`.
@@ -2132,8 +2177,8 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
     // ran itself in read_site (its answer decides the phase-11 pause), and the
     // fresh-source check, which only a real run starts.
     if o.dry_run {
-        if s.profile == "lan" {
-            checks.push(row("probe-ran", crate::secrets::available_cmd(repo, &[format!("{}_NB_API_TOKEN", s.upper)]).line()));
+        if s.profile == "lan" || s.joiner {
+            checks.push(row("probe-ran", crate::secrets::available_cmd(repo, &nb_token_names(&s.upper, &s.join_founder_site)).line()));
         }
         // read_site asked the posture which store is in force on a declared
         // founder (its answer decides whether phase 11 mints, ADR 1274).
