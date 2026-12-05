@@ -102,7 +102,7 @@ class SpockSite:
                 f.write("#!/usr/bin/env bash\nargs=()\n"
                         f'for a in "$@"; do [[ "$a" == postgres-a ]] && a={self.name}; args+=("$a"); done\n'
                         f'exec {shutil.which("docker")} "${{args[@]}}"\n')
-            os.chmod(os.path.join(self._shim, "docker"), 0o755)
+            os.chmod(os.path.join(self._shim, "docker"), 0o700)
         return dict(os.environ, PATH=self._shim + os.pathsep + os.environ.get("PATH", ""))
 
     def close(self):
