@@ -52,6 +52,10 @@ class PortalReleaseSets(unittest.TestCase):
     def test_declared_sets_pass(self):
         self.assertEqual(self.check(PORTAL + "portal_release_sets:\n  - {set: s, prefix: p, members: []}\n"), [])
 
+    def test_sets_given_by_reference_count_as_decided(self):
+        # The role templates the reference; the preflight cannot see its value.
+        self.assertEqual(self.check(PORTAL + 'portal_release_sets: "{{ my_sets }}"\n'), [])
+
     def test_taking_the_example_on_purpose_passes(self):
         self.assertEqual(self.check(PORTAL + "portal_release_sets_use_example: true\n"), [])
 

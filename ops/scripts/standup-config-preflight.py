@@ -475,6 +475,8 @@ def check_portal_release_sets(group, v):
     sets = v.get("portal_release_sets") or []
     if isinstance(sets, list) and sets:
         return
+    if isinstance(sets, str) and "{{" in sets:
+        return
     use = v.get("portal_release_sets_use_example")
     if use is None:
         use = re.match(r"^zagros(-|$)", str(v.get("site_id", "") or "")) is not None
