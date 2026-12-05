@@ -306,7 +306,7 @@ same_catalog "its catalog is a fresh install's" legacy_e
 check "every row came across" "3|1" "$(sql legacy_e 'SELECT (SELECT count(*) FROM public.audit_events) || $$|$$ || (SELECT count(*) FROM public.govern_meta)')"
 check "the login writes a row after the copied ones" "4" "$(sql legacy_e "INSERT INTO audit_events (occurred_at, actor, action, target, details) VALUES (4, 'a', 'b', 'c', 'd') RETURNING id" portal)"
 check "the old database is kept, connections off" "false" \
-  "$(sql postgres "SELECT datallowconn FROM pg_database WHERE datname LIKE 'legacy\_e\_before\_installer\_%'")"
+  "$(sql postgres "SELECT datallowconn || '' FROM pg_database WHERE datname LIKE 'legacy\_e\_before\_installer\_%'")"
 check "no new database is left behind" "0" "$(exists legacy_e_next)"
 running
 ok_play -e portal_db_name=legacy_e
@@ -358,7 +358,7 @@ for attempt in 1 2; do
 done
 check "the database is closed after the stopped steps" "postgres|0" \
   "$(sql postgres "SELECT pg_get_userbyid(datdba) || '|' || datconnlimit FROM pg_database WHERE datname = 'legacy_s'")"
-check "its state names the first owner and limit" "state=cutover owner=portal connlimit=7" "$(rs state)"
+check "its state names the first owner and limit" "state=cutover owner=portal connlimit=7 version=$WANT" "$(rs state)"
 running
 export SCHEMA_TEST_ON_STOP="$DOCKER exec $PG psql -U postgres -d legacy_s_next -qc \"INSERT INTO public.govern_meta (key, value, updated_at) VALUES ('k', 'x', 2)\""
 refused "a third attempt that fails" "legacy_s is as it was" -e portal_db_name=legacy_s
