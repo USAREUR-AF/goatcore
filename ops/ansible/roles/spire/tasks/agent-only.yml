@@ -94,7 +94,7 @@
 
 - name: spire agent-only | does this agent already hold an SVID
   ansible.builtin.stat:
-    path: "{{ spire_data_dir }}/agent/agent_svid.der"
+    path: "{{ spire_data_dir }}/agent/agent-data.json"
   register: spire_agent_svid_remote
 
 - name: spire agent-only | mint a join token on the CA holder
@@ -154,7 +154,7 @@
 
 - name: spire agent-only | the agent must actually obtain an SVID
   ansible.builtin.stat:
-    path: "{{ spire_data_dir }}/agent/agent_svid.der"
+    path: "{{ spire_data_dir }}/agent/agent-data.json"
   register: spire_agent_svid_after
   retries: 12
   delay: 5
