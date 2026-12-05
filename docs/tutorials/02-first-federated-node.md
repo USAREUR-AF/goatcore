@@ -100,7 +100,9 @@ checkpoint 2 on hardware proves.
    ...`): the file is now yours, and the renderer never writes it. Copy
    `vars.yml` only; the joiner's `pins.yml` comes from the pins step below. In
    the copy, the site's own names become the joiner's: `site_id`,
-   `site_id_upper`, and `goatnet_site: <joiner node>`; and each secret the
+   `site_id_upper`, `goatnet_site: <joiner node>`, and
+   `goatlite_host: <joiner host address>`, the joiner's own machine, which
+   its router and its goat context use; and each secret the
    file reads, `lookup('env', '<FOUNDER>_...')`, takes the joiner's prefix,
    `<JOINER>_...`: `join-site-secrets.py` makes the joiner's name of each
    shared secret resolve to the founder's value, and mints the rest. Then add
@@ -351,7 +353,10 @@ ops/scripts/create-founder-identity.sh <joiner-site>
 The first is the context tutorial 0 installed, and running it again changes
 nothing. The second reads the joiner's `vars.yml` and its certificate manifest,
 `ops/enrollment/manifests/<joiner-site>-certs.yaml`, and points the context at
-the joiner's router. Each ends `verified: goat --context <site> status opens an
+the router on the joiner's `goatlite_host` (port 7447). If the joiner's
+`vars.yml` still holds the founder's address there, the context reaches the
+founder's router, its `verified` line still prints, and the cross-site row
+proves only one router: set it as in step 1 of "Before the real run". Each ends `verified: goat --context <site> status opens an
 mTLS session to the router`; check the joiner's with
 `goat --context <joiner-site> status`. On a goatnet whose identity console
 issues welcome packages, each site's context comes from the package instead.

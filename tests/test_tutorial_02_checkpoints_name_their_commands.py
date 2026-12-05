@@ -42,6 +42,13 @@ class Checkpoints(unittest.TestCase):
                           f"checkpoint 2 does not give the context command for {site}")
         for needed in ("goat --context <joiner-site> status", "UNKNOWN", "GB-048"):
             self.assertIn(needed, self.done, f"checkpoint 2 does not name {needed}")
+        # The script's router is tls/<goatlite_host>:7447 from the site's vars.yml.
+        # A joiner copy that keeps the founder's address gives a <joiner-site>
+        # context on the founder's router, and the cross-site row then proves one router.
+        self.assertIn("`goatlite_host`", self.done, "checkpoint 2 does not say where the context's router comes from")
+        before = section(PAGE.read_text(), "Before the real run")
+        self.assertIn("`goatlite_host: <joiner host address>`", before,
+                      "the joiner's copy of vars.yml is not told to take the joiner's goatlite_host")
 
     def test_the_round_trip_gives_both_forwards_and_urls(self):
         self.assertRegex(self.done, r"ssh -N -L 14434:127\.0\.0\.1:4434 <user>@<founder host>")
