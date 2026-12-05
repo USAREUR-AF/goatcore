@@ -34,7 +34,7 @@ A goatnet that names no hub keeps the single step at the node (#2372).
 
 #### Fixed: `join-node` leaves a joining site's portal as a gap until its registry replicates
 
-A portal away from the hub starts only once the hub's slot ranges reach its registry, and the registry replicates only at ADR 1165 step 6. The end-state model now keeps a joining site's portal as a gap that waits on replication of `portal_registry` (gate row I4), so `join-node` no longer deploys a portal that could not start, even with a write class open (#2370).
+A portal away from the hub starts only once the hub's slot ranges reach its registry, and the registry replicates only at ADR 1165 step 6. The end-state model now keeps a joining site's portal as a gap that waits on replication of the portal registry (gate row I4), so `join-node` no longer deploys a portal that could not start, even with a write class open (#2370).
 
 #### Fixed: `join-node` refuses a joining site whose data router dials no router
 
