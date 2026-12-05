@@ -54,8 +54,9 @@ if ! cryptsetup status rootfs >/dev/null 2>&1; then
     exit 1
 fi
 
-# Read before step 2 installs dpkg-dev: without dpkg-architecture, the machine's own
-# architecture (aarch64 on a Pi) names the directory OpenSSL loads its modules from.
+# Read before step 2 installs build-essential (which brings dpkg-dev): without
+# dpkg-architecture, the machine's own architecture (aarch64 on a Pi) names the
+# directory OpenSSL loads its modules from.
 ARCH_TRIPLET="$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || echo "$(uname -m)-linux-gnu")"
 OSSL_MOD_DIR="/usr/lib/${ARCH_TRIPLET}/ossl-modules"
 FIPS_CNF="/usr/lib/ssl/fipsmodule.cnf"
@@ -114,26 +115,36 @@ apt-get install -y -qq build-essential perl curl ca-certificates
 # Ubuntu 26.04's openssl source carries patches that do not build a FIPS module.
 OSSL_FIPS_VERSION="3.5.9"
 OSSL_FIPS_SHA256="603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
+# A machine with no route to github.com takes the tarball from beside this script.
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-# fips_provider_source DIR: the release tarball into DIR, held to OSSL_FIPS_SHA256,
-# unpacked there; prints the source tree's path.
+# fips_provider_source DIR: the release tarball into DIR (copied from beside this
+# script when it is there, else downloaded), held to OSSL_FIPS_SHA256, unpacked
+# there; prints the source tree's path.
 fips_provider_source() {
-    local tgz="$1/openssl-${OSSL_FIPS_VERSION}.tar.gz"
-    curl -fsSL --retry 3 -o "$tgz" "https://github.com/openssl/openssl/releases/download/openssl-${OSSL_FIPS_VERSION}/openssl-${OSSL_FIPS_VERSION}.tar.gz" || {
-        error "could not download openssl-${OSSL_FIPS_VERSION}.tar.gz"; return 1; }
+    local name="openssl-${OSSL_FIPS_VERSION}.tar.gz"
+    local tgz="$1/$name"
+    if [ -f "$SCRIPT_DIR/$name" ]; then
+        info "Using $SCRIPT_DIR/$name" >&2
+        cp "$SCRIPT_DIR/$name" "$tgz" || return 1
+    else
+        curl -fsSL --retry 3 -o "$tgz" "https://github.com/openssl/openssl/releases/download/openssl-${OSSL_FIPS_VERSION}/$name" || {
+            error "could not download $name (or place it beside this script)"; return 1; }
+    fi
     echo "${OSSL_FIPS_SHA256}  $tgz" | sha256sum -c --quiet - >/dev/null 2>&1 || {
         error "openssl-${OSSL_FIPS_VERSION}.tar.gz does not match its sha256 ${OSSL_FIPS_SHA256}"; rm -f "$tgz"; return 1; }
     tar -xzf "$tgz" -C "$1" || return 1
     echo "$1/openssl-${OSSL_FIPS_VERSION}"
 }
 
-step "Step 3/6: Building OpenSSL FIPS provider (~10–20 min on Pi 5)"
+step "Step 3/6: Building OpenSSL FIPS provider (the whole release: the longest step on a Pi 5)"
 
 if [ -f "$OSSL_MOD_DIR/fips.so" ] && [ -f "$FIPS_CNF" ]; then
     ok "fips.so + fipsmodule.cnf already installed — skipping build"
 else
-    BUILD_DIR="/var/tmp/openssl-fips-build"
-    mkdir -p "$BUILD_DIR"
+    # A new directory only root can write: nothing another account placed in
+    # /var/tmp is downloaded into, unpacked or built.
+    BUILD_DIR="$(mktemp -d /var/tmp/openssl-fips-build.XXXXXX)"
     cd "$BUILD_DIR"
 
     info "Fetching openssl-${OSSL_FIPS_VERSION}..."
@@ -153,12 +164,15 @@ else
     # errors that brick the rootfs. j2 is gentle enough to be safe.
     make -j2
 
-    # install_fips installs only fips.so (into $OSSL_MOD_DIR) and fipsmodule.cnf
-    # (written by its own fipsinstall self-tests); the system's libcrypto is untouched.
-    info "Installing the FIPS module and running its self-tests..."
+    # install_fips installs only fips.so (into $OSSL_MOD_DIR) and fipsmodule.cnf (the
+    # module's integrity HMAC); the system's libcrypto is untouched. The provider runs
+    # its self-tests each time it loads, first in step 4.
+    info "Installing the FIPS module..."
     make -j2 install_fips
     [ -f "$OSSL_MOD_DIR/fips.so" ] && [ -f "$FIPS_CNF" ] || {
         error "make install_fips left no $OSSL_MOD_DIR/fips.so or $FIPS_CNF"; exit 1; }
+    cd /
+    rm -rf "$BUILD_DIR"
 
     ok "FIPS provider installed at $OSSL_MOD_DIR/fips.so"
 fi

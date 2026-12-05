@@ -50,18 +50,21 @@ def tarball(version):
 
 
 class FetchesTheValidatedRelease(unittest.TestCase):
-    def run_fetch(self, served, sha):
+    def run_fetch(self, served, sha, staged=None):
         version, _ = pinned()
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             (d / "served").write_bytes(served)
+            (d / "beside").mkdir()
+            if staged is not None:
+                (d / "beside" / ("openssl-%s.tar.gz" % version)).write_bytes(staged)
             stubs = d / "bin"
             stubs.mkdir()
             (stubs / "curl").write_text(
                 '#!/bin/sh\nout=""\nwhile [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; --retry) shift 2 ;; -*) shift ;; *) echo "$1" >> "%s/urls"; shift ;; esac; done\ncp "%s/served" "$out"\n' % (d, d))
             (stubs / "curl").chmod(0o755)
             (d / "build").mkdir()
-            prog = 'error() { echo "error: $*" >&2; }\nOSSL_FIPS_VERSION="%s"\nOSSL_FIPS_SHA256="%s"\n%s\nfips_provider_source "$1"\n' % (version, sha, fetch_function())
+            prog = 'error() { echo "error: $*" >&2; }\ninfo() { :; }\nSCRIPT_DIR="%s"\nOSSL_FIPS_VERSION="%s"\nOSSL_FIPS_SHA256="%s"\n%s\nfips_provider_source "$1"\n' % (d / "beside", version, sha, fetch_function())
             r = subprocess.run([BASH, "-c", prog, "fetch", str(d / "build")], capture_output=True, text=True, timeout=60,
                                env=dict(os.environ, PATH="%s:%s" % (stubs, os.environ["PATH"])))
             urls = (d / "urls").read_text().split() if (d / "urls").exists() else []
@@ -86,6 +89,23 @@ class FetchesTheValidatedRelease(unittest.TestCase):
         self.assertFalse(tree)
 
 
+    def test_a_tarball_beside_the_script_is_used_without_downloading(self):
+        version, _ = pinned()
+        body = tarball(version)
+        r, urls, tree = self.run_fetch(b"not this one", hashlib.sha256(body).hexdigest(), staged=body)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(urls, [])
+        self.assertTrue(tree)
+
+    def test_a_tarball_beside_the_script_that_does_not_match_is_refused(self):
+        version, _ = pinned()
+        body = tarball(version)
+        r, urls, tree = self.run_fetch(body, hashlib.sha256(body).hexdigest(), staged=b"tampered")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("sha256", r.stderr)
+        self.assertFalse(tree)
+
+
 class NotTheDistributionSource(unittest.TestCase):
     def test_no_apt_source_and_no_deb_src(self):
         src = script()
@@ -96,6 +116,11 @@ class NotTheDistributionSource(unittest.TestCase):
         src = script()
         self.assertIn("fips_provider_source ", src.replace(fetch_function(), ""))
         self.assertIn("make -j2 install_fips", src)
+
+    def test_the_build_directory_is_made_fresh_and_private(self):
+        src = script()
+        self.assertIn('BUILD_DIR="$(mktemp -d /var/tmp/openssl-fips-build.XXXXXX)"', src)
+        self.assertNotIn('BUILD_DIR="/var/tmp/openssl-fips-build"', src)
 
 
 if __name__ == "__main__":
