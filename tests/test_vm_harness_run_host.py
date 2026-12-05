@@ -24,6 +24,13 @@ STUB = """#!/bin/sh
 printf '%s\\n' "$0 $*" >> "{log}"
 exit 0
 """
+# The host's ssh: it answers what the harness asks of the machine (its architecture and
+# Ubuntu release) as an amd64 Ubuntu 24.04 host does, and succeeds at everything else.
+SSH = """#!/bin/sh
+printf '%s\\n' "$0 $*" >> "{log}"
+case "$*" in *os-release*) printf 'machine: x86_64\\nubuntu: 24.04\\n' ;; esac
+exit 0
+"""
 
 
 class RunHost(unittest.TestCase):
@@ -37,7 +44,7 @@ class RunHost(unittest.TestCase):
         # Every tool the harness needs, except QEMU's, which host mode must not ask for.
         for t in ("ssh", "ansible-playbook", "goatbuilder"):
             p = self.bin / t
-            p.write_text(STUB.format(log=self.log))
+            p.write_text((SSH if t == "ssh" else STUB).format(log=self.log))
             p.chmod(0o755)
         for t in ("git", "python3", "curl", "ssh-keygen", "sha256sum", "bash", "sh", "env", "cat",
                   "mkdir", "dirname", "basename", "date", "seq", "grep", "sed", "printf", "chmod",
@@ -52,13 +59,13 @@ class RunHost(unittest.TestCase):
         self.known.write_text("192.0.2.40 ssh-ed25519 AAAAexamplehost\n")
         self.work = self.tmp / "work"
 
-    def run_harness(self, **env):
+    def run_harness(self, *args, **env):
         e = {"PATH": str(self.bin), "HOME": str(self.tmp / "home"), "RUN_HOST": HOST,
              "RUN_HOST_KEY": str(self.key), "RUN_HOST_KNOWN_HOSTS": str(self.known)}
         e.update(env)
         (self.tmp / "home").mkdir(exist_ok=True)
         return subprocess.run(["bash", str(RUN), "breakglass", "--goatbuilder", str(self.bin / "goatbuilder"),
-                               "--work", str(self.work)], capture_output=True, text=True, env=e, timeout=300)
+                               "--work", str(self.work), *args], capture_output=True, text=True, env=e, timeout=300)
 
     def test_the_machine_is_the_host(self):
         out = self.run_harness()
@@ -83,6 +90,15 @@ class RunHost(unittest.TestCase):
         result = json.loads((self.work / "record/result.json").read_text())
         self.assertEqual(result["accel"], "host")
         self.assertEqual(result["host"], HOST)
+        self.assertEqual((result["arch"], result["ubuntu"]), ("amd64", "24.04"))
+
+    def test_a_host_that_is_not_the_platform_named_is_refused(self):
+        for args, says in ((("--arch", "arm64"), "x86_64 (amd64), not arm64"),
+                           (("--ubuntu", "26.04"), "Ubuntu 24.04, not 26.04")):
+            out = self.run_harness(*args)
+            self.assertEqual(out.returncode, 2, args)
+            self.assertIn(says, out.stderr)
+            self.assertFalse((self.work / "goat").exists())
 
     def test_a_host_that_is_not_user_at_address_is_refused(self):
         for bad in ("192.0.2.40", "ubuntu@host.example.org", "Ubuntu@192.0.2.40"):
