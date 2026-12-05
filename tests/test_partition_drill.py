@@ -102,7 +102,7 @@ class NamedClasses(unittest.TestCase):
         self.assertIn("class 1, 2, 4", p.stderr)
 
     def test_a_named_class_that_has_not_passed_g3_is_refused(self):
-        p, rec = run("island_write_classes: [1, 2, 3, 4]\n", passed("1", "2", "4"), classes=[1, 2, 3])
+        p, rec = run("island_write_classes: [1, 2, 3, 4]\n", passed("1", "2", "4"), classes=[1, 2, 3, 4])
         self.assertEqual(p.returncode, 3, p.stderr)
         self.assertIn("GB-475", p.stderr)
         self.assertIn("class 3", p.stderr)
@@ -119,6 +119,12 @@ class NamedClasses(unittest.TestCase):
         p, rec = run("island_write_classes: [1, 2, 4]\n", passed(*EVERY_CLASS), classes=None)
         self.assertEqual(p.returncode, 2, p.stderr)
         self.assertIn("write_classes", p.stderr)
+        self.assertEqual(rec["stopped_at"], "drill file")
+
+    def test_a_drill_file_omitting_a_class_the_drills_writes_use_is_not_usable(self):
+        p, rec = run("island_write_classes: [1]\n", passed("1"), classes=[1])
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("class 2, 4", p.stderr)
         self.assertEqual(rec["stopped_at"], "drill file")
 
     def test_a_class_outside_one_to_five_is_not_usable(self):

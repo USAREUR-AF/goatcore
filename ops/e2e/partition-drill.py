@@ -24,7 +24,8 @@ ops/ansible/files/island-write-class-g3.json), touches no host, and writes
 DIR/drill.json: the goatcore commit, each drill step with its result (preflight's
 with the classes it required), and the step that stopped the drill. Exit 0 when
 preflight clears, 3 when a named class is not open or has not passed G3, 2 when
-the drill file names no class or one that is not 1 to 5, or on a usage error.
+the drill file names no class, one that is not 1 to 5, or omits one of 1, 2 and 4,
+or on a usage error.
 
 teardown removes the drill's synthetic platform administrator and its secrets
 file (ops/e2e/vm/seed-platform-admin.py remove --out FILE) and records the
@@ -98,6 +99,9 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 G3_RECORD = ROOT / "ops/ansible/files/island-write-class-g3.json"
 EVERY_CLASS = ["1", "2", "3", "4", "5"]
+# The classes the drill's own writes use (C1 and K1 class 4; C4, C7, C8 and P9 class 2;
+# N1 class 1). A drill file that names fewer would cut two sites apart, then fail at admit.
+DRILL_WRITE_CLASSES = ["1", "2", "4"]
 STEPS = ["preflight", "cut", "admit-a", "admit-b", "enrol-a", "enrol-b", "heal", "agree", "teardown"]
 SEED_TOOL = ROOT / "ops/e2e/vm/seed-platform-admin.py"
 TAG = "goat-partition-drill"
@@ -343,7 +347,12 @@ def named_classes(drill_file):
     bad = [c for c in named if isinstance(c, bool) or str(c).strip() not in EVERY_CLASS]
     if bad:
         raise DrillFileError(f"{drill_file}: write_classes {', '.join(map(repr, bad))} is not a write class (1 to 5)")
-    return sorted({str(c).strip() for c in named})
+    named = sorted({str(c).strip() for c in named})
+    short = [c for c in DRILL_WRITE_CLASSES if c not in named]
+    if short:
+        raise DrillFileError(f"{drill_file}: write_classes omits class {', '.join(short)}, which the drill's own writes "
+                             f"use (it needs at least class {', '.join(DRILL_WRITE_CLASSES)})")
+    return named
 
 
 def preflight(vars_file, g3_file, named):
