@@ -20,7 +20,8 @@
 #                 every packet either machine sends is in the record whatever the guests
 #                 do. On the laptop: goatlite.yaml, `goatbuilder standup`, the phase-11
 #                 stand-in (phase11-answer.mjs, lab only), the resume from 12, then
-#                 `goatbuilder verify` and `status`. judge.py then reads the pcaps over the
+#                 the acceptance gate (`goatbuilder assay`, tutorial 00 section 7) and
+#                 `status`. judge.py then reads the pcaps over the
 #                 clock's window: PASS only with no packet to an outside address and no DNS
 #                 question for an outside name.
 #
@@ -264,8 +265,14 @@ EOF
     echo "lab: the standup did not stop at phase 11; nothing to answer"
   fi
   if [ "$rc" = 0 ]; then
-    say "verify and status"
-    gb "goatbuilder $GB_FLAGS verify --env $NAME" 2>&1 | tee "$RECORD/verify.log" || rc=$?
+    # Finished as tutorial 00 section 7 says: the values the assay reads, the goatnet's
+    # probe identity, then the acceptance gate, which exits non-zero until every
+    # applicable row is PASS. On the clock, so the judge sees what the assay sends.
+    say "the acceptance gate (tutorial 00 section 7): goatbuilder assay $NAME"
+    { gb "python3 ops/validation/generate-values.py $NAME" && gb "ops/scripts/create-assay-probe-identity.sh $NAME"; } 2>&1 | tee "$RECORD/assay-setup.log" || rc=$?
+    if [ "$rc" = 0 ]; then
+      gb "goatbuilder $GB_FLAGS assay $NAME" 2>&1 | tee "$RECORD/assay.log" || rc=$?
+    fi
     gb "goatbuilder $GB_FLAGS status --env $NAME" 2>&1 | tee "$RECORD/status.log" || true
   fi
   t1="$(date +%s.%N)"; echo "$t1" > "$RECORD/clock-stop"
