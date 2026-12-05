@@ -2415,7 +2415,7 @@ impl Converge<'_> {
 ///   (ADR 1275 2f);
 /// - SCAPEGOAT, for the scapegoat type only: a node class that is never
 ///   delegable, with VENDOR-GATEWAY's shape, for a machine that speaks to a
-///   sensor outside the mesh (ADR 1297);
+///   sensor outside the mesh (ADR 1300);
 /// - PEERING-EDGE, for the federation-boundary type only (ADR 1219; ADR 1275
 ///   Decision 4), and placed, never minted: see `PLACED_GROUPS`.
 ///
@@ -4601,7 +4601,7 @@ mod tests {
         }
     }
 
-    /// A scapegoat node joins its account's SCAPEGOAT group alone (ADR 1297),
+    /// A scapegoat node joins its account's SCAPEGOAT group alone (ADR 1300),
     /// where before it was refused at phase 1 (GB-430). The class has
     /// VENDOR-GATEWAY's shape: never delegable, its own type's alone, and a
     /// reserved tier no overlay's type declares. The same checks as for any

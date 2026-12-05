@@ -3,7 +3,7 @@
 //! the families it accepts are held, its root is encrypted, and phase 13 names
 //! the release component scapegoat, a declared skip that says why where the
 //! checkout has no pin for it. A machine of it joins SCAPEGOAT alone (ADR
-//! 1297), and a site whose taxonomy or rule intents lack that class refuses
+//! 1300), and a site whose taxonomy or rule intents lack that class refuses
 //! the run at its first phase (GB-431). Nothing here reaches a host.
 
 use std::path::Path;

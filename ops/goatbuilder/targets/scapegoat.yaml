@@ -13,7 +13,7 @@ schema: goatbuilder-target/v1
 type: scapegoat
 families: [small-computer, host-class]
 encryption: root
-# Its NetBird group (ADR 1297): SCAPEGOAT, never delegable, with VENDOR-GATEWAY's
+# Its NetBird group (ADR 1300): SCAPEGOAT, never delegable, with VENDOR-GATEWAY's
 # shape: it initiates only to the core router's fabric port and the mesh
 # nameserver, and PLATFORM-ADMIN alone reaches it, on tcp 22. The site's rule
 # intents carry those rules.

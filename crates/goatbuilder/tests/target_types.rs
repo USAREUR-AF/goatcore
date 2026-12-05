@@ -568,7 +568,7 @@ fn the_public_zagros_taxonomy_lists_first_bite_with_no_rules() {
 }
 
 /// The public `zagros` taxonomy lists SCAPEGOAT, and its rule intents give it
-/// no rule (ADR 1297 decision 4): the class's reach is each deployment's own
+/// no rule (ADR 1300 decision 4): the class's reach is each deployment's own
 /// intents, so a site that has not written them refuses the join (GB-431).
 #[test]
 fn the_public_zagros_taxonomy_lists_scapegoat_with_no_rules() {
