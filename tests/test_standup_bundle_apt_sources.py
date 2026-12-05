@@ -129,5 +129,26 @@ class OtherAptSources(unittest.TestCase):
         self.assertEqual(play["vars"]["standup_bundle_sources_lister"], "{{ playbook_dir }}/../scripts/bundle-packages.py")
 
 
+class DockerEngineOfflineReadsTheBundle(unittest.TestCase):
+    """Offline (GOAT_DEPLOY_OFFLINE=1, as goatbuilder --offline sets it) the bundle's
+    mirror of Docker's source, listed by the play, is where Docker's packages come
+    from. docker-engine does not list Docker's internet source or refresh against
+    it: with no route out that refresh fails, and the install would stop there."""
+
+    def tasks(self):
+        return {t["name"]: t for t in yaml.safe_load((ANSIBLE / "roles/docker-engine/tasks/main.yml").read_text())}
+
+    def test_offline_the_role_lists_no_internet_source_and_refreshes_nothing(self):
+        t = self.tasks()
+        for name in ("Add Docker apt source list", "Refresh apt cache after adding Docker source"):
+            when = t[name]["when"]
+            when = when if isinstance(when, list) else [when]
+            self.assertIn("lookup('env', 'GOAT_DEPLOY_OFFLINE') != '1'", when, name)
+
+    def test_the_install_reads_the_indexes_apt_already_has(self):
+        apt = self.tasks()["Install Docker CE + Compose plugin"]["ansible.builtin.apt"]
+        self.assertFalse(apt.get("update_cache", False), "an offline install would refresh against the internet")
+
+
 if __name__ == "__main__":
     unittest.main()
