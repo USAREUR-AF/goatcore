@@ -718,13 +718,14 @@ fn secrets_row(repo: &Path, state: &Path, env: &config::Environment, name: &str,
     // A joining site's own secrets are written by its phase 3, so they are such
     // values too.
     let joiners = joiner_phase3_names(repo, env);
+    let sites = known_sites(repo, env);
     let made = |e: &str| made_by_standup(e).map(|(p, w)| (p, w, e.strip_suffix(NB_TOKEN_SUFFIX).unwrap_or_default().to_string())).or_else(|| made_by_joiner_phase3(e, &joiners));
-    let (later, missing): (Vec<&str>, Vec<&str>) = missing.into_iter().partition(|e| made(e).is_some_and(|(phase, _, site)| site_phase_done(state, &site, phase) != Some(true)));
+    let (later, missing): (Vec<&str>, Vec<&str>) = missing.into_iter().partition(|e| made(e).is_some_and(|(phase, _, site)| site_phase_done(state, &site, phase, &sites) != Some(true)));
     let later_text = later
         .iter()
         .map(|e| {
             let (phase, what, site) = made(e).unwrap_or_default();
-            match site_phase_done(state, &site, phase) {
+            match site_phase_done(state, &site, phase, &sites) {
                 // A second operator machine has no record of a standup run elsewhere.
                 None => format!("no standup record on this machine ({}): before the first standup, {e} is made by phase {phase} ({what}); if this goatnet's standup ran on another machine, export {e} here", state.display()),
                 Some(_) => format!("{e} is made by phase {phase} of the standup ({what}), and this machine's standup record in {} shows phase {phase} not yet done for its site; once it does, this row checks it", state.display()),
@@ -802,17 +803,42 @@ fn made_by_joiner_phase3(var: &str, joiners: &BTreeMap<String, std::collections:
 /// Some(true) when `phase` or a later one finished with exit 0, else Some(false).
 #[cfg(test)]
 fn standup_phase_done(state: &Path, var: &str, phase: u32) -> Option<bool> {
-    site_phase_done(state, var.strip_suffix(NB_TOKEN_SUFFIX)?, phase)
+    site_phase_done(state, var.strip_suffix(NB_TOKEN_SUFFIX)?, phase, &[])
 }
 
-/// [`standup_phase_done`] for the site whose upper-cased name is `site_upper`.
-fn site_phase_done(state: &Path, site_upper: &str, phase: u32) -> Option<bool> {
+/// The upper-cased site names (`-` as `_`) the environment's groups declare.
+fn known_sites(repo: &Path, env: &config::Environment) -> Vec<String> {
+    env.groups.iter().filter_map(|g| group_scalars(repo, std::slice::from_ref(g)).get("site_id").map(|s| s.to_uppercase().replace('-', "_"))).collect()
+}
+
+/// Whether `rest`, the `<site>-<node>` of a join-node record's name, is the
+/// site `site_upper`'s. Site and node names both may hold `-`, so the longest
+/// prefix that names `site_upper` or another of the known `sites` decides.
+fn join_record_site_is(rest: &str, site_upper: &str, sites: &[String]) -> bool {
+    rest.match_indices('-')
+        .map(|(i, _)| rest[..i].to_uppercase().replace('-', "_"))
+        .filter(|p| p == site_upper || sites.contains(p))
+        .last()
+        .is_some_and(|p| p == site_upper)
+}
+
+/// [`standup_phase_done`] for the site whose upper-cased name is `site_upper`,
+/// from standup's record of the site and join-node's records of its machines
+/// (`join-node-<site>-<node>-timings.tsv`, the same columns): join-node runs a
+/// joining site's phases. `sites` are the other known sites, which tell a
+/// join-node record's site from its node.
+fn site_phase_done(state: &Path, site_upper: &str, phase: u32, sites: &[String]) -> Option<bool> {
     let records: Vec<std::path::PathBuf> = std::fs::read_dir(state)
         .ok()?
         .flatten()
         .filter(|e| {
             let file = e.file_name().to_string_lossy().to_string();
-            file.strip_prefix("standup-").and_then(|f| f.strip_suffix("-timings.tsv")).is_some_and(|site| site.to_uppercase().replace('-', "_") == site_upper)
+            let Some(stem) = file.strip_suffix("-timings.tsv") else { return false };
+            if let Some(site) = stem.strip_prefix("standup-") {
+                site.to_uppercase().replace('-', "_") == site_upper
+            } else {
+                stem.strip_prefix("join-node-").is_some_and(|rest| join_record_site_is(rest, site_upper, sites))
+            }
         })
         .map(|e| e.path())
         .collect();
