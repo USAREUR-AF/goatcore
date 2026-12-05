@@ -293,6 +293,9 @@ export LOGSHIP_S3_SECRET_ACCESS_KEY=""  # SECRET
 # ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/dracut/04-bind-tang.sh
 export LUKS_KEY_FILE=""  # SECRET
 
+# docs/design/goatnet-deployment-doctrine.md, ops/scripts/standup-config-preflight.py
+export MEADOW_RELAY_SECRET=""  # SECRET
+
 # ops/ci/check-membership-reconcile.py
 export MEMBERSHIP_UNUSED_KEY_DAYS=""  # SECRET
 
@@ -524,6 +527,9 @@ export ADMIT_AUDIT_MEMORY=""
 
 # ops/compose/mgmt-host/docker-compose.admit-audit.yml
 export ADMIT_AUDIT_MEMORY_RESERVATION=""
+
+# ops/federation-e2e/lib/engine.sh
+export ADMIT_READMIT=""
 
 # ops/ci/check-adr-status-vs-code.sh
 export ADR_STATUS_BASELINE=""
@@ -1764,7 +1770,7 @@ export GOAT_OVERLAY_REMOTE=""
 # ops/scripts/lib/source_of_record.py
 export GOAT_OVERLAY_TRUNK_REMOTE=""
 
-# ops/federation/standup/directory.py, ops/federation/standup/preflight.py …
+# ops/e2e/vm/joiner-goat-contexts.sh, ops/federation/standup/directory.py …
 export GOAT_PROFILE_DIR=""
 
 # ops/scripts/repo-slug.sh
@@ -2600,6 +2606,9 @@ export OAUTH2_PROXY_RELAY_HEALTH_OIDC_HOST_ENTRY=""
 
 # ops/compose/goat-obs/docker-compose.yml
 export OBS_PREFIX=""
+
+# ops/federation-e2e/units/onecmd.sh
+export OC_ACCEPT_CMD=""
 
 # ops/federation-e2e/units/nohand.sh, ops/federation-e2e/units/onecmd.sh
 export OC_ACC_ADDED=""
