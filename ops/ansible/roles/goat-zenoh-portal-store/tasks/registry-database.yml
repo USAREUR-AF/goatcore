@@ -8,7 +8,8 @@
 #
 # portal_store_install_sql false: the database is created for, or handed to,
 # the portal's login (portal_db_user). The portal runs CREATE TABLE at schema
-# version 1, so it must own it. This site's hub record is installed here.
+# version 1, so it must own it. postgres-db.yml records this site's hub after
+# its spock and ledger steps, as it did before the installer path.
 #
 # portal_store_install_sql true: a missing database is created for the role
 # that owns the schema (portal_db_owner, which cannot log in);
@@ -88,8 +89,3 @@
     - portal_store_install_sql | bool
     - gzps_pg_owner.stdout | trim | length == 0
   changed_when: true
-
-# This site's own record of the goatnet's hub (tasks/hub-record.yml).
-- name: goat-zenoh-portal-store | postgres — record the hub in the registry database
-  ansible.builtin.include_tasks: hub-record.yml
-  when: not (portal_store_install_sql | bool)
