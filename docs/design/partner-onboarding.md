@@ -12,7 +12,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Built (guide partner view + partner-data topic + tool surfacing, 2026-08-11); live when the console pin carrying it is deployed to both goatnets |
+| Status | Built (guide partner view + partner-data topic + tool surfacing, 2026-08-11); live when the console pin carrying it is deployed to both sandbox goatnets (`zagros`, `nova-a`) |
 | Audience | Internal — author / reviewer / admins who onboard partner-org people. The partner-facing surface is the mesh-hosted guide itself: `guide.<site>.<zone>/public/onboarding-guide?role=partner` |
 | Anchors | [three-stage-candidate-onboarding.md](three-stage-candidate-onboarding.md) (ADR 1062); [partner-data-exchange.md](partner-data-exchange.md) (ADR 1027); partner-read-partition.md; machine-enrollment.md (ADR 1096); identity-grammar.md (ADR 1043); partner-standalone-goatnet.md (the three on-ramps) |
 | Companion | `ops/goat-id-console/internal/welcome/` — `guide_model.go` (partner role view), `guide_topics.go` (`partner-data` topic) |
