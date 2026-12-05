@@ -477,7 +477,7 @@ pub fn site_inputs(repo: &Path, s: &Site, o: &Options, env: Env) -> Vec<Input> {
     // A joining site's NetBird token is the founder's (ADR 1274), which
     // standup-phase-run hands to each phase under the site's own name.
     let own_token = format!("{u}_NB_API_TOKEN");
-    let founder_token = standup::founder_nb_token(s);
+    let founder_token = s.founder_var("NB_API_TOKEN");
     // Asked for these names only: the probe's answer is kept in the run record.
     let asked: Vec<String> = reads.iter().map(|(n, _, _)| n.clone()).chain(founder_token.clone()).collect();
     let store = crate::secrets::available(repo, &asked);
