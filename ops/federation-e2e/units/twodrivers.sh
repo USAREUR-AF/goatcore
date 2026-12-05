@@ -104,6 +104,11 @@ unit_main() {
   review_and_admit "$A" "$B" td
   review_and_admit "$B" "$A" td
   for s in "$A" "$B"; do td_follow "$s" "$(other "$s")" 11 ""; done
+  # A run stopped early reads no end state, and never passes.
+  if [ -n "${TD_STOP_AFTER:-}" ]; then
+    rec "td-stopped-after-phase-$TD_STOP_AFTER" -- bash -c "echo 'TD_STOP_AFTER=$TD_STOP_AFTER: each side stopped after that phase; the end state is not read'; exit 1"
+    return 0
+  fi
   td_end_state
 }
 
@@ -206,6 +211,15 @@ td_run_logs() {
   docker cp -q "$c:$r." "$RECORD/$name/" 2>/dev/null || true
 }
 
+# What each edge host's partner-facing listener is after a phase whose edge result reads it
+# (lib/edge-evidence.sh: addresses, listening sockets, the router's log, its listen endpoints, and
+# a handshake at the read's address), in the record. A record, not a check: its step passes.
+td_edge_evidence() { # $1 us, $2 them, $3 phase
+  local s="$1" them="$2" phase="$3" f="$RECORD/td-$1-edge-$3-evidence.txt"
+  docker exec -i "$HP-$s-edge" bash -s -- "$them" < "$HERE/lib/edge-evidence.sh" > "$f" 2>&1 || true
+  rec "td-$s-handoff-$phase-edge-evidence" -- cat "$f"
+}
+
 # One side, from a phase to the next stop for a person or the end, following every hand-off.
 td_follow() { # $1 us, $2 them, [$3 the phase to start from], [$4 the phase that stops for a person]
   # Each hand-off in turn, until a run hands none off: at a phase that stops for a person
@@ -262,6 +276,8 @@ td_follow() { # $1 us, $2 them, [$3 the phase to start from], [$4 the phase that
         "docker exec -e FED_WORK=/var/lib/goat-federation/$them -e HOME=/root -w /opt/goat $HP-$s-edrv $cl -o json > '$way'; rc=\$?; tail -c 2000 '$way'; exit \$rc"
     fi
     [ "$FAILS" = "$f0" ] || td_run_logs "$HP-$s-edrv" "td-$s-edge-$phase-run"
+    # What the edge host's partner-facing listener is, at the phase whose result reads it.
+    case ",${TD_EVIDENCE_PHASES:-12}," in *",$phase,"*) td_edge_evidence "$s" "$them" "$phase" ;; esac
     # The confirm code from the edge run's own output, and nothing else.
     f0="$FAILS"
     rec "td-$s-handoff-$phase-way-back" -- python3 "$TD_HANDOFF" wayback "$way"
@@ -277,6 +293,12 @@ td_follow() { # $1 us, $2 them, [$3 the phase to start from], [$4 the phase that
       || { rec "td-$s-handoff-$phase-import-then-read" -- false; return 0; }
     rec "td-$s-handoff-$phase-imported" -- bash -c \
       "td_ctl_exec '$s' '$them' $il"
+    # TD_STOP_AFTER=<phase>: this side ends after that phase's import, and runs nothing after it,
+    # so a kept lab (env up) holds the edge host as that phase left it.
+    if [ "$phase" = "${TD_STOP_AFTER:-}" ]; then
+      echo "$s: stopped after phase $phase's import (TD_STOP_AFTER)" >> "$RECORD/td-$s-follow.txt"
+      return 0
+    fi
     out="$RECORD/td-$s-ctl-$phase.json"
     f0="$FAILS"
     rec "td-$s-handoff-$phase-then" -- bash -c \

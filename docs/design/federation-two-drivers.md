@@ -959,4 +959,10 @@ stop is read from the same status, with that phase stopped, every phase before i
 5 still reads stopped at the phase-10 stop) and no hand-off waiting (`handoff.py stopped`). The
 edge driver runs the edge's plays over SSH from its own address, so the scenario adds that
 address to the edge's declared management sources (`goat_host_firewall_management_sources`)
-through the trunk before phase 1. The harness checks these readers without Docker (`ops/federation-e2e/tests/test_harness.py`).
+through the trunk before phase 1. After phase 12's edge half, the scenario records from each
+edge host what its partner-facing listener is, as a record and not a check (`lib/edge-evidence.sh`,
+built, not measured): its addresses, its listening sockets, the edge router's last 40 log lines, the
+listen endpoints in its configuration, and `openssl s_client`'s stderr and exit at the address the
+edge result's read uses. `TD_STOP_AFTER=<phase>` ends each side after that phase's import and
+reads no end state, so a lab kept with `env up` holds the edge host as that phase left it.
+The harness checks these readers without Docker (`ops/federation-e2e/tests/test_harness.py`).
