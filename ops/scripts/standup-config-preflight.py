@@ -645,19 +645,19 @@ def _pin_tables():
 
 
 def _portal_declared_absent(group):
-    """Whether ops/pins/fleet-pins.yaml (with its lite sidecar) declares the
-    portal absent for this group or its goatnet: such a site runs no portal play
-    (standup plans it as a SKIPPED line), so it owes none of the portal's keys."""
+    """Whether ops/pins/fleet-pins.yaml declares the portal absent for this
+    group or its goatnet: such a site runs no portal play (standup plans it as a
+    SKIPPED line), so it owes none of the portal's keys. A goatlite's goatnet is
+    in the sidecar, which marks components absent for other reasons; it is not
+    read here, as standup does not read it for this."""
     def load(p):
         try:
             return (yaml.safe_load(p.read_text()) or {}) if p.is_file() else {}
         except (OSError, yaml.YAMLError):
             return {}
-    fleet, lite = load(REPO / "ops/pins/fleet-pins.yaml"), load(REPO / "ops/pins/lite-pins.yaml")
+    fleet = load(REPO / "ops/pins/fleet-pins.yaml")
     goatnets = dict(fleet.get("goatnets") or {})
-    goatnets.update(lite.get("goatnets") or {})
     devs = dict(((fleet.get("components") or {}).get("portal") or {}).get("deviations") or {})
-    devs.update(((lite.get("components") or {}).get("portal") or {}).get("deviations") or {})
     goatnet = next((n for n, g in goatnets.items() if group in ((g or {}).get("members") or [])), None)
     dev = next((devs[s] for s in (group, goatnet) if s and s in devs), None)
     return isinstance(dev, dict) and dev.get("absent") is True

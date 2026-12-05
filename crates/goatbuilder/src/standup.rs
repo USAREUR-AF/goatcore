@@ -1070,9 +1070,11 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         }
     }
     // The admin surfaces through the pins, as phase 14 plans a type's services:
-    // a component the site's member declares absent runs no play here.
+    // a component the site's member of a fleet-pins.yaml goatnet declares absent
+    // runs no play here. A goatlite's sidecar marks a component with no fleet
+    // value absent while its group_vars pin the image, so it is not read here.
     let pins = crate::pins::load_table(&repo.join("ops/pins/fleet-pins.yaml")).ok();
-    let absent = |c: &str| pins.as_ref().and_then(|t| crate::pins::declared_absent(t, c, g)).map(|_| format!("SKIPPED — ops/pins/fleet-pins.yaml declares {c} absent on {g}"));
+    let absent = |c: &str| pins.as_ref().and_then(|t| crate::pins::declared_absent(t, c, g).filter(|gn| !t.lite.contains(gn))).map(|_| format!("SKIPPED — ops/pins/fleet-pins.yaml declares {c} absent on {g}"));
     let portal_absent = absent("portal");
     let row12 = |ev: &mut Vec<Event>, label: &str, skip: Option<String>, cmd: String| match skip {
         Some(why) => {
@@ -3937,6 +3939,15 @@ mod tests {
         for play in ["portal-deploy.yml", "onboard-intake-deploy.yml", "onboard-runner-deploy.yml", "grant-keyd-deploy.yml"] {
             assert!(fev.iter().any(|e| matches!(e, Event::Phase(p) if p.cmd.contains(play))), "{play} at the founder");
         }
+        // A goatlite's sidecar (ops/pins/lite-pins.yaml, rendered) marks a
+        // component with no fleet value absent although its group_vars pin the
+        // image and phase 12 deploys it: that is not a deviation the site
+        // declared, so the row stays.
+        std::fs::write(pins.join("lite-pins.yaml"), "goatnets:\n  meadow:\n    members: [meadow_hosts]\ncomponents:\n  grant-keyd:\n    deviations:\n      meadow:\n        absent: true\n").unwrap();
+        let mut lite = test_site(false);
+        lite.group = "meadow_hosts".into();
+        let lev = plan(tree.path(), &lite, &o, "RESUME");
+        assert!(lev.iter().any(|e| matches!(e, Event::Phase(p) if p.cmd.contains("grant-keyd-deploy.yml"))), "grant-keyd at a goatlite");
     }
 
     /// A joining site's phase 6 creates replication on every existing Spock

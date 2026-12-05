@@ -688,11 +688,12 @@ phase_in_subshell() {
   return 1
 }
 
-# pins_absent <component>: the SKIPPED reason when ops/pins/fleet-pins.yaml (with
-# the lite sidecar) declares the component absent for this site's group or its
-# goatnet, as goatbuilder reads it (crate::pins::declared_absent, for the
-# components phase 12 asks about, none of them opt-in); nothing when the group
-# runs it or the table cannot be read.
+# pins_absent <component>: the SKIPPED reason when ops/pins/fleet-pins.yaml
+# declares the component absent for this site's group or its goatnet, as
+# goatbuilder reads it (crate::pins::declared_absent, for the components phase 12
+# asks about, none of them opt-in); nothing when the group runs it, its goatnet
+# is a goatlite's (the sidecar marks a component with no fleet value absent while
+# its group_vars pin the image), or the table cannot be read.
 pins_absent() {
   python3 - "$REPO" "$1" "$GROUP" <<'PY' 2>/dev/null || true
 import sys, yaml
@@ -700,13 +701,12 @@ from pathlib import Path
 repo, comp, group = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 def load(p):
     return (yaml.safe_load(p.read_text()) or {}) if p.is_file() else {}
-fleet, lite = load(repo / "ops/pins/fleet-pins.yaml"), load(repo / "ops/pins/lite-pins.yaml")
-goatnets = dict(fleet.get("goatnets") or {}); goatnets.update(lite.get("goatnets") or {})
+fleet = load(repo / "ops/pins/fleet-pins.yaml")
+goatnets = dict(fleet.get("goatnets") or {})
 spec = dict((fleet.get("components") or {}).get(comp) or {})
 if not spec:
     sys.exit(0)
 devs = dict(spec.get("deviations") or {})
-devs.update(((lite.get("components") or {}).get(comp) or {}).get("deviations") or {})
 gn = next((n for n, g in goatnets.items() if group in ((g or {}).get("members") or [])), None)
 if gn is None:
     sys.exit(0)
