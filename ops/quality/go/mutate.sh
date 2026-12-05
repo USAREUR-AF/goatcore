@@ -85,18 +85,31 @@ fi
 
 [ -n "$out" ] || out=$(mktemp -d)
 mkdir -p "$out"
-printf '%s\n' "$plan" | while IFS="$(printf '\t')" read -r name m pkg; do
+failed=""
+while IFS="$(printf '\t')" read -r name m pkg; do
   echo "mutate.sh: $name ($m $pkg)"
-  set -- unleash --workers "$workers" --output "$out/$name.json"
+  # gremlins' five default mutators plus the two that flip a decision outright:
+  # && <-> || and break <-> continue
+  set -- unleash --workers "$workers" --invert-logical --invert-loopctrl --output "$out/$name.json"
   [ -n "$base" ] && set -- "$@" --diff "$base"
   start=$(date +%s)
   if ! (cd "$root/$m" && gremlins "$@" "$pkg" > "$out/$name.log" 2>&1); then
     echo "mutate.sh: gremlins failed on $name (log: $out/$name.log)"
     tail -20 "$out/$name.log"
-    exit 1
+    rm -f "$out/$name.json"
+    failed="$failed $name"
+    continue
   fi
   echo "mutate.sh: $name took $(( $(date +%s) - start ))s"
-done
+done <<PLAN
+$plan
+PLAN
 set -- --results "$out"
 [ -n "$write" ] && set -- "$@" --write
-python3 "$here/quality.py" score "$@"
+rc=0
+python3 "$here/quality.py" score "$@" || rc=$?
+if [ -n "$failed" ]; then
+  echo "mutate.sh: gremlins did not finish on:$failed"
+  rc=1
+fi
+exit "$rc"
