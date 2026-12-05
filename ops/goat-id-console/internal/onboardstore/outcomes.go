@@ -8,7 +8,10 @@ import (
 )
 
 // actionOutcomesSQL is migration version 6, applied only by a store opened
-// with a site (inventory C17). A release of a hold has one action row at
+// with a site (inventory C17). Whether outcomes are kept apart from the action
+// row is decided by the database, not the console's site: a console that
+// opens a database holding the table reads and writes through it
+// (openActionOutcomes). A release of a hold has one action row at
 // every site, its id derived from the hold (HoldActionID), and a site that
 // asks for a release while cut off from one that has finished it writes that
 // same row; last write wins at heal keeps one site's copy of the row. So the
