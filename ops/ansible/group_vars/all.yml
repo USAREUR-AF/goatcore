@@ -18,13 +18,13 @@ netbird_domain: "netbird.{{ domain }}"
 # checkout's git origin so a goat-maintainer checkout pulled from a ghcr.io/goat-maintainer
 # mirror; that mirror and its personal-account token were retired (ADR 1195).
 # GHCR_ORG still overrides it for a deliberate one-off pull from elsewhere.
-ghcr_org: "{{ lookup('env', 'GHCR_ORG') or 'usareur-af' }}"
+ghcr_org: "{{ lookup('env', 'GHCR_ORG') | default('usareur-af', true) }}"
 
 # Source repository for GitHub RELEASE assets (get.<site> and `goat docs`
 # tarballs): USAREUR-AF/goatcore, whichever checkout runs the deploy. The goat-maintainer
 # repository is no longer a release source (ADR 1195). GOAT_SOURCE_REPO
 # overrides it.
-source_repo: "{{ lookup('env', 'GOAT_SOURCE_REPO') or 'USAREUR-AF/goatcore' }}"
+source_repo: "{{ lookup('env', 'GOAT_SOURCE_REPO') | default('USAREUR-AF/goatcore', true) }}"
 
 # Intra-mesh PQC (Rosenpass, ADR 0602 / docs/design/rosenpass-intra-mesh-pqc.md).
 # The single per-goatnet knob that makes EVERY enrollment surface (bridge,
