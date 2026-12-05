@@ -216,6 +216,8 @@
         argv:
           - docker
           - exec
+          - -e
+          - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none
           - --env-file
           - "{{ portal_pg_env.path }}"
           - "{{ portal_db_container }}"
@@ -238,7 +240,7 @@
             EXECUTE format('GRANT EXECUTE ON FUNCTION public.goat_revoke_netbird_machine(text, text), public.goat_netbird_machine_revoked(text) TO %I', '{{ portal_db_user }}');
             END $$;
       changed_when: false
-      when: portal_netbird_ledger_enabled | bool
+      when: portal_netbird_ledger_enabled | default(false) | bool
 
     # This site's own record of the goatnet's hub (tasks/hub-record.yml).
     - name: goat-zenoh-portal-store | postgres — record the hub in the registry database
@@ -261,7 +263,7 @@
       set -eu
       HBA=$(docker exec {{ portal_db_container }} psql -U postgres -tAc 'SHOW hba_file')
       ROLE='{{ portal_db_user }}'
-      for DB in {{ ([portal_db_name] + ([portal_netbird_db_name] if portal_netbird_ledger_enabled | bool else [])) | map('quote') | join(' ') }}; do
+      for DB in {{ ([portal_db_name] + ([portal_netbird_db_name] if portal_netbird_ledger_enabled | default(false) | bool else [])) | map('quote') | join(' ') }}; do
         RULE="host $DB $ROLE 0.0.0.0/0 scram-sha-256"
         if ! docker exec {{ portal_db_container }} grep -qE "^host[[:space:]]+$DB[[:space:]]+$ROLE[[:space:]]" "$HBA"; then
           docker exec -u 0 {{ portal_db_container }} sh -c "echo '$RULE' >> '$HBA'"

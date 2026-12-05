@@ -464,16 +464,19 @@ $$;
 -- keys stored here are the list of handles. So a machine stem takes only the
 -- key of its own name, and a peer only when no longer machine's key, revoked
 -- or not, covers that peer's name.
+-- plpgsql, so the body is not checked against setup_keys when it is created:
+-- a store whose setup_keys has no name column installs it and never calls it.
 CREATE OR REPLACE FUNCTION goat_netbird_row_in_subject(p_name text, p_subject text, p_is_key boolean)
 RETURNS boolean
-LANGUAGE sql STABLE AS $$
-  SELECT goat_netbird_name_in_subject(p_name, p_subject)
-     AND (left(p_subject, 8) <> 'machine-' OR p_name = p_subject
-          OR (NOT p_is_key
-              AND NOT EXISTS (SELECT 1 FROM public.setup_keys k
-                               WHERE left(k.name, length(p_subject) + 1) = p_subject || '-'
-                                 AND goat_netbird_name_in_subject(p_name, k.name))))
-$$;
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+  IF NOT goat_netbird_name_in_subject(p_name, p_subject) THEN RETURN false; END IF;
+  IF left(p_subject, 8) <> 'machine-' OR p_name = p_subject THEN RETURN true; END IF;
+  IF p_is_key THEN RETURN false; END IF;
+  RETURN NOT EXISTS (SELECT 1 FROM public.setup_keys k
+                      WHERE left(k.name, length(p_subject) + 1) = p_subject || '-'
+                        AND goat_netbird_name_in_subject(p_name, k.name));
+END $$;
 -- The standing subject a key's or a peer's name belongs to here, or NULL.
 DROP FUNCTION IF EXISTS goat_netbird_subject_of(text);
 CREATE OR REPLACE FUNCTION goat_netbird_subject_of(p_name text, p_is_key boolean) RETURNS text
