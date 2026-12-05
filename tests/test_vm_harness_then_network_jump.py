@@ -129,7 +129,7 @@ class ThenNetworkJump(unittest.TestCase):
         body = self.leg().splitlines()
         lines = [l.strip() for l in body if l.strip().startswith(("GS_REF=", "GS_IMAGE=", "case \"$GS_REF", "NJG="))]
         lines += [l.strip() for l in body if "inventory/$NET-network-jump.ini" in l and "on_laptop" in l]
-        prelude = f'HERE={ROOT}/ops/e2e/vm; NET=zagros; NJ=zagros-network-jump-1; NJ_ADDR=10.88.0.6; NB_VERSION=0.75.1; NJ_USER=ubuntu; NJ_FAMILY=host-class'
+        prelude = f'HERE={ROOT}/ops/e2e/vm; NET=zagros; NJ=zagros-network-jump-1; NJ_ADDR=10.88.0.6; NB_VERSION=0.75.1; NJ_USER=ubuntu; NJ_FAMILY=host-class; zone=zagros.lan'
         p = self.run_lines(prelude, lines)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("STOPPED=\n", p.stdout, p.stdout)
@@ -149,6 +149,10 @@ class ThenNetworkJump(unittest.TestCase):
             self.assertNotIn("herd_connector_image", v, "the stand-in image is a pin-table deviation, not a vars.yml pin")
             self.assertEqual(v["netbird_version"], "0.75.1")
             self.assertEqual(v["site_id"], "zagros", "mesh-enroll-host.yml finds the goatnet's root by it")
+            # Phase 13's SPIRE agent derives its trust domain from site_id and site_dns_zone
+            # (roles/spire/defaults/main.yml: spire_trust_domain, both mandatory); the jump
+            # group is no child of the site's core group, so it carries the zone itself.
+            self.assertEqual(v["site_dns_zone"], "zagros.lan")
             self.assertTrue(v["herd_connector_enabled"])
             self.assertEqual((Path(d) / "ops/ansible/group_vars/zagros_hosts/zz-vm-founder.yml").read_text(), "has_network_jump_node: true\n")
         self.assertIn(ref, subprocess.run(["bash", "-c", f"sed -n 's/^GOATSTUFF_REF=//p' {TYPE}"], capture_output=True, text=True).stdout)
