@@ -31,9 +31,20 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "ops/scripts/bundle-apt.sh"
 IMAGE = yaml.safe_load((ROOT / "ops/goatbuilder/bundle-ubuntu.yaml").read_text())["releases"]["24.04"]["image"]
-# Ubuntu's server image (and the goatlite image) has command-not-found, whose apt
-# configuration reads each suite's cnf/Commands-<arch> index as well as Packages.
+# The host's apt asks for what Ubuntu's server image (and the goatlite image) asks for:
+# Packages, Translation-en (no docker-no-languages, which only Ubuntu's container
+# image ships), each suite's cnf/Commands-<arch> (command-not-found) and dep11
+# Components (appstream).
 CNF = """Acquire::IndexTargets {
+    deb::DEP-11  {
+        MetaKey "$(COMPONENT)/dep11/Components-$(NATIVE_ARCHITECTURE).yml";
+        ShortDescription "Components-$(NATIVE_ARCHITECTURE)";
+        Description "$(RELEASE)/$(COMPONENT) $(NATIVE_ARCHITECTURE) Components";
+        KeepCompressed "true";
+        KeepCompressedAs "gz";
+    };
+};
+Acquire::IndexTargets {
     deb::CNF  {
         MetaKey "$(COMPONENT)/cnf/Commands-$(NATIVE_ARCHITECTURE)";
         ShortDescription "Commands-$(NATIVE_ARCHITECTURE)";
@@ -43,6 +54,7 @@ CNF = """Acquire::IndexTargets {
 """
 INSTALL = """set -e
 cp /out/50command-not-found /etc/apt/apt.conf.d/
+rm -f /etc/apt/apt.conf.d/docker-no-languages
 rm -f /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list /etc/apt/apt.conf.d/docker-gzip-indexes
 for s in noble noble-updates noble-security; do
     echo "deb file:/out/apt $s main restricted universe multiverse"
@@ -55,6 +67,7 @@ jq --version
 
 DOCKER_INSTALL = """set -e
 cp /out/50command-not-found /etc/apt/apt.conf.d/
+rm -f /etc/apt/apt.conf.d/docker-no-languages
 rm -f /etc/apt/sources.list.d/ubuntu.sources /etc/apt/sources.list /etc/apt/apt.conf.d/docker-gzip-indexes
 for s in noble noble-updates noble-security; do
     echo "deb file:/out/apt $s main restricted universe multiverse"
@@ -94,6 +107,7 @@ class BundleApt(unittest.TestCase):
             for suite in ("noble", "noble-updates", "noble-security"):
                 self.assertTrue((out / f"apt/dists/{suite}/InRelease").is_file(), suite)
                 self.assertTrue((out / f"apt/dists/{suite}/main/binary-amd64/Packages.xz").is_file(), suite)
+                self.assertEqual(len(sorted((out / f"apt/dists/{suite}/main/i18n").glob("Translation-en*"))), 1, f"{suite}: the mirror holds main's Translation-en")
                 cnf = sorted((out / f"apt/dists/{suite}/main/cnf").glob("Commands-amd64*"))
                 self.assertEqual(len(cnf), 1, f"{suite}: the mirror holds the cnf/Commands-amd64 index its InRelease names")
                 release = (out / f"apt/dists/{suite}/InRelease").read_text().split("SHA256:")[1]
