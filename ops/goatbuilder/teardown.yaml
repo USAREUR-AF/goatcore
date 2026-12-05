@@ -112,6 +112,9 @@ steps:
     project: /opt/mgmt-host
     services: [oauth2-proxy-dashboard, oauth2-proxy-dashboard-admin]
     why: "the dashboard's oauth2-proxy fences; their Hydra clients stay in the identity store, and the next standup starts them again"
+  - label: "dashboard client netbird-dashboard-<site_id>"
+    action: keep
+    why: "a joining site's client in the hub's Hydra (a class 5 write, K15), replicated to every site; the next standup writes it again unchanged"
   - label: "dashboard"
     action: service-stop
     component: netbird-dashboard

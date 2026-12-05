@@ -9,6 +9,7 @@ causes:
   - "the hub play's checks refuse in phase 3: another site's host declares the site's auth_audience or site_id, or the hub's group has no single admin writer"
   - "the hub does not answer in phase 3"
   - "a group_vars file of the site or of all cannot be read, or is not YAML"
+  - "goatbuilder standup at a joining site (goatnet_founder false) writes its NetBird dashboard's client at the hub in phase 10, read-only or not, and the goatnet names no hub that a group of the inventory is: the phase-10 gate stops the run before the dashboard"
 fixes:
   - "declare goatnet_hub_site once in the goatnet's group_vars, and an auth_audience no other site's host declares in group_vars/<site>_hosts/"
   - "or turn netbird_dashboard_read_only off at the site; the dashboard is then a named gap there"

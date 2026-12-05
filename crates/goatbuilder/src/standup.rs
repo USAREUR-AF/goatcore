@@ -624,6 +624,38 @@ fn enrol_declared(repo: &Path, group: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// A joining site's NetBird dashboard client (GB-562). A Hydra client is a
+/// class 5 write only the goatnet's hub makes (write inventory K15), so the
+/// netbird-dashboard role refuses to write it at any other site
+/// (roles/netbird-dashboard/tasks/oidc-client.yml). As join-node does for its
+/// read-only dashboard, phase 10 first writes the site's own client,
+/// `netbird-dashboard-<site_id>`, at the hub's Hydra
+/// (`dashboard-oidc-client-at-hub.yml`), then runs `dashboard-deploy.yml` with
+/// that client: public, as the hub play writes it, and with the site's
+/// management audience. The phase-10 rows that come before the dashboard, and
+/// the arguments the dashboard step adds. A founder gets neither. A joiner
+/// whose goatnet names no hub that a group of the inventory is gets a GATE
+/// that stops the run before the dashboard, naming `goatnet_hub_site`
+/// (GB-476).
+fn joiner_dashboard_client(repo: &Path, s: &Site) -> (Vec<Phase>, String) {
+    if !s.joiner {
+        return (Vec::new(), String::new());
+    }
+    let (r, g, site, pre, inv) = (&s.repo, &s.group, &s.site, &s.ansible_pre, s.inv);
+    let Some((hub, hub_group)) = crate::joinnode::declared_hub(repo, g) else {
+        let why = format!("GB-476: {site}'s NetBird dashboard client is written at the goatnet's hub, and the goatnet names no hub that a group of the inventory is: declare goatnet_hub_site (the hub's Spock node name) in group_vars/{g}/ or group_vars/all, then resume with --from 10");
+        return (vec![Phase { n: 10, kind: "GATE", label: format!("[joiner] the goatnet's hub, where {site}'s dashboard client is written"), cmd: format!("echo {} >&2; exit 1", sh_quote(&why)), stop_after: false }], String::new());
+    };
+    let row = Phase {
+        n: 10,
+        kind: "A",
+        label: format!("[joiner] dashboard client netbird-dashboard-<site_id>, a public client with {site}'s management audience, written at the goatnet's hub ({hub}, {hub_group}'s Hydra; dashboard-oidc-client-at-hub.yml)"),
+        cmd: format!("cd '{r}/ops/ansible' && {pre} {inv} dashboard-oidc-client-at-hub.yml -e target={hub_group} -e joining_site_group={g} -e expected_goatnet_hub={} -e dashboard_oidc_client_check_only=false", sh_word(&hub)),
+        stop_after: false,
+    };
+    (vec![row], " -e netbird_dashboard_oidc_client_at_hub=true -e netbird_dashboard_oidc_public_client=true -e 'netbird_dashboard_oidc_client_id=netbird-dashboard-{{ site_id }}' -e 'netbird_dashboard_oidc_audience={{ auth_audience }}'".to_string())
+}
+
 fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     let r = &s.repo;
     let g = &s.group;
@@ -883,10 +915,12 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     if s.obs && o.to >= 9 {
         ev.push(Event::LegStart { leg: "stack", label: "observability host: stack (Prometheus/Alertmanager/Grafana) — needs obs_scrape_targets".into(), cmd: leg_o3, log: format!("{}/standup-{site}-obs-stack.log", s.state_dir) });
     }
+    let (dash_client, dash_at_hub) = joiner_dashboard_client(repo, s);
     if !internet {
         ev.push(p(10, "A", "[lan] LAN service surface (dashboard + DNS + TLS routes + STUN)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} -l '{lim}' site-services.yml --tags lan-dns,traefik,stun -e target={g} -e site_id={site} -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{u}_PG_PASS\") }}}}' -e 'netbird_encryption_key={{{{ lookup(\"env\", \"{u}_NB_ENCKEY\") }}}}'")));
         ev.push(p(10, "A", "[lan] TLS routes for the mgmt stack (file certs)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} -l '{lim}' lan-traefik-routes.yml -e target={g} -e site_id={site}")));
-        ev.push(p(10, "A", "[lan] dashboard".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} -l '{lim}' dashboard-deploy.yml -e site_id={site}")));
+        ev.extend(dash_client.into_iter().map(Event::Phase));
+        ev.push(p(10, "A", "[lan] dashboard".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} -l '{lim}' dashboard-deploy.yml -e site_id={site}{dash_at_hub}")));
         // The dashboard's fences (dashboard-fence-deploy.yml), only where the
         // site's group_vars turn one on: Traefik already sends the dashboard
         // through the everyday fence when dashboard_oauth2_proxy_enabled is
@@ -909,7 +943,8 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
             }
         }
     } else {
-        ev.push(p(10, "A", "[internet] dashboard".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} -l '{lim}' dashboard-deploy.yml -e site_id={site}")));
+        ev.extend(dash_client.into_iter().map(Event::Phase));
+        ev.push(p(10, "A", "[internet] dashboard".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} -l '{lim}' dashboard-deploy.yml -e site_id={site}{dash_at_hub}")));
         let oidc_play = site_play(repo, site, "oidc-clients.yml");
         ev.push(p(10, "A", format!("[internet] register OIDC clients ({oidc_play})"), format!("cd '{r}/ops/ansible' && {pre} {inv} {oidc_play} -e target={g}")));
         if s.fenced {
@@ -4100,6 +4135,46 @@ mod tests {
         let off: Vec<(u32, &'static str, String)> = plan(tree.path(), &s, &o, "RESUME").into_iter().filter_map(|e| match e { Event::Phase(p) if p.label.starts_with("[signal federation]") => Some((p.n, p.kind, p.cmd)), _ => None }).collect();
         assert_eq!(off.iter().map(|l| l.1).collect::<Vec<_>>(), vec!["GATE", "SKIP"], "{off:?}");
         assert!(!off.iter().any(|l| l.2.contains("signal-federation-transport.yml")));
+    }
+
+    /// GB-562: a joining site's dashboard client is a Hydra client, written
+    /// only at the goatnet's hub. Phase 10 writes it there first
+    /// (dashboard-oidc-client-at-hub.yml), as join-node does, and the dashboard
+    /// then runs with the client at the hub, on a LAN and an internet joiner. A
+    /// founder writes its own client and runs neither; a joiner whose goatnet
+    /// names no hub stops at a GATE before the dashboard.
+    #[test]
+    fn a_joiners_dashboard_client_is_written_at_the_hub_before_phase_10s_dashboard() {
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        let tree = tempfile::tempdir().unwrap();
+        let gv = |group: &str, vars: &str| {
+            let d = tree.path().join("ops/ansible/group_vars").join(group);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("vars.yml"), vars).unwrap();
+        };
+        gv("alpha_hosts", "site_id: alpha\n");
+        gv("zagros_hosts", "site_id: zagros\ngoatnet_founder: false\njoin_founder_site: alpha\ngoatnet_hub_site: alpha\n");
+        let phase10 = |s: &Site| -> Vec<Phase> { plan(tree.path(), s, &o, "RESUME").into_iter().filter_map(|e| match e { Event::Phase(p) if p.n == 10 => Some(p), _ => None }).collect() };
+        let client = "dashboard-oidc-client-at-hub.yml -e target=alpha_hosts -e joining_site_group=zagros_hosts -e expected_goatnet_hub=alpha -e dashboard_oidc_client_check_only=false";
+        let at_hub = "-e netbird_dashboard_oidc_client_at_hub=true -e netbird_dashboard_oidc_public_client=true -e 'netbird_dashboard_oidc_client_id=netbird-dashboard-{{ site_id }}' -e 'netbird_dashboard_oidc_audience={{ auth_audience }}'";
+        for profile in ["lan", "internet"] {
+            let s = Site { profile: profile.into(), ..test_site(true) };
+            let ten = phase10(&s);
+            let hub = ten.iter().position(|p| p.cmd.contains(client)).unwrap_or_else(|| panic!("{profile}: no hub client step in phase 10: {:#?}", ten.iter().map(|p| &p.label).collect::<Vec<_>>()));
+            assert_eq!(ten[hub].kind, "A");
+            let dash = ten.iter().position(|p| p.cmd.contains("dashboard-deploy.yml")).expect("the dashboard");
+            assert!(hub < dash, "{profile}: the client is written at the hub before the dashboard runs");
+            assert!(ten[dash].cmd.ends_with(at_hub), "{profile}: {}", ten[dash].cmd);
+        }
+        // A founder writes its own client: no hub step, no client-at-hub arguments.
+        let founder = phase10(&test_site(false));
+        assert!(!founder.iter().any(|p| p.cmd.contains("dashboard-oidc-client-at-hub.yml") || p.cmd.contains("oidc_client_at_hub")));
+        // No hub declared: a GATE that names goatnet_hub_site stops the run before the dashboard.
+        gv("zagros_hosts", "site_id: zagros\ngoatnet_founder: false\njoin_founder_site: alpha\n");
+        let ten = phase10(&test_site(true));
+        let gate = ten.iter().position(|p| p.kind == "GATE").expect("a gate");
+        assert!(ten[gate].cmd.contains("GB-476: ") && ten[gate].cmd.contains("goatnet_hub_site") && ten[gate].cmd.ends_with("exit 1"), "{}", ten[gate].cmd);
+        assert!(gate < ten.iter().position(|p| p.cmd.contains("dashboard-deploy.yml")).unwrap());
     }
 
     /// goatcore deploys no Forgejo: an obs host on a goatnet that declares no

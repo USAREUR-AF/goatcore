@@ -13,7 +13,7 @@ standup: 22 phases. goatbuilder explain standup <phase> answers for one, by numb
   7  public-tls                                      A + T              [internet] public TLS + relay tier
   8  mesh-enroll                                     A + T              [internet] mesh-enroll the hosts
   9  router                                          A + GATE           zenoh router + SPIRE server
- 10  surfaces                                        A                  dashboard and the site's service surface
+ 10  surfaces                                        A + GATE           dashboard and the site's service surface
  11  first-login                                     T + GATE + MANUAL  the bootstrap NetBird identity (made by the run on a founder, else the person's first login)
  12  control-plane                                   A + T + GATE       declared ACL, service identities, and the services
  13  acceptance                                      GATE               acceptance suite
