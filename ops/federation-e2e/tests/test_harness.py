@@ -46,7 +46,11 @@
    --next-ca and ca-gap's gap --compromised --next-ca, runs switch and then retire after the
    partner's step, resumes the gap after the partner takes our package, gives the partner
    one --partner-ca-fingerprint per CA our package names, and asks for package v2 on both
-   sides (units/nohand.sh, NH_PACKAGE_<side>).
+   sides (units/nohand.sh, NH_PACKAGE_<side>). units/rotation-keys.d/signing.sh gives
+   signing --new-seed, makes the rotating side's seed a writable copy that its edge group
+   declares and every drive names (lib/engine.sh fe2e_signing_key), mints the new seed and
+   its verifying key, and runs the partner's step from phase 5 with that key and our new
+   package's digest; partner-keyring passes only when the partner's keyring holds it.
 7. lib/hostfw.sh's edge values, rendered by roles/goat-host-firewall and read by
    lib/fwdeclared.py: the probe sessions' REST ports (PL_PORT to PL_PORT+2) are admitted
    from the docker host and from the ops host, the driver's address when FE2E_DRIVER is
@@ -454,6 +458,46 @@ def accept_far_ca_checks():
         check(fm is not None and bad.returncode != 0 and not os.path.exists(dest)
               and "/var/lib/goat-federation/xaa/pki/partner-ca.pem" in bad.stderr and "holds no CA set" in bad.stderr,
               f"engine.sh: far_ca_from leaves an old far-ca.pem or does not name the missing set: rc {bad.returncode} {bad.stderr.strip()[-200:]}")
+def accept_runs_a_given_command_checks():
+    """oc_accept runs phase 14 as the route does: `federate test <partner>` with the drill's
+    acceptance surfaces (FED_ACCEPTANCE_STRICT, FED_THEIRS_REST, the probe launcher). A
+    goatbuilder command that runs phase 14 itself, such as `rotate <partner> ca distrust`,
+    which runs phases 11 to 14 in one call, is given to oc_accept as OC_ACCEPT_CMD: it runs
+    with the same surfaces and the drive's environment (oc_env_more), so its own phase 14 is
+    strict acceptance and not a check that lacks its surfaces."""
+    oc = read_text(os.path.join(ROOT, "units", "onecmd.sh"))
+    m = re.search(r"^oc_accept\(\) \{.*?^\}$", oc, re.S | re.M)
+    stub = r"""set -u; T="$1"; WORK="$1/work"; HERE="$1/here"; HP=hp; NP=np; PL_PORT=1; ZENOH_IMAGE=z; GB=gb
+gb() { echo "usage: federate test <partner>"; }
+drv_host() { echo "drv-$1"; }; core_ip() { echo 192.0.2.1; }; edge_ip() { echo 192.0.2.2; }; drill_reach_ip() { echo 192.0.2.3; }
+host_exec() { :; }; far_ca_from() { echo CA > "$3"; }
+oc_env() { OC_ENV=(-e BASE=1); }; oc_env_more() { OC_ENV+=(-e MORE=1); }; oc_as() { echo "--as $1"; }
+docker() {
+  case "$1" in
+    cp) case "$4" in *agreement.json) echo '{"transport":{"link_subnet":"192.0.2.0/30"},"parties":[{"sovereign_id":"xaa"},{"sovereign_id":"xab"}]}' > "$4" ;;
+                    *:*) ;; *) echo x > "$4" ;; esac ;;
+    exec) case " $* " in *" goatbuilder "*) echo "EXEC $*" >> "$T/log" ;; esac ;;
+  esac
+  return 0
+}
+mkdir -p "$WORK/xab/keys" "$WORK/xaa/keys"; for f in forged forged-key impersonate-xaa impersonate-xaa-key; do echo k > "$WORK/xab/keys/$f.pem"; done
+echo pub > "$WORK/xaa/keys/id_ed25519.pub"
+"""
+    def run(env):
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run(["bash", "-c", stub + (m.group(0) if m else "") + "\noc_accept xaa xab", "x", d],
+                               capture_output=True, text=True, env={**os.environ, **env})
+            log = read_text(os.path.join(d, "log")) if os.path.exists(os.path.join(d, "log")) else ""
+            return p, log
+    p, log = run({})
+    check(m is not None and p.returncode == 0 and "federate test xab --as xaa" in log and "FED_ACCEPTANCE_STRICT=1" in log and "MORE=1" not in log,
+          f"onecmd.sh: oc_accept without OC_ACCEPT_CMD does not run `federate test` with the acceptance surfaces alone: rc {p.returncode} {log.strip()[-300:]} {p.stderr.strip()[-300:]}")
+    p, log = run({"OC_ACCEPT_CMD": "rotate xab ca distrust --fingerprint sha256:ab"})
+    check(m is not None and p.returncode == 0 and "federate rotate xab ca distrust --fingerprint sha256:ab --as xaa" in log
+          and "FED_ACCEPTANCE_STRICT=1" in log and "FED_PROBE_LAUNCHER=" in log and "MORE=1" in log,
+          f"onecmd.sh: oc_accept does not run OC_ACCEPT_CMD with the acceptance surfaces and the drive's environment: rc {p.returncode} {log.strip()[-400:]} {p.stderr.strip()[-300:]}")
+
+
 def launcher_far_ca_checks():
     """The drill's probes run on the partner's edge host and dial our edge. They trust our edge
     by the CA set the partner holds for us, read from the partner's driver at each phase 14
@@ -1107,9 +1151,12 @@ def rotation_key_steps_checks():
     hook = 'if declare -F "rot_partner_step_$k" >/dev/null; then\n    "rot_partner_step_$k" "$s" "$them" "$ord"\n  else'
     at = body.find(hook)
     rest = body[at:] if at >= 0 else ""
-    check(at >= 0 and rest.find("partner-keyring-$ord\" BLOCKED") > 0 and rest.find('case "$k" in') > 0
-          and rest.find("signing) rot_die") > 0,
-          "key steps: rot_one does not run rot_partner_step_<key> in place of its own partner step and BLOCKED mark")
+    check(at >= 0 and rest.find('case "$k" in') > 0,
+          "key steps: rot_one does not run rot_partner_step_<key> in place of its own partner step")
+    # Signing's partner step is units/rotation-keys.d/signing.sh's: rot_one neither marks
+    # partner-keyring BLOCKED nor stops the unit at it.
+    check("partner-keyring-$ord\" BLOCKED" not in body and "signing) rot_die" not in body,
+          "key steps: rot_one still marks signing's partner-keyring BLOCKED or stops the unit at signing's partner step")
 
 def refused_changed_nothing_checks():
     """A refused rotation's proof that it changed nothing counts in the verdict: the catalog
@@ -2174,7 +2221,11 @@ gb() { # $1 side, $2 partner, $3 from, $4 to, $5 stage word or empty, $6... conf
     case "$n" in
       3) if [ -n "$stage" ]; then echo $(( $(cat "$T/pkg-$s") + 1 )) > "$T/pkg-$s"; echo "package $s $(cat "$T/pkg-$s")" > "$d/ours.canonical.json"; fi ;;
       5) case "$extra" in
-           *--accept-partner-package*) cp "$T/pkg-$them" "$T/took-$s" ;;
+           *--accept-partner-package*)
+             if [ -e "$T/distrusts-$s" ] && [ "$(cat "$T/pkg-$them")" = "$(cat "$T/distrusts-$s")" ]; then
+               echo "GB-319: the package of $them names a CA this peering distrusts"; echo "GB319 $s" >> "$T/log"; return 1
+             fi
+             cp "$T/pkg-$them" "$T/took-$s" ;;
            *) echo "stopped: an operator step: do it as the run's table shows, then re-run with --from 6"
               [ -z "$stage" ] || echo "the command that carries on: goatbuilder federate rotate $them ca $stage --next-ca <pem> --from 6"
               echo "STOP5 $s ${stage:-plain}" >> "$T/log"; return 0 ;;
@@ -2191,6 +2242,7 @@ gb() { # $1 side, $2 partner, $3 from, $4 to, $5 stage word or empty, $6... conf
            esac
          fi ;;
       8) echo "PHASE8 $s ${stage:-plain}" >> "$T/log" ;;
+      11) [ "$stage" = distrust ] && cat "$T/took-$s" > "$T/distrusts-$s" ;;
       10) [ "$from" -lt 10 ] && { echo "stopped: an operator step: re-run with --from 11"; return 0; } ;;
     esac
   done
@@ -2201,6 +2253,8 @@ drive_rotate() { # ROT_KEY ca, ROT_ARGS the stage and its flags
   local st from=3 a; st="${ROT_ARGS%% *}"; a=" $ROT_ARGS "
   case "$a" in *" --from "*) from="${a##* --from }"; from="${from%% *}" ;; esac
   [ "$st" = switch ] && [ "$from" -lt 8 ] && from=8
+  [ "$st" = distrust ] && [ "$from" -lt 11 ] && from=11
+  echo "ROTATE $1 $ROT_KEY $ROT_ARGS" >> "$T/log"
   gb "$1" "$2" "$from" 14 "$st"
 }
 """
@@ -2223,13 +2277,15 @@ def rotation_ca_leg_follows_the_phase_5_stop_checks():
              '  if "$@" > "$RECORD/$n.rec" 2>&1; then echo "STEP $n ok" >> "$T/log"; else echo "STEP $n FAIL" >> "$T/log"; FAILS=$((FAILS + 1)); fi; }\n'
              'review_and_admit() { echo "ADMIT $1 $2" >> "$T/log"; }\n'
              'rot_die() { echo "DIE $*" >> "$T/log"; exit 3; }\n'
+             # Phase 14 as the unit runs it; a command given as OC_ACCEPT_CMD (distrust) runs through it.
+             'accept_as() { [ -n "${OC_ACCEPT_CMD:-}" ] || return 0; local w; read -r -a w <<< "$OC_ACCEPT_CMD"; ROT_KEY="${w[2]}" ROT_ARGS="${w[*]:3}" drive_rotate "$1" "$2" goatbuilder 0 0; }\n'
              'export T; export -f gb drive drive_x drive_rotate other drv_host docker review_and_admit\n'
              'rot_here() { local o="$1"; shift; ( "$@" ) > "$o" 2>&1; }\n'
              'rot_ca_fp() { echo "fp-$(basename "$1" .pem)"; }; rot_ca_now() { echo ca; }\n'
              'rot_ca_partner_fps() { local s="$1" n out=""; shift; for n in "$@"; do out="$out --partner-ca-fingerprint fp-$n"; done; echo "${out# }"; }\n'
              '. units/rotation-keys.d/ca.sh\n'
              'N=t; die() { echo "DIE $*" >> "$T/log"; exit 3; }; eval "$(sed -n \'/^rot_admit()/,/^}/p\' units/rotation.sh)"\n'
-             'for f in rot_ca_record_is rot_ca_file_is rot_ca_accept rot_ca_core_roots rot_all_material rot_ca_leaves_under rot_ca_kept rot_ca_as_goatbuilder_reads; do eval "$f() { :; }"; done\n'
+             'for f in rot_ca_record_is rot_ca_file_is rot_ca_accept rot_ca_core_roots rot_all_material rot_ca_leaves_under rot_ca_kept rot_ca_as_goatbuilder_reads rot_ca_distrusted_is rot_ca_mint rot_ca_key_to; do eval "$f() { :; }"; done\n'
              'for x in xaa xab; do echo 0 > "$T/pkg-$x"; echo 0 > "$T/took-$x"; mkdir -p "$WORK/$x/keys"; echo "PUB-$x" > "$WORK/$x/keys/signing.pub"; done\n'
              'echo ca > "$WORK/xaa/keys/ca-gap-replaces"\n'
              # The peering as the setup left it: both sides hold the same agreement.
@@ -2237,6 +2293,7 @@ def rotation_ca_leg_follows_the_phase_5_stop_checks():
     legs = {
         "ca": 'ROT_KEY=ca ROT_ARGS="$(rot_rotate_args_ca xaa | cut -d" " -f2-)" drive_rotate xaa xab goatbuilder 0 0 > "$T/rotate.out"; rot_partner_step_ca xaa xab first',
         "ca-gap": 'ROT_KEY=ca ROT_ARGS="$(rot_rotate_args_ca-gap xaa | cut -d" " -f2-)" drive_rotate xaa xab goatbuilder 0 0 > "$T/rotate.out"; "rot_partner_step_ca-gap" xaa xab first',
+        "ca-distrust": 'ROT_KEY=ca ROT_ARGS="$(rot_rotate_args_ca-distrust xaa | cut -d" " -f2-)" drive_rotate xaa xab goatbuilder 0 0 > "$T/rotate.out"; "rot_partner_step_ca-distrust" xaa xab first',
     }
     for leg, run in legs.items():
         with tempfile.TemporaryDirectory() as d:
@@ -2265,6 +2322,28 @@ def rotation_ca_leg_follows_the_phase_5_stop_checks():
             if leg == "ca-gap":
                 check(any(l == "PHASE8 xaa gap" for l in lines),
                       f"{what} the gap's resume does not re-issue our leaves at phase 8: {lines}")
+            if leg == "ca-distrust":
+                # The partner distrusts our announced next CA by its fingerprint, from phase 11,
+                # after its admission of our package naming it and before our leaves move: no
+                # switch and no retire. Its phase 5 then refuses that package (GB-319), and a
+                # second announce, of another CA, is taken and confirmed on both sides.
+                dis = next((i for i, l in enumerate(lines) if l.startswith("GB xab 11-14 distrust ")), None)
+                check(dis is not None and lines[dis - 1] == "ROTATE xab ca distrust --fingerprint fp-ca-distrusted",
+                      f"{what} the partner does not run `ca distrust --fingerprint` on our announced CA from phase 11: {[l for l in lines if l.startswith('GB xab')]}")
+                adm = [i for i, l in enumerate(lines) if l == "ADMIT xab xaa"]
+                check(dis is not None and adm and adm[0] < dis,
+                      f"{what} the partner's distrust does not follow its admission of our package: {lines}")
+                check(not any(" switch " in l or " retire " in l for l in lines if l.startswith("GB ")),
+                      f"{what} our leaves move (a switch or retire ran): {[l for l in lines if ' switch ' in l or ' retire ' in l]}")
+                check(any(l == "GB319 xab" for l in lines[dis or 0:]) and "STEP rot-ca-distrust-refuses-package-xaa ok" in log,
+                      f"{what} the partner's phase 5 does not refuse our package naming the distrusted CA (GB-319), or the step does not pass on it: {[l for l in lines if 'GB319' in l or 'refuses' in l]}")
+                # Our side recovers by the gap to another CA (`gap --compromised --next-ca`): announce
+                # refuses while our rotation is announced, and the gap may replace the next CA.
+                gap = [i for i, l in enumerate(lines) if l == "ROTATE xaa ca gap --compromised --next-ca /etc/fed-e2e/ca-after-distrust.pem"]
+                check(len(stops) == 2 and stops[1] > (dis or 0) and lines[stops[1]] == "STOP5 xaa gap" and gap and gap[0] > (dis or 0),
+                      f"{what} our side does not recover after the distrust by `gap --compromised` to another CA: {[lines[i] for i in stops]}")
+                check(any(l == "PHASE8 xaa gap" for l in lines[stops[1]:]),
+                      f"{what} the recovery gap's resume does not re-issue our leaves at phase 8: {lines[stops[1]:][:12]}")
             # Each digest is read from the other side's agreement, never from the agreement it confirms.
             other = {"xaa": "xab", "xab": "xaa"}
             last = None
@@ -2285,6 +2364,54 @@ def rotation_ca_leg_follows_the_phase_5_stop_checks():
         check(p.returncode == 0 and "AFTER" not in p.stdout and "STEP rot-ca-switch-xaa-ran ok" in log
               and "retire" not in log and "FE2E_ROT_CA_STOP_AFTER" in why,
               f"ca leg probe: FE2E_ROT_CA_STOP_AFTER=switch does not end the unit after switch, before retire, saying why: rc {p.returncode} {why!r} {[l for l in log.splitlines() if 'retire' in l or 'switch' in l][:6]} {p.stderr.strip()[-200:]}")
+    # A probe of the retire stage (FE2E_ROT_CA_STOP_AFTER=retire): the leg runs on to retire,
+    # the partner's admission of our package naming the next CA alone and our side's steps
+    # after it, then ends the unit cleanly, saying why, before the second side's round.
+    with tempfile.TemporaryDirectory() as d:
+        p = subprocess.run(["bash", "-c", "FE2E_ROT_CA_STOP_AFTER=retire\n" + stubs + legs["ca"] + '\necho "AFTER"', "x", d],
+                           cwd=ROOT, capture_output=True, text=True)
+        log = read_text(os.path.join(d, "log")) if os.path.exists(os.path.join(d, "log")) else ""
+        why = read_text(os.path.join(d, "rec", "stopped.reason")) if os.path.exists(os.path.join(d, "rec", "stopped.reason")) else ""
+        check(p.returncode == 0 and "AFTER" not in p.stdout and "STEP rot-ca-retire-xaa-ran ok" in log
+              and "STEP rot-ca-partner-admit-retire-xaa ok" in log and "rot-ca-partner-from-11-retire-xaa ok" in log
+              and "FE2E_ROT_CA_STOP_AFTER=retire" in why,
+              f"ca leg probe: FE2E_ROT_CA_STOP_AFTER=retire does not end the unit after retire and the partner's admission, saying why: rc {p.returncode} {why!r} {[l for l in log.splitlines() if 'retire' in l][:8]} {p.stderr.strip()[-300:]}")
+
+
+def readmit_core_may_be_unchanged_checks():
+    """A peering's first admission changes the core's live config, so the core deploy must
+    restart the router. A rotation's admission of the same peering again (rot_admit, which
+    sets ADMIT_READMIT=1) may change nothing the router reads: after our CA's retire, the
+    partner's core holds the same peering, fragment and leaf. Then no restart is owed. When
+    such a re-admission does change the live config (the F-258 publish task reports changed),
+    the restart is still required. core_readmit_judge reads the deploy's output."""
+    eng = read_text(os.path.join(ROOT, "lib", "engine.sh"))
+    m = re.search(r"^core_readmit_judge\(\) \{.*?^\}$", eng, re.S | re.M)
+    unchanged = ("TASK [goat-zenoh : F-258 | publish assembled live config (idempotent; notifies restart on change)] ***\nok: [xab-core]\n"
+                 "TASK [goat-zenoh : Orphaned stores | record the list on the host for later disposal] ***\nchanged: [xab-core]\n"
+                 "xab-core : ok=54 changed=1 unreachable=0 failed=0 skipped=56\n")
+    changed = ("TASK [goat-zenoh : F-258 | publish assembled live config (idempotent; notifies restart on change)] ***\n\x1b[0;33mchanged: [xab-core]\x1b[0m\n"
+               "RUNNING HANDLER [goat-zenoh : Restart zenoh router] ***\nchanged: [xab-core]\nxab-core : ok=55 changed=2 unreachable=0 failed=0\n")
+    changed_no_restart = changed.replace("RUNNING HANDLER [goat-zenoh : Restart zenoh router] ***\nchanged: [xab-core]\n", "")
+    def judge(out, rc="0"):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "out"); write_text(f, out)
+            return subprocess.run(["bash", "-c", (m.group(0) if m else "") + '\ncore_readmit_judge "$1" "$2"', "x", f, rc], capture_output=True, text=True)
+    ok = judge(unchanged)
+    check(m is not None and ok.returncode == 0, f"engine.sh: core_readmit_judge refuses a re-admission that changes nothing the router reads: {ok.stdout.strip()} {ok.stderr.strip()[-200:]}")
+    ok = judge(changed)
+    check(m is not None and ok.returncode == 0, f"engine.sh: core_readmit_judge refuses a re-admission that changed the live config and restarted: {ok.stdout.strip()} {ok.stderr.strip()[-200:]}")
+    bad = judge(changed_no_restart)
+    check(m is not None and bad.returncode != 0, "engine.sh: core_readmit_judge passes a changed live config with no restart")
+    bad = judge(unchanged, "2")
+    check(m is not None and bad.returncode != 0, "engine.sh: core_readmit_judge passes a core deploy that failed")
+    body = re.search(r"^admit_by_role\(\) \{.*?^\}$", eng, re.S | re.M)
+    body = body.group(0) if body else ""
+    check('--expect-in "Restart zenoh router"' in body and "ADMIT_READMIT" in body and "core_readmit_judge" in body,
+          "engine.sh: admit_by_role does not keep the restart required on a first admission and judge a re-admission with core_readmit_judge")
+    rot = read_text(os.path.join(ROOT, "units", "rotation.sh"))
+    ra = rot.split("rot_admit() {", 1)[1].split("\n}\n", 1)[0] if "rot_admit() {" in rot else ""
+    check("ADMIT_READMIT=1 review_and_admit" in ra, "rotation.sh: rot_admit does not mark its admissions as re-admissions (ADMIT_READMIT=1)")
 
 
 def driver_pull_meets_staged_copy_checks():
@@ -2386,6 +2513,7 @@ def rotation_ca_checks():
     real = subprocess.run(["sed", "-n", "/^drive()/,/^}/p", engine], capture_output=True, text=True).stdout
     stubs = ('die() { echo "DIE $*"; exit 3; }; ctx_of() { echo default; }; core_ip() { echo 192.0.2.1; }; '
              'core_config() { echo /c; }; nodir() { return 1; }; percp() { return 1; }; drv_host() { echo h-$1; }; '
+             'fe2e_signing_key() { echo /etc/fed-e2e/signing.key; }; '
              'docker() { shift; while [ "$1" = -e ] || [ "$1" = -w ]; do shift 2; done; shift; echo "ARGV $*"; }; DIRECTORY_IP=192.0.2.9; ')
     def argv(env):
         script = ('set -u; ' + stubs + 'eval "$(sed -n \'/^make_drive_rotate()/,/^}/p\' units/rotation.sh)"; '
@@ -2471,10 +2599,31 @@ def rotation_ca_checks():
     setup = unit.split("rot_setup_keys() {", 1)[-1].split("\n}\n", 1)[0] if "rot_setup_keys() {" in unit else ""
     check('"rot_setup_$k"' in setup and "rot_setup_keys" in unit.split("unit_main() {", 1)[-1].split("rot_peering_up", 1)[0],
           "ca: unit_main does not run each key's setup before the peering is stood up")
-    check(re.search(r"leaves\|transport\|carrier\|ca\|ca-gap\) echo --gap", unit) is not None,
+    check(re.search(r"leaves\|transport\|carrier\|ca\|ca-gap(\|ca-distrust)?\) echo --gap", unit) is not None,
           "ca: samples-ca and samples-ca-gap do not take --gap")
-    check('mark "key-rotation.ca-distrust" BLOCKED' in unit and "GB-189" in unit.split('mark "key-rotation.ca-distrust"', 1)[-1][:300],
-          "ca: ca-distrust is not marked BLOCKED with GB-189")
+    # ca-distrust: the partner distrusts a CA we announced while our leaves stay on our current
+    # one; our recovery is a gap, so samples-ca-distrust takes --gap. It is a key of the
+    # scenario (ROT_ALL_KEYS) and every check rot_checks names for it is in the catalog.
+    p = subprocess.run(["bash", "-c", "set -u; " + load + 'rot_rotate_args_ca-distrust xaa; '
+                        'for f in rot_partner_step_ca-distrust rot_before_ca-distrust rot_setup_ca-distrust rot_ca_distrusted_is; do declare -F "$f" >/dev/null || echo "MISSING $f"; done'],
+                       cwd=ROOT, capture_output=True, text=True)
+    check(p.returncode == 0 and p.stdout.splitlines()[:1] == ["ca announce --next-ca /etc/fed-e2e/ca-distrusted.pem"] and "MISSING" not in p.stdout,
+          f"ca-distrust: ca.sh does not announce ca-distrusted.pem or misses a function: {p.stdout!r} {p.stderr.strip()[-300:]}")
+    cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
+    ids = {c["id"] for sc in cat["scenarios"] if sc["id"] == "key-rotation" for c in sc.get("checks", [])}
+    p = subprocess.run(["bash", "-c", 'eval "$(sed -n \'/^rot_checks()/,/^}/p\' units/rotation.sh)"; for o in first second; do rot_checks ca-distrust $o; done'],
+                       cwd=ROOT, capture_output=True, text=True)
+    named = set(p.stdout.split())
+    check(p.returncode == 0 and {"ca-distrusted-first", "ca-distrust-refuses-package-second", "samples-ca-distrust"} <= named and named <= ids,
+          f"ca-distrust: rot_checks does not name its checks, or names some the catalog does not hold: {sorted(named - ids)} {sorted(named)[:6]}")
+    check("ca-distrust" not in ids, "ca-distrust: the catalog still holds the single BLOCKED check the per-side checks replace")
+    # The edge's trust of our CAs is the file it mounts from the partner's driver (install_certs
+    # off, the lab and the default): <work>/pki/partner-ca.pem, not an installed copy under /etc.
+    dis = src.split("rot_ca_distrusted_is() {", 1)[1].split("\n}\n", 1)[0] if "rot_ca_distrusted_is() {" in src else ""
+    check('/var/lib/goat-federation/$s/pki/partner-ca.pem" "$f-edge.pem"' in dis and "/etc/goat-zenoh-edge-" not in dis,
+          "ca-distrust: the edge check does not read the partner-ca.pem the edge mounts from the partner's driver")
+    check(re.search(r'^ROT_ALL_KEYS="[^"]*\bca-distrust\b', unit, re.M) is not None and re.search(r"\|ca-distrust\) echo --gap", unit) is not None,
+          "ca-distrust: not a key of the scenario (ROT_ALL_KEYS), or its samples take no --gap (the recovery gap retires our current CA at once)")
     cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
     ids = {c["id"] for sc in cat["scenarios"] if sc["id"] == "key-rotation" for c in sc.get("checks", [])}
     script = ('eval "$(sed -n \'/^rot_checks()/,/^}/p\' units/rotation.sh)"; '
@@ -2489,10 +2638,182 @@ def rotation_ca_checks():
             "ca-gap-file-next-first", "ca-gap-profile-next-second", "ca-kept-switch-first", "ca-kept-retire-second"}
     check(want <= marked, f"ca: rot_checks does not name {sorted(want - marked)}")
     check(marked <= ids, f"ca: rot_checks names checks the catalog does not hold: {sorted(marked - ids)}")
-    for k in ("ca", "ca-gap"):
+    for k in ("ca", "ca-gap", "ca-distrust"):
         for o in ("first", "second"):
             check(f"refused-changed-nothing-{k}-{o}" in ids, f"ca: the catalog has no refused-changed-nothing-{k}-{o}")
-    check("ca-distrust" in ids, "ca: the catalog has no ca-distrust")
+
+
+def ed25519_pub_of_seed(seed_hex):
+    """The base64 Ed25519 public key of a 64-hex seed, as lib/engine.sh gen_sovereign writes
+    signing.pub: the seed wrapped in PKCS#8 for openssl, its public half's last 32 bytes."""
+    der = bytes.fromhex("302e020100300506032b657004220420" + seed_hex)
+    p = subprocess.run(["openssl", "pkey", "-inform", "DER", "-pubout", "-outform", "DER"],
+                       input=der, capture_output=True, check=True)
+    import base64
+    return base64.b64encode(p.stdout[-32:]).decode()
+
+
+def rotation_signing_checks():
+    """`rotate <partner> signing --new-seed <file>` writes the new seed over the seed the
+    peering resolves, which the driver host mounts read-only at /etc/fed-e2e. So
+    units/rotation-keys.d/signing.sh, before a side rotates, puts a writable copy of its seed on
+    the driver host, declares it as the peering's edge group's goat_federation_signing_key
+    (which goatbuilder resolves first), and marks the side ($WORK/<side>/signing.rw) so every
+    drive names that copy as FED_SIGNING_KEY (lib/engine.sh fe2e_signing_key), and mints the
+    new seed and its verifying key as the setup mints the first. The partner's step is the
+    ordinary command from phase 5 with our new verifying key and our new package's digest,
+    then phases 11 to 13; partner-keyring passes when the partner's keyring line for us holds
+    the new key, and only then does keys/signing.pub become the new key."""
+    sig = os.path.join(ROOT, "units", "rotation-keys.d", "signing.sh")
+    check(os.path.isfile(sig), "signing: no units/rotation-keys.d/signing.sh")
+    engine = os.path.join(ROOT, "lib", "engine.sh")
+    eng = read_text(engine)
+    # fe2e_signing_key: the read-only seed, or the writable copy once the side is marked.
+    with tempfile.TemporaryDirectory() as d:
+        os.makedirs(os.path.join(d, "xaa"))
+        os.makedirs(os.path.join(d, "xab"))
+        write_text(os.path.join(d, "xaa", "signing.rw"), "")
+        stubs = ('die() { echo "DIE $*"; exit 3; }; ctx_of() { echo default; }; core_ip() { echo 192.0.2.1; }; '
+                 'core_config() { echo /c; }; nodir() { return 1; }; percp() { return 1; }; drv_host() { echo h-$1; }; '
+                 'docker() { echo "DOCKER $*"; }; DIRECTORY_IP=192.0.2.9; ')
+        script = ('set -u; ' + stubs + 'eval "$(sed -n \'/^fe2e_signing_key()/,/^}/p; /^drive()/,/^}/p\' lib/engine.sh)"; '
+                  'drive xaa xab goatbuilder 1 14; drive xab xaa goatbuilder 1 14')
+        p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True, env={**os.environ, "WORK": d})
+        lines = [l for l in p.stdout.splitlines() if l.startswith("DOCKER ")]
+        check(p.returncode == 0 and len(lines) == 2
+              and "FED_SIGNING_KEY=/var/lib/fed-e2e/signing.key" in lines[0]
+              and "FED_SIGNING_KEY=/etc/fed-e2e/signing.key" in lines[1],
+              f"signing: drive() does not name the writable seed for a marked side and the mounted one otherwise: {p.returncode} {p.stdout[-400:]} {p.stderr[-300:]}")
+    exp = re.search(r"^export_helpers\(\) \{.*?^\}$", eng, re.S | re.M)
+    check(exp is not None and "fe2e_signing_key" in exp.group(0),
+          "signing: fe2e_signing_key is not exported with the helpers rec's child shells run")
+    onecmd = read_text(os.path.join(ROOT, "units", "onecmd.sh"))
+    oc = re.search(r"^oc_env\(\) \{.*?^\}$", onecmd, re.S | re.M)
+    check(oc is not None and 'FED_SIGNING_KEY=$(fe2e_signing_key "$s")' in oc.group(0),
+          "signing: the goatbuilder route's environment (oc_env) does not name the side's seed through fe2e_signing_key")
+    # The rotation unit's drive, drive_x and drive_rotate (made from drive by sed) carry it.
+    with tempfile.TemporaryDirectory() as d:
+        for x in ("bin", "rec", "work", "work/xaa"):
+            os.makedirs(os.path.join(d, x))
+        write_text(os.path.join(d, "work", "xaa", "signing.rw"), "")
+        write_text(os.path.join(d, "bin", "docker"), '#!/bin/sh\necho "DOCKER $*"\nexit 0\n')
+        write_text(os.path.join(d, "bin", "gbx"), "#!/bin/sh\nexit 0\n")
+        for f in ("docker", "gbx"):
+            os.chmod(os.path.join(d, "bin", f), 0o755)
+        env = dict(os.environ, PATH=os.path.join(d, "bin") + os.pathsep + os.environ["PATH"], SRC=os.path.dirname(os.path.dirname(ROOT)),
+                   GOAT=os.path.join(d, "bin", "gbx"), GB=os.path.join(d, "bin", "gbx"), AVENUE="goatbuilder",
+                   WORK=os.path.join(d, "work"), RECORD=os.path.join(d, "rec"), RP_IMAGE="x", FE2E_PARTIES="xaa xab")
+        script = (f'set -euo pipefail; HERE={ROOT}; REPO={os.path.dirname(os.path.dirname(ROOT))}; UNIT=rotation; '
+                  f'. "$HERE/lib/engine.sh"; mark() {{ :; }}; . "$HERE/units/rotation.sh"; '
+                  'set_partners xaa xab; set_partners xab xaa; '
+                  'rot_here "$RECORD/one" drive xaa xab goatbuilder 1 14; cat "$RECORD/one"; echo ==; '
+                  'DRIVE_EXTRA="--partner-key K" rot_here "$RECORD/two" drive_x xab xaa goatbuilder 5 14; cat "$RECORD/two"; echo ==; '
+                  'ROT_KEY=signing ROT_ARGS="--new-seed /n" rot_here "$RECORD/three" drive_rotate xaa xab goatbuilder 0 0; cat "$RECORD/three"')
+        p = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, cwd=ROOT, timeout=120)
+        parts = p.stdout.split("==")
+        check(p.returncode == 0 and len(parts) == 3
+              and "FED_SIGNING_KEY=/var/lib/fed-e2e/signing.key" in parts[0]
+              and "FED_SIGNING_KEY=/etc/fed-e2e/signing.key" in parts[1]
+              and "FED_SIGNING_KEY=/var/lib/fed-e2e/signing.key" in parts[2]
+              and "federate rotate xab signing --new-seed /n --as xaa" in parts[2],
+              f"signing: the rotation unit's drive, drive_x and drive_rotate do not name each side's seed: rc {p.returncode} {p.stdout[-500:]} {p.stderr[-300:]}")
+    # rot_material reads the seed the drive names when the edge group declares none.
+    rot = read_text(os.path.join(ROOT, "units", "rotation.sh"))
+    mat = re.search(r"^rot_material\(\) \{.*?^\}$", rot, re.S | re.M)
+    mbody = mat.group(0) if mat else ""
+    check("fe2e_signing_key" in mbody and "k=${k:-/etc/fed-e2e/signing.key}" not in mbody,
+          "signing: rot_material does not default to the seed the drive names (fe2e_signing_key)")
+    cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
+    kr = next((sc for sc in cat["scenarios"] if sc["id"] == "key-rotation"), {})
+    check("reads BLOCKED until it exists" not in kr.get("pass_condition", "")
+          and "signing rotation waits on" not in kr.get("pass_condition", ""),
+          "signing: the key-rotation pass condition still says signing's partner step waits on §5")
+    if not os.path.isfile(sig):
+        return
+    load = ('set -u; A=xaa; B=xab; HERE="$PWD"; '
+            'eval "$(sed -n \'/^fe2e_signing_key()/,/^}/p\' lib/engine.sh)"; '
+            'eval "$(sed -n \'/^rot_ca_fp()/,/^}/p; /^rot_ca_now()/,/^}/p; /^rot_ca_partner_fps()/,/^}/p; /^rot_load_key_steps()/,/^}/p\' units/rotation.sh)"; rot_load_key_steps; ')
+    p = subprocess.run(["bash", "-c", load + 'rot_rotate_args_signing xaa; '
+                        'for f in rot_before_signing rot_rotate_args_signing rot_partner_step_signing; do declare -F "$f" >/dev/null || echo "MISSING $f"; done'],
+                       cwd=ROOT, capture_output=True, text=True)
+    lines = p.stdout.splitlines()
+    check(p.returncode == 0 and lines[:1] == ["signing --new-seed /etc/fed-e2e/signing-next.key"],
+          f"signing: rot_rotate_args_signing does not give `signing --new-seed <file>`: {p.stdout!r} {p.stderr.strip()[-300:]}")
+    check(not [l for l in lines if l.startswith("MISSING")], f"signing: signing.sh does not define {[l for l in lines if l.startswith('MISSING')]}")
+    # rot_before_signing: the writable copy on the driver host, the edge group's declaration,
+    # the mark, and a new seed with its verifying key, the seed differing from the current one.
+    with tempfile.TemporaryDirectory() as d:
+        keys = os.path.join(d, "xaa", "keys")
+        os.makedirs(keys)
+        write_text(os.path.join(keys, "signing.key"), "11" * 32 + "\n")
+        script = (load + 'RECORD="$1"; WORK="$1"; T="$1"; '
+                  'drv_host() { echo "drv-$1"; }; other() { [ "$1" = xaa ] && echo xab || echo xaa; }; '
+                  'host_exec() { echo "HOST $*" >> "$T/log"; }; '
+                  'core_declare() { echo "DECLARE $1 $2 $(cat "$3") :: $4" >> "$T/log"; }; '
+                  'rot_die() { echo "DIE $*" >> "$T/log"; exit 3; }; '
+                  'rot_before_signing xaa xab; echo "NOW $(fe2e_signing_key xaa) $(fe2e_signing_key xab)"')
+        p = subprocess.run(["bash", "-c", script, "x", d], cwd=ROOT, capture_output=True, text=True)
+        log = read_text(os.path.join(d, "log")) if os.path.exists(os.path.join(d, "log")) else ""
+        check(p.returncode == 0 and "NOW /var/lib/fed-e2e/signing.key /etc/fed-e2e/signing.key" in p.stdout,
+              f"signing: rot_before_signing does not mark the rotating side alone: rc {p.returncode} {p.stdout[-200:]} {p.stderr[-300:]}")
+        host = [l for l in log.splitlines() if l.startswith("HOST drv-xaa ")]
+        check(any("/etc/fed-e2e/signing.key" in l and "/var/lib/fed-e2e/signing.key" in l and "0600" in l for l in host),
+              f"signing: rot_before_signing does not copy the seed to a writable 0600 file on the driver host: {host}")
+        check(re.search(r"^DECLARE xaa ops/ansible/group_vars/xab_edge/\S+\.yml goat_federation_signing_key: /var/lib/fed-e2e/signing\.key ::", log, re.M) is not None,
+              f"signing: rot_before_signing does not declare the writable seed as the edge group's goat_federation_signing_key: {log!r}")
+        nk = os.path.join(keys, "signing-next.key")
+        npub = os.path.join(keys, "signing-next.pub")
+        seed = read_text(nk).strip() if os.path.exists(nk) else ""
+        check(re.fullmatch(r"[0-9a-f]{64}", seed) is not None and seed != "11" * 32,
+              f"signing: the new seed is not 64 hex characters, or is the current one: {seed!r}")
+        if re.fullmatch(r"[0-9a-f]{64}", seed):
+            pub = read_text(npub).strip() if os.path.exists(npub) else ""
+            check(pub == ed25519_pub_of_seed(seed), f"signing: keys/signing-next.pub is not the new seed's verifying key: {pub!r}")
+    # The partner's step: the ordinary command from 5 with our new key and our new package's
+    # digest (read on our driver), our CA fingerprint and the agreement digest read on the
+    # partner's, then 11 to 13; partner-keyring reads the partner's keyring line for us.
+    for keyring, ok in (("NEWPUB", True), ("OLDPUB", False)):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "rec"))
+            keys = os.path.join(d, "work", "xaa", "keys")
+            os.makedirs(keys)
+            write_text(os.path.join(keys, "signing.pub"), "OLDPUB")
+            write_text(os.path.join(keys, "signing-next.pub"), "NEWPUB")
+            script = (load + 'T="$1"; RECORD="$1/rec"; WORK="$1/work"; AVENUE=goatbuilder; FAILS=0; KR="$2"; '
+                      'drv_host() { echo "drv-$1"; }; other() { [ "$1" = xaa ] && echo xab || echo xaa; }; '
+                      'docker() { case "$*" in *sha256sum*ours.canonical.json*) echo "PKG-on-$2  f" ;; *sha256sum*agreement.json*) echo "AG-on-$2  f" ;; '
+                      '*keys.txt*) echo "xaa=$KR" ;; *) echo "docker $*" ;; esac; }; '
+                      'rot_ca_partner_fps() { shift; echo "--partner-ca-fingerprint fp-$1"; }; '
+                      'drive_x() { echo "DRIVE_X $* :: $DRIVE_EXTRA" >> "$T/log"; }; drive() { echo "DRIVE $*" >> "$T/log"; }; '
+                      'rec() { local n="$1"; shift; while [ "$1" != -- ]; do shift; done; shift; '
+                      '  if "$@" > "$RECORD/$n.rec" 2>&1; then echo "STEP $n ok" >> "$T/log"; else echo "STEP $n FAIL" >> "$T/log"; FAILS=$((FAILS + 1)); fi; }; '
+                      'export KR; export -f docker drv_host other; '
+                      'rot_here() { local o="$1"; shift; ( "$@" ) > "$o" 2>&1; }; rot_die() { echo "DIE $*" >> "$T/log"; exit 3; }; '
+                      'rot_partner_step_signing xaa xab first; echo "PUB $(cat "$WORK/xaa/keys/signing.pub")"')
+            p = subprocess.run(["bash", "-c", script, "x", d, keyring], cwd=ROOT, capture_output=True, text=True)
+            log = read_text(os.path.join(d, "log")) if os.path.exists(os.path.join(d, "log")) else ""
+            lines = log.splitlines()
+            what = f"signing partner step (keyring {keyring}):"
+            dx = [l for l in lines if l.startswith("DRIVE_X ")]
+            check(len(dx) == 1 and dx[0].startswith("DRIVE_X xab xaa goatbuilder 5 14 :: ")
+                  and "--accept-partner-package PKG-on-drv-xaa" in dx[0] and "--partner-key NEWPUB" in dx[0]
+                  and "--partner-ca-fingerprint fp-ca" in dx[0] and "--agreement-digest AG-on-drv-xab" in dx[0],
+                  f"{what} the partner's phase 5 does not take our new key and package: {dx} {p.stderr[-300:]}")
+            i5 = next((i for i, l in enumerate(lines) if l.startswith("DRIVE_X ")), -1)
+            i11 = next((i for i, l in enumerate(lines) if l == "DRIVE xab xaa goatbuilder 11 13"), -1)
+            ik = next((i for i, l in enumerate(lines) if l.startswith("STEP rot-partner-keyring-xaa ")), -1)
+            check(0 <= i5 < i11 < ik, f"{what} the steps are not phase 5 to 14, then 11 to 13, then the keyring check: {lines}")
+            check(f"STEP rot-partner-keyring-xaa {'ok' if ok else 'FAIL'}" in lines,
+                  f"{what} partner-keyring does not {'pass' if ok else 'fail'}: {lines}")
+            check(f"PUB {'NEWPUB' if ok else 'OLDPUB'}" in p.stdout,
+                  f"{what} keys/signing.pub is not {'the new key after the keyring took it' if ok else 'kept while the keyring holds the old key'}: {p.stdout[-200:]}")
+            # Our side carries on after the partner's step, as ca.sh's rot_ca_ours_on does: our
+            # rotate stopped at phase 5's stop, so our phases 5 to 13 run again and are recorded,
+            # or a later run from phase 1 stops at phase 5 again.
+            io = next((i for i, l in enumerate(lines) if l == "DRIVE xaa xab goatbuilder 5 13"), -1)
+            check(ik < io, f"{what} our side does not run phases 5 to 13 after the partner's step: {lines}")
+            check("STEP rot-ours-on-signing-xaa ok" in lines,
+                  f"{what} our side's phases 5 to 13 are not recorded as rot-ours-on-signing-xaa: {lines}")
 
 
 def rotation_ca_placement_checks():
@@ -2578,6 +2899,7 @@ fwdeclared_checks()
 hostfw_checks()
 launcher_key_mode_checks()
 accept_far_ca_checks()
+accept_runs_a_given_command_checks()
 launcher_far_ca_checks()
 handoff_checks()
 samples_checks()
@@ -2609,9 +2931,11 @@ role_core_commits_ca_root_checks()
 rotation_ca_checks()
 rotation_ca_leg_follows_the_phase_5_stop_checks()
 driver_pull_meets_staged_copy_checks()
+readmit_core_may_be_unchanged_checks()
 rotation_ca_placement_checks()
 rotation_partner_fps_checks()
 rotation_kept_reads_every_key_checks()
+rotation_signing_checks()
 for f in FAIL:
     print(f"FAIL {f}")
 print("ok: federation e2e harness checks" if not FAIL else f"{len(FAIL)} harness check(s) failed")

@@ -77,6 +77,7 @@ Three shapes, each named in the record (`declared_stop`, `node_site`, `stand_ins
 | no flag | standup 1 to 6, 9 and 10 (a LAN site has no 7 or 8); the founder's own enrolment, with standup phase 8's play; join-node 1 to 12 for a second core machine at the founder's site. **It stops before standup phase 11, a person's step: the declared stop** | the group the founder's peer holds, which phase 12 makes: one group, no policy, written to the database | standup 11 to 15; join-node 13 to 15 |
 | `--phase-11-stand-in` alone | nothing: refused before any VM, naming `--joiner-site <site>`. Past phase 12 a second core machine at the founder's site is its streaming standby, which the harness does not declare, and join-node phase 13 refuses it (GB-440). `--phase-11-self` alone is refused the same way | — | everything |
 | `--phase-11-stand-in --joiner-site beta` | the whole standup; the founder's enrolment; join-node 1 to 15 for the first core machine of a new site `beta` that joins the founder's goatnet, then `doctor --target core` | the person at phase 11 (`ops/vm-image/zero-saas/laptop-phase11.sh`, lab only: a browser signs in with the one-time password, phase 10 runs once more, the service user and its token are made in the dashboard); the founder's peer put in the site's `<SITE>-INFRA` group through the API, since no phase gives it a group and join-node phase 10 mints the node's key with that peer's groups | what the run did not reach |
+| `--phase-11-stand-in --joiner-site beta --write-classes 2` | as above, with `island_write_classes: [2]` in `group_vars/all`, which every host of the goatnet reads, so join-node phase 13 also builds beta's id console and onboard runner where the goatnet turns them on (gate rows I3 and I4); beta's portal stays a gap until its registry replicates (ADR 1165 step 6) | the same | while the gate G3 record (`ops/ansible/files/island-write-class-g3.json`) has not passed class 2, everything from join-node on: it refuses before any phase (GB-475), and the harness leaves that record as it is |
 
 With `--joiner-site` it declares the site as a person would for a goatlite's goatnet,
 which a goatlite does not make: `goatbuilder.yaml` naming both sites; the node's line
@@ -84,8 +85,9 @@ with its group under `[mgmt_hosts:children]` and no mesh line before phase 12 wr
 it; the goatnet's mesh DNS zone (two services in the founder's `isitup_services`,
 then `ops/dns/generate-mesh-hosts.py --init`); the site's group_vars, copied from the
 founder's with the joining site's own facts (join-node reads a site's facts from the
-top level of its `vars.yml`), binding on the node's own LAN address (`lan_bind_ip` and
-`zenoh_listen_host_override`, which a goatlite's copied values set to the founder's
+top level of its `vars.yml`), binding the LAN resolver on the node's own LAN address
+(`lan_bind_ip`) and the router on the node's mesh address (`zenoh_listen_host_override:
+"{{ mesh_ip_a }}"`, as a site's router binds; the copied values name the founder's
 box), mapping its site_id to its DNS zone in `obs_colocated_site_zones` (so `join-node` builds
 the obs stack on its core node, the site having no obs host of its own), signing in at the founder's public `oauth2.` name with
 the goatnet's CA in `netbird_mgmt_trust_certs`; its ACL assertions, `netbird_acl_tests.<site>`
