@@ -141,12 +141,14 @@ tap_check() { vm_ssh 'sudo goatrope check; rc=$?; sudo goatrope status; exit $rc
 
 # tap_recorded <feed step> <port...>: how many frames of that step's feed the machine
 # recorded on each port, once each recorder has written out what it holds (tcpdump
-# writes its buffer on SIGUSR2).
+# writes its buffer on SIGUSR2). The signal goes to tcpdump alone: `goatrope record`,
+# the recorder's other process, sets no action for it, so it would end, and systemd
+# starts it again only 3 s later.
 tap_recorded() {
   local run
   run="$(sed -n 's/^run \([0-9a-f]\{16\}\):.*/\1/p' "$RECORD/$1.log")"; shift
   [ -n "$run" ] || { echo "no run id in that step's log"; return 1; }
-  vm_ssh "sudo systemctl kill -s USR2 'goatrope-record@*' && sleep 2 && sudo python3 - $run $*" < "$HERE/tap-count.py"
+  vm_ssh "sudo pkill -USR2 -x tcpdump && sleep 2 && sudo python3 - $run $*" < "$HERE/tap-count.py"
 }
 
 # tap_power_cycle <inline|listen> <from end> <to end> <port>: gate row J22 at this tier. A
@@ -184,7 +186,7 @@ tap_power_cycle() {
   vm_ssh 'echo "up since $(uptime -s)"' || { echo "the machine did not come back"; return 1; }
   run="$(sed -n 's/^run \([0-9a-f]\{16\}\):.*/\1/p' "$d/feed.log")"
   [ -n "$run" ] || { echo "no run id in the feed's log"; return 1; }
-  vm_ssh "sudo systemctl kill -s USR2 'goatrope-record@*' && sleep 2 && sudo python3 - $run $port" \
+  vm_ssh "sudo pkill -USR2 -x tcpdump && sleep 2 && sudo python3 - $run $port" \
     < "$HERE/tap-count.py" > "$d/recorded.txt" 2>&1 || { cat "$d/recorded.txt"; return 1; }
   cat "$d/recorded.txt"
   ranges="$(sed -n 's/^port [^ ]* seqs: //p' "$d/recorded.txt" | grep -v '^none$' | paste -sd, - || true)"
