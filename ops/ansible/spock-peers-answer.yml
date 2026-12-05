@@ -1,8 +1,9 @@
 ---
-# Before phase 6: warn about each Spock peer this site replicates with that
-# does not answer over SSH. The forward-origins check at the end of phase 6
-# cannot read such a peer; it names it as owed and the run goes on, so this
-# play only says so early. It never fails the run.
+# Before anything changes (join-node phase 0, for a joining core): warn about
+# each Spock peer this site replicates with that does not answer over SSH. The
+# forward-origins check that runs when the site's Spock is wired (join-node
+# phase 13) cannot read such a peer; it names it as owed and the run goes on,
+# so this play only says so early. It never fails the run.
 #
 # The peers are the forward-origins check's own (spock-forward-origins-check,
 # tasks/peers.yml). Each line reads
@@ -32,7 +33,7 @@
         msg: >-
           goatbuilder-warning: spock peer {{ item.item }} did not answer over SSH
           ({{ item.msg | default('unreachable') | regex_replace('["\\\\]', '') | truncate(160) }}).
-          Phase 6 goes on without reading it: its forward-origins check names it
+          The Spock wiring goes on without reading it: its forward-origins check names it
           as owed, and spock-mesh-wire.yml --limit {{ inventory_hostname }} reads
           it once it is back.
       loop: "{{ spock_peers_answer_ping.results | default([]) | selectattr('unreachable', 'defined') | selectattr('unreachable') | list }}"

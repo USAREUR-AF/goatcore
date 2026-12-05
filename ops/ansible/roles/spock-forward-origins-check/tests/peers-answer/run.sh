@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The warning before phase 6 (ops/ansible/spock-peers-answer.yml) on the same
+# The warning before the Spock wiring (ops/ansible/spock-peers-answer.yml) on the same
 # three-site inventory as tests/unreachable-peer: site-c, a documentation
 # address, does not answer. The play names site-c on a goatbuilder-warning
 # line, does not name site-b (which answers) or this host, and passes: a peer

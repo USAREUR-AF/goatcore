@@ -264,6 +264,19 @@ the router presents a cert for the wrong address.
 
 ## The run
 
+A site that sets `intra_site_pair: true` declares its standby core machine
+before the run: the config preflight refuses it unless `mesh_ip_b` is set and a
+`router_role=B` host is under the site's group in `inventory/mgmt-hosts.ini`,
+since the pair play reads both. Before enrolment (join-node's preflight runs
+with `--before-enrolment`) a mesh placeholder such as `TBD_ZAGROS_MESH_IP_B`
+stands for `mesh_ip_b`; the `router_role=B` line is required either way. Until
+the second machine joins, the site sets
+`intra_site_pair: false` and runs on one machine. Phase 1's input scan names
+every variable site-bootstrap's gate asserts (the group's `required_env_vars`, or
+its profile's entry in `profile_required_env_vars` in
+`vars/site-required-env-vars.yml`), so a gate the scan
+passed does not stop the first management-stack play.
+
 **Phase 1 is two gates, and the split is deliberate.** The config preflight reads
 `group_vars` and contacts no host; the host preflight reads hosts and no
 `group_vars`. A configuration can be complete and internally consistent for a
@@ -316,7 +329,7 @@ it fails.
 
 | # | Kind | Phase | What it does | Worked when |
 |---|---|---|---|---|
-| 1 | GATE | gates: config, inputs, declared ACL, env-door, hosts | Checks everything the run needs before any host changes: the site's group_vars (TBD sentinels, the file inventory, coupled facts, secret formats), every input the phases before the manual step will read, that the goatnet declares its NetBird ACL with no Default All->All, the env-door inventory for an off-profile transport, and the target hosts themselves (data roots, sysctls, the clock presync unit). A goatlite first renders its config surface from goatlite.yaml and creates its local secrets store. A joiner skips the ACL and env-door gates, and is told which Spock peers it replicates with do not answer over SSH: a warning only, since phase 6 goes on without reading such a peer and names it as owed. | the config preflight prints `preflight OK`, the ACL gate prints `OK: '<site>' declares its ACL`, the host preflight prints `READY`; a failure names the file, host or invariant and what it read |
+| 1 | GATE | gates: config, inputs, declared ACL, env-door, hosts | Checks everything the run needs before any host changes: the site's group_vars (TBD sentinels, the file inventory, coupled facts, secret formats), every input the phases before the manual step will read, that the goatnet declares its NetBird ACL with no Default All->All, the env-door inventory for an off-profile transport, and the target hosts themselves (data roots, sysctls, the clock presync unit). A goatlite first renders its config surface from goatlite.yaml and creates its local secrets store. A joiner skips the ACL and env-door gates. | the config preflight prints `preflight OK`, the ACL gate prints `OK: '<site>' declares its ACL`, the host preflight prints `READY`; a failure names the file, host or invariant and what it read |
 | 2 | A | host baseline + LUKS | Points apt at the site cache, installs the tang server, and sets up LUKS for the declared volumes, then brings the site's own nodes to the host baseline (docker and containerd data roots, sysctls, the clock presync unit): each host is encrypted before the baseline installs Docker, and LUKS runs again after the baseline to reopen what its reboot locked. On an obs-only run it does the same for the obs host, then its utility half (Forgejo). | `DockerRootDir` is the encrypted mount; on hardware `findmnt /opt/docker-data` shows the LUKS mapper |
 | 3 | T | generate per-instance secrets | Generates the site's per-instance secrets (about thirty values: database passwords, the NetBird encryption key, cipher passphrases) into the declared secrets store. At a joining site (goatnet_founder: false) the values every site shares are taken from the founder's with join-node's step (join-site-secrets.py), compared with them by digest, and only the site's own are minted. | the site's `<SITE>_` values are listed after `direnv allow` (or read from the declared store) |
 | 4 | T | mint leaf certs + name snapshot | Mints every leaf certificate the site's manifest names (a goatlite also mints its CA when it is missing), then, when the site sets name_snapshot_enabled, generates and signs the name-fallback snapshot. | `mint-site-certs.sh` reports every leaf present; no manifest-not-found |

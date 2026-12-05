@@ -1,8 +1,8 @@
 ---
 # The hosts the forward-origins check reads: this host, then each peer this
 # site replicates with (spock_forward_origins_hosts). Shared with
-# spock-peers-answer.yml, which warns before phase 6 about a peer that does
-# not answer, so both read the same peers.
+# spock-peers-answer.yml, which warns before anything changes about a peer
+# that does not answer, so both read the same peers.
 
 - name: "spock-forward-origins | start with this host"
   ansible.builtin.set_fact:

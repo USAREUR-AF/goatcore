@@ -750,13 +750,6 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     let pending = if o.from <= 2 { " --baseline-pending" } else { "" };
     ev.push(p(1, "GATE", "host preflight (measure the targets; changes nothing)".into(), format!(
         "hosts=$(python3 '{r}/ops/scripts/inventory-hosts.py' {g} {obs_grp});    enc=$(grep -qE '^luks_volumes_mgmt_host:[[:space:]]*\\[\\]' '{r}/ops/ansible/group_vars/{g}/vars.yml' 2>/dev/null && echo '--disk-encryption declared-off');    if [ -z \"$hosts\" ]; then echo '    no hosts in inventory for {g} yet — nothing to measure (normal before phase 1)';    else python3 '{r}/ops/scripts/standup-host-preflight.py' $hosts $enc{pending}         --inventory '{r}/ops/ansible/inventory/mgmt-hosts.ini'         --inventory '{r}/ops/ansible/inventory/mgmt-hosts-mesh.ini'; fi")));
-    // A joiner's phase 6 reads every Spock peer the site replicates with (the
-    // forward-origins check); a peer that does not answer is not read and is
-    // named as owed. Said here first, before the run spends its hours: a
-    // warning only (spock-peers-answer.yml never fails).
-    if s.joiner {
-        ev.push(p(1, "GATE", "[joiner] the Spock peers this site replicates with answer over SSH (a warning only: each that does not is named; phase 6 goes on without reading it)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} spock-peers-answer.yml -e target={g}")));
-    }
     // Each host is encrypted before the baseline installs Docker, so Docker's
     // data-root is created on the mounted encrypted LV: apt reaches the site
     // cache first (the baseline's own role, as a play of its own), then Tang
@@ -3896,22 +3889,6 @@ mod tests {
         assert!(fl.iter().any(|l| l.0 == 5 && l.1.contains("relay-connect") && l.2.contains("-i inventory/hosts-zagros.ini")));
         assert!(fl.iter().any(|l| l.0 == 7 && l.1.contains("public TLS certificate") && l.2.contains("CLOUDFLARE_API_TOKEN_ZAGROS")));
         assert!(fl.iter().any(|l| l.0 == 7 && l.1.contains("relay tier")));
-    }
-
-    /// A Spock peer that is down is named before the run spends its hours: a
-    /// joiner's phase 1 runs spock-peers-answer.yml on its own group after the
-    /// host preflight, as a warning. A founder has no peer to read and runs none.
-    #[test]
-    fn a_joiner_hears_in_phase_1_which_spock_peers_do_not_answer() {
-        let o = dry_run_options(1, 14);
-        let j = phase_lines(&test_site(true), &o);
-        let warn = j.iter().position(|l| l.2.contains("spock-peers-answer.yml")).expect("a joiner's plan warns about unread peers");
-        assert_eq!(j[warn].0, 1, "{:?}", j[warn]);
-        assert!(j[warn].2.ends_with("spock-peers-answer.yml -e target=zagros_hosts"), "{}", j[warn].2);
-        let preflight = j.iter().position(|l| l.1.starts_with("host preflight")).unwrap();
-        assert!(preflight < warn, "after the host preflight");
-        let f = phase_lines(&test_site(false), &o);
-        assert!(!f.iter().any(|l| l.2.contains("spock-peers-answer.yml")), "a founder runs none");
     }
 
     /// In island mode (inter_site_spock_topology: explicit) a joiner's own
