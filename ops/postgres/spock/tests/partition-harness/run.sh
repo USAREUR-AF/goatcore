@@ -551,9 +551,15 @@ nb a "INSERT INTO accounts (id, created_by, created_at, domain, domain_category,
       VALUES ('$ACCT', 'harness', now(), 'harness.test', 'private', true, 'harness-net',
               '{\"IP\":\"100.64.0.0\",\"Mask\":\"//8AAA==\"}', 0);"
 # The service user and token the hub directives applier calls management as.
+# Every column management's account load scans (sql_store.go, the users
+# query) is set: integration_ref_id is read into an int and cannot be NULL.
+# Name and email are empty: management decrypts a non-empty one with its
+# store encryption key, and a plaintext value fails every login.
 nb a "INSERT INTO users (id, account_id, role, is_service_user, non_deletable, service_user_name,
-                         auto_groups, blocked, pending_approval, created_at, issued)
-      VALUES ('harness-directives', '$ACCT', 'admin', true, false, 'harness-directives', '[]', false, false, now(), 'api');
+                         auto_groups, blocked, pending_approval, created_at, issued,
+                         integration_ref_id, integration_ref_integration_type, email, name)
+      VALUES ('harness-directives', '$ACCT', 'admin', true, false, 'harness-directives', '[]', false, false, now(), 'api',
+              0, '', '', '');
       INSERT INTO personal_access_tokens (id, user_id, name, hashed_token, expiration_date, created_by, created_at)
       VALUES ('harness-directives', 'harness-directives', 'harness-directives', '$(cat "$NB_TOKEN_FILE.hash")',
               now() + interval '1 day', 'harness-directives', now());"
