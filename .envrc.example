@@ -3114,6 +3114,9 @@ export RP_LEDGER=""
 # ops/e2e/system.sh
 export RUNNER_ENVIRONMENT=""
 
+# ops/e2e/vm/types/scapegoat.sh
+export RUN_HOST=""
+
 # ops/grant-crypto/transport-proof/run.sh
 export RUST_LOG=""
 
