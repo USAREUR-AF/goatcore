@@ -47,6 +47,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 ops/ci/island-g3-record.py --verify
       - name: the island write-class G3 record's tests
+        env:
+          # The committed-record test repeats the step above, with --verify.
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 ops/ci/test_island_g3_record.py
       - name: the partition drill's preflight reads the record (gate row I5)
         run: python3 tests/test_partition_drill.py
