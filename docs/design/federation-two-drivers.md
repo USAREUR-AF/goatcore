@@ -488,6 +488,16 @@ reaches (`federate/handoff.rs`, `phase_12_half`). The edge router play's read-on
 our core run on the controller, which reaches the core (`peering-zenoh-core-checks.yml`,
 `phase_12_core_checks`).
 
+With one driver, neither play restarts its stack: both run with `goat_peering_restart_together`
+on, each records the restart it owes on its host, and the republisher's run, limited to
+`<edge group>:<with>_core`, ends with a play that restarts the edge router and the republisher in
+one task on both hosts at once, so a stage that changes both stops the flow once. A host's mark
+is removed only after its restart succeeds, so a failed run leaves it to the next. With two drivers
+each half switches it off: the edge driver's play restarts the edge, and the controller's runs keep
+`--limit <with>_core` and restart the republisher in its own play (**built**,
+`tests/test_peering_restart_together.py` and the phase 12 tests in `federate/mod.rs` and
+`tests/federate_two_drivers.rs`; not yet measured in a rotation run).
+
 - **The core checks.** Before the stop, the controller removes any record an earlier run left and
   runs `peering-zenoh-core-checks.yml` on `<with>_core` with the edge group's applied values,
   which writes `<work>/handoff/12/core-checks.json` (`goatbuilder.phase12-core-checks/v1`: the

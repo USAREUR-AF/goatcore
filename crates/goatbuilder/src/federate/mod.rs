@@ -451,13 +451,21 @@ fn plan_with(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &st
         .map(|f| f.trim().to_ascii_lowercase())
         .filter(|f| f.len() == 71 && f.starts_with("sha256:") && f[7..].chars().all(|c| c.is_ascii_hexdigit()))
         .collect();
-    let edge_play = if distrusted.is_empty() {
-        play("peering-zenoh-edge.yml")
+    // The edge router and the republisher each owe their restart instead of
+    // restarting in their own play (goat_peering_restart_together), and the
+    // republisher's run, limited to the edge and our core, restarts both in
+    // one task at its end: a CA stage stops the flow once, not twice. Two
+    // drivers split these plays (handoff::phase_12_half), each restarting its own.
+    const TOGETHER: &str = " -e goat_peering_restart_together=true";
+    let distrusted_cas = if distrusted.is_empty() {
+        String::new()
     } else {
         let list = distrusted.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(", ");
-        peering_play(repo, work, edge_group, edge_group, &format!(" -e '{{\"goat_zenoh_edge_distrusted_cas\": [{list}]}}'"), "peering-zenoh-edge.yml")
+        format!(" -e '{{\"goat_zenoh_edge_distrusted_cas\": [{list}]}}'")
     };
-    ev.push(p(12, "A", "deploy the sovereign edge router and the outbound republisher", format!("{} && {}", edge_play, play_on(&core_group, "peering-republisher.yml"))));
+    let edge_play = peering_play(repo, work, edge_group, edge_group, &format!("{distrusted_cas}{TOGETHER}"), "peering-zenoh-edge.yml");
+    let core_play = peering_play(repo, work, edge_group, &format!("{edge_group}:{core_group}"), TOGETHER, "peering-republisher.yml");
+    ev.push(p(12, "A", "deploy the sovereign edge router and the outbound republisher", format!("{edge_play} && {core_play}")));
     ev.push(p(13, "A", "federate the SPIRE trust domains (ADR 1157 step 2)", play("peering-spire.yml")));
     ev.push(p(14, "GATE", "acceptance — carries, refuses, and round-trips", format!("{}'{r}/ops/federation/standup/acceptance.sh' '{agreement}'{as_arg}", bilateral_env(work))));
     let _ = resume;
