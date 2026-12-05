@@ -1957,6 +1957,94 @@ def old_retired_leaves_checks():
 
 catalog_checks()
 
+def rotation_ca_checks():
+    """Our CA's rotation in stages (ADR 1242) is a key of the scenario: units/rotation-keys.d/ca.sh
+    gives each stage's command line after `rotate <partner>` (announce with --next-ca, switch,
+    retire; gap --compromised with --next-ca for the gap leg), and drive_rotate passes those
+    words to goatbuilder after the key, one argument each, while a key with no stage words
+    passes none. Every ca and ca-gap check rot_checks names is a check of the scenario, the
+    partner is given one --partner-ca-fingerprint per CA our package names, the peering runs
+    package v2 when a ca key is driven, and samples-ca and samples-ca-gap take --gap."""
+    engine = os.path.join(ROOT, "lib", "engine.sh")
+    real = subprocess.run(["sed", "-n", "/^drive()/,/^}/p", engine], capture_output=True, text=True).stdout
+    stubs = ('die() { echo "DIE $*"; exit 3; }; ctx_of() { echo default; }; core_ip() { echo 192.0.2.1; }; '
+             'core_config() { echo /c; }; nodir() { return 1; }; percp() { return 1; }; drv_host() { echo h-$1; }; '
+             'docker() { shift; while [ "$1" = -e ] || [ "$1" = -w ]; do shift 2; done; shift; echo "ARGV $*"; }; DIRECTORY_IP=192.0.2.9; ')
+    def argv(env):
+        script = ('set -u; ' + stubs + 'eval "$(sed -n \'/^make_drive_rotate()/,/^}/p\' units/rotation.sh)"; '
+                  'eval "$DRIVE"; make_drive_rotate; drive_rotate xaa xab goatbuilder 0 0')
+        p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True,
+                           env={**os.environ, "DRIVE": real, **env})
+        return p.returncode, (p.stdout + p.stderr).strip()
+    rc, out = argv({"ROT_KEY": "ca", "ROT_ARGS": "announce --next-ca /etc/fed-e2e/ca-next.pem"})
+    check(rc == 0 and out.endswith("ARGV goatbuilder -C /opt/goat --yes federate rotate xab ca announce --next-ca /etc/fed-e2e/ca-next.pem --as xaa"),
+          f"ca: drive_rotate does not pass a stage's words after the key: {rc} {out}")
+    rc, out = argv({"ROT_KEY": "leaves"})
+    check(rc == 0 and out.endswith("ARGV goatbuilder -C /opt/goat --yes federate rotate xab leaves --as xaa"),
+          f"ca: drive_rotate passes words for a key with none, or fails under set -u: {rc} {out}")
+    ca = os.path.join(ROOT, "units", "rotation-keys.d", "ca.sh")
+    check(os.path.isfile(ca), "ca: no units/rotation-keys.d/ca.sh")
+    if not os.path.isfile(ca):
+        return
+    load = ('A=xaa; B=xab; HERE="$PWD"; drive_rotate() { echo "ROTATE $ROT_KEY ${ROT_ARGS-}"; }; '
+            'eval "$(sed -n \'/^rot_load_key_steps()/,/^}/p\' units/rotation.sh)"; rot_load_key_steps; ')
+    p = subprocess.run(["bash", "-c", "set -u; " + load +
+                        'for k in ca ca-gap; do "rot_rotate_args_$k" xaa; done; '
+                        'for f in rot_partner_step_ca rot_partner_step_ca-gap rot_before_ca rot_before_ca-gap rot_ca_material rot_ca_old_retired; do declare -F "$f" >/dev/null || echo "MISSING $f"; done; '
+                        'rot_setup_ca; echo "PKG $NH_PACKAGE_xaa $NH_PACKAGE_xab"; '
+                        'printf \'%s\' \'{"identity":{"ca_fingerprint":"sha256:aa","ca_fingerprint_next":"sha256:bb"}}\' | rot_ca_fp_args; echo; '
+                        'printf \'%s\' \'{"identity":{"ca_fingerprint":"sha256:cc"}}\' | rot_ca_fp_args; echo'],
+                       cwd=ROOT, capture_output=True, text=True)
+    lines = p.stdout.splitlines()
+    check(p.returncode == 0 and lines[:2] == ["ca announce --next-ca /etc/fed-e2e/ca-next.pem",
+                                             "ca gap --compromised --next-ca /etc/fed-e2e/ca-gap.pem"],
+          f"ca: the stage words are not announce --next-ca and gap --compromised --next-ca: {p.stdout!r} {p.stderr.strip()[-300:]}")
+    check(not [l for l in lines if l.startswith("MISSING")], f"ca: ca.sh does not define {[l for l in lines if l.startswith('MISSING')]}")
+    check("PKG v2 v2" in lines, f"ca: rot_setup_ca does not make both sides' peering package v2: {lines}")
+    check("--partner-ca-fingerprint sha256:aa --partner-ca-fingerprint sha256:bb" in lines and "--partner-ca-fingerprint sha256:cc" in lines,
+          f"ca: the partner is not given one --partner-ca-fingerprint per CA our package names: {lines}")
+    # The stages after announce, in order, through drive_rotate: switch, then retire; the gap
+    # leg resumes the same gap after the partner's step.
+    src = open(ca, encoding="utf-8").read()
+    one = src.split("rot_partner_step_ca() {", 1)[1].split("\n}\n", 1)[0] if "rot_partner_step_ca() {" in src else ""
+    i_sw, i_re = one.find('"ca switch"'), one.find('"ca retire"')
+    check(0 <= i_sw < i_re, "ca: the partner step after announce does not run switch and then retire")
+    gap = src.split("rot_partner_step_ca-gap() {", 1)[1].split("\n}\n", 1)[0] if "rot_partner_step_ca-gap() {" in src else ""
+    check("rot_ca_partner_takes" in gap and gap.find("rot_ca_partner_takes") < gap.find("rot_rotate_args_ca-gap"),
+          "ca: the gap leg does not resume the same gap after the partner takes our new package")
+    nohand = open(os.path.join(ROOT, "units", "nohand.sh"), encoding="utf-8").read()
+    check("NH_PACKAGE_" in nohand and 'entry["package"]' in nohand,
+          "ca: units/nohand.sh does not write the peering's package version from NH_PACKAGE_<side>")
+    unit = open(os.path.join(ROOT, "units", "rotation.sh"), encoding="utf-8").read()
+    body = unit.split("rot_one() {", 1)[1].split("\n}\n", 1)[0] if "rot_one() {" in unit else ""
+    check('rot_rotate_args_$k' in body and 'ROT_ARGS="$ra"' in body and 'rot_before_$k' in body,
+          "ca: rot_one does not take a key's stage words and its preparation from rotation-keys.d")
+    check('rot_setup_$k' in unit.split("unit_main() {", 1)[-1].split("rot_peering_up", 1)[0],
+          "ca: unit_main does not run each key's setup before the peering is stood up")
+    check(re.search(r"leaves\|transport\|carrier\|ca\|ca-gap\) echo --gap", unit) is not None,
+          "ca: samples-ca and samples-ca-gap do not take --gap")
+    check('mark "key-rotation.ca-distrust" BLOCKED' in unit and "GB-189" in unit.split('mark "key-rotation.ca-distrust"', 1)[-1][:300],
+          "ca: ca-distrust is not marked BLOCKED with GB-189")
+    cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
+    ids = {c["id"] for sc in cat["scenarios"] if sc["id"] == "key-rotation" for c in sc.get("checks", [])}
+    script = ('eval "$(sed -n \'/^rot_checks()/,/^}/p\' units/rotation.sh)"; '
+              'for k in ca ca-gap; do for o in first second; do rot_checks $k $o; done; done')
+    p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True)
+    marked = set(p.stdout.split())
+    want = {"ca-announced-first", "ca-file-both-first", "ca-switch-ran-first", "ca-switched-first", "ca-leaves-next-first",
+            "ca-profile-next-first", "ca-retire-ran-first", "ca-retired-first", "ca-file-next-first",
+            "acceptance-ca-announce-second", "acceptance-ca-switch-second", "ca-partner-step-announce-second",
+            "ca-partner-step-retire-second", "samples-ca", "old-retired-ca", "samples-ca-gap", "old-retired-ca-gap",
+            "ca-gap-recorded-first", "ca-gap-partner-step-second", "ca-gap-resumed-ran-first", "ca-gap-leaves-next-second",
+            "ca-gap-file-next-first", "ca-gap-profile-next-second"}
+    check(want <= marked, f"ca: rot_checks does not name {sorted(want - marked)}")
+    check(marked <= ids, f"ca: rot_checks names checks the catalog does not hold: {sorted(marked - ids)}")
+    for k in ("ca", "ca-gap"):
+        for o in ("first", "second"):
+            check(f"refused-changed-nothing-{k}-{o}" in ids, f"ca: the catalog has no refused-changed-nothing-{k}-{o}")
+    check("ca-distrust" in ids, "ca: the catalog has no ca-distrust")
+
+
 def role_core_commits_ca_root_checks():
     """With FE2E_CORE=role, lib/engine.sh's start_core_role puts the CA root where the
     goat-zenoh role reads it, ops/enrollment/ca/<site>/root-cert.pem, which a deployment
@@ -2008,6 +2096,7 @@ rotation_goatbuilder_route_checks()
 rotation_windows_checks()
 rotation_route_in_child_shells_checks()
 role_core_commits_ca_root_checks()
+rotation_ca_checks()
 for f in FAIL:
     print(f"FAIL {f}")
 print("ok: federation e2e harness checks" if not FAIL else f"{len(FAIL)} harness check(s) failed")
