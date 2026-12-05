@@ -224,7 +224,7 @@ onboard-runner executes (§5).
 |---|---|---|---|---|---|
 | C38 | `POST /invites` ag (`handlers.go:2371`) → `Create` `:70` | Process map, lost on restart | **1** | Postgres table (design §5 B3) | `console-c1-invite-mint-both-sides` |
 | C39 | `POST /invites/{token}/accept` pub (`candidate_invites.go:81`) → `GetForAccept`, Kratos `CreateIdentity`, recovery mint, then `MarkUsed` `:139` | `MarkUsed` runs after the identity exists; its failure is only logged | **4** | Mark used first, in the same transaction as the read | `console-c4-invite-token-both-sides` |
-| C40 | `POST /invites/{token}/revoke` ag (`handlers.go:2404`) → `Revoke` `:160` | in memory | **3** | Ledger row `console.invite` (designed; it needs the Postgres table of C38, not built) | `console-c3-invite-revoke-vs-consume` |
+| C40 | `POST /invites/{token}/revoke` ag (`handlers.go:2404`) → `Revoke` `:160` | in memory | **3** | Ledger row `console.invite` (designed; it needs the Postgres table of C38, not built) | `console-c3-admin-invite-revoke-vs-consume` |
 
 ### 4.4 Kratos admin writes from the console (`internal/kratos/client.go`)
 
@@ -496,7 +496,8 @@ issued to two subjects.
 | `console-c2-operator-key-approve-owner-only` | C27 | One secret issued |
 | `console-c2-org-edit-owner-only` | C32 | The non-owner edit is refused |
 | `console-c3-offboard-runs-at-both-sites` | C11 | Both sites' runners finish; no error from the second |
-| `console-c3-invite-revoke-vs-consume` | C14, C40 | Token refused at both sites after heal |
+| `console-c3-invite-revoke-vs-consume` | C14 | Token refused at both sites after heal |
+| `console-c3-admin-invite-revoke-vs-consume` | C40 | An admin invite revoked at one site and accepted at the other: token refused at both sites after heal |
 | `console-c3-operator-key-revoke-both-sides` | C28 | Key revoked; key directory without it at both sites |
 | `console-c3-hold-release-both-sides` | C17 | One release per hold; the finished release's outcome kept at both sites, and the second site's runner has nothing to claim |
 | `console-c4-same-email-both-sides` | C1, C3 | One queue entry for the email |
@@ -729,7 +730,7 @@ and, for a one-site-only path, when its refusal scenario passes.
 | C37 | 5 | one site only: the row's owner (the hub for a row with no owner) | `console-c5-boot-backfill-owner-edit`: built (with `console-c5-boot-backfill-once`; both passed across a cut and inside the 15 s delay in run 47474826534) | `console-c5-boot-backfill-owner-edit` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `console-c5-boot-backfill-once`, `console-c5-boot-backfill-owner-edit` (while `orgs` replicates, `Open` rewrites only the orgs this site owns: B's start leaves the hub's legacy org, and the hub's start leaves the org B owns and renamed) |
 | C38 | 1 | every site | `console-c1-invite-mint-both-sides`: built | `console-c1-invite-mint-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C39 | 4 | every site, a collision to the resolution queue | `console-c4-invite-token-both-sides`: built | `console-c4-invite-token-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
-| C40 | 3 | every site | `console-c3-invite-revoke-vs-consume`: designed (the in-memory invite store has no Postgres table until C38's is built) | not measured in the partition harness job: designed | n/a |
+| C40 | 3 | every site | `console-c3-admin-invite-revoke-vs-consume`: designed (the in-memory invite store has no Postgres table until C38's is built) | `console-c3-admin-invite-revoke-vs-consume` with `HARNESS_MODE=delay`: designed | n/a |
 | C41 | 4 | every site, a collision to the resolution queue | `kratos-c4-same-email-both-sides`: built | `kratos-c4-same-email-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C43 | X6 | every site, by the X6 rule | `kratos-x6-group-remove-at-a-edit-at-b`: built (the console's PatchGroups removal, written as the row change Kratos makes, is captured as ledger kind `kratos.identity.group`; B's later save keeps the group off at both sites, as for K6) | `kratos-x6-group-remove-at-a-edit-at-b` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C44 | 3 | every site | `kratos-c3-deactivate-by-api-at-a-edit-at-b`: built (the console's `PATCH /state` to inactive at A, crossing B's edit, is captured as ledger kind `kratos.identity` at both sites, and after heal the owner B resaves the identity's credentials, so both sites hold the same credential and identifier rows) | `kratos-c3-deactivate-by-api-at-a-edit-at-b` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
