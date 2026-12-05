@@ -1,3 +1,5 @@
 # Inventory §10 scenarios registered but not run yet: <name>TAB<why>.
 # A name moves out of this file when its scenario file lands in this directory.
-console-c3-admin-invite-revoke-vs-consume	the admin invites of POST /invites live in a process map; their Postgres table and revocation ledger row are designed, not built (inventory C38, C40)
+console-c1-admin-invite-mint-both-sides	C38's admin_invites table (Postgres, replicated) designed, not built; the scenario drives POST /invites (inventory C38)
+console-c4-admin-invite-accept-both-sides	C38's admin_invites table and C39's mark-used-first designed, not built; the scenario drives POST /invites/{token}/accept (inventory C38, C39)
+console-c3-admin-invite-revoke-vs-accept	C38's admin_invites table and C40's console.invite ledger row designed, not built; the scenario drives POST /invites/{id}/revoke (inventory C38, C40)
