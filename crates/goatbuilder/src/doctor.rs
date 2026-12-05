@@ -2656,6 +2656,35 @@ mod tests {
         std::fs::write(p, text).unwrap();
     }
 
+    /// Phase 12's probe step installs on the management machine the goat-cli
+    /// release of the goat on this machine (create-assay-probe-identity.sh): an
+    /// environment whose group declares assay_probe_enabled needs goat here.
+    #[test]
+    fn a_declared_assay_probe_needs_goat_on_this_machine() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        assert!(!assay_probe_declared(r, "dev"), "no group_vars: nothing declared");
+        write(r, "ops/ansible/group_vars/dev_hosts/vars.yml", "site_id: dev-a
+assay_probe_enabled: false
+");
+        assert!(!assay_probe_declared(r, "dev"));
+        write(r, "ops/ansible/group_vars/dev_hosts/vars.yml", "site_id: dev-a
+  assay_probe_enabled: true
+");
+        assert!(!assay_probe_declared(r, "dev"), "an indented key is a field inside a structure");
+        for v in ["true", "True", "yes", "on", "1", "\"true\"", "true  # the assay's goat rows"] {
+            write(r, "ops/ansible/group_vars/dev_hosts/vars.yml", &format!("site_id: dev-a\nassay_probe_enabled: {v}\n"));
+            assert!(assay_probe_declared(r, "dev"), "{v}");
+        }
+        let missing = assay_goat_row("dev", None);
+        assert!(!missing.ok);
+        assert_eq!(missing.name, "env:dev:goat");
+        assert!(missing.detail.contains("goat is not on PATH") && missing.detail.contains("assay_probe_enabled"), "{}", missing.detail);
+        assert!(missing.fix.as_deref().unwrap_or("").contains("docs/tutorials/00-goatlite.md"), "{:?}", missing.fix);
+        let here = assay_goat_row("dev", Some("goat 0.12.0".into()));
+        assert!(here.ok && here.detail.starts_with("goat 0.12.0"), "{}", here.detail);
+    }
+
     /// goat-get's release token lives in its role defaults, not group_vars: the
     /// deploy gate must require it, as any one of its three names.
     #[test]
