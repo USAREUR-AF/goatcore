@@ -149,7 +149,8 @@ class Builders(unittest.TestCase):
                 self.assertEqual("-bios" in calls[0].split(), arch == "arm64")
                 self.assertEqual(p.returncode, 2)
                 self.assertIn("the laptop VM exited before SSH came up", p.stderr)
-        self.assertIn("--ubuntu $UBUNTU --out ~/site-bundle", LAB.read_text())
+        # The site bundle is for the box, which is the same architecture as the laptop.
+        self.assertIn("goatbuilder bundle $NAME --site $NAME --arch $ARCH --ubuntu $UBUNTU --out ~/site-bundle", LAB.read_text())
 
     def test_unknown_arch_is_refused_before_anything_runs(self):
         for script, argv in ((BUILD, ["--out", "o"]), (LAB, ["prepare-laptop", "--work", "w"])):

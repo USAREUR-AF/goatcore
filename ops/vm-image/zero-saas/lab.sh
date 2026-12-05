@@ -162,9 +162,9 @@ prepare_laptop() {
   # A site with no route out brings its packages with it (docs/design/site-bundle.md):
   # the laptop builds the site bundle here, where the network is, and the run installs
   # from it. With --offline (GB_FLAGS) the bundle is the box's only apt source.
-  say "the site bundle: goatbuilder bundle --ubuntu $UBUNTU, with outside network (before the clock)"
+  say "the site bundle: goatbuilder bundle --arch $ARCH --ubuntu $UBUNTU, with outside network (before the clock)"
   goatlite_yaml | on_laptop "cat > ~/goatcore/goatlite.yaml"
-  on_laptop "bash -lc 'cd ~/goatcore && goatbuilder bundle $NAME --site $NAME --ubuntu $UBUNTU --out ~/site-bundle'" \
+  on_laptop "bash -lc 'cd ~/goatcore && goatbuilder bundle $NAME --site $NAME --arch $ARCH --ubuntu $UBUNTU --out ~/site-bundle'" \
     2>&1 | tee "$WORK/laptop-bundle.log" || die "the site bundle was not built (laptop-bundle.log)"
   # Docker was only for building the bundle: it does not run on the clock.
   on_laptop "sudo systemctl disable --now docker.service docker.socket containerd.service" >/dev/null 2>&1 \
