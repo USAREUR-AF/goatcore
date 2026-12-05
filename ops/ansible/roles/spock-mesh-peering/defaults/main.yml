@@ -100,7 +100,7 @@ spock_mesh_databases:
 # no floor. A store gets its floor in the change that adds the first
 # migration an older copy could not apply alongside it.
 #
-# portal_registry, version 17 (design island-mode-multi-writer.md sections
+# portal_registry, version 18 (design island-mode-multi-writer.md sections
 # 5.1 to 5.3): version 5 empties the key columns of every org row, a write
 # that would erase a version 4 site's keys if it reached one; versions 6 to 10
 # and 12 make the hub and a slot's owner site the only writers of their rows,
@@ -109,14 +109,15 @@ spock_mesh_databases:
 # 14 only adds a view; version 15 adds a ledger kind (portal.network_admin) a
 # site below it would refuse to apply; and version 16 makes a carriage rule's
 # accept and extend its owner's and its revoke a ledger row, where a site
-# below it would still write the row; and version 17 replicates slot_leaves,
-# with a text id every site gives a leaf alike, where a site below it holds
-# the table under numbers the other sites also count. The floor names a
-# migration in
+# below it would still write the row; version 17 adds owner_site to orgs,
+# topic budgets and probation holds, a column a row carries that a site below
+# it cannot apply; and version 18 replicates slot_leaves, with a text id every
+# site gives a leaf alike, where a site below it holds the table under numbers
+# the other sites also count. The floor names a migration in
 # ops/goat-zenoh-portal/internal/registry/migrations/
 # (tests/schema-floor/run.sh).
 spock_mesh_schema_floor:
-  portal_registry: 17
+  portal_registry: 18
 
 # ADR 1084 D1 — the curated netbird_mgmt INCLUDE list, audited against
 # the schema of a running management server (30 tables total; the 10 excluded and
@@ -221,7 +222,7 @@ spock_mesh_portal_registry_tables:
   # opt-outs from an org rule.
   - carriage_rules
   - carriage_opt_outs
-  # Added at schema version 17: leaves issued per slot (class 1, its
+  # Added at schema version 18: leaves issued per slot (class 1, its
   # superseded_at class 2; design 5.3).
   - slot_leaves
   # Added after version 1 (TablesSince1): carriage (ADR 1251).

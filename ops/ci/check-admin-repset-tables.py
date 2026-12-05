@@ -19,7 +19,7 @@ REPO = pathlib.Path(__file__).resolve().parents[2]
 DEFAULTS = REPO / "ops/ansible/roles/spock-mesh-peering/defaults/main.yml"
 # database -> ([(Go file, variable naming its tables)], replication-set list).
 # The portal declares its classes itself: ReplicatedTables and LocalTables
-# (schema version 5, slot_leaves from version 17), and TablesSince1, the
+# (schema version 5, slot_leaves from version 18), and TablesSince1, the
 # carriage tables versions 3 and 4 added.
 # LOCAL_SOURCES names a store's own local list, which must equal
 # spock_mesh_admin_local_tables for it.

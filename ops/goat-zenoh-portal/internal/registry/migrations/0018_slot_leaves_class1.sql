@@ -1,4 +1,4 @@
--- Registry schema version 17: slot_leaves replicates (design
+-- Registry schema version 18: slot_leaves replicates (design
 -- island-mode-multi-writer.md §5.3; inventory P43, P44).
 --
 -- Each leaf row is class 1: a new leaf's id is a uuid made at the site that writes it,

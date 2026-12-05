@@ -11,7 +11,7 @@
 #
 # Pass beyond the common conditions: both sites hold the leaf row, and B's
 # claim takes idx 1, not the quarantined idx 0: slot_leaves replicates from
-# registry version 17, so B holds A's leaf and its free pool skips idx 0.
+# registry version 18, so B holds A's leaf and its free pool skips idx 0.
 
 SA="c1lq-a-$RUN"; SB="c1lq-b-$RUN"
 EXPECT=""
