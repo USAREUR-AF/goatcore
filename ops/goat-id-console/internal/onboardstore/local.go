@@ -9,11 +9,11 @@ import (
 
 // LocalTables hold one site's own state and never replicate (design
 // island-mode-multi-writer.md §3.2). They exist only in a store opened with a
-// site (migration version 5); spock_mesh_admin_local_tables lists them, and
+// site (migration version 6); spock_mesh_admin_local_tables lists them, and
 // ops/ci/check-admin-repset-tables.py holds the two lists equal.
 var LocalTables = []string{"ssh_key_installs"}
 
-// localTablesSQL is migration version 5, applied only by a store opened with a
+// localTablesSQL is migration version 6, applied only by a store opened with a
 // site. It moves the installer's reports on an ssh key off the replicated
 // ssh_keys row (inventory C24, rule X9).
 //
