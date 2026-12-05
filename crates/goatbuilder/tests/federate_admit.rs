@@ -1562,9 +1562,17 @@ fn declare(w: &World, peerings: &str) {
     federate_world::write(&w.repo.join("ops/ansible/group_vars/core_router/peerings.yml"), peerings);
 }
 
-/// The peering's journal as text (`<work>/state.json`).
+/// How the journal confirms the admission placed (`<work>/state.json`).
 fn journal_text(w: &World) -> String {
-    std::fs::read_to_string(w.work.join("state.json")).unwrap_or_default()
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(w.work.join("state.json")).unwrap_or_default()).unwrap_or_default();
+    v["confirmations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["kind"] == "admission-placed")
+        .map(|c| c["how"].as_str().unwrap_or("").to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn role_run(w: &World, bin: &Path, extra: &[&str]) -> (std::process::Output, serde_json::Value) {
@@ -2288,8 +2296,10 @@ fn admission_always_restarts_the_router_and_checks_it_came_up() {
     // Deploy runs on through phase 12, so the restart is owed to its joint
     // restart and checked after it.
     assert!(says(&out).contains("GB-196") && says(&out).contains("was not restarted"), "{}", says(&out));
-    // The re-run: the core already holds the render, so the dry run changes
-    // nothing; the restart is still asked for and checked.
+    // Admission asked the role for the restart, owed to phase 12.
+    assert!(w.log().contains("deploy asks for the restart"), "{}", w.log());
+    assert!(w.log().contains("-e goat_zenoh_admit_restart=true") && w.log().contains("-e goat_zenoh_restart_owed=true"), "{}", w.log());
+    // The re-run: the restart still owed is done by phase 12 and checked.
     std::fs::remove_file(w.root.path().join("mode")).unwrap();
     let (out, _) = review(&w, &bin, &plan);
     assert!(out.status.success(), "{}", says(&out));
@@ -2297,9 +2307,7 @@ fn admission_always_restarts_the_router_and_checks_it_came_up() {
     w.clear_log();
     let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
     assert!(out.status.success(), "{}", says(&out));
-    assert!(w.log().contains("deploy asks for the restart"), "{}", w.log());
-    assert!(w.log().contains("-e goat_zenoh_admit_restart=true"), "{}", w.log());
-    assert!(w.log().contains("-e goat_zenoh_restart_owed=true") && w.log().contains("joint restart of the owed core"), "{}", w.log());
+    assert!(w.log().contains("joint restart of the owed core"), "{}", w.log());
     assert!(says(&out).contains("c1") && says(&out).contains("is running"), "{}", says(&out));
 }
 
