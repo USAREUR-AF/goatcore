@@ -3344,6 +3344,22 @@ mod tests {
         assert!(!row.ok, "a founder's secret is made before its standup: {}", row.detail);
         let row = secrets_row(repo, &state, &e, "portal", &needed(&[("a", "BETA_PORTAL_OPERATOR_API_KEYS")]), &none);
         assert!(!row.ok, "the optional pair is not written by phase 3: {}", row.detail);
+
+        // join-node runs a joining site's phase 3 and keeps its own record,
+        // join-node-<site>-<node>-timings.tsv. Once it shows phase 3 done, a value
+        // still missing fails the row. A record of another site, whose name only
+        // starts like this one's, does not count.
+        let rec = |file: &str, row: &str| std::fs::write(state.join(file), format!("{row}\n")).unwrap();
+        rec("join-node-beta-x-node-1-timings.tsv", "2026-12-05T08:00:00Z\t3\tsecrets\t4\t0\tok");
+        let row = secrets_row(repo, &state, &e, "kratos", &needed(&[("a", "BETA_KRATOS_COOKIE")]), &none);
+        assert!(row.ok && row.skipped(), "beta-x is another site: {}", row.detail);
+        rec("join-node-beta-node-1-timings.tsv", "2026-12-05T08:00:00Z\t2\tseed\t4\t0\tok");
+        let row = secrets_row(repo, &state, &e, "kratos", &needed(&[("a", "BETA_KRATOS_COOKIE")]), &none);
+        assert!(row.ok && row.skipped() && row.detail.contains("shows phase 3 not yet done"), "{}", row.detail);
+        rec("join-node-beta-node-1-timings.tsv", "2026-12-05T08:00:00Z\t3\tsecrets\t4\t0\tok");
+        let row = secrets_row(repo, &state, &e, "kratos", &needed(&[("a", "BETA_KRATOS_COOKIE")]), &none);
+        assert!(!row.ok, "join-node's phase 3 done and the secret missing must fail: {}", row.detail);
+        assert!(row.detail.starts_with("1 of 1 not on this machine: BETA_KRATOS_COOKIE"), "{}", row.detail);
     }
 
     /// The site's NetBird API token is made at phase 11, the first login, so a
