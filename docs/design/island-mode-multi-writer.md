@@ -636,12 +636,19 @@ while any site is below version 17 (`spock_mesh_schema_floor`).
   and opting back in sets `opted_in_at`.
 - **Version 17, an org's offboarding at every site** (P8, class 3). Offboarding deletes
   the org's row (`DeleteVendor`); a trigger on `vendors`, firing on this site's own
-  deletes, appends a `goat_revocations` row of kind `portal.vendor` for the org's prefix,
+  deletes, appends a `goat_revocations` row of kind `portal.vendor` naming the org's id,
   after the delete and in its transaction. The ledger row arriving at another site
-  deletes the org with that prefix there (a trigger enabled `ALWAYS`), so an edit of the
+  deletes the org with that id there (a trigger enabled `ALWAYS`), so an edit of the
   org made there during the cut does not keep it. That delete appends no second ledger
-  row. A prefix back in the pool can name a new org, and each offboarding of it is a new
-  ledger row. A site below version 17 would refuse that ledger kind, so the floor is 17.
+  row. A prefix back in the pool can name a new org with a new id, so each offboarding
+  of it is a new ledger row, and a replay of an old row leaves the new org. Spock's apply
+  does not run foreign-key cascades, so a second `ALWAYS` trigger deletes, whenever an
+  org row is deleted in the apply, the rows that reference it at that site: its topics
+  with their schemas and code examples, its envelope, its topic activity and its API
+  keys; `portal_resave_vendor` (the hub's re-issue of an org row) keeps them. A row
+  another site makes for the org while cut off, and that arrives after the org's row is
+  gone, is not removed: designed, not built. A site below version 17 would refuse that
+  ledger kind, so the floor is 17.
   Partition-harness case `portal-c3-offboard-at-a-edit-at-b`.
 
 ### 5.3 The tables versions 2 to 4 added: their classes
