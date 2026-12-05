@@ -273,7 +273,11 @@ EOF
     # probe identity, then the acceptance gate, which exits non-zero until every
     # applicable row is PASS. On the clock, so the judge sees what the assay sends.
     say "the acceptance gate (tutorial 00 section 7): goatbuilder assay $NAME"
-    { gb "python3 ops/validation/generate-values.py $NAME" && gb "ops/scripts/create-assay-probe-identity.sh $NAME"; } 2>&1 | tee "$RECORD/assay-setup.log" || failed "the assay set-up (generate-values.py, create-assay-probe-identity.sh)" "assay-setup.log"
+    # Offline, the probe identity's script sends the box this laptop's goat rather than
+    # have the box fetch the release (it has no route out).
+    local offline_env=""
+    case " $GB_FLAGS " in *" --offline "*) offline_env="env GOAT_DEPLOY_OFFLINE=1 " ;; esac
+    { gb "python3 ops/validation/generate-values.py $NAME" && gb "${offline_env}ops/scripts/create-assay-probe-identity.sh $NAME"; } 2>&1 | tee "$RECORD/assay-setup.log" || failed "the assay set-up (generate-values.py, create-assay-probe-identity.sh)" "assay-setup.log"
     if [ "$rc" = 0 ]; then
       gb "goatbuilder $GB_FLAGS assay $NAME" 2>&1 | tee "$RECORD/assay.log" || failed "the acceptance gate, goatbuilder assay" "assay.log"
     fi

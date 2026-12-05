@@ -166,7 +166,7 @@ class LabFinishesWithTheAcceptanceGate(unittest.TestCase):
         # The script installs goat on the box; offline it sends this machine's goat
         # instead of having the box fetch the release (tests/test_create_assay_probe_identity.py).
         run = function_body("run")
-        self.assertIn('*" --offline "*) offline_env="GOAT_DEPLOY_OFFLINE=1 "', run)
+        self.assertIn('*" --offline "*) offline_env="env GOAT_DEPLOY_OFFLINE=1 "', run)
         self.assertIn('gb "${offline_env}ops/scripts/create-assay-probe-identity.sh $NAME"', run)
 
     def test_the_tutorial_still_finishes_that_way(self):
