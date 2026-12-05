@@ -28,6 +28,7 @@ on:
       - 'ops/ansible/roles/ory/files/ory-site-is-hub.sh'
       - 'ops/ansible/roles/isitup-oidc-client/**'
       - 'ops/scripts/ory-group-mirror.sh'
+      - 'ops/scripts/backfill-invite-recipients.py'
       - 'ops/identity/backfill-*.py'
       - 'ops/identity/ory_hub.py'
       - 'ops/ansible/group_vars/zagros_dev_hosts/vars.yml'
@@ -56,6 +57,7 @@ on:
       - 'ops/ansible/roles/ory/files/ory-site-is-hub.sh'
       - 'ops/ansible/roles/isitup-oidc-client/**'
       - 'ops/scripts/ory-group-mirror.sh'
+      - 'ops/scripts/backfill-invite-recipients.py'
       - 'ops/identity/backfill-*.py'
       - 'ops/identity/ory_hub.py'
       - 'ops/ansible/group_vars/zagros_dev_hosts/vars.yml'
@@ -306,6 +308,7 @@ jobs:
           console-c4-ssh-key-both-sides
           console-c5-boot-backfill-once
           console-c5-boot-backfill-owner-edit
+          console-c5-script-backfill-off-hub-refused
           console-x3-two-reissues-both-sides
           console-x3-parent-cycle-both-sides
           console-c5-operator-key-dir-converges
