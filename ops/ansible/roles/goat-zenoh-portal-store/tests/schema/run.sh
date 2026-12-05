@@ -463,7 +463,8 @@ echo "CREATE FUNCTION public.goat_t_unpinned() RETURNS integer LANGUAGE sql AS '
 echo "ALTER FUNCTION public.goat_t_unpinned() OWNER TO portal_registry_owner;"
 SH
 chmod +x "$WORK/unpinned-portal"
-UNPINNED_REAL="$SCHEMA_TEST_PORTAL_BIN" SCHEMA_TEST_PORTAL_BIN="$WORK/unpinned-portal" \
+export UNPINNED_REAL="$SCHEMA_TEST_PORTAL_BIN"
+SCHEMA_TEST_PORTAL_BIN="$WORK/unpinned-portal" \
   refused "the install is refused, naming the function" "function public.goat_t_unpinned does not end its search_path in pg_temp" -e portal_db_name=unpinned_x
 check "that refusal carries its code" "yes" "$(grep -qF 'GB-538: after the install, in unpinned_x' "$LOG" && echo yes)"
 
