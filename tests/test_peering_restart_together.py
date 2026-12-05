@@ -69,8 +69,10 @@ def handlers_play(tmp, together):
                               "Restart goat fed republisher"]}],
     }]
     (tmp / "play.yml").write_text(json.dumps(play))
+    # ops/ansible/ansible.cfg turns become on; the handlers here write only
+    # under tmp, as the user running the test.
     argv = ["ansible-playbook", "-i", "localhost,", "-c", "local", "-e", f"ansible_python_interpreter={sys.executable}",
-            str(tmp / "play.yml")]
+            "-e", "ansible_become=false", str(tmp / "play.yml")]
     return subprocess.run(argv, cwd=ANSIBLE, env=env_for(tmp), capture_output=True, text=True, timeout=300)
 
 
@@ -84,6 +86,7 @@ def test_together_the_roles_owe_their_restarts_and_restart_nothing(tmp_path):
     rep = (owed / "goat-fed-republisher-ally").read_text().splitlines()
     assert edge == ["/opt/goat-zenoh-edge-ally", str(tmp_path / "certs" / ".restart-pending")], edge
     assert rep == ["/opt/goat-fed-republisher-ally"], rep
+    assert {f.stat().st_uid for f in owed.iterdir()} == {os.getuid()}, "written without privilege escalation"
     assert (tmp_path / "certs" / ".restart-pending").exists(), "pending stays until the edge has restarted"
 
 
@@ -117,7 +120,7 @@ def last_play(tmp, together, fail=""):
     env["FAKE_DOCKER_FAIL"] = fail
     argv = ["ansible-playbook", "-i", str(tmp / "inventory.yml"), "peering-republisher.yml",
             "--tags", "peering-restart-together", "--limit", "edge-1:core-1",
-            "-e", f"goat_peering_restart_together={str(together).lower()}"]
+            "-e", f"goat_peering_restart_together={str(together).lower()}", "-e", "ansible_become=false"]
     return subprocess.run(argv, cwd=ANSIBLE, env=env, capture_output=True, text=True, timeout=300)
 
 
