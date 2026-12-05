@@ -150,6 +150,25 @@ class ScaffoldFromTheExample(unittest.TestCase):
         self.assertIn("relay_secret: TBD_RELAY_SECRET", text)
         self.assertIn("ui_csrf_secret: TBD_UI_CSRF_SECRET", text)
 
+    def test_a_real_goatnets_bindings_are_never_kept(self):
+        # A real goatnet's group is not re-threaded, so its bindings name its own
+        # variables. A new site whose name is a leading part of the reference's
+        # (alpha from alpha-two) must not keep ALPHA_TWO_RELAY_SECRET: that is
+        # the other goatnet's secret in the operator's environment.
+        ref = self.gv / "alpha_two_hosts"
+        ref.mkdir()
+        (ref / "vars.yml").write_text(
+            "site_id: alpha-two\n"
+            "relay_secret: \"{{ lookup('env', 'ALPHA_TWO_RELAY_SECRET') }}\"\n"
+            "minio_root_password_envvar: \"ALPHA_TWO_MINIO_ROOT_PASSWORD\"\n"
+            "luks_passphrase_envvar: \"{{ site_id_upper }}_{{ router_role | upper }}_LUKS_PASS\"\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            preflight.scaffold("alpha_hosts", "alpha", "alpha_two_hosts")
+        text = (self.gv / "alpha_hosts/vars.yml").read_text()
+        self.assertIn("relay_secret: TBD_RELAY_SECRET", text)
+        self.assertIn("minio_root_password_envvar: TBD_MINIO_ROOT_PASSWORD_ENVVAR", text)
+        self.assertNotIn("ALPHA_TWO_", text.split("Env-var prefix")[1])
+
     def test_the_scaffold_prints_the_absent_block_for_the_new_goatnet(self):
         _, out = self.scaffold()
         self.assertIn("ops/pins/fleet-pins.yaml", out)
