@@ -22,6 +22,11 @@
 //	                                                   the registry's InsertSchema as uploadSchema calls it,
 //	                                                   for the org's topic; prints the row id, or "refused:
 //	                                                   <reason>"
+//	harness-schema call <dsn> <method> <path> [json]   one request to the portal's own HTTP routes
+//	                                                   (api.Server.Routes) on that registry, as the
+//	                                                   operator; prints "<status> <code>" ("-" when
+//	                                                   the answer carries no error code) and, on a
+//	                                                   second line, the error's message
 //	harness-schema slot-pool <dsn> <salt> <size>       the portal's boot bake of the slot pool
 //	                                                   (InitializeSlotPool); prints the slots it wrote
 //	harness-schema start-fills <dsn>                   the portal's start fills (RunStartFills); prints
@@ -34,16 +39,63 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/acl"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/api"
+	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/config"
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
+	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/web"
 )
+
+// operatorKey is the operator API key of the portal call serves, in this
+// process only.
+const operatorKey = "partition-harness-operator-key-not-secret"
+
+// call serves one request through the portal's routes and prints its answer.
+func call(dsn, method, path, body string) {
+	reg, err := registry.Open(dsn)
+	if err != nil {
+		fail("%v", err)
+	}
+	defer func() { _ = reg.Close() }()
+	static, err := fs.Sub(web.Static, "static")
+	if err != nil {
+		fail("static: %v", err)
+	}
+	srv := api.New(&config.Config{OperatorAPIKey: operatorKey}, reg, nil, nil, nil, nil, nil, static)
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+operatorKey)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	srv.Routes().ServeHTTP(rec, req)
+	var answer struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &answer)
+	code := answer.Error.Code
+	if code == "" {
+		code = "-"
+	}
+	fmt.Printf("%d %s\n%s\n", rec.Code, code, answer.Error.Message)
+	if rec.Code >= http.StatusInternalServerError {
+		fmt.Fprintf(os.Stderr, "harness-schema: %s %s answered %d: %s\n", method, path, rec.Code, rec.Body.String())
+	}
+}
 
 func fail(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "harness-schema: "+format+"\n", a...)
@@ -124,6 +176,12 @@ func main() {
 			return
 		}
 		fmt.Println(id)
+	case (len(os.Args) == 5 || len(os.Args) == 6) && os.Args[1] == "call":
+		body := ""
+		if len(os.Args) == 6 {
+			body = os.Args[5]
+		}
+		call(os.Args[2], os.Args[3], os.Args[4], body)
 	case len(os.Args) == 5 && os.Args[1] == "slot-pool":
 		size, err := strconv.Atoi(os.Args[4])
 		if err != nil {
@@ -156,7 +214,8 @@ func main() {
 			"       harness-schema rerender <postgres dsn> <config path> <storage dir>\n"+
 			"       harness-schema multipub <postgres dsn> <org> <display name> <created by>\n"+
 			"       harness-schema govern-first-member <postgres dsn> <org> <identity>\n"+
-			"       harness-schema schema-upload <postgres dsn> <org> <key pattern> <version> <bytes> <uploaded by>")
+			"       harness-schema schema-upload <postgres dsn> <org> <key pattern> <version> <bytes> <uploaded by>\n"+
+			"       harness-schema call <postgres dsn> <method> <path> [json body]")
 		os.Exit(2)
 	}
 }

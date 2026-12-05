@@ -109,8 +109,9 @@ spock_mesh_databases:
 # 14 only adds a view; version 15 adds a ledger kind (portal.network_admin) a
 # site below it would refuse to apply; and version 16 makes a carriage rule's
 # accept and extend its owner's and its revoke a ledger row, where a site
-# below it would still write the row; version 17 adds a column that a version
-# 16 site could not apply a replicated row with. The floor names a migration in
+# below it would still write the row; and version 17 adds owner_site to orgs,
+# topic budgets and probation holds, a column a row carries that a site below
+# it cannot apply. The floor names a migration in
 # ops/goat-zenoh-portal/internal/registry/migrations/
 # (tests/schema-floor/run.sh).
 spock_mesh_schema_floor:

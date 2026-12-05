@@ -1209,6 +1209,9 @@ func (s *Server) updateVendor(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "notfound", "vendor not found")
 			return
 		}
+		if writeNotOwnerSite(w, err) {
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "db", err.Error())
 		return
 	}
@@ -1283,6 +1286,9 @@ func (s *Server) setVendorSponsorship(w http.ResponseWriter, r *http.Request) {
 	if err := s.reg.UpdateVendorSponsorship(r.Context(), prefix, req.Authorized, maxTier, email); err != nil {
 		if err == registry.ErrNotFound {
 			writeError(w, http.StatusNotFound, "notfound", "identity not found")
+			return
+		}
+		if writeNotOwnerSite(w, err) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "db", err.Error())
