@@ -116,6 +116,7 @@ fn a_run_without_the_play_is_refused_before_its_first_phase() {
     assert!(rc != 0 && out.contains("GB-377") && out.contains("ops/ansible/acme-deploy.yml") && out.contains("private overlay") && !out.contains("=== Phase"), "{rc} {out}");
     // goatcore does not have the network-jump play either: goatstuff does.
     write(t.path(), "ops/ansible/group_vars/zagros_network_jump_hosts/vars.yml", &format!("herd_connector_image: \"{IMAGE}\"\n"));
+    write(t.path(), "ops/ansible/group_vars/zagros_network_jump_hosts/pins.yml", SPIRE_PINS);
     let (rc, out) = run(t.path(), &join("network-jump", "nj-1", &[]));
     assert!(rc != 0 && out.contains("GB-377") && out.contains("USAREUR-AF/goatstuff"), "{rc} {out}");
     // A run that stops before phase 13 does not need it: the refusal is another one.
@@ -406,6 +407,7 @@ fn a_type_file_with_an_unknown_reach_is_refused() {
 /// in the site's taxonomy that no rule reaches (ADR 1280).
 fn network_jump(root: &Path, line: &str) {
     write(root, "ops/ansible/group_vars/zagros_network_jump_hosts/vars.yml", &format!("herd_connector_image: \"{IMAGE}\"\n"));
+    write(root, "ops/ansible/group_vars/zagros_network_jump_hosts/pins.yml", SPIRE_PINS);
     write(root, "ops/ansible/inventory/zagros-network-jump.ini", &format!("[zagros_network_jump_hosts]\n{line}\n"));
     write(root, "ops/ansible/netbird_acl_taxonomy.yml", "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZAGROS\n    groups:\n    - suffix: INFRA\n    - suffix: NETWORK-JUMP\n");
     write(root, "ops/ansible/netbird_acl_matrix.yml", "netbird_acl_matrix:\n  zagros:\n    site_prefix: ZAGROS\n    rules:\n    - {name: gear, sources: [NETWORK-JUMP], destinations: [INFRA], protocol: tcp, ports: ['443'], action: accept, bidirectional: false}\n");
@@ -585,6 +587,7 @@ fn a_network_jump_node_without_a_usable_declared_address_is_refused() {
     };
     let t = checkout();
     write(t.path(), "ops/ansible/group_vars/zagros_network_jump_hosts/vars.yml", &format!("herd_connector_image: \"{IMAGE}\"\n"));
+    write(t.path(), "ops/ansible/group_vars/zagros_network_jump_hosts/pins.yml", SPIRE_PINS);
     let args = join("network-jump", "nj-1", &[]);
     // No inventory of the type's at all, then one that does not name the node, then one with no address.
     write(t.path(), "ops/ansible/inventory/mgmt-hosts.ini", "[zagros_hosts]\nmgmt-zagros-01-a\n[zagros_network_jump_hosts]\nnj-1\n");
