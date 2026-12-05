@@ -149,6 +149,16 @@ class Sensor(unittest.TestCase):
         self.assertGreaterEqual(report["data_tx"], 1)
         self.assertEqual(report["spoken_to_by"], "198.51.100.1:47000")
 
+    def test_stopped_it_still_reports_what_it_saw(self):
+        self.send(machine_udp(toy_keepalive(1)))
+        self.frames(1.0)
+        self.proc.terminate()
+        out, _ = self.proc.communicate(timeout=15)
+        self.assertEqual(self.proc.returncode, 0, out)
+        report = json.loads(self.report.read_text())
+        self.assertEqual(report["spoken_to_by"], "198.51.100.1:47000")
+        self.assertGreaterEqual(report["keepalives_tx"], 1)
+
     def test_never_spoken_to_is_a_failure_and_sends_nothing(self):
         frames = self.frames(2.0)
         self.assertEqual([m for f in frames for m in (toy_messages(f) or [])], [])
@@ -157,6 +167,33 @@ class Sensor(unittest.TestCase):
         report = json.loads(self.report.read_text())
         self.assertEqual(report["keepalives_rx"], 0)
         self.assertIsNone(report["spoken_to_by"])
+
+
+def scenario(*names):
+    """The values the type's file sets, as run.sh sources it (on amd64)."""
+    script = 'VM_ARCH=amd64; NODE=vm-node-1; SITE=zagros; HERE="$1"; . "$2"; ' + \
+        "; ".join('printf "%%s\\0" "$%s"' % n for n in names)
+    out = subprocess.run(["bash", "-c", script, "-", str(FAREND.parent), str(TYPE)],
+                         capture_output=True, text=True, check=True).stdout
+    return out.split("\0")[:len(names)]
+
+
+class Declaration(unittest.TestCase):
+    def test_the_machine_declares_its_session_to_the_far_end_sensor(self):
+        import tomllib
+        import yaml
+        host_vars, port = scenario("HOST_VARS", "SG_SENSOR_PORT")
+        toml = yaml.safe_load(host_vars)["scapegoat_toml"]
+        s = tomllib.loads(toml)["sessions"]["sensor"]
+        self.assertTrue(s["enabled"])
+        self.assertEqual(s["protocol"], "toy")
+        self.assertEqual(s["local"].split(":")[0], socket.inet_ntoa(MACHINE_IP))
+        self.assertEqual(s["peer"], "%s:%s" % (socket.inet_ntoa(SENSOR_IP), port))
+        self.assertTrue(s["forward"] and all(f.startswith("127.0.0.1:") for f in s["forward"]))
+
+    def test_the_scenario_parses_and_is_clean(self):
+        subprocess.run(["bash", "-n", str(TYPE)], check=True)
+        subprocess.run(["shellcheck", "-x", str(TYPE)], check=True)
 
 
 class Workflow(unittest.TestCase):
