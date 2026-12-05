@@ -492,7 +492,10 @@ With one driver, neither play restarts its stack: both run with `goat_peering_re
 on, each records the restart it owes on its host, and the republisher's run, limited to
 `<edge group>:<with>_core`, ends with a play that restarts the edge router and the republisher in
 one task on both hosts at once, so a stage that changes both stops the flow once. A host's mark
-is removed only after its restart succeeds, so a failed run leaves it to the next. With two drivers
+is removed only after its restart succeeds, so a failed run leaves it to the next. The edge's
+check that it dialled our core (`roles/goat-zenoh-edge/tasks/inward-link-check.yml`) then runs in
+that play, on the restarted container; the edge play skips it when it defers. The edge's ledger
+entry is still promoted in the edge play, after its other gates and before the joint restart. With two drivers
 each half switches it off: the edge driver's play restarts the edge, and the controller's runs keep
 `--limit <with>_core` and restart the republisher in its own play (**built**,
 `tests/test_peering_restart_together.py` and the phase 12 tests in `federate/mod.rs` and
