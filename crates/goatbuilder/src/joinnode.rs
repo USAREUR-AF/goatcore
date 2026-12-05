@@ -1601,7 +1601,9 @@ fn single_host_obs(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
 /// the node, read-only, with the client at the hub. No secret is read: the
 /// client is public. The run is refused before any phase (GB-476) when the
 /// goatnet names no hub that a group of the inventory is, the site's own
-/// group vars declare no `auth_audience`, or the site is the hub: there the
+/// group vars declare no `auth_audience`, its `auth_audience` is built from
+/// `netbird_dashboard_oidc_client_id` and it declares no client id of its own
+/// (`netbird-dashboard-<site_id>`), or the site is the hub: there the
 /// hub play would refuse, or the dashboard would not be read-only. The switch
 /// and the audience are read as Ansible reads the group vars. Phase 3 runs the
 /// hub play's own checks, check only, so an audience or site_id another site's
@@ -1642,6 +1644,14 @@ fn read_only_dashboard(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     });
     if !audience {
         missing.push(format!("the site's management audience (auth_audience, in group_vars/{site_group}/; a value from group_vars/all is not the site's own), which the dashboard's client is written with"));
+    }
+    // A vars.yml copied from the founder (tutorial 2) carries its audience as
+    // a template of the dashboard's client id; with no client id of the site's
+    // own, it resolves to the founder's audience, which the hub play refuses.
+    let own_str = |k: &str| own.get(k).and_then(|v| v.as_str()).map(str::trim);
+    let own_client = [format!("netbird-dashboard-{site}"), "netbird-dashboard-{{ site_id }}".to_string()];
+    if own_str("auth_audience").is_some_and(|a| a.contains("netbird_dashboard_oidc_client_id")) && !own_str("netbird_dashboard_oidc_client_id").is_some_and(|c| own_client.iter().any(|w| w == c)) {
+        missing.push(format!("a dashboard client id of its own: its auth_audience is built from netbird_dashboard_oidc_client_id, and without the site's own it is the founder's audience, which the hub refuses. Add netbird_dashboard_oidc_client_id: \"netbird-dashboard-{site}\" to group_vars/{site_group}/vars.yml before the site's first run"));
     }
     if !missing.is_empty() {
         return Err(goat_errors::coded("GB-476", format!("group_vars/{site_group}/ sets netbird_dashboard_read_only, and the read-only dashboard's client is written at the goatnet's hub: {node} lacks {}. Declare {}, or turn netbird_dashboard_read_only off at {site}. Nothing on the node was changed", missing.join("; "), if missing.len() == 1 { "it" } else { "them" })).into());
