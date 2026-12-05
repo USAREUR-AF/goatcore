@@ -241,6 +241,9 @@ fn a_pi_as_the_builder_leaves_it_is_verified_and_nothing_runs() {
         let r = row(&rs, s);
         assert!(r.1 && r.2.starts_with("holds:"), "{r:?}");
     }
+    // 0xf416 is read right to left: NVMe first, then the SD card.
+    let clone = &row(&rs, "step 02 clone").2;
+    assert!(clone.contains("0xf416 (02's) tries NVMe first, then the SD card") && !clone.contains("SD card first"), "{clone}");
     // The card is in the Pi: the workstation's steps stand on the later proofs.
     let r = row(&rs, "step 01b verify-image");
     assert!(r.1 && r.2.starts_with("not checked: the machine has booted from the card since"), "{r:?}");
@@ -372,6 +375,39 @@ fn a_flash_is_proven_by_its_own_read_back_and_the_card_is_not_read_around_it() {
     let r = row(&rows(&out), "step 01 flash").clone();
     assert!(r.1 && r.2.starts_with("holds:") && r.2.contains("01-flash.sh read it back after writing it"), "{r:?}");
     assert_eq!(w.calls(), format!("flash {d} {i}\n"), "01b-verify-image.sh is run by 01-flash.sh alone");
+}
+
+/// --yes confirms erasing the card it names, and only that card: 01-flash.sh
+/// reads FLASH_ERASE_CONFIRMED instead of asking at a terminal. Without --yes
+/// goatbuilder confirms nothing for it.
+#[test]
+fn a_flash_with_yes_confirms_erasing_the_named_card_and_without_it_confirms_nothing() {
+    let w = World::new();
+    let Some((card, img)) = card(&w) else { return };
+    let b = w.root.path().join("ops/rpi-base-image");
+    std::fs::write(b.join("01-flash.sh"), "echo \"flash confirmed=${FLASH_ERASE_CONFIRMED-unset}\" >> \"$GB_CALLS\"\n").unwrap();
+    let (d, i) = (card.to_str().unwrap(), img.to_str().unwrap());
+    let (code, out) = w.run(&["--step", "flash", "--device", d, "--image", i, "--yes"], &[]);
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = w.run(&["--step", "flash", "--device", d, "--image", i], &[]);
+    assert_eq!(code, 0, "{out}");
+    // A FLASH_ERASE_CONFIRMED already in the caller's environment confirms nothing:
+    // without --yes the child never sees it, so 01-flash.sh with no terminal refuses
+    // before sudo or dd (tests/test_rpi_flash.py holds the script to that).
+    let (code, out) = w.run(&["--step", "flash", "--device", d, "--image", i], &[("FLASH_ERASE_CONFIRMED", d)]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(w.calls(), format!("flash confirmed={d}\nflash confirmed=unset\nflash confirmed=unset\n"));
+}
+
+/// macOS ejects the card at the end of a flash, after the flash's own read-back:
+/// reading it again names that, not a missing disk alone.
+#[test]
+fn reading_a_card_that_is_not_in_the_reader_names_the_eject_and_the_flashs_own_proof() {
+    let w = World::new();
+    let gone = w.root.path().join("disk6");
+    let (_, out) = w.run(&["--step", "verify-image", "--check", "--device", gone.to_str().unwrap()], &[]);
+    let r = row(&rows(&out), "step 01b verify-image").clone();
+    assert!(!r.1 && r.2.contains("is not there: 01-flash.sh ejects the card on macOS after its own read-back") && r.2.contains("put it in the reader again"), "{r:?}");
 }
 
 #[test]
