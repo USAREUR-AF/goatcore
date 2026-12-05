@@ -170,7 +170,7 @@ class World:
     the drill's iptables commands ask. An approved proposal reads back onboarded, as the
     site's onboard-runner leaves it once it has minted the person."""
 
-    def __init__(self, d, refuse=None, drop=None, cut_holds=True):
+    def __init__(self, d, refuse=None, drop=None, cut_holds=True, lost_after_cut=False, hang_heal=False):
         self.d, self.refuse, self.drop = d, refuse or {}, drop or set()
         self.stores = {"a": {"proposals": {}, "machines": {}}, "b": {"proposals": {}, "machines": {}}}
         self.pending = []
@@ -184,9 +184,16 @@ class World:
         self.ssh.write_text(f"""import os, re, sys
 host, cmd = sys.argv[1], sys.argv[2]
 rules, log, holds = {str(self.rules)!r}, {str(self.ssh_log)!r}, {cut_holds!r}
+lost, hang = {lost_after_cut!r}, {hang_heal!r}
 open(log, "a").write(host + "\\t" + cmd + "\\n")
 f = os.path.join(rules, host)
 cur = open(f).read().splitlines() if os.path.exists(f) else []
+down_now = any(open(os.path.join(rules, h)).read().strip() for h in os.listdir(rules))
+if lost and down_now:
+    sys.exit(255)  # ssh's own code: the host is lost, its command never ran
+if hang and "iptables -D" in cmd:
+    import time
+    time.sleep(5)
 for m in re.finditer(r"iptables -([ID]) (\\S+) (.*?)(?=;|&&|$)", cmd):
     rule = m.group(2) + " " + m.group(3).strip()
     if m.group(1) == "I" and rule not in cur:
@@ -195,8 +202,9 @@ for m in re.finditer(r"iptables -([ID]) (\\S+) (.*?)(?=;|&&|$)", cmd):
         cur.remove(rule)
 open(f, "w").write("\\n".join(cur))
 if "/dev/tcp/" in cmd:
+    # As the drill's probe line prints it: its own verdict, exit 0 either way.
     down = holds and any(open(os.path.join(rules, h)).read().strip() for h in os.listdir(rules))
-    sys.exit(1 if down else 0)
+    print("BLOCKED" if down else "REACHED")
 """)
         self.servers = {s: self.serve(s) for s in ("a", "b")}
 
@@ -310,7 +318,7 @@ if "/dev/tcp/" in cmd:
                                                                      "name": "Drill Person"}}))
         doc = {"goatnet": "zagros", "manifest": str(self.d / "person.json"), "custodian": "drill-custodian",
                "node_class": "SENSOR-FEED", "autonomy": "manual", "probe_port": 5432, "timeout_s": 3,
-               "ssh": [sys.executable, str(self.ssh)], "sites": sites}
+               "ssh": [sys.executable, str(self.ssh)], "ssh_timeout_s": 2, "sites": sites}
         doc.update(over)
         f = self.d / "drill.yml"
         f.write_text(yaml.safe_dump(doc))
@@ -422,6 +430,61 @@ class Steps(unittest.TestCase):
         self.assertFalse(w.ssh_log.exists(), "no host was touched")
         self.assertEqual(st["cut"]["result"], "not run")
         self.assertEqual(st["teardown"]["result"], "ok")
+
+    def test_a_host_lost_after_the_cut_is_not_a_cut_that_holds(self):
+        # ssh exits 255 when it loses the host: no verdict line, so the drill cannot say the
+        # cut holds; it stops at cut and still tries the heal.
+        w = self.world(lost_after_cut=True)
+        p, rec, st = self.drill(w)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertEqual(rec["stopped_at"], "cut")
+        self.assertIn("255", st["cut"]["why"])
+        self.assertNotEqual(st["heal"]["result"], "not run")
+        self.assertIn("iptables -D", w.ssh_log.read_text())
+        self.assertEqual(st["admit-a"]["result"], "not run")
+
+    def test_a_heal_that_times_out_is_recorded_failed(self):
+        w = self.world(hang_heal=True)
+        p, rec, st = self.drill(w)
+        self.assertEqual(p.returncode, 1, p.stderr)
+        self.assertEqual(st["heal"]["result"], "failed")
+        self.assertIn("timed out", st["heal"]["why"])
+        self.assertEqual(st["teardown"]["result"], "ok")
+
+    def refused_file(self, edit):
+        w = self.world()
+        f = w.drill_file()
+        doc = yaml.safe_load(f.read_text())
+        edit(doc)
+        f.write_text(yaml.safe_dump(doc))
+        p, _, _ = self.drill(w, f)
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertFalse(w.ssh_log.exists(), "no host was touched")
+        return p.stderr
+
+    def test_a_network_is_not_an_address(self):
+        self.assertIn("10.88.0.0/24", self.refused_file(lambda d: d["sites"][1].update(addresses=["10.88.0.0/24"])))
+
+    def test_an_address_that_is_not_one_is_refused(self):
+        self.assertIn("beta-core", self.refused_file(lambda d: d["sites"][1].update(addresses=["beta-core"])))
+
+    def test_the_drill_machines_own_address_is_refused(self):
+        self.assertIn("127.0.0.1", self.refused_file(lambda d: d["sites"][0].update(addresses=["127.0.0.1"])))
+
+    def test_a_probe_port_must_be_a_port(self):
+        self.assertIn("probe_port", self.refused_file(lambda d: d.update(probe_port="spock")))
+
+    def test_a_host_must_name_its_user(self):
+        self.assertIn("user@host", self.refused_file(lambda d: d["sites"][0].update(host="10.88.0.2")))
+
+    def test_the_record_and_the_docs_name_what_a_run_leaves_on_the_goatnet(self):
+        w = self.world()
+        _, rec, st = self.drill(w)
+        left = rec["left_on_goatnet"]
+        self.assertEqual(sorted(left["people"]), sorted(st[k]["handle"] + "@example.org" for k in ("admit-a", "admit-b")))
+        self.assertEqual(sorted(left["machines"]), sorted(st[k]["slot"] for k in ("enrol-a", "enrol-b")))
+        row = next(l for l in (ROOT / "docs/design/goatbuilder-v1-gate.md").read_text().splitlines() if l.startswith("| I5 "))
+        self.assertIn("each run leaves", row)
 
 
 class _DropB:
