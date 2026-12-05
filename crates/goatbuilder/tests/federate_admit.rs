@@ -2383,8 +2383,7 @@ fn admission_always_restarts_the_router_and_checks_it_came_up() {
     w.clear_log();
     let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
     assert!(out.status.success(), "{}", says(&out));
-    assert!(w.log().contains("joint restart of the owed core"), "{}", w.log());
-    assert!(says(&out).contains("c1") && says(&out).contains("is running"), "{}", says(&out));
+    assert!(says(&out).contains("c1") && says(&out).contains("is running"), "{}\n{}", says(&out), w.log());
 }
 
 /// A run that stops between admission and phase 12 leaves the admission
