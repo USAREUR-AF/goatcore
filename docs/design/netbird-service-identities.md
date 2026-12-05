@@ -110,7 +110,7 @@ attribution. It does not reduce privilege.
 
 | Where | What refuses | Catches |
 |---|---|---|
-| Standup phase 12 (`goat-standup.sh`) | `--mint`, then `--live` as a GATE | a goatnet leaving standup without an identity its config needs |
+| Standup phase 12 (`goat-standup.sh`, `goatbuilder standup`) | `--mint`, then `--live` as a GATE; at a joining site, no mint (a SKIPPED line) and `--live` on its founder's name and group (`join_founder_site`), because the identities live in the goatnet's one shared account (built) | a goatnet leaving standup without an identity its config needs; a joiner minting a second admin identity |
 | Every deploy of a consumer role | `require-netbird-service-identity.yml`: token empty, or read from a variable other than the registry's name for this goatnet | a service deploying without its capability; `group_vars` reading another goatnet's token |
 | CI (`ops-ci-guards`) | malformed registry; a consumer role without the include, or an external consumer's role without it where the tree holds that role (an assembled tree; built, tested by `--self-test-assembled`, which `--self-test` also runs); a role listed under both `consumers` and `external_consumers`; a role rendering a `..._NB_..._TOKEN` variable that no identity lists; a `group_vars` name that disagrees with the registry | a new consumer added without a registered identity; name drift |
 
