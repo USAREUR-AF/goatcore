@@ -23,11 +23,11 @@ import (
 //     (SSHKeyID, inventory C23), which Spock resolved as insert_exists and
 //     recorded in spock.resolutions, the row as JSON. The value is the handle.
 //   - collision: an admin invite (admin_invites, inventory C39) two sites
-//     each accepted while cut off: each created an identity, and heal leaves
-//     one row. Spock resolved the two updates as update_update and recorded
-//     both tuples in spock.resolutions; both carry a used_at. The value is
-//     the invite's id. (A revoke at one site against an accept at the other
-//     is settled by the revocation ledger, C40, and is not listed.)
+//     each accepted while cut off: each created an identity. Each accept is
+//     an admin_invite_uses row keyed by invite and site, which replicates, so
+//     every site lists the invite once both uses are there. The value is the
+//     invite's id. (A revoke at one site against an accept at the other is
+//     settled by the revocation ledger, C40, and is not listed.)
 //   - collision: a unique violation Spock logged in spock.exception_log for a
 //     table of this store, with the value of the index that refused it, as
 //     the portal registry's view reads it.
@@ -63,6 +63,14 @@ BEGIN
     FROM operator_keys k
    WHERE k.status IN ('requested', 'active')
    GROUP BY k.handle, k.env HAVING count(*) > 1;
+  IF to_regclass('admin_invite_uses') IS NOT NULL THEN
+    RETURN QUERY EXECUTE $q$
+      SELECT 'collision'::text, 'admin_invites'::text, u.invite_id::text,
+             'accepted at two sites'::text, ''::text, to_timestamp(max(u.used_at))
+        FROM admin_invite_uses u
+       GROUP BY u.invite_id HAVING count(*) > 1
+    $q$;
+  END IF;
   IF to_regclass('spock.resolutions') IS NOT NULL THEN
     RETURN QUERY EXECUTE $q$
       SELECT 'collision'::text, 'ssh_keys'::text,
@@ -71,18 +79,6 @@ BEGIN
         FROM spock.resolutions r
        WHERE regexp_replace(r.relname, '^.*\.', '') = 'ssh_keys' AND r.conflict_type = 'insert_exists'
     $q$;
-    IF EXISTS (SELECT 1 FROM information_schema.columns c
-                WHERE c.table_schema = 'spock' AND c.table_name = 'resolutions' AND c.column_name = 'local_tuple') THEN
-      RETURN QUERY EXECUTE $q$
-        SELECT 'collision'::text, 'admin_invites'::text, r.remote_tuple::jsonb ->> 'id',
-               'accepted at two sites'::text, r.remote_origin::text, r.log_time
-          FROM spock.resolutions r
-         WHERE regexp_replace(r.relname, '^.*\.', '') = 'admin_invites' AND r.conflict_type = 'update_update'
-           AND r.local_tuple IS JSON OBJECT AND r.remote_tuple IS JSON OBJECT
-           AND r.local_tuple::jsonb ->> 'used_at' IS NOT NULL
-           AND r.remote_tuple::jsonb ->> 'used_at' IS NOT NULL
-      $q$;
-    END IF;
   END IF;
   IF to_regclass('spock.exception_log') IS NOT NULL THEN
     RETURN QUERY EXECUTE $q$
