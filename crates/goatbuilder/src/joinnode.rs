@@ -5801,6 +5801,12 @@ mod tests {
             assert!(c.contains("-e mesh_dns_register_group=false"), "{c}");
         }
         assert!(node.contains(" goat-coredns.yml -l node-x ") && node.contains("-e mesh_dns_register_group=false"), "{node}");
+        // The play asserts its API token before any task (whatever the switch),
+        // so the node's run names the hub's token too, and its gate comes first.
+        assert!(node.contains("-e netbird_api_token_envvar=ZAGROS_NB_API_TOKEN"), "{node}");
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let gate = ph.iter().position(|p| p.kind == "GATE" && p.cmd.contains("GB-281")).expect("the token gate");
+        assert!(ph[gate + 1].cmd.contains("mesh_dns_register_group=false"), "the gate comes before the node's run: {}", ph[gate + 1].cmd);
         assert!(!node.contains("netbird-nameserver"), "{node}");
         for want in [" goat-coredns.yml -l zagros_hosts --tags netbird-nameserver ", "-e netbird_nameserver_group_name=zagros-b-mesh-dns ", "-e netbird_nameserver_domain=zagros.example.org ",
                      "-e netbird_api=https://netbird.zagros.example.org/api ", "-e netbird_api_token_envvar=ZAGROS_NB_API_TOKEN ", "-e handset_dns_enabled=false",

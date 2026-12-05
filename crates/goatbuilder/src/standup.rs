@@ -3824,9 +3824,11 @@ mod tests {
         assert_eq!(dns.len(), 2, "{dns:#?}");
         assert!(dns.iter().all(|l| l.0 == 12));
         // No step runs the play on the site's own group with the group write on.
-        assert!(dns[0].2.ends_with("goat-coredns.yml --limit zagros_hosts -e mesh_dns_zone_dir_name=alpha -e mesh_coredns_smoke_test_name=isitup.alpha.zagros.example.org -e mesh_dns_register_group=false"), "{}", dns[0].2);
+        // The play asserts its API token before any task, so the site's run
+        // names the hub's token too, after the gate that resolves it.
+        assert!(dns[0].2.ends_with("goat-coredns.yml --limit zagros_hosts -e mesh_dns_zone_dir_name=alpha -e mesh_coredns_smoke_test_name=isitup.alpha.zagros.example.org -e netbird_api_token_envvar=ALPHA_NB_API_TOKEN -e mesh_dns_register_group=false"), "{}", dns[0].2);
         let gate = lines.iter().position(|l| l.2.contains("require-secret.sh' GB-281 ALPHA_NB_API_TOKEN")).expect("the token gate");
-        assert!(lines[gate + 1].2 == dns[1].2, "the gate comes just before the hub's run");
+        assert!(lines[gate + 1].2 == dns[0].2 && lines[gate + 2].2 == dns[1].2, "the gate, then the site's run, then the hub's");
         for want in [" goat-coredns.yml -l alpha_hosts --tags netbird-nameserver ", "-e netbird_nameserver_group_name=zagros-mesh-dns ", "-e netbird_nameserver_domain=zagros.example.org ",
                      "-e netbird_api=https://zagros.example.org/api ", "-e netbird_api_token_envvar=ALPHA_NB_API_TOKEN ", "-e handset_dns_enabled=false ",
                      r#"'{"mesh_dns_servers": [{"host": "{{ groups[\"zagros_hosts\"][0] }}", "mesh_ip": "{{ hostvars[groups[\"zagros_hosts\"][0]].mesh_ip_a }}"}, {"host": "{{ groups[\"alpha_hosts\"][0] }}", "mesh_ip": "{{ hostvars[groups[\"alpha_hosts\"][0]].mesh_ip_a }}"}]}'"#] {
