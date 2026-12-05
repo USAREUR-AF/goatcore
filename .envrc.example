@@ -1422,6 +1422,9 @@ export FLASH_BOARDID=""
 # ops/bootstrap/build-image-orin.sh
 export FLASH_BOARDSKU=""
 
+# ops/rpi-base-image/01-flash.sh
+export FLASH_ERASE_CONFIRMED=""
+
 # ops/bootstrap/build-image-orin.sh
 export FLASH_TARGET=""
 
@@ -3002,6 +3005,9 @@ export ROOT_PART=""
 
 # ops/observability/wide-events/spike/run-spike.sh
 export ROTATION_WAIT_SEC=""
+
+# ops/federation-e2e/units/rotation.sh
+export ROT_NA=""
 
 # ops/loadtest/rca-throughput-decomposition.sh
 export ROUTED=""
