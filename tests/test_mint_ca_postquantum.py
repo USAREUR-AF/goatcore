@@ -27,7 +27,7 @@ if shutil.which("go"):
 def build_tools(dest, env):
     """Build ca-init and cert-sign into dest (mint-site-certs.sh takes them from PATH).
     None when both build; otherwise why not. Both import piv-go, which compiles only
-    with cgo and the PC/SC headers (libpcsclite-dev), which some CI jobs do not install."""
+    with cgo and the PC/SC headers (libpcsclite-dev); CI's python-tests job installs them."""
     for tool in ("ca-init", "cert-sign"):
         p = subprocess.run(["go", "build", "-o", os.path.join(dest, tool), f"./cmd/{tool}"], cwd=ENROLL,
                            capture_output=True, text=True, env=env)
@@ -54,10 +54,11 @@ class MintCAWithEitherKey(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.bins = tempfile.TemporaryDirectory()
-        why = build_tools(cls.bins.name, dict(os.environ, **GO_ENV))
-        if why:
-            cls.bins.cleanup()
-            raise unittest.SkipTest(why)
+        # A tool that does not build fails every test here, naming why: never a skip,
+        # because this is the only place the post-quantum path through the script runs.
+        cls.why = build_tools(cls.bins.name, dict(os.environ, **GO_ENV))
+        if cls.why:
+            return
         subprocess.run(["go", "build", "-o", os.path.join(cls.bins.name, "age-keygen"),
                         "filippo.io/age/cmd/age-keygen"], cwd=ENROLL, check=True)
 
@@ -96,6 +97,8 @@ class MintCAWithEitherKey(unittest.TestCase):
                               capture_output=True, text=True, env=env, timeout=600), identity
 
     def check(self, pq):
+        if self.why:
+            self.fail(self.why)
         p, identity = self.mint(pq)
         self.assertEqual(p.returncode, 0, p.stdout[-1500:] + p.stderr[-1500:])
         self.assertTrue((self.tmp / "root-cert.pem").is_file())
