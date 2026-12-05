@@ -24,7 +24,6 @@ import re
 import sys
 from pathlib import Path
 
-import jinja2
 import yaml
 
 
@@ -110,11 +109,13 @@ def package_lists(defaults):
 
 INCLUDES = ("include_tasks", "import_tasks", "ansible.builtin.include_tasks", "ansible.builtin.import_tasks")
 SKIP_KEYS = ("name", "when", "block", "rescue", "always", "tags")
-# Conditions are evaluated as Ansible would; a name the variables do not define
-# leaves the condition undecided, and the list stays in.
-ENV = jinja2.Environment(undefined=jinja2.StrictUndefined)
-ENV.filters["bool"] = lambda v: v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
-
+# A condition is decided only in the shapes a switch takes: `name`, `name | bool`,
+# either under `not`, and those joined by `and`. Anything else, and a name the
+# variables do not define or define by a template, leaves the condition
+# undecided, and the list stays in.
+SWITCH = re.compile(r"^(not\s+)?\(?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(\|\s*bool\s*)?\)?$")
+TRUE = ("1", "true", "yes", "on", "y", "t")
+FALSE = ("0", "false", "no", "off", "n", "f", "")
 
 def conditions(node, when, out):
     """(task, every condition it runs under in its file) for each task under node."""
@@ -132,12 +133,27 @@ def conditions(node, when, out):
     return out
 
 
-def false(cond, ctx):
-    try:
-        return not ENV.compile_expression(str(cond), undefined_to_none=False)(**ctx)
-    except jinja2.exceptions.TemplateError:
-        return False
+def switch(part, ctx):
+    """True or False when part is a switch the variables decide, else None."""
+    m = SWITCH.match(part.strip())
+    if not m or m.group(2) not in ctx:
+        return None
+    v = ctx[m.group(2)]
+    if isinstance(v, bool):
+        on = v
+    elif m.group(3) and isinstance(v, (str, int)) and "{{" not in str(v) and str(v).strip().lower() in TRUE + FALSE:
+        on = str(v).strip().lower() in TRUE
+    else:
+        return None
+    return not on if m.group(1) else on
 
+
+def false(cond, ctx):
+    """The condition is decided false: one of its `and` parts is a switch that is off."""
+    text = str(cond).strip()
+    if re.search(r"\bor\b", text):
+        return False
+    return any(switch(p, ctx) is False for p in re.split(r"\s+and\s+", text))
 
 def switched_off(role_dir, var, ctx):
     """Every task of the role that uses var runs under a condition ctx makes false:
