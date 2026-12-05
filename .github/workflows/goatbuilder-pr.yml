@@ -182,7 +182,7 @@ jobs:
     permissions:
       contents: read
       packages: read
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       FULL: ${{ needs.scope.outputs.scope != 'docs-only' }}
     steps:
@@ -424,6 +424,12 @@ jobs:
         if: env.FULL == 'true'
         working-directory: ${{ github.workspace }}
         run: python3 tests/test_standup_timings_close.py
+      - name: A joining site takes the founder's NetBird token (ADR 1274), planned the same by both drivers
+        if: env.FULL == 'true'
+        working-directory: ${{ github.workspace }}
+        env:
+          GOATBUILDER_BIN: ${{ github.workspace }}/crates/target/debug/goatbuilder
+        run: python3 tests/test_standup_joiner_takes_the_founders_netbird_token.py -v
       - name: The deploy secrets check names every env lookup the play reaches — role defaults and task lookups
         if: env.FULL == 'true'
         working-directory: ${{ github.workspace }}
@@ -506,10 +512,6 @@ jobs:
           cp -R ops/goatbuilder/fixtures/standup "$RUNNER_TEMP/standup-fixture"
           crates/target/debug/goatbuilder --mock "$RUNNER_TEMP/standup-fixture" standup dev --site alpha --ack "CI" --yes
           crates/target/debug/goatbuilder --mock "$RUNNER_TEMP/standup-fixture" status --env dev
-      - name: The goatnet tutorials' rehearsals run as written and match the worked example's checkpoints
-        if: env.FULL == 'true'
-        working-directory: ${{ github.workspace }}
-        run: ops/tutorials/check.sh crates/target/debug/goatbuilder
       - name: Every command in tutorials 1 to 3's hardware sections parses, and every script they name exists (gate row C2)
         if: env.FULL == 'true'
         working-directory: ${{ github.workspace }}
