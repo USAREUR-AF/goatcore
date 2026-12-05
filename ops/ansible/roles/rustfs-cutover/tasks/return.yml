@@ -81,6 +81,9 @@
       group_vars, or set it to true, and run the return again. Nothing was changed.
     quiet: true
 
+- name: return | the portal image can install its registry schema
+  ansible.builtin.import_tasks: portal-installer.yml
+
 - name: return | the writers as they are now
   ansible.builtin.command:
     argv: [docker, inspect, --format, !unsafe '{{.State.Status}} {{.RestartCount}} {{.State.StartedAt}}', "{{ item }}"]

@@ -776,4 +776,18 @@ play ok "host N, the return with the acceptance" --tags return "${MARGIN[@]}" "$
   || fail "the return after a recent gap is not recorded with its count"
 pass "the return soon after a failed handover counts the objects stored up to one margin past the gap; rollback and return refuse while the site declares minio_enabled: false"
 
+# ---- host O: a Postgres portal on an image without the schema installer (GB-586) ------
+# Stage 4, the rollback and the return redeploy the portal through
+# goat-zenoh-portal-store, which stops on such an image. They refuse first.
+new_host host-o
+PG=(-e portal_store=postgres)
+world set portal_no_install_sql true
+play refuse "preflight, a Postgres portal image without install-sql" --tags preflight "${PG[@]}"
+said "GB-586: the portal image"
+play ok "preflight, the same image on a SQLite portal" --tags preflight
+play ok "preflight, the installer turned off" --tags preflight "${PG[@]}" -e portal_store_install_sql=false
+world set portal_no_install_sql false
+play ok "preflight, a Postgres portal image with install-sql" --tags preflight "${PG[@]}"
+pass "a Postgres portal image without install-sql is refused before any stage moves the portal"
+
 echo "PASS: rustfs-cutover and minio-retire stages ($N play runs)"

@@ -50,6 +50,9 @@
       group_vars, or set it to true, and run the rollback again. Nothing was changed.
     quiet: true
 
+- name: rollback | the portal image can install its registry schema
+  ansible.builtin.import_tasks: portal-installer.yml
+
 - name: rollback | probe the first writer
   ansible.builtin.include_tasks:
     file: writer-probe.yml
