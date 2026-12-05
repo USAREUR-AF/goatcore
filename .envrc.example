@@ -954,7 +954,7 @@ export FE2E_BURST_GAP_MS=""
 # ops/federation-e2e/units/burst.sh
 export FE2E_BURST_OVERFLOW=""
 
-# ops/federation-e2e/lib/engine.sh
+# ops/federation-e2e/lib/engine.sh, ops/federation-e2e/units/twodrivers.sh
 export FE2E_CORE=""
 
 # ops/federation-e2e/lib/engine.sh
@@ -1143,6 +1143,9 @@ export FED_AGE_IDENTITY=""
 # ops/federation/standup/mint-peering-leaves.sh, ops/scripts/peering-standup.sh
 export FED_CA_CERT=""
 
+# ops/federation/standup/mint-peering-leaves.sh
+export FED_CA_SIGNING=""
+
 # ops/federation/standup/mint-peering-leaves.sh, ops/federation/standup/probe-identities.sh
 export FED_CORE_CN=""
 
@@ -1230,7 +1233,7 @@ export FED_LIVE_SCENARIO=""
 # ops/federation-smoke/test-fabric.sh
 export FED_NET=""
 
-# ops/federation/standup/directory.py
+# ops/federation/standup/directory.py, ops/federation/standup/mint-peering-leaves.sh
 export FED_NEXT_CA_CERT=""
 
 # ops/scripts/peering-standup.sh
@@ -3270,7 +3273,10 @@ export T2_BASE_URL=""
 # ops/bootstrap/pull-image.sh
 export T3_BASE_URL=""
 
-# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/dracut/04-bind-tang.sh
+# ops/e2e/vm/types/small-computer.sh
+export TANG_PID=""
+
+# ops/e2e/vm/types/small-computer.sh, ops/rpi-base-image/04-bind-tang.sh …
 export TANG_THP=""
 
 # ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/dracut/04-bind-tang.sh
@@ -3288,6 +3294,9 @@ export TAP_RUN_MARGIN=""
 # ops/e2e/bench/tap-run.sh
 export TAP_RUN_SSH=""
 
+# ops/e2e/vm/run.sh
+export TARGET=""
+
 # ops/mgmt-host-bootstrap/Dockerfile, ops/postgres/spock/Dockerfile
 export TARGETARCH=""
 
@@ -3303,6 +3312,9 @@ export TARGET_IMAGE=""
 # ops/scripts/fresh-peer-probe.sh
 export TBD_SENTINELS=""
 
+# ops/federation-e2e/units/twodrivers.sh
+export TD_ACCEPT=""
+
 # ops/federation-e2e/lib/edgekill.sh
 export TD_HANDOFF=""
 
@@ -3317,6 +3329,9 @@ export TD_KILL_PIDFILE=""
 
 # ops/federation-e2e/lib/edgekill.sh
 export TD_KILL_WAIT=""
+
+# ops/federation-e2e/units/twodrivers.sh
+export TD_PHASE_14_ONLY=""
 
 # ops/ci/check-test-coverage-wired.py
 export TEST_COVERAGE_ALLOWLIST=""
@@ -3429,6 +3444,9 @@ export VM_CONTAINER=""
 # ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_CPUS=""
 
+# ops/e2e/vm/vm.sh
+export VM_DISK_SIZE=""
+
 # ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_IMAGES=""
 
@@ -3449,6 +3467,9 @@ export VM_PORT=""
 
 # ops/e2e/vm/vm.sh
 export VM_PREPARED=""
+
+# ops/e2e/vm/vm.sh
+export VM_ROOT_BUS=""
 
 # ops/e2e/vm/vm.sh
 export VM_TAP_FAREND=""
