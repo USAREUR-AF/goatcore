@@ -1,22 +1,27 @@
 """An agent-only SPIRE node's rollback-ledger row is promoted, not left pending.
 
 The spire role depends on rollback-ledger (roles/spire/meta/main.yml), which appends
-the deploy's row as `pending` before the role runs and promotes it in the
-`rollback-ledger promote` handler at the end of the play. On an agent-only node
-(a network-jump machine) tasks/main.yml runs tasks/agent-only.yml and then ends
-the host with `meta: end_host`, and Ansible runs no handler a host notified
-before end_host. Without a flush, the row stays `pending`, and goatbuilder diff
-reads the node's spire ledger as pending (acceptance row
-deploy-ledgers-match-main). The agent-only path therefore flushes the handlers
-as its last task; the co-located path keeps its row in the queue until the
-play's end, as before.
+the deploy's row as `pending` before the role runs. On the handler path the
+`rollback-ledger promote` handler promotes it at the end of the play. On an
+agent-only node (a network-jump machine) tasks/main.yml runs tasks/agent-only.yml
+and then ends the host with `meta: end_host`, and Ansible runs no handler a host
+notified before end_host, so the row stayed `pending` and goatbuilder diff read
+the node's spire ledger as pending (acceptance row deploy-ledgers-match-main).
+
+The spire role therefore promotes explicitly (rollback_promote_mode: explicit,
+docs/design/universal-deploy-rollback.md): each deploy path ends with
+`include_role: rollback-ledger, tasks_from: promote` for component spire and
+ref spire_server_image, after its last check, so a path that fails earlier
+leaves the row `pending`.
 
 Checked:
-  - Ansible: a handler notified before `meta: end_host` does not run, and does
-    run when the handlers are flushed first (ansible-playbook, local);
+  - Ansible: a handler notified before `meta: end_host` does not run (local
+    ansible-playbook), which is why the handler path cannot serve this node;
   - tasks/main.yml ends an agent-only host right after including
-    tasks/agent-only.yml, and the last task of tasks/agent-only.yml flushes the
-    handlers.
+    tasks/agent-only.yml;
+  - the meta stanza declares explicit mode with the same component and ref;
+  - the last task of tasks/agent-only.yml, and the last task of tasks/main.yml
+    before its summary, is the promote include with that component and ref.
 
 Run: python3 -m pytest tests/test_spire_agent_only_ledger_is_promoted.py
 """
@@ -67,15 +72,35 @@ class EndHostSkipsHandlers(unittest.TestCase):
         self.assertTrue(self.run_play(flush=True))
 
 
-class AgentOnlyPathFlushes(unittest.TestCase):
+def is_promote(task):
+    inc = task.get("ansible.builtin.include_role") or {}
+    v = task.get("vars") or {}
+    return (inc.get("name") == "rollback-ledger" and inc.get("tasks_from") == "promote"
+            and v.get("rollback_component") == "spire" and v.get("rollback_ref") == "{{ spire_server_image }}")
+
+
+class SpirePromotesExplicitly(unittest.TestCase):
     def test_main_ends_an_agent_only_host_right_after_the_agent_only_path(self):
         main = yaml.safe_load((TASKS / "main.yml").read_text())
         i = next(n for n, t in enumerate(main) if t.get("ansible.builtin.include_tasks") == "agent-only.yml")
         self.assertEqual(main[i + 1].get("ansible.builtin.meta"), "end_host", main[i + 1])
 
-    def test_the_agent_only_path_ends_by_flushing_the_handlers(self):
+    def test_the_ledger_dependency_declares_explicit_promotion(self):
+        meta = yaml.safe_load((ROOT / "ops/ansible/roles/spire/meta/main.yml").read_text())
+        dep = next(d for d in meta["dependencies"] if isinstance(d, dict) and d.get("role") == "rollback-ledger")
+        self.assertEqual(dep["vars"].get("rollback_promote_mode"), "explicit", dep)
+        self.assertEqual(dep["vars"].get("rollback_component"), "spire", dep)
+        self.assertEqual(dep["vars"].get("rollback_ref"), "{{ spire_server_image }}", dep)
+
+    def test_the_agent_only_path_ends_by_promoting_its_row(self):
         tasks = yaml.safe_load((TASKS / "agent-only.yml").read_text())
-        self.assertEqual(tasks[-1].get("ansible.builtin.meta"), "flush_handlers", tasks[-1])
+        self.assertTrue(is_promote(tasks[-1]), tasks[-1])
+
+    def test_the_co_located_path_promotes_its_row_after_its_last_step(self):
+        main = yaml.safe_load((TASKS / "main.yml").read_text())
+        self.assertTrue(main[-1].get("name", "").endswith("| summary"), main[-1])
+        self.assertTrue(is_promote(main[-2]), main[-2])
+        self.assertEqual(sum(is_promote(t) for t in main), 1)
 
 
 if __name__ == "__main__":
