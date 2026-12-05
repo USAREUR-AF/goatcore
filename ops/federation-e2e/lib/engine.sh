@@ -78,10 +78,10 @@ SPIRE_IMAGE="$(python3 -c 'import sys, yaml; print(((yaml.safe_load(open(sys.arg
 HOST_IMAGE="${FE2E_HOST_IMAGE:-fed-e2e-host}"
 # The peering directory both edges reach, and the TLS front that issues its certificate
 # from a local CA: saltlick refuses a pointer whose package_url is not https. The pinned
-# release by default (saltlick v0.5.0, its image index; revision 4a9c97f, one package per
-# counterparty); FE2E_SALTLICK_IMAGE names another (env --directory-ref builds one from
-# a saltlick commit).
-SALTLICK_IMAGE="${FE2E_SALTLICK_IMAGE:-ghcr.io/usareur-af/saltlick@sha256:80b3c9fa850d498cf9b22e44750721996c4e6760b3aec5e47ea823f8ebbf7c31}"
+# release by default (saltlick v0.7.0, its image index; revision 3b423a6, one package per
+# counterparty, a hosted package v1 or v2); FE2E_SALTLICK_IMAGE names another (env
+# --directory-ref builds one from a saltlick commit).
+SALTLICK_IMAGE="${FE2E_SALTLICK_IMAGE:-ghcr.io/usareur-af/saltlick@sha256:3ecde5262775ac467360b5af43d829ebabf90160f40413078cfe191dbe60ee9f}"
 DIRECTORY_TLS_IMAGE="caddy@sha256:c3d7ee5d2b11f9dc54f947f68a734c84e9c9666c92c88a7f30b9cba5da182adb"
 DIRECTORY_IP="$NB.3.40"; export DIRECTORY_IP
 # The republisher, built from this checkout and loaded into each core host's dockerd.
@@ -283,6 +283,12 @@ gen_sovereign() { # $1 sovereign: its CA, its signing key, its operator's identi
   done
   ssh-keygen -q -t ed25519 -N '' -f "$d/keys/id_ed25519" -C "fed-e2e-$s"
   chmod 0644 "$d/keys/"*.pem "$d/keys/signing.key" "$d/keys/id_ed25519"
+  # FE2E_CA_FILE (a name other than ca): the CA pair the drive names as FED_CA_CERT and
+  # FED_CA_KEY, made here from this CA, so a unit can move the drive's CA while ca.pem and
+  # ca-key.pem stay the setup's (units/rotation-keys.d/ca.sh).
+  if [ "${FE2E_CA_FILE:-ca}" != ca ]; then
+    cp "$d/keys/ca.pem" "$d/keys/$FE2E_CA_FILE.pem"; cp "$d/keys/ca-key.pem" "$d/keys/$FE2E_CA_FILE-key.pem"
+  fi
   # Its own repository, as two organisations would hold.
   git clone -q --depth 1 --single-branch "file://$SRC" "$d/clone"
   git -C "$d/clone" checkout -q -B main
@@ -654,8 +660,11 @@ start_core_role() { # $1 sovereign: the CA root and the bootstrap leaf where the
   host_exec "$e" sh -c "git -C /opt/goat config user.name '$s operator'; git -C /opt/goat config user.email 'ops@$s.test'"
   # The role's defaults: the CA root under the checkout's ops/enrollment/ca/<site_id>/,
   # the router leaf in the controller's state directory (goat_leaf, ~/.goat/state/<site>-leaves).
-  host_exec "$e" sh -c "install -d -m 0755 /opt/goat/ops/enrollment/ca/$s && install -m 0644 /etc/fed-e2e/ca.pem /opt/goat/ops/enrollment/ca/$s/root-cert.pem \
-    && install -d -m 0700 /root/.goat/state/$s-leaves && install -m 0644 /etc/fed-e2e/core.pem /root/.goat/state/$s-leaves/router-cert.pem \
+  # A deployment commits its CA root (.gitignore keeps root-cert.pem), so it reaches the
+  # controller's checkout through the trunk: a file left uncommitted there stops a two-driver
+  # phase 1 from pinning the edge driver to the controller's commit (GB-266).
+  core_declare "$s" "ops/enrollment/ca/$s/root-cert.pem" "$WORK/$s/keys/ca.pem" "$s: the CA root the core role reads"
+  host_exec "$e" sh -c "install -d -m 0700 /root/.goat/state/$s-leaves && install -m 0644 /etc/fed-e2e/core.pem /root/.goat/state/$s-leaves/router-cert.pem \
     && install -m 0600 /etc/fed-e2e/core-key.pem /root/.goat/state/$s-leaves/router-key.pem"
   if [ "$FE2E_CORE_IDENTITY" = slot-pool ]; then
     # A fresh goatlite: standup phase 9 runs the role with the first-render check
@@ -930,9 +939,10 @@ probe_zid() { printf 'f%s' "$(printf '%s-%s' "$1" "$2" | sha256sum | cut -c1-31)
 
 # A client session holding this sovereign's identity, on its edge host, dialling the far
 # edge across the tunnel. What the far edge's ACL does with it is the tier-3 evidence.
-start_probe() { # $1 sovereign, $2 them, $3 name, $4 cert, $5 key, $6 rest port
-  local s="$1" them="$2" name="$3" cert="$4" key="$5" port="$6" w far_ip dir
+start_probe() { # $1 sovereign, $2 them, $3 name, $4 cert, $5 key, $6 rest port, [$7 the partner CA, default <work>/pki/partner-ca.pem]
+  local s="$1" them="$2" name="$3" cert="$4" key="$5" port="$6" w far_ip dir far_ca
   w="/var/lib/goat-federation/$them"; dir="/etc/fed-probe-$them-$name"
+  far_ca="${7:-$w/pki/partner-ca.pem}"
   far_ip="$(python3 -c 'import json,sys,ipaddress as i; ag=json.load(open(sys.argv[1])); h=list(i.ip_network(ag["transport"]["link_subnet"])); ps=[p["sovereign_id"] for p in ag["parties"]]; print(h[ps.index(sys.argv[2])])' "$WORK/$s/agreement-$them.json" "$them")"
   sed "s/__FAR_LINK_IP__/$far_ip/; s/__REST_ADDR__/0.0.0.0/; s/__REST_PORT__/$port/; s/__ZID__/$(probe_zid "$s-$them" "$name")/" "$HERE/probe.json5" > "$WORK/$s/probe-$them-$name.json5"
   host_exec "$HP-$s-edge" install -d -m 0755 "$dir"
@@ -940,7 +950,7 @@ start_probe() { # $1 sovereign, $2 them, $3 name, $4 cert, $5 key, $6 rest port
   # The probe's files are read where the driver keeps them (the edge, or the workspace) and
   # placed on the edge, where the probe runs.
   local f src; mkdir -p "$WORK/$s/probe-$them-$name"
-  for f in "far-ca.pem:$w/pki/partner-ca.pem" "cert.pem:$cert" "key.pem:$key"; do
+  for f in "far-ca.pem:$far_ca" "cert.pem:$cert" "key.pem:$key"; do
     src="${f#*:}"; f="${f%%:*}"
     docker cp -q "$(drv_host "$s"):$src" "$WORK/$s/probe-$them-$name/$f"
     chmod 0644 "$WORK/$s/probe-$them-$name/$f"

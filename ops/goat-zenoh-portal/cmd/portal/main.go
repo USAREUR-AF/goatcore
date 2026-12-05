@@ -97,6 +97,11 @@ func main() {
 			slog.Error("problem-pages failed", "err", err)
 			os.Exit(1)
 		}
+	case "install-sql":
+		if err := cmdInstallSQL(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "install-sql: "+err.Error())
+			os.Exit(2)
+		}
 	case "version":
 		fmt.Println(version)
 	case "-h", "--help", "help":
@@ -120,6 +125,8 @@ usage:
   goat-zenoh-portal slot-range-remove --db-dsn ... <site>:<lo>-<hi>  (at the hub)
   goat-zenoh-portal healthcheck [--url http://127.0.0.1:8090/api/health] [--timeout 3s]
   goat-zenoh-portal problem-pages [--listen 0.0.0.0:8091]
+  goat-zenoh-portal install-sql --owner <role> --login <role> [--upto <version>]  (the registry schema, as SQL)
+  goat-zenoh-portal install-sql --schema-version                (the version it installs)
   goat-zenoh-portal version
 
 design: docs/design/zenoh-trial-fabric.md §Vendor self-service portal + inspector
@@ -213,7 +220,8 @@ func cmdServe(args []string) error {
 	slog.Info("registry site", "site", site.Site, "hub", site.Hub, "slot_ranges", cfg.SlotRanges)
 
 	// Per-uuid slot-pool mode (ADR 1025): bake the deterministic slot pool into
-	// the registry once. Idempotent (no-op once populated). The salt + size MUST
+	// the registry once, at the hub only; another site receives the hub's
+	// pool by replication. Idempotent (no-op once populated). The salt + size MUST
 	// match the router template's zenoh_slot_pool_salt / zenoh_slot_pool_size so
 	// the portal's anchors equal the router's pre-baked rules. Fail fast on
 	// error — a portal that can't allocate slots can't onboard anyone.
@@ -222,7 +230,8 @@ func cmdServe(args []string) error {
 		if err != nil {
 			return fmt.Errorf("initialize slot pool: %w", err)
 		}
-		slog.Info("per-uuid slot pool ready", "created", n, "size", cfg.SlotPoolSize)
+		slog.Info("per-uuid slot pool ready", "created", n, "size", cfg.SlotPoolSize,
+			"at_hub", site.SingleSite() || site.IsHub())
 	}
 
 	zp := zenohproxy.New(cfg.ZenohRest, cfg.ZenohRestFake)
@@ -340,6 +349,10 @@ func cmdServe(args []string) error {
 			// the admin UI; operator-recoverable.
 			slog.Warn("startup acl render failed", "err", err)
 		}
+		// Every minute as well: an org approved at another site reaches
+		// this registry by replication, with no approval here to render it
+		// (inventory row P42). A render that adds nothing writes nothing.
+		go api.KeepACLRendered(context.Background(), reg, aclR, time.Minute)
 	}
 
 	// Graceful-shutdown wiring.
@@ -747,11 +760,10 @@ func cmdRR3PReissue(args []string) error {
 }
 
 func renderACLFromRegistry(ctx context.Context, reg *registry.Registry, aclR *acl.Renderer) error {
-	ps, err := reg.ApprovedVendorPrefixes(ctx)
-	if err != nil {
-		return fmt.Errorf("query approved vendors: %w", err)
+	if err := api.RenderApprovedOrgs(ctx, reg, aclR); err != nil {
+		return fmt.Errorf("render approved orgs: %w", err)
 	}
-	return aclR.Render(ctx, ps)
+	return nil
 }
 
 // parseInterval reads a duration string and falls back to the provided

@@ -41,8 +41,8 @@ for base in range(41000, 60000, 100):
 ')"
 FAREND=(python3 "$HERE/tap-farend.py" "$VM_TAP_FAREND" feed)
 FAREND_UDP=(python3 "$HERE/tap-farend.py" "$VM_TAP_FAREND" udp)
-GOATROPE_PIN="USAREUR-AF/goatrope@goatrope-v0.3.0@sha256:490cccc8d857d468b09c507ebec811fc0f1f8b6054283085134c65f000f60902"
-GOATROPE_ARCHIVE="goatrope-0.3.0.tar.gz"
+GOATROPE_PIN="USAREUR-AF/goatrope@goatrope-v0.4.1@sha256:469be7448b4d92120eeb903b19fbd7cf018601e603f7c8cadc342635526bf507"
+GOATROPE_ARCHIVE="goatrope-0.4.1.tar.gz"
 FB_PIN="USAREUR-AF/first-bite@v1.1.0@sha256:b8776f12584ae4bf283ca647b87c86d21b5e0835ff3ae153c4d8e7d89f4bc499"
 FB_amd64="first-bite-1.1.0-x86_64-linux-gnu.tar.gz"
 FB_arm64="first-bite-1.1.0-aarch64-linux-gnu.tar.gz"

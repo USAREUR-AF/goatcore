@@ -42,6 +42,7 @@ Build and ship a goat environment: declare, converge, verify — under one deplo
 - [`goatbuilder federate`](#goatbuilder-federate) — A sovereign peering declared, converged and verified (ADR 1157): our half measured, the packages exchanged through the peering directory, one agreement composed and verified, the leaves minted from it, the rules rendered by the one writer, the edge deployed, the transport the agreement chose opened, acceptance in all four tiers. Replaces ops/scripts/peering-standup.sh step for step
 - [`goatbuilder pins`](#goatbuilder-pins) — ONE resolution pass with TWO renderings: every listed member's group_vars pins.yml and every listed goatnet's IntentV1 artifact, from ops/pins/fleet-pins.yaml. Replaces ops/pins/generate-pins.py byte for byte. `--check` validates, regenerates and refuses drift, an unsigned or tampered intent, and a governed pin defined outside pins.yml (exit 1)
 - [`goatbuilder promote`](#goatbuilder-promote) — Guide and observe release graduation across the goatnet ladder (ADR 1120, 1125): status, open a candidate, graduate, graduate a set, the hotfix path, review, readiness, abandon, check. Replaces ops/release/graduate.py step for step. Nothing here graduates by itself: a mutation runs only when invoked, prints what it did, and asks for --yes without a terminal (C10, ADR 1177)
+- [`goatbuilder lock`](#goatbuilder-lock) — One holder changes a goatnet at a time (ADR 1294). `lock take <env> --purpose TEXT --for 4h`, `lock release <env>`, `lock status [<env>]`, `lock break <env> --reason TEXT`, `lock check <env>`. The record is on the overlay's `goatnet-locks` branch; join-node, standup, deploy and ansible-preflight refuse a goatnet another holder has locked (GB-510), and refuse when the lock cannot be read (GB-517)
 - [`goatbuilder explain`](#goatbuilder-explain) — Interpret an error: a code (`GB-007`, `X-SSH-001`, `E_OFF_MESH`), or any error text — this binary's own, or a tool's words it carried (ansible, ssh, op, aws, git, gh, cosign, docker, netbird). Prints what happened, why, what to do and where to read more; `-` reads the text from stdin
 - [`goatbuilder tutor`](#goatbuilder-tutor) — Lessons, vimtutor-style: each names the exact command to run against a throwaway copy of a fixture (or, read-only, against this checkout), then checks what that command actually did — its exit and its rows — before the next unlocks. `tutor` shows the lesson you are on and marks it done when your runs satisfy it; `tutor <n>`, `--list`, `--reset`
 - [`goatbuilder secrets`](#goatbuilder-secrets) — The declared secrets posture (ADR 1204): which store is in force (1password, openbao, sops, git-crypt, env-file, env), what is available, how to supply what is missing, and the store's own checks. `init --env <goatnet>` writes the zero-SaaS quickstart's env file: a strong random value for every variable the goatnet's plays template, 0600, gitignored, never rotating a value already there. Same module as ops/scripts/with-secrets
@@ -426,6 +427,7 @@ Exit 23 means something could not be derived; the list is the output.
 | `--with-transport` | Also derive `transport_offer` — that we are willing to connect |  |
 | `--with-data` | Also derive `data_offer` — that we are willing to exchange |  |
 | `--package-version <PACKAGE_VERSION>` | The package version to emit: v1 (the default) or v2. A peering selects it; both parties select the same one | `v1` |
+| `--next-ca-fingerprint <NEXT_CA_FINGERPRINT>` | Our next CA's fingerprint (`sha256:<hex>`), announced in a v2 package as `identity.ca_fingerprint_next` while our CA's rotation is announced (ADR 1242). A v1 package carries one CA, so it is refused there |  |
 | `--signing-key <SIGNING_KEY>` | Our Ed25519 signing key: 64 hex characters (the RFC 8032 seed) or 44 base64 characters. Without it this prints the exact bytes to sign and stops — it will not invent a key |  |
 | `--out <OUT>` | Write the package's canonical bytes here |  |
 | `--json` | One JSON object instead of the glyph lines |  |
@@ -652,7 +654,7 @@ Replace one key of a running peering and run the command again from the first ph
 | Argument | Description |
 |---|---|
 | `<PARTNER>` | The partner whose peering's key is replaced (the peering name, as declared) |
-| `<KEY>` | The key: leaves, carrier, ipsec-leaf, ipsec-ca, transport, signing or ca. This build rotates leaves, carrier, ipsec-leaf, ipsec-ca, transport and signing; ca prints its rotation's state and checks a stage's preconditions |
+| `<KEY>` | The key: leaves, carrier, ipsec-leaf, ipsec-ca, transport, signing or ca. This build rotates leaves, carrier, ipsec-leaf, ipsec-ca, transport and signing, and our CA in stages (ca with a stage word; ca alone prints where its rotation stands) |
 | `<STAGE>` | For `ca` only, the stage: announce, switch, retire, gap or distrust. Without it, `rotate <partner> ca` prints where the rotation stands |
 
 **Options**
@@ -664,6 +666,7 @@ Replace one key of a running peering and run the command again from the first ph
 | `--new-seed <NEW_SEED>` | For `signing` only: the file of our new Ed25519 seed, made by hand like the first (64 hex characters or 32 bytes base64). It is written over the seed this peering signs with, and the current one is kept beside it for the directory hand-over (ADR 1289) |  |
 | `--next-ca <NEXT_CA>` | `ca announce` and `ca gap`: our next CA's certificate (PEM, the certificate alone) |  |
 | `--compromised` | `ca gap`: the CA may be compromised; never overlapped, retired at once |  |
+| `--back` | `ca switch --back`: before phase 14 passes, put back the leaves the switch replaced |  |
 | `--env <ENV>` | The environment the peering is declared on |  |
 | `--as <AS_PARTY>` | Which party we are |  |
 | `--edge-group <EDGE_GROUP>` | The ansible group the edge runs in (default <partner>_edge) |  |
@@ -846,6 +849,16 @@ Mark a record abandoned WITH a machine-readable reason (C8)
 ## `goatbuilder promote check`
 
 CI invariants C1–C10 (fail-closed, current-tree). Exit 0/1
+
+## `goatbuilder lock`
+
+One holder changes a goatnet at a time (ADR 1294). `lock take <env> --purpose TEXT --for 4h`, `lock release <env>`, `lock status [<env>]`, `lock break <env> --reason TEXT`, `lock check <env>`. The record is on the overlay's `goatnet-locks` branch; join-node, standup, deploy and ansible-preflight refuse a goatnet another holder has locked (GB-510), and refuse when the lock cannot be read (GB-517)
+
+**Arguments**
+
+| Argument | Description |
+|---|---|
+| `<ARGS>` | The lock verb and its arguments, passed to ops/scripts/goatnet-lock.py |
 
 ## `goatbuilder explain`
 
