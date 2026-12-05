@@ -2500,10 +2500,16 @@ def ca_gap_both_sides_move_together_checks():
     check('"${ROT_CA_PARTNER_FROM_11:-1}"' in takes, "ca.sh: rot_ca_partner_takes cannot leave its phases 11-13 to the caller")
     both = ca.split("rot_ca_both_from_11() {", 1)[-1].split("\n}\n", 1)[0] if "rot_ca_both_from_11() {" in ca else ""
     bg = both.split(") &", 1)[0] if ") &" in both else ""
-    check(bool(bg) and 'drive "$them" "$s" "$AVENUE" 11 13' in bg and "rec " not in bg and "wait " in both
-          and both.find('rot_admit "rot-ca-admit-$t-$s"') > both.find(") &")
+    i_admit = both.find('rot_admit "rot-ca-admit-$t-$s"'); i_bg = both.find(") &"); i_wait = both.find("wait ")
+    check(bool(bg) and 'drive "$them" "$s" "$AVENUE" 11 13' in bg and "rec " not in bg
+          and 0 <= i_admit < i_bg < i_wait
           and 'rec "rot-ca-partner-from-11-$t-$s"' in both and 'rec "rot-ca-from-11-$t-$s"' in both,
-          "ca.sh: rot_ca_both_from_11 does not run the partner's phases 11-13 in the background beside our admission and phases 11-13, recording both after the wait")
+          "ca.sh: rot_ca_both_from_11 does not run our admission first and then the partner's phases 11-13 in the background beside ours, recording both after the wait")
+    # Between the background start and the wait, nothing may stop the unit (rot_die, exit, or
+    # rot_admit, whose failure stops it): the partner's run would be left behind.
+    between = both[i_bg:i_wait] if 0 <= i_bg < i_wait else ""
+    check(i_bg >= 0 and not any(w in between for w in ("rot_die", "exit ", "rot_admit", "rot_ca_stage")),
+          "ca.sh: rot_ca_both_from_11 can stop the unit while the partner's phases 11-13 run in the background")
 
 
 def driver_pull_meets_staged_copy_checks():
