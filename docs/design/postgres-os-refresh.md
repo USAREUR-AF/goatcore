@@ -83,6 +83,10 @@ every `dnf` call reads every enabled repository, so a pgEdge outage alone stops 
 pgBackRest step as well as the contrib step. The mirror keeps a copy of each file in
 GHCR, next to the image, so a build installs the same files when an upstream is down.
 
+The pgBackRest step depends on pgEdge too: pgBackRest requires `postgresql-libs`, and
+`pgedge-libpq5` provides it ahead of Rocky's `libpq` because the pgEdge repository
+has priority 1. So the mirror covers that step's `pgedge-libpq5` as well.
+
 | Part | What it is |
 |---|---|
 | `ops/postgres/spock/build/rpms.lock` | one row per file and architecture: Dockerfile step, file, sha256, RPM header SHA-256, payload digest, upstream URL |
