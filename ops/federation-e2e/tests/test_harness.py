@@ -99,6 +99,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1082,6 +1083,17 @@ def refused_changed_nothing_checks():
     ran = body.split("local f0=", 1)[0].rsplit("return 0\n  fi", 1)[-1] + after.split('rec "rot-rotate-$k-$s-ran"', 1)[0]
     check('mark "key-rotation.refused-changed-nothing-$k-$ord" "NOT APPLICABLE"' in ran,
           "refused changed nothing: a rotation that runs does not mark its refused-changed-nothing check NOT APPLICABLE before it records rotate-<key>-ran")
+
+
+def mint_ca(keys, name):
+    """A throwaway CA at <keys>/<name>.pem; returns its fingerprint as goatbuilder gives it."""
+    os.makedirs(keys, exist_ok=True)
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                    "-keyout", os.path.join(keys, name + "-key.pem"), "-out", os.path.join(keys, name + ".pem"),
+                    "-days", "2", "-subj", "/CN=" + name], capture_output=True, check=True)
+    der = subprocess.run(["openssl", "x509", "-in", os.path.join(keys, name + ".pem"), "-outform", "DER"],
+                         capture_output=True, check=True).stdout
+    return "sha256:" + hashlib.sha256(der).hexdigest()
 
 
 def rotation_confirmed_checks():
@@ -2084,6 +2096,63 @@ def rotation_ca_checks():
     check("ca-distrust" in ids, "ca: the catalog has no ca-distrust")
 
 
+def rotation_ca_placement_checks():
+    """The driver host mounts $WORK/<side>/keys read-only at /etc/fed-e2e (lib/engine.sh
+    start_host), so ca.sh writes each new CA file on this host under keys/ with its own name,
+    and the mount shows it: no docker cp into the mount. The setup's ca.pem and ca-key.pem
+    are never written: the drive's CA is its own pair, keys/ca-current.pem and
+    keys/ca-current-key.pem (FE2E_CA_FILE, set by rot_setup_ca, made by gen_sovereign from
+    the setup's CA, named as FED_CA_CERT/FED_CA_KEY by oc_env and in goatbuilder.yaml by
+    units/nohand.sh), and only that pair follows the CA leg."""
+    ca = os.path.join(ROOT, "units", "rotation-keys.d", "ca.sh")
+    src = read_text(ca)
+    bad = [l.strip() for l in src.splitlines() if re.search(r"docker cp\b.*:\$ROT_CA_DIR|docker cp\b.*:/etc/fed-e2e", l)]
+    check(not bad, f"ca placement: ca.sh copies into the read-only /etc/fed-e2e mount: {bad}")
+    with tempfile.TemporaryDirectory() as d:
+        keys = os.path.join(d, "xaa", "keys")
+        mint_ca(keys, "ca")
+        subprocess.run(["openssl", "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                        "-keyout", os.path.join(keys, "profile-key.pem"), "-out", os.path.join(keys, "profile.csr"),
+                        "-subj", "/CN=operator-xaa"], capture_output=True, check=True)
+        write_text(os.path.join(keys, "profile.ext"), "basicConstraints=CA:FALSE\n")
+        for n in ("ca", "ca-key"):
+            shutil.copy(os.path.join(keys, n + ".pem"), os.path.join(keys, n.replace("ca", "ca-current", 1) + ".pem"))
+        before = {n: open(os.path.join(keys, n), "rb").read() for n in ("ca.pem", "ca-key.pem")}
+        # docker refuses a copy into the mount, as a read-only bind mount does.
+        script = ('set -u; WORK="$1"; RECORD="$1"; A=xaa; B=xab; FE2E_CA_FILE=ca-current; '
+                  'die() { echo "DIE $*"; exit 3; }; rot_die() { die "$@"; }; '
+                  'other() { [ "$1" = xaa ] && echo xab || echo xaa; }; drv_host() { echo "h-$1"; }; ctx_of() { echo default; }; '
+                  'host_exec() { echo "host_exec $*"; }; rec() { echo "rec $1"; }; '
+                  'docker() { if [ "$1" = cp ]; then case "$*" in *:/etc/fed-e2e*) echo "Error response from daemon: mounted volume is marked read-only"; return 1 ;; esac; fi; echo "docker $*"; }; '
+                  'eval "$(sed -n \'/^rot_ca_fp()/,/^}/p\' units/rotation.sh)"; '
+                  '. units/rotation-keys.d/ca.sh; '
+                  'rot_ca_mint xaa ca-next && rot_ca_key_to xaa ca-next && rot_ca_as_goatbuilder_reads xaa ca-next step-x ca && echo PLACED')
+        p = subprocess.run(["bash", "-c", script, "x", d], cwd=ROOT, capture_output=True, text=True)
+        out = (p.stdout + p.stderr).strip()
+        check(p.returncode == 0 and "PLACED" in out, f"ca placement: the CA leg's placement fails on a read-only mount: {p.returncode} {out[-400:]}")
+        after = {n: open(os.path.join(keys, n), "rb").read() for n in ("ca.pem", "ca-key.pem")}
+        check(after == before, "ca placement: the setup's ca.pem or ca-key.pem changed")
+        def same(a, b):
+            pa, pb = os.path.join(keys, a), os.path.join(keys, b)
+            return os.path.exists(pa) and os.path.exists(pb) and open(pa, "rb").read() == open(pb, "rb").read()
+        check(same("ca-current.pem", "ca-next.pem") and same("ca-current-key.pem", "ca-next-key.pem"),
+              "ca placement: the drive's pair keys/ca-current*.pem does not follow the CA leg to ca-next")
+        check("/etc/fed-e2e/profile-ca-next.pem" in out and "/etc/fed-e2e/ca-roots-ca-next.pem" in out,
+              f"ca placement: the profile and roots are not installed from the mount's own files: {out[-400:]}")
+    eng = read_text(os.path.join(ROOT, "lib", "engine.sh"))
+    gen = re.search(r"^gen_sovereign\(\) \{.*?^\}$", eng, re.S | re.M)
+    check(gen is not None and "FE2E_CA_FILE" in gen.group(0), "ca placement: gen_sovereign does not make the drive's CA pair")
+    one = read_text(os.path.join(ROOT, "units", "onecmd.sh"))
+    check('FED_CA_CERT=/etc/fed-e2e/${FE2E_CA_FILE:-ca}.pem' in one and 'FED_CA_KEY=/etc/fed-e2e/${FE2E_CA_FILE:-ca}-key.pem' in one,
+          "ca placement: oc_env does not name the drive's CA pair")
+    nh = read_text(os.path.join(ROOT, "units", "nohand.sh"))
+    check("FE2E_CA_FILE" in nh and '"ca_cert": f"/etc/fed-e2e/{ca}.pem"' in nh,
+          "ca placement: goatbuilder.yaml's secrets.federation does not name the drive's CA pair")
+    p = subprocess.run(["bash", "-c", 'A=xaa; B=xab; . units/rotation-keys.d/ca.sh; rot_setup_ca; echo "$FE2E_CA_FILE"'],
+                       cwd=ROOT, capture_output=True, text=True)
+    check(p.stdout.strip() == "ca-current", f"ca placement: rot_setup_ca does not name the drive's CA pair: {p.stdout!r} {p.stderr.strip()[-200:]}")
+
+
 def role_core_commits_ca_root_checks():
     """With FE2E_CORE=role, lib/engine.sh's start_core_role puts the CA root where the
     goat-zenoh role reads it, ops/enrollment/ca/<site>/root-cert.pem, which a deployment
@@ -2136,6 +2205,7 @@ rotation_windows_checks()
 rotation_route_in_child_shells_checks()
 role_core_commits_ca_root_checks()
 rotation_ca_checks()
+rotation_ca_placement_checks()
 for f in FAIL:
     print(f"FAIL {f}")
 print("ok: federation e2e harness checks" if not FAIL else f"{len(FAIL)} harness check(s) failed")
