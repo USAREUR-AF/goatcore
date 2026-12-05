@@ -18,13 +18,13 @@ BOARD = ("small-computer vm-node-1 board", "small-computer vm-node-1 root", "is 
 
 STUBS = r'''
 step() { local name="$1" want="$2"; shift 2; local -a says=(); while [ "$1" != -- ]; do says+=("$1"); shift; done; printf 'STEP %s %s' "$name" "$want"; printf ' |%s' "${says[@]}"; echo; }
-not_run() { :; }; vm_ssh() { :; }; sbn_declare() { :; }; acceptance() { :; }
+not_run() { echo "NOT_RUN $1"; }; vm_ssh() { :; }; sbn_declare() { :; }; acceptance() { :; }
 '''
 
 
-def run(type_name, family, arch="amd64"):
+def run(type_name, family, arch="amd64", ubuntu="24.04"):
     env = "" if family is None else f"VM_FAMILY={family}; "
-    script = (f"set -euo pipefail\nNODE=vm-node-1; SITE=zagros; GROUP=g; VM_ARCH={arch}; {env}JOIN=(join); DOCTOR=(doctor)\n"
+    script = (f"set -euo pipefail\nNODE=vm-node-1; SITE=zagros; GROUP=g; VM_ARCH={arch}; VM_UBUNTU={ubuntu}; {env}JOIN=(join); DOCTOR=(doctor)\n"
               f". {TYPES / (type_name + '.sh')}\n{STUBS}\nprintf 'HOST_VARS=%s\\n' \"$HOST_VARS\"\ntype_cases\n")
     return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
 
@@ -69,6 +69,24 @@ class BoundaryFamily(unittest.TestCase):
             self.assertEqual(p.returncode, 2, p.stdout)
             self.assertIn("VM_FAMILY", p.stderr)
             self.assertNotIn("STEP", p.stdout)
+
+    def test_stage_2_on_a_host_other_than_24_04_is_the_declared_refusal(self):
+        # The simple-bn role builds IPsec (stage 2) for Ubuntu 24.04 hosts only, and refuses others.
+        for family in (None, "small-computer"):
+            p = run("simple-boundary", family, ubuntu="26.04")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            got = steps(p.stdout, "stage-2-phase-13 ")
+            self.assertEqual(len(got), 1, p.stdout)
+            self.assertEqual(got[0].split()[2], "1", got[0])
+            self.assertIn("|encryption stage 2 (IPsec) is built for Ubuntu 24.04 boundary hosts; this host is Ubuntu 26.04", got[0])
+            self.assertEqual(steps(p.stdout, "stage-2-receiver"), [])
+            self.assertEqual(steps(p.stdout, "stage-2-doctor-live"), [])
+            self.assertIn("NOT_RUN stage 2's receiver and doctor --live", p.stdout)
+            # Stages 0 and 1 run as on 24.04.
+            self.assertEqual(len(steps(p.stdout, "stage-1-doctor-live ")), 1)
+        on_2404 = run("simple-boundary", None).stdout
+        self.assertEqual(steps(on_2404, "stage-2-phase-13 ")[0].split()[2], "0")
+        self.assertEqual(len(steps(on_2404, "stage-2-receiver ")), 1)
 
     def test_the_type_files_declare_both_families(self):
         for t in ("federation-boundary", "simple-boundary"):
