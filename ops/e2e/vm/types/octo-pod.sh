@@ -67,8 +67,8 @@ PY
 # automatic-updates row is ok, and the only rows that are not ok are the ones a cloud
 # image's machine fails for its family, beside the end state doctor does not check: on
 # host-class the encrypted root, which doctor reads UNKNOWN from the checkout (as for the
-# network tap); on small-computer the small-computer rows, which read the root and say
-# the VM is not a board the builder made. Any other FAIL or skip fails.
+# network tap); on small-computer exactly the six small-computer rows that read a board
+# the builder made (board, root, primitives, unlock, fips, ssh). Any other FAIL or skip fails.
 pod_doctor_updated() {
   local rc=0 out
   out="$("${DOCTOR[@]}" --live 2>&1)" || rc=$?
@@ -80,13 +80,18 @@ node = sys.argv[1]
 rows = [l for l in sys.stdin.read().splitlines() if l[:6] in ("ok    ", "FAIL  ", "skip  ", "warn  ", "WARN  ")]
 bad = [l for l in rows if not l.startswith("ok    ")]
 small = sys.argv[2] == "small-computer"
-want_fail = [l for l in bad if (l.startswith("FAIL  small-computer %s " % node) if small else (l.startswith("FAIL  encryption ") and "UNKNOWN" in l))]
+# On small-computer, exactly the rows that read a Pi the builder made, which a VM cannot pass.
+vm_cannot = ("board", "root", "primitives", "unlock", "fips", "ssh")
+def small_row(l):
+    w = l.split()
+    return l.startswith("FAIL  small-computer %s " % node) and len(w) > 3 and w[3] in vm_cannot
+want_fail = [l for l in bad if (small_row(l) if small else (l.startswith("FAIL  encryption ") and "UNKNOWN" in l))]
 want_skip = [l for l in bad if l.startswith("skip  end state ")]
 ok_updates = [l for l in rows if l.startswith("ok    automatic security updates %s " % node)]
 other = [l for l in bad if l not in want_fail + want_skip]
 print("not ok: %d (%s %d, end state not checked %d, other %d); automatic updates ok: %d" % (len(bad), "small-computer rows" if small else "encrypted root UNKNOWN", len(want_fail), len(want_skip), len(other), len(ok_updates)))
 for l in other: print("UNEXPECTED: " + l[:160])
-sys.exit(0 if (want_fail if small else len(want_fail) == 1) and len(ok_updates) == 1 and not other else 1)
+sys.exit(0 if len(want_fail) == (len(vm_cannot) if small else 1) and len(ok_updates) == 1 and not other else 1)
 ' "$NODE" "$VM_FAMILY" && echo "only the rows its family fails on a cloud image are not ok"
 }
 
