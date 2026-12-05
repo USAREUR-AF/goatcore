@@ -299,6 +299,7 @@ It asserts:
 - Both stores fit on the disk with every bucket at its quota (see [Disk space](#disk-space)).
 - The RustFS audit bucket is protected as the MinIO audit bucket is: versioning on, default retention GOVERNANCE for 30 days, the same lifecycle rules. Each store enforces the quota that the site declares, and the RustFS quota is not larger than the MinIO quota.
 - The audit writer and the portal run the images that the pin table names.
+- On a portal that keeps its registry in Postgres and installs its schema with the portal image (`portal_store_install_sql`, true by default), the portal image prints a schema version for `install-sql --schema-version`. An image built before the installer stops stage 4 and the rollback halfway (GB-586), so this check also runs before stage 4, the rollback and the return, and each of them refuses before it changes anything.
 
 Every later stage runs the same checks first.
 

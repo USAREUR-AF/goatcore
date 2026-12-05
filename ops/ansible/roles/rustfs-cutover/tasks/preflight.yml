@@ -96,6 +96,9 @@
       pin {{ portal_image | default('not set') }}. Nothing was changed.
     quiet: true
 
+- name: preflight | the portal image can install its registry schema
+  ansible.builtin.import_tasks: portal-installer.yml
+
 - name: preflight | MinIO and the first writer are up while they are still in use
   ansible.builtin.assert:
     that:

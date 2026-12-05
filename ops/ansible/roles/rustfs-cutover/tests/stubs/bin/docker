@@ -188,6 +188,13 @@ if args[:1] == ["start"]:
     world["containers"][args[1]]["started_at"] = W.stamp()
     done(args[1])
 
+# The portal image asked for its schema version (portal-installer.yml). world.
+# portal_no_install_sql: an image built before the installer, which prints its usage.
+if args[:4] == ["run", "--rm", "--network", "none"] and args[5:7] == ["install-sql", "--schema-version"]:
+    if world.get("portal_no_install_sql"):
+        done("usage: goat-zenoh-portal [serve]", 2)
+    done("12")
+
 if args[:1] == ["stats"]:
     done(world.get("rustfs_mem_percent", "12.50%"))
 
