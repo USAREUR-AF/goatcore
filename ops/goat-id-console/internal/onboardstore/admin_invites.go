@@ -197,35 +197,42 @@ func (a *AdminInvites) List() ([]store.Invite, error) {
 	return out, nil
 }
 
-// MarkUsed records the accept in one statement that holds every condition,
-// so two accepts of one token at this site take it once.
-func (a *AdminInvites) MarkUsed(token, byEmail string) error {
+// MarkUsed takes the invite for its one accept, in one statement that
+// holds every condition and returns the row it took, so two accepts of one
+// token at this site take it once. The accept route calls it before it
+// creates the identity (inventory C39).
+func (a *AdminInvites) MarkUsed(token, byEmail string) (*store.Invite, error) {
 	ctx := context.Background()
 	notRevoked := ""
 	if a.s.hasLedger() {
 		notRevoked = ` AND NOT goat_revoked('` + LedgerInvite + `', id)`
 	}
 	now := time.Now().UTC().Unix()
-	res, err := a.s.db.ExecContext(ctx, `
+	var r adminInviteRow
+	err := a.s.db.GetContext(ctx, &r, `
 		UPDATE admin_invites SET used_at = $2, used_by_email = $3
-		 WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2`+notRevoked,
+		 WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2`+notRevoked+`
+		RETURNING id, idp_key, preset_groups, email, created_by, created_at, expires_at,
+		          used_at, used_by_email, revoked_at, NULL::bigint AS ledger_revoked_at`,
 		hashInviteToken(token), now, byEmail)
-	if err != nil {
-		return fmt.Errorf("accept admin invite: %w", err)
+	if err == nil {
+		inv, err := r.invite()
+		if err != nil {
+			return nil, err
+		}
+		return &inv, nil
 	}
-	if n, err := res.RowsAffected(); err != nil {
-		return fmt.Errorf("accept admin invite: %w", err)
-	} else if n == 1 {
-		return nil
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("accept admin invite: %w", err)
 	}
 	inv, err := a.Get(token)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := acceptable(inv); err != nil {
-		return err
+		return nil, err
 	}
-	return fmt.Errorf("accept admin invite %s: no row changed", inv.ID)
+	return nil, fmt.Errorf("accept admin invite %s: no row changed", inv.ID)
 }
 
 // Revoke revokes the invite with this id. A revoke of a revoked invite

@@ -51,6 +51,13 @@ func (s *Server) handleInviteAcceptSubmit(w http.ResponseWriter, r *http.Request
 		s.candidateError(w, r, 400, "Enter your email address on the invitation form and submit again.")
 		return
 	}
+	// Take the invite before the identity exists (inventory C39): a token
+	// that another accept took first creates no second identity. The taken
+	// row is the one the identity is built from.
+	if inv, err = s.Invites.MarkUsed(token, email); err != nil {
+		s.candidateError(w, r, 400, "This invitation is unavailable or has expired. Please ask your sponsor for a new invite.")
+		return
+	}
 	idp, ok := s.Cfg.IdP(inv.IdPKey)
 	if !ok {
 		slog.ErrorContext(r.Context(), "invite identity provider unavailable", "idp", inv.IdPKey)
@@ -69,7 +76,7 @@ func (s *Server) handleInviteAcceptSubmit(w http.ResponseWriter, r *http.Request
 	identity, err := cli.CreateIdentity(r.Context(), createReq)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "invite identity creation failed", "err", err)
-		s.candidateError(w, r, 502, "We could not confirm that your account was created. Please contact your sponsor before submitting again.")
+		s.candidateError(w, r, 502, "We could not confirm that your account was created. This invitation is now used: please contact your sponsor.")
 		return
 	}
 	rl, err := cli.MintRecoveryLink(r.Context(), identity.ID)
@@ -77,12 +84,6 @@ func (s *Server) handleInviteAcceptSubmit(w http.ResponseWriter, r *http.Request
 		slog.ErrorContext(r.Context(), "invite recovery link failed", "err", err)
 		s.candidateError(w, r, 502, "Your account was created, but we could not provide its setup link. Please ask your sponsor for a recovery link.")
 		return
-	}
-	if err := s.Invites.MarkUsed(token, email); err != nil {
-		// The Kratos identity was created; the invite couldn't be marked used.
-		// Log but don't fail the user — they have their identity. Operator
-		// will see the audit trail.
-		slog.Error("mark used after accept", slog.String("token_prefix", token[:8]), slog.String("err", err.Error()))
 	}
 
 	tokPrefix := token

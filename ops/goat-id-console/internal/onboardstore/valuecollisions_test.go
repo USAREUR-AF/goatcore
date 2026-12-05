@@ -214,7 +214,8 @@ func spockResolutionsStandIn(t *testing.T, db *sqlx.DB) {
 	for _, q := range []string{
 		`SELECT pg_advisory_xact_lock(hashtext('spock stand-in'))`,
 		`CREATE SCHEMA IF NOT EXISTS spock`,
-		`CREATE TABLE IF NOT EXISTS spock.resolutions (relname text, conflict_type text, remote_tuple text, remote_origin integer, log_time timestamptz)`,
+		`CREATE TABLE IF NOT EXISTS spock.resolutions (relname text, conflict_type text, local_tuple text, remote_tuple text, remote_origin integer, log_time timestamptz)`,
+		`ALTER TABLE spock.resolutions ADD COLUMN IF NOT EXISTS local_tuple text`,
 	} {
 		if _, err := tx.ExecContext(context.Background(), q); err != nil {
 			t.Fatalf("%s: %v", q, err)
