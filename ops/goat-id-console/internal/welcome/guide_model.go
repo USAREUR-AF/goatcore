@@ -476,7 +476,7 @@ var Catalogue = []RepoRef{ //nolint:misspell // keep "Catalogue" as the exported
 		Roles:    []string{"platform-admin", "network-admin"},
 		Category: "Standing up a pod", ReadMin: 10, DoMin: 60},
 	{Slug: "zagros-moon-pod", Title: "The moon-pod itself",
-		What:     "A learning tool: an appliance you run on your own hardware to practise two-way data exchange with an exercise goatnet. It is not the path for sharing data between nations; that is federation between the nations' own environments. Self-contained, no internal credentials, safe to build against.",
+		What:     "A learning tool: an appliance you run on your own hardware to practice two-way data exchange with an exercise goatnet. It is not the path for sharing data between nations; that is federation between the nations' own environments. Self-contained, no internal credentials, safe to build against.",
 		Roles:    []string{"platform-admin", "network-admin", "iam-admin"},
 		Category: "Partner sharing", ReadMin: 10},
 }
