@@ -4754,6 +4754,44 @@ mod tests {
         assert!(!ph.iter().any(|p| p.label.starts_with("[internet]")), "a lite site is a LAN site");
     }
 
+    /// A joining site takes the founder's bootstrap NetBird token (ADR 1274: NetBird's
+    /// users and tokens replicate from the founder, so a joiner never logs in first and
+    /// never mints one). Its phase 11 asks for the founder's token only while that is
+    /// not available, on either profile; a founder keeps its own phase 11.
+    #[test]
+    fn a_joining_site_takes_the_founders_netbird_token_and_never_logs_in_first() {
+        let o = Options { ack: "", env: "zagros", site: "zagros", profile: None, from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        for profile in ["lan", "internet"] {
+            let mut s = test_site(true);
+            s.profile = profile.into();
+            let ev = plan(Path::new("/r"), &s, &o, "RESUME");
+            let p11: Vec<&Phase> = phases_of(&ev).into_iter().filter(|p| p.n == 11).collect();
+            assert_eq!(p11.len(), 1, "{profile}: {p11:?}");
+            assert_eq!((p11[0].kind, p11[0].label.as_str()), ("MANUAL", "[joiner] the founder's bootstrap NetBird token"), "{profile}");
+            let cmd = &p11[0].cmd;
+            assert!(cmd.contains("Store ALPHA_NB_API_TOKEN") && cmd.ends_with("THEN resume: RESUME --from 12"), "{profile}: {cmd}");
+            assert!(!cmd.contains("first login") && !cmd.contains("svc-") && !cmd.contains("Store ZAGROS_NB_API_TOKEN"), "{profile}: never the founder's own steps: {cmd}");
+            s.nb_token_available = true;
+            let ev = plan(Path::new("/r"), &s, &o, "RESUME");
+            assert!(!phases_of(&ev).iter().any(|p| p.n == 11), "{profile}: the founder's token is available, so phase 11 has nothing to do");
+        }
+        let ev = plan(Path::new("/r"), &test_site(false), &o, "RESUME");
+        let founder: Vec<&Phase> = phases_of(&ev).into_iter().filter(|p| p.n == 11).collect();
+        assert_eq!(founder.len(), 1);
+        assert_eq!(founder[0].label, "[lan] first login, admin-promote, the bootstrap NetBird token");
+    }
+
+    /// A joining site's phases are told which variable carries its NetBird token and
+    /// which founder's variable fills it (standup-phase-run hands the value over, in the
+    /// phase's environment only). Names only: no value passes through the plan.
+    #[test]
+    fn a_joining_sites_phases_are_told_where_its_netbird_token_comes_from() {
+        let env = phase_env(&test_site(true));
+        assert!(env.contains(&("GOAT_JOINER_NB_TOKEN_AS", "ZAGROS_NB_API_TOKEN".to_string())), "{env:?}");
+        assert!(env.contains(&("GOAT_JOINER_NB_TOKEN_FROM", "ALPHA_NB_API_TOKEN".to_string())), "{env:?}");
+        assert!(!phase_env(&test_site(false)).iter().any(|(k, _)| k.starts_with("GOAT_JOINER_")), "a founder hands nothing over");
+    }
+
     /// Declared values a phase's command line carries (the state directory, the
     /// CA audit log beside it, the AWS profile) reach the phase's shell as one word
     /// each, passed on as declared: `~/` still means the home directory, and
