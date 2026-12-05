@@ -1682,6 +1682,41 @@ def rest_relay_checks():
               f"relay: RELAY_RUNNING judges the pid file wrongly: {got}")
 
 
+def twodriver_phase_14_checks():
+    """units/twodrivers.sh's phase 14 (gate row B10): each side is followed to phase 13 only, the
+    round-trip responders and the probes are started as the one-driver units start them, and then
+    each side's phase 14 runs through its hand-off with the environment accept_as gives acceptance
+    (lib/engine.sh), less what the two-driver contract replaces: the edge log is the edge
+    driver's trace (phase 14's hand-off), and the run's own values are td_ctl_exec's."""
+    u = read_text(os.path.join(ROOT, "units", "twodrivers.sh"))
+    eng = read_text(os.path.join(ROOT, "lib", "engine.sh"))
+    um = re.search(r"^unit_main\(\) \{.*?^\}$", u, re.S | re.M)
+    body = um.group(0) if um else ""
+    to13 = body.find('td_follow "$s" "$(other "$s")" 11 "" 13')
+    ready = body.find('td_acceptance_ready "$s"')
+    p14 = body.find('td_follow "$s" "$(other "$s")" 14')
+    end = body.find("td_end_state")
+    check(0 <= to13 < ready < p14 < end,
+          "twodrivers.sh: the sides are not followed to 13, then made ready for acceptance, then each run at 14, before the end state")
+    check("TD_ACCEPT=1" in body[ready:end], "twodrivers.sh: phase 14 runs without the acceptance environment (TD_ACCEPT=1)")
+    fm = re.search(r"^td_follow\(\) \{.*?^\}$", u, re.S | re.M)
+    f = fm.group(0) if fm else ""
+    check("${to:+--to $to}" in f, "twodrivers.sh: td_follow's first run does not stop at its --to")
+    check(re.search(r'thn=.*"--to"', f) is not None, "twodrivers.sh: a hand-off's then runs past td_follow's --to")
+    rm = re.search(r"^td_acceptance_ready\(\) \{.*?^\}$", u, re.S | re.M)
+    r = rm.group(0) if rm else ""
+    check("fed-responder.py" in r and all(f"start_probe \"$s\" \"$them\" {n}" in r for n in ("agreed", "forged", "impersonate")),
+          "twodrivers.sh: td_acceptance_ready does not start the responder and the three probes")
+    am = re.search(r"^accept_as\(\) \{.*?^\}$", eng, re.S | re.M)
+    want = set(re.findall(r'"(FED_[A-Z_]+)=', am.group(0) if am else "")) - {"FED_WORK", "FED_EDGE_LOG_OURS"}
+    tm = re.search(r"^td_accept_args\(\) \{.*?^\}$", u, re.S | re.M)
+    have = set(re.findall(r'"(FED_[A-Z_]+)=', tm.group(0) if tm else ""))
+    check(want and want <= have, f"twodrivers.sh: td_accept_args lacks what accept_as gives acceptance: {sorted(want - have)}")
+    cm = re.search(r"^td_ctl_exec\(\) \{.*?^\}$", u, re.S | re.M)
+    check(cm is not None and "TD_ACCEPT" in cm.group(0) and "td_accept_args" in cm.group(0),
+          "twodrivers.sh: td_ctl_exec does not add td_accept_args when TD_ACCEPT=1")
+
+
 def acceptance_level_checks():
     """Phase 14's checks read goatbuilder's acceptance-counts line, which it prints at verbose.
     lib/engine.sh's accept_as and units/solo.sh's accept_solo run goatbuilder on the host with
@@ -1838,6 +1873,7 @@ drive_rotate_checks()
 rotation_confirmed_checks()
 gbrelease_checks()
 joinsite_checks()
+twodriver_phase_14_checks()
 joinsite_lab_checks()
 refused_marks_checks()
 rotation_key_steps_checks()
