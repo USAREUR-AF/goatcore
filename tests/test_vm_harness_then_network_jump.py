@@ -205,6 +205,26 @@ class ThenNetworkJump(unittest.TestCase):
             self.assertEqual(p.returncode, 1)
             self.assertIn("is a member of no goatnet", p.stderr)
 
+    def test_the_stand_in_digest_is_the_registrys_own(self):
+        """The image is checked against the digest the registry's API gives for its tag,
+        before anything is declared; a different answer stops the leg naming both."""
+        leg = self.leg()
+        lines = [l.strip() for l in leg.splitlines() if l.strip().startswith(("GS_IMAGE=", "GS_NAMETAG=", "[ -n \"$STOPPED\" ] || GS_READ=", "[ -n \"$STOPPED\" ] || [ \"$GS_READ\""))]
+        self.assertEqual(len(lines), 4, lines)
+        self.assertLess(leg.index("GS_READ="), leg.index("network-jump: {}}}"))
+        pinned = re.search(r'^STAND_IN_IMAGE="(.*)"$', TYPE.read_text(), re.M).group(1).split("@")[1]
+        for answer, stopped in ((pinned, ""), ("sha256:" + "0" * 64, "the registry answers 'sha256:" + "0" * 64)):
+            stub = ('curl() { case "$*" in *"https://registry.k8s.io/v2/pause/manifests/3.10"*) '
+                    f'printf "HTTP/2 307\\r\\nlocation: x\\r\\n\\r\\nHTTP/2 200\\r\\nDocker-Content-Digest: {answer}\\r\\n\\r\\n" ;; *) return 1 ;; esac; }}')
+            p = self.run_lines(f"HERE={ROOT}/ops/e2e/vm\n{stub}", lines)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            got = p.stdout.rsplit("STOPPED=", 1)[1]
+            if stopped:
+                self.assertIn(stopped, got)
+                self.assertIn(pinned, got, "names the pinned digest too")
+            else:
+                self.assertEqual(got.strip(), "", got)
+
     def test_the_goatstuff_fetch_is_valid_shell_and_holds_the_pinned_commit(self):
         line = next(l.strip() for l in self.leg().splitlines() if "git init -q" in l)
         p = self.run_lines("GS_REF=f878cab5cb20d541d1c13baf462ee632980fb1e4", [line])
