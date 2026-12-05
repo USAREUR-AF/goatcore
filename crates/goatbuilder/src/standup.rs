@@ -832,8 +832,8 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         if s.joiner {
             // A joiner owns no relays: it shares its founder's fleet (ADR 1085),
             // so it connects to them from the founder's relay inventory.
-            let (jfs, jfs_q) = (&s.join_founder_site, sh_quote(&s.join_founder_site));
-            ev.push(p(5, "T", format!("[joiner] generate the founder's ({}) relay inventory from terraform", or_q(jfs)), format!("{{ [ -n {jfs_q} ] || {{ echo 'joiner: join_founder_site not set in group_vars/{g}/vars.yml'; exit 1; }}; }} && '{r}/ops/ansible/inventory/generate-relays.sh' {w} {tf}", w = sh_word(jfs), tf = sh_word(&format!("terraform-{jfs}")))));
+            let jfs = &s.join_founder_site;
+            ev.push(p(5, "T", format!("[joiner] generate the founder's ({}) relay inventory from terraform", or_q(jfs)), format!("{{ [ -n {q} ] || {{ echo 'joiner: join_founder_site not set in group_vars/{g}/vars.yml'; exit 1; }}; }} && '{r}/ops/ansible/inventory/generate-relays.sh' {w} {tf}", q = sh_quote(jfs), w = sh_word(jfs), tf = sh_word(&format!("terraform-{jfs}")))));
             ev.push(p(5, "A", format!("[joiner] relay-connect to the founder's ({}) relays (rathole-client, {rathole_play})", or_q(jfs)), format!("cd '{r}/ops/ansible' && {pre} -i {} {inv} {rathole_play} -e rathole_client_target={g}", sh_word(&format!("inventory/hosts-{jfs}.ini")))));
         } else {
             // The relay inventory first: phase 5's relay connection and phase 7's
@@ -3877,8 +3877,8 @@ mod tests {
         let connect = lines.iter().position(|l| l.0 == 5 && l.1.contains("relay-connect")).expect("phase 5 relay-connect");
         assert!(gen < connect, "the founder's relay inventory comes before the relay connection");
         assert!(lines[connect].2.contains(" -i inventory/hosts-alpha.ini ") && lines[connect].2.contains("-e rathole_client_target=zagros_hosts"), "{}", lines[connect].2);
-        let cert = lines.iter().find(|l| l.0 == 7 && l.1.contains("public TLS certificate")).expect("phase 7 certificate");
-        assert!(cert.2.ends_with("traefik-acme.yml -e target=zagros_hosts"), "{}", cert.2);
+        let tls_row = lines.iter().find(|l| l.0 == 7 && l.1.contains("public TLS certificate")).expect("phase 7 TLS row");
+        assert!(tls_row.2.ends_with("traefik-acme.yml -e target=zagros_hosts"), "the TLS row passes no token of the joiner's own");
         assert!(lines.iter().any(|l| l.0 == 7 && l.2.contains("relay-ingress-add-site.yml")), "the joiner is still wired into the founder's relay ingress");
         // A founder keeps its own relays.
         let mut f = test_site(false);
