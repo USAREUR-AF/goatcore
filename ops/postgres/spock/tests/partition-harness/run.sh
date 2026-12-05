@@ -42,8 +42,10 @@
 #   changes reach the other HARNESS_DELAY_SECONDS (default 15) late
 #   (../lib/replication-delay.sh), write_a and write_b run inside that window,
 #   then the delay is cleared and replication catches up. A scenario whose
-#   writes take longer than the delay fails: they were not inside it. The
-#   default, HARNESS_MODE=cut, is the cut above.
+#   writes take longer than the delay fails: they were not inside it. A
+#   scenario that declares CUT_ONLY='<why>' holds only across a cut; a delay
+#   run reports it not run, with the reason (HARNESS_CUT_ONLY=1 lists them).
+#   The default, HARNESS_MODE=cut, is the cut above.
 #   Two runs on one machine need their own names and ports (a run removes only
 #   containers under its own prefix): HARNESS_PFX (default ph), HARNESS_NET
 #   (partition-harness-net), and the host ports HARNESS_PORT_PG_A (55432),
@@ -92,7 +94,18 @@ select_scenarios() {
   for k in "${!all[@]}"; do (( k % n == i )) && echo "${all[$k]}"; done
   return 0
 }
+# cut_only_reason <file>: a scenario that holds only across a cut declares
+# CUT_ONLY='<why>' on a line of its own (its subject outlasts any replication
+# delay, or needs the sites unable to replicate); prints the reason, or nothing.
+cut_only_reason() { sed -n "s/^CUT_ONLY='\(.*\)'\$/\1/p" "$1"; }
 if [[ "${HARNESS_LIST:-}" == 1 ]]; then select_scenarios "$@"; exit; fi
+if [[ "${HARNESS_CUT_ONLY:-}" == 1 ]]; then
+  while IFS= read -r f; do
+    why="$(cut_only_reason "$f")"
+    [[ -z "$why" ]] || printf '%s\t%s\n' "$(basename "$f" .sh)" "$why"
+  done < <(select_scenarios "$@")
+  exit
+fi
 
 IMAGE="${IMAGE:?set IMAGE to a postgres-spock image}"
 PFX="${HARNESS_PFX:-ph}"
@@ -190,7 +203,7 @@ goat_table() { [[ "$1" == goat_* ]]; }
 # in place: they go back to baseline with accounts and setup_keys.
 insert_only_table() {
   case "$1" in goat_network_serial_served|goat_setup_key_used) return 1 ;; esac
-  goat_table "$1" || [[ "$1" == operator_key_requesters ]]
+  goat_table "$1" || [[ "$1" == operator_key_requesters || "$1" == onboard_action_outcomes ]]
 }
 while read -r t; do goat_table "$t" || NB_TABLES+=("$t"); done < <("${PY[@]}" tables netbird)
 nb_list="'$(IFS=,; echo "${NB_TABLES[*]}" | sed "s/,/','/g")'"
@@ -577,8 +590,9 @@ fi
 # Scenarios leave rows behind, and one that diverges would make every later
 # one fail on its drift. After each scenario, both sites go back to the rows
 # they held at baseline, the tables a store keeps at each site included
-# (harness.py reset-tables). The revocation ledgers and the operator-key filer
-# table are insert-only and keep every row; no scenario reuses an id.
+# (harness.py reset-tables). The revocation ledgers, the operator-key filer
+# table and the console's release outcomes are insert-only and keep every row;
+# no scenario reuses an id.
 snapshot_baseline() {
   local s db t
   for s in a b; do for db in "${DBS[@]}"; do
@@ -611,6 +625,12 @@ run_scenario() { # run_scenario <file>
   SCRATCH="$WORK/$name.d"; mkdir -p "$SCRATCH"; : > "$SCRATCH/expect"
   LOGDUMP="$WORK/$name.logs"
   echo "== $name"
+  local cut_only; cut_only="$(cut_only_reason "$f")"
+  if [[ "$MODE" == delay && -n "$cut_only" ]]; then
+    echo "    not run in delay mode: cut only: $cut_only"
+    printf '%s\tNOT RUN\tcut only: %s\n' "$name" "$cut_only" >> "$RESULTS"
+    return 0
+  fi
   clear_logs
   local rc=0
   # A subshell on the left of || runs with errexit off, so a failing step
