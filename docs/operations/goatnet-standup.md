@@ -167,20 +167,6 @@ naming another goatnet's domain, unless the line carries an inline
 and indented values as well as top-level keys, because a nested list naming
 another goatnet's relays passes a top-level-only check and every one of them answers.
 
-From a real goatnet's group, the scaffold also refuses to copy what is true only
-of the reference's own machines. Their mesh addresses (`mesh_ip_a`, `mesh_ip_b`)
-and router identities (any key ending `_zid`) become `TBD_`, and so does the
-reference's hardware and size: `luks_volumes_*`, `docker_engine_data_root`,
-`docker_engine_containerd_root`, `require_docker_data_separate_mount`,
-`intra_site_pair` and `site_deploy_tier_max`, each marked "set from this site's
-own hardware". A key ending `_site` is set to the new site, except
-`join_founder_site` and `goatnet_hub_site`, which name the goatnet's founder: the
-scaffold keeps the reference's value, which is right when the reference is a site
-of the same goatnet. A file a generator writes (one
-whose header says `GENERATED`, such as `pins.yml` and `cross-env.generated.yml`)
-is not copied: the scaffold names its generator to run once the site's inputs
-are filled.
-
 ---
 
 ## Prerequisites — everything you need, in one place
@@ -264,19 +250,6 @@ the router presents a cert for the wrong address.
 
 ## The run
 
-A site that sets `intra_site_pair: true` declares its standby core machine
-before the run: the config preflight refuses it unless `mesh_ip_b` is set and a
-`router_role=B` host is under the site's group in `inventory/mgmt-hosts.ini`,
-since the pair play reads both. Before enrolment (join-node's preflight runs
-with `--before-enrolment`) a mesh placeholder such as `TBD_ZAGROS_MESH_IP_B`
-stands for `mesh_ip_b`; the `router_role=B` line is required either way. Until
-the second machine joins, the site sets
-`intra_site_pair: false` and runs on one machine. Phase 1's input scan names
-every variable site-bootstrap's gate asserts (the group's `required_env_vars`, or
-its profile's entry in `profile_required_env_vars` in
-`vars/site-required-env-vars.yml`), so a gate the scan
-passed does not stop the first management-stack play.
-
 **Phase 1 is two gates, and the split is deliberate.** The config preflight reads
 `group_vars` and contacts no host; the host preflight reads hosts and no
 `group_vars`. A configuration can be complete and internally consistent for a
@@ -334,7 +307,7 @@ it fails.
 | 3 | T | generate per-instance secrets | Generates the site's per-instance secrets (about thirty values: database passwords, the NetBird encryption key, cipher passphrases) into the declared secrets store. At a joining site (goatnet_founder: false) the values every site shares are taken from the founder's with join-node's step (join-site-secrets.py), compared with them by digest, and only the site's own are minted. | the site's `<SITE>_` values are listed after `direnv allow` (or read from the declared store) |
 | 4 | T | mint leaf certs + name snapshot | Mints every leaf certificate the site's manifest names (a goatlite also mints its CA when it is missing), then, when the site sets name_snapshot_enabled, generates and signs the name-fallback snapshot. | `mint-site-certs.sh` reports every leaf present; no manifest-not-found |
 | 5 | A + T | mgmt-stack (+ relay-connect on an internet site) | Runs site-bootstrap up to the account seed: the host gates, the NTP baseline, Postgres, NetBird management, signal and Traefik, everything that does not need Ory (a joiner runs site-bootstrap-for). An internet site then connects to its relays (rathole client); a joiner owns none and connects to its founder's, from the founder's relay inventory. | the play ends `failed=0`; `docker ps` shows postgres-a, signal-a and traefik `Up` (management-a restarts until phase 6); internet: one ESTABLISHED tunnel per relay |
-| 6 | A | identity stack (Ory), then the rest of site-bootstrap | Deploys Ory (Kratos and Hydra), then runs the rest of site-bootstrap: it waits for the NetBird schema, seeds the account and prints the single-use setup key. A joiner seeds its data from the founder, re-runs site-bootstrap with Spock on, and wires Spock replication in both directions with the founder. In island mode (inter_site_spock_topology: explicit), every other peer the joiner names in inter_site_spock_peers is wired the same way, before the joiner's own wiring checks each one. | `docker ps` shows kratos and hydra `Up`, `hydra:4444/health/ready` returns ok; the play ends `failed=0` and prints the setup key |
+| 6 | A + GATE | identity stack (Ory), then the rest of site-bootstrap | Deploys Ory (Kratos and Hydra), then runs the rest of site-bootstrap: it waits for the NetBird schema, seeds the account and prints the single-use setup key. A joiner first checks, read-only, that every existing Spock peer has free replication slots and origin states for it and no dead replication state (join-readiness.py, GB-504 to GB-507), then seeds its data from the founder, re-runs site-bootstrap with Spock on, and wires Spock replication in both directions with the founder. In island mode (inter_site_spock_topology: explicit), every other peer the joiner names in inter_site_spock_peers is wired the same way, before the joiner's own wiring checks each one. | `docker ps` shows kratos and hydra `Up`, `hydra:4444/health/ready` returns ok; the play ends `failed=0` and prints the setup key |
 | 7 | A + T | [internet] public TLS + relay tier | On an internet site: the public TLS certificate through ACME (DNS-01), the relay inventory generated from terraform, and the relay tier (coturn, rathole, TLS renewal). A joiner has no relay tier of its own: it takes its certificate on the token its group_vars declare and is wired into its founder's relay ingress. A LAN site skips this phase. | the issuer stops reading `TRAEFIK DEFAULT CERT`; the relay plays end `failed=0` |
 | 8 | A + T | [internet] mesh-enroll the hosts | On an internet site: enrols each host into the mesh with a single-use key and the declared enrolment URL, then records the mesh IPs (group_vars, the mesh inventory, the cert manifest) and re-mints the router certificate. A founder whose goatnet declares a relay-health box enrols that box too and records its mesh address. A LAN site skips this phase. | each host's `netbird status` shows `Management: Connected` and a mesh IP; `standup-<site>-mesh-ips.json` names it |
 | 9 | A + GATE | zenoh router + SPIRE server | Deploys the per-site zenoh router, bound to the host's mesh IP with the certificate from phase 4 or 8, and the SPIRE server on the site's first host for workload identity. A joiner first turns on signal federation with its founder, with join-node phase 13's own steps: a gate on both sites' declarations, the token and proxy on the joiner then the founder, the federation routers, the joiner's relay tunnel and pin, and the delivery proof; a joiner that declares it off gets the gate and a SKIP line. On an obs-only run it deploys the obs host's stack (Prometheus, Alertmanager, Grafana). | the router container `Up (healthy)` with a 7447 listener on the intended IP; `spire-server entry show` lists the grant-keyd entry; for a joiner, `signal-federation-verify.yml` passes, naming the directions a forward proved |
@@ -601,19 +574,9 @@ nobody, and the manual route's step 3 does it.
 vaultwarden, custom, env), the person makes it, because it can only be made
 after someone signs in to the dashboard:
 
-1. Enroll **your laptop** onto the mesh (`netbird up …`) and pin the four names
-   a dashboard sign-in resolves in `/etc/hosts`, on one line at the site's first
-   host's mesh address (`mesh_ip_a` in `group_vars/<site>_hosts/vars.yml`, which
-   phase 8 records); `<zone>` is the site's `site_dns_zone`:
-
-   ```
-   <mesh_ip_a> dashboard.<site>.<zone> mgmt.<site>.<zone> oauth2.<site>.<zone> auth.<site>.<zone>
-   ```
-
-   `oauth2` is Hydra, the dashboard's sign-in authority; `auth` is Kratos. The
-   run prints this line with the site and zone filled in. On a founder, read the
-   one-time password from `/opt/mgmt-host/.bootstrap-passwords/<OWNER_EMAIL>.txt`
-   on the host.
+1. Enroll **your laptop** onto the mesh (`netbird up …`), pin the three dashboard
+   hosts in `/etc/hosts`, and read the one-time password from
+   `/opt/mgmt-host/.bootstrap-passwords/<OWNER_EMAIL>.txt` on the host.
 2. Log in at `https://dashboard.<site>.<zone>`.
 3. Re-run the phase-10 `dashboard-deploy` line **once** — it promotes your fresh
    account to admin (the UI `403`s until then).
