@@ -117,8 +117,11 @@ func siteVersions(from, last int) string {
 	if from <= 6 && last >= 6 {
 		names = append(names, "onboard_action_outcomes")
 	}
-	if last >= 7 {
+	if from <= 7 && last >= 7 {
 		names = append(names, "local tables")
+	}
+	if last >= 8 {
+		names = append(names, "offboard claims")
 	}
 	if from == last {
 		return fmt.Sprintf("version %d (%s)", last, strings.Join(names, ", "))
