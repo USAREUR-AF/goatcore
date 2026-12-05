@@ -194,7 +194,7 @@ rot_checks() { # $1 key, $2 first|second
     ca) for c in announced partner-step-announce file-both switch-ran switched leaves-next kept-switch profile-next retire-ran retired partner-step-retire file-next kept-retire; do echo "ca-$c-$o"; done
         echo "acceptance-ca-announce-$o"; echo "acceptance-ca-switch-$o" ;;
     ca-gap) for c in profile-next recorded partner-step resumed-ran leaves-next file-next; do echo "ca-gap-$c-$o"; done ;;
-    ca-distrust) for c in announced partner-step ran refuses-package reannounced partner-step-after recovered; do echo "ca-distrust-$c-$o"; done
+    ca-distrust) for c in announced partner-step ran refuses-package recovery-gap recovery-recorded partner-step-after recovery-resumed recovery-leaves recovered; do echo "ca-distrust-$c-$o"; done
         echo "ca-distrusted-$o"; echo "acceptance-ca-distrusted-$o" ;;
   esac
   [ "$o" = first ] && { echo "samples-$k"; case "$k" in leaves|carrier|transport|ca|ca-gap) echo "old-retired-$k" ;; esac; }
@@ -574,7 +574,7 @@ PY
     rots="$(awk -F'\t' '$2 == "side-start" { a[$3] = $1 } $2 == "side-end" && ($3 in a) { printf "--rotation %s %s ", a[$3], $1 }' "$RECORD/rot-$k.window")"
     rec "rot-samples-$k" -- bash -c \
       "lo=\$(cut -f1 '$RECORD/rot-$k.window' | sort -n | head -1); hi=\$(cut -f1 '$RECORD/rot-$k.window' | sort -n | tail -1)
-       python3 '$HERE/lib/samples.py' check --from \$lo --to \$hi $(case "$k" in leaves|transport|carrier|ca|ca-gap) echo --gap ;; esac) $rots \
+       python3 '$HERE/lib/samples.py' check --from \$lo --to \$hi $(case "$k" in leaves|transport|carrier|ca|ca-gap|ca-distrust) echo --gap ;; esac) $rots \
          --sent '$RECORD/flow-a2b.sent' --arrived '$RECORD/flow-a2b.arrived' --sent '$RECORD/flow-b2a.sent' --arrived '$RECORD/flow-b2a.arrived'"
   done
   # How much a flow may lose across a rotation, the operator's criterion (4 Dec, rows B3 and

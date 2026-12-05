@@ -2337,8 +2337,13 @@ def rotation_ca_leg_follows_the_phase_5_stop_checks():
                       f"{what} our leaves move (a switch or retire ran): {[l for l in lines if ' switch ' in l or ' retire ' in l]}")
                 check(any(l == "GB319 xab" for l in lines[dis or 0:]) and "STEP rot-ca-distrust-refuses-package-xaa ok" in log,
                       f"{what} the partner's phase 5 does not refuse our package naming the distrusted CA (GB-319), or the step does not pass on it: {[l for l in lines if 'GB319' in l or 'refuses' in l]}")
-                check(len(stops) == 2 and stops[1] > (dis or 0),
-                      f"{what} no second announce, of another CA, after the distrust: {[lines[i] for i in stops]}")
+                # Our side recovers by the gap to another CA (`gap --compromised --next-ca`): announce
+                # refuses while our rotation is announced, and the gap may replace the next CA.
+                gap = [i for i, l in enumerate(lines) if l == "ROTATE xaa ca gap --compromised --next-ca /etc/fed-e2e/ca-after-distrust.pem"]
+                check(len(stops) == 2 and stops[1] > (dis or 0) and lines[stops[1]] == "STOP5 xaa gap" and gap and gap[0] > (dis or 0),
+                      f"{what} our side does not recover after the distrust by `gap --compromised` to another CA: {[lines[i] for i in stops]}")
+                check(any(l == "PHASE8 xaa gap" for l in lines[stops[1]:]),
+                      f"{what} the recovery gap's resume does not re-issue our leaves at phase 8: {lines[stops[1]:][:12]}")
             # Each digest is read from the other side's agreement, never from the agreement it confirms.
             other = {"xaa": "xab", "xab": "xaa"}
             last = None
@@ -2546,10 +2551,10 @@ def rotation_ca_checks():
     setup = unit.split("rot_setup_keys() {", 1)[-1].split("\n}\n", 1)[0] if "rot_setup_keys() {" in unit else ""
     check('"rot_setup_$k"' in setup and "rot_setup_keys" in unit.split("unit_main() {", 1)[-1].split("rot_peering_up", 1)[0],
           "ca: unit_main does not run each key's setup before the peering is stood up")
-    check(re.search(r"leaves\|transport\|carrier\|ca\|ca-gap\) echo --gap", unit) is not None,
+    check(re.search(r"leaves\|transport\|carrier\|ca\|ca-gap(\|ca-distrust)?\) echo --gap", unit) is not None,
           "ca: samples-ca and samples-ca-gap do not take --gap")
     # ca-distrust: the partner distrusts a CA we announced while our leaves stay on our current
-    # one, so the data keeps flowing and samples-ca-distrust takes no --gap. It is a key of the
+    # one; our recovery is a gap, so samples-ca-distrust takes --gap. It is a key of the
     # scenario (ROT_ALL_KEYS) and every check rot_checks names for it is in the catalog.
     p = subprocess.run(["bash", "-c", "set -u; " + load + 'rot_rotate_args_ca-distrust xaa; '
                         'for f in rot_partner_step_ca-distrust rot_before_ca-distrust rot_setup_ca-distrust rot_ca_distrusted_is; do declare -F "$f" >/dev/null || echo "MISSING $f"; done'],
@@ -2569,8 +2574,8 @@ def rotation_ca_checks():
     dis = src.split("rot_ca_distrusted_is() {", 1)[1].split("\n}\n", 1)[0] if "rot_ca_distrusted_is() {" in src else ""
     check('/var/lib/goat-federation/$s/pki/partner-ca.pem" "$f-edge.pem"' in dis and "/etc/goat-zenoh-edge-" not in dis,
           "ca-distrust: the edge check does not read the partner-ca.pem the edge mounts from the partner's driver")
-    check(re.search(r'^ROT_ALL_KEYS="[^"]*\bca-distrust\b', unit, re.M) is not None and "ca-distrust) echo --gap" not in unit,
-          "ca-distrust: not a key of the scenario (ROT_ALL_KEYS), or its samples take --gap")
+    check(re.search(r'^ROT_ALL_KEYS="[^"]*\bca-distrust\b', unit, re.M) is not None and re.search(r"\|ca-distrust\) echo --gap", unit) is not None,
+          "ca-distrust: not a key of the scenario (ROT_ALL_KEYS), or its samples take no --gap (the recovery gap retires our current CA at once)")
     cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
     ids = {c["id"] for sc in cat["scenarios"] if sc["id"] == "key-rotation" for c in sc.get("checks", [])}
     script = ('eval "$(sed -n \'/^rot_checks()/,/^}/p\' units/rotation.sh)"; '
