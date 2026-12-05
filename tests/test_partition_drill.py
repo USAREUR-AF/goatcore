@@ -67,7 +67,7 @@ class Preflight(unittest.TestCase):
         p, rec = run("island_write_classes: ['1', 2, 3, 4, 5]\n", passed(*EVERY_CLASS))
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIsNone(rec["stopped_at"])
-        self.assertEqual(rec["steps"][0], {"step": "preflight", "result": "ok"})
+        self.assertEqual(rec["steps"][0], {"step": "preflight", "result": "ok", "write_classes": EVERY_CLASS})
 
     def test_the_record_lists_every_drill_step_and_which_ran(self):
         _, rec = run("island_write_classes: []\n", passed())
