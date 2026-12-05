@@ -5592,7 +5592,7 @@ mod tests {
         std::fs::write(gv.join("vars.yml"), "goatnet_founder: true\n").unwrap();
         assert!(refuse_a_joiner(&repo, "pasture", "pasture-b").is_ok(), "a founder");
         std::fs::write(gv.join("vars.yml"), "goatnet_founder: false\njoin_founder_site: pasture\n").unwrap();
-        let e = refuse_a_joiner(&repo, "pasture", "pasture-b").err().expect("a joiner is refused");
+        let e = refuse_a_joiner(&repo, "pasture", "pasture-b").expect_err("a joiner is refused");
         assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-611"), "{e}");
         assert!(e.to_string().contains("goatbuilder join-node pasture --site pasture-b --node <first core> --class core"), "{e}");
         std::fs::remove_dir_all(&repo).ok();
