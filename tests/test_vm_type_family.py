@@ -132,5 +132,40 @@ class RunRefuses(unittest.TestCase):
         self.assertIn("ops/e2e/vm/types/goat-processors.sh does not take a family", r.stderr)
 
 
+ROWS_HOST = """ok    automatic security updates vm-node-1  enabled: unattended-upgrades is installed and enabled
+FAIL  encryption  UNKNOWN — octo-pod requires an encrypted root
+skip  end state  not checked"""
+ROWS_SMALL = """ok    automatic security updates vm-node-1  enabled: unattended-upgrades is installed and enabled
+FAIL  small-computer vm-node-1 board        unknown: /proc/device-tree/model: No such file or directory
+FAIL  small-computer vm-node-1 root         the root (/dev/vda1) is not on an encrypted device
+skip  end state  not checked"""
+
+
+def pod_doctor_updated(family, rows):
+    """octo-pod.sh's pod_doctor_updated on a machine of the family, with doctor
+    standing in: it prints these rows and exits 1."""
+    script = (
+        f'NODE=vm-node-1; VM_ARCH=arm64; VM_FAMILY={family}; . "{TYPES}/octo-pod.sh"; '
+        'fake_doctor() { printf "%s\\n" "$ROWS"; return 1; }; DOCTOR=(fake_doctor); pod_doctor_updated'
+    )
+    env = {"PATH": os.environ["PATH"], "ROWS": rows}
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, env=env)
+
+
+class OctoPodDoctor(unittest.TestCase):
+    """After the update, the only rows that may fail are the ones a cloud image fails
+    for the machine's family: the encrypted root read UNKNOWN on host-class, the
+    small-computer rows (which read the root) on small-computer."""
+
+    def test_each_family_passes_with_its_own_rows(self):
+        self.assertEqual(pod_doctor_updated("host-class", ROWS_HOST).returncode, 0)
+        r = pod_doctor_updated("small-computer", ROWS_SMALL)
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_the_other_family_s_rows_fail(self):
+        self.assertNotEqual(pod_doctor_updated("host-class", ROWS_SMALL).returncode, 0)
+        self.assertNotEqual(pod_doctor_updated("small-computer", ROWS_HOST).returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

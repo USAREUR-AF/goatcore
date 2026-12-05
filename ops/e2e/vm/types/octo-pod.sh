@@ -64,9 +64,11 @@ PY
 }
 
 # doctor --target --live after the update, held strictly: it exits 1, the node's
-# automatic-updates row is ok, and the only row that is not ok is the encrypted root,
-# which doctor reads UNKNOWN from the checkout on a cloud image's machine (as for the
-# network tap), beside the end state it does not check. Any other FAIL or skip fails.
+# automatic-updates row is ok, and the only rows that are not ok are the ones a cloud
+# image's machine fails for its family, beside the end state doctor does not check: on
+# host-class the encrypted root, which doctor reads UNKNOWN from the checkout (as for the
+# network tap); on small-computer the small-computer rows, which read the root and say
+# the VM is not a board the builder made. Any other FAIL or skip fails.
 pod_doctor_updated() {
   local rc=0 out
   out="$("${DOCTOR[@]}" --live 2>&1)" || rc=$?
@@ -77,14 +79,15 @@ import sys
 node = sys.argv[1]
 rows = [l for l in sys.stdin.read().splitlines() if l[:6] in ("ok    ", "FAIL  ", "skip  ", "warn  ", "WARN  ")]
 bad = [l for l in rows if not l.startswith("ok    ")]
-want_fail = [l for l in bad if l.startswith("FAIL  encryption ") and "UNKNOWN" in l]
+small = sys.argv[2] == "small-computer"
+want_fail = [l for l in bad if (l.startswith("FAIL  small-computer %s " % node) if small else (l.startswith("FAIL  encryption ") and "UNKNOWN" in l))]
 want_skip = [l for l in bad if l.startswith("skip  end state ")]
 ok_updates = [l for l in rows if l.startswith("ok    automatic security updates %s " % node)]
 other = [l for l in bad if l not in want_fail + want_skip]
-print("not ok: %d (encrypted root UNKNOWN %d, end state not checked %d, other %d); automatic updates ok: %d" % (len(bad), len(want_fail), len(want_skip), len(other), len(ok_updates)))
+print("not ok: %d (%s %d, end state not checked %d, other %d); automatic updates ok: %d" % (len(bad), "small-computer rows" if small else "encrypted root UNKNOWN", len(want_fail), len(want_skip), len(other), len(ok_updates)))
 for l in other: print("UNEXPECTED: " + l[:160])
-sys.exit(0 if len(want_fail) == 1 and len(ok_updates) == 1 and not other else 1)
-' "$NODE" && echo "only the encrypted root is not ok"
+sys.exit(0 if (want_fail if small else len(want_fail) == 1) and len(ok_updates) == 1 and not other else 1)
+' "$NODE" "$VM_FAMILY" && echo "only the rows its family fails on a cloud image are not ok"
 }
 
 type_cases() {
@@ -111,7 +114,7 @@ type_cases() {
   step updated 0 "$OCTO_POD_NEXT_PIN" "0.6.1" -- vm_ssh 'cat "$(dirname "$(readlink -e /opt/goat/releases/octo-pod/current)")/.ref"; echo; tail -1 /var/lib/goat/octo-pod/deploy-history.jsonl; dpkg-query --showformat "\${Version}\n" --show octo-pod'
   step identity-kept-updated 0 -- vm_ssh 'sudo sh -euc "sha256sum --quiet -c /root/identity.sha256; find /etc/octo-pod -type f | sort | cmp - /root/identity.list"'
   step verify-updated 0 "pod $NODE" -- vm_ssh 'sudo timeout 600 /opt/octo-pod/bin/octo-pod verify && sudo octo-pod status'
-  step doctor-live-updated 0 "ok    automatic security updates $NODE  enabled: unattended-upgrades is installed and enabled" "only the encrypted root is not ok" "!UNEXPECTED" -- pod_doctor_updated
+  step doctor-live-updated 0 "ok    automatic security updates $NODE  enabled: unattended-upgrades is installed and enabled" "only the rows its family fails on a cloud image are not ok" "!UNEXPECTED" -- pod_doctor_updated
   step phase-13-updated-again 0 "failed=0" "!fatal:" -- join_13
   step identity-kept-again 0 -- vm_ssh 'sudo sh -euc "sha256sum --quiet -c /root/identity.sha256; find /etc/octo-pod -type f | sort | cmp - /root/identity.list"'
 }
