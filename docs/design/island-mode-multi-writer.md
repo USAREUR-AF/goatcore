@@ -1113,8 +1113,15 @@ Status: built in code; no goatnet sets the list.
     site and the class, before its handler runs. A route under both `/api/vendors` and
     `/api/orgs` has one entry. A route that writes no replicated store (the browser
     session, the peering workbench) is not gated. Built; no class passes G3 today, so
-    away from the hub every portal write is still refused. Reads are not gated. Three
-    reads still write the registry at any site: a bundle download stamps its count and time on `vendors`
+    away from the hub every portal write is still refused. Reads are not gated, by
+    design, including the three reads that write: gating them would refuse the read
+    itself at a site that is not the hub, and a class 5 read (P55) for good. What guards
+    each: P48, the pod's generation, is numbered only at the pod's owner site, and
+    refused by the registry elsewhere (built, schema version 23); P55, the rule archive,
+    is written only at the rule's owner (built, schema version 16); P34, the bundle
+    download counter, moves to `portal_local` (not built; inventory row P34), and until
+    then the registry is in no replication set, so the counter lands only at this site.
+    The three reads that write the registry at any site: a bundle download stamps its count and time on `vendors`
     (`RecordBundleDownload`); a carriage pull numbers the pod's generation and stamps
     its time on `carriage_pods` (`IssueCarriageGeneration`, `RecordCarriagePull`); and a
     list of carriage rules archives the rules past their end date
