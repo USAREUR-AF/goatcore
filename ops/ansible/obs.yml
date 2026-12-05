@@ -815,12 +815,16 @@
             3. Visit Grafana, click "Sign in with Ory" → Kratos login.
 
   handlers:
+    # Each restart runs only for a service the site runs (_obs_services, the
+    # declared end state): a site that turns a service off still has its config
+    # staged, and a changed config must not restart a container that is not there.
     # F-137: prometheus.yml is bind-mounted as a single file. Any
     # content change to /opt/<site>-obs/prometheus/prometheus.yml needs a
     # container restart so the bind mount re-resolves against the new
     # host inode; `kill -HUP 1` alone reloads the old inode.
     - name: Restart obs prometheus
       ansible.builtin.command: "docker restart {{ obs_prefix }}-prometheus"
+      when: "'prometheus' in _obs_services"
 
     # Same reasoning as prometheus above, for the prober's own config. A
     # blackbox module the running container has never loaded makes its targets
@@ -830,6 +834,7 @@
     - name: Restart obs blackbox
       ansible.builtin.command: "docker restart {{ obs_prefix }}-blackbox"
       changed_when: true
+      when: "'blackbox-exporter' in _obs_services"
 
     # Alertmanager re-reads its config on SIGHUP (no inode re-resolve needed —
     # it's a dir mount, not a single-file bind). On the first deploy the
@@ -845,9 +850,11 @@
       ansible.builtin.command: "docker restart {{ obs_prefix }}-alertmanager"
       changed_when: true
       failed_when: false
+      when: "'alertmanager' in _obs_services"
 
     # Grafana loads provisioned datasources at boot; restart to pick up a change.
     - name: Restart obs grafana
       ansible.builtin.command: "docker restart {{ obs_prefix }}-grafana"
       changed_when: true
       failed_when: false
+      when: "'grafana' in _obs_services"
