@@ -64,6 +64,10 @@ SCALAR_KEYS = {
     # identity"): when true, the goat CLI rows run as the non-person context
     # `assay-probe` on the site's first management machine.
     "assay_probe_enabled": "false",
+    # A joiner that does not run signal federation writes down why; the
+    # checkpoint 3 row (fed-signal-federation-proven) reads SKIP with that reason
+    # (declared_off_by), and fails when the site declares neither on nor off.
+    "signal_federation_absent_reason": None,
 }
 # onboard_runner_enabled gates the onboard-runner rows; it was missing here, so
 # `onboard-runner-reaches-mgmt-api` read N/A on every evidence run and the row
