@@ -34,13 +34,16 @@ or `init/` changed, `ci-image.sh overlay` gives the job the published image
 with this change's `conf/` and `init/` copied over it: the Dockerfile only
 copies those files in, and no later step reads them. The job log carries a
 warning with the overlay's image id. A change to the `Dockerfile` or `build/`
-still fails, naming which, since those layers come only from a build. On a
-pull request that changes only `conf/` or `init/`, the `build` job runs
-`ci-image.sh ensure`; for any other change to the inputs, and on main, it builds
-from the sources. The `reproducible` job, on main as on a pull request, builds
-nothing when the inputs are the published image's, builds that overlay twice
-and compares every layer when only `conf/` or `init/` changed, and builds from
-the sources twice for any other change.
+still fails, naming which, since those layers come only from a build.
+
+| Inputs compared with the published image | `build`, pull request | `build`, push or tag | `reproducible` |
+|---|---|---|---|
+| the same | nothing | retags the pinned digest; builds nothing | nothing |
+| only `conf/` or `init/` changed | `ci-image.sh ensure` | builds and publishes from the sources | pull request: that overlay twice; push: the sources twice |
+| anything else changed | builds from the sources | builds and publishes from the sources | the sources twice |
+
+A run that publishes an image built from the sources builds those sources twice
+in the same run and compares every layer.
 
 ## Layout
 
