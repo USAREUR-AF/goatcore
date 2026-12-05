@@ -654,6 +654,27 @@ mod tests {
         assert!(explain(&format!("GB-{}", 999)).is_none());
     }
 
+    /// A code in an Ansible task's name labels the check that task makes; the
+    /// task ran (skipped, ok) and is not the failure. A play's log carries every
+    /// task's header, so reading a code there blamed a guard that passed.
+    #[test]
+    fn a_code_in_a_task_name_is_not_a_hit() {
+        let named = format!("GB-{}", 351);
+        let text = format!(
+            "TASK [Refuse Spock subscriptions with forward_origins set ({named})] ***\n\
+             skipping: [mgmt-alpha-01]\n\
+             TASK [spock-mesh-peering : local-side: ensure subscription pulling FROM each peer] ***\n\
+             failed: [mgmt-alpha-01] (item=(censored due to no_log)) => {{\"changed\": true}}\n"
+        );
+        let i = interpret(&text);
+        let codes: Vec<&str> = i.hits.iter().map(|h| h.code.as_str()).collect();
+        assert!(!codes.contains(&named.as_str()), "{codes:?}");
+        // The same code in a failure's own words is still read.
+        let said = format!("fatal: [mgmt-alpha-01]: FAILED! => {{\"msg\": \"{named} refusing to wire Spock: forward_origins\"}}");
+        let codes: Vec<String> = interpret(&said).hits.iter().map(|h| h.code.clone()).collect();
+        assert!(codes.contains(&named), "{codes:?}");
+    }
+
     #[test]
     fn pattern_matches_anywhere_in_the_text() {
         let i = interpret("goatbuilder: deploy FAILED — log /tmp/x.log\n  fatal: [thor]: FAILED! => {\"msg\": \"Missing sudo password\"}");
