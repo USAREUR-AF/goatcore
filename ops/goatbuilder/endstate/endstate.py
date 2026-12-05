@@ -100,6 +100,25 @@ def role_default(root, key):
     return _ROLE_DEFAULTS[root].get(key, None)
 
 
+def switch_says(root, v, key):
+    """A site switch as the play reads it: the site's group_vars, else the role
+    default; a role default of the form `{{ other | default(x) }}` is followed
+    once. True, False, or None when the model cannot decide."""
+    if key in v:
+        return truthy(v[key])
+    rd = role_default(root, key)
+    if rd is None:
+        return None
+    m = re.fullmatch(r"\{\{\s*([a-z_][a-z0-9_]*)\s*\|\s*default\(\s*([^)]*?)\s*\)\s*\}\}", str(rd).strip())
+    if not m:
+        return truthy(rd)
+    other, fallback = m.groups()
+    if other in v:
+        return truthy(v[other])
+    od = role_default(root, other)
+    return truthy(od if od is not None else fallback)
+
+
 def truthy(v):
     if isinstance(v, bool):
         return v
@@ -451,6 +470,10 @@ def model(site, root=REPO):
         # for it at the hub (site-oidc-client-at-hub.yml), under its own id.
         if joiner and "joiner_oidc_clients" in spec and not is_hub(v):
             spec = dict(spec, oidc_clients=spec["joiner_oidc_clients"])
+        # A service whose sign-in its site switches on names its clients only
+        # where that switch is on.
+        if spec.get("oidc_clients_when") and switch_says(root, v, spec["oidc_clients_when"]) is False:
+            spec = dict(spec, oidc_clients=[])
         cls = spec.get("class", "mgmt")
         row = {
             "present": present,
