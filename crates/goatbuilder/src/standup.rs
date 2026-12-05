@@ -864,7 +864,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         // join-node phase 0's read-only check that every Spock peer has room
         // (free slots and origin states) and no dead replication state.
         let node = inventory_hosts(repo, &[g], false).into_iter().next().unwrap_or_else(|| g.clone());
-        ev.push(p(6, "GATE", "[joiner] every existing Spock peer has room for this site and no dead replication state (join-readiness.py, read-only; GB-504 to GB-507)".into(), format!("cd '{r}/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '{r}/ops/scripts/join-readiness.py' {site} --node {} --converge core --state-dir {} --play {}", sh_word(&node), sh_word(&s.state_dir), sh_quote(&format!("{} {inv} ", pre.strip_prefix("OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ").unwrap_or(pre))))));
+        ev.push(p(6, "GATE", "[joiner] join-node phase 0's checks, read-only: every existing Spock peer has room for this site and no dead replication state, and the secrets and declarations the run reads (join-readiness.py)".into(), format!("cd '{r}/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '{r}/ops/scripts/join-readiness.py' {site} --node {} --converge core --state-dir {} --play {}", sh_word(&node), sh_word(&s.state_dir), sh_quote(&format!("{} {inv} ", pre.strip_prefix("OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ").unwrap_or(pre))))));
         let seed_play = site_play(repo, site, "seed-from-peer.yml");
         if let Some((label, cmd)) = site_play_gate(repo, r, site, "seed-from-peer.yml") {
             ev.push(p(6, "GATE", label, cmd));
@@ -3941,7 +3941,8 @@ mod tests {
 
     /// A joining site's phase 6 creates replication on every existing Spock
     /// peer: before the first row that does, the room check join-node's phase 0
-    /// runs (join-readiness.py, GB-504 to GB-507), read-only. A founder has no
+    /// runs (join-readiness.py: room on every peer, GB-504 to GB-507, and its
+    /// other checks), read-only. A founder has no
     /// peer to check.
     #[test]
     fn a_joiner_checks_its_peers_have_replication_room_before_phase_6_wires_spock() {

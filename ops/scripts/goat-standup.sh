@@ -1375,10 +1375,12 @@ step 6 A "ory (kratos/hydra/ui)" \
 if [ "$JOINER" = 1 ]; then
 # Before the first row that creates replication on an existing peer: join-node
 # phase 0's read-only check that every Spock peer has room (free slots and
-# origin states) and no dead replication state (GB-504 to GB-507).
+# origin states) and no dead replication state (GB-504 to GB-507), with the rest
+# of that phase's checks (secrets and declarations the run reads).
 READY_NODE="$(python3 "$REPO/ops/scripts/inventory-hosts.py" "$GROUP" 2>/dev/null | head -1 || true)"
-step 6 GATE "[joiner] every existing Spock peer has room for this site and no dead replication state (join-readiness.py, read-only; GB-504 to GB-507)" \
-  "cd '$REPO/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '$REPO/ops/scripts/join-readiness.py' $SITE --node $(sh_word "${READY_NODE:-$GROUP}") --converge core --state-dir $(sh_word "$STATE_DIR") --play $(sh_quote "${ANSIBLE_PRE#OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES } ${INV[*]} ")"
+[ -n "$READY_NODE" ] || READY_NODE="$GROUP"
+step 6 GATE "[joiner] join-node phase 0's checks, read-only: every existing Spock peer has room for this site and no dead replication state, and the secrets and declarations the run reads (join-readiness.py)" \
+  "cd '$REPO/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '$REPO/ops/scripts/join-readiness.py' $SITE --node $(sh_word "$READY_NODE") --converge core --state-dir $(sh_word "$STATE_DIR") --play $(sh_quote "${ANSIBLE_PRE#OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES } ${INV[*]} ")"
 SEED_PLAY=site-seed-from-peer.yml
 [ -f "$REPO/ops/ansible/${SITE}-seed-from-peer.yml" ] && SEED_PLAY="${SITE}-seed-from-peer.yml"
 # A site's own copy must have been derived from the generic play as it is now
@@ -1760,6 +1762,9 @@ carry_minted_tokens() {
     [ "$complete" = 1 ] || exit 1
     return 0
   fi
+  # A joining site mints nothing here (it uses its founder's identities), so
+  # there is nothing to carry, as in goatbuilder.
+  [ "$ID_SITE" = "$SITE" ] || return 0
   while IFS= read -r -d '' rec; do
     # shellcheck disable=SC2163  # rec is one NAME=value record: this exports NAME with its value.
     case "$rec" in [A-Z]*=?*) export "$rec" ;; esac
