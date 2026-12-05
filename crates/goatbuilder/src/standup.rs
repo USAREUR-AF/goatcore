@@ -4759,6 +4759,18 @@ mod tests {
         ev.iter().filter_map(|e| if let Event::Phase(p) = e { Some(p) } else { None }).collect()
     }
 
+    /// A goatlite joiner's phase 4 mints its leaves with its founder's CA and
+    /// never asks for a CA of its own (GB-588): the flag that mints one when the
+    /// root is missing is a founder's only.
+    #[test]
+    fn a_goatlite_joiners_phase_4_never_mints_a_ca() {
+        let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        let s = Site { joiner: true, join_founder_site: "meadow".into(), join_founder_group: "meadow_hosts".into(), acl_site: "meadow".into(), ..lan_site(true, false) };
+        let ev = plan(Path::new("/r"), &s, &o, "goatbuilder standup pasture --site pasture");
+        let mint = phases_of(&ev).into_iter().find(|p| p.label == "mint leaf certs").unwrap();
+        assert_eq!((mint.n, mint.cmd.as_str()), (4, "'/r/ops/scripts/mint-site-certs.sh' pasture"));
+    }
+
     /// goatlite (ADR 1213): the plan renders the config surface as the FIRST
     /// phase-1 gate, mints the CA when missing in phase 4, and pauses a LAN site
     /// at phase 11 for the bootstrap token — with these exact words, which the
