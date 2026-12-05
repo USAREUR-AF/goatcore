@@ -166,3 +166,22 @@ class LabFinishesWithTheAcceptanceGate(unittest.TestCase):
         tut = (ROOT / "docs/tutorials/00-goatlite.md").read_text()
         for line in ("python3 ops/validation/generate-values.py pasture", "ops/scripts/create-assay-probe-identity.sh pasture", "goatbuilder assay pasture"):
             self.assertIn(line, tut)
+
+
+class LabNamesTheStepThatFailed(unittest.TestCase):
+    """A run that ends with exit 3 (the stand-up or its acceptance gate did not exit 0)
+    names the step that failed and its log, in its output and in summary.json, so a
+    reader of the job's log needs nothing else to find it."""
+
+    def test_every_step_on_the_clock_names_itself_when_it_fails(self):
+        run = function_body("run")
+        self.assertNotRegex(run, r"\|\| rc=\$\?\n", "no step sets rc without naming itself")
+        for log in ("standup-1.log", "phase11.log", "standup-12.log", "assay-setup.log", "assay.log"):
+            self.assertRegex(run, r'tee "\$RECORD/' + re.escape(log) + r'" \|\| failed "[^"]+" "' + re.escape(log) + r'"',
+                             f"the step writing {log} names itself on failure")
+
+    def test_exit_3_prints_the_failed_step_and_the_summary_keeps_it(self):
+        run = function_body("run")
+        self.assertRegex(run, r'echo "lab: FAILED: \$FAILED_STEP[^"]*"[^\n]*\n[^\n]*exit 3', "exit 3 follows a line naming the failed step")
+        self.assertIn('"failed_step"', run, "summary.json keeps the failed step")
+        self.assertIn("lab: FAILED", LAB_SH)
