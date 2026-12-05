@@ -498,7 +498,7 @@ _COMPOSE_REQUIRED = re.compile(r"\$\{([A-Z0-9_]+_IMAGE):\?")
 
 def check_compose_required_present(group, pins, compose):
     """[compose pins] A component whose image the management compose file requires
-    (`${X_IMAGE:?...}`) cannot be declared absent for this goatnet: the image var
+    (an `_IMAGE` variable it interpolates with `:?`) cannot be declared absent for this goatnet: the image var
     goes unset and phase 5 stops when compose interpolates the file."""
     required = set(_COMPOSE_REQUIRED.findall(compose))
     goatnet = next((gn for gn, spec in (pins.get("goatnets") or {}).items()

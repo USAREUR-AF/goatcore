@@ -92,7 +92,7 @@ Which components may be single-homed at all, and why only those, is P13.
 Two of the preflight's coupled facts concern what a site turns on (built):
 `assay_probe_enabled: true` needs `zenoh_universal_read_cns` to list the probe's
 CN and `netbird_acl_tests` to hold assertions for the goatnet, and a component
-whose image `ops/compose/mgmt-host/docker-compose.yml` requires (`${X_IMAGE:?}`)
+whose image `ops/compose/mgmt-host/docker-compose.yml` requires (an `_IMAGE` variable it interpolates with `:?`)
 cannot be declared absent for the goatnet. The pin resolver
 (`goat_consistency/resolve.py`, and `goatbuilder pins`) names every `fleet: null`
 component a goatnet lacks a deviation for in one refusal, with the block to add.
