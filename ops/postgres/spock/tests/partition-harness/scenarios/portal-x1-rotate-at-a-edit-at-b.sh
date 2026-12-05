@@ -11,7 +11,7 @@
 # version 5 and later: a new vendor_api_keys row, and a goat_revocations row
 # for each older key; and at B the portal's own route PATCH /api/orgs/{vendor}
 # (reg_api), whose write the store refuses at a site that does not own the org
-# (vendors.owner_site, registry schema version 16). A key is accepted when its
+# (vendors.owner_site, registry schema version 21). A key is accepted when its
 # digest names a live key (portal_vendor_ids_for_digest), as
 # VendorByAPIKeySHA256 looks it up.
 

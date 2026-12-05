@@ -8,7 +8,7 @@
 # Driven through the portal's routes (reg_api): PATCH /api/orgs/{vendor},
 # POST /api/orgs/{vendor}/sponsorship and PUT /api/orgs/{vendor}/labels, whose
 # registry writes the store refuses at a site that does not own the org
-# (vendors.owner_site, registry schema version 16).
+# (vendors.owner_site, registry schema version 21).
 
 V="h$(xid | cut -c1-9)"
 EXPECT=""

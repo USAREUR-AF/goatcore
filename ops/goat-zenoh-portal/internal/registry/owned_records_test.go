@@ -3,8 +3,8 @@ package registry_test
 // An org's display name, sponsorship and labels (inventory rows P3-P5), a
 // topic budget (P17) and a probation hold's decision (P32) are changed only at
 // the site that owns the record (design island-mode-multi-writer.md §3.1 class
-// 2, registry schema version 16). The owner is the site that made the row; a
-// row made before version 16 belongs to the hub. One database stands for both
+// 2, registry schema version 21). The owner is the site that made the row; a
+// row made before version 21 belongs to the hub. One database stands for both
 // sites, its site switched with atSite; the hub is site_a.
 
 import (
@@ -184,7 +184,7 @@ func TestProbationIsDecidedOnlyAtTheOwnerSite(t *testing.T) {
 	}
 }
 
-// A row made before version 16 has no owner site and belongs to the hub; a
+// A row made before version 21 has no owner site and belongs to the hub; a
 // hold of that age belongs to the site that made it, where it records one.
 // A row inserted naming another site as its owner is refused away from the hub.
 func TestOwnedRecordsWithoutAnOwnerBelongToTheHub(t *testing.T) {

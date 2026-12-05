@@ -4,7 +4,7 @@
 # Pass beyond the common conditions (inventory §10, "Org revoked at both sites
 # after B's edit"): A offboards an org while cut off and B renames it; B's
 # portal refuses the rename (409 not_owner_site, naming site_a: the org is A's,
-# registry schema version 16) and B's row is unchanged; after heal the org row
+# registry schema version 21) and B's row is unchanged; after heal the org row
 # is gone and its slot is back in the pool at both sites, and each site's
 # ledger holds the revocation. B's rename goes through the portal's own route,
 # PATCH /api/orgs/{vendor} (reg_api).

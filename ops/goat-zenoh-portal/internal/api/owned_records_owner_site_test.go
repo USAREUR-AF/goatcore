@@ -3,7 +3,7 @@ package api_test
 // At a site that does not own the record, an org's display name, sponsorship
 // and labels (inventory rows P3-P5), a topic budget's set and removal (P17)
 // and a probation hold's decision (P32) answer 409 not_owner_site, naming the
-// owner; at the owner they go through (registry schema version 16). The hub
+// owner; at the owner they go through (registry schema version 21). The hub
 // is site_a, recorded as the installer records it; every record here is made
 // at site_a.
 

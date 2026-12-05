@@ -8,7 +8,7 @@
 # Driven through the portal's routes (reg_api): PUT and DELETE
 # /api/budget-grants/{owner}, whose registry writes the store refuses at a site
 # that does not own the budget (topic_budgets.owner_site, registry schema
-# version 16).
+# version 21).
 
 OWNER="anchor-$(xid | cut -c1-12)"
 EXPECT=""
