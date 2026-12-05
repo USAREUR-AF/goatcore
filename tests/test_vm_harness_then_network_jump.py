@@ -97,7 +97,8 @@ class ThenNetworkJump(unittest.TestCase):
         nj_pins = next(l for l in leg.splitlines() if "step nj-pins" in l)
         for want in ("goatbuilder -v --offline pins --yes", "python3 ~/nj-sign-intent.py $NET", "pins --check",
                      "^spire_server_image: ops/ansible/group_vars/$NJG/pins.yml",
-                     "^spire_agent_image: ops/ansible/group_vars/$NJG/pins.yml"):
+                     "^spire_agent_image: ops/ansible/group_vars/$NJG/pins.yml",
+                     "^herd_connector_image: ops/ansible/group_vars/$NJG/pins.yml"):
             self.assertIn(want, nj_pins)
         self.assertNotIn("'", nj_pins[nj_pins.index('"'):], "step runs its command inside bash -lc '...'")
         self.assertIn("sign_intent_script nj-sign-intent.py", leg)
