@@ -823,15 +823,18 @@ pub fn secrets_needed(repo: &Path, groups: &[String], name: &str, ledger: &str, 
     for t in &texts {
         words_of(t, &mut words);
     }
+    // A value that falls back to a literal (`lookup('env', 'X') or 'value'`,
+    // `| default('value'[, true])`) or only tests the name (`{% if lookup('env', 'X') %}`)
+    // deploys without it: optional, as a role default with a literal fallback is.
+    let optional = regex::Regex::new(r#"default\(\s*['"]|\)\s*or\s*['"]|\{%-?\s*if\s+lookup\("#).unwrap();
     let mut out = BTreeMap::new();
     for g in groups {
-        let dir = repo.join("ops/ansible/group_vars").join(g);
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x == "yml" || x == "yaml").unwrap_or(false)).collect();
-        files.sort();
-        for f in files {
+        for f in group_vars_files(repo, g) {
             let Ok(t) = std::fs::read_to_string(&f) else { continue };
             for line in t.lines() {
+                if optional.is_match(line) {
+                    continue;
+                }
                 // A top-level key only, as the script reads it (`^name:`): an indented key is a
                 // field inside a structure (a relay-health target can carry a `token:` lookup
                 // of another goatnet's bearer), and the word `token` is in every role.
@@ -897,16 +900,26 @@ pub fn satisfied(have: &std::collections::HashSet<String>, alts: &str) -> bool {
     alts.split('|').any(|e| have.contains(e))
 }
 
+/// The vars files of `group` as Ansible finds them: every .yml/.yaml in
+/// group_vars/<group>/, or when there is no such directory group_vars/<group>.yml
+/// (else .yaml). With the directory present Ansible skips the file. Mirrors
+/// `group_vars_files` in ops/scripts/deploy-secrets-needed.py.
+fn group_vars_files(repo: &Path, group: &str) -> Vec<PathBuf> {
+    let base = repo.join("ops/ansible/group_vars").join(group);
+    if let Ok(rd) = std::fs::read_dir(&base) {
+        let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml")).collect();
+        files.sort();
+        return files;
+    }
+    ["yml", "yaml"].iter().map(|ext| repo.join("ops/ansible/group_vars").join(format!("{group}.{ext}"))).find(|p| p.is_file()).into_iter().collect()
+}
+
 /// The scalar top-level values of the groups' vars files (site_id and the like).
 pub(crate) fn group_scalars(repo: &Path, groups: &[String]) -> BTreeMap<String, String> {
     let re = regex::Regex::new(r"^([a-z][a-z0-9_]*):\s*(\S.*)$").unwrap();
     let mut out = BTreeMap::new();
     for g in groups {
-        let dir = repo.join("ops/ansible/group_vars").join(g);
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().map(|x| x == "yml" || x == "yaml").unwrap_or(false)).collect();
-        files.sort();
-        for f in files {
+        for f in group_vars_files(repo, g) {
             let Ok(t) = std::fs::read_to_string(&f) else { continue };
             for line in t.lines() {
                 if let Some(c) = re.captures(line) {
