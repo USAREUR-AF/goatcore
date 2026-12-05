@@ -99,21 +99,26 @@ nbt_one() { # nbt_one <site> <phase> <tool>  -> output in $SCRATCH/<phase>-<site
   local base="$SCRATCH/$ph-$s-$tool"
   mkdir -p "$base.tmp"
   (
-    cd "$REPO/ops/ansible"
+    # The plays run by their paths, with the repository's Ansible configuration;
+    # besides the plays they read $REPO/ops/ansible/filter_plugins,
+    # $REPO/ops/ansible/tasks/netbird-class5-may-create.yml,
+    # $REPO/ops/ansible/tasks/netbird-exercise-expand.yml and, for goat-coredns.yml,
+    # the role $REPO/ops/ansible/roles/mesh-coredns; the finish tier step and the
+    # relay script run $REPO/ops/ansible/netbird-class5-check.yml there
     PATH="$(ory_pg_path "$s")"
-    export PATH ANSIBLE_NOCOLOR=1 ANSIBLE_LOCAL_TEMP="$base.tmp" TMPDIR="$base.tmp" \
+    export PATH ANSIBLE_CONFIG="$REPO/ops/ansible/ansible.cfg" ANSIBLE_NOCOLOR=1 ANSIBLE_LOCAL_TEMP="$base.tmp" TMPDIR="$base.tmp" \
       SITE_A_NB_API_TOKEN="harness-token-not-secret-0000" SITE_B_NB_API_TOKEN="harness-token-not-secret-0000"
     local acl=(-e "target_site=site-$s" -e "taxonomy_path=$SCRATCH/taxonomy.yml" -e "matrix_path=$SCRATCH/matrix.yml"
                -e "netbird_mgmt_url=$url" -e netbird_api_ca=public -e mode=apply)
     case "$tool" in
       realign)
         local port="KRATOS_ADMIN_$s"
-        ansible-playbook -i "$inv" netbird-role-realign.yml -e "target=site_${s}_hosts" -e ansible_become=false \
+        ansible-playbook -i "$inv" "$REPO/ops/ansible/netbird-role-realign.yml" -e "target=site_${s}_hosts" -e ansible_become=false \
           -e "kratos_admin_host_port=${!port}" -e "netbird_role_realign_api_url=$url" \
           -e "realign_goat_bin=$base.tmp/no-goat" -e operator=harness-operator -e apply=true \
           -e '{"netbird_mgmt_role_map": [{"group": "HARNESS-ADMINS", "role": "admin"}]}' ;;
       finish)
-        GH_REPO=harness/none python3 - "$REPO/ops/scripts/external-service-finish.py" "$inv" "site-$s" "$url" "$NBT_PEER" <<'PY'
+        GH_REPO=harness/none python3 -I - "$REPO/ops/scripts/external-service-finish.py" "$inv" "site-$s" "$url" "$NBT_PEER" <<'PY'
 import importlib.util, sys
 path, inv, site, url, peer = sys.argv[1:]
 spec = importlib.util.spec_from_file_location("esf", path)
@@ -132,10 +137,10 @@ except esf.Stop as e:
     sys.exit(2)
 PY
         ;;
-      cutover)   ansible-playbook -i "$inv" netbird-acl-cutover.yml "${acl[@]}" ;;
-      bootstrap) ansible-playbook -i "$inv" netbird-acl-bootstrap.yml "${acl[@]}" ;;
+      cutover)   ansible-playbook -i "$inv" "$REPO/ops/ansible/netbird-acl-cutover.yml" "${acl[@]}" ;;
+      bootstrap) ansible-playbook -i "$inv" "$REPO/ops/ansible/netbird-acl-bootstrap.yml" "${acl[@]}" ;;
       coredns)
-        ansible-playbook -i "$inv" goat-coredns.yml --tags netbird-nameserver -e ansible_become=false \
+        ansible-playbook -i "$inv" "$REPO/ops/ansible/goat-coredns.yml" --tags netbird-nameserver -e ansible_become=false \
           -e "netbird_api=$url/api" -e netbird_api_ca=public ;;
       relay)
         NETBIRD_API_TOKEN="harness-token-not-secret-0000" RELAY_SITE_INVENTORY="$inv" RELAY_SITE_GROUP="site_${s}_hosts" \
