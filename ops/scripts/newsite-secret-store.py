@@ -351,7 +351,19 @@ def main():
         raise Failure("invalid GOAT_SECRET_REF_PREFIX")
     # A linked folder or file is written through: the file it names is replaced,
     # and the link stays.
-    target = target.resolve() if target.exists() or target.is_symlink() else target.parent.resolve() / target.name
+    # A link that names nothing, or loops, is refused, and so is one whose file is not
+    # a .refs file.
+    try:
+        if target.is_symlink() or target.exists():
+            target = target.resolve(strict=True)
+        elif target.parent.is_dir():
+            target = target.parent.resolve(strict=True) / target.name
+    except FileNotFoundError:
+        raise Failure("a linked reference file must name one; no write attempted") from None
+    except (OSError, RuntimeError):
+        raise Failure("a linked reference file loops; no write attempted") from None
+    if target.suffix != ".refs":
+        raise Failure("a linked reference file must name a .refs file; no write attempted")
     if not args.dry_run and not target.parent.is_dir():
         raise Failure("reference directory must already exist")
     lock = target.with_name(target.name + ".lock")
@@ -373,7 +385,7 @@ def main():
         if loader_dir != root / ".envrc.local.d":
             paths += list(loader_dir.glob("*.refs"))
         for path in paths:
-            if path.resolve() != target:
+            if os.path.realpath(path) != str(target):
                 present |= assignments(path, prefix if path.suffix == ".refs" else None)
         # Existing values in the command environment also belong to the site.
         present |= {name for name in spec if os.environ.get(name)}

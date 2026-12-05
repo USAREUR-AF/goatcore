@@ -159,6 +159,29 @@ os.execvpe(sys.argv[1], sys.argv[1:], env)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("40-gone.refs: a reference file must be a regular file", r.stdout + r.stderr)
 
+    def test_a_written_link_that_names_nothing_is_refused(self):
+        # The file phase 3 appends to is a link whose file is gone: nothing is written there.
+        team = self.team_folder()
+        self.target.rename(self.c.refs / "20-founder.refs")
+        self.target.symlink_to(team / "gone.refs")
+        r = self.c.run("zagros-b", "--founder", "zagros-a")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse((team / "gone.refs").exists(), "nothing written through a dangling link")
+
+    def test_the_generator_refuses_a_link_that_names_nothing_or_loops(self):
+        team = self.team_folder()
+        for name, to in (("gone", team / "gone.refs"), ("loop", None)):
+            link = self.c.refs / f"50-{name}.refs"
+            link.symlink_to(to if to else link)
+            r = subprocess.run(["python3", str(self.c.root / "ops/scripts/newsite-secret-store.py"),
+                                "zagros-b", "--file", str(link)], input="ZAGROS_B_PG_PASS|hex32|db\n",
+                               env=self.c.env, capture_output=True, text=True, cwd=self.c.root)
+            self.assertNotEqual(r.returncode, 0, name)
+            self.assertNotIn("Traceback", r.stderr, name)
+            self.assertIn("a linked reference file", r.stderr, name)
+            self.assertFalse((team / "gone.refs").exists(), name)
+            link.unlink()
+
     def test_a_second_run_changes_nothing(self):
         self.assertEqual(self.c.run("zagros-b", "--founder", "zagros-a").returncode, 0)
         before = self.target.read_text()

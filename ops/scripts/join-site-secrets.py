@@ -115,8 +115,20 @@ def read_refs(directory):
 
 def resolved(target):
     """The file a reference path names once every link is followed; a file not yet
-    written lands in the folder its parent link names."""
-    return target.resolve() if target.exists() or target.is_symlink() else target.parent.resolve() / target.name
+    written lands in the folder its parent link names. A link that names nothing, or
+    loops, is refused; so is one whose file is not a .refs file."""
+    try:
+        if target.is_symlink() or target.exists():
+            real = target.resolve(strict=True)
+        else:
+            real = target.parent.resolve(strict=True) / target.name
+    except FileNotFoundError:
+        raise Failure("the reference directory must already exist, and a linked reference file must name one")
+    except (OSError, RuntimeError):
+        raise Failure(f"{target.name}: a link loops; nothing written") from None
+    if real.suffix != ".refs":
+        raise Failure(f"{target.name}: a link must name a .refs file; nothing written")
+    return real
 
 
 def append_refs(target, site, founder, pairs):
