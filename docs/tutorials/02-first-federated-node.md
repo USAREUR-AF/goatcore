@@ -126,6 +126,39 @@ checkpoint 2 on hardware proves.
    relays on the internet; `:8443` only when it resolves to the machine
    itself.
 
+   The two sites' data routers dial each other over the mesh, and each site
+   declares the link in its own group_vars. A router dials the other router's
+   mesh address, the `mesh_ip_a` that phase 8 records for each site (`standup`
+   for the founder, `join-node` for the joiner). Name it by reference rather
+   than copying the address, because a mesh address changes when a machine
+   enrols again. In the joiner's `group_vars/<joiner-site>_hosts/zenoh.yml`,
+   name the founder's router:
+
+   ```yaml
+   goat_zenoh_connect_endpoints:
+     - "tls/{{ hostvars['<founder host>'].mesh_ip_a }}:7447"
+   ```
+
+   In the founder's `group_vars/<founder-site>_hosts/zenoh.yml`, name the
+   joiner's router the same way:
+   `"tls/{{ hostvars['<joiner node>'].mesh_ip_a }}:7447"`. For the example
+   goatnet `zagros`, with its founder host `mgmt-zagros-01` and a joiner node
+   `zagros-b-core-1`, the joiner names `hostvars['mgmt-zagros-01']` and the
+   founder names `hostvars['zagros-b-core-1']`.
+
+   The founder's router takes its entry when it is redeployed, and the
+   joiner's mesh address exists only once `join-node` has recorded it in
+   phase 8. So after `join-node` has passed phase 8, redeploy the founder's
+   router, from `ops/ansible`:
+
+   ```bash
+   ansible-playbook -i inventory/mgmt-hosts.ini zenoh-deploy.yml -e target=<founder-site>_hosts -l <founder host>
+   ```
+
+   Without the joiner's entry its router only listens, and no sample crosses
+   between the sites: `join-node` refuses the plan with GB-602. Without the
+   founder's entry, the founder's router denies the joiner's dial: GB-508.
+
    The joiner also needs its certificate manifest,
    `ops/enrollment/manifests/<joiner-site>-certs.yaml`. Phase 4 runs
    `mint-site-certs.sh <joiner-site>`, which mints the joiner's router and
