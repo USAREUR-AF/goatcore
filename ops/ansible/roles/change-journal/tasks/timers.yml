@@ -18,6 +18,8 @@
     owner: root
     group: root
     mode: "0644"
+  # No secret in it; diff: false because the check treats every env file alike.
+  diff: false
   when: change_journal_state == 'present' and change_journal_timers | bool
 
 - name: change-journal | install the units
