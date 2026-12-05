@@ -2556,6 +2556,11 @@ def rotation_ca_checks():
     check(p.returncode == 0 and {"ca-distrusted-first", "ca-distrust-refuses-package-second", "samples-ca-distrust"} <= named and named <= ids,
           f"ca-distrust: rot_checks does not name its checks, or names some the catalog does not hold: {sorted(named - ids)} {sorted(named)[:6]}")
     check("ca-distrust" not in ids, "ca-distrust: the catalog still holds the single BLOCKED check the per-side checks replace")
+    # The edge's trust of our CAs is the file it mounts from the partner's driver (install_certs
+    # off, the lab and the default): <work>/pki/partner-ca.pem, not an installed copy under /etc.
+    dis = src.split("rot_ca_distrusted_is() {", 1)[1].split("\n}\n", 1)[0] if "rot_ca_distrusted_is() {" in src else ""
+    check('/var/lib/goat-federation/$s/pki/partner-ca.pem" "$f-edge.pem"' in dis and "/etc/goat-zenoh-edge-" not in dis,
+          "ca-distrust: the edge check does not read the partner-ca.pem the edge mounts from the partner's driver")
     check(re.search(r'^ROT_ALL_KEYS="[^"]*\bca-distrust\b', unit, re.M) is not None and "ca-distrust) echo --gap" not in unit,
           "ca-distrust: not a key of the scenario (ROT_ALL_KEYS), or its samples take --gap")
     cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))

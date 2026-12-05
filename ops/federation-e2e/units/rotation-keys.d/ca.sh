@@ -343,12 +343,13 @@ rot_before_ca-distrust() { # $1 side, $2 partner
 
 # The partner's state after it distrusts our CA $4 ($3 the step): its record names $4 in
 # partner_retired, its file of our CAs (theirs-ca.pem) holds our current CA $5 alone with the
-# old file kept beside it, and its edge's file of our CAs holds the same.
+# old file kept beside it, and the file its edge trusts our edge by holds the same: in the lab
+# the edge mounts <work>/pki/partner-ca.pem from the driver (goat_zenoh_edge_install_certs off).
 rot_ca_distrusted_is() { # $1 the partner, $2 our side, $3 step, $4 the distrusted CA's fingerprint, $5 our current CA's name
   local them="$1" s="$2" step="$3" fp="$4" cur="$5" f="$RECORD/$3"
   rot_ca_record "$them" > "$f.json" 2>&1 || true
   docker cp -q "$(drv_host "$them"):/var/lib/goat-federation/$s/theirs-ca.pem" "$f-file.pem" 2>/dev/null || : > "$f-file.pem"
-  docker exec "$HP-$them-edge" cat "/etc/goat-zenoh-edge-$s/tls/partner-ca.pem" > "$f-edge.pem" 2>/dev/null || : > "$f-edge.pem"
+  docker cp -q "$(drv_host "$them"):/var/lib/goat-federation/$s/pki/partner-ca.pem" "$f-edge.pem" 2>/dev/null || : > "$f-edge.pem"
   rec "$step" -- bash -c "rot_ca_judge record '$f.json' '*' 'partner_retired=$fp'; a=\$?
     docker exec '$(drv_host "$them")' sh -c 'ls /var/lib/goat-federation/$s/theirs-ca.pem.distrusted-*' || { echo 'no kept copy of the old file'; a=1; }
     echo '## the file of our CAs'; rot_ca_judge set '$f-file.pem' $(rot_ca_fp "$WORK/$s/keys/$cur.pem") || a=1
