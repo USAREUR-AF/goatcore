@@ -986,13 +986,16 @@ func (s *Server) createTopic(w http.ResponseWriter, r *http.Request) {
 		writeDecodeError(w, err)
 		return
 	}
-	if err := capped(
+	if fields := cappedFieldErrors(
 		fieldCap{"key_pattern", req.KeyPattern, maxKeyPattern},
 		fieldCap{"format", req.Format, maxFormat},
 		fieldCap{"schema_ref", req.SchemaRef, maxSchemaRef},
 		fieldCap{"description", req.Description, maxDescription},
-	); err != nil {
-		writeError(w, http.StatusBadRequest, "validate", err.Error())
+	); len(fields) != 0 {
+		problem := newProblem(w, http.StatusBadRequest, "validate", fields[0].Message)
+		problem.Recovery = &problemRecovery{Action: "correct_fields", Message: "Correct the listed fields and submit again."}
+		problem.FieldErrors = fields
+		writeProblem(w, problem.Status, problem)
 		return
 	}
 	// A topic belongs to an org; asking for one under an org that does not exist
@@ -1017,7 +1020,12 @@ func (s *Server) createTopic(w http.ResponseWriter, r *http.Request) {
 	id, err := s.reg.CreateTopic(r.Context(), t)
 	if err != nil {
 		if errors.Is(err, registry.ErrTopicExists) {
-			writeError(w, http.StatusConflict, "exists", "topic with this key_pattern already exists for this vendor")
+			problem := newProblem(w, http.StatusConflict, "exists", "topic with this key_pattern already exists for this vendor")
+			problem.Recovery = &problemRecovery{
+				Action:  "review_topic_key",
+				Message: "Review the existing topic or choose a different key.",
+			}
+			writeProblem(w, problem.Status, problem)
 			return
 		}
 		writeRegistryError(w, err)
