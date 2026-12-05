@@ -1067,14 +1067,14 @@
 # recreate the router itself.
 - name: An owed restart refuses a changed compose file
   tags: [zenoh-admit]
-  ansible.builtin.fail:
-    msg: >-
+  ansible.builtin.assert:
+    that:
+      - not (goat_zenoh_restart_owed | default(false) | bool) or _goat_zenoh_compose is not changed
+    fail_msg: >-
       {{ goat_zenoh_compose_path }} changed in this run, and an owed restart does not
       recreate the router from it; run again without goat_zenoh_restart_owed so the
       router is recreated now
-  when:
-    - goat_zenoh_restart_owed | default(false) | bool
-    - _goat_zenoh_compose is changed
+    quiet: true
 
 # ---- Boot-race healer ---------------------------------------------
 # The router's host-port publish is pinned to the netbird mesh IP, which
