@@ -718,8 +718,8 @@ core_declare() { # $1 sovereign, $2 path in the repository, $3 local file, $4 co
 
 # The core router's peerings.yml to declare at phase 10 ($2, the list rendered from the
 # reviewed fragments), or the copy goatbuilder's phase 10 staged in the driver's checkout:
-# what the operator reviews and commits, once its list is the reviewed one. A staged list
-# that is not the reviewed one stops, naming both.
+# what the operator reviews and commits, once it is the reviewed document: the same list (in
+# any order) and no other key. A staged document that is not the reviewed one stops, naming both.
 role_peerings_declared() { # $1 sovereign, $2 the rendered peerings.yml
   local s="$1" render="$2" h rel=ops/ansible/group_vars/core_router/peerings.yml st
   h="$(drv_host "$s")"; st="$(dirname "$render")/peerings-staged.yml"
@@ -730,10 +730,13 @@ role_peerings_declared() { # $1 sovereign, $2 the rendered peerings.yml
     echo "$render"; return 0
   fi
   host_exec "$h" cat "/opt/goat/$rel" > "$st"
-  python3 - "$st" "$render" <<'PY' || die "$s: $h:/opt/goat/$rel, staged by goatbuilder's phase 10, does not admit the peerings reviewed in $render; neither was declared"
+  python3 - "$st" "$render" <<'PY' || die "$s: $h:/opt/goat/$rel, staged by goatbuilder's phase 10, is not the document reviewed in $render; neither was declared"
 import sys, yaml
-key = lambda f: sorted(yaml.safe_load(open(f)).get("zenoh_sovereign_peerings") or [], key=lambda e: str(e.get("sovereign")))
-sys.exit(0 if key(sys.argv[1]) == key(sys.argv[2]) else 1)
+def doc(f):
+    d = yaml.safe_load(open(f)) or {}
+    d["zenoh_sovereign_peerings"] = sorted(d.get("zenoh_sovereign_peerings") or [], key=lambda e: str(e.get("sovereign")))
+    return d
+sys.exit(0 if doc(sys.argv[1]) == doc(sys.argv[2]) else 1)
 PY
   echo "$st"
 }
