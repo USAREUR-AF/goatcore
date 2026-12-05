@@ -115,6 +115,52 @@ else
   fail "no container: rc or restarts=$(restarts)"; tail -15 "$LOG"
 fi
 
+# Trust ADDED to our CA file alone (a CA rotation's announce): the edge reads our-ca.pem
+# only to verify our core when it dials it, and its session to the core is not affected,
+# so no restart. The role keeps a copy of the file the running edge loaded (<file>.loaded)
+# to tell an add from a removal; without that copy, or with anything removed, or with any
+# other file replaced, the edge restarts as before. The listener's anchor (partner-ca.pem,
+# or the bundle in bundle mode) restarts on any change.
+pem() { local n; for n in "$@"; do printf -- '-----BEGIN CERTIFICATE-----\nQ0Et%s\n-----END CERTIFICATE-----\n' "$n"; done; }
+put() { pem "${@:2}" > "$T/pki/.new"; mv "$T/pki/.new" "$T/pki/$1"; }
+rm -f "$T/pki/our-ca.pem.loaded"
+put our-ca.pem old; all_old; started -60
+if play && [ "$(restarts)" = 0 ] && [ "$(cat "$T/pki/our-ca.pem.loaded" 2>/dev/null)" = "$(pem old)" ]; then
+  pass "our CA file not newer than the start: it is recorded as the loaded one, no restart"
+else
+  fail "record of the loaded our-ca.pem: restarts=$(restarts) loaded=$(cat "$T/pki/our-ca.pem.loaded" 2>/dev/null)"; tail -15 "$LOG"
+fi
+put our-ca.pem old next
+if play && [ "$(restarts)" = 0 ] && grep -q "only adds" "$LOG"; then
+  pass "our CA file with a CA added and nothing removed: no restart, said why"
+else
+  fail "trust add to our-ca.pem: restarts=$(restarts)"; tail -15 "$LOG"
+fi
+put our-ca.pem next
+if play && [ "$(restarts)" = 1 ]; then
+  pass "our CA file with the loaded CA removed: one restart"
+else
+  fail "trust removal from our-ca.pem: restarts=$(restarts)"; tail -15 "$LOG"
+fi
+put our-ca.pem old next; replace peering-inward.pem
+if play && [ "$(restarts)" = 1 ]; then
+  pass "a CA added and a leaf replaced: one restart"
+else
+  fail "trust add with a leaf change: restarts=$(restarts)"; tail -15 "$LOG"
+fi
+all_old; rm -f "$T/pki/our-ca.pem.loaded"; started -60; put our-ca.pem old next
+if play && [ "$(restarts)" = 1 ]; then
+  pass "a CA added with no record of the loaded file: one restart"
+else
+  fail "trust add without a record: restarts=$(restarts)"; tail -15 "$LOG"
+fi
+all_old; put partner-ca.pem p1; started -60; play >/dev/null 2>&1 || true; put partner-ca.pem p1 p2
+if play && [ "$(restarts)" = 1 ]; then
+  pass "the listener's anchor (partner-ca.pem) with a CA added: one restart"
+else
+  fail "trust add to partner-ca.pem: restarts=$(restarts)"; tail -15 "$LOG"
+fi
+
 # Where tasks/main.yml runs it: after the container is up (its start time is the one
 # the files are compared with), before the handlers are flushed (one restart, with any
 # other change's).

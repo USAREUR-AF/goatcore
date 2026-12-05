@@ -53,6 +53,58 @@
              | map(attribute='item') | list }}
       when: _zem_started.rc == 0 and (_zem_started.stdout | trim | length) >= 19
 
+    # Our CA file, in fragment trust mode, is read only by the edge's dial to our own core
+    # (the inward endpoint's root_ca_certificate_file), not by its listener. A CA ADDED to
+    # it (a CA rotation's announce) changes nothing for the edge's open session to the core,
+    # so it needs no restart; the edge loads it at its next restart (the switch, when its
+    # own leaves change). <file>.loaded keeps the copy the running edge loaded, recorded
+    # while the file is not newer than the container's start. Anything else (a removal, no
+    # record, any other file, the bundle, which is the listener's anchor) restarts as before.
+    - name: edge | mounted files | our CA file and the copy the running edge loaded
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop: ["{{ goat_zenoh_edge_our_ca_path }}", "{{ goat_zenoh_edge_our_ca_path }}.loaded"]
+      register: _zem_ourca
+      failed_when: false
+      when:
+        - _zem_started.rc == 0
+        - goat_zenoh_edge_trust_mode != 'bundle'
+        - (goat_zenoh_edge_our_ca_path | default('')) | length > 0
+
+    - name: edge | mounted files | record our CA file as the one the running edge loaded
+      ansible.builtin.copy:
+        src: "{{ goat_zenoh_edge_our_ca_path }}"
+        dest: "{{ goat_zenoh_edge_our_ca_path }}.loaded"
+        remote_src: true
+        mode: "0644"
+      when:
+        - _zem_ourca.results is defined
+        - goat_zenoh_edge_our_ca_path not in (_zem_newer | default([]))
+        - (_zem_ourca.results[0].content | default('')) != (_zem_ourca.results[1].content | default(''))
+
+    - name: edge | mounted files | a CA only added to our CA file needs no restart
+      vars:
+        _blocks: '-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----'
+        _now: "{{ (_zem_ourca.results[0].content | default('') | b64decode) | regex_findall(_blocks) | map('regex_replace', '\\s', '') | list }}"
+        _loaded: "{{ (_zem_ourca.results[1].content | default('') | b64decode) | regex_findall(_blocks) | map('regex_replace', '\\s', '') | list }}"
+      ansible.builtin.set_fact:
+        _zem_newer: []
+        _zem_add_only: "{{ goat_zenoh_edge_our_ca_path }}"
+      when:
+        - _zem_ourca.results is defined
+        - (_zem_newer | default([])) == [goat_zenoh_edge_our_ca_path]
+        - _zem_ourca.results[1].content is defined
+        - _loaded | length > 0
+        - _loaded | difference(_now) | length == 0
+
+    - name: edge | mounted files | no restart for a trust add
+      ansible.builtin.debug:
+        msg: >-
+          {{ _zem_add_only }} only adds a CA to the set the running edge loaded; the edge
+          reads it only to verify our core when it dials it, so its open sessions are kept
+          and it loads the file at its next restart.
+      when: (_zem_add_only | default('')) | length > 0
+
     - name: edge | mounted files | restart the edge for the files replaced since it started
       ansible.builtin.debug:
         msg: >-
