@@ -27,8 +27,6 @@ class SmallComputerType(unittest.TestCase):
             self.assertIn('"$SC/%s"' % step, src, step)
         for case in ("encrypt-rootfs", "bind-tang", "unlocked-unattended", "enable-fips", "unlocked-unattended-fips", "doctor-live"):
             self.assertRegex(src, r"step %s " % re.escape(case))
-        # The board is the one row a VM cannot pass.
-        self.assertIn('step doctor-live 1 "small-computer $NODE board"', src)
 
     def test_the_hold_is_gone_before_tang_is_bound(self):
         src = TYPE.read_text()

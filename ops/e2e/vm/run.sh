@@ -99,7 +99,8 @@ export TMPDIR="$WORK/tmp" GOAT_MESH_PROBE=0 GOAT_DOOR_OPEN=0 GOAT_AWS_MODE=none 
 export ANSIBLE_HOST_KEY_CHECKING=False ANSIBLE_CACHE_PLUGIN_CONNECTION="$WORK/facts" ANSIBLE_SSH_CONTROL_PATH_DIR="$WORK/cp" GOATBUILDER_BIN="$GB"
 # The operator's machine already installs collections under its own home; an isolated home still reads them.
 export ANSIBLE_COLLECTIONS_PATH="${ANSIBLE_COLLECTIONS_PATH:-$HOME_REAL/.ansible/collections:/usr/share/ansible/collections}"
-trap 'rc=$?; if [ "$KEEP" = 0 ]; then vm_down; else echo "kept: ssh -i $VM_WORK/key -p $VM_PORT goatvm@127.0.0.1"; fi; cp "$VM_WORK/console.log" "$RECORD/" 2>/dev/null || true; exit $rc' EXIT
+# A type may stop what it started on this machine (type_cleanup), however the run ends.
+trap 'rc=$?; ! declare -F type_cleanup >/dev/null || type_cleanup; if [ "$KEEP" = 0 ]; then vm_down; else echo "kept: ssh -i $VM_WORK/key -p $VM_PORT goatvm@127.0.0.1"; fi; cp "$VM_WORK/console.log" "$RECORD/" 2>/dev/null || true; exit $rc' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 

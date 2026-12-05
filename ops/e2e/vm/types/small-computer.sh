@@ -155,6 +155,32 @@ sc_reboot_unattended() {
   vm_ssh 'findmnt -n -o SOURCE /; cat /proc/cmdline; sudo journalctl -b -o cat 2>/dev/null | grep -iE "clevis|cryptsetup:.*rootfs" | head -5'
 }
 
+# sc_one_refusal <node>: judge doctor's output on stdin. The VM must pass every row but
+# the board's: exactly one row refused, and that one the board.
+sc_one_refusal() {
+  local out refused
+  out="$(cat)"; printf '%s\n' "$out"
+  refused="$(printf '%s\n' "$out" | sed -n 's/^FAIL  \(.*[^ ]\)  .*/\1/p; s/^FAIL  \([^ ].*[^ ]\)$/\1/p')"
+  if [ "$refused" = "small-computer $1 board" ]; then
+    echo "the one refused row: $refused"; return 0
+  fi
+  echo "refused rows, where only the board's may be:"
+  if [ -n "$refused" ]; then printf '%s\n' "$refused" | sed 's/^/  /'; else echo "  none: the board's row was not refused"; fi
+  return 1
+}
+
+sc_doctor_live() {
+  local rc=0 out
+  out="$("${DOCTOR[@]}" --live 2>&1)" || rc=$?
+  printf '%s\n' "$out" | sc_one_refusal "$NODE" || return 1
+  [ "$rc" = 1 ] || { echo "doctor exited $rc, not 1 (refused)"; return 1; }
+}
+
+type_cleanup() {
+  [ -z "${TANG_PID:-}" ] || kill -- -"$TANG_PID" 2>/dev/null || kill "$TANG_PID" 2>/dev/null || true
+  TANG_PID=""
+}
+
 # 05-enable-fips.sh, as on the Pi.
 sc_fips() {
   vm_ssh 'sudo tee /usr/local/share/goat/05-enable-fips.sh >/dev/null' < "$SC/05-enable-fips.sh"
@@ -172,6 +198,13 @@ type_cases() {
   step enable-fips 0 "fips=1" -- sc_fips
   step unlocked-unattended-fips 0 "the system answers" "/dev/mapper/rootfs" "fips=1" -- sc_reboot_unattended
   # Every row but the board: a VM is not a Raspberry Pi 5.
-  step doctor-live 1 "small-computer $NODE board" "!is not on an encrypted device" "!UNKNOWN — breakglass requires" -- "${DOCTOR[@]}" --live
-  [ -z "${TANG_PID:-}" ] || kill -- -"$TANG_PID" 2>/dev/null || kill "$TANG_PID" 2>/dev/null || true
+  step doctor-live 0 "the one refused row: small-computer $NODE board" -- sc_doctor_live
+  type_cleanup
+  not_run "goatbuilder image rpi5: the VM runs the builder's scripts directly, so the step proofs image.rs makes between them are not exercised here"
+  not_run "00-prerequisites.sh, 01-flash.sh, 01b-verify-image.sh: a VM boots the published cloud image; there is no card to write or verify"
+  not_run "02-clone-to-nvme.sh: the VM's root is on its NVMe from the start; nothing is cloned from a card"
+  not_run "03-prepare-encryption.sh: it edits cmdline.txt, which a GRUB machine has none of; sc_prepare puts in place what it does (cryptsetup, e2fsck and resize2fs in the initramfs, CRYPTSETUP=y)"
+  not_run "03b-headless-dropbear-unlock.sh: it sets a static address and reads the Pi's network driver; sc_prepare puts dropbear in the initramfs with the run's key and the network by DHCP"
+  not_run "verify-box: a step of goatbuilder image rpi5, not run here; doctor --target --live reads the same end state"
+  not_run "the board row: a VM is not a Raspberry Pi 5; the bench Pi is a later hardware row"
 }
