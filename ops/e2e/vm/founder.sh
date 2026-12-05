@@ -1076,15 +1076,31 @@ EOF
     # The joining site's group is a member of the goatnet in the goatlite's pin
     # sidecar: the end-state model then reads its services as the goatnet's (a
     # service the goatlite declares absent is absent here too), and goatbuilder
-    # reads its deploy ledgers under the goatnet's environment.
-    # A full-preset goatnet's members are its environment's groups in goatbuilder.yaml,
-    # where gb_yaml put $JG above.
-    if [ "$PRESET" = full ]; then
-      DECLS+=("the joining site's group, $JG, a member of the goatnet $NET: in its environment's groups in goatbuilder.yaml")
-    else
+    # and the acceptance values (ops/validation/generate-values.py) read its deploy
+    # ledgers under the goatnet's environment. The pins' members are the source
+    # (docs/tutorials/01-new-goatnet.md, the goatnet's entries), under both presets:
+    # grow leaves the goatnet's row where the render wrote it, and neither reads the
+    # goatnet's groups in a full preset's goatbuilder.yaml (gb_yaml above).
     on_laptop "cd ~/goatcore && sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $JG/}}' ops/pins/lite-pins.yaml && grep -qx '      - $JG' ops/pins/lite-pins.yaml"
     DECLS+=("the joining site's group, $JG, a member of the goatnet $NET in ops/pins/lite-pins.yaml")
-    fi
+    # The joining site's ACL assertions: its group_vars are the founder's, so it declares
+    # assay_probe_enabled, and phase 1 refuses a site with the probe on until
+    # netbird_acl_tests holds assertions for it (docs/tutorials/01-new-goatnet.md, the
+    # goatnet's ACL rules and assertions). Written as the render writes the founder's:
+    # goatlite-render.py's acl_tests_block in its acl-tests block; a rerun changes nothing.
+    on_laptop "cd ~/goatcore && python3 - $JSITE" <<'PY' || STOPPED="the joining site's ACL assertions"
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("goatlite_render", "ops/scripts/goatlite-render.py")
+r = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(r)
+site = sys.argv[1]
+intents = r.REPO / "ops/warrant/rule-intents/netbird-acl.yaml"
+r.ensure_acl_tests_key(intents, r.Report(), False)
+r.marker_block(intents, site, r.acl_tests_block({"name": site}), r.Report(), False,
+               tag="acl-tests", insert_after=r"^netbird_acl_tests:\s*$")
+PY
+    DECLS+=("the joining site's ACL assertions: netbird_acl_tests.$JSITE in ops/warrant/rule-intents/netbird-acl.yaml, from goatlite-render.py's acl_tests_block, as the render writes the founder's")
     # The founder's management host and the joining site's reach each other (ADR 1131:
     # a management host is INFRA, and INFRA reaches INFRA; ADR 1114): the rule growth
     # declares in the founder's rule intents, applied by standup phase 12 again,

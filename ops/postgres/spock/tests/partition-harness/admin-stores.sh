@@ -5,8 +5,9 @@
 # No role puts these databases in a replication set yet (program step 6). The
 # harness does, with the tables each store declares in Go (harness.py,
 # STORE_TABLES), so a scenario shows what a write does when one does:
-#   - portal_registry, at the schema the portal runs on: the registry's own
-#     Open applies every migration (portal-schema/main.go), repset portal_registry;
+#   - portal_registry, at the schema the portal runs on: the registry's
+#     MigrateAndOpen applies every migration (portal-schema/main.go), repset
+#     portal_registry;
 #   - id_console_onboard and id_console_orgs, made by the console's own
 #     migrations when it starts, repset id_console. The console runs at each
 #     site, built from ops/goat-id-console;
@@ -37,6 +38,9 @@ CONSOLE_HUB="site_a"
 # replication does with them. Without this, the console at site B refuses
 # every write.
 CONSOLE_WRITE_CLASSES="1,2,3,4,5"
+# Each console's stale-claim sweep runs this often (ONBOARD_CLAIM_SWEEP_EVERY),
+# so a scenario that waits for it fits inside the delay run's window.
+CONSOLE_CLAIM_SWEEP_SECONDS=2
 # The group a dormancy hold puts a peer in, and the one it took the peer out of
 # (hold_record); the stand-in's group list holds both.
 NB_HOLD_GROUP="ZAGROS-PROBATION-member"
@@ -122,7 +126,7 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
       -e OPERATOR_KEY_DIR=/operator-keys -v "$WORK/operator-keys-$s:/operator-keys" \
       -e GOAT_SITE="site_$s" -e GOAT_HUB_SITE="$CONSOLE_HUB" -e GOAT_ISLAND_WRITE_CLASSES="$CONSOLE_WRITE_CLASSES" \
       -e IDP_TENANT_KRATOS_ADMIN_URL="http://$PFX-kratos-$s:4434" \
-      -e STEP_UP_ENFORCED=false \
+      -e STEP_UP_ENFORCED=false -e ONBOARD_CLAIM_SWEEP_EVERY="${CONSOLE_CLAIM_SWEEP_SECONDS}s" \
       -e NOTIFY_GOATNET="$CONSOLE_ENV" -e NOTIFY_MGMT_URL="http://$PFX-netbird-api:8080" \
       -e ENROLL_WATCH_NB_TOKEN=partition-harness-netbird-token-not-secret -e ENROLL_WATCH_INTERVAL=24h \
       -e MEMBERSHIP_AUTHORITY=ungoverned \
@@ -290,6 +294,18 @@ reg_render() { # reg_render <site> <dir>   the portal's renderACL at that site, 
   docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -v "$WORK/harness-schema:/usr/local/bin/harness-schema:ro" \
     -v "$2:/router" --entrypoint /usr/local/bin/harness-schema "$IMAGE" \
     render "host=$PFX-$1 user=postgres password=$PW dbname=portal_registry sslmode=disable" /router/config.json5 /router/rocksdb
+}
+
+reg_api() { # reg_api <site> <METHOD> <path> [json]  -> "<http status> <error code>", the code "-" when none
+  # One request to the portal's own routes at that site, as the operator
+  # (harness-schema call): the handler, the registry and the store's triggers
+  # as a deployment runs them. The error's message is left in $SCRATCH/reg_api.message.
+  local out
+  out="$(docker run --rm --network "$NET" -v "$WORK/harness-schema:/usr/local/bin/harness-schema:ro" \
+    --entrypoint /usr/local/bin/harness-schema "$IMAGE" \
+    call "host=$PFX-$1 user=postgres password=$PW dbname=portal_registry sslmode=disable" "$2" "$3" ${4:+"$4"})"
+  sed -n 2p <<<"$out" > "$SCRATCH/reg_api.message"
+  head -1 <<<"$out"
 }
 
 reg_portal() { # reg_portal <site> <command> [args ...]   the portal's own code at that site: harness-schema <command> <dsn> [args]
