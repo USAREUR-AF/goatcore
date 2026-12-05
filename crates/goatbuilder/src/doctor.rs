@@ -2752,9 +2752,48 @@ mod tests {
         write(r, "ops/ansible/group_vars/dev_hosts/vars.yml", "site_id: dev-a\n");
         assert_eq!(declared_off(r, &groups, "goat-get").as_deref(), None, "on by default");
         let row = declared_off_row("dev", &groups, "goat-get", "goat_get_enabled");
-        assert!(row.ok, "{row:?}");
+        assert!(row.ok && row.skipped(), "a declared skip did not run: {row:?}");
         assert_eq!(row.name, "secrets:dev:goat-get");
-        assert!(row.detail.starts_with("skipped: declared: goat_get_enabled is false for dev_hosts"), "{row:?}");
+        assert!(row.detail.starts_with("not checked: declared: goat_get_enabled is false for every group of dev (dev_hosts)"), "{row:?}");
+    }
+
+    /// An environment of several groups skips a component's secrets only when
+    /// every group turns it off: one group that leaves it on (by default or
+    /// set true) still deploys it, whatever the order of the groups.
+    #[test]
+    fn a_component_off_in_one_group_only_still_needs_its_secrets() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        write(r, "ops/goatbuilder/endstate/catalog.yaml", "services:\n  goat-get:\n    present: {var: goat_get_enabled}\n    ledger: goat-get\n");
+        let both = |a: &str, b: &str| {
+            write(r, "ops/ansible/group_vars/joiner_hosts/vars.yml", a);
+            write(r, "ops/ansible/group_vars/founder_hosts/vars.yml", b);
+        };
+        let groups = ["joiner_hosts".to_string(), "founder_hosts".to_string()];
+        let reversed = ["founder_hosts".to_string(), "joiner_hosts".to_string()];
+        both("goat_get_enabled: false\n", "site_id: founder\n");
+        assert_eq!(declared_off(r, &groups, "goat-get"), None, "the founder deploys it by default");
+        assert_eq!(declared_off(r, &reversed, "goat-get"), None, "in either order");
+        both("goat_get_enabled: false\n", "goat_get_enabled: true\n");
+        assert_eq!(declared_off(r, &groups, "goat-get"), None, "a later explicit true is kept");
+        both("goat_get_enabled: false\n", "goat_get_enabled: no\n");
+        assert_eq!(declared_off(r, &groups, "goat-get").as_deref(), Some("goat_get_enabled"), "off in every group");
+    }
+
+    /// A row skipped as declared did not run: the summary counts it apart from
+    /// the passes, names it, and does not send the reader to --credentials.
+    #[test]
+    fn a_declared_skip_is_counted_as_not_run_and_named() {
+        let rows = vec![
+            ok("tool:git", "the source of record".to_string()),
+            release_row_skipped("tool:gh", "--env checks one environment's stand-up, which cuts no release", "release tags"),
+        ];
+        assert!(rows[1].skipped(), "{:?}", rows[1]);
+        let r = crate::Report::new("doctor", rows, crate::EXIT_REFUSED);
+        let p = summary(&r, Path::new("/no/such/repo"), None, None, false);
+        assert!(p.contains("1 check passed, and 1 did not run."), "{p}");
+        assert!(p.contains("Not checked, as declared: tool:gh"), "{p}");
+        assert!(!p.contains("--credentials"), "a declared skip is not a credentials question: {p}");
     }
 
     /// A store role the component includes holds its database password, named
@@ -2951,7 +2990,7 @@ mod tests {
     fn under_lite_the_release_rows_are_skipped_as_declared() {
         for (name, what) in [("tool:gh", "release tags"), ("tool:crane", "a candidate's digest")] {
             let c = release_row_skipped(name, "a goatlite cuts no release", what);
-            assert!(c.ok && c.fix.is_none() && c.detail.starts_with("skipped: declared"), "{c:?}");
+            assert!(c.ok && c.fix.is_none() && c.skipped() && c.detail.starts_with("not checked: declared"), "{c:?}");
         }
     }
 

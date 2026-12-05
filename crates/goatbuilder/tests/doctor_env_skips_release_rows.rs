@@ -40,8 +40,12 @@ fn doctor_env_skips_the_rows_only_a_release_reads() {
         let r = row(&rows, name);
         assert_eq!(r["ok"], true, "{r}");
         let detail = r["detail"].as_str().unwrap();
-        assert!(detail.starts_with("skipped: declared:") && detail.contains("--env"), "{r}");
+        assert!(detail.starts_with("not checked: declared:") && detail.contains("--env"), "{r}");
+        assert_eq!(r["skipped"], true, "a declared skip did not run: {r}");
     }
+    // What a stand-up needs is still checked under --env.
+    let git = row(&rows, "tool:git");
+    assert_eq!(git["ok"], false, "{git}");
 }
 
 #[test]
