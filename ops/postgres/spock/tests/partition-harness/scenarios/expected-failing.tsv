@@ -25,3 +25,4 @@ console-c3-offboard-runs-at-both-sites	inventory C11 not built: no console_local
 console-x12-merge-refused-while-cut-off	inventory rule X12 not built: no refusal of an org merge while an orgs subscription is not replicating
 console-c3-operator-key-revoke-both-sides	inventory class 3 not built for the console: no goat_revocations ledger kind console.operator_key
 console-c5-operator-key-dir-converges	inventory C29 not built: no site reconciles its operator-key directory from the replicated rows; only the approving site writes the key file
+netbird-x15-enrol-both-sides-serial	inventory rule X15 open question: the serial converges in the store (built), but a write that arrives by replication does not make that site's management push network maps, so after heal a peer at the site that served less holds a map below the highest served and without the other site's peers
