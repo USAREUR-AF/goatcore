@@ -727,13 +727,15 @@ REQUIRED_ENV_GATES = ("site-bootstrap.yml", "site-preflight.yml")
 
 def required_env_names(site):
     """The names site-bootstrap.yml's gate asserts: the group's required_env_vars,
-    else its mgmt_stack_profile's list in vars/site-required-env-vars.yml, with
+    else profile_required_env_vars[mgmt_stack_profile] in
+    vars/site-required-env-vars.yml (a list, or one {{ var }} naming a list), with
     {{ site_id_upper }} filled in. A name still templated otherwise is left out."""
     names = site.get("required_env_vars")
     if not isinstance(names, list):
         lists = load_yaml(ANS / "vars" / "site-required-env-vars.yml") or {}
-        key = {"full": "required_env_vars_full", "postgres-spock-only": "required_env_vars_postgres_only"}.get(str(site.get("mgmt_stack_profile", "")))
-        names = lists.get(key) if key else None
+        ref = (lists.get("profile_required_env_vars") or {}).get(str(site.get("mgmt_stack_profile", "")))
+        var = re.fullmatch(r"\{\{\s*(\w+)\s*\}\}", ref.strip()) if isinstance(ref, str) else None
+        names = lists.get(var.group(1)) if var else ref
     upper = str(site.get("site_id", "")).upper().replace("-", "_")
     out = []
     for n in names or []:

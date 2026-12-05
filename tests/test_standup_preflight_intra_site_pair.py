@@ -34,10 +34,10 @@ class IntraSitePair(unittest.TestCase):
         preflight.FAILS[:] = self._saved[1]
         self._tmp.cleanup()
 
-    def check(self, inv, v):
+    def check(self, inv, v, before_enrolment=False):
         self.inv.write_text(inv)
         preflight.FAILS.clear()
-        preflight.check_intra_site_pair("zagros_hosts", v)
+        preflight.check_intra_site_pair("zagros_hosts", v, before_enrolment)
         return list(preflight.FAILS)
 
     def test_a_pair_with_no_standby_is_refused_naming_both_ways_out(self):
@@ -55,6 +55,17 @@ class IntraSitePair(unittest.TestCase):
 
     def test_a_declared_standby_passes(self):
         self.assertEqual(self.check(TWO, {"intra_site_pair": True, "mesh_ip_b": "100.127.0.22"}), [])
+
+    def test_before_enrolment_a_mesh_placeholder_stands_for_mesh_ip_b(self):
+        # join-node phases 3 and 7 run before the standby has its mesh address.
+        pair = {"intra_site_pair": True, "mesh_ip_b": "TBD_ZAGROS_MESH_IP_B"}
+        self.assertEqual(self.check(TWO, pair, before_enrolment=True), [])
+        self.assertEqual(len(self.check(ONE, pair, before_enrolment=True)), 1, "the B host line is still required")
+        self.assertEqual(len(self.check(TWO, {"intra_site_pair": True, "mesh_ip_b": "TBD_STANDBY"}, before_enrolment=True)), 1)
+
+    def test_router_role_is_read_in_either_case(self):
+        lower = ONE + "mgmt-zagros-01b ansible_host=192.0.2.11 router_role=b\n"
+        self.assertEqual(self.check(lower, {"intra_site_pair": True, "mesh_ip_b": "100.127.0.22"}), [])
 
     def test_no_pair_is_not_judged(self):
         self.assertEqual(self.check(ONE, {"intra_site_pair": False}), [])

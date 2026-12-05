@@ -289,17 +289,20 @@ def _group_host_lines(inv, group):
     return out
 
 
-def check_intra_site_pair(group, v):
+def check_intra_site_pair(group, v, before_enrolment=False):
     """[pair] intra_site_pair: true runs the intra-site Postgres streaming
     replication play, which reads mesh_ip_b and the router_role=B host. Declared
     before the second core machine exists, the run stopped in phase 6 on
-    'mesh_ip_b' is undefined. Refused here unless both are declared."""
+    'mesh_ip_b' is undefined. Refused here unless both are declared. Before
+    enrolment (join-node phases 3 and 7 pass --before-enrolment) the standby has
+    no mesh address yet, so a mesh placeholder (TBD_<...>MESH_IP<...>) stands for
+    mesh_ip_b; the router_role=B host line is required either way."""
     if v.get("intra_site_pair") is not True:
         return
     mesh_b = str(v.get("mesh_ip_b") or "").strip()
-    has_mesh_b = bool(mesh_b) and not mesh_b.startswith("TBD_")
+    has_mesh_b = bool(mesh_b) and (not mesh_b.startswith("TBD_") or (before_enrolment and bool(MESH_PLACEHOLDER.fullmatch(mesh_b))))
     lines = _group_host_lines(REPO / "ops" / "ansible" / "inventory" / "mgmt-hosts.ini", group)
-    has_b = any(re.search(r"(^|\s)router_role=['\"]?B['\"]?(\s|$)", ln) for ln in lines)
+    has_b = any(re.search(r"(^|\s)router_role=['\"]?[Bb]['\"]?(\s|$)", ln) for ln in lines)
     if has_mesh_b and has_b:
         return
     lacking = [w for w, ok in (("mesh_ip_b", has_mesh_b), (f"a router_role=B host under [{group}] in inventory/mgmt-hosts.ini", has_b)) if not ok]
@@ -1130,7 +1133,7 @@ def main():
     check_acl_taxonomy_stanza(v)
 
     # [pair] intra_site_pair needs its standby declared before the pair play.
-    check_intra_site_pair(args.group, v)
+    check_intra_site_pair(args.group, v, args.before_enrolment or founder_before_enrolment(v))
 
     # [compose pins] nothing the management compose file requires is absent.
     compose = REPO / "ops/compose/mgmt-host/docker-compose.yml"

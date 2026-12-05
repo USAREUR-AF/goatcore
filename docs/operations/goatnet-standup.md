@@ -253,10 +253,14 @@ the router presents a cert for the wrong address.
 A site that sets `intra_site_pair: true` declares its standby core machine
 before the run: the config preflight refuses it unless `mesh_ip_b` is set and a
 `router_role=B` host is under the site's group in `inventory/mgmt-hosts.ini`,
-since the pair play reads both. Until the second machine joins, the site sets
+since the pair play reads both. Before enrolment (join-node's preflight runs
+with `--before-enrolment`) a mesh placeholder such as `TBD_ZAGROS_MESH_IP_B`
+stands for `mesh_ip_b`; the `router_role=B` line is required either way. Until
+the second machine joins, the site sets
 `intra_site_pair: false` and runs on one machine. Phase 1's input scan names
 every variable site-bootstrap's gate asserts (the group's `required_env_vars`, or
-its profile's list in `vars/site-required-env-vars.yml`), so a gate the scan
+its profile's entry in `profile_required_env_vars` in
+`vars/site-required-env-vars.yml`), so a gate the scan
 passed does not stop the first management-stack play.
 
 **Phase 1 is two gates, and the split is deliberate.** The config preflight reads

@@ -446,7 +446,7 @@ class RequiredEnvVarsGate(unittest.TestCase):
 
     PLAN = "=== Phase 5 [A] mgmt stack ===\n    cd ops/ansible && ../scripts/ansible-preflight.sh -i inventory/hosts.ini site-bootstrap.yml -e site_id=zagros\n"
 
-    def run_gate(self, group_vars, env):
+    def run_gate(self, group_vars, env, required_vars=None):
         import tempfile
         d = Path(tempfile.mkdtemp())
         (d / "inventory").mkdir()
@@ -454,7 +454,7 @@ class RequiredEnvVarsGate(unittest.TestCase):
         (d / "group_vars" / "zagros_hosts").mkdir(parents=True)
         (d / "group_vars" / "zagros_hosts" / "vars.yml").write_text(group_vars)
         (d / "vars").mkdir()
-        (d / "vars" / "site-required-env-vars.yml").write_text(
+        (d / "vars" / "site-required-env-vars.yml").write_text(required_vars or
             (HERE.parent / "ansible" / "vars" / "site-required-env-vars.yml").read_text())
         (d / "site-bootstrap.yml").write_text("- hosts: zagros_hosts\n  tasks: []\n")
         plan = d / "plan.txt"
@@ -477,6 +477,16 @@ class RequiredEnvVarsGate(unittest.TestCase):
         # No play reads a host's address, user or password from the environment.
         for gone in ("ZAGROS_A_HOST", "ZAGROS_A_USER", "ZAGROS_A_PASS", "ZAGROS_B_HOST", "ZAGROS_B_USER", "ZAGROS_B_PASS"):
             self.assertNotIn(gone, envs)
+
+    def test_the_profile_is_looked_up_in_profile_required_env_vars(self):
+        # The gate reads profile_required_env_vars[mgmt_stack_profile]; a profile
+        # added there is named by the scan with no change to the script.
+        lists = ("edge_only:\n  - \"{{ site_id_upper }}_EDGE_PASS\"\n"
+                 "profile_required_env_vars:\n  edge: \"{{ edge_only }}\"\n  inline:\n    - \"{{ site_id_upper }}_INLINE_PASS\"\n")
+        envs = {r["env"] for r in self.run_gate("mgmt_stack_profile: edge\n", {}, lists)["secrets"]}
+        self.assertIn("ZAGROS_EDGE_PASS", envs)
+        envs = {r["env"] for r in self.run_gate("mgmt_stack_profile: inline\n", {}, lists)["secrets"]}
+        self.assertIn("ZAGROS_INLINE_PASS", envs)
 
 
 if __name__ == "__main__":
