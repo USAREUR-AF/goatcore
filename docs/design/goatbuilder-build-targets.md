@@ -482,7 +482,7 @@ The play's steps, on each host of the group:
 
 Rollback is the pin's: the role switches back to the archive before and its `install.sh` installs that version over `/opt/scapegoat`, keeping `/etc/scapegoat`.
 
-**Gate row (goatbuilder v1).** Pass words, CI tier: scapegoat.yaml read, and refused when wrong, by goatbuilder; `join-node --class scapegoat` refused without `scapegoat_toml` (GB-604); phase 13 installs scapegoat 0.1.0 from its verified, signed release, and skips with the missing pin named where there is none; a second phase 13 changes nothing; `doctor --target scapegoat --live` passes; `ops/e2e/vm/types/scapegoat.sh` passes on the vm-types workflow on amd64 and arm64. Hardware tier: the same run on the cloud gate-row hosts pm-amd64-2404 and pm-arm64-2404.
+**Gate row (goatbuilder v1).** Pass words, CI tier: scapegoat.yaml read, and refused when wrong, by goatbuilder; `join-node --class scapegoat` refused without `scapegoat_toml` (GB-604); phase 13 installs scapegoat 0.1.0 from its verified, signed release, and skips with the missing pin named where there is none; a second phase 13 changes nothing; `doctor --target scapegoat --live` passes; `ops/e2e/vm/types/scapegoat.sh` passes on the vm-types workflow on amd64 and arm64. Hardware tier: the same run on the cloud gate-row hosts pm-amd64-2404 (Ubuntu 24.04) and pm-arm64-2604 (Ubuntu 26.04).
 
 | Part | Where it is built |
 |---|---|
