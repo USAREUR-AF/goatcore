@@ -196,8 +196,14 @@ vm_named() {
   [ -z "$missing" ] || { vm_die "no interface named $missing, after a restart either ($VM_WORK/console.log)"; return 1; }
 }
 
+# A real machine (VM_HOST, VM_USER) is held to its known host key (VM_KNOWN_HOSTS).
 vm_ssh() {
-  ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes -i "$VM_WORK/key" -p "$VM_PORT" goatvm@127.0.0.1 "$@"
+  if [ -n "${VM_KNOWN_HOSTS:-}" ]; then
+    set -- -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$VM_KNOWN_HOSTS" "${VM_USER:-goatvm}@${VM_HOST:-127.0.0.1}" "$@"
+  else
+    set -- -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "${VM_USER:-goatvm}@${VM_HOST:-127.0.0.1}" "$@"
+  fi
+  ssh -o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes -i "$VM_WORK/key" -p "$VM_PORT" "$@"
 }
 
 vm_down() {

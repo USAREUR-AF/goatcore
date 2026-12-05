@@ -479,6 +479,9 @@ export VEGA_C_MINIO_ROOT_PASSWORD=""  # SECRET
 # ops/ansible/group_vars/all.yml
 export VEGA_C_OPENOBSERVE_ROOT_PASSWORD=""  # SECRET
 
+# ops/e2e/vm/run.sh
+export VM_NODE_KEY=""  # SECRET
+
 # ops/ansible/roles/goat-peering-forwarder/templates/goat-peering-forwarder-link.sh.j2, ops/ansible/roles/goat-peering-wg/templates/goat-peering-wg-link.sh.j2
 export WG_KEY_FILE=""  # SECRET
 
@@ -3358,7 +3361,16 @@ export T2_BASE_URL=""
 export T3_BASE_URL=""
 
 # ops/e2e/vm/types/small-computer.sh
+export TANG_BIND=""
+
+# ops/e2e/vm/types/small-computer.sh
+export TANG_HOST=""
+
+# ops/e2e/vm/types/small-computer.sh
 export TANG_PID=""
+
+# ops/e2e/vm/types/small-computer.sh
+export TANG_PORT=""
 
 # ops/e2e/vm/types/small-computer.sh, ops/rpi-base-image/04-bind-tang.sh …
 export TANG_THP=""
@@ -3534,17 +3546,26 @@ export VM_DISK_SIZE=""
 # ops/e2e/vm/run.sh, ops/e2e/vm/types/billie.sh …
 export VM_FAMILY=""
 
+# ops/e2e/vm/run.sh, ops/e2e/vm/types/small-computer.sh …
+export VM_HOST=""
+
 # ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_IMAGES=""
 
 # ops/vm-image/build.sh
 export VM_IMAGE_SSH_PORT=""
 
+# ops/e2e/vm/run.sh, ops/e2e/vm/types/small-computer.sh …
+export VM_KNOWN_HOSTS=""
+
 # ops/e2e/vm/vm.sh
 export VM_LINK=""
 
 # ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_MEM=""
+
+# ops/e2e/vm/run.sh
+export VM_NODE_KNOWN_HOSTS=""
 
 # ops/e2e/vm/vm.sh
 export VM_PID=""
@@ -3566,6 +3587,9 @@ export VM_TAP_MODEL=""
 
 # ops/e2e/vm/vm.sh
 export VM_UEFI=""
+
+# ops/e2e/vm/run.sh, ops/e2e/vm/vm.sh
+export VM_USER=""
 
 # ops/scripts/vxlan-rca.sh
 export VXLAN_RCA_CAPTURE_SECONDS=""
