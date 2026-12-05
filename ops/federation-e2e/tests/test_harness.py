@@ -40,8 +40,13 @@
    defines rot_partner_step_<key> has that function run as the partner's step, in place
    of the unit's own step or BLOCKED mark for that key. The leaves leg runs phase 10's
    admission on the rotating side (the setup's review_and_admit) and then phases 11 to 13,
-   each its own step, before acceptance; samples-<key> takes --gap for leaves, carrier and
-   transport.
+   each its own step, before acceptance; samples-<key> takes --gap for leaves, carrier,
+   transport, ca and ca-gap. drive_rotate passes a key's stage words after it (ROT_ARGS),
+   and none for a key without them; units/rotation-keys.d/ca.sh gives ca's announce
+   --next-ca and ca-gap's gap --compromised --next-ca, runs switch and then retire after the
+   partner's step, resumes the gap after the partner takes our package, gives the partner
+   one --partner-ca-fingerprint per CA our package names, and asks for package v2 on both
+   sides (units/nohand.sh, NH_PACKAGE_<side>).
 7. lib/hostfw.sh's edge values, rendered by roles/goat-host-firewall and read by
    lib/fwdeclared.py: the probe sessions' REST ports (PL_PORT to PL_PORT+2) are admitted
    from the docker host and from the ops host, the driver's address when FE2E_DRIVER is
@@ -2019,7 +2024,8 @@ def rotation_ca_checks():
     body = unit.split("rot_one() {", 1)[1].split("\n}\n", 1)[0] if "rot_one() {" in unit else ""
     check('rot_rotate_args_$k' in body and 'ROT_ARGS="$ra"' in body and 'rot_before_$k' in body,
           "ca: rot_one does not take a key's stage words and its preparation from rotation-keys.d")
-    check('rot_setup_$k' in unit.split("unit_main() {", 1)[-1].split("rot_peering_up", 1)[0],
+    setup = unit.split("rot_setup_keys() {", 1)[-1].split("\n}\n", 1)[0] if "rot_setup_keys() {" in unit else ""
+    check('"rot_setup_$k"' in setup and "rot_setup_keys" in unit.split("unit_main() {", 1)[-1].split("rot_peering_up", 1)[0],
           "ca: unit_main does not run each key's setup before the peering is stood up")
     check(re.search(r"leaves\|transport\|carrier\|ca\|ca-gap\) echo --gap", unit) is not None,
           "ca: samples-ca and samples-ca-gap do not take --gap")
