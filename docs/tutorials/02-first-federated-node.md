@@ -3,8 +3,8 @@
 You will attach a second site to the goatnet from tutorial 1. The new site is a
 **joiner**: it does not originate an account, a certificate authority or an
 access policy; it receives the founder's by replication and serves the same
-goatnet from a second place. Its standup also changes the founder, once, so
-replication runs in both directions. You rehearse it on the worked example,
+goatnet from a second place. `goatbuilder join-node` builds its machines, and
+its run also changes the founder, once, so replication runs in both directions. You rehearse it on the worked example,
 starting exactly where tutorial 1 ended, then run it on your hardware.
 
 | | |
@@ -53,7 +53,10 @@ diff ops/goatbuilder/fixtures/goatnet-from-scratch/01-founder/goatbuilder.yaml \
      ops/goatbuilder/fixtures/goatnet-from-scratch/02-first-federated-node/goatbuilder.yaml || true
 ```
 
-Then stand the joiner up and read the whole goatnet's state:
+Then stand the joiner up on the fixture and read the whole goatnet's state. The
+fixture rehearses the joiner with `standup --mock`, its one verb for a site; on
+hardware, `join-node` builds the joiner's machines (below).
+
 
 ```bash
 WORK="$(mktemp -d)/zagros"
@@ -147,8 +150,8 @@ environment's `groups`, and the site under its `sites`:
 
    The two sites' data routers dial each other over the mesh, and each site
    declares the link in its own group_vars. A router dials the other router's
-   mesh address, the `mesh_ip_a` that phase 8 records for each site (`standup`
-   for the founder, `join-node` for the joiner). Name it by reference rather
+   mesh address, the `mesh_ip_a` that each site's run records (`standup`'s
+   phase 8 for the founder, `join-node`'s phase 10 for the joiner). Name it by reference rather
    than copying the address, because a mesh address changes when a machine
    enrols again. In the joiner's `group_vars/<joiner-site>_hosts/zenoh.yml`,
    name the founder's router:
@@ -167,7 +170,7 @@ environment's `groups`, and the site under its `sites`:
 
    The founder's router takes its entry when it is redeployed, and the
    joiner's mesh address exists only once `join-node` has recorded it in
-   phase 8. `join-node` does not redeploy the founder's router, so the run
+   phase 10. `join-node` does not redeploy the founder's router, so the run
    below stops after phase 12, redeploys it, and resumes at phase 13, where
    the joiner's own router is deployed.
 
@@ -195,7 +198,7 @@ environment's `groups`, and the site under its `sites`:
    created for the joiner: `mint-site-certs.sh` refuses a joiner's manifest
    that names another CA, and never mints one for a joiner, with GB-588. The
    CA's encrypted key (the block's `root_key`) and the age identity that opens
-   it must be on the machine that runs the joiner's standup. In this tutorial
+   it must be on the machine that runs the joiner's `join-node`. In this tutorial
    that is the machine that stood up the founder.
    [`joiner-certs.yaml.example`](../../ops/ansible/group_vars/_examples/zagros_hosts/site-files/joiner-certs.yaml.example)
    is the result for a joiner `zagros-b` of the example goatnet `zagros`.
@@ -347,58 +350,46 @@ Your hardware is any machine you reach over the network: a physical board or a c
 
 For a physical machine, the site practice is to name each machine in the inventory before power-on and to label it at unboxing, with durable (laminated) tape from a label printer ([`bare-metal-install.md` section 5](../operations/bare-metal-install.md#5-standards-for-every-node-it-will-move), [ADR 1282](../adr/1282-machine-names-and-labels.md)). It is practice, not a prerequisite: nothing in this tutorial checks for a label, and a machine without one joins the same way.
 
+A joining site's first machine, and every later one, is built by `join-node`.
+`standup` builds a founder site only: for a site whose group_vars say
+`goatnet_founder: false` it stops before phase 1 with GB-611 and prints the
+`join-node` command to run instead.
+
 ```text
 goatbuilder doctor --env <env> --credentials
-goatbuilder standup <env> --site <joiner-site> --dry-run
+goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core --dry-run
 ```
 
-As for the founder, the plan starts with the run's graph, and a real run takes
-`--mode max-speed` (the default) or `--mode sequential`.
-
-The plan shows the joiner's passes and the founder-side mirror by name. When it
-reads right:
-
-```text
-ops/scripts/with-secrets \
-  goatbuilder standup <env> --site <joiner-site> --ack "<your name>" --yes
-```
-
-A joining site takes the founder's bootstrap NetBird token: NetBird's users and
-tokens replicate from the founder, so the joiner never logs in to its dashboard
-first and never makes a token of its own. Keep the founder's
-`<FOUNDER>_NB_API_TOKEN`, which the founder's phase 11 made, where `with-secrets`
-reads it; each phase of the joiner's run reads it under the joiner's own name, in
-that phase's environment only. Without it, the run stops at phase 11 and names it.
-
-Resume after a manual phase or a fixed failure with `--from <phase>`, as in
-tutorial 1.
-
-`standup` turns signal federation on in phase 9, before the data router, with
-the federation rows of the phase 13 table below, from the federation gate to
-the federation proof ([signal-federation-pair.md](../design/signal-federation-pair.md)).
-A joiner that declares `signal_federation_absent_reason` gets the gate and a
-SKIP line instead.
-
-**Each further machine at a site** joins with its own verb, which runs the
-node-addition sequence (reach, key seeding, the narrowed baseline, the class's
-converge) in numbered phases.
+The plan shows the joiner's passes and the founder-side mirror by name.
 
 For a joining site's first core machine, the run stops after phase 12, when
 the joiner's mesh address is recorded. Redeploy the founder's router so it
 takes its entry for the joiner (step 1 of "Before the real run"), then resume
 at phase 13. The founder host is the founder group's host in
 `inventory/mgmt-hosts.ini`. The router's play reads the goatnet's secrets
-(its slot salt among them), so it runs under `with-secrets`, as the
-`standup` above does:
+(its slot salt among them), so it runs under `with-secrets`:
 
 ```text
-goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core --dry-run
 goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core \
   --address <its LAN address> --yes --to 12
 (cd ops/ansible && ../scripts/with-secrets ansible-playbook -i inventory/mgmt-hosts.ini zenoh-deploy.yml -e target=<founder-site>_hosts -l <founder host>)
 goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core \
   --address <its LAN address> --yes --from 13
 ```
+
+A joining site takes the founder's bootstrap NetBird token: NetBird's users and
+tokens replicate from the founder, so the joiner never logs in to its dashboard
+first and never makes a token of its own. Keep the founder's
+`<FOUNDER>_NB_API_TOKEN`, which the founder's phase 11 made, where `with-secrets`
+reads it; `join-node`'s steps that call NetBird read it from there.
+
+Resume after a fixed failure with `--from <phase>`, as in tutorial 1.
+
+`join-node` turns signal federation on in phase 13, after the Spock passes, with
+the federation rows of the phase 13 table below, from the federation gate to
+the federation proof ([signal-federation-pair.md](../design/signal-federation-pair.md)).
+A joiner that declares `signal_federation_absent_reason` gets the gate and a
+SKIP line instead.
 
 A further machine at a site that already joined runs the verb once, without
 `--to` and `--from`.
@@ -476,8 +467,7 @@ machine in the inventory leaves the passphrase, and the repository, as they
 were. To re-key a machine on purpose, remove that file together with the
 repository it keys.
 
-**The scripts avenue.** `ops/scripts/goat-standup.sh <joiner-site> --plan`, then
-without `--plan`. For each further machine, the `join-node --dry-run` plan above
+**The scripts avenue.** For every machine at the joining site, the `join-node --dry-run` plan above
 is the by-hand sequence: every phase prints the command it runs and the gate
 that proves it, so the same steps can be run one at a time.
 
