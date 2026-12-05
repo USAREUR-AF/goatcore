@@ -314,6 +314,9 @@ probe_leaves_mint() { # $1 side whose CA mints, $2 partner, $3 $1's agreed leaf,
   for c in "$k"/*-key.pem; do
     c="${c%-key.pem}.pem"
     if ! { [ -f "$c" ] && openssl x509 -in "$c" -noout -text 2>/dev/null | grep -q 'CA:TRUE'; }; then continue; fi
+    # The key file must be this CA's own: mid-announce the drive's pair is split (its key moves
+    # to the next CA before its certificate does).
+    [ "$(openssl x509 -in "$c" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "${c%.pem}-key.pem" -pubout 2>/dev/null)" ] || continue
     openssl verify -CAfile "$c" "$3" >/dev/null 2>&1 && { ca="$c"; break; }
   done
   [ -n "$ca" ] || { echo "probe_leaves_mint: no CA among $k with its key issued $1's agreed leaf $3"; return 1; }

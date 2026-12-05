@@ -2443,6 +2443,20 @@ def probe_leaves_from_agreed_issuer_checks():
             subj = lambda f: subprocess.run(["openssl", "x509", "-in", os.path.join(out, f), "-noout", "-subject"], capture_output=True, text=True).stdout
             check("fed.xab.forged.01" in subj("forged-cert.pem") and "core-xaa" in subj("impersonate-cert.pem"),
                   f"engine.sh: probe_leaves_mint's probe names are not the setup's (fed.<side>.forged.01, core-<partner>): {subj('forged-cert.pem')} {subj('impersonate-cert.pem')}")
+        # Mid-announce the drive's CA pair is split (units/rotation-keys.d/ca.sh): ca-current.pem is
+        # still the old CA, which issued the agreed leaf, while ca-current-key.pem is already the
+        # next CA's key. That pair cannot mint; the CA whose own key matches it (ca.pem) does.
+        sh2 = ('set -e; k="$1"; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$k/old-key.pem" -out "$k/ca-old.pem" -days 30 -subj "/CN=xab old" 2>/dev/null; '
+               'cp "$k/ca-old.pem" "$k/aa-split.pem"; cp "$k/ca-next-key.pem" "$k/aa-split-key.pem"; cp "$k/old-key.pem" "$k/ca-old-key.pem"; '
+               'openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$k/a2-key.pem" -out "$k/a2.csr" -subj "/CN=fed.xab.xaa" 2>/dev/null; '
+               'openssl x509 -req -in "$k/a2.csr" -CA "$k/ca-old.pem" -CAkey "$k/old-key.pem" -CAcreateserial -out "$1/agreed-old.pem" -days 30 -extfile "$k/a.ext" 2>/dev/null')
+        subprocess.run(["bash", "-c", sh2, "x", k], check=True, capture_output=True)
+        out2 = os.path.join(d, "out2"); os.makedirs(out2)
+        p = subprocess.run(["bash", "-c", (m.group(0) if m else "") + '\nWORK="$1" probe_leaves_mint xab xaa "$2/agreed-old.pem" "$3"', "x", d, k, out2],
+                           capture_output=True, text=True)
+        v = subprocess.run(["openssl", "verify", "-CAfile", os.path.join(k, "ca-old.pem"), os.path.join(out2, "forged-cert.pem")], capture_output=True).returncode == 0
+        check(m is not None and p.returncode == 0 and v,
+              f"engine.sh: probe_leaves_mint fails on a CA file whose key file is another CA's (mid-announce): rc {p.returncode} {p.stdout.strip()[-200:]} {p.stderr.strip()[-200:]}")
         os.remove(os.path.join(k, "ca-next-key.pem"))
         p = subprocess.run(["bash", "-c", (m.group(0) if m else "") + '\nWORK="$1" probe_leaves_mint xab xaa "$2/agreed-cert.pem" "$3"', "x", d, k, out],
                            capture_output=True, text=True)
