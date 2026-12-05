@@ -299,9 +299,13 @@ class AGoatliteBundleCarriesOnlyWhatItsRunDeclares(unittest.TestCase):
             gv.mkdir(parents=True, exist_ok=True)
             (gv / "vars.yml").write_text(render.vars_yml(render.facts(render.load_config(root / "goatlite.yaml", "pasture"))))
             run = declared(rows("amd64", "--root", d, "--group", "pasture_hosts"))
+            # What a goatlite runs needs, read after the render: the bundle carries all of it.
+            needed = declared(rows("amd64", "--root", d, "--group", "pasture_hosts", "--preset", "lite"))
 
             self.assertTrue(writer, "the writer lists the goatlite's downloads")
             self.assertEqual(sorted(writer - run), [], "downloads the bundle would carry that the run refuses (GB-570)")
+            self.assertEqual(sorted(needed - writer), [], "downloads the goatlite needs that the bundle would not carry, so the run would fetch them")
+            self.assertEqual(writer, needed)
             self.assertFalse([dest for dest, _ in writer if "/goat-docs/" in dest], "a goatlite turns goat-docs off")
 
 
