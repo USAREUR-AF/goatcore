@@ -117,42 +117,64 @@ func TestSlotLeafRowsChangeOnlyAsTheDesignAllows(t *testing.T) {
 	}
 }
 
-// A registry from before the class: each site numbered its own leaves, so
-// the same number names a different leaf at each site. With a site name the
-// number is kept behind the site's name; a portal at one site keeps it as it
-// is.
-func TestSlotLeafNumbersFromBeforeTheClassStayDistinctPerSite(t *testing.T) {
+// A registry from before the class: main's peering list already replicated
+// slot_leaves, so a peered goatnet holds the same leaf rows, under the same
+// numbers, at every site. Each site migrates on its own; every site must give
+// a leaf the same id, so the id is made from the leaf's content, never from
+// the site that migrates. Rows with the same content are one leaf.
+func TestSlotLeafIDsFromBeforeTheClassAreTheSameAtEverySite(t *testing.T) {
 	ctx := context.Background()
-	for _, tc := range []struct{ site, want string }{{"site_a", "site_a:1"}, {"", "1"}} {
+	ids := map[string][]string{}
+	for _, site := range []string{"site_a", "site_b", ""} {
 		dsn := pgtest.DSN(t)
 		db, err := pgstore.Open(ctx, dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = db.Close() })
-		before := firstSlotLeavesClassVersion - 1
-		if err := pgstore.Migrate(ctx, db, Migrations[:before]); err != nil {
+		if err := pgstore.Migrate(ctx, db, Migrations[:firstSlotLeavesClassVersion-1]); err != nil {
 			t.Fatal(err)
 		}
-		if tc.site != "" {
-			if _, err := db.ExecContext(ctx, `INSERT INTO portal_site (singleton, site, set_at) VALUES (true, $1, 1)`, tc.site); err != nil {
+		if site != "" {
+			if _, err := db.ExecContext(ctx, `INSERT INTO portal_site (singleton, site, set_at) VALUES (true, $1, 1)`, site); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if _, err := db.ExecContext(ctx, `INSERT INTO slot_leaves (slot_id, generation, serial, not_before, not_after, issued_at) VALUES ('s', 1, 'ef03', 1, 2, 1)`); err != nil {
+		// Leaves 17 and 18 as replication left them at every site, and 19, a
+		// second row with 18's content (two sites recorded one leaf), which
+		// carries the supersede 18 does not.
+		if _, err := db.ExecContext(ctx, `INSERT INTO slot_leaves (id, slot_id, generation, serial, not_before, not_after, issued_at, superseded_at, issued_for_identity) VALUES
+			(17, 's1', 1, 'ef03', 1, 2, 1, NULL, ''),
+			(18, 's2', 2, 'ef04', 1, 3, 1, NULL, 'id-x'),
+			(19, 's2', 2, 'ef04', 1, 3, 1, 5, '')`); err != nil {
 			t.Fatal(err)
 		}
 		r, err := Open(dsn)
 		if err != nil {
-			t.Fatalf("site %q: open: %v", tc.site, err)
+			t.Fatalf("site %q: open: %v", site, err)
 		}
-		var id string
-		if err := r.db.Get(&id, `SELECT id FROM slot_leaves WHERE serial = 'ef03'`); err != nil {
+		var rows []string
+		if err := r.db.Select(&rows, `SELECT id || ' ' || slot_id || ' ' || coalesce(superseded_at::text, '-') || ' ' || issued_for_identity FROM slot_leaves ORDER BY slot_id`); err != nil {
 			t.Fatal(err)
 		}
 		_ = r.Close()
-		if id != tc.want {
-			t.Errorf("site %q: the existing leaf's id is %q, want %q", tc.site, id, tc.want)
+		ids[site] = rows
+	}
+	a := ids["site_a"]
+	if len(a) != 2 {
+		t.Fatalf("site_a holds %d leaf rows after the migration, want 2 (18 and 19 are one leaf): %v", len(a), a)
+	}
+	for _, row := range a {
+		if strings.Contains(row, "site_") || !strings.HasPrefix(row, "l:") {
+			t.Errorf("an existing leaf's id is not made from its content: %q", row)
+		}
+	}
+	if !strings.HasSuffix(a[1], " 5 id-x") {
+		t.Errorf("the collapsed leaf %q lost the supersede or the identity one of its rows carried", a[1])
+	}
+	for _, site := range []string{"site_b", ""} {
+		if strings.Join(ids[site], ";") != strings.Join(a, ";") {
+			t.Errorf("site %q holds %v, site_a %v: one leaf, two ids", site, ids[site], a)
 		}
 	}
 }
