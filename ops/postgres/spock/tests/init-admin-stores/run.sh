@@ -19,7 +19,7 @@ IMAGE="${IMAGE:-postgres:16}"
 PFX=init-admin-stores-$$
 WORK=$(mktemp -d)
 cp "$INIT/01-databases.sql" "$INIT/01b-admin-store-databases.sh" "$WORK/"
-chmod 0644 "$WORK"/*
+chmod 0755 "$WORK"; chmod 0644 "$WORK"/*  # read by the container's postgres user
 fail=0
 cleanup() { for c in "$PFX-unset" "$PFX-false" "$PFX-true" "$PFX-bad"; do "$DOCKER" rm -f "$c" >/dev/null 2>&1; done; rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -27,12 +27,15 @@ check() { if [[ "$3" == "$2" ]]; then echo "  ok   $1"; else echo "  FAIL $1: go
 boot() { # boot <name> [env]: start a container, wait until it serves or exits
   local c="$PFX-$1"; shift
   "$DOCKER" run -d --name "$c" -e POSTGRES_PASSWORD=x "$@" -v "$WORK:/docker-entrypoint-initdb.d:ro" "$IMAGE" >/dev/null || return 1
-  for _ in $(seq 90); do
-    [[ "$("$DOCKER" inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" == true ]] || return 1
+  for _ in $(seq 120); do
+    if [[ "$("$DOCKER" inspect -f '{{.State.Status}}' "$c" 2>/dev/null)" == exited ]]; then
+      "$DOCKER" logs "$c" 2>&1 | tail -5 | sed 's/^/      /' >&2; return 1
+    fi
     # Ready on TCP only after init has finished and the server restarted.
-    "$DOCKER" exec "$c" pg_isready -q -h 127.0.0.1 -U postgres && return 0
+    "$DOCKER" exec "$c" pg_isready -q -h 127.0.0.1 -U postgres 2>/dev/null && return 0
     sleep 1
   done
+  echo "      $c not ready after 120 s" >&2
   return 1
 }
 dbs() { "$DOCKER" exec "$PFX-$1" psql -U postgres -tAXc "SELECT string_agg(datname, ',' ORDER BY datname) FROM pg_database WHERE datname IN ('goat_admin', 'portal_registry', 'id_console_onboard', 'id_console_orgs')"; }
