@@ -199,11 +199,15 @@ goat_table() { [[ "$1" == goat_* ]]; }
 # Insert-only tables stay across scenarios, as the ledgers do: a trigger fired
 # ALWAYS refuses their DELETE, in replica mode too. Their rows have random ids
 # and replicate, so they are equal at both sites (onboardstore.ReplicatedTables).
+# slot_leaves rows therefore outlive a scenario. A leaf's not_after is a year
+# out, so a later scenario's free pool skips the slots earlier scenarios
+# minted leaves for: a scenario asserts the slot it claimed, never a fixed idx
+# after another scenario has minted.
 # The X15 per-site counters (network-serial/netbird.sql) are goat tables updated
 # in place: they go back to baseline with accounts and setup_keys.
 insert_only_table() {
   case "$1" in goat_network_serial_served|goat_setup_key_used) return 1 ;; esac
-  goat_table "$1" || [[ "$1" == operator_key_requesters || "$1" == onboard_action_outcomes ]]
+  goat_table "$1" || [[ "$1" == operator_key_requesters || "$1" == slot_leaves || "$1" == onboard_action_outcomes ]]
 }
 while read -r t; do goat_table "$t" || NB_TABLES+=("$t"); done < <("${PY[@]}" tables netbird)
 nb_list="'$(IFS=,; echo "${NB_TABLES[*]}" | sed "s/,/','/g")'"
@@ -358,6 +362,14 @@ for s in a b; do
   [[ "$(q "$s" kratos "SELECT goat_hub_name();")" == site_a ]] \
     || { echo "::error::$PFX-$s does not read goat_hub_site"; exit 1; }
 done
+# The offboard's Kratos revoke calls goat_revoke_identity as
+# goat_identity_revoker, which each site gives a login of its own, as
+# ory-narrow-repset does; admin_stores_apply_revokes connects with it.
+KRATOS_REVOKER_PW="$(openssl rand -hex 32)"
+for s in a b; do
+  printf "ALTER ROLE goat_identity_revoker LOGIN PASSWORD '%s';\n" "$KRATOS_REVOKER_PW" \
+    | docker exec -i "$PFX-$s" psql -X -U postgres -d kratos -v ON_ERROR_STOP=1 -q >/dev/null
+done
 echo "  goat_hub_site = site_a at both sites"
 # The portal registry reads the hub and this site's name only from the record
 # the installer keeps in its database (ops/goat-zenoh-portal/installer/hub.sql),
@@ -425,6 +437,22 @@ kratos_create() { # kratos_create <site> <email> <name> [metadata_public json]  
   own=$(kr "$1" "SELECT metadata_admin->>'owner_site' FROM identities WHERE id = '$id';")
   [[ "$own" == "site_$1" ]] || { echo "kratos_create: identity $id at site_$1 has owner_site '$own'" >&2; return 1; }
   echo "$id"
+}
+# The hub-only Ory tools read their site's record only from the mgmt host's
+# Postgres, the container postgres-a (ops/ansible/roles/ory/files/ory-site-is-hub.sh).
+# ory_pg_path <site> prints a PATH whose docker sends postgres-a to that
+# site's container and everything else to the real docker.
+ory_pg_path() {
+  local d="$WORK/ory-pg-$1" real
+  real="$(command -v docker)"
+  if [[ ! -x "$d/docker" ]]; then
+    mkdir -p "$d"
+    printf '%s\n' '#!/usr/bin/env bash' 'args=()' \
+      "for a in \"\$@\"; do [[ \"\$a\" == postgres-a ]] && a='$PFX-$1'; args+=(\"\$a\"); done" \
+      "exec '$real' \"\${args[@]}\"" > "$d/docker"
+    chmod 755 "$d/docker"
+  fi
+  echo "$d:$PATH"
 }
 kname() { kr "$1" "SELECT traits->>'name' FROM identities WHERE id='$2';"; }
 pa_admin() { # pa_admin <site> <identity id>  -> yes|no: metadata_public.groups holds PLATFORM-ADMIN
@@ -591,8 +619,9 @@ fi
 # one fail on its drift. After each scenario, both sites go back to the rows
 # they held at baseline, the tables a store keeps at each site included
 # (harness.py reset-tables). The revocation ledgers, the operator-key filer
-# table and the console's release outcomes are insert-only and keep every row;
-# no scenario reuses an id.
+# table, the portal's slot leaves (whose guard refuses a delete) and the
+# console's release outcomes are insert-only and keep every row; no scenario
+# reuses an id.
 snapshot_baseline() {
   local s db t
   for s in a b; do for db in "${DBS[@]}"; do

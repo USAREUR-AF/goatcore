@@ -5,8 +5,9 @@
 # No role puts these databases in a replication set yet (program step 6). The
 # harness does, with the tables each store declares in Go (harness.py,
 # STORE_TABLES), so a scenario shows what a write does when one does:
-#   - portal_registry, at the schema the portal runs on: the registry's own
-#     Open applies every migration (portal-schema/main.go), repset portal_registry;
+#   - portal_registry, at the schema the portal runs on: the registry's
+#     MigrateAndOpen applies every migration (portal-schema/main.go), repset
+#     portal_registry;
 #   - id_console_onboard and id_console_orgs, made by the console's own
 #     migrations when it starts, repset id_console. The console runs at each
 #     site, built from ops/goat-id-console;
@@ -37,6 +38,9 @@ CONSOLE_HUB="site_a"
 # replication does with them. Without this, the console at site B refuses
 # every write.
 CONSOLE_WRITE_CLASSES="1,2,3,4,5"
+# Each console's stale-claim sweep runs this often (ONBOARD_CLAIM_SWEEP_EVERY),
+# so a scenario that waits for it fits inside the delay run's window.
+CONSOLE_CLAIM_SWEEP_SECONDS=2
 # The group a dormancy hold puts a peer in, and the one it took the peer out of
 # (hold_record); the stand-in's group list holds both.
 NB_HOLD_GROUP="ZAGROS-PROBATION-member"
@@ -122,7 +126,7 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
       -e OPERATOR_KEY_DIR=/operator-keys -v "$WORK/operator-keys-$s:/operator-keys" \
       -e GOAT_SITE="site_$s" -e GOAT_HUB_SITE="$CONSOLE_HUB" -e GOAT_ISLAND_WRITE_CLASSES="$CONSOLE_WRITE_CLASSES" \
       -e IDP_TENANT_KRATOS_ADMIN_URL="http://$PFX-kratos-$s:4434" \
-      -e STEP_UP_ENFORCED=false \
+      -e STEP_UP_ENFORCED=false -e ONBOARD_CLAIM_SWEEP_EVERY="${CONSOLE_CLAIM_SWEEP_SECONDS}s" \
       -e NOTIFY_GOATNET="$CONSOLE_ENV" -e NOTIFY_MGMT_URL="http://$PFX-netbird-api:8080" \
       -e ENROLL_WATCH_NB_TOKEN=partition-harness-netbird-token-not-secret -e ENROLL_WATCH_INTERVAL=24h \
       -e MEMBERSHIP_AUTHORITY=ungoverned \
@@ -282,6 +286,13 @@ reg_claim() { # reg_claim <site> <system handle>  -> the claimed slot's anchor, 
   echo "${out:-refused: slot pool exhausted}"
 }
 
+reg_go() { # reg_go <site> <subcommand> [arg ...]   the portal's own code at that site (portal-schema/main.go)
+  local site="$1" sub="$2"; shift 2
+  docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -v "$WORK/harness-schema:/usr/local/bin/harness-schema:ro" \
+    --entrypoint /usr/local/bin/harness-schema "$IMAGE" \
+    "$sub" "host=$PFX-$site user=postgres password=$PW dbname=portal_registry sslmode=disable" "$@"
+}
+
 reg_render() { # reg_render <site> <dir>   the portal's renderACL at that site, into <dir>/config.json5
   # The router config starts as portal-schema/router-base.json5; acl.Render adds
   # each approved org of that site's registry that the config does not hold yet.
@@ -290,6 +301,18 @@ reg_render() { # reg_render <site> <dir>   the portal's renderACL at that site, 
   docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -v "$WORK/harness-schema:/usr/local/bin/harness-schema:ro" \
     -v "$2:/router" --entrypoint /usr/local/bin/harness-schema "$IMAGE" \
     render "host=$PFX-$1 user=postgres password=$PW dbname=portal_registry sslmode=disable" /router/config.json5 /router/rocksdb
+}
+
+reg_api() { # reg_api <site> <METHOD> <path> [json]  -> "<http status> <error code>", the code "-" when none
+  # One request to the portal's own routes at that site, as the operator
+  # (harness-schema call): the handler, the registry and the store's triggers
+  # as a deployment runs them. The error's message is left in $SCRATCH/reg_api.message.
+  local out
+  out="$(docker run --rm --network "$NET" -v "$WORK/harness-schema:/usr/local/bin/harness-schema:ro" \
+    --entrypoint /usr/local/bin/harness-schema "$IMAGE" \
+    call "host=$PFX-$1 user=postgres password=$PW dbname=portal_registry sslmode=disable" "$2" "$3" ${4:+"$4"})"
+  sed -n 2p <<<"$out" > "$SCRATCH/reg_api.message"
+  head -1 <<<"$out"
 }
 
 reg_portal() { # reg_portal <site> <command> [args ...]   the portal's own code at that site: harness-schema <command> <dsn> [args]
@@ -451,14 +474,19 @@ runner_cycle() { # runner_cycle <site>   one poll cycle of that site's runner, t
 }
 
 admin_stores_apply_revokes() { # admin_stores_apply_revokes <site> <revokes.tsv>   each revoke's NetBird and Kratos writes
-  local s="$1" handle id code port="KRATOS_ADMIN_$1"
+  # The Kratos write is the one the runner makes at a replicated site
+  # (GOAT_KRATOS_REVOKER_DSN, crates/goat-cli/src/cmd/admin.rs): goat_revoke_identity
+  # as goat_identity_revoker, which records the revocation and leaves the
+  # identity's credential rows alone; the guard deactivates the identity.
+  local s="$1" handle id got
   [[ -f "$2" ]] || return 0
   while IFS= read -r handle; do
     nb "$s" "UPDATE setup_keys SET revoked = true, updated_at = now() WHERE name = '$handle' AND NOT revoked;" >/dev/null
     for id in $(kr "$s" "SELECT id FROM identities WHERE traits->>'name' = '$handle' AND state <> 'inactive';"); do
-      code="$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "http://127.0.0.1:${!port}/admin/identities/$id" \
-        -H 'Content-Type: application/json' -d '[{"op": "replace", "path": "/state", "value": "inactive"}]')"
-      [[ "$code" == 200 ]] || { echo "admin_stores_apply_revokes: Kratos at site $s answered $code for $handle" >&2; return 1; }
+      got="$(docker exec -i -e PGPASSWORD="$KRATOS_REVOKER_PW" "$PFX-$s" psql -X -v ON_ERROR_STOP=1 -tAq \
+        "host=127.0.0.1 port=5432 dbname=kratos user=goat_identity_revoker" \
+        -c "SELECT goat_revoke_identity('$id', 'onboard-runner-$s');" 2>&1)"
+      [[ "$got" == t ]] || { echo "admin_stores_apply_revokes: goat_revoke_identity at site $s for $handle: $got" >&2; return 1; }
     done
   done < "$2"
 }

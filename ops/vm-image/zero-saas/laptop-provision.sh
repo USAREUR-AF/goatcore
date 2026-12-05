@@ -15,6 +15,19 @@ say() { printf '\n=== %s ===\n' "$*"; }
 
 say "packages (tutorial 00 section 1, Ubuntu 24.04)"
 sudo cloud-init status --wait >/dev/null || true
+# A fresh Ubuntu VM runs apt-daily and unattended-upgrades on its first boot, and they hold
+# apt's locks. Stop the timers, wait for a run already started (both services are oneshot,
+# so a start job ordered after them waits for them), then make every apt call here wait for
+# the dpkg lock, the one `playwright install --with-deps` makes too. apt-get update does not
+# wait on DPkg::Lock::Timeout, so the wait comes first.
+sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer
+sudo systemd-run --quiet --wait --property=After=apt-daily.service --property=After=apt-daily-upgrade.service true
+# This VM is saved and booted for every run, and stopped timers come back on that boot:
+# an unattended upgrade mid-run restarts systemd-networkd and drops the run's resolver
+# settings. Masked once no run is going, the apt units stay off in the saved image.
+sudo systemctl mask apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service >/dev/null 2>&1
+sudo systemctl disable --now unattended-upgrades.service >/dev/null 2>&1
+echo 'DPkg::Lock::Timeout "600";' | sudo tee /etc/apt/apt.conf.d/90-lab-apt-lock-timeout >/dev/null
 sudo apt-get -o Acquire::Retries=3 update -qq
 sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y -qq \
   git openssh-client curl ca-certificates build-essential python3 python3-venv nodejs npm age pkg-config libpcsclite-dev jq

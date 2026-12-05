@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"path/filepath"
@@ -1152,12 +1151,7 @@ func (s *Server) validateFormatAgainstLatestSchema(ctx context.Context, topicID 
 		}
 		return nil
 	}
-	rc, err := s.schemas.Open(row.FilePath)
-	if err != nil {
-		return nil
-	}
-	defer rc.Close()
-	body, err := io.ReadAll(rc)
+	body, err := row.Body(s.schemas.Open)
 	if err != nil {
 		return nil
 	}
@@ -1213,6 +1207,9 @@ func (s *Server) updateVendor(w http.ResponseWriter, r *http.Request) {
 	if err := s.reg.UpdateVendorDisplayName(r.Context(), prefix, *req.DisplayName); err != nil {
 		if err == registry.ErrNotFound {
 			writeError(w, http.StatusNotFound, "notfound", "vendor not found")
+			return
+		}
+		if writeNotOwnerSite(w, err) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "db", err.Error())
@@ -1289,6 +1286,9 @@ func (s *Server) setVendorSponsorship(w http.ResponseWriter, r *http.Request) {
 	if err := s.reg.UpdateVendorSponsorship(r.Context(), prefix, req.Authorized, maxTier, email); err != nil {
 		if err == registry.ErrNotFound {
 			writeError(w, http.StatusNotFound, "notfound", "identity not found")
+			return
+		}
+		if writeNotOwnerSite(w, err) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "db", err.Error())
