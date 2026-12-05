@@ -19,6 +19,12 @@
 # --prepared boots the image prepare-image.sh made from the same published one,
 # held to its recorded digest: its packages are already upgraded.
 #
+# RUN_HOST=<user>@<IPv4 address>: the machine is that real host, not a VM (a type's
+# hardware tier). No VM is started. Every ssh and every play reach it as <user>, with
+# the private key RUN_HOST_KEY, whose public half is the roster the baseline seeds,
+# and its host key must be in RUN_HOST_KNOWN_HOSTS: it is never accepted unseen. The
+# host's architecture must be --arch.
+#
 # Writes <record>/result.json, one log per step and the VM's console. Exit 0 when
 # every step read as expected, 1 otherwise, 2 for a usage error or a missing tool.
 set -euo pipefail
@@ -43,10 +49,23 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$TYPE" ] && [ -f "$HERE/types/$TYPE.sh" ] || { echo "vm harness: name a type that has ops/e2e/vm/types/<type>.sh: $(cd "$HERE/types" && printf '%s ' *.sh | sed 's/\.sh//g')" >&2; exit 2; }
 [ -n "$GB" ] && [ -x "$GB" ] || { echo "vm harness: --goatbuilder names a goatbuilder binary" >&2; exit 2; }
-for t in qemu-img curl ssh ssh-keygen git ansible-playbook python3 sha256sum; do
+SSH_USER=goatvm
+if [ -n "${RUN_HOST:-}" ]; then
+  printf '%s' "$RUN_HOST" | grep -Eqx '[a-z_][a-z0-9_-]{0,31}@([0-9]{1,3}\.){3}[0-9]{1,3}' \
+    || { echo "vm harness: RUN_HOST is <user>@<IPv4 address> of the real machine, not $RUN_HOST" >&2; exit 2; }
+  [ -n "${RUN_HOST_KEY:-}" ] && [ -r "$RUN_HOST_KEY" ] && [ -r "$RUN_HOST_KEY.pub" ] \
+    || { echo "vm harness: RUN_HOST_KEY names the private key that reaches $RUN_HOST, beside its .pub" >&2; exit 2; }
+  [ -n "${RUN_HOST_KNOWN_HOSTS:-}" ] && [ -r "$RUN_HOST_KNOWN_HOSTS" ] \
+    || { echo "vm harness: RUN_HOST_KNOWN_HOSTS names a known-hosts file that holds $RUN_HOST's host key" >&2; exit 2; }
+  SSH_USER="${RUN_HOST%%@*}"
+fi
+for t in curl ssh ssh-keygen git ansible-playbook python3 sha256sum; do
   command -v "$t" >/dev/null 2>&1 || { echo "vm harness: $t is needed" >&2; exit 2; }
 done
-command -v cloud-localds >/dev/null 2>&1 || command -v xorriso >/dev/null 2>&1 || { echo "vm harness: cloud-localds or xorriso is needed" >&2; exit 2; }
+if [ -z "${RUN_HOST:-}" ]; then
+  command -v qemu-img >/dev/null 2>&1 || { echo "vm harness: qemu-img is needed" >&2; exit 2; }
+  command -v cloud-localds >/dev/null 2>&1 || command -v xorriso >/dev/null 2>&1 || { echo "vm harness: cloud-localds or xorriso is needed" >&2; exit 2; }
+fi
 [ -n "$WORK" ] || WORK="$(mktemp -d "${TMPDIR:-/tmp}/goat-vm.XXXXXX")"
 mkdir -p "$WORK"; WORK="$(cd "$WORK" && pwd)"
 [ -n "$RECORD" ] || RECORD="$WORK/record"
@@ -58,6 +77,14 @@ VM_PORT="${VM_PORT:-$(python3 -c 'import socket; s=socket.socket(); s.bind(("127
 mkdir -p "$VM_WORK" "$VM_IMAGES"
 # shellcheck source=ops/e2e/vm/vm.sh
 . "$HERE/vm.sh"
+KEY_PUB="$VM_WORK/key.pub"
+if [ -n "${RUN_HOST:-}" ]; then
+  KEY_PUB="$RUN_HOST_KEY.pub"
+  # The host is reached by the run's own ssh configuration (written below).
+  vm_up() { VM_ACCEL=host VM_IMAGE_SHA256=none VM_DISK_SHA256=none VM_SIGNED=no; }
+  vm_down() { :; }
+  vm_ssh() { ssh -o ConnectTimeout=10 -o BatchMode=yes "$NODE" "$@"; }
+fi
 STEPS="$RECORD/steps.jsonl"; : > "$STEPS"; FAILS=0; NOT_RUN=()
 say() { printf '\n==> %s\n' "$*"; }
 # step <name> <exit> <says|!says>... -- <command...>
@@ -104,13 +131,17 @@ trap 'rc=$?; ! declare -F type_cleanup >/dev/null || type_cleanup; if [ "$KEEP" 
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-say "the VM: Ubuntu $VM_UBUNTU $VM_ARCH"
+if [ -n "${RUN_HOST:-}" ]; then say "the machine: the host $RUN_HOST ($VM_ARCH)"; else say "the VM: Ubuntu $VM_UBUNTU $VM_ARCH"; fi
 T0=$(date +%s)
 vm_up || exit 1
 BOOT=$(( $(date +%s) - T0 ))
 echo "up in $BOOT s, accel=$VM_ACCEL, image sha256 $VM_IMAGE_SHA256, booted from sha256 $VM_DISK_SHA256, its checksums signed by Ubuntu's key: $VM_SIGNED"
 # Every ssh and every play reach the VM by one name, through the run's own configuration.
-printf 'Host %s\n  HostName 127.0.0.1\n  Port %s\n  User goatvm\nHost *\n  IdentityFile %s\n  IdentitiesOnly yes\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  LogLevel ERROR\n' "$NODE" "$VM_PORT" "$VM_WORK/key" > "$HOME/.ssh/config"
+if [ -n "${RUN_HOST:-}" ]; then
+  printf 'Host %s\n  HostName %s\n  User %s\nHost *\n  IdentityFile %s\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n  UserKnownHostsFile %s\n  LogLevel ERROR\n' "$NODE" "${RUN_HOST#*@}" "$SSH_USER" "$RUN_HOST_KEY" "$RUN_HOST_KNOWN_HOSTS" > "$HOME/.ssh/config"
+else
+  printf 'Host %s\n  HostName 127.0.0.1\n  Port %s\n  User goatvm\nHost *\n  IdentityFile %s\n  IdentitiesOnly yes\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  LogLevel ERROR\n' "$NODE" "$VM_PORT" "$VM_WORK/key" > "$HOME/.ssh/config"
+fi
 chmod 600 "$HOME/.ssh/config"
 REAL_SSH="$(command -v ssh)"
 printf '#!/bin/sh\nexec "%s" -F "%s" "$@"\n' "$REAL_SSH" "$HOME/.ssh/config" > "$WORK/bin/ssh"; chmod +x "$WORK/bin/ssh"
@@ -122,9 +153,10 @@ git clone -q --bare "$REPO" "$ORIGIN"
 git -C "$ORIGIN" update-ref refs/heads/main "$(git -C "$REPO" rev-parse HEAD)"
 git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main
 git clone -q --branch main "$ORIGIN" "$CLONE"
-python3 - "$CLONE" "$ENV" "$GROUP" "$NODE" "$(cat "$VM_WORK/key.pub")" "$COMPONENTS" "$GROUP_PINS" "$PUBLIC" "$OPT_IN" <<'PY'
+python3 - "$CLONE" "$ENV" "$GROUP" "$NODE" "$(cat "$KEY_PUB")" "$COMPONENTS" "$GROUP_PINS" "$PUBLIC" "$OPT_IN" "$SSH_USER" <<'PY'
 import os, sys, yaml
 clone, env, group, node, key, components, group_pins, public, opt_in = sys.argv[1:10]
+ssh_user = sys.argv[10] if len(sys.argv) > 10 else "goatvm"
 table = yaml.safe_load(open(os.path.join(clone, "ops/pins/fleet-pins.yaml"))) if public else {}
 for name in public.split():
     row = table["components"][name]
@@ -132,12 +164,12 @@ for name in public.split():
     group_pins += ("\n" if group_pins else "") + "%s: \"%s\"" % (row["var"], row["fleet"])
 def put(p, t):
     p = os.path.join(clone, p); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(t)
-put("ops/goatbuilder/goatbuilder.yaml", "schema: goatbuilder/v1\nrepo: {source: example-org/example-repo, image_namespace: ghcr.io/example-org}\ncomponents:\n  netbird-mgmt: {declared_in: ops/pins/fleet-pins.yaml}\nenvironments:\n  - name: %s\n    converger: push-ansible\npromotion:\n  path:\n    - {name: %s, kind: rung, environment: %s}\ndeploy: {ssh_user: goatvm}\n" % (env, env, env))
+put("ops/goatbuilder/goatbuilder.yaml", "schema: goatbuilder/v1\nrepo: {source: example-org/example-repo, image_namespace: ghcr.io/example-org}\ncomponents:\n  netbird-mgmt: {declared_in: ops/pins/fleet-pins.yaml}\nenvironments:\n  - name: %s\n    converger: push-ansible\npromotion:\n  path:\n    - {name: %s, kind: rung, environment: %s}\ndeploy: {ssh_user: %s}\n" % (env, env, env, ssh_user))
 put("ops/pins/fleet-pins.yaml", "goatnets:\n  %s:\n    members: [%s_hosts, %s]\n%scomponents:\n  svc:\n    var: svc_image\n    fleet: null\n%s" % (env, env, group, ("    opt_in: [%s]\n" % ", ".join(opt_in.split())) if opt_in else "", components))
 if group_pins:
     put("ops/ansible/group_vars/%s/pins.yml" % group, group_pins + "\n")
 put("ops/ansible/group_vars/%s_hosts/vars.yml" % env, "goatnet_founder: true\n")
-inv = "[%s_hosts]\nmgmt-%s-01-a\n[%s]\n%s ansible_host=%s ansible_user=goatvm ansible_python_interpreter=/usr/bin/python3\n" % (env, env, group, node, node)
+inv = "[%s_hosts]\nmgmt-%s-01-a\n[%s]\n%s ansible_host=%s ansible_user=%s ansible_python_interpreter=/usr/bin/python3\n" % (env, env, group, node, node, ssh_user)
 put("ops/ansible/inventory/mgmt-hosts.ini", inv)
 put("ops/ansible/inventory/mgmt-hosts-mesh.ini", "[%s]\n%s ansible_host=%s\n" % (group, node, node))
 put("ops/ansible/group_vars/%s/key.yml" % group, "admin_authorized_keys:\n  - \"%s\"\n" % key)
@@ -183,13 +215,13 @@ type_cases
 not_run "phase 14: it reaches the machine at a mesh address, which needs phase 10"
 not_run "phase 15: the acceptance rows read a whole site"
 
-python3 - "$RECORD" "$TYPE" "$VM_ARCH" "$VM_UBUNTU" "$VM_ACCEL" "$VM_IMAGE_SHA256" "$VM_DISK_SHA256" "$VM_SIGNED" "$BOOT" "$(git -C "$REPO" rev-parse HEAD)" "$("$GB" --version 2>/dev/null | head -1)" "${NOT_RUN[@]}" <<'PY'
+python3 - "$RECORD" "$TYPE" "$VM_ARCH" "$VM_UBUNTU" "$VM_ACCEL" "$VM_IMAGE_SHA256" "$VM_DISK_SHA256" "$VM_SIGNED" "$BOOT" "$(git -C "$REPO" rev-parse HEAD)" "$("$GB" --version 2>/dev/null | head -1)" "${RUN_HOST:-}" "${NOT_RUN[@]}" <<'PY'
 import json, os, sys
-rec, typ, arch, ubuntu, accel, sha, disk, signed, boot, commit, gb = sys.argv[1:12]
+rec, typ, arch, ubuntu, accel, sha, disk, signed, boot, commit, gb, host = sys.argv[1:13]
 steps = [json.loads(l) for l in open(os.path.join(rec, "steps.jsonl"))]
 json.dump({"schema": "goat-vm-type-run/v1", "type": typ, "arch": arch, "ubuntu": ubuntu, "accel": accel,
            "image_sha256": sha, "disk_sha256": disk, "prepared_image": disk != sha, "image_signature_checked": signed == "yes", "boot_seconds": int(boot),
-           "goatcore": commit, "goatbuilder": gb, "steps": steps, "not_run": sys.argv[12:],
+           "goatcore": commit, "goatbuilder": gb, "host": host or None, "steps": steps, "not_run": sys.argv[13:],
            "passed": all(s["ok"] for s in steps)}, open(os.path.join(rec, "result.json"), "w"), indent=1)
 PY
 for n in "${NOT_RUN[@]}"; do echo "NOT RUN $n"; done
