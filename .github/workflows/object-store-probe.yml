@@ -1,0 +1,84 @@
+name: object-store-probe
+
+# Store-neutral object store monitoring (ADR 1222): the probe engine, its
+# role, its two read-only policies, and the rules and tests that read its
+# series. goat-obs-checks.yml also runs the rule files, as part of the whole
+# rules directory; this workflow runs when only the probe changes.
+
+on:
+  pull_request:
+    paths:
+      - 'ops/ansible/roles/object-store-probe/**'
+      - 'ops/ansible/object-store-probe.yml'
+      - 'ops/ansible/tasks/node-exporter-textfile-dir.yml'
+      - 'ops/minio/policies/s3-probe-minio.json'
+      - 'ops/minio/policies/s3-probe-rustfs.json'
+      - 'ops/compose/goat-obs/prometheus/rules/object-store.yml'
+      - 'ops/compose/goat-obs/prometheus/rules/object-store-native.yml'
+      - 'ops/compose/goat-obs/prometheus/tests/object-store.test.yml'
+      - 'ops/compose/goat-obs/prometheus/tests/object-store-slow.test.yml'
+      - 'ops/compose/goat-obs/prometheus/tests/object-store-native.test.yml'
+      - 'tests/test_object_store_probe.py'
+      - '.github/workflows/object-store-probe.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  rules:
+    name: promtool check + unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # The same Prometheus the goat-obs stack runs; bump with the compose pin.
+      PROM_VERSION: '2.54.1'
+      PROM_SHA256: '31715ef65e8a898d0f97c8c08c03b6b9afe485ac84e1698bcfec90fc6e62924f'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: install promtool (version-pinned + checksum-verified)
+        run: |
+          set -euo pipefail
+          tarball="prometheus-${PROM_VERSION}.linux-amd64.tar.gz"
+          curl -fsSLO --retry 6 --retry-delay 15 --retry-all-errors "https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}/${tarball}"
+          echo "${PROM_SHA256}  ${tarball}" | sha256sum -c -
+          tar xzf "${tarball}"
+          sudo install -m 0755 "prometheus-${PROM_VERSION}.linux-amd64/promtool" /usr/local/bin/promtool
+      - name: promtool check rules
+        working-directory: ops/compose/goat-obs/prometheus
+        run: promtool check rules rules/object-store.yml rules/object-store-native.yml
+      - name: promtool test rules (fire, clear, and absent series)
+        working-directory: ops/compose/goat-obs/prometheus
+        run: promtool test rules tests/object-store.test.yml tests/object-store-slow.test.yml tests/object-store-native.test.yml
+
+  probe:
+    name: probe engine + role render
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: the engine against a fake client (read-only, same series on both stores)
+        run: |
+          python3 -m py_compile ops/ansible/roles/object-store-probe/files/probe.py
+          python3 -W error::ResourceWarning tests/test_object_store_probe.py
+      - name: install ansible-core
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible-venv"
+          "$RUNNER_TEMP/ansible-venv/bin/python" -m pip install -q 'ansible-core>=2.16,<2.21'
+          echo "$RUNNER_TEMP/ansible-venv/bin" >> "$GITHUB_PATH"
+      - name: install the ansible collections the roles use
+        timeout-minutes: 8
+        run: ops/ci/ansible-collections.sh install
+      - name: the role parses and renders for MinIO alone, both stores, RustFS alone
+        run: ops/ansible/roles/object-store-probe/tests/syntax-check.sh
+      - name: the probe's mc runs trust the site CA alone
+        run: |
+          pip install --quiet pyyaml
+          python3 ops/ci/check-mc-trust.py

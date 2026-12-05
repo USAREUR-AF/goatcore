@@ -1,0 +1,61 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# object-store-selector-guard.yml: a consumer's object store selector agrees
+# with what rustfs-cutover.yml recorded on this host (ADR 1222).
+#
+# Each consumer of the object store (the audit writer, the portal audit reader,
+# the evictor) selects its store with one variable. rustfs-cutover.yml moves the
+# consumers in a fixed order with a check before each move, and records which
+# store each one uses in /var/lib/goat/rustfs-cutover/cutover.json. A selector
+# changed by hand in group_vars would move a consumer outside that order: a
+# reader pointed at a store that holds no history, or a writer moved with no
+# second writer running, which loses every event of the gap.
+#
+# So a consumer role includes this file before it renders anything:
+#
+#   vars:
+#     object_store_guard_consumer: portal_audit      # key in the record
+#     object_store_guard_selected: "{{ portal_audit_object_store }}"
+#     object_store_guard_variable: portal_audit_object_store
+#
+# It refuses when the selector and the record disagree, and says which of the
+# two ways forward applies. A host with no record uses MinIO, unless the site
+# declares that it runs no MinIO at all (minio_enabled: false), which is a site
+# built on RustFS and has nothing to move.
+#
+# Reads only. rustfs-cutover.yml passes object_store_guard_moving: true for the
+# role runs that ARE the move.
+
+- name: object-store guard | read this host's cutover record
+  ansible.builtin.slurp:
+    src: "{{ object_store_cutover_record_path | default('/var/lib/goat/rustfs-cutover/cutover.json') }}"
+  register: _object_store_guard_record
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  when: not (object_store_guard_moving | default(false) | bool)
+
+- name: object-store guard | the selector agrees with the record
+  vars:
+    _record: >-
+      {{ (_object_store_guard_record.content | b64decode | from_json)
+         if (_object_store_guard_record.content is defined) else {} }}
+    _recorded: >-
+      {{ (_record.consumers | default({}))[object_store_guard_consumer]
+         | default('minio' if (_record | length > 0 or (minio_enabled | default(true) | bool)) else object_store_guard_selected) }}
+  ansible.builtin.assert:
+    that:
+      - object_store_guard_selected == _recorded
+    fail_msg: >-
+      {{ object_store_guard_variable }} is {{ object_store_guard_selected }}, and this
+      host's cutover record says this consumer uses {{ _recorded }}
+      ({{ 'no record on this host' if _record | length == 0 else 'record of site ' ~ (_record.site_id | default('unknown')) }}).
+      {{ ('The cutover moved it: set ' ~ object_store_guard_variable ~ ': ' ~ _recorded
+          ~ ' in the group_vars of this site and commit it.')
+         if _recorded == 'rustfs' else
+         ('Only rustfs-cutover.yml moves a consumer to RustFS: remove the selector from group_vars and run the cutover'
+          ~ ' (docs/operations/object-store-migration.md).') }}
+      Nothing was changed.
+    quiet: true
+  when: not (object_store_guard_moving | default(false) | bool)

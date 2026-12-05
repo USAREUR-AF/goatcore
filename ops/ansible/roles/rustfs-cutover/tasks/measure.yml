@@ -1,0 +1,190 @@
+---
+# Gather what the host says and judge it. Reads only; asserts nothing. The
+# facts it sets (cutover_measured, cutover_judged) are asserted by preflight.yml
+# and written by record.yml.
+#
+# Every `mc` call goes through the store's own init service
+# (docker compose run --rm --entrypoint mc mc-init ...), which carries the
+# store's alias, scheme and CA from its compose project. No endpoint or
+# credential is on a command line, and http is never used against a TLS store.
+
+- name: measure | the mount that holds both stores
+  ansible.builtin.command:
+    argv: [df, -B1, "--output=size,avail", "{{ rustfs_cutover_data_mount }}"]
+  register: _cutover_df
+  changed_when: false
+  check_mode: false
+
+- name: measure | bytes each store holds on disk
+  ansible.builtin.command:
+    argv: [du, -sb, "{{ item }}"]
+  loop:
+    - "{{ rustfs_cutover_minio_data_root }}"
+    - "{{ rustfs_cutover_rustfs_data_root }}"
+  register: _cutover_du
+  changed_when: false
+  check_mode: false
+
+- name: measure | the same filesystem holds both data directories
+  ansible.builtin.command:
+    argv: [stat, -c, "%d", "{{ rustfs_cutover_minio_data_root }}", "{{ rustfs_cutover_rustfs_data_root }}", "{{ rustfs_cutover_data_mount }}"]
+  register: _cutover_devices
+  changed_when: false
+  check_mode: false
+
+- name: measure | bucket settings, quotas and sizes of both stores, as mc prints them
+  vars:
+    _buckets:
+      - "{{ rustfs_cutover_bucket }}"
+      - "{{ rustfs_telemetry_bucket | default('telemetry-otlp') }}"
+      - "{{ rustfs_runtime_detection_bucket | default('runtime-detection-archive') }}"
+    _reads: >-
+      {%- set out = [] -%}
+      {%- for store, dir in [('minio', rustfs_cutover_minio_compose_dir), ('rustfs', rustfs_cutover_rustfs_compose_dir)] -%}
+      {%- for bucket in _buckets -%}
+      {%- set _ = out.append({'store': store, 'dir': dir, 'bucket': bucket, 'what': 'quota', 'args': ['quota', 'info', 'local/' ~ bucket]}) -%}
+      {%- set _ = out.append({'store': store, 'dir': dir, 'bucket': bucket, 'what': 'du', 'args': ['--json', 'du', '--versions', 'local/' ~ bucket]}) -%}
+      {%- endfor -%}
+      {%- set _ = out.append({'store': store, 'dir': dir, 'bucket': _buckets[0], 'what': 'retention', 'args': ['retention', 'info', '--default', 'local/' ~ _buckets[0]]}) -%}
+      {%- set _ = out.append({'store': store, 'dir': dir, 'bucket': _buckets[0], 'what': 'versioning', 'args': ['version', 'info', 'local/' ~ _buckets[0]]}) -%}
+      {%- set _ = out.append({'store': store, 'dir': dir, 'bucket': _buckets[0], 'what': 'lifecycle', 'args': ['ilm', 'rule', 'export', 'local/' ~ _buckets[0]]}) -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'compose', 'run', '--rm', '-T', '--entrypoint', 'mc', 'mc-init'] + item.args }}"
+    chdir: "{{ item.dir }}"
+  loop: "{{ _reads | from_json }}"
+  loop_control:
+    label: "{{ item.store }} {{ item.what }} {{ item.bucket }}"
+  register: _cutover_mc
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: measure | RustFS answers its health path over TLS, verified with the site CA
+  ansible.builtin.uri:
+    url: "{{ rustfs_cutover_health_url }}"
+    ca_path: "{{ rustfs_cutover_ca_path if rustfs_cutover_health_url is match('^https://') else omit }}"
+    validate_certs: true
+    status_code: 200
+    timeout: 10
+  register: _cutover_health
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: measure | state and image of the stores, the writers and the portal
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - --format
+      - !unsafe '{{.Config.Image}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.RestartCount}} {{.State.StartedAt}}'
+      - "{{ item }}"
+  loop:
+    - "{{ rustfs_cutover_minio_container }}"
+    - "{{ rustfs_cutover_rustfs_container }}"
+    - "{{ rustfs_cutover_first_writer_container }}"
+    - "{{ rustfs_cutover_second_writer_container }}"
+    - "{{ rustfs_cutover_portal_container }}"
+  register: _cutover_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: measure | the first writer's counters
+  ansible.builtin.uri:
+    url: "{{ rustfs_cutover_first_writer_metrics_url }}"
+    return_content: true
+    timeout: 10
+  register: _cutover_first_metrics
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: measure | the second writer's counters
+  ansible.builtin.uri:
+    url: "{{ rustfs_cutover_second_writer_metrics_url }}"
+    return_content: true
+    timeout: 10
+  register: _cutover_second_metrics
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+# A site may run no evictor (no config.json on the host, and eviction not
+# declared). Its RustFS secret is then not required, stage 4 moves no evictor,
+# and stage 7 lists no evictor secret name.
+- name: measure | is the evictor installed on this host?
+  ansible.builtin.stat:
+    path: "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/config.json"
+  register: _cutover_evictor_config
+
+- name: measure | collect what was read
+  vars:
+    _mc: >-
+      {%- set out = {} -%}
+      {%- for r in _cutover_mc.results -%}
+      {%- set _ = out.update({r.item.store ~ '/' ~ r.item.what ~ '/' ~ r.item.bucket: (r.stdout | default('') if (r.rc | default(1)) == 0 else '')}) -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+    _containers: >-
+      {%- set out = {} -%}
+      {%- for r in _cutover_inspect.results -%}
+      {%- set f = (r.stdout | default('')).split() -%}
+      {%- set _ = out.update({r.item: ({'present': true, 'image': f[0], 'status': f[1], 'health': f[2], 'restarts': f[3] | int, 'started_at': f[4]}
+                                        if ((r.rc | default(1)) == 0 and f | length == 5) else {'present': false})}) -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+    _df: "{{ (_cutover_df.stdout_lines | last | default('0 0')).split() }}"
+  ansible.builtin.set_fact:
+    cutover_mc: "{{ _mc | from_json }}"
+    cutover_containers: "{{ _containers | from_json }}"
+    cutover_fs: {total: "{{ _df[0] | int }}", avail: "{{ _df[1] | int }}"}
+    cutover_evictor_present: "{{ (_cutover_evictor_config.stat.exists | default(false)) or (audit_fifo_evict_enabled | default(false) | bool) }}"
+    cutover_one_filesystem: "{{ (_cutover_devices.stdout_lines | default([]) | unique | length) == 1 }}"
+    cutover_first_counters: "{{ (_cutover_first_metrics.content | default('')) | audit_writer_counters }}"
+    cutover_second_counters: "{{ (_cutover_second_metrics.content | default('')) | audit_writer_counters }}"
+
+- name: measure | judge the disk budget and the bucket settings
+  vars:
+    _buckets:
+      - "{{ rustfs_cutover_bucket }}"
+      - "{{ rustfs_telemetry_bucket | default('telemetry-otlp') }}"
+      - "{{ rustfs_runtime_detection_bucket | default('runtime-detection-archive') }}"
+    _store_facts: >-
+      {%- set out = {} -%}
+      {%- for store, used in [('minio', _cutover_du.results[0].stdout | default('0')), ('rustfs', _cutover_du.results[1].stdout | default('0'))] -%}
+      {%- set quotas = [] -%}
+      {%- set logical = namespace(bytes=0) -%}
+      {%- for bucket in _buckets -%}
+      {%- set _ = quotas.append(cutover_mc[store ~ '/quota/' ~ bucket] | object_store_quota_bytes) -%}
+      {%- set logical.bytes = logical.bytes + (cutover_mc[store ~ '/du/' ~ bucket] | object_store_du_bytes) -%}
+      {%- endfor -%}
+      {%- set _ = out.update({store: {'used_bytes': (used.split() | first | default(0)) | int, 'logical_bytes': logical.bytes, 'quota_bytes': quotas}}) -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+    _settings: >-
+      {%- set out = {} -%}
+      {%- for store in ['minio', 'rustfs'] -%}
+      {%- set _ = out.update({store: ({'retention': cutover_mc[store ~ '/retention/' ~ _buckets[0]],
+                                       'versioning': cutover_mc[store ~ '/versioning/' ~ _buckets[0]],
+                                       'lifecycle': cutover_mc[store ~ '/lifecycle/' ~ _buckets[0]],
+                                       'quota': cutover_mc[store ~ '/quota/' ~ _buckets[0]]} | object_store_bucket_settings)}) -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+  ansible.builtin.set_fact:
+    cutover_host_facts:
+      fs_total_bytes: "{{ cutover_fs.total | int }}"
+      fs_avail_bytes: "{{ cutover_fs.avail | int }}"
+      stores: "{{ _store_facts | from_json }}"
+    cutover_settings: "{{ _settings | from_json }}"
+
+- name: measure | the verdicts
+  ansible.builtin.set_fact:
+    cutover_budget: "{{ cutover_host_facts | object_store_disk_budget(rustfs_cutover_min_free_fraction, rustfs_cutover_ondisk_ratio_floor) }}"
+    cutover_settings_diff: >-
+      {{ cutover_settings.minio | object_store_settings_diff(cutover_settings.rustfs,
+           rustfs_audit_object_lock_mode | default('GOVERNANCE'), rustfs_audit_retention_days | default(30),
+           minio_audit_bucket_quota_gib | default(none), rustfs_audit_bucket_quota_gib | default(none)) }}
+    cutover_measured_at: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"

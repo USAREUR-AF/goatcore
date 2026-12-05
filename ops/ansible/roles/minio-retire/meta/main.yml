@@ -1,0 +1,22 @@
+---
+galaxy_info:
+  role_name: minio_retire
+  author: goat-maintainer
+  description: Stop MinIO at a site that has moved its object store to RustFS, and leave its data in place (ADR 1222)
+  license: Apache-2.0
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+
+# Universal deploy-rollback ledger (ADR 1060). The retirement is forward-only.
+#
+# The role writes its `pending` row itself, as its first step (tasks/main.yml),
+# not through a dependency here: the row's ref names the MinIO image, and on a
+# site whose pin table has no MinIO row that image is read from the running
+# container first. The row is promoted only after MinIO is stopped (the end of
+# tasks/retire.yml). A run that a gate refuses leaves the row `pending`, which
+# is the truth: a retirement was asked for and did not happen.
+dependencies: []

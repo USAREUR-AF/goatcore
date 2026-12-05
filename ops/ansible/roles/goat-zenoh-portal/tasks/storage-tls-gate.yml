@@ -8,8 +8,9 @@
 # A portal image whose audit reader requires verified storage HTTPS carries the
 # label io.goat.zenoh-portal.storage-tls. When the audit reader is provisioned
 # (its secret is set), that server exits at startup unless the endpoint is
-# https:// and the storage CA is mounted, which the role renders only when
-# minio_tls_enabled is true. An image without the label predates that reader
+# https:// and the storage CA is mounted, which the role renders only when the
+# selected store serves TLS (minio_tls_enabled, or rustfs_tls_enabled when
+# portal_audit_object_store is rustfs, ADR 1222). An image without the label predates that reader
 # and still deploys under the defaults.
 #
 # portal_tls_gate_image names the image to check when it is not portal_image
@@ -50,6 +51,7 @@
     _requirement: "{{ _labels['io.goat.zenoh-portal.storage-tls'] | default('', true) }}"
     # The role's own default, repeated for the playbooks that include this file
     # without the role.
+    _store: "{{ portal_audit_object_store | default('minio') }}"
     _secret_envvar: >-
       {{ portal_audit_s3_secret_key_envvar
          | default(site_id | upper | replace('-', '_') ~ '_PORTAL_AUDIT_S3_SECRET_KEY') }}
@@ -60,20 +62,22 @@
     # otherwise count as provisioned and meet this gate for a reader it never
     # uses. portal.env.j2 renders the reader on the same test.
     _reader_provisioned: >-
-      {{ (minio_enabled | default(true) | bool)
+      {{ (((rustfs_enabled | default(false)) if (portal_audit_object_store | default('minio')) == 'rustfs' else (minio_enabled | default(true))) | bool)
          and (lookup('env', _secret_envvar) | length > 0) }}
+    _store_tls: "{{ (rustfs_tls_enabled | default(false)) if _store == 'rustfs' else (minio_tls_enabled | default(false)) }}"
+    _store_endpoint: "{{ (rustfs_s3_endpoint | default('')) if _store == 'rustfs' else (minio_s3_endpoint | default('')) }}"
   ansible.builtin.assert:
     that:
       - >-
         _requirement | length == 0 or not (_reader_provisioned | bool)
-        or ((minio_tls_enabled | default(false) | bool)
-            and (minio_s3_endpoint | default('') is match('^https://')))
+        or ((_store_tls | bool)
+            and (_store_endpoint is match('^https://')))
     fail_msg: >-
       {{ _image }} reads audit storage over verified HTTPS only
       (io.goat.zenoh-portal.storage-tls={{ _requirement }}), and this goatnet
-      provisions the audit reader (MinIO is on and {{ _secret_envvar }} is set).
-      It does not start without minio_tls_enabled true and an https://
-      minio_s3_endpoint. Follow docs/operations/audit-replay-cutover.md, or keep
+      provisions the audit reader (the {{ _store }} store is on and {{ _secret_envvar }} is set).
+      It does not start without {{ _store }}_tls_enabled true and an https://
+      {{ _store }}_s3_endpoint. Follow docs/operations/audit-replay-cutover.md, or keep
       the previous image pin until the cutover. The running portal is
       untouched.
     quiet: true

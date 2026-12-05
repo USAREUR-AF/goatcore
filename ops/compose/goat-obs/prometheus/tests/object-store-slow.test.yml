@@ -1,0 +1,124 @@
+# promtool unit tests for the slow rules of rules/object-store.yml: the two
+# that judge 24 and 48 hours of history.
+#
+#   promtool test rules ops/compose/goat-obs/prometheus/tests/object-store-slow.test.yml
+#
+# They sit apart from object-store.test.yml because they need a 10-minute
+# evaluation interval: the fixture series are sampled every 10 minutes, and an
+# evaluation between two samples would find nothing within the 5-minute
+# lookback and reset each `for`.
+rule_files:
+  - ../rules/object-store.yml
+
+evaluation_interval: 10m
+
+tests:
+
+  # ----------------------------------------------------------- no writes --
+  - name: audit bucket unchanged for 24h fires; a new probe with no history does not
+    interval: 10m
+    input_series:
+      - series: 'goat_s3_up{store="minio"}'
+        values: '1x200'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="minio"}'
+        values: '0+600x200'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="minio",bucket="audit-integrity"}'
+        values: '0+600x200'
+      - series: 'up{job="audit-subscriber",instance="a:9303",store="minio"}'
+        values: '1x200'
+      # Grows for 2 hours, then nothing arrives.
+      - series: 'goat_s3_bucket_versions{store="minio",bucket="audit-integrity"}'
+        values: '10+1x12 22x188'
+      - series: 'goat_s3_bucket_bytes{store="minio",bucket="audit-integrity"}'
+        values: '100+10x12 220x188'
+    promql_expr_test:
+      # 20h in: flat for 18h. Not yet 24h without a change.
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 20h
+        exp_samples: []
+      # Last change at 2h; 24h window is flat from 26h; for: 1h met at 27h.
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 27h10m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreAuditBucketNoWrites",alertstate="firing",component="object-store",severity="warning",store="minio",bucket="audit-integrity"}'
+            value: 1
+
+  - name: an idle bucket on a probe installed 3 hours ago does not fire no-writes
+    interval: 10m
+    input_series:
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x18'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+600x18'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '0+600x18'
+      - series: 'up{job="audit-subscriber",instance="b:9304",store="rustfs"}'
+        values: '1x18'
+      - series: 'goat_s3_bucket_versions{store="rustfs",bucket="audit-integrity"}'
+        values: '0x18'
+      - series: 'goat_s3_bucket_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '0x18'
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 3h
+        exp_samples: []
+
+  # ------------------------------------------------------ delete markers --
+  # The numbers are the ones the retired AuditBucketDeleteMarkersNeverReclaimed
+  # test was anchored on: a broken bucket at 370043 markers over 959976
+  # versions (0.385), and a healthy sawtooth that peaks above 0.2 and returns
+  # to 0.06.
+  - name: markers accumulate and are never reclaimed
+    interval: 10m
+    input_series:
+      - series: 'goat_s3_bucket_delete_markers{store="rustfs",bucket="audit-integrity"}'
+        values: '370043x300'
+      - series: 'goat_s3_bucket_versions{store="rustfs",bucket="audit-integrity"}'
+        values: '959976+1x300'
+      - series: 'goat_s3_bucket_bytes{store="rustfs",bucket="audit-integrity"}'
+        values: '100+1x300'
+      - series: 'goat_s3_up{store="rustfs"}'
+        values: '1x300'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="rustfs"}'
+        values: '0+600x300'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="rustfs",bucket="audit-integrity"}'
+        values: '0+600x300'
+      - series: 'up{job="audit-subscriber",instance="b:9304",store="rustfs"}'
+        values: '1x300'
+    promql_expr_test:
+      # One hour of data: the floor is already 0.385, and the rule must wait
+      # for 48 hours of history before it may judge.
+      - expr: ALERTS{alertname="ObjectStoreDeleteMarkersNeverReclaimed"}
+        eval_time: 3h
+        exp_samples: []
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 49h
+        exp_samples:
+          - labels: 'ALERTS{alertname="ObjectStoreDeleteMarkersNeverReclaimed",alertstate="firing",component="object-store",severity="warning",store="rustfs",bucket="audit-integrity"}'
+            value: 1
+
+  - name: a healthy sawtooth that peaks above the threshold stays quiet
+    interval: 10m
+    input_series:
+      # 24h period: 12h at 30% (above 0.2), 12h at 6%.
+      - series: 'goat_s3_bucket_delete_markers{store="minio",bucket="audit-integrity"}'
+        values: '300000x71 60000x71 300000x71 60000x71 300000x71'
+      - series: 'goat_s3_bucket_versions{store="minio",bucket="audit-integrity"}'
+        values: '1000000+1x360'
+      - series: 'goat_s3_bucket_bytes{store="minio",bucket="audit-integrity"}'
+        values: '100+1x360'
+      - series: 'goat_s3_up{store="minio"}'
+        values: '1x360'
+      - series: 'goat_s3_probe_last_run_timestamp_seconds{store="minio"}'
+        values: '0+600x360'
+      - series: 'goat_s3_bucket_usage_timestamp_seconds{store="minio",bucket="audit-integrity"}'
+        values: '0+600x360'
+      - series: 'up{job="audit-subscriber",instance="a:9303",store="minio"}'
+        values: '1x360'
+    promql_expr_test:
+      - expr: ALERTS
+        eval_time: 50h
+        exp_samples: []
+      - expr: ALERTS
+        eval_time: 59h
+        exp_samples: []

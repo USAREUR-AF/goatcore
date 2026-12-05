@@ -1,0 +1,479 @@
+---
+# Return to MinIO, only with --tags return. It is the way back once the first
+# writer has stopped: after a failed stage 5 handover, after stage 5, and after
+# stage 6 or 7. It moves the audit writer, the portal audit reader and the
+# evictor back to MinIO and leaves the site as it was before stage 2.
+#
+# The rule it keeps. RustFS then holds audit events that MinIO lacks, and a
+# reader on MinIO would not see them. So the return compares the two stores by
+# event first (files/audit_store_diff.py) and REFUSES while RustFS holds an
+# event MinIO lacks. It names the count. It goes on only when the operator
+# accepts that count by naming the site:
+#   -e rustfs_cutover_return_accept_rustfs_only_events=<site id>
+# With the acceptance it first copies every RustFS object that holds such an
+# event to MinIO under the same key, reads each copy back and compares its
+# sha256, and writes the list to return-copied.tsv beside the record. Only then
+# does it move anything.
+#
+# Order, with a writer storing at every moment:
+#   1. gates, the count, and the first copy
+#   2. a writer stores to MinIO again. When the main writer is the one on
+#      RustFS (after stage 6), the second writer is started first and covers
+#      the move
+#   3. the second comparison and copy: the events that reached RustFS while
+#      step 2 ran
+#   4. the readers go back to MinIO and are checked
+#   5. the RustFS writer stops
+#
+# What it never does. It deletes nothing and overwrites nothing on either
+# store: a copy is a new object on MinIO, locked by the bucket's default
+# retention like every audit object. It leaves RustFS running with its data.
+#
+# What it refuses:
+#   - after minio-retire.yml has run, or when MinIO is not running;
+#   - when RustFS cannot be read: the events only it holds can then not be
+#     counted or copied. Recover RustFS first, or take the decision by hand;
+#   - when the copy does not fit under the MinIO audit bucket quota;
+#   - when MinIO holds one of the keys with other bytes.
+#
+# Every step can be run again. A run that was killed continues from the state
+# it finds, with the comparison window it started with.
+
+- name: return | is MinIO retired on this host?
+  ansible.builtin.stat:
+    path: "{{ rustfs_cutover_retire_record_path }}"
+  register: _return_retired
+
+- name: return | MinIO as it is now
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.State.Status}}', "{{ rustfs_cutover_minio_container }}"]
+  register: _return_minio
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: return | MinIO is not retired, and is running
+  ansible.builtin.assert:
+    that:
+      - not _return_retired.stat.exists
+      - _return_minio.rc == 0
+      - _return_minio.stdout | trim == 'running'
+    fail_msg: >-
+      Refused: {{ ('MinIO is retired on this host (' ~ rustfs_cutover_retire_record_path ~ ' exists). No return to MinIO exists after minio-retire.yml.')
+                  if _return_retired.stat.exists else
+                  ('MinIO is ' ~ (_return_minio.stdout | trim | default('absent', true)) ~ ' on this host. The return needs MinIO running, with its data.') }}
+      Nothing was changed.
+    quiet: true
+
+- name: return | the writers as they are now
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.State.Status}} {{.RestartCount}} {{.State.StartedAt}}', "{{ item }}"]
+  loop:
+    - "{{ rustfs_cutover_first_writer_container }}"
+    - "{{ rustfs_cutover_second_writer_container }}"
+  register: _return_writers
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: return | the store the main writer names
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, "{{ rustfs_cutover_env_format | replace('@NAME@', 'AUDIT_SUBSCRIBER_S3_ENDPOINT') }}", "{{ rustfs_cutover_first_writer_container }}"]
+  register: _return_main_env
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: return | where the site is
+  vars:
+    _main: "{{ (_return_writers.results[0].stdout | default('')).split() }}"
+    _second: "{{ (_return_writers.results[1].stdout | default('')).split() }}"
+    _main_endpoint: "{{ _return_main_env.stdout | default('') | trim | regex_replace('/+$', '') }}"
+  ansible.builtin.set_fact:
+    # minio: the main writer runs and stores to MinIO. rustfs: it runs and
+    # stores to RustFS. stopped: it does not run.
+    cutover_return_main: >-
+      {{ 'stopped' if (_main[0] | default('absent')) != 'running'
+         else ('rustfs' if _main_endpoint == (rustfs_s3_endpoint | regex_replace('/+$', '')) else 'minio') }}
+    cutover_return_second_running: "{{ (_second[0] | default('absent')) == 'running' }}"
+    cutover_return_second_present: "{{ (_return_writers.results[1].rc | default(1)) == 0 }}"
+    cutover_return_position: "{{ cutover_record | object_store_cutover_rollback(rustfs_cutover_command, site_id) }}"
+    cutover_return_started_epoch: "{{ '%s' | strftime | int }}"
+    cutover_return_accepted: "{{ rustfs_cutover_return_accept_rustfs_only_events | string == site_id }}"
+
+- name: return | nothing to return
+  ansible.builtin.debug:
+    msg: >-
+      Site {{ site_id }}: the record shows no cutover in progress (position
+      {{ cutover_return_position.position }}), and the main writer stores to MinIO. Nothing to do.
+  when:
+    - cutover_return_position.position == 'not-started'
+    - cutover_return_main == 'minio'
+
+- name: return | go back to MinIO
+  when: not (cutover_return_position.position == 'not-started' and cutover_return_main == 'minio')
+  block:
+    - name: return | the acceptance, when given, names this site
+      ansible.builtin.assert:
+        that:
+          - rustfs_cutover_return_accept_rustfs_only_events | string | length == 0 or cutover_return_accepted | bool
+        fail_msg: >-
+          Refused: -e rustfs_cutover_return_accept_rustfs_only_events must name this
+          site, {{ site_id }} (given: "{{ rustfs_cutover_return_accept_rustfs_only_events }}").
+          Nothing was changed.
+        quiet: true
+
+    # Before the first writer has stopped, MinIO is complete and the plain
+    # rollback applies. It reads no object and copies nothing.
+    - name: return | the first writer has stopped, or its stop began
+      ansible.builtin.assert:
+        that:
+          - cutover_return_position.kind == 'return' or cutover_return_main != 'minio'
+        fail_msg: >-
+          Refused: the record shows no stage 5 and no time at which MinIO had no
+          writer, and the main writer stores to MinIO. MinIO is complete, so use
+          `--tags rollback`. It reads no object and copies nothing. Nothing was changed.
+        quiet: true
+
+    - name: return | from when the stores must be compared
+      ansible.builtin.set_fact:
+        cutover_return_window: "{{ cutover_record | object_store_return_window }}"
+
+    - name: return | the record says when MinIO last had a writer
+      ansible.builtin.assert:
+        that:
+          - cutover_return_window.ok
+        fail_msg: >-
+          Refused: {{ cutover_return_window.problems | join('. ') }}, and the main writer is
+          {{ cutover_return_main }}. The time from which RustFS may hold events that MinIO
+          lacks is unknown, so they cannot be counted. Nothing was changed.
+        quiet: true
+
+    - name: return | is the evictor installed, and is a pass pending?
+      ansible.builtin.stat:
+        path: "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/pending-pass.json"
+      register: _return_pending
+
+    - name: return | no eviction pass is pending
+      ansible.builtin.assert:
+        that:
+          - not _return_pending.stat.exists
+        fail_msg: >-
+          {{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/pending-pass.json exists: an
+          eviction pass has not finished, and moving the evictor now would resume it
+          against the other store. Let the next timer pass finish it, then run the
+          return again. Nothing was changed.
+        quiet: true
+
+    # While a writer stores to MinIO, the newest RustFS objects hold events
+    # whose MinIO copy may not be stored yet. They are left out of the count:
+    # both stores receive those events. With no writer on MinIO every RustFS
+    # object counts.
+    - name: return | which RustFS objects the first comparison covers
+      ansible.builtin.set_fact:
+        cutover_return_first_until: "{{ ((cutover_return_started_epoch | int) - (rustfs_cutover_compare_margin_seconds | int)) if cutover_return_main == 'minio' else '' }}"
+
+    # 1. The count. Reads only.
+    - name: return | count the audit events that only RustFS holds
+      ansible.builtin.include_tasks:
+        file: store-diff.yml
+        apply: {tags: [always]}
+      vars:
+        diff_subject: rustfs
+        diff_since_epoch: "{{ cutover_return_window.since_epoch }}"
+        diff_until_epoch: "{{ cutover_return_first_until }}"
+
+    - name: return | the quota of the MinIO audit bucket and what it holds
+      ansible.builtin.command:
+        argv: "{{ ['docker', 'compose', 'run', '--rm', '-T', '--entrypoint', 'mc', 'mc-init'] + item }}"
+        chdir: "{{ rustfs_cutover_minio_compose_dir }}"
+      loop:
+        - [quota, info, "local/{{ rustfs_cutover_bucket }}"]
+        - [--json, du, --versions, "local/{{ rustfs_cutover_bucket }}"]
+      register: _return_minio_bucket
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: return | judge the count
+      ansible.builtin.set_fact:
+        cutover_return_first_diff: "{{ cutover_store_diff }}"
+        cutover_return_verdict: >-
+          {{ cutover_store_diff | object_store_return_verdict(
+               cutover_return_accepted | bool,
+               (_return_minio_bucket.results[0].stdout | default('') if (_return_minio_bucket.results[0].rc | default(1)) == 0 else '') | object_store_quota_bytes,
+               (_return_minio_bucket.results[1].stdout | default('') if (_return_minio_bucket.results[1].rc | default(1)) == 0 else '') | object_store_du_bytes) }}
+
+    - name: return | RustFS holds no event that MinIO lacks, or the operator accepted the count
+      ansible.builtin.assert:
+        that:
+          - cutover_return_verdict.ok
+        fail_msg: >-
+          Refused: {{ cutover_return_verdict.problems | join('. ') }}. Compared from
+          {{ cutover_return_window.since }} ({{ cutover_return_window.reason }}). A reader on MinIO
+          would not see those events. To go on, accept the count by naming the site:
+          -e rustfs_cutover_return_accept_rustfs_only_events={{ site_id }}. The play then
+          copies their objects to MinIO, reads each copy back, and only then moves the
+          writer and the readers. It deletes nothing. If RustFS cannot be read, this
+          play cannot count or copy: recover RustFS first. Nothing was changed.
+        quiet: true
+
+    # From here the return changes the host. The record says so first: the
+    # rollback of stages 2 to 4 and minio-retire.yml refuse while it does, and
+    # a run that is killed keeps this comparison window.
+    - name: return | record that the return begins
+      ansible.builtin.include_tasks:
+        file: record-patch.yml
+        apply: {tags: [always]}
+      vars:
+        cutover_patch:
+          return_in_progress:
+            started_at: "{{ (cutover_record.return_in_progress | default({})).started_at | default(now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ')) }}"
+            started_epoch: "{{ (cutover_record.return_in_progress | default({})).started_epoch | default(cutover_return_started_epoch) | int }}"
+            since: "{{ cutover_return_window.since }}"
+            reason: "{{ cutover_return_window.reason }}"
+            from_main_writer: "{{ (cutover_record.return_in_progress | default({})).from_main_writer | default(cutover_return_main) }}"
+            rustfs_only_events_at_start: "{{ (cutover_record.return_in_progress | default({})).rustfs_only_events_at_start | default(cutover_return_verdict.only_events) }}"
+            accepted_for_site: "{{ rustfs_cutover_return_accept_rustfs_only_events }}"
+
+    - name: return | copy the objects that hold those events to MinIO, and read each copy back
+      ansible.builtin.include_tasks:
+        file: store-diff.yml
+        apply: {tags: [always]}
+      vars:
+        diff_subject: rustfs
+        diff_since_epoch: "{{ cutover_return_window.since_epoch }}"
+        diff_until_epoch: "{{ cutover_return_first_until }}"
+        diff_copy: true
+      when: cutover_return_verdict.needs_copy | bool
+
+    - name: return | every copy was read back and equals its source
+      ansible.builtin.assert:
+        that:
+          - cutover_store_diff.ok | default(false)
+          - cutover_store_diff.copied.verified_objects | int == cutover_store_diff.only_objects | int
+        fail_msg: >-
+          The copy to MinIO did not finish or did not verify:
+          {{ cutover_store_diff.problems | default([]) | join('. ') }} ({{ cutover_store_diff.copied | default({}) | to_json }}).
+          No writer and no reader was moved. Nothing was deleted. Run the return again:
+          an object that was already copied is not copied twice.
+        quiet: true
+      when: cutover_return_verdict.needs_copy | bool
+
+    - name: return | keep the result of the first copy
+      ansible.builtin.set_fact:
+        cutover_return_first_copy: "{{ cutover_store_diff.copied if cutover_return_verdict.needs_copy | bool else {} }}"
+
+    # 2. A writer stores to MinIO again. After stage 6 the main writer is the
+    # one on RustFS: the second writer starts first and stores to RustFS while
+    # the main writer moves, so no event is without a writer.
+    - name: return | start the second writer, to cover the main writer's move
+      ansible.builtin.include_tasks:
+        file: second-writer-up.yml
+        apply: {tags: [always]}
+      when: cutover_return_main == 'rustfs'
+
+    - name: return | the main writer stores to MinIO again
+      ansible.builtin.include_role:
+        name: audit-subscriber
+        apply: {tags: [always]}
+      vars:
+        audit_subscriber_object_store: minio
+        object_store_guard_moving: true
+        audit_subscriber_s3_endpoint: "{{ rustfs_cutover_minio_writer_endpoint }}"
+        audit_subscriber_s3_access_key_envvar: "{{ rustfs_cutover_minio_writer_access_key_envvar }}"
+        audit_subscriber_s3_secret_key_envvar: "{{ rustfs_cutover_minio_writer_secret_key_envvar }}"
+        audit_subscriber_apply_lifecycle: false
+      when: cutover_return_main != 'minio'
+
+    - name: return | when the main writer was started on MinIO
+      ansible.builtin.set_fact:
+        cutover_return_writer_epoch: "{{ '%s' | strftime | int }}"
+      when: cutover_return_main != 'minio'
+
+    - name: return | wait for the main writer's first stored batch
+      ansible.builtin.uri:
+        url: "{{ rustfs_cutover_first_writer_metrics_url }}"
+        return_content: true
+        timeout: 10
+      register: _return_upload
+      until: >-
+        _return_upload.status | default(0) == 200
+        and ((_return_upload.content | audit_writer_counters).uploaded | default(0, true) | int) > 0
+      retries: "{{ ((rustfs_cutover_fresh_object_seconds | int) // 10) + 1 }}"
+      delay: 10
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      when: cutover_return_main != 'minio'
+
+    - name: return | the store the main writer names now
+      ansible.builtin.command:
+        argv: [docker, inspect, --format, "{{ rustfs_cutover_env_format | replace('@NAME@', 'AUDIT_SUBSCRIBER_S3_ENDPOINT') }}", "{{ rustfs_cutover_first_writer_container }}"]
+      register: _return_main_env_after
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: return | probe the main writer against MinIO
+      ansible.builtin.include_tasks:
+        file: writer-probe.yml
+        apply: {tags: [always]}
+      vars:
+        probe_metrics_url: "{{ rustfs_cutover_first_writer_metrics_url }}"
+        probe_container: "{{ rustfs_cutover_first_writer_container }}"
+        probe_compose_dir: "{{ rustfs_cutover_minio_compose_dir }}"
+
+    # No reader moves before this passes. A writer this run started must be
+    # clean. One that ran before (after a failed handover) must be storing.
+    - name: return | the main writer stores to MinIO
+      ansible.builtin.assert:
+        that:
+          - (_return_main_env_after.stdout | default('') | trim | regex_replace('/+$', '')) != (rustfs_s3_endpoint | regex_replace('/+$', ''))
+          - (_return_main_env_after.stdout | default('') | trim | length) > 0
+          - cutover_probe.status == 'running'
+          - cutover_probe.counters.uploaded is not none and cutover_probe.counters.uploaded | int > 0
+          - cutover_probe.fresh | bool
+          - cutover_return_main == 'minio' or cutover_probe.counters.write_errors | default(0, true) | int == 0
+          - cutover_return_main == 'minio' or cutover_probe.counters.drops | default(0, true) | int == 0
+        fail_msg: >-
+          The main writer does not store to MinIO: it names
+          "{{ _return_main_env_after.stdout | default('') | trim }}" and is {{ cutover_probe | to_json }}
+          (the newest object is MinIO's). No reader was moved, and the writer on
+          RustFS was not stopped. Read `docker logs --tail 40 {{ rustfs_cutover_first_writer_container }}`,
+          then run the return again.
+        quiet: true
+
+    - name: return | keep the main writer's probe
+      ansible.builtin.set_fact:
+        cutover_return_main_probe: "{{ cutover_probe }}"
+
+    # 3. An event received before the MinIO writer started is in a RustFS
+    # object at most one batch interval later. Wait that long, then compare and
+    # copy again, up to that moment. Later RustFS objects hold only events that
+    # the MinIO writer received too.
+    - name: return | wait until RustFS holds every event from before the MinIO writer started
+      ansible.builtin.wait_for:
+        timeout: "{{ [0, (cutover_return_writer_epoch | int) + (rustfs_cutover_return_settle_seconds | int) - ('%s' | strftime | int)] | max }}"
+      check_mode: false
+      when: cutover_return_main != 'minio'
+
+    - name: return | compare again, and copy what reached RustFS during the move
+      ansible.builtin.include_tasks:
+        file: store-diff.yml
+        apply: {tags: [always]}
+      vars:
+        diff_subject: rustfs
+        diff_since_epoch: "{{ cutover_return_window.since_epoch }}"
+        diff_until_epoch: "{{ ((cutover_return_writer_epoch | int) + (rustfs_cutover_return_settle_seconds | int)) if cutover_return_main != 'minio' else cutover_return_first_until }}"
+        diff_copy: "{{ cutover_return_accepted | bool }}"
+
+    - name: return | after the copy, RustFS holds no event that MinIO lacks
+      ansible.builtin.assert:
+        that:
+          - cutover_store_diff.ok | default(false)
+          - (cutover_return_accepted | bool and cutover_store_diff.copied.verified_objects | int == cutover_store_diff.only_objects | int)
+            or (not (cutover_return_accepted | bool) and cutover_store_diff.only_events | int == 0)
+        fail_msg: >-
+          RustFS still holds {{ cutover_store_diff.only_events | default('an unknown number of') }} audit event(s)
+          that MinIO lacks ({{ cutover_store_diff.problems | default([]) | join('. ') | default('they arrived while the writer moved', true) }}).
+          A writer stores to MinIO again, and the writer on RustFS still runs, so no
+          event is lost. No reader was moved. Run the return again with
+          -e rustfs_cutover_return_accept_rustfs_only_events={{ site_id }} to copy them.
+        quiet: true
+
+    - name: return | keep the result of the second comparison
+      ansible.builtin.set_fact:
+        cutover_return_second_diff: "{{ cutover_store_diff }}"
+
+    # 4. The readers.
+    - name: return | return the readers to MinIO
+      ansible.builtin.include_tasks:
+        file: readers-back.yml
+        apply: {tags: [always]}
+
+    # 5. The writer on RustFS stops last. It stores its last batch on RustFS;
+    # the main writer stores the same events on MinIO.
+    - name: return | is the second writer there?
+      ansible.builtin.command:
+        argv: [docker, inspect, --format, !unsafe '{{.State.Status}}', "{{ rustfs_cutover_second_writer_container }}"]
+      register: _return_second
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: return | stop the second writer
+      ansible.builtin.include_tasks:
+        file: stop-writer.yml
+        apply: {tags: [always]}
+      vars:
+        stop_container: "{{ rustfs_cutover_second_writer_container }}"
+      when:
+        - _return_second.rc == 0
+        - _return_second.stdout | trim == 'running'
+
+    - name: return | remove the second writer's container
+      ansible.builtin.command:
+        argv: [docker, compose, down]
+        chdir: "{{ rustfs_cutover_second_writer_compose_dir }}"
+      changed_when: true
+      when: _return_second.rc == 0
+
+    # The stages are cleared, as after a rollback: a later cutover starts again
+    # from stage 2 with a new baseline and a new overlap. What was returned from
+    # is kept under `returns`.
+    - name: return | record the return
+      ansible.builtin.include_tasks:
+        file: record-patch.yml
+        apply: {tags: [always]}
+      vars:
+        _begun: "{{ cutover_record.return_in_progress | default({}) }}"
+        _ended_epoch: "{{ '%s' | strftime | int }}"
+        cutover_replace: true
+        cutover_patch:
+          schema: goat-object-store-cutover/v1
+          site_id: "{{ site_id }}"
+          procedure: "{{ rustfs_cutover_procedure }}"
+          consumers: {audit_subscriber: minio, portal_audit: minio, audit_fifo_evict: minio}
+          stages: {}
+          rollbacks: "{{ cutover_record.rollbacks | default([]) }}"
+          returns: >-
+            {{ (cutover_record.returns | default([]))
+               + [{'at': now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                   'started_at': _begun.started_at | default(''),
+                   'seconds': (_ended_epoch | int) - (_begun.started_epoch | default(cutover_return_started_epoch) | int),
+                   'main_writer_was': _begun.from_main_writer | default(cutover_return_main),
+                   'compared_since': cutover_return_window.since,
+                   'compared_since_reason': cutover_return_window.reason,
+                   'rustfs_only_events': _begun.rustfs_only_events_at_start | default(cutover_return_verdict.only_events),
+                   'accepted_for_site': rustfs_cutover_return_accept_rustfs_only_events,
+                   'recoverable_copy': {'where': 'MinIO bucket ' ~ rustfs_cutover_bucket ~ ', the same keys under ' ~ rustfs_cutover_writer_prefix ~ '/',
+                                        'list': rustfs_cutover_return_copy_list,
+                                        'first_copy': cutover_return_first_copy,
+                                        'second_copy': cutover_return_second_diff.copied | default({}),
+                                        'still_on_rustfs': true},
+                   'first_comparison': cutover_return_first_diff,
+                   'second_comparison': cutover_return_second_diff,
+                   'main_writer': cutover_return_main_probe,
+                   'second_writer_stop': (cutover_stop | default({})),
+                   'stages_undone': cutover_stages,
+                   'failed_handovers': cutover_record.failed_handovers | default([]),
+                   'minio_gaps': cutover_record.minio_gaps | default([])}] }}
+
+    - name: return | note it for the journal
+      ansible.builtin.set_fact:
+        cutover_notes: >-
+          {{ cutover_notes | default({}) | combine({'return':
+               (cutover_record.returns | last).seconds ~ ' s; ' ~ (cutover_record.returns | last).rustfs_only_events
+               ~ ' event(s) only on RustFS at the start; copied '
+               ~ ((cutover_return_first_copy.copied_objects | default(0) | int) + (cutover_return_second_diff.copied.copied_objects | default(0) | int))
+               ~ ' object(s) to MinIO, list ' ~ rustfs_cutover_return_copy_list}) }}
+
+    - name: return | done
+      ansible.builtin.debug:
+        msg:
+          - "Site {{ site_id }}: the writer, the readers and the evictor use MinIO. MinIO is the store of record, as before stage 2. The return took {{ (cutover_record.returns | last).seconds }} s."
+          - "At the start RustFS held {{ (cutover_record.returns | last).rustfs_only_events }} audit event(s) that MinIO lacked. {{ ((cutover_return_first_copy.copied_objects | default(0) | int) + (cutover_return_second_diff.copied.copied_objects | default(0) | int)) }} object(s) were copied to MinIO under the same keys and read back. The list is {{ rustfs_cutover_return_copy_list }}."
+          - "Nothing was deleted. RustFS is still running with every object it stored. Leave it, or stop its compose project; nothing depends on it."
+          - "In this site's group_vars, remove every *_object_store: rustfs line, set the four secret names back to the MinIO names, and remove audit_subscriber_apply_lifecycle: false. Until then a routine deploy of a consumer refuses."
+          - "A new cutover starts again at `--tags second-writer`, with a new overlap."

@@ -105,3 +105,49 @@ run_deploy() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"lowest rung"* ]]
 }
+
+# The object store component (ADR 1222) is held by the same gate with no special
+# case. These two tests use the real pins row for rustfs: opt-in, deployed by
+# rustfs-bootstrap.yml, ledger component rustfs.
+rustfs_fixture() {
+  python3 - "$REPO_ROOT/ops/pins/fleet-pins.yaml" "$FIXTURE/ops/pins/fleet-pins.yaml" <<'PY'
+import sys, yaml
+row = yaml.safe_load(open(sys.argv[1]))["components"]["rustfs"]
+yaml.safe_dump({"goatnets": {"zagros_dev": {"members": ["zagros_dev_hosts"], "opt_in": ["rustfs"]},
+                             "zagros": {"members": ["zagros_hosts"], "opt_in": ["rustfs"]},
+                             "zagros_prod": {"members": ["zagros_prod_hosts"]}},
+                "components": {"rustfs": row}}, open(sys.argv[2], "w"))
+PY
+  R_OLD="rustfs/rustfs:1.0.6@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  R_NEW="rustfs/rustfs:1.0.7@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  printf 'rustfs_image: "%s"\n' "$R_OLD" > "$FIXTURE/ops/ansible/group_vars/zagros_dev_hosts/pins.yml"
+  printf 'rustfs_image: "%s"\n' "$R_NEW" > "$FIXTURE/ops/ansible/group_vars/zagros_hosts/pins.yml"
+  printf '%s\n' 'hosts: "{{ target | mandatory }}"' > "$FIXTURE/ops/ansible/rustfs-bootstrap.yml"
+}
+
+@test "rustfs on a rung above the lowest is refused until the rung below pins the same digest" {
+  rustfs_fixture
+  run_deploy rustfs --goatnet zagros --dry-run
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"GB-373"* ]]
+  [[ "$output" == *"rung dev (goatnet zagros_dev)"* ]]
+  [[ "$output" == *"deploy-component.sh rustfs --goatnet zagros_dev"* ]]
+  [[ "$output" == *"playbook rustfs-bootstrap.yml -e target=<group>; ledger component rustfs"* ]]
+
+  printf 'rustfs_image: "%s"\n' "$R_NEW" > "$FIXTURE/ops/ansible/group_vars/zagros_dev_hosts/pins.yml"
+  run_deploy rustfs --goatnet zagros --dry-run
+  [[ "$output" != *"GB-373"* ]]
+  [[ "$output" == *"DRY: would confirm rustfs converged on zagros_dev (deploy-component.sh rustfs --goatnet zagros_dev --verify-only)"* ]]
+
+  run_deploy rustfs --goatnet zagros_dev --dry-run
+  [[ "$output" == *"zagros_dev is the lowest rung (dev); nothing below it"* ]]
+}
+
+@test "rustfs is not deployed on a goatnet that has not opted in" {
+  rustfs_fixture
+  rm -f "$CALLS"
+  run_deploy rustfs --goatnet zagros_prod
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"does not run component 'rustfs': it is opt-in"* ]]
+  [ ! -s "$CALLS" ]
+}

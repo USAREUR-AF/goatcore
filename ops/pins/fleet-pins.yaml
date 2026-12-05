@@ -479,6 +479,26 @@ components:
     ledger_component: minio
     deploy_playbook: minio-console-deploy.yml
     fleet: cgr.dev/chainguard/minio:latest-dev@sha256:604ce09e2099ab20704a4c3bf25863bbb9bdaa643e7f522dc652098a6284bd6a
+  # RustFS, the S3 object store a goatnet moves to from MinIO (ADR 1222), deployed
+  # beside MinIO by rustfs-bootstrap.yml. The role writes the `rustfs` ledger row.
+  # Opt-in: a goatnet lists it under `opt_in:` and its site sets rustfs_enabled:
+  # true; a host without that flag is left as it is. The digest is the multi-arch
+  # index of upstream 1.0.7. The lab compatibility and rehearsal runs used 1.0.6,
+  # and the role fixture, the deploy play and the three migration plays were run
+  # again on 1.0.7 in the lab on 2026-12-05. RustFS holds data, so an image re-pin does not restore objects, and no
+  # run has shown that an older release reads data a newer release wrote: a
+  # downgrade is not a rollback.
+  rustfs:
+    owns_state: true
+    rollback: restore-required
+    restore_from:
+      pointer: the site's RustFS buckets; a site holds one copy of its audit data and no backup. Until minio-retire.yml has run, MinIO holds what was written before the first audit writer stopped
+    opt_in: true
+    var: rustfs_image
+    image_workflow: null
+    ledger_component: rustfs
+    deploy_playbook: rustfs-bootstrap.yml
+    fleet: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
   # The map surface (gate row J25). Its play and roles are goatstuff's
   # (ops/ansible/goat-map-deploy.yml), deployed in a tree that layers goatstuff,
   # as microscope and netvis are. The image is the multi-arch index goatstuff's

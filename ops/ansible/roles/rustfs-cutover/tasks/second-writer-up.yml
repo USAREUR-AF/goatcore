@@ -1,0 +1,74 @@
+---
+# Deploy the second audit writer and prove that it stores to RustFS. Stage 2
+# uses it, and the return uses it to cover the main writer's move back to
+# MinIO. The writer has its own container, compose project, state directory
+# (seeded only when it holds no watermark), metrics port and local tail.
+# Sets cutover_second_probe.
+- name: second writer up | deploy the second writer (own state directory, seeded; own port; own tail)
+  ansible.builtin.include_role:
+    name: audit-subscriber
+    apply: {tags: [always]}
+  vars:
+    audit_subscriber_object_store: rustfs
+    audit_subscriber_container_name: "{{ rustfs_cutover_second_writer_container }}"
+    audit_subscriber_compose_dir: "{{ rustfs_cutover_second_writer_compose_dir }}"
+    audit_subscriber_state_dir: "{{ rustfs_cutover_second_writer_state_dir }}"
+    audit_subscriber_metrics_port: "{{ rustfs_cutover_second_writer_metrics_port }}"
+    audit_subscriber_local_ndjson_dir: "{{ rustfs_cutover_second_writer_tail_dir }}"
+    audit_subscriber_seed_state_after: 0
+    audit_subscriber_s3_endpoint: "{{ rustfs_s3_endpoint }}"
+    audit_subscriber_s3_access_key_envvar: "{{ rustfs_cutover_secret_prefix }}_AUDIT_SUBSCRIBER_S3_ACCESS_KEY"
+    audit_subscriber_s3_secret_key_envvar: "{{ rustfs_cutover_secret_prefix }}_AUDIT_SUBSCRIBER_S3_SECRET_KEY"
+    audit_subscriber_apply_lifecycle: false
+    audit_subscriber_s3_bucket: "{{ rustfs_cutover_bucket }}"
+
+# The role's own check reads the container it deployed. This one is strict
+# where the role is lenient: a metrics port that does not answer is a
+# failure, and so is a writer that has stored nothing.
+- name: second writer up | wait for the second writer's first stored batch
+  ansible.builtin.uri:
+    url: "{{ rustfs_cutover_second_writer_metrics_url }}"
+    return_content: true
+    timeout: 10
+  register: _second_first_upload
+  until: >-
+    _second_first_upload.status | default(0) == 200
+    and ((_second_first_upload.content | audit_writer_counters).uploaded | default(0, true) | int) > 0
+  retries: "{{ ((rustfs_cutover_fresh_object_seconds | int) // 10) + 1 }}"
+  delay: 10
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: second writer up | probe the second writer
+  ansible.builtin.include_tasks:
+    file: writer-probe.yml
+    apply: {tags: [always]}
+  vars:
+    probe_metrics_url: "{{ rustfs_cutover_second_writer_metrics_url }}"
+    probe_container: "{{ rustfs_cutover_second_writer_container }}"
+
+- name: second writer up | the second writer stores to RustFS with no error and no drop
+  ansible.builtin.assert:
+    that:
+      - cutover_probe.status == 'running'
+      - cutover_probe.counters.uploaded is not none
+      - cutover_probe.counters.uploaded | int > 0
+      - cutover_probe.counters.write_errors | default(0, true) | int == 0
+      - cutover_probe.counters.drops | default(0, true) | int == 0
+      - cutover_probe.fresh | bool
+    fail_msg: >-
+      The second writer ({{ rustfs_cutover_second_writer_container }}) is
+      {{ cutover_probe.status }} with counters {{ cutover_probe.counters | to_json }} from
+      {{ rustfs_cutover_second_writer_metrics_url }}; the newest RustFS object under
+      {{ rustfs_cutover_writer_prefix }}/ is {{ cutover_probe.newest | to_json }}. It must be
+      running, have stored at least one batch with 0 write errors and 0 drops,
+      and have an object newer than {{ rustfs_cutover_fresh_object_seconds }} s.
+      Read `docker logs --tail 40 {{ rustfs_cutover_second_writer_container }}`. A
+      refused session is a router access list matter. MinIO and the first writer
+      are not affected; `--tags rollback` stops this writer.
+    quiet: true
+
+- name: second writer up | keep the second writer's probe
+  ansible.builtin.set_fact:
+    cutover_second_probe: "{{ cutover_probe }}"

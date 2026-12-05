@@ -18,10 +18,18 @@
 #   - a COMPLIANCE-locked version is refused even with bypass;
 #   - both audit lifecycle rules are present.
 #
-# Needs docker and ansible. Uses generated credentials, a private docker
-# network and a temporary directory; all are removed on exit.
+# With FIXTURE_TLS=1 the same checks run against the role's native TLS
+# rendering: a throwaway CA and leaf are generated, staged under the file names
+# RustFS reads (rustfs_cert.pem, rustfs_key.pem), and every client call uses
+# https with that CA. Two more checks run then: the container healthcheck (https
+# on 127.0.0.1, verified for the service name) reports healthy, and a plain
+# http request to the port is not answered with a 200.
+#
+# Needs docker, ansible and openssl. Uses generated credentials, a private
+# docker network and a temporary directory; all are removed on exit.
 #
 # Run:  ops/ansible/roles/rustfs/tests/test-fixture.sh
+#       FIXTURE_TLS=1 ops/ansible/roles/rustfs/tests/test-fixture.sh
 
 set -euo pipefail
 
@@ -47,6 +55,9 @@ FIXTURE_READER_SECRET="$(openssl rand -hex 24)"
 FIXTURE_EVICTOR_SECRET="$(openssl rand -hex 24)"
 export RUSTFS_ROOT_USER RUSTFS_ROOT_PASSWORD FIXTURE_WRITER_SECRET FIXTURE_READER_SECRET FIXTURE_EVICTOR_SECRET
 PORT=19010
+TLS="${FIXTURE_TLS:-0}"
+STORE_HOST="rustfs.fixture.test"
+if [ "$TLS" = 1 ]; then SCHEME=https; MC_STORE="$STORE_HOST"; else SCHEME=http; MC_STORE=rustfs; fi
 
 mkdir -p "$WORK/compose/policies" "$WORK/data" "$WORK/src"
 chmod 0777 "$WORK/data"   # the container UID differs from the developer's
@@ -75,6 +86,29 @@ rustfs_extra_users:
   - {name: fixture-reader, policy_name: audit-read, policy_src: "$WORK/src/audit-read.json", secret_envvar: FIXTURE_READER_SECRET}
   - {name: fixture-evictor, policy_name: audit-evict, policy_src: "$REPO_ROOT/ops/minio/policies/audit-evict.json", secret_envvar: FIXTURE_EVICTOR_SECRET}
 EOF2
+if [ "$TLS" = 1 ]; then
+  # A throwaway CA and one leaf for the service name, staged as tasks/tls.yml
+  # stages them. The role's own verification command is run on the pair.
+  mkdir -p "$WORK/tls/certs"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=fixture storage CA" \
+    -keyout "$WORK/tls/ca.key" -out "$WORK/tls/ca.crt" >/dev/null 2>&1
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=$STORE_HOST" \
+    -keyout "$WORK/tls/certs/rustfs_key.pem" -out "$WORK/tls/leaf.csr" >/dev/null 2>&1
+  printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' "$STORE_HOST" > "$WORK/tls/ext.cnf"
+  openssl x509 -req -in "$WORK/tls/leaf.csr" -CA "$WORK/tls/ca.crt" -CAkey "$WORK/tls/ca.key" -CAcreateserial \
+    -days 2 -extfile "$WORK/tls/ext.cnf" -out "$WORK/tls/certs/rustfs_cert.pem" >/dev/null 2>&1
+  cp "$WORK/tls/ca.crt" "$WORK/tls/certs/ca.crt"
+  openssl verify -purpose sslserver -CAfile "$WORK/tls/ca.crt" -verify_hostname "$STORE_HOST" "$WORK/tls/certs/rustfs_cert.pem" >/dev/null \
+    || fail "the fixture leaf does not verify for $STORE_HOST"
+  chmod 0755 "$WORK/tls" "$WORK/tls/certs"
+  chmod 0644 "$WORK/tls/ca.crt" "$WORK/tls/certs/"*   # the container UID differs from the developer's
+  cat >> "$WORK/overrides.yml" <<EOF2
+rustfs_tls_enabled: true
+rustfs_service_host: "$STORE_HOST"
+rustfs_tls_dir: "$WORK/tls/certs"
+rustfs_client_ca_path: "$WORK/tls/ca.crt"
+EOF2
+fi
 cat > "$WORK/render.yml" <<EOF2
 - hosts: localhost
   connection: local
@@ -103,14 +137,34 @@ dc() { docker compose -f "$WORK/compose/docker-compose.yml" -p "$PROJECT" "$@"; 
 # mc as a named identity, from the role's own client image, on the fixture network.
 mc_as() {
   local user="$1" secret="$2"; shift 2
-  dc run --rm -T -e "MC_HOST_t=http://$user:$secret@rustfs:$PORT" --entrypoint mc mc-init "$@"
+  dc run --rm -T -e "MC_HOST_t=$SCHEME://$user:$secret@$MC_STORE:$PORT" --entrypoint mc mc-init "$@"
 }
 root() { mc_as "$RUSTFS_ROOT_USER" "$RUSTFS_ROOT_PASSWORD" "$@"; }
+# put_as <user> <secret> <text> <target>: store one small object as that user.
+# It writes the text to a file in the client container and copies the file.
+# `mc pipe` is not used: for a stream of unknown length the client reserves one
+# part buffer sized for the largest object S3 allows (about 512 MiB), and the
+# kernel then kills it inside the 512M limit of the mc-init service in some
+# runs (lab run, 2026-12-05: 6 of 19 fixture runs). A file has a known size and
+# is sent in one request.
+put_as() {
+  local user="$1" secret="$2" text="$3" target="$4"
+  dc run --rm -T -e "MC_HOST_t=$SCHEME://$user:$secret@$MC_STORE:$PORT" -e "FIXTURE_TEXT=$text" --entrypoint sh mc-init \
+    -c 'f="$(mktemp)" && printf "%s\n" "$FIXTURE_TEXT" > "$f" && mc cp "$f" "$1"' put "$target"
+}
 
 dc up -d rustfs >"$WORK/up.log" 2>&1 || { cat "$WORK/up.log"; fail "the server did not start"; }
 dc run --rm -T mc-init >"$WORK/init1.log" 2>&1 || { cat "$WORK/init1.log"; dc logs rustfs | tail -30; fail "first mc-init failed"; }
 grep -q "^created: bucket audit-integrity with Object Lock" "$WORK/init1.log" || fail "first run did not create the audit bucket"
 pass "server healthy; first mc-init created the buckets"
+
+if [ "$TLS" = 1 ]; then
+  grep -q 'RUSTFS_TLS_PATH: "/certs"' "$WORK/compose/docker-compose.yml" || fail "TLS on, and the compose file does not set RUSTFS_TLS_PATH"
+  [ "$(docker inspect -f '{{.State.Health.Status}}' "$PROJECT")" = healthy ] || fail "TLS on, and the https healthcheck on 127.0.0.1 does not report healthy"
+  plain="$(docker exec "$PROJECT" curl -s -o /dev/null -m 5 -w '%{http_code}' "http://127.0.0.1:$PORT/health" || true)"
+  [ "$plain" != 200 ] || fail "TLS on, and the port still answers plain http with 200"
+  pass "TLS: healthcheck healthy over https on 127.0.0.1; plain http is not served (status ${plain:-none})"
+fi
 
 dc run --rm -T mc-init >"$WORK/init2.log" 2>&1 || { cat "$WORK/init2.log"; fail "second mc-init failed"; }
 if grep -q "^created:" "$WORK/init2.log"; then fail "second mc-init created something: not idempotent"; fi
@@ -130,7 +184,7 @@ root quota info t/audit-integrity | grep -q "1.0 GiB" || fail "audit bucket quot
 pass "audit bucket quota set"
 
 KEY="fixture-A/2026/01/01/00/1-1.ndjson"
-echo '{"fixture":true}' | mc_as fixture-writer "$FIXTURE_WRITER_SECRET" pipe "t/audit-integrity/$KEY" >/dev/null || fail "writer could not write"
+put_as fixture-writer "$FIXTURE_WRITER_SECRET" '{"fixture":true}' "t/audit-integrity/$KEY" >/dev/null || fail "writer could not write"
 root retention info "t/audit-integrity/$KEY" | grep -q GOVERNANCE || fail "object written without retention headers is not locked"
 pass "write-only user writes; the object is locked by the bucket default"
 
@@ -140,10 +194,16 @@ pass "write-only user writes; the object is locked by the bucket default"
 # refused under a GetObject-only policy although a plain signed GET succeeds.
 signed() {  # signed <user> <secret> <curl args...>   prints the HTTP status
   local user="$1" secret="$2"; shift 2
-  docker exec "$PROJECT" curl -s -o /dev/null -w '%{http_code}' \
+  docker exec "$PROJECT" curl -s -o /dev/null -w '%{http_code}' ${CURL_TLS[@]+"${CURL_TLS[@]}"} \
     --aws-sigv4 "aws:amz:us-east-1:s3" --user "$user:$secret" "$@"
 }
-BASE="http://127.0.0.1:$PORT/audit-integrity"
+if [ "$TLS" = 1 ]; then
+  CURL_TLS=(--cacert /certs/ca.crt --resolve "$STORE_HOST:$PORT:127.0.0.1")
+  BASE="https://$STORE_HOST:$PORT/audit-integrity"
+else
+  CURL_TLS=()
+  BASE="http://127.0.0.1:$PORT/audit-integrity"
+fi
 [ "$(signed fixture-reader "$FIXTURE_READER_SECRET" "$BASE/$KEY")" = 200 ] || fail "read-only user cannot GET an object"
 [ "$(signed fixture-reader "$FIXTURE_READER_SECRET" -I "$BASE/$KEY")" = 200 ] || fail "read-only user cannot HEAD an object"
 [ "$(signed fixture-reader "$FIXTURE_READER_SECRET" "$BASE?list-type=2&prefix=fixture-A/")" = 200 ] || fail "read-only user cannot list"
@@ -176,16 +236,16 @@ for row in rows:
     assert row.get("status") == "success" and isinstance(row.get("key"), str), row
     assert type(row.get("size")) is int and isinstance(row.get("versionId"), str) and row["versionId"], row
 ' || fail "evictor: ls --versions --json is not the shape evict.py reads"
-echo '{"trail":true}' | ev pipe t/audit-integrity/ops/eviction/2026/01/01/fixture.json >/dev/null || fail "evictor cannot write its trail"
+put_as fixture-evictor "$FIXTURE_EVICTOR_SECRET" '{"trail":true}' t/audit-integrity/ops/eviction/2026/01/01/fixture.json >/dev/null || fail "evictor cannot write its trail"
 if ev rm t/audit-integrity/ops/eviction/2026/01/01/fixture.json >/dev/null 2>&1; then fail "evictor deleted its own trail"; fi
-if echo x | ev pipe t/audit-integrity/fixture-A/evictor-wrote >/dev/null 2>&1; then fail "evictor wrote outside its trail prefix"; fi
+if put_as fixture-evictor "$FIXTURE_EVICTOR_SECRET" x t/audit-integrity/fixture-A/evictor-wrote >/dev/null 2>&1; then fail "evictor wrote outside its trail prefix"; fi
 pass "evictor identity: listing shapes parse, trail is write-only, no writes elsewhere"
 
 mc_as fixture-evictor "$FIXTURE_EVICTOR_SECRET" rm --bypass --version-id "$VID" "t/audit-integrity/$KEY" >/dev/null || fail "evictor could not remove with governance bypass"
 if root cat --version-id "$VID" "t/audit-integrity/$KEY" >/dev/null 2>&1; then fail "version still present after evictor bypass delete"; fi
 pass "evictor identity removes a version with governance bypass"
 
-echo evidence | root pipe t/runtime-detection-archive/evidence >/dev/null
+put_as "$RUSTFS_ROOT_USER" "$RUSTFS_ROOT_PASSWORD" evidence t/runtime-detection-archive/evidence >/dev/null || fail "root could not write the COMPLIANCE object"
 CVID="$(root ls --versions --json t/runtime-detection-archive/evidence | python3 -c 'import json,sys; print(json.loads(sys.stdin.readline())["versionId"])')"
 if root rm --bypass --version-id "$CVID" t/runtime-detection-archive/evidence >/dev/null 2>&1; then fail "COMPLIANCE-locked version deleted"; fi
 root cat --version-id "$CVID" t/runtime-detection-archive/evidence | grep -q evidence || fail "COMPLIANCE-locked version is gone"

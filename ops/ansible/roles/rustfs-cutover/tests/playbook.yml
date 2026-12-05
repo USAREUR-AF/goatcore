@@ -1,0 +1,9 @@
+---
+# Parse-only fixture for the rustfs-cutover role.
+- name: rustfs-cutover | parse-only fixture
+  hosts: localhost
+  gather_facts: false
+  vars:
+    site_id: fixture-site
+  roles:
+    - role: ../..

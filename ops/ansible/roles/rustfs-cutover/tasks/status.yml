@@ -1,0 +1,98 @@
+---
+# `--tags status`. Prints the journal and the state of the cutover on this
+# host. It reads only: it writes no journal line, no record and no ledger row.
+- name: status | read the journal
+  ansible.builtin.slurp:
+    src: "{{ rustfs_cutover_journal_path }}"
+  register: _status_journal
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: status | is MinIO retired on this host?
+  ansible.builtin.stat:
+    path: "{{ rustfs_cutover_retire_record_path }}"
+  register: _status_retired
+  failed_when: false
+
+- name: status | the stores, the writers and the portal as they are now
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.State.Status}} {{.RestartCount}} {{.State.StartedAt}}', "{{ item }}"]
+  loop:
+    - "{{ rustfs_cutover_minio_container }}"
+    - "{{ rustfs_cutover_rustfs_container }}"
+    - "{{ rustfs_cutover_first_writer_container }}"
+    - "{{ rustfs_cutover_second_writer_container }}"
+    - "{{ rustfs_cutover_portal_container }}"
+  register: _status_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# One named variable of each consumer, and only for a running container.
+- name: status | the store each running consumer names
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, "{{ rustfs_cutover_env_format | replace('@NAME@', item.env) }}", "{{ item.container }}"]
+  loop:
+    - {container: "{{ rustfs_cutover_first_writer_container }}", env: AUDIT_SUBSCRIBER_S3_ENDPOINT}
+    - {container: "{{ rustfs_cutover_second_writer_container }}", env: AUDIT_SUBSCRIBER_S3_ENDPOINT}
+    - {container: "{{ rustfs_cutover_portal_container }}", env: PORTAL_AUDIT_S3_ENDPOINT}
+  loop_control:
+    label: "{{ item.container }}"
+  register: _status_endpoints
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: status | judge
+  vars:
+    _retired: "{{ _status_retired.stat.exists | default(false) }}"
+  ansible.builtin.set_fact:
+    cutover_status: >-
+      {{ ((_status_journal.content | b64decode) if _status_journal.content is defined else '')
+         | object_store_journal_summary(cutover_record, _retired) }}
+    cutover_status_rollback: >-
+      {{ cutover_record | object_store_cutover_rollback(rustfs_cutover_command, site_id, _retired, rustfs_cutover_minio_data_root) }}
+
+- name: status | the journal
+  ansible.builtin.debug:
+    msg: "{{ ['JOURNAL ' ~ rustfs_cutover_journal_path ~ ' (' ~ cutover_status.rows ~ ' lines; UTC time, stage, result, detail)'] + cutover_status.lines }}"
+
+- name: status | the state
+  vars:
+    _containers: >-
+      {%- set out = [] -%}
+      {%- for r in _status_inspect.results -%}
+      {%- set _ = out.append(r.item ~ ': ' ~ ((r.stdout | default('') | trim) if (r.rc | default(1)) == 0 else 'absent')) -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+    _endpoints: >-
+      {%- set out = [] -%}
+      {%- for r in _status_endpoints.results -%}
+      {%- set _ = out.append(r.item.container ~ ' names ' ~ ((r.stdout | default('') | trim) | default('nothing (not running)', true))) -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+    _interrupted: >-
+      {%- set out = [] -%}
+      {%- for i in cutover_status.interrupted -%}
+      {%- set _ = out.append('INTERRUPTED: ' ~ i.stage ~ ' started at ' ~ i.started ~ ' and wrote no end. Run the same stage again, or the rollback below.') -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+    _recoveries: >-
+      {%- set out = [] -%}
+      {%- for r in cutover_status.recoveries -%}
+      {%- set _ = out.append('recovery time: ' ~ r.entry ~ ' from ' ~ r.started ~ ' to ' ~ r.ended ~ ' took ' ~ r.seconds ~ ' s'
+                             ~ ((' (' ~ r.since_stop_seconds ~ ' s after the stop of ' ~ r.after_stop_of ~ ' at ' ~ r.after_stop_at ~ ')') if r.since_stop_seconds is defined else '')
+                             ~ ((' (' ~ r.since_interrupted_start_seconds ~ ' s after ' ~ r.after_interrupted_stage ~ ' started at ' ~ r.after_interrupted_start ~ ' and was interrupted)') if r.since_interrupted_start_seconds is defined else '')) -%}
+      {%- endfor -%}
+      {{ out | to_json }}
+  ansible.builtin.debug:
+    msg: >-
+      {{ ['STATE of site ' ~ site_id ~ ' (' ~ rustfs_cutover_record_path ~ ')']
+         + cutover_status.state
+         + (['MinIO is RETIRED on this host (' ~ rustfs_cutover_retire_record_path ~ ').'] if _status_retired.stat.exists | default(false) else [])
+         + (_interrupted | from_json)
+         + ([('last stop: ' ~ cutover_status.last_stop.stage ~ ' at ' ~ cutover_status.last_stop.at ~ ': ' ~ cutover_status.last_stop.detail)] if cutover_status.last_stop | length > 0 else ['last stop: none'])
+         + ((_recoveries | from_json) if (_recoveries | from_json) | length > 0 else ['recovery time: no rollback or return has finished on this host'])
+         + (_containers | from_json) + (_endpoints | from_json)
+         + ['ROLLBACK from here: ' ~ cutover_status_rollback.text] }}

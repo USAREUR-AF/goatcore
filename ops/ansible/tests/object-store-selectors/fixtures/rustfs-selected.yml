@@ -1,0 +1,24 @@
+---
+# Added to site-tls.yml: the site has deployed RustFS beside MinIO, and the
+# three consumers select it. The writer values are the ones the cutover gives
+# the second writer.
+rustfs_enabled: true
+rustfs_tls_enabled: true
+rustfs_service_host: rustfs.fixture-site.example.test
+rustfs_api_port: 9010
+rustfs_s3_endpoint: "https://rustfs.fixture-site.example.test:9010"
+rustfs_audit_bucket_quota_gib: 60
+audit_subscriber_object_store: rustfs
+audit_subscriber_container_name: audit-subscriber-rustfs
+audit_subscriber_compose_dir: /opt/audit-subscriber-rustfs
+audit_subscriber_state_dir: /var/lib/goat-audit-subscriber-rustfs
+audit_subscriber_metrics_port: 9304
+audit_subscriber_local_ndjson_dir: /var/log/goat-audit-tail-rustfs
+portal_audit_object_store: rustfs
+audit_fifo_evict_object_store: rustfs
+# The credential names are set by the site (the cutover gives them to each role
+# for its own runs, and its record stage lists them to commit).
+audit_subscriber_s3_access_key_envvar: FIXTURE_SITE_RUSTFS_AUDIT_SUBSCRIBER_S3_ACCESS_KEY
+audit_subscriber_s3_secret_key_envvar: FIXTURE_SITE_RUSTFS_AUDIT_SUBSCRIBER_S3_SECRET_KEY
+portal_audit_s3_secret_key_envvar: FIXTURE_SITE_RUSTFS_PORTAL_AUDIT_S3_SECRET_KEY
+audit_fifo_evict_secret_envvar: FIXTURE_SITE_RUSTFS_AUDIT_EVICTOR_S3_SECRET_KEY

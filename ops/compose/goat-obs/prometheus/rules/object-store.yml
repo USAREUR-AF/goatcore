@@ -1,0 +1,521 @@
+# Store-neutral object store alert rules (ADR 1222).
+#
+# Every rule here reads goat_s3_* series written by the object-store-probe
+# role, or `up` of the audit writers. None reads a series the store serves
+# about itself, so the same rules work on MinIO and on RustFS, and a store
+# move cannot leave a rule with no input. Each series carries store="minio"
+# or store="rustfs".
+#
+# A RULE WITH NO INPUT REPORTS NO PROBLEM. That is the failure this file is
+# built against, so every value rule has a guard:
+#
+#   the probe stopped            ObjectStoreProbeStale
+#   the probe output is gone     ObjectStoreProbeAbsent
+#   the probe was never set up   ObjectStoreProbeMissing
+#   one setting cannot be read   ObjectStoreCheckFailing
+#   the usage listing stopped    ObjectStoreUsageStale
+#   the usage output is gone     ObjectStoreUsageAbsent
+#   a writer is not scraped      AuditWriterNotScraped
+#
+# THE PROBE IS READ-ONLY. "Can the store accept an audit write" is answered by
+# the audit writers' own counters (AuditSubscriberPutsFailing and
+# AuditSubscriberStalled in audit-subscriber.yml), so every writer must be
+# scraped: AuditWriterDown and AuditWriterNotScraped below.
+#
+# The probe writes a value only when it read it. A failed read leaves the
+# value out and sets goat_s3_probe_check_success to 0. It never writes a 0
+# that a rule would take for "no quota".
+#
+# The probe also writes what the site declares (goat_s3_bucket_*_expected*),
+# so a rule compares measured with declared and carries no site number.
+#
+# Intervals (roles/object-store-probe/defaults): a probe pass every minute,
+# which ObjectStoreProbeStale assumes; a usage listing every hour by default,
+# which the probe writes as goat_s3_bucket_usage_interval_seconds so that
+# ObjectStoreUsageStale follows a site that changes it.
+#
+# Severity discipline matches audit-subscriber.yml:
+#   - critical: drives an immediate page (data being lost right now, or the
+#     watch on it is gone).
+#   - warning: needs human eyes within a working day.
+#
+# Runbook: docs/operations/object-store-monitoring.md
+# Tests: tests/object-store.test.yml
+# See also ADR 0811 (audit-log integrity), F-169, F-171, F-372, F-450.
+
+groups:
+  - name: object-store.probe
+    rules:
+
+      # Replaces MinIODown (up{job="minio"}). A signed request over verified
+      # TLS failed for 5 minutes: the store is stopped, unreachable, refuses
+      # the probe identity, or presents a certificate the site CA does not
+      # verify. goat_s3_probe_failure{reason} says which.
+      - alert: ObjectStoreDown
+        expr: goat_s3_up == 0
+        for: 5m
+        labels:
+          severity: critical
+          component: object-store
+        annotations:
+          summary: "object store {{ $labels.store }} does not answer a signed request"
+          description: |
+            The probe's signed request to the {{ $labels.store }} store has
+            failed for 5 minutes. The audit writer for this store is dropping
+            batches now (no on-disk spool).
+
+            Triage:
+              - Which reason is 1:
+                `goat_s3_probe_failure{store="{{ $labels.store }}"} == 1`
+                tls = the certificate does not verify against the site CA;
+                auth = the probe identity is refused; network = no answer.
+              - `docker ps --filter name={{ $labels.store }}` and
+                `docker logs --tail 30 {{ $labels.store }}`.
+              - `journalctl -u goat-s3-probe@{{ $labels.store }} -n 20`.
+            Runbook: docs/operations/object-store-monitoring.md#objectstoredown
+
+      # The probe has not completed a pass for 3 minutes (it runs every
+      # minute). While it is stopped, every rule in this file reads old values
+      # and none can fire. Critical because it disarms critical rules.
+      - alert: ObjectStoreProbeStale
+        expr: time() - goat_s3_probe_last_run_timestamp_seconds > 180
+        for: 5m
+        labels:
+          severity: critical
+          component: object-store
+        annotations:
+          summary: "object store probe for {{ $labels.store }} has not run for {{ $value | humanizeDuration }}"
+          description: |
+            goat-s3-probe@{{ $labels.store }}.timer should run every minute.
+            While it does not, no storage alert for {{ $labels.store }} can
+            fire: a stopped store, a full bucket and a missing quota all read
+            as healthy.
+
+            Check: `systemctl status goat-s3-probe@{{ $labels.store }}.timer`
+            and `journalctl -u goat-s3-probe@{{ $labels.store }} -n 20`.
+            Runbook: docs/operations/object-store-monitoring.md#objectstoreprobestale
+
+      # The probe series for a store were present within the last 24 hours and
+      # are gone: the output file was deleted, the textfile directory moved,
+      # or node_exporter stopped reading it. A value rule matches nothing when
+      # its series is gone, so this is the guard for all of them. Per store:
+      # one store's file can disappear while the other's stays.
+      # Quiet on a host that never had the series. Clears by itself 24 hours
+      # after a planned removal (see the silence table in the runbook).
+      - alert: ObjectStoreProbeAbsent
+        expr: >
+          last_over_time(goat_s3_probe_last_run_timestamp_seconds[24h])
+            unless goat_s3_probe_last_run_timestamp_seconds
+        for: 10m
+        labels:
+          severity: critical
+          component: object-store
+        annotations:
+          summary: "object store probe series for {{ $labels.store }} disappeared"
+          description: |
+            goat_s3_* series for {{ $labels.store }} were being scraped within
+            the last 24 hours and are now absent. Every storage alert for this
+            store is disarmed.
+
+            Check on the store host:
+              - `ls -l <textfile dir>/goat_s3_probe_{{ $labels.store }}.prom`
+              - `systemctl status goat-s3-probe@{{ $labels.store }}.timer`
+              - the node-exporter target is up and still reads that directory.
+            If the store was retired on purpose, this alert was expected and
+            should have been silenced: see the silence table.
+            Runbook: docs/operations/object-store-monitoring.md#objectstoreprobeabsent
+
+      # An audit writer is running against a store that no probe measures.
+      # This is the state right after a store is added, or after these rules
+      # are loaded on a site where the probe role was never applied. It needs
+      # the `store` label on the writer's scrape target. Quiet on a site whose
+      # writer target has no store label.
+      - alert: ObjectStoreProbeMissing
+        expr: >
+          count by (store) (up{job="audit-subscriber", store!=""} == 1)
+            unless on (store) count by (store) (goat_s3_probe_last_run_timestamp_seconds)
+        for: 15m
+        labels:
+          severity: critical
+          component: object-store
+        annotations:
+          summary: "audit writer stores to {{ $labels.store }} and no probe measures that store"
+          description: |
+            A writer with store="{{ $labels.store }}" is up, and there is no
+            goat_s3_* series for that store. A full bucket or a stopped store
+            would raise no storage alert.
+
+            Apply the probe on the store host:
+              ansible-playbook ops/ansible/object-store-probe.yml -e target=<site>_hosts
+            Runbook: docs/operations/object-store-monitoring.md#objectstoreprobemissing
+
+      # The store answers, and the probe cannot read one setting of one
+      # bucket. The value series for that setting is absent while this is 0,
+      # so the rule on it cannot fire: this is its guard. The usual cause is
+      # a policy that lacks the read action (the two stores name the
+      # lifecycle and quota read actions differently).
+      - alert: ObjectStoreCheckFailing
+        expr: goat_s3_probe_check_success == 0 and on (store) goat_s3_up == 1
+        for: 15m
+        labels:
+          severity: warning
+          component: object-store
+        annotations:
+          summary: "probe cannot read {{ $labels.check }} of {{ $labels.bucket }} on {{ $labels.store }}"
+          description: |
+            The {{ $labels.store }} store answers, and the probe identity
+            cannot read the {{ $labels.check }} setting of bucket
+            {{ $labels.bucket }}. The alert on that setting has no input.
+
+            Check the policy attached to goat-s3-probe:
+              ops/minio/policies/s3-probe-{{ $labels.store }}.json
+            and the reason in `journalctl -u goat-s3-probe@{{ $labels.store }} -n 20`.
+            Runbook: docs/operations/object-store-monitoring.md#objectstorecheckfailing
+
+  - name: object-store.bucket
+    rules:
+
+      # Replaces AuditBucketQuotaHigh (minio_bucket_usage_total_bytes over
+      # minio_bucket_quota_total_bytes). Same thresholds: warn at 85%, page
+      # at 95%. A full bucket refuses every PUT and the writer drops the
+      # batch (F-169, F-580, F-624). Applies to every probed bucket that has
+      # a quota. Guards: ObjectStoreUsageStale and ObjectStoreUsageAbsent for
+      # the bytes, ObjectStoreBucketQuotaMissing and ObjectStoreCheckFailing
+      # for the quota.
+      - alert: ObjectStoreBucketQuotaHigh
+        expr: |
+          goat_s3_bucket_bytes
+            / on (store, bucket) (goat_s3_bucket_quota_bytes > 0)
+            > 0.85
+        for: 30m
+        labels:
+          severity: warning
+          component: object-store
+        annotations:
+          summary: "{{ $labels.bucket }} on {{ $labels.store }} is over 85% of its quota"
+          description: |
+            Bucket {{ $labels.bucket }} on {{ $labels.store }} is at
+            {{ $value | humanizePercentage }} of its hard quota. At the quota
+            the store refuses every PUT and the audit writer drops the batch.
+
+            Triage:
+              - `mc quota info <alias>/{{ $labels.bucket }}` for the quota.
+              - `mc du --versions <alias>/{{ $labels.bucket }}` for the size.
+              - The evictor: `systemctl status goat-audit-fifo-evict.timer`
+                and the AuditEvict* alerts.
+              - The lifecycle rules: ObjectStoreLifecycleMissing.
+            Runbook: docs/operations/object-store-monitoring.md#objectstorebucketquotahigh
+
+      - alert: ObjectStoreBucketQuotaCritical
+        expr: |
+          goat_s3_bucket_bytes
+            / on (store, bucket) (goat_s3_bucket_quota_bytes > 0)
+            > 0.95
+        for: 15m
+        labels:
+          severity: critical
+          component: object-store
+        annotations:
+          summary: "{{ $labels.bucket }} on {{ $labels.store }} is over 95% of its quota"
+          description: |
+            Bucket {{ $labels.bucket }} on {{ $labels.store }} is at
+            {{ $value | humanizePercentage }} of its hard quota and will
+            refuse writes within hours at the current rate. Every refused
+            audit batch is dropped (ADR 0811).
+
+            Immediate action:
+              - Raise the quota:
+                `mc quota set <alias>/{{ $labels.bucket }} --size <new>GiB`,
+                and set the same value in the site's group_vars.
+              - On RustFS 1.0.6 the first PUT after a quota change can be
+                answered 503 once. Check the writer afterwards.
+              - Verify writes resume: `docker logs --tail 5 <writer>` shows
+                `batch uploaded` within about 70 seconds.
+            Runbook: docs/operations/object-store-monitoring.md#objectstorebucketquotacritical
+
+      # The site declares a quota for the bucket and the store has none. The
+      # evictor then measures against a ceiling the store does not enforce,
+      # and the two quota rules above have no input for this bucket: this is
+      # their guard.
+      - alert: ObjectStoreBucketQuotaMissing
+        expr: |
+          goat_s3_bucket_quota_configured == 0
+            and on (store, bucket) goat_s3_bucket_quota_expected == 1
+        for: 15m
+        labels:
+          severity: warning
+          component: object-store
+        annotations:
+          summary: "{{ $labels.bucket }} on {{ $labels.store }} has no quota and the site declares one"
+          description: |
+            The site's group_vars declare a hard quota for {{ $labels.bucket }}
+            and the {{ $labels.store }} store reports none. Nothing bounds the
+            bucket, the quota alerts cannot fire, and the evictor's water
+            marks refer to a limit the store does not hold.
+
+            FIX: re-run the store role (it sets the quota), or
+              `mc quota set <alias>/{{ $labels.bucket }} --size <N>GiB`.
+            Runbook: docs/operations/object-store-monitoring.md#objectstorebucketquotamissing
+
+      # Default retention is missing, or its days or mode differ from what the
+      # site declares. New objects written without an explicit lock are then
+      # deletable, or locked for a different time. Replaces
+      # MinIOObjectLockMisconfigured, which read series the pinned MinIO does
+      # not emit.
+      - alert: ObjectStoreRetentionDrift
+        expr: |
+          (
+            goat_s3_bucket_default_retention_days
+              != on (store, bucket) goat_s3_bucket_default_retention_expected_days
+          )
+          or
+          (
+            sum without (mode) (goat_s3_bucket_default_retention_days * 0)
+              + on (store, bucket) group_left ()
+                count by (store, bucket) (
+                  (goat_s3_bucket_default_retention_mode == 1)
+                    unless on (store, bucket, mode) (goat_s3_bucket_default_retention_expected_mode == 1)
+                )
+          )
+        for: 15m
+        labels:
+          severity: warning
+          component: object-store
+        annotations:
+          summary: "default retention of {{ $labels.bucket }} on {{ $labels.store }} is not what the site declares"
+          description: |
+            The default retention of bucket {{ $labels.bucket }} on
+            {{ $labels.store }} is missing or differs in days or mode from
+            the site's declaration.
+
+            Compare:
+              goat_s3_bucket_default_retention_days{store="{{ $labels.store }}",bucket="{{ $labels.bucket }}"}
+              goat_s3_bucket_default_retention_expected_days{...}
+              goat_s3_bucket_default_retention_mode{...} == 1
+            CHECK: `mc retention info --default <alias>/{{ $labels.bucket }}`
+            FIX: re-run the store role, or
+              `mc retention set --default <MODE> <N>d <alias>/{{ $labels.bucket }}`.
+            A lower retention is an audit-integrity finding (ADR 0811): record
+            who changed it before you set it back.
+            Runbook: docs/operations/object-store-monitoring.md#objectstoreretentiondrift
+
+      # The F-372 condition, measured directly: the bucket has no enabled
+      # lifecycle rule and the site declares that it must. Nothing expires,
+      # the bucket grows to its quota. Replaces the retired
+      # AuditBucketLifecycleMissing, which inferred this from delete markers.
+      - alert: ObjectStoreLifecycleMissing
+        expr: |
+          goat_s3_bucket_lifecycle_rules == 0
+            and on (store, bucket) goat_s3_bucket_lifecycle_expected == 1
+        for: 15m
+        labels:
+          severity: warning
+          component: object-store
+        annotations:
+          summary: "{{ $labels.bucket }} on {{ $labels.store }} has no enabled lifecycle rule"
+          description: |
+            Bucket {{ $labels.bucket }} on {{ $labels.store }} has no enabled
+            lifecycle rule. Nothing expires and nothing reclaims delete
+            markers, so the bucket grows until its quota refuses writes.
+
+            CHECK: `mc ilm rule list <alias>/{{ $labels.bucket }}`
+            FIX: on RustFS re-run the rustfs role (it applies the rules). On
+            MinIO re-run the audit-subscriber role with `--tags lifecycle`,
+            and read the task output, not the recap (F-372).
+            Runbook: docs/operations/object-store-monitoring.md#objectstorelifecyclemissing
+
+      # The usage listing has not completed for two and a half of its own
+      # intervals (hourly by default). The quota rules read bytes that old.
+      # Guard for ObjectStoreBucketQuotaHigh and ObjectStoreBucketQuotaCritical.
+      - alert: ObjectStoreUsageStale
+        expr: |
+          (time() - goat_s3_bucket_usage_timestamp_seconds)
+            > on (store, bucket) (2.5 * goat_s3_bucket_usage_interval_seconds)
+        for: 15m
+        labels:
+          severity: warning
+          component: object-store
+        annotations:
+          summary: "size of {{ $labels.bucket }} on {{ $labels.store }} was last measured {{ $value | humanizeDuration }} ago"
+          description: |
+            The usage listing for bucket {{ $labels.bucket }} on
+            {{ $labels.store }} has missed two runs. The quota alerts are
+            reading an old size.
+
+            Check `goat_s3_bucket_usage_success` for this bucket and
+            `journalctl -u goat-s3-probe@{{ $labels.store }} -n 40` (lines
+            with check=usage). A listing that now takes longer than its
+            timeout needs object_store_probe_usage_timeout raised.
+            Runbook: docs/operations/object-store-monitoring.md#objectstoreusagestale
+
+      # The probe runs for a store and there is no usage series for it at
+      # all: no listing has ever completed, or its saved result is gone.
+      - alert: ObjectStoreUsageAbsent
+        expr: >
+          count by (store) (goat_s3_probe_last_run_timestamp_seconds)
+            unless on (store) count by (store) (goat_s3_bucket_usage_timestamp_seconds)
+        for: 30m
+        labels:
+          severity: warning
+          component: object-store
+        annotations:
+          summary: "no bucket size is measured on {{ $labels.store }}"
+          description: |
+            The probe for {{ $labels.store }} runs and no goat_s3_bucket_bytes
+            series exists for that store. The quota alerts have no input.
+
+            Check `journalctl -u goat-s3-probe@{{ $labels.store }} -n 40`
+            (lines with check=usage), then run
+            `/opt/object-store-probe/goat-s3-probe.sh {{ $labels.store }} --usage-now`.
+            Runbook: docs/operations/object-store-monitoring.md#objectstoreusageabsent
+
+      # Replaces MinIOAuditBucketNoWrites. The audit bucket did not change in
+      # 24 hours: no batch arrived. `offset 23h` keeps it quiet for the first
+      # day after the probe is installed.
+      - alert: ObjectStoreAuditBucketNoWrites
+        expr: |
+          changes(goat_s3_bucket_versions{bucket="audit-integrity"}[24h]) == 0
+            and changes(goat_s3_bucket_bytes{bucket="audit-integrity"}[24h]) == 0
+            and on (store, bucket) (goat_s3_bucket_bytes offset 23h)
+        for: 1h
+        labels:
+          severity: warning
+          component: object-store
+        annotations:
+          summary: "audit-integrity on {{ $labels.store }} has not received a write in 24h"
+          description: |
+            ADR 0811 expects continuous audit emission. No new version in
+            24 hours means the audit writer for {{ $labels.store }} is not
+            storing, or this store is no longer the one written to.
+
+            During a store move this is expected on the old store after its
+            writer stops: see the silence table.
+            Check `up{job="audit-subscriber",store="{{ $labels.store }}"}` and
+            `goat_audit_batches_uploaded_total`.
+            Runbook: docs/operations/object-store-monitoring.md#objectstoreauditbucketnowrites
+
+      # Replaces AuditBucketDeleteMarkersNeverReclaimed (shared set) and
+      # MinIOAuditBucketDeleteMarkersNeverReclaimed (minio role). Same model:
+      # a healthy versioned bucket carries markers for a short time, so the
+      # ratio is a sawtooth, and the question is whether its 48-hour floor
+      # ever comes down. goat_s3_bucket_versions does not count markers
+      # (MinIO's own version series did not count them the same way), so this
+      # ratio is at least as high as the old one for the same bucket. The 0.2
+      # threshold was validated on MinIO (broken about 0.39, healthy about
+      # 0.06). It is NOT yet validated on RustFS: see the runbook.
+      #
+      # `offset 47h` makes the rule wait for 48 hours of history. Without it,
+      # min_over_time takes the floor of whatever exists, so a probe installed
+      # at the top of a healthy sawtooth would fire after one hour. Seen in
+      # the lab: the rule went pending 2 minutes after the first scrape.
+      - alert: ObjectStoreDeleteMarkersNeverReclaimed
+        expr: >-
+          (
+            min_over_time(
+              (
+                goat_s3_bucket_delete_markers{bucket="audit-integrity"}
+                / clamp_min(goat_s3_bucket_versions{bucket="audit-integrity"}, 1)
+              )[48h:10m]
+            ) > 0.2
+          )
+          and on (store, bucket) (goat_s3_bucket_delete_markers offset 47h)
+        for: 1h
+        labels:
+          severity: warning
+          component: object-store
+        annotations:
+          summary: "audit-integrity delete markers on {{ $labels.store }} are never reclaimed (48h floor {{ $value | humanizePercentage }} of versions)"
+          description: |
+            Across 48 hours, delete markers never fell below a fifth of
+            audit-integrity's object versions on {{ $labels.store }}. They
+            are accumulating, not cycling.
+
+            This does not show in bucket size or quota use. A delete marker
+            with nothing beneath it stores nothing. The store's scanner walks
+            every one of them on every pass.
+
+            FIRST THING TO CHECK, is the clause there:
+              mc ilm rule list <alias>/audit-integrity
+            A rule must expire delete markers (ExpiredObjectDeleteMarker).
+            If none does, re-apply the lifecycle (see
+            ObjectStoreLifecycleMissing). If one does, the store's scanner is
+            behind.
+            F-171, F-372, docs/design/audit-cold-storage-offload.md.
+            Runbook: docs/operations/object-store-monitoring.md#objectstoredeletemarkersneverreclaimed
+
+      # Replaces MinIOTelemetryBucketGrowingFast. deriv() on a gauge; the old
+      # rule used rate(), which is for counters.
+      - alert: ObjectStoreTelemetryBucketGrowingFast
+        expr: deriv(goat_s3_bucket_bytes{bucket="telemetry-otlp"}[1h]) > 5e9 / 3600
+        for: 30m
+        labels:
+          severity: warning
+          component: object-store
+        annotations:
+          summary: "telemetry-otlp on {{ $labels.store }} is growing faster than 5 GB/h"
+          description: |
+            Wide-event volume exceeds the budgeted rate. A producer is
+            misbehaving (check OTel Collector
+            otelcol_processor_batch_batch_send_size) or sampling has
+            disengaged. ADR 0822 names this as a trigger for revisit.
+            Runbook: docs/operations/object-store-monitoring.md#objectstoretelemetrybucketgrowingfast
+
+  - name: object-store.writers
+    rules:
+
+      # A writer that is down stores nothing, and its own alerts go quiet
+      # with it: AuditSubscriberStalled and AuditSubscriberPutsFailing read
+      # series that stop when the target stops. Those two rules are also the
+      # only answer to "can the store accept an audit write" (the probe is
+      # read-only), so a writer that is not watched leaves that unanswered. Until this rule, the only
+      # signal was ScrapeTargetDownProlonged after 24 hours. It covers every
+      # target of the job, so a second writer on its own port and container
+      # name is covered when its target exists (AuditWriterNotScraped checks
+      # that it does).
+      - alert: AuditWriterDown
+        expr: up{job="audit-subscriber"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          component: audit-subscriber
+        annotations:
+          summary: "audit writer {{ $labels.instance }} is down"
+          description: |
+            Prometheus has not been able to scrape the audit writer at
+            {{ $labels.instance }} (store "{{ $labels.store }}") for
+            5 minutes. A stopped writer stores no audit events, and the
+            writer's own alerts cannot fire while it is down.
+
+            Triage:
+              - `docker ps -a --filter name=audit-subscriber` (the second
+                writer of a store move is audit-subscriber-rustfs).
+              - `docker logs --tail 30 <container>`.
+            If the writer was stopped on purpose in a store move, this alert
+            was expected: see the silence table.
+            Runbook: docs/operations/object-store-monitoring.md#auditwriterdown
+
+      # A store is probed and no scraped writer names it. During a store move
+      # this is the second writer that nobody added to the scrape targets
+      # (plan item H5): it could fail with no alert. It also fires for the
+      # old store after its writer is removed and before the store is
+      # retired: see the silence table.
+      - alert: AuditWriterNotScraped
+        expr: >
+          count by (store) (goat_s3_up)
+            unless on (store) count by (store) (up{job="audit-subscriber"})
+        for: 15m
+        labels:
+          severity: warning
+          component: audit-subscriber
+        annotations:
+          summary: "no scraped audit writer names the {{ $labels.store }} store"
+          description: |
+            The {{ $labels.store }} store is probed, and no target of job
+            audit-subscriber carries store="{{ $labels.store }}". If a writer
+            stores to it, that writer can fail with no alert.
+
+            FIX: add the writer to the scrape targets with its store label.
+            Shared stack: set audit_subscriber_second_writer_target. Obs host:
+            add an obs_scrape_targets entry with job audit-subscriber and
+            `store: {{ $labels.store }}`.
+            Runbook: docs/operations/object-store-monitoring.md#auditwriternotscraped
