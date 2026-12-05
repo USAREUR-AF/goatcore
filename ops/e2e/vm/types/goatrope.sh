@@ -166,6 +166,7 @@ type_cases() {
   # A cloud image's root is not encrypted: that row fails on a machine that is otherwise a goatrope.
   step doctor-live 1 "tap0 in no bridge, and every frame they would send is dropped" \
     "no address on tap0" "a recorder is on the port, not on a bridge" "the root is not encrypted" \
+    "decode-and-send: send link-feed on tap0 to 1 destination" "!FAIL  decode-and-send $NODE" \
     "!FAIL  tap $NODE listen" "!FAIL  tap $NODE addresses" "!FAIL  tap $NODE recording" "!FAIL  tap $NODE silent" -- "${DOCTOR[@]}" --live
   SEND_PID_BEFORE="$(gr_send_pid)"
   step phase-13-again 0 "failed=0" "!fatal:" -- join_13
