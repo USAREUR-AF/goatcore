@@ -6085,6 +6085,31 @@ mod tests {
         not_582(core());
     }
 
+    /// The membership check fails closed: a joining site listed in another
+    /// goatnet's members than its founder's is refused, naming both, and a pin
+    /// table that is there and does not parse is refused, naming it, instead of
+    /// being read as listing no one (GB-582).
+    #[test]
+    fn a_joiner_in_another_goatnet_or_an_unreadable_pin_table_is_refused() {
+        let t = joiner_checkout();
+        let pins = t.path().join("ops/pins");
+        std::fs::create_dir_all(&pins).unwrap();
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros"));
+        let code = |r: Result<Vec<Phase>>| r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string())));
+        // Listed, in a different goatnet from the founder's.
+        std::fs::write(pins.join("fleet-pins.yaml"), "goatnets:\n  zagros:\n    members: [zagros_hosts]\n  kavir:\n    members: [zagros_b_hosts]\ncomponents: {}\n").unwrap();
+        let (c, m) = code(core()).expect("refused");
+        assert_eq!(c, "GB-582", "{m}");
+        assert!(m.contains("kavir") && m.contains("goatnets.zagros.members") && m.contains("ops/pins/fleet-pins.yaml"), "{m}");
+        // The lite sidecar is there and does not parse: refused, naming it,
+        // even though the fleet table lists the site with its founder.
+        std::fs::write(pins.join("fleet-pins.yaml"), "goatnets:\n  zagros:\n    members: [zagros_hosts, zagros_b_hosts]\ncomponents: {}\n").unwrap();
+        std::fs::write(pins.join("lite-pins.yaml"), "goatnets:\n  zagros:\n    members: [zagros_hosts\n").unwrap();
+        let (c, m) = code(core()).expect("refused");
+        assert_eq!(c, "GB-582", "{m}");
+        assert!(m.contains("ops/pins/lite-pins.yaml") && m.contains("does not parse"), "{m}");
+    }
+
     /// ADR 1164 D1: a joining site runs SPIRE under its own trust domain. A
     /// name that resolves to the founder's (set in group_vars/all, or the same
     /// name in both sites' groups) is refused before any phase (GB-464); a name
