@@ -104,12 +104,15 @@ class NodeAddress(unittest.TestCase):
             self.assertEqual(vol["device"], "/dev/nvme1n1")
             self.assertEqual(vol["unlock_modes"], ["passphrase", "tpm2"])
             self.assertIs(vol["format_if_unformatted"], True)
-            self.assertEqual(vol["passphrase"], "{{ lookup('env', 'FOUNDER_LUKS_PASS') }}")
+            self.assertEqual(vol["passphrase"], "{{ lookup('file', lookup('env', 'HOME') + '/.lab-luks-pass') }}")
             # The passphrase is made on the controller for this run alone and never printed.
             pw = Path(home) / ".lab-luks-pass"
             self.assertEqual(pw.stat().st_mode & 0o777, 0o600)
             self.assertGreaterEqual(len(pw.read_text().strip()), 24)
             self.assertNotIn(pw.read_text().strip(), p.stdout + p.stderr)
+            # Nor is it in the declaration the run records: only the lookup of the file.
+            decl = (Path(home) / "goatcore/ops/ansible/group_vars/g_breakglass_hosts/zz-real-disk.yml").read_text()
+            self.assertNotIn(pw.read_text().strip(), decl)
             self.assertIn("/dev/nvme1n1", p.stdout)
 
     def test_the_luks_disk_must_be_a_whole_blank_disk_on_the_machine(self):
@@ -128,8 +131,12 @@ class NodeAddress(unittest.TestCase):
         self.assertIn('if [ -n "$BG_LUKS" ]; then real_disk_luks "$BGG" "$BG_LUKS"; elif [ -n "$REAL" ]; then real_disk_unmanaged "$BGG"; else lab_disk_unencrypted "$BGG"; fi', self.src)
         # Never a disk that holds anything: no signature on it and not the root's disk.
         self.assertIn("sudo -n wipefs -n $BG_LUKS", self.src)
-        self.assertIn("BG_JOIN_ENV=\"FOUNDER_LUKS_PASS=\\$(cat ~/.lab-luks-pass) \"", self.src)
-        self.assertIn("${BG_JOIN_ENV}goatbuilder -v --offline --yes join-node", self.src)
+        # The passphrase is on no command line: no step, host step or on_laptop command
+        # reads or passes the file, and no variable carries it; ansible reads the file.
+        for line in self.src.splitlines():
+            if ".lab-luks-pass" in line and "secrets.token_urlsafe" not in line:
+                self.assertTrue(line.lstrip().startswith("#") or "lookup('file'" in line, line)
+        self.assertNotIn("FOUNDER_LUKS_PASS", self.src)
         for s in ("bg-luks-reboot", "systemd-tpm2", "cryptsetup status docker-data", "findmnt -n /opt/docker-data"):
             self.assertIn(s, self.src)
 

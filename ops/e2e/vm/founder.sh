@@ -847,10 +847,11 @@ real_disk_unmanaged() {
 # real_disk_luks <group> <device>: the real break-glass machine's blank disk is declared as
 # a host-class machine's data volume is: join-node phase 5 (mgmt-host-luks.yml) formats it
 # LUKS2 and enrols the machine's TPM beside the passphrase. The passphrase is made on the
-# controller for this run alone (~/.lab-luks-pass) and reaches ansible through the
-# environment only; the rest of the machine's disk is left as it is (GB-481).
+# controller for this run alone (~/.lab-luks-pass, mode 600), and ansible reads it from
+# that file: it is on no command line and in no environment; the rest of the machine's
+# disk is left as it is (GB-481).
 real_disk_luks() {
-  on_laptop "umask 077 && python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > ~/.lab-luks-pass && cd ~/goatcore/ops/ansible && mkdir -p group_vars/$1 && printf '%s\n' '# The real machine'\''s blank disk, made a LUKS2 volume unlocked by its TPM.' 'luks_volumes_mgmt_host:' '  - name: docker-data' '    device: $2' '    mount_point: /opt/docker-data' '    filesystem: ext4' '    unlock_modes: [passphrase, tpm2]' '    format_if_unformatted: true' \"    passphrase: \\\"{{ lookup('env', 'FOUNDER_LUKS_PASS') }}\\\"\" '    systemd_requires: [docker.service, containerd.service]' > group_vars/$1/zz-real-disk.yml" || return 1
+  on_laptop "umask 077 && python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > ~/.lab-luks-pass && cd ~/goatcore/ops/ansible && mkdir -p group_vars/$1 && printf '%s\n' '# The real machine'\''s blank disk, made a LUKS2 volume unlocked by its TPM.' 'luks_volumes_mgmt_host:' '  - name: docker-data' '    device: $2' '    mount_point: /opt/docker-data' '    filesystem: ext4' '    unlock_modes: [passphrase, tpm2]' '    format_if_unformatted: true' \"    passphrase: \\\"{{ lookup('file', lookup('env', 'HOME') + '/.lab-luks-pass') }}\\\"\" '    systemd_requires: [docker.service, containerd.service]' > group_vars/$1/zz-real-disk.yml" || return 1
   DECLS+=("group_vars/$1/zz-real-disk.yml: luks_volumes_mgmt_host with one entry, docker-data on the real machine's blank disk $2 ($REAL), unlock_modes passphrase and tpm2, format_if_unformatted, mounted at /opt/docker-data: join-node phase 5 makes it LUKS2 and enrols the TPM; its passphrase is made on the controller for this run alone; the machine's root is left as it is (GB-481)")
 }
 # class_acl <SUFFIX> <what the class is>: a class the goatlite's ACL does not carry, added
@@ -1453,11 +1454,9 @@ EOF
     [ -n "$REAL" ] || STAND_INS+=("the break-glass machine's out-of-band bearer: QEMU's user network on its second interface, DHCP at route metric 2000; no separate overlay VPN rides it (ADR 1114 section 4's interim bad-day path is not installed in the lab)")
     # A LUKS disk is never one that holds anything: no signature on it and nothing mounted from it.
     [ -n "$STOPPED" ] || [ -z "$BG_LUKS" ] || host_step bg-luks-blank bg_luks_blank || STOPPED="$BG_LUKS blank on the real machine"
-    BG_JOIN_ENV=""
-    [ -z "$BG_LUKS" ] || BG_JOIN_ENV="FOUNDER_LUKS_PASS=\$(cat ~/.lab-luks-pass) "
     [ -n "$STOPPED" ] || if [ -n "$BG_LUKS" ]; then real_disk_luks "$BGG" "$BG_LUKS"; elif [ -n "$REAL" ]; then real_disk_unmanaged "$BGG"; else lab_disk_unencrypted "$BGG"; fi || STOPPED="declaring $BGG's disk"
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
-      step "bg-join-$n" "env OWNER_EMAIL=admin@example.org ${BG_JOIN_ENV}goatbuilder -v --offline --yes join-node $NET$MODEARG --site $NET --node $BG --class breakglass --address $BG_ADDR --from $n --to $n" || { STOPPED="join-node --class breakglass phase $n"; break; }
+      step "bg-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $NET --node $BG --class breakglass --address $BG_ADDR --from $n --to $n" || { STOPPED="join-node --class breakglass phase $n"; break; }
     done
     # breakglass requires an encrypted root and doctor --target reads the checkout, so on
     # the lab's unencrypted VM it refuses on that one check (as types/breakglass.sh
