@@ -33,7 +33,7 @@ IDS = ["scapegoat-service-runs", "scapegoat-sensor-links-established"]
 
 
 def ask(row, **tools):
-    """The row's command's stdout, with each tool printing what the test says."""
+    """The row's command's stdout and exit code, with each tool printing what the test says."""
     params = RUNNER.resolve(ROWS[row]["params"], {"scapegoat_host": "h"})
     with tempfile.TemporaryDirectory() as d:
         for name, script in tools.items():
@@ -43,7 +43,7 @@ def ask(row, **tools):
             os.chmod(p, 0o700)
         out = subprocess.run(["bash", "-c", params["cmd"]], capture_output=True, text=True,
                              env={"PATH": d + ":/usr/bin:/bin"}, check=False)
-    return out.stdout.strip(), str(params["expect"])
+    return out.stdout.strip(), str(params["expect"]), out.returncode
 
 
 def status(*sessions):
@@ -53,13 +53,15 @@ def status(*sessions):
 
 
 class Scapegoat(unittest.TestCase):
+    # As cmd-assert judges (ops/validation/probes.py): a nonzero exit fails, else the
+    # expected text must be in the output.
     def holds(self, row, **kw):
-        got, want = ask(row, **kw)
-        self.assertEqual(got, want, row)
+        got, want, rc = ask(row, **kw)
+        self.assertEqual((rc, got), (0, want), row)
 
     def breaks(self, row, **kw):
-        got, want = ask(row, **kw)
-        self.assertNotEqual(got, want, row)
+        got, want, rc = ask(row, **kw)
+        self.assertFalse(rc == 0 and want in got, (row, rc, got))
 
     def test_the_service_runs(self):
         row = "scapegoat-service-runs"
@@ -73,12 +75,16 @@ class Scapegoat(unittest.TestCase):
         self.holds(row, scapegoat=status(("sensor", True, "established"), ("spare", False, "handshaking")))
         self.breaks(row, scapegoat=status(("sensor", True, "handshaking")))
         self.breaks(row, scapegoat=status(("sensor", True, "established"), ("radar-2", True, "lost")))
+        # A session down whose id or state holds the word is still down.
+        self.breaks(row, scapegoat=status(("established-link", True, "lost")))
+        self.breaks(row, scapegoat=status(("sensor", True, "not_established")))
 
     def test_no_enabled_session_is_not_a_pass(self):
-        got, _ = ask("scapegoat-sensor-links-established", scapegoat=status(("sensor", False, "established")))
-        self.assertEqual(got, "no enabled session")
-        got, _ = ask("scapegoat-sensor-links-established", scapegoat=status())
-        self.assertEqual(got, "no enabled session")
+        row = "scapegoat-sensor-links-established"
+        for st in (status(("sensor", False, "established")), status()):
+            got, _, rc = ask(row, scapegoat=st)
+            self.assertEqual((rc, got), (1, "no enabled session"))
+            self.breaks(row, scapegoat=st)
 
     def test_a_tool_that_fails_is_never_a_pass(self):
         fails = "echo nothing >&2; exit 1\n"
