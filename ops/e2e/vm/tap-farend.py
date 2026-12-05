@@ -254,7 +254,7 @@ def sensor(a):
     sock.bind(("127.0.0.1", msrc))
     sock.settimeout(0.05)
     peer = None  # (mac, ip, port) of the first keepalive's sender
-    r = {"spoken_to_by": None, "spoken_to_after_s": None, "sent_before_spoken_to": 0,
+    r = {"spoken_to_by": None, "spoken_to_after_s": None,
          "keepalives_rx": 0, "messages_rx": 0, "keepalives_tx": 0, "data_tx": 0, "arp_replies": 0}
     tx = 0
     start = time.time()
@@ -265,7 +265,6 @@ def sensor(a):
     print(f"sensor at {socket.inet_ntoa(DST_IP)}:{a.port} on end {a.src}; silent until spoken to", flush=True)
 
     def send(payload):
-        nonlocal tx
         sock.sendto(sensor_udp(peer[0], peer[1], a.port, peer[2], payload), ("127.0.0.1", qsrc))
 
     def keepalive():
