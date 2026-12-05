@@ -268,6 +268,12 @@ var ReplicatedTables = []string{
 	// opt-outs from an org rule.
 	"carriage_rules",
 	"carriage_opt_outs",
+	// Added at schema version 19 (design §5.3): leaves issued per slot.
+	"slot_leaves",
+	// schema version 20: a pod's ledger lines, under ids derived from the
+	// line, and one decision per line (design §5.3).
+	"carriage_local_rules",
+	"carriage_local_rule_decisions",
 }
 
 // LocalTables hold one site's own state and are never replicated (design
@@ -288,9 +294,9 @@ var LocalTables = []string{
 }
 
 // Tables are every table at the current version that has a multi-writer
-// class. TablesSince1 (versions 2 to 4: slot leaves and carriage) have no
-// multi-writer class yet; spock-mesh-peering's list replicates them as
-// written at version 4 (ops/ci/check-admin-repset-tables.py).
+// class. TablesSince1 (versions 3 and 4: carriage) have no multi-writer
+// class yet; spock-mesh-peering's list replicates them as written at
+// version 4 (ops/ci/check-admin-repset-tables.py).
 var Tables = append(append([]string{}, ReplicatedTables...), LocalTables...)
 
 // ApplyOnlyTables are the local tables of schema version 19 that only Spock's

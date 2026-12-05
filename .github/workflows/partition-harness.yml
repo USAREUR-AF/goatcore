@@ -232,6 +232,7 @@ jobs:
           portal-c1-grant-both-sides
           portal-c1-govern-nominate-both-sides
           portal-c1-carriage-rule-both-sides
+          portal-c1-schema-upload-both-sides
           portal-c2-slot-claim-both-sides
           portal-c2-collect-once-both-sides
           portal-c2-machine-enroll-both-sides
@@ -253,6 +254,8 @@ jobs:
           portal-x3-remove-last-admins-both-sides
           portal-x5-revoke-at-a-mint-at-b
           portal-x7-subject-edit-either-side
+          portal-x8-first-multipub-both-sides
+          portal-x8-govern-reconcile-both-sides
           portal-x9-runtime-write-vs-rekey
 
   partition-harness-delay-console:
@@ -307,6 +310,7 @@ jobs:
           console-c5-boot-backfill-owner-edit
           console-x3-two-reissues-both-sides
           console-x3-parent-cycle-both-sides
+          console-c5-operator-key-dir-converges
           console-x10-expiry-is-derived
           console-x10-lease-reaper-owner-only
           console-x10-reactivation-close-is-derived
