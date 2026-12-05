@@ -164,9 +164,16 @@ stand-up or a join runs:
 - **Binaries** are copied from `bin/` to the path the role expects (built:
   `ops/ansible/standup-bundle-sources.yml` reads the manifest's items of kind
   `binary` and puts each `bin/<hex>` at its `dest`, under it by name when `dest`
-  ends in `/`, with the host's own values put into the path). Before anything is
-  put in place, each file's sha256 is checked against its manifest item; a
-  mismatch, a missing file or a missing manifest stops the run. The role checks
+  ends in `/`, with the host's own values put into the path). The manifest is
+  not trusted for what to place: an item is placed only when this checkout's
+  `ops/scripts/bundle-binaries.py --group <target>` declares, on amd64 or arm64,
+  a download with the same dest and the same digest, and the item's source is
+  `bin/<that hex>`. An item no declared download matches is refused (GB-570),
+  and so is one whose dest or digest matches a declaration but not both
+  (GB-571). Before anything is put in place, each file's sha256 is checked
+  against its item (GB-571); a dest naming a value the host lacks (GB-572) or a
+  missing manifest (GB-458) also stops the run, and every refusal comes before
+  the first file is placed. The role checks
   the checksum again as it does after a download. Each declared download names its checksum
   and does not force the download, so a file in place is not fetched again
   (`tests/test_standup_bundle_downloads.py`).
