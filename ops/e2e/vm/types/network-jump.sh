@@ -7,12 +7,10 @@
 # SPIFFE mutual TLS, opens a shell to the device and relays it, and is refused an
 # unsupported mode. The SPIFFE material is the stand-in's test CA, not SPIRE's.
 #
-# The founder harness's network-jump leg (founder.sh --then network-jump) reads
-# GOATSTUFF_REF and STAND_IN_IMAGE and still runs the pause image at that commit.
+# The founder harness's network-jump leg (founder.sh --then network-jump) reads the
+# pins below and runs the same connector and stand-in.
 GOATSTUFF_REPO="${GOATSTUFF_REPO:-https://github.com/usareur-af/goatstuff}"
-GOATSTUFF_REF=f878cab5cb20d541d1c13baf462ee632980fb1e4
-STAND_IN_IMAGE="registry.k8s.io/pause:3.10@sha256:ee6521f290b2168b6e0935a181d4cff9be1ac3f505666ef0e3c98fae8199917a"
-# This run's goatstuff, and the connector and stand-in console its release published.
+# goatstuff, and the connector and stand-in console its release published.
 CONNECTOR_GOATSTUFF_REF=85d28ea4c2240a0c0b1e4360e54a5af8e6271a9a
 CONNECTOR_IMAGE="ghcr.io/usareur-af/herd-connector:v0.1.0@sha256:bbea961ae52995f3a7223124d345b3a03371271151bb7eae7d5bcc1a4aa3b7bf"
 CONSOLE_STUB_IMAGE="ghcr.io/usareur-af/herd-console-stub:v0.1.0@sha256:5ce1d1f006deed864ec787c130c8f516958a9aed4f72ce1a20e7fb113f30a52f"
