@@ -34,6 +34,12 @@ class Amd64JobRunsEachRelease(unittest.TestCase):
         upload = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
         self.assertIn("${{ matrix.ubuntu }}", upload["with"]["name"])
 
+    def test_an_exclude_only_ever_drops_a_26_04_run_of_a_listed_type(self):
+        matrix = amd64_job()["strategy"]["matrix"]
+        for ex in matrix.get("exclude", []):
+            self.assertEqual(str(ex["ubuntu"]), "26.04", ex)
+            self.assertIn(ex["type"], matrix["type"], ex)
+
     def test_run_sh_takes_the_release(self):
         src = (ROOT / "ops/e2e/vm/run.sh").read_text()
         self.assertIn('--ubuntu) VM_UBUNTU="$2"', src)
