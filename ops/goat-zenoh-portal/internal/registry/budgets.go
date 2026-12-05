@@ -38,7 +38,7 @@ type TopicBudget struct {
 	UpdatedAt int64  `db:"updated_at" json:"updated_at"`
 	UpdatedBy string `db:"updated_by" json:"updated_by"`
 	// OwnerSite is the site that set the allowance and the only one that
-	// changes or removes it (schema version 14); "" is the hub's.
+	// changes or removes it (schema version 17); "" is the hub's.
 	OwnerSite string `db:"owner_site" json:"owner_site"`
 }
 
@@ -58,7 +58,7 @@ func (b *TopicBudget) PrefixList() []string {
 // positive (a zero allowance is not a thing this surface expresses — remove
 // the row instead; no row = the automatic block for onboarded slots, or
 // unmeasured for anything else). prefixes may be nil (no subdivision).
-// An allowance another site set is ErrNotOwnerSite (schema version 14).
+// An allowance another site set is ErrNotOwnerSite (schema version 17).
 func (r *Registry) UpsertTopicBudget(ctx context.Context, owner string, granted int64, prefixes []string, note, updatedBy string) error {
 	if owner == "" {
 		return errors.New("owner required")
@@ -92,7 +92,7 @@ func (r *Registry) UpsertTopicBudget(ctx context.Context, owner string, granted 
 
 // DeleteTopicBudget removes an owner's explicit allowance (it falls back to
 // the automatic block if it is an onboarded slot, else unmeasured). An
-// allowance another site set is ErrNotOwnerSite (schema version 14).
+// allowance another site set is ErrNotOwnerSite (schema version 17).
 func (r *Registry) DeleteTopicBudget(ctx context.Context, owner string) error {
 	res, err := r.db.ExecContext(ctx, `DELETE FROM topic_budgets WHERE owner = $1`, owner)
 	if err != nil {

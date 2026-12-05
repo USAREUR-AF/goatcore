@@ -90,7 +90,7 @@ type Vendor struct {
 	// partner vendors register with synthetic=false.
 	Synthetic bool `db:"synthetic" json:"synthetic"`
 	// OwnerSite is the site that registered the org and the only one that
-	// changes its display name, sponsorship and labels (schema version 14);
+	// changes its display name, sponsorship and labels (schema version 17);
 	// "" is the hub's.
 	OwnerSite string `db:"owner_site" json:"owner_site,omitempty"`
 	// Sponsorship authorization (ADR 1071): whether this identity may mint
@@ -264,7 +264,11 @@ var ReplicatedTables = []string{
 	"slot_collections",
 	"portal_hub_views",
 	"portal_slot_restamps",
-	"carriage_pods", // migration 15: owner-only (owner_site), its visits in carriage_pod_visits
+	// Added at schema version 16 (design §5.3): carriage rules and the
+	// opt-outs from an org rule.
+	"carriage_rules",
+	"carriage_opt_outs",
+	"carriage_pods", // migration 18: owner-only (owner_site), its visits in carriage_pod_visits
 }
 
 // LocalTables hold one site's own state and are never replicated (design
@@ -279,7 +283,7 @@ var LocalTables = []string{
 	"vendor_progress",
 	"trashgoat_specs",
 	"vendor_topic_activity",
-	"carriage_pod_visits", // migration 15: what this site saw of each pod's pulls and ledger
+	"carriage_pod_visits", // migration 18: what this site saw of each pod's pulls and ledger
 }
 
 // Tables are every table at the current version that has a multi-writer
@@ -665,7 +669,7 @@ func (r *Registry) UpdateVendorDisplayName(ctx context.Context, prefix, displayN
 		`UPDATE vendors SET display_name = $1 WHERE prefix = $2`,
 		displayName, prefix)
 	if err != nil {
-		return mapSiteError(err) // refused at a site that does not own the org (schema version 14)
+		return mapSiteError(err) // refused at a site that does not own the org (schema version 17)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -687,7 +691,7 @@ func (r *Registry) UpdateVendorSponsorship(ctx context.Context, prefix string, a
 		`UPDATE vendors SET sponsor_authorized = $1, sponsor_max_tier = $2, sponsor_email = $3 WHERE prefix = $4`,
 		boolInt(authorized), maxTier, email, prefix)
 	if err != nil {
-		return mapSiteError(err) // refused at a site that does not own the org (schema version 14)
+		return mapSiteError(err) // refused at a site that does not own the org (schema version 17)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
