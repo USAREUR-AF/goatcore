@@ -642,7 +642,7 @@ FOUNDER_SITE_W="$(sh_word "founder_site=$JOIN_FOUNDER_SITE")"
 # Phase 11's /etc/hosts step, as standup.rs's dashboard_hosts_step writes it:
 # the four names a dashboard sign-in resolves, at the first host's mesh address.
 SITE_DNS_ZONE="$(grep -E '^[[:space:]]*site_dns_zone:' "$GV_FILE" 2>/dev/null | head -1 | awk '{print $2}' | tr -d "\"'" || true)"
-DASH_ZONE="${SITE_DNS_ZONE:-<site_dns_zone>}"
+DASH_ZONE="$SITE_DNS_ZONE"; [ -n "$DASH_ZONE" ] || DASH_ZONE="<site_dns_zone>"
 DASHBOARD_HOSTS_STEP="pin the four dashboard hosts in /etc/hosts as one line at the first host's mesh address (mesh_ip_a in group_vars/$GROUP/vars.yml): '<mesh_ip_a> dashboard.$SITE.$DASH_ZONE mgmt.$SITE.$DASH_ZONE oauth2.$SITE.$DASH_ZONE auth.$SITE.$DASH_ZONE'"
 # Island mode (inter_site_spock_topology: explicit): the peers besides the
 # founder a joiner names in inter_site_spock_peers, each owed the mirror
