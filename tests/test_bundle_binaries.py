@@ -11,10 +11,24 @@ Checked:
   - the site's variables select a download: with a netbird version and a goat
     release tag, netbird-client-pin and onboard-runner give their digests for
     the architecture;
+  - every row with a declared digest has a URL a bundle can fetch it from when
+    it is built: its rendered URL, or, where the role learns the URL at run time
+    (a mirror probe, a release API), `bundle_urls`, the addresses the role
+    itself would use, in its order (ADR 1279 decision 5);
+  - with the goatnet's release mirror (goat_release_mirror_base) in the site's
+    variables, the mirror is the first of those addresses;
+  - --group <name> reads the group's variables from the checkout's group_vars
+    (<name>.yml, then each file of <name>/), as Ansible would for its hosts;
   - every get_url the download gate walks is a row;
   - an architecture picks its own file and digest (chrony_exporter);
   - a get_url with no declared checksum stops the list, naming its file and
-    task, and nothing is printed on standard output.
+    task, and nothing is printed on standard output;
+  - a role's task file that is included only under a condition the site's
+    variables make false is "unselected" (goat-get's goatbuilder payload is off
+    unless goat_get_goatbuilder_enabled);
+  - with --preset lite, a playbook no goatlite runs (one outside the goatlite
+    plays record and the playbooks those import) is "unselected", so on a
+    goatlite every download has a declared digest or is unselected.
 
 Run: python3 -m pytest tests/test_bundle_binaries.py
 """
@@ -31,6 +45,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "ops/scripts/bundle-binaries.py"
 sys.path.insert(0, str(ROOT / "ops/scripts"))
 import ansible_downloads  # noqa: E402
+
+
+def yaml_load(rel):
+    import yaml
+    return yaml.safe_load((ROOT / rel).read_text())
 
 
 def rows(arch, *extra):
@@ -61,6 +80,46 @@ class BundleBinaries(unittest.TestCase):
                 if row["url"] is not None:
                     self.assertRegex(row["url"], r"^https://[^{}\s]+$", where)
                 self.assertIn(row["kind"], ("binary", "key", "deb"), where)
+
+    def test_every_declared_digest_has_a_url_the_bundle_can_fetch(self):
+        for arch, items in self.lists.items():
+            for row in items:
+                if row["check"] != "declared":
+                    continue
+                where = f"{arch} {row['file']} {row['task']!r} {row['item']!r}"
+                urls = [row["url"]] if row["url"] else row.get("bundle_urls") or []
+                self.assertTrue(urls, f"{where}: no URL a bundle can fetch it from")
+                for u in urls:
+                    self.assertRegex(u, r"^https://[^{}\s]+$", where)
+                if row["url"] is None and row["item"]:
+                    self.assertTrue(all(u.endswith("/" + row["item"]) for u in urls), where)
+
+    def test_the_goatnet_release_mirror_comes_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            v = Path(d) / "vars.yml"
+            v.write_text('goat_release_mirror_base: "https://downloads.example.org"\n')
+            r = rows("amd64", "--vars", str(v))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            got = [x for x in json.loads(r.stdout) if x["file"] == "roles/goat-get/tasks/deploy.yml"
+                   and x["item"] == "goat-linux-amd64"]
+            self.assertEqual(len(got), 1, got)
+            tag = yaml_load("ops/ansible/roles/goat-get/defaults/main.yml")["goat_get_release_tag"]
+            self.assertEqual(got[0]["bundle_urls"][0], f"https://downloads.example.org/cli/{tag}/goat-linux-amd64")
+            self.assertTrue(got[0]["bundle_urls"][-1].startswith("https://github.com/"), got[0])
+
+    def test_a_group_s_variables_are_read_from_group_vars(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            subprocess.run(["cp", "-r", str(ROOT / "ops/ansible"), str(root / "ansible")], check=True)
+            (root / "ops").mkdir()
+            (root / "ansible").rename(root / "ops/ansible")
+            g = root / "ops/ansible/group_vars/pasture_hosts"
+            g.mkdir()
+            (g / "release.yml").write_text('goat_release_mirror_base: "https://downloads.example.org"\n')
+            r = rows("amd64", "--root", d, "--group", "pasture_hosts")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            got = [x for x in json.loads(r.stdout) if x["item"] == "goat-linux-amd64"]
+            self.assertTrue(got[0]["bundle_urls"][0].startswith("https://downloads.example.org/cli/"), got)
 
     def test_every_download_the_gate_walks_is_a_row(self):
         walked = set()
@@ -116,6 +175,81 @@ class BundleBinaries(unittest.TestCase):
             self.assertIn("roles/fetcher/tasks/main.yml", r.stderr)
             self.assertIn("fetch a tool", r.stderr)
             self.assertTrue(re.search(r"no declared (digest|checksum)", r.stderr), r.stderr)
+
+
+    def test_on_a_goatlite_every_download_has_a_digest_or_is_unselected(self):
+        r = rows("amd64", "--preset", "lite")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout)
+        carried = [(x["file"], x["task"], x["check"]) for x in got if x["check"] != "unselected" and not x["sha256"]]
+        self.assertEqual(carried, [], "a goatlite download no bundle can carry")
+        relay = [x for x in got if x["file"] == "goat-relay-deploy.yml"]
+        self.assertTrue(relay and all(x["check"] == "unselected" for x in relay), relay)
+
+    def test_the_goatbuilder_payload_is_unselected_until_the_site_turns_it_on(self):
+        payload = [x for x in self.lists["amd64"] if x["file"] == "roles/goat-get/tasks/goatbuilder.yml"]
+        self.assertTrue(payload and all(x["check"] == "unselected" for x in payload), payload)
+        with tempfile.TemporaryDirectory() as d:
+            v = Path(d) / "vars.yml"
+            v.write_text("goat_get_goatbuilder_enabled: true\n")
+            r = rows("amd64", "--vars", str(v))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            on = [x for x in json.loads(r.stdout) if x["file"] == "roles/goat-get/tasks/goatbuilder.yml"]
+            self.assertTrue(on and all(x["check"] == "verified-after" for x in on), on)
+
+
+class Selection(unittest.TestCase):
+    """What a site never runs is "unselected", in a checkout of two files."""
+
+    def tree(self, d):
+        a = Path(d) / "ops/ansible"
+        (a / "roles/fetcher/tasks").mkdir(parents=True)
+        (a / "roles/fetcher/defaults").mkdir(parents=True)
+        (a / "roles/fetcher/defaults/main.yml").write_text("fetcher_extra_enabled: false\n")
+        (a / "roles/fetcher/tasks/main.yml").write_text(textwrap.dedent("""\
+            - name: the extra tool, when the site asks for it
+              ansible.builtin.include_tasks: extra.yml
+              when: fetcher_extra_enabled | bool
+            """))
+        get = textwrap.dedent("""\
+            - name: fetch {0}
+              ansible.builtin.get_url:
+                url: https://example.org/{0}
+                dest: /usr/local/bin/{0}
+                checksum: "sha256:{1}"
+            """)
+        (a / "roles/fetcher/tasks/extra.yml").write_text(get.format("extra", "a" * 64))
+        (a / "site.yml").write_text("- name: the site\n  ansible.builtin.import_playbook: used.yml\n")
+        (a / "used.yml").write_text("- hosts: all\n  tasks:\n" + textwrap.indent(get.format("used", "b" * 64), "    "))
+        (a / "spare.yml").write_text("- hosts: all\n  tasks:\n" + textwrap.indent(get.format("spare", "c" * 64), "    "))
+        s = Path(d) / "ops/scripts/goat-standup.sh"
+        s.parent.mkdir(parents=True)
+        s.write_text("ansible-playbook site.yml\nansible-playbook used.yml\nansible-playbook spare.yml\n")
+        g = Path(d) / "crates/goatbuilder/tests/fixtures/goatlite-plays.golden.json"
+        g.parent.mkdir(parents=True)
+        g.write_text(json.dumps({"lan": ["site.yml"], "internet": ["site.yml"]}))
+
+    def checks(self, d, *extra):
+        r = rows("amd64", "--root", d, *extra)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return {x["task"]: (x["check"], x["sha256"]) for x in json.loads(r.stdout)}
+
+    def test_an_include_the_site_turns_off_is_unselected(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d)
+            self.assertEqual(self.checks(d)["fetch extra"], ("unselected", None))
+            v = Path(d) / "vars.yml"
+            v.write_text("fetcher_extra_enabled: true\n")
+            self.assertEqual(self.checks(d, "--vars", str(v))["fetch extra"], ("declared", "a" * 64))
+
+    def test_a_goatlite_does_not_need_a_playbook_it_never_runs(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.tree(d)
+            every = self.checks(d)
+            self.assertEqual(every["fetch spare"], ("declared", "c" * 64))
+            lite = self.checks(d, "--preset", "lite")
+            self.assertEqual(lite["fetch spare"], ("unselected", None))
+            self.assertEqual(lite["fetch used"], ("declared", "b" * 64), "a playbook the record imports is run")
 
 
 if __name__ == "__main__":

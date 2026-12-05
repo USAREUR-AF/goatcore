@@ -955,6 +955,9 @@ export FE2E_BURST_OVERFLOW=""
 export FE2E_CORE=""
 
 # ops/federation-e2e/lib/engine.sh
+export FE2E_CORE_IDENTITY=""
+
+# ops/federation-e2e/lib/engine.sh
 export FE2E_DENY_MIRROR=""
 
 # ops/federation-e2e/lib/engine.sh
@@ -1471,6 +1474,9 @@ export FOUNDER_NODE_MB=""
 export FOUNDER_OBS_MB=""
 
 # ops/e2e/vm/founder.sh
+export FOUNDER_PRESET=""
+
+# ops/e2e/vm/founder.sh
 export FOUNDER_SB_MB=""
 
 # ops/e2e/vm/founder.sh
@@ -1638,7 +1644,7 @@ export GOAT_DEPLOY_LADDER_SKIP=""
 # ops/scripts/deploy-component.sh
 export GOAT_DEPLOY_LOG_DIR=""
 
-# ops/ansible/roles/rollback-ledger/tasks/main.yml, ops/scripts/fresh-source.sh …
+# ops/ansible/roles/rollback-ledger/tasks/main.yml, ops/ansible/standup-bundle-sources.yml …
 export GOAT_DEPLOY_OFFLINE=""
 
 # ops/ansible/roles/isitup/tasks/rows-build.yml, ops/ansible/roles/rollback-ledger/tasks/main.yml
@@ -3200,6 +3206,9 @@ export STALE_AFTER=""
 
 # ops/loadtest/rca-throughput-decomposition.sh
 export STAMP=""
+
+# ops/e2e/test_doc_as_test.py
+export STANDIN_FAIL_ON=""
 
 # ops/ansible/inventory/generate-relays.sh, ops/netbird/netbird-boot-selfheal.sh …
 export STATE_DIR=""
