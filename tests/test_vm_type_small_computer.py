@@ -69,6 +69,18 @@ class PiStepsOnAGrubMachine(unittest.TestCase):
         self.assertIn('GRUB_FIPS="/etc/default/grub.d/90-goat-fips.cfg"', src)
         self.assertIn("GRUB_CMDLINE_LINUX=\"$GRUB_CMDLINE_LINUX fips=1\"", src)
 
+    def test_enable_fips_finds_this_machines_library_directory_without_dpkg_dev(self):
+        # 05 reads the triplet before it installs dpkg-dev: with no dpkg-architecture the
+        # provider must still go where this machine's OpenSSL loads modules from.
+        import os, platform
+        line = next(l for l in (RPI / "05-enable-fips.sh").read_text().splitlines() if l.startswith("ARCH_TRIPLET="))
+        env = dict(os.environ, PATH="/nonexistent:/usr/bin:/bin")
+        r = subprocess.run(["bash", "-c", "dpkg-architecture() { return 127; }; " + line + '; echo "$ARCH_TRIPLET"'], capture_output=True, text=True, env=env)
+        self.assertEqual(r.stdout.strip(), "%s-linux-gnu" % platform.machine())
+
+    def test_the_fips_step_reads_the_scripts_own_last_words(self):
+        self.assertIn('step enable-fips 0 "This image is FIPS-MODE"', TYPE.read_text())
+
 
 def judge(doctor_output):
     """sc_one_refusal, the doctor-live step's judge, run on a doctor output."""
