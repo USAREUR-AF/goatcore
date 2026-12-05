@@ -27,7 +27,7 @@ WORKFLOW = ROOT / ".github/workflows/vm-types.yml"
 
 # The variables a test reads, as the scenario sets them once run.sh sources it.
 NAMES = ["GOATROPE_PIN", "GOATROPE_ARCHIVE", "SEND_PORT", "SEND_SINK", "HOST_VARS",
-         "GR_NO_ROLE", "GR_EXTRA_TAP", "GR_EXTRA_RELAY", "GR_BAD_TOML", "COMPONENTS"]
+         "GR_NO_ROLE", "GR_EXTRA_TAP", "GR_EXTRA_RELAY", "GR_BAD_TOML", "PUBLIC", "OPT_IN"]
 
 
 def scenario():
@@ -67,9 +67,9 @@ class Scenario(unittest.TestCase):
         row = yaml.safe_load((ROOT / "ops/pins/fleet-pins.yaml").read_text())["components"]["goatrope"]
         self.assertEqual(self.v["GOATROPE_PIN"], row["fleet"])
         self.assertIn(self.v["GOATROPE_ARCHIVE"], row["release"]["files"].values())
-        comp = yaml.safe_load(self.v["COMPONENTS"])["goatrope"]
-        self.assertEqual(comp["fleet"], row["fleet"])
-        self.assertEqual(comp["release"], row["release"])
+        # The row itself, kept as it is, in a goatnet that opts in to it.
+        self.assertIn("goatrope", self.v["PUBLIC"].split())
+        self.assertIn("goatrope", self.v["OPT_IN"].split())
 
     def test_the_declaration_is_a_listen_tap_on_a_mirror_port_with_one_send(self):
         hv = yaml.safe_load(self.v["HOST_VARS"])
