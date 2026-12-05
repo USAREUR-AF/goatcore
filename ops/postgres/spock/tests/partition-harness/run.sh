@@ -160,6 +160,10 @@ goat_table() { [[ "$1" == goat_* ]]; }
 # Insert-only tables stay across scenarios, as the ledgers do: a trigger fired
 # ALWAYS refuses their DELETE, in replica mode too. Their rows have random ids
 # and replicate, so they are equal at both sites (onboardstore.ReplicatedTables).
+# slot_leaves rows therefore outlive a scenario. A leaf's not_after is a year
+# out, so a later scenario's free pool skips the slots earlier scenarios
+# minted leaves for: a scenario asserts the slot it claimed, never a fixed idx
+# after another scenario has minted.
 insert_only_table() { goat_table "$1" || [[ "$1" == operator_key_requesters || "$1" == slot_leaves ]]; }
 while read -r t; do goat_table "$t" || NB_TABLES+=("$t"); done < <("${PY[@]}" tables netbird)
 nb_list="'$(IFS=,; echo "${NB_TABLES[*]}" | sed "s/,/','/g")'"
