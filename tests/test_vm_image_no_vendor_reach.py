@@ -62,7 +62,7 @@ class TimeDaemonOff(unittest.TestCase):
             with self.subTest(daemon=d):
                 self.assertIn(f'echo "{d}=$(systemctl is-enabled {d} 2>/dev/null || true)"', text,
                               f"the first-boot check must read whether {d} is enabled")
-                self.assertIn(f'grep -Eq "^{d}=(disabled)?$" || die ', text,
+                self.assertIn(f'grep -Eq "^{d}=(disabled|not-found)?$" || die ', text,
                               f"the first-boot check must fail the build when {d} is enabled")
 
 

@@ -277,8 +277,8 @@ n="$(wc -l < "$WORK/images.txt" | tr -d ' ')"
 echo "$check" | grep -q "^root=/var/lib/docker$" || die "first boot: Docker is not on /var/lib/docker"
 echo "$check" | grep -q "^goatbuild=gone$" || die "first boot: the build user is still on the image"
 echo "$check" | grep -q "^manifest=present$" || die "first boot: /etc/goat/prepared-image.json is missing"
-echo "$check" | grep -Eq "^systemd-timesyncd=(disabled)?$" || die "first boot: systemd-timesyncd is enabled (it asks the vendor's NTP pool)"
-echo "$check" | grep -Eq "^chrony=(disabled)?$" || die "first boot: chrony is enabled with the vendor's time servers (the standup configures it with the site's)"
+echo "$check" | grep -Eq "^systemd-timesyncd=(disabled|not-found)?$" || die "first boot: systemd-timesyncd is enabled (it asks the vendor's NTP pool)"
+echo "$check" | grep -Eq "^chrony=(disabled|not-found)?$" || die "first boot: chrony is enabled with the vendor's time servers (the standup configures it with the site's)"
 echo "$check" | grep -q "^snapd=absent$" || die "first boot: snapd is on the image (it asks the snap store)"
 for want in motd-news.timer=disabled fwupd-refresh.timer=disabled update-notifier-motd.timer=disabled \
             update-notifier-download.timer=disabled esm-cache.service=masked motd_news=0 apt_news=False; do
