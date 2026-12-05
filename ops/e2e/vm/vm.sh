@@ -159,13 +159,13 @@ vm_up() {
 # 26.04: "[busy] Error renaming"), and the netplan link files it wrote name it at the
 # next boot, so the machine is restarted once. A name still missing is refused.
 vm_named() {
-  local want=(mgmt0) i missing boot
-  for i in $(seq 1 "$VM_TAPS"); do want+=("tap$((i - 1))"); done
-  [ -z "${VM_LINK:-}" ] || want+=(link0)
+  local names=(mgmt0) i missing boot
+  for i in $(seq 1 "$VM_TAPS"); do names+=("tap$((i - 1))"); done
+  [ -z "${VM_LINK:-}" ] || names+=(link0)
   vm_missing() {
     local have n out=""
     have=" $(vm_ssh 'ip -o link' | sed -n 's/^[0-9]*: \([^:@ ]*\).*/\1/p' | tr '\n' ' ') "
-    for n in "${want[@]}"; do case "$have" in *" $n "*) ;; *) out="$out $n" ;; esac; done
+    for n in "${names[@]}"; do case "$have" in *" $n "*) ;; *) out="$out $n" ;; esac; done
     echo "${out# }"
   }
   missing="$(vm_missing)"
