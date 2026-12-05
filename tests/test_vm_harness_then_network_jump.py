@@ -3,8 +3,8 @@
 
 Its group is NETWORK-JUMP alone, which nothing reaches (ADR 1280), so join-node finishes
 it at the LAN address its line in the type's inventory declares (GB-432). Its play and
-role are goatstuff's at the commit the jump box's VM type pins, and the pause image
-stands in for the connector's. Its SPIRE agent (phase 13) reads the goatnet's SPIRE
+role and connector are goatstuff's at the commit and images the jump box's VM type pins
+(ADR 1299), with the stand-in console and SSH device of the connector's release. Its SPIRE agent (phase 13) reads the goatnet's SPIRE
 images from the group's pins.yml, which goatbuilder pins writes only for a member group
 of the goatnet, so the group joins the goatnet's members first. Each piece is run here
 as the harness writes it."""
@@ -139,14 +139,13 @@ class ThenNetworkJump(unittest.TestCase):
 
     def test_the_pins_are_the_vm_types_and_the_declarations_parse(self):
         body = self.leg().splitlines()
-        lines = [l.strip() for l in body if l.strip().startswith(("GS_REF=", "GS_IMAGE=", "case \"$GS_REF", "NJG="))]
+        lines = [l.strip() for l in body if l.strip().startswith(("GS_REF=", "GS_IMAGE=", "GS_STUB=", "GS_CONSOLE_ID=", "GS_CONNECTOR_ID=", "GS_STUB_NAME=", "case \"$GS_REF", "NJG="))]
         lines += [l.strip() for l in body if "inventory/$NET-network-jump.ini" in l and "on_laptop" in l]
         prelude = f'HERE={ROOT}/ops/e2e/vm; NET=zagros; NJ=zagros-network-jump-1; NJ_ADDR=10.88.0.6; NB_VERSION=0.75.1; NJ_USER=ubuntu; NJ_FAMILY=host-class; zone=zagros.lan'
         p = self.run_lines(prelude, lines)
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("STOPPED=\n", p.stdout, p.stdout)
-        ref = re.search(r"^GOATSTUFF_REF=([0-9a-f]{40})$", TYPE.read_text(), re.M).group(1)
-        image = re.search(r'^STAND_IN_IMAGE="(.*)"$', TYPE.read_text(), re.M).group(1)
+        ref = re.search(r"^CONNECTOR_GOATSTUFF_REF=([0-9a-f]{40})$", TYPE.read_text(), re.M).group(1)
         sent = p.stdout.split("\n")[0]
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "ops/ansible/group_vars/zagros_hosts").mkdir(parents=True)
@@ -158,7 +157,7 @@ class ThenNetworkJump(unittest.TestCase):
             v = yaml.safe_load((Path(d) / "ops/ansible/group_vars/zagros_network_jump_hosts/vars.yml").read_text())
             # The group is a member of the goatnet, so `goatbuilder pins` refuses a governed
             # variable pinned in its vars.yml (it sorts after pins.yml and would shadow it).
-            self.assertNotIn("herd_connector_image", v, "the stand-in image is a pin-table deviation, not a vars.yml pin")
+            self.assertNotIn("herd_connector_image", v, "the connector image is a pin-table deviation, not a vars.yml pin")
             self.assertEqual(v["netbird_version"], "0.75.1")
             self.assertEqual(v["site_id"], "zagros", "mesh-enroll-host.yml finds the goatnet's root by it")
             # Phase 13's SPIRE agent derives its trust domain from site_id and site_dns_zone
@@ -166,8 +165,13 @@ class ThenNetworkJump(unittest.TestCase):
             # group is no child of the site's core group, so it carries the zone itself.
             self.assertEqual(v["site_dns_zone"], "zagros.lan")
             self.assertTrue(v["herd_connector_enabled"])
+            # What the role requires beside the files (goatstuff ADR 1299): the console's exact
+            # SPIFFE ID, and the console at the stand-in's name on the compose network.
+            self.assertEqual(v["herd_connector_console_spiffe_id"], "spiffe://zagros.example.org/herd/console")
+            self.assertEqual(v["herd_connector_spiffe_id"], "spiffe://zagros.example.org/herd/connector/zagros")
+            self.assertEqual(v["herd_connector_console_ws_url"], "wss://herd-console-stub:8443/ws/gear-connector")
             self.assertEqual((Path(d) / "ops/ansible/group_vars/zagros_hosts/zz-vm-founder.yml").read_text(), "has_network_jump_node: true\n")
-        self.assertIn(ref, subprocess.run(["bash", "-c", f"sed -n 's/^GOATSTUFF_REF=//p' {TYPE}"], capture_output=True, text=True).stdout)
+        self.assertIn(ref, subprocess.run(["bash", "-c", f"sed -n 's/^CONNECTOR_GOATSTUFF_REF=//p' {TYPE}"], capture_output=True, text=True).stdout)
 
     def test_the_stand_in_image_is_a_member_deviation_with_what_it_overrides(self):
         """The jump group is a member of the goatnet, so its connector image is a deviation
@@ -181,7 +185,7 @@ class ThenNetworkJump(unittest.TestCase):
         self.assertIn("'$GS_IMAGE'", line)
         self.assertLess(leg.index("      - $NJG"), leg.index("lite-pins-member-deviation.py"))
         self.assertLess(leg.index("lite-pins-member-deviation.py"), leg.index("step nj-pins"))
-        image = re.search(r'^STAND_IN_IMAGE="(.*)"$', TYPE.read_text(), re.M).group(1)
+        image = re.search(r'^CONNECTOR_IMAGE="(.*)"$', TYPE.read_text(), re.M).group(1)
         spec = importlib.util.spec_from_file_location("goatlite_render", ROOT / "ops/scripts/goatlite-render.py")
         m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(m)
@@ -200,7 +204,7 @@ class ThenNetworkJump(unittest.TestCase):
             helper = ROOT / "ops/e2e/vm/lite-pins-member-deviation.py"
             for _ in range(2):
                 p = subprocess.run(["python3", str(helper), "herd-connector", "zagros_network_jump_hosts", image,
-                                    "the pause image stands in for herd-connector"],
+                                    "goatstuff's published connector"],
                                    cwd=d, capture_output=True, text=True, timeout=30)
                 self.assertEqual(p.returncode, 0, p.stderr)
             table = yaml.safe_load(lite.read_text())
@@ -221,25 +225,33 @@ class ThenNetworkJump(unittest.TestCase):
             self.assertEqual(p.returncode, 1)
             self.assertIn("is a member of no goatnet", p.stderr)
 
-    def test_the_stand_in_digest_is_the_registrys_own(self):
-        """The image is checked against the digest the registry's API gives for its tag,
-        before anything is declared; a different answer stops the leg naming both."""
+    def test_each_image_digest_is_the_registrys_own(self):
+        """The connector's and the stand-in's images are checked against the digest ghcr's API
+        gives for each tag, with an anonymous pull token, before anything is declared; a
+        different answer stops the leg naming both."""
         leg = self.leg()
-        lines = [l.strip() for l in leg.splitlines() if l.strip().startswith(("GS_IMAGE=", "GS_NAMETAG=", "[ -n \"$STOPPED\" ] || GS_READ=", "[ -n \"$STOPPED\" ] || [ \"$GS_READ\""))]
-        self.assertEqual(len(lines), 4, lines)
-        self.assertLess(leg.index("GS_READ="), leg.index("network-jump: {}}}"))
-        pinned = re.search(r'^STAND_IN_IMAGE="(.*)"$', TYPE.read_text(), re.M).group(1).split("@")[1]
-        for answer, stopped in ((pinned, ""), ("sha256:" + "0" * 64, "the registry answers 'sha256:" + "0" * 64)):
-            stub = ('curl() { case "$*" in *"https://registry.k8s.io/v2/pause/manifests/3.10"*) '
-                    f'printf "HTTP/2 307\\r\\nlocation: x\\r\\n\\r\\nHTTP/2 200\\r\\nDocker-Content-Digest: {answer}\\r\\n\\r\\n" ;; *) return 1 ;; esac; }}')
-            p = self.run_lines(f"HERE={ROOT}/ops/e2e/vm\n{stub}", lines)
+        fn = re.search(r"\nregistry_digest\(\) \{\n.*?\n\}\n", self.src, re.S).group(0)
+        lines = [l.strip() for l in leg.splitlines() if l.strip().startswith(("GS_IMAGE=", "GS_STUB=", "[ -n \"$STOPPED\" ] || for img in"))]
+        self.assertEqual(len(lines), 3, lines)
+        self.assertLess(leg.index("registry_digest"), leg.index("network-jump: {}}}"))
+        text = TYPE.read_text()
+        images = [re.search(rf'^{v}="(.*)"$', text, re.M).group(1) for v in ("CONNECTOR_IMAGE", "CONSOLE_STUB_IMAGE")]
+        for bad in (None, 0, 1):
+            answers = {i.split("@")[0].split("/", 1)[1].rsplit(":", 1)[0]: ("sha256:" + "0" * 64 if n == bad else i.split("@")[1])
+                       for n, i in enumerate(images)}
+            cases = "".join(f'*"Authorization: Bearer t"*"https://ghcr.io/v2/{repo}/manifests/v0.1.0"*) '
+                            f'printf "HTTP/2 307\\r\\nlocation: x\\r\\n\\r\\nHTTP/2 200\\r\\nDocker-Content-Digest: {d}\\r\\n\\r\\n" ;; '
+                            for repo, d in answers.items())
+            stub = ('curl() { case "$*" in *"https://ghcr.io/token?scope=repository:"*":pull"*) printf \'{"token":"t"}\' ;; '
+                    + cases + '*) return 1 ;; esac; }')
+            p = self.run_lines(f"HERE={ROOT}/ops/e2e/vm\n{fn}\n{stub}", lines)
             self.assertEqual(p.returncode, 0, p.stderr)
             got = p.stdout.rsplit("STOPPED=", 1)[1]
-            if stopped:
-                self.assertIn(stopped, got)
-                self.assertIn(pinned, got, "names the pinned digest too")
-            else:
+            if bad is None:
                 self.assertEqual(got.strip(), "", got)
+            else:
+                self.assertIn("the registry answers 'sha256:" + "0" * 64, got)
+                self.assertIn(images[bad].split("@")[1], got, "names the pinned digest too")
 
     def test_the_goatstuff_fetch_is_valid_shell_and_holds_the_pinned_commit(self):
         line = next(l.strip() for l in self.leg().splitlines() if "git init -q" in l)
@@ -256,7 +268,12 @@ class ThenNetworkJump(unittest.TestCase):
         self.assertIn("join-node $NET$MODEARG --site $NET --node $NJ --class network-jump", body, "--mode reaches this leg too")
         self.assertLess(body.index('if [ "$n" = 13 ]; then'), body.index('step "nj-join-$n"'))
         self.assertIn("for n in $(seq 1 15)", body, "through phase 15's rows, the mesh row among them")
-        self.assertIn("the pause image", body)
+        self.assertNotIn("pause", body, "the connector is goatstuff's published image, not a stand-in")
+        # The stand-in console's material is on the machine before phase 13, whose play
+        # requires it; the round trip and the connector's log are read after the doctor.
+        self.assertLess(body.index('if [ "$n" = 13 ]; then'), body.index("host_step nj-connector-material nj_material"))
+        self.assertLess(body.index("nj-doctor-target"), body.index("host_step nj-connector-console nj_round_trip"))
+        self.assertLess(body.index("nj_round_trip"), body.index("host_step nj-connector-log nj_connector_log"))
 
 
 if __name__ == "__main__":

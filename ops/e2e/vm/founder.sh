@@ -59,8 +59,9 @@
 # With --then network-jump a sixth VM (10.88.0.6) is a network-gear jump box (ADR 1131)
 # that joins the founder's site the same way: its NetBird group is NETWORK-JUMP alone,
 # which nothing reaches (ADR 1280), so join-node finishes it at its declared LAN address.
-# Its play and role are goatstuff's at the commit the jump box's VM type pins, and the
-# pause image stands in for the connector's, which has no public build.
+# Its play, role and connector are goatstuff's at the commit and images the jump box's VM
+# type pins (ADR 1299); after phase 15 the connector carries a shell to the stand-in
+# console and SSH device of its release, on the machine, and refuses an unsupported mode.
 # With --then simple-boundary a seventh VM (10.88.0.7) is a simple boundary (ADR 1253)
 # that joins the founder's site the same way, into its own SIMPLE-BOUNDARY group (ADR
 # 1275 2a). A goatlite's ACL has no such class, so the harness adds it as a person adds
@@ -644,6 +645,55 @@ host_step() {
   "$@" > "$RECORD/$name.log" 2>&1 </dev/null || rc=$?
   python3 -c 'import json,sys; print(json.dumps({"step": sys.argv[1], "ok": sys.argv[2] == "0", "exit": int(sys.argv[2]), "seconds": int(sys.argv[3])}))' "$name" "$rc" "$(( $(date +%s) - t0 ))" >> "$STEPS"
   if [ "$rc" = 0 ]; then echo "PASS $name ($(( $(date +%s) - t0 )) s)"; else echo "FAIL $name: exit $rc"; mask "$RECORD/$name.log"; tail -25 "$RECORD/$name.log" | cut -c1-240 | sed 's/^/     | /'; FAILS=$((FAILS + 1)); return 1; fi
+}
+# registry_digest <name:tag@digest>: the digest a registry's API gives for the tag, the
+# last Docker-Content-Digest after the redirects, with an anonymous pull token where the
+# registry asks for one (ghcr.io). Never only the typed pin.
+registry_digest() {
+  local nametag="${1%@*}" host path repo tag
+  local -a auth=()
+  host="${nametag%%/*}"; path="${nametag#*/}"; repo="${path%:*}"; tag="${path##*:}"
+  if [ "$host" = ghcr.io ]; then
+    auth=(-H "Authorization: Bearer $(curl -sS -m 30 "https://ghcr.io/token?scope=repository:$repo:pull" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')")
+  fi
+  curl -sSIL -m 30 ${auth[@]+"${auth[@]}"} -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' "https://$host/v2/$repo/manifests/$tag" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { d = $2 } END { print d }'
+}
+# The network-jump machine's connector against the stand-in console and SSH device of
+# its release, on the machine (types/network-jump.sh): nj_material writes the stand-in's
+# test CA, the console's and the connector's SVIDs, the device's host key and its
+# known_hosts line and the connector's SSH key at the paths the role reads, owned by the
+# image's user; nj_round_trip runs the stand-in on the connector's compose network, where
+# it waits for the hello, opens a shell to the device, has the device close it and asks
+# for a mode the connector refuses; nj_connector_log reads the same in the connector's log.
+nj_material() {
+  on_laptop "ssh -o BatchMode=yes $NJ_USER@$NJ_ADDR 'sudo STUB=$GS_STUB CONSOLE=$GS_CONSOLE_ID CONNECTOR=$GS_CONNECTOR_ID NAME=$GS_STUB_NAME sh -eu'" <<'MATERIAL'
+docker pull -q "$STUB"
+mkdir -p /var/lib/herd-stub /run/spiffe /etc/herd-connector
+docker run --rm -u 0 -v /var/lib/herd-stub:/m "$STUB" gen -dir /m -console-id "$CONSOLE" -connector-id "$CONNECTOR" -target "$NAME:2222"
+chown -R 65532:65532 /var/lib/herd-stub
+install -o 65532 -g 65532 -m 0444 /var/lib/herd-stub/cert.pem /run/spiffe/cert.pem
+install -o 65532 -g 65532 -m 0400 /var/lib/herd-stub/key.pem /run/spiffe/key.pem
+install -o 65532 -g 65532 -m 0444 /var/lib/herd-stub/bundle.pem /run/spiffe/spire-bundle.pem
+install -o 65532 -g 65532 -m 0400 /var/lib/herd-stub/ssh_key /etc/herd-connector/ssh_key
+install -o 65532 -g 65532 -m 0444 /var/lib/herd-stub/known_hosts /etc/herd-connector/known_hosts
+cat /etc/herd-connector/known_hosts
+MATERIAL
+}
+nj_round_trip() {
+  on_laptop "ssh -o BatchMode=yes $NJ_USER@$NJ_ADDR 'sudo STUB=$GS_STUB CONNECTOR=$GS_CONNECTOR_ID NAME=$GS_STUB_NAME sh -eu'" <<'ROUNDTRIP'
+net="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' herd-connector | awk '{print $1}')"
+echo "the connector's network: $net"
+docker run --rm --name "$NAME" --network "$net" -v /var/lib/herd-stub:/m:ro "$STUB" \
+  run -dir /m -connector-id "$CONNECTOR" -listen :8443 -target-listen :2222 -target "$NAME:2222" -timeout 150s
+ROUNDTRIP
+}
+nj_connector_log() {
+  local log
+  log="$(on_laptop "ssh -o BatchMode=yes $NJ_USER@$NJ_ADDR 'sudo docker logs herd-connector 2>&1'")" || return 1
+  printf '%s\n' "$log"
+  for want in "connected to the console" "session open" "the device closed the session" "refused: mode not supported"; do
+    printf '%s\n' "$log" | grep -qF "$want" || { echo "the connector's log does not say: $want"; return 1; }
+  done
 }
 # The goat-processors machine's conformance (gate J11's acceptance): the vectors the
 # installed package carries are byte for byte the engines' repository's at the release's
@@ -1414,23 +1464,25 @@ EOF
   # --then network-jump: a network-gear jump box joins the founder's site, declared as a
   # person adds one (ADR 1183): the site says it has one, the class at the site, the
   # machine's line in the type's inventory at its LAN address (where join-node finishes it,
-  # GB-432), and its connector image. Its play and role come from goatstuff at the commit
-  # the jump box's VM type pins, as an assembled tree has them.
+  # GB-432), and its connector's values. Its play, role and connector are goatstuff's
+  # (ADR 1299), at the commit and the images the jump box's VM type pins, and the stand-in
+  # console and SSH device of the connector's release run beside it on the machine.
   if [ -z "$STOPPED" ] && [ "$THEN" = network-jump ]; then
     NJG="$(printf '%s' "$NET" | tr '-' '_')_network_jump_hosts"
-    GS_REF="$(sed -n 's/^GOATSTUFF_REF=//p' "$HERE/types/network-jump.sh")"
-    GS_IMAGE="$(sed -n 's/^STAND_IN_IMAGE="\(.*\)"$/\1/p' "$HERE/types/network-jump.sh")"
-    case "$GS_REF:$GS_IMAGE" in [0-9a-f]*:*@sha256:*) ;; *) STOPPED="the pins of types/network-jump.sh (got '$GS_REF', '$GS_IMAGE')" ;; esac
-    # The stand-in's digest is the registry's own for that tag, read from its API (the last
-    # Docker-Content-Digest after the redirects), never only the typed pin.
-    GS_NAMETAG="${GS_IMAGE%@*}"; GS_PATH="${GS_NAMETAG#*/}"
-    [ -n "$STOPPED" ] || GS_READ="$(curl -sSIL -m 30 -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' "https://${GS_NAMETAG%%/*}/v2/${GS_PATH%:*}/manifests/${GS_PATH##*:}" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { d = $2 } END { print d }')"
-    [ -n "$STOPPED" ] || [ "$GS_READ" = "${GS_IMAGE##*@}" ] || STOPPED="the stand-in image's digest: types/network-jump.sh pins ${GS_IMAGE##*@}, and the registry answers '${GS_READ}' for $GS_NAMETAG"
+    GS_REF="$(sed -n 's/^CONNECTOR_GOATSTUFF_REF=//p' "$HERE/types/network-jump.sh")"
+    GS_IMAGE="$(sed -n 's/^CONNECTOR_IMAGE="\(.*\)"$/\1/p' "$HERE/types/network-jump.sh")"
+    GS_STUB="$(sed -n 's/^CONSOLE_STUB_IMAGE="\(.*\)"$/\1/p' "$HERE/types/network-jump.sh")"
+    GS_CONSOLE_ID="$(sed -n 's/^CONSOLE_ID=//p' "$HERE/types/network-jump.sh")"
+    GS_CONNECTOR_ID="$(sed -n 's/^CONNECTOR_ID=//p' "$HERE/types/network-jump.sh")"
+    GS_STUB_NAME="$(sed -n 's/^STUB_NAME=//p' "$HERE/types/network-jump.sh")"
+    case "$GS_REF:$GS_IMAGE:$GS_STUB:$GS_CONSOLE_ID:$GS_CONNECTOR_ID:$GS_STUB_NAME" in [0-9a-f]*:*@sha256:*:*@sha256:*:spiffe://*:spiffe://*:?*) ;; *) STOPPED="the pins of types/network-jump.sh (got '$GS_REF', '$GS_IMAGE', '$GS_STUB', '$GS_CONSOLE_ID', '$GS_CONNECTOR_ID', '$GS_STUB_NAME')" ;; esac
+    # Each image's digest is the registry's own for its tag, before anything is declared.
+    [ -n "$STOPPED" ] || for img in "$GS_IMAGE" "$GS_STUB"; do GS_READ="$(registry_digest "$img")"; [ "$GS_READ" = "${img##*@}" ] || { STOPPED="the digest of ${img%@*}: types/network-jump.sh pins ${img##*@}, and the registry answers '$GS_READ'"; break; }; done
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $NET, role: founder, classes: {core: {}\)}}\$/\1, network-jump: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $NET, role: founder, classes: {core: {}, network-jump: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the network-jump class at $NET"
     [ -n "$STOPPED" ] || on_laptop "set -e; d=\$(mktemp -d); git init -q \$d; git -C \$d fetch -q --depth 1 https://github.com/usareur-af/goatstuff $GS_REF; git -C \$d -c advice.detachedHead=false checkout -q FETCH_HEAD; [ \"\$(git -C \$d rev-parse HEAD)\" = $GS_REF ]; cp \$d/ops/ansible/herd-connector-deploy.yml ~/goatcore/ops/ansible/; cp -R \$d/ops/ansible/roles/herd-connector ~/goatcore/ops/ansible/roles/; rm -rf \$d" || STOPPED="goatstuff's herd-connector play at $GS_REF"
-    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '[$NJG]\n$NJ ansible_host=$NJ_ADDR ansible_user=$NJ_USER\n' > inventory/$NET-network-jump.ini && printf 'has_network_jump_node: true\n' >> group_vars/${NET}_hosts/zz-vm-founder.yml && mkdir -p group_vars/$NJG && printf 'site_id: $NET\nsite_dns_zone: $zone\nplatform_family: $NJ_FAMILY\nnetbird_version: \"$NB_VERSION\"\nherd_connector_enabled: true\nherd_connector_site: $NET\nherd_connector_console_ws_url: wss://herd.$NET.example.org/ws/gear-connector\n' > group_vars/$NJG/vars.yml" || STOPPED="declaring the network-jump machine"
-    DECLS+=("the network-jump machine $NJ: the network-jump class at $NET in goatbuilder.yaml, has_network_jump_node for $NET, its line in inventory/$NET-network-jump.ini under [$NJG] at its LAN address $NJ_ADDR, and group_vars/$NJG with its site (site_id, which mesh-enroll-host.yml reads to give the NetBird client the goatnet's root), its zone (site_dns_zone, which phase 13's SPIRE agent reads with site_id for its trust domain), the NetBird client the run pins ($NB_VERSION), the $NJ_FAMILY family and the connector's values but its image, which is the pin table's (below)")
-    STAND_INS+=("the network-jump machine's connector: the pause image ($GS_IMAGE) stands in for herd-connector, which has no public build (ADR 1280 decision 5), so its registration with the console is not run; goatstuff's play and role at $GS_REF brought into the tree; stand-in SPIFFE files on the machine before phase 13, where none are there")
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '[$NJG]\n$NJ ansible_host=$NJ_ADDR ansible_user=$NJ_USER\n' > inventory/$NET-network-jump.ini && printf 'has_network_jump_node: true\n' >> group_vars/${NET}_hosts/zz-vm-founder.yml && mkdir -p group_vars/$NJG && printf 'site_id: $NET\nsite_dns_zone: $zone\nplatform_family: $NJ_FAMILY\nnetbird_version: \"$NB_VERSION\"\nherd_connector_enabled: true\nherd_connector_site: $NET\nherd_connector_console_ws_url: wss://$GS_STUB_NAME:8443/ws/gear-connector\nherd_connector_console_spiffe_id: $GS_CONSOLE_ID\nherd_connector_spiffe_id: $GS_CONNECTOR_ID\n' > group_vars/$NJG/vars.yml" || STOPPED="declaring the network-jump machine"
+    DECLS+=("the network-jump machine $NJ: the network-jump class at $NET in goatbuilder.yaml, has_network_jump_node for $NET, its line in inventory/$NET-network-jump.ini under [$NJG] at its LAN address $NJ_ADDR, and group_vars/$NJG with its site (site_id, which mesh-enroll-host.yml reads to give the NetBird client the goatnet's root), its zone (site_dns_zone, which phase 13's SPIRE agent reads with site_id for its trust domain), the NetBird client the run pins ($NB_VERSION), the $NJ_FAMILY family and the connector's values (the console's URL and exact SPIFFE ID, its own SPIFFE ID) but its image, which is the pin table's (below)")
+    STAND_INS+=("the network-jump machine's console and gear: herd-console-stub ($GS_STUB), from the connector's release, stands in for herd's console and for a network device, on the connector's compose network on the machine; its test CA, not the goatnet's SPIRE, gives the connector its SPIFFE material, written with the device's known_hosts line and the connector's SSH key before phase 13; the connector is goatstuff's published image ($GS_IMAGE), its play and role at $GS_REF brought into the tree")
     # Phase 13's SPIRE agent play reads the goatnet's SPIRE images (spire_server_image,
     # spire_agent_image), which goatbuilder pins writes only into a member group's
     # pins.yml. So the jump group joins the goatnet's members in the goatlite's pin
@@ -1439,24 +1491,22 @@ EOF
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { sed -n '/^  $NET:\$/,/^# END goatlite $NET\$/p' ops/pins/lite-pins.yaml | grep -qx '      - $NJG' || sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $NJG/}}' ops/pins/lite-pins.yaml; } && sed -n '/^  $NET:\$/,/^# END goatlite $NET\$/p' ops/pins/lite-pins.yaml | grep -qx '      - $NJG'" || STOPPED="making $NJG a member of $NET"
     # A member group's vars.yml may not pin a governed variable: `goatbuilder pins` refuses
     # herd_connector_image there, since vars.yml sorts after the generated pins.yml. The
-    # stand-in image is the group's deviation of herd-connector in the pin sidecar instead,
+    # connector's image is the group's deviation of herd-connector in the pin sidecar instead,
     # naming what the goatnet resolves it to without it (over:, ADR 1256; GB-358).
-    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && python3 ops/e2e/vm/lite-pins-member-deviation.py herd-connector $NJG '$GS_IMAGE' 'VM harness network-jump leg: the pause image stands in for herd-connector, which has no public build (ADR 1280 decision 5).'" || STOPPED="the stand-in image as $NJG's deviation of herd-connector in lite-pins.yaml"
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && python3 ops/e2e/vm/lite-pins-member-deviation.py herd-connector $NJG '$GS_IMAGE' 'VM harness network-jump leg: goatstuff's published connector (ADR 1299), pinned for the jump group, as a deployment pins its own.'" || STOPPED="the connector image as $NJG's deviation of herd-connector in lite-pins.yaml"
     [ -n "$STOPPED" ] || sign_intent_script nj-sign-intent.py || STOPPED="the intent signer for $NET"
     [ -n "$STOPPED" ] || step nj-pins "goatbuilder -v --offline pins --yes && python3 ~/nj-sign-intent.py $NET && goatbuilder -v --offline pins --check && grep -q ^spire_server_image: ops/ansible/group_vars/$NJG/pins.yml && grep -q ^spire_agent_image: ops/ansible/group_vars/$NJG/pins.yml && grep -q ^herd_connector_image: ops/ansible/group_vars/$NJG/pins.yml" || STOPPED="the pins and the signed intent with $NJG"
-    DECLS+=("the network-jump machine's group $NJG a member of the goatnet $NET in lite-pins.yaml, the stand-in image as its deviation of herd-connector there, its pins.yml (spire_server_image, spire_agent_image, herd_connector_image) and the goatnet's intent rendered by goatbuilder pins, and the intent signed again with the goatnet's CA")
+    DECLS+=("the network-jump machine's group $NJG a member of the goatnet $NET in lite-pins.yaml, the connector image as its deviation of herd-connector there, its pins.yml (spire_server_image, spire_agent_image, herd_connector_image) and the goatnet's intent rendered by goatbuilder pins, and the intent signed again with the goatnet's CA")
     [ -n "$STOPPED" ] || if [ -n "$REAL" ]; then real_disk_unmanaged "$NJG"; else lab_disk_unencrypted "$NJG"; fi || STOPPED="declaring $NJG's disk"
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
       if [ "$n" = 13 ]; then
-        on_laptop "ssh -o BatchMode=yes $NJ_USER@$NJ_ADDR 'sudo sh -eu'" <<'SPIFFE' || { STOPPED="the SPIFFE stand-in on $NJ"; break; }
-mkdir -p /run/spiffe
-for f in cert.pem key.pem spire-bundle.pem; do [ -e "/run/spiffe/$f" ] || printf 'stand-in, not a certificate\n' > "/run/spiffe/$f"; done
-chmod 600 /run/spiffe/key.pem
-SPIFFE
+        host_step nj-connector-material nj_material || { STOPPED="the connector's material on $NJ"; break; }
       fi
       step "nj-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $NET --node $NJ --class network-jump --address $NJ_ADDR --from $n --to $n" || { STOPPED="join-node --class network-jump phase $n"; break; }
     done
     [ -n "$STOPPED" ] || step nj-doctor-target "goatbuilder -v --offline doctor --target network-jump --site $NET --node $NJ --all" || STOPPED="doctor --target network-jump"
+    [ -n "$STOPPED" ] || host_step nj-connector-console nj_round_trip || STOPPED="the connector's round trip through the stand-in console"
+    [ -n "$STOPPED" ] || host_step nj-connector-log nj_connector_log || STOPPED="the connector's log"
   fi
   # --then simple-boundary: a simple boundary joins the founder's site, declared as a person
   # adds one: the class at the site, the machine's line under its type's group, the group's
