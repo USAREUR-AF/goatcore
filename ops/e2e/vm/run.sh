@@ -23,7 +23,7 @@
 # hardware tier). No VM is started. Every ssh and every play reach it as <user>, with
 # the private key RUN_HOST_KEY, whose public half is the roster the baseline seeds,
 # and its host key must be in RUN_HOST_KNOWN_HOSTS: it is never accepted unseen. The
-# host's architecture must be --arch.
+# host must report the architecture --arch and the release --ubuntu name (exit 2 when not).
 #
 # Writes <record>/result.json, one log per step and the VM's console. Exit 0 when
 # every step read as expected, 1 otherwise, 2 for a usage error or a missing tool.
@@ -146,6 +146,17 @@ chmod 600 "$HOME/.ssh/config"
 REAL_SSH="$(command -v ssh)"
 printf '#!/bin/sh\nexec "%s" -F "%s" "$@"\n' "$REAL_SSH" "$HOME/.ssh/config" > "$WORK/bin/ssh"; chmod +x "$WORK/bin/ssh"
 export PATH="$WORK/bin:$PATH"
+# A real host must be the platform named: what it reports is what the record says.
+if [ -n "${RUN_HOST:-}" ]; then
+  # shellcheck disable=SC2016 # it runs on the host
+  HOST_FACTS="$(vm_ssh 'printf "machine: %s\n" "$(uname -m)"; . /etc/os-release; printf "ubuntu: %s\n" "$VERSION_ID"')" \
+    || { echo "vm harness: $RUN_HOST does not answer ssh as $SSH_USER with RUN_HOST_KEY and RUN_HOST_KNOWN_HOSTS" >&2; exit 2; }
+  HOST_MACHINE="$(printf '%s\n' "$HOST_FACTS" | sed -n 's/^machine: //p')"; HOST_UBUNTU="$(printf '%s\n' "$HOST_FACTS" | sed -n 's/^ubuntu: //p')"
+  case "$HOST_MACHINE" in x86_64) HOST_ARCH=amd64 ;; aarch64) HOST_ARCH=arm64 ;; *) HOST_ARCH="$HOST_MACHINE" ;; esac
+  [ "$HOST_ARCH" = "$VM_ARCH" ] || { echo "vm harness: $RUN_HOST is $HOST_MACHINE ($HOST_ARCH), not $VM_ARCH: give --arch $HOST_ARCH" >&2; exit 2; }
+  [ "$HOST_UBUNTU" = "$VM_UBUNTU" ] || { echo "vm harness: $RUN_HOST runs Ubuntu $HOST_UBUNTU, not $VM_UBUNTU: give --ubuntu $HOST_UBUNTU" >&2; exit 2; }
+  echo "the host reports $HOST_MACHINE, Ubuntu $HOST_UBUNTU"
+fi
 
 say "source of record: a bare remote and a clone of $(git -C "$REPO" rev-parse --short HEAD), one synthetic goatnet"
 ORIGIN="$WORK/origin.git"; CLONE="$WORK/goat"
