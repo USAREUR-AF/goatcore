@@ -91,19 +91,19 @@ sg_link() {
 sg_sensor_start() {
   local secs=1800
   [ "$VM_ARCH" != arm64 ] || secs=14400
-  "${SENSOR[@]}" --from 1a --port "$SG_SENSOR_PORT" --seconds "$secs" --report "$RECORD/sensor.json" \
-    > "$RECORD/sensor.log" 2>&1 &
+  "${SENSOR[@]}" --from 1a --port "$SG_SENSOR_PORT" --seconds "$secs" --report "$RECORD/far-end-sensor.json" \
+    > "$RECORD/far-end-sensor.log" 2>&1 &
   echo "$!" > "$WORK/sensor.pid"
   sleep 1
-  kill -0 "$(cat "$WORK/sensor.pid")" && cat "$RECORD/sensor.log"
+  kill -0 "$(cat "$WORK/sensor.pid")" && cat "$RECORD/far-end-sensor.log"
 }
 sg_sensor_stop() {
   [ -s "$WORK/sensor.pid" ] || return 0
   kill "$(cat "$WORK/sensor.pid")" 2>/dev/null || true
   wait "$(cat "$WORK/sensor.pid")" 2>/dev/null || true
   : > "$WORK/sensor.pid"
-  cat "$RECORD/sensor.log"
-  python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print("\n".join("%s: %s" % kv for kv in r.items()))' "$RECORD/sensor.json"
+  cat "$RECORD/far-end-sensor.log"
+  python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print("\n".join("%s: %s" % kv for kv in r.items()))' "$RECORD/far-end-sensor.json"
 }
 type_cleanup() { sg_sensor_stop > /dev/null 2>&1 || true; }
 
