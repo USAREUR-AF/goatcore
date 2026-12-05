@@ -576,4 +576,4 @@ goat_offboard_github_orgs: "usareur-af,USAREUR-AF"
 #     receives the list as GOAT_ISLAND_WRITE_CLASSES). Declare it once, in the
 #     goatnet's group_vars, never in a site's or a host's vars: the guard
 #     refuses a play whose hosts carry different lists. ---
-island_write_classes: []
+island_write_classes: [1, 2, 4]
