@@ -14,7 +14,7 @@
 # writes:
 #
 #   OUT/apt/dists/<suite>/InRelease and .../Packages.xz   as the archive published them
-#   OUT/apt/dists/<suite>/<component>/cnf/Commands-<arch>.xz   where InRelease names it
+#   OUT/apt/dists/<suite>/<component>/{i18n/Translation-en,cnf/Commands-<arch>,dep11/Components-<arch>.yml}.xz   where InRelease names them
 #   OUT/apt/pool/...                                   each package at its pool path
 #   OUT/apt/packages.tsv     name, version, arch, sha256, pool path, one per file
 #   OUT/apt/not-in-archive.txt   each package of the set the release does not carry
@@ -174,9 +174,11 @@ keep_index() {
     mv "$work/archives/partial/index" "$out/apt/${base}$rel$ext"
 }
 # Each Packages index the sources name, and beside it the component's
-# cnf/Commands-<arch> where InRelease names one: a host with command-not-found
-# (Ubuntu's server image has it) reads that index too on apt-get update, and fails
-# the update when the mirror lacks it.
+# i18n/Translation-en, cnf/Commands-<arch> and dep11/Components-<arch>.yml where
+# InRelease names them: a server's apt reads Translation-en (Ubuntu's container image
+# alone turns languages off), and Ubuntu's server image has command-not-found and
+# appstream, whose apt configuration reads the other two. apt-get update fails when
+# the mirror lacks an index it reads that InRelease names.
 # shellcheck disable=SC2016 # $(URI) is apt's own format field, not a shell expansion
 apt-get "${opts[@]}" indextargets --format '$(URI)' 'Created-By: Packages' | while read -r uri; do
     base=$(root_of "$uri")
@@ -188,7 +190,9 @@ apt-get "${opts[@]}" indextargets --format '$(URI)' 'Created-By: Packages' | whi
     case "$rel" in
         */binary-*/Packages)
             arch="${rel%/Packages}"; arch="${arch##*/binary-}"
-            keep_index "$base" "$suite" "${rel%/binary-*}/cnf/Commands-$arch" "${uri%/binary-*}/cnf/Commands-$arch" no
+            for extra in i18n/Translation-en "cnf/Commands-$arch" "dep11/Components-$arch.yml"; do
+                keep_index "$base" "$suite" "${rel%/binary-*}/$extra" "${uri%/binary-*}/$extra" no
+            done
             ;;
     esac
 done
