@@ -422,8 +422,8 @@ func TestVendorOffboardIsALedgerRow(t *testing.T) {
 	if n := rows("civet"); n != 2 {
 		t.Fatalf("ledger rows after a second offboarding of one prefix = %d, want 2", n)
 	}
-	// The kind check names every portal kind (the network-admin removal's too).
-	for _, k := range []string{"portal.api_key", "portal.grant", "portal.network_admin", "portal.vendor"} {
+	// The kind check names every portal kind.
+	for _, k := range []string{"portal.api_key", "portal.grant", "portal.network_admin", "portal.carriage_rule", "portal.vendor"} {
 		if _, err := r.DB().ExecContext(ctx, `INSERT INTO goat_revocations (kind, subject_id, action) VALUES ($1, 'kind-check', 'revoke')`, k); err != nil {
 			t.Errorf("kind %s refused: %v", k, err)
 		}
