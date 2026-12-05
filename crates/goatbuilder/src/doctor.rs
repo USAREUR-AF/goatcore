@@ -990,6 +990,10 @@ fn name_in(var: &str, vars: &BTreeMap<String, String>, rvals: &BTreeMap<String, 
     if let Some(t) = templated.captures(&val) {
         return site_name(&t[1], &t[2], &t[3], vars);
     }
+    let founder_first = regex::Regex::new(r#"^\{\{\s*\(\s*join_founder_site\s*\|\s*default\(\s*site_id\s*,\s*true\s*\)\s*\)([^}]*)\}\}([A-Z0-9_]+)$"#).unwrap();
+    if let Some(t) = founder_first.captures(&val) {
+        return site_name("join_founder_site", &t[1], &t[2], vars);
+    }
     let t = hop.captures(&val).filter(|_| depth < 3)?;
     name_in(&t[1], vars, rvals, depth + 1).or_else(|| t.get(2).map(|m| m.as_str().to_string()).filter(|s| !s.is_empty()))
 }
@@ -2907,6 +2911,11 @@ mod tests {
         assert_eq!(binding_alternatives(expr, &vars(&[("site_id", "beta"), ("join_founder_site", "zagros")]), &none), Some(vec!["ZAGROS_NB_API_TOKEN".to_string()]));
         assert_eq!(binding_alternatives(expr, &vars(&[("site_id", "zagros-b")]), &none), Some(vec!["ZAGROS_B_NB_API_TOKEN".to_string()]));
         assert_eq!(binding_alternatives(expr, &vars(&[("site_id", "zagros-b"), ("join_founder_site", "")]), &none), Some(vec!["ZAGROS_B_NB_API_TOKEN".to_string()]));
+        // A variable holding the name, as the portal reads it.
+        let rvals: BTreeMap<String, String> = [("nb_env".to_string(), "{{ (join_founder_site | default(site_id, true)) | upper | replace('-', '_') }}_NB_API_TOKEN".to_string())].into();
+        let by_name = "{{ lookup('env', nb_env) }}";
+        assert_eq!(binding_alternatives(by_name, &vars(&[("site_id", "beta"), ("join_founder_site", "zagros")]), &rvals), Some(vec!["ZAGROS_NB_API_TOKEN".to_string()]));
+        assert_eq!(binding_alternatives(by_name, &vars(&[("site_id", "zagros-b")]), &rvals), Some(vec!["ZAGROS_B_NB_API_TOKEN".to_string()]));
         // A site_id-only name is unchanged at a joining site.
         let own = "{{ lookup('env', (site_id | upper | replace('-', '_')) + '_PG_PASS') }}";
         assert_eq!(binding_alternatives(own, &vars(&[("site_id", "beta"), ("join_founder_site", "zagros")]), &none), Some(vec!["BETA_PG_PASS".to_string()]));

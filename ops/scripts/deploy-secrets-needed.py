@@ -138,6 +138,9 @@ def _name_in(var, svars, rvals, depth=0):
     val = svars.get(var) or rvals.get(var) or ""
     if re.fullmatch(r"[A-Z][A-Z0-9_]*", val):
         return val
+    t = re.fullmatch(r"""\{\{\s*""" + FOUNDER_FIRST[2:] + r"""([^}]*)\}\}([A-Z0-9_]+)""", val)
+    if t:
+        return _site_name("join_founder_site", t.group(1), t.group(2), svars)
     t = re.fullmatch(r"""\{\{\s*(site_id_upper|site_id)\b([^}]*)\}\}([A-Z0-9_]+)""", val)
     if t:
         return _site_name(t.group(1), t.group(2), t.group(3), svars)
