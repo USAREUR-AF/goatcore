@@ -94,3 +94,60 @@ pub(crate) fn copy(from: &Path, to: &Path, digest: &str) -> std::io::Result<()> 
     std::fs::rename(&part, to.join("index.json"))?;
     lock.unlock()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(dir: &Path, b: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let hex = format!("{:x}", Sha256::digest(b));
+        std::fs::create_dir_all(dir.join("blobs/sha256")).unwrap();
+        std::fs::write(dir.join("blobs/sha256").join(&hex), b).unwrap();
+        format!("sha256:{hex}")
+    }
+
+    /// A one-layer image in the layout `dir`, named in its index; its manifest digest.
+    fn image(dir: &Path) -> (String, String) {
+        let layer = put(dir, b"layer bytes");
+        let config = put(dir, b"{\"architecture\":\"amd64\",\"os\":\"linux\"}");
+        let m = serde_json::json!({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": config, "size": 1},
+            "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": layer, "size": 1}]});
+        let d = put(dir, m.to_string().as_bytes());
+        std::fs::write(dir.join("index.json"), serde_json::json!({"schemaVersion": 2, "manifests": [{"digest": d, "size": 1}]}).to_string()).unwrap();
+        (d, layer)
+    }
+
+    #[test]
+    fn a_part_file_another_copy_holds_is_left_unchanged() {
+        // Two bundles on one host adding the same image: the other's part file (here a
+        // hard link to its own bundle's blob) is never written through.
+        let t = tempfile::tempdir().unwrap();
+        let (from, to, other) = (t.path().join("from"), t.path().join("to"), t.path().join("other-bundle"));
+        let (d, layer) = image(&from);
+        let hex = layer.trim_start_matches("sha256:");
+        std::fs::create_dir_all(other.join("blobs/sha256")).unwrap();
+        std::fs::write(other.join("blobs/sha256").join(hex), b"layer bytes").unwrap();
+        std::fs::create_dir_all(to.join("blobs/sha256")).unwrap();
+        let theirs = to.join("blobs/sha256").join(format!("{hex}.part"));
+        std::fs::hard_link(other.join("blobs/sha256").join(hex), &theirs).unwrap();
+        copy(&from, &to, &d, false).unwrap();
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"layer bytes", "the other copy's part file keeps its bytes");
+        assert_eq!(std::fs::read(other.join("blobs/sha256").join(hex)).unwrap(), b"layer bytes", "the other bundle's blob keeps its bytes");
+        assert!(holds(&to, &d));
+    }
+
+    #[test]
+    fn a_copy_into_a_bundle_leaves_no_lock_file_and_one_into_the_cache_is_locked() {
+        let t = tempfile::tempdir().unwrap();
+        let (from, bundle, cache) = (t.path().join("from"), t.path().join("bundle"), t.path().join("cache"));
+        let (d, _) = image(&from);
+        copy(&from, &bundle, &d, false).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&bundle).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(left.iter().all(|n| ["blobs", "index.json", "oci-layout"].contains(&n.as_str())), "a bundle's layout holds only the layout: {left:?}");
+        assert!(std::fs::read_dir(bundle.join("blobs/sha256")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains(".part")), "no part file is left");
+        copy(&from, &cache, &d, true).unwrap();
+        assert!(holds(&cache, &d));
+    }
+}
