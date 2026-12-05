@@ -450,10 +450,11 @@ ssh root@<PI_IP> 'tail -2 /run/reencrypt.log'
 
 ### Time: it scales with partition size
 
-`cryptsetup reencrypt` XTS-encrypts the **entire** partition. Measured end to end
-on the 1.8 TB NVMe above at PCIe **Gen 3**: **105.6 MiB/s** on average, about
-**5 h** for the partition. The first minute runs faster (the drive's write cache
-takes it), so budget by the average, not by the opening rate.
+`cryptsetup reencrypt` XTS-encrypts the **entire** partition. Measured on the
+1.8 TB NVMe above at PCIe **Gen 3**: 1139 GiB in 184 minutes, **105.6 MiB/s** on
+average; at that rate the partition takes about **5 h**. The first minute runs
+faster (the drive's write cache takes it), so budget by the average, not by the
+opening rate.
 
 ### Gen-3 lever
 
