@@ -548,6 +548,12 @@ While a writer stores to MinIO, the newest RustFS objects are left out of the co
 - **The reader's position is not checked against the copy.** The portal keeps its position in the audit stream by object key when it changes store. The play checks that the portal reads MinIO with no failed read. It does not count what the portal read.
 - **No backup of MinIO is taken before the copy.** The copy only adds objects, and MinIO's own objects are never overwritten.
 
+#### Readers must tolerate duplicate events
+
+Some audit events end up stored twice, by design: the overlap at stage 6, the move of the portal at stage 4, and every whole object the return copies. The comparison can also pair two different but identical events (the same key and payload within 2 seconds) with the wrong copies and report one object as holding an event the other store lacks. The return then copies that object, which adds more duplicates but loses nothing.
+
+So every reader of the audit bucket must treat a repeated event as one event. A reader that counts, exports or alerts on audit events must not report a duplicate as a second event. Before the dev drill, check each reader against a store that holds a known duplicate: the portal's audit search, the evictor's accounting, and any count or export built on the bucket. A reader that miscounts blocks the drill. This check is open.
+
 ## The soak
 
 Run one soak check each day for seven days after stage 5:

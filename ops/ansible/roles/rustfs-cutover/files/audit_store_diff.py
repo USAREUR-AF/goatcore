@@ -22,7 +22,12 @@ also stamps an event that carries no time of its own when it receives it, so
 the `ts` of one event can differ by a millisecond or two between two writers.
 So an event is identified by a hash of all its fields but those two, and its
 time is compared within --time-tolerance seconds. Each event of the other store
-pairs with one event of the subject, never with two. The two writers flush at
+pairs with one event of the subject, never with two. Pairing is greedy, by the
+nearest time: two different events with the same fingerprint within the
+tolerance can pair with each other's copies. The count is then off by one in
+either direction, and a copy can add an object whose events the other store
+already holds. Readers of the audit bucket must therefore treat a repeated
+event as one event (docs/operations/object-store-migration.md). The two writers flush at
 different moments, so the subject's objects are compared with the objects the
 other store stored up to --margin seconds earlier or later.
 
