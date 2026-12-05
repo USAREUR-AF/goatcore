@@ -14,7 +14,10 @@
 
 ORG="h$(xid | cut -c1-8)"
 WHO="$(xid)"
-EXPECT=""
+# Both sites insert the same nomination row, so the second insert of that id is an
+# insert_exists resolution at each site, and both keep the same row.
+EXPECT="a portal_registry resolution govern_admins insert_exists:apply_remote 1
+b portal_registry resolution govern_admins insert_exists:keep_local 1"
 
 reconcile() { # reconcile <site>   one timer pass at that site
   local id

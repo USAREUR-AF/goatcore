@@ -11,7 +11,10 @@
 # sha256("goat-multipub-pool:" + org), so both sites mint the same row.
 
 ORG="h$(xid | cut -c1-8)"
-EXPECT=""
+# Both sites insert the same pool row, so the second insert of that id is an
+# insert_exists resolution at each site, and both keep the same row.
+EXPECT="a portal_registry resolution org_multipub_pools insert_exists:apply_remote 1
+b portal_registry resolution org_multipub_pools insert_exists:keep_local 1"
 
 first_topic() { # first_topic <site>   EnsureOrgMultipubPool, then the topic under the site's handle
   local h
