@@ -295,8 +295,10 @@ fn unset_variable_refusal(phases: &[Phase], from: u32, to: u32, get: &dyn Fn(&st
 /// The probe a real run starts before any phase: can the python3 on PATH import yaml (GB-610).
 fn yaml_probe() -> Cmd {
     let mut c = Cmd::new("python3");
-    // -I: the caller's directory is not on sys.path, so a stray yaml.py there neither passes the probe nor runs.
-    c.args(["-I", "-c", "import yaml"]);
+    // The caller's directory leaves sys.path first (`-c` puts it there), so a
+    // stray yaml.py there neither passes the probe nor runs. PYTHONPATH and user
+    // site-packages stay, as the phases' python3 has them.
+    c.args(["-c", "import sys; sys.path.pop(0); import yaml"]);
     c
 }
 
