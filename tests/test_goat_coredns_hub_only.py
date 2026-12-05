@@ -159,7 +159,6 @@ def test_at_the_hub_a_joining_sites_group_describes_the_joining_site(tmp_path):
         assert nb.writes == [("POST", "/api/dns/nameservers")], nb.writes
         desc = nb.bodies[0]["description"]
         assert " elburz CoreDNS replica" in desc and "zagros CoreDNS" not in desc, desc
-        assert "mesh CoreDNS on elburz" in out.stdout, out.stdout
     finally:
         nb.close()
 

@@ -3827,7 +3827,7 @@ mod tests {
         let mut s = test_site(true);
         s.profile = "internet".into();
         s.mesh_dns = Some(test_mesh_dns());
-        s.mesh_dns_hub = Some(("alpha".into(), crate::joinnode::MeshDnsHub { group: "alpha_hosts".into(), api: "https://zagros.example.org/api".into(), token: "ALPHA_NB_API_TOKEN".into(), handset: "-e handset_dns_enabled=false".into() }));
+        s.mesh_dns_hub = Some(("alpha".into(), crate::joinnode::MeshDnsHub { site: "zagros".into(), group: "alpha_hosts".into(), api: "https://zagros.example.org/api".into(), token: "ALPHA_NB_API_TOKEN".into(), handset: "-e handset_dns_enabled=false".into() }));
         let lines = phase_lines(&s, &o);
         let dns: Vec<&(u32, String, String)> = lines.iter().filter(|l| l.2.contains("goat-coredns.yml")).collect();
         assert_eq!(dns.len(), 2, "{dns:#?}");
