@@ -889,6 +889,27 @@ def generated_value(name: str) -> str:
     return _secrets.token_urlsafe(32)
 
 
+# Values standup's phase 1 needs that no generator can make: the operator supplies
+# them (also listed, with their source, in .envrc.example). The operator's own SSH
+# public key, when there is one, is a sound first value for the administrators' keys.
+OPERATOR_VALUES = {
+    "OWNER_EMAIL": "the goatnet's first administrator's email address (or declare deploy.owner "
+                   "in ops/goatbuilder/goatbuilder.yaml)",
+    "PLATFORM_ADMIN_SSH_PUBKEYS": "the SSH public key of each person who will SSH into the hosts",
+}
+
+
+def own_ssh_pubkey():
+    """(path, first line) of the operator's own SSH public key, or (None, "")."""
+    for k in ("id_ed25519", "id_ecdsa", "id_rsa"):
+        f = os.path.expanduser(f"~/.ssh/{k}.pub")
+        if os.path.isfile(f):
+            line = next((l.strip() for l in _read(f).splitlines() if l.strip()), "")
+            if line:
+                return f, line
+    return None, ""
+
+
 def init(goatnet: str, path: str, force: bool, repo: str = REPO, if_env_file: bool = False) -> int:
     """Write (or extend) a 0600 env file with a strong random value for every variable the
     goatnet's plays template. Values already in the file are kept — a re-run never rotates.
@@ -925,8 +946,25 @@ def init(goatnet: str, path: str, force: bool, repo: str = REPO, if_env_file: bo
         else:
             generated.append(env)
             lines.append(f"{env}={generated_value(env)}")
+    # A goatlite's phase 1 (if_env_file) has both already: lite.admin is its owner and
+    # goatlite-render.py stores the administrator's key (admin_ssh_pubkey).
+    operator, from_key = [], None
+    for env, why in ({} if if_env_file else OPERATOR_VALUES).items():
+        if env in names:
+            continue
+        if existing.get(env):
+            kept.append(env)
+            lines.append(f"{env}={existing[env]}")
+            continue
+        value = ""
+        if env == "PLATFORM_ADMIN_SSH_PUBKEYS":
+            from_key, value = own_ssh_pubkey()
+        lines.append(f"# OPERATOR: {why}")
+        lines.append(f"{env}={value}")
+        if not value:
+            operator.append(env)
     for env, value in sorted(existing.items()):  # keep anything the operator added by hand
-        if env not in names:
+        if env not in names and (if_env_file or env not in OPERATOR_VALUES):
             lines.append(f"{env}={value}")
     body = "\n".join(lines) + "\n"
     # A re-run that would write the same file writes nothing: only its mode is set.
@@ -949,9 +987,15 @@ def init(goatnet: str, path: str, force: bool, repo: str = REPO, if_env_file: bo
         raise PostureError(f"GB-453: the env-file values file cannot be written by this user ({err.strerror}): "
                            "make its directory writable, then re-run") from err
     print(f"secrets init: {rel} (mode 0600, gitignored) for {goatnet}: "
-          f"{len(generated)} generated, {len(kept)} kept, {len(external)} need an outside value")
+          f"{len(generated)} generated, {len(kept)} kept, {len(external)} need an outside value, "
+          f"{len(operator)} need your value")
     for env in external:
         print(f"  EXTERNAL  {env}  (issued by an outside service; see docs/design/pluggable-dependencies.md §Quickstart)")
+    if from_key:
+        print(f"  OPERATOR  PLATFORM_ADMIN_SSH_PUBKEYS  written from {from_key}; add each other administrator's key "
+              "(one per line, in .envrc.local.d/45-platform-admin-keys.envrc)")
+    for env in operator:
+        print(f"  OPERATOR  {env}  ({OPERATOR_VALUES[env]}): set it in {rel}")
     if not if_env_file:
         # A goatlite's phase 1 runs this only when env-file is already the store
         # in force, so it has nothing to declare (and no goatbuilder.yaml).
