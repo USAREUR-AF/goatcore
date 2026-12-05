@@ -249,6 +249,7 @@ jobs:
           portal-c5-boot-migration-once
           portal-c5-acl-render-after-heal
           portal-c5-carriage-expiry-both-sides
+          portal-c5-export-reissue-off-hub-refused
           portal-x1-rotate-at-a-edit-at-b
           portal-x3-remove-last-admins-both-sides
           portal-x5-revoke-at-a-mint-at-b
