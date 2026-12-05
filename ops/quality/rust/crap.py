@@ -35,7 +35,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -154,18 +153,18 @@ def source_files() -> list[Path]:
 
 
 def rca(paths: list[Path]) -> list[dict]:
-    """Run rust-code-analysis-cli and return one JSON object per file."""
-    objs: list[dict] = []
-    with tempfile.TemporaryDirectory() as tmp:
-        for i in range(0, len(paths), 200):
-            chunk = paths[i:i + 200]
-            args = ["rust-code-analysis-cli", "-m", "-O", "json", "-o", tmp]
-            for p in chunk:
-                args += ["-p", str(p)]
-            subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
-        for jf in Path(tmp).rglob("*.json"):
-            objs.append(json.loads(jf.read_text()))
-    return objs
+    """rust-code-analysis-cli on each file: one JSON object per file."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(p: Path) -> dict:
+        r = subprocess.run(["rust-code-analysis-cli", "-m", "-O", "json", "-p", str(p)],
+                           check=True, capture_output=True, text=True)
+        o = json.loads(r.stdout)
+        o["name"] = str(p)
+        return o
+
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+        return list(ex.map(one, paths))
 
 
 def functions(objs: list[dict], skip_files: set[Path]) -> list[dict]:
