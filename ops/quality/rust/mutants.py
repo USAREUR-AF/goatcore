@@ -16,6 +16,9 @@ Score = caught / (caught + missed). Timeouts and unviable mutants are counted
 apart and are not in the score. The floor for a scope is its score in
 baseline.json; for a diff run it is `mutants.diff_floor`.
 
+Each mutant is tested with `cargo test -p <package>` and the package's
+arguments from baseline.json `test_args`.
+
 Environment for `diff` and `scope`: MUTANTS_JOBS (parallel builds, default 4,
 at most 16), MUTANTS_SHARD (`k/n`, run only shard k of n), MUTANTS_TIMEOUT_MULTIPLIER
 (default 3). Needs cargo-mutants on PATH at the version baseline.json names.
@@ -76,15 +79,25 @@ def run_mutants(extra: list[str], out: Path) -> int:
     return 0 if rc in (0, 2, 3) else rc
 
 
+def test_args(package: str) -> list[str]:
+    args = load()["test_args"].get(package, [])
+    return ["--", *args] if args else []
+
+
 def cmd_diff(a) -> int:
-    diff = subprocess.run(["git", "-C", str(ROOT), "diff", "--relative=crates", f"{a.base}...HEAD", "--", "crates/*.rs"],
-                          check=True, capture_output=True, text=True).stdout
-    if not diff.strip():
-        print(f"no Rust change under crates/ against {a.base}")
-        return 0
-    with tempfile.NamedTemporaryFile("w", suffix=".diff", delete=False) as f:
-        f.write(diff)
-    return run_mutants(["--in-diff", f.name], Path(a.out))
+    """One cargo-mutants run per package the diff touches, each with that
+    package's test arguments."""
+    rc = 0
+    for pkg in sorted(p.name for p in CRATES.iterdir() if (p / "Cargo.toml").exists()):
+        diff = subprocess.run(
+            ["git", "-C", str(ROOT), "diff", "--relative=crates", f"{a.base}...HEAD", "--", f"crates/{pkg}/src/*.rs"],
+            check=True, capture_output=True, text=True).stdout
+        if not diff.strip():
+            continue
+        with tempfile.NamedTemporaryFile("w", suffix=".diff", delete=False) as f:
+            f.write(diff)
+        rc = run_mutants(["--in-diff", f.name, "-p", pkg, *test_args(pkg)], Path(a.out) / pkg) or rc
+    return rc
 
 
 def cmd_scope(a) -> int:
@@ -99,7 +112,8 @@ def cmd_scope(a) -> int:
         extra += ["-e", f]
     for r in scopes[a.name].get("re", []):
         extra += ["--re", r]
-    return run_mutants(extra, Path(a.out))
+    pkg = scopes[a.name]["files"][0].split("/")[0]
+    return run_mutants(extra + ["-p", pkg, *test_args(pkg)], Path(a.out))
 
 
 def cmd_scopes(_a) -> int:
@@ -111,12 +125,10 @@ def cmd_scopes(_a) -> int:
 def tally(outs: list[str]) -> dict:
     t = {"total": 0, "caught": 0, "missed": 0, "timeout": 0, "unviable": 0}
     missed: list[str] = []
-    for o in outs:
-        p = Path(o)
-        p = next((c for c in (p / "mutants.out/outcomes.json", p / "outcomes.json") if c.exists()), None)
-        if p is None:
-            print(f"no outcomes.json under {o}", file=sys.stderr)
-            continue
+    found = [p for o in outs for p in sorted(Path(o).rglob("outcomes.json"))]
+    if not found:
+        print(f"no outcomes.json under {' '.join(outs)}", file=sys.stderr)
+    for p in found:
         d = json.loads(p.read_text())
         t["total"] += d.get("total_mutants", 0)
         for k in ("caught", "missed", "timeout", "unviable"):

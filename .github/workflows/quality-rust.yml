@@ -127,8 +127,8 @@ jobs:
         with:
           name: mutants-diff-${{ matrix.shard }}
           path: |
-            mutants-out/mutants.out/outcomes.json
-            mutants-out/mutants.out/*.txt
+            mutants-out/**/outcomes.json
+            mutants-out/**/*.txt
           if-no-files-found: ignore
 
   mutants-diff-score:
@@ -176,8 +176,8 @@ jobs:
         with:
           name: mutants-${{ matrix.scope }}-${{ matrix.shard }}
           path: |
-            mutants-out/mutants.out/outcomes.json
-            mutants-out/mutants.out/*.txt
+            mutants-out/**/outcomes.json
+            mutants-out/**/*.txt
           if-no-files-found: ignore
 
   mutants-scope-score:
