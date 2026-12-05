@@ -59,9 +59,11 @@ class RoutersDialEachOther(unittest.TestCase):
         # resumes at phase 13, the order founder.sh runs.
         t = TUTORIAL.read_text()
         to12 = t.find("--yes --to 12")
-        deploy = t.find("ops/scripts/with-secrets env -C ops/ansible ansible-playbook -i inventory/mgmt-hosts.ini zenoh-deploy.yml -e target=<founder-site>_hosts -l <founder host>", to12)
+        deploy = t.find("(cd ops/ansible && ../scripts/with-secrets ansible-playbook -i inventory/mgmt-hosts.ini zenoh-deploy.yml -e target=<founder-site>_hosts -l <founder host>)", to12)
         from13 = t.find("--yes --from 13", deploy)
         self.assertTrue(0 <= to12 < deploy < from13, (to12, deploy, from13))
+        # A person's laptop may be a Mac, whose env has no -C.
+        self.assertNotIn("env -C", t[to12:from13])
 
 
 if __name__ == "__main__":
