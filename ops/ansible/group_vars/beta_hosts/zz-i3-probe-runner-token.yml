@@ -1,0 +1,4 @@
+# LAB ONLY (probe branch, never a PR): beta's NetBird replicates from the
+# founder, so it has no API token of its own; the runner takes the founder's.
+onboard_runner_nb_api_token: "{{ lookup('env', 'ZAGROS_NB_API_TOKEN') }}"
+onboard_runner_netbird_token_env: ZAGROS_NB_API_TOKEN
