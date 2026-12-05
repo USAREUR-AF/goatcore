@@ -29,6 +29,33 @@
 #      In fake-mint mode (the first-deploy default), these aren't
 #      required — vendor cert tarballs are stubs.
 
+# LAB ONLY (probe branch, never a PR): before a joining site's portal, the hub's
+# portal starts again with the declared list and writes the slot ranges, which
+# the joining site's registry then receives (island-mode-multi-writer.md, version 6).
+- name: "PROBE | the hub's portal writes the declared slot ranges"
+  hosts: "{{ target | mandatory }}"
+  gather_facts: false
+  become: false
+  tasks:
+    - name: PROBE hub portal deploy
+      when: target == 'beta_hosts'
+      run_once: true
+      delegate_to: localhost
+      ansible.builtin.command:
+        chdir: "{{ playbook_dir }}"
+        argv: "{{ ['../scripts/with-secrets', '../scripts/ansible-preflight.sh'] + (ansible_inventory_sources | map('regex_replace', '^', '--inventory=') | list) + ['portal-deploy.yml', '-e', 'target=zagros_hosts', '-l', 'mgmt-zagros-01', '-e', 'postgres_superuser_password=' ~ '{' ~ '{ lookup(\"env\", \"ZAGROS_PG_PASS\") }' ~ '}'] }}"
+      register: probe_hub_portal
+      failed_when: false
+    - name: PROBE hub portal result
+      when: target == 'beta_hosts' and probe_hub_portal.rc != 0
+      run_once: true
+      ansible.builtin.fail:
+        msg: "PROBE hub portal deploy rc={{ probe_hub_portal.rc }}: {{ (probe_hub_portal.stdout_lines | select('search', 'fatal|FAILED|PLAY RECAP|failed=') | list)[-3:] | join(' <<< ') | truncate(400) }}"
+    - name: PROBE let the hub's ranges replicate
+      when: target == 'beta_hosts'
+      ansible.builtin.pause:
+        seconds: 30
+
 - name: "portal | deploy"
   hosts: "{{ target | mandatory }}"   # -e target=<site>_hosts selects the goatnet
   become: true
