@@ -10,6 +10,30 @@ Each release is the tag `goatbuilder/v<semver>` on `main`, built and signed by
 Changes since the last release are one file each in `crates/goatbuilder/changelog.d/`; `python3 ops/release/changelog.py show` prints them as the next release will.
 <!-- END generated: changelog unreleased -->
 
+## 0.17.0 — 2026-12-05
+
+### For someone deploying
+
+#### Fixed: `join-node` leaves a joining site's portal as a gap until its registry replicates
+
+A portal away from the hub starts only once the hub's slot ranges reach its registry, and the registry replicates only at ADR 1165 step 6. The end-state model now keeps a joining site's portal as a gap that waits on replication of `portal_registry` (gate row I4), so `join-node` no longer deploys a portal that could not start, even with a write class open.
+
+#### Fixed: `join-node` refuses a joining site whose data router dials no router
+
+A joining site starts from a copy of its founder's group_vars, which declare no `goat_zenoh_connect_endpoints`, so its router only listened and samples never crossed between the sites. `goatbuilder join-node` phase 0 now refuses a joining site with an empty `goat_zenoh_connect_endpoints` (GB-602), naming both routers' mesh addresses by reference (`tls/{{ hostvars['<host>'].mesh_ip_a }}:7447`) and the founder's router redeploy. Tutorial 2 declares the link at both sites the same way.
+
+#### Fixed: the config preflight refuses a site with no `netbird_acl_taxonomy:` stanza, and the example site keeps its secret bindings
+
+`standup`'s config preflight refuses a site whose NetBird ACL taxonomy is not under `netbird_acl_taxonomy:`, checking the founder's stanza for a joining site, as phase 1's gate does; before, a stanza under the wrong key passed the preflight and failed phase 1 (GB-331). A site scaffolded from the example keeps each secret that is a binding to an environment variable under the new site's prefix, instead of marking it `TBD_`, and the example's `mgmt-hosts.ini` and ACL taxonomy files carry the section and key the preflight asks for.
+
+### For someone contributing
+
+Nothing.
+
+### To be removed
+
+Nothing.
+
 ## 0.16.0 — 2026-12-05
 
 ### For someone deploying
