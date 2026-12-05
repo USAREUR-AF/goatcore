@@ -1566,6 +1566,10 @@ fn announce_reads_term_days_from_the_peering_declaration_phase_3_reads() {
     )
     .unwrap();
     let now = time::OffsetDateTime::now_utc();
+    // The agreement in force ends in 28 days, so the declaration's term decides.
+    let agreement = a.w.work.join("agreement.json");
+    let text_now = std::fs::read_to_string(&agreement).unwrap();
+    std::fs::write(&agreement, text_now.replace("2099-12-31", &(now.date() + time::Duration::days(28)).to_string())).unwrap();
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut p = rcgen::CertificateParams::new(vec![]).unwrap();
     p.distinguished_name.push(rcgen::DnType::CommonName, "a 120-day next CA");
