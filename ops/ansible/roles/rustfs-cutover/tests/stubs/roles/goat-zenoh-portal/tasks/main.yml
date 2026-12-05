@@ -1,0 +1,10 @@
+---
+# Stand-in for roles/goat-zenoh-portal.
+- name: stub portal | deploy
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ stub_dir }}/role.py"
+      - goat-zenoh-portal
+      - "{{ {'store': portal_audit_object_store | default('minio'), 'guard_moving': object_store_guard_moving | default(false) | bool} | to_json }}"
+  changed_when: true

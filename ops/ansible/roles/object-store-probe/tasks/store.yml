@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: Apache-2.0
+# One store: credential, configuration, a proving pass, then the timer.
+
+- name: "{{ probe_store }} | resolve the probe secret from the operator environment"
+  ansible.builtin.set_fact:
+    object_store_probe_secret: "{{ lookup('env', object_store_probe_secret_envvars[probe_store]) }}"
+  no_log: true
+
+- name: "{{ probe_store }} | the probe has a secret and an endpoint"
+  ansible.builtin.assert:
+    that:
+      - object_store_probe_secret | length > 0
+      - object_store_probe_endpoints[probe_store] is match('^https?://[^/]+$')
+    fail_msg: >-
+      The {{ probe_store }} probe will NOT be installed.
+      {{ object_store_probe_secret_envvars[probe_store] }} must be set in the
+      operator environment (mint once with `openssl rand -hex 24`), the user
+      {{ object_store_probe_access_key }} must be declared in
+      {{ probe_store }}_extra_users with policy ops/minio/policies/s3-probe-{{ probe_store }}.json,
+      and the endpoint ({{ object_store_probe_endpoints[probe_store] }}) must be a
+      scheme, host and port.
+    quiet: true
+
+- name: "{{ probe_store }} | with storage TLS on, the probe uses the verified HTTPS endpoint"
+  ansible.builtin.assert:
+    that:
+      - object_store_probe_endpoints[probe_store] is match('^https://')
+    fail_msg: >-
+      {{ probe_store }}_tls_enabled is true but the probe endpoint is
+      {{ object_store_probe_endpoints[probe_store] }}. The store answers only
+      HTTPS, so the probe would report a healthy store as down.
+    quiet: true
+  when: object_store_probe_tls_enabled[probe_store] | bool
+
+- name: "{{ probe_store }} | the site CA the probe trusts is present"
+  ansible.builtin.stat:
+    path: "{{ object_store_probe_ca_paths[probe_store] }}"
+  register: _probe_ca
+  when: object_store_probe_tls_enabled[probe_store] | bool
+
+- name: "{{ probe_store }} | refuse an HTTPS probe with no site CA to verify against"
+  ansible.builtin.assert:
+    that:
+      - _probe_ca.stat.exists
+    fail_msg: >-
+      {{ object_store_probe_ca_paths[probe_store] }} is missing. The store's
+      role installs the site CA there ({{ probe_store }}_tls_ca_src).
+    quiet: true
+  when: object_store_probe_tls_enabled[probe_store] | bool
+
+- name: "{{ probe_store }} | render the probe credential file"
+  diff: false
+  ansible.builtin.template:
+    src: probe.env.j2
+    dest: "{{ object_store_probe_dir }}/{{ probe_store }}.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+
+- name: "{{ probe_store }} | render the probe configuration"
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: "{{ object_store_probe_dir }}/{{ probe_store }}.json"
+    owner: root
+    group: root
+    mode: "0640"
+
+# Prove the identity and the trust HERE. A probe that cannot sign in reports
+# the store as down, and the first page would be about the probe. rc 1 means a
+# check failed: the identity cannot read a setting or list a bucket, or the
+# store is down. --usage-now also lists each bucket once, so the quota rules
+# have their input from the first minute.
+- name: "{{ probe_store }} | prove the probe identity with one pass"
+  ansible.builtin.command:
+    argv:
+      - "{{ object_store_probe_dir }}/goat-s3-probe.sh"
+      - "{{ probe_store }}"
+      - --usage-now
+  register: _probe_first
+  changed_when: false
+  failed_when: false
+
+- name: "{{ probe_store }} | every check of the first pass succeeded"
+  ansible.builtin.assert:
+    that:
+      - _probe_first.rc == 0
+    fail_msg: >-
+      The first {{ probe_store }} probe pass failed (rc {{ _probe_first.rc }}):
+      {{ _probe_first.stderr_lines | default([]) | join('; ') }}.
+      Common causes: the user {{ object_store_probe_access_key }} or its policy
+      is missing on {{ probe_store }}; a monitored bucket does not exist; the
+      site CA does not verify the endpoint. The timer was not started.
+    quiet: true
+
+- name: "{{ probe_store }} | enable and start the probe timer"
+  ansible.builtin.systemd_service:
+    name: "goat-s3-probe@{{ probe_store }}.timer"
+    enabled: true
+    state: started

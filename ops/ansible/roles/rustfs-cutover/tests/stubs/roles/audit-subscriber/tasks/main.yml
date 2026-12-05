@@ -1,0 +1,24 @@
+---
+# Stand-in for roles/audit-subscriber: records the variables it was given and
+# marks the writer as deployed in the stand-in host.
+- name: stub audit-subscriber | deploy
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ stub_dir }}/role.py"
+      - audit-subscriber
+      - "{{ _given | to_json }}"
+  vars:
+    _given:
+      name: "{{ audit_subscriber_container_name | default('audit-subscriber') }}"
+      store: "{{ audit_subscriber_object_store | default('minio') }}"
+      image: "{{ audit_subscriber_image }}"
+      state_dir: "{{ audit_subscriber_state_dir | default('/var/lib/goat-audit-subscriber') }}"
+      tail_dir: "{{ audit_subscriber_local_ndjson_dir | default('/opt/audit-subscriber/tail') }}"
+      metrics_port: "{{ audit_subscriber_metrics_port | default(9303) }}"
+      seed_state_after: "{{ audit_subscriber_seed_state_after | default('') | string }}"
+      guard_moving: "{{ object_store_guard_moving | default(false) | bool }}"
+      s3_endpoint: "{{ audit_subscriber_s3_endpoint | default('') }}"
+      secret_envvar: "{{ audit_subscriber_s3_secret_key_envvar | default('') }}"
+      apply_lifecycle: "{{ audit_subscriber_apply_lifecycle | default(true) | bool }}"
+  changed_when: true

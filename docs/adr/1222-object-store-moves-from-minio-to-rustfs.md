@@ -75,10 +75,12 @@ No CI job runs MinIO today; every MinIO assertion runs at deploy time on a live 
    does not read MinIO's on-disk format, so each goatnet gets a new RustFS deployment beside
    MinIO (`roles/rustfs`, off unless the site sets `rustfs_enabled`).
    - *Audit tier.* Audit objects expire after the bucket's retention period, so their history is
-     not copied. A second audit writer (`audit-subscriber-rustfs-deploy.yml`) sends every event
+     not copied. A second audit writer (stage 2 of `rustfs-cutover.yml`) sends every event
      to RustFS while the first keeps writing to MinIO. When an event-level comparison of the two
-     stores shows RustFS holds everything MinIO holds, the MinIO writer stops, the readers move,
-     and MinIO empties itself by its own lifecycle rules. This needs no second full copy of the
+     stores shows RustFS holds everything MinIO holds, the readers move, then the MinIO writer
+     stops, and MinIO empties itself by its own lifecycle rules. The readers move first so that
+     each one is checked on RustFS while MinIO is still complete and a return is a change of
+     configuration ([operator page](../operations/object-store-migration.md)). This needs no second full copy of the
      bucket on disk, never has a moment with no writer running, and leaves MinIO complete as the
      rollback for everything written before the writer moved. The cost is that, until MinIO has
      aged out, history older than the start of the parallel run is on MinIO only.

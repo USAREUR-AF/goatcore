@@ -39,19 +39,55 @@ services:
       # Empty means log to the container's stdout, where docker logs and the
       # host log shipper already read.
       RUSTFS_OBS_LOG_DIRECTORY: ""
+{% if rustfs_obs_metrics_endpoint | default('') | length > 0 %}
+      # Native metrics, pushed over OTLP/HTTP to Prometheus's own receiver
+      # (RustFS has no scrape route). Metrics only: the endpoint below is the
+      # metrics endpoint, and traces and logs export are named off.
+      RUSTFS_OBS_METRIC_ENDPOINT: "{{ rustfs_obs_metrics_endpoint }}"
+      RUSTFS_OBS_METRICS_EXPORT_ENABLED: "true"
+      RUSTFS_OBS_TRACES_EXPORT_ENABLED: "false"
+      RUSTFS_OBS_LOGS_EXPORT_ENABLED: "false"
+      # REQUIRED with any RUSTFS_OBS_* endpoint. Without it RustFS 1.0.6 and
+      # 1.0.7 stop writing their log to stdout (lab: 3 start lines only), and
+      # docker logs and the host log shipper lose the store's log.
+      RUSTFS_OBS_LOG_STDOUT_ENABLED: "true"
+      # service.name becomes the Prometheus `job` label of every pushed series.
+      RUSTFS_OBS_SERVICE_NAME: "{{ rustfs_obs_service_name }}"
+      OTEL_RESOURCE_ATTRIBUTES: "{{ rustfs_obs_resource_attributes }}"
+{% endif %}
+{% if rustfs_tls_enabled | default(false) | bool %}
+      # Native TLS. RustFS reads rustfs_cert.pem and rustfs_key.pem from here.
+      RUSTFS_TLS_PATH: "/certs"
+{% endif %}
     volumes:
       - {{ rustfs_data_root }}:/data
+{% if rustfs_tls_enabled | default(false) | bool %}
+      - {{ rustfs_tls_dir }}:/certs:ro
+{% endif %}
     ports:
       - "{{ rustfs_api_port }}:{{ rustfs_api_port }}"
     healthcheck:
       # 127.0.0.1, not localhost: in this image localhost resolves to ::1
       # first, and the server listens on IPv4 only (RUSTFS_ADDRESS above).
+{% if rustfs_tls_enabled | default(false) | bool %}
+      # HTTPS on the loopback address, verified against the site CA for the
+      # service name: --resolve sends the request to 127.0.0.1 and keeps the
+      # name the certificate carries, so the check does not depend on Docker's
+      # resolver or on the network alias.
+      test: ["CMD", "curl", "-fsS", "--cacert", "/certs/ca.crt", "--resolve", "{{ rustfs_service_host }}:{{ rustfs_api_port }}:127.0.0.1", "-o", "/dev/null", "{{ rustfs_s3_endpoint }}/health"]
+{% else %}
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:{{ rustfs_api_port }}/health"]
+{% endif %}
       interval: 30s
       timeout: 5s
       retries: 5
     networks:
+{% if rustfs_tls_enabled | default(false) | bool %}
+      rustfs-net:
+        aliases: ["{{ rustfs_service_host }}"]
+{% else %}
       - rustfs-net
+{% endif %}
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
@@ -71,7 +107,8 @@ services:
       rustfs:
         condition: service_healthy
     environment:
-      MC_HOST_local: "http://${RUSTFS_ROOT_USER}:${RUSTFS_ROOT_PASSWORD}@rustfs:{{ rustfs_api_port }}"
+      # Scheme, URL-encoded root credentials and store name, rendered into .env.
+      MC_HOST_local: "${RUSTFS_MC_URL}"
 {% if rustfs_extra_users %}
     env_file:
       # Per-extra-user secrets, one KEY=VALUE per entry in rustfs_extra_users.
@@ -80,6 +117,9 @@ services:
 {% endif %}
     volumes:
       - {{ rustfs_compose_dir }}/mc-init.sh:/mc-init.sh:ro
+{% if rustfs_tls_enabled | default(false) | bool %}
+      - {{ rustfs_client_ca_path }}:/etc/ssl/certs/goat-storage-root.pem:ro
+{% endif %}
 {% if rustfs_extra_users %}
       - {{ rustfs_compose_dir }}/policies:/policies:ro
 {% endif %}

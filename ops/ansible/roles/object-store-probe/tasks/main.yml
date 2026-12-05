@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: Apache-2.0
+# object-store-probe: see defaults/main.yml for why this service exists.
+
+- name: Require a reviewed immutable mc client image before installation
+  ansible.builtin.assert:
+    that:
+      - object_store_probe_mc_image is match('^[^@ ]+@sha256:[a-f0-9]{64}$')
+    fail_msg: >-
+      object_store_probe_mc_image must be pinned by digest. Supply a reviewed
+      multi-architecture digest and append its deploy-history entry.
+    quiet: true
+
+- name: The probed stores are stores this role knows
+  ansible.builtin.assert:
+    that:
+      - (object_store_probe_stores + object_store_probe_absent_stores) | difference(['minio', 'rustfs']) | length == 0
+      - object_store_probe_stores | intersect(object_store_probe_absent_stores) | length == 0
+    fail_msg: >-
+      object_store_probe_stores is {{ object_store_probe_stores }} and
+      object_store_probe_absent_stores is {{ object_store_probe_absent_stores }}.
+      Each entry is minio or rustfs, and a store cannot be in both lists.
+      Nothing was changed.
+    quiet: true
+
+- name: Create the probe directory
+  ansible.builtin.file:
+    path: "{{ object_store_probe_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install the probe engine
+  ansible.builtin.copy:
+    src: probe.py
+    dest: "{{ object_store_probe_dir }}/probe.py"
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Install the probe wrapper
+  ansible.builtin.template:
+    src: goat-s3-probe.sh.j2
+    dest: "{{ object_store_probe_dir }}/goat-s3-probe.sh"
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Ensure the node exporter textfile directory exists
+  ansible.builtin.include_tasks: "../../../tasks/node-exporter-textfile-dir.yml"
+  vars:
+    textfile_dir_path: "{{ object_store_probe_textfile_dir }}"
+
+- name: Install the probe units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - goat-s3-probe@.service
+    - goat-s3-probe@.timer
+  register: _probe_units
+
+- name: Reload systemd when a unit changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: _probe_units is changed
+
+- name: Configure, prove and start the probe for each store
+  ansible.builtin.include_tasks: store.yml
+  loop: "{{ object_store_probe_stores }}"
+  loop_control:
+    loop_var: probe_store
+
+- name: Remove the probe of a store that is gone
+  ansible.builtin.include_tasks: absent.yml
+  loop: "{{ object_store_probe_absent_stores }}"
+  loop_control:
+    loop_var: probe_store

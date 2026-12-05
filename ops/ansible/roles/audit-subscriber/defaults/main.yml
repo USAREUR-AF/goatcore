@@ -82,7 +82,7 @@ audit_subscriber_compose_dir: "/opt/audit-subscriber"
 
 # Container name. One writer per host is the normal state and uses this
 # default. While a goatnet moves its object store (ADR 1222) a second writer
-# runs beside the first, deployed by audit-subscriber-rustfs-deploy.yml with
+# runs beside the first, deployed by stage 2 of rustfs-cutover.yml with
 # its own name, compose dir and metrics port. The name also keys the local-tail
 # retention rule under /etc/tmpfiles.d, so two instances do not remove each
 # other's rule.
@@ -95,6 +95,30 @@ audit_subscriber_rust_log: "goat_audit_subscriber=info,zenoh=warn"
 # the Block 82B observability stack can scrape it directly.
 audit_subscriber_metrics_port: 9303
 
+# -- Object store selection (ADR 1222) ----------------------------------------
+# Which object store this writer stores to: minio (the default) or rustfs. It
+# is the one input that decides the writer's endpoint, storage CA and
+# credential variables, so the three always change together. A goatnet that has
+# not started its move leaves it unset and renders what it rendered before.
+# rustfs-cutover.yml is the only play that moves it; do not flip it by hand
+# (docs/operations/object-store-migration.md).
+audit_subscriber_object_store: "minio"
+# The selected store's values. Each reads the store role's own variable, which
+# a site sets in its group_vars (minio_* or rustfs_*). Override one of these
+# only for a store that neither role deploys.
+audit_subscriber_store_tls_enabled: "{{ (rustfs_tls_enabled | default(false)) if audit_subscriber_object_store == 'rustfs' else (minio_tls_enabled | default(false)) }}"
+audit_subscriber_store_endpoint: "{{ (rustfs_s3_endpoint | default('')) if audit_subscriber_object_store == 'rustfs' else (minio_s3_endpoint | default('')) }}"
+audit_subscriber_store_ca_src: "{{ (rustfs_tls_ca_src | default(minio_tls_ca_src)) if audit_subscriber_object_store == 'rustfs' else minio_tls_ca_src }}"
+audit_subscriber_store_client_ca_path: "{{ (rustfs_client_ca_path | default(minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt'))) if audit_subscriber_object_store == 'rustfs' else (minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt')) }}"
+#
+# The credential names (audit_subscriber_s3_access_key_envvar and
+# audit_subscriber_s3_secret_key_envvar, below) are NOT derived from the
+# selector: goatbuilder doctor and ops/scripts/deploy-secrets-needed.py read
+# their defaults to tell an operator which secrets a deploy needs, and they read
+# one shape only. A site whose writer selects rustfs sets both names itself, to
+# <SITE>_RUSTFS_AUDIT_SUBSCRIBER_S3_ACCESS_KEY and _SECRET_KEY, and the role
+# refuses a writer that selects rustfs with a name that lacks _RUSTFS_.
+
 # MinIO endpoint (S3-compatible). When empty the subscriber runs in
 # observe-only mode — events are counted in metrics but not written to
 # durable storage. Useful for the first-deploy dual-run validation
@@ -106,7 +130,7 @@ audit_subscriber_metrics_port: 9303
 # the certificate does not carry runs, fails every upload and stores nothing.
 # Observe-only (no endpoint) for a V2 writer must be chosen explicitly:
 # set audit_subscriber_s3_endpoint: "" and audit_subscriber_observe_only: true.
-audit_subscriber_s3_endpoint: "{{ minio_s3_endpoint | default('') if (minio_tls_enabled | default(false) | bool) else '' }}"
+audit_subscriber_s3_endpoint: "{{ audit_subscriber_store_endpoint if (audit_subscriber_store_tls_enabled | bool) else '' }}"
 # Explicit opt-in to observe-only mode for a V2 writer; without it the role
 # refuses an empty endpoint, with or without storage TLS.
 audit_subscriber_observe_only: false
@@ -138,6 +162,12 @@ audit_subscriber_s3_bucket: "audit-integrity"
 # role apply. Set false to leave the bucket untouched (useful for
 # observe-only deploys + first-time runs where the bucket isn't
 # created yet).
+#
+# The lifecycle tasks run `mc` inside the MinIO container. On RustFS the rustfs
+# role applies the same two rules itself, so the role skips them for a writer
+# that selects rustfs, whatever this says. A site on RustFS still sets it to
+# false: the secrets preflight (ops/scripts/deploy-secrets-needed.py) reads it
+# to decide whether a deploy needs the MinIO root credentials.
 audit_subscriber_apply_lifecycle: true
 
 # How long Object Lock COMPLIANCE retention is set on newly-PUT objects.
@@ -360,6 +390,17 @@ audit_subscriber_v2_enabled: false
 # restarts, before the play reports success (tasks/verify-running.yml).
 audit_subscriber_settle_seconds: 20
 audit_subscriber_state_dir: "/var/lib/goat-audit-subscriber"
+# Seed a NEW state directory before the first start. Empty (the default) keeps
+# the long-standing rule: the role refuses a V2 writer whose state directory
+# has no watermark, because the first writer's watermark is set by hand above
+# its last stored batch (docs/operations/audit-replay-cutover.md).
+#
+# A second writer that starts on an empty store (ADR 1222) has no earlier
+# batch, so rustfs-cutover.yml sets this to 0: the role then runs the image
+# once with --initialize-state-after <value> in the new directory, only when
+# the watermark is absent, and requires the watermark file afterwards. It never
+# seeds over an existing watermark.
+audit_subscriber_seed_state_after: ""
 audit_subscriber_replay_enabled: false
 audit_subscriber_replay_bucket: "fabric-replay"
 audit_subscriber_replay_access_key: "goat-replay-write"
@@ -368,7 +409,7 @@ audit_subscriber_replay_secret_key_envvar: "{{ site_id | upper | replace('-', '_
 # Explicit observation site and rendered-policy evidence (not live attestation).
 audit_subscriber_receiving_site: "{{ site_id }}"
 audit_subscriber_router_policy_path: "/etc/{{ site_id }}-zenoh/config.json5"
-audit_subscriber_s3_ca_bundle: "{{ minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt') }}"
+audit_subscriber_s3_ca_bundle: "{{ audit_subscriber_store_client_ca_path }}"
 
 # Optional HOST directory the subscriber ALSO appends each NDJSON batch to (a
 # best-effort tail; the MinIO WORM write is unaffected on failure). Off-box

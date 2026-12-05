@@ -1,0 +1,144 @@
+---
+# Stage 3. Reads only, then records. Three proofs before any reader moves:
+# an object the real writer stored on RustFS is locked by the bucket default;
+# the event comparison is clean for the whole overlap; neither writer has
+# failed a write or dropped an event since stage 2.
+
+- name: overlap | nothing to do once the first writer has stopped
+  ansible.builtin.debug:
+    msg: "The record shows the first writer stopped; the overlap is over and stage 3 is skipped."
+  when: cutover_first_writer_stopped | bool
+
+- name: overlap | check it
+  when: not (cutover_first_writer_stopped | bool)
+  block:
+    - name: overlap | stage 2 is complete
+      ansible.builtin.assert:
+        that:
+          - cutover_stages['second-writer'].completed_at is defined
+        fail_msg: >-
+          The record shows no completed second-writer stage on this host. Run
+          `--tags second-writer` first. Nothing was changed.
+        quiet: true
+
+    - name: overlap | preflight
+      ansible.builtin.include_tasks:
+        file: preflight.yml
+        apply: {tags: [overlap]}
+      when: not (cutover_preflight_passed | default(false) | bool)
+
+    - name: overlap | probe the second writer
+      ansible.builtin.include_tasks:
+        file: writer-probe.yml
+        apply: {tags: [overlap]}
+      vars:
+        probe_metrics_url: "{{ rustfs_cutover_second_writer_metrics_url }}"
+        probe_container: "{{ rustfs_cutover_second_writer_container }}"
+
+    - name: overlap | keep the second writer's probe
+      ansible.builtin.set_fact:
+        cutover_second_probe: "{{ cutover_probe }}"
+
+    # The retention gate (H3). The writer sends no retention header, so this
+    # object shows what the bucket default does to a real audit object.
+    # `mc ls --recursive --json <prefix>/` prints each key relative to the
+    # listed prefix (lab run, 2026-12-05), so the prefix is put back here.
+    - name: overlap | the lock on the newest object the second writer stored
+      ansible.builtin.command:
+        argv: [docker, compose, run, --rm, -T, --entrypoint, mc, mc-init, --json, retention, info, "local/{{ rustfs_cutover_bucket }}/{{ rustfs_cutover_writer_prefix }}/{{ cutover_second_probe.newest.key | default('') }}"]
+        chdir: "{{ rustfs_cutover_rustfs_compose_dir }}"
+      register: _overlap_lock
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      when: cutover_second_probe.newest.key is defined
+
+    - name: overlap | probe the first writer
+      ansible.builtin.include_tasks:
+        file: writer-probe.yml
+        apply: {tags: [overlap]}
+      vars:
+        probe_metrics_url: "{{ rustfs_cutover_first_writer_metrics_url }}"
+        probe_container: "{{ rustfs_cutover_first_writer_container }}"
+
+    - name: overlap | judge
+      vars:
+        _reports: >-
+          {%- set out = [] -%}
+          {%- for path in rustfs_cutover_compare_reports -%}
+          {%- set _ = out.append(lookup('ansible.builtin.file', path) | from_json) -%}
+          {%- endfor -%}
+          {{ out | to_json }}
+      ansible.builtin.set_fact:
+        cutover_retention_gate: >-
+          {{ (_overlap_lock.stdout | default('')) | object_store_retention_gate(
+               cutover_second_probe.newest.last_modified | default(''),
+               rustfs_audit_retention_days | default(30), rustfs_cutover_retention_tolerance_seconds,
+               rustfs_audit_object_lock_mode | default('GOVERNANCE')) }}
+        cutover_compare: >-
+          {{ (_reports | from_json) | object_store_compare_verdict(
+               cutover_stages['second-writer'].overlap_start | default(''), rustfs_cutover_overlap_days,
+               now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ')) }}
+        cutover_first_probe: "{{ cutover_probe }}"
+
+    - name: overlap | a header-less object from the real writer is locked for the retention period
+      ansible.builtin.assert:
+        that:
+          - cutover_second_probe.fresh | bool
+          - cutover_retention_gate.ok
+        fail_msg: >-
+          Retention gate on RustFS: {{ cutover_retention_gate.problems | join('. ') }}
+          (object {{ cutover_second_probe.newest | to_json }}, fresh within
+          {{ rustfs_cutover_fresh_object_seconds }} s: {{ cutover_second_probe.fresh }}). New audit
+          objects would be stored unlocked. No reader moves. Fix the bucket default
+          through the rustfs role (deploy-component.sh rustfs), then run this stage again.
+        quiet: true
+
+    - name: overlap | neither writer has failed a write, dropped an event or restarted since stage 2
+      vars:
+        _base: "{{ cutover_stages['second-writer'].first_writer_baseline }}"
+        _second: "{{ cutover_stages['second-writer'].second_writer }}"
+      ansible.builtin.assert:
+        that:
+          - cutover_first_probe.status == 'running' and cutover_second_probe.status == 'running'
+          - cutover_first_probe.restarts | int == _base.restarts | int and cutover_first_probe.started_at == _base.started_at
+          - cutover_second_probe.restarts | int == _second.restarts | int and cutover_second_probe.started_at == _second.started_at
+          - cutover_first_probe.counters.write_errors | default(0, true) | int == _base.counters.write_errors | default(0, true) | int
+          - cutover_first_probe.counters.drops | default(0, true) | int == _base.counters.drops | default(0, true) | int
+          - cutover_second_probe.counters.write_errors is not none and cutover_second_probe.counters.write_errors | int == 0
+          - cutover_second_probe.counters.drops is not none and cutover_second_probe.counters.drops | int == 0
+        fail_msg: >-
+          A writer failed a write, dropped an event or restarted during the overlap
+          (a restart resets its counters, so it counts as unknown). First writer now
+          {{ cutover_first_probe | to_json }}, at stage 2 {{ _base | to_json }}. Second writer now
+          {{ cutover_second_probe | to_json }}, at stage 2 {{ _second | to_json }}. The overlap
+          starts again: run `--tags rollback`, find the cause, then `--tags second-writer`.
+        quiet: true
+
+    - name: overlap | the event comparison is clean for the whole overlap
+      ansible.builtin.assert:
+        that:
+          - cutover_compare.ok
+        fail_msg: >-
+          Event comparison: {{ cutover_compare.problems | join('. ') }}
+          ({{ cutover_compare.clean_days }} clean day(s) of {{ rustfs_cutover_overlap_days }}; the overlap
+          started {{ cutover_stages['second-writer'].overlap_start | default('unrecorded') }};
+          {{ rustfs_cutover_compare_reports | length }} report(s) given in rustfs_cutover_compare_reports).
+          No reader moves until RustFS is shown to hold every event MinIO holds.
+        quiet: true
+
+    - name: overlap | record the stage
+      ansible.builtin.include_tasks:
+        file: record-patch.yml
+        apply: {tags: [overlap]}
+      vars:
+        cutover_patch:
+          stages:
+            overlap:
+              completed_at: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+              retention_gate: "{{ cutover_retention_gate }}"
+              retention_gate_object: "{{ cutover_second_probe.newest }}"
+              compare: "{{ cutover_compare }}"
+              compare_reports: "{{ rustfs_cutover_compare_reports | map('basename') | list }}"
+              first_writer: "{{ cutover_first_probe }}"
+              second_writer: "{{ cutover_second_probe }}"

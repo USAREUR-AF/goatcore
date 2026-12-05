@@ -1,0 +1,14 @@
+---
+# A fixture site that serves its object store over plain HTTP and runs the
+# earlier audit writer. Every value is synthetic.
+ansible_managed: "Ansible managed"
+ansible_date_time: {iso8601: "fixture"}
+inventory_hostname: mgmt-fixture-02
+site_id: fixture-plain
+site_dns_zone: example.test
+mesh_ip_a: 192.0.2.20
+zenoh_stack: fixture-zenoh
+portal_image: "registry.example.test/goat-zenoh-portal@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+audit_subscriber_image: "registry.example.test/goat-audit-subscriber@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+audit_subscriber_s3_endpoint: "http://192.0.2.20:9000"
+minio_audit_bucket_quota_gib: 8

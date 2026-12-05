@@ -1,0 +1,48 @@
+---
+# ops/ansible/minio-retire.yml
+#
+# Step 3 of the object store migration (ADR 1222): retire MinIO at one site.
+# The operator page is docs/operations/object-store-migration.md.
+#
+#   OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh \
+#     -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini \
+#     minio-retire.yml -e target=<site>_hosts
+#
+# It refuses, and stops or removes nothing, unless all of these hold:
+#   - rustfs-cutover.yml finished on the host (its record stage), and no
+#     return to MinIO is in progress;
+#   - the run is the drill, or a complete drill record exists (the same record
+#     and the same two variables as the cutover);
+#   - the soak record shows seven clean days in a row, the newest no more than
+#     a day old;
+#   - the site's group_vars declare minio_enabled: false and all three
+#     *_object_store selectors as rustfs;
+#   - RustFS is the only store any consumer on the host points at;
+#   - the newest MinIO object is past its retention, or the operator passes
+#     -e minio_retire_ack_locked_data=<site id>.
+#
+# Then it stops and removes the MinIO containers, MinIO's alert rules, its
+# console route, its sign-in client and the files that hold its credentials.
+#
+# IT NEVER DELETES THE MINIO DATA DIRECTORY. It prints the path and the size.
+# Deleting the data is a separate decision that a person makes and carries out.
+#
+# This play is the last point of no return of the migration: once it has
+# removed the MinIO containers, `rustfs-cutover.yml --tags return` refuses. A
+# refusal by a gate prints the way back that still exists. The run writes its
+# start, end or stop to the cutover's journal.tsv.
+
+- name: retire MinIO at a site that has moved its object store to RustFS (ADR 1222)
+  hosts: "{{ target | mandatory }}"   # -e target=<site>_hosts
+  become: true
+  gather_facts: true
+  serial: 1
+  vars:
+    admin_write_surface: "object store retirement (the site's audit store)"
+
+  pre_tasks:
+    - name: "Guard: the audit store is single-homed with its writer (ADR 1084 §D3)"
+      ansible.builtin.include_tasks: tasks/assert-admin-write-host.yml
+
+  roles:
+    - role: minio-retire

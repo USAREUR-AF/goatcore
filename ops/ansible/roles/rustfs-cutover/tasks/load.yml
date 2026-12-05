@@ -1,0 +1,91 @@
+---
+# Runs for every tag. Reads only.
+
+- name: load | the site runs RustFS and names itself
+  ansible.builtin.assert:
+    that:
+      - rustfs_enabled | default(false) | bool
+      - site_id is defined
+      - site_id | length > 0
+    fail_msg: >-
+      rustfs-cutover refuses: this host's site does not set rustfs_enabled: true
+      (or names no site_id). Step 1 comes first: deploy RustFS beside MinIO with
+      deploy-component.sh rustfs (docs/operations/object-store-migration.md).
+      Nothing was changed.
+    quiet: true
+
+- name: load | read this host's cutover record
+  ansible.builtin.slurp:
+    src: "{{ rustfs_cutover_record_path }}"
+  register: _cutover_record_raw
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: load | parse the record
+  ansible.builtin.set_fact:
+    cutover_record: >-
+      {{ (_cutover_record_raw.content | b64decode | from_json)
+         if (_cutover_record_raw.content is defined) else {} }}
+
+- name: load | the record belongs to this site
+  ansible.builtin.assert:
+    that:
+      - cutover_record | length == 0 or cutover_record.site_id | default('') == site_id
+    fail_msg: >-
+      {{ rustfs_cutover_record_path }} is the record of site
+      {{ cutover_record.site_id | default('unknown') }}, and this run is for
+      {{ site_id }}. Nothing was changed.
+    quiet: true
+
+- name: load | which stages the record shows complete
+  ansible.builtin.set_fact:
+    cutover_stages: "{{ cutover_record.stages | default({}) }}"
+    cutover_first_writer_stopped: "{{ (cutover_record.stages | default({}))['stop-first-writer'].completed_at is defined }}"
+    cutover_consolidated: "{{ (cutover_record.stages | default({})).consolidate.completed_at is defined }}"
+    cutover_rolled_back: "{{ cutover_record.rolled_back_at is defined }}"
+
+# Release ladder (ADR 1120). ladder_gate.py is asked about the RustFS image this
+# site pins: it answers whether the site is on the ladder, whether a rung is
+# below it, and whether that rung pins the same digest. It does not know
+# whether the rung below finished its own cutover; see the operator page.
+- name: load | ask the release ladder gate about this site's rung
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ rustfs_cutover_repo_root }}/ops/release/ladder_gate.py"
+      - component
+      - --repo
+      - "{{ rustfs_cutover_repo_root }}"
+      - --component
+      - rustfs
+      - --goatnet
+      - "{{ rustfs_cutover_goatnet }}"
+      - --ref
+      - "{{ rustfs_image | default('') }}"
+  delegate_to: localhost
+  become: false
+  register: _cutover_ladder_raw
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: rustfs_cutover_goatnet | length > 0
+
+- name: load | the rung decision
+  ansible.builtin.set_fact:
+    cutover_ladder: >-
+      {{ (_cutover_ladder_raw.stdout | from_json)
+         if (_cutover_ladder_raw.stdout | default('') | trim).startswith('{')
+         else {'decision': ('pass' if rustfs_cutover_goatnet | length == 0 else 'unknown'),
+               'message': ('ladder: this host is governed by no pin table (consistency_goatnet is empty); nothing to enforce'
+                           if rustfs_cutover_goatnet | length == 0
+                           else 'ladder: the gate gave no answer: ' ~ (_cutover_ladder_raw.stderr | default('') | truncate(300)))} }}
+    # Above the lowest rung when the gate names a rung below, or refuses.
+    cutover_above_lowest_rung: >-
+      {{ ((_cutover_ladder_raw.stdout | default('{}') | from_json).decision | default('unknown')) in ['lower', 'refuse', 'unknown']
+         if (_cutover_ladder_raw.stdout | default('') | trim).startswith('{')
+         else (rustfs_cutover_goatnet | length > 0) }}
+    cutover_ladder_skip: >-
+      {{ {'reason': rustfs_cutover_skip_rung_reason, 'ack': rustfs_cutover_skip_rung_ack}
+         if (rustfs_cutover_skip_rung_reason | trim | length > 0 and rustfs_cutover_skip_rung_ack | trim | length > 0)
+         else {} }}

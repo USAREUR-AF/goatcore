@@ -1,0 +1,7 @@
+---
+# Parse-only fixture for the rustfs role.
+- name: rustfs | parse-only fixture
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: ../..

@@ -1,0 +1,212 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# defaults for ops/ansible/roles/rustfs-cutover
+#
+# Anchor: ADR 1222 (the object store moves from MinIO to RustFS). The role is
+# step 2 of three (docs/operations/object-store-migration.md):
+#
+#   1. deploy-component.sh rustfs      RustFS beside MinIO, pinned (rustfs role)
+#   2. rustfs-cutover.yml              this role: second writer, overlap check,
+#                                      readers, first writer stopped, record
+#   3. minio-retire.yml                after the soak (minio-retire role)
+#
+# The method is make-before-break with two writers and no write freeze. The
+# writer cannot ask for an event again, so a gap between writers loses every
+# event of the gap.
+
+# -- The record --------------------------------------------------------------
+# The cutover keeps its state on the host, beside the deploy ledger. A run
+# continues from what the record and the live host say.
+#   cutover.json   stages reached, which store each consumer uses, and every
+#                  measured value
+#   journal.tsv    one line per stage start, end and stop: UTC time, stage,
+#                  result (start, ok, stopped), detail. `--tags status` prints
+#                  it. The recovery time of a rollback or a return is read
+#                  from its two lines.
+#   soak.jsonl     one row per day of the soak (--tags soak)
+#   deploy-history.jsonl   the ledger row (rollback-ledger, ADR 1060)
+rustfs_cutover_ledger_component: rustfs-cutover
+rustfs_cutover_record_dir: "/var/lib/goat/{{ rustfs_cutover_ledger_component }}"
+rustfs_cutover_record_path: "{{ rustfs_cutover_record_dir }}/cutover.json"
+rustfs_cutover_soak_path: "{{ rustfs_cutover_record_dir }}/soak.jsonl"
+rustfs_cutover_journal_path: "{{ rustfs_cutover_record_dir }}/journal.tsv"
+# The ref of the ledger row: the procedure and its version, then the RustFS
+# image the site ran it on. A change of procedure bumps the number.
+rustfs_cutover_procedure: "rustfs-cutover/1"
+rustfs_cutover_ref: "{{ rustfs_cutover_procedure }}@{{ rustfs_image | default('unpinned') }}"
+
+# -- The drill comes first (docs/design/staged-delivery-pattern.md) ------------
+# The preflight refuses a run unless it is the drill itself or it names a
+# complete drill record, as ADR 1296 words it for the admin-stores move.
+#   rustfs_cutover_drill          true only for the drill:
+#                                 -e rustfs_cutover_drill=true. Accepted only on
+#                                 the goatnet the record names as drill_goatnet.
+#   rustfs_cutover_drill_record   a JSON file on the controller with goatnet,
+#                                 date, recovery_time_seconds (the return to
+#                                 MinIO), audit_events_lost and verdict (pass).
+# The record lives in the deployment overlay's state, not in this repository.
+# An assembled tree copies the overlay's ops/ over this tree, so the default
+# path is where the overlay keeps it.
+rustfs_cutover_drill: false
+rustfs_cutover_drill_record: "{{ (rustfs_cutover_repo_root ~ '/ops/drills/object-store-migration/record.json') | realpath }}"
+
+# -- The site ----------------------------------------------------------------
+# The point of no return. Stage 5 stops the first writer, and a rollback by
+# configuration ends there. It runs only with this confirmation, as an extra
+# variable only:
+#   -e rustfs_cutover_confirm_stop_first_writer=<site id>
+# It is never set in group_vars.
+rustfs_cutover_confirm_stop_first_writer: ""
+
+# The command an operator runs this play with. Every stop prints the rollback
+# as this command plus a tag, so set it where the site's inventory differs.
+rustfs_cutover_command: >-
+  OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh
+  -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini
+  rustfs-cutover.yml -e target={{ target | default('<site>_hosts') }}
+
+# Prefix of the RustFS credential variable names of this site.
+rustfs_cutover_secret_prefix: "{{ site_id | upper | replace('-', '_') }}_RUSTFS"
+
+# -- Stores (read from each store role's own variables) ----------------------
+rustfs_cutover_minio_compose_dir: "{{ minio_compose_dir | default('/opt/minio') }}"
+rustfs_cutover_minio_data_root: "{{ minio_data_root | default('/opt/docker-data/minio') }}"
+rustfs_cutover_minio_container: "minio"
+rustfs_cutover_rustfs_compose_dir: "{{ rustfs_compose_dir | default('/opt/rustfs') }}"
+rustfs_cutover_rustfs_data_root: "{{ rustfs_data_root | default('/opt/docker-data/rustfs') }}"
+rustfs_cutover_rustfs_container: "{{ rustfs_container_name | default('rustfs') }}"
+rustfs_cutover_bucket: "{{ rustfs_audit_bucket | default('audit-integrity') }}"
+# The health URL of RustFS as a client on this host reaches it, and the CA it
+# is verified against. With rustfs_tls_enabled these are the site's own values.
+rustfs_cutover_health_url: "{{ rustfs_s3_endpoint | default('') }}/health"
+rustfs_cutover_ca_path: "{{ rustfs_client_ca_path | default(minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt')) }}"
+# Every bucket of each store with its declared quota in GiB. The disk budget
+# needs all of them: a bucket with no quota has no bound.
+rustfs_cutover_minio_quotas_gib:
+  - "{{ minio_audit_bucket_quota_gib | default(none) }}"
+  - "{{ minio_telemetry_bucket_quota_gib | default(none) }}"
+  - "{{ minio_runtime_detection_bucket_quota_gib | default(none) }}"
+rustfs_cutover_rustfs_quotas_gib:
+  - "{{ rustfs_audit_bucket_quota_gib | default(none) }}"
+  - "{{ rustfs_telemetry_bucket_quota_gib | default(none) }}"
+  - "{{ rustfs_runtime_detection_bucket_quota_gib | default(none) }}"
+
+# -- Disk budget -------------------------------------------------------------
+# Both stores share one disk. With every bucket of both stores at its quota,
+# the disk must keep this fraction available: it is the line under which the
+# host's low-disk alert already fires. Do not lower it to pass the check;
+# lower rustfs_audit_bucket_quota_gib for the overlap.
+rustfs_cutover_min_free_fraction: 0.15
+# Bytes on disk per logical byte. The play uses the ratio it measures on the
+# host when a store holds at least 1 GiB, and never less than this floor. 1.05
+# is above the 1.046 the lab measured for RustFS on small objects.
+rustfs_cutover_ondisk_ratio_floor: 1.05
+# The mount that holds both data directories.
+rustfs_cutover_data_mount: "/opt/docker-data"
+
+# -- Writers -----------------------------------------------------------------
+rustfs_cutover_first_writer_container: "audit-subscriber"
+rustfs_cutover_first_writer_metrics_url: "http://127.0.0.1:{{ audit_subscriber_metrics_port | default(9303) }}/metrics"
+# The second writer: its own container, compose project, state directory,
+# metrics port and local tail. None may equal the first writer's.
+rustfs_cutover_second_writer_container: "audit-subscriber-rustfs"
+rustfs_cutover_second_writer_compose_dir: "/opt/audit-subscriber-rustfs"
+rustfs_cutover_second_writer_state_dir: "/var/lib/goat-audit-subscriber-rustfs"
+rustfs_cutover_second_writer_metrics_port: 9304
+rustfs_cutover_second_writer_metrics_url: "http://127.0.0.1:{{ rustfs_cutover_second_writer_metrics_port }}/metrics"
+rustfs_cutover_second_writer_tail_dir: "/opt/audit-subscriber-rustfs/tail"
+# The key prefix both writers store under (the subscriber id).
+rustfs_cutover_writer_prefix: "{{ audit_subscriber_id | default(site_id ~ '-A') }}"
+# Seconds a writer is given to store its last batch when it is stopped. The
+# writer drains for up to 60 s; 30 s can lose the last batch.
+rustfs_cutover_stop_grace_seconds: 70
+# Seconds within which a running writer must have stored an object: two batch
+# intervals and a margin.
+rustfs_cutover_fresh_object_seconds: "{{ ((audit_subscriber_batch_interval_ms | default(60000) | int) // 1000) * 2 + 60 }}"
+
+# -- Scrape of the second writer ---------------------------------------------
+# Stage 2 requires proof that Prometheus scrapes the second writer. Give one:
+#   rustfs_cutover_prometheus_url   the play asks Prometheus for `up` of a
+#                                   target that names the second writer
+#   rustfs_cutover_obs_group        the inventory group of the obs host; the
+#                                   play reads its declared obs_scrape_targets
+rustfs_cutover_prometheus_url: ""
+rustfs_cutover_obs_group: ""
+
+# -- Overlap -----------------------------------------------------------------
+# Days of clean event comparison before the readers move, and the reports that
+# show them: files on the controller, one per compared day, each a JSON object
+# {since, until, status, missing_in_target, source_events, target_events}.
+rustfs_cutover_overlap_days: 7
+rustfs_cutover_compare_reports: []
+# Retain-until of an object the real writer stored must be its write time plus
+# the retention days, within this many seconds.
+rustfs_cutover_retention_tolerance_seconds: 60
+
+# -- Readers -----------------------------------------------------------------
+rustfs_cutover_portal_container: "{{ portal_container_name | default('goat-zenoh-portal') }}"
+# Other containers on this host that read the store directly and were moved by
+# their own role. The play does not deploy them; it checks, after the portal,
+# that each one's environment names the RustFS endpoint:
+#   - {name: panoscope, container: panoscope, endpoint_env: PANOSCOPE_AUDIT_S3_ENDPOINT}
+rustfs_cutover_extra_readers: []
+# Seconds to watch the portal's log for a failed audit read after the move.
+rustfs_cutover_portal_watch_seconds: "{{ (portal_audit_tail_interval | default('30s') | regex_replace('[^0-9]', '') | int) * 3 + 15 }}"
+
+# -- Release ladder (ADR 1120) -----------------------------------------------
+# On a rung above the lowest, the cutover refuses unless the operator states
+# why the rung below is passed over and who accepts it, as --skip-rung does
+# for a deploy. See docs/operations/object-store-migration.md, "Rungs".
+rustfs_cutover_skip_rung_reason: ""
+rustfs_cutover_skip_rung_ack: ""
+# The goatnet key of this host in ops/pins/fleet-pins.yaml. Empty: the host is
+# governed by no pin table and the ladder does not apply.
+rustfs_cutover_goatnet: "{{ consistency_goatnet | default('') }}"
+
+# The checkout whose ladder (ops/release/ladder.yaml) and pins are read.
+rustfs_cutover_repo_root: "{{ role_path }}/../../../.."
+
+# -- Soak --------------------------------------------------------------------
+rustfs_cutover_soak_days: 7
+# RustFS memory as a fraction of its container limit above which a soak day is
+# not clean.
+rustfs_cutover_soak_memory_fraction: 0.75
+
+# -- Return to MinIO (--tags return) -------------------------------------------
+# The return moves the writer, the readers and the evictor back to MinIO after
+# the first writer has stopped. It refuses while RustFS holds audit events that
+# MinIO lacks, and names the count. The operator accepts that count by naming
+# the site, as an extra variable only:
+#   -e rustfs_cutover_return_accept_rustfs_only_events=<site id>
+# The play then copies those objects to MinIO and reads each copy back before
+# it moves anything. It deletes nothing on either store.
+rustfs_cutover_return_accept_rustfs_only_events: ""
+# Seconds between the moments the two writers store the same event: two batch
+# intervals, the stop limit, and a margin.
+rustfs_cutover_compare_margin_seconds: "{{ ((audit_subscriber_batch_interval_ms | default(60000) | int) // 1000) * 2 + (rustfs_cutover_stop_grace_seconds | int) }}"
+# Seconds after the MinIO writer starts before the last comparison: one batch
+# interval and a margin. Every event received earlier is in a RustFS object by then.
+rustfs_cutover_return_settle_seconds: "{{ ((audit_subscriber_batch_interval_ms | default(60000) | int) // 1000) + 30 }}"
+# The list of copied objects (key, bytes, sha256, events) is kept here.
+rustfs_cutover_return_copy_list: "{{ rustfs_cutover_record_dir }}/return-copied.tsv"
+rustfs_cutover_return_spool_dir: "{{ rustfs_cutover_record_dir }}/return-spool"
+# What minio-retire.yml leaves on the host. The return refuses when it exists.
+rustfs_cutover_retire_record_path: "/var/lib/goat/minio-retire/retire.json"
+# The MinIO values of each consumer. After stage 7 a site's group_vars name the
+# RustFS values, so the return gives each role the MinIO values itself. A site
+# whose MinIO secret names differ from the standard shape sets these.
+rustfs_cutover_minio_secret_prefix: "{{ site_id | upper | replace('-', '_') }}"
+rustfs_cutover_minio_writer_access_key_envvar: "{{ rustfs_cutover_minio_secret_prefix }}_AUDIT_SUBSCRIBER_S3_ACCESS_KEY"
+rustfs_cutover_minio_writer_secret_key_envvar: "{{ rustfs_cutover_minio_secret_prefix }}_AUDIT_SUBSCRIBER_S3_SECRET_KEY"
+rustfs_cutover_minio_portal_secret_key_envvar: "{{ rustfs_cutover_minio_secret_prefix }}_PORTAL_AUDIT_S3_SECRET_KEY"
+rustfs_cutover_minio_evictor_secret_envvar: "{{ rustfs_cutover_minio_secret_prefix }}_AUDIT_EVICTOR_S3_SECRET_KEY"
+# The endpoint each consumer uses on MinIO, as its role derives it.
+rustfs_cutover_minio_writer_endpoint: "{{ (minio_s3_endpoint | default('')) if (minio_tls_enabled | default(false) | bool) else '' }}"
+rustfs_cutover_minio_reader_endpoint: "{{ minio_s3_endpoint if (minio_tls_enabled | default(false) | bool) else (portal_audit_s3_endpoint | default('http://' ~ (mesh_ip_a | default('127.0.0.1')) ~ ':9000')) }}"
+rustfs_cutover_minio_evictor_endpoint: "{{ minio_s3_endpoint if (minio_tls_enabled | default(false) | bool) else 'http://127.0.0.1:9000' }}"
+
+# The `docker inspect` format that prints the value of one named variable of a
+# running container, and nothing else. @NAME@ is replaced with the variable.
+# The writer and portal images hold no shell and no printenv.
+rustfs_cutover_env_format: !unsafe '{{if .State.Running}}{{range .Config.Env}}{{if eq (index (split . "=") 0) "@NAME@"}}{{join (slice (split . "=") 1) "="}}{{end}}{{end}}{{end}}'
