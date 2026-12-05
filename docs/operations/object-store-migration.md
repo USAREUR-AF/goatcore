@@ -420,6 +420,8 @@ The stage returns the site to one writer under the standard names. It starts the
 
 For about one batch interval both writers store to RustFS. Those events are in RustFS twice. No event is missing.
 
+If a run is killed after it removed the second writer and before it recorded the stage, run the stage again. It finds the main writer storing to RustFS and no second writer. It checks that the main writer stores a new, clean object, then records the stage. It stops nothing.
+
 Without this stage, the scrape job, the alert rules, the log shipper and the pinned deploy path would all point at a writer that is stopped.
 
 The second writer's state directory and local tail stay on the host as evidence.
