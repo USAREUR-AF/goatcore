@@ -552,7 +552,7 @@
             ]
           },
           "uniqueItems": true,
-          "description": "Operator-IdP groups; 13-value enum from ops/ansible/roles/operator-idp-kratos/templates/identity-schema.json.j2. Must be non-empty when enabled=true; MUST be empty when enabled=false."
+          "description": "Operator-IdP groups; the 13-value enum above. Must be non-empty when enabled=true; MUST be empty when enabled=false."
         },
         "fido2_required": {
           "type": "boolean",
