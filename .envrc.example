@@ -951,7 +951,7 @@ export FE2E_BURST_GAP_MS=""
 # ops/federation-e2e/units/burst.sh
 export FE2E_BURST_OVERFLOW=""
 
-# ops/federation-e2e/lib/engine.sh
+# ops/federation-e2e/lib/engine.sh, ops/federation-e2e/units/twodrivers.sh
 export FE2E_CORE=""
 
 # ops/federation-e2e/lib/engine.sh
@@ -3288,6 +3288,9 @@ export TARGET_IMAGE=""
 # ops/scripts/fresh-peer-probe.sh
 export TBD_SENTINELS=""
 
+# ops/federation-e2e/units/twodrivers.sh
+export TD_ACCEPT=""
+
 # ops/federation-e2e/lib/edgekill.sh
 export TD_HANDOFF=""
 
@@ -3302,6 +3305,9 @@ export TD_KILL_PIDFILE=""
 
 # ops/federation-e2e/lib/edgekill.sh
 export TD_KILL_WAIT=""
+
+# ops/federation-e2e/units/twodrivers.sh
+export TD_PHASE_14_ONLY=""
 
 # ops/ci/check-test-coverage-wired.py
 export TEST_COVERAGE_ALLOWLIST=""
