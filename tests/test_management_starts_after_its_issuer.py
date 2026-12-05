@@ -56,7 +56,9 @@ def cmd(t):
 
 
 def render(text, **v):
-    return " ".join(jinja2.Template(text).render(**v).split())
+    env = jinja2.Environment()
+    env.filters["bool"] = lambda x: x is True or str(x).lower() in ("true", "yes", "1")
+    return " ".join(env.from_string(text).render(**v).split())
 
 
 BASE = dict(phase2=False, _mgmt_acme_overlay={"stat": {"exists": False}})
