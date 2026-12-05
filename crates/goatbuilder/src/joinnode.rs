@@ -1434,8 +1434,8 @@ fn mesh_dns(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
         return Ok(());
     };
     let h = mesh_dns_at_hub(repo, site, site_group, founder_group, &m, &hub, &hub_group)?;
-    ev.push(p("A", format!("[mesh DNS] a replica of the goatnet's zone ({zone}, ops/dns/{dir}/mesh-hosts) on the node; it writes no NetBird object: the site's nameserver group is written at the goatnet's hub, next"), format!("{replica} -e mesh_dns_register_group=false")));
-    ev.push(p("GATE", format!("[mesh DNS] the hub's management API token ({}) resolves, before anything registers the site's nameserver group", h.token), mesh_dns_token_gate(&r, &h.token)));
+    ev.push(p("GATE", format!("[mesh DNS] the hub's management API token ({}) resolves, before the node changes; the play asserts it on every run", h.token), mesh_dns_token_gate(&r, &h.token)));
+    ev.push(p("A", format!("[mesh DNS] a replica of the goatnet's zone ({zone}, ops/dns/{dir}/mesh-hosts) on the node; it writes no NetBird object: the site's nameserver group is written at the goatnet's hub, next"), format!("{replica} -e netbird_api_token_envvar={} -e mesh_dns_register_group=false", sh_word(&h.token))));
     ev.push(p("A", format!("[mesh DNS] the site's own nameserver group {group_name}, {node}'s replica first and {founder}'s second, written at the goatnet's hub ({hub}, {hub_group}; goat-coredns.yml's NetBird part, whose class-5 check judges the hub): a site cut off from {founder} still resolves the goatnet's names"), mesh_dns_hub_cmd(&r, pre, inv, &m, &h, node, &format!("\\\"{node}\\\""))));
     Ok(())
 }
