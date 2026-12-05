@@ -67,6 +67,20 @@
       Nothing was changed.
     quiet: true
 
+# The roles render a consumer's MinIO store only while the site declares MinIO
+# (minio_enabled, true when unset). A site that already declares the stage 7
+# settings with minio_enabled: false would get a portal with no audit store,
+# and the return would stop at its reader check after the writer had moved.
+- name: return | the site still declares MinIO
+  ansible.builtin.assert:
+    that:
+      - minio_enabled | default(true) | bool
+    fail_msg: >-
+      Refused: the site's settings declare minio_enabled: false, so the portal
+      would be given no audit store on MinIO. Remove that line from the site's
+      group_vars, or set it to true, and run the return again. Nothing was changed.
+    quiet: true
+
 - name: return | the writers as they are now
   ansible.builtin.command:
     argv: [docker, inspect, --format, !unsafe '{{.State.Status}} {{.RestartCount}} {{.State.StartedAt}}', "{{ item }}"]
@@ -210,17 +224,41 @@
 
     # While a writer stores to MinIO, the newest RustFS objects hold events
     # whose MinIO copy may not be stored yet. They are left out of the count:
-    # both stores receive those events. With no writer on MinIO every RustFS
-    # object counts. So does every object when this return started the MinIO
-    # writer because none ran: then no writer stored to RustFS beside it, and
-    # its newest objects hold events that MinIO never received.
+    # both stores receive those events. But a RustFS object stored shortly
+    # after a time MinIO had no writer still holds events from that time, which
+    # MinIO never received. So the count reaches at least one margin past the
+    # newest such end (a recorded gap, or the main writer's start), and the
+    # return first waits until MinIO has stored its copy of everything before
+    # that point (object_store_return_until). With no writer on MinIO every
+    # RustFS object counts. So does every object when this return started the
+    # MinIO writer because none ran: then no writer stored to RustFS beside it,
+    # and its newest objects hold events that MinIO never received.
     - name: return | which RustFS objects the first comparison covers
       vars:
         _started_first: "{{ (cutover_record.return_in_progress | default({})).writer_started_first_at is defined }}"
+        _main: "{{ (_return_writers.results[0].stdout | default('')).split() }}"
       ansible.builtin.set_fact:
-        cutover_return_first_until: >-
-          {{ ((cutover_return_started_epoch | int) - (rustfs_cutover_compare_margin_seconds | int))
-             if cutover_return_main == 'minio' and not (_started_first | bool) else '' }}
+        cutover_return_until: >-
+          {{ cutover_record | object_store_return_until(cutover_return_started_epoch, rustfs_cutover_compare_margin_seconds,
+                                                         cutover_return_main, _started_first | bool, _main[2] | default('')) }}
+
+    - name: return | keep the end of the comparison
+      ansible.builtin.set_fact:
+        cutover_return_first_until: "{{ cutover_return_until.until_epoch }}"
+
+    - name: return | say how far the comparison reaches, and why
+      ansible.builtin.debug:
+        msg: >-
+          The count compares the RustFS objects stored from {{ cutover_return_window.since }}
+          {{ ('to ' ~ ('%Y-%m-%dT%H:%M:%SZ' | strftime(cutover_return_until.until_epoch | int, utc=true)))
+             if cutover_return_until.until_epoch | string | length > 0 else 'to now' }}: {{ cutover_return_until.reason }}.
+          {{ ('It waits ' ~ ([0, (cutover_return_until.wait_until_epoch | int) - ('%s' | strftime | int)] | max) ~ ' s first, until MinIO has stored its copy of every event before that point.')
+             if (cutover_return_until.wait_until_epoch | int) > ('%s' | strftime | int) else '' }}
+
+    - name: return | wait until MinIO has stored every event from before the end of the comparison
+      ansible.builtin.wait_for:
+        timeout: "{{ [0, (cutover_return_until.wait_until_epoch | int) - ('%s' | strftime | int)] | max }}"
+      when: (cutover_return_until.wait_until_epoch | int) > ('%s' | strftime | int)
 
     # 1. The count. Reads only.
     - name: return | count the audit events that only RustFS holds

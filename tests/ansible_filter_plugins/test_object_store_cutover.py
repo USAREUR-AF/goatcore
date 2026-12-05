@@ -584,6 +584,44 @@ class ReturnWindow(unittest.TestCase):
             self.assertFalse(osc.object_store_return_window(record)["ok"])
 
 
+class ReturnUntil(unittest.TestCase):
+    # A stage 5 handover failed: MinIO had no writer from 10:00:05 to 10:03:43.
+    GAP = {"minio_gaps": [{"from": "2026-12-05T10:00:05Z", "until": "2026-12-05T10:03:43Z", "cause": "stage 5 handover failed"}]}
+    GAP_END = 1796465023  # 2026-12-05T10:03:43Z
+
+    def test_soon_after_the_gap_it_reaches_one_margin_past_its_end_and_waits(self):
+        # The return starts 84 s after the gap ended, as in the lab run that lost 573 events.
+        got = osc.object_store_return_until(self.GAP, self.GAP_END + 84, 190, "minio")
+        self.assertEqual((got["until_epoch"], got["wait_until_epoch"], got["gap_end"]),
+                         (self.GAP_END + 190, self.GAP_END + 380, "2026-12-05T10:03:43Z"))
+        self.assertIn("MinIO had no writer until 2026-12-05T10:03:43Z", got["reason"])
+
+    def test_long_after_the_gap_it_ends_one_margin_before_the_start_and_does_not_wait(self):
+        got = osc.object_store_return_until(self.GAP, self.GAP_END + 3600, 190, "minio")
+        self.assertEqual((got["until_epoch"], got["wait_until_epoch"]), (self.GAP_END + 3600 - 190, 0))
+
+    def test_the_newest_of_several_gaps_counts(self):
+        record = {"minio_gaps": self.GAP["minio_gaps"] + [{"from": "2026-12-05T11:00:00Z", "until": "2026-12-05T11:02:00Z"}]}
+        got = osc.object_store_return_until(record, self.GAP_END + 3600 + 60, 190, "minio")
+        self.assertEqual(got["gap_end"], "2026-12-05T11:02:00Z")
+
+    def test_a_main_writer_started_after_the_window_is_an_end_too(self):
+        # Stage 5 began and the main writer was started again by hand: no gap end is recorded.
+        record = {"stages": {"stop-first-writer": {"started_at": "2026-12-05T10:00:00Z"}}}
+        got = osc.object_store_return_until(record, self.GAP_END + 30, 190, "minio", False, "2026-12-05T10:03:43.123456789Z")
+        self.assertEqual((got["until_epoch"], got["gap_end"]), (self.GAP_END + 190, "2026-12-05T10:03:43Z"))
+
+    def test_a_main_writer_started_before_the_window_is_not(self):
+        record = {"stages": {"stop-first-writer": {"started_at": "2026-12-05T10:00:00Z"}}}
+        got = osc.object_store_return_until(record, self.GAP_END + 30, 190, "minio", False, "2026-12-04T09:00:00Z")
+        self.assertEqual((got["until_epoch"], got["wait_until_epoch"]), (self.GAP_END + 30 - 190, 0))
+
+    def test_with_no_writer_on_minio_every_object_counts(self):
+        for main, first in (("rustfs", False), ("stopped", False), ("minio", True), ("minio", "true")):
+            got = osc.object_store_return_until(self.GAP, self.GAP_END + 84, 190, main, first)
+            self.assertEqual((got["until_epoch"], got["wait_until_epoch"]), ("", 0), (main, first))
+
+
 class ReturnVerdict(unittest.TestCase):
     DIFF = {"ok": True, "only_events": 12000, "only_objects": 20, "only_bytes": 8 * 1024 ** 2, "since": "2026-12-05T10:00:00Z", "problems": []}
 
