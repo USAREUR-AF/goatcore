@@ -1,0 +1,3 @@
+# LAB ONLY (probe branch, never a PR): class 2 open at the founder site too, so both
+# sites of the harness goatnet carry the same island_write_classes.
+island_write_classes: [2]
