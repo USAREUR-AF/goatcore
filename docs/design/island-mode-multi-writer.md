@@ -685,7 +685,7 @@ Built ([ADR 1288](../adr/1288-the-installer-not-the-portal-moves-the-portal-regi
   `CONNECT` and `TEMPORARY`, `USAGE` on `public`, row access to the tables (`SELECT` only on
   `schema_migrations`), the sequences and the functions that are not trigger functions,
   and no `CREATE` anywhere. Every registry function ends its `search_path` in `pg_temp`
-  (version 16), so it reads the registry's own tables whatever temporary table a session
+  (version 17), so it reads the registry's own tables whatever temporary table a session
   has, and none runs with its owner's rights; the install's check refuses either.
 - **The installer applies them.** `goat-zenoh-portal install-sql --owner <role> --login
   <login>` prints the build's install script (no database, no secret). The

@@ -10,7 +10,7 @@ import (
 
 // A unique-key conflict that Spock's apply logged for a registry table is in
 // the resolution queue, with the value that collided, whatever search_path the
-// queue's function runs with (schema version 16 pins it).
+// queue's function runs with (schema version 17 pins it).
 func TestValueCollisionsListsASpockUniqueConflict(t *testing.T) {
 	dsn := registrytest.DSN(t)
 	admin, err := sql.Open("pgx", dsn)
