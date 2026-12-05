@@ -1185,7 +1185,7 @@ def rotation_leaves_leg_checks():
              # A step that reaches goatbuilder runs in the unit's shell (rot_here), its
              # output recorded by rec: each such command, named by its output file.
              'rot_here() { local o="$1"; shift; printf "HERE %s :: %s\\n" "$(basename "$o" .out)" "$*"; }\n'
-             'eval "$(sed -n \'/^rot_snap()/,/^}/p\' units/rotation.sh)"\n'
+             'eval "$(sed -n \'/^rot_snap()/,/^}/p; /^rot_admit()/,/^}/p\' units/rotation.sh)"\n'
              'eval "$(sed -n \'/^rot_one()/,/^}/p\' units/rotation.sh)"\n')
     with tempfile.TemporaryDirectory() as d:
         steps, here = {}, {}
@@ -1239,15 +1239,18 @@ def rotation_leaves_leg_checks():
               f"rotation leaves leg: a carrier rotation runs the leaves leg's admission or phases 11 to 13: {other_names}")
     # The admission step runs through rec.py in a child shell, so review_and_admit and what it
     # calls are exported, and a failed step inside it (admit_by_role records its own) fails it.
-    line = next((l.strip() for l in u.splitlines() if 'rec "rot-admit-leaves-' in l), "")
+    line = next((l.strip() for l in u.splitlines() if 'rot_admit "rot-admit-leaves-' in l), "")
+    admit_fn = u.split("rot_admit() {", 1)[1].split("\n}\n", 1)[0] if "rot_admit() {" in u else ""
     exported = " ".join(l for l in u.splitlines() if l.lstrip().startswith("export"))
     for f in ("review_and_admit", "admit_by_role", "core_declare", "rec", "ACL_ASSEMBLE", "REC"):
         check(re.search(r"\b%s\b" % f, exported), f"rotation leaves leg: {f} is not exported for the admission step's child shell")
     with tempfile.TemporaryDirectory() as d:
-        for fails, want in ((0, "FAILS=0"), (1, "FAILS=1")):
+        for fails, want in ((0, "FAILS=0"), (1, "STOP rot-admit-leaves-xaa failed")):
             script = (f'REC={os.path.join(os.path.dirname(ROOT), "e2e", "rec.py")!r}; export E2E_RECORD_DIR={d!r}; FAILS=0\n'
                       'rec() { python3 "$REC" "$@" || FAILS=$((FAILS + 1)); }\n'
                       f'review_and_admit() {{ echo "admit $*" > "$E2E_RECORD_DIR/admit.called"; FAILS=$((FAILS + {fails})); }}; export -f review_and_admit\n'
+                      'die() { echo "STOP $*"; exit 1; }\n'
+                      f'rot_admit() {{{admit_fn}\n}}\n'
                       'k=leaves s=xaa them=xab N=fwd\n'
                       f'{line}\n'
                       'echo "FAILS=$FAILS"\n')
@@ -2164,6 +2167,7 @@ def rotation_ca_leg_follows_the_phase_5_stop_checks():
              'rot_ca_fp() { echo "fp-$(basename "$1" .pem)"; }; rot_ca_now() { echo ca; }\n'
              'rot_ca_partner_fps() { local s="$1" n out=""; shift; for n in "$@"; do out="$out --partner-ca-fingerprint fp-$n"; done; echo "${out# }"; }\n'
              '. units/rotation-keys.d/ca.sh\n'
+             'N=t; die() { echo "DIE $*" >> "$T/log"; exit 3; }; eval "$(sed -n \'/^rot_admit()/,/^}/p\' units/rotation.sh)"\n'
              'for f in rot_ca_record_is rot_ca_file_is rot_ca_accept rot_ca_core_roots rot_all_material rot_ca_leaves_under rot_ca_kept rot_ca_as_goatbuilder_reads; do eval "$f() { :; }"; done\n'
              'for x in xaa xab; do echo 0 > "$T/pkg-$x"; echo 0 > "$T/took-$x"; mkdir -p "$WORK/$x/keys"; echo "PUB-$x" > "$WORK/$x/keys/signing.pub"; done\n'
              'echo ca > "$WORK/xaa/keys/ca-gap-replaces"\n'
@@ -2252,7 +2256,7 @@ def driver_pull_meets_staged_copy_checks():
                       f"driver pull ({name}): core_declare does not bring the driver onto the trunk with the declared copy: rc {p.returncode} head {head!r} {p.stderr.strip()[-300:]}")
             else:
                 check(p.returncode != 0 and head == "one" and have == staged
-                      and f"{drv}/{rel}" in p.stderr and src in p.stderr,
+                      and f"/opt/goat/{rel}" in p.stderr and src in p.stderr,
                       f"driver pull ({name}): a staged copy that is not the declared one does not stop core_declare naming both, untouched: rc {p.returncode} head {head!r} {p.stderr.strip()[-300:]}")
 
     # admit_by_role declares goatbuilder's staged copy when its list is the reviewed one.
@@ -2277,7 +2281,7 @@ def driver_pull_meets_staged_copy_checks():
                 check(p.returncode == 0 and out != r and os.path.exists(out) and read_text(out) == staged,
                       f"admit_by_role ({name}): goatbuilder's staged copy is not what is declared: {out!r} {p.stderr.strip()[-200:]}")
             else:
-                check(p.returncode != 0 and f"{drv}/{rel}" in p.stderr and r in p.stderr,
+                check(p.returncode != 0 and f"/opt/goat/{rel}" in p.stderr and r in p.stderr,
                       f"admit_by_role ({name}): a staged list that is not the reviewed one does not stop, naming both: rc {p.returncode} {p.stderr.strip()[-300:]}")
     check("role_peerings_declared" in read_text(eng).split("admit_by_role() {", 1)[-1].split("\n}\n", 1)[0],
           "admit_by_role: does not declare through role_peerings_declared")
@@ -2288,7 +2292,7 @@ def driver_pull_meets_staged_copy_checks():
           "rotation: an admission step is recorded with rec, not rot_admit, so a failed one does not stop the leg")
     with tempfile.TemporaryDirectory() as d:
         script = ('set -u; RECORD="$2"; FAILS=0; rec() { FAILS=$((FAILS + 1)); }; '
-                  'die() { printf "%s\\n" "$*" >> "$RECORD/stopped.reason"; exit 1; }; '
+                  'N=fwd; die() { printf "%s\\n" "$*" >> "$RECORD/stopped.reason"; exit 1; }; '
                   'eval "$(sed -n \'/^rot_admit()/,/^}/p\' "$1")"; rot_admit rot-admit-leaves-xaa xaa xab; echo after')
         p = subprocess.run(["bash", "-c", script, "x", os.path.join(ROOT, "units", "rotation.sh"), d], capture_output=True, text=True)
         why = read_text(os.path.join(d, "stopped.reason")) if os.path.exists(os.path.join(d, "stopped.reason")) else ""
