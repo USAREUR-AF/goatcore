@@ -105,6 +105,24 @@ class MinioClientFollowsItsSwitch(unittest.TestCase):
         self.assertEqual(self.minio_with("", {"ops/ansible/group_vars/all/idp.yml": "operator_idp_enabled: true\n"}), ["minio"],
                          "group_vars/all/ sets the switch")
 
+    def test_an_inventory_file_the_model_cannot_read_keeps_the_client(self):
+        # A file the model cannot read may name a parent group that sets the switch, so the
+        # model does not decide (the client stays) and does not stop: join-node refuses
+        # the unreadable file itself, naming it (GB-513).
+        root = site(self.tmp.name, "minio_enabled: true\n")
+        f = root / "ops/ansible/inventory/doors-groupvars.ini"
+        f.write_text("[core_sites:children]\nzagros_b_hosts\n")
+        f.chmod(0)
+        try:
+            try:
+                f.read_text()
+                self.skipTest("this user reads a file of mode 000")
+            except PermissionError:
+                pass
+            self.assertEqual(ENDSTATE.model("zagros-b", root)["services"]["minio"]["oidc_clients"], ["minio"])
+        finally:
+            f.chmod(0o644)
+
     def test_the_sites_own_group_outranks_a_parent(self):
         parent = {"ops/ansible/inventory/mgmt-hosts.ini": "[core_sites:children]\nzagros_b_hosts\n",
                   "ops/ansible/group_vars/core_sites.yml": "minio_operator_idp_enabled: true\n"}
