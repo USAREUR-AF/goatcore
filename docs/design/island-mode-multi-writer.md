@@ -1,6 +1,6 @@
 # Island mode, every site writes: portal, console, NetBird and Kratos on Spock
 
-**Status:** Step A (§5) built: the portal and console run on Postgres, in no Spock replication set. The partition harness (§6) is built for NetBird, Kratos and Hydra, and runs the portal registry and the id console beside them; `console-c2-claim-both-runners` passes with the console's owner-filtered claim (§3.1), `portal-c1-topic-create-both-sides` passes at the portal's schema version 5, one row under one id (passed on a local run), and the rest are listed in `scenarios/pending.tsv`. Step B for the portal registry built: schema version 5 (`ops/goat-zenoh-portal/internal/registry/migrations/0005_multi_writer.sql`, §5.1), in no replication set on a goatnet. Step B for the console, the per-class turn-on (gate G3) and the drills (gate G4) are designed, not built. Until a write class passes gate G3, the admin surfaces run at one site per goatnet ([ADR 1084](../adr/1084-block-64r-mgmt-repset-and-two-node-federation.md) D3); the intended placement is every site. Decision: [ADR 1165](../adr/1165-island-mode-multi-writer-every-site-admits.md) and [ADR 1205](../adr/1205-the-highest-echelon-site-overrides-and-can-sever-every-other-site.md), accepted together 2026-11-14. Execution and resume point: `island-mode-program.md`. Builds on ADR 1193 (revocations are absorbing; Proposed). §2 is the measurement before step A, against `USAREUR-AF/goatcore` main `2aa281381`, 2026-10-28.
+**Status:** Step A (§5) built: the portal and console run on Postgres, in no Spock replication set. The partition harness (§6) is built for NetBird, Kratos and Hydra, and runs the portal registry and the id console beside them; `console-c2-claim-both-runners` passes with the console's owner-filtered claim (§3.1), `portal-c1-topic-create-both-sides` passes at the portal's schema version 5, one row under one id (passed on a local run), and the rest are listed in `scenarios/pending.tsv`. Step B for the portal registry built: schema version 5 (`ops/goat-zenoh-portal/internal/registry/migrations/0005_multi_writer.sql`, §5.1), in no replication set on a goatnet. Step B for the console and the per-class turn-on (gate G3) are designed, not built. The drill (gate G4) is built and tested against stand-in sites, not run on a goatnet. Until a write class passes gate G3, the admin surfaces run at one site per goatnet ([ADR 1084](../adr/1084-block-64r-mgmt-repset-and-two-node-federation.md) D3); the intended placement is every site. Decision: [ADR 1165](../adr/1165-island-mode-multi-writer-every-site-admits.md) and [ADR 1205](../adr/1205-the-highest-echelon-site-overrides-and-can-sever-every-other-site.md), accepted together 2026-11-14. Execution and resume point: `island-mode-program.md`. Builds on ADR 1193 (revocations are absorbing; Proposed). §2 is the measurement before step A, against `USAREUR-AF/goatcore` main `2aa281381`, 2026-10-28.
 
 Any site of a goatnet that is cut off from the others must keep working fully —
 admitting people, enrolling machines, changing and revoking access — and merge cleanly
@@ -565,13 +565,10 @@ while any site is below version 24 (`spock_mesh_schema_floor`; version 19 is §5
     its machines' slots can belong to different sites.
 
   The half at Spock's apply is version 22 below: a record or re-stamp row from a site
-  that may not write it is not applied. Not built: precedence between two writers that
-  are both allowed, when each writes on one side of a cut. The later write decides, last
-  write wins per row: the hub's re-stamp against the owner's later enrolment
-  (`portal-c2-custody-restamp-by-hub`), and the hub's re-stamp of an old assignment
-  against the owner's re-allocation of the slot (`portal-c2-restamp-after-reallocation`:
-  the owner keeps its re-allocation, the hub keeps its later write, and the two differ on
-  that slot until the owner writes it again); both are listed as expected to fail.
+  that may not write it is not applied. Precedence between two writers that are both
+  allowed, each on one side of a cut, is version 25 below: within one assignment the
+  hub's re-stamp holds against the owner's enrolment, and a newer assignment holds
+  against any re-stamp of an older one.
 - **Version 11, the hub from the installer's record.** `portal_hub_site()` and
   `portal_hub_epoch()` read only the record in `goat_installer.hub`
   (`ops/goat-zenoh-portal/installer/hub.sql`), which the `goat-zenoh-portal-store` role
@@ -783,6 +780,39 @@ while any site is below version 24 (`spock_mesh_schema_floor`; version 19 is §5
   gone, is not removed: designed, not built. A site below version 24 would refuse that
   ledger kind, so the floor is 24.
   Partition-harness case `portal-c3-offboard-at-a-edit-at-b`.
+- **Version 25, two allowed writers of one slot across a cut** (the remote half of
+  version 10). Built; measured in the partition harness
+  (`portal-c2-custody-restamp-by-hub`, `portal-c2-restamp-after-reallocation`, both modes).
+  - At any site, an owner's change of the enrolment record arriving in an assignment
+    this site holds a `portal_slot_restamps` row for keeps this site's record
+    (`portal_apply_refused`, reason `restamped`). The owner made it before it saw the
+    re-stamp: once it has, its own enrolment is refused (`GP004`). A change that comes
+    with a new `assignment_id`, or that only ends custody, applies. So does a change from
+    an owner that is the hub (the sending node against this site's hub record): it is the
+    record of the hub's own re-stamp, such as an affiliation repair
+    (`portal_restamp_affiliation`) or the boot migration's custodian-anchor stamp, and
+    `portal-c5-affiliation-repair-hub-only` and `portal-c5-boot-migration-once` need it.
+  - At the slot's owner, a re-stamp row the hub sends (`portal_slot_restamps_applied`,
+    `AFTER INSERT`, enabled `ALWAYS`) writes its values to the slot when it is for the
+    slot's current assignment, so the owner's own later write cannot keep it out by last
+    write wins; the hub's slot row that follows in the same transaction then applies as
+    version 22 allows. A re-stamp of an assignment the owner has since replaced stays a
+    record only, and the slot is queued in `portal_slot_reassert_due` (local, no
+    replication set; the portal's login has no grant on it).
+  - The owner's re-assert after heal: `portal_slot_reassert()` writes each queued slot
+    this site still owns again, unchanged, in the site's own transaction, so its row
+    reaches the hub with a later commit than the hub's re-stamp of the old assignment,
+    and empties the queue. `spock-hub-directives` runs it each tick with
+    `spock_hub_directives_owner_reassert` on, in the database
+    `spock_hub_directives_portal_db` (the registry's database where `portal_store` is
+    `postgres`; empty otherwise). Each queued slot is written in its own
+    subtransaction: one a local guard refuses stays queued and counts as a failed
+    re-issue, and the others are written.
+  - The re-assert and the hub's own re-stamp of the old assignment meet at the hub
+    as an update of the same row, which Spock settles by commit timestamp across
+    the two hosts. The re-assert is later only by the time between the heal and the
+    owner's next directives run; a clock skew between the sites larger than that
+    can lose it, and the hub then keeps the old assignment.
 
 ### 5.3 The tables versions 2 to 4 added: their classes
 
@@ -941,7 +971,7 @@ Gates G2 to G4 are rows of the goatbuilder 1.0 gate, group I ([goatbuilder-v1-ga
 | G1 step A | Round-trip rehearsal byte-equal on the dev goatnet; three goatnets on Postgres |
 | G2 step B | Migration table at the §3 schema on three goatnets; SQLite gone from main |
 | G3 per class | Harness scenarios for that class green; ADR 1084 D3 lifted for that class in group_vars. Computed per class, built: `ops/ci/island-g3-record.py` (§9.2, the gate) |
-| G4 drills | Partition drill passes on a two-node dev goatnet, then on preprod. Its preflight is built (`ops/e2e/partition-drill.py preflight`): it stops the drill until every class is open at every site and has passed G3; the drill steps after it are designed, not built |
+| G4 drills | Partition drill passes on a two-node dev goatnet, then on preprod. Its preflight is built (`ops/e2e/partition-drill.py preflight`): it stops the drill until every class is open at every site and has passed G3; the steps after it (cut, admit and enrol at each side, heal, agree) are built and tested against stand-in sites, not run on a goatnet |
 
 ## 9. Turning on a write class (program step 6)
 
