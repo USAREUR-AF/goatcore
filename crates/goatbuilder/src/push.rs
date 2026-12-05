@@ -1990,7 +1990,7 @@ mod typed_inventory_tests {
         std::fs::create_dir_all(&inv).unwrap();
         std::fs::write(inv.join("mgmt-hosts.ini"), "[zagros_hosts]\nzagros-core-1 ansible_host=192.0.2.10\n").unwrap();
         std::fs::write(inv.join("zagros-network-jump.ini"), "[zagros_network_jump_hosts]\nzagros-network-jump-1 ansible_host=192.0.2.20\n").unwrap();
-        std::env::set_var("GOAT_MESH_PROBE", "0");
+        // No mesh inventory and no door in the fixture: the transport is direct.
         let members = ["zagros_hosts".to_string(), "zagros_network_jump_hosts".to_string()];
         let tr = transport(t.path(), "zagros", &members, true).unwrap();
         assert_eq!(tr.inventories, ["inventory/mgmt-hosts.ini", "inventory/zagros-network-jump.ini"], "{tr:?}");
