@@ -6,7 +6,8 @@
 # database (ops/ansible/roles/ory/files/ory-site-is-hub.sh), never from its caller.
 #
 # Driven by: the real tools, each pointed at one site's Kratos admin API and
-# Postgres container, as on that site's mgmt host:
+# Postgres, as on that site's mgmt host (ory_pg_path in ../run.sh maps the
+# mgmt host's postgres-a to the site's container):
 #   K7  ops/scripts/ory-group-mirror.sh add, APPLY=1
 #   K8  ops/identity/backfill-verified-addresses.py, backfill-aff-trait.py,
 #       backfill-authz-traits-to-metadata.py, backfill-vendor-to-org-trait.py, --apply
@@ -33,7 +34,7 @@ ktools_state() { # ktools_state <site>  -> one digest of every identity table at
 }
 ktools_run() { # ktools_run <site> <label> <command...>  -> output in $SCRATCH/<site>-<label>.out, exit in .rc
   local s="$1" label="$2" port="KRATOS_ADMIN_$1" rc=0; shift 2
-  ORY_PG_CONTAINER="$PFX-$s" KRATOS_ADMIN="http://127.0.0.1:${!port}" APPLY=1 \
+  PATH="$(ory_pg_path "$s")" KRATOS_ADMIN="http://127.0.0.1:${!port}" APPLY=1 \
     "$@" > "$SCRATCH/$s-$label.out" 2>&1 || rc=$?
   echo "$rc" > "$SCRATCH/$s-$label.rc"
 }
@@ -48,10 +49,10 @@ ktools_all() { # ktools_all <site>  runs every tool at the site
   ktools_run "$s" authz   python3 "$REPO/ops/identity/backfill-authz-traits-to-metadata.py" --admin-url "$url" --trusted "$SCRATCH/trusted.json" --apply
   ktools_run "$s" vendor  python3 "$REPO/ops/identity/backfill-vendor-to-org-trait.py" --admin-url "$url" --apply
   mkdir -p "$SCRATCH/compose-$s"
-  ktools_run "$s" bootadm env ANSIBLE_ROLES_PATH="$REPO/ops/ansible/roles" ANSIBLE_NOCOLOR=1 \
+  ktools_run "$s" bootadm env ANSIBLE_NOCOLOR=1 \
     ansible-playbook -i localhost, "$HERE/plays/ory-hub-only.yml" \
-      -e "$(jq -cn --arg c "$PFX-$s" --arg p "${!port}" --arg d "$SCRATCH/compose-$s" --arg e "$ADMIN_EMAIL" \
-        '{harness_tool:"bootstrap-admin", ory_spock_postgres_container:$c, kratos_admin_host_port:($p|tonumber),
+      -e "$(jq -cn --arg path "$(ory_pg_path "$s")" --arg p "${!port}" --arg d "$SCRATCH/compose-$s" --arg e "$ADMIN_EMAIL" \
+        '{harness_tool:"bootstrap-admin", harness_path:$path, kratos_admin_host_port:($p|tonumber),
           ory_compose_dir:$d, site_id:"harness", site_dns_zone:"harness.test",
           site_admins:[{email:$e, name:"Bootstrap admin", groups:["harness-admins"]}]}')"
   # The play runs as root and leaves a root-owned password directory; the

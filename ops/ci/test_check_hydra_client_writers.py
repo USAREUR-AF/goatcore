@@ -67,3 +67,15 @@ def test_a_play_gated_in_pre_tasks_passes_and_ungated_is_refused():
 
 def test_reads_alone_pass():
     assert scan({"roles/x/tasks/main.yml": READ}) == []
+
+
+def test_a_play_file_with_an_fqcn_import_playbook_is_read_as_plays():
+    write = textwrap.indent(WRITE, "    ")
+    for key in ("import_playbook", "ansible.builtin.import_playbook", "ansible.legacy.import_playbook"):
+        text = f"- {key}: other.yml\n- hosts: all\n  tasks:\n{write}"
+        assert len(scan({"p.yml": text})) == 1, key
+
+
+def test_a_file_that_does_not_parse_fails_the_check():
+    bad = scan({"roles/x/tasks/main.yml": "- name: [unclosed\n"})
+    assert len(bad) == 1 and "does not parse" in bad[0]

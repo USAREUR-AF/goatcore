@@ -17,8 +17,8 @@
   ansible.builtin.command:
     argv: [bash, -s, --, "{{ ory_hub_only_tool }}"]
     stdin: "{{ lookup('ansible.builtin.file', '../files/ory-site-is-hub.sh') }}"
-  environment:
-    ORY_PG_CONTAINER: "{{ ory_spock_postgres_container | default('postgres-a') }}"
+  # docker on the mgmt host needs root; the play's own become does not decide it.
+  become: true
   register: ory_hub_only_read
   changed_when: false
   failed_when: false

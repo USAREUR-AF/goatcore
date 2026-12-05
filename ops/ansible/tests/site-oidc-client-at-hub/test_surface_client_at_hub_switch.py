@@ -27,8 +27,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_site_oidc_client_at_hub import Hydra  # noqa: E402
 
 # The hub-only gate each Hydra client writer runs first (roles/ory/tasks/hub-only.yml)
-# reads the site's hub record through docker; a stand-in answers as the hub.
+# reads the site's hub record through docker, with become; a stand-in answers as
+# the hub, and a pass-through become keeps it on PATH.
 HUB_RECORD_PATH = f"{Path(__file__).resolve().parents[1] / 'hub-record'}{os.pathsep}{os.environ.get('PATH', '')}"
+HUB_RECORD_SUDO = str(Path(__file__).resolve().parents[1] / 'hub-record' / 'sudo')
 ANSIBLE = Path(__file__).resolve().parents[2]
 SECRET = "S" * 40
 # Each surface's play, the task its client step starts at (None: the play
@@ -73,7 +75,7 @@ class SurfaceClientAtHubSwitch(unittest.TestCase):
         gvars = dict({"site_id": "zagros-b", "site_dns_zone": "zagros.example.org",
                       "hydra_admin_host_port": port}, **needs)
         inv = {"all": {"children": {"zagros_b_hosts": {"hosts": {"joiner-1": local}, "vars": gvars}}}}
-        env = dict(os.environ, PATH=HUB_RECORD_PATH, ANSIBLE_NOCOLOR="1", ANSIBLE_RETRY_FILES_ENABLED="0",
+        env = dict(os.environ, PATH=HUB_RECORD_PATH, ANSIBLE_BECOME_EXE=HUB_RECORD_SUDO, ANSIBLE_NOCOLOR="1", ANSIBLE_RETRY_FILES_ENABLED="0",
                    ANSIBLE_LOCALHOST_WARNING="False", ANSIBLE_INVENTORY_ENABLED="yaml,ini",
                    ANSIBLE_ROLES_PATH=str(ANSIBLE / "roles"))
         with tempfile.TemporaryDirectory() as tmp:

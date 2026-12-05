@@ -30,6 +30,14 @@ PLAY_LISTS = ("pre_tasks", "tasks", "post_tasks", "handlers")
 NESTED = ("block", "rescue", "always")
 
 
+class Loader(yaml.SafeLoader):
+    """Safe YAML that reads Ansible's own tags (!unsafe, !vault) as plain values."""
+
+
+Loader.add_multi_constructor("!", lambda loader, suffix, node: (
+    loader.construct_scalar(node) if isinstance(node, yaml.ScalarNode) else None))
+
+
 def is_gate(task):
     for key in INCLUDES:
         target = task.get(key)
@@ -74,16 +82,24 @@ def walk(tasks, gated, found):
     return gated
 
 
+def is_play(item):
+    """A play, or a playbook import in any spelling (import_playbook,
+    ansible.builtin.import_playbook, ansible.legacy.import_playbook)."""
+    return isinstance(item, dict) and (
+        "hosts" in item or any(k == "import_playbook" or k.endswith(".import_playbook") for k in item))
+
+
 def check_file(path):
-    """Names of the Hydra client writes in this file that no gate precedes."""
+    """Names of the Hydra client writes in this file that no gate precedes.
+    A file that does not parse is reported: it cannot be shown to be gated."""
     try:
-        doc = yaml.safe_load(path.read_text())
-    except yaml.YAMLError:
-        return []
+        doc = yaml.load(path.read_text(), Loader=Loader)  # noqa: S506 (a SafeLoader)
+    except yaml.YAMLError as e:
+        return [f"(the file does not parse: {str(e).splitlines()[0]})"]
     if not isinstance(doc, list):
         return []
     found = []
-    if all(isinstance(x, dict) and ("hosts" in x or "import_playbook" in x) for x in doc):
+    if any(is_play(x) for x in doc):
         for play in doc:
             gated = False
             for key in PLAY_LISTS:
@@ -101,6 +117,9 @@ def scan(root):
         if any(part in SKIP_DIRS for part in rel.parts[:-1]):
             continue
         for name in check_file(path):
+            if name.startswith("(the file does not parse"):
+                bad.append(f"{path.relative_to(root)}: {name[1:-1]}")
+                continue
             bad.append(f"{path.relative_to(root)}: {name!r} writes a Hydra OAuth2 client with no include of "
                        "roles/ory/tasks/hub-only.yml before it")
     return bad

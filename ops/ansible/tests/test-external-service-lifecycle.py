@@ -91,7 +91,8 @@ try:
         for state in ("present", "present", "absent", "absent", "present"):
             if state == "present" and clients:
                 ext["acme_delegate"] = "updated.partner.invalid"
-            variables = {"ansible_python_interpreter": "/usr/bin/python3", "ext": ext,
+            # No become: under sudo the stand-in docker (tests/hub-record) is not on PATH.
+            variables = {"ansible_python_interpreter": "/usr/bin/python3", "ansible_become": False, "ext": ext,
                          "external_service_state": state, "hydra_admin": endpoint,
                          "site_id": "fixture", "site_dns_zone": "mesh.example.invalid",
                          "service": "example", "cloudflare_api_token": SENTINEL,

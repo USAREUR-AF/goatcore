@@ -20,10 +20,10 @@ CLIENT="isitup-harness-$RUN"
 
 hclients_run() { # hclients_run <site>
   local s="$1" rc=0
-  env ANSIBLE_ROLES_PATH="$REPO/ops/ansible/roles" ANSIBLE_NOCOLOR=1 \
+  env ANSIBLE_NOCOLOR=1 \
     ansible-playbook -i localhost, "$HERE/plays/ory-hub-only.yml" \
-      -e "$(jq -cn --arg c "$PFX-$s" --arg h "http://127.0.0.1:$HYDRA_ADMIN" --arg id "$CLIENT" \
-        '{harness_tool:"isitup-oidc-client", ory_spock_postgres_container:$c, isitup_oidc_hydra_admin:$h,
+      -e "$(jq -cn --arg path "$(ory_pg_path "$s")" --arg h "http://127.0.0.1:$HYDRA_ADMIN" --arg id "$CLIENT" \
+        '{harness_tool:"isitup-oidc-client", harness_path:$path, isitup_oidc_hydra_admin:$h,
           isitup_oidc_client_id:$id, isitup_oidc_client_secret:"harness-isitup-secret-0123456789abcdef",
           site_id:"harness", site_dns_zone:"harness.test"}')" \
       > "$SCRATCH/$s.out" 2>&1 || rc=$?

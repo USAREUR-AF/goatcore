@@ -25,7 +25,7 @@ if [[ "$APPLY" == 1 ]]; then
   [[ -f "$hub_read" ]] || hub_read="$here/../ansible/roles/ory/files/ory-site-is-hub.sh"
   if [[ ! -f "$hub_read" ]]; then
     echo "GB-564: ory-group-mirror refused: ory-site-is-hub.sh is not beside this script; copy it from ops/ansible/roles/ory/files/" >&2
-    exit 5
+    exit 2
   fi
   bash "$hub_read" ory-group-mirror
 fi
