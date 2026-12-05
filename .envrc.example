@@ -281,7 +281,7 @@ export LOGSHIP_S3_ACCESS_KEY_ID=""  # SECRET
 # ops/ansible/roles/goat-logship/tasks/deploy.yml, ops/ansible/roles/goat-logship/templates/env.j2
 export LOGSHIP_S3_SECRET_ACCESS_KEY=""  # SECRET
 
-# ops/rpi-base-image/04-bind-tang.sh
+# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/dracut/04-bind-tang.sh
 export LUKS_KEY_FILE=""  # SECRET
 
 # ops/ci/check-membership-reconcile.py
@@ -351,6 +351,9 @@ export PAGERDUTY_INTEGRATION_KEY=""  # SECRET
 export PAGERDUTY_INTEGRATION_KEY_EU=""  # SECRET
 
 # crates/goatbuilder/src/joinnode.rs, ops/ansible/group_vars/all.yml …
+# source: the platform administrators' SSH public keys, one per line: the
+# source: people who SSH into the hosts. goatbuilder secrets init writes
+# source: yours from ~/.ssh/*.pub
 export PLATFORM_ADMIN_SSH_PUBKEYS=""  # SECRET
 
 # ops/scripts/create-decode-health-identity.sh, ops/scripts/create-provenance-guard-identity.sh
@@ -951,8 +954,14 @@ export FE2E_BURST_GAP_MS=""
 # ops/federation-e2e/units/burst.sh
 export FE2E_BURST_OVERFLOW=""
 
-# ops/federation-e2e/lib/engine.sh
+# ops/federation-e2e/lib/engine.sh, ops/federation-e2e/units/nohand.sh …
+export FE2E_CA_FILE=""
+
+# ops/federation-e2e/lib/engine.sh, ops/federation-e2e/units/twodrivers.sh
 export FE2E_CORE=""
+
+# ops/federation-e2e/lib/engine.sh
+export FE2E_CORE_IDENTITY=""
 
 # ops/federation-e2e/lib/engine.sh
 export FE2E_DENY_MIRROR=""
@@ -1137,6 +1146,9 @@ export FED_AGE_IDENTITY=""
 # ops/federation/standup/mint-peering-leaves.sh, ops/scripts/peering-standup.sh
 export FED_CA_CERT=""
 
+# ops/federation/standup/mint-peering-leaves.sh
+export FED_CA_SIGNING=""
+
 # ops/federation/standup/mint-peering-leaves.sh, ops/federation/standup/probe-identities.sh
 export FED_CORE_CN=""
 
@@ -1224,7 +1236,7 @@ export FED_LIVE_SCENARIO=""
 # ops/federation-smoke/test-fabric.sh
 export FED_NET=""
 
-# ops/federation/standup/directory.py
+# ops/federation/standup/directory.py, ops/federation/standup/mint-peering-leaves.sh
 export FED_NEXT_CA_CERT=""
 
 # ops/scripts/peering-standup.sh
@@ -1416,6 +1428,9 @@ export FLASH_BOARDID=""
 # ops/bootstrap/build-image-orin.sh
 export FLASH_BOARDSKU=""
 
+# ops/rpi-base-image/01-flash.sh
+export FLASH_ERASE_CONFIRMED=""
+
 # ops/bootstrap/build-image-orin.sh
 export FLASH_TARGET=""
 
@@ -1466,6 +1481,9 @@ export FOUNDER_NODE_MB=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_OBS_MB=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_PRESET=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_SB_MB=""
@@ -1635,7 +1653,7 @@ export GOAT_DEPLOY_LADDER_SKIP=""
 # ops/scripts/deploy-component.sh
 export GOAT_DEPLOY_LOG_DIR=""
 
-# ops/ansible/roles/rollback-ledger/tasks/main.yml, ops/scripts/fresh-source.sh …
+# ops/ansible/roles/rollback-ledger/tasks/main.yml, ops/ansible/standup-bundle-sources.yml …
 export GOAT_DEPLOY_OFFLINE=""
 
 # ops/ansible/roles/isitup/tasks/rows-build.yml, ops/ansible/roles/rollback-ledger/tasks/main.yml
@@ -1691,6 +1709,15 @@ export GOAT_LEAK_NEEDLES=""
 
 # ops/secrets/posture.py
 export GOAT_LITE_CONFIG=""
+
+# ops/scripts/goatnet-lock.py
+export GOAT_LOCK_HOLDER=""
+
+# ops/scripts/goatnet-lock.py
+export GOAT_LOCK_SESSION=""
+
+# ops/scripts/ansible-preflight.sh
+export GOAT_LOCK_SKIP_REASON=""
 
 # ops/e2e/rehearsal.sh, ops/goatbuilder/parity-release.sh …
 export GOAT_MESH_PROBE=""
@@ -2625,6 +2652,12 @@ export OUT_DIR=""
 # ops/scripts/rc.sh
 export OVERLAY=""
 
+# crates/goatbuilder/src/standup.rs, ops/scripts/goat-standup.sh
+# source: the goatnet's first administrator's email address, the person who
+# source: signs in at standup phase 11; a grown goatnet may declare it as
+# source: deploy.owner in ops/goatbuilder/goatbuilder.yaml instead
+export OWNER_EMAIL=""
+
 # ops/ansible/roles/deadman-watch/defaults/main.yml, ops/deadman-watch/deadman-check.sh
 export PAGERDUTY_EVENTS_URL=""
 
@@ -2973,11 +3006,14 @@ export ROLE_MAP=""
 # ops/ci/test-rpi-flash-linux.sh
 export ROOT_DISK=""
 
-# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/04-enroll-yubikey.sh
+# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/04-enroll-yubikey.sh …
 export ROOT_PART=""
 
 # ops/observability/wide-events/spike/run-spike.sh
 export ROTATION_WAIT_SEC=""
+
+# ops/federation-e2e/units/rotation.sh
+export ROT_NA=""
 
 # ops/loadtest/rca-throughput-decomposition.sh
 export ROUTED=""
@@ -3198,6 +3234,9 @@ export STALE_AFTER=""
 # ops/loadtest/rca-throughput-decomposition.sh
 export STAMP=""
 
+# ops/e2e/test_doc_as_test.py
+export STANDIN_FAIL_ON=""
+
 # ops/ansible/inventory/generate-relays.sh, ops/netbird/netbird-boot-selfheal.sh …
 export STATE_DIR=""
 
@@ -3237,10 +3276,13 @@ export T2_BASE_URL=""
 # ops/bootstrap/pull-image.sh
 export T3_BASE_URL=""
 
-# ops/rpi-base-image/04-bind-tang.sh
+# ops/e2e/vm/types/small-computer.sh
+export TANG_PID=""
+
+# ops/e2e/vm/types/small-computer.sh, ops/rpi-base-image/04-bind-tang.sh …
 export TANG_THP=""
 
-# ops/rpi-base-image/04-bind-tang.sh
+# ops/rpi-base-image/04-bind-tang.sh, ops/rpi-base-image/dracut/04-bind-tang.sh
 export TANG_URL=""
 
 # ops/e2e/vm/tap-count.py
@@ -3254,6 +3296,9 @@ export TAP_RUN_MARGIN=""
 
 # ops/e2e/bench/tap-run.sh
 export TAP_RUN_SSH=""
+
+# ops/e2e/vm/run.sh
+export TARGET=""
 
 # ops/mgmt-host-bootstrap/Dockerfile, ops/postgres/spock/Dockerfile
 export TARGETARCH=""
@@ -3270,6 +3315,9 @@ export TARGET_IMAGE=""
 # ops/scripts/fresh-peer-probe.sh
 export TBD_SENTINELS=""
 
+# ops/federation-e2e/units/twodrivers.sh
+export TD_ACCEPT=""
+
 # ops/federation-e2e/lib/edgekill.sh
 export TD_HANDOFF=""
 
@@ -3284,6 +3332,9 @@ export TD_KILL_PIDFILE=""
 
 # ops/federation-e2e/lib/edgekill.sh
 export TD_KILL_WAIT=""
+
+# ops/federation-e2e/units/twodrivers.sh
+export TD_PHASE_14_ONLY=""
 
 # ops/ci/check-test-coverage-wired.py
 export TEST_COVERAGE_ALLOWLIST=""
@@ -3396,6 +3447,9 @@ export VM_CONTAINER=""
 # ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_CPUS=""
 
+# ops/e2e/vm/vm.sh
+export VM_DISK_SIZE=""
+
 # ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_IMAGES=""
 
@@ -3416,6 +3470,9 @@ export VM_PORT=""
 
 # ops/e2e/vm/vm.sh
 export VM_PREPARED=""
+
+# ops/e2e/vm/vm.sh
+export VM_ROOT_BUS=""
 
 # ops/e2e/vm/vm.sh
 export VM_TAP_FAREND=""
@@ -3491,6 +3548,27 @@ export WORK_DIR=""
 
 # ops/enrollment/cmd/wg-cp0/audit.go
 export WORK_TRACK=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_CONNECTED=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_CONTAINER=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_DEGRADED=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_DEGRADE_SEGMENTS=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_DOCKER=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_QUERY_TIMEOUT=""
+
+# ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh
+export WRG_RECOVER_SEGMENTS=""
 
 # ops/rpi-base-image/01-flash.sh
 export WRITE_STARTED=""

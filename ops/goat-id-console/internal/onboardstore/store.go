@@ -33,8 +33,10 @@ var schemaSQL string
 
 // Migrations is the store's versioned schema. Version 1 is the SQLite schema,
 // tables and columns unchanged. Versions 2 and 3 add owner_site (owner.go),
-// version 4 the value_collisions view (valuecollisions.go), versions 5 and 6
-// this site's own tables (local.go); they are applied
+// version 4 the value_collisions view (valuecollisions.go), version 5 the
+// revocation ledger goat_revocations (ledger.go), version 6 the release
+// outcomes onboard_action_outcomes (outcomes.go), versions 7 and 8 this site's
+// own tables (local.go); they are applied
 // only by a store opened with a site (WithSite): a single-site
 // console stays at version 1, which is the schema cmd/store-migrate copies.
 var Migrations = []pgstore.Migration{
@@ -42,8 +44,10 @@ var Migrations = []pgstore.Migration{
 	{Version: 2, SQL: ownerSiteSQL},
 	{Version: 3, SQL: ownerSiteKeysSQL},
 	{Version: 4, SQL: valueCollisionsSQL},
-	{Version: 5, SQL: localTablesSQL},
-	{Version: 6, SQL: offboardClaimsSQL},
+	{Version: 5, SQL: revocationLedgerSQL},
+	{Version: 6, SQL: actionOutcomesSQL},
+	{Version: 7, SQL: localTablesSQL},
+	{Version: 8, SQL: offboardClaimsSQL},
 }
 
 // Tables are the store's tables in version 1, in foreign-key order (a table
@@ -56,7 +60,10 @@ var Tables = []string{"onboard_proposals", "onboard_invites", "ssh_keys", "opera
 // filed each operator-key request: every site needs it to check the
 // two-person rule (inventory C27), and a checkpoint import must still carry
 // no filer (GHSA-2w7v), so it is not in Tables. Its rows are insert-only.
-var ReplicatedTables = []string{"operator_key_requesters"}
+// goat_revocations is the revocation ledger (ledger.go), present in a store
+// opened with a site; its rows are insert-only too, as are those of
+// onboard_action_outcomes, a release's outcome (outcomes.go).
+var ReplicatedTables = []string{"operator_key_requesters", "goat_revocations", "onboard_action_outcomes"}
 
 // Store wraps the Postgres handle for the onboarding tables.
 type Store struct {
@@ -64,6 +71,11 @@ type Store struct {
 	// site is this console's site and the goatnet's hub; the zero value is
 	// single-site (owner.go).
 	site siteid.Identity
+	// ledger is whether the database holds goat_revocations (ledger.go).
+	ledger bool
+	// outcomes is whether the database holds onboard_action_outcomes
+	// (outcomes.go).
+	outcomes bool
 }
 
 // Option configures Open.
@@ -203,9 +215,36 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	if err := backfillOrgSource(ctx, db); err != nil {
+	// Where the proposals replicate, each is backfilled once per goatnet, at its
+	// owner site, and one with no owner at the hub (inventory C30, class 5).
+	// The backfill writes the whole row, so a rewrite at another site would
+	// both conflict with the owner's on heal and, committed after an edit the
+	// owner made while cut off, replace that edit. Where they do not
+	// replicate, every row here is this site's to backfill, as single-site.
+	owned := false
+	if !st.site.SingleSite() {
+		if owned, err = pgstore.Replicated(ctx, db, "onboard_proposals"); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("onboarding store: %w", err)
+		}
+	}
+	scope := func(args []any) (string, []any) {
+		if !owned {
+			return "", args
+		}
+		return st.ownerFilter("owner_site", args)
+	}
+	if err := backfillOrgSource(ctx, db, scope); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("backfill onboard_proposals.org_source: %w", err)
+	}
+	if st.ledger, err = openLedger(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if st.outcomes, err = openActionOutcomes(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 	st.db = db
 	return st, nil
@@ -219,13 +258,13 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 // document that is not an object.)
 const (
 	backfillOrgSourceSponsor = `UPDATE onboard_proposals SET org_source = $1
-		WHERE org_source = '' AND id IN (
+		WHERE org_source = ''%s AND id IN (
 			SELECT proposal_id FROM onboard_invites
 			WHERE proposal_id IS NOT NULL
 			  AND CASE WHEN prebound_json IS JSON
 			           THEN TRIM(COALESCE(prebound_json::jsonb->>'org', '')) != '' END)`
 	backfillOrgSourceTyped = `UPDATE onboard_proposals SET org_source = $1
-		WHERE org_source = '' AND id IN (
+		WHERE org_source = ''%s AND id IN (
 			SELECT proposal_id FROM onboard_invites
 			WHERE proposal_id IS NOT NULL
 			  AND CASE WHEN prebound_json IS JSON
@@ -241,14 +280,19 @@ const (
 // batch intakes) keeps an empty value, which the review page reads as a claim:
 // the conservative default, left only where the truth cannot be recovered.
 //
-// Runs on every Open and only ever fills an empty value, so it is idempotent
-// and never overwrites a recorded provenance.
-func backfillOrgSource(ctx context.Context, db *sqlx.DB) error {
-	if _, err := db.ExecContext(ctx, backfillOrgSourceSponsor, OrgSourceSponsor); err != nil {
-		return fmt.Errorf("sponsor-pinned rows: %w", err)
-	}
-	if _, err := db.ExecContext(ctx, backfillOrgSourceTyped, OrgSourceTyped); err != nil {
-		return fmt.Errorf("typed rows: %w", err)
+// Runs on every Open, over the rows scope admits (Open: the rows this site
+// owns where the proposals replicate, every row elsewhere), and only ever
+// fills an empty value, so it is idempotent and never overwrites a recorded
+// provenance.
+func backfillOrgSource(ctx context.Context, db *sqlx.DB, scope func([]any) (string, []any)) error {
+	for _, b := range []struct{ query, source, rows string }{
+		{backfillOrgSourceSponsor, OrgSourceSponsor, "sponsor-pinned rows"},
+		{backfillOrgSourceTyped, OrgSourceTyped, "typed rows"},
+	} {
+		filter, args := scope([]any{b.source})
+		if _, err := db.ExecContext(ctx, fmt.Sprintf(b.query, filter), args...); err != nil {
+			return fmt.Errorf("%s: %w", b.rows, err)
+		}
 	}
 	return nil
 }

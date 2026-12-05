@@ -37,8 +37,18 @@ on:
       - 'ops/goatbuilder/targets/obs.yaml'
       # psql-search-path reads these.
       - 'ops/postgres/**'
+      - 'ops/scripts/**'
+      - 'ops/relay/**'
+      - 'ops/e2e/**'
+      - 'ops/goat-id-console/scripts/**'
       - 'ops/ci/check-postgres-psql-search-path.py'
+      - 'ops/ci/check-portal-store-before-portal.py'
+      # The pinned portal image and portal_store_install_sql agree.
+      - 'ops/ci/check-portal-install-sql-pin.py'
+      - 'ops/pins/fleet-pins.yaml'
       - 'ops/ci/postgres-search-path-databases.yaml'
+      # The registry schema test builds the portal and installs its migrations.
+      - 'ops/goat-zenoh-portal/**'
       - '.github/workflows/ansible-syntax-check.yml'
 
 concurrency:
@@ -117,6 +127,14 @@ jobs:
       - name: pgBackRest retires the runner sidecar (a running container, its overlay and .env block)
         run: bash ops/ansible/roles/pgbackrest/tests/retire-runner-test.sh
 
+      - name: wal-retention-governor switches archive_timeout by slot lag (real PostgreSQL 16)
+        timeout-minutes: 10
+        run: bash ops/ansible/roles/pgbackrest/tests/wal-retention-governor/run.sh
+
+      - name: postgres-spock deploy orders a real pair by its limits, verifies replay and limits, and rescues a failed start (PostgreSQL 16 + Spock)
+        timeout-minutes: 15
+        run: bash ops/ansible/roles/postgres-spock-image/tests/run.sh
+
       - name: no secret on a docker exec command line in the checked roles (ory, pgbackrest)
         run: |
           python3 ops/ci/check-no-secret-in-exec-argv.py --self-test
@@ -194,6 +212,9 @@ jobs:
       - name: Peering edge certificate installation (disposable CAs, localhost only)
         run: bash ops/ansible/roles/goat-zenoh-edge/tests/test-certificates.sh
 
+      - name: Peering leaves read back from the running edge and republisher containers (stand-in docker, localhost only)
+        run: bash ops/ansible/tests/leaf-readback/test-leaf-readback.sh
+
       - name: Peering WireGuard read-back prints only public keys and addresses (stand-in wg, localhost only)
         run: bash ops/ansible/roles/goat-peering-wg/tests/test-readback.sh
 
@@ -233,32 +254,39 @@ jobs:
           python3 ops/ci/check-postgres-psql-search-path.py --self-test
           python3 ops/ci/check-postgres-psql-search-path.py
 
+      - name: The portal registry's schema is installed before the portal starts
+        run: |
+          python3 ops/ci/check-portal-store-before-portal.py --self-test
+          python3 ops/ci/check-portal-store-before-portal.py
+
+      - name: The pinned portal image and portal_store_install_sql agree
+        run: |
+          python3 ops/ci/check-portal-install-sql-pin.py --self-test
+          python3 ops/ci/check-portal-install-sql-pin.py
+
       - name: Each fixed command shows search_path pg_catalog,pg_temp in a login-owned database
         run: python3 ops/ansible/tests/psql-search-path/test_psql_search_path.py
 
-      # The published image when its inputs are unchanged (ops/postgres/spock/ci-image.sh);
-      # built here only when they changed or the pull failed.
-      - name: postgres-spock image for the spock-mesh-peering tasks
-        id: img
-        run: ops/postgres/spock/ci-image.sh load postgres-spock:psql-search-path
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: steps.img.outputs.pulled != 'true'
-
-      - name: Build the postgres-spock image (native arch only)
-        if: steps.img.outputs.pulled != 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: ops/postgres/spock
-          load: true
-          tags: postgres-spock:psql-search-path
-          cache-from: type=gha,scope=postgres-spock
-          cache-to: type=gha,mode=max,scope=postgres-spock,ignore-error=true
+      # The published image while its inputs are unchanged; else built from
+      # the sources; else, when that build does not finish and only conf/ or
+      # init/ changed, the published image with this change's conf/ and init/
+      # (ops/postgres/spock/ci-image.sh ensure). A Dockerfile or build/ change
+      # whose build does not finish fails here, by name.
+      - name: The postgres-spock image
+        run: ops/postgres/spock/ci-image.sh ensure postgres-spock:psql-search-path
 
       - name: In a login-owned database, the names those commands use resolve only from pg_catalog
         env:
           PSQL_SEARCH_PATH_SPOCK_IMAGE: postgres-spock:psql-search-path
         run: python3 ops/ansible/tests/psql-search-path/test_login_owned_database.py
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 'stable'
+          cache-dependency-path: ops/goat-zenoh-portal/go.sum
+
+      - name: The registry database belongs to a role that cannot log in, and a login-owned one is copied into it (throwaway Postgres container)
+        run: bash ops/ansible/roles/goat-zenoh-portal-store/tests/schema/run.sh
 
   # Its own job: the stand-in Hydra runs take minutes, and per-role-syntax-check
   # is near its limit.
@@ -298,6 +326,9 @@ jobs:
         run: |
           python3 ops/ansible/tests/site-oidc-client-at-hub/test_site_oidc_client_at_hub.py
           python3 ops/ansible/tests/site-oidc-client-at-hub/test_surface_client_at_hub_switch.py
+
+      - name: Hub-only Ory writes read the site's own record, with become (localhost only)
+        run: python3 ops/ansible/tests/hub-record/test_ory_site_is_hub.py
 
   # Its own job: per-role-syntax-check is near its limit.
   netbird-dashboard-read-only:

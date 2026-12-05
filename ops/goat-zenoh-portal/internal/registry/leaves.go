@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"regexp"
 	"sort"
 	"strconv"
@@ -68,14 +69,36 @@ SELECT slot_id, 0, '', 0,
  WHERE GREATEST(cert_minted_at, bundle_minted_at, collected_at, assigned_at, revoked_at) IS NOT NULL;
 `
 
-// TablesSince1 are the registry tables versions 2 to 4 added. store-migrate
-// copies the version 1 set only (TablesV1). They have no multi-writer class
-// yet, so they are in neither ReplicatedTables nor LocalTables, and no
-// replication set carries them.
+// TablesSince1 are the registry tables versions 2 to 4 added that have no
+// multi-writer class yet. store-migrate copies the version 1 set only
+// (TablesV1). They are in neither ReplicatedTables nor LocalTables, and no
+// replication set carries them; carriage_rules and carriage_opt_outs, classed
+// at version 16, slot_leaves, from firstSlotLeavesClassVersion, and
+// carriage_local_rules, classed at version 20, are in
+// ReplicatedTables.
 var TablesSince1 = []string{
-	"slot_leaves",
 	// migration 3, carriage.go (ADR 1251)
-	"carriage_pods", "carriage_rules", "carriage_opt_outs", "carriage_keyless", "carriage_local_rules",
+	"carriage_pods", "carriage_keyless",
+}
+
+// firstSlotLeavesClassVersion is the registry version at which slot_leaves
+// replicates: a text id made at the writing site and a guard on its rows
+// (migrations/*_slot_leaves_class1.sql, design §5.3). It is read from the
+// file's name, so a renumbered migration needs no edit here.
+var firstSlotLeavesClassVersion = migrationVersion("slot_leaves_class1")
+
+// migrationVersion is the version of the one file in migrations/ named
+// <version>_<name>.sql.
+func migrationVersion(name string) int {
+	names, err := fs.Glob(migrationFiles, "migrations/*_"+name+".sql")
+	if err != nil || len(names) != 1 {
+		panic(fmt.Sprintf("registry: want one migration named %q, found %v (%v)", name, names, err))
+	}
+	v, err := strconv.Atoi(strings.SplitN(strings.TrimPrefix(names[0], "migrations/"), "_", 2)[0])
+	if err != nil {
+		panic(fmt.Sprintf("registry: migration %s: %v", names[0], err))
+	}
+	return v
 }
 
 // SlotLeafClock is the time the reuse quarantine compares leaf expiry against.
@@ -84,7 +107,7 @@ var SlotLeafClock = time.Now
 
 // SlotLeaf is one row of slot_leaves: a fabric leaf issued for a slot.
 type SlotLeaf struct {
-	ID                int64  `db:"id"                  json:"id"`
+	ID                string `db:"id"                  json:"id"`
 	SlotID            string `db:"slot_id"             json:"slot_id"`
 	Generation        int64  `db:"generation"          json:"generation"`
 	Serial            string `db:"serial"              json:"serial"`
@@ -134,10 +157,9 @@ func AnchorOfCN(cn string) (anchor string, gen int64, ok bool) {
 }
 
 // slotReusableSQL is the free-pool condition: no leaf recorded for the slot is
-// still valid, except leaves issued for the claimant itself. slot_leaves is
-// in no replication set; the condition holds across sites because a slot's
-// leaves are minted (rotate, collect, onboard) only at the site that owns the
-// slot, which is the only site that claims it. $n carries the
+// still valid, except leaves issued for the claimant itself. slot_leaves
+// replicates (firstSlotLeavesClassVersion), so the condition holds at a site that later holds
+// the slot's range, as well as at the site that minted the leaves. $n carries the
 // clock (Unix seconds), $n+1 the claimant's identity UUID (empty = none, which no
 // leaf matches, so an unidentified claim never gets a slot with a live leaf).
 func slotReusableSQL(n int) string {
@@ -270,7 +292,9 @@ func endAnchorAllowances(ctx context.Context, tx *sqlx.Tx, anchor string) error 
 	if _, err := tx.ExecContext(ctx, `SELECT portal_end_custody($1)`, anchor); err != nil {
 		return fmt.Errorf("custody: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM topic_budgets WHERE owner = $1`, anchor); err != nil {
+	// portal_end_budget (schema version 17): at whichever site ends the
+	// anchor, whichever site set the allowance, as only authority goes.
+	if _, err := tx.ExecContext(ctx, `SELECT portal_end_budget($1)`, anchor); err != nil {
 		return fmt.Errorf("topic budget: %w", err)
 	}
 	return nil
@@ -376,11 +400,15 @@ func (r *Registry) HasLeafAt(ctx context.Context, slotID string, gen int64) (boo
 	return n > 0, nil
 }
 
-// SlotLeaves returns every leaf recorded for slotID, oldest first.
+// SlotLeaves returns every leaf recorded for slotID, oldest first. A slot's
+// generation only grows, and a superseded leaf is older than the leaf of its
+// generation that is not, so those order leaves issued in one second; the id,
+// random since version 19, says nothing about age.
 func (r *Registry) SlotLeaves(ctx context.Context, slotID string) ([]SlotLeaf, error) {
 	var out []SlotLeaf
 	if err := r.reader().SelectContext(ctx, &out,
-		`SELECT * FROM slot_leaves WHERE slot_id = $1 ORDER BY issued_at, id`, slotID); err != nil {
+		`SELECT * FROM slot_leaves WHERE slot_id = $1
+		  ORDER BY issued_at, generation, superseded_at IS NULL, superseded_at, id`, slotID); err != nil {
 		return nil, fmt.Errorf("slot leaves: %w", err)
 	}
 	return out, nil
