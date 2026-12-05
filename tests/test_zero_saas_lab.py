@@ -216,7 +216,8 @@ class LabBundleReadsTheHostImageCache(unittest.TestCase):
         copy = prepare.find('"$LAB_IMAGE_CACHE"')
         bundle = prepare.find("goatbuilder bundle $NAME")
         self.assertTrue(0 < copy < bundle, "the host's cache reaches the laptop before goatbuilder bundle runs")
-        self.assertRegex(prepare, r"GOATBUILDER_IMAGE_CACHE=[^ ]*image-cache[^\n]*goatbuilder bundle \$NAME", "the bundle reads that copy")
+        self.assertIn("GOATBUILDER_IMAGE_CACHE=$gic goatbuilder bundle $NAME", prepare, "the bundle reads the copy")
+        self.assertIn('gic="~/image-cache"', prepare, "the copy is the laptop's ~/image-cache; empty, the bundle reads none")
 
     def test_with_no_cache_the_bundle_runs_as_before(self):
         prepare = function_body("prepare_laptop")
