@@ -736,8 +736,11 @@ _NEVER_CARRY = (
 
 # A secret's binding names the environment variable that holds it, never the
 # value: `"{{ lookup('env', 'MEADOW_RELAY_SECRET') }}"`, or a bare variable name
-# under a key ending in _envvar. A binding under the new site's prefix (or built
-# from site_id_upper) is a function of the site, so the scaffold keeps it.
+# under a key ending in _envvar. From the example site, whose name the scaffold
+# re-threads first, a binding under the new site's prefix (or built from
+# site_id_upper) is a function of the site, so the scaffold keeps it. A real
+# goatnet's group is not re-threaded: its bindings name its own variables, and a
+# prefix check alone would keep ALPHA_TWO_ for a site alpha, so none is kept.
 _ENV_LOOKUP = re.compile(r"""^"?\{\{\s*lookup\('env',\s*'([A-Z0-9_]+)'\)(?:\s*\|\s*default\('',\s*true\))?\s*\}\}"?$""")
 _ENV_NAME = re.compile(r'^"?((?:[A-Z0-9_]|\{\{\s*[a-z_]+(?:\s*\|\s*upper)?\s*\}\})+)"?$')
 
@@ -911,7 +914,7 @@ def scaffold(group, site, ref_override=None, force=False):
             key, val = m.group(1), m.group(2).strip()
             if any(key.endswith(x) for x in _DERIVE_SUFFIX):
                 lines.append(f"{key}: {site}")
-            elif any(x in key for x in _NEVER_CARRY) and _env_binding(key, val, upper):
+            elif example and any(x in key for x in _NEVER_CARRY) and _env_binding(key, val, upper):
                 lines.append(line)
             elif any(x in key for x in _NEVER_CARRY) and val and not val.startswith("#"):
                 lines.append(f"{key}: TBD_{key.upper()}")
@@ -926,15 +929,15 @@ def scaffold(group, site, ref_override=None, force=False):
             f"# SCAFFOLDED from group_vars/{ref}/{src.name} for {group}.\n"
             f"# Every TBD_ below is a decision this scaffold refused to guess: a secret,\n"
             f"# an image pin, or a value that named {ref} rather than stating a fact.\n"
-            f"# A secret bound to an environment variable of this site's prefix keeps its\n"
-            f"# binding; `goatbuilder secrets init` writes the variable.\n"
             f"# `standup-config-preflight.py {group}` fails closed while any remain.\n"
             f"# Env-var prefix for this site is {upper}_.\n"
         )
         if example:
             hdr += (f"# The reference is the example site for the synthetic goatnet {example}:\n"
                     f"# its name is re-threaded to {site}, and comments that say \"goatlite\"\n"
-                    f"# describe the preset its values come from.\n")
+                    f"# describe the preset its values come from.\n"
+                    f"# A secret keeps its binding to a variable of this site's prefix;\n"
+                    f"# `goatbuilder secrets init` writes the variable.\n")
         if stale:
             hdr += (
                 f"#\n# {len(stale)} comment line(s) below name another goatnet and were\n"
