@@ -181,9 +181,11 @@ stand-up or a join runs:
   <target> --sources` declares it and the bundle's key has the sha256 the
   role pins: apt installs that source's packages as root once they check
   against the key. A source not declared, without a key, or with another key
-  stops the run before the host is changed (GB-583). Offline, `docker-engine`
-  lists no internet source for Docker and does not refresh against it, so
-  Docker's packages come from the bundle.
+  stops the run before the host is changed (GB-583). Offline, the roles that
+  install from those sources (`docker-engine`, `breakglass-node`) download no
+  key, list no internet source and refresh no apt cache
+  (`tests/test_standup_bundle_apt_sources.py` checks every task of both that
+  names an internet address), so their packages come from the bundle.
 - **Binaries** are copied from `bin/` to the path the role expects (built:
   `ops/ansible/standup-bundle-sources.yml` reads the manifest's items of kind
   `binary` and puts each `bin/<hex>` at its `dest`, under it by name when `dest`
