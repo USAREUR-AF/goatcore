@@ -4102,6 +4102,46 @@ mod tests {
         assert!(!off.iter().any(|l| l.2.contains("signal-federation-transport.yml")));
     }
 
+    /// GB-562: a joining site's dashboard client is a Hydra client, written
+    /// only at the goatnet's hub. Phase 10 writes it there first
+    /// (dashboard-oidc-client-at-hub.yml), as join-node does, and the dashboard
+    /// then runs with the client at the hub, on a LAN and an internet joiner. A
+    /// founder writes its own client and runs neither; a joiner whose goatnet
+    /// names no hub stops at a GATE before the dashboard.
+    #[test]
+    fn a_joiners_dashboard_client_is_written_at_the_hub_before_phase_10s_dashboard() {
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        let tree = tempfile::tempdir().unwrap();
+        let gv = |group: &str, vars: &str| {
+            let d = tree.path().join("ops/ansible/group_vars").join(group);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("vars.yml"), vars).unwrap();
+        };
+        gv("alpha_hosts", "site_id: alpha\n");
+        gv("zagros_hosts", "site_id: zagros\ngoatnet_founder: false\njoin_founder_site: alpha\ngoatnet_hub_site: alpha\n");
+        let phase10 = |s: &Site| -> Vec<Phase> { plan(tree.path(), s, &o, "RESUME").into_iter().filter_map(|e| match e { Event::Phase(p) if p.n == 10 => Some(p), _ => None }).collect() };
+        let client = "dashboard-oidc-client-at-hub.yml -e target=alpha_hosts -e joining_site_group=zagros_hosts -e expected_goatnet_hub=alpha -e dashboard_oidc_client_check_only=false";
+        let at_hub = "-e netbird_dashboard_oidc_client_at_hub=true -e netbird_dashboard_oidc_public_client=true -e 'netbird_dashboard_oidc_client_id=netbird-dashboard-{{ site_id }}' -e 'netbird_dashboard_oidc_audience={{ auth_audience }}'";
+        for profile in ["lan", "internet"] {
+            let s = Site { profile: profile.into(), ..test_site(true) };
+            let ten = phase10(&s);
+            let hub = ten.iter().position(|p| p.cmd.contains(client)).unwrap_or_else(|| panic!("{profile}: no hub client step in phase 10: {:#?}", ten.iter().map(|p| &p.label).collect::<Vec<_>>()));
+            assert_eq!(ten[hub].kind, "A");
+            let dash = ten.iter().position(|p| p.cmd.contains("dashboard-deploy.yml")).expect("the dashboard");
+            assert!(hub < dash, "{profile}: the client is written at the hub before the dashboard runs");
+            assert!(ten[dash].cmd.ends_with(at_hub), "{profile}: {}", ten[dash].cmd);
+        }
+        // A founder writes its own client: no hub step, no client-at-hub arguments.
+        let founder = phase10(&test_site(false));
+        assert!(!founder.iter().any(|p| p.cmd.contains("dashboard-oidc-client-at-hub.yml") || p.cmd.contains("oidc_client_at_hub")));
+        // No hub declared: a GATE that names goatnet_hub_site stops the run before the dashboard.
+        gv("zagros_hosts", "site_id: zagros\ngoatnet_founder: false\njoin_founder_site: alpha\n");
+        let ten = phase10(&test_site(true));
+        let gate = ten.iter().position(|p| p.kind == "GATE").expect("a gate");
+        assert!(ten[gate].cmd.contains("GB-476: ") && ten[gate].cmd.contains("goatnet_hub_site") && ten[gate].cmd.ends_with("exit 1"), "{}", ten[gate].cmd);
+        assert!(gate < ten.iter().position(|p| p.cmd.contains("dashboard-deploy.yml")).unwrap());
+    }
+
     /// goatcore deploys no Forgejo: an obs host on a goatnet that declares no
     /// pub/sub state forge gets the bot mint as a SKIPPED line, not a step that
     /// stops the run; a goatnet that declares one gets the mint, stop and all.
