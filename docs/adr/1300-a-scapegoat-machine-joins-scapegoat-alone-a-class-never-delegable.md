@@ -1,8 +1,8 @@
-# ADR 1297 — A scapegoat machine joins SCAPEGOAT alone, a class that is never delegable
+# ADR 1300 — A scapegoat machine joins SCAPEGOAT alone, a class that is never delegable
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-05). Decided by the scapegoat type's owner in the goatbuilder 1.0 program, under the maintainer delegation of 29 Nov 2026, which asked that open decisions be made now, reversibly, for later review; the maintainer reviews it afterwards. Reverting this change returns scapegoat to being refused at join-node's first phase (GB-430). Built in `ops/goatbuilder/targets/scapegoat.yaml`, `crates/goatbuilder/src/joinnode.rs` and `ops/ansible/netbird_acl_taxonomy.yml`; not measured |
+| Status | Proposed (2026-12-05). Reverting this change returns scapegoat to being refused at join-node's first phase (GB-430). Built in `ops/goatbuilder/targets/scapegoat.yaml`, `crates/goatbuilder/src/joinnode.rs` and `ops/ansible/netbird_acl_taxonomy.yml`; not measured |
 | Date | 2026-12-05 |
 | Repo scope | goat core (`ops/goatbuilder/targets/scapegoat.yaml`, `crates/goatbuilder/src/joinnode.rs`, `ops/ansible/netbird_acl_taxonomy.yml`); each deployment's rule intents hold the class's rules |
 | Supersedes | — |
@@ -53,4 +53,4 @@ Access control by group membership (AC-3, AC-4, AC-6): a scapegoat's reach comes
 
 - A scapegoat needs a second group, or a site wants one group per sensor.
 - A scapegoat needs reach on the mesh beyond the core router's fabric port and the nameserver.
-- The maintainer's review of the decisions made under the 29 Nov delegation changes this one.
+- The maintainer's review changes this decision.
