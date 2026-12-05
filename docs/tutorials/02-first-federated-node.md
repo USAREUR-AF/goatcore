@@ -98,11 +98,17 @@ checkpoint 2 on hardware proves.
    peers by walking that group, and the config preflight fails, naming the line
    to add, when a site running the management stack is missing from it.
    Both sites also name the goatnet's hub, the founder site, with the same
-   `goatnet_hub_site: <founder-site>` in their group_vars
-   ([`goatnet-hub.example.yml`](../../ops/ansible/group_vars/_examples/goatnet-hub.example.yml)).
-   Without it no site can make a platform admin, the founder included: the
+   `goatnet_hub_site: <founder node>` in their group_vars
+   ([`goatnet-hub.example.yml`](../../ops/ansible/group_vars/_examples/goatnet-hub.example.yml)),
+   and each names itself, `goatnet_site: <its own node>`. Both are Spock node
+   names: the site's `site_id` with `-` written as `_`. A site with a name
+   also declares each site's share of the portal's slot pool,
+   `goatnet_slot_ranges: "<founder node>:0-499,<joiner node>:500-999"` for a
+   pool of 1000 (`portal_slot_pool_size`), the same list at both sites. Without
+   the hub no site can make a platform admin, the founder included: the
    identity store refuses the grant until the hub is named before `join-node`
-   wires replication (its phase 13 records the hub at both sites).
+   wires replication (its phase 13 records the hub at both sites). Without its
+   own name, or without the ranges, the site's portal deploy refuses to run.
 3. **The pins.** The joiner's member group added to the goatnet's row in
    `ops/pins/fleet-pins.yaml`, with `absent: true` for components that are
    single-homed on the founder. The admin write components (portal, id console,
@@ -126,6 +132,14 @@ checkpoint 2 on hardware proves.
 5. **Reach.** The joiner's machines reachable for the first key seeding, and
    your laptop able to reach both sites: on the goatnet's mesh, or through its
    door (`join-node --via door`, below).
+6. **The site's own names.** A joiner that runs its LAN DNS serves
+   `ops/dns/<joiner-site_id>/<zone>.hosts`. Start from
+   `group_vars/_examples/zagros_hosts/site-files/lan.hosts.example` and keep the
+   founder's lines, then add every name the joiner serves at its own node's LAN
+   address: `mgmt-<site_id>-01.<zone>` (GB-520) and `<service>.<site_id>.<zone>`
+   for each service, `oauth2.<site_id>.<zone>` among them. The joiner serves its
+   own sign-in under that name, and its dashboard sends every login there;
+   `join-node` refuses a zone without it, naming the line to add (GB-584).
 
 ## Run it on your hardware
 
