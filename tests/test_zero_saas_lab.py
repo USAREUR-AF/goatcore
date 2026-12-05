@@ -181,7 +181,7 @@ class LabNamesTheStepThatFailed(unittest.TestCase):
                              f"the step writing {log} names itself on failure")
 
     def test_exit_3_prints_the_failed_step_and_the_summary_keeps_it(self):
-        run = function_body("run")
-        self.assertRegex(run, r'echo "lab: FAILED: \$FAILED_STEP[^"]*"[^\n]*\n[^\n]*exit 3', "exit 3 follows a line naming the failed step")
-        self.assertIn('"failed_step"', run, "summary.json keeps the failed step")
+        # run()'s summary is a Python heredoc whose dict closes at column 0, so read the file.
+        self.assertRegex(LAB_SH, r'echo "lab: FAILED: \$FAILED_STEP[^"]*"[^\n]*\n[^\n]*exit 3', "exit 3 follows a line naming the failed step")
+        self.assertIn('"failed_step": failed_step', LAB_SH, "summary.json keeps the failed step")
         self.assertIn("lab: FAILED", LAB_SH)
