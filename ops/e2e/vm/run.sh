@@ -93,6 +93,8 @@ DOCTOR_CHECKOUT_EXIT=0; DOCTOR_CHECKOUT_SAYS=()
 . "$HERE/types/$TYPE.sh"
 # A type may hold its machine as another target type (TARGET), in that type's group.
 TARGET="${TARGET:-$TYPE}"; GROUP="zagros_${TARGET//-/_}_hosts"
+# A type may check this machine for what its steps run here (type_preflight), before a VM is made.
+if declare -F type_preflight >/dev/null; then type_preflight >&2 || { echo "vm harness: $TYPE needs the above on this machine" >&2; exit 2; }; fi
 
 export HOME_REAL="$HOME"; export HOME="$WORK/home"; mkdir -p "$HOME/.ssh" "$WORK/bin" "$WORK/tmp"; chmod 700 "$HOME/.ssh"
 export TMPDIR="$WORK/tmp" GOAT_MESH_PROBE=0 GOAT_DOOR_OPEN=0 GOAT_AWS_MODE=none GOAT_SECRET_STORE=env GOAT_NO_FUN=1 GOAT_EXPLAIN=0 GOAT_ANSIBLE_TRUNK_REMOTE=origin GIT_LFS_SKIP_SMUDGE=1
