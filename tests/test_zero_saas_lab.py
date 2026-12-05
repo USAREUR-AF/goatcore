@@ -162,6 +162,13 @@ class LabFinishesWithTheAcceptanceGate(unittest.TestCase):
         self.assertLess(assay, run.find('t1="$(date +%s.%N)"'), "the assay runs on the clock, so the judge sees its packets")
         self.assertIn('tee "$RECORD/assay.log"', run)
 
+    def test_an_offline_run_s_probe_identity_fetches_nothing_on_the_box(self):
+        # The script installs goat on the box; offline it sends this machine's goat
+        # instead of having the box fetch the release (tests/test_create_assay_probe_identity.py).
+        run = function_body("run")
+        self.assertIn('*" --offline "*) offline_env="GOAT_DEPLOY_OFFLINE=1 "', run)
+        self.assertIn('gb "${offline_env}ops/scripts/create-assay-probe-identity.sh $NAME"', run)
+
     def test_the_tutorial_still_finishes_that_way(self):
         tut = (ROOT / "docs/tutorials/00-goatlite.md").read_text()
         for line in ("python3 ops/validation/generate-values.py pasture", "ops/scripts/create-assay-probe-identity.sh pasture", "goatbuilder assay pasture"):
