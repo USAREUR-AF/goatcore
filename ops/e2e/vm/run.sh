@@ -6,6 +6,12 @@
 #
 #   ops/e2e/vm/run.sh <type> --goatbuilder BIN [--arch amd64|arm64] [--family F]
 #                     [--ubuntu 24.04] [--prepared] [--work DIR] [--record DIR] [--keep]
+#                     [--node-address USER@ADDRESS]
+#
+# --node-address runs a type's cases on the real machine at ADDRESS in place of the VM, for
+# a type whose file says REAL_NODE=yes (small-computer: gate row J12 on hardware). It is
+# reached as USER with the key VM_NODE_KEY, its host key held to VM_NODE_KNOWN_HOSTS, read
+# on the machine over another channel; nothing is booted here.
 #
 # --family (or VM_FAMILY) names the platform family the machine declares, one of
 # those its target type declares; without it the type file picks one. The record's
@@ -30,7 +36,7 @@ set -euo pipefail
 # (goatbuilder-output-levels.md: the default shows one line per step).
 export GOATBUILDER_LEVEL="${GOATBUILDER_LEVEL:-verbose}"
 HERE="$(cd "$(dirname "$0")" && pwd)"; REPO="$(cd "$HERE/../../.." && pwd)"
-TYPE=""; GB=""; VM_FAMILY="${VM_FAMILY:-}"; VM_ARCH=amd64; VM_UBUNTU=24.04; WORK=""; RECORD=""; KEEP=0
+TYPE=""; GB=""; VM_FAMILY="${VM_FAMILY:-}"; VM_ARCH=amd64; VM_UBUNTU=24.04; WORK=""; RECORD=""; KEEP=0; NODE_ADDR=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --goatbuilder) GB="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift 2 ;;
@@ -40,14 +46,27 @@ while [ $# -gt 0 ]; do
     --work) WORK="$2"; shift 2 ;;
     --record) RECORD="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
+    --node-address) NODE_ADDR="${2:-}"; shift 2 ;;
     --prepared) export VM_PREPARED=yes; shift ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
     -*) echo "vm harness: unknown argument $1" >&2; exit 2 ;;
     *) TYPE="$1"; shift ;;
   esac
 done
 [ -n "$TYPE" ] && [ -f "$HERE/types/$TYPE.sh" ] || { echo "vm harness: name a type that has ops/e2e/vm/types/<type>.sh: $(cd "$HERE/types" && printf '%s ' *.sh | sed 's/\.sh//g')" >&2; exit 2; }
 [ -n "$GB" ] && [ -x "$GB" ] || { echo "vm harness: --goatbuilder names a goatbuilder binary" >&2; exit 2; }
+if [ -n "$NODE_ADDR" ]; then
+  VM_USER="${NODE_ADDR%%@*}"; VM_HOST="${NODE_ADDR#*@}"
+  { [ "$VM_USER@$VM_HOST" = "$NODE_ADDR" ] && printf '%s' "$VM_USER" | grep -Eqx '[a-z_][a-z0-9_-]{0,31}' \
+    && printf '%s' "$VM_HOST" | grep -Eqx '([0-9]{1,3}\.){3}[0-9]{1,3}'; } \
+    || { echo "vm harness: --node-address is <user>@<IPv4 address> of the real machine, not $NODE_ADDR" >&2; exit 2; }
+  grep -qx 'REAL_NODE=yes' "$HERE/types/$TYPE.sh" || { echo "vm harness: $TYPE does not run on a real machine (its type file does not say REAL_NODE=yes)" >&2; exit 2; }
+  [ -r "${VM_NODE_KEY:-}" ] || { echo "vm harness: --node-address needs VM_NODE_KEY: the private key the machine admits for $VM_USER" >&2; exit 2; }
+  [ -r "${VM_NODE_KNOWN_HOSTS:-}" ] || { echo "vm harness: --node-address needs VM_NODE_KNOWN_HOSTS: the machine's host key, read on it over another channel" >&2; exit 2; }
+  VM_NODE_KEY="$(cd "$(dirname "$VM_NODE_KEY")" && pwd)/$(basename "$VM_NODE_KEY")"
+  VM_KNOWN_HOSTS="$(cd "$(dirname "$VM_NODE_KNOWN_HOSTS")" && pwd)/$(basename "$VM_NODE_KNOWN_HOSTS")"
+  export VM_USER VM_HOST VM_KNOWN_HOSTS VM_PORT=22
+fi
 for t in qemu-img curl ssh ssh-keygen git ansible-playbook python3 sha256sum; do
   command -v "$t" >/dev/null 2>&1 || { echo "vm harness: $t is needed" >&2; exit 2; }
 done
@@ -123,13 +142,25 @@ trap 'rc=$?; ! declare -F type_cleanup >/dev/null || type_cleanup; if [ "$KEEP" 
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-say "the VM: Ubuntu $VM_UBUNTU $VM_ARCH${FAMILY:+, a machine of the $FAMILY family}"
+# vm_real_node: the real machine stands where the VM would: the run's key is the one it
+# admits, and it answers over SSH with the host key it was read to have.
+vm_real_node() {
+  cp "$VM_NODE_KEY" "$VM_WORK/key" && chmod 600 "$VM_WORK/key" && ssh-keygen -y -f "$VM_WORK/key" > "$VM_WORK/key.pub" || return 1
+  VM_ACCEL=real; VM_IMAGE_SHA256=""; VM_DISK_SHA256=""; VM_SIGNED=no
+  vm_ssh 'hostname; uname -m; . /etc/os-release; echo "$PRETTY_NAME"; findmnt -n -o SOURCE /' || { echo "the real machine $VM_USER@$VM_HOST does not answer over SSH"; return 1; }
+}
 T0=$(date +%s)
-vm_up || exit 1
+if [ -n "$NODE_ADDR" ]; then
+  say "the real machine: $VM_USER@$VM_HOST${FAMILY:+, a machine of the $FAMILY family}"
+  vm_real_node || exit 1
+else
+  say "the VM: Ubuntu $VM_UBUNTU $VM_ARCH${FAMILY:+, a machine of the $FAMILY family}"
+  vm_up || exit 1
+fi
 BOOT=$(( $(date +%s) - T0 ))
 echo "up in $BOOT s, accel=$VM_ACCEL, image sha256 $VM_IMAGE_SHA256, booted from sha256 $VM_DISK_SHA256, its checksums signed by Ubuntu's key: $VM_SIGNED"
 # Every ssh and every play reach the VM by one name, through the run's own configuration.
-printf 'Host %s\n  HostName 127.0.0.1\n  Port %s\n  User goatvm\nHost *\n  IdentityFile %s\n  IdentitiesOnly yes\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  LogLevel ERROR\n' "$NODE" "$VM_PORT" "$VM_WORK/key" > "$HOME/.ssh/config"
+printf 'Host %s\n  HostName %s\n  Port %s\n  User %s\nHost *\n  IdentityFile %s\n  IdentitiesOnly yes\n  StrictHostKeyChecking %s\n  UserKnownHostsFile %s\n  LogLevel ERROR\n' "$NODE" "${VM_HOST:-127.0.0.1}" "$VM_PORT" "${VM_USER:-goatvm}" "$VM_WORK/key" "$([ -n "${VM_KNOWN_HOSTS:-}" ] && echo yes || echo no)" "${VM_KNOWN_HOSTS:-/dev/null}" > "$HOME/.ssh/config"
 chmod 600 "$HOME/.ssh/config"
 REAL_SSH="$(command -v ssh)"
 printf '#!/bin/sh\nexec "%s" -F "%s" "$@"\n' "$REAL_SSH" "$HOME/.ssh/config" > "$WORK/bin/ssh"; chmod +x "$WORK/bin/ssh"
@@ -141,9 +172,10 @@ git clone -q --bare "$REPO" "$ORIGIN"
 git -C "$ORIGIN" update-ref refs/heads/main "$(git -C "$REPO" rev-parse HEAD)"
 git -C "$ORIGIN" symbolic-ref HEAD refs/heads/main
 git clone -q --branch main "$ORIGIN" "$CLONE"
-python3 - "$CLONE" "$ENV" "$GROUP" "$NODE" "$(cat "$VM_WORK/key.pub")" "$COMPONENTS" "$GROUP_PINS" "$PUBLIC" "$OPT_IN" <<'PY'
+python3 - "$CLONE" "$ENV" "$GROUP" "$NODE" "$(cat "$VM_WORK/key.pub")" "$COMPONENTS" "$GROUP_PINS" "$PUBLIC" "$OPT_IN" "${VM_USER:-goatvm}" <<'PY'
 import os, sys, yaml
 clone, env, group, node, key, components, group_pins, public, opt_in = sys.argv[1:10]
+user = sys.argv[10] if len(sys.argv) > 10 else "goatvm"
 table = yaml.safe_load(open(os.path.join(clone, "ops/pins/fleet-pins.yaml"))) if public else {}
 for name in public.split():
     row = table["components"][name]
@@ -156,7 +188,7 @@ put("ops/pins/fleet-pins.yaml", "goatnets:\n  %s:\n    members: [%s_hosts, %s]\n
 if group_pins:
     put("ops/ansible/group_vars/%s/pins.yml" % group, group_pins + "\n")
 put("ops/ansible/group_vars/%s_hosts/vars.yml" % env, "goatnet_founder: true\n")
-inv = "[%s_hosts]\nmgmt-%s-01-a\n[%s]\n%s ansible_host=%s ansible_user=goatvm ansible_python_interpreter=/usr/bin/python3\n" % (env, env, group, node, node)
+inv = "[%s_hosts]\nmgmt-%s-01-a\n[%s]\n%s ansible_host=%s ansible_user=%s ansible_python_interpreter=/usr/bin/python3\n" % (env, env, group, node, node, user)
 put("ops/ansible/inventory/mgmt-hosts.ini", inv)
 put("ops/ansible/inventory/mgmt-hosts-mesh.ini", "[%s]\n%s ansible_host=%s\n" % (group, node, node))
 put("ops/ansible/group_vars/%s/key.yml" % group, "admin_authorized_keys:\n  - \"%s\"\n" % key)
