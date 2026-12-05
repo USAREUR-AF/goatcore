@@ -435,6 +435,15 @@ fn preflight_ca(repo: &Path, gv: &Path, ca_site: &str) -> String {
     format!("printf 'export NETBIRD_MANAGEMENT_CA_PEM=%q\\n' \"$(cat '{}/{root}')\"; ", repo.display())
 }
 
+/// A joining site's secrets step, the same in join-node and in standup: the
+/// values every site shares are taken from the founder's and compared with
+/// them by digest, the site's own are minted, and nothing is overwritten
+/// (docs/design/join-node-site-secrets.md). Returns the step's label and command.
+pub(crate) fn joiner_site_secrets_step(r: &str, site: &str, founder_site: &str) -> (String, String) {
+    (format!("the site's secrets: the values every site shares (newsite-secrets.sh --cluster-json: NetBird's datastore key, the replicator, the relay secret, the relays' metrics bearer, Ory's network id, the Kratos cipher, the Hydra system secret) are taken from {founder_site}'s, as references or under a value store; newsite-secrets.sh mints the site's own; each shared value is compared with the founder's, by digest. Nothing is overwritten: a joiner value that differs is refused (GB-353)"),
+     format!("python3 '{r}/ops/scripts/join-site-secrets.py' {} --founder {}", sh_word(site), sh_word(founder_site)))
+}
+
 /// Whether `site` declares itself a joining site (`goatnet_founder: false` in its
 /// core group's vars), as join-node reads it to pick a type's steps.
 pub(crate) fn site_is_joiner(repo: &Path, site: &str) -> bool {
@@ -2162,9 +2171,22 @@ impl Converge<'_> {
         if !absent.is_empty() {
             return Err(goat_errors::coded("GB-463", format!("the end-state model marks {} present at {site}, and this checkout has no play for {}: join-node deploys each site service the site declares. Bring the play into the checkout, or declare the service absent at {site} in ops/pins/fleet-pins.yaml (or turn its switch off in group_vars/{site_group}/) with its reason", absent.join(", "), if absent.len() == 1 { "it" } else { "them" })).into());
         }
-        self.require_credentials(ev, &present, &admin_ledger, &|_| {}, ("GB-480", "the site's admin surfaces", "[admin surfaces]"))?;
+        // The portal's and the console's stores provision their databases as
+        // the Postgres superuser (goat-zenoh-portal-store, id-admin-console-store):
+        // their plays take the site's password as the spire, ory and obs steps
+        // do, and phase 3 requires it by name.
+        let pg_env = format!("{}_PG_PASS", self.upper);
+        let reads_pg = |name: &str| ADMIN_SURFACES_READING_PG.contains(&name);
+        let any_pg = present.iter().any(|(name, _)| reads_pg(name));
+        let adjust = |needed: &mut std::collections::BTreeSet<String>| {
+            if any_pg {
+                needed.insert(pg_env.clone());
+            }
+        };
+        self.require_credentials(ev, &present, &admin_ledger, &adjust, ("GB-480", "the site's admin surfaces", "[admin surfaces]"))?;
         for (name, play) in present {
-            ev.push(p13("A", &format!("[admin surfaces] {name} ({play}), limited to the node: the goatnet opens a write class, and {node} declares its site; away from the hub it refuses every write whose class is not open"), format!("cd '{}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}", self.r)));
+            let pg = if reads_pg(name) { format!(" -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{pg_env}\") }}}}'") } else { String::new() };
+            ev.push(p13("A", &format!("[admin surfaces] {name} ({play}), limited to the node: the goatnet opens a write class, and {node} declares its site; away from the hub it refuses every write whose class is not open"), format!("cd '{}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}{pg}", self.r)));
         }
         Ok(())
     }
@@ -2623,7 +2645,8 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // value is compared with the founder's; nothing is overwritten
     // (docs/design/join-node-site-secrets.md).
     if converge == "core" && joiner && !founder_site.is_empty() {
-        ev.push(p(3, "T", &format!("the site's secrets: the values every site shares (newsite-secrets.sh --cluster-json: NetBird's datastore key, the replicator, the relay secret, the relays' metrics bearer, Ory's network id, the Kratos cipher, the Hydra system secret) are taken from {founder_site}'s, as references or under a value store; newsite-secrets.sh mints the site's own; each shared value is compared with the founder's, by digest. Nothing is overwritten: a joiner value that differs is refused (GB-353)"), format!("python3 '{r}/ops/scripts/join-site-secrets.py' {} --founder {}", sh_word(site), sh_word(&founder_site))));
+        let (label, cmd) = joiner_site_secrets_step(&r, site, &founder_site);
+        ev.push(p(3, "T", &label, cmd));
     }
     // The node's key carries the groups the founder's own peer holds: the
     // site's INFRA group, the management hosts' tier. A core node takes them,
@@ -2698,6 +2721,11 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
             let at = ev.iter().position(|ph| ph.n >= 1).unwrap_or(ev.len());
             ev.insert(at, p(o.from.max(1), "GATE", &format!("--class {} resolves the site facts its enrolment reads (netbird_version; its site, for the goatnet's root): refused before the node changes (GB-460)", o.class), format!("echo {} >&2; exit 1", sh_quote(&why))));
         }
+    }
+    // GB-589: a machine whose phase 13 runs the agent-only SPIRE node resolves its trust domain.
+    if let Some(why) = spire_trust_domain_facts(repo, target, o)? {
+        let at = ev.iter().position(|ph| ph.n >= 1).unwrap_or(ev.len());
+        ev.insert(at, p(o.from.max(1), "GATE", &format!("--class {} resolves the SPIRE trust domain its phase 13 mints the join token for (spire_trust_domain, or site_id and site_dns_zone): refused before the node changes (GB-589)", o.class), format!("echo {} >&2; exit 1", sh_quote(&why))));
     }
     if let Some(Err(why)) = &declared_at {
         // At the run's first phase (after GB-430's, which is put before it), so a resume (--from 11) is refused before the node changes too.
@@ -2995,6 +3023,40 @@ fn class_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result
         )))
 }
 
+/// GB-589: a type whose phase 13 runs the agent-only SPIRE node (the
+/// network-jump type's site-spire-agent) mints the machine's join token for
+/// spire_trust_domain, which the spire role derives as
+/// `<site_id>.<site_dns_zone>` (roles/spire/defaults/main.yml), read for the
+/// machine itself. Its group is not the site's, so it takes neither from there,
+/// and the task that would fail hides its output (no_log). Judged for a run
+/// that reaches phase 13; every missing one is named at once, before the node
+/// changes. A machine that resolves spire_trust_domain itself needs neither.
+fn spire_trust_domain_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result<Option<String>> {
+    if !t.phases.iter().any(|e| e.builtin.as_deref() == Some("site-spire-agent")) || o.from > 13 || o.to < 13 {
+        return Ok(None);
+    }
+    if targets::resolves(repo, t, o.site, o.node, "spire_trust_domain")? {
+        return Ok(None);
+    }
+    let mut missing = Vec::new();
+    for key in ["site_id", "site_dns_zone"] {
+        if !targets::resolves(repo, t, o.site, o.node, key)? {
+            missing.push(key);
+        }
+    }
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    let group = t.group(o.site);
+    Ok(Some(format!(
+        "GB-589: {}, a {} machine at {}, does not resolve {}: phase 13 mints its SPIRE join token for spire_trust_domain, which the spire role derives as <site_id>.<site_dns_zone> for the machine itself, and its group, {group}, is not the site's group, so it takes neither from there. Declare them in group_vars/{group}/vars.yml with the site's own values (the zone the site's SPIRE server's trust domain uses), or set spire_trust_domain there to that server's trust domain. Nothing on the machine was changed",
+        o.node,
+        t.name,
+        o.site,
+        missing.join(", ")
+    )))
+}
+
 /// The site facts an obs machine's own plays read: the client it enrols with
 /// (netbird-client-pin does nothing without it), where it enrols and against
 /// whose CA (mesh-enroll-host.yml), and the site's name and zone (the obs-host
@@ -3218,8 +3280,10 @@ const SITE_STORAGE: [(&str, &str); 2] = [("minio", "minio-bootstrap.yml"), ("aud
 /// reads it: `ops/dns/<site_id>/<lan_dns_zone, else <site_id>.lan>.hosts`,
 /// carrying the name its smoke test asks, `mgmt-<site_id>-01.<zone>`. Absent,
 /// or without that name, the play stops partway through phase 13, so the run
-/// is refused before any phase (GB-520). A site_id or zone given as a template
-/// is not resolved here; the play stays the judge of those.
+/// is refused before any phase (GB-520). The file must also resolve the site's
+/// own sign-in name, `oauth2.<site_id>.<zone>`, to the node's address there
+/// (GB-584). A site_id or zone given as a template is not resolved here; the
+/// play stays the judge of those.
 fn lan_zone_file(repo: &Path, site: &str, site_group: &str, says: &dyn Fn(&str) -> Option<String>) -> Result<()> {
     let id = match says("site_id") {
         Some(id) => id,
@@ -3237,9 +3301,17 @@ fn lan_zone_file(repo: &Path, site: &str, site_group: &str, says: &dyn Fn(&str) 
     let Ok(text) = std::fs::read_to_string(repo.join(&rel)) else {
         return Err(goat_errors::coded("GB-520", format!("{site} declares its LAN DNS (lan-coredns), and {rel}, the zone lan-coredns-deploy.yml serves, is not in this checkout. {fix}")).into());
     };
-    let carries = text.lines().map(|l| l.split('#').next().unwrap_or("")).any(|l| l.split_whitespace().skip(1).any(|n| n == name));
-    if !carries {
+    let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split('#').next().unwrap_or("").split_whitespace().collect()).filter(|f: &Vec<&str>| f.len() > 1).collect();
+    let at = |n: &str| lines.iter().find(|f| f[1..].contains(&n)).map(|f| f[0]);
+    let Some(addr) = at(&name) else {
         return Err(goat_errors::coded("GB-520", format!("{site} declares its LAN DNS (lan-coredns), and {rel} carries no {name}, the name the play's smoke test asks. {fix}")).into());
+    };
+    // The site serves its identity pages under its own name, where its dashboard
+    // and every fence sign in (AUTH_AUTHORITY https://oauth2.<site_id>.<zone>/).
+    let issuer = format!("oauth2.{id}.{zone}");
+    if at(&issuer) != Some(addr) {
+        let now = at(&issuer).map(|a| format!(" (it has it at {a})")).unwrap_or_default();
+        return Err(goat_errors::coded("GB-584", format!("{site} declares its LAN DNS (lan-coredns), and {rel} does not resolve {issuer}, the site's own sign-in name, to the node's address {addr}{now}: its dashboard and fences would send every sign-in to a name nothing answers. Add the line `{addr}    {issuer}` to {rel}, then run join-node again. Nothing was changed")).into());
     }
     Ok(())
 }
@@ -3313,6 +3385,10 @@ const ADMIN_SURFACES: [(&str, &str); 3] = [
     ("id-admin-console", "id-admin-console-deploy.yml"),
     ("onboard-runner", "onboard-runner-deploy.yml"),
 ];
+
+/// The admin surfaces whose plays provision a Postgres database as the
+/// superuser, and so take `postgres_superuser_password`.
+const ADMIN_SURFACES_READING_PG: [&str; 2] = ["portal", "id-admin-console"];
 
 /// An admin surface's ledger name, as the end-state catalog gives it.
 fn admin_ledger(name: &str) -> &'static str {
@@ -4566,6 +4642,41 @@ mod tests {
         std::fs::write(acl.join("netbird_acl_matrix.yml"), "netbird_acl_matrix:\n  zagros:\n    site_prefix: ZAGROS\n    rules:\n    - {name: in, sources: [PLATFORM-ADMIN], destinations: [BREAKGLASS], protocol: all, action: accept, bidirectional: false}\n").unwrap();
         let ph = plan(t.path(), &opts("zagros", "breakglass", "zagros")).unwrap();
         assert!(ph.iter().any(|p| p.n == 1 && p.kind == "GATE" && p.cmd.contains("GB-460: node-x, a --class breakglass machine")), "{}", ph[0].cmd);
+    }
+
+    /// A network-jump machine's phase 13 mints its SPIRE join token for
+    /// spire_trust_domain, which the spire role derives from site_id and
+    /// site_dns_zone read for the machine itself; its group is not the site's,
+    /// so it takes neither from there. A run that reaches phase 13 is refused
+    /// at its first phase (GB-589), naming each one it does not resolve, unless
+    /// the machine resolves spire_trust_domain itself.
+    #[test]
+    fn a_network_jump_machine_needs_its_spire_trust_domain_before_any_phase() {
+        let t = joiner_checkout();
+        let targets = targets::load(t.path()).unwrap();
+        let nj = targets.require("network-jump").unwrap();
+        let g = t.path().join("ops/ansible/group_vars/zagros_network_jump_hosts");
+        std::fs::create_dir_all(&g).unwrap();
+        std::fs::write(g.join("vars.yml"), "site_id: zagros\n").unwrap();
+        let o = opts("zagros", "network-jump", "zagros");
+        let e = spire_trust_domain_facts(t.path(), nj, &o).unwrap().expect("refused");
+        assert!(e.starts_with("GB-589: node-x, a network-jump machine at zagros, does not resolve site_dns_zone"), "{e}");
+        assert!(!e.contains("site_id,") && e.contains("group_vars/zagros_network_jump_hosts/vars.yml"), "{e}");
+        assert!(e.contains("spire_trust_domain"), "names the other way: {e}");
+        std::fs::write(g.join("vars.yml"), "herd_connector_image: x\n").unwrap();
+        let e = spire_trust_domain_facts(t.path(), nj, &o).unwrap().expect("refused");
+        assert!(e.contains("does not resolve site_id, site_dns_zone"), "both named at once: {e}");
+        std::fs::write(g.join("vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
+        assert_eq!(spire_trust_domain_facts(t.path(), nj, &o).unwrap(), None);
+        std::fs::write(g.join("vars.yml"), "spire_trust_domain: zagros.zagros.example.org\n").unwrap();
+        assert_eq!(spire_trust_domain_facts(t.path(), nj, &o).unwrap(), None);
+        // Not judged: a run that does not reach phase 13, and a class with no SPIRE agent.
+        std::fs::write(g.join("vars.yml"), "site_id: zagros\n").unwrap();
+        assert_eq!(spire_trust_domain_facts(t.path(), nj, &Options { to: 12, ..opts("zagros", "network-jump", "zagros") }).unwrap(), None);
+        assert_eq!(spire_trust_domain_facts(t.path(), nj, &Options { from: 14, ..opts("zagros", "network-jump", "zagros") }).unwrap(), None);
+        assert!(spire_trust_domain_facts(t.path(), nj, &Options { from: 13, to: 13, ..opts("zagros", "network-jump", "zagros") }).unwrap().is_some());
+        let bg = targets.require("breakglass").unwrap();
+        assert_eq!(spire_trust_domain_facts(t.path(), bg, &opts("zagros", "breakglass", "zagros")).unwrap(), None);
     }
 
     /// NetBird's SSH client configuration on the operator machine makes every
@@ -6408,8 +6519,16 @@ mod tests {
         // Present, with no gap: the three, in order, limited to the node.
         fake_model(t.path(), surfaces);
         let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
-        let at = |play: &str| ph.iter().position(|p| p.n == 13 && p.cmd.ends_with(&format!("{play} -e target=zagros_b_hosts -l node-x"))).unwrap_or_else(|| panic!("{play} not run: {:#?}", ph.iter().map(|p| &p.cmd).collect::<Vec<_>>()));
+        let at = |play: &str| ph.iter().position(|p| p.n == 13 && p.cmd.contains(&format!(" {play} -e target=zagros_b_hosts -l node-x"))).unwrap_or_else(|| panic!("{play} not run: {:#?}", ph.iter().map(|p| &p.cmd).collect::<Vec<_>>()));
         let (portal, console, runner) = (at("portal-deploy.yml"), at("id-admin-console-deploy.yml"), at("onboard-runner-deploy.yml"));
+        // The portal's and the console's stores provision their databases as
+        // the Postgres superuser: those two plays get the site's password, as
+        // the spire, ory and obs steps do, and phase 3 requires it by name.
+        let pg = "-e 'postgres_superuser_password={{ lookup(\"env\", \"ZAGROS_B_PG_PASS\") }}'";
+        assert!(ph[portal].cmd.ends_with(pg) && ph[console].cmd.ends_with(pg), "{}\n{}", ph[portal].cmd, ph[console].cmd);
+        assert!(!ph[runner].cmd.contains("postgres_superuser_password"), "the runner keeps no database: {}", ph[runner].cmd);
+        let pg_gate = ph.iter().find(|p| p.kind == "GATE" && p.cmd.contains("require-secret.sh' GB-480 ZAGROS_B_PG_PASS ")).unwrap_or_else(|| panic!("no GB-480 gate for the Postgres password: {:#?}", ph.iter().filter(|p| p.kind == "GATE").map(|p| &p.cmd).collect::<Vec<_>>()));
+        assert_eq!(pg_gate.n, 3);
         assert!(portal < console && console < runner, "portal, then the console, then the runner");
         assert_eq!(ph[console].kind, "A");
         assert!(ph[console].label.starts_with("[admin surfaces] id-admin-console (id-admin-console-deploy.yml)"), "{}", ph[console].label);

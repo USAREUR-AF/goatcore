@@ -33,7 +33,7 @@ oc_env() { # $1 us, $2 them
   OC_ENV=(
     -e "GOAT_CONTEXT=$(ctx_of "$s" "$them")"
     -e "FED_WORK=/var/lib/goat-federation/$them"
-    -e "FED_SIGNING_KEY=/etc/fed-e2e/signing.key"
+    -e "FED_SIGNING_KEY=$(fe2e_signing_key "$s")"
     -e "FED_CA_CERT=/etc/fed-e2e/${FE2E_CA_FILE:-ca}.pem" -e "FED_CA_KEY=/etc/fed-e2e/${FE2E_CA_FILE:-ca}-key.pem"
     -e "FED_CORE_CN=core-$s" -e "FED_CORE_SAN=$(core_ip "$s")"
     -e "FED_ROUTER_DOCKER_HOST=ssh://goat@$(core_ip "$s")"
@@ -298,12 +298,14 @@ oc_accept() { # $1 us, $2 them
   h="$(drv_host "$s")"; pl="$WORK/$s/launcher-$them"
   mkdir -p "$pl"
   # The partner's identities for the probes: its agreed leaf, a name nobody agreed, a leaf
-  # naming our core; and our CA, which the partner's probe trusts our edge by.
+  # naming our core; and the CA set the partner holds for us, which its probe trusts our edge
+  # by, as its own edge does (across our CA's rotation, the next CA from announce on).
   docker cp -q "$(drv_host "$them"):/var/lib/goat-federation/$s/pki/peering-outward.pem" "$pl/agreed-cert.pem"
   docker cp -q "$(drv_host "$them"):/var/lib/goat-federation/$s/pki/peering-outward-key.pem" "$pl/agreed-key.pem"
   cp "$WORK/$them/keys/forged.pem" "$pl/forged-cert.pem"; cp "$WORK/$them/keys/forged-key.pem" "$pl/forged-key.pem"
   cp "$WORK/$them/keys/impersonate-$s.pem" "$pl/impersonate-cert.pem"; cp "$WORK/$them/keys/impersonate-$s-key.pem" "$pl/impersonate-key.pem"
-  cp "$WORK/$s/keys/ca.pem" "$pl/far-ca.pem"; chmod 0644 "$pl"/*-cert.pem "$pl/far-ca.pem"; chmod 0600 "$pl"/*-key.pem
+  far_ca_from "$(drv_host "$them")" "/var/lib/goat-federation/$s" "$pl/far-ca.pem" || return 1
+  chmod 0644 "$pl"/*-cert.pem "$pl/far-ca.pem"; chmod 0600 "$pl"/*-key.pem
   docker cp -q "$(drv_host "$s"):/var/lib/goat-federation/$them/agreement.json" "$pl/agreement.json"
   far="$(python3 -c 'import json,sys,ipaddress as i; ag=json.load(open(sys.argv[1])); h=list(i.ip_network(ag["transport"]["link_subnet"])); ps=[p["sovereign_id"] for p in ag["parties"]]; print(h[ps.index(sys.argv[2])])' "$pl/agreement.json" "$s")"
   host_exec "$h" install -d -m 0700 /root/fe2e-launcher

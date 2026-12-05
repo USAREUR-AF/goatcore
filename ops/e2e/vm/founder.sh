@@ -5,6 +5,7 @@
 #
 #   founder.sh --work DIR --image GOATLITE.qcow2 --record DIR [--phase-11-stand-in --joiner-site NAME [--then obs|breakglass|network-jump|simple-boundary|vendor-gateway|goat-processors|federation-boundary|overlay|network-tap|first-bite]]
 #              [--avenue cli|scripts] [--mode sequential|max-speed] [--acceptance] [--assay] [--keep]
+#   founder.sh ... --phase-11-stand-in --joiner-site NAME --write-classes N[,N...]
 #   founder.sh ... --phase-11-stand-in --joiner-site NAME --then network-tap|network-jump --node-address USER@ADDRESS
 #   founder.sh ... --phase-11-self --joiner-site NAME
 #   founder.sh ... --phase-11-stand-in --joiner-site NAME --class phone --node-image debian-13
@@ -185,18 +186,26 @@
 # the other way round. The wire NIC's MAC ends in the address's last byte, so the two
 # ends differ. Unset, the box has its LAN alone.
 #
+# --write-classes N[,N...] (with --joiner-site) opens those write classes on the
+# goatnet: island_write_classes, once in group_vars/all, which every host of the
+# goatnet reads, so join-node builds the joining site's admin surfaces
+# (gate rows I3 and I4). Whether a class may be opened is the gate G3 record's
+# (ops/ansible/files/island-write-class-g3.json): join-node refuses one it has not
+# passed (GB-475), and the harness leaves that record as it is.
+#
 # Needs Linux, qemu, KVM (emulation is refused: it would show nothing in the time),
 # about 14 GB of memory. No root. Exit 0: every phase that ran passed; 1: one did
 # not; 2: usage or environment.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-WORK=""; IMAGE=""; RECORD=""; KEEP=0; ANSWER11=0; JSITE=""; CLASS=core; AVENUE=cli; CHECK=""; ASSAY=0; PRESET="${FOUNDER_PRESET:-lite}"; THEN=""; SELF11=0; NODE_IMAGE=""; MODE=""; REAL=""
+WORK=""; IMAGE=""; RECORD=""; WRITE_CLASSES=""; KEEP=0; ANSWER11=0; JSITE=""; CLASS=core; AVENUE=cli; CHECK=""; ASSAY=0; PRESET="${FOUNDER_PRESET:-lite}"; THEN=""; SELF11=0; NODE_IMAGE=""; MODE=""; REAL=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --work) WORK="$2"; shift 2 ;;
     --image) IMAGE="$2"; shift 2 ;;
     --record) RECORD="$2"; shift 2 ;;
     --keep) KEEP=1; shift ;;
+    --write-classes) WRITE_CLASSES="${2:-}"; shift 2 ;;
     --phase-11-stand-in) ANSWER11=1; shift ;;
     --phase-11-self) SELF11=1; shift ;;
     --joiner-site) JSITE="$2"; shift 2 ;;
@@ -209,11 +218,15 @@ while [ $# -gt 0 ]; do
     --acceptance) CHECK=" --check"; shift ;;
     --assay) ASSAY=1; shift ;;
     --preset) PRESET="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,184p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,198p' "$0"; exit 0 ;;
     *) echo "founder: unknown argument $1" >&2; exit 2 ;;
   esac
 done
 die() { echo "founder: $*" >&2; exit 2; }
+if [ -n "$WRITE_CLASSES" ]; then
+  printf '%s' "$WRITE_CLASSES" | grep -Eqx '[1-5](,[1-5])*' || die "--write-classes is a comma-separated list of write classes 1 to 5: $WRITE_CLASSES"
+  [ -n "$JSITE" ] || die "--write-classes needs --joiner-site <site>: it opens the classes at both sites of a two-site goatnet"
+fi
 NET="${FOUNDER_NET:-zagros}"
 printf '%s' "$NET" | grep -Eqx '[a-z][a-z0-9]{1,15}' || die "FOUNDER_NET is lowercase letters and digits, starting with a letter: $NET"
 # --preset (FOUNDER_PRESET): lite, the default, stands the founder up as a goatlite; full
@@ -989,9 +1002,7 @@ breakglass_absent_reason: the lab's operator machine sits on the same segment
 has_network_jump_node: false
 network_jump_absent_reason: the lab has no switch or router of its own
 signal_proto: https
-auth_issuer: https://oauth2.$NET.$zone/
 auth_audience: netbird-dashboard
-auth_oidc_config_endpoint: https://oauth2.$NET.$zone/.well-known/openid-configuration
 netbird_mgmt_trust_certs:
   - "{{ playbook_dir }}/../enrollment/ca/$NET/root-cert.pem"
 kratos_secrets_cookie_env: ${UPN}_KRATOS_COOKIE
@@ -1028,10 +1039,12 @@ open(out, "w").write("\n".join(kept).rstrip("\n") + "\n\n# The joining site: wha
 PY
     DECLS+=("the site's group_vars: the founder's, with the joining site's own facts (founder, site, the node's own address for its binds, sign-in at the founder's public address, the goatnet's CA for management, signal federation off with its reason)")
     # Its LAN zone: the copied group_vars turn the site's LAN DNS on, and join-node
-    # builds it from the site's own ops/dns/<site>/<zone>.hosts (GB-520): the founder's
-    # names, and the name the play's smoke test asks at the node's own address.
-    on_laptop "cd ~/goatcore && mkdir -p ops/dns/$JSITE && f=ops/dns/$JSITE/$zone.hosts && { [ ! -f ops/dns/$NET/$zone.hosts ] || grep -v ' mgmt-$JSITE-01.$zone\$' ops/dns/$NET/$zone.hosts; printf '%s    mgmt-%s-01.%s\n' $NODE_ADDR $JSITE $zone; } > \$f && grep -c ' mgmt-$JSITE-01.$zone\$' \$f | grep -qx 1"
-    DECLS+=("the site's LAN zone ops/dns/$JSITE/$zone.hosts: the founder's zone file, with mgmt-$JSITE-01.$zone at $NODE_ADDR")
+    # builds it from the site's own ops/dns/<site>/<zone>.hosts (GB-520, GB-584): the
+    # founder's names, then every name the site serves at the node's own address, as
+    # tutorial 2 has an operator write it. Its identity pages are its own, under
+    # oauth2.<site>.<zone>: the site keeps the issuer its group_vars derive from site_id.
+    on_laptop "cd ~/goatcore && python3 ops/e2e/vm/joiner-lan-zone.py ops/dns/$NET/$zone.hosts $JSITE $zone $NODE_ADDR ops/dns/$JSITE/$zone.hosts && grep -c ' oauth2.$JSITE.$zone\$' ops/dns/$JSITE/$zone.hosts | grep -qx 1"
+    DECLS+=("the site's LAN zone ops/dns/$JSITE/$zone.hosts: the founder's zone file, with the site's own names (mgmt-$JSITE-01.$zone, oauth2.$JSITE.$zone and the rest the goatlite render lists) at $NODE_ADDR")
     # The joining site's oauth2 name, which its acceptance (oidc-dashboard-login-flow) asks
     # from this laptop: the site's own node serves it.
     on_laptop "echo '$NODE_ADDR oauth2.$JSITE.$zone' | sudo tee -a /etc/hosts >/dev/null"
@@ -1073,6 +1086,14 @@ PY
     HUBN="$(printf '%s' "$NET" | tr '-' '_')"; JN="$(printf '%s' "$JSITE" | tr '-' '_')"
     on_laptop "cd ~/goatcore/ops/ansible/group_vars && pool=\$(sed -n 's/^portal_slot_pool_size: *//p' ${NET}_hosts/vars.yml | tail -1) && [ -n \"\$pool\" ] && half=\$((pool / 2)) && ranges=\"$HUBN:0-\$((half - 1)),$JN:\$half-\$((pool - 1))\" && for p in ${NET}_hosts:$HUBN $JG:$JN; do g=\${p%%:*}; f=\$g/zz-vm-hub.yml; grep -qs '^goatnet_hub_site:' \$f || printf 'goatnet_hub_site: $HUBN\n' >> \$f; grep -qs '^goatnet_site:' \$f || printf 'goatnet_site: %s\n' \${p#*:} >> \$f; grep -qs '^goatnet_slot_ranges:' \$f || printf 'goatnet_slot_ranges: \"%s\"\n' \$ranges >> \$f; done"
     DECLS+=("the goatnet's hub, the founder site $HUBN, and each site's own name: goatnet_hub_site, goatnet_site and the goatnet's slot ranges (goatnet_slot_ranges, the founder's portal pool split in half) in group_vars/${NET}_hosts and group_vars/$JG (zz-vm-hub.yml), which ory-narrow-repset writes into goat_hub_site at each site (ADR 1205 D8, D10)")
+    # --write-classes: one island_write_classes for every host of the goatnet. The
+    # admin-write guard reads the list from every host of the inventory, the obs
+    # and network-jump hosts too, and refuses a play whose hosts carry different
+    # lists, so it goes in group_vars/all, which every one of them reads.
+    if [ -n "$WRITE_CLASSES" ]; then
+      on_laptop "cd ~/goatcore/ops/ansible/group_vars && mkdir -p all && printf 'island_write_classes: [%s]\n' \"$WRITE_CLASSES\" > all/zz-vm-write-classes.yml"
+      DECLS+=("island_write_classes: [$WRITE_CLASSES] in group_vars/all (zz-vm-write-classes.yml), read by every host of the goatnet: the goatnet opens those write classes, so join-node builds the joining site's admin surfaces; the gate G3 record decides whether each may open (GB-475)")
+    fi
     # The joining site and the founder recognise each other's SPIRE trust domains by
     # federation (ADR 1164 D2; join-node refuses without it, GB-467): each publishes
     # its bundle endpoint on its mesh address and takes the other's bundle from the
@@ -1345,20 +1366,30 @@ EOF
     GS_REF="$(sed -n 's/^GOATSTUFF_REF=//p' "$HERE/types/network-jump.sh")"
     GS_IMAGE="$(sed -n 's/^STAND_IN_IMAGE="\(.*\)"$/\1/p' "$HERE/types/network-jump.sh")"
     case "$GS_REF:$GS_IMAGE" in [0-9a-f]*:*@sha256:*) ;; *) STOPPED="the pins of types/network-jump.sh (got '$GS_REF', '$GS_IMAGE')" ;; esac
+    # The stand-in's digest is the registry's own for that tag, read from its API (the last
+    # Docker-Content-Digest after the redirects), never only the typed pin.
+    GS_NAMETAG="${GS_IMAGE%@*}"; GS_PATH="${GS_NAMETAG#*/}"
+    [ -n "$STOPPED" ] || GS_READ="$(curl -sSIL -m 30 -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' "https://${GS_NAMETAG%%/*}/v2/${GS_PATH%:*}/manifests/${GS_PATH##*:}" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { d = $2 } END { print d }')"
+    [ -n "$STOPPED" ] || [ "$GS_READ" = "${GS_IMAGE##*@}" ] || STOPPED="the stand-in image's digest: types/network-jump.sh pins ${GS_IMAGE##*@}, and the registry answers '${GS_READ}' for $GS_NAMETAG"
     [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $NET, role: founder, classes: {core: {}\)}}\$/\1, network-jump: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $NET, role: founder, classes: {core: {}, network-jump: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the network-jump class at $NET"
     [ -n "$STOPPED" ] || on_laptop "set -e; d=\$(mktemp -d); git init -q \$d; git -C \$d fetch -q --depth 1 https://github.com/usareur-af/goatstuff $GS_REF; git -C \$d -c advice.detachedHead=false checkout -q FETCH_HEAD; [ \"\$(git -C \$d rev-parse HEAD)\" = $GS_REF ]; cp \$d/ops/ansible/herd-connector-deploy.yml ~/goatcore/ops/ansible/; cp -R \$d/ops/ansible/roles/herd-connector ~/goatcore/ops/ansible/roles/; rm -rf \$d" || STOPPED="goatstuff's herd-connector play at $GS_REF"
-    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '[$NJG]\n$NJ ansible_host=$NJ_ADDR ansible_user=$NJ_USER\n' > inventory/$NET-network-jump.ini && printf 'has_network_jump_node: true\n' >> group_vars/${NET}_hosts/zz-vm-founder.yml && mkdir -p group_vars/$NJG && printf 'site_id: $NET\nplatform_family: $NJ_FAMILY\nnetbird_version: \"$NB_VERSION\"\nherd_connector_enabled: true\nherd_connector_image: \"$GS_IMAGE\"\nherd_connector_site: $NET\nherd_connector_console_ws_url: wss://herd.$NET.example.org/ws/gear-connector\n' > group_vars/$NJG/vars.yml" || STOPPED="declaring the network-jump machine"
-    DECLS+=("the network-jump machine $NJ: the network-jump class at $NET in goatbuilder.yaml, has_network_jump_node for $NET, its line in inventory/$NET-network-jump.ini under [$NJG] at its LAN address $NJ_ADDR, and group_vars/$NJG with its site (site_id, which mesh-enroll-host.yml reads to give the NetBird client the goatnet's root), the NetBird client the run pins ($NB_VERSION), the $NJ_FAMILY family and the connector's values")
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '[$NJG]\n$NJ ansible_host=$NJ_ADDR ansible_user=$NJ_USER\n' > inventory/$NET-network-jump.ini && printf 'has_network_jump_node: true\n' >> group_vars/${NET}_hosts/zz-vm-founder.yml && mkdir -p group_vars/$NJG && printf 'site_id: $NET\nsite_dns_zone: $zone\nplatform_family: $NJ_FAMILY\nnetbird_version: \"$NB_VERSION\"\nherd_connector_enabled: true\nherd_connector_site: $NET\nherd_connector_console_ws_url: wss://herd.$NET.example.org/ws/gear-connector\n' > group_vars/$NJG/vars.yml" || STOPPED="declaring the network-jump machine"
+    DECLS+=("the network-jump machine $NJ: the network-jump class at $NET in goatbuilder.yaml, has_network_jump_node for $NET, its line in inventory/$NET-network-jump.ini under [$NJG] at its LAN address $NJ_ADDR, and group_vars/$NJG with its site (site_id, which mesh-enroll-host.yml reads to give the NetBird client the goatnet's root), its zone (site_dns_zone, which phase 13's SPIRE agent reads with site_id for its trust domain), the NetBird client the run pins ($NB_VERSION), the $NJ_FAMILY family and the connector's values but its image, which is the pin table's (below)")
     STAND_INS+=("the network-jump machine's connector: the pause image ($GS_IMAGE) stands in for herd-connector, which has no public build (ADR 1280 decision 5), so its registration with the console is not run; goatstuff's play and role at $GS_REF brought into the tree; stand-in SPIFFE files on the machine before phase 13, where none are there")
     # Phase 13's SPIRE agent play reads the goatnet's SPIRE images (spire_server_image,
     # spire_agent_image), which goatbuilder pins writes only into a member group's
     # pins.yml. So the jump group joins the goatnet's members in the goatlite's pin
     # sidecar, as the other legs' groups do; pins renders its pins.yml and the
     # goatnet's intent, and the goatnet's CA signs that intent again (GB-383).
-    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { grep -qx '      - $NJG' ops/pins/lite-pins.yaml || sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $NJG/}}' ops/pins/lite-pins.yaml; } && grep -qx '      - $NJG' ops/pins/lite-pins.yaml" || STOPPED="making $NJG a member of $NET"
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && { sed -n '/^  $NET:\$/,/^# END goatlite $NET\$/p' ops/pins/lite-pins.yaml | grep -qx '      - $NJG' || sed -i '/^  $NET:\$/,/^# END goatlite $NET\$/{/^    members:\$/{n;s/^      - ${NET}_hosts\$/      - ${NET}_hosts\n      - $NJG/}}' ops/pins/lite-pins.yaml; } && sed -n '/^  $NET:\$/,/^# END goatlite $NET\$/p' ops/pins/lite-pins.yaml | grep -qx '      - $NJG'" || STOPPED="making $NJG a member of $NET"
+    # A member group's vars.yml may not pin a governed variable: `goatbuilder pins` refuses
+    # herd_connector_image there, since vars.yml sorts after the generated pins.yml. The
+    # stand-in image is the group's deviation of herd-connector in the pin sidecar instead,
+    # naming what the goatnet resolves it to without it (over:, ADR 1256; GB-358).
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && python3 ops/e2e/vm/lite-pins-member-deviation.py herd-connector $NJG '$GS_IMAGE' 'VM harness network-jump leg: the pause image stands in for herd-connector, which has no public build (ADR 1280 decision 5).'" || STOPPED="the stand-in image as $NJG's deviation of herd-connector in lite-pins.yaml"
     [ -n "$STOPPED" ] || sign_intent_script nj-sign-intent.py || STOPPED="the intent signer for $NET"
-    [ -n "$STOPPED" ] || step nj-pins "goatbuilder -v --offline pins --yes && python3 ~/nj-sign-intent.py $NET && goatbuilder -v --offline pins --check && grep -q ^spire_server_image: ops/ansible/group_vars/$NJG/pins.yml && grep -q ^spire_agent_image: ops/ansible/group_vars/$NJG/pins.yml" || STOPPED="the pins and the signed intent with $NJG"
-    DECLS+=("the network-jump machine's group $NJG a member of the goatnet $NET in lite-pins.yaml, its pins.yml (spire_server_image, spire_agent_image) and the goatnet's intent rendered by goatbuilder pins, and the intent signed again with the goatnet's CA")
+    [ -n "$STOPPED" ] || step nj-pins "goatbuilder -v --offline pins --yes && python3 ~/nj-sign-intent.py $NET && goatbuilder -v --offline pins --check && grep -q ^spire_server_image: ops/ansible/group_vars/$NJG/pins.yml && grep -q ^spire_agent_image: ops/ansible/group_vars/$NJG/pins.yml && grep -q ^herd_connector_image: ops/ansible/group_vars/$NJG/pins.yml" || STOPPED="the pins and the signed intent with $NJG"
+    DECLS+=("the network-jump machine's group $NJG a member of the goatnet $NET in lite-pins.yaml, the stand-in image as its deviation of herd-connector there, its pins.yml (spire_server_image, spire_agent_image, herd_connector_image) and the goatnet's intent rendered by goatbuilder pins, and the intent signed again with the goatnet's CA")
     [ -n "$STOPPED" ] || if [ -n "$REAL" ]; then real_disk_unmanaged "$NJG"; else lab_disk_unencrypted "$NJG"; fi || STOPPED="declaring $NJG's disk"
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
       if [ "$n" = 13 ]; then

@@ -427,6 +427,12 @@ if grep -qE '^[[:space:]]*goatnet_founder:[[:space:]]*false' "$GV_FILE" 2>/dev/n
   # driver that did everything.
   JOIN_FOUNDER_SITE="$(grep -E '^[[:space:]]*join_founder_site:' "$GV_FILE" 2>/dev/null | head -1 | awk '{print $2}' | tr -d '"'\''' || true)"
   [ -n "$JOIN_FOUNDER_SITE" ] && JOIN_FOUNDER_GROUP="${JOIN_FOUNDER_SITE//-/_}_hosts"
+  # A joiner takes the values every site shares from its founder (phase 3), so
+  # one that names none is refused before any phase, as the binary does.
+  if [ -z "$JOIN_FOUNDER_SITE" ]; then
+    echo "GB-250: group_vars/$GROUP/vars.yml declares goatnet_founder: false and no join_founder_site — a joiner must name the founder it takes its shared values from" >&2
+    exit 1
+  fi
 fi
 
 # Phase 11 automated (ADR 1274): a founder that declares goatnet_founder: true,
@@ -444,6 +450,41 @@ phase11_mint_steps() {
     "python3 '$REPO/ops/scripts/standup-bootstrap-token.py' $SITE --group $GROUP --profile $PROFILE --resume 'ops/scripts/goat-standup.sh $SITE --from 12' --owner $OWNER_EMAIL_PH11"
   step 11 GATE "the bootstrap NetBird token authenticates as its service user" \
     "python3 '$REPO/ops/scripts/netbird-service-identities.py' $SITE --group $GROUP --live --only netbird-infra"
+}
+
+# A joining site's bootstrap NetBird token is the founder's (ADR 1274: NetBird's users
+# and tokens replicate from the founder, so a joiner never logs in first and never
+# mints one). Phase 11 waits on the founder's token, or the site's own where it holds
+# one. standup-phase-run hands the founder's value to each phase under the site's own
+# name, after the store is loaded; a phase this shell runs itself (a reference store)
+# gets it here, in this shell's environment only. Names only are exported otherwise.
+NB_TOKEN_NAMES="${SITE_UPPER}_NB_API_TOKEN"; FOUNDER_NB_TOKEN=""
+if [ "$JOINER" = 1 ] && [ -n "$JOIN_FOUNDER_SITE" ]; then
+  FOUNDER_NB_TOKEN="$(printf '%s' "${JOIN_FOUNDER_SITE//-/_}" | tr '[:lower:]' '[:upper:]')_NB_API_TOKEN"
+  # The same name check standup-phase-run applies: a name is read indirectly below,
+  # so one that is not a <SITE>_NB_API_TOKEN variable is refused, never expanded.
+  nb_token_name='^[A-Z][A-Z0-9_]*_NB_API_TOKEN$'
+  if ! [[ "$FOUNDER_NB_TOKEN" =~ $nb_token_name ]]; then
+    echo "goat-standup: join_founder_site '$JOIN_FOUNDER_SITE' in group_vars/$GROUP/vars.yml is not a site id: this run reads the token variable $FOUNDER_NB_TOKEN named after it, so it may hold only letters, digits, - and _, starting with a letter" >&2
+    exit 2
+  fi
+  if ! [[ "${SITE_UPPER}_NB_API_TOKEN" =~ $nb_token_name ]]; then
+    echo "goat-standup: the site '$SITE' is not a site id: this run reads the token variable ${SITE_UPPER}_NB_API_TOKEN named after it, so it may hold only letters, digits, - and _, starting with a letter" >&2
+    exit 2
+  fi
+  NB_TOKEN_NAMES="$NB_TOKEN_NAMES $FOUNDER_NB_TOKEN"
+  export GOAT_JOINER_NB_TOKEN_AS="${SITE_UPPER}_NB_API_TOKEN" GOAT_JOINER_NB_TOKEN_FROM="$FOUNDER_NB_TOKEN"
+  if [ -z "${!GOAT_JOINER_NB_TOKEN_AS:-}" ] && [ -n "${!FOUNDER_NB_TOKEN:-}" ]; then
+    export "$GOAT_JOINER_NB_TOKEN_AS=${!FOUNDER_NB_TOKEN}"
+  fi
+fi
+nb_token_available() {
+  # shellcheck disable=SC2086  # one variable name per word
+  python3 "$REPO/ops/secrets/posture.py" available $NB_TOKEN_NAMES 2>/dev/null | grep -q .
+}
+joiner_phase11_step() {
+  step 11 MANUAL "[joiner] the founder's bootstrap NetBird token" \
+    "a joining site takes the founder's bootstrap NetBird token (ADR 1274): NetBird's users and tokens replicate from the founder, so this site never logs in first and never mints one. Store $FOUNDER_NB_TOKEN under the declared secrets posture (goatbuilder secrets hint $FOUNDER_NB_TOKEN says where); the founder site's standup made it in its phase 11. Each later phase of this run reads it as ${SITE_UPPER}_NB_API_TOKEN, in its own environment only. THEN resume: ops/scripts/goat-standup.sh $SITE --from 12"
 }
 
 
@@ -1033,13 +1074,22 @@ pull_start "every pinned image for $GROUP, pulled on its hosts in parallel (join
   "cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} standup-image-pull.yml -e target=$GROUP$BUNDLE_ARG"
 
 # Phase 3. Per-instance secrets (operator machine; idempotent; store values + local references).
-step 3 T "generate per-instance secrets" \
-  "'$REPO/ops/scripts/newsite-secrets.sh' $SITE"
+#    A joiner takes the values every site shares from its founder with join-node's
+#    step and mints only its own (docs/design/join-node-site-secrets.md); the
+#    label is joinnode.rs joiner_site_secrets_step's, word for word (parity gate).
+if [ "$JOINER" = 1 ]; then
+  step 3 T "the site's secrets: the values every site shares (newsite-secrets.sh --cluster-json: NetBird's datastore key, the replicator, the relay secret, the relays' metrics bearer, Ory's network id, the Kratos cipher, the Hydra system secret) are taken from ${JOIN_FOUNDER_SITE}'s, as references or under a value store; newsite-secrets.sh mints the site's own; each shared value is compared with the founder's, by digest. Nothing is overwritten: a joiner value that differs is refused (GB-353)" \
+    "python3 '$REPO/ops/scripts/join-site-secrets.py' $SITE --founder $JOIN_FOUNDER_SITE"
+else
+  step 3 T "generate per-instance secrets" \
+    "'$REPO/ops/scripts/newsite-secrets.sh' $SITE"
+fi
 
 # Phase 4. Mint every leaf cert from the manifest (operator machine; idempotent).
 #    goatlite mints the goatnet's own CA first when none exists (ADR 1213 D4,
 #    goatlite.md §5 row 5): the dev blob is no longer out-of-band from anyone.
-MINT_CA_FLAG=""; [ "$LITE" = 1 ] && MINT_CA_FLAG=" --mint-ca-if-missing"
+#    A joiner's leaves are signed by its founder's CA: it never asks for one (GB-588).
+MINT_CA_FLAG=""; [ "$LITE" = 1 ] && [ "$JOINER" = 0 ] && MINT_CA_FLAG=" --mint-ca-if-missing"
 step 4 T "mint leaf certs" \
   "'$REPO/ops/scripts/mint-site-certs.sh' $SITE$MINT_CA_FLAG"
 
@@ -1412,9 +1462,13 @@ fi
 #      live under the site's own zone, served by the host's LAN CoreDNS.
 if [ "$PHASE11_MINT" = 1 ]; then
 phase11_mint_steps
-elif ! python3 "$REPO/ops/secrets/posture.py" available "${SITE_UPPER}_NB_API_TOKEN" 2>/dev/null | grep -qx "${SITE_UPPER}_NB_API_TOKEN"; then
+elif ! nb_token_available; then
+if [ -n "$FOUNDER_NB_TOKEN" ]; then
+joiner_phase11_step
+else
 step 11 MANUAL "[lan] first login, admin-promote, the bootstrap NetBird token" \
   "handbook §'Phase 11' has the exact block; on a LAN site the dashboard is the dashboard.* name under this site's zone (site_dns_zone in group_vars/$GROUP/vars.yml), resolved by the host's LAN CoreDNS: point the laptop's DNS at the host or pin the names in /etc/hosts. Read the one-time password from /opt/mgmt-host/.bootstrap-passwords/$OWNER_EMAIL_STANDUP.txt on the host, log in; re-run the phase-10 LAN service line ONCE (promotes you to admin — the UI 403s until then); create service user svc-${SITE}-netbird-infra (Team > Service Users, role admin), create its token, and store it as ${SITE_UPPER}_NB_API_TOKEN under the declared secrets posture (goatbuilder secrets hint ${SITE_UPPER}_NB_API_TOKEN says where). THEN resume: ops/scripts/goat-standup.sh $SITE --from 12"
+fi
 fi
 else
 step 10 A "[internet] dashboard" \
@@ -1437,6 +1491,8 @@ fi
 #      one, which is why this pause is phase 11 and not later.
 if [ "$PHASE11_MINT" = 1 ]; then
 phase11_mint_steps
+elif [ -n "$FOUNDER_NB_TOKEN" ]; then
+nb_token_available || joiner_phase11_step
 else
 step 11 MANUAL "[internet] first login, admin-promote, the bootstrap NetBird token" \
   "handbook §'Phase 11' has the exact block. In short: enroll YOUR laptop (netbird up), pin the three dashboard hosts in /etc/hosts, read the one-time password from /opt/mgmt-host/.bootstrap-passwords/$OWNER_EMAIL_STANDUP.txt, log in; re-run the phase-10 dashboard-deploy line ONCE (promotes you to admin — the UI 403s until then); create service user svc-${SITE}-netbird-infra (Team > Service Users, role admin), create its token, add 'export ${SITE_UPPER}_NB_API_TOKEN=<token>' to .envrc.local.d/30-site-services.envrc and store it in 1Password as ${SITE}-netbird / api_token. THEN resume: ops/scripts/goat-standup.sh $SITE --from 12"

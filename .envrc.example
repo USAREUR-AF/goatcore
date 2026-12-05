@@ -188,6 +188,12 @@ export GOAT_CROSS_FLEET_TOKEN=""  # SECRET
 # ops/scripts/create-door-audit-identity.sh, ops/scripts/kanidm-door-audit.sh …
 export GOAT_IDM_ADMIN_PW=""  # SECRET
 
+# ops/scripts/standup-phase-run
+export GOAT_JOINER_NB_TOKEN_AS=""  # SECRET
+
+# ops/scripts/standup-phase-run
+export GOAT_JOINER_NB_TOKEN_FROM=""  # SECRET
+
 # ops/scripts/reap-orphans.py
 export GOAT_NB_API_TOKEN=""  # SECRET
 
@@ -1077,6 +1083,9 @@ export FE2E_REF_GB_VERSION=""
 # ops/federation-e2e/units/rollback.sh
 export FE2E_REF_GOAT_VERSION=""
 
+# ops/federation-e2e/units/rotation-keys.d/ca.sh
+export FE2E_ROT_CA_STOP_AFTER=""
+
 # ops/federation-e2e/lib/engine.sh
 export FE2E_RP_TAG=""
 
@@ -1659,7 +1668,7 @@ export GOAT_DEPLOY_LADDER_SKIP=""
 # ops/scripts/deploy-component.sh
 export GOAT_DEPLOY_LOG_DIR=""
 
-# ops/ansible/roles/rollback-ledger/tasks/main.yml, ops/ansible/standup-bundle-sources.yml …
+# ops/ansible/roles/breakglass-node/tasks/main.yml, ops/ansible/roles/docker-engine/tasks/main.yml …
 export GOAT_DEPLOY_OFFLINE=""
 
 # ops/ansible/roles/isitup/tasks/rows-build.yml, ops/ansible/roles/rollback-ledger/tasks/main.yml
@@ -1842,6 +1851,9 @@ export GOAT_SMTP_SINK_SMTP=""
 # ops/ansible/group_vars/all.yml
 export GOAT_SOURCE_REPO=""
 
+# ops/identity/spock_site_fixture.py
+export GOAT_SPOCK_IMAGE=""
+
 # ops/e2e/suites/goat/stack.sh
 export GOAT_STACK_PG=""
 
@@ -2012,6 +2024,9 @@ export HUB_DIRECTIVES_NETBIRD=""
 
 # ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh
 export HUB_DIRECTIVES_OWNER_REASSERT=""
+
+# ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh
+export HUB_DIRECTIVES_PORTAL_DB=""
 
 # ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh
 export HUB_DIRECTIVES_POSTGRES=""
@@ -2799,6 +2814,9 @@ export POSTGRES_INITDB_ARGS=""
 # ops/compose/mgmt-host/docker-compose.phase2.yml, ops/compose/mgmt-host/docker-compose.yml
 export POSTGRES_SPOCK_IMAGE=""
 
+# ops/relay/relay-nameserver-group.sh
+export PREFIX=""
+
 # ops/zenoh/pqc-image/smoke-fips.sh
 export PROBE_IMAGE=""
 
@@ -2982,6 +3000,12 @@ export RELAY_PEER_NAMES_PORTAL_URL=""
 # ops/relay/health/relay-peer-names.py
 export RELAY_PEER_NAMES_REMOTE_MAX_BYTES=""
 
+# ops/relay/relay-nameserver-group.sh
+export RELAY_SITE_GROUP=""
+
+# ops/relay/relay-nameserver-group.sh
+export RELAY_SITE_INVENTORY=""
+
 # ops/relay-probe/publish.go
 export RELAY_STATS_URL=""
 
@@ -3077,6 +3101,9 @@ export SCENARIO=""
 
 # ops/loadtest/rca-throughput-decomposition.sh
 export SCRATCH_ROCKSDB=""
+
+# ops/e2e/vm/platform-admin-web-hub-probe.sh
+export SEED_FILE=""
 
 # ops/e2e/vm/founder.sh
 export SELF11=""

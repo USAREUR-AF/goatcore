@@ -28,6 +28,19 @@ on:
       - 'ops/ansible/roles/ory/files/ory-site-is-hub.sh'
       - 'ops/ansible/roles/isitup-oidc-client/**'
       - 'ops/scripts/ory-group-mirror.sh'
+      - 'ops/ansible/netbird-role-realign.yml'
+      - 'ops/ansible/netbird-acl-cutover.yml'
+      - 'ops/ansible/netbird-acl-bootstrap.yml'
+      - 'ops/ansible/goat-coredns.yml'
+      - 'ops/ansible/netbird-class5-check.yml'
+      - 'ops/ansible/ansible.cfg'
+      - 'ops/ansible/filter_plugins/**'
+      - 'ops/ansible/roles/mesh-coredns/**'
+      - 'ops/ansible/tasks/netbird-class5-may-create.yml'
+      - 'ops/ansible/tasks/netbird-exercise-expand.yml'
+      - 'ops/scripts/external-service-finish.py'
+      - 'ops/relay/relay-nameserver-group.sh'
+      - 'ops/scripts/backfill-invite-recipients.py'
       - 'ops/identity/backfill-*.py'
       - 'ops/identity/ory_hub.py'
       - 'ops/netbird/Dockerfile'
@@ -57,6 +70,19 @@ on:
       - 'ops/ansible/roles/ory/files/ory-site-is-hub.sh'
       - 'ops/ansible/roles/isitup-oidc-client/**'
       - 'ops/scripts/ory-group-mirror.sh'
+      - 'ops/ansible/netbird-role-realign.yml'
+      - 'ops/ansible/netbird-acl-cutover.yml'
+      - 'ops/ansible/netbird-acl-bootstrap.yml'
+      - 'ops/ansible/goat-coredns.yml'
+      - 'ops/ansible/netbird-class5-check.yml'
+      - 'ops/ansible/ansible.cfg'
+      - 'ops/ansible/filter_plugins/**'
+      - 'ops/ansible/roles/mesh-coredns/**'
+      - 'ops/ansible/tasks/netbird-class5-may-create.yml'
+      - 'ops/ansible/tasks/netbird-exercise-expand.yml'
+      - 'ops/scripts/external-service-finish.py'
+      - 'ops/relay/relay-nameserver-group.sh'
+      - 'ops/scripts/backfill-invite-recipients.py'
       - 'ops/identity/backfill-*.py'
       - 'ops/identity/ory_hub.py'
       - 'ops/netbird/Dockerfile'
@@ -190,6 +216,7 @@ jobs:
           kratos-x13-recovery-link-other-site
           netbird-x6-group-remove-at-a-edit-at-b
           netbird-x6-role-demote-at-a-login-at-b
+          netbird-x15-enrol-both-sides-serial
           kratos-x6-group-remove-at-a-edit-at-b
           kratos-x11-session-revoke-reaches-b
           hydra-x11-consent-revoke-reaches-b
@@ -245,8 +272,11 @@ jobs:
           portal-c2-budget-edit-owner-only
           portal-c2-decide-off-owner-refused
           portal-c2-carriage-rule-edit-owner-only
+          portal-c2-carriage-generation-owner-only
           portal-c3-grant-revoke-both-sides
+          portal-c3-offboard-at-a-edit-at-b
           portal-c3-carriage-revoke-at-a-extend-at-b
+          portal-c4-prefix-both-sides
           portal-c4-probation-hold-both-sides
           portal-c4-org-rule-both-sides
           portal-c5-affiliation-repair-hub-only
@@ -254,6 +284,7 @@ jobs:
           portal-c5-boot-migration-once
           portal-c5-acl-render-after-heal
           portal-c5-carriage-expiry-both-sides
+          portal-c5-export-reissue-off-hub-refused
           portal-x1-rotate-at-a-edit-at-b
           portal-x3-remove-last-admins-both-sides
           portal-x5-revoke-at-a-mint-at-b
@@ -284,7 +315,7 @@ jobs:
       - name: The postgres-spock image
         run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
       # Gate row I6: the Kratos owner and hub scenarios, the hub directive
-      # scenarios and the Ory tools' hub refusals, inside the delay. Their own
+      # scenarios and the Ory and NetBird tools' hub refusals, inside the delay. Their own
       # job, since with the job above they run past one job's timeout.
       - name: Partition harness inside a replication delay, owner and hub paths (gate row I6)
         env:
@@ -303,6 +334,7 @@ jobs:
           kratos-c2-transfer-owner-by-hub
           kratos-c5-tools-off-hub-refused
           hydra-c5-clients-off-hub-refused
+          netbird-c5-tools-off-hub-refused
           hub-directive-from-non-hub-refused
           hub-sever-site-stops-its-writes
           kratos-roundtrip-probe-cleans-up
@@ -390,6 +422,7 @@ jobs:
           console-c2-reactivation-decline-owner-only
           console-c3-hold-release-both-sides
           console-c3-invite-revoke-vs-consume
+          console-c3-offboard-runs-at-both-sites
           console-c3-operator-key-revoke-both-sides
           console-c4-invite-token-both-sides
           console-c4-operator-key-both-sides
@@ -398,6 +431,7 @@ jobs:
           console-c4-ssh-key-both-sides
           console-c5-boot-backfill-once
           console-c5-boot-backfill-owner-edit
+          console-c5-script-backfill-off-hub-refused
           console-x3-two-reissues-both-sides
           console-x9-installer-report-vs-revoke
           console-x3-parent-cycle-both-sides
