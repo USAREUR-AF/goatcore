@@ -2124,7 +2124,7 @@ def rotation_ca_checks():
     if not os.path.isfile(ca):
         return
     load = ('A=xaa; B=xab; HERE="$PWD"; drive_rotate() { echo "ROTATE $ROT_KEY ${ROT_ARGS-}"; }; '
-            'eval "$(sed -n \'/^rot_load_key_steps()/,/^}/p\' units/rotation.sh)"; rot_load_key_steps; ')
+            'eval "$(sed -n \'/^rot_ca_fp()/,/^}/p; /^rot_ca_now()/,/^}/p; /^rot_ca_partner_fps()/,/^}/p; /^rot_load_key_steps()/,/^}/p\' units/rotation.sh)"; rot_load_key_steps; ')
     p = subprocess.run(["bash", "-c", "set -u; " + load +
                         'for k in ca ca-gap; do "rot_rotate_args_$k" xaa; done; '
                         'for f in rot_partner_step_ca rot_partner_step_ca-gap rot_before_ca rot_before_ca-gap rot_ca_material rot_ca_old_retired; do declare -F "$f" >/dev/null || echo "MISSING $f"; done; '
