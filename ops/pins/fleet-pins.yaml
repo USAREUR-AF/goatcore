@@ -483,11 +483,13 @@ components:
   # beside MinIO by rustfs-bootstrap.yml. The role writes the `rustfs` ledger row.
   # Opt-in: a goatnet lists it under `opt_in:` and its site sets rustfs_enabled:
   # true; a host without that flag is left as it is. The digest is the multi-arch
-  # index of upstream 1.0.7. The lab compatibility and rehearsal runs used 1.0.6,
-  # and the role fixture, the deploy play and the three migration plays were run
-  # again on 1.0.7 in the lab on 2026-12-05. RustFS holds data, so an image re-pin does not restore objects, and no
-  # run has shown that an older release reads data a newer release wrote: a
-  # downgrade is not a rollback.
+  # index of upstream 1.0.7. On 2026-12-05 the lab compatibility probes and the
+  # role fixture gave the same results on 1.0.7 as on 1.0.6. The deploy play and
+  # the three migration plays have run in the lab on 1.0.6 only; their 1.0.7 run
+  # is still open. RustFS holds data, so an image re-pin does not restore objects.
+  # One lab run (one node, one drive) started 1.0.6 on a store 1.0.7 had written
+  # and read every object back unchanged. That is one test, not a guarantee, so
+  # treat a downgrade as a data step until it is repeated on the release in use.
   rustfs:
     owns_state: true
     rollback: restore-required
