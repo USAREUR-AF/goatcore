@@ -1576,7 +1576,9 @@ pub fn admit(
     // passes through phase 10 (a partner's --from 5 after our new package,
     // a new plan of the same peering) leaves our core router running.
     let same = |to: &Path, bytes: &[u8]| std::fs::read(to).is_ok_and(|b| b == bytes);
-    if st.confirmed(PLACED, 10, &placed).is_some()
+    // An admission whose restart was owed to phase 12 and never checked there
+    // (the run stopped between them) is not done: it runs again.
+    if st.confirmed(PLACED, 10, &placed).is_some_and(|c| c.how != RESTART_OWED_HOW)
         && plan.iter().all(|(_, bytes, to)| same(to, bytes))
         && remote
             .as_ref()
@@ -2081,7 +2083,13 @@ pub fn admit(
             );
         }
         if owe {
-            s.owed_core = Some(OwedCore { inspect: r.inspect_cmd(repo, &t.container), container: t.container.clone(), before: before.clone() });
+            s.owed_core = Some(OwedCore {
+                inspect: r.inspect_cmd(repo, &t.container),
+                container: t.container.clone(),
+                before: before.clone(),
+                placed: placed.clone(),
+                partner: them.clone(),
+            });
         }
         let waited = super::admit_role::wait_passed(&ran, &r.host(repo).unwrap_or_default());
         let after = capture(repo, &r.inspect_cmd(repo, &t.container))
@@ -2178,7 +2186,7 @@ pub fn admit(
         run,
         10,
         PLACED,
-        if owe { "placed, restart owed to phase 12" } else { "restarted" },
+        if owe { RESTART_OWED_HOW } else { "restarted" },
         &placed,
         BTreeMap::from([("partner".to_string(), them.clone())]),
     );
@@ -2195,6 +2203,24 @@ pub struct OwedCore {
     inspect: String,
     container: String,
     before: Option<(String, String, bool)>,
+    placed: String,
+    partner: String,
+}
+
+/// The journal's word for an admission placed with its restart owed to phase
+/// 12: not done until phase 12's check passes ([`owed_core_done`]).
+pub const RESTART_OWED_HOW: &str = "placed, restart owed to phase 12";
+
+/// Phase 12's check passed: the admission is placed and restarted.
+pub fn owed_core_done(st: &mut State, run: &str, o: &OwedCore) {
+    st.confirm(
+        run,
+        10,
+        PLACED,
+        "restarted",
+        &o.placed,
+        BTreeMap::from([("partner".to_string(), o.partner.clone())]),
+    );
 }
 
 /// An owed restart has happened: the router runs, started at another time
@@ -2222,7 +2248,7 @@ pub fn owed_core_check(repo: &Path, o: &OwedCore) -> Check {
     match after.and_then(|a| owed_restart_seen(o.before.as_ref(), &a).map(|_| a)) {
         Ok((id, started, _)) => ok(
             "router",
-            format!("phase 12 restarted the core router admission owed: {} ({id}, started {started}) runs", o.container),
+            format!("phase 12 restarted the core router admission owed: {} ({id}, started {started}) is running", o.container),
         ),
         Err(why) => Check {
             name: "router".into(),

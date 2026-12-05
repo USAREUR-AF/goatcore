@@ -1917,6 +1917,8 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                         exit = EXIT_REFUSED;
                         break;
                     }
+                    let id = r.id.clone();
+                    admit::owed_core_done(&mut r.state, &id, &owed);
                 }
             }
             // Phase 14's summary names a package still waiting unconfirmed, in
