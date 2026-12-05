@@ -2628,6 +2628,9 @@ export OUT_DIR=""
 # ops/scripts/rc.sh
 export OVERLAY=""
 
+# ops/scripts/goat-standup.sh
+export OWNER_EMAIL=""
+
 # ops/ansible/roles/deadman-watch/defaults/main.yml, ops/deadman-watch/deadman-check.sh
 export PAGERDUTY_EVENTS_URL=""
 
