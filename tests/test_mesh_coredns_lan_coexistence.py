@@ -11,7 +11,11 @@ bind 127.0.0.1 on one port: the second one crash-looped on "address already in u
    anywhere else it still does.
 2. The role refuses (GB-581) before it deploys when an address it would bind is one
    lan-coredns binds on the same port.
-3. The resolved drop-in names mesh-dns's own address, never 127.0.0.1. A DNS= in the
+3. goat-coredns.yml, the mesh DNS replica's play, listens on 5353 whatever the site's
+   group_vars say: the netbird daemon answers DNS on the mesh IP at port 53, and a LAN
+   render's mesh_coredns_port (53, the founder's nameserver seed) would put mesh-dns there.
+   GB-581 also refuses port 53 at the mesh IP where the netbird daemon runs.
+4. The resolved drop-in names mesh-dns's own address, never 127.0.0.1. A DNS= in the
    global [Resolve] section is a server for every name, not only for Domains=~<zone>:
    pointed at 127.0.0.1 it reached the LAN server, which answers an outside name NXDOMAIN
    as final, and the host could not resolve a registry.
@@ -31,6 +35,7 @@ TEMPLATE = ROLE / "templates/Corefile.j2"
 DEFAULTS = ROLE / "defaults/main.yml"
 TASKS = ROLE / "tasks/main.yml"
 CATALOG = ROOT / "ops/errors/catalog.d/GB-581.yaml"
+PLAY = ROOT / "ops/ansible/goat-coredns.yml"
 
 
 def env():
@@ -94,6 +99,18 @@ class Refusal(unittest.TestCase):
         e = yaml.safe_load(CATALOG.read_text())
         self.assertEqual(e["code"], "GB-581")
         self.assertTrue(any(re.search(m, "mesh-coredns refuses (GB-581)") for m in e["matches"]))
+
+
+class ReplicaPort(unittest.TestCase):
+    def test_the_replica_play_listens_on_5353_over_the_sites_group_vars(self):
+        play = yaml.safe_load(PLAY.read_text())[0]
+        self.assertEqual(int(play["vars"]["mesh_coredns_port"]), 5353, "a play var, which a site's group_vars cannot override")
+
+    def test_the_role_refuses_port_53_at_the_mesh_ip_where_netbird_runs(self):
+        t = [x for x in tasks() if "GB-581" in str(x.get("ansible.builtin.assert", {}).get("fail_msg", ""))][0]
+        text = str(t)
+        self.assertIn("install_netbird_daemon", text)
+        self.assertIn("netbird daemon", t["ansible.builtin.assert"]["fail_msg"])
 
 
 class ResolvedDropIn(unittest.TestCase):
