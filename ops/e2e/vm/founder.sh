@@ -1493,7 +1493,10 @@ EOF
     # herd_connector_image there, since vars.yml sorts after the generated pins.yml. The
     # connector's image is the group's deviation of herd-connector in the pin sidecar instead,
     # naming what the goatnet resolves it to without it (over:, ADR 1256; GB-358).
-    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && python3 ops/e2e/vm/lite-pins-member-deviation.py herd-connector $NJG '$GS_IMAGE' 'VM harness network-jump leg: goatstuff's published connector (ADR 1299), pinned for the jump group, as a deployment pins its own.'" || STOPPED="the connector image as $NJG's deviation of herd-connector in lite-pins.yaml"
+    # Every argument is quoted for the laptop's shell by printf %q, so a reason with an
+    # apostrophe or parentheses arrives as one argument.
+    NJ_DEV_REASON="VM harness network-jump leg: goatstuff's published connector (ADR 1299), pinned for the jump group, as a deployment pins its own."
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && python3 ops/e2e/vm/lite-pins-member-deviation.py $(printf '%q ' herd-connector "$NJG" "$GS_IMAGE" "$NJ_DEV_REASON")" || STOPPED="the connector image as $NJG's deviation of herd-connector in lite-pins.yaml"
     [ -n "$STOPPED" ] || sign_intent_script nj-sign-intent.py || STOPPED="the intent signer for $NET"
     [ -n "$STOPPED" ] || step nj-pins "goatbuilder -v --offline pins --yes && python3 ~/nj-sign-intent.py $NET && goatbuilder -v --offline pins --check && grep -q ^spire_server_image: ops/ansible/group_vars/$NJG/pins.yml && grep -q ^spire_agent_image: ops/ansible/group_vars/$NJG/pins.yml && grep -q ^herd_connector_image: ops/ansible/group_vars/$NJG/pins.yml" || STOPPED="the pins and the signed intent with $NJG"
     DECLS+=("the network-jump machine's group $NJG a member of the goatnet $NET in lite-pins.yaml, the connector image as its deviation of herd-connector there, its pins.yml (spire_server_image, spire_agent_image, herd_connector_image) and the goatnet's intent rendered by goatbuilder pins, and the intent signed again with the goatnet's CA")

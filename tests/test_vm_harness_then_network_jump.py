@@ -181,8 +181,7 @@ class ThenNetworkJump(unittest.TestCase):
         leg = self.leg()
         line = next((l for l in leg.splitlines() if "ops/e2e/vm/lite-pins-member-deviation.py" in l), None)
         self.assertIsNotNone(line, "the leg writes the member deviation")
-        self.assertIn("herd-connector $NJG", line)
-        self.assertIn("'$GS_IMAGE'", line)
+        self.assertIn('printf \'%q \' herd-connector "$NJG" "$GS_IMAGE" "$NJ_DEV_REASON"', line)
         self.assertLess(leg.index("      - $NJG"), leg.index("lite-pins-member-deviation.py"))
         self.assertLess(leg.index("lite-pins-member-deviation.py"), leg.index("step nj-pins"))
         image = re.search(r'^CONNECTOR_IMAGE="(.*)"$', TYPE.read_text(), re.M).group(1)
@@ -224,6 +223,29 @@ class ThenNetworkJump(unittest.TestCase):
                                cwd=d, capture_output=True, text=True, timeout=30)
             self.assertEqual(p.returncode, 1)
             self.assertIn("is a member of no goatnet", p.stderr)
+
+    def test_the_deviation_reason_reaches_the_laptop_as_one_argument(self):
+        """The command crosses ssh to the laptop's shell. A reason with an apostrophe and
+        parentheses (the leg's own has both) arrives whole, with every other argument."""
+        leg = self.leg()
+        reason_line = next(l.strip() for l in leg.splitlines() if l.strip().startswith("NJ_DEV_REASON="))
+        line = next(l.strip() for l in leg.splitlines() if "lite-pins-member-deviation.py" in l)
+        image = "ghcr.io/usareur-af/herd-connector:v0.1.0@sha256:" + "a" * 64
+        for reason in (None, "it's (here) \"quoted\" $HOME `x` ; done"):
+            prelude = f"NJG=zagros_network_jump_hosts; GS_IMAGE={image}\n{reason_line}"
+            if reason is not None:
+                prelude += "\nNJ_DEV_REASON=" + subprocess.run(["bash", "-c", 'printf %q "$1"', "_", reason], capture_output=True, text=True).stdout
+            p = self.run_lines(prelude, [line])
+            self.assertEqual(p.returncode, 0, p.stderr)
+            sent = p.stdout.split("\n")[0]
+            self.assertTrue(sent.startswith("cd ~/goatcore && "), sent)
+            fake = 'python3() { printf "<%s>\\n" "$@"; }\n' + sent[len("cd ~/goatcore && "):]
+            r = subprocess.run(["bash", "-c", fake], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            want = reason if reason is not None else re.search(r'^NJ_DEV_REASON="(.*)"$', reason_line).group(1)
+            self.assertIn("'", want)
+            self.assertEqual(r.stdout.splitlines(), ["<ops/e2e/vm/lite-pins-member-deviation.py>", "<herd-connector>",
+                                                     "<zagros_network_jump_hosts>", f"<{image}>", f"<{want}>"])
 
     def test_each_image_digest_is_the_registrys_own(self):
         """The connector's and the stand-in's images are checked against the digest ghcr's API
