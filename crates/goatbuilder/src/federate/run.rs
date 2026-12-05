@@ -83,6 +83,13 @@ pub struct Surface {
     pub handed_off: bool,
     /// `rotate <partner> leaves`: phase 8 replaces every leaf (rotation.rs).
     pub rotate_leaves: bool,
+    /// Set by the run before phase 10 when this run goes on through phase 12 as
+    /// one driver: admission then owes the core router's restart to phase 12's
+    /// joint restart (goat_zenoh_restart_owed) instead of restarting it.
+    pub owe_core_restart: bool,
+    /// The core router whose restart admission owed, checked once phase 12 has
+    /// passed ([`admit::owed_core_check`]).
+    pub owed_core: Option<admit::OwedCore>,
     /// `rotate <partner> carrier`: phase 2 sets each carrier key aside once and
     /// makes a new one (rotation.rs, [`super::rotation::Pending`]).
     pub rotate_carrier: Option<super::rotation::Pending>,

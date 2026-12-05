@@ -2034,7 +2034,12 @@ pub fn admit(
         _ => None,
     };
     // A slot-pool role core restarts through the role's admission subset only.
+    // When this run goes on through phase 12 as one driver, the restart is
+    // owed to phase 12's joint restart, so the core's new leaf and its edge's
+    // new trust load in the same moment and a CA stage stops the flow once.
+    let owe = s.owe_core_restart && trust.is_some() && matches!((&rules, &core.role, &core.play), (Some(_), Some(_), None));
     let restart = match (&rules, &core.role, &core.play) {
+        (Some(_), Some(r), None) if owe => Some(r.admit_owe_cmd(repo)),
         (Some(_), Some(r), None) => Some(r.admit_restart_cmd(repo)),
         _ => core.play_cmd(repo, &paths.work, false),
     }
@@ -2057,7 +2062,11 @@ pub fn admit(
     };
     rows.push(ok(
         "restart",
-        format!("our core router restarted through {}", core.route()),
+        if owe {
+            format!("our core router's restart is owed to phase 12, which restarts it beside the edge and the republisher; placed through {}", core.route())
+        } else {
+            format!("our core router restarted through {}", core.route())
+        },
     ));
     // On a slot-pool role core the router must have come up: the role's wait
     // for it passed, and its container is a new one, running.
@@ -2071,11 +2080,14 @@ pub fn admit(
                 format!("read the restart's output for what {tasks} changed on [{}], find what changed it after approval, then run: {again}", r.group),
             );
         }
+        if owe {
+            s.owed_core = Some(OwedCore { inspect: r.inspect_cmd(repo, &t.container), container: t.container.clone(), before: before.clone() });
+        }
         let waited = super::admit_role::wait_passed(&ran, &r.host(repo).unwrap_or_default());
         let after = capture(repo, &r.inspect_cmd(repo, &t.container))
             .map_err(|rc| format!("docker inspect {} failed (exit {rc})", t.container))
             .and_then(|o| super::admit_role::docker_state(&o));
-        let why = match (&after, waited.as_ref().err()) {
+        let why = if owe { None } else { match (&after, waited.as_ref().err()) {
             (Err(e), _) => Some(format!("its container {} cannot be read: {e}", t.container)),
             (Ok((id, _, _)), _) if before.as_ref().is_some_and(|b| &b.0 == id) => Some(format!(
                 "its container {} was not recreated by the restart (still {id}, started {})",
@@ -2085,7 +2097,7 @@ pub fn admit(
             (Ok((id, started, false)), _) => Some(format!("its new container {} ({id}, started {started}) is not running", t.container)),
             (Ok(_), Some(e)) => Some(format!("the role's wait for it did not pass in the restart's run: {e}")),
             (Ok(_), None) => None,
-        };
+        } };
         if let Some(why) = why {
             return fail(
                 "GB-196",
@@ -2093,7 +2105,7 @@ pub fn admit(
                 format!("read the router's state on [{}] (docker ps, docker logs {}), fix the cause, then run: {again}", r.group, t.container),
             );
         }
-        if let Ok((id, started, _)) = &after {
+        if let (Ok((id, started, _)), false) = (&after, owe) {
             rows.push(ok(
                 "router",
                 format!("the router container {} is a new one ({id}, started {started}), running, and the role's wait for it passed", t.container),
@@ -2166,7 +2178,7 @@ pub fn admit(
         run,
         10,
         PLACED,
-        "restarted",
+        if owe { "placed, restart owed to phase 12" } else { "restarted" },
         &placed,
         BTreeMap::from([("partner".to_string(), them.clone())]),
     );
@@ -2176,8 +2188,69 @@ pub fn admit(
     }
 }
 
+/// The core router whose restart admission owed to phase 12: how to read it,
+/// and its container as it was before the admission.
+#[derive(Clone, Debug)]
+pub struct OwedCore {
+    inspect: String,
+    container: String,
+    before: Option<(String, String, bool)>,
+}
+
+/// An owed restart has happened: the router runs, started at another time
+/// than before the admission (a `docker compose restart` keeps the container),
+/// or as a new container.
+fn owed_restart_seen(before: Option<&(String, String, bool)>, after: &(String, String, bool)) -> Result<(), String> {
+    let (id, started, running) = after;
+    if !running {
+        return Err(format!("its container ({id}, started {started}) is not running"));
+    }
+    match before {
+        Some((b_id, b_started, _)) if b_id == id && b_started == started => {
+            Err(format!("its container was not restarted (still {id}, started {started})"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// After phase 12: the core router whose restart admission owed was restarted
+/// by phase 12's joint restart and runs.
+pub fn owed_core_check(repo: &Path, o: &OwedCore) -> Check {
+    let after = capture(repo, &o.inspect)
+        .map_err(|rc| format!("docker inspect {} failed (exit {rc})", o.container))
+        .and_then(|out| super::admit_role::docker_state(&out));
+    match after.and_then(|a| owed_restart_seen(o.before.as_ref(), &a).map(|_| a)) {
+        Ok((id, started, _)) => ok(
+            "router",
+            format!("phase 12 restarted the core router admission owed: {} ({id}, started {started}) runs", o.container),
+        ),
+        Err(why) => Check {
+            name: "router".into(),
+            ok: false,
+            detail: format!("GB-196: the core router whose restart admission owed to phase 12 did not come up: {why}"),
+            fix: Some(format!("read the router's state on the core host (docker ps, docker logs {}), fix the cause, then run phase 12 again", o.container)),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// An owed restart (`docker compose restart`) keeps the container and
+    /// starts it again: the check after phase 12 wants it running, started
+    /// at another time than before the admission; a recreate passes too.
+    #[test]
+    fn an_owed_restart_is_seen_by_its_new_start() {
+        let s = |id: &str, at: &str, up: bool| (id.to_string(), at.to_string(), up);
+        let before = s("c1", "2026-12-05T23:00:00Z", true);
+        assert!(super::owed_restart_seen(Some(&before), &s("c1", "2026-12-05T23:01:00Z", true)).is_ok());
+        assert!(super::owed_restart_seen(Some(&before), &s("c2", "2026-12-05T23:01:00Z", true)).is_ok());
+        assert!(super::owed_restart_seen(None, &s("c2", "2026-12-05T23:01:00Z", true)).is_ok());
+        let same = super::owed_restart_seen(Some(&before), &s("c1", "2026-12-05T23:00:00Z", true)).unwrap_err();
+        assert!(same.contains("not restarted"), "{same}");
+        let down = super::owed_restart_seen(Some(&before), &s("c1", "2026-12-05T23:01:00Z", false)).unwrap_err();
+        assert!(down.contains("not running"), "{down}");
+    }
+
     use super::*;
 
     const FRAG: &str = "// GENERATED\n##ACL-ORG-REGION storages\n##ACL-ORG-REGION write-rules\n      {\n        id: \"fed-w-xab\",\n        messages: [\"put\", \"delete\"],\n        flows: [\"ingress\"],\n        permission: \"allow\",\n        key_exprs: [\n          \"from/xab/**\",\n        ],\n      },\n##ACL-ORG-REGION subjects\n      {\n        id: \"fed-xab\",\n        cert_common_names: [\"fed.xab.xaa.01\"],\n      },\n##ACL-ORG-REGION policies\n      { rules: [\"fed-w-xab\"], subjects: [\"fed-xab\"] },\n";
