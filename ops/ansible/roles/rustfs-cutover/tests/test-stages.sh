@@ -725,4 +725,26 @@ said "the second writer was removed by an earlier run of this stage"
 play ok "host L, stage 7" --tags record
 pass "stage 6 killed after the second writer was removed: the next run finishes it with the main writer on RustFS"
 
+# ---- host M: the return with no writer running at all ---------------------------------
+# After stage 5 the second writer died: no writer stores anywhere, and every
+# event is lost until one runs. The return starts the MinIO writer before it
+# counts and copies, which can take hours; a refusal leaves that writer running.
+through_stage4 host-m
+play ok "host M, stage 5" --tags stop-first-writer "${CONFIRM[@]}"
+world set containers.audit-subscriber-rustfs.status '"exited"'
+put_object rustfs 2026/12/05/05/before-the-writer-died.ndjson 1 2
+play refuse "host M, the return with no writer, the count not accepted" --tags return
+said "RustFS holds 2 audit event(s) that MinIO lacks, in 1 object(s)"
+said "No audit writer was running, so the main writer was started on MinIO first"
+[ "$(world get containers.audit-subscriber.status) $(world get containers.audit-subscriber.env.AUDIT_SUBSCRIBER_S3_ENDPOINT)" = "running $MINIO_EP" ] \
+  || fail "the return with no writer running did not start the MinIO writer before it counted"
+[ "$(world get containers.goat-zenoh-portal.env.PORTAL_AUDIT_S3_ENDPOINT)" = "$RUSTFS_EP" ] || fail "the refused return moved a reader"
+[ "$(world get stores.minio | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("objects", {})))')" = 0 ] || fail "the refused return copied an object"
+play ok "host M, the return with the acceptance" --tags return "${ACCEPT[@]}"
+[ "$(world get stores.minio.objects | python3 -c 'import json,sys; print(sorted(json.load(sys.stdin)))')" = "['2026/12/05/05/before-the-writer-died.ndjson']" ] \
+  || fail "the object that held the events is not on MinIO"
+[ "$(world get containers.goat-zenoh-portal.env.PORTAL_AUDIT_S3_ENDPOINT) $(record 'd["stages"]') $(record 'd["returns"][0]["main_writer_was"]')" = "$MINIO_EP {} stopped" ] \
+  || fail "the return with no writer is not finished and recorded"
+pass "the return with no writer running starts the MinIO writer first, then counts, copies and moves the readers"
+
 echo "PASS: rustfs-cutover and minio-retire stages ($N play runs)"

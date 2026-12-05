@@ -528,6 +528,8 @@ What it refuses:
 
 You can run the return again after any stop. An object that was copied is not copied twice. A return that was interrupted keeps the comparison window it started with.
 
+If no audit writer runs at all (for example, the second writer died after stage 5), every event is lost until one runs. The return therefore starts the main writer on MinIO first, after its quick checks and before the count and the copy, which can take hours. If the return then refuses, that writer keeps running, the readers stay on RustFS, and the record shows the return as begun. Run the return again to finish it. Every RustFS object then counts, including the newest ones, because no writer stored to RustFS beside the MinIO writer.
+
 #### How the comparison works
 
 Both writers store the same event under different object keys, and each event carries the key of its own object in `event_id`. A writer also stamps an event that has no time of its own when it receives it, so the `ts` of one event can differ by a millisecond or two between the writers. In the lab, 7 in 100 events differed. So the play identifies an event by a hash of all its fields except `event_id` and `ts`, and compares the time within 2 seconds. One event on a store pairs with one event on the other store, never with two.
