@@ -1,0 +1,3 @@
+# LAB ONLY (probe branch, never a PR): what join-node does not yet pass to the
+# admin-surface plays at a joining site (the -e the spire and obs steps pass).
+postgres_superuser_password: "{{ lookup('env', 'BETA_PG_PASS') }}"
