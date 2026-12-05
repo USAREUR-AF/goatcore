@@ -45,7 +45,7 @@ The laptop can run Linux or macOS. ⚠️ Windows itself is not supported yet. W
 | --------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `goatbuilder` | runs the standup from your laptop; downloaded in the next step |
 | `goat` | the client you use the goatnet with; downloaded in the same step |
-| `netbird` | joins your laptop to the goatnet's mesh in section 6; install it from `https://docs.netbird.io/how-to/installation` |
+| `netbird` | joins your laptop to the goatnet's mesh in section 6; the install commands are below |
 | `git`                                                   | the checkout                                                                                       |
 | `ssh`                                                   | reaching the box                                                                                   |
 | `cargo` (Rust)                                          | building `goatbuilder` and `goat`; install it from `https://rustup.rs/`                            |
@@ -92,6 +92,16 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 cargo --version
 ```
 
+Install NetBird from its own package repository:
+
+```text
+curl -sSL https://pkgs.netbird.io/debian/public.key | sudo gpg --dearmor --output /usr/share/keyrings/netbird-archive-keyring.gpg
+echo 'deb [signed-by=/usr/share/keyrings/netbird-archive-keyring.gpg] https://pkgs.netbird.io/debian stable main' | sudo tee /etc/apt/sources.list.d/netbird.list
+sudo apt update
+sudo apt install -y netbird
+netbird version
+```
+
 #### On macOS
 
 These commands are for Apple Silicon and Intel Macs, in the default shell, zsh. Install Homebrew first, from `https://brew.sh`, if `brew --version` does not answer. Its installer asks for your password, installs Apple's Command Line Tools (the compiler the builds below use), and ends by printing two lines that put `brew` on your `PATH`; run them. On Apple Silicon they are:
@@ -131,6 +141,15 @@ The next step installs `goatbuilder` and `goat` into `~/.local/bin`, which macOS
 
 ```bash
 grep -qs '\.local/bin' ~/.zprofile || echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+```
+
+Install NetBird from its Homebrew tap, then start its service:
+
+```text
+brew install netbirdio/tap/netbird
+sudo netbird service install
+sudo netbird service start
+netbird version
 ```
 
 #### An SSH key
@@ -272,6 +291,8 @@ Then stand it up. **On your laptop:**
 goatbuilder standup pasture
 ```
 
+At a terminal, the run asks you to confirm before it changes the box. From a script or any shell without a terminal it cannot ask, so it refuses with GB-008: add `--yes` to confirm on the command line.
+
 `goatbuilder` first draws the run's graph (the steps that run side by side, the default max-speed mode), writes the goatnet's configuration files into your checkout from your four facts, then runs the phases. It prints the path of its log first, then each phase's heading and how long it took. That is the default; [chapter 10 of the goatbuilder book](../reference/goatbuilder/10-sites.md#what-a-run-shows) lists the levels that show less or more. The log always holds everything, and a phase that fails prints what failed, why, the fix and the log. The table says what each phase does and what its output says when it worked: that output is in the log, or on the screen at the verbose level (-v).
 
 | Phase | What happens                                                                                                   | What its output says when it worked                                                                                           |
@@ -320,7 +341,7 @@ goatbuilder standup pasture --site pasture --from 12
 
 Your laptop is almost certainly on another mesh already, and this section is where people break that setup, so read the warning before any command. ⚠️ `netbird up` without `--profile` applies to whichever profile was last used. Run it bare and you enrol your existing profile into this goatnet, overwriting its login. Every command below names its profile, so none of them can touch your other mesh.
 
-Every command here runs on your laptop. Phase 6 made the single-use setup key this section uses. No log keeps it and the run did not show it. Now that you need it, make one in the dashboard, under Setup Keys, or run the stand-up again with --show-setup-key from a terminal of your own: it shows the key once, at its end, to that terminal only.
+Every command here runs on your laptop. Phase 6 made the single-use setup key this section uses. No log keeps it and the run did not show it. Now that you need it, make one in the dashboard: sign in (section 5, steps 1 to 4), open Setup Keys, and create a key that can be used once. The other way is to run the stand-up again with `--show-setup-key` at a terminal of your own: it shows the key once, at its end, to that terminal only, and refuses with GB-434 when its output is not a terminal. Over SSH, `ssh -t` gives the command a terminal.
 
 **First, trust the goatnet's root certificate.** `netbird up` reaches the goatnet's management service over TLS, with a certificate the goatnet's own authority issued, so the laptop must trust that authority before it enrols; until then the enrolment times out. Phase 1 wrote the root into your checkout at `ops/enrollment/ca/pasture/root-cert.pem` (with your goatnet's name in place of `pasture`). Install it once.
 
