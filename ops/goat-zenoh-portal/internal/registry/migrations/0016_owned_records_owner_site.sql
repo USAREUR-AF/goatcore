@@ -1,4 +1,4 @@
--- Schema version 14: an org's display name, sponsorship and labels, a topic
+-- Schema version 16: an org's display name, sponsorship and labels, a topic
 -- budget, and a probation hold's decision are changed only at the site that
 -- owns the record (design docs/design/island-mode-multi-writer.md §3.1 class
 -- 2; gate row I6, inventory rows P3, P4, P5, P17, P32).

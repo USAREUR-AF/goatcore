@@ -11,7 +11,7 @@
 # for each older key; and RecordBundleDownload at B
 # (ops/goat-zenoh-portal/internal/registry/registry.go), a write any site makes
 # to the org row (inventory row P34). A rename at B is refused from registry
-# schema version 14: the org is A's (portal-c2-vendor-edit-owner-only). A key is accepted
+# schema version 16: the org is A's (portal-c2-vendor-edit-owner-only). A key is accepted
 # when its digest names a live key (portal_vendor_ids_for_digest), as
 # VendorByAPIKeySHA256 looks it up.
 

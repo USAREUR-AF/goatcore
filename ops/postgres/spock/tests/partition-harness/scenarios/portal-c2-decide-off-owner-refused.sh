@@ -9,7 +9,7 @@
 # Driven through the portal's routes (reg_api): POST
 # /api/access/requests/{id}/approve and /decline (the request's owner_site,
 # schema version 5) and POST /api/access/probation/{id}/decide (the hold's
-# owner_site, schema version 14).
+# owner_site, schema version 16).
 
 REQ="dar-$(xid)"
 HOLD="prob-$(xid)"

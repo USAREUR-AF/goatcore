@@ -270,7 +270,7 @@ func endAnchorAllowances(ctx context.Context, tx *sqlx.Tx, anchor string) error 
 	if _, err := tx.ExecContext(ctx, `SELECT portal_end_custody($1)`, anchor); err != nil {
 		return fmt.Errorf("custody: %w", err)
 	}
-	// portal_end_budget (schema version 14): at whichever site ends the
+	// portal_end_budget (schema version 16): at whichever site ends the
 	// anchor, whichever site set the allowance, as only authority goes.
 	if _, err := tx.ExecContext(ctx, `SELECT portal_end_budget($1)`, anchor); err != nil {
 		return fmt.Errorf("topic budget: %w", err)

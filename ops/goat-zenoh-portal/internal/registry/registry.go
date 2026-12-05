@@ -90,7 +90,7 @@ type Vendor struct {
 	// partner vendors register with synthetic=false.
 	Synthetic bool `db:"synthetic" json:"synthetic"`
 	// OwnerSite is the site that registered the org and the only one that
-	// changes its display name, sponsorship and labels (schema version 14);
+	// changes its display name, sponsorship and labels (schema version 16);
 	// "" is the hub's.
 	OwnerSite string `db:"owner_site" json:"owner_site,omitempty"`
 	// Sponsorship authorization (ADR 1071): whether this identity may mint
@@ -663,7 +663,7 @@ func (r *Registry) UpdateVendorDisplayName(ctx context.Context, prefix, displayN
 		`UPDATE vendors SET display_name = $1 WHERE prefix = $2`,
 		displayName, prefix)
 	if err != nil {
-		return mapSiteError(err) // refused at a site that does not own the org (schema version 14)
+		return mapSiteError(err) // refused at a site that does not own the org (schema version 16)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -685,7 +685,7 @@ func (r *Registry) UpdateVendorSponsorship(ctx context.Context, prefix string, a
 		`UPDATE vendors SET sponsor_authorized = $1, sponsor_max_tier = $2, sponsor_email = $3 WHERE prefix = $4`,
 		boolInt(authorized), maxTier, email, prefix)
 	if err != nil {
-		return mapSiteError(err) // refused at a site that does not own the org (schema version 14)
+		return mapSiteError(err) // refused at a site that does not own the org (schema version 16)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
