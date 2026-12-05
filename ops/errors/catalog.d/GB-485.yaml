@@ -1,6 +1,6 @@
 code: GB-485
 tool: goatbuilder
-title: a copied table has a trigger or row-level security the copy cannot run under, and the node's psql is not a superuser
+title: a copied table has a trigger or row-level security the copy cannot run under
 what: "The re-seed copies a table again as the roles its subscription's connection strings name, which are not superusers and hold only what the copy needs. A trigger on that table fires in replica mode, the mode the copy runs in (ENABLE ALWAYS or ENABLE REPLICA), so it would run inside the copy as the node's role and could fail after the table is emptied; or row-level security on the table applies to that side's role, so the copy would write none of the rows at the node or read only some of them at the founder. The message names each table, and each trigger with its mode. When the node's psql runs as a superuser the step does not refuse: it copies that database as the node's owner, in one transaction inside the reseed marker, as --copy-as owner does. It refuses only when the node's psql is not a superuser either. Nothing in that database was truncated."
 causes:
   - "the node's psql (--node-psql) connects as a role that is not a superuser, so the owner copy cannot run in place of the subscription's roles"
