@@ -33,6 +33,9 @@ def joiner_cmd(resume: str) -> str:
 def checkout() -> Path:
     root = tree()
     shutil.copytree(REPO / "ops/secrets", root / "ops/secrets")
+    # The founder names its management, which a joiner's mesh DNS step registers through (GB-497).
+    with open(root / "ops/ansible/group_vars/alpha_hosts/vars.yml", "a") as f:
+        f.write("site_dns_zone: alpha.example\n")
     # A joining internet site serves the goatnet's mesh zone (ADR 1235; GB-280 without it).
     (root / "ops/dns/alpha").mkdir(parents=True)
     (root / "ops/dns/alpha/mesh-hosts").write_text("192.0.2.20 isitup.beta.example\n")
