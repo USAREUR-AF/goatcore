@@ -100,7 +100,7 @@ build() { # $1 sha: the tree, the binaries, the republisher image; prints nothin
   fi
   if ! docker image inspect "$tag" >/dev/null 2>&1; then
     say "build the republisher image at ${sha:0:12}"
-    docker build -q -t "$tag" "$src/ops/federation/republisher" >/dev/null \
+    docker build -q --build-context vendor="$src/vendor" -t "$tag" "$src/ops/federation/republisher" >/dev/null \
       || { unlock "$FE2E_HOME/locks/build"; die "the republisher image did not build at ${sha:0:12}"; }
   fi
   local htag; htag="fe2e-host:$(cd "$HERE/host" && cat Dockerfile daemon.json fed-e2e-keys.service | sha256sum | cut -c1-12)"
