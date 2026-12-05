@@ -3265,6 +3265,41 @@ mod tests {
         assert_eq!(declared_absent(r, Some(&table), &secrets_groups(&env, None), "portal"), None);
     }
 
+    /// A joining site's own secrets are written by its phase 3
+    /// (join-site-secrets.py, the shared ones taken from its founder), so a doctor
+    /// before that phase names it instead of failing the row. A founder's are
+    /// made before its standup (goatbuilder secrets init), so its row still fails.
+    #[test]
+    fn a_joining_sites_secrets_are_named_with_phase_3_not_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path();
+        std::fs::create_dir_all(repo.join("ops/scripts")).unwrap();
+        std::fs::write(
+            repo.join("ops/scripts/newsite-secrets.sh"),
+            "SPEC=$(cat <<EOF\n${S}_PG_PASS|hex32|postgres superuser\n${S}_KRATOS_COOKIE|hex32|\n${S}_PORTAL_OPERATOR_API_KEYS|pair:|optional\nEOF\n)\n",
+        )
+        .unwrap();
+        for (g, site, founder) in [("alpha_hosts", "alpha", "true"), ("beta_hosts", "beta", "false")] {
+            std::fs::create_dir_all(repo.join("ops/ansible/group_vars").join(g)).unwrap();
+            std::fs::write(repo.join("ops/ansible/group_vars").join(g).join("vars.yml"), format!("site_id: {site}\ngoatnet_founder: {founder}\n")).unwrap();
+        }
+        let state = t.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let mut e = env("zagros");
+        e.groups = vec!["alpha_hosts".to_string(), "beta_hosts".to_string()];
+        let none: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let needed = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<String, String>>();
+
+        let row = secrets_row(repo, &state, &e, "kratos", &needed(&[("a", "BETA_KRATOS_COOKIE"), ("b", "BETA_PG_PASS")]), &none);
+        assert!(row.ok && row.skipped(), "{}", row.detail);
+        assert!(row.detail.contains("BETA_KRATOS_COOKIE is made by phase 3"), "{}", row.detail);
+        assert!(row.detail.contains("join-site-secrets.py"), "{}", row.detail);
+        let row = secrets_row(repo, &state, &e, "kratos", &needed(&[("a", "ALPHA_KRATOS_COOKIE")]), &none);
+        assert!(!row.ok, "a founder's secret is made before its standup: {}", row.detail);
+        let row = secrets_row(repo, &state, &e, "portal", &needed(&[("a", "BETA_PORTAL_OPERATOR_API_KEYS")]), &none);
+        assert!(!row.ok, "the optional pair is not written by phase 3: {}", row.detail);
+    }
+
     /// The site's NetBird API token is made at phase 11, the first login, so a
     /// doctor before the first standup names that phase instead of failing the
     /// row; a variable someone must supply before the standup still fails it.
