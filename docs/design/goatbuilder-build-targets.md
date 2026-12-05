@@ -486,9 +486,9 @@ Rollback is the pin's: the role switches back to the archive before and its `ins
 
 | Part | Where it is built |
 |---|---|
-| type file and its tests | `scapegoat.yaml`, `crates/goatbuilder/tests/scapegoat_type.rs`, the golden plans |
+| type file and its tests | `scapegoat.yaml`, `crates/goatbuilder/tests/scapegoat.rs`, the golden plans |
 | mesh group | the ADR amending ADR 1275 (row 2g), `mesh_groups: [SCAPEGOAT]` |
-| build path | `scapegoat-deploy.yml`, the opt-in pins row, GB-604, the doctor row, `crates/goatbuilder/tests/scapegoat.rs` |
+| build path | `scapegoat-deploy.yml`, the opt-in pins row, GB-604, the doctor row, `crates/goatbuilder/tests/scapegoat_build.rs` and `scapegoat_public_pins.rs` |
 | VM scenario | `ops/e2e/vm/types/scapegoat.sh` with `scapegoat_toml` declared in the VM's host_vars and, as the far end, a sensor that speaks scapegoat's toy protocol and sends nothing until spoken to (`ops/e2e/vm/tap-farend.py sensor`, on the QEMU hub's far end), `tests/test_vm_type_scapegoat.py`, the vm-types amd64 and arm64 jobs |
 
 ## 4. The order of work
