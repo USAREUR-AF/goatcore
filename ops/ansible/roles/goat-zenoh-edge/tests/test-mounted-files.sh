@@ -53,7 +53,6 @@ chmod +x "$T/bin/docker"
 for f in partner-ca.pem our-ca.pem peering-outward.pem peering-outward-key.pem peering-inward.pem peering-inward-key.pem; do
   echo "$f" > "$T/pki/$f"
 done
-NOW="$(python3 -c 'import time; print(int(time.time()))')"
 # set_mtime <file> <seconds from now>
 set_mtime() { python3 -c 'import os, sys, time; t = time.time() + int(sys.argv[2]); os.utime(sys.argv[1], (t, t))' "$1" "$2"; }
 # started <seconds from now>: the container's start time, as docker prints it.
