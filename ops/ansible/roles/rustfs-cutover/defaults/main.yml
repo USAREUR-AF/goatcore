@@ -211,7 +211,5 @@ rustfs_cutover_minio_writer_endpoint: "{{ (minio_s3_endpoint | default('')) if (
 rustfs_cutover_minio_reader_endpoint: "{{ minio_s3_endpoint if (minio_tls_enabled | default(false) | bool) else (portal_audit_s3_endpoint | default('http://' ~ (mesh_ip_a | default('127.0.0.1')) ~ ':9000')) }}"
 rustfs_cutover_minio_evictor_endpoint: "{{ minio_s3_endpoint if (minio_tls_enabled | default(false) | bool) else 'http://127.0.0.1:9000' }}"
 
-# The `docker inspect` format that prints the value of one named variable of a
-# running container, and nothing else. @NAME@ is replaced with the variable.
-# The writer and portal images hold no shell and no printenv.
-rustfs_cutover_env_format: !unsafe '{{if .State.Running}}{{range .Config.Env}}{{if eq (index (split . "=") 0) "@NAME@"}}{{join (slice (split . "=") 1) "="}}{{end}}{{end}}{{end}}'
+# rustfs_cutover_env_format, the `docker inspect` format the role reads a
+# container's variable with, is in vars/main.yml: it is no site setting.
