@@ -399,15 +399,15 @@ fn a_flash_with_yes_confirms_erasing_the_named_card_and_without_it_confirms_noth
     assert_eq!(w.calls(), format!("flash confirmed={d}\nflash confirmed=unset\nflash confirmed=unset\n"));
 }
 
-/// macOS ejects the card at the end of a flash, after the flash's own read-back:
-/// reading it again names that, not a missing disk alone.
+/// A flash leaves the card attached (on macOS unmounted, not ejected), so a card
+/// that is not there was taken out: reading it names that, and blames no eject.
 #[test]
-fn reading_a_card_that_is_not_in_the_reader_names_the_eject_and_the_flashs_own_proof() {
+fn reading_a_card_that_is_not_in_the_reader_says_to_put_it_back_and_blames_no_eject() {
     let w = World::new();
     let gone = w.root.path().join("disk6");
     let (_, out) = w.run(&["--step", "verify-image", "--check", "--device", gone.to_str().unwrap()], &[]);
     let r = row(&rows(&out), "step 01b verify-image").clone();
-    assert!(!r.1 && r.2.contains("is not there: 01-flash.sh ejects the card on macOS after its own read-back") && r.2.contains("put it in the reader again"), "{r:?}");
+    assert!(!r.1 && r.2.contains("is not there") && r.2.contains("put the card in the reader again") && !r.2.contains("eject"), "{r:?}");
 }
 
 #[test]
