@@ -38,12 +38,12 @@ PATTERNS = [
     re.compile(rf"\b{WHO}'s words\b", re.I),
     re.compile(rf"\b{WHO}[,:;]? {DATE}\b", re.I),
     re.compile(rf"\b{WHO}[- ](?:decision|ruling|direction|directive|intent)\W{{0,3}}{DATE}\b", re.I),
-    # Lower case only: `Owner: "example-org"` in a struct or `OPERATOR: "..."` in a table is
-    # data, not prose. A quotation holds a space; an address or a template value is data.
-    re.compile(rf"\b{WHO}: [\"“](?!\{{\{{)[^\"”\n]*\s"),
+    # Inside an attribution only, after a parenthesis or a comma: `owner: "..."` at the
+    # start of a YAML or struct field is data, not prose.
+    re.compile(rf"[(,]\s*{WHO}: [\"“]"),
     # A colon, then a quotation mark: the word closing a string, or the word and a colon
     # before a code value, is not a quotation of a person.
-    re.compile(r"\bverbatim\W{0,3}:\W{0,3}[\"“]", re.I),
+    re.compile(r"\bverbatim\W{0,3}:\W{0,3}[\"“]\s*\w", re.I),
 ]
 
 # The check itself describes the forms it refuses.
@@ -115,6 +115,8 @@ def self_test() -> int:
         f'{op}: "{{{{ lookup(\'env\', \'USER\') }}}}@host"',
         f'"the refusal reason renders {vb}"',
         f'| "{vb.title()}" and "sorted" contradicted |',
+        '  owner: "Board owners (example)"',
+        f'println!("shown {vb}:");',
     ]
     fails = [s for s in refused if not hits(s)] + [s for s in passed if hits(s)]
     for s in fails:
