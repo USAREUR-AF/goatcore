@@ -69,14 +69,15 @@ SELECT slot_id, 0, '', 0,
 `
 
 // TablesSince1 are the registry tables versions 2 to 4 added that have no
-// multi-writer class yet, so they are in neither ReplicatedTables nor
-// LocalTables. store-migrate copies the version 1 set only (TablesV1).
-// carriage_local_rules took its class at schema version 14 and is in
+// multi-writer class yet. store-migrate copies the version 1 set only
+// (TablesV1). They are in neither ReplicatedTables nor LocalTables, and no
+// replication set carries them; carriage_rules and carriage_opt_outs, classed
+// at version 16, and carriage_local_rules, classed at version 19, are in
 // ReplicatedTables.
 var TablesSince1 = []string{
 	"slot_leaves",
 	// migration 3, carriage.go (ADR 1251)
-	"carriage_pods", "carriage_rules", "carriage_opt_outs", "carriage_keyless",
+	"carriage_pods", "carriage_keyless",
 }
 
 // SlotLeafClock is the time the reuse quarantine compares leaf expiry against.
@@ -271,7 +272,9 @@ func endAnchorAllowances(ctx context.Context, tx *sqlx.Tx, anchor string) error 
 	if _, err := tx.ExecContext(ctx, `SELECT portal_end_custody($1)`, anchor); err != nil {
 		return fmt.Errorf("custody: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM topic_budgets WHERE owner = $1`, anchor); err != nil {
+	// portal_end_budget (schema version 17): at whichever site ends the
+	// anchor, whichever site set the allowance, as only authority goes.
+	if _, err := tx.ExecContext(ctx, `SELECT portal_end_budget($1)`, anchor); err != nil {
 		return fmt.Errorf("topic budget: %w", err)
 	}
 	return nil

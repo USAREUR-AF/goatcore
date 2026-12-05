@@ -587,6 +587,13 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     let rh = format!("{}_relay_health", site.replace('-', "_"));
     let obs_values = Values { site: site.clone(), group: og.clone(), founder: String::new(), kept: None };
     let [leg_o1, leg_o2, leg_o3] = s.obs_legs.each_ref().map(|plays| obs_values.command(plays, r, pre, inv, ""));
+    // --bundle: the bundle's package mirror is each host's first apt source from
+    // before the first package is installed (phase 2) until the run's last phase
+    // removes it (docs/design/site-bundle.md section 5).
+    let sources = |grp: &str| o.bundle.map(|b| format!("{pre} {inv} standup-bundle-sources.yml -e target={grp} -e standup_bundle={} && ", sh_word(&b.display().to_string()))).unwrap_or_default();
+    let unsources = |grp: &str| format!("{pre} {inv} standup-bundle-sources.yml -e target={grp} -e standup_bundle_state=absent");
+    let leg_o1 = if o.bundle.is_some() { format!("cd '{r}/ops/ansible' && {}{leg_o1}", sources(og)) } else { leg_o1 };
+    let bundle_removed = |n: u32, grps: &[&String]| p(n, "A", "the site bundle's package source removed from the hosts (each host's own apt sources, as before the run)".into(), format!("cd '{r}/ops/ansible' && {}", grps.iter().map(|grp| unsources(grp)).collect::<Vec<_>>().join(" && ")));
     // The stack publishes on the host's mesh address (roles/obs-host), and
     // phase 8 enrols the site's core group only: on an internet site the stack
     // leg enrols the obs hosts first, where their group declares
@@ -598,11 +605,19 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         leg_o3
     };
 
+    // The goatnet's mutation lock (ADR 1294): another holder's unexpired lock on
+    // a goatnet this site's group belongs to stops the run here, before anything
+    // changes; so does a lock that cannot be read.
+    let lock_gate = format!("python3 '{r}/ops/scripts/goatnet-lock.py' --repo '{r}' check-groups {g}");
     let mut ev = Vec::new();
     if o.obs_only {
+        ev.push(p(1, "GATE", "the goatnet's mutation lock is free or yours (ADR 1294)".into(), lock_gate.clone()));
         ev.push(p(2, "A", "[obs] observability host: baseline + LUKS".into(), leg_o1));
         ev.push(p(2, "A", "[obs] observability host: utility (Forgejo)".into(), leg_o2));
         ev.push(p(9, "A", "[obs] observability host: stack (Prometheus/Alertmanager/Grafana)".into(), leg_o3));
+        if o.bundle.is_some() {
+            ev.push(bundle_removed(9, &[og]));
+        }
         return ev;
     }
 
@@ -616,6 +631,11 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         // hand: it needs the rendered groups, and the phases after it load it (LP-007).
         // standup-phase-run runs these two lines without loading the store.
         ev.push(p(1, "GATE", "goatlite: create the local secrets store (strong random values; a value already there is kept)".into(), format!("python3 '{r}/ops/secrets/posture.py' init --if-env-file --env {site}")));
+    }
+    // goatlite is one box, one operator and no outside account: there is no
+    // second holder to keep out, and its first run may not grow (goatlite-growth.md §1).
+    if !s.lite {
+        ev.push(p(1, "GATE", "the goatnet's mutation lock is free or yours (ADR 1294)".into(), lock_gate.clone()));
     }
     ev.push(p(1, "GATE", "config preflight (fail-closed)".into(), format!("python3 '{r}/ops/scripts/standup-config-preflight.py' {g} {obs_arg}")));
     // Up to the manual step only: phase 11 issues the service token phase 12
@@ -649,7 +669,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     // A goatlite has no obs host, so no site cache, and its first run may not
     // grow (gate row G2): it skips the cache step.
     let cache = if s.lite { String::new() } else { format!("{pre} {inv} site-cache-client.yml -e target={g} && ") };
-    ev.push(p(2, "A", "host baseline + LUKS (this site's nodes only)".into(), format!("cd '{r}/ops/ansible' && {cache}{pre} {inv} tang-server.yml -e target={g} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site} && {pre} {inv} mgmt-host-baseline.yml -e target={g} -e site_id={site} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site}")));
+    ev.push(p(2, "A", "host baseline + LUKS (this site's nodes only)".into(), format!("cd '{r}/ops/ansible' && {}{cache}{pre} {inv} tang-server.yml -e target={g} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site} && {pre} {inv} mgmt-host-baseline.yml -e target={g} -e site_id={site} && {pre} {inv} mgmt-host-luks.yml -e target={g} -e site_id={site}", sources(g))));
     // A run that stops before a leg's phase starts no leg: `--to 1` runs the
     // gates and changes no host. A leg is joined only by a run that reaches
     // the phase that needs it.
@@ -837,7 +857,10 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         // One ansible-playbook run of the two plays, in order: groups, then the
         // cutover in enforce mode, which creates every declared policy before it
         // applies the Default-policy action (goatlite.md §11 measure 3).
-        ev.push(p(12, "A", "declared NetBird ACL: groups, then policies, then enforce (one play run)".into(), format!("cd '{r}/ops/ansible' && ansible-playbook -i localhost, --connection local netbird-acl-bootstrap.yml netbird-acl-cutover.yml -e target_site={site} -e mode=enforce -e confirm_cutover=YES -e netbird_mgmt_url={}", sh_word(&format!("https://{fqdn}")))));
+        // This play runs on this machine, not through ansible-preflight, so the
+        // goatnet lock is checked in front of it (ADR 1294); a goatlite has none.
+        let lock_first = if s.lite { String::new() } else { format!("{lock_gate} && ") };
+        ev.push(p(12, "A", "declared NetBird ACL: groups, then policies, then enforce (one play run)".into(), format!("{lock_first}cd '{r}/ops/ansible' && ansible-playbook -i localhost, --connection local netbird-acl-bootstrap.yml netbird-acl-cutover.yml -e target_site={site} -e mode=enforce -e confirm_cutover=YES -e netbird_mgmt_url={}", sh_word(&format!("https://{fqdn}")))));
     }
     // join-node phase 10 mints a new node's key with the groups the founder's own
     // peer holds, and the ACL step makes the groups with no peers: the site's
@@ -1002,6 +1025,9 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
             "SKIPPED — declared: deploy.cross_goatnet: false; this goatnet joins no cross-goatnet surface".into()] });
     } else {
         ev.push(p(14, "A", "join the cross-goatnet surfaces (this goatnet's own relay-health box)".into(), format!("'{r}/ops/goatnets/cross-env-apply.sh' --require {site} --only {site}")));
+    }
+    if o.bundle.is_some() {
+        ev.push(bundle_removed(14, &if s.obs { vec![g, og] } else { vec![g] }));
     }
     ev
 }
@@ -1784,6 +1810,17 @@ pub fn phase_arg(v: &str) -> std::result::Result<u32, String> {
     }
 }
 
+/// The goatnet lock, checked for a run that starts past phase 1: None when the
+/// goatnet is free or the lock is this session's, else the script's refusal.
+fn lock_before_resume(repo: &Path, group: &str) -> Option<String> {
+    let mut c = crate::lock::command(repo, &["check-groups".into(), group.into()]);
+    match c.output() {
+        Ok(out) if out.status.success() => None,
+        Ok(out) => Some(format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim().to_string()),
+        Err(e) => Some(format!("GB-517: could not run {}: {e}", crate::lock::SCRIPT)),
+    }
+}
+
 fn in_range(n: u32, o: &Options) -> bool {
     n >= o.from && n <= o.to
 }
@@ -2144,6 +2181,14 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
     // later steps the service tokens earlier phases minted, and the acceptance
     // reads them. Load them once, before any step; a required token the store
     // does not hold stops the run here, named (GB-394).
+    // A run that starts past phase 1 (--from N) skips phase 1's lock gate: the
+    // lock is checked here instead, before any step (ADR 1294). A goatlite has none.
+    if !o.dry_run && !s.lite && o.from > 1 && exit == EXIT_OK {
+        if let Some(refusal) = lock_before_resume(repo, &s.group) {
+            checks.push(Check { name: "failed".into(), ok: false, detail: refusal, fix: Some(format!("goatbuilder lock status; the lock is checked before any step of a run that starts past phase 1 ({resume} --from {})", o.from)) });
+            exit = EXIT_REFUSED;
+        }
+    }
     if !o.dry_run && !o.obs_only && o.from > 12 && o.to >= 13 {
         match resumed_tokens(repo, &s, &rs) {
             Ok(got) => {
@@ -2963,6 +3008,47 @@ mod tests {
         let d = teardown_decl(&decls, "[signal federation] the joiner's tunnel to every alpha relay (site-rathole-client.yml, service rathole_client_service_name)").unwrap();
         assert_eq!(d.action, "refused");
         assert!(d.why.contains("founder-side federation state"), "{}", d.why);
+    }
+
+    /// With a site bundle, its package mirror is each host's first apt source
+    /// before the first package is installed (phase 2, ahead of the site cache,
+    /// the core hosts' baseline and the obs hosts'), and the run's last step
+    /// removes it from every host it was added to (docs/design/site-bundle.md
+    /// section 5). With no bundle, neither step is in the plan.
+    #[test]
+    fn a_bundles_package_mirror_is_listed_before_phase_2_and_removed_last() {
+        let b = Path::new("/bundles/site-bundle-zagros");
+        let with = |bundle: Option<&'static Path>, obs_only: bool| Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only, dry_run: true, parallel: false, graph: GraphView::Main, bundle, check: false };
+        let src = |grp: &str| format!("standup-bundle-sources.yml -e target={grp} -e standup_bundle=/bundles/site-bundle-zagros && ");
+        let gone = |grp: &str| format!("standup-bundle-sources.yml -e target={grp} -e standup_bundle_state=absent");
+        for joiner in [true, false] {
+            let site = test_site(joiner);
+            let phases: Vec<Phase> = plan(&repo_root(), &site, &with(Some(b), false), "RESUME").into_iter().filter_map(|e| match e { Event::Phase(p) => Some(p), _ => None }).collect();
+            let two = phases.iter().find(|p| p.n == 2 && p.label.starts_with("host baseline")).expect("phase 2");
+            let at = two.cmd.find(&src(&site.group)).unwrap_or_else(|| panic!("joiner={joiner}: no bundle source in phase 2: {}", two.cmd));
+            for later in ["tang-server.yml", "mgmt-host-baseline.yml"] {
+                assert!(two.cmd.find(later).is_some_and(|i| i > at), "joiner={joiner}: {later} before the bundle source: {}", two.cmd);
+            }
+            if let Some(cache) = two.cmd.find("site-cache-client.yml") {
+                assert!(cache > at, "joiner={joiner}: the site cache before the bundle source: {}", two.cmd);
+            }
+            let obs = phases.iter().find(|p| p.label == "[obs] observability host: baseline + LUKS").map(|p| p.cmd.clone());
+            let leg = plan(&repo_root(), &site, &with(Some(b), false), "RESUME").into_iter().find_map(|e| match e { Event::LegStart { leg: "host", cmd, .. } => Some(cmd), _ => None });
+            if let Some(cmd) = obs.or(leg) {
+                assert!(cmd.contains(&src(&site.obs_group)), "joiner={joiner}: the obs hosts' baseline runs without the bundle source: {cmd}");
+            }
+            let last = phases.last().unwrap();
+            assert_eq!(last.n, 14, "joiner={joiner}");
+            assert!(last.cmd.contains(&gone(&site.group)), "joiner={joiner}: {}", last.cmd);
+            assert_eq!(last.cmd.contains(&gone(&site.obs_group)), site.obs, "joiner={joiner}: {}", last.cmd);
+            let none: Vec<String> = plan(&repo_root(), &site, &with(None, false), "RESUME").into_iter().filter_map(|e| match e { Event::Phase(p) => Some(p.cmd), Event::LegStart { cmd, .. } => Some(cmd), _ => None }).filter(|c| c.contains("standup-bundle-sources.yml")).collect();
+            assert!(none.is_empty(), "joiner={joiner}: a run with no bundle lists its source: {none:?}");
+            let obs_only: Vec<Phase> = plan(&repo_root(), &site, &with(Some(b), true), "RESUME").into_iter().filter_map(|e| match e { Event::Phase(p) => Some(p), _ => None }).collect();
+            // The goatnet lock gate comes first (ADR 1294); the obs leg's first step lists the source.
+            let first_obs = obs_only.iter().find(|p| p.label.starts_with("[obs]")).expect("an obs step");
+            assert!(first_obs.cmd.contains(&src(&site.obs_group)), "joiner={joiner}: {}", first_obs.cmd);
+            assert!(obs_only.last().unwrap().cmd.contains(&gone(&site.obs_group)), "joiner={joiner}");
+        }
     }
 
     /// Phase 2 encrypts each host before the baseline installs Docker, so
@@ -4650,6 +4736,7 @@ mod tests {
         // needs the rendered groups) and before the first gate that loads it.
         assert_eq!(ph[1].cmd, "python3 '/r/ops/secrets/posture.py' init --if-env-file --env pasture");
         assert_eq!(ph[2].label, "config preflight (fail-closed)", "the render and the store come before every other gate");
+        assert!(!ph.iter().any(|p| p.cmd.contains("goatnet-lock.py")), "a goatlite is one box and one operator: no lock gate");
         let mint = ph.iter().find(|p| p.label == "mint leaf certs").unwrap();
         assert_eq!((mint.n, mint.cmd.as_str()), (4, "'/r/ops/scripts/mint-site-certs.sh' pasture --mint-ca-if-missing"));
         let login = ph.iter().find(|p| p.n == 11).expect("a LAN site without the token pauses at phase 11");
@@ -5052,7 +5139,8 @@ mod tests {
         let o = Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
         let ev = plan(Path::new("/r"), &lan_site(false, false), &o, "RESUME");
         let ph = phases_of(&ev);
-        assert_eq!(ph[0].label, "config preflight (fail-closed)");
+        assert_eq!(ph[0].label, "the goatnet's mutation lock is free or yours (ADR 1294)", "the lock is checked before anything else");
+        assert_eq!(ph[1].label, "config preflight (fail-closed)");
         assert!(!ph.iter().any(|p| p.label.starts_with("goatlite:")));
         assert_eq!(ph.iter().find(|p| p.label == "mint leaf certs").unwrap().cmd, "'/r/ops/scripts/mint-site-certs.sh' pasture");
         assert!(ph.iter().any(|p| p.n == 11 && p.kind == "MANUAL" && p.label.starts_with("[lan] first login")));

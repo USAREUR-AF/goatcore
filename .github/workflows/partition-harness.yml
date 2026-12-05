@@ -88,30 +88,13 @@ jobs:
         run: ops/postgres/spock/tests/partition-harness/test-shards.sh
       - name: A sever or restore reaches the subject's Kratos and Hydra subscriptions (no containers)
         run: ops/postgres/spock/tests/hub-authority/sever-node-names.sh
-      # The published image when its inputs are unchanged (ops/postgres/spock/ci-image.sh);
-      # built here only when they changed or the pull failed.
-      - name: Published image, when its inputs are unchanged
-        id: img
-        run: ops/postgres/spock/ci-image.sh load postgres-spock:harness
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: steps.img.outputs.pulled != 'true'
-      - name: Build postgres-spock (native arch only)
-        id: build
-        continue-on-error: true
-        if: steps.img.outputs.pulled != 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: ops/postgres/spock
-          load: true
-          tags: postgres-spock:harness
-          cache-from: type=gha,scope=postgres-spock
-      # The build did not finish (an outside package source down): when only
-      # conf/ or init/ changed, the published image with this change's conf/ and
-      # init/ (ci-image.sh overlay, its image id in the log); a change to the
-      # Dockerfile or build/ fails here, by name.
-      - name: The published image with this change's conf/ and init/, when the build did not finish
-        if: steps.img.outputs.pulled != 'true' && steps.build.outcome == 'failure'
-        run: ops/postgres/spock/ci-image.sh overlay postgres-spock:harness
+      # The published image while its inputs are unchanged; else built from
+      # the sources; else, when that build does not finish and only conf/ or
+      # init/ changed, the published image with this change's conf/ and init/
+      # (ops/postgres/spock/ci-image.sh ensure). A Dockerfile or build/ change
+      # whose build does not finish fails here, by name.
+      - name: The postgres-spock image
+        run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
       - name: Platform-admin guard unit cases (ADR 1205 D10)
         if: matrix.shard == 0
         env:
@@ -155,20 +138,13 @@ jobs:
         run: python3 -I -m pip install pyyaml==6.0.2
       - name: Coverage registry (no containers)
         run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true
-      # The published image when its inputs are unchanged (ops/postgres/spock/ci-image.sh);
-      # built here only when they changed or the pull failed.
-      - name: Published image, when its inputs are unchanged
-        id: img
-        run: ops/postgres/spock/ci-image.sh load postgres-spock:harness
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: steps.img.outputs.pulled != 'true'
-      - name: Build postgres-spock (native arch only)
-        if: steps.img.outputs.pulled != 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: ops/postgres/spock
-          load: true
-          tags: postgres-spock:harness
+      # The published image while its inputs are unchanged; else built from
+      # the sources; else, when that build does not finish and only conf/ or
+      # init/ changed, the published image with this change's conf/ and init/
+      # (ops/postgres/spock/ci-image.sh ensure). A Dockerfile or build/ change
+      # whose build does not finish fails here, by name.
+      - name: The postgres-spock image
+        run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
       # Gate row I6: every scenario that passes across a cut for a NetBird,
       # Kratos or Hydra path runs again inside a replication delay
       # (island-mode-write-inventory.md §11).
@@ -217,20 +193,13 @@ jobs:
         run: python3 -I -m pip install pyyaml==6.0.2
       - name: Coverage registry (no containers)
         run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true
-      # The published image when its inputs are unchanged (ops/postgres/spock/ci-image.sh);
-      # built here only when they changed or the pull failed.
-      - name: Published image, when its inputs are unchanged
-        id: img
-        run: ops/postgres/spock/ci-image.sh load postgres-spock:harness
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: steps.img.outputs.pulled != 'true'
-      - name: Build postgres-spock (native arch only)
-        if: steps.img.outputs.pulled != 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: ops/postgres/spock
-          load: true
-          tags: postgres-spock:harness
+      # The published image while its inputs are unchanged; else built from
+      # the sources; else, when that build does not finish and only conf/ or
+      # init/ changed, the published image with this change's conf/ and init/
+      # (ops/postgres/spock/ci-image.sh ensure). A Dockerfile or build/ change
+      # whose build does not finish fails here, by name.
+      - name: The postgres-spock image
+        run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
       # Gate row I6: every scenario that passes across a cut for a path of
       # the portal registry runs again inside a replication delay
       # (island-mode-write-inventory.md §11).
@@ -246,15 +215,27 @@ jobs:
           portal-c1-access-request-both-sides
           portal-c1-grant-both-sides
           portal-c1-govern-nominate-both-sides
+          portal-c1-carriage-rule-both-sides
           portal-c2-slot-claim-both-sides
           portal-c2-collect-once-both-sides
           portal-c2-machine-enroll-both-sides
           portal-c2-enrolment-owner-only
+          portal-c2-vendor-edit-owner-only
+          portal-c2-budget-edit-owner-only
+          portal-c2-decide-off-owner-refused
+          portal-c2-carriage-rule-edit-owner-only
           portal-c3-grant-revoke-both-sides
+          portal-c3-carriage-revoke-at-a-extend-at-b
           portal-c4-probation-hold-both-sides
+          portal-c4-org-rule-both-sides
           portal-c5-affiliation-repair-hub-only
+          portal-c5-slot-pool-init-once
+          portal-c5-boot-migration-once
+          portal-c5-acl-render-after-heal
+          portal-c5-carriage-expiry-both-sides
           portal-x1-rotate-at-a-edit-at-b
           portal-x3-remove-last-admins-both-sides
+          portal-x5-revoke-at-a-mint-at-b
           portal-x7-subject-edit-either-side
           portal-x9-runtime-write-vs-rekey
 
@@ -272,20 +253,13 @@ jobs:
         run: python3 -I -m pip install pyyaml==6.0.2
       - name: Coverage registry (no containers)
         run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true
-      # The published image when its inputs are unchanged (ops/postgres/spock/ci-image.sh);
-      # built here only when they changed or the pull failed.
-      - name: Published image, when its inputs are unchanged
-        id: img
-        run: ops/postgres/spock/ci-image.sh load postgres-spock:harness
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: steps.img.outputs.pulled != 'true'
-      - name: Build postgres-spock (native arch only)
-        if: steps.img.outputs.pulled != 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: ops/postgres/spock
-          load: true
-          tags: postgres-spock:harness
+      # The published image while its inputs are unchanged; else built from
+      # the sources; else, when that build does not finish and only conf/ or
+      # init/ changed, the published image with this change's conf/ and init/
+      # (ops/postgres/spock/ci-image.sh ensure). A Dockerfile or build/ change
+      # whose build does not finish fails here, by name.
+      - name: The postgres-spock image
+        run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
       # Gate row I6: every scenario that passes across a cut for a path of
       # the id console runs again inside a replication delay
       # (island-mode-write-inventory.md §11).
@@ -304,10 +278,19 @@ jobs:
           console-c2-invite-edit-owner-only
           console-c2-operator-key-approve-owner-only
           console-c2-org-edit-owner-only
+          console-c2-reactivation-decline-owner-only
+          console-c3-hold-release-both-sides
+          console-c3-invite-revoke-vs-consume
+          console-c3-operator-key-revoke-both-sides
           console-c4-invite-token-both-sides
           console-c4-operator-key-both-sides
           console-c4-org-slug-both-sides
           console-c4-same-email-both-sides
           console-c4-ssh-key-both-sides
+          console-c5-boot-backfill-once
+          console-c5-boot-backfill-owner-edit
           console-x3-two-reissues-both-sides
+          console-x3-parent-cycle-both-sides
           console-x10-expiry-is-derived
+          console-x10-lease-reaper-owner-only
+          console-x10-reactivation-close-is-derived

@@ -1,6 +1,6 @@
 package registry_test
 
-// A pod's local rules at more than one site (schema version 14; design
+// A pod's local rules at more than one site (schema version 19; design
 // island-mode-multi-writer.md §5.3, inventory rows P59 and P60): a ledger line
 // recorded at two sites is one row under one id, and the decision on it is one
 // insert-only row made at the site that owns the pod's slot. One database
