@@ -309,6 +309,7 @@ jobs:
           kratos-c2-transfer-owner-by-hub
           kratos-c5-tools-off-hub-refused
           hydra-c5-clients-off-hub-refused
+          netbird-c5-tools-off-hub-refused
           hub-directive-from-non-hub-refused
           hub-sever-site-stops-its-writes
           kratos-roundtrip-probe-cleans-up

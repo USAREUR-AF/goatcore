@@ -524,6 +524,7 @@ issued to two subjects.
 | `netbird-c5-declared-state-hub-only` | N7, N8, N14, N16, N17 | Equal at both sites after the hub run |
 | `netbird-c5-warrant-membership-both-sides` | N9 | Membership equal at both sites |
 | `netbird-c5-policy-regenerate-no-duplicates` | N15 | One policy per warrant rule |
+| `netbird-c5-tools-off-hub-refused` | N7, N14, N15, N16, N17 | The real `netbird-role-realign.yml`, the tier step of `external-service-finish.py`, `netbird-acl-cutover.yml`, `netbird-acl-bootstrap.yml`, `goat-coredns.yml` and `relay-nameserver-group.sh`, each pointed at a NetBird API stand-in that records writes and makes none, and each reading the site's real Spock state: run at the site that is not the hub, while cut off and after heal, each exits with its code (GB-558, GB-559, GB-295, GB-560) naming that site as not the hub, the stand-in records no write, and that site's NetBird tables are unchanged; run at the hub after heal, each reaches its first write |
 | `netbird-x6-role-demote-at-a-login-at-b` | N6 | Role stays demoted after B's login and after a stale save at B; the hub's reinstatement and grant after heal is the role at both sites |
 | `netbird-x6-group-remove-at-a-edit-at-b` | N10, N11 | Peer stays out of the group |
 | `netbird-x15-enrol-both-sides-serial` | N19 | Every peer receives a network map after heal |
