@@ -334,12 +334,18 @@ pub const ADMIT_TASKS: &[(&str, &str, TaskClass)] = &[
         "Render zenoh docker-compose.yml",
         TaskClass::Fixed,
     ),
+    (
+        "goat-zenoh",
+        "An owed restart refuses a changed compose file",
+        TaskClass::Read,
+    ),
 ];
 
 /// The role's handlers the render and the leaf notify: they run whatever the
 /// tags, after the subset, only on the restart (skipped in check mode).
 pub const RESTART_HANDLERS: &[&str] = &[
     "Restart zenoh router",
+    "Owe zenoh router restart",
     "Wait for zenoh router after restart",
 ];
 
