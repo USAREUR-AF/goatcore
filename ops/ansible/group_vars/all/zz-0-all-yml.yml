@@ -5,9 +5,9 @@
 domain: legacy.example
 netbird_domain: "netbird.{{ domain }}"
 
-ghcr_org: "{{ lookup('env', 'GHCR_ORG') | default('usareur-af', true) }}"
+ghcr_org: usareur-af
 
-source_repo: "{{ lookup('env', 'GOAT_SOURCE_REPO') | default('USAREUR-AF/goatcore', true) }}"
+source_repo: USAREUR-AF/goatcore
 
 rosenpass_enabled: false
 rosenpass_up_flags: "{{ '--enable-rosenpass --rosenpass-permissive' if (rosenpass_enabled | bool) else '' }}"
