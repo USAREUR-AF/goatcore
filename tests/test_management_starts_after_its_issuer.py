@@ -27,6 +27,9 @@ Now:
 Reads the two plays and renders the bring-up commands.
 """
 from pathlib import Path
+import os
+import subprocess
+import tempfile
 import unittest
 
 import jinja2
@@ -96,6 +99,10 @@ class TheStackWaitsForTheIssuer(unittest.TestCase):
         expr = str(fact["ansible.builtin.set_fact"]["_mgmt_wait_for_issuer"])
         for word in ("auth_oidc_config_endpoint", "http://hydra:", "_mgmt_issuer_probe", "_mgmt_management_running"):
             self.assertIn(word, expr)
+        # Only the A node waits. A pair's B node keeps Ory stopped until failover and its
+        # management-a restarts in a loop until it is promoted, then runs: left created,
+        # nothing would start it at promotion.
+        self.assertIn("router_role", expr)
         self.assertLess(self.b.index(fact), self.up)
 
     def test_the_trust_restart_does_not_start_a_waiting_management_a(self):
@@ -115,6 +122,30 @@ class OryStartsManagementOnceTheIssuerAnswers(unittest.TestCase):
         wait = by_name(post, "Wait until management-a stays running")
         self.assertLess(post.index(start), post.index(wait))
         self.assertIn("_ory_is_primary", str(start.get("when")))
+
+    def run_wait(self, inspect_out):
+        wait = by_name(self.play().get("post_tasks", []), "Wait until management-a stays running")
+        script = jinja2.Environment().from_string(cmd(wait)).render()
+        with tempfile.TemporaryDirectory() as t:
+            docker = Path(t) / "docker"
+            docker.write_text(
+                "#!/bin/sh\n"
+                f'[ "$1" = inspect ] && {{ echo "{inspect_out}"; exit 0; }}\n'
+                '[ "$1" = logs ] && { echo \'level=fatal msg="failed to fetch the OIDC configuration"\'; exit 0; }\n'
+                "exit 2\n")
+            docker.chmod(0o755)
+            env = dict(os.environ, PATH=f"{t}:{os.environ['PATH']}")
+            return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+
+    def test_a_failed_start_names_the_state_and_the_last_log_lines(self):
+        r = self.run_wait("restarting 1")
+        self.assertNotEqual(r.returncode, 0)
+        out = r.stdout + r.stderr
+        self.assertIn("restarting 1", out)
+        self.assertIn("failed to fetch the OIDC configuration", out)
+
+    def test_a_start_that_holds_passes(self):
+        self.assertEqual(self.run_wait("running 0").returncode, 0)
 
 
 if __name__ == "__main__":
