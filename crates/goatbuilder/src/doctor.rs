@@ -2697,6 +2697,32 @@ mod tests {
         assert!(!got.contains_key("goat_get_github_token"));
     }
 
+    /// A component the environment's groups turn off by its catalog flag
+    /// (ops/goatbuilder/endstate/catalog.yaml `present: {var: ...}`) deploys
+    /// nothing, so none of its secrets is needed: its row is skipped, as declared.
+    /// A component on by default, one the group sets true, one the catalog has
+    /// no flag for, and one not in the catalog are still checked.
+    #[test]
+    fn a_component_declared_off_needs_none_of_its_secrets() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        write(r, "ops/goatbuilder/endstate/catalog.yaml", "services:\n  goat-get:\n    present: {var: goat_get_enabled}\n    ledger: goat-get\n  docs:\n    present: {var: goat_docs_enabled}\n    ledger: goat-docs\n  portal:\n    present: {every_site: true, pin: portal}\n");
+        let groups = ["dev_hosts".to_string()];
+        write(r, "ops/ansible/group_vars/dev_hosts/vars.yml", "site_id: dev-a\ngoat_get_enabled: false\ngoat_docs_enabled: true\n");
+        assert_eq!(declared_off(r, &groups, "goat-get").as_deref(), Some("goat_get_enabled"));
+        assert_eq!(declared_off(r, &groups, "goat-docs").as_deref(), None, "set true");
+        assert_eq!(declared_off(r, &groups, "portal").as_deref(), None, "no flag to turn it off");
+        assert_eq!(declared_off(r, &groups, "elsewhere").as_deref(), None, "not in the catalog");
+        write(r, "ops/ansible/group_vars/dev_hosts/vars.yml", "site_id: dev-a\ngoat_get_enabled: False\n");
+        assert_eq!(declared_off(r, &groups, "goat-get").as_deref(), Some("goat_get_enabled"), "YAML False");
+        write(r, "ops/ansible/group_vars/dev_hosts/vars.yml", "site_id: dev-a\n");
+        assert_eq!(declared_off(r, &groups, "goat-get").as_deref(), None, "on by default");
+        let row = declared_off_row("dev", &groups, "goat-get", "goat_get_enabled");
+        assert!(row.ok, "{row:?}");
+        assert_eq!(row.name, "secrets:dev:goat-get");
+        assert!(row.detail.starts_with("skipped: declared: goat_get_enabled is false for dev_hosts"), "{row:?}");
+    }
+
     /// A store role the component includes holds its database password, named
     /// through a variable and read only on Postgres (as goat-zenoh-portal-store's).
     #[test]
