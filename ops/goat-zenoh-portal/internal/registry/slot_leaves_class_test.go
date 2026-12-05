@@ -149,7 +149,7 @@ func TestSlotLeafIDsFromBeforeTheClassAreTheSameAtEverySite(t *testing.T) {
 			(19, 's2', 2, 'ef04', 1, 3, 1, 5, '')`); err != nil {
 			t.Fatal(err)
 		}
-		r, err := Open(dsn)
+		r, err := MigrateAndOpen(dsn)
 		if err != nil {
 			t.Fatalf("site %q: open: %v", site, err)
 		}

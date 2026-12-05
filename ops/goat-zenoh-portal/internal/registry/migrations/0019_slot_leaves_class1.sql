@@ -1,4 +1,4 @@
--- Registry schema version 18: slot_leaves replicates (design
+-- Registry schema version 19: slot_leaves replicates (design
 -- island-mode-multi-writer.md §5.3; inventory P43, P44).
 --
 -- Each leaf row is class 1: a new leaf's id is a uuid made at the site that writes it,
@@ -76,3 +76,10 @@ END $$;
 CREATE TRIGGER slot_leaves_guard BEFORE UPDATE OR DELETE ON slot_leaves
   FOR EACH ROW EXECUTE FUNCTION portal_slot_leaves_guard();
 ALTER TABLE slot_leaves ENABLE ALWAYS TRIGGER slot_leaves_guard;
+
+-- The guard reads the registry's own tables and functions whatever temporary
+-- table a session has (version 18).
+DO $$
+BEGIN
+  EXECUTE pg_catalog.format('ALTER FUNCTION portal_slot_leaves_guard() SET search_path = pg_catalog, %I, pg_temp', current_schema());
+END $$;

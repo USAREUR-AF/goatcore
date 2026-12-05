@@ -268,7 +268,7 @@ var ReplicatedTables = []string{
 	// opt-outs from an org rule.
 	"carriage_rules",
 	"carriage_opt_outs",
-	// Added at schema version 18 (design §5.3): leaves issued per slot.
+	// Added at schema version 19 (design §5.3): leaves issued per slot.
 	"slot_leaves",
 }
 
