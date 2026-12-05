@@ -41,6 +41,8 @@ site-bundle-zagros-alpha-amd64/
   apt/               a partial mirror of the site's Ubuntu release
     dists/noble{,-updates,-security,-backports}/InRelease   copied unchanged from the archive
     dists/.../Packages.xz                         copied unchanged from the archive
+    dists/.../{i18n/Translation-en,cnf/Commands-<arch>,dep11/Components-<arch>.yml}.xz
+                                                  copied unchanged, where InRelease names them
     pool/...                                      only the .deb files the site needs
     packages.tsv                                  name, version, arch, sha256, pool path of each
     not-in-archive.txt                            each package of the set the release lacks
@@ -132,7 +134,12 @@ stand-up or a join runs:
    packages (`util-linux`, `bsdutils`) upgraded to match. apt checks each file against the indexes it checked
    against `InRelease`. The files that command downloads are the bundle's
    `pool/`; each `Packages.xz` is the archive's own, checked against the
-   sha256 its `InRelease` gives. The other apt sources a role installs from
+   sha256 its `InRelease` gives, and so is each component's
+   `i18n/Translation-en`, `cnf/Commands-<arch>` and `dep11/Components-<arch>.yml`
+   that `InRelease` names: a server's `apt-get update` reads them (Translation-en
+   always, the other two through `command-not-found` and `appstream`, which
+   Ubuntu's server image and the goatlite image have), and the update fails
+   without them (built). The other apt sources a role installs from
    are declared in `ops/goatbuilder/apt-sources.yaml` (built): Docker's, for
    `docker-engine`'s list, and tailscale's, for `breakglass-node`'s, each with
    its URI, suite, components, key URL, the role variable that pins the key's
@@ -181,11 +188,16 @@ stand-up or a join runs:
   <target> --sources` declares it and the bundle's key has the sha256 the
   role pins: apt installs that source's packages as root once they check
   against the key. A source not declared, without a key, or with another key
-  stops the run before the host is changed (GB-583). Offline, the roles that
-  install from those sources (`docker-engine`, `breakglass-node`) download no
-  key, list no internet source and refresh no apt cache
-  (`tests/test_standup_bundle_apt_sources.py` checks every task of both that
-  names an internet address), so their packages come from the bundle.
+  stops the run before the host is changed (GB-583). `docker-engine` takes
+  Docker's packages from the bundle when the bundle's apt source on the node
+  lists its mirror of Docker's source: it then downloads no key, lists no
+  internet source and refreshes no apt cache. Otherwise, offline or not, it
+  adds Docker's internet source, and where neither supplies docker-ce it
+  refuses with GB-591 before the install, naming both (built:
+  `ops/ansible/roles/docker-engine/tasks/source.yml`, tested in
+  `tests/test_docker_engine_source.py`). `breakglass-node` skips tailscale's
+  internet source offline. `tests/test_standup_bundle_apt_sources.py` checks
+  every task of both roles that names an internet address.
 - **Binaries** are copied from `bin/` to the path the role expects (built:
   `ops/ansible/standup-bundle-sources.yml` reads the manifest's items of kind
   `binary` and puts each `bin/<hex>` at its `dest`, under it by name when `dest`
@@ -226,7 +238,13 @@ host it adds.
   GB-458 (a download
   with no declared digest is missing, since no bundle can carry it; on a
   goatlite the list is `--preset lite`, so a playbook no goatlite runs is not
-  asked for); each
+  asked for, and it reads the value set phase 1's render will write
+  (`goatlite-render.py` `vars_yml` over `goatlite.yaml`) while
+  `group_vars/<site>_hosts/vars.yml` is not there yet: a bundle built before
+  the first run then carries only the downloads that run declares, with each
+  dest rendered with the site's values, so the run does not refuse an item it
+  turned off, such as goat-docs or goat-get (GB-570; built,
+  `tests/test_bundle_binaries.py`)); each
   package of the declared set the bundle was built from (`packages.txt`) as a
   mirrored item whose file is in `apt/pool`, a package the build left out
   (`not_in_bundle`) or a bundle with no package mirror being missing. Test:
