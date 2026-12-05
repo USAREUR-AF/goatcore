@@ -27,7 +27,6 @@ clap = { version = "4", features = ["derive", "env"] }
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tracing-appender = "0.2"
 chrono = "0.4"
 
 # Finding F-614: the published zenoh-link-tls shares one TLS stream between
