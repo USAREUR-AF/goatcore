@@ -292,6 +292,7 @@ jobs:
           console-x3-two-reissues-both-sides
           console-x9-installer-report-vs-revoke
           console-x3-parent-cycle-both-sides
+          console-c5-operator-key-dir-converges
           console-x10-expiry-is-derived
           console-x10-lease-reaper-owner-only
           console-x10-reactivation-close-is-derived
