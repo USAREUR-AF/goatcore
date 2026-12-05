@@ -2486,6 +2486,26 @@ def rotation_cores_admitted_before_flows_checks():
           "catalog.yaml: key-rotation has no row for each side's core admitted through the role before the flows")
 
 
+def ca_gap_both_sides_move_together_checks():
+    """A gap rotation stops the data from the partner's edge restart (its phases 11-13 drop our
+    old CA) until our edge restarts with leaves under the new CA (our phase 12). Run one after
+    the other, the partner's phases 11-13, our admission and our phases 11-13 make that gap
+    their sum (about 100 s). The ca-gap key runs the partner's phases 11-13 while our admission
+    and our phases 11-13 run, and records both afterwards, from the unit's own shell."""
+    ca = read_text(os.path.join(ROOT, "units", "rotation-keys.d", "ca.sh"))
+    step = ca.split("rot_partner_step_ca-gap() {", 1)[-1].split("\n}\n", 1)[0] if "rot_partner_step_ca-gap() {" in ca else ""
+    check("ROT_CA_PARTNER_FROM_11=0 rot_ca_partner_takes" in step and "rot_ca_both_from_11" in step and "rot_ca_ours_on" not in step,
+          "ca.sh: the ca-gap key runs the partner's phases 11-13 before our admission instead of beside it")
+    takes = ca.split("rot_ca_partner_takes() {", 1)[-1].split("\n}\n", 1)[0]
+    check('"${ROT_CA_PARTNER_FROM_11:-1}"' in takes, "ca.sh: rot_ca_partner_takes cannot leave its phases 11-13 to the caller")
+    both = ca.split("rot_ca_both_from_11() {", 1)[-1].split("\n}\n", 1)[0] if "rot_ca_both_from_11() {" in ca else ""
+    bg = both.split(") &", 1)[0] if ") &" in both else ""
+    check(bool(bg) and 'drive "$them" "$s" "$AVENUE" 11 13' in bg and "rec " not in bg and "wait " in both
+          and both.find('rot_admit "rot-ca-admit-$t-$s"') > both.find(") &")
+          and 'rec "rot-ca-partner-from-11-$t-$s"' in both and 'rec "rot-ca-from-11-$t-$s"' in both,
+          "ca.sh: rot_ca_both_from_11 does not run the partner's phases 11-13 in the background beside our admission and phases 11-13, recording both after the wait")
+
+
 def driver_pull_meets_staged_copy_checks():
     """goatbuilder's phase 10 stages peerings.yml in the driver's checkout, uncommitted, for
     review. core_declare then commits the reviewed copy to the trunk and pulls it on the driver:
@@ -3011,6 +3031,7 @@ role_core_commits_ca_root_checks()
 rotation_ca_checks()
 rotation_ca_leg_follows_the_phase_5_stop_checks()
 driver_pull_meets_staged_copy_checks()
+ca_gap_both_sides_move_together_checks()
 probe_leaves_from_agreed_issuer_checks()
 rotation_cores_admitted_before_flows_checks()
 readmit_core_may_be_unchanged_checks()
