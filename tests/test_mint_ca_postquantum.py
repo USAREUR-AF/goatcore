@@ -17,6 +17,11 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 ENROLL = ROOT / "ops/enrollment"
+GO_ENV = {}
+if shutil.which("go"):
+    _vals = subprocess.run(["go", "env", "GOPATH", "GOMODCACHE", "GOCACHE"], capture_output=True, text=True,
+                           check=True).stdout.splitlines()
+    GO_ENV = dict(zip(("GOPATH", "GOMODCACHE", "GOCACHE"), _vals))
 
 
 @unittest.skipUnless(shutil.which("go") and shutil.which("yq"), "needs go and yq")
@@ -54,7 +59,9 @@ class MintCAWithEitherKey(unittest.TestCase):
             f"out_dir: {t}/leaves\n"
             "leaves:\n  - name: router\n    cn: goat-zenoh-router\n    eku: serverAuth,clientAuth\n"
             "    sans: [goat-zenoh-router, 127.0.0.1]\n")
-        env = dict(os.environ, HOME=str(t), PATH=self.bins.name + os.pathsep + os.environ["PATH"])
+        # HOME is the scratch dir (the age identity's ~ lives there); Go keeps the
+        # checkout's module and build caches, which a fresh HOME would empty.
+        env = dict(os.environ, HOME=str(t), PATH=self.bins.name + os.pathsep + os.environ["PATH"], **GO_ENV)
         return subprocess.run([str(ROOT / "ops/scripts/mint-site-certs.sh"), "zagros", "--manifest", str(manifest),
                                "--only", "router", "--mint-ca-if-missing"],
                               capture_output=True, text=True, env=env, timeout=600), identity
