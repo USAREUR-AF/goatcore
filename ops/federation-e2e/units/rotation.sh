@@ -117,7 +117,7 @@ ROT_KEYS="${FE2E_ROT_KEYS:-leaves carrier transport signing ca ca-gap}"
 eval "$(declare -f drive | sed '1s/^drive /drive_x /; s/\(goatbuilder -C \/opt\/goat --yes federate .*--to "\$to"\)$/\1 $DRIVE_EXTRA/')"
 export -f drive_x
 # Phase 10 of the leaves leg runs lib/engine.sh's review_and_admit in rec's child shell.
-export -f review_and_admit admit_by_role core_declare rec
+export -f review_and_admit admit_by_role core_declare role_peerings_declared rec
 export ACL_ASSEMBLE REC
 # drive's environment for `goatbuilder federate rotate <partner> <key>` (ROT_KEY): the rotation
 # re-runs phases (8 for the leaves, 3 after a carrier or transport key), which read the same
