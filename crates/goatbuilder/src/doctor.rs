@@ -327,6 +327,7 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
         // for the names some component needs and no others (a run keeps the
         // probe's answer in its record).
         let mut wanted = Vec::new();
+        let table = crate::pins::load_table(&crate::pins::Paths::new(repo).table()).ok();
         for env in cfg
             .environments
             .iter()
@@ -336,6 +337,10 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
             for (name, comp) in &cfg.components {
                 if let Some(var) = declared_off(repo, &env.groups, comp.ledger.as_deref().unwrap_or(name)) {
                     checks.push(declared_off_row(&env.name, &env.groups, name, &var));
+                    continue;
+                }
+                if let Some(goatnets) = declared_absent(repo, table.as_ref(), &env.groups, comp.ledger.as_deref().unwrap_or(name)) {
+                    checks.push(declared_absent_row(&env.name, name, &goatnets));
                     continue;
                 }
                 if let Some(needed) = component_secrets(repo, env, name, comp) {
@@ -600,19 +605,47 @@ fn component_secrets(repo: &Path, env: &config::Environment, name: &str, comp: &
 /// on (unset or true), or the component has no such flag or is not in the
 /// catalog. Found by service name or ledger.
 fn declared_off(repo: &Path, groups: &[String], component: &str) -> Option<String> {
-    let text = std::fs::read_to_string(repo.join("ops/goatbuilder/endstate/catalog.yaml")).ok()?;
-    let doc: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
-    let var = doc.get("services")?.as_mapping()?.iter().find_map(|(name, svc)| {
-        (name.as_str() == Some(component) || svc.get("ledger").and_then(|l| l.as_str()) == Some(component))
-            .then(|| svc.get("present")?.get("var")?.as_str().map(String::from))
-            .flatten()
-    })?;
+    let var = catalog_present(repo, component, "var")?;
     let off = |g: &String| {
         group_scalars(repo, std::slice::from_ref(g))
             .get(&var)
             .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "false" | "no" | "off"))
     };
     (!groups.is_empty() && groups.iter().all(off)).then_some(var)
+}
+
+/// One key of a service's `present:` in the endstate catalog
+/// (ops/goatbuilder/endstate/catalog.yaml), found by service name or ledger.
+fn catalog_present(repo: &Path, component: &str, key: &str) -> Option<String> {
+    let text = std::fs::read_to_string(repo.join("ops/goatbuilder/endstate/catalog.yaml")).ok()?;
+    let doc: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
+    doc.get("services")?.as_mapping()?.iter().find_map(|(name, svc)| {
+        (name.as_str() == Some(component) || svc.get("ledger").and_then(|l| l.as_str()) == Some(component))
+            .then(|| svc.get("present")?.get(key)?.as_str().map(String::from))
+            .flatten()
+    })
+}
+
+/// The goatnet(s) whose pin table leaves `component` off every one of the
+/// groups: the catalog's `present: {pin: ...}` names its row in
+/// ops/pins/fleet-pins.yaml, and that row is `absent: true` (or an opt-in not
+/// taken) for each group's goatnet. None when any group runs it, or the
+/// component has no pin row in the catalog.
+fn declared_absent(repo: &Path, table: Option<&crate::pins::Table>, groups: &[String], component: &str) -> Option<String> {
+    let (table, pin) = (table?, catalog_present(repo, component, "pin")?);
+    let mut goatnets = Vec::new();
+    for g in groups {
+        let gn = crate::pins::declared_absent(table, &pin, g)?;
+        if !goatnets.contains(&gn) {
+            goatnets.push(gn);
+        }
+    }
+    (!goatnets.is_empty()).then(|| goatnets.join(", "))
+}
+
+/// The skipped secrets row of a component the pin table declares absent.
+fn declared_absent_row(env: &str, name: &str, goatnets: &str) -> Check {
+    ok(&format!("secrets:{env}:{name}"), format!("{DECLARED_SKIP}{name} is absent for {goatnets} in ops/pins/fleet-pins.yaml, so {name} deploys nothing and needs none of its secrets"))
 }
 
 /// The skipped secrets row of a component the environment turns off.
@@ -630,16 +663,38 @@ fn secrets_row(repo: &Path, env: &config::Environment, name: &str, needed: &std:
     // named once, and the count is a count of variables.
     let all = distinct(needed.values().map(|s| s.as_str()).collect());
     let missing = distinct(needed.values().filter(|e| !satisfied(have, e)).map(|e| e.as_str()).collect());
+    // A value the standup itself makes cannot be on this machine before that
+    // phase has run, so its absence is named with the phase, not refused.
+    let (later, missing): (Vec<&str>, Vec<&str>) = missing.into_iter().partition(|e| made_by_standup(e).is_some());
+    let later_text = later
+        .iter()
+        .map(|e| {
+            let (phase, what) = made_by_standup(e).unwrap_or_default();
+            format!("{e} is made by phase {phase} of the standup ({what}), so it is not on this machine before then and this row checks it after")
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
     let check_name = format!("secrets:{}:{name}", env.name);
-    if missing.is_empty() {
+    if missing.is_empty() && later.is_empty() {
         ok(&check_name, format!("{} variable(s) on this machine under the secrets posture: {}", all.len(), all.join(", ")))
+    } else if missing.is_empty() {
+        ok(&check_name, format!("{DECLARED_SKIP}{later_text}"))
     } else {
+        let also = if later.is_empty() { String::new() } else { format!(". Not yet: {later_text}") };
         refused(
             &check_name,
-            format!("{} of {} not on this machine: {}", missing.len(), all.len(), missing.join(", ")),
+            format!("{} of {} not on this machine: {}{also}", missing.len(), all.len(), missing.join(", ")),
             &crate::secrets::hint(repo, &missing.iter().map(|s| s.to_string()).collect::<Vec<_>>()),
         )
     }
+}
+
+/// The standup phase that makes a secret variable, and what it is: the site's
+/// NetBird API token (`<SITE>_NB_API_TOKEN`) is created at phase 11, the first
+/// login (`goatbuilder standup`'s phase 11 says how). None for every variable
+/// a person or `goatbuilder secrets init` supplies before the standup.
+pub fn made_by_standup(var: &str) -> Option<(u8, &'static str)> {
+    var.ends_with("_NB_API_TOKEN").then_some((11, "the NetBird API token, created at the first login"))
 }
 
 /// The variable names this machine's local secret files declare. Only the name
@@ -916,8 +971,28 @@ fn scalar_text(v: &serde_yaml::Value) -> Option<String> {
 
 /// A variable's scalar value (group first, then the roles'), or None when unknown or templated.
 fn var_value(var: &str, vars: &BTreeMap<String, String>, rvals: &BTreeMap<String, String>) -> Option<String> {
+    var_value_at(var, vars, rvals, 0)
+}
+
+/// A variable's scalar value, following an alias of one other variable
+/// (`"{{ other }}"` or `"{{ other | default(x) }}"`, the shape the portal's
+/// replay switch takes from audit-subscriber's) a few hops; the default when
+/// the other is not declared. None when unknown or otherwise templated.
+fn var_value_at(var: &str, vars: &BTreeMap<String, String>, rvals: &BTreeMap<String, String>, depth: u8) -> Option<String> {
+    static ALIAS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let unquote = |s: &str| s.trim().trim_matches(|c| c == '\'' || c == '"').to_string();
     let v = vars.get(var).or_else(|| rvals.get(var))?;
-    (!v.contains('{')).then(|| v.trim().trim_matches(|c| c == '\'' || c == '"').to_string())
+    let alias = ALIAS.get_or_init(|| regex::Regex::new(r"^\{\{\s*([a-z_][a-z0-9_]*)\s*(?:\|\s*default\(\s*([^(){}]*?)\s*\)\s*)?\}\}$").unwrap());
+    if let Some(m) = alias.captures(unquote(v).as_str()) {
+        if depth >= 4 {
+            return None;
+        }
+        if vars.contains_key(&m[1]) || rvals.contains_key(&m[1]) {
+            return var_value_at(&m[1], vars, rvals, depth + 1);
+        }
+        return m.get(2).map(|d| unquote(d.as_str()));
+    }
+    (!v.contains('{')).then(|| unquote(v))
 }
 
 /// True / false for the condition shapes the roles use on a variable; None when it
@@ -2857,6 +2932,75 @@ mod tests {
         assert_eq!(declared_off(r, &groups, "goat-get"), None, "a later explicit true is kept");
         both("goat_get_enabled: false\n", "goat_get_enabled: no\n");
         assert_eq!(declared_off(r, &groups, "goat-get").as_deref(), Some("goat_get_enabled"), "off in every group");
+    }
+
+    /// A component the pin table declares absent for the site's goatnet (the
+    /// block a one-core-host site copies from the example's absent list)
+    /// deploys nothing, so the doctor before a first standup does not ask for
+    /// its secrets; one the goatnet runs, or one absent for another member
+    /// only, still needs them.
+    #[test]
+    fn a_component_declared_absent_in_the_pins_needs_none_of_its_secrets() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        write(r, "ops/goatbuilder/endstate/catalog.yaml", "services:\n  audit-subscriber:\n    present: {pin: audit-subscriber}\n    ledger: audit-subscriber\n  mesh-health:\n    present: {pin: mesh-health}\n    ledger: mesh-health\n  onboard-runner:\n    present: {every_site: true, pin: onboard-runner, var: onboard_runner_enabled}\n  minio:\n    present: {var: minio_enabled}\n");
+        write(
+            r,
+            "ops/pins/fleet-pins.yaml",
+            "goatnets:\n  meadow:\n    members: [meadow_hosts, meadow_b_hosts]\ncomponents:\n  audit-subscriber:\n    var: audit_subscriber_image\n    fleet: \"a@sha256:1\"\n    deviations:\n      meadow:\n        absent: true\n        reason: one core host\n  mesh-health:\n    var: mesh_health_image\n    fleet: \"m@sha256:1\"\n    deviations:\n      meadow_b_hosts:\n        absent: true\n        reason: one host\n  onboard-runner:\n    var: onboard_runner_image\n    fleet: \"o@sha256:1\"\n",
+        );
+        let table = crate::pins::load_table(&r.join("ops/pins/fleet-pins.yaml")).unwrap();
+        let one = ["meadow_hosts".to_string()];
+        let both = ["meadow_hosts".to_string(), "meadow_b_hosts".to_string()];
+        assert_eq!(declared_absent(r, Some(&table), &one, "audit-subscriber").as_deref(), Some("meadow"));
+        assert_eq!(declared_absent(r, Some(&table), &one, "mesh-health"), None, "absent for the other member only");
+        assert_eq!(declared_absent(r, Some(&table), &["meadow_b_hosts".to_string()], "mesh-health").as_deref(), Some("meadow"));
+        assert_eq!(declared_absent(r, Some(&table), &both, "mesh-health"), None, "one group of the environment runs it");
+        assert_eq!(declared_absent(r, Some(&table), &one, "onboard-runner"), None, "the goatnet runs it");
+        assert_eq!(declared_absent(r, Some(&table), &one, "minio"), None, "no pin row: its flag decides");
+        assert_eq!(declared_absent(r, None, &one, "audit-subscriber"), None, "no table read");
+        let row = declared_absent_row("meadow", "audit-subscriber", "meadow");
+        assert!(row.ok && row.skipped(), "a declared skip did not run: {row:?}");
+        assert_eq!(row.name, "secrets:meadow:audit-subscriber");
+        assert!(row.detail.starts_with("not checked: declared: audit-subscriber is absent for meadow in ops/pins/fleet-pins.yaml"), "{row:?}");
+    }
+
+    /// The site's NetBird API token is made at phase 11, the first login, so a
+    /// doctor before the first standup names that phase instead of failing the
+    /// row; a variable someone must supply before the standup still fails it.
+    #[test]
+    fn a_secret_the_standup_makes_later_is_named_with_its_phase_not_refused() {
+        let e = env("meadow");
+        let have: std::collections::HashSet<String> = ["MEADOW_PORTAL_DB".to_string()].into_iter().collect();
+        let needed = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<String, String>>();
+        let row = secrets_row(Path::new("/no/such/repo"), &e, "onboard-runner", &needed(&[("netbird_api_token", "MEADOW_NB_API_TOKEN")]), &have);
+        assert!(row.ok && row.skipped(), "{row:?}");
+        assert!(row.detail.contains("MEADOW_NB_API_TOKEN is made by phase 11 of the standup"), "{row:?}");
+        let row = secrets_row(Path::new("/no/such/repo"), &e, "portal", &needed(&[("a", "MEADOW_PORTAL_DB"), ("b", "MEADOW_NB_API_TOKEN"), ("c", "MEADOW_OTHER")]), &have);
+        assert!(!row.ok, "{row:?}");
+        assert!(row.detail.starts_with("1 of 3 not on this machine: MEADOW_OTHER. Not yet: MEADOW_NB_API_TOKEN is made by phase 11"), "{row:?}");
+        let have: std::collections::HashSet<String> = ["MEADOW_NB_API_TOKEN".to_string()].into_iter().collect();
+        let row = secrets_row(Path::new("/no/such/repo"), &e, "onboard-runner", &needed(&[("netbird_api_token", "MEADOW_NB_API_TOKEN")]), &have);
+        assert!(row.ok && !row.skipped(), "after phase 11 the row checks it: {row:?}");
+        assert_eq!(made_by_standup("MEADOW_KRATOS_COOKIE"), None);
+    }
+
+    /// The portal's replay switch is an alias of audit-subscriber's
+    /// (`"{{ audit_subscriber_replay_enabled | default(false) }}"`). The walk
+    /// follows it, so a site that leaves replay off is not asked for the
+    /// replay read secret; set on, or declared elsewhere, it is.
+    #[test]
+    fn a_switch_that_aliases_another_variable_is_decided_through_it() {
+        let m = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<String, String>>();
+        let rvals = m(&[("portal_replay_enabled", "{{ audit_subscriber_replay_enabled | default(false) }}")]);
+        assert_eq!(eval_when("portal_replay_enabled | bool", &m(&[]), &rvals), Some(false), "undeclared: its default");
+        assert_eq!(eval_when("portal_replay_enabled | bool", &m(&[("audit_subscriber_replay_enabled", "true")]), &rvals), Some(true));
+        assert_eq!(eval_when("portal_replay_enabled | bool", &m(&[("audit_subscriber_replay_enabled", "false")]), &rvals), Some(false));
+        assert_eq!(eval_when("portal_replay_enabled | bool", &m(&[("audit_subscriber_replay_enabled", "{{ x }}y")]), &rvals), None, "templated: undecided");
+        let bare = m(&[("portal_replay_enabled", "{{ other }}")]);
+        assert_eq!(eval_when("portal_replay_enabled | bool", &m(&[]), &bare), None, "no default and not declared: undecided");
+        let cycle = m(&[("a", "{{ b }}"), ("b", "{{ a }}")]);
+        assert_eq!(eval_when("a | bool", &m(&[]), &cycle), None, "a cycle ends");
     }
 
     /// A row skipped as declared did not run: the summary counts it apart from
