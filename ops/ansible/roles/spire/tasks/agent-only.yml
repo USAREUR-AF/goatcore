@@ -69,7 +69,6 @@
   ansible.builtin.command:
     cmd: >-
       docker exec spire-server {{ spire_bin_dir }}/spire-server bundle show
-      -socketPath /run/spire/sockets/server.sock
   register: spire_bundle_export
   changed_when: false
   delegate_to: "{{ spire_ca_holder }}"
@@ -102,7 +101,6 @@
   ansible.builtin.command:
     cmd: >-
       docker exec spire-server {{ spire_bin_dir }}/spire-server token generate
-      -socketPath /run/spire/sockets/server.sock
       -spiffeID spiffe://{{ spire_trust_domain }}/{{ spire_agent_node_path }}
   register: spire_token_gen_remote
   changed_when: true
