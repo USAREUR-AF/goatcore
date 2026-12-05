@@ -18,6 +18,8 @@ schema: goatbuilder-target/v1
 type: goatrope
 families: [small-computer, host-class]
 encryption: root
+# PROBE ONLY, never queued: the TAP group the ADR amending ADR 1275 2b gives goatrope.
+mesh_groups: [TAP]
 declares: [tap, decode-and-send]
 # decode-and-send: goatrope_extra_toml, the rest of goatrope's declaration as
 # TOML, holds one or more [[send]] or [[decode]] tables and no [relay]: relay is
