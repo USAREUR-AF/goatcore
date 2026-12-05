@@ -102,11 +102,12 @@ for cn in test-postgres-a test-postgres-b; do
 done
 
 echo "[run-test] phase 3 — export cluster-shared replicator password env"
-# All sites share the same replicator pass. The role looks up
-# <SITE_UPPER>_REPLICATOR_PASS per site; export the same value under both
-# names so either site's lookup succeeds.
+# All sites share the same replicator pass. test-b joined test-a
+# (join_founder_site: test-a in group_vars), and the role reads the value
+# under the founder's name first, so only the founder's name is exported:
+# the shape of a machine that never ran test-b's join.
+unset TEST_B_REPLICATOR_PASS
 export TEST_A_REPLICATOR_PASS="$TEST_PASSWORD"
-export TEST_B_REPLICATOR_PASS="$TEST_PASSWORD"
 
 echo "[run-test] phase 4 — run the role via test playbook (initial mesh wiring)"
 ansible-playbook \
