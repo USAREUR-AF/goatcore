@@ -3786,6 +3786,34 @@ mod tests {
         assert!(!fl.iter().any(|l| l.2.contains("require-secret.sh")));
     }
 
+    /// Class 5 (GB-560): on a goatnet that names a hub, a joining internet
+    /// site's run deploys its replica and writes no NetBird object; the site's
+    /// nameserver group is written by goat-coredns.yml's NetBird part on the
+    /// hub's group, through the hub's management, the site's first host's
+    /// replica first and the founder's second, as join-node writes it.
+    #[test]
+    fn a_joining_internet_sites_mesh_dns_group_is_written_at_the_hub() {
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        let mut s = test_site(true);
+        s.profile = "internet".into();
+        s.mesh_dns = Some(test_mesh_dns());
+        s.mesh_dns_hub = Some(("alpha".into(), crate::joinnode::MeshDnsHub { group: "alpha_hosts".into(), api: "https://zagros.example.org/api".into(), token: "ALPHA_NB_API_TOKEN".into(), handset: "-e handset_dns_enabled=false".into() }));
+        let lines = phase_lines(&s, &o);
+        let dns: Vec<&(u32, String, String)> = lines.iter().filter(|l| l.2.contains("goat-coredns.yml")).collect();
+        assert_eq!(dns.len(), 2, "{dns:#?}");
+        assert!(dns.iter().all(|l| l.0 == 12));
+        // No step runs the play on the site's own group with the group write on.
+        assert!(dns[0].2.ends_with("goat-coredns.yml --limit zagros_hosts -e mesh_dns_zone_dir_name=alpha -e mesh_coredns_smoke_test_name=isitup.alpha.zagros.example.org -e mesh_dns_register_group=false"), "{}", dns[0].2);
+        let gate = lines.iter().position(|l| l.2.contains("require-secret.sh' GB-281 ALPHA_NB_API_TOKEN")).expect("the token gate");
+        assert!(lines[gate + 1].2 == dns[1].2, "the gate comes just before the hub's run");
+        for want in [" goat-coredns.yml -l alpha_hosts --tags netbird-nameserver ", "-e netbird_nameserver_group_name=zagros-mesh-dns ", "-e netbird_nameserver_domain=zagros.example.org ",
+                     "-e netbird_api=https://zagros.example.org/api ", "-e netbird_api_token_envvar=ALPHA_NB_API_TOKEN ", "-e handset_dns_enabled=false ",
+                     r#"'{"mesh_dns_servers": [{"host": "{{ groups[\"zagros_hosts\"][0] }}", "mesh_ip": "{{ hostvars[groups[\"zagros_hosts\"][0]].mesh_ip_a }}"}, {"host": "{{ groups[\"alpha_hosts\"][0] }}", "mesh_ip": "{{ hostvars[groups[\"alpha_hosts\"][0]].mesh_ip_a }}"}]}'"#] {
+            assert!(dns[1].2.contains(want), "{want:?} in {}", dns[1].2);
+        }
+        assert!(dns[1].1.contains("hub (alpha, alpha_hosts"), "{}", dns[1].1);
+    }
+
     /// Six plays reach the founder alone through `-l 'mgmt-<site>-01*'`, the
     /// declared naming rule (SPIRE, the LAN service surface, the LAN TLS
     /// routes, the dashboard, the portal, grant-keyd). An inventory whose

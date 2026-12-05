@@ -5698,6 +5698,54 @@ mod tests {
         assert!(e.to_string().contains("zagros.example.org"), "{e}");
     }
 
+    /// Class 5 (GB-560): NetBird assigns a nameserver group's id, so only the
+    /// goatnet's hub creates one. With a hub named, the joiner's node gets the
+    /// zone's replica and writes no NetBird object (mesh_dns_register_group
+    /// false); the site's group is then written by goat-coredns.yml's NetBird
+    /// part run on the hub's group, through the hub's management, listing the
+    /// joiner's replica first and the founder's second, so the play's class-5
+    /// check judges the hub. The hub's own handset group is never touched.
+    #[test]
+    fn a_joiners_mesh_dns_group_is_written_at_the_hub() {
+        let t = joiner_checkout();
+        let gvd = t.path().join("ops/ansible/group_vars");
+        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\n").unwrap();
+        std::fs::write(gvd.join("all.yml"), "goatnet_hub_site: zagros\n").unwrap();
+        // Phase 13's goat-coredns.yml steps, as (label, command).
+        let steps = || -> Vec<(String, String)> {
+            plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().into_iter().filter(|p| p.cmd.contains("goat-coredns.yml")).map(|p| (p.label, p.cmd)).collect()
+        };
+        let dns = steps();
+        assert_eq!(dns.len(), 2, "{dns:#?}");
+        let (node, hub) = (&dns[0].1, &dns[1].1);
+        // No step runs the play at the joiner with the group write on.
+        for (_, c) in dns.iter().filter(|(_, c)| c.contains(" -l node-x ")) {
+            assert!(c.contains("-e mesh_dns_register_group=false"), "{c}");
+        }
+        assert!(node.contains(" goat-coredns.yml -l node-x ") && node.contains("-e mesh_dns_register_group=false"), "{node}");
+        assert!(!node.contains("netbird-nameserver"), "{node}");
+        for want in [" goat-coredns.yml -l zagros_hosts --tags netbird-nameserver ", "-e netbird_nameserver_group_name=zagros-b-mesh-dns ", "-e netbird_nameserver_domain=zagros.example.org ",
+                     "-e netbird_api=https://netbird.zagros.example.org/api ", "-e netbird_api_token_envvar=ZAGROS_NB_API_TOKEN ", "-e handset_dns_enabled=false",
+                     r#"'{"mesh_dns_servers": [{"host": "node-x", "mesh_ip": "{{ hostvars[\"node-x\"].mesh_ip_a }}"}, {"host": "{{ groups[\"zagros_hosts\"][0] }}", "mesh_ip": "{{ hostvars[groups[\"zagros_hosts\"][0]].mesh_ip_a }}"}]}'"#] {
+            assert!(hub.contains(want), "{want:?} in {hub}");
+        }
+        assert!(!hub.contains("mesh_dns_register_group=false"), "{hub}");
+        assert!(dns[1].0.contains("hub (zagros"), "{}", dns[1].0);
+        // The joiner's own handset group, when it turns handset DNS on, is
+        // written at the hub under the joiner's names.
+        std::fs::write(gvd.join("zagros_b_hosts/handset.yml"), "handset_dns_enabled: true\n").unwrap();
+        let hub = steps()[1].1.clone();
+        for want in ["-e handset_dns_enabled=true ", "-e handset_dns_group_name=zagros-b-handset-dns ", "-e handset_dns_group_member=ZAGROS-B-HANDSET"] {
+            assert!(hub.contains(want), "{want:?} in {hub}");
+        }
+        // No hub named: one step at the node, as before (one site: class 5
+        // has nothing to decide).
+        std::fs::remove_file(gvd.join("all.yml")).unwrap();
+        let dns = steps();
+        assert_eq!(dns.len(), 1);
+        assert!(dns[0].1.contains(" -l node-x ") && !dns[0].1.contains("mesh_dns_register_group"), "{}", dns[0].1);
+    }
+
     /// Gate row I3, ADR 1164: a joining site's core node runs the site's own
     /// SPIRE server and agent (spire-deploy.yml, limited to the node, with
     /// the site's own datastore password), after its service leaves and
