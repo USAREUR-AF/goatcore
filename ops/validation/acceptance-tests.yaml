@@ -1185,14 +1185,16 @@ tests:
       should speak to first hears nothing and sends nothing.
   # Every enabled session's link is established: the sensor answered the
   # keepalives. "no enabled session" fails too: a scapegoat that speaks to no
-  # sensor is the default file left in place.
+  # sensor is the default file left in place. The command exits 1 unless every
+  # enabled session's state is exactly "established", so a session's id or
+  # state that holds the word never reads as a pass.
   - id: scapegoat-sensor-links-established
     aspect: edge/scapegoat
     probe: cmd-assert
     applies_when: has_scapegoat
     params:
       host: "{{ scapegoat_host }}"
-      cmd: "scapegoat status --json | python3 -c 'import json,sys; s=[x for x in json.load(sys.stdin)[\"sessions\"] if x.get(\"enabled\")]; d=[x[\"id\"] + \" \" + str(x.get(\"state\")) for x in s if x.get(\"state\") != \"established\"]; print(\"no enabled session\" if not s else \", \".join(d) or \"established\")'"
+      cmd: "scapegoat status --json | python3 -c 'import json,sys; s=[x for x in json.load(sys.stdin)[\"sessions\"] if x.get(\"enabled\")]; d=[x[\"id\"] + \" \" + str(x.get(\"state\")) for x in s if x.get(\"state\") != \"established\"]; print(\"no enabled session\" if not s else \", \".join(d) or \"established\"); sys.exit(0 if s and not d else 1)'"
       expect: "established"
       timeout: 30
     requires: [scapegoat]
