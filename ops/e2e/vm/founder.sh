@@ -187,8 +187,8 @@
 # ends differ. Unset, the box has its LAN alone.
 #
 # --write-classes N[,N...] (with --joiner-site) opens those write classes on the
-# goatnet: island_write_classes, the same list in both sites' group_vars, as
-# goatnet_hub_site is, so join-node builds the joining site's admin surfaces
+# goatnet: island_write_classes, once in group_vars/all, which every host of the
+# goatnet reads, so join-node builds the joining site's admin surfaces
 # (gate rows I3 and I4). Whether a class may be opened is the gate G3 record's
 # (ops/ansible/files/island-write-class-g3.json): join-node refuses one it has not
 # passed (GB-475), and the harness leaves that record as it is.
@@ -1086,11 +1086,13 @@ PY
     HUBN="$(printf '%s' "$NET" | tr '-' '_')"; JN="$(printf '%s' "$JSITE" | tr '-' '_')"
     on_laptop "cd ~/goatcore/ops/ansible/group_vars && pool=\$(sed -n 's/^portal_slot_pool_size: *//p' ${NET}_hosts/vars.yml | tail -1) && [ -n \"\$pool\" ] && half=\$((pool / 2)) && ranges=\"$HUBN:0-\$((half - 1)),$JN:\$half-\$((pool - 1))\" && for p in ${NET}_hosts:$HUBN $JG:$JN; do g=\${p%%:*}; f=\$g/zz-vm-hub.yml; grep -qs '^goatnet_hub_site:' \$f || printf 'goatnet_hub_site: $HUBN\n' >> \$f; grep -qs '^goatnet_site:' \$f || printf 'goatnet_site: %s\n' \${p#*:} >> \$f; grep -qs '^goatnet_slot_ranges:' \$f || printf 'goatnet_slot_ranges: \"%s\"\n' \$ranges >> \$f; done"
     DECLS+=("the goatnet's hub, the founder site $HUBN, and each site's own name: goatnet_hub_site, goatnet_site and the goatnet's slot ranges (goatnet_slot_ranges, the founder's portal pool split in half) in group_vars/${NET}_hosts and group_vars/$JG (zz-vm-hub.yml), which ory-narrow-repset writes into goat_hub_site at each site (ADR 1205 D8, D10)")
-    # --write-classes: the same island_write_classes at both sites; the admin-write
-    # guard refuses a play whose hosts carry different lists.
+    # --write-classes: one island_write_classes for every host of the goatnet. The
+    # admin-write guard reads the list from every host of the inventory, the obs
+    # and network-jump hosts too, and refuses a play whose hosts carry different
+    # lists, so it goes in group_vars/all, which every one of them reads.
     if [ -n "$WRITE_CLASSES" ]; then
-      on_laptop "cd ~/goatcore/ops/ansible/group_vars && for g in ${NET}_hosts $JG; do printf 'island_write_classes: [%s]\n' \"$WRITE_CLASSES\" > \$g/zz-vm-write-classes.yml; done"
-      DECLS+=("island_write_classes: [$WRITE_CLASSES] in group_vars/${NET}_hosts and group_vars/$JG (zz-vm-write-classes.yml): the goatnet opens those write classes, so join-node builds the joining site's admin surfaces; the gate G3 record decides whether each may open (GB-475)")
+      on_laptop "cd ~/goatcore/ops/ansible/group_vars && mkdir -p all && printf 'island_write_classes: [%s]\n' \"$WRITE_CLASSES\" > all/zz-vm-write-classes.yml"
+      DECLS+=("island_write_classes: [$WRITE_CLASSES] in group_vars/all (zz-vm-write-classes.yml), read by every host of the goatnet: the goatnet opens those write classes, so join-node builds the joining site's admin surfaces; the gate G3 record decides whether each may open (GB-475)")
     fi
     # The joining site and the founder recognise each other's SPIRE trust domains by
     # federation (ADR 1164 D2; join-node refuses without it, GB-467): each publishes
