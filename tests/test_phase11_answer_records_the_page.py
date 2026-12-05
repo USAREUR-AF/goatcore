@@ -37,5 +37,25 @@ class RecordsThePage(unittest.TestCase):
             self.assertIn("blank(", line)
 
 
+class ConsoleTextLosesQueries(unittest.TestCase):
+    """A console error can quote the sign-in callback URL, whose query holds the
+    authorization code and state: the record keeps each URL's path only."""
+
+    def test_the_console_listener_strips_query_and_fragment(self):
+        line = next(l for l in SRC.splitlines() if "page.on('console'" in l)
+        self.assertIn("noQuery(m.text())", line)
+
+    def test_no_query_drops_what_follows_the_path(self):
+        import shutil, subprocess
+        if not shutil.which("node"):
+            self.skipTest("node runs the function")
+        fn = next(l for l in SRC.splitlines() if l.startswith("const noQuery = "))
+        js = fn + "\nconsole.log(noQuery(process.argv[1]));"
+        msg = "Failed to load https://dashboard.zagros.zagros.lan/auth?code=abc123&state=xyz#frag and 'https://oauth2.zagros.zagros.lan/oauth2/auth?client_id=d&state=s' done"
+        out = subprocess.run(["node", "-e", js, msg], capture_output=True, text=True, timeout=30).stdout.strip()
+        self.assertEqual(out, "Failed to load https://dashboard.zagros.zagros.lan/auth and 'https://oauth2.zagros.zagros.lan/oauth2/auth' done")
+        self.assertNotIn("abc123", out)
+
+
 if __name__ == "__main__":
     unittest.main()

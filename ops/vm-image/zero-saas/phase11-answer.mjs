@@ -45,7 +45,9 @@ let token = '';
 // failed or were refused (method, status, path; never a query string or a header).
 const seen = [];
 const path = (u) => { try { const x = new URL(u); return `${x.host}${x.pathname}`; } catch { return '?'; } };
-page.on('console', (m) => { if (m.type() === 'error') seen.push(`console: ${m.text().slice(0, 200)}`); });
+// A console line can quote a URL whose query holds the sign-in's code and state: its path only.
+const noQuery = (t) => t.replace(/(\bhttps?:\/\/[^\s?#'"]*)[?#][^\s'"]*/g, '$1');
+page.on('console', (m) => { if (m.type() === 'error') seen.push(`console: ${noQuery(m.text()).slice(0, 200)}`); });
 page.on('requestfailed', (r) => seen.push(`${r.method()} ${path(r.url())} failed: ${r.failure()?.errorText}`));
 page.on('response', (r) => { if (r.status() >= 400) seen.push(`${r.request().method()} ${path(r.url())} ${r.status()}`); });
 try {
