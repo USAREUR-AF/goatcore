@@ -435,6 +435,15 @@ fn preflight_ca(repo: &Path, gv: &Path, ca_site: &str) -> String {
     format!("printf 'export NETBIRD_MANAGEMENT_CA_PEM=%q\\n' \"$(cat '{}/{root}')\"; ", repo.display())
 }
 
+/// A joining site's secrets step, the same in join-node and in standup: the
+/// values every site shares are taken from the founder's and compared with
+/// them by digest, the site's own are minted, and nothing is overwritten
+/// (docs/design/join-node-site-secrets.md). Returns the step's label and command.
+pub(crate) fn joiner_site_secrets_step(r: &str, site: &str, founder_site: &str) -> (String, String) {
+    (format!("the site's secrets: the values every site shares (newsite-secrets.sh --cluster-json: NetBird's datastore key, the replicator, the relay secret, the relays' metrics bearer, Ory's network id, the Kratos cipher, the Hydra system secret) are taken from {founder_site}'s, as references or under a value store; newsite-secrets.sh mints the site's own; each shared value is compared with the founder's, by digest. Nothing is overwritten: a joiner value that differs is refused (GB-353)"),
+     format!("python3 '{r}/ops/scripts/join-site-secrets.py' {} --founder {}", sh_word(site), sh_word(founder_site)))
+}
+
 /// Whether `site` declares itself a joining site (`goatnet_founder: false` in its
 /// core group's vars), as join-node reads it to pick a type's steps.
 pub(crate) fn site_is_joiner(repo: &Path, site: &str) -> bool {
@@ -2623,7 +2632,8 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // value is compared with the founder's; nothing is overwritten
     // (docs/design/join-node-site-secrets.md).
     if converge == "core" && joiner && !founder_site.is_empty() {
-        ev.push(p(3, "T", &format!("the site's secrets: the values every site shares (newsite-secrets.sh --cluster-json: NetBird's datastore key, the replicator, the relay secret, the relays' metrics bearer, Ory's network id, the Kratos cipher, the Hydra system secret) are taken from {founder_site}'s, as references or under a value store; newsite-secrets.sh mints the site's own; each shared value is compared with the founder's, by digest. Nothing is overwritten: a joiner value that differs is refused (GB-353)"), format!("python3 '{r}/ops/scripts/join-site-secrets.py' {} --founder {}", sh_word(site), sh_word(&founder_site))));
+        let (label, cmd) = joiner_site_secrets_step(&r, site, &founder_site);
+        ev.push(p(3, "T", &label, cmd));
     }
     // The node's key carries the groups the founder's own peer holds: the
     // site's INFRA group, the management hosts' tier. A core node takes them,
@@ -3218,8 +3228,10 @@ const SITE_STORAGE: [(&str, &str); 2] = [("minio", "minio-bootstrap.yml"), ("aud
 /// reads it: `ops/dns/<site_id>/<lan_dns_zone, else <site_id>.lan>.hosts`,
 /// carrying the name its smoke test asks, `mgmt-<site_id>-01.<zone>`. Absent,
 /// or without that name, the play stops partway through phase 13, so the run
-/// is refused before any phase (GB-520). A site_id or zone given as a template
-/// is not resolved here; the play stays the judge of those.
+/// is refused before any phase (GB-520). The file must also resolve the site's
+/// own sign-in name, `oauth2.<site_id>.<zone>`, to the node's address there
+/// (GB-584). A site_id or zone given as a template is not resolved here; the
+/// play stays the judge of those.
 fn lan_zone_file(repo: &Path, site: &str, site_group: &str, says: &dyn Fn(&str) -> Option<String>) -> Result<()> {
     let id = match says("site_id") {
         Some(id) => id,
@@ -3237,9 +3249,17 @@ fn lan_zone_file(repo: &Path, site: &str, site_group: &str, says: &dyn Fn(&str) 
     let Ok(text) = std::fs::read_to_string(repo.join(&rel)) else {
         return Err(goat_errors::coded("GB-520", format!("{site} declares its LAN DNS (lan-coredns), and {rel}, the zone lan-coredns-deploy.yml serves, is not in this checkout. {fix}")).into());
     };
-    let carries = text.lines().map(|l| l.split('#').next().unwrap_or("")).any(|l| l.split_whitespace().skip(1).any(|n| n == name));
-    if !carries {
+    let lines: Vec<Vec<&str>> = text.lines().map(|l| l.split('#').next().unwrap_or("").split_whitespace().collect()).filter(|f: &Vec<&str>| f.len() > 1).collect();
+    let at = |n: &str| lines.iter().find(|f| f[1..].contains(&n)).map(|f| f[0]);
+    let Some(addr) = at(&name) else {
         return Err(goat_errors::coded("GB-520", format!("{site} declares its LAN DNS (lan-coredns), and {rel} carries no {name}, the name the play's smoke test asks. {fix}")).into());
+    };
+    // The site serves its identity pages under its own name, where its dashboard
+    // and every fence sign in (AUTH_AUTHORITY https://oauth2.<site_id>.<zone>/).
+    let issuer = format!("oauth2.{id}.{zone}");
+    if at(&issuer) != Some(addr) {
+        let now = at(&issuer).map(|a| format!(" (it has it at {a})")).unwrap_or_default();
+        return Err(goat_errors::coded("GB-584", format!("{site} declares its LAN DNS (lan-coredns), and {rel} does not resolve {issuer}, the site's own sign-in name, to the node's address {addr}{now}: its dashboard and fences would send every sign-in to a name nothing answers. Add the line `{addr}    {issuer}` to {rel}, then run join-node again. Nothing was changed")).into());
     }
     Ok(())
 }
