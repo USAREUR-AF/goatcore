@@ -258,7 +258,7 @@ The original survey (§6.1–§6.6) covered the fleet-controller products. This 
 
 Claims are tagged **[E]** where they come from a primary source or from this tree, and **[I]** where they are inference. The columns are: what the pattern is, where it comes from, the verdict, the reasoning against the named constraint, and what it changes here.
 
-**The curation rule this pass was held to, and why it is stricter than the first survey's** (operator direction, 2026-08-04). A survey's failure mode is a capability shopping list: every pattern is interesting, each looks cheap in isolation, and the sum is a system nobody can describe. So the bar here is not "is this good," it is:
+**The curation rule this pass was held to, and why it is stricter than the first survey's** (decided 2026-08-04). A survey's failure mode is a capability shopping list: every pattern is interesting, each looks cheap in isolation, and the sum is a system nobody can describe. So the bar here is not "is this good," it is:
 
 1. **Bias to reject.** An adoption must either make the system *simpler* — collapse two things into one — or close a gap this doc already names. "Interesting" is a rejection.
 2. **A hard cap of four adoptions across the whole pass.** Candidates past the cap become one-line rejections whose stated reason is **coherence budget**, so they are recorded and recoverable rather than silently dropped.
