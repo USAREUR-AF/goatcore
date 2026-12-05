@@ -78,7 +78,8 @@ sbn_declare() {
 
 # The far side: a network namespace joined to the machine by a veth pair
 # (10.99.0.1 ours, 10.99.0.2 theirs), with a WireGuard interface of its own
-# (10.98.0.1 in the tunnel) whose key is made there.
+# (10.98.0.1 in the tunnel) whose key is made there. Its key files are under
+# /etc/wireguard: from Ubuntu 26.04 AppArmor lets wg open key files there only.
 sbn_far_side() {
   vm_ssh 'sudo sh -eux' <<'VM'
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq wireguard-tools >/dev/null
@@ -91,10 +92,11 @@ ip -n sbnrcv addr add 10.99.0.2/30 dev sbr1
 ip -n sbnrcv link set sbr1 up
 ip -n sbnrcv link set lo up
 umask 077
-wg genkey > /run/sbnrcv.key
-wg pubkey < /run/sbnrcv.key > /run/sbnrcv.pub
+mkdir -p /etc/wireguard
+wg genkey > /etc/wireguard/sbnrcv.key
+wg pubkey < /etc/wireguard/sbnrcv.key > /etc/wireguard/sbnrcv.pub
 ip -n sbnrcv link add wgr type wireguard
-ip netns exec sbnrcv wg set wgr private-key /run/sbnrcv.key listen-port 51900
+ip netns exec sbnrcv wg set wgr private-key /etc/wireguard/sbnrcv.key listen-port 51900
 ip -n sbnrcv addr add 10.98.0.1/30 dev wgr
 ip -n sbnrcv link set wgr up
 VM
@@ -188,7 +190,7 @@ type_cases() {
   # Stage 1: the far side's key, the tunnel and our key, the receiver dials, then
   # the sender sends into the tunnel.
   step stage-1-far-side 0 -- sbn_far_side
-  export ZAGROS_SBN_PEER_KEY; ZAGROS_SBN_PEER_KEY="$(vm_ssh 'sudo cat /run/sbnrcv.pub')"
+  export ZAGROS_SBN_PEER_KEY; ZAGROS_SBN_PEER_KEY="$(vm_ssh 'sudo cat /etc/wireguard/sbnrcv.pub')"
   sbn_declare "" "  encryption: {stage: 1}
   wireguard:
     interface: sbn-rcv
