@@ -117,36 +117,49 @@
       ansible.builtin.set_fact:
         cutover_second_probe: "{{ cutover_probe }}"
 
-    # After a failed handover the second writer may have missed events without
-    # counting an error (a writer that hung, or lost its session). So a second
-    # attempt needs proof: since the failed attempt began, MinIO holds no event
-    # that RustFS lacks. The newest objects are left out: the second writer
-    # may not have stored its copy of their events yet.
-    - name: stop-first-writer | after a failed handover, compare the stores since it began
+    # The daily reports end where stage 3 read them. The second writer can miss
+    # events without counting an error (a writer that hung, or lost its
+    # session), so before the first writer stops, MinIO must hold no event that
+    # RustFS lacks from the end of the newest report until now. After a failed
+    # handover the comparison also covers everything since that attempt began.
+    # The newest objects are left out: the second writer may not have stored
+    # its copy of their events yet.
+    - name: stop-first-writer | stage 3 recorded where the daily comparison ends
+      ansible.builtin.assert:
+        that:
+          - cutover_stages.overlap.compare.compared_until_epoch | default(none) is not none
+        fail_msg: >-
+          The stage 3 record does not say where the daily comparison ends (it was
+          written by an earlier version of this play). Run `--tags overlap` again
+          with the reports, then this stage. The first writer was NOT stopped.
+        quiet: true
+
+    - name: stop-first-writer | compare the stores since the daily comparison ended
       ansible.builtin.include_tasks:
         file: store-diff.yml
         apply: {tags: [stop-first-writer]}
       vars:
+        _from: "{{ [cutover_stages.overlap.compare.compared_until_epoch | int]
+                   + (cutover_record.failed_handovers | default([]) | map(attribute='first_writer_stop.started_epoch') | map('int') | list) }}"
         diff_subject: minio
-        diff_since_epoch: "{{ (cutover_record.failed_handovers | map(attribute='first_writer_stop.started_epoch') | map('int') | min) - (rustfs_cutover_compare_margin_seconds | int) }}"
+        diff_since_epoch: "{{ (_from | min) - (rustfs_cutover_compare_margin_seconds | int) }}"
         diff_until_epoch: "{{ ('%s' | strftime | int) - (rustfs_cutover_fresh_object_seconds | int) }}"
-      when: cutover_record.failed_handovers | default([]) | length > 0
 
-    - name: stop-first-writer | after a failed handover, RustFS holds every event MinIO holds
+    - name: stop-first-writer | RustFS holds every event MinIO holds since the daily comparison ended
       ansible.builtin.assert:
         that:
           - cutover_store_diff.ok | default(false)
           - cutover_store_diff.only_events | default(-1) | int == 0
         fail_msg: >-
-          Stage 5 failed before on this host ({{ cutover_record.failed_handovers | length }} time(s), last at
-          {{ (cutover_record.failed_handovers | last).failed_at }}). Since then MinIO holds
-          {{ cutover_store_diff.only_events | default('an unknown number of') }} audit event(s) that RustFS lacks
+          {{ ('Stage 5 failed before on this host (' ~ (cutover_record.failed_handovers | length) ~ ' time(s), last at '
+              ~ (cutover_record.failed_handovers | last).failed_at ~ '). ') if cutover_record.failed_handovers | default([]) | length > 0 else '' }}Since
+          {{ cutover_stages.overlap.compare.compared_until | default('the end of the daily comparison') }}{{ ' and the first failed attempt' if cutover_record.failed_handovers | default([]) | length > 0 else '' }},
+          MinIO holds {{ cutover_store_diff.only_events | default('an unknown number of') }} audit event(s) that RustFS lacks
           ({{ cutover_store_diff.problems | default([]) | join('; ') | default('compared by event', true) }}).
           RustFS is not a complete copy, so the first writer was NOT stopped. The
           overlap must start again: run the rollback named below, find why the
           second writer missed events, then run the stages from `--tags second-writer`.
         quiet: true
-      when: cutover_record.failed_handovers | default([]) | length > 0
 
     - name: stop-first-writer | the first writer's counters before the stop
       ansible.builtin.include_tasks:
