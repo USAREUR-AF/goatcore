@@ -32,12 +32,13 @@ software on the machine that reads the link, such as a decoder, then sees.
 is a sensor that waits to be spoken to first, on the open toy protocol of scapegoat's
 release (ops/e2e/vm/types/scapegoat.sh): at 198.51.100.2 on the link, it answers ARP
 and sends nothing else until a toy keepalive reaches its UDP port P; then, for the rest
-of S seconds, it sends the keepalive's sender a keepalive every I seconds and a data
+of S seconds (or until SIGTERM), it sends the keepalive's sender a keepalive every I seconds and a data
 message every D, and answers a keepalive that asks for one (action 2) at once. R
 counts both directions; exit 0 when it was spoken to."""
 import argparse
 import json
 import os
+import signal
 import socket
 import struct
 import sys
@@ -258,6 +259,9 @@ def sensor(a):
     tx = 0
     start = time.time()
     next_ka = next_data = 0.0
+    stopped = []
+    # Stopped early (SIGTERM, as the scenario stops the sensor), it still writes its report.
+    signal.signal(signal.SIGTERM, lambda *_: stopped.append(1))
     print(f"sensor at {socket.inet_ntoa(DST_IP)}:{a.port} on end {a.src}; silent until spoken to", flush=True)
 
     def send(payload):
@@ -270,7 +274,7 @@ def sensor(a):
         send(toy(b"KA", struct.pack(">HHBB", tx, r["keepalives_rx"] & 0xFFFF, 0, TOY_SIMULATOR)))
         r["keepalives_tx"] += 1
 
-    while time.time() - start < a.seconds:
+    while time.time() - start < a.seconds and not stopped:
         try:
             f = sock.recv(65535)
         except (socket.timeout, OSError):
