@@ -1,0 +1,5 @@
+# LAB ONLY (probe branch, never a PR): a joining site's leaves are signed by its
+# founder's CA (ops/scripts/mint-site-certs.sh, mesh-enroll-host.yml), so the
+# portal's cert-mint reads the founder's root and key, not the site's own.
+portal_ca_root_src: "{{ playbook_dir }}/../enrollment/ca/{{ join_founder_site }}/root-cert.pem"
+portal_ca_key_src: "{{ goat_controller_state_dir | default(lookup('env', 'HOME') ~ '/.goat/state') }}/{{ join_founder_site }}-ca/ca.key.age"
