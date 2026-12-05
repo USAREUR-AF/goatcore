@@ -57,8 +57,6 @@ pub const OFFHOST: &str = "admin_stores_merge_offhost";
 pub const DRILL_RECORD: &str = "ops/drills/admin-stores-merge/record.json";
 /// drive.sh on the host, as the play installs it.
 pub const HOST_DRIVE: &str = "/opt/goat-admin-stores-merge/ops/postgres/admin-stores-merge/drive.sh";
-/// The three stores, as drive.sh names them.
-pub const STORES: [&str; 3] = ["portal_registry", "id_console_onboard", "id_console_orgs"];
 
 pub const STEPS: [(&str, &str); 7] = [
     ("preflight", "drive.sh preflight: the drill record, every Spock subscription replicating, a free slot per other site"),
@@ -270,7 +268,7 @@ fn rollback_for(step: &str, site: &Site, env: &str, drive: &[String]) -> Vec<Str
         .map(|s| format!("goatbuilder deploy --env {env} --component {} --group {group}", s.component))
         .collect::<Vec<_>>()
         .join("; ");
-    let back = STORES.iter().map(|s| format!("{HOST_DRIVE} rollback-merge {s}")).collect::<Vec<_>>().join("; ");
+    let back = format!("{HOST_DRIVE} rollback-merge <store> for each store merged at this site (drive.sh status lists them)");
     let mut lines: Vec<String> = drive.iter().filter(|l| l.contains("rollback:")).cloned().collect();
     match step {
         "preflight" | "backup" => {
@@ -837,14 +835,14 @@ mod tests {
     fn the_run_stops_at_the_first_site_that_fails_and_prints_drives_rollback() {
         let d = tmp("stop");
         let mut f = Fake { fail: vec!["west:merge".into()], ..Default::default() };
-        f.say.insert("west:merge".into(), "ok: [h] => {\n    \"msg\": [\n        \"drive: STOPPED at merge: merge.sh id_console_orgs exited 4\",\n        \"drive: rollback: /x/drive.sh rollback-merge id_console_orgs (drops goat_admin.id_console_orgs; the source database was not modified)\"\n    ]\n}".into());
+        f.say.insert("west:merge".into(), "ok: [h] => {\n    \"msg\": [\n        \"drive: STOPPED at merge: merge.sh store_b exited 4\",\n        \"drive: rollback: /x/drive.sh rollback-merge store_b (drops goat_admin.store_b; the source database was not modified)\"\n    ]\n}".into());
         let r = go(&three(), &mut f, &d.join("j.json"), false, None);
         assert!(!r.ok);
         assert_eq!(r.exit, EXIT_REFUSED);
         assert!(!f.ran.iter().any(|s| s.starts_with("east:")), "east was not touched: {:?}", f.ran);
         let failed = r.checks.iter().find(|c| c.name == "failed").unwrap();
-        assert!(failed.detail.starts_with("GB-593: west stopped at step 4 (merge): STOPPED at merge: merge.sh id_console_orgs exited 4"), "{}", failed.detail);
-        assert!(failed.fix.as_deref().unwrap().contains("drive: rollback: /x/drive.sh rollback-merge id_console_orgs (drops goat_admin.id_console_orgs; the source database was not modified)"), "{:?}", failed.fix);
+        assert!(failed.detail.starts_with("GB-593: west stopped at step 4 (merge): STOPPED at merge: merge.sh store_b exited 4"), "{}", failed.detail);
+        assert!(failed.fix.as_deref().unwrap().contains("drive: rollback: /x/drive.sh rollback-merge store_b (drops goat_admin.store_b; the source database was not modified)"), "{:?}", failed.fix);
         let j = load_journal(&d.join("j.json"), "dev").unwrap();
         assert!(j.sites["hub"].done && !j.sites["west"].done && !j.sites.contains_key("east"));
         assert!(!j.sites["west"].steps["merge"].ok);
@@ -978,8 +976,8 @@ mod tests {
     fn drive_lines_are_read_from_plain_and_ansible_output() {
         let plain = "drive: STOPPED at backup: pgBackRest full backup failed\ndrive: rollback: none needed: nothing has changed\n";
         assert_eq!(drive_lines(plain), vec!["drive: STOPPED at backup: pgBackRest full backup failed", "drive: rollback: none needed: nothing has changed"]);
-        let quoted = "        \"drive: rollback: /opt/x/drive.sh rollback-merge portal_registry (drops goat_admin.portal_registry; the source database was not modified)\",\n";
-        assert_eq!(drive_lines(quoted), vec!["drive: rollback: /opt/x/drive.sh rollback-merge portal_registry (drops goat_admin.portal_registry; the source database was not modified)"]);
+        let quoted = "        \"drive: rollback: /opt/x/drive.sh rollback-merge store_a (drops goat_admin.store_a; the source database was not modified)\",\n";
+        assert_eq!(drive_lines(quoted), vec!["drive: rollback: /opt/x/drive.sh rollback-merge store_a (drops goat_admin.store_a; the source database was not modified)"]);
     }
 
     #[test]
