@@ -29,6 +29,8 @@ class InstallAndEnrolSteps(unittest.TestCase):
     def test_the_setup_key_steps_name_the_dashboard_and_the_terminal(self):
         self.assertIn("open Setup Keys, and create a key that can be used once", self.s)
         self.assertIn("GB-434", self.s)
+        # phase 6 always mints a fresh key, so phase 6 alone is enough.
+        self.assertIn("goatbuilder standup pasture --site pasture --from 6 --to 6 --show-setup-key", self.s)
 
 
 if __name__ == "__main__":
