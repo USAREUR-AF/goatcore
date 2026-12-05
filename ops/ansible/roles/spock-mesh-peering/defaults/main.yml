@@ -118,8 +118,11 @@ spock_mesh_databases:
 # carriage_local_rules, whose rows a site below it would write with the
 # decision columns still in them; version 21 adds a schema's bytes to its
 # topic_schemas row, a column a site below it could not apply a replicated
-# row with; and version 23 drops the three visit columns of carriage pods,
-# which a site below it still carries. The floor names a migration in
+# row with; version 22 keeps a slot's enrolment record and the hub's
+# re-stamps from being applied when they arrive from a site that may not
+# write them, which a site below it would apply; and version 23 drops the
+# three visit columns of carriage pods, which a site below it still carries.
+# The floor names a migration in
 # ops/goat-zenoh-portal/internal/registry/migrations/
 # (tests/schema-floor/run.sh).
 spock_mesh_schema_floor:
@@ -273,6 +276,8 @@ spock_mesh_id_console_orgs_tables:
 spock_mesh_admin_local_tables:
   portal_registry:
     - portal_site
+    - portal_apply_refused
+    - goat_reseed_copy
     - vendor_api_key_digests
     - audit_events
     - audit_replay_cursor
