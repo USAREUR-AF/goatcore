@@ -95,6 +95,7 @@
 Exit 0 when all hold; prints one line per failure otherwise.
 """
 import pathlib
+import hashlib
 import json
 import os
 import re
@@ -1997,8 +1998,7 @@ def rotation_ca_checks():
                         'for k in ca ca-gap; do "rot_rotate_args_$k" xaa; done; '
                         'for f in rot_partner_step_ca rot_partner_step_ca-gap rot_before_ca rot_before_ca-gap rot_ca_material rot_ca_old_retired; do declare -F "$f" >/dev/null || echo "MISSING $f"; done; '
                         'rot_setup_ca; echo "PKG $NH_PACKAGE_xaa $NH_PACKAGE_xab"; '
-                        'printf \'%s\' \'{"identity":{"ca_fingerprint":"sha256:aa","ca_fingerprint_next":"sha256:bb"}}\' | rot_ca_fp_args; echo; '
-                        'printf \'%s\' \'{"identity":{"ca_fingerprint":"sha256:cc"}}\' | rot_ca_fp_args; echo'],
+                        'true'],
                        cwd=ROOT, capture_output=True, text=True)
     lines = p.stdout.splitlines()
     check(p.returncode == 0 and lines[:2] == ["ca announce --next-ca /etc/fed-e2e/ca-next.pem",
@@ -2006,8 +2006,41 @@ def rotation_ca_checks():
           f"ca: the stage words are not announce --next-ca and gap --compromised --next-ca: {p.stdout!r} {p.stderr.strip()[-300:]}")
     check(not [l for l in lines if l.startswith("MISSING")], f"ca: ca.sh does not define {[l for l in lines if l.startswith('MISSING')]}")
     check("PKG v2 v2" in lines, f"ca: rot_setup_ca does not make both sides' peering package v2: {lines}")
-    check("--partner-ca-fingerprint sha256:aa --partner-ca-fingerprint sha256:bb" in lines and "--partner-ca-fingerprint sha256:cc" in lines,
-          f"ca: the partner is not given one --partner-ca-fingerprint per CA our package names: {lines}")
+    # The partner's phase 5 compares the fingerprints read aloud with our package's CA set, so
+    # they come from the CA files the lab minted, as an operator reads their own CA aloud, never
+    # from the package they confirm: a package naming another CA is then refused at phase 5.
+    with tempfile.TemporaryDirectory() as d:
+        keys = os.path.join(d, "xaa", "keys")
+        os.makedirs(keys)
+        fps = {}
+        for n in ("ca", "ca-next", "other"):
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                            "-keyout", os.path.join(keys, n + "-key.pem"), "-out", os.path.join(keys, n + ".pem"),
+                            "-days", "2", "-subj", "/CN=" + n], capture_output=True, check=True)
+            der = subprocess.run(["openssl", "x509", "-in", os.path.join(keys, n + ".pem"), "-outform", "DER"],
+                                 capture_output=True, check=True).stdout
+            fps[n] = "sha256:" + hashlib.sha256(der).hexdigest()
+        p = subprocess.run(["bash", "-c", "set -u; " + load +
+                            'rot_ca_partner_fps xaa ca ca-next; echo; rot_ca_partner_fps xaa ca-next; echo'],
+                           cwd=ROOT, capture_output=True, text=True, env={**os.environ, "WORK": d})
+        got = p.stdout.splitlines()
+        check(p.returncode == 0 and got[:2] == [f"--partner-ca-fingerprint {fps['ca']} --partner-ca-fingerprint {fps['ca-next']}",
+                                                f"--partner-ca-fingerprint {fps['ca-next']}"],
+              f"ca: the partner's fingerprints are not those of the minted CA files: {got} {p.stderr.strip()[-300:]}")
+        # A package naming another CA: the flags still name the minted CA, so phase 5 sees the difference.
+        check(fps["other"] not in p.stdout, "ca: the partner's fingerprints follow a CA the package names")
+    src = open(ca, encoding="utf-8").read()
+    step = src.split("rot_ca_partner_takes() {", 1)[1].split("\n}\n", 1)[0] if "rot_ca_partner_takes() {" in src else ""
+    check(step and "ours.canonical.json | " not in step and "rot_ca_partner_fps" in step,
+          "ca: rot_ca_partner_takes builds the partner's fingerprints from our package, the thing they confirm")
+    for stage, names in (("announce", '"$cur" ca-next'), ("retire", "ca-next"), ("gap", "ca-gap")):
+        check(f"rot_ca_partner_takes \"$s\" \"$them\" {stage} {names}" in src,
+              f"ca: the partner step after {stage} is not given the CA files {names}")
+    # Switch and retire run outside rot_one's kept compare: each has its own, every other key's
+    # material unchanged (leaves excepted at switch, which re-issues them).
+    one2 = src.split("rot_partner_step_ca() {", 1)[1].split("\n}\n", 1)[0] if "rot_partner_step_ca() {" in src else ""
+    check('rot_ca_kept "$s" switch' in one2 and 'rot_ca_kept "$s" retire' in one2,
+          "ca: switch and retire have no kept compare of the other keys")
     # The stages after announce, in order, through drive_rotate: switch, then retire; the gap
     # leg resumes the same gap after the partner's step.
     src = open(ca, encoding="utf-8").read()
@@ -2042,7 +2075,7 @@ def rotation_ca_checks():
             "acceptance-ca-announce-second", "acceptance-ca-switch-second", "ca-partner-step-announce-second",
             "ca-partner-step-retire-second", "samples-ca", "old-retired-ca", "samples-ca-gap", "old-retired-ca-gap",
             "ca-gap-recorded-first", "ca-gap-partner-step-second", "ca-gap-resumed-ran-first", "ca-gap-leaves-next-second",
-            "ca-gap-file-next-first", "ca-gap-profile-next-second"}
+            "ca-gap-file-next-first", "ca-gap-profile-next-second", "ca-kept-switch-first", "ca-kept-retire-second"}
     check(want <= marked, f"ca: rot_checks does not name {sorted(want - marked)}")
     check(marked <= ids, f"ca: rot_checks names checks the catalog does not hold: {sorted(marked - ids)}")
     for k in ("ca", "ca-gap"):
