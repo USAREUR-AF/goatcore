@@ -287,6 +287,25 @@ class QuotaAndSize(unittest.TestCase):
         self.assertEqual(osc.object_store_du_bytes("mc: <ERROR> Access Denied"), 0)
 
 
+class ParseTime(unittest.TestCase):
+    # mc prints lastModified with trailing zeros dropped, so a fraction can have
+    # any length from 1 to 9 digits. Python 3.10 (an Ubuntu 22.04 controller)
+    # rejects every length but 3 and 6 unless the parser pads it.
+    def test_every_fraction_length_parses_to_the_same_instant(self):
+        expected = osc._parse_time("2026-12-05T10:00:00.500000Z")
+        self.assertIsNotNone(expected)
+        for frac in ("5", "50", "500", "5000", "50000", "500000", "500000000"):
+            with self.subTest(frac=frac):
+                self.assertEqual(osc._parse_time("2026-12-05T10:00:00.%sZ" % frac), expected)
+
+    def test_no_fraction_and_a_numeric_offset_still_parse(self):
+        self.assertEqual(osc._parse_time("2026-12-05T11:00:00+0100"),
+                         osc._parse_time("2026-12-05T10:00:00Z"))
+
+    def test_garbage_is_none(self):
+        self.assertIsNone(osc._parse_time("not a time"))
+
+
 class NewestObject(unittest.TestCase):
     def test_picks_the_newest_row_and_ignores_errors(self):
         text = "\n".join([
