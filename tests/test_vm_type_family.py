@@ -138,7 +138,13 @@ skip  end state  not checked"""
 ROWS_SMALL = """ok    automatic security updates vm-node-1  enabled: unattended-upgrades is installed and enabled
 FAIL  small-computer vm-node-1 board        unknown: /proc/device-tree/model: No such file or directory
 FAIL  small-computer vm-node-1 root         the root (/dev/vda1) is not on an encrypted device
+FAIL  small-computer vm-node-1 primitives   unknown: the LUKS header: the root is on no LUKS device
+FAIL  small-computer vm-node-1 unlock       unknown: the unlock: the root's LUKS device was not read
+FAIL  small-computer vm-node-1 fips         OpenSSL has no FIPS provider loaded
+FAIL  small-computer vm-node-1 ssh          sshd offers ciphers that are not FIPS-approved here
 skip  end state  not checked"""
+# A small-computer row a cloud image can pass, failing: a regression, never allowed.
+ROWS_SMALL_PLUS_OS = ROWS_SMALL.replace("skip  end state", "FAIL  small-computer vm-node-1 os           not Ubuntu 24.04\nskip  end state")
 
 
 def pod_doctor_updated(family, rows):
@@ -165,6 +171,13 @@ class OctoPodDoctor(unittest.TestCase):
     def test_the_other_family_s_rows_fail(self):
         self.assertNotEqual(pod_doctor_updated("host-class", ROWS_SMALL).returncode, 0)
         self.assertNotEqual(pod_doctor_updated("small-computer", ROWS_HOST).returncode, 0)
+
+    def test_on_small_computer_only_the_six_rows_a_vm_cannot_pass_may_fail(self):
+        # board, root, primitives, unlock, fips and ssh read a Pi the builder made
+        # (measured: pm-arm64-octo-pod-2404-3); any other small-computer row failing fails.
+        self.assertNotEqual(pod_doctor_updated("small-computer", ROWS_SMALL_PLUS_OS).returncode, 0)
+        five = "\n".join(l for l in ROWS_SMALL.splitlines() if " ssh " not in l)
+        self.assertNotEqual(pod_doctor_updated("small-computer", five).returncode, 0)
 
 
 if __name__ == "__main__":
