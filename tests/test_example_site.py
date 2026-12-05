@@ -172,6 +172,40 @@ class PreflightRefuses(unittest.TestCase):
         self.assertIn("MGMT_HOST_BOOTSTRAP_IMAGE", preflight.FAILS[0])
 
 
+class PreflightInAPartialTree(unittest.TestCase):
+    """A tree without the pin resolver or the assay rule (a test's stand-in
+    checkout copies part of the repository) gets a warning, not a traceback."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._saved = (preflight.REPO, list(sys.path), sys.modules.pop("goat_consistency", None),
+                       sys.modules.pop("goat_consistency.resolve", None))
+        preflight.REPO = Path(self._tmp.name)
+        sys.path[:] = [p for p in sys.path if not p.endswith("ops/consistency/python")]
+        preflight.FAILS.clear()
+        preflight.WARNS.clear()
+
+    def tearDown(self):
+        preflight.REPO, path, pkg, mod = self._saved
+        sys.path[:] = path
+        for name, m in (("goat_consistency", pkg), ("goat_consistency.resolve", mod)):
+            if m is not None:
+                sys.modules[name] = m
+        preflight.FAILS.clear()
+        preflight.WARNS.clear()
+        self._tmp.cleanup()
+
+    def test_no_resolver_skips_the_compose_check_with_a_warning(self):
+        self.assertIsNone(preflight._pin_tables())
+        self.assertTrue(any("compose-pins check skipped" in w for w in preflight.WARNS), preflight.WARNS)
+
+    def test_no_assay_rule_skips_the_fabric_read_check_with_a_warning(self):
+        preflight.check_assay_probe_blocks({"site_id": "meadow", "assay_probe_enabled": True},
+                                           "assay_probe_enabled: true\n", acl_tests={"meadow": [{"name": "x"}]})
+        self.assertEqual(preflight.FAILS, [])
+        self.assertTrue(any("fabric-read check skipped" in w for w in preflight.WARNS), preflight.WARNS)
+
+
 class ResolverNamesEveryMissingDeviation(unittest.TestCase):
 
     def test_one_refusal_lists_every_null_component(self):
