@@ -350,9 +350,10 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
         }
         let names: Vec<String> = wanted.iter().flat_map(|(_, _, n)| n.values().cloned()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let mut have = crate::secrets::available(repo, &names);
+        let state = PathBuf::from(crate::settings::state_dir_abs(repo));
         have.extend(names_on_this_machine(repo));
         for (env, name, needed) in &wanted {
-            checks.push(secrets_row(repo, env, name, needed, &have));
+            checks.push(secrets_row(repo, &state, env, name, needed, &have));
         }
     }
 
@@ -636,8 +637,11 @@ fn declared_absent(repo: &Path, table: Option<&crate::pins::Table>, groups: &[St
     let mut goatnets = Vec::new();
     for g in groups {
         let gn = crate::pins::declared_absent(table, &pin, g)?;
-        if !goatnets.contains(&gn) {
-            goatnets.push(gn);
+        // A lite goatnet is declared, deviations and all, in the sidecar.
+        let file = if table.lite.contains(&gn) { crate::pins::LITE_BASENAME } else { "fleet-pins.yaml" };
+        let at = format!("{gn} in ops/pins/{file}");
+        if !goatnets.contains(&at) {
+            goatnets.push(at);
         }
     }
     (!goatnets.is_empty()).then(|| goatnets.join(", "))
@@ -645,7 +649,7 @@ fn declared_absent(repo: &Path, table: Option<&crate::pins::Table>, groups: &[St
 
 /// The skipped secrets row of a component the pin table declares absent.
 fn declared_absent_row(env: &str, name: &str, goatnets: &str) -> Check {
-    ok(&format!("secrets:{env}:{name}"), format!("{DECLARED_SKIP}{name} is absent for {goatnets} in ops/pins/fleet-pins.yaml, so {name} deploys nothing and needs none of its secrets"))
+    ok(&format!("secrets:{env}:{name}"), format!("{DECLARED_SKIP}{name} is absent for {goatnets}, so {name} deploys nothing and needs none of its secrets"))
 }
 
 /// The skipped secrets row of a component the environment turns off.
@@ -654,7 +658,7 @@ fn declared_off_row(env: &str, groups: &[String], name: &str, var: &str) -> Chec
 }
 
 /// The row for one component's secrets in one environment.
-fn secrets_row(repo: &Path, env: &config::Environment, name: &str, needed: &std::collections::BTreeMap<String, String>, have: &std::collections::HashSet<String>) -> Check {
+fn secrets_row(repo: &Path, state: &Path, env: &config::Environment, name: &str, needed: &std::collections::BTreeMap<String, String>, have: &std::collections::HashSet<String>) -> Check {
     // Secrets load for one command at a time, so "not in this environment" is the
     // normal state. The question here is whether this machine can supply them,
     // which the caller read once for the whole run.
@@ -664,13 +668,15 @@ fn secrets_row(repo: &Path, env: &config::Environment, name: &str, needed: &std:
     let all = distinct(needed.values().map(|s| s.as_str()).collect());
     let missing = distinct(needed.values().filter(|e| !satisfied(have, e)).map(|e| e.as_str()).collect());
     // A value the standup itself makes cannot be on this machine before that
-    // phase has run, so its absence is named with the phase, not refused.
-    let (later, missing): (Vec<&str>, Vec<&str>) = missing.into_iter().partition(|e| made_by_standup(e).is_some());
+    // phase has run, so its absence is named with the phase, not refused. Once
+    // this machine's standup record shows the phase done, it is missing like
+    // any other variable.
+    let (later, missing): (Vec<&str>, Vec<&str>) = missing.into_iter().partition(|e| made_by_standup(e).is_some_and(|(phase, _)| !standup_phase_done(state, e, phase)));
     let later_text = later
         .iter()
         .map(|e| {
             let (phase, what) = made_by_standup(e).unwrap_or_default();
-            format!("{e} is made by phase {phase} of the standup ({what}), so it is not on this machine before then and this row checks it after")
+            format!("{e} is made by phase {phase} of the standup ({what}), and no standup record in {} shows phase {phase} done for its site, so it is not on this machine yet; once the record shows it, this row checks it", state.display())
         })
         .collect::<Vec<_>>()
         .join("; ");
@@ -693,8 +699,30 @@ fn secrets_row(repo: &Path, env: &config::Environment, name: &str, needed: &std:
 /// NetBird API token (`<SITE>_NB_API_TOKEN`) is created at phase 11, the first
 /// login (`goatbuilder standup`'s phase 11 says how). None for every variable
 /// a person or `goatbuilder secrets init` supplies before the standup.
-pub fn made_by_standup(var: &str) -> Option<(u8, &'static str)> {
-    var.ends_with("_NB_API_TOKEN").then_some((11, "the NetBird API token, created at the first login"))
+pub fn made_by_standup(var: &str) -> Option<(u32, &'static str)> {
+    var.ends_with(NB_TOKEN_SUFFIX).then_some((11, "the NetBird API token, created at the first login"))
+}
+
+/// The site's NetBird API token is `<SITE>_NB_API_TOKEN` (standup.rs names it so).
+const NB_TOKEN_SUFFIX: &str = "_NB_API_TOKEN";
+
+/// Whether this machine's standup record (`<state>/standup-<site>-timings.tsv`,
+/// one row per step: ts, phase, label, seconds, rc, cause) shows `phase` or a
+/// later one finished with exit 0 for the site `var` belongs to: `var` less its
+/// suffix is the site upper-cased with `-` as `_`.
+fn standup_phase_done(state: &Path, var: &str, phase: u32) -> bool {
+    let Some(site_upper) = var.strip_suffix(NB_TOKEN_SUFFIX) else { return false };
+    let Ok(rd) = std::fs::read_dir(state) else { return false };
+    rd.flatten().any(|e| {
+        let file = e.file_name().to_string_lossy().to_string();
+        let ours = file.strip_prefix("standup-").and_then(|f| f.strip_suffix("-timings.tsv")).is_some_and(|site| site.to_uppercase().replace('-', "_") == site_upper);
+        ours && std::fs::read_to_string(e.path()).is_ok_and(|t| {
+            t.lines().any(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                f.len() >= 6 && f[1].parse::<u32>().is_ok_and(|n| n >= phase) && f[4] == "0"
+            })
+        })
+    })
 }
 
 /// The variable names this machine's local secret files declare. Only the name
@@ -2952,14 +2980,17 @@ mod tests {
         let table = crate::pins::load_table(&r.join("ops/pins/fleet-pins.yaml")).unwrap();
         let one = ["meadow_hosts".to_string()];
         let both = ["meadow_hosts".to_string(), "meadow_b_hosts".to_string()];
-        assert_eq!(declared_absent(r, Some(&table), &one, "audit-subscriber").as_deref(), Some("meadow"));
         assert_eq!(declared_absent(r, Some(&table), &one, "mesh-health"), None, "absent for the other member only");
-        assert_eq!(declared_absent(r, Some(&table), &["meadow_b_hosts".to_string()], "mesh-health").as_deref(), Some("meadow"));
+        assert_eq!(declared_absent(r, Some(&table), &["meadow_b_hosts".to_string()], "mesh-health").as_deref(), Some("meadow in ops/pins/fleet-pins.yaml"));
         assert_eq!(declared_absent(r, Some(&table), &both, "mesh-health"), None, "one group of the environment runs it");
         assert_eq!(declared_absent(r, Some(&table), &one, "onboard-runner"), None, "the goatnet runs it");
         assert_eq!(declared_absent(r, Some(&table), &one, "minio"), None, "no pin row: its flag decides");
         assert_eq!(declared_absent(r, None, &one, "audit-subscriber"), None, "no table read");
-        let row = declared_absent_row("meadow", "audit-subscriber", "meadow");
+        assert_eq!(declared_absent(r, Some(&table), &one, "audit-subscriber").as_deref(), Some("meadow in ops/pins/fleet-pins.yaml"));
+        let mut lite = crate::pins::load_table(&r.join("ops/pins/fleet-pins.yaml")).unwrap();
+        lite.lite.insert("meadow".to_string());
+        assert_eq!(declared_absent(r, Some(&lite), &one, "audit-subscriber").as_deref(), Some("meadow in ops/pins/lite-pins.yaml"), "a lite goatnet's deviations are in the sidecar");
+        let row = declared_absent_row("meadow", "audit-subscriber", "meadow in ops/pins/fleet-pins.yaml");
         assert!(row.ok && row.skipped(), "a declared skip did not run: {row:?}");
         assert_eq!(row.name, "secrets:meadow:audit-subscriber");
         assert!(row.detail.starts_with("not checked: declared: audit-subscriber is absent for meadow in ops/pins/fleet-pins.yaml"), "{row:?}");
@@ -2968,20 +2999,53 @@ mod tests {
     /// The site's NetBird API token is made at phase 11, the first login, so a
     /// doctor before the first standup names that phase instead of failing the
     /// row; a variable someone must supply before the standup still fails it.
+    /// Once this machine's standup record shows phase 11 (or a later phase)
+    /// done for the site, a missing token fails the row like any other.
     #[test]
     fn a_secret_the_standup_makes_later_is_named_with_its_phase_not_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let state = t.path();
         let e = env("meadow");
         let have: std::collections::HashSet<String> = ["MEADOW_PORTAL_DB".to_string()].into_iter().collect();
+        let none: std::collections::HashSet<String> = std::collections::HashSet::new();
         let needed = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<String, String>>();
-        let row = secrets_row(Path::new("/no/such/repo"), &e, "onboard-runner", &needed(&[("netbird_api_token", "MEADOW_NB_API_TOKEN")]), &have);
+        let token = needed(&[("netbird_api_token", "MEADOW_NB_API_TOKEN")]);
+        let repo = Path::new("/no/such/repo");
+
+        // No standup record: before the first standup.
+        let row = secrets_row(repo, state, &e, "onboard-runner", &token, &have);
         assert!(row.ok && row.skipped(), "{row:?}");
         assert!(row.detail.contains("MEADOW_NB_API_TOKEN is made by phase 11 of the standup"), "{row:?}");
-        let row = secrets_row(Path::new("/no/such/repo"), &e, "portal", &needed(&[("a", "MEADOW_PORTAL_DB"), ("b", "MEADOW_NB_API_TOKEN"), ("c", "MEADOW_OTHER")]), &have);
+        let row = secrets_row(repo, state, &e, "portal", &needed(&[("a", "MEADOW_PORTAL_DB"), ("b", "MEADOW_NB_API_TOKEN"), ("c", "MEADOW_OTHER")]), &have);
         assert!(!row.ok, "{row:?}");
         assert!(row.detail.starts_with("1 of 3 not on this machine: MEADOW_OTHER. Not yet: MEADOW_NB_API_TOKEN is made by phase 11"), "{row:?}");
+
+        // A record that stops short of phase 11, one of another site, and a
+        // failed phase 11: still not done.
+        let rec = |file: &str, rows: &[&str]| std::fs::write(state.join(file), rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+        rec("standup-meadow-timings.tsv", &["2026-12-05T08:00:00Z\t1\tcontroller: 16 cores\t0\t0\tcontroller", "2026-12-05T08:01:00Z\t10\tservices\t300\t0\tok", "2026-12-05T08:06:00Z\t11\tbootstrap token\t4\t1\tGB-281"]);
+        rec("standup-other-timings.tsv", &["2026-12-05T08:00:00Z\t12\tacl\t9\t0\tok"]);
+        let row = secrets_row(repo, state, &e, "onboard-runner", &token, &none);
+        assert!(row.ok && row.skipped(), "phase 11 not done here: {row:?}");
+
+        // Phase 11 recorded done, token absent: the row fails.
+        rec("standup-meadow-timings.tsv", &["2026-12-05T08:06:00Z\t11\tbootstrap token\t4\t0\tok"]);
+        let row = secrets_row(repo, state, &e, "onboard-runner", &token, &none);
+        assert!(!row.ok, "phase 11 done and the token missing must fail: {row:?}");
+        assert!(row.detail.starts_with("1 of 1 not on this machine: MEADOW_NB_API_TOKEN"), "{row:?}");
+        assert!(!row.detail.contains("Not yet"), "{row:?}");
+        // A later phase done says the same.
+        rec("standup-meadow-timings.tsv", &["2026-12-05T08:20:00Z\t12\tacl\t9\t0\tok"]);
+        assert!(!secrets_row(repo, state, &e, "onboard-runner", &token, &none).ok);
+        // A site with a hyphen: its variable uses `_`.
+        rec("standup-north-gate-timings.tsv", &["2026-12-05T08:20:00Z\t11\tbootstrap token\t4\t0\tok"]);
+        assert!(standup_phase_done(state, "NORTH_GATE_NB_API_TOKEN", 11));
+        assert!(!standup_phase_done(state, "NORTH_NB_API_TOKEN", 11));
+
+        // Present: checked like any other variable, before or after.
         let have: std::collections::HashSet<String> = ["MEADOW_NB_API_TOKEN".to_string()].into_iter().collect();
-        let row = secrets_row(Path::new("/no/such/repo"), &e, "onboard-runner", &needed(&[("netbird_api_token", "MEADOW_NB_API_TOKEN")]), &have);
-        assert!(row.ok && !row.skipped(), "after phase 11 the row checks it: {row:?}");
+        let row = secrets_row(repo, state, &e, "onboard-runner", &token, &have);
+        assert!(row.ok && !row.skipped(), "{row:?}");
         assert_eq!(made_by_standup("MEADOW_KRATOS_COOKIE"), None);
     }
 
