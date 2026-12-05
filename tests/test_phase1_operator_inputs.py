@@ -81,6 +81,25 @@ class SecretsInit(unittest.TestCase):
         self.assertIn("1 need your value", out)
         self.assertNotIn(key, out, "the key is written, not printed")
 
+    def test_a_pub_file_that_is_not_a_public_key_is_not_written(self):
+        # A private key pasted into the .pub, or any other text: nothing is written.
+        body = "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n"
+        (self.home / ".ssh/id_ed25519.pub").write_text(body)
+        out, values = self.init()
+        self.assertEqual(values["PLATFORM_ADMIN_SSH_PUBKEYS"], "")
+        self.assertNotIn("b3BlbnNzaC1rZXktdjEAAAAA", self.out.read_text())
+        self.assertIn("id_ed25519.pub", out)
+        self.assertIn("not an SSH public key", out)
+
+    def test_with_several_public_keys_none_is_chosen(self):
+        for kind, typ in (("id_ed25519", "ssh-ed25519"), ("id_rsa", "ssh-rsa")):
+            (self.home / f".ssh/{kind}.pub").write_text(" ".join([typ, "AAAA" + "x" * 64, "admin@example.org"]) + "\n")
+        out, values = self.init()
+        self.assertEqual(values["PLATFORM_ADMIN_SSH_PUBKEYS"], "")
+        self.assertIn("id_ed25519.pub", out)
+        self.assertIn("id_rsa.pub", out)
+        self.assertIn("2 need your value", out)
+
     def test_a_value_the_operator_set_is_kept(self):
         self.out.write_text("OWNER_EMAIL=admin@example.org\n")
         _, values = self.init()
