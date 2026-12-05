@@ -455,6 +455,17 @@ phase11_mint_steps() {
 NB_TOKEN_NAMES="${SITE_UPPER}_NB_API_TOKEN"; FOUNDER_NB_TOKEN=""
 if [ "$JOINER" = 1 ] && [ -n "$JOIN_FOUNDER_SITE" ]; then
   FOUNDER_NB_TOKEN="$(printf '%s' "${JOIN_FOUNDER_SITE//-/_}" | tr '[:lower:]' '[:upper:]')_NB_API_TOKEN"
+  # The same name check standup-phase-run applies: a name is read indirectly below,
+  # so one that is not a <SITE>_NB_API_TOKEN variable is refused, never expanded.
+  nb_token_name='^[A-Z][A-Z0-9_]*_NB_API_TOKEN$'
+  if ! [[ "$FOUNDER_NB_TOKEN" =~ $nb_token_name ]]; then
+    echo "goat-standup: join_founder_site '$JOIN_FOUNDER_SITE' in group_vars/$GROUP/vars.yml is not a site id: this run reads the token variable $FOUNDER_NB_TOKEN named after it, so it may hold only letters, digits, - and _, starting with a letter" >&2
+    exit 2
+  fi
+  if ! [[ "${SITE_UPPER}_NB_API_TOKEN" =~ $nb_token_name ]]; then
+    echo "goat-standup: the site '$SITE' is not a site id: this run reads the token variable ${SITE_UPPER}_NB_API_TOKEN named after it, so it may hold only letters, digits, - and _, starting with a letter" >&2
+    exit 2
+  fi
   NB_TOKEN_NAMES="$NB_TOKEN_NAMES $FOUNDER_NB_TOKEN"
   export GOAT_JOINER_NB_TOKEN_AS="${SITE_UPPER}_NB_API_TOKEN" GOAT_JOINER_NB_TOKEN_FROM="$FOUNDER_NB_TOKEN"
   if [ -z "${!GOAT_JOINER_NB_TOKEN_AS:-}" ] && [ -n "${!FOUNDER_NB_TOKEN:-}" ]; then
