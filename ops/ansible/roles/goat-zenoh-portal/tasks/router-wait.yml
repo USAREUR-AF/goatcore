@@ -56,6 +56,7 @@
     - name: goat-zenoh-portal | the portal rendered the router's slot fragment
       ansible.builtin.fail:
         msg: >-
+          PROBE {{ (((portal_router_wait_render.stdout_lines | default([])) + (portal_router_wait_render.stderr_lines | default([]))) | select | list)[-4:] | reverse | map('truncate', 160) | join(' <<< ') }} [image {{ portal_image }}]
           GB-576: {{ portal_container_name }} logged no boot render of the router's slot fragment within
           {{ portal_router_render_retries | int * portal_router_render_delay | int }} s of its start.
           Read: docker logs --tail 50 {{ portal_container_name }} on {{ inventory_hostname }}.
