@@ -76,19 +76,23 @@ jobs:
         working-directory: ops/goat-zenoh-portal
         run: go vet ./...
 
-      - name: Raise the test Postgres connection limit
+      - name: Configure the test Postgres (connection limit, commit timestamps)
         # Every test opens its own registry pool on a fresh schema, and the
         # slot-allocation race tests run concurrent callers; the image default
-        # of 100 connections runs out. A service container cannot take server
-        # flags, so set it and restart.
+        # of 100 connections runs out. The hub-rewrite tests read commit
+        # timestamps (pg_xact_commit_timestamp), which need
+        # track_commit_timestamp = on, as the Spock image sets it. A service
+        # container cannot take server flags, so set both and restart.
         run: |
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -c "ALTER SYSTEM SET max_connections = 500"
+          docker exec "${{ job.services.postgres.id }}" psql -U postgres -c "ALTER SYSTEM SET track_commit_timestamp = on"
           docker restart "${{ job.services.postgres.id }}"
           for _ in $(seq 1 30); do
             docker exec "${{ job.services.postgres.id }}" pg_isready -U postgres && break
             sleep 2
           done
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -tAc "SHOW max_connections" | grep -qx 500
+          docker exec "${{ job.services.postgres.id }}" psql -U postgres -tAc "SHOW track_commit_timestamp" | grep -qx on
 
       # Explicit timeout: internal/api takes ~11 minutes under -race on
       # ubuntu-24.04 (5.5 min on an M-series laptop), which is Go's default
