@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/usareur-af/goatcore/ops/goat-zenoh-portal/internal/registry"
@@ -22,9 +23,14 @@ func TestResolvePrincipal_KeyOfADeletedOrgIsRefused(t *testing.T) {
 		name   string
 		prefix string
 		digest bool
+		// unlearn removes the digest this site learnt for a bcrypt key at its
+		// first use (vendor_api_key_digests, local, kept by DeleteVendor), so
+		// the token reaches the bcrypt leg.
+		unlearn bool
 	}{
-		{"digest key", "gone-digest", true},
-		{"bcrypt key, no digest", "gone-legacy", false},
+		{"digest key", "gone-digest", true, false},
+		{"bcrypt key, digest learnt here", "gone-learnt", false, false},
+		{"bcrypt key, no digest learnt", "gone-legacy", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key, err := generateAPIKey(tc.prefix)
@@ -82,6 +88,16 @@ func TestResolvePrincipal_KeyOfADeletedOrgIsRefused(t *testing.T) {
 				t.Fatalf("the arrived key row: %d rows, %v; want it present", n, err)
 			}
 
+			if tc.unlearn {
+				if _, err := db.ExecContext(ctx, `DELETE FROM vendor_api_key_digests WHERE key_id = $1`, k.ID); err != nil {
+					t.Fatal(err)
+				}
+				if legacy, err := reg.LegacyAPIKeyFor(ctx, tc.prefix); err != nil && !errors.Is(err, registry.ErrNotFound) {
+					t.Fatal(err)
+				} else if legacy != nil {
+					t.Fatalf("bcrypt leg found key %s of a deleted org", legacy.ID)
+				}
+			}
 			if p, err := s.resolvePrincipal(ctx, key); err != nil || p != nil {
 				t.Fatalf("the key of a deleted org: %+v, %v; want no principal and no error", p, err)
 			}

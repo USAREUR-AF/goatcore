@@ -783,7 +783,8 @@ while any site is below version 24 (`spock_mesh_schema_floor`; version 19 is §5
   gone, stays with no org: Spock's apply inserts it with no foreign-key check. Such an
   API key authenticates no one: both legs of the portal's key check read the org row
   (`VendorByAPIKeySHA256` and `LegacyAPIKeyFor` in
-  `ops/goat-zenoh-portal/internal/registry/registry.go`), measured by
+  `ops/goat-zenoh-portal/internal/registry/registry.go`, and the liveness check
+  `portal_api_key_live` both call, in `migrations/0005_multi_writer.sql`), measured by
   `TestResolvePrincipal_KeyOfADeletedOrgIsRefused`. Removing these rows is designed, not
   built: a reaper at each site deletes a topic, envelope or key row whose org row has
   been absent longer than a grace period. The design is a reaper, not a refusal at apply
