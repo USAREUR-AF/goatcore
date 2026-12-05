@@ -37,6 +37,19 @@
       Nothing was changed.
     quiet: true
 
+# The roles render a consumer's MinIO store only while the site declares MinIO
+# (minio_enabled, true when unset). With minio_enabled: false the portal would
+# be given no audit store when it moves back.
+- name: rollback | the site still declares MinIO
+  ansible.builtin.assert:
+    that:
+      - minio_enabled | default(true) | bool
+    fail_msg: >-
+      Refused: the site's settings declare minio_enabled: false, so the portal
+      would be given no audit store on MinIO. Remove that line from the site's
+      group_vars, or set it to true, and run the rollback again. Nothing was changed.
+    quiet: true
+
 - name: rollback | probe the first writer
   ansible.builtin.include_tasks:
     file: writer-probe.yml

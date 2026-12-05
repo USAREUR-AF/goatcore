@@ -747,4 +747,33 @@ play ok "host M, the return with the acceptance" --tags return "${ACCEPT[@]}"
   || fail "the return with no writer is not finished and recorded"
 pass "the return with no writer running starts the MinIO writer first, then counts, copies and moves the readers"
 
+# ---- host N: the return soon after a failed handover, and a site with minio_enabled: false
+# A RustFS object stored shortly after MinIO's gap ended still holds events
+# from the gap. A return that starts less than one margin after the gap ended
+# must count that object, not stop one margin before its own start.
+through_stage4 host-n
+play refuse "host N, rollback while the site declares minio_enabled: false" --tags rollback -e minio_enabled=false
+said "declare minio_enabled: false"
+[ "$(world get containers.goat-zenoh-portal.env.PORTAL_AUDIT_S3_ENDPOINT) $(world get containers.audit-subscriber-rustfs.status)" = "$RUSTFS_EP running" ] \
+  || fail "the refused rollback moved a reader or stopped the second writer"
+world set freeze_on_stop '"rustfs"'
+play refuse "host N, stage 5 fails" --tags stop-first-writer "${CONFIRM[@]}"
+world set freeze null
+age="$(python3 -c 'import sys,time,datetime as d; end=d.datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=d.timezone.utc).timestamp(); print(time.time() - (end + 5))' "$(record 'd["minio_gaps"][0]["until"]')")"
+put_object rustfs 2026/12/05/06/just-after-the-gap.ndjson "$age" 3
+MARGIN=(-e rustfs_cutover_compare_margin_seconds=30)
+play refuse "host N, the return counts an object stored just after the gap" --tags return "${MARGIN[@]}"
+said "RustFS holds 3 audit event(s) that MinIO lacks, in 1 object(s)"
+said "MinIO had no writer until"
+play refuse "host N, the return while the site declares minio_enabled: false" --tags return "${MARGIN[@]}" "${ACCEPT[@]}" -e minio_enabled=false
+said "declare minio_enabled: false"
+[ "$(world get stores.minio | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("objects", {})))') $(world get containers.goat-zenoh-portal.env.PORTAL_AUDIT_S3_ENDPOINT)" = "0 $RUSTFS_EP" ] \
+  || fail "the return refused for minio_enabled: false copied an object or moved a reader"
+play ok "host N, the return with the acceptance" --tags return "${MARGIN[@]}" "${ACCEPT[@]}"
+[ "$(world get stores.minio.objects | python3 -c 'import json,sys; print(sorted(json.load(sys.stdin)))')" = "['2026/12/05/06/just-after-the-gap.ndjson']" ] \
+  || fail "the object stored just after the gap is not on MinIO"
+[ "$(record 'd["returns"][0]["rustfs_only_events"]') $(world get containers.goat-zenoh-portal.env.PORTAL_AUDIT_S3_ENDPOINT)" = "3 $MINIO_EP" ] \
+  || fail "the return after a recent gap is not recorded with its count"
+pass "the return soon after a failed handover counts the objects stored up to one margin past the gap; rollback and return refuse while the site declares minio_enabled: false"
+
 echo "PASS: rustfs-cutover and minio-retire stages ($N play runs)"

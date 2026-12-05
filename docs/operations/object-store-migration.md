@@ -475,6 +475,8 @@ RustFS stays running with the objects the second writer stored. Nothing depends 
 
 **The rollback does not cover the time after the first writer has stopped.** It refuses when stage 5 is complete, when a failed handover left a gap in the record, and when a return has begun. It then names the return.
 
+The rollback also refuses while the site's settings declare `minio_enabled: false`, because the portal would then be given no audit store on MinIO.
+
 A stage 5 that began and was interrupted before it stopped the first writer does not block the rollback. The rollback reads the first writer itself: it must be running, with the start time, the restart count and the error counters of the baseline.
 
 ### Return to MinIO
@@ -525,6 +527,7 @@ What it refuses:
 - A copy that does not fit under the quota of the MinIO audit bucket.
 - A copy of a key that MinIO already holds with other bytes.
 - A run before the first writer has stopped. `--tags rollback` is the entry point then.
+- A run while the site's settings declare `minio_enabled: false`. The roles then give the portal no audit store on MinIO. Remove that line, or set it to true, before the return. A site that committed the lines of stage 7 has to do this first.
 
 You can run the return again after any stop. An object that was copied is not copied twice. A return that was interrupted keeps the comparison window it started with.
 
@@ -536,7 +539,7 @@ Both writers store the same event under different object keys, and each event ca
 
 The two writers store at different moments, so an object on one store is compared with the objects that the other store stored up to 190 seconds earlier or later.
 
-While a writer stores to MinIO, the newest RustFS objects are left out of the count. Their events reach both stores.
+While a writer stores to MinIO, the newest RustFS objects, stored in the last 190 seconds, are left out of the count. Their events reach both stores. There is one exception. A RustFS object stored up to 190 seconds after a time MinIO had no writer still holds events from that time, which MinIO never received. So the count always reaches 190 seconds past the newest end of such a time: a gap in the record, or the start of the main writer. When the return begins less than 190 seconds after that end, it first waits until MinIO has stored its copy of every event before it, at most 380 seconds after that end, and says so. In a lab run without this rule, a return started 84 seconds after a failed handover left 573 events on RustFS only and reported 0.
 
 #### Limits of the return
 

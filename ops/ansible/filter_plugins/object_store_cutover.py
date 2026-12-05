@@ -25,6 +25,7 @@ environment. A value that cannot be parsed is a problem, never a pass.
     {{ journal_text | object_store_journal_summary(record, retired) }}
     {{ record | object_store_failed_handover(failed_at, stop, first, second) }}
     {{ record | object_store_return_window }}
+    {{ record | object_store_return_until(started_epoch, margin, main, started_first, main_started_at) }}
     {{ diff | object_store_return_verdict(accepted, quota_bytes, used_bytes) }}
 """
 
@@ -722,6 +723,51 @@ def object_store_return_window(record):
     return {"ok": True, "problems": [], "since": when.strftime(_STAMP), "since_epoch": int(when.timestamp()), "reason": why}
 
 
+def object_store_return_until(record, started_epoch, margin, main_writer="minio",
+                              writer_started_first=False, main_started_at=""):
+    """Up to when the return compares the RustFS objects, and until when it waits first.
+
+    While the main writer stores to MinIO, the newest RustFS objects hold events
+    that MinIO also receives but may not have stored yet. They are left out: the
+    comparison ends `margin` seconds before the return started. That rule alone
+    misses events MinIO never received. A RustFS object stored up to `margin`
+    seconds after a time MinIO had no writer still holds events from that time,
+    so the comparison reaches at least `margin` seconds past the newest end of
+    one: a recorded gap, or the start of the main writer when that is later than
+    the window of the return. When that end is the later one, the return first
+    waits until `margin` seconds after it, by when MinIO has stored its copy of
+    every event received before it, so an event that both stores hold is not
+    counted as RustFS only.
+
+    With no writer on MinIO, or one this return started because none ran, every
+    RustFS object counts and nothing waits.
+    """
+    record = record or {}
+    margin = int(margin or 0)
+    started = int(started_epoch or 0)
+    if main_writer != "minio" or writer_started_first in (True, "true", "True", 1):
+        return {"ok": True, "problems": [], "until_epoch": "", "wait_until_epoch": 0, "gap_end": "",
+                "reason": "no writer stored to MinIO beside RustFS, so every RustFS object counts"}
+    window = object_store_return_window(record)
+    since = window.get("since_epoch") if window.get("ok") else None
+    ends = [(_parse_time(g.get("until")), "MinIO had no writer until %s" % g.get("until"))
+            for g in (record.get("minio_gaps") or [])]
+    begun = _parse_time(main_started_at)
+    if begun is not None and (since is None or begun.timestamp() >= since):
+        ends.append((begun, "the main writer started at %s" % begun.strftime(_STAMP)))
+    ends = [(when, why) for when, why in ends if when is not None]
+    base = started - margin
+    if ends:
+        when, why = max(ends, key=lambda e: e[0])
+        floor = int(when.timestamp()) + margin
+        if floor > base:
+            return {"ok": True, "problems": [], "until_epoch": floor, "wait_until_epoch": floor + margin,
+                    "gap_end": when.strftime(_STAMP),
+                    "reason": "%s, and RustFS objects stored up to %d s after it can hold events from before it" % (why, margin)}
+    return {"ok": True, "problems": [], "until_epoch": base, "wait_until_epoch": 0, "gap_end": "",
+            "reason": "the newest RustFS objects, stored in the last %d s, hold events MinIO also receives" % margin}
+
+
 def object_store_return_verdict(diff, accepted=False, quota_bytes=None, used_bytes=0):
     """May the return go on, given the count of events that only RustFS holds?
 
@@ -769,5 +815,6 @@ class FilterModule(object):
             "object_store_journal_summary": object_store_journal_summary,
             "object_store_failed_handover": object_store_failed_handover,
             "object_store_return_window": object_store_return_window,
+            "object_store_return_until": object_store_return_until,
             "object_store_return_verdict": object_store_return_verdict,
         }
