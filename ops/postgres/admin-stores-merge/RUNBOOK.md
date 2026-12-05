@@ -34,12 +34,15 @@ other goatnet names that file in step 1.
 ## 1. Preflight
 
 ```
-./drive.sh preflight --drill-record <drill-record.json>     # the drill itself: --drill --goatnet <drill goatnet>
+./drive.sh preflight --drill-record <drill-record.json> --offhost <second-host>:<dir>     # the drill itself: --drill --goatnet <drill goatnet>
 ```
 
 Passes when the drill record is complete, every Spock subscription on the site
 is `replicating` with every table sync ready, and the site has a free
-replication slot for each other site (GB-504's condition). Nothing changes.
+replication slot for each other site (GB-504's condition). With `--offhost`, it
+also checks, as the user that runs the backup, that this host reaches the second
+host over SSH with no prompt, that the directory there is writable and that the
+host has `sha256sum`. Nothing changes.
 
 ## 2. Backups
 
