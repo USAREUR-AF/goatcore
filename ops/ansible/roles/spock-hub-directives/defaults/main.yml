@@ -36,7 +36,7 @@ spock_hub_directives_kratos_admin: "{{ 'http://127.0.0.1:4434' if (ory_spock_ena
 # environment, as goat-get, goat-zenoh-portal and onboard-runner take it. The
 # token is written to its own file, root-only; the env file names the file.
 # With either empty the applier records a netbird_push directive refused
-# (GB-563) and the run fails.
+# (GB-575) and the run fails.
 spock_hub_directives_netbird_url: "{{ ('https://' ~ public_mgmt_fqdn) if (public_mgmt_fqdn | default('', true)) else '' }}"
 spock_hub_directives_netbird_token_env: "{{ (site_id | upper | replace('-', '_')) ~ '_NB_API_TOKEN' }}"
 spock_hub_directives_netbird_token: "{{ lookup('env', spock_hub_directives_netbird_token_env) | default('', true) }}"

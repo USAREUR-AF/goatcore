@@ -22,8 +22,13 @@
 #     so management pushes maps holding what arrived by replication.
 # Pass beyond the common conditions (inventory §10 "Every peer receives a
 # network map after heal"; rule X15):
-#   - network_serial is the same at both sites and at or above the highest
-#     either site served (SQL; the push after heal raises it again);
+#   - once replication has caught up after heal, and before the push,
+#     network_serial is the same at both sites, not below what either site
+#     served, and at or above the highest either site served (SQL). This is
+#     what the store's floor and raise triggers (network-serial/netbird.sql)
+#     do; the push's own policy changes bump the serial at both sites, so
+#     a reading after it would pass without them;
+#   - after the push the same holds again (the push only raises it);
 #   - every peer holds a map whose serial is at least the highest served, and
 #     that map holds every other peer, the other site's included (client);
 #   - the key enrolled above its usage_limit is listed in the NetBird store's
@@ -31,7 +36,7 @@
 
 K="harness-x15-key-$RUN"; KEY=""; KEY_A=""; PUSH=""
 PEERS="home-a-$RUN home-b-$RUN pa1-$RUN pa2-$RUN pb1-$RUN"
-SERVED_A=""; SERVED_B=""
+SERVED_A=""; SERVED_B=""; HEALED_A=""; HEALED_B=""
 EXPECT="
 b netbird resolution accounts update_update:keep_local 2
 b netbird resolution setup_keys update_update:keep_local 1
@@ -69,12 +74,26 @@ write_b() {
   SERVED_B=$(serial b)
 }
 
-after_heal() { PUSH=$(directive a netbird_push "$ACCT"); }
+after_heal() {
+  # Replication has caught up (run.sh: ts_wait_replicating, sync_all): what
+  # each site holds now comes from the store alone, before the push writes.
+  HEALED_A=$(serial a)
+  HEALED_B=$(serial b)
+  PUSH=$(directive a netbird_push "$ACCT")
+}
 
 check() {
   local top=$(( SERVED_A > SERVED_B ? SERVED_A : SERVED_B )) s got served p
   local others=$(( $(wc -w <<<"$PEERS") - 1 ))
   expect_eq "A served above B while cut off" "$(( SERVED_A > SERVED_B ))" 1
+  for s in a b; do
+    got=$HEALED_A; [[ "$s" == b ]] && got=$HEALED_B
+    served=$SERVED_A; [[ "$s" == b ]] && served=$SERVED_B
+    expect_eq "$s: before the push, network_serial at or above the highest either site served ($top)" \
+      "$(( got >= top ))" 1
+    expect_eq "$s: before the push, network_serial not below what $s served ($served)" "$(( got >= served ))" 1
+  done
+  expect_eq "before the push, network_serial the same at both sites" "$HEALED_A" "$HEALED_B"
   for s in a b; do
     expect_eq "$s: netbird_push carried out" "$(verdict "$s" "$PUSH" | cut -d' ' -f1)" applied
     got=$(serial "$s")

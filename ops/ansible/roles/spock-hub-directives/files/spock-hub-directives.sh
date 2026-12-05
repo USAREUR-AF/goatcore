@@ -26,7 +26,7 @@
 #      creates a disabled policy over the All group through management's API
 #      and deletes it: each call bumps the serial and pushes, and a disabled
 #      policy changes no peer's map. With no management URL or token here it
-#      is recorded refused (GB-563).
+#      is recorded refused (GB-575).
 #
 # Inputs (from /etc/spock-hub-directives.env, or $HUB_DIRECTIVES_ENV_FILE):
 #   HUB_DIRECTIVES_SITE       this site's Spock node name
@@ -236,7 +236,7 @@ while IFS=$'\t' read -r id kind subject body origin; do
       fi ;;
     netbird_push)
       if [[ -z "${HUB_DIRECTIVES_NETBIRD:-}" || ! -s "${HUB_DIRECTIVES_NETBIRD_TOKEN_FILE:-}" ]]; then
-        detail="GB-563: no NetBird management URL (HUB_DIRECTIVES_NETBIRD) or API token file (HUB_DIRECTIVES_NETBIRD_TOKEN_FILE) at this site; supply <SITE>_NB_API_TOKEN to the spock-hub-directives role and re-issue the directive at the hub"
+        detail="GB-575: no NetBird management URL (HUB_DIRECTIVES_NETBIRD) or API token file (HUB_DIRECTIVES_NETBIRD_TOKEN_FILE) at this site; supply <SITE>_NB_API_TOKEN to the spock-hub-directives role and re-issue the directive at the hub"
         echo "spock-hub-directives: $detail" >&2
         record "$id" refused "$origin" "$detail"; unconfigured=$((unconfigured+1)); continue
       fi
@@ -290,7 +290,7 @@ if [[ -n "${HUB_DIRECTIVES_TEXTFILE:-}" ]]; then
     echo "# HELP goat_hub_directives_failed_total Directives that failed at this site."
     echo "# TYPE goat_hub_directives_failed_total gauge"
     echo "goat_hub_directives_failed_total{site=\"$HUB_DIRECTIVES_SITE\"} $n_failed"
-    echo "# HELP goat_hub_directives_unconfigured_total Directives this site refused because what they need is not configured here (GB-563)."
+    echo "# HELP goat_hub_directives_unconfigured_total Directives this site refused because what they need is not configured here (GB-575)."
     echo "# TYPE goat_hub_directives_unconfigured_total gauge"
     echo "goat_hub_directives_unconfigured_total{site=\"$HUB_DIRECTIVES_SITE\"} $n_unconf"
     echo "# HELP goat_hub_directives_pending Directives this site has not yet decided on."
