@@ -593,10 +593,11 @@ pub(crate) fn term_left(agreement: &Path) -> std::result::Result<i64, String> {
     Ok((end - chrono::Utc::now()).num_seconds().max(0))
 }
 
-/// The declaration's `term_days` (`<context>/federation.toml`): phase 3 offers
-/// our package until today plus it.
-fn declared_term_days(site: &goat_federation::verbs::Site) -> std::result::Result<i64, String> {
-    let path = site.declaration_path();
+/// The `term_days` of the declaration phase 3 reads
+/// ([`super::declaration::phase3_declaration`]: the peering's rendered one, or
+/// the goat context's): phase 3 offers our package until today plus it.
+fn declared_term_days(repo: &Path, peering: &crate::config::Peering) -> std::result::Result<i64, String> {
+    let path = super::declaration::phase3_declaration(repo, Some(peering)).map_err(|e| format!("the declaration phase 3 reads could not be found ({e})"))?;
     let text = std::fs::read_to_string(&path).map_err(|e| format!("no declaration at {} ({e})", path.display()))?;
     let v: toml::Value = toml::from_str(&text).map_err(|e| format!("the declaration {} is not TOML ({e})", path.display()))?;
     v.get("term_days").and_then(|d| d.as_integer()).ok_or_else(|| format!("the declaration {} carries no integer term_days", path.display()))
@@ -669,7 +670,7 @@ pub fn run(repo: &Path, o: &super::Options, ca: &CaArgs) -> Result<crate::Report
         leaves: None,
         min_valid_seconds: leaf_days * 86_400,
         term_seconds: term_left(&work.join("agreement.json")),
-        term_days: site.as_ref().map_err(|e| e.clone()).and_then(declared_term_days),
+        term_days: declared_term_days(repo, peering),
         leaf_faults: Vec::new(),
         profile_ca: site.and_then(|site| goat_federation::derive::ca_fingerprint(&site.ca_roots_path, &site.cert_path).outcome),
     };
