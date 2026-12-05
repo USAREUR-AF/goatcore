@@ -33,12 +33,14 @@
 # the release's.
 #
 # A package no source carries is listed, not fetched; the rest are still
-# mirrored. What it writes is left owned by the owner of OUT.
+# mirrored. What it writes is left owned by the owner of OUT, also when it stops.
 set -euo pipefail
 
 out="${1:?usage: bundle-apt.sh OUT (OUT/packages.txt names the packages)}"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# The container runs as root; whatever it wrote, finished or not, belongs to whoever
+# owns OUT, so the person who built the bundle can move or remove it.
+trap 'rm -rf "$work"; if [ -d "$out/apt" ]; then chown -R "$(stat -c %u:%g "$out")" "$out/apt"; fi' EXIT
 chmod 755 "$work"
 : > "$work/status"
 mkdir -p "$work/archives/partial" "$out/apt"
@@ -160,7 +162,14 @@ apt-get "${opts[@]}" indextargets --format '$(URI)' 'Created-By: Packages' | whi
     done
     [ -n "$sum" ] || { echo "bundle-apt: ${base}$suite's InRelease names no ${rel#dists/"$suite"/}" >&2; exit 1; }
     mkdir -p "$out/apt/${base}$(dirname "$rel")"
-    /usr/lib/apt/apt-helper download-file "$uri$ext" "$work/archives/partial/index" "SHA256:$sum" >/dev/null
+    # Where InRelease says Acquire-By-Hash, the index is fetched by its sha256, as apt
+    # fetches it: that path never changes, while the plain one can hold another copy
+    # on a mirror the archive is still syncing.
+    from="$uri$ext"
+    if grep -q '^Acquire-By-Hash: *yes' "$out/apt/${base}dists/$suite/InRelease"; then
+        from="${uri%/*}/by-hash/SHA256/$sum"
+    fi
+    /usr/lib/apt/apt-helper download-file "$from" "$work/archives/partial/index" "SHA256:$sum" >/dev/null
     mv "$work/archives/partial/index" "$out/apt/${base}$rel$ext"
 done
 
@@ -172,6 +181,3 @@ for s in "${srcs[@]}"; do
     cp "$work/keys/$n.$ext" "$out/apt/sources/$n/key.$ext"
 done
 
-# The container runs as root; what it wrote belongs to whoever owns OUT, so the
-# person who built the bundle can move or remove it.
-chown -R "$(stat -c %u:%g "$out")" "$out/apt"
