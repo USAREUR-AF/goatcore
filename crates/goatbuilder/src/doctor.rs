@@ -671,12 +671,16 @@ fn secrets_row(repo: &Path, state: &Path, env: &config::Environment, name: &str,
     // phase has run, so its absence is named with the phase, not refused. Once
     // this machine's standup record shows the phase done, it is missing like
     // any other variable.
-    let (later, missing): (Vec<&str>, Vec<&str>) = missing.into_iter().partition(|e| made_by_standup(e).is_some_and(|(phase, _)| !standup_phase_done(state, e, phase)));
+    let (later, missing): (Vec<&str>, Vec<&str>) = missing.into_iter().partition(|e| made_by_standup(e).is_some_and(|(phase, _)| standup_phase_done(state, e, phase) != Some(true)));
     let later_text = later
         .iter()
         .map(|e| {
             let (phase, what) = made_by_standup(e).unwrap_or_default();
-            format!("{e} is made by phase {phase} of the standup ({what}), and no standup record in {} shows phase {phase} done for its site, so it is not on this machine yet; once the record shows it, this row checks it", state.display())
+            match standup_phase_done(state, e, phase) {
+                // A second operator machine has no record of a standup run elsewhere.
+                None => format!("no standup record on this machine ({}): before the first standup, {e} is made by phase {phase} ({what}); if this goatnet's standup ran on another machine, export {e} here", state.display()),
+                Some(_) => format!("{e} is made by phase {phase} of the standup ({what}), and this machine's standup record in {} shows phase {phase} not yet done for its site; once it does, this row checks it", state.display()),
+            }
         })
         .collect::<Vec<_>>()
         .join("; ");
@@ -706,23 +710,33 @@ pub fn made_by_standup(var: &str) -> Option<(u32, &'static str)> {
 /// The site's NetBird API token is `<SITE>_NB_API_TOKEN` (standup.rs names it so).
 const NB_TOKEN_SUFFIX: &str = "_NB_API_TOKEN";
 
-/// Whether this machine's standup record (`<state>/standup-<site>-timings.tsv`,
-/// one row per step: ts, phase, label, seconds, rc, cause) shows `phase` or a
-/// later one finished with exit 0 for the site `var` belongs to: `var` less its
-/// suffix is the site upper-cased with `-` as `_`.
-fn standup_phase_done(state: &Path, var: &str, phase: u32) -> bool {
-    let Some(site_upper) = var.strip_suffix(NB_TOKEN_SUFFIX) else { return false };
-    let Ok(rd) = std::fs::read_dir(state) else { return false };
-    rd.flatten().any(|e| {
-        let file = e.file_name().to_string_lossy().to_string();
-        let ours = file.strip_prefix("standup-").and_then(|f| f.strip_suffix("-timings.tsv")).is_some_and(|site| site.to_uppercase().replace('-', "_") == site_upper);
-        ours && std::fs::read_to_string(e.path()).is_ok_and(|t| {
+/// What this machine's standup record (`<state>/standup-<site>-timings.tsv`,
+/// one row per step: ts, phase, label, seconds, rc, cause) says of `phase` for
+/// the site `var` belongs to (`var` less its suffix is the site upper-cased,
+/// `-` as `_`): None when there is no record for the site on this machine,
+/// Some(true) when `phase` or a later one finished with exit 0, else Some(false).
+fn standup_phase_done(state: &Path, var: &str, phase: u32) -> Option<bool> {
+    let site_upper = var.strip_suffix(NB_TOKEN_SUFFIX)?;
+    let records: Vec<std::path::PathBuf> = std::fs::read_dir(state)
+        .ok()?
+        .flatten()
+        .filter(|e| {
+            let file = e.file_name().to_string_lossy().to_string();
+            file.strip_prefix("standup-").and_then(|f| f.strip_suffix("-timings.tsv")).is_some_and(|site| site.to_uppercase().replace('-', "_") == site_upper)
+        })
+        .map(|e| e.path())
+        .collect();
+    if records.is_empty() {
+        return None;
+    }
+    Some(records.iter().any(|p| {
+        std::fs::read_to_string(p).is_ok_and(|t| {
             t.lines().any(|l| {
                 let f: Vec<&str> = l.split('\t').collect();
                 f.len() >= 6 && f[1].parse::<u32>().is_ok_and(|n| n >= phase) && f[4] == "0"
             })
         })
-    })
+    }))
 }
 
 /// The variable names this machine's local secret files declare. Only the name
@@ -3012,13 +3026,16 @@ mod tests {
         let token = needed(&[("netbird_api_token", "MEADOW_NB_API_TOKEN")]);
         let repo = Path::new("/no/such/repo");
 
-        // No standup record: before the first standup.
+        // No standup record on this machine: before the first standup, or the
+        // standup ran on another machine; the row says both.
         let row = secrets_row(repo, state, &e, "onboard-runner", &token, &have);
         assert!(row.ok && row.skipped(), "{row:?}");
-        assert!(row.detail.contains("MEADOW_NB_API_TOKEN is made by phase 11 of the standup"), "{row:?}");
+        let want = format!("no standup record on this machine ({}): before the first standup, MEADOW_NB_API_TOKEN is made by phase 11", state.display());
+        assert!(row.detail.contains(&want), "{row:?}");
+        assert!(row.detail.contains("if this goatnet's standup ran on another machine, export MEADOW_NB_API_TOKEN here"), "{row:?}");
         let row = secrets_row(repo, state, &e, "portal", &needed(&[("a", "MEADOW_PORTAL_DB"), ("b", "MEADOW_NB_API_TOKEN"), ("c", "MEADOW_OTHER")]), &have);
         assert!(!row.ok, "{row:?}");
-        assert!(row.detail.starts_with("1 of 3 not on this machine: MEADOW_OTHER. Not yet: MEADOW_NB_API_TOKEN is made by phase 11"), "{row:?}");
+        assert!(row.detail.starts_with("1 of 3 not on this machine: MEADOW_OTHER. Not yet: no standup record on this machine"), "{row:?}");
 
         // A record that stops short of phase 11, one of another site, and a
         // failed phase 11: still not done.
@@ -3027,6 +3044,7 @@ mod tests {
         rec("standup-other-timings.tsv", &["2026-12-05T08:00:00Z\t12\tacl\t9\t0\tok"]);
         let row = secrets_row(repo, state, &e, "onboard-runner", &token, &none);
         assert!(row.ok && row.skipped(), "phase 11 not done here: {row:?}");
+        assert!(row.detail.contains("MEADOW_NB_API_TOKEN is made by phase 11 of the standup") && row.detail.contains("shows phase 11 not yet done"), "a record without phase 11 has its own text: {row:?}");
 
         // Phase 11 recorded done, token absent: the row fails.
         rec("standup-meadow-timings.tsv", &["2026-12-05T08:06:00Z\t11\tbootstrap token\t4\t0\tok"]);
@@ -3039,8 +3057,8 @@ mod tests {
         assert!(!secrets_row(repo, state, &e, "onboard-runner", &token, &none).ok);
         // A site with a hyphen: its variable uses `_`.
         rec("standup-north-gate-timings.tsv", &["2026-12-05T08:20:00Z\t11\tbootstrap token\t4\t0\tok"]);
-        assert!(standup_phase_done(state, "NORTH_GATE_NB_API_TOKEN", 11));
-        assert!(!standup_phase_done(state, "NORTH_NB_API_TOKEN", 11));
+        assert_eq!(standup_phase_done(state, "NORTH_GATE_NB_API_TOKEN", 11), Some(true));
+        assert_eq!(standup_phase_done(state, "NORTH_NB_API_TOKEN", 11), None, "no record for site north");
 
         // Present: checked like any other variable, before or after.
         let have: std::collections::HashSet<String> = ["MEADOW_NB_API_TOKEN".to_string()].into_iter().collect();
