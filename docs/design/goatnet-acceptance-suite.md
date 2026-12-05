@@ -89,7 +89,7 @@ so the probe is an infra peer like fabric-health or mesh-health.
 
 | Fact | Where |
 |---|---|
-| Declared | `assay_probe_enabled: true` in the goatnet's `group_vars/<site>_hosts/vars.yml`; `generate-values.py` then sets `probe_context: assay-probe` and `probe_via: <first-mgmt-node>` |
+| Declared | `assay_probe_enabled: true` in the goatnet's `group_vars/<site>_hosts/vars.yml`; `generate-values.py` then sets `probe_context: assay-probe` and `probe_via: <first-mgmt-node>`; `goatbuilder doctor` then requires `goat` on the operator's machine (row `site:<site>:goat`), because `create-assay-probe-identity.sh` installs that version's goat-cli release on a management machine that has none, and stops with `goat is not on PATH` without it (built) |
 | Leaf | row `assay-probe` in `ops/enrollment/manifests/<site>-certs.yaml`, URI `urn:goat:<site>:infra:assay-probe`, from the goatnet's offline CA |
 | Read | the universal read (where the router names its universal readers, the CN in `zenoh_universal_read_cns`: a partitioned goatnet, and one whose router runs the per-uuid-slot-pool model, as every goatlite does; the goatlite render lists it, and `ops/ci/check-assay-probe-identity.py` refuses a goatnet that leaves it out: built), which keeps the operator-audit deny |
 | Write | rule `infra-w-assay-probe`, bound alone to subject `infra-assay-probe` (roles/goat-zenoh): `hello/assay-probe` and `volatile/goat-assay/**`, nothing else |
@@ -204,6 +204,8 @@ probe type only when no existing one fits.
 **Applicability is derived, never hand-listed:** the same joins parity already uses —
 capability flags + fleet-pins components + cloud-parity rows — decide which rows apply to
 which goatnet. A row whose `applies_when` is false renders N/A, not green.
+
+**Severity** (built): a row's `severity` is `gate` (the default) or `warn`. A failing `warn` row is recorded as WARN, listed with its evidence, and counted in its own column and on the GATE line; it does not fail the gate (`ops/validation/run-acceptance.py`, `warn_rows`) or `goatbuilder assay` (`crates/goatbuilder/src/assay.rs`). A failing `gate` row is FAIL and fails both. `tests/test_acceptance_severity_warn.py` holds this.
 
 ## Triggering — the deploy ledger is the event source
 
