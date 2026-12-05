@@ -184,7 +184,7 @@ A team points `goatbuilder` at their own config — their components, their envi
 | `goatbuilder apply <plan>` | declarative | runs exactly the reviewed plan; refuses if the declaration moved | — |
 | `goatbuilder history <component> --env <e>` | read-only | the records as a timeline (C8) | reading the ledger by hand |
 | `goatbuilder update [--site <s>] [--check] [--force]` | the tool itself | replaces this binary with the release `get.<site>.<zone>/goatbuilder/` serves: the `.sha256`, `SHA256SUMS` and (with cosign on PATH) its signature checked before anything is touched, the swap atomic; `--check` reads only. A behind-version line on a terminal at most once a day; `doctor` grades the same comparison ([goatbuilder-distribution.md](goatbuilder-distribution.md)) | the landing page's install sequence by hand |
-| `goatbuilder doctor` | read-only | preflight: deps, checkout freshness (an assembled tree is recognized by its `.goat-assembled` marker and passes on its detached HEAD, naming what it was built from; built), transports, registries; the live rows' browser toolchain is a note unless `--browser-tests` (built); for an environment that declares a peering, `docker compose` on this machine, which `federate` phase 12 needs (row `env:<env>:docker-compose`, GB-543; built) | `rc.sh`'s and `ansible-preflight.sh`'s preflights |
+| `goatbuilder doctor` | read-only | preflight: deps, checkout freshness (an assembled tree is recognized by its `.goat-assembled` marker and passes on its detached HEAD, naming what it was built from; built), transports, registries; the live rows' browser toolchain is a note unless `--browser-tests` (built); for an environment that declares a peering, `docker compose` on this machine, which `federate` phase 12 needs (row `env:<env>:docker-compose`, GB-543; built); for a site whose group declares `assay_probe_enabled`, `goat` on this machine, whose version standup phase 12's probe step installs on the management machine (row `site:<site>:goat`; built) | `rc.sh`'s and `ansible-preflight.sh`'s preflights |
 | `goatbuilder validate` | read-only | the config against the versioned schema, offline | — |
 | `goatbuilder adopt --env <e>` | declarative | declares what an existing environment's records say it runs | — |
 | `goatbuilder tutor` | read-only, on `--mock` copies | **built** (2026-10-28): eleven lessons, each a short text and the exact commands to type against a throwaway fixture copy (or, read-only, this checkout); the tutor checks each run's exit and rows before the next unlocks; `--list`, `tutor <n>`, `--reset`; lessons needing a verb this build lacks are listed and skipped | — |
@@ -512,6 +512,28 @@ Before this design, phases 8 and 10 were manual. A person minted a setup key, an
 | GB-509 | a joining site does not set `fabric_health_identity_source: spire` | a second site has no SPIRE agent; fabric-health crash-loops on the agent socket |
 
 The peer reads are SELECTs on each site's primary Postgres; they never read a subscription's provider DSN, which holds the replicator password, and they create no slot or origin. Peer sites are the site's `join_founder_site` and `inter_site_spock_peers`; secret names come from the site ids in the site's configuration. Designed, not built: phase 0 in `join-many`, which starts each node's run at phase 1.
+
+### One holder changes a goatnet at a time (ADR 1294)
+
+Before changing a goatnet, take its lock: `goatbuilder lock take <environment>
+--purpose TEXT --for 4h`. The record (holder, session, purpose, taken, expires)
+is `locks/<environment>.json` on the `goatnet-locks` branch of the overlay
+checkout's origin, written by a fast-forward-only push, so of two takers exactly
+one succeeds. `join-node` phase 0, the first gate of `standup`, `deploy`'s
+preflight and `ansible-preflight.sh` each refuse a goatnet another holder has
+locked, unexpired (GB-510), and refuse when the lock cannot be read (GB-517).
+`lock release` frees it; it expires on its own after the stated span (at most
+seven days); `lock break <environment> --reason TEXT` removes another holder's
+lock and records why. `ops/scripts/goatnet-lock.py` is the implementation;
+`goatbuilder lock` runs it from the tree it is pointed at. A goatlite, one box and one
+operator, has no lock gate in its standup, and the checks pass on its tree.
+A lock is the session's that took it: the session is a hash of the machine's
+stable identifier and the tree's path unless `GOAT_LOCK_SESSION` names one, so
+take it from the tree the change runs from. `take`, `release` and `break` refuse
+a tree that is not an overlay (no marker, and no declared environment or a
+public-organization origin): a lock record never goes to a public repository. A standup resumed with `--from N` checks the lock before its first
+step, and phase 12's controller-side ACL play checks it in its own command. An
+assembled tree whose overlay cannot be found is refused, never read as free.
 
 ### `federate`: which party we are in phases 7, 8, 9 and 14
 
