@@ -832,10 +832,16 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
                         if step.name == "prerequisites" {
                             c.env("IMAGE_FILE", &g.file).env("IMAGE_URL", &g.url);
                         } else {
-                            // --yes confirms erasing exactly this card; with no terminal and
-                            // no --yes, 01-flash.sh refuses before it writes.
-                            if step.name == "flash" && o.yes {
-                                c.env("FLASH_ERASE_CONFIRMED", o.device.unwrap_or_default());
+                            // --yes confirms erasing exactly this card. Without it the
+                            // variable is removed, so one inherited from the caller's
+                            // shell confirms nothing; with no terminal 01-flash.sh then
+                            // refuses before it writes.
+                            if step.name == "flash" {
+                                if o.yes {
+                                    c.env("FLASH_ERASE_CONFIRMED", o.device.unwrap_or_default());
+                                } else {
+                                    c.env_remove("FLASH_ERASE_CONFIRMED");
+                                }
                             }
                             c.arg(o.device.unwrap_or_default()).arg(image_path(repo, o, &g).unwrap_or_default());
                         }

@@ -388,7 +388,12 @@ fn a_flash_with_yes_confirms_erasing_the_named_card_and_without_it_confirms_noth
     assert_eq!(code, 0, "{out}");
     let (code, out) = w.run(&["--step", "flash", "--device", d, "--image", i], &[]);
     assert_eq!(code, 0, "{out}");
-    assert_eq!(w.calls(), format!("flash confirmed={d}\nflash confirmed=unset\n"));
+    // A FLASH_ERASE_CONFIRMED already in the caller's environment confirms nothing:
+    // without --yes the child never sees it, so 01-flash.sh with no terminal refuses
+    // before sudo or dd (tests/test_rpi_flash.py holds the script to that).
+    let (code, out) = w.run(&["--step", "flash", "--device", d, "--image", i], &[("FLASH_ERASE_CONFIRMED", d)]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(w.calls(), format!("flash confirmed={d}\nflash confirmed=unset\nflash confirmed=unset\n"));
 }
 
 /// macOS ejects the card at the end of a flash, after the flash's own read-back:
