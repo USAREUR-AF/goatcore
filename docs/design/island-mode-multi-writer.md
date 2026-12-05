@@ -852,6 +852,15 @@ while any site is below version 26 (`spock_mesh_schema_floor`; version 19 is §5
   the same error rather than either org. `vendor_topic_activity` is local and
   loses its foreign key. The DDL changes replicated tables, so every site reaches version
   26 in one coordinated upgrade, as for version 2, and the `spock-mesh-peering` floor is 26.
+- **Version 27, a schema version uploaded twice is in the queue** (§5 B4). A schema row's id
+  is derived from `(topic_id, version)`, so two sites that each upload one version while cut
+  off write one id; on heal Spock keeps one row by last write and records the other in
+  `spock.resolutions` as `insert_exists`, and both sites hold the bytes kept. Where the two
+  rows' `sha256` differ, `value_collisions` lists the version (`portal_schema_version_collisions`,
+  value `<topic_id>,<version>`) with the sha256 kept and the one replaced, at each site that
+  logged the resolution; the replaced bytes are uploaded again as a new version. Two uploads
+  of the same bytes are not listed. It adds a function and changes a view only, so it sets no
+  floor.
 
 ### 5.3 The tables versions 2 to 4 added: their classes
 
