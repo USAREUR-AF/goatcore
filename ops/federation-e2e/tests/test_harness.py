@@ -2174,7 +2174,11 @@ gb() { # $1 side, $2 partner, $3 from, $4 to, $5 stage word or empty, $6... conf
     case "$n" in
       3) if [ -n "$stage" ]; then echo $(( $(cat "$T/pkg-$s") + 1 )) > "$T/pkg-$s"; echo "package $s $(cat "$T/pkg-$s")" > "$d/ours.canonical.json"; fi ;;
       5) case "$extra" in
-           *--accept-partner-package*) cp "$T/pkg-$them" "$T/took-$s" ;;
+           *--accept-partner-package*)
+             if [ -e "$T/distrusts-$s" ] && [ "$(cat "$T/pkg-$them")" = "$(cat "$T/distrusts-$s")" ]; then
+               echo "GB-319: the package of $them names a CA this peering distrusts"; echo "GB319 $s" >> "$T/log"; return 1
+             fi
+             cp "$T/pkg-$them" "$T/took-$s" ;;
            *) echo "stopped: an operator step: do it as the run's table shows, then re-run with --from 6"
               [ -z "$stage" ] || echo "the command that carries on: goatbuilder federate rotate $them ca $stage --next-ca <pem> --from 6"
               echo "STOP5 $s ${stage:-plain}" >> "$T/log"; return 0 ;;
@@ -2191,6 +2195,7 @@ gb() { # $1 side, $2 partner, $3 from, $4 to, $5 stage word or empty, $6... conf
            esac
          fi ;;
       8) echo "PHASE8 $s ${stage:-plain}" >> "$T/log" ;;
+      11) [ "$stage" = distrust ] && cat "$T/took-$s" > "$T/distrusts-$s" ;;
       10) [ "$from" -lt 10 ] && { echo "stopped: an operator step: re-run with --from 11"; return 0; } ;;
     esac
   done
@@ -2201,6 +2206,8 @@ drive_rotate() { # ROT_KEY ca, ROT_ARGS the stage and its flags
   local st from=3 a; st="${ROT_ARGS%% *}"; a=" $ROT_ARGS "
   case "$a" in *" --from "*) from="${a##* --from }"; from="${from%% *}" ;; esac
   [ "$st" = switch ] && [ "$from" -lt 8 ] && from=8
+  [ "$st" = distrust ] && [ "$from" -lt 11 ] && from=11
+  echo "ROTATE $1 $ROT_KEY $ROT_ARGS" >> "$T/log"
   gb "$1" "$2" "$from" 14 "$st"
 }
 """
@@ -2229,7 +2236,7 @@ def rotation_ca_leg_follows_the_phase_5_stop_checks():
              'rot_ca_partner_fps() { local s="$1" n out=""; shift; for n in "$@"; do out="$out --partner-ca-fingerprint fp-$n"; done; echo "${out# }"; }\n'
              '. units/rotation-keys.d/ca.sh\n'
              'N=t; die() { echo "DIE $*" >> "$T/log"; exit 3; }; eval "$(sed -n \'/^rot_admit()/,/^}/p\' units/rotation.sh)"\n'
-             'for f in rot_ca_record_is rot_ca_file_is rot_ca_accept rot_ca_core_roots rot_all_material rot_ca_leaves_under rot_ca_kept rot_ca_as_goatbuilder_reads; do eval "$f() { :; }"; done\n'
+             'for f in rot_ca_record_is rot_ca_file_is rot_ca_accept rot_ca_core_roots rot_all_material rot_ca_leaves_under rot_ca_kept rot_ca_as_goatbuilder_reads rot_ca_distrusted_is rot_ca_mint rot_ca_key_to; do eval "$f() { :; }"; done\n'
              'for x in xaa xab; do echo 0 > "$T/pkg-$x"; echo 0 > "$T/took-$x"; mkdir -p "$WORK/$x/keys"; echo "PUB-$x" > "$WORK/$x/keys/signing.pub"; done\n'
              'echo ca > "$WORK/xaa/keys/ca-gap-replaces"\n'
              # The peering as the setup left it: both sides hold the same agreement.
@@ -2237,6 +2244,7 @@ def rotation_ca_leg_follows_the_phase_5_stop_checks():
     legs = {
         "ca": 'ROT_KEY=ca ROT_ARGS="$(rot_rotate_args_ca xaa | cut -d" " -f2-)" drive_rotate xaa xab goatbuilder 0 0 > "$T/rotate.out"; rot_partner_step_ca xaa xab first',
         "ca-gap": 'ROT_KEY=ca ROT_ARGS="$(rot_rotate_args_ca-gap xaa | cut -d" " -f2-)" drive_rotate xaa xab goatbuilder 0 0 > "$T/rotate.out"; "rot_partner_step_ca-gap" xaa xab first',
+        "ca-distrust": 'ROT_KEY=ca ROT_ARGS="$(rot_rotate_args_ca-distrust xaa | cut -d" " -f2-)" drive_rotate xaa xab goatbuilder 0 0 > "$T/rotate.out"; "rot_partner_step_ca-distrust" xaa xab first',
     }
     for leg, run in legs.items():
         with tempfile.TemporaryDirectory() as d:
@@ -2265,6 +2273,23 @@ def rotation_ca_leg_follows_the_phase_5_stop_checks():
             if leg == "ca-gap":
                 check(any(l == "PHASE8 xaa gap" for l in lines),
                       f"{what} the gap's resume does not re-issue our leaves at phase 8: {lines}")
+            if leg == "ca-distrust":
+                # The partner distrusts our announced next CA by its fingerprint, from phase 11,
+                # after its admission of our package naming it and before our leaves move: no
+                # switch and no retire. Its phase 5 then refuses that package (GB-319), and a
+                # second announce, of another CA, is taken and confirmed on both sides.
+                dis = next((i for i, l in enumerate(lines) if l.startswith("GB xab 11-14 distrust ")), None)
+                check(dis is not None and lines[dis - 1] == "ROTATE xab ca distrust --fingerprint fp-ca-distrusted",
+                      f"{what} the partner does not run `ca distrust --fingerprint` on our announced CA from phase 11: {[l for l in lines if l.startswith('GB xab')]}")
+                adm = [i for i, l in enumerate(lines) if l == "ADMIT xab xaa"]
+                check(dis is not None and adm and adm[0] < dis,
+                      f"{what} the partner's distrust does not follow its admission of our package: {lines}")
+                check(not any(" switch " in l or " retire " in l for l in lines if l.startswith("GB ")),
+                      f"{what} our leaves move (a switch or retire ran): {[l for l in lines if ' switch ' in l or ' retire ' in l]}")
+                check(any(l == "GB319 xab" for l in lines[dis or 0:]) and "STEP rot-ca-distrust-refuses-package-xaa ok" in log,
+                      f"{what} the partner's phase 5 does not refuse our package naming the distrusted CA (GB-319), or the step does not pass on it: {[l for l in lines if 'GB319' in l or 'refuses' in l]}")
+                check(len(stops) == 2 and stops[1] > (dis or 0),
+                      f"{what} no second announce, of another CA, after the distrust: {[lines[i] for i in stops]}")
             # Each digest is read from the other side's agreement, never from the agreement it confirms.
             other = {"xaa": "xab", "xab": "xaa"}
             last = None
@@ -2473,8 +2498,24 @@ def rotation_ca_checks():
           "ca: unit_main does not run each key's setup before the peering is stood up")
     check(re.search(r"leaves\|transport\|carrier\|ca\|ca-gap\) echo --gap", unit) is not None,
           "ca: samples-ca and samples-ca-gap do not take --gap")
-    check('mark "key-rotation.ca-distrust" BLOCKED' in unit and "GB-189" in unit.split('mark "key-rotation.ca-distrust"', 1)[-1][:300],
-          "ca: ca-distrust is not marked BLOCKED with GB-189")
+    # ca-distrust: the partner distrusts a CA we announced while our leaves stay on our current
+    # one, so the data keeps flowing and samples-ca-distrust takes no --gap. It is a key of the
+    # scenario (ROT_ALL_KEYS) and every check rot_checks names for it is in the catalog.
+    p = subprocess.run(["bash", "-c", "set -u; " + load + 'rot_rotate_args_ca-distrust xaa; '
+                        'for f in rot_partner_step_ca-distrust rot_before_ca-distrust rot_setup_ca-distrust rot_ca_distrusted_is; do declare -F "$f" >/dev/null || echo "MISSING $f"; done'],
+                       cwd=ROOT, capture_output=True, text=True)
+    check(p.returncode == 0 and p.stdout.splitlines()[:1] == ["ca announce --next-ca /etc/fed-e2e/ca-distrusted.pem"] and "MISSING" not in p.stdout,
+          f"ca-distrust: ca.sh does not announce ca-distrusted.pem or misses a function: {p.stdout!r} {p.stderr.strip()[-300:]}")
+    cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
+    ids = {c["id"] for sc in cat["scenarios"] if sc["id"] == "key-rotation" for c in sc.get("checks", [])}
+    p = subprocess.run(["bash", "-c", 'eval "$(sed -n \'/^rot_checks()/,/^}/p\' units/rotation.sh)"; for o in first second; do rot_checks ca-distrust $o; done'],
+                       cwd=ROOT, capture_output=True, text=True)
+    named = set(p.stdout.split())
+    check(p.returncode == 0 and {"ca-distrusted-first", "ca-distrust-refuses-package-second", "samples-ca-distrust"} <= named and named <= ids,
+          f"ca-distrust: rot_checks does not name its checks, or names some the catalog does not hold: {sorted(named - ids)} {sorted(named)[:6]}")
+    check("ca-distrust" not in ids, "ca-distrust: the catalog still holds the single BLOCKED check the per-side checks replace")
+    check(re.search(r'^ROT_ALL_KEYS="[^"]*\bca-distrust\b', unit, re.M) is not None and "ca-distrust) echo --gap" not in unit,
+          "ca-distrust: not a key of the scenario (ROT_ALL_KEYS), or its samples take --gap")
     cat = read_yaml(os.path.join(ROOT, "scenarios", "catalog.yaml"))
     ids = {c["id"] for sc in cat["scenarios"] if sc["id"] == "key-rotation" for c in sc.get("checks", [])}
     script = ('eval "$(sed -n \'/^rot_checks()/,/^}/p\' units/rotation.sh)"; '
@@ -2489,10 +2530,9 @@ def rotation_ca_checks():
             "ca-gap-file-next-first", "ca-gap-profile-next-second", "ca-kept-switch-first", "ca-kept-retire-second"}
     check(want <= marked, f"ca: rot_checks does not name {sorted(want - marked)}")
     check(marked <= ids, f"ca: rot_checks names checks the catalog does not hold: {sorted(marked - ids)}")
-    for k in ("ca", "ca-gap"):
+    for k in ("ca", "ca-gap", "ca-distrust"):
         for o in ("first", "second"):
             check(f"refused-changed-nothing-{k}-{o}" in ids, f"ca: the catalog has no refused-changed-nothing-{k}-{o}")
-    check("ca-distrust" in ids, "ca: the catalog has no ca-distrust")
 
 
 def rotation_ca_placement_checks():
