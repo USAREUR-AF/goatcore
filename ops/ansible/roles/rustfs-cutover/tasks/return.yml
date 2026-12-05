@@ -286,11 +286,6 @@
         audit_subscriber_apply_lifecycle: false
       when: cutover_return_main != 'minio'
 
-    - name: return | when the main writer was started on MinIO
-      ansible.builtin.set_fact:
-        cutover_return_writer_epoch: "{{ '%s' | strftime | int }}"
-      when: cutover_return_main != 'minio'
-
     - name: return | wait for the main writer's first stored batch
       ansible.builtin.uri:
         url: "{{ rustfs_cutover_first_writer_metrics_url }}"
@@ -305,6 +300,17 @@
       failed_when: false
       changed_when: false
       check_mode: false
+      when: cutover_return_main != 'minio'
+
+    # The window below starts here, not when the role returned. A running
+    # container is not yet a subscribed writer: until its session is up, events
+    # reach only the writer on RustFS. A stored batch proves the MinIO writer
+    # was receiving before this moment, so every event it missed is in a RustFS
+    # object at most one batch interval after it. If no batch was seen, the
+    # probe below refuses and this time is not used.
+    - name: return | when the main writer was seen storing to MinIO
+      ansible.builtin.set_fact:
+        cutover_return_writer_epoch: "{{ '%s' | strftime | int }}"
       when: cutover_return_main != 'minio'
 
     - name: return | the store the main writer names now
@@ -348,10 +354,10 @@
       ansible.builtin.set_fact:
         cutover_return_main_probe: "{{ cutover_probe }}"
 
-    # 3. An event received before the MinIO writer started is in a RustFS
-    # object at most one batch interval later. Wait that long, then compare and
-    # copy again, up to that moment. Later RustFS objects hold only events that
-    # the MinIO writer received too.
+    # 3. An event received before the MinIO writer was seen storing is in a
+    # RustFS object at most one batch interval later. Wait that long, then
+    # compare and copy again, up to that moment. Later RustFS objects hold only
+    # events that the MinIO writer received too.
     - name: return | wait until RustFS holds every event from before the MinIO writer started
       ansible.builtin.wait_for:
         timeout: "{{ [0, (cutover_return_writer_epoch | int) + (rustfs_cutover_return_settle_seconds | int) - ('%s' | strftime | int)] | max }}"
