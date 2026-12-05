@@ -45,7 +45,7 @@ func TestMarkUsedTwiceRefuses(t *testing.T) {
 func TestRevokeBlocksAccept(t *testing.T) {
 	m := NewMemory()
 	inv, _ := m.Create("tenant", "a@b", "", []string{"VENDOR"}, time.Hour)
-	if err := m.Revoke(inv.Token, "a@b"); err != nil {
+	if err := m.Revoke(inv.ID, "a@b"); err != nil {
 		t.Fatal(err)
 	}
 	_, err := m.GetForAccept(inv.Token)

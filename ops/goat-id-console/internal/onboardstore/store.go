@@ -63,7 +63,8 @@ var Tables = []string{"onboard_proposals", "onboard_invites", "ssh_keys", "opera
 // goat_revocations is the revocation ledger (ledger.go), present in a store
 // opened with a site; its rows are insert-only too, as are those of
 // onboard_action_outcomes, a release's outcome (outcomes.go).
-var ReplicatedTables = []string{"operator_key_requesters", "goat_revocations", "onboard_action_outcomes"}
+// admin_invites holds the console's admin invites (admin_invites.go).
+var ReplicatedTables = []string{"operator_key_requesters", "goat_revocations", "onboard_action_outcomes", "admin_invites"}
 
 // Store wraps the Postgres handle for the onboarding tables.
 type Store struct {
@@ -204,6 +205,11 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 	)`); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("create operator_key_requesters: %w", err)
+	}
+	// The console's admin invites (admin_invites.go), with a site or without.
+	if _, err := db.ExecContext(ctx, adminInvitesSQL); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("create admin_invites: %w", err)
 	}
 	// Who filed a request is what the two-person rule compares the decider
 	// against, so a filer row is never updated or deleted: the trigger fires
