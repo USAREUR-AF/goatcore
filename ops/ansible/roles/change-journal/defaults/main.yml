@@ -22,13 +22,14 @@ change_journal_ref: ""
 
 # Where the SQL comes from, on the machine running Ansible:
 #   tree     the component's directory in this checkout (the default)
-#   release  a release archive: change_journal_release_url, its sha256 and the
-#            version its VERSION file must hold. The archive is the
-#            component's directory at the root, as `git archive` of its own
+#   release  a release archive already on this machine (downloaded from the
+#            component's release): change_journal_release_archive, its sha256
+#            and the version its VERSION file must hold. The archive holds the
+#            component's directory at its root, as `git archive` of its own
 #            repository writes it.
 change_journal_source: tree
 change_journal_tree_dir: "{{ role_path }}/../../../postgres/change-journal"
-change_journal_release_url: ""
+change_journal_release_archive: ""
 change_journal_release_sha256: ""
 change_journal_release_version: ""
 

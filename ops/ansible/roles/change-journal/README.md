@@ -21,7 +21,7 @@ journal from its primary by physical replication.
 
 | Step | Reads first | Changes only if |
 |---|---|---|
-| Source | the SQL, from this checkout (`tree`) or a release archive (`release`: URL, sha256, VERSION) | never: it refuses SQL whose sha256 is not the pin `change_journal_ref` |
+| Source | the SQL, from this checkout (`tree`) or a release archive on the machine running Ansible (`release`: path, sha256, VERSION) | never: it refuses SQL whose sha256 is not the pin `change_journal_ref` |
 | Preconditions | database owner, `track_commit_timestamp`, this site's Spock node, the reader role, `cj_owner` | never: any failure stops the host with what is wrong |
 | Install | `cj.meta.sql_sha256` | the database runs other SQL than the pin; one transaction, `lock_timeout` 10 s, retried |
 | Start | `cj.meta.local_origin` | it is not this site's Spock node name |

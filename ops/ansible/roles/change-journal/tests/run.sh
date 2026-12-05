@@ -176,7 +176,7 @@ tar -C "$REPO/ops/postgres/change-journal" -czf "$W/rel/cj.tar.gz" VERSION sql
 VER="$(cat "$REPO/ops/postgres/change-journal/VERSION")"
 SUM="$(shasum -a 256 "$W/rel/cj.tar.gz" | cut -d' ' -f1)"
 q netbird_b "SELECT spock.node_create(node_name := 'zagros_b', dsn := 'host=127.0.0.1 dbname=netbird_b user=postgres'); CREATE TABLE peers (id text PRIMARY KEY); SELECT spock.repset_create('netbird_mgmt'); SELECT spock.repset_add_table('netbird_mgmt', 'peers');" >/dev/null
-REL=(-e change_journal_enabled=true -e change_journal_source=release -e "change_journal_release_url=file://$W/rel/cj.tar.gz" -e "change_journal_release_version=$VER" -e '{"change_journal_databases":["netbird_b"]}')
+REL=(-e change_journal_enabled=true -e change_journal_source=release -e "change_journal_release_archive=$W/rel/cj.tar.gz" -e "change_journal_release_version=$VER" -e '{"change_journal_databases":["netbird_b"]}')
 if play "${REL[@]}" -e "change_journal_release_sha256=$(printf 'f%.0s' $(seq 1 64))"; then bad "10 an archive with the wrong sha256 was installed"
 elif [[ "$(q netbird_b "SELECT to_regnamespace('cj') IS NULL")" == t ]]; then ok "10 an archive whose sha256 is not the one named is refused"
 else bad "10 something was installed from the wrong archive"; fi

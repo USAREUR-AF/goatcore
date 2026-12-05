@@ -6,13 +6,13 @@
 - name: change-journal | source | the release is named in full
   ansible.builtin.assert:
     that:
-      - change_journal_release_url is match('^(https|file)://')
+      - change_journal_release_archive is match('^/')
       - change_journal_release_sha256 is match('^[0-9a-f]{64}$')
       - change_journal_release_version is match('^[0-9]+[.][0-9]+[.][0-9]+$')
     fail_msg: >-
-      change-journal: change_journal_source=release needs change_journal_release_url
-      (https or file), change_journal_release_sha256 (the archive's sha256) and
-      change_journal_release_version (the VERSION it holds, e.g. 0.1.0).
+      change-journal: change_journal_source=release needs change_journal_release_archive
+      (the release archive's absolute path on this machine), change_journal_release_sha256
+      (its sha256) and change_journal_release_version (the VERSION it holds, e.g. 0.1.0).
     quiet: true
   when: change_journal_source == 'release'
 
@@ -23,17 +23,28 @@
   register: change_journal_release_dir
   when: change_journal_source == 'release'
 
-- name: change-journal | source | fetch the release archive, checked by its sha256
-  ansible.builtin.get_url:
-    url: "{{ change_journal_release_url }}"
-    dest: "{{ change_journal_release_dir.path }}/release.tar.gz"
-    checksum: "sha256:{{ change_journal_release_sha256 }}"
-    mode: "0600"
+- name: change-journal | source | read the release archive's digest
+  ansible.builtin.stat:
+    path: "{{ change_journal_release_archive }}"
+    checksum_algorithm: sha256
+  register: change_journal_release_stat
+  when: change_journal_source == 'release'
+
+- name: change-journal | source | the release archive is the one named
+  ansible.builtin.assert:
+    that:
+      - change_journal_release_stat.stat.exists
+      - change_journal_release_stat.stat.checksum == change_journal_release_sha256
+    fail_msg: >-
+      change-journal: {{ change_journal_release_archive }}
+      {{ ('has sha256 ' ~ change_journal_release_stat.stat.checksum) if change_journal_release_stat.stat.exists else 'does not exist' }},
+      not {{ change_journal_release_sha256 }}. Nothing was installed.
+    quiet: true
   when: change_journal_source == 'release'
 
 - name: change-journal | source | unpack it
   ansible.builtin.unarchive:
-    src: "{{ change_journal_release_dir.path }}/release.tar.gz"
+    src: "{{ change_journal_release_archive }}"
     dest: "{{ change_journal_release_dir.path }}"
     remote_src: true
   when: change_journal_source == 'release'
