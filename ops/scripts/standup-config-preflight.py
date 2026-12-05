@@ -696,7 +696,9 @@ _DERIVE_SUFFIX = ("_site", "_site_id")
 
 # Keys ending _site that name ANOTHER site of the goatnet (its founder, its hub),
 # not the site being scaffolded. The derive rule must not rewrite them to the new
-# site: a joiner that names itself as its founder joins nothing.
+# site: a joiner that names itself as its founder joins nothing. A site scaffolded
+# from a site of its own goatnet has the same founder and hub, so the reference's
+# value is kept, with a comment that says where it came from.
 _GOATNET_SITE_KEYS = ("join_founder_site", "goatnet_hub_site")
 
 # Keys whose value is one of the reference's machines: its mesh addresses and its
@@ -960,7 +962,9 @@ def scaffold(group, site, ref_override=None, force=False):
             elif not example and _REFERENCE_MACHINE_KEY.match(key) and val and not val.startswith("#"):
                 lines.append(f"{key}: TBD_{key.upper()}   # a machine of {ref}; was: {val[:40]}")
                 n += 1
-            elif key not in _GOATNET_SITE_KEYS and any(key.endswith(x) for x in _DERIVE_SUFFIX):
+            elif key in _GOATNET_SITE_KEYS and not example:
+                lines.append(f"{key}: {val}   # the goatnet's founder, as {ref} names it")
+            elif any(key.endswith(x) for x in _DERIVE_SUFFIX):
                 lines.append(f"{key}: {site}")
             elif example and any(x in key for x in _NEVER_CARRY) and _env_binding(key, val, upper):
                 lines.append(line)

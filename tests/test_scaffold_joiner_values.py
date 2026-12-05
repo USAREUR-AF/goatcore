@@ -2,8 +2,8 @@
 """A scaffold from an existing site keeps no value that belongs to that site alone.
 
 Scaffolding a joining site from a sibling site of the same goatnet must:
-  - never rewrite the goatnet-wide site names (join_founder_site, goatnet_hub_site)
-    to the new site's name: they name the founder;
+  - keep the goatnet-wide site names (join_founder_site, goatnet_hub_site) as the
+    reference states them, never rewrite them to the new site's name;
   - turn the reference machines' identities (mesh addresses, a router's Zenoh id)
     into TBD_ sentinels;
   - turn the reference's storage and hardware shape (LUKS volumes, the Docker data
@@ -89,12 +89,10 @@ class ScaffoldFromASibling(unittest.TestCase):
         self.fail(f"{key} missing from the scaffolded vars.yml:\n{self.vars}")
 
     def test_the_founder_and_hub_names_are_not_rewritten_to_the_new_site(self):
-        # They name the goatnet's founder, a site of its own: never the new site.
-        # The founder is a known group, so the value is a decision, shown as was.
+        # They name the goatnet's founder, which a sibling site shares: the
+        # reference's value is kept, never the new site's name.
         for key in ("join_founder_site", "goatnet_hub_site"):
-            self.assertEqual(self.value(key), f"TBD_{key.upper()}", key)
-            line = next(l for l in self.vars.splitlines() if l.startswith(key + ":"))
-            self.assertIn("was: alpha", line, key)
+            self.assertEqual(self.value(key), "alpha", key)
 
     def test_the_reference_machines_identities_are_not_copied(self):
         for key in ("mesh_ip_a", "mesh_ip_b", "goat_zenoh_router_zid"):

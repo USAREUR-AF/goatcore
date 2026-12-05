@@ -174,8 +174,9 @@ reference's hardware and size: `luks_volumes_*`, `docker_engine_data_root`,
 `docker_engine_containerd_root`, `require_docker_data_separate_mount`,
 `intra_site_pair` and `site_deploy_tier_max`, each marked "set from this site's
 own hardware". A key ending `_site` is set to the new site, except
-`join_founder_site` and `goatnet_hub_site`, which name the goatnet's founder and
-go through the same check as any other value. A file a generator writes (one
+`join_founder_site` and `goatnet_hub_site`, which name the goatnet's founder: the
+scaffold keeps the reference's value, which is right when the reference is a site
+of the same goatnet. A file a generator writes (one
 whose header says `GENERATED`, such as `pins.yml` and `cross-env.generated.yml`)
 is not copied: the scaffold names its generator to run once the site's inputs
 are filled.
