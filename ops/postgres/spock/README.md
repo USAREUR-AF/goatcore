@@ -169,7 +169,8 @@ cap at 4 GB. All of a site's slots share one WAL stream, so the cap bounds the
 WAL the site keeps in total, from its furthest-behind slot, not per slot: a site
 needs free space under its PGDATA of at least 8 GiB, or twice its cap if that is
 larger. join-node phase 0 checks this on every existing Spock site before a new
-site joins (GB-585).
+site joins (GB-585), and the postgres-spock deploy play checks it on every host,
+against the cap the host will run with, before any host moves.
 
 Most of what counts against the cap is not data. `archive_timeout` closes a
 part-filled 16 MB segment so it can be archived, and each close moves the WAL
