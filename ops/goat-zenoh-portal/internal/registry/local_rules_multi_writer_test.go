@@ -100,12 +100,13 @@ func TestALocalRuleIsDecidedOnlyAtThePodsOwnerSite(t *testing.T) {
 	}
 }
 
-// A line that arrives lapsed is decided where it arrived, whichever site owns
-// the pod.
-func TestALineRecordedLapsedIsDecidedWhereItArrived(t *testing.T) {
+// A line that arrives lapsed is a decision only at the pod's owner site.
+// Elsewhere it stays pending with the reason as its note, and the store
+// refuses a decision row written there by any path (schema version 19).
+func TestALineRecordedLapsedIsDecidedOnlyAtThePodsOwnerSite(t *testing.T) {
 	r, _ := openWithHubEpoch(t, "site_a", testEpoch)
 	ctx := t.Context()
-	pod := ownedSlot(t, r)
+	pod := ownedSlot(t, r) // slot idx 2, site_b's range
 	atSite(t, r, "site_a")
 	n := localLine(pod.SlotID, 1, `{"seq":1}`)
 	n.State, n.StateNote = registry.LocalLapsed, "past its end date"
@@ -113,7 +114,34 @@ func TestALineRecordedLapsedIsDecidedWhereItArrived(t *testing.T) {
 	if err != nil {
 		t.Fatalf("site_a records a lapsed line of site_b's pod: %v", err)
 	}
-	if lr.State != registry.LocalLapsed || lr.StateNote != "past its end date" {
-		t.Fatalf("state %q note %q", lr.State, lr.StateNote)
+	if lr.State != registry.LocalPending || lr.StateNote != "past its end date" {
+		t.Fatalf("at site_a: state %q note %q, want pending with the reason", lr.State, lr.StateNote)
+	}
+	var decisions int
+	if err := r.DB().GetContext(ctx, &decisions, `SELECT count(*) FROM carriage_local_rule_decisions WHERE local_rule_id = $1`, lr.ID); err != nil || decisions != 0 {
+		t.Fatalf("decisions at site_a: %d, %v; want none", decisions, err)
+	}
+	if _, err := r.DB().ExecContext(ctx,
+		`INSERT INTO carriage_local_rule_decisions (local_rule_id, state, note, decided_at, decided_by) VALUES ($1, 'lapsed', '', 1, 'portal')`,
+		lr.ID); !refusedHere(err) {
+		t.Fatalf("site_a writes a decision row on site_b's pod's line: %v, want the refusal", err)
+	}
+
+	atSite(t, r, "site_b")
+	n2 := localLine(pod.SlotID, 2, `{"seq":2}`)
+	n2.State, n2.StateNote = registry.LocalLapsed, "past its end date"
+	lr2, _, err := r.RecordLocalRule(ctx, n2)
+	if err != nil {
+		t.Fatalf("site_b records a lapsed line of its own pod: %v", err)
+	}
+	if lr2.State != registry.LocalLapsed || lr2.StateNote != "past its end date" {
+		t.Fatalf("at site_b: state %q note %q, want lapsed", lr2.State, lr2.StateNote)
+	}
+	if _, err := r.DecideLocalRule(ctx, lr.ID, registry.LocalRatified, "", "pod-lead", ""); err != nil {
+		t.Fatalf("site_b ratifies the line site_a left pending: %v", err)
+	}
+	got, err := r.LocalRule(ctx, lr.ID)
+	if err != nil || got.State != registry.LocalRatified {
+		t.Fatalf("the line site_a left pending, after site_b's ratify: %+v, %v", got, err)
 	}
 }

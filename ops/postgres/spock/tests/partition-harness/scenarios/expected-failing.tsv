@@ -11,4 +11,3 @@ portal-x8-govern-reconcile-both-sides	inventory rule X8 not built: the nominatio
 console-x9-installer-report-vs-revoke	inventory rule X9 not built for the console: no console_local.ssh_key_installs table for installer reports
 console-c3-offboard-runs-at-both-sites	inventory C11 not built: no console_local.offboard_claims table for the offboard claim, and the native revoke sets the Kratos identity inactive through PATCH /state, not the kratos.identity ledger
 console-c5-operator-key-dir-converges	inventory C29 not built: no site reconciles its operator-key directory from the replicated rows; only the approving site writes the key file
-portal-c2-local-rule-ratify-at-a-arrival-lapse-at-b	the arrival lapse RecordLocalRule writes is not refused away from the pod slot owner site: A ratifies and B lapses one line while cut off, and on heal insert_exists keeps the later decision at both (inventory P60; design §5.3)

@@ -9,11 +9,16 @@
 -- Class 2. Ratifying or letting a line lapse is an insert-only row of
 -- carriage_local_rule_decisions, one per line, made at the site that owns the
 -- pod's slot (portal_slot_owner_site(), schema version 12) through
--- portal_decide_local_rule; a lapse the portal records when the line arrives is
--- written where it arrived. A second decision for one line is refused at a site
--- that holds the first (GP002), and is a unique violation when two sites made
--- them while cut off. The decision columns leave carriage_local_rules: a line's
--- state is read from carriage_local_rules_effective.
+-- portal_decide_local_rule. The store refuses a decision written anywhere else
+-- (GP001), by a trigger that does not fire in Spock's apply, so the owner's
+-- decision still reaches every site. A lapse the portal records when the line
+-- arrives is a decision only at the owner site; at another site the line stays
+-- pending and the reason is kept in arrival_note, which the effective view
+-- shows as the line's note until the owner decides. So two sites cut off from
+-- each other cannot both decide one line. A second decision for one line is
+-- refused at a site that holds the first (GP002). The decision columns leave
+-- carriage_local_rules: a line's state is read from
+-- carriage_local_rules_effective.
 
 -- ---------------------------------------------------------------- class 1: derived ids
 CREATE FUNCTION portal_local_rule_id(p_pod_slot text, p_seq bigint) RETURNS text
@@ -53,14 +58,15 @@ ALTER TABLE carriage_local_rules
   DROP COLUMN state_note,
   DROP COLUMN decided_at,
   DROP COLUMN decided_by,
-  DROP COLUMN ratified_rule_id;
+  DROP COLUMN ratified_rule_id,
+  ADD COLUMN arrival_note TEXT NOT NULL DEFAULT '';
 
 -- A line with its decision, or pending while it has none.
 CREATE VIEW carriage_local_rules_effective AS
 SELECT l.id, l.pod_slot, l.seq, l.entry, l.action, l.pod_rule_id, l.source_slot, l.until, l.reason,
        l.authority_identity, l.authority_cn, l.entry_ts,
        coalesce(d.state, 'pending')::text COLLATE "C" AS state,
-       coalesce(d.note, '')::text AS state_note,
+       coalesce(d.note, l.arrival_note)::text AS state_note,
        l.received_at, d.decided_at, d.decided_by, d.ratified_rule_id
   FROM carriage_local_rules l
   LEFT JOIN carriage_local_rule_decisions d ON d.local_rule_id = l.id;
@@ -82,6 +88,15 @@ BEGIN
   PERFORM portal_require_slot_owner_site(v_idx, v_pod, format('a decision on local rule %s', p_id));
 END $$;
 
+-- Whether a decision on the line is made at this site: the site that owns the
+-- pod's slot, or any site of a portal with no site name.
+CREATE FUNCTION portal_local_rule_decided_here(p_id text) RETURNS boolean
+LANGUAGE sql STABLE AS $$
+  SELECT portal_site() = ''
+      OR portal_slot_owner_site((SELECT s.idx FROM carriage_local_rules l JOIN slots s ON s.slot_id = l.pod_slot
+                                   WHERE l.id = p_id)) IS NOT DISTINCT FROM portal_site()
+$$;
+
 -- Ratify or let lapse a line at p_at: at the pod's owner site only, once. Raises P0002
 -- for an unknown line, GP001 at another site, GP002 when already decided.
 CREATE FUNCTION portal_decide_local_rule(p_id text, p_state text, p_note text, p_by text, p_ratified_rule_id text,
@@ -97,6 +112,19 @@ BEGIN
   END;
 END $$;
 
+-- Every decision row a site writes itself goes through the owner check, so no
+-- path writes one away from the pod's owner site. An ordinary trigger does not
+-- fire in Spock's apply (session_replication_role = replica), where the owner's
+-- decision arrives.
+CREATE FUNCTION portal_local_rule_decision_refuse() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM portal_require_local_rule_owner(NEW.local_rule_id);
+  RETURN NEW;
+END $$;
+CREATE TRIGGER carriage_local_rule_decisions_owner_refuse BEFORE INSERT ON carriage_local_rule_decisions
+  FOR EACH ROW EXECUTE FUNCTION portal_local_rule_decision_refuse();
+
 -- Each function above resolves every name through pg_catalog, the registry's
 -- schema and then pg_temp, whatever search_path the caller has.
 DO $$
@@ -106,6 +134,8 @@ BEGIN
     'portal_local_rule_id(text,bigint)',
     'portal_local_rule_derive_id()',
     'portal_require_local_rule_owner(text)',
+    'portal_local_rule_decided_here(text)',
+    'portal_local_rule_decision_refuse()',
     'portal_decide_local_rule(text,text,text,text,text,bigint)'
   ] LOOP
     EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, %I, pg_temp', f, current_schema());

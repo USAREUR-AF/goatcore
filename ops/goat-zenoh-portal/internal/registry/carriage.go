@@ -894,13 +894,22 @@ func (r *Registry) RecordLocalRule(ctx context.Context, n NewLocalRule) (lr *Loc
 	now := CarriageClock().Unix()
 	var id string
 	if err := tx.GetContext(ctx, &id,
-		`INSERT INTO carriage_local_rules (pod_slot, seq, entry, action, pod_rule_id, source_slot, until, reason, authority_identity, authority_cn, entry_ts, received_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+		`INSERT INTO carriage_local_rules (pod_slot, seq, entry, action, pod_rule_id, source_slot, until, reason, authority_identity, authority_cn, entry_ts, received_at, arrival_note)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
 		n.PodSlot, n.Seq, n.Entry, n.Action, n.PodRuleID, n.SourceSlot, n.Until, n.Reason, n.AuthorityIdentity, n.AuthorityCN,
-		n.EntryTS, now); err != nil {
+		n.EntryTS, now, arrivalNote(n)); err != nil {
 		return nil, false, fmt.Errorf("record local rule: %w", err)
 	}
+	// A lapse on arrival is a decision, made only at the site that owns the
+	// pod's slot (schema version 19). Elsewhere the line stays pending, with the
+	// reason in arrival_note, until the owner decides.
+	here := false
 	if n.State == LocalLapsed {
+		if err := tx.GetContext(ctx, &here, `SELECT portal_local_rule_decided_here($1)`, id); err != nil {
+			return nil, false, fmt.Errorf("record local rule: owner: %w", err)
+		}
+	}
+	if here {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO carriage_local_rule_decisions (local_rule_id, state, note, decided_at, decided_by) VALUES ($1, $2, $3, $4, 'portal')`,
 			id, LocalLapsed, n.StateNote, now); err != nil {
@@ -912,6 +921,14 @@ func (r *Registry) RecordLocalRule(ctx context.Context, n NewLocalRule) (lr *Loc
 	}
 	got, err := r.LocalRule(ctx, id)
 	return got, false, err
+}
+
+// arrivalNote is the reason a line lapses on arrival, kept on the line.
+func arrivalNote(n NewLocalRule) string {
+	if n.State == LocalLapsed {
+		return n.StateNote
+	}
+	return ""
 }
 
 // LocalRule returns one local rule, or ErrNotFound.
