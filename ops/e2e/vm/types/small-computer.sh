@@ -195,7 +195,7 @@ type_cases() {
   step root-opened 0 "the root is open" "/dev/mapper/rootfs" "LUKS2" "aes-xts-plain64" "512 bits" -- sc_open
   step bind-tang 0 "keyslot" "pbkdf2-sha256, 600000 iterations" "the Tang binding opens" "holds clevis" -- sc_bind_tang
   step unlocked-unattended 0 "the system answers" "/dev/mapper/rootfs" "!goat.hold" -- sc_reboot_unattended
-  step enable-fips 0 "fips=1" -- sc_fips
+  step enable-fips 0 "This image is FIPS-MODE" "!FIPS provider still not active" -- sc_fips
   step unlocked-unattended-fips 0 "the system answers" "/dev/mapper/rootfs" "fips=1" -- sc_reboot_unattended
   # Every row but the board: a VM is not a Raspberry Pi 5.
   step doctor-live 0 "the one refused row: small-computer $NODE board" -- sc_doctor_live

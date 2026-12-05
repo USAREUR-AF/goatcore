@@ -53,7 +53,9 @@ if ! cryptsetup status rootfs >/dev/null 2>&1; then
     exit 1
 fi
 
-ARCH_TRIPLET="$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || echo aarch64-linux-gnu)"
+# Read before step 2 installs dpkg-dev: without dpkg-architecture, the machine's own
+# architecture (aarch64 on a Pi) names the directory OpenSSL loads its modules from.
+ARCH_TRIPLET="$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || echo "$(uname -m)-linux-gnu")"
 OSSL_MOD_DIR="/usr/lib/${ARCH_TRIPLET}/ossl-modules"
 FIPS_CNF="/usr/lib/ssl/fipsmodule.cnf"
 OSSL_CNF="/usr/lib/ssl/openssl.cnf"
