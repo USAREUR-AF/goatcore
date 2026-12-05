@@ -73,11 +73,12 @@ SELECT slot_id, 0, '', 0,
 // multi-writer class yet. store-migrate copies the version 1 set only
 // (TablesV1). They are in neither ReplicatedTables nor LocalTables, and no
 // replication set carries them; carriage_rules and carriage_opt_outs, classed
-// at version 16, and slot_leaves, from firstSlotLeavesClassVersion, are in
+// at version 16, slot_leaves, from firstSlotLeavesClassVersion, and
+// carriage_local_rules, classed at version 20, are in
 // ReplicatedTables.
 var TablesSince1 = []string{
 	// migration 3, carriage.go (ADR 1251)
-	"carriage_pods", "carriage_keyless", "carriage_local_rules",
+	"carriage_pods", "carriage_keyless",
 }
 
 // firstSlotLeavesClassVersion is the registry version at which slot_leaves
@@ -399,11 +400,15 @@ func (r *Registry) HasLeafAt(ctx context.Context, slotID string, gen int64) (boo
 	return n > 0, nil
 }
 
-// SlotLeaves returns every leaf recorded for slotID, oldest first.
+// SlotLeaves returns every leaf recorded for slotID, oldest first. A slot's
+// generation only grows, and a superseded leaf is older than the leaf of its
+// generation that is not, so those order leaves issued in one second; the id,
+// random since version 19, says nothing about age.
 func (r *Registry) SlotLeaves(ctx context.Context, slotID string) ([]SlotLeaf, error) {
 	var out []SlotLeaf
 	if err := r.reader().SelectContext(ctx, &out,
-		`SELECT * FROM slot_leaves WHERE slot_id = $1 ORDER BY issued_at, id`, slotID); err != nil {
+		`SELECT * FROM slot_leaves WHERE slot_id = $1
+		  ORDER BY issued_at, generation, superseded_at IS NULL, superseded_at, id`, slotID); err != nil {
 		return nil, fmt.Errorf("slot leaves: %w", err)
 	}
 	return out, nil

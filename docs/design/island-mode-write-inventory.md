@@ -133,10 +133,10 @@ write on a row its range owner holds, not a class 1 insert.
 
 `slot_leaves` (version 2, `internal/registry/leaves.go`) and the five carriage tables
 (versions 3 and 4, `internal/registry/carriage.go`) were made for one site. The classes of
-`slot_leaves` (P43, P44) is built at version 19, and `carriage_rules` and
-`carriage_opt_outs` (P50 to P57) at version 16; the others below are designed, not built;
-[island-mode-multi-writer.md](island-mode-multi-writer.md) §5.3 gives the schema each needs.
-Registry paths are under `internal/registry/`, handlers
+`slot_leaves` (P43, P44) is built at version 19, `carriage_rules` and `carriage_opt_outs`
+(P50 to P57) at version 16, and `carriage_local_rules` (P59, P60) at version 20; the others
+below are designed, not built; [island-mode-multi-writer.md](island-mode-multi-writer.md)
+§5.3 gives the schema each needs. Registry paths are under `internal/registry/`, handlers
 under `internal/api/`.
 
 | # | Trigger → handler | Registry call | Tables | Today | Class | Schema change | Scenario |
@@ -475,6 +475,7 @@ issued to two subjects.
 | `portal-c5-carriage-expiry-both-sides` | P55 | Both sites archive the same rule; no row in `spock.resolutions` differs |
 | `portal-c1-ledger-line-both-sides` | P59 | One row for a line sent to both sites |
 | `portal-c2-local-rule-decide-owner-only` | P60 | The non-owner decision is refused |
+| `portal-c2-local-rule-ratify-at-a-arrival-lapse-at-b` | P60 | The lapse on arrival away from the owner is refused; one decision, the owner's, at both sites |
 | `portal-x8-first-multipub-both-sides` | P28 | One pool handle |
 | `portal-x8-govern-reconcile-both-sides` | P38 | One nomination row |
 | `portal-x9-runtime-write-vs-rekey` | P34, P35 | Rekey survives B's runtime writes |
@@ -650,7 +651,7 @@ and, for a one-site-only path, when its refusal scenario passes.
 | P25 | 2 | one site only: the record's owner | `portal-c2-decide-off-owner-refused`: built | `portal-c2-decide-off-owner-refused` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `portal-c2-decide-off-owner-refused` (the approval or decline asked through the portal at the site that does not own the request is refused by the store, `portal_decide_request`, schema version 5, naming the owner) |
 | P26 | 1 | every site | `portal-c1-grant-both-sides`: built | `portal-c1-grant-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | P27 | 3 | every site | `portal-c3-grant-revoke-both-sides`: built | `portal-c3-grant-revoke-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
-| P28 | X8 | every site, by the X8 rule | `portal-x8-first-multipub-both-sides`: fails (listed in `expected-failing.tsv`: the org's pool handle is random, not derived from the org; rule X8 not built) | not measured | n/a |
+| P28 | X8 | every site, by the X8 rule | `portal-x8-first-multipub-both-sides`: built (the pool handle derived from the org, `PoolHandleForOrg`) | `portal-x8-first-multipub-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | P29 | 1 | every site | `portal-c1-govern-nominate-both-sides`: built | `portal-c1-govern-nominate-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | P30 | X3 | every site, by the X3 rule | `portal-x3-remove-last-admins-both-sides`: built | `portal-x3-remove-last-admins-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | P31 | 4 | every site, a collision to the resolution queue | `portal-c4-probation-hold-both-sides`: built | `portal-c4-probation-hold-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
@@ -659,7 +660,7 @@ and, for a one-site-only path, when its refusal scenario passes.
 | P35 | X9 | every site, by the X9 rule | `portal-x9-runtime-write-vs-rekey`: built | `portal-x9-runtime-write-vs-rekey` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | P36 | 5 | one site only: the hub | `portal-c5-slot-pool-init-once`: built | `portal-c5-slot-pool-init-once` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `portal-c5-slot-pool-init-once` (the bake at the site that is not the hub writes nothing, `InitializeSlotPool`) |
 | P37 | 5 | one site only: the hub | `portal-c5-boot-migration-once`: built | `portal-c5-boot-migration-once` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `portal-c5-boot-migration-once` (the start fills at the site that is not the hub write nothing, `portal_at_hub()`) |
-| P38 | X8 | every site, by the X8 rule | `portal-x8-govern-reconcile-both-sides`: fails (listed in `expected-failing.tsv`: the nomination id is random, not derived from the org and identity; rule X8 not built) | not measured | n/a |
+| P38 | X8 | every site, by the X8 rule | `portal-x8-govern-reconcile-both-sides`: built (the nomination id derived from the org and member, `GovernAdminIDFor`) | `portal-x8-govern-reconcile-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | P45 | 5 | one site only: the hub | `portal-c5-boot-migration-once`: built for the fill, which it runs at both sites; it seeds no `slot_leaves` row, so the rewrite of `issued_for_custodian` is not measured | `portal-c5-boot-migration-once` with `HARNESS_MODE=delay`: built for the fill, run in the partition harness job; the leaf rewrite is not measured | built: `portal_start_normalize_custodians` writes nothing at a site that is not the hub (its `portal_at_hub()` check, `0010_slot_enrolment_owner_site.sql:188`, comes before the leaf rewrite at `:210`) |
 | P42 | 5 | every site: each renders its own router config | `portal-c5-acl-render-after-heal`: built (an org approved at each site; a delete is not driven) | `portal-c5-acl-render-after-heal` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | P43 | 1 | every site | `portal-c1-leaf-quarantine-after-range-move`: built (run 47477032141, at the commit that merged) | not measured: the scenario is not on the workflow's delay step | n/a |
