@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """ops/ci/island-g3-record.py: gate G3 per write class, from the inventory and the harness lists."""
+import contextlib
 import importlib.util
+import io
 import json
 import re
 import tempfile
@@ -974,6 +976,17 @@ class Record(unittest.TestCase):
         self.assertEqual(record["passed"], {"1": True, "2": True, "3": True, "4": True, "5": True})
         self.lists(pending=["portal-c1-z"])
         self.assertEqual(g3.main([]), 1)
+
+    def test_a_stale_record_names_the_command_ci_checks_with(self):
+        # CI checks with --verify; a rewrite without it keeps attestations a
+        # verified check does not count, so the record stays stale there.
+        self.classes([("P1", "1")], [measured("P1", "1", "portal-c1-a")])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(g3.main([]), 1)
+        self.assertIn("GITHUB_TOKEN=", err.getvalue())
+        self.assertIn("GITHUB_REPOSITORY=", err.getvalue())
+        self.assertIn("ops/ci/island-g3-record.py --verify --write", err.getvalue())
 
 
 class Committed(unittest.TestCase):
