@@ -75,8 +75,12 @@ the laptop; the provisioning installs `docker.io` and `crane` for it, and docker
 stopped and disabled before the laptop image is saved. Both standup calls on the clock
 pass `--bundle ~/site-bundle`, and with `--offline` the bundle's `apt/` is the box's only
 apt source for the run. The bundle's `bin/` holds the files the roles download, and
-the run puts each where its role looks. Packages from other apt sources (Docker's) are
-not built into the bundle, so the offline standup refuses them before phase 1 (GB-548).
+the run puts each where its role looks. The bundle also mirrors the apt sources other
+than Ubuntu's archive that the site's roles install from: Docker's, for docker-ce and the
+rest of docker-engine's list, with the key docker-engine pins. The run lists that mirror
+only with that key (GB-583), and offline docker-engine reaches nothing of Docker's.
+Tailscale is not carried: only breakglass-node installs it, and the lab does not set
+`breakglass_tailscale_installed`.
 
 ## Run it
 
