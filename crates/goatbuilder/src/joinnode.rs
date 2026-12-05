@@ -4568,6 +4568,45 @@ mod tests {
         assert!(ph.iter().any(|p| p.n == 1 && p.kind == "GATE" && p.cmd.contains("GB-460: node-x, a --class breakglass machine")), "{}", ph[0].cmd);
     }
 
+    /// A network-jump machine's phase 13 mints its SPIRE join token for
+    /// spire_trust_domain, which the spire role derives from site_id and
+    /// site_dns_zone read for the machine itself; its group is not the site's,
+    /// so it takes neither from there. A run that reaches phase 13 is refused
+    /// at its first phase (GB-589), naming each one it does not resolve, unless
+    /// the machine resolves spire_trust_domain itself.
+    #[test]
+    fn a_network_jump_machine_needs_its_spire_trust_domain_before_any_phase() {
+        let t = joiner_checkout();
+        let targets = targets::load(t.path()).unwrap();
+        let nj = targets.require("network-jump").unwrap();
+        let g = t.path().join("ops/ansible/group_vars/zagros_network_jump_hosts");
+        std::fs::create_dir_all(&g).unwrap();
+        std::fs::write(g.join("vars.yml"), "site_id: zagros\n").unwrap();
+        let o = opts("zagros", "network-jump", "zagros");
+        let e = spire_trust_domain_facts(t.path(), nj, &o).unwrap().expect("refused");
+        assert!(e.starts_with("GB-589: node-x, a network-jump machine at zagros, does not resolve site_dns_zone"), "{e}");
+        assert!(!e.contains("site_id,") && e.contains("group_vars/zagros_network_jump_hosts/vars.yml"), "{e}");
+        assert!(e.contains("spire_trust_domain"), "names the other way: {e}");
+        std::fs::write(g.join("vars.yml"), "herd_connector_image: x\n").unwrap();
+        let e = spire_trust_domain_facts(t.path(), nj, &o).unwrap().expect("refused");
+        assert!(e.contains("does not resolve site_id, site_dns_zone"), "both named at once: {e}");
+        std::fs::write(g.join("vars.yml"), "site_id: zagros\nsite_dns_zone: zagros.example.org\n").unwrap();
+        assert_eq!(spire_trust_domain_facts(t.path(), nj, &o).unwrap(), None);
+        std::fs::write(g.join("vars.yml"), "spire_trust_domain: zagros.zagros.example.org\n").unwrap();
+        assert_eq!(spire_trust_domain_facts(t.path(), nj, &o).unwrap(), None);
+        // Not judged: a run that does not reach phase 13, and a class with no SPIRE agent.
+        std::fs::write(g.join("vars.yml"), "site_id: zagros\n").unwrap();
+        assert_eq!(spire_trust_domain_facts(t.path(), nj, &Options { to: 12, ..opts("zagros", "network-jump", "zagros") }).unwrap(), None);
+        assert_eq!(spire_trust_domain_facts(t.path(), nj, &Options { from: 14, ..opts("zagros", "network-jump", "zagros") }).unwrap(), None);
+        assert!(spire_trust_domain_facts(t.path(), nj, &Options { from: 13, to: 13, ..opts("zagros", "network-jump", "zagros") }).unwrap().is_some());
+        let bg = targets.require("breakglass").unwrap();
+        assert_eq!(spire_trust_domain_facts(t.path(), bg, &opts("zagros", "breakglass", "zagros")).unwrap(), None);
+        // Through the plan: the refusal is a GATE at the run's first phase.
+        let ph = plan(t.path(), &Options { from: 13, to: 13, ..opts("zagros", "network-jump", "zagros") }).unwrap();
+        let first = ph.iter().find(|p| p.n >= 1).expect("a phase");
+        assert!(first.kind == "GATE" && first.cmd.contains("GB-589: node-x, a network-jump machine"), "{}: {}", first.label, first.cmd);
+    }
+
     /// NetBird's SSH client configuration on the operator machine makes every
     /// ssh to a covered peer run `netbird ssh detect`, a bare connection to its
     /// port 22; join-node and doctor --target warn, naming the file and the one
