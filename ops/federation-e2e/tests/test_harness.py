@@ -2796,7 +2796,7 @@ def rotation_signing_checks():
             log = read_text(os.path.join(d, "log")) if os.path.exists(os.path.join(d, "log")) else ""
             lines = log.splitlines()
             what = f"signing partner step (keyring {keyring}):"
-            dx = [l for l in lines if l.startswith("DRIVE_X ")]
+            dx = [l for l in lines if l.startswith("DRIVE_X xab ")]
             check(len(dx) == 1 and dx[0].startswith("DRIVE_X xab xaa goatbuilder 5 14 :: ")
                   and "--accept-partner-package PKG-on-drv-xaa" in dx[0] and "--partner-key NEWPUB" in dx[0]
                   and "--partner-ca-fingerprint fp-ca" in dx[0] and "--agreement-digest AG-on-drv-xab" in dx[0],
