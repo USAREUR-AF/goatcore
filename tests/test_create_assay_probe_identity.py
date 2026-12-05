@@ -4,8 +4,8 @@ The probe identity's context is installed on the goatnet's first management
 machine, where the assay runs its goat rows. When that machine has no goat, the
 script installs the goat-cli release of the version on this machine, which it
 reads from `goat --version`. When this machine has no goat either, the script
-must say so and stop, not exit with no message: the stand-up's phase 12 then
-has nothing to explain (C4 run 5, stop 11).
+must say so and stop, not exit with no message: otherwise the stand-up's
+phase 12 stops with nothing to explain.
 
 The script runs in a copy of its own tree with a stub mint and a stub ssh: no
 network, no host, no real goatnet.
