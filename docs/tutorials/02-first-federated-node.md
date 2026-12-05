@@ -352,7 +352,7 @@ at phase 13. The founder host is the founder group's host in
 goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core --dry-run
 goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core \
   --address <its LAN address> --yes --to 12
-ops/scripts/with-secrets env -C ops/ansible ansible-playbook -i inventory/mgmt-hosts.ini zenoh-deploy.yml -e target=<founder-site>_hosts -l <founder host>
+(cd ops/ansible && ../scripts/with-secrets ansible-playbook -i inventory/mgmt-hosts.ini zenoh-deploy.yml -e target=<founder-site>_hosts -l <founder host>)
 goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core \
   --address <its LAN address> --yes --from 13
 ```
