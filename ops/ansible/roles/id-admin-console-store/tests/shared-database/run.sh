@@ -21,6 +21,10 @@
 #   - a table the console makes empty on every start (admin_invites) that the
 #     old database has and goat_admin lacks does not stop the role, and the
 #     login makes it in its schema; rows in a table goat_admin lacks do;
+#   - a site born with the flag true on a postgres-spock image whose first boot
+#     still made the two old databases (empty, postgres's) and no goat_admin:
+#     the role makes goat_admin and both schemas there, and leaves the old
+#     databases as the first boot made them;
 #   - a schema another role holds is refused.
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -145,6 +149,20 @@ on goat_admin_m old_onboard old_orgs; ok_play "${ON[@]}"
 check "a run after that changes nothing" "changed=0" "$(changed)"
 sql old_onboard "CREATE TABLE admin_notes (id int); INSERT INTO admin_notes VALUES (1)" id_console >/dev/null
 on goat_admin_m old_onboard old_orgs; refused "rows in a table goat_admin lacks are refused, naming it" "admin_notes" "${ON[@]}"
+
+echo "born with the flag true on an image whose first boot made the old databases"
+sql postgres "CREATE DATABASE oi_onboard" >/dev/null
+sql postgres "CREATE DATABASE oi_orgs" >/dev/null
+check "no goat_admin_oi yet" "0" "$(exists goat_admin_oi)"
+on goat_admin_oi oi_onboard oi_orgs; ok_play "${SUPER[@]}" "${ON[@]}"
+check "the role makes goat_admin_oi, the bootstrap role's" "postgres" "$(owner_of goat_admin_oi)"
+check "both schemas there are the login's" "id_console|id_console" \
+  "$(schema_owner goat_admin_oi id_console_onboard)|$(schema_owner goat_admin_oi id_console_orgs)"
+check "the login makes its tables there" "id_console_onboard" \
+  "$(sql goat_admin_oi "CREATE TABLE schema_migrations (version int); SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = 'schema_migrations'" id_console id_console_onboard)"
+check "the old databases are left as the first boot made them: postgres's" "postgres|postgres" "$(owner_of oi_onboard)|$(owner_of oi_orgs)"
+on goat_admin_oi oi_onboard oi_orgs; ok_play "${ON[@]}"
+check "a second, routine run changes nothing" "changed=0" "$(changed)"
 
 echo "a schema another role holds"
 sql postgres "CREATE DATABASE goat_admin_z" >/dev/null
