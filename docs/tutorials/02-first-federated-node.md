@@ -90,6 +90,25 @@ checkpoint 2 on hardware proves.
 
 ## Before the real run
 
+A founder that started as a goatlite has `goatlite.yaml` and no
+`ops/goatbuilder/goatbuilder.yaml`, so `join-node` stops with GB-244. Grow it first, then declare the joining site in the grown config,
+as the fixture's `02-first-federated-node/goatbuilder.yaml` does:
+
+```bash
+goatbuilder grow --yes
+```
+
+In `ops/goatbuilder/goatbuilder.yaml`, add `<joiner-site>_hosts` to the
+environment's `groups`, and the site under its `sites`:
+
+```yaml
+      - name: <joiner-site>
+        role: joiner
+        joins: <founder-site>
+        classes:
+          core: {}
+```
+
 1. **The joiner's declaration.** Nothing writes a joiner's group_vars for you:
    `ops/scripts/goatlite-render.py` and `ops/scripts/example-site.py` write a
    founder only. Start from a copy of the founder's:
@@ -257,6 +276,22 @@ checkpoint 2 on hardware proves.
      bidirectional: true
    ```
 
+   With `assay_probe_enabled` on, as a goatlite renders it, the config
+   preflight that `join-node` runs in phase 3 also refuses a joining site with
+   no assertions of its own. In the
+   same file, under `netbird_acl_tests`, give `<joiner-site>:` the founder's
+   assertions, plus one for the new rule:
+
+   ```yaml
+   netbird_acl_tests:
+     <joiner-site>:
+       # the founder's assertions, copied, then:
+       - name: "management hosts reach one another"
+         src: INFRA
+         proto: any
+         accept: ["INFRA:*"]
+   ```
+
    Regenerate the matrix with `python3 ops/warrant/generate.py` and apply it to
    the founder with `goatbuilder standup <goatnet> --from 12 --to 12`. Without
    it, `join-node` refuses a core joiner with GB-442 before the node enrols.
@@ -270,7 +305,15 @@ checkpoint 2 on hardware proves.
    whose group is in no goatnet's members (GB-582). For a goatlite, and a
    goatlite grown to a full goatnet, the goatnet's row is in
    `ops/pins/lite-pins.yaml`, where the render wrote it: add the joiner's group
-   there.
+   there. Then write the group's pins, which the plays read for the images they
+   start:
+
+   ```bash
+   python3 ops/pins/generate-pins.py
+   ```
+
+   It writes `group_vars/<joiner-site>_hosts/pins.yml`. If it reports the
+   goatnet's intent signature stale, re-sign it with the command it prints.
 6. **Signal federation, declared on both sides.** Each site's group_vars name
    the other's mesh address and federation hostname, the shared token by
    reference, the proxy and the ingress
