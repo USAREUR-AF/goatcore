@@ -20,4 +20,9 @@ fi
 if grep -nE '\[rm,|(^|[ "])rm -[a-zA-Z]|rmtree|find .* -delete' ../tasks/*.yml; then
   echo "[minio-retire/syntax-check] FAIL: the role runs rm"; exit 1
 fi
+# The locked-data gate refuses a MinIO that is not running unless the removal
+# already began (a crashed or hand-stopped MinIO must not let locked data through).
+echo "[minio-retire/syntax-check] locked-data gate cases"
+ansible-playbook -i 'localhost,' -c local locked-data-gate.yml >/dev/null || {
+  echo "[minio-retire/syntax-check] FAIL: locked-data gate cases; run locked-data-gate.yml for the details"; exit 1; }
 echo "[minio-retire/syntax-check] PASS"

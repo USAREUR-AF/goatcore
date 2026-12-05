@@ -576,7 +576,7 @@ It refuses unless all of these hold. A refused run stops and removes nothing. It
 - The site declares `minio_enabled: false` and all three selectors as `rustfs`.
 - On the host, the writer, the portal and every listed reader name the RustFS endpoint, the evictor's credential file names RustFS (where an evictor is installed), and no other running container names the MinIO endpoint. A refusal names each such container and the variables of its environment that hold the address. It prints no value.
 - No MinIO scrape job is left: the monitoring host's group declares none (`rustfs_cutover_obs_group`), and Prometheus lists none among its targets (`rustfs_cutover_prometheus_url`). Each check runs when its variable is set. The record says which checks ran.
-- The newest object in each locked MinIO bucket is past its lock period.
+- The newest object in each locked MinIO bucket is past its lock period. MinIO must be running for this to be read. A MinIO that has stopped or crashed is refused: start it and run the play again. A rerun after an earlier run began the removal is the only case that skips this check, because that run already passed it.
 
 The last condition has one exception. After a parallel run, MinIO holds the audit history from before the overlap. Once MinIO stops, no reader reaches that history, although the data stays on the disk. If you accept that, name the site:
 
