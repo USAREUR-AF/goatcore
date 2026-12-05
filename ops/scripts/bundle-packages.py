@@ -110,7 +110,8 @@ def package_lists(defaults):
 INCLUDES = ("include_tasks", "import_tasks", "ansible.builtin.include_tasks", "ansible.builtin.import_tasks")
 SKIP_KEYS = ("name", "when", "block", "rescue", "always", "tags")
 # A condition is decided only in the shapes a switch takes: `name`, `name | bool`,
-# either under `not`, and those joined by `and`. Anything else, and a name the
+# either under `not`, and those joined by `and`. A part whose parentheses do not
+# balance, a `not` over parentheses, `or`, anything else, and a name the
 # variables do not define or define by a template, leaves the condition
 # undecided, and the list stays in.
 SWITCH = re.compile(r"^(not\s+)?\(?\s*([A-Za-z_][A-Za-z0-9_]*)\s*(\|\s*bool\s*)?\)?$")
@@ -135,6 +136,8 @@ def conditions(node, when, out):
 
 def switch(part, ctx):
     """True or False when part is a switch the variables decide, else None."""
+    if part.count("(") != part.count(")"):
+        return None
     m = SWITCH.match(part.strip())
     if not m or m.group(2) not in ctx:
         return None
@@ -151,7 +154,9 @@ def switch(part, ctx):
 def false(cond, ctx):
     """The condition is decided false: one of its `and` parts is a switch that is off."""
     text = str(cond).strip()
-    if re.search(r"\bor\b", text):
+    # "or", or a "not" over parentheses, joins parts the split on "and" below would
+    # take apart: the condition is undecided.
+    if re.search(r"\bor\b", text) or re.search(r"\bnot\s*\(", text):
         return False
     return any(switch(p, ctx) is False for p in re.split(r"\s+and\s+", text))
 

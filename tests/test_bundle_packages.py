@@ -236,7 +236,7 @@ class BundlePackages(unittest.TestCase):
             root = Path(d)
             gated(root)
             main = root / "ops/ansible/roles/vpn/tasks/main.yml"
-            main.write_text(main.read_text().replace("when: vpn_installed | bool", "when: not (vpn_off | bool)"))
+            main.write_text(main.read_text().replace("when: vpn_installed | bool", "when: not vpn_off | bool"))
             defaults = root / "ops/ansible/roles/vpn/defaults/main.yml"
             defaults.write_text(defaults.read_text() + "vpn_off: true\n")
             self.assertNotIn("vpn-client", run(root, "--group", "pasture_hosts").stdout.split())
