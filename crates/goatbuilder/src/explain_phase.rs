@@ -684,15 +684,15 @@ mod tests {
     }
 
     /// Phase 12's portal role refusing the example release-set registry is the
-    /// goatnet's missing release-set decision (GB-558), not X-ANSIBLE-003's "a
+    /// goatnet's missing release-set decision (GB-573), not X-ANSIBLE-003's "a
     /// secret the play templates was empty". The fixture is the guard's output
     /// (roles/goat-zenoh-portal/tasks/release-sets-guard.yml).
     #[test]
     fn the_release_set_guard_names_the_decision_not_a_secret() {
         let out = include_str!("../tests/fixtures/failed-phase/portal-release-sets-guard.log");
         let f = failed_phase("standup", "12", out, None).unwrap();
-        assert_eq!(f.code.as_deref(), Some("GB-558"), "{f:?}");
-        let e = goat_errors::explain("GB-558").unwrap();
+        assert_eq!(f.code.as_deref(), Some("GB-573"), "{f:?}");
+        let e = goat_errors::explain("GB-573").unwrap();
         assert_eq!(f.cause, e.causes[0]);
         assert!(f.cause.contains("portal_release_sets"), "{f:?}");
         assert!(!f.cause.contains("secret"), "{f:?}");
@@ -701,7 +701,7 @@ mod tests {
             "{f:?}"
         );
         let d = f.detail();
-        assert!(d.contains("goatbuilder explain GB-558"), "{d}");
+        assert!(d.contains("goatbuilder explain GB-573"), "{d}");
         assert!(!d.contains("GB-007"), "{d}");
     }
 

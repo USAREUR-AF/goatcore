@@ -4,7 +4,7 @@
 A goatnet whose portal renders a release-set registry either declares its own
 sets (portal_release_sets) or takes the example registry on purpose
 (portal_release_sets_use_example: true). Without either, phase 12's portal role
-stops at tasks/release-sets-guard.yml; phase 1 names the decision first (GB-558)."""
+stops at tasks/release-sets-guard.yml; phase 1 names the decision first (GB-573)."""
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -42,7 +42,7 @@ class PortalReleaseSets(unittest.TestCase):
     def test_no_decision_fails_naming_both_keys(self):
         fails = self.check(PORTAL)
         self.assertEqual(len(fails), 1, fails)
-        for want in ("GB-558", "portal_release_sets", "portal_release_sets_use_example: true",
+        for want in ("GB-573", "portal_release_sets", "portal_release_sets_use_example: true",
                      "group_vars/acme_hosts/data-access.yml"):
             self.assertIn(want, fails[0])
 

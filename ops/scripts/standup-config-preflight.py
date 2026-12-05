@@ -461,7 +461,7 @@ def _portal_renders(v):
 
 
 def check_portal_release_sets(group, v):
-    """The portal's release-set decision (GB-558). A portal that renders a
+    """The portal's release-set decision (GB-573). A portal that renders a
     release-set registry takes this goatnet's own sets (portal_release_sets) or
     the example registry on purpose (portal_release_sets_use_example: true);
     with neither, phase 12 stops at roles/goat-zenoh-portal/tasks/
@@ -484,7 +484,7 @@ def check_portal_release_sets(group, v):
         use = use.strip().lower() in ("true", "yes", "1")
     if bool(use):
         return
-    fail(f"GB-558: {group} renders the portal and makes no release-set decision: declare "
+    fail(f"GB-573: {group} renders the portal and makes no release-set decision: declare "
          f"this goatnet's sets as portal_release_sets in group_vars/{group}/data-access.yml, "
          "or set portal_release_sets_use_example: true to take the example registry "
          "(ops/permissions/release-sets.yaml) on purpose, or portal_release_sets_path: \"\" "
