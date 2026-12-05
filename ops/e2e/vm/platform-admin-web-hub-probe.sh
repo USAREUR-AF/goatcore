@@ -7,6 +7,7 @@
 # A PLATFORM-ADMIN of a goatnet built for the test signs in to each site's
 # console and submits the invite form (POST /invites) pre-bound to
 # PLATFORM-ADMIN. Checks, each printed PASS or FAIL:
+#   model SITE        the away site's end-state model could be read (with SITE_NAME)
 #   login <site>      the sign-in reached the console's invites page
 #   web-site          away from the hub the form is refused with 403, naming the hub
 #   web-hub           at the hub the same form mints the invite
@@ -14,7 +15,16 @@
 # address.
 #
 # A sign-in that stops prints the URL and HTTP status where it stopped, so the
-# first run on a new goatnet names the step to fix.
+# first run on a new goatnet names the step to fix. A console that cannot be
+# reached (no route, a certificate that does not verify) fails that site's login,
+# and the next site is still probed.
+#
+# A joining site has an id console only once the goatnet opens a write class:
+# join-node builds the admin surfaces its end-state model marks present with no
+# gap (crates/goatbuilder/src/joinnode.rs, admin_surfaces). Given SITE_NAME and
+# CHECKOUT, the probe reads that model first; with no console at the site it prints
+# 'no console at <site> (write class closed)', sends the site nothing and goes on
+# to the hub.
 #
 # Input: $SEED_FILE, lines of KEY=VALUE (no quotes, no export):
 #   HUB_CONSOLE_URL=https://id.zagros-a.example.org      the hub's console
@@ -23,6 +33,8 @@
 #   ADMIN_PASSWORD=...                                   its password
 #   ADMIN_TOTP_SECRET=...                                its TOTP secret, base32 (empty when it has none)
 #   CA_FILE=/path/ca.pem                                 optional: the CA the sites' TLS chains to
+#   SITE_NAME=zagros-b                                   optional: the away site, as join-node names it
+#   CHECKOUT=/path/goatcore                              with SITE_NAME: the goatnet's checkout
 #
 # Exit 0 when every check passed, 1 when one failed, 2 on bad input.
 set -uo pipefail
@@ -34,7 +46,7 @@ fi
 
 exec python3 -I - "$SEED_FILE" <<'PY'
 import base64, hashlib, hmac, html.parser, http.cookiejar, json, re, ssl, struct, sys, time
-import urllib.error, urllib.parse, urllib.request
+import subprocess, urllib.error, urllib.parse, urllib.request
 
 seed = {}
 for line in open(sys.argv[1], encoding="utf-8"):
@@ -149,6 +161,33 @@ def after_kratos(s, st, body, url):
 
 
 def sign_in(console):
+    try:
+        return sign_in_steps(console)
+    except (urllib.error.URLError, ssl.SSLError, OSError) as e:
+        return None, None, "%s could not be reached: %s" % (console, getattr(e, "reason", e))
+
+
+def site_console():
+    """Whether the away site has a console, as join-node decides it from the site's end-state
+    model: (True, None), (False, None), or (None, why the model could not be read)."""
+    site, co = seed.get("SITE_NAME"), seed.get("CHECKOUT")
+    if not site:
+        return True, None
+    model = (co or ".") + "/ops/goatbuilder/endstate/endstate.py"
+    try:
+        out = subprocess.run([sys.executable, model, "model", site, "--root", co or "."], capture_output=True, text=True, timeout=120)
+    except OSError as e:
+        return None, "%s model %s: %s" % (model, site, e)
+    if out.returncode != 0:
+        return None, "%s model %s exit %d: %s" % (model, site, out.returncode, (out.stderr.strip().splitlines() or [""])[-1])
+    try:
+        c = json.loads(out.stdout)["services"].get("id-admin-console")
+    except (ValueError, KeyError, AttributeError):
+        return None, "%s model %s printed no services" % (model, site)
+    return bool(c) and c.get("present") is True and not c.get("gap"), None
+
+
+def sign_in_steps(console):
     """Sign in through oauth2-proxy -> Hydra -> the login UI and Kratos; returns (session, invites page) or a stop."""
     s = Session()
     target = console.rstrip("/") + "/invites"
@@ -198,6 +237,14 @@ def invite(s, console, page):
 
 D10 = "a platform admin is made only at the goatnet's hub"
 for where, console in (("SITE", seed["SITE_CONSOLE_URL"]), ("HUB", seed["HUB_CONSOLE_URL"])):
+    if where == "SITE":
+        has, why = site_console()
+        if has is None:
+            result(False, "model SITE", why)
+            continue
+        if not has:
+            print("SKIP web-site: no console at %s (write class closed)" % seed["SITE_NAME"], flush=True)
+            continue
     s, page, stop = sign_in(console)
     if stop:
         result(False, "login " + where, stop)
