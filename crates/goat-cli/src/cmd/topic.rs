@@ -110,8 +110,8 @@ pub enum TopicCmd {
 pub async fn run(ctx: &super::Ctx, op: TopicCmd) -> anyhow::Result<()> {
     // Dry-run mutators don't need a portal client — let them run with
     // no profile so an operator can validate the body shape they're
-    // about to POST without first running `goat profile init`. This
-    // matches ADR 1019 §12 ("Mutator trait makes `--dry-run` structural").
+    // about to POST without first running `goat profile init` (ADR 1019 §12,
+    // `--dry-run` on every mutator).
     match op {
         TopicCmd::Create {
             key,
