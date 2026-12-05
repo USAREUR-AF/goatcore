@@ -404,7 +404,11 @@ Stage 5 is not in the record as begun. You do not edit the record. There are two
 
 #### If stage 5 is interrupted
 
-Run the stage 5 command again. If the first writer never stopped, the stage runs as usual, and `--tags rollback` also still works. If the first writer has stopped, the stage finishes the handover and does not signal the writer again. The handover boundary is then the time the interrupted run began.
+Run the stage 5 command again. If the first writer never stopped, the stage runs as usual, and `--tags rollback` also still works. If the first writer has stopped, the stage finishes the handover and does not signal the writer again.
+
+If you run the stage again within 70 seconds, the first writer may still be draining its last batch and still shows as running. The stage then signals it again.
+
+Either way, the handover boundary stays at the time the interrupted run began. From that moment the first writer may take no new events. A later boundary would leave the RustFS objects stored in between out of a return's count.
 
 ### Stage 6: consolidate
 

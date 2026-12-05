@@ -672,4 +672,31 @@ play ok "rollback after stage 5 began and the writer never stopped" --tags rollb
 [ "$(world get containers.audit-subscriber.status) $(world get containers.audit-subscriber.restarts) $(record 'd["stages"]')" = "running 0 {}" ] || fail "the rollback after an interrupted stage 5 is wrong"
 pass "stage 5 interrupted: the next run finishes a stop that was sent and does not signal again; the rollback works when the writer never stopped"
 
+# ---- host K: stage 5 run again while the first writer still drains ---------------------
+# A run signalled the writer 60 s ago and was killed. The writer drains for up
+# to 70 s, so it still shows running, and the next run signals it again. The
+# handover boundary must stay at the first signal: from then on MinIO lacks
+# events, and the object RustFS stored 20 s ago holds some of them.
+through_stage4 host-k
+BEGUN="$(python3 - "$H/record/cutover.json" <<'PY2'
+import json, sys, time
+d = json.load(open(sys.argv[1]))
+t = int(time.time()) - 60
+d["stages"]["stop-first-writer"] = {"started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t)), "started_epoch": t, "confirmed_for_site": "fixture-site"}
+json.dump(d, open(sys.argv[1], "w"))
+print(t)
+PY2
+)"
+put_object rustfs 2026/12/05/04/during-the-drain.ndjson 20 2
+S="$(stops)"
+play ok "stage 5 again while the first writer drains" --tags stop-first-writer "${CONFIRM[@]}"
+[ "$(stops)" = "$((S + 1))" ] || fail "the run did not stop the first writer that still ran"
+[ "$(record 'd["stages"]["stop-first-writer"]["started_epoch"]') $(record 'd["stages"]["stop-first-writer"]["first_writer_stop"]["started_epoch"]')" = "$BEGUN $BEGUN" ] \
+  || fail "the rerun moved the start of the stop later than the first signal ($BEGUN)"
+[ "$(record 'd["stages"]["stop-first-writer"]["handover_boundary"]')" = "$(python3 -c 'import sys,time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(sys.argv[1]))))' "$BEGUN")" ] \
+  || fail "the handover boundary is not the first signal"
+play refuse "the return counts what RustFS stored during the drain" --tags return
+said "RustFS holds 2 audit event(s) that MinIO lacks, in 1 object(s)"
+pass "stage 5 run again during the drain keeps the first signal as the boundary, so the return counts the events stored in between"
+
 echo "PASS: rustfs-cutover and minio-retire stages ($N play runs)"
