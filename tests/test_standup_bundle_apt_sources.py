@@ -9,7 +9,7 @@ source's packages against that key, so the key decides what the host installs as
 ops/ansible/standup-bundle-sources.yml therefore lists a source only when this
 checkout's ops/scripts/bundle-packages.py --sources declares it for the target group and
 the bundle's key has the sha256 the role pins. Any other source stops the run before the
-host is changed (GB-582).
+host is changed (GB-583).
 
 The checkout's declared sources here come from a stand-in that prints sources.json and
 records how the play ran it. tests/test_standup_bundle_sources.py installs from a real
@@ -85,7 +85,7 @@ class OtherAptSources(unittest.TestCase):
         self.source("docker")
         r = self.play()
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("GB-582", r.stdout)
+        self.assertIn("GB-583", r.stdout)
         self.assertIn("docker", r.stdout)
         self.assertFalse(self.root.exists(), "nothing is written on the host")
 
@@ -94,7 +94,7 @@ class OtherAptSources(unittest.TestCase):
         self.declare({"docker": sha})
         r = self.play()
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("GB-582", r.stdout)
+        self.assertIn("GB-583", r.stdout)
         self.assertIn(sha, r.stdout, "the refusal names the pinned sha256")
         self.assertFalse(self.root.exists())
 
@@ -103,7 +103,7 @@ class OtherAptSources(unittest.TestCase):
         self.declare({"docker": sha})
         r = self.play()
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("GB-582", r.stdout)
+        self.assertIn("GB-583", r.stdout)
         self.assertFalse(self.root.exists())
 
     def test_a_declared_source_with_its_pinned_key_is_listed_with_that_key(self):
@@ -112,7 +112,7 @@ class OtherAptSources(unittest.TestCase):
         # The play goes on to apt-get update, which needs root here: what it listed
         # is written by then.
         self.assertIn("TASK [apt reads the bundle's indexes", r.stdout, r.stdout[-3000:])
-        self.assertNotIn("GB-582", r.stdout)
+        self.assertNotIn("GB-583", r.stdout)
         listed = (self.root / "00-goat-site-bundle.sources").read_text()
         self.assertIn(f"URIs: file:{self.root}/apt/sources/docker\nSuites: noble\nComponents: stable\nSigned-By: {self.root}/apt/sources/docker/key.asc\n", listed)
         self.assertIn(f"URIs: file:{self.root}/apt\nSuites: noble\nComponents: main\n", listed)
@@ -120,7 +120,7 @@ class OtherAptSources(unittest.TestCase):
 
     def test_with_no_other_source_the_checkout_s_list_is_not_read(self):
         r = self.play()
-        self.assertNotIn("GB-582", r.stdout)
+        self.assertNotIn("GB-583", r.stdout)
         self.assertFalse((self.tmp / "argv.txt").exists())
         self.assertNotIn("sources/", (self.root / "00-goat-site-bundle.sources").read_text())
 

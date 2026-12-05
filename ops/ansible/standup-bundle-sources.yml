@@ -110,7 +110,7 @@
         # against that key, so the key decides what the host installs. A source is
         # listed only when this checkout declares it for the target group and the
         # bundle's key has the sha256 the role pins; any other stops the run before
-        # the host is changed (GB-582).
+        # the host is changed (GB-583).
         - name: the other apt sources the bundle mirrors (apt/sources/<name>/)
           ansible.builtin.find:
             paths: "{{ standup_bundle }}/apt/sources"
@@ -165,7 +165,7 @@
               - item.key | length > 0
               - item.sha256 == item.pin
             fail_msg: >-
-              GB-582: the bundle mirrors the apt source {{ item.name }} (apt/sources/{{ item.name }}/),
+              GB-583: the bundle mirrors the apt source {{ item.name }} (apt/sources/{{ item.name }}/),
               {% if not item.pin %}and this checkout declares no such source for {{ target }}
               (ops/goatbuilder/apt-sources.yaml, for a package list the site installs){% elif not item.key %}and
               holds no key.asc or key.gpg for it{% else %}and its key {{ item.key | basename }} has sha256
