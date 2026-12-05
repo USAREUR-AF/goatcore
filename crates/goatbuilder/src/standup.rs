@@ -157,6 +157,10 @@ pub(crate) struct Site {
     /// serves as its own nameserver group. `None` for a founder, a LAN site,
     /// or a joiner that names no founder.
     pub(crate) mesh_dns: Option<crate::joinnode::MeshDns>,
+    /// Where a joining site's nameserver group is written when the goatnet
+    /// names a hub (class 5, GB-560); None writes it through the founder's
+    /// management with the site's own run.
+    pub(crate) mesh_dns_hub: Option<(String, crate::joinnode::MeshDnsHub)>,
     /// The checkout's machine types (ops/goatbuilder/targets/): which group_vars
     /// key declares each optional machine, and the plays that build it.
     pub(crate) targets: Targets,
@@ -455,10 +459,18 @@ fn read_site_in(repo: &Path, o: &Options, env: &SiteEnv) -> Result<Site> {
     } else {
         None
     };
+    let mesh_dns_hub = match &mesh_dns {
+        Some(m) => match crate::joinnode::declared_hub(repo, &group) {
+            Some((hub, hub_group)) => Some((hub.clone(), crate::joinnode::mesh_dns_at_hub(repo, &site, &group, &join_founder_group, m, &hub, &hub_group)?)),
+            None => None,
+        },
+        None => None,
+    };
     let mut s = Site {
         targets,
         obs_legs,
         mesh_dns,
+        mesh_dns_hub,
         repo: repo.display().to_string(),
         group_vars_exists: repo.join("ops/ansible/group_vars").join(&group).is_dir(),
         owner_email,
@@ -952,14 +964,23 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         ev.push(p(12, "A", "netbird account baseline (mesh-DNS nameserver group; no policy)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} goat-netbird-account-init.yml --limit '{lim}'")));
     }
     if internet {
-        match &s.mesh_dns {
+        match (&s.mesh_dns, &s.mesh_dns_hub) {
             // A joining site's replica of the goatnet's zone, as its own
             // nameserver group, written through the founder's management.
-            Some(m) => {
+            // On a goatnet that names a hub, only the hub creates a nameserver
+            // group (class 5, GB-560): the site's run deploys the replica and
+            // writes no NetBird object, and the group is written by the play's
+            // NetBird part run on the hub's group, as join-node does.
+            (Some(m), Some((hub, h))) => {
+                ev.push(p(12, "A", format!("[internet, joiner] mesh CoreDNS: a replica of the goatnet's zone ({}, ops/dns/{}/mesh-hosts); it writes no NetBird object: the site's nameserver group is written at the goatnet's hub, next", m.zone, m.dir), format!("cd '{r}/ops/ansible' && {pre} {inv} goat-coredns.yml --limit {g} -e mesh_dns_zone_dir_name={} -e mesh_coredns_smoke_test_name={} -e mesh_dns_register_group=false", sh_word(&m.dir), sh_word(&m.first_name))));
+                ev.push(p(12, "GATE", format!("[internet, joiner] the hub's management API token ({}) resolves, before anything registers the site's nameserver group", h.token), crate::joinnode::mesh_dns_token_gate(r, &h.token)));
+                ev.push(p(12, "A", format!("[internet, joiner] the site's own nameserver group {}, its replica first and {jfs}'s second, written at the goatnet's hub ({hub}, {}; goat-coredns.yml's NetBird part, whose class-5 check judges the hub)", m.group_name, h.group), crate::joinnode::mesh_dns_hub_cmd(r, pre, inv, m, h, &format!("{{{{ groups[\\\"{g}\\\"][0] }}}}"), &format!("groups[\\\"{g}\\\"][0]"))));
+            }
+            (Some(m), None) => {
                 ev.push(p(12, "GATE", format!("[internet, joiner] the founder's management API token ({}) resolves, before anything registers the site's nameserver group", m.token), crate::joinnode::mesh_dns_token_gate(r, &m.token)));
                 ev.push(p(12, "A", format!("[internet, joiner] mesh CoreDNS: a replica of the goatnet's zone ({}, ops/dns/{}/mesh-hosts), as the site's own nameserver group {}, this replica first and {jfs}'s second, written through {jfs}'s management (ADR 1235)", m.zone, m.dir, m.group_name), format!("cd '{r}/ops/ansible' && {pre} {inv} goat-coredns.yml --limit {g} -e mesh_dns_zone_dir_name={} -e mesh_coredns_smoke_test_name={} -e netbird_nameserver_group_name={} -e netbird_api={} -e netbird_api_token_envvar={} -e mesh_dns_peer_replica_group={}", sh_word(&m.dir), sh_word(&m.first_name), sh_word(&m.group_name), sh_word(&m.api), sh_word(&m.token), sh_word(&m.peer_group))));
             }
-            None => ev.push(p(12, "A", "[internet] mesh CoreDNS (only if this site has a mesh zone)".into(), format!("cd '{r}' && python3 ops/dns/generate-mesh-hosts.py && {{ if [ -f ops/dns/{site}/mesh-hosts ]; then cd ops/ansible && {pre} {inv} goat-coredns.yml --limit {g}; else echo '    no ops/dns/{site}/mesh-hosts — this site declares no mesh zone; skipping mesh CoreDNS'; fi; }}"))),
+            (None, _) => ev.push(p(12, "A", "[internet] mesh CoreDNS (only if this site has a mesh zone)".into(), format!("cd '{r}' && python3 ops/dns/generate-mesh-hosts.py && {{ if [ -f ops/dns/{site}/mesh-hosts ]; then cd ops/ansible && {pre} {inv} goat-coredns.yml --limit {g}; else echo '    no ops/dns/{site}/mesh-hosts — this site declares no mesh zone; skipping mesh CoreDNS'; fi; }}"))),
         }
     }
     ev.push(p(12, "A", "portal (registry, certificate minting, grant rows)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} portal-deploy.yml -e target={g} -l '{lim}' -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{u}_PG_PASS\") }}}}'")));
@@ -3683,7 +3704,7 @@ mod tests {
             repo: String::new(), site: "zagros".into(), group: "zagros_hosts".into(), upper: "ZAGROS".into(), obs_group: String::new(),
             state_dir: t.display().to_string(), ansible_pre: String::new(), inv: "", profile: "lan".into(), joiner: false,
             join_founder_site: String::new(), join_founder_group: String::new(), acl_site: "zagros".into(), mgmt_fqdn: String::new(),
-            intra_pair: false, fenced: false, obs: false, obs_why: String::new(), group_vars_exists: true, lite: false, nb_token_available: false, phase11_mint: false, mesh_dns: None,
+            intra_pair: false, fenced: false, obs: false, obs_why: String::new(), group_vars_exists: true, lite: false, nb_token_available: false, phase11_mint: false, mesh_dns: None, mesh_dns_hub: None,
             owner_email: "$OWNER_EMAIL".to_string(),
         };
         let mk = |id: &str, needs: &[&str], cmd: &str| Queued { id: id.into(), needs: needs.iter().map(|x| x.to_string()).collect(), label: id.into(), cmd: cmd.into() };
@@ -3732,7 +3753,7 @@ mod tests {
             state_dir: "/s".into(), ansible_pre: "PRE".into(), inv: "INV", profile: "lan".into(), joiner,
             join_founder_site: if joiner { "alpha".into() } else { String::new() }, join_founder_group: if joiner { "alpha_hosts".into() } else { String::new() },
             acl_site: "zagros".into(), mgmt_fqdn: String::new(), intra_pair: false, fenced: false, obs: false, obs_why: String::new(),
-            group_vars_exists: true, lite: false, nb_token_available: false, phase11_mint: false, mesh_dns: None, owner_email: "$OWNER_EMAIL".to_string(),
+            group_vars_exists: true, lite: false, nb_token_available: false, phase11_mint: false, mesh_dns: None, mesh_dns_hub: None, owner_email: "$OWNER_EMAIL".to_string(),
         }
     }
 
@@ -4492,7 +4513,7 @@ mod tests {
             repo: "/r".into(), site: "pasture".into(), group: "pasture_hosts".into(), upper: "PASTURE".into(), obs_group: "pasture_obs_hosts".into(),
             state_dir: "/h/.goat/state".into(), ansible_pre: "PRE".into(), inv: INV, profile: "lan".into(), joiner: false,
             join_founder_site: String::new(), join_founder_group: String::new(), acl_site: "pasture".into(), mgmt_fqdn: "mgmt.pasture.lan".into(),
-            intra_pair: false, fenced: false, obs: false, obs_why: String::new(), group_vars_exists: false, lite, nb_token_available, phase11_mint: false, mesh_dns: None,
+            intra_pair: false, fenced: false, obs: false, obs_why: String::new(), group_vars_exists: false, lite, nb_token_available, phase11_mint: false, mesh_dns: None, mesh_dns_hub: None,
             owner_email: if lite { "a.learner@example.org".to_string() } else { "$OWNER_EMAIL".to_string() },
         }
     }
