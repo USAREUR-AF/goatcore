@@ -399,7 +399,7 @@ if [ -n "$REAL" ]; then
         || die "--node-address with --then breakglass needs FOUNDER_OOB_INTERFACE: the real machine's out-of-band interface, its second one, such as ens6"
       BG_LUKS="${FOUNDER_REAL_LUKS_DEVICE:-}"
       [ -z "$BG_LUKS" ] || printf '%s' "$BG_LUKS" | grep -Eqx '/dev/[a-z][a-z0-9]{0,14}' \
-        || die "FOUNDER_REAL_LUKS_DEVICE names a whole disk, such as /dev/nvme1n1, blank, that join-node makes the machine's LUKS volume: not $BG_LUKS" ;;
+        || die "FOUNDER_REAL_LUKS_DEVICE names a whole disk, such as /dev/nvme1n1, blank (the machine is asked: lsblk TYPE disk, no signature, nothing mounted), that join-node makes the machine's LUKS volume: not $BG_LUKS" ;;
     *) die "--node-address takes the machine of --then network-tap, network-jump or breakglass: the real machine joins in place of its VM" ;;
   esac
   printf '%s' "$LINK_PORT" | grep -Eqx '[0-9]{4,5}' || die "FOUNDER_NODE_LINK_PORT is a UDP port: $LINK_PORT"
@@ -652,9 +652,13 @@ step() {
   python3 -c 'import json,sys; print(json.dumps({"step": sys.argv[1], "ok": sys.argv[2] == "0", "exit": int(sys.argv[2]), "seconds": int(sys.argv[3])}))' "$1" "$rc" "$(( $(date +%s) - t0 ))" >> "$STEPS"
   if [ "$rc" = 0 ]; then echo "PASS $1 ($(( $(date +%s) - t0 )) s)"; else echo "FAIL $1: exit $rc"; mask "$RECORD/$1.log"; tail -25 "$RECORD/$1.log" | cut -c1-240 | sed 's/^/     | /'; FAILS=$((FAILS + 1)); return 1; fi
 }
-# bg_luks_blank: the real machine's BG_LUKS carries no signature and nothing is mounted from it.
+# bg_luks_blank: the real machine's BG_LUKS is a whole disk (lsblk TYPE disk: not a
+# partition, an md array or a loop device), carries no signature, and nothing is mounted
+# from it.
 bg_luks_blank() {
-  local out
+  local kind out
+  kind="$(on_real "lsblk -dno TYPE $BG_LUKS")" || return 1
+  [ "$kind" = disk ] || { echo "$BG_LUKS is a $kind, not a whole disk"; return 1; }
   out="$(on_real "sudo -n wipefs -n $BG_LUKS && lsblk -no MOUNTPOINT $BG_LUKS")" || return 1
   echo "$out"; [ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ]
 }

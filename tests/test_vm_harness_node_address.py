@@ -112,6 +112,18 @@ class NodeAddress(unittest.TestCase):
             self.assertNotIn(pw.read_text().strip(), p.stdout + p.stderr)
             self.assertIn("/dev/nvme1n1", p.stdout)
 
+    def test_the_luks_disk_must_be_a_whole_blank_disk_on_the_machine(self):
+        # What lsblk and wipefs say on the machine, stood in for: a partition, an md array
+        # and a loop device are refused by their TYPE; a disk with a signature or a mount
+        # is refused; a blank whole disk passes.
+        for kind, sig, mnt, ok in (("part", "", "", False), ("raid1", "", "", False), ("loop", "", "", False),
+                                   ("disk", "DEVICE OFFSET TYPE\nnvme1n1 0x438 ext4", "", False),
+                                   ("disk", "", "/data", False), ("disk", "", "", True)):
+            stub = ('on_real() { case "$1" in "lsblk -dno TYPE"*) echo %s ;; *wipefs*) printf "%%s\\n%%s" %s %s ;; esac; }\n'
+                    % (kind, repr(sig), repr(mnt)))
+            p = sh(stub + "BG_LUKS=/dev/nvme1n1\n" + function(self.src, "bg_luks_blank") + "bg_luks_blank")
+            self.assertEqual(p.returncode == 0, ok, (kind, sig, mnt, p.stdout))
+
     def test_the_luks_volume_is_refused_unless_blank_and_read_back_after_a_reboot(self):
         self.assertIn('if [ -n "$BG_LUKS" ]; then real_disk_luks "$BGG" "$BG_LUKS"; elif [ -n "$REAL" ]; then real_disk_unmanaged "$BGG"; else lab_disk_unencrypted "$BGG"; fi', self.src)
         # Never a disk that holds anything: no signature on it and not the root's disk.
