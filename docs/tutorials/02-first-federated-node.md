@@ -370,7 +370,7 @@ the sender's own signal reports UNPROVEN until peers home on the joiner). The
 assay's `fed-signal-federation-proven` row runs that play when the joiner sets
 `federation_peers_for_a`, reads SKIP with the joiner's
 `signal_federation_absent_reason` printed as written when it declares federation
-off, and fails when it declares neither.
+off (and runs the play when both are set), and fails when it declares neither.
 
 The write and the deletion have their own probe. It writes, so it is optional
 on a live goatnet and runs only with `--write`:

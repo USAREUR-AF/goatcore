@@ -254,6 +254,7 @@ tests:
     probe: cmd-assert
     applies_when: spock_joiner
     declared_off_by: signal_federation_absent_reason
+    declared_on_by: federation_peers_for_a
     params:
       host: localhost
       cmd: "ops/validation/signal-federation-proven.py {{ site_id }}"

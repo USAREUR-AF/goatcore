@@ -9,7 +9,7 @@ Reads the joiner's group_vars as ops/scripts/signal-federation-check.py does:
     ops/ansible/signal-federation-verify.yml for the joiner and the founder it
     joins (join_founder_site); prints "signal-federation: PASS" and exits 0
     only when the play passes, else exits 1;
-  - off (signal_federation_absent_reason set): prints the reason verbatim and
+  - off (signal_federation_absent_reason set, federation_peers_for_a not): prints the reason verbatim and
     exits 0 without "PASS"; the acceptance runner reads that row as SKIP before
     it runs this (declared_off_by);
   - neither declared: exits 1, naming both keys.
@@ -42,8 +42,9 @@ def main(argv=None):
     if side.missing:
         print(f"signal-federation: no group_vars for {a.site} ({side.path})")
         return 2
+    # On wins over a reason, as in signal-federation-check.py.
     reason = str(side.get("signal_federation_absent_reason")).strip()
-    if reason:
+    if reason and not side.on:
         print(f"signal-federation: declared off at {a.site}: {reason}")
         return 0
     if not side.on:

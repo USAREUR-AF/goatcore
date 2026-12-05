@@ -68,6 +68,7 @@ SCALAR_KEYS = {
     # checkpoint 3 row (fed-signal-federation-proven) reads SKIP with that reason
     # (declared_off_by), and fails when the site declares neither on nor off.
     "signal_federation_absent_reason": None,
+    "federation_peers_for_a": None,
 }
 # onboard_runner_enabled gates the onboard-runner rows; it was missing here, so
 # `onboard-runner-reaches-mgmt-api` read N/A on every evidence run and the row
@@ -229,7 +230,9 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
         if v is None:
             continue
         # public_mgmt_fqdn is sometimes "{{ site_dns_zone }}" — resolve that one ref.
-        if "{{" in v:
+        # federation_peers_for_a is read for presence only (declared_on_by): a
+        # templated value is still set.
+        if "{{" in v and key != "federation_peers_for_a":
             v = v.replace("{{ site_dns_zone }}", values.get("site_dns_zone", "")).strip()
             if "{{" in v:      # still templated → cannot resolve here, omit (row → UNKNOWN)
                 continue

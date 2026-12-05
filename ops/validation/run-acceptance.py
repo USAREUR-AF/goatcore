@@ -327,8 +327,10 @@ def run(argv=None):
         # declared_off_by: <key>: the site wrote down why this does not run here
         # (a reason, not a boolean). The row reads SKIP with that reason verbatim;
         # with no reason it runs, so leaving the key out is never a pass.
-        off = t.get("declared_off_by")
-        if off and str(values.get(off) or "").strip():
+        # declared_on_by: <key>: the key that turns the thing on wins over the
+        # reason, so a site that turned it on and kept an old reason is checked.
+        off, on = t.get("declared_off_by"), t.get("declared_on_by")
+        if off and str(values.get(off) or "").strip() and not (on and str(values.get(on) or "").strip()):
             results.append((vid, probes.Verdict(
                 probes.SKIPPED, f"declared off ({off}): {str(values[off]).strip()}", probe_type), t))
             continue
