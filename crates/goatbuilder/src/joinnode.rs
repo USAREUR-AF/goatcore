@@ -3706,6 +3706,17 @@ fn not_run(repo: &Path, o: &Options, phases: Option<&[Phase]>) -> Vec<Check> {
         });
         rows.push(row("not-run", not_run_line(name, &reason)));
     }
+    // A service whose declarations disagree (a pin `absent: true` against a
+    // flag that turns it on) is neither built nor turned off: named with the
+    // model's own reason, so no declared service drops out of this list.
+    for (name, s) in &services {
+        if s.get("contradiction") != Some(&serde_json::Value::Bool(true)) {
+            continue;
+        }
+        let decls = s.get("declarations").and_then(|d| d.as_array()).cloned().unwrap_or_default();
+        let whys: Vec<&str> = decls.iter().filter_map(|d| d.get("why").and_then(|w| w.as_str())).collect();
+        rows.push(row("not-run", not_run_line(name, &format!("declarations disagree: {}", whys.join("; ")))));
+    }
     // Last, what the site declares on this node that this run does not build.
     if let Some(phases) = phases {
         rows.extend(unbuilt(repo, o, phases, &services));
@@ -6946,6 +6957,33 @@ mod tests {
                 "netvis \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string(),
                 "prometheus \u{2014} declared at node-x, and no join-node step builds it yet (gate row I3)".to_string(),
             ]
+        );
+    }
+
+    /// Gate row I3, a contradiction: a service whose declarations disagree (a
+    /// pin `absent: true` and a flag that turns it on) is neither built nor
+    /// undecided-and-silent: the not-run list names it with the end-state
+    /// model's reason, `declarations disagree:` and each declaration, as the
+    /// model's own report grades it. An undecided service with no
+    /// contradiction stays unnamed.
+    #[test]
+    fn a_joiner_names_a_service_whose_declarations_disagree() {
+        let t = joiner_checkout();
+        fake_model(
+            t.path(),
+            r#"{
+                "id-admin-console": {"present": null, "contradiction": true, "class": "mgmt", "hosts": ["node-x"],
+                    "declarations": [
+                        {"kind": "pin", "name": "id-admin-console", "says": false, "why": "fleet-pins: id-admin-console is `absent: true` for zagros"},
+                        {"kind": "var", "name": "id_admin_console_enabled", "says": true, "why": "group_vars/zagros_b_hosts: id_admin_console_enabled: true"}
+                    ]},
+                "spire": {"present": null, "class": "mgmt", "hosts": ["node-x"]}
+            }"#,
+        );
+        let rows = not_run_rows(t.path(), &opts("zagros-b", "core", "zagros"));
+        assert_eq!(
+            rows,
+            vec!["id-admin-console \u{2014} declarations disagree: fleet-pins: id-admin-console is `absent: true` for zagros; group_vars/zagros_b_hosts: id_admin_console_enabled: true".to_string()]
         );
     }
 
