@@ -699,4 +699,30 @@ play refuse "the return counts what RustFS stored during the drain" --tags retur
 said "RustFS holds 2 audit event(s) that MinIO lacks, in 1 object(s)"
 pass "stage 5 run again during the drain keeps the first signal as the boundary, so the return counts the events stored in between"
 
+# ---- host L: stage 6 killed after the second writer was removed ----------------------
+# A run killed between `compose down` of the second writer and the record of
+# the stage leaves the main writer storing to RustFS, the second writer gone,
+# and stage 6 not recorded. The next run must finish the stage, not tell the
+# operator to start a container that no longer exists.
+through_stage4 host-l
+play ok "host L, stage 5" --tags stop-first-writer "${CONFIRM[@]}"
+python3 - "$H/world.json" "$RUSTFS_EP" <<'PY2'
+import json, sys
+w = json.load(open(sys.argv[1]))
+main = w["containers"]["audit-subscriber"]
+# The role recreated it on RustFS: a new container with new counters.
+main["status"], main["env"]["AUDIT_SUBSCRIBER_S3_ENDPOINT"] = "running", sys.argv[2]
+main["metrics"] = {"uploaded": 3, "write_errors": 0, "drops": 0}
+del w["containers"]["audit-subscriber-rustfs"]
+json.dump(w, open(sys.argv[1], "w"))
+PY2
+S="$(stops)"
+play ok "stage 6 after a run killed once the second writer was removed" --tags consolidate
+said "the second writer was removed by an earlier run of this stage"
+[ "$(stops)" = "$S" ] || fail "the run signalled a writer that was already gone"
+[ "$(record '"completed_at" in d["stages"]["consolidate"]') $(world get containers.audit-subscriber.status) $(world get containers.audit-subscriber.env.AUDIT_SUBSCRIBER_S3_ENDPOINT)" = "True running $RUSTFS_EP" ] \
+  || fail "the interrupted stage 6 is not finished with the main writer on RustFS"
+play ok "host L, stage 7" --tags record
+pass "stage 6 killed after the second writer was removed: the next run finishes it with the main writer on RustFS"
+
 echo "PASS: rustfs-cutover and minio-retire stages ($N play runs)"
