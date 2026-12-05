@@ -983,6 +983,18 @@
   register: portal_state_post
   changed_when: false
 
+# LAB ONLY (probe branch, never a PR): the crash reason, first, on the fatal line.
+- name: PROBE portal crash lines
+  ansible.builtin.shell: "docker logs --tail 4 {{ portal_container_name }} 2>&1 | cut -c1-200"
+  register: probe_portal_logs
+  changed_when: false
+  failed_when: false
+  when: portal_state_post.stdout != portal_state_pre.stdout
+- name: PROBE portal crash reason
+  ansible.builtin.fail:
+    msg: "PROBE {{ probe_portal_logs.stdout_lines | reverse | join(' <<< ') }}"
+  when: portal_state_post.stdout != portal_state_pre.stdout
+
 - name: Fail if container restarted during the settle window
   ansible.builtin.fail:
     msg: |
