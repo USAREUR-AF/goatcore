@@ -9,8 +9,10 @@ OCTO_POD_DEB="octo-pod_0.6.0_all.deb"
 # The release the pod is updated to: its signed checksums file's digest.
 OCTO_POD_NEXT_PIN="USAREUR-AF/octo-pod@octo-pod-v0.6.1@sha256:391463346d3b33132af97e86c33a691b5fcaf9752abea349be84a8902ae22cfa"
 OCTO_POD_NEXT_DEB="octo-pod_0.6.1_all.deb"
-HOST_VARS="platform_family: host-class"
-[ "$VM_ARCH" != arm64 ] || HOST_VARS="platform_family: small-computer"
+# The platform family: run.sh --family names it; else host-class on amd64 and
+# small-computer on arm64.
+VM_FAMILY="${VM_FAMILY:-$([ "$VM_ARCH" = arm64 ] && echo small-computer || echo host-class)}"
+HOST_VARS="platform_family: $VM_FAMILY"
 # The pod's containers and their images.
 VM_MEM=4096
 COMPONENTS="  octo-pod:
