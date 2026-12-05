@@ -10,7 +10,7 @@ Many sessions on several accounts and machines work the gate's rows at once. Mor
 
 ## The operator's words
 
-On 5 Dec 2026 (names of sessions and runs replaced by [...]):
+On 5 Dec 2026, relayed by a coordinator as operator-directed practice changes (names of sessions and runs replaced by [...]):
 
 > (1) CONSTRAINT FIRST (Goldratt): the overview names the current constraint at the top, updated hourly [...]; any free lane, slot or reviewer works on it before starting anything new. (2) WIP LIMITS (Reinertsen, Little, Brooks): at most 2 open PRs per lane; the gate page and migrations take one PR at a time through a single owner each [...]; a lane over its limit merges or closes before opening. (3) STOP AND SWARM (Toyota): the first repeat of a failure stops similar runs and moves free sessions to that one fault until it is fixed; name the swarm owner on the bus. (4) PAIRED REPORTING (Goodhart, METR): every progress post gives rows measured AND lead time per row AND rework count (reruns, reverts, DIRTY rebases), never merges alone.
 
