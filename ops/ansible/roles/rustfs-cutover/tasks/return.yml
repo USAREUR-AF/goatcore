@@ -16,6 +16,8 @@
 # does it move anything.
 #
 # Order, with a writer storing at every moment:
+#   0. when no writer runs at all, the main writer starts on MinIO first,
+#      right after the quick gates and before the count, which can take hours
 #   1. gates, the count, and the first copy
 #   2. a writer stores to MinIO again. When the main writer is the one on
 #      RustFS (after stage 6), the second writer is started first and covers
@@ -165,13 +167,60 @@
           return again. Nothing was changed.
         quiet: true
 
+    # With no writer running at all, every event is lost until one runs, and
+    # the count and copy below can take hours. So the main writer starts on
+    # MinIO first. That is safe before the count: the readers stay where they
+    # are, nothing stores to RustFS, and a new MinIO object cannot hide an
+    # event that only RustFS holds. The record says the return has begun, so
+    # a refusal below leaves a site that the next run of the return finishes.
+    - name: return | no audit writer runs, so the main writer starts on MinIO first
+      when:
+        - cutover_return_main == 'stopped'
+        - not (cutover_return_second_running | bool)
+      block:
+        - name: return | record that the return begins with the MinIO writer
+          ansible.builtin.include_tasks:
+            file: record-patch.yml
+            apply: {tags: [always]}
+          vars:
+            cutover_patch:
+              return_in_progress:
+                started_at: "{{ (cutover_record.return_in_progress | default({})).started_at | default(now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ')) }}"
+                started_epoch: "{{ (cutover_record.return_in_progress | default({})).started_epoch | default(cutover_return_started_epoch) | int }}"
+                since: "{{ cutover_return_window.since }}"
+                reason: "{{ cutover_return_window.reason }}"
+                from_main_writer: "{{ (cutover_record.return_in_progress | default({})).from_main_writer | default('stopped') }}"
+                writer_started_first_at: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+
+        - name: return | start the main writer on MinIO before the count
+          ansible.builtin.include_role:
+            name: audit-subscriber
+            apply: {tags: [always]}
+          vars:
+            audit_subscriber_object_store: minio
+            object_store_guard_moving: true
+            audit_subscriber_s3_endpoint: "{{ rustfs_cutover_minio_writer_endpoint }}"
+            audit_subscriber_s3_access_key_envvar: "{{ rustfs_cutover_minio_writer_access_key_envvar }}"
+            audit_subscriber_s3_secret_key_envvar: "{{ rustfs_cutover_minio_writer_secret_key_envvar }}"
+            audit_subscriber_apply_lifecycle: false
+
+        - name: return | say that the MinIO writer was started first
+          ansible.builtin.set_fact:
+            cutover_return_writer_first: true
+
     # While a writer stores to MinIO, the newest RustFS objects hold events
     # whose MinIO copy may not be stored yet. They are left out of the count:
     # both stores receive those events. With no writer on MinIO every RustFS
-    # object counts.
+    # object counts. So does every object when this return started the MinIO
+    # writer because none ran: then no writer stored to RustFS beside it, and
+    # its newest objects hold events that MinIO never received.
     - name: return | which RustFS objects the first comparison covers
+      vars:
+        _started_first: "{{ (cutover_record.return_in_progress | default({})).writer_started_first_at is defined }}"
       ansible.builtin.set_fact:
-        cutover_return_first_until: "{{ ((cutover_return_started_epoch | int) - (rustfs_cutover_compare_margin_seconds | int)) if cutover_return_main == 'minio' else '' }}"
+        cutover_return_first_until: >-
+          {{ ((cutover_return_started_epoch | int) - (rustfs_cutover_compare_margin_seconds | int))
+             if cutover_return_main == 'minio' and not (_started_first | bool) else '' }}
 
     # 1. The count. Reads only.
     - name: return | count the audit events that only RustFS holds
@@ -215,7 +264,8 @@
           -e rustfs_cutover_return_accept_rustfs_only_events={{ site_id }}. The play then
           copies their objects to MinIO, reads each copy back, and only then moves the
           writer and the readers. It deletes nothing. If RustFS cannot be read, this
-          play cannot count or copy: recover RustFS first. Nothing was changed.
+          play cannot count or copy: recover RustFS first. {{ ('No audit writer was running, so the main writer was started on MinIO first and still runs; no reader was moved and nothing was copied.'
+             if cutover_return_writer_first | default(false) | bool else 'Nothing was changed.') }}
         quiet: true
 
     # From here the return changes the host. The record says so first: the
@@ -255,8 +305,9 @@
         fail_msg: >-
           The copy to MinIO did not finish or did not verify:
           {{ cutover_store_diff.problems | default([]) | join('. ') }} ({{ cutover_store_diff.copied | default({}) | to_json }}).
-          No writer and no reader was moved. Nothing was deleted. Run the return again:
-          an object that was already copied is not copied twice.
+          {{ 'The main writer was started on MinIO first, because no writer ran; no reader was moved.'
+             if cutover_return_writer_first | default(false) | bool else 'No writer and no reader was moved.' }}
+          Nothing was deleted. Run the return again: an object that was already copied is not copied twice.
         quiet: true
       when: cutover_return_verdict.needs_copy | bool
 
