@@ -10,6 +10,51 @@ Each release is the tag `goatbuilder/v<semver>` on `main`, built and signed by
 Changes since the last release are one file each in `crates/goatbuilder/changelog.d/`; `python3 ops/release/changelog.py show` prints them as the next release will.
 <!-- END generated: changelog unreleased -->
 
+## 0.15.0 — 2026-12-05
+
+### For someone deploying
+
+#### Fixed: a goatnet's CA can be created with the post-quantum key current age makes
+
+`age-keygen` 1.4 makes a post-quantum key (`age1pq1...`) by default. `ca-init` took
+only classic keys (`age1...`), so creating a goatnet's CA failed with that key, in
+`mint-site-certs.sh --mint-ca-if-missing`, `--mint-ca-only`, a goatlite's render and
+a goatlite's phase 4. `ca-init` now takes either kind. The CA key's recipients must
+all be the same kind: age cannot encrypt to a mix, and `ca-init` says so and names
+the `age-keygen` flag that makes the other kind.
+
+#### Fixed: phase 1 asks for the portal's release-set decision
+
+A goatnet whose portal renders a release-set registry either declares its own sets
+(`portal_release_sets`) or takes the example registry on purpose
+(`portal_release_sets_use_example: true`). Phase 1 now refuses a site that does
+neither with GB-573 and names the three ways out, instead of the deploy stopping at
+phase 12. The phase-12 refusal now also reads as GB-573, no longer as X-ANSIBLE-003.
+
+#### Fixed: `doctor --env` checks only what one environment's stand-up reads
+
+`goatbuilder doctor --env <env> --credentials` now skips the rows only a release
+reads (gh, a candidate's image digest, crane, the goat contexts), under every preset,
+with the reason in the row. A component whose flag in
+`ops/goatbuilder/endstate/catalog.yaml` is set false in the environment's group_vars
+has its secrets row skipped as declared. A plain `goatbuilder doctor`, the run before
+a release, still requires the release rows.
+
+#### Changed: network taps run goatrope 0.4.0, whose recording survives a power cut
+
+The goatrope pin in `ops/pins/fleet-pins.yaml` moves to 0.4.0, verified against its
+signed `SHA256SUMS`. A tap restarted by a power cut keeps its earlier recording, frames
+are synced to disk as they arrive, and an inline tap's bridge forwards only while it
+records.
+
+### For someone contributing
+
+Nothing.
+
+### To be removed
+
+Nothing.
+
 ## 0.14.0 — 2026-12-05
 
 ### For someone deploying
