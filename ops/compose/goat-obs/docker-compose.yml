@@ -114,10 +114,10 @@ services:
       # Read-only mount of the generated .prom (only *.prom in this dir is
       # parsed; the manifest yaml + generator live one level up, unmounted).
       - ./expected-vendors/textfile:/textfile:ro
-      # Declared-topic snapshot — a single-file bind into the same
-      # collector dir, so it's parsed alongside goat_expected_vendor without
-      # moving the existing path. Rendered by expected-topics/generate.py.
-      - ./expected-topics/textfile/goat_declared_topic.prom:/textfile/goat_declared_topic.prom:ro
+      # The declared-topic snapshot (expected-topics/generate.py), when a
+      # deployment supplies one, is copied into this directory by obs.yml
+      # (tasks/obs-declared-topics.yml): node-exporter reads one textfile
+      # directory, and a file bind inside this read-only mount cannot start.
       # Identity-reconcile strays (the user209x backstop) are written by
       # identity-reconcile/reconcile.py (obs.yml cron) directly INTO the mounted
       # expected-vendors/textfile dir above (atomic rename → needs a whole-dir
@@ -262,7 +262,7 @@ services:
       - mgmt
 
   grafana:
-    image: grafana/grafana:11.3.0
+    image: grafana/grafana:11.3.0@sha256:a0f881232a6fb71a0554a47d0fe2203b6888fe77f4cefb7ea62bed7eb54e13c3
     # GHSA-6x9h: no capabilities. In particular no CAP_NET_RAW, which a
     # container on the shared mgmt bridge could use to ARP-spoof a
     # neighbour's address. Verified to start and serve without any.
