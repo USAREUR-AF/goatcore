@@ -176,7 +176,7 @@ fn with_no_pin_phase_13_is_a_declared_skip_and_the_node_enrols_into_tap() {
         "phase 13 says goatrope is not installed: {out}"
     );
     // The node joins its account's TAP group alone, as a network tap's does
-    // (ADR 1275 2b, while it declares no relay): never GB-430's refusal.
+    // (ADR 1298, while it declares no relay): never GB-430's refusal.
     assert!(!out.contains("GB-430"), "{out}");
     let ten = out.split("=== Phase 10").nth(1).unwrap_or_else(|| panic!("{out}"));
     assert!(ten.contains(r#"mesh_enroll_group_names\":[\"ZAGROS-TAP\"]"#), "phase 10 mints the key with TAP: {out}");
