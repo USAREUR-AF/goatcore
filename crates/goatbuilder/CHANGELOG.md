@@ -10,6 +10,288 @@ Each release is the tag `goatbuilder/v<semver>` on `main`, built and signed by
 Changes since the last release are one file each in `crates/goatbuilder/changelog.d/`; `python3 ops/release/changelog.py show` prints them as the next release will.
 <!-- END generated: changelog unreleased -->
 
+## 0.15.0 — 2026-12-05
+
+### For someone deploying
+
+#### Fixed: a goatnet's CA can be created with the post-quantum key current age makes
+
+`age-keygen` 1.4 makes a post-quantum key (`age1pq1...`) by default. `ca-init` took
+only classic keys (`age1...`), so creating a goatnet's CA failed with that key, in
+`mint-site-certs.sh --mint-ca-if-missing`, `--mint-ca-only`, a goatlite's render and
+a goatlite's phase 4. `ca-init` now takes either kind. The CA key's recipients must
+all be the same kind: age cannot encrypt to a mix, and `ca-init` says so and names
+the `age-keygen` flag that makes the other kind.
+
+#### Fixed: `doctor --env` checks only what one environment's stand-up reads
+
+`goatbuilder doctor --env <env> --credentials` now skips the rows only a release
+reads (gh, a candidate's image digest, crane, the goat contexts), under every preset,
+with the reason in the row. A component whose flag in
+`ops/goatbuilder/endstate/catalog.yaml` is set false in the environment's group_vars
+has its secrets row skipped as declared. A plain `goatbuilder doctor`, the run before
+a release, still requires the release rows.
+
+#### Fixed: phase 1 asks for the portal's release-set decision
+
+A goatnet whose portal renders a release-set registry either declares its own sets
+(`portal_release_sets`) or takes the example registry on purpose
+(`portal_release_sets_use_example: true`). Phase 1 now refuses a site that does
+neither with GB-573 and names the three ways out, instead of the deploy stopping at
+phase 12. The phase-12 refusal now also reads as GB-573, no longer as X-ANSIBLE-003.
+
+#### Changed: rotate <partner> ca announce checks the CA key signs under our next CA
+
+Before anything is written, `goatbuilder federate rotate <partner> ca announce`
+checks that the CA key phase 8 reaches (`FED_CA_KEY`, or the opt-in age key) is
+the key of `--next-ca` and signs: `mint-peering-leaves.sh --check-signing-key`
+signs a throwaway request with it, verifies it, and keeps nothing. Otherwise
+announce is refused (GB-318) with what the check said. The switch reads the key
+by the same path, so while the rotation is announced that path reaches the next
+CA's key.
+
+#### Added: rotate <partner> ca announce announces our next CA without a gap
+
+On a package v2 peering, `goatbuilder federate rotate <partner> ca announce
+--next-ca <pem>` starts a planned rotation of our CA (ADR 1242). It records the
+rotation first, beside our CA state, with a copy of the next CA's certificate,
+then runs phases 3 to 14: our package announces the next CA
+(`identity.ca_fingerprint_next`), the directory step uploads both certificates,
+and phase 8 places both in `our-ca.pem`. Our leaves do not change, so data keeps
+flowing. Every later run of the peering keeps announcing until the rotation
+moves on. No CA key is written. Running the same announce again resumes
+it; another next CA while one is under way is refused (GB-318).
+
+#### Changed: of our CA rotation's stages, only distrust is still refused
+
+`goatbuilder federate rotate <partner> ca announce`, `switch` (with `--back`),
+`retire` and `gap` now run once their preconditions hold. `rotate <partner> ca
+distrust` is refused with GB-189: its run is not built, and nothing is written
+or run.
+
+#### Added: rotate <partner> ca <stage> --dry-run prints the stage's plan
+
+`goatbuilder federate rotate <partner> ca <stage> --dry-run`, and the same
+command under `--mock`, checks the stage's preconditions and prints what the
+stage would do: the record it would write, the files it would place and the
+phases it would run. It reads nothing from a host, checks no CA key and writes
+nothing; the CA rotation record and the working folder are unchanged.
+
+#### Changed: rotate <partner> ca announce and gap need a next CA that outlives the agreement
+
+`--next-ca` must stay valid for the longer of the rest of the agreement's term
+(to the end of the day its `expires` names) and the term the next agreement is
+offered for (`term_days` in the declaration, `federation.toml`), plus a leaf's
+lifetime (`FED_LEAF_DAYS`). A shorter one, an agreement on disk whose term
+cannot be read, or a declaration whose `term_days` cannot be read, is refused
+(GB-318) before anything is written.
+
+#### Changed: rotate <partner> ca retire and gap wait until the goat profile derives the new CA
+
+Our package carries the CA the goat profile derives, so `goatbuilder federate
+rotate <partner> ca retire` and `rotate <partner> ca gap` are refused (GB-318)
+until the profile's root bundle and certificate derive the CA the stage moves
+to: rotate the site's CA first. The refusal names the CA the profile derives
+now, or why none could be derived.
+
+#### Added: rotate <partner> ca retire and gap run
+
+`goatbuilder federate rotate <partner> ca retire`, once every leaf our hosts
+present is read back under our next CA, records the rotation as retired (the
+next CA now current, the old CA retired for good) and runs phases 3 to 14: our
+package names one CA, and the agreement composed after the partner confirms it
+drops the old one. `rotate <partner> ca gap --next-ca <pem>`, for a package v1
+peering or with `--compromised`, says first that data stops from whichever side
+moves first until the other has moved, records the old CA as retired at once,
+and runs from phase 3; our leaves are re-issued only after the partner has
+confirmed the new agreement, by the same command again (it resumes). Phase 14
+passing completes the gap rotation. `--compromised` marks the record, and
+announce is refused for that peering from then on.
+
+#### Added: rotate <partner> ca retire reads our leaves back from the running containers
+
+Once our CA's rotation is switched and the goat profile derives our next CA,
+`goatbuilder federate rotate <partner> ca retire` runs
+`peering-leaf-readback.yml`, which reads the edge's two leaves and the
+republisher's leaf from inside the running containers. Retire is refused
+(GB-318) when a read fails, when what a container reads differs from the file
+on its host, or when a leaf was not read at all; it never decides on the host's
+file or the controller's copy. A leaf counts as issued by our next CA only when
+that CA's key signed it.
+
+#### Changed: ca retire requires each container started after its leaf was written
+
+`goatbuilder federate rotate <partner> ca retire` requires each container
+started after its leaf was written, no pending restart, and phase 14 passed
+since the switch. The read-back play now records, for each leaf, the
+container's start time (`docker inspect`, `State.StartedAt`), the host leaf
+file's mtime and, on the edge, whether `.restart-pending` is in its
+certificate directory. retire is refused, naming the leaf, when a restart is
+pending, when a container started before its leaf file was written, or when
+either time was not read.
+
+#### Added: rotate <partner> ca switch --back puts the old leaves back until phase 14 passes
+
+A switch keeps the leaves it replaced, owner-only, at
+`<work>/pki/.switch-previous` until phase 14 passes; a resumed switch that
+mints again keeps the leaves the first mint replaced, and a fresh switch removes
+any leaves still kept before it starts. Before then, `goatbuilder
+federate rotate <partner> ca switch --back` puts them back by rename, records
+the rotation as switched back, and runs phases 8 to 14 with our leaves checked
+under the current CA again; the partner still trusts both CAs. Once phase 14 has
+passed after a switch, the kept leaves are removed and there is no way back.
+
+#### Changed: rotate <partner> ca switch resumes until its phase 8 passes
+
+`goatbuilder federate rotate <partner> ca switch` run again after a switch
+whose phase 8 has not passed since it was recorded resumes that switch: the
+CA rotation record keeps its id and time, and phase 8 re-issues our leaves
+under our next CA. Until phase 8 passes, the command a stopped or failed run
+names to carry on is the same `rotate <partner> ca switch`. Once phase 8 has
+passed, switch is refused and the plain run carries on.
+
+#### Added: rotate <partner> ca switch re-issues our leaves under our next CA
+
+After an announce, once the agreement both sides confirmed names our next CA
+and the announce run's phase 14 has passed, `goatbuilder federate rotate
+<partner> ca switch` records the switch, then runs phases 8 to 14: phase 8
+re-issues our peering leaves under the next CA, and phases 10 and 12 install
+them (ADR 1242). The partner already trusts both CAs, so the only interruption
+is the edge and republisher restart. Phase 8 reads the CA key the usual way
+(`FED_CA_KEY`, or the age-encrypted key when opted in), and it must be the next
+CA's. Every later run checks our leaves against the next CA.
+
+#### Fixed: secrets init no longer blanks the OWNER_EMAIL you export
+
+Since 0.14.0, `goatbuilder secrets init` wrote `OWNER_EMAIL=` and, without a single SSH
+public key, `PLATFORM_ADMIN_SSH_PUBKEYS=` into the env file. Every run loads that file over
+your environment, so a value you had exported was replaced by an empty one and standup
+stopped in phase 1 with GB-060. Init now writes a value it does not have as a commented
+line (`# OWNER_EMAIL=`), and writes no `OWNER_EMAIL` line when `deploy.owner` is declared.
+A file written by 0.14.0 needs no change: an empty value in it no longer replaces one your
+environment sets.
+
+#### Fixed: standup phase 1 stopped on a goatlite grown to a full goatnet
+
+A goatlite grown to a full goatnet keeps its lite pin table. Standup's phase 1 config
+preflight read that table's list of goatnet names as if it held pins, and stopped with
+`TypeError: 'frozenset' object is not a mapping` before any host was touched. It now
+reads the pins from the merged table, which already holds the goatlite's.
+
+#### Changed: network taps run goatrope 0.4.0, whose recording survives a power cut
+
+The goatrope pin in `ops/pins/fleet-pins.yaml` moves to 0.4.0, verified against its
+signed `SHA256SUMS`. A tap restarted by a power cut keeps its earlier recording, frames
+are synced to disk as they arrive, and an inline tap's bridge forwards only while it
+records.
+
+### For someone contributing
+
+Nothing.
+
+### To be removed
+
+Nothing.
+
+## 0.14.0 — 2026-12-05
+
+### For someone deploying
+
+#### Fixed: a failing severity: warn acceptance row is recorded as WARN and no longer stops the run
+
+The acceptance manifest marks a row `severity: gate` or `severity: warn`, but the
+runner read every failing row as FAIL, so a `warn` row stopped standup's phase 13
+and failed `goatbuilder assay`. A failing `warn` row is now recorded as WARN: it is
+listed with its evidence, counted in its own column and on the GATE line, and does
+not fail phase 13 or `goatbuilder assay`. A failing `gate` row still fails both.
+
+#### Fixed: a goatnet that declares the assay probe names a missing goat before phase 12
+
+Standup's phase 12 installs on the management machine the goat-cli release of
+the goat on your machine. With no goat on either, its probe script ended with no
+message, and phase 12 reported no known error. The script now says `goat is not
+on PATH` and how to build it, and `goatbuilder doctor` checks for goat on your
+machine for every site whose group declares `assay_probe_enabled`.
+
+#### Added: goatbuilder bundle carries the binaries the roles download
+
+`goatbuilder bundle <env> --site <site>` now adds to the site bundle each file
+the roles download for the bundle's architecture, as
+`ops/scripts/bundle-binaries.py --group <site>_hosts` lists them with the
+site's variables. Every download with a declared sha256 is fetched once per
+digest, checked against it and stored as `bin/<sha256>`. A release asset whose
+URL the role learns only at run time (goat-get, goat-docs) is fetched from the
+goatnet's release mirror (`goat_release_mirror_base`) when it is set, else from
+the release on GitHub. `manifest.json` names each file with its digest, URL and
+destination, and lists as not in the bundle each download with no declared
+address or no declared digest. A download that cannot be fetched stops the
+build with GB-541, and bytes with another digest with GB-542; no
+`manifest.json` is left in the output directory. (#2155)
+
+#### New: one holder changes a goatnet at a time, and every tool that changes one checks
+
+`goatbuilder lock take <environment> --purpose TEXT --for 4h` takes a goatnet's mutation lock; `lock release`, `lock status` and `lock break <environment> --reason TEXT` release it, show it and break it with a recorded reason (ADR 1294). The lock is a record per environment on the `goatnet-locks` branch of the overlay's origin, written so that of two people taking it at once exactly one succeeds, and it expires on its own after at most seven days. `join-node` phase 0, the first gate of `standup`, `deploy`'s preflight and `ansible-preflight.sh` refuse to change a goatnet another holder has locked (GB-510), and refuse when the lock cannot be read (GB-517). Taking, releasing and breaking post on the session bus when it is there.
+
+#### Fixed: a new goatnet can supply what standup's phase 1 asks for
+
+Phase 1 refuses a run without `OWNER_EMAIL` and `PLATFORM_ADMIN_SSH_PUBKEYS`, and a
+site's leaf certificates need the goatnet's CA. A new goatnet had no way to learn
+either variable from `goatbuilder secrets init`, and GB-071's printed fix failed
+when no CA existed yet.
+
+- `goatbuilder secrets init` writes both variables into the env file and lists them
+  as `OPERATOR` values. `PLATFORM_ADMIN_SSH_PUBKEYS` is filled from your own
+  `~/.ssh/*.pub` when there is one.
+- `.envrc.example` lists `OWNER_EMAIL` and says where each value comes from.
+- GB-071's printed fix ends `--mint-ca-if-missing` when the site's CA root
+  certificate does not exist, so the command creates the CA and then the leaf.
+- Tutorial 1 section 3 creates the goatnet's CA (`mint-site-certs.sh <site> --mint-ca-only`)
+  and names the two values.
+
+#### Added: a new goatnet starts its first site from an example at the release
+
+`ops/ansible/group_vars/_examples/zagros_hosts/` is one core host on a LAN for the synthetic
+goatnet zagros, written from this release. `standup-config-preflight.py <site>_hosts
+--scaffold <site> --scaffold-from _examples/zagros_hosts` starts a site from it: the name is
+re-threaded, every decision is marked `TBD_`, and the absent block for
+`ops/pins/fleet-pins.yaml` is printed. Phase 1 now refuses a site whose assay probe has no
+`zenoh_universal_read_cns` entry or no `netbird_acl_tests`, and a component the management
+compose file requires that is declared absent. `goatbuilder pins` names every `fleet: null`
+component a goatnet lacks a deviation for in one refusal.
+
+#### Fixed: goatbuilder rollback postgres-spock goes back through its deploy play
+
+A component whose fleet-pins row says `rollback_via: play` (postgres-spock) is rolled
+back by its own deploy play, never by a container flip. Each host's previous image is
+deployed through the play, so the standbys and the primary go back in the play's order
+and each host's replication and limits are checked as a deploy checks them.
+`goatbuilder rollback postgres-spock --site <goatnet>` does this. A saved rollback plan
+is refused for such a component, as is more than one step back (GB-554).
+
+#### Fixed: `image rpi5`'s clone check names the boot order the way the Pi reads it
+
+Step 02's check said the boot order 0xf416 tries the SD card first. The Pi reads
+it right to left and tries NVMe first, then the SD card, then USB; the check now
+says so. The Pi README gives the encryption time as a measured rate and shows how
+to resume an interrupted encryption so a dropped session cannot stop it.
+
+#### Fixed: `image rpi5 --step flash --yes` erases the named card without a terminal, and a read of an ejected card says why
+
+`--yes` now confirms erasing the card `--device` names, so a flash from a script
+or an agent with no terminal no longer stops at `01-flash.sh`'s Enter prompt
+(GB-413) before writing. With no terminal and no `--yes`, the script refuses
+before it writes. On macOS the flash ejects the card after its own read-back;
+`--step verify-image` on a card that is not in the reader now says that, and
+asks for the card in the reader again.
+
+### For someone contributing
+
+Nothing.
+
+### To be removed
+
+Nothing.
+
 ## 0.13.0 — 2026-12-04
 
 ### For someone deploying
