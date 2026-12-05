@@ -447,7 +447,7 @@ requirements shape it:
 | Class 2, owner site | `portal_site` (local) holds the site's name and the hub, from `GOAT_SITE` and `GOAT_HUB_SITE`; a recorded site name is never cleared, and a portal with a site name and no slot ranges does not start. A request records the site that took it (`owner_site`) and is decided only there; `slot_ranges` cuts the pool per site (`PORTAL_SLOT_RANGES`, from `goatnet_slot_ranges`), a site claims only inside its own ranges, and a slot's credential is collected only at the site whose range holds it. A record with no owner site (a request made before version 5, a slot outside every range) belongs to the hub. The ranges are one list at every site: a start whose list differs from the stored rows is refused, and an overlapping range row written at a site is refused. Spock's apply does not run that check, so ranges written at two cut-off sites can overlap once both arrive: a slot that more than one site's range holds has no owner site, belongs to the hub, and no site claims it. A slot in the overlap that both sites claimed during the cut stays claimed at both until the hub settles it. While an overlap is stored no declared list matches, so every portal start is refused: the hub removes the stray range (`goat-zenoh-portal slot-range-remove <site>:<lo>-<hi>`, refused away from the hub or while the sites record different hubs) and the declared list starts again. The list is changed the same way: the hub removes the ranges, then the hub starts with the new list and the other sites start with the same one. From schema version 6 a site with a name claims nothing while no range is stored, so no running site takes a slot between the removal and the new list. Each site records the hub it was given in its own row of `portal_hub_views` (replicated); a portal does not start when the site it names as hub records a different hub, and while any two rows differ, a record with no owner belongs to no site. Two sites first started during a cut with different hubs, before either row has replicated, each own the records with no owner until the link returns; from then no site owns them until one site's hub is corrected. A retired or severed site keeps its last row, so after the hub moves away from it the hub removes that row (`goat-zenoh-portal hub-view-forget <site>`, refused at a site whose configured hub is another site; a site configured as its own hub, rightly or wrongly, may remove any other site's row). A refused write raises SQLSTATE `GP001` naming the owner site; the portal answers 409 `not_owner_site` | P1, P7, P25 |
 | X8, derived ids | The first multipub pool of an org has a handle derived from the org; a nomination the portal makes on its own has an id derived from the org and member | P28, P38 |
 | §3.2, local tables | `portal_site`, `vendor_api_key_digests`, `audit_events`, `audit_replay_cursor`, `vendor_progress` (its foreign key dropped), `trashgoat_specs` and `vendor_topic_activity` (no writer) are listed in `registry.LocalTables` and in no repset; `registry.ReplicatedTables` is what a repset carries | — |
-| Resolution queue | `value_collisions`: every unique violation Spock logged for a registry table, with the value, and the orgs with more than one live API key. The hub resolves an org collision by deleting the losing org by id at its site and re-issuing the kept row (`portal_resave_vendor`) | P2 |
+| Resolution queue | `value_collisions`: every unique violation Spock logged for a registry table, with the value, and the orgs with more than one live API key. The hub resolves an org collision by deleting the losing org by id at its site and re-issuing the kept row (`portal_resave_vendor`): built, the directives `vendor_delete` and `vendor_resave` (version 21, §5.2) | P2 |
 
 Every existing row gets ids derived from its own values, so every site that applies the
 migration to the same rows writes the same ids. Every site reaches version 5 before the
@@ -676,6 +676,21 @@ while any site is below version 20 (`spock_mesh_schema_floor`; version 19 is §5
   logged unique-key conflicts for the registry's tables. The installer refuses a registry
   with a function whose `search_path` does not end in `pg_temp`
   (`files/registry-schema.sh`, GB-538).
+- **Version 21, the hub's resolution of an org prefix collision (row P2).**
+  `portal_delete_vendor_row` removes one org row and that org's API keys with foreign-key
+  actions off, so the rows that reference the org by prefix (topics, envelopes, topic
+  activity, progress) stay for the org the hub keeps; an `ON DELETE CASCADE` would remove
+  them and the removal would replicate to every site. The hub issues two directives
+  (`goat_hub_directives`, kinds `vendor_delete` and `vendor_resave`,
+  `hub-authority/netbird.sql`): the losing org's owner site removes its row, then the kept
+  org's owner re-issues its row (`portal_resave_vendor`, version 5), so the site that
+  refused it at heal receives it. `spock-hub-directives` carries each out only at the
+  site that owns the org (`vendors.owner_site`; empty is the hub), in the database
+  `spock_hub_directives_portal_db` names. No replicated row changes, so the peering floor
+  stays at 20; a site below version 21 records `vendor_delete` as failed until it
+  migrates. Every site runs the current `netbird.sql` before the hub issues a vendor
+  directive: the kind list is a CHECK, which holds in Spock's apply too.
+  `portal-c4-prefix-both-sides` passes across a cut and inside a 15 s delay.
 
 ### 5.3 The tables versions 2 to 4 added: their classes
 

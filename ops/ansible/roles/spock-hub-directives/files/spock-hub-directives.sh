@@ -16,13 +16,22 @@
 #      transfer_owner through goat_transfer_owner in its Kratos database,
 #      only when this site owns the identity
 #      (metadata_admin.owner_site; none recorded = the hub). Otherwise the row
-#      is recorded as not_owner and left to the owner.
+#      is recorded as not_owner and left to the owner;
+#   4. vendor_* are the hub's resolution of an org prefix collision (design
+#      island-mode-multi-writer.md §5.1, "Resolution queue"), carried out in
+#      this site's portal registry only when this site owns the org
+#      (vendors.owner_site; empty = the hub): vendor_delete removes the
+#      losing org's row and its API keys without cascading to the prefix's
+#      rows (portal_delete_vendor_row), vendor_resave re-issues the kept org's
+#      row (portal_resave_vendor) so a site that refused it receives it.
 #
 # Inputs (from /etc/spock-hub-directives.env, or $HUB_DIRECTIVES_ENV_FILE):
 #   HUB_DIRECTIVES_SITE       this site's Spock node name
 #   HUB_DIRECTIVES_HUB        the hub's Spock node name (goatnet_hub_site)
 #   HUB_DIRECTIVES_DBS        Spock databases, space-separated
 #   HUB_DIRECTIVES_KRATOS     Kratos admin base URL; empty when no Kratos here
+#   HUB_DIRECTIVES_PORTAL_DB  the portal registry's database in that Postgres;
+#                             empty when the registry is not in it here
 #   HUB_DIRECTIVES_TEXTFILE   Prometheus textfile output; empty to skip
 #   HUB_DIRECTIVES_POSTGRES   the local Postgres container (postgres-a); psql runs
 #                             inside it as postgres, as spock-mesh-peering does,
@@ -64,8 +73,8 @@ pg_floor "$HUB_DIRECTIVES_POSTGRES" docker exec -u postgres "$HUB_DIRECTIVES_POS
 sql() { # sql <db> <statement>  -> unaligned, tuples only
   psqlc -At -d "$1" -c "$2"
 }
-# Any database in HUB_DIRECTIVES_DBS: the session starts with search_path
-# pg_catalog, pg_temp and the SQL names spock.* in full, so names resolve only
+# Any database in HUB_DIRECTIVES_DBS, and the portal registry: the session starts with search_path
+# pg_catalog, pg_temp and the SQL names spock.* and public.* in full, so names resolve only
 # from pg_catalog.
 spock_sql() { # spock_sql <db> <statement>  -> unaligned, tuples only
   docker exec -u postgres -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' "$HUB_DIRECTIVES_POSTGRES" \
@@ -129,6 +138,23 @@ identity_act() { # identity_act <kind> <id> <body json>  -> detail on stdout; no
   esac
 }
 
+vendor_owner() { # vendor_owner <org id>  -> owner node, or empty when the org row is not here
+  spock_sql "$HUB_DIRECTIVES_PORTAL_DB" "SELECT CASE WHEN v.owner_site = '' THEN $(lit "$HUB_DIRECTIVES_HUB") ELSE v.owner_site END
+                                     FROM public.vendors v WHERE v.id = $(lit "$1");"
+}
+
+vendor_act() { # vendor_act <kind> <org id>  -> detail on stdout; non-zero when the act failed
+  local n
+  case "$1" in
+    vendor_delete)
+      n=$(spock_sql "$HUB_DIRECTIVES_PORTAL_DB" "SELECT public.portal_delete_vendor_row($(lit "$2"));") || return 1
+      echo "vendor_delete: $n row(s) removed" ;;
+    vendor_resave)
+      spock_sql "$HUB_DIRECTIVES_PORTAL_DB" "SELECT public.portal_resave_vendor($(lit "$2"));" >/dev/null || return 1
+      echo "vendor_resave: re-issued" ;;
+  esac
+}
+
 failed=0 refused=0 applied=0 unknown=0
 while IFS=$'\t' read -r id kind subject body origin; do
   [[ -n "$id" ]] || continue
@@ -159,6 +185,21 @@ while IFS=$'\t' read -r id kind subject body origin; do
         record "$id" not_owner "$origin" "owner is ${owner:-unknown (identity not here)}"; continue
       fi
       if detail=$(identity_act "$kind" "$subject" "$body" 2>&1); then
+        record "$id" applied "$origin" "$detail"; applied=$((applied+1))
+      else
+        record "$id" failed "$origin" "$detail"; failed=$((failed+1))
+      fi ;;
+    vendor_*)
+      if [[ -z "${HUB_DIRECTIVES_PORTAL_DB:-}" ]]; then
+        record "$id" not_owner "$origin" "no portal registry at this site"; continue
+      fi
+      if ! owner=$(vendor_owner "$subject" 2>&1); then
+        record "$id" failed "$origin" "$owner"; failed=$((failed+1)); continue
+      fi
+      if [[ "$owner" != "$HUB_DIRECTIVES_SITE" ]]; then
+        record "$id" not_owner "$origin" "owner is ${owner:-unknown (org not here)}"; continue
+      fi
+      if detail=$(vendor_act "$kind" "$subject" 2>&1); then
         record "$id" applied "$origin" "$detail"; applied=$((applied+1))
       else
         record "$id" failed "$origin" "$detail"; failed=$((failed+1))

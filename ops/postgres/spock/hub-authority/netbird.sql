@@ -32,13 +32,22 @@ CREATE TABLE IF NOT EXISTS public.goat_hub_directives (
                  'identity_edit',     -- subject: Kratos identity id; body.patch: JSON Patch
                  'identity_delete',   -- subject: Kratos identity id
                  'identity_resave',   -- subject: Kratos identity id
-                 'transfer_owner')),  -- subject: Kratos identity id; body.site: new owner
+                 'transfer_owner',    -- subject: Kratos identity id; body.site: new owner
+                 'vendor_delete',     -- subject: portal org id (vendors.id), the losing org of a prefix collision
+                 'vendor_resave')),   -- subject: portal org id, the kept org of a prefix collision
     subject  text        NOT NULL,
     body     jsonb       NOT NULL DEFAULT '{}'::jsonb,
     at       timestamptz NOT NULL DEFAULT clock_timestamp(),
     actor    text        NOT NULL DEFAULT current_user
 );
 CREATE INDEX IF NOT EXISTS goat_hub_directives_at ON public.goat_hub_directives (at, id);
+-- A table made before the vendor kinds takes the current list. Every site runs
+-- this file before the hub issues a vendor directive: the CHECK holds in
+-- Spock's apply too, so a site with the older list stops on the row.
+ALTER TABLE public.goat_hub_directives DROP CONSTRAINT IF EXISTS goat_hub_directives_kind_check;
+ALTER TABLE public.goat_hub_directives ADD CONSTRAINT goat_hub_directives_kind_check CHECK (kind IN (
+    'sever_site', 'restore_site', 'identity_edit', 'identity_delete', 'identity_resave', 'transfer_owner',
+    'vendor_delete', 'vendor_resave'));
 
 CREATE OR REPLACE FUNCTION goat_hub_directives_immutable() RETURNS trigger
 LANGUAGE plpgsql AS $$

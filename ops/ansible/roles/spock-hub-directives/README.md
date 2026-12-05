@@ -16,6 +16,8 @@ name) in the goatnet's group_vars. It acts on other sites only by inserting rows
 | `identity_delete <id>` | Kratos `DELETE`, only if this site owns the identity |
 | `identity_resave <id>` | Re-issues the identity's Kratos rows with the same ids (`goat_identity_resave`), only if this site owns it |
 | `transfer_owner <id>` (`body.site`) | Sets `metadata_admin.owner_site` through `goat_transfer_owner` in the Kratos database (the store refuses any other move of it), only if this site owns it now |
+| `vendor_delete <org id>` | The losing org of a prefix collision: removes its portal registry row and its API keys (`portal_delete_vendor_row`, registry schema version 21), with no cascade to the prefix's rows, only if this site owns the org (`vendors.owner_site`; empty is the hub) |
+| `vendor_resave <org id>` | The kept org: re-issues its registry row with the same id (`portal_resave_vendor`), so a site that refused it at heal receives it, only if this site owns the org |
 
 A directive whose commit came from a node other than the hub is recorded `refused_origin`
 and counted in `goat_hub_directives_refused_total`. One whose origin cannot be read yet is

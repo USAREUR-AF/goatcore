@@ -31,6 +31,11 @@ spock_hub_directives_dbs: "{{ ['netbird'] + (['kratos', 'hydra'] if (ory_spock_e
 spock_hub_directives_postgres_container: "{{ spock_mesh_postgres_container | default('postgres-a') }}"
 spock_hub_directives_kratos_admin: "{{ 'http://127.0.0.1:4434' if (ory_spock_enabled | default(false) | bool) else '' }}"
 
+# The portal registry's database in that Postgres, for the vendor_delete and
+# vendor_resave directives (an org prefix collision); empty where the portal
+# keeps its registry in SQLite or the registry is not in this Postgres.
+spock_hub_directives_portal_db: "{{ (portal_db_name | default('portal_registry')) if (portal_store | default('sqlite')) == 'postgres' else '' }}"
+
 # The packages this role installs, each list in one variable (docs/design/site-bundle.md
 # section 4): the role's package task installs from it, and nothing else.
 spock_hub_directives_packages:
