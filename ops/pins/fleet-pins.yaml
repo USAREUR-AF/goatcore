@@ -34,6 +34,20 @@ components:
     deploy_playbook: postgres-spock-deploy.yml
     ledger_component: postgres-spock
     fleet: ghcr.io/{{ ghcr_org }}/postgres-spock@sha256:038f12f0e5339b2722754c06273a2277fcc4e4e17056c8afd2f52f28ed16e56c
+  # The WAL retention governor (roles/pgbackrest, files/wal-retention-governor.sh),
+  # installed alone by wal-retention-governor-deploy.yml, which records each run
+  # in its own ledger. The pin is the sha256 of that script; the play installs
+  # no other. A revert runs the play with the earlier script.
+  wal-retention-governor:
+    owns_state: false
+    rollback: pin-revert
+    rollback_via: play
+    artifact_type: config
+    var: wal_retention_governor_ref
+    image_workflow: null
+    deploy_playbook: wal-retention-governor-deploy.yml
+    ledger_component: wal-retention-governor
+    fleet: wal-retention-governor@sha256:e4c34a1e85bb22d4bfb74e310d1fe2db62d4e81fe336720d19e24e7921b25d53
   signal-server:
     owns_state: false
     rollback: pin-revert
