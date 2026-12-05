@@ -39,16 +39,22 @@ PLAY = ROOT / "ops/ansible/spock-seed-current-check.yml"
 SEED_PLAY = ROOT / "ops/ansible/site-seed-from-peer.yml"
 CODE = "GB-367"
 
-# The stand-in docker: `docker exec [-i] <container> psql ... -d <db> ... -c|-tAc <sql>`.
+# The stand-in docker: `docker exec [-i] [-e NAME=VALUE ...] <container> psql ... -d <db> ... -c|-tAc <sql>`.
 # The container names the side (pg-founder / pg-joiner). It records every argument list.
 STAND_IN = r'''#!/usr/bin/env python3
 import hashlib, json, os, re, sys
 d = os.environ["SEED_STANDIN"]
 open(os.path.join(d, "argv.log"), "a").write(json.dumps(sys.argv[1:]) + "\n")
 a = sys.argv[1:]
+# The seed waits for the management container to run; here it does.
+if a[:1] == ["inspect"]:
+    print("running")
+    sys.exit(0)
 if not a or a[0] != "exec":
     sys.exit(2)
 a = [x for x in a[1:] if x != "-i"]
+while a and a[0] == "-e":
+    a = a[2:]
 side = a[0].replace("pg-", "")
 db = a[a.index("-d") + 1]
 sql = a[-1]

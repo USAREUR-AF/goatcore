@@ -94,8 +94,9 @@ func (r *Registry) SetSite(ctx context.Context, site string) error {
 	var rec struct {
 		Installed sql.NullString `db:"installed"`
 		Only      bool           `db:"only"`
+		Hub       bool           `db:"hub"`
 	}
-	if err := r.db.GetContext(ctx, &rec, `SELECT portal_installer_site() AS installed, portal_site_from_installer_only() AS only`); err != nil {
+	if err := r.db.GetContext(ctx, &rec, `SELECT portal_installer_site() AS installed, portal_site_from_installer_only() AS only, portal_hub_site() IS NOT NULL AS hub`); err != nil {
 		return fmt.Errorf("read the installer's site name: %w", err)
 	}
 	switch {
@@ -104,6 +105,12 @@ func (r *Registry) SetSite(ctx context.Context, site string) error {
 			ErrSiteNotInstalled, site, rec.Installed.String, rec.Installed.String)
 	case !rec.Installed.Valid && rec.Only:
 		return fmt.Errorf("%w: the installer records the goatnet's hub here but no name for this site; run the goat-zenoh-portal-store role with goatnet_site set to this site's name",
+			ErrSiteNotInstalled)
+	case rec.Hub && !rec.Only:
+		// The installer's record of the hub, without the installer's site
+		// reader: a record from before registry version 13, or a reader
+		// the installer did not make.
+		return fmt.Errorf("%w: the installer records the goatnet's hub here but not this site's name in registry version 13's form; run the goat-zenoh-portal-store role with goatnet_site set to this site's name",
 			ErrSiteNotInstalled)
 	}
 	if site == "" {
@@ -305,6 +312,18 @@ var ErrHubMismatch = errors.New("GOAT_HUB_SITE is not the hub the database names
 // ErrSlotRangesOverlap is a range the hub was asked to write that overlaps
 // one the registry holds.
 var ErrSlotRangesOverlap = errors.New("slot range overlaps one the registry holds")
+
+// AtHub reports whether this registry is at the goatnet's hub, as the store's
+// own hub-only checks decide it (portal_at_hub(), schema version 7): a
+// registry with no site is at the hub; one with a site is at the hub only when
+// the installer's record names this site as the hub and every site records
+// that hub. A command that writes for the whole goatnet (inventory class 5)
+// asks this before it writes, and nothing the caller passes changes it.
+func (r *Registry) AtHub(ctx context.Context) (bool, error) {
+	var at bool
+	err := r.reader().GetContext(ctx, &at, `SELECT portal_at_hub()`)
+	return at, err
+}
 
 // HubSite returns the hub the database names (the installer's record,
 // installer/hub.sql), or "".

@@ -93,6 +93,21 @@ core, and phase 12 refused with "NO connection to any core endpoint". Something
 other than a regular file at that path (such as that directory) is refused by
 name before anything is issued. `--rotate` does not replace it.
 
+Status: built, not measured on a running peering. While the agreement (v2) names
+our next CA (`ca_fingerprint_next`, ADR 1242), `<out>/our-ca.pem` holds our
+current CA and then the next one, read from `FED_NEXT_CA_CERT` (goatbuilder
+derives it from the CA rotation record while our CA's rotation is announced or
+switched). The next CA's file must be exactly one CA certificate, with no key,
+whose fingerprint is the one the agreement names for our next CA, and not our
+current CA; otherwise phase 8 refuses and `our-ca.pem` is left as it was. The
+agreement naming our next CA without `FED_NEXT_CA_CERT` is refused. No CA key is
+read: announcing re-issues no leaf (`tests/test_peering_certificate_reuse.py`).
+Once the rotation is switched, `FED_CA_SIGNING=next` (derived from the record)
+makes phase 8 issue and validate our leaves under the next CA: the CA key it
+reads by the usual path must then be the next CA's (a key that does not match
+is refused and nothing changes), and `FED_CA_SIGNING=next` without an agreement
+naming our next CA is refused.
+
 Status: measured (run `8cd5b71721aa-20261114T043329-1599826`, the federation test environment's full matrix on `main` at 8cd5b717: `nothing-hand-written` passed phases 11 to 12 with the rendered edge half, and its list of what was written by hand names no `our-ca.pem`) — gate: nothing-hand-written on the federation test environment
 passes phase 12 with the rendered edge half and no hand-placed `our-ca.pem`.
 
@@ -164,6 +179,12 @@ the leaves themselves.
 
 The checks and the writes are two task files, included at two points of
 `roles/goat-zenoh-edge/tasks/main.yml`.
+
+A driver on the edge host, with the switch off. The edge mounts phase 8's files by path, and phase 8 replaces
+them by rename, so a running edge keeps reading the files it started with. Phase 12 compares each mounted
+file's modification time with the container's start time and restarts the edge once when any is newer;
+files no newer than the start restart nothing (`roles/goat-zenoh-edge/tasks/mounted-files-restart.yml`).
+**Built**, tested with a stand-in docker (`roles/goat-zenoh-edge/tests/test-mounted-files.sh`).
 
 A driver that is not the edge host. Phase 8 writes `<work>/pki` on the machine
 `goatbuilder federate` runs on, and the edge mounts each file by path on the edge

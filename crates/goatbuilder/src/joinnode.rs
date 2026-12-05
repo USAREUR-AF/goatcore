@@ -606,6 +606,52 @@ fn spire_trust_domain_of(repo: &Path, group: &str, founder_group: &str) -> Optio
     Some((format!("{site_id}.{zone}"), "the spire role's default, <site_id>.<site_dns_zone>".to_string()))
 }
 
+/// The pin tables in the order the end-state model reads them: the lite
+/// sidecar's goatnets first (ADR 1213), then the fleet table's.
+const PIN_TABLES: [&str; 2] = ["ops/pins/lite-pins.yaml", "ops/pins/fleet-pins.yaml"];
+
+/// Every goatnet the pin tables list, as (goatnet, members, table), in the
+/// order the end-state model reads them. A table that is not in the checkout
+/// lists none; one that is there and cannot be read, or does not parse, is
+/// refused (GB-582): read as listing no one, it would let the membership check
+/// pass unread.
+fn goatnet_rows(repo: &Path, site: &str) -> Result<Vec<(String, Vec<String>, &'static str)>> {
+    let mut rows = Vec::new();
+    for rel in PIN_TABLES {
+        let text = match std::fs::read_to_string(repo.join(rel)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(goat_errors::coded("GB-582", format!("{rel} cannot be read ({e}), and join-node reads the goatnet {site} joins, and its members, there. Make {rel} readable YAML, then run join-node again. Nothing was changed")).into()),
+        };
+        let doc: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| goat_errors::coded("GB-582", format!("{rel} does not parse ({e}), and join-node reads the goatnet {site} joins, and its members, there. Correct {rel}, then run join-node again. Nothing was changed")))?;
+        for (k, v) in doc.get("goatnets").and_then(|g| g.as_mapping()).into_iter().flatten() {
+            let members = v.get("members").and_then(|m| m.as_sequence()).into_iter().flatten().filter_map(|m| m.as_str().map(str::to_string)).collect();
+            rows.push((k.as_str().unwrap_or_default().to_string(), members, rel));
+        }
+    }
+    Ok(rows)
+}
+
+/// A joining site's group is a member of the goatnet it joins (tutorial 2,
+/// "The pins"). The end-state model decides each pin-governed service from
+/// that membership, the site's health publishers among them; a site off the
+/// goatnet would be joined with none of them. So where the founder's group is
+/// a member of a goatnet and the site's is not a member of that same goatnet,
+/// the join is refused before any phase (GB-582), naming the row to add.
+fn refuse_off_the_goatnet(repo: &Path, site: &str, site_group: &str, founder_group: &str) -> Result<()> {
+    let rows = goatnet_rows(repo, site)?;
+    let listing = |group: &str| rows.iter().find(|(_, members, _)| members.iter().any(|m| m == group));
+    let Some((goatnet, _, table)) = listing(founder_group) else {
+        return Ok(());
+    };
+    let fix = format!("Add {site_group} to goatnets.{goatnet}.members in {table}, then run join-node again. Nothing was changed");
+    match listing(site_group) {
+        Some((theirs, _, _)) if theirs == goatnet => Ok(()),
+        Some((theirs, _, in_table)) => Err(goat_errors::coded("GB-582", format!("{site}'s group {site_group} is a member of goatnet {theirs} ({in_table}), and the goatnet it joins is {goatnet} ({founder_group} is listed in {table}): the end-state model would decide each service the site runs from the wrong goatnet. Move {site_group} out of goatnets.{theirs}.members. {fix}")).into()),
+        None => Err(goat_errors::coded("GB-582", format!("{site}'s group {site_group} is in no goatnet's members, and the goatnet it joins is {goatnet} ({founder_group} is listed in {table}): the end-state model decides each service the site runs, its health publishers among them, from that membership, so {site} would be joined with none of them. {fix}")).into()),
+    }
+}
+
 /// ADR 1164 D1: every site runs its own SPIRE trust domain. A joining site
 /// whose name resolves to the founder's would mint a second CA inside the
 /// founder's trust domain, and the two sites could not federate. That is a
@@ -869,6 +915,20 @@ fn gate_inventories(inv: &str, node: &str) -> Result<String> {
     }
 }
 
+/// An IPv4 address in NetBird's 100.64.0.0/10, where mesh peers' addresses lie.
+fn netbird_addr(v: &str) -> bool {
+    v.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+}
+
+/// Whether an inventory names `host` on any line of any group, with or
+/// without an address. An unreadable file names nothing; the run-time check
+/// that follows refuses one.
+fn ini_names_host(path: &Path, host: &str) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|text| {
+        text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(['#', ';', '['])).any(|l| l.split_whitespace().next() == Some(host))
+    })
+}
+
 pub(crate) fn spire_agent_values(repo: &Path, site: &str, site_group: &str, founder_site: &str, node: &str) -> Result<SpireAgent> {
     let hosts = site_group_hosts(repo, site_group);
     let a: Vec<&str> = hosts.iter().filter(|(_, r)| r.as_deref().is_some_and(|r| r.eq_ignore_ascii_case("A"))).map(|(h, _)| h.as_str()).collect();
@@ -891,12 +951,15 @@ pub(crate) fn spire_agent_values(repo: &Path, site: &str, site_group: &str, foun
     let mesh_ip = read("mesh_ip_a")?.filter(|v| ipv4(v));
     // What tasks/server-bind.yml accepts, and what reaches past the host: an
     // IPv4 address, not every interface, not loopback, and the switch set
-    // exactly when the address is the server's own mesh address.
+    // exactly when the address is the server's own mesh address. A mesh_ip_a
+    // outside NetBird's 100.64.0.0/10 (a goatlite's is its LAN address) is no
+    // mesh address apart from the LAN one: a bind there without the switch is
+    // the LAN path.
     let mesh_ref = addr.replace(' ', "") == "{{mesh_ip_a}}";
     let declared = if on_mesh {
         mesh_ref || (ipv4(&addr) && mesh_ip.as_deref() == Some(addr.as_str()))
     } else {
-        ipv4(&addr) && addr != "0.0.0.0" && !addr.starts_with("127.") && mesh_ip.as_deref() != Some(addr.as_str())
+        ipv4(&addr) && addr != "0.0.0.0" && !addr.starts_with("127.") && (mesh_ip.as_deref() != Some(addr.as_str()) || !netbird_addr(&addr))
     };
     if !declared {
         let now = format!("spire_server_bind_address is {} and spire_server_bind_on_mesh is {on_mesh}", if addr.is_empty() { "unset".to_string() } else { format!("\"{addr}\"") });
@@ -938,7 +1001,10 @@ pub(crate) fn spire_agent_values(repo: &Path, site: &str, site_group: &str, foun
 /// this site's network-jump peers to the server peer, tcp on the port alone,
 /// one-way; on the LAN path (`--absent`), no rule left that lets them reach
 /// it. Both mesh addresses are read at run time from the mesh inventory phase
-/// 12 filled.
+/// 12 filled. A server that is no mesh peer by its configuration (mesh_ip_a
+/// outside 100.64.0.0/10 and no line for it in the mesh inventory, as on a
+/// goatlite) cannot be reached by a mesh rule: on the LAN path the policy is
+/// not read, and the run checks again that the mesh inventory names it nowhere.
 fn site_spire_agent(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     let Converge { r, site_group, group, pre, inv, .. } = *cx;
     let (site, node) = (cx.o.site, cx.o.node);
@@ -950,6 +1016,18 @@ fn site_spire_agent(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
         _ => String::new(),
     };
     let named = gate_inventories(inv, node)?;
+    // A server that is no mesh peer by its declared configuration (mesh_ip_a
+    // outside NetBird's range, no mesh address recorded for it) cannot be
+    // reached by a mesh rule, so the LAN path's live-policy check is not run.
+    // The run checks again that no address is recorded, and stops if one is.
+    let mesh_ini = cx.repo.join("ops/ansible/inventory/mgmt-hosts-mesh.ini");
+    if let Some(ip) = mesh_ip.as_deref().filter(|ip| !on_mesh && !netbird_addr(ip) && !ini_names_host(&mesh_ini, &server)) {
+        let stop = sh_quote(&format!("GB-491: inventory/mgmt-hosts-mesh.ini names {server}, or cannot be read: {server} may be a mesh peer, so plan again and the live-policy check of the LAN path runs"));
+        ev.push(p13("GATE", &format!("[spire, agent-only] {server} is no mesh peer, no mesh rule can reach it: its mesh_ip_a {ip} lies outside NetBird's 100.64.0.0/10 and inventory/mgmt-hosts-mesh.ini records no mesh address for it, so the live NetBird policy is not read; the run checks again that none is recorded (GB-491)"), format!("cd '{r}/ops/ansible' && test -r inventory/mgmt-hosts-mesh.ini && awk -v h={} '$1 ~ /^[;#[]/ || NF == 0 {{ next }} $1 == h {{ f = 1 }} END {{ exit f }}' inventory/mgmt-hosts-mesh.ini || {{ echo {stop} >&2; exit 2; }}", sh_word(&server))));
+        let path = format!("the LAN address {addr}");
+        ev.push(spire_agent_step(r, pre, inv, group, node, site, &server, &path, port, &site_id));
+        return Ok(());
+    }
     let (absent, what) = if on_mesh {
         ("", format!("the one rule of the mesh path is in the live NetBird policy: from {site}'s network-jump peers alone to {server}'s mesh address alone, tcp {port} alone, one-way, and nothing broader reaches that port or a network-jump peer"))
     } else {
@@ -957,8 +1035,14 @@ fn site_spire_agent(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     };
     ev.push(p13("GATE", &format!("[spire, agent-only] {what} (read-only, through {founder}'s management API with {token}; GB-491 names each rule at fault)"), format!("cd '{r}/ops/ansible' && '{r}/ops/scripts/with-secrets' python3 ../scripts/spire-mesh-rule-check.py {} --url https://{api} --token-env {token} --ca-site {} --jump-group {} --server-host {} --inventory-dir inventory{named} --port {port}{bind}{absent}", sh_word(site), sh_word(&founder), sh_word(group), sh_word(&server))));
     let path = if on_mesh { format!("{server}'s mesh address") } else { format!("the LAN address {addr}") };
-    ev.push(p13("A", &format!("[spire, agent-only] a SPIRE agent on {node} (spire-agent-deploy.yml), attesting to {site}'s own SPIRE server on {server} at {path}, the bundle pinned and the join token minted on {server} over Ansible's connection (ADR 1164); it holds no CA"), format!("cd '{r}/ops/ansible' && {pre} {inv} spire-agent-deploy.yml -e target={group} -l {node} -e spire_agent_ca_holder={server} -e {} -e 'spire_agent_server_address={{{{ hostvars[\"{server}\"].spire_server_bind_address }}}}' -e spire_agent_server_port={port}", sh_quote(&serde_json::json!({ "spire_agent_site_id": site_id }).to_string()))));
+    ev.push(spire_agent_step(r, pre, inv, group, node, site, &server, &path, port, &site_id));
     Ok(())
+}
+
+/// The A step that installs the agent-only SPIRE node on `node`.
+#[allow(clippy::too_many_arguments)]
+fn spire_agent_step(r: &str, pre: &str, inv: &str, group: &str, node: &str, site: &str, server: &str, path: &str, port: u16, site_id: &str) -> Phase {
+    p13("A", &format!("[spire, agent-only] a SPIRE agent on {node} (spire-agent-deploy.yml), attesting to {site}'s own SPIRE server on {server} at {path}, the bundle pinned and the join token minted on {server} over Ansible's connection (ADR 1164); it holds no CA"), format!("cd '{r}/ops/ansible' && {pre} {inv} spire-agent-deploy.yml -e target={group} -l {node} -e spire_agent_ca_holder={server} -e {} -e 'spire_agent_server_address={{{{ hostvars[\"{server}\"].spire_server_bind_address }}}}' -e spire_agent_server_port={port}", sh_quote(&serde_json::json!({ "spire_agent_site_id": site_id }).to_string())))
 }
 
 /// A group's raw list of mappings under `key`, merged as [`group_raw`] merges.
@@ -2447,6 +2531,9 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     if joiner && !founder_group.is_empty() && target.converges_as() == "core" {
         refuse_shared_spire_trust_domain(repo, site, &site_group, &founder_site, &founder_group)?;
     }
+    if joiner && !founder_group.is_empty() {
+        refuse_off_the_goatnet(repo, site, &site_group, &founder_group)?;
+    }
     let values = Values::new(target, site, &founder_site);
     let preflight_target = target.preflight(&values);
     let converge = target.converges_as();
@@ -2664,6 +2751,13 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     } else {
         ev.insert(at, luks_row);
     }
+    // --bundle: the bundle's package mirror is the node's first apt source from
+    // before phase 5's first package (the site cache, LUKS, the baseline) until
+    // the plan's last step removes it (docs/design/site-bundle.md section 5).
+    if let Some(b) = o.bundle {
+        let first = ev.iter().position(|e| e.n == 5).expect("phase 5");
+        ev.insert(first, p(5, "A", "the site bundle's package mirror, the node's first apt source for the run (standup-bundle-sources.yml; an offline run reads only it)", format!("cd '{r}/ops/ansible' && {pre} {inv_before} standup-bundle-sources.yml -e target={group} -e standup_bundle={} -l {node}", sh_word(&b.display().to_string()))));
+    }
     if reach_declared {
         ev.last_mut().expect("phase 11").cmd = format!("cd '{r}/ops/ansible' && {pre} {inv_after} wireguard-kmod.yml -e target={group} -l {node}");
         let typed_file = target.inventory(site).unwrap_or_default();
@@ -2803,6 +2897,10 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     if let Some(b) = o.bundle {
         let at = ev.iter().position(|x| x.n == 13).unwrap_or(ev.len());
         ev.insert(at, p(13, "A", "the site bundle's images loaded on the node, then every pinned image it lacks pulled", format!("cd '{r}/ops/ansible' && {pre} {inv_after} standup-image-pull.yml -e target={group} -e standup_bundle={} -l {node}", sh_word(&b.display().to_string()))));
+    }
+    if o.bundle.is_some() {
+        let gate = ev.iter().rposition(|e| e.n == 15).unwrap_or(ev.len());
+        ev.insert(gate, p(14, "A", "the site bundle's package source removed from the node (its own apt sources, as before the run)", format!("cd '{r}/ops/ansible' && {pre} {inv_after} standup-bundle-sources.yml -e target={group} -e standup_bundle_state=absent -l {node}")));
     }
     Ok(ev)
 }
@@ -3288,7 +3386,7 @@ fn not_run_line(service: &str, reason: &str) -> String {
 /// name for name. The health publishers are `PUBLISHERS`; the site's
 /// bootstrap play builds `BOOTSTRAP_BUILDS`. A test holds every name here to
 /// the catalog and every play to the repository.
-const BUILDERS: [(&str, &[&str]); 23] = [
+const BUILDERS: [(&str, &[&str]); 25] = [
     ("minio-bootstrap.yml", &["minio"]),
     ("portal-deploy.yml", &["portal"]),
     ("id-admin-console-deploy.yml", &["id-admin-console"]),
@@ -3310,6 +3408,11 @@ const BUILDERS: [(&str, &[&str]); 23] = [
     ("consistency-console-deploy.yml", &["consistency-console"]),
     ("relay-health-deploy.yml", &["relay-health"]),
     ("compliance-proxy-deploy.yml", &["compliance-proxy"]),
+    // A publisher's play also runs its rollup where the site turns it on
+    // (`node_net_health_rollup_enabled`, `consistency_health_rollup_enabled`);
+    // the model marks the rollup present only then.
+    ("node-net-health-deploy.yml", &["node-net-health-rollup"]),
+    ("consistency-health-deploy.yml", &["consistency-health-rollup"]),
     ("obs-host-bootstrap.yml", &["prometheus", "alertmanager", "grafana", "obs-exporters"]),
     // A single-host joiner's core node; Grafana too, unless the step turns it
     // off (built_by).
@@ -5087,6 +5190,93 @@ mod tests {
     /// (GB-490). Before the agent attests, the live NetBird policy is checked:
     /// on the mesh path, the one site-scoped rule; on the LAN path, no such
     /// rule left (GB-491).
+    /// A server that is no mesh peer by its declared configuration, its
+    /// mesh_ip_a outside 100.64.0.0/10 and no mesh address recorded for it in
+    /// inventory/mgmt-hosts-mesh.ini, cannot be reached by a mesh rule: the
+    /// plan drops the live-policy gate for the LAN path and checks at run time
+    /// that still no mesh address is recorded for it. Any recorded address, a
+    /// NetBird-range or unset mesh_ip_a, or the mesh path keeps the gate.
+    #[test]
+    fn the_lan_path_gate_is_dropped_only_for_a_server_that_is_no_mesh_peer() {
+        let t = joiner_checkout();
+        let inv = t.path().join("ops/ansible/inventory");
+        std::fs::write(inv.join("mgmt-hosts.ini"), "[zagros_b_hosts]\ncore-b router_role=A\n").unwrap();
+        let mesh = inv.join("mgmt-hosts-mesh.ini");
+        let hv = t.path().join("ops/ansible/host_vars/core-b.yml");
+        std::fs::create_dir_all(hv.parent().unwrap()).unwrap();
+        let nj = || plan(t.path(), &opts("zagros-b", "network-jump", "zagros")).expect("planned");
+        let rule_gate = |ph: &[Phase]| ph.iter().find(|p| p.kind == "GATE" && p.cmd.contains("spire-mesh-rule-check.py")).map(|p| p.cmd.clone());
+        let peer_gate = |ph: &[Phase]| ph.iter().find(|p| p.kind == "GATE" && p.label.contains("no mesh peer, no mesh rule can reach it")).map(|p| (p.label.clone(), p.cmd.clone()));
+        // Both hold: no rule gate; a run-time check that no address is recorded.
+        std::fs::write(&hv, "spire_server_bind_address: 192.0.2.2\nmesh_ip_a: 192.0.2.2\n").unwrap();
+        std::fs::write(&mesh, "[zagros_b_hosts]\nnode-x ansible_host=100.127.0.21\n").unwrap();
+        let ph = nj();
+        assert!(rule_gate(&ph).is_none(), "{:?}", rule_gate(&ph));
+        let (label, cmd) = peer_gate(&ph).expect("the no-mesh-peer gate");
+        assert!(label.contains("core-b") && label.contains("192.0.2.2") && label.contains("100.64.0.0/10"), "{label}");
+        let at = |ph: &[Phase], what: &str| ph.iter().position(|p| p.cmd.contains(what)).unwrap_or_else(|| panic!("{what}"));
+        assert!(ph.iter().position(|p| p.label == label).unwrap() < at(&ph, " spire-agent-deploy.yml "));
+        // The run-time check passes while no address is recorded, and stops
+        // the run (exit 2, GB-491) once one is, or when the file is missing.
+        let run = || std::process::Command::new("bash").arg("-c").arg(&cmd).output().unwrap();
+        assert!(run().status.success(), "{}", String::from_utf8_lossy(&run().stderr));
+        std::fs::write(&mesh, "[zagros_hosts]\ncore-b ansible_host=100.127.0.4\n").unwrap();
+        let o = run();
+        assert_eq!(o.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&o.stderr).contains("GB-491"), "{}", String::from_utf8_lossy(&o.stderr));
+        std::fs::remove_file(&mesh).unwrap();
+        assert!(!run().status.success(), "a missing mesh inventory is not read as no address");
+        // Any recorded address for the server, under any group, keeps the gate.
+        for recorded in ["[zagros_b_hosts]\ncore-b ansible_host=100.127.0.4\n", "[zagros_hosts]\ncore-b ansible_host=100.127.0.4\n", "[mesh]\ncore-b\n"] {
+            std::fs::write(&mesh, recorded).unwrap();
+            let ph = nj();
+            assert!(rule_gate(&ph).is_some_and(|g| g.contains(" --absent")) && peer_gate(&ph).is_none(), "{recorded}");
+        }
+        // A NetBird-range or unset mesh_ip_a keeps the gate (the first needs
+        // the switch to bind there, so bind on the LAN beside it).
+        std::fs::write(&mesh, "[zagros_b_hosts]\nnode-x ansible_host=100.127.0.21\n").unwrap();
+        for vars in ["spire_server_bind_address: 192.0.2.2\nmesh_ip_a: 100.127.0.4\n", "spire_server_bind_address: 192.0.2.2\n"] {
+            std::fs::write(&hv, vars).unwrap();
+            let ph = nj();
+            assert!(rule_gate(&ph).is_some_and(|g| g.contains(" --absent")) && peer_gate(&ph).is_none(), "{vars}");
+        }
+        // The mesh path always keeps its gate.
+        std::fs::write(&hv, "spire_server_bind_address: \"{{ mesh_ip_a }}\"\nspire_server_bind_on_mesh: true\nmesh_ip_a: 192.0.2.2\n").unwrap();
+        let ph = nj();
+        assert!(rule_gate(&ph).is_some_and(|g| !g.contains(" --absent")) && peer_gate(&ph).is_none());
+    }
+
+    /// A server whose mesh_ip_a is not a NetBird address (a goatlite's is its
+    /// LAN address) has no mesh address apart from its LAN one: a bind there
+    /// without the switch is the LAN path. In 100.64.0.0/10 the switch is still
+    /// required (GB-490).
+    #[test]
+    fn a_server_with_no_distinct_mesh_address_binds_its_lan_address_without_the_switch() {
+        let t = joiner_checkout();
+        let inv = t.path().join("ops/ansible/inventory");
+        std::fs::write(inv.join("mgmt-hosts.ini"), "[zagros_b_hosts]\ncore-b router_role=A\n").unwrap();
+        // The server is a mesh peer here, so the LAN path keeps its gate.
+        std::fs::write(inv.join("mgmt-hosts-mesh.ini"), "[zagros_b_hosts]\ncore-b ansible_host=100.127.0.4\n").unwrap();
+        let hv = t.path().join("ops/ansible/host_vars/core-b.yml");
+        std::fs::create_dir_all(hv.parent().unwrap()).unwrap();
+        let nj = || plan(t.path(), &opts("zagros-b", "network-jump", "zagros"));
+        for (addr, ok) in [("192.0.2.2", true), ("100.128.0.1", true), ("100.63.255.255", true),
+                           ("100.64.0.1", false), ("100.127.255.254", false), ("100.100.0.9", false)] {
+            std::fs::write(&hv, format!("spire_server_bind_address: {addr}\nmesh_ip_a: {addr}\n")).unwrap();
+            match nj() {
+                Ok(ph) => {
+                    assert!(ok, "{addr} needs the switch");
+                    let g = ph.iter().find(|p| p.kind == "GATE" && p.cmd.contains("spire-mesh-rule-check.py")).expect("the rule gate");
+                    assert!(g.cmd.contains(" --absent"), "{addr} is the LAN path: {}", g.cmd);
+                }
+                Err(e) => {
+                    let c = e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone());
+                    assert!(!ok && c.as_deref() == Some("GB-490"), "{addr}: {c:?} {e}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_network_jump_machine_attests_to_its_sites_server_on_a_declared_path() {
         let t = joiner_checkout();
@@ -5182,6 +5372,31 @@ mod tests {
     }
 
     const LUKS_NODE: &str = "luks_installer_partitions:\n  - {name: root, device: /dev/nvme0n1p3, expected_vg: ubuntu-vg, unlock_class: tpm2, passphrase: \"{{ lookup('env', 'ZAGROS_B_CORE_A_LUKS_PASS') }}\"}\nluks_encrypted_lvs:\n  - {name: docker-data, vg: ubuntu-vg, mount_point: /opt/docker-data}\n";
+
+    /// Gate row C1: with a site bundle, its package mirror is the node's first
+    /// apt source, ahead of every phase-5 step that installs a package (the site
+    /// cache, LUKS, the baseline), and it is removed before the closing gate
+    /// (docs/design/site-bundle.md section 5). With no bundle, neither step.
+    #[test]
+    fn a_bundles_package_mirror_is_the_nodes_first_source_and_is_removed_before_the_gate() {
+        let t = joiner_checkout();
+        host_vars(&t, LUKS_NODE);
+        let b = Path::new("/bundles/site-bundle-zagros-b");
+        for class in ["core", "obs"] {
+            let group = if class == "core" { "zagros_b_hosts" } else { "zagros_b_obs_hosts" };
+            let ph = plan(t.path(), &Options { bundle: Some(b), ..opts("zagros-b", class, "zagros") }).unwrap();
+            let src = ph.iter().position(|p| p.cmd.contains(&format!("standup-bundle-sources.yml -e target={group} -e standup_bundle=/bundles/site-bundle-zagros-b -l node-x"))).unwrap_or_else(|| panic!("{class}: no bundle source"));
+            assert_eq!((ph[src].n, ph[src].kind), (5, "A"), "{class}");
+            for play in [" site-cache-client.yml ", " mgmt-host-luks.yml ", " mgmt-host-baseline.yml "] {
+                let at = ph.iter().position(|p| p.cmd.contains(play)).unwrap_or_else(|| panic!("{class}: no{play}"));
+                assert!(src < at, "{class}: {play} runs before the bundle source");
+            }
+            let gone = ph.iter().position(|p| p.cmd.contains(&format!("standup-bundle-sources.yml -e target={group} -e standup_bundle_state=absent -l node-x"))).unwrap_or_else(|| panic!("{class}: no removal"));
+            assert!(ph[gone + 1..].iter().all(|p| p.kind == "GATE"), "{class}: a step after the removal changes the node: {:?}", ph[gone + 1..].iter().map(|p| &p.label).collect::<Vec<_>>());
+            let none = plan(t.path(), &opts("zagros-b", class, "zagros")).unwrap();
+            assert!(!none.iter().any(|p| p.cmd.contains("standup-bundle-sources.yml")), "{class}: a run with no bundle lists its source");
+        }
+    }
 
     /// Gate rows I3 and C1: a node that declares LUKS entries is encrypted in
     /// phase 5, before the baseline installs Docker, so Docker's data-root is
@@ -5854,6 +6069,69 @@ mod tests {
         assert!(code == "GB-467" && m.contains(":9443"), "{m}");
         std::fs::remove_file(gv.join("zagros_hosts/port.yml")).unwrap();
         assert!(core().is_ok());
+    }
+
+    /// A joining site's group is a member of the goatnet it joins, in the pin
+    /// tables (tutorial 2, "The pins"): the end-state model decides each
+    /// pin-governed service there, health publishers included, and a site off
+    /// the goatnet would get none of them. Refused before any phase (GB-582),
+    /// naming the row to add; the lite sidecar counts as the fleet table does.
+    #[test]
+    fn a_joiner_whose_group_is_off_the_goatnets_members_is_refused() {
+        let t = joiner_checkout();
+        let pins = t.path().join("ops/pins");
+        std::fs::create_dir_all(&pins).unwrap();
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros"));
+        let code = |r: Result<Vec<Phase>>| r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string())));
+        let not_582 = |r: Result<Vec<Phase>>| assert!(code(r).is_none_or(|(c, m)| c != "GB-582" || panic!("{m}")));
+        // The founder's goatnet lists only the founder: refused, for every class.
+        std::fs::write(pins.join("fleet-pins.yaml"), "goatnets:\n  zagros:\n    members: [zagros_hosts]\ncomponents: {}\n").unwrap();
+        let (c, m) = code(core()).expect("refused");
+        assert_eq!(c, "GB-582", "{m}");
+        assert!(m.contains("zagros_b_hosts") && m.contains("goatnets.zagros.members") && m.contains("ops/pins/fleet-pins.yaml"), "{m}");
+        assert_eq!(code(plan(t.path(), &opts("zagros-b", "obs", "zagros"))).map(|(c, _)| c).as_deref(), Some("GB-582"));
+        // A grown goatlite's goatnet is in the lite sidecar: the fix names that table.
+        std::fs::write(pins.join("fleet-pins.yaml"), "goatnets: {}\ncomponents: {}\n").unwrap();
+        std::fs::write(pins.join("lite-pins.yaml"), "goatnets:\n  zagros:\n    members:\n      - zagros_hosts\ncomponents: {}\n").unwrap();
+        let (c, m) = code(core()).expect("refused");
+        assert!(c == "GB-582" && m.contains("ops/pins/lite-pins.yaml"), "{m}");
+        // Listed: passes this check.
+        std::fs::write(pins.join("lite-pins.yaml"), "goatnets:\n  zagros:\n    members:\n      - zagros_hosts\n      - zagros_b_hosts\ncomponents: {}\n").unwrap();
+        not_582(core());
+    }
+
+    /// The membership check fails closed: a joining site listed in another
+    /// goatnet's members than its founder's is refused, naming both, and a pin
+    /// table that is there and does not parse is refused, naming it, instead of
+    /// being read as listing no one (GB-582).
+    #[test]
+    fn a_joiner_in_another_goatnet_or_an_unreadable_pin_table_is_refused() {
+        let t = joiner_checkout();
+        let pins = t.path().join("ops/pins");
+        std::fs::create_dir_all(&pins).unwrap();
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros"));
+        let code = |r: Result<Vec<Phase>>| r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string())));
+        // Listed, in a different goatnet from the founder's.
+        std::fs::write(pins.join("fleet-pins.yaml"), "goatnets:\n  zagros:\n    members: [zagros_hosts]\n  kavir:\n    members: [zagros_b_hosts]\ncomponents: {}\n").unwrap();
+        let (c, m) = code(core()).expect("refused");
+        assert_eq!(c, "GB-582", "{m}");
+        assert!(m.contains("kavir") && m.contains("goatnets.zagros.members") && m.contains("ops/pins/fleet-pins.yaml"), "{m}");
+        // The lite sidecar is there and does not parse: refused, naming it,
+        // even though the fleet table lists the site with its founder.
+        std::fs::write(pins.join("fleet-pins.yaml"), "goatnets:\n  zagros:\n    members: [zagros_hosts, zagros_b_hosts]\ncomponents: {}\n").unwrap();
+        std::fs::write(pins.join("lite-pins.yaml"), "goatnets:\n  zagros:\n    members: [zagros_hosts\n").unwrap();
+        let (c, m) = code(core()).expect("refused");
+        assert_eq!(c, "GB-582", "{m}");
+        assert!(m.contains("ops/pins/lite-pins.yaml") && m.contains("does not parse"), "{m}");
+        // The lite sidecar is there and cannot be read as text: refused, naming
+        // it and the read error. Only a table that is not in the checkout is
+        // read as listing no one.
+        std::fs::write(pins.join("lite-pins.yaml"), [0x67u8, 0x6f, 0xff, 0xfe, 0x0a]).unwrap();
+        let (c, m) = code(core()).expect("refused");
+        assert_eq!(c, "GB-582", "{m}");
+        assert!(m.contains("ops/pins/lite-pins.yaml") && m.contains("cannot be read"), "{m}");
+        std::fs::remove_file(pins.join("lite-pins.yaml")).unwrap();
+        assert!(code(core()).is_none_or(|(c, m)| c != "GB-582" || panic!("{m}")), "a table not in the checkout lists none");
     }
 
     /// ADR 1164 D1: a joining site runs SPIRE under its own trust domain. A

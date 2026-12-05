@@ -5,8 +5,9 @@
 # No role puts these databases in a replication set yet (program step 6). The
 # harness does, with the tables each store declares in Go (harness.py,
 # STORE_TABLES), so a scenario shows what a write does when one does:
-#   - portal_registry, at the schema the portal runs on: the registry's own
-#     Open applies every migration (portal-schema/main.go), repset portal_registry;
+#   - portal_registry, at the schema the portal runs on: the registry's
+#     MigrateAndOpen applies every migration (portal-schema/main.go), repset
+#     portal_registry;
 #   - id_console_onboard and id_console_orgs, made by the console's own
 #     migrations when it starts, repset id_console. The console runs at each
 #     site, built from ops/goat-id-console;
@@ -20,7 +21,7 @@
 # (58081). Images built here are tagged with the run's prefix.
 
 DBS+=(portal_registry id_console_onboard id_console_orgs)
-EXTRA+=("$PFX-console-a" "$PFX-console-b" "$PFX-operator-proxy")
+EXTRA+=("$PFX-console-a" "$PFX-console-b" "$PFX-operator-proxy" "$PFX-netbird-api")
 CONSOLE_PORT_a="${HARNESS_PORT_CONSOLE_A:-58080}"
 CONSOLE_PORT_b="${HARNESS_PORT_CONSOLE_B:-58081}"
 CONSOLE_TOKEN="partition-harness-runner-token-not-secret"
@@ -37,6 +38,13 @@ CONSOLE_HUB="site_a"
 # replication does with them. Without this, the console at site B refuses
 # every write.
 CONSOLE_WRITE_CLASSES="1,2,3,4,5"
+# Each console's stale-claim sweep runs this often (ONBOARD_CLAIM_SWEEP_EVERY),
+# so a scenario that waits for it fits inside the delay run's window.
+CONSOLE_CLAIM_SWEEP_SECONDS=2
+# The group a dormancy hold puts a peer in, and the one it took the peer out of
+# (hold_record); the stand-in's group list holds both.
+NB_HOLD_GROUP="ZAGROS-PROBATION-member"
+NB_PRIOR_GROUP="zagros-members"
 STORES_BUILT="$WORK/admin-stores.built"
 
 admin_stores_build() { # in the background while the sites come up; writes $STORES_BUILT on success
@@ -49,7 +57,13 @@ admin_stores_build() { # in the background while the sites come up; writes $STOR
     -v "$portal:/src:ro" -v "$HERE/portal-schema/main.go:/helper.go:ro" -v "$WORK:/out" "$go_image" \
     sh -ec 'cp -r /src /tmp/m && mkdir -p /tmp/m/cmd/harness-schema &&
             grep -v "^//go:build ignore" /helper.go > /tmp/m/cmd/harness-schema/main.go &&
-            cd /tmp/m && go build -o /out/harness-schema ./cmd/harness-schema' >/dev/null
+            cd /tmp/m && go build -o /out/harness-schema ./cmd/harness-schema &&
+            go build -o /out/pubsub-export ./cmd/pubsub-export &&
+            go build -o /out/goat-zenoh-portal ./cmd/portal' >/dev/null
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CGO_ENABLED=0 -e GOWORK=off \
+    -v "$HERE/netbird-api-standin/main.go:/standin.go:ro" -v "$WORK:/out" "$go_image" \
+    sh -ec 'mkdir -p /tmp/s && grep -v "^//go:build ignore" /standin.go > /tmp/s/main.go &&
+            cd /tmp/s && go build -o /out/netbird-api-standin main.go' >/dev/null
   if [[ -z "${CONSOLE_IMAGE:-}" ]]; then
     CONSOLE_IMAGE="goat-id-console:partition-harness-$PFX"
     docker build -q -t "$CONSOLE_IMAGE" "$REPO/ops/goat-id-console" >/dev/null
@@ -86,6 +100,20 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
   # console's TRUSTED_PROXY_HOSTS. The console trusts that identity from no
   # other peer (checked below).
   docker run -d --name "$PFX-operator-proxy" --network "$NET" --entrypoint sleep "$IMAGE" infinity >/dev/null
+  # The live mesh state the console reads for a hold release and for the
+  # reactivation queue (C17, C22): a stand-in for NetBird management's
+  # GET /api/peers and /api/groups, serving files the scenarios write (live_peer),
+  # and the hold-record file the lifecycle sweep keeps (hold_record), one for both
+  # sites. Every console's enrollment watcher reads the same API; its interval
+  # is longer than a run, so it reads once, at start, before any proposal.
+  mkdir -p "$WORK/netbird-api/api" "$WORK/hold-records"
+  echo '[]' > "$WORK/netbird-api/api/peers"
+  echo "[{\"id\": \"g-all\", \"name\": \"All\"}, {\"id\": \"g-hold\", \"name\": \"$NB_HOLD_GROUP\"}, {\"id\": \"g-prior\", \"name\": \"$NB_PRIOR_GROUP\"}]" \
+    > "$WORK/netbird-api/api/groups"
+  : > "$WORK/hold-records/hold-records.jsonl"
+  docker run -d --name "$PFX-netbird-api" --network "$NET" --user "$(id -u):$(id -g)" \
+    -v "$WORK/netbird-api:/srv:ro" -v "$WORK/netbird-api-standin:/usr/local/bin/netbird-api-standin:ro" \
+    --entrypoint /usr/local/bin/netbird-api-standin "$IMAGE" /srv :8080 >/dev/null
   for s in a b; do
     port="CONSOLE_PORT_$s"
     # Each site's operator-key directory (OPERATOR_KEY_DIR, read by that site's
@@ -100,7 +128,11 @@ admin_stores_schema() { # each site: the portal's schema, then its console on it
       -e OPERATOR_KEY_DIR=/operator-keys -v "$WORK/operator-keys-$s:/operator-keys" \
       -e GOAT_SITE="site_$s" -e GOAT_HUB_SITE="$CONSOLE_HUB" -e GOAT_ISLAND_WRITE_CLASSES="$CONSOLE_WRITE_CLASSES" \
       -e IDP_TENANT_KRATOS_ADMIN_URL="http://$PFX-kratos-$s:4434" \
-      -e STEP_UP_ENFORCED=false \
+      -e STEP_UP_ENFORCED=false -e ONBOARD_CLAIM_SWEEP_EVERY="${CONSOLE_CLAIM_SWEEP_SECONDS}s" \
+      -e NOTIFY_GOATNET="$CONSOLE_ENV" -e NOTIFY_MGMT_URL="http://$PFX-netbird-api:8080" \
+      -e ENROLL_WATCH_NB_TOKEN=partition-harness-netbird-token-not-secret -e ENROLL_WATCH_INTERVAL=24h \
+      -e MEMBERSHIP_AUTHORITY=ungoverned \
+      -e HOLD_RECORDS_PATH=/hold-records/hold-records.jsonl -v "$WORK/hold-records:/hold-records:ro" \
       -e TRUSTED_PROXY_HOSTS="$PFX-operator-proxy" \
       -e PERMISSIONS_YAML_PATH=/etc/goat-id-console/group-permissions.yml \
       -v "$REPO/ops/permissions/group-permissions.yml:/etc/goat-id-console/group-permissions.yml:ro" \
@@ -163,6 +195,20 @@ op() { # op <site> <METHOD> <path> [curl args ...]   an operator page, through t
 }
 op_csrf() { # op_csrf <site>  -> the console's form token, read from the invite page's form
   op "$1" GET /onboarding/invite | sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' | head -1
+}
+hold_record() { # hold_record <peer id> <hold began, unix s>   a dormancy hold record, as the lifecycle sweep writes one
+  jq -cn --arg peer "$1" --argjson at "$2" --arg site "$CONSOLE_ENV" \
+    --arg hold "$NB_HOLD_GROUP" --arg prior "$NB_PRIOR_GROUP" \
+    '{v: 1, lane: "dormancy", site: $site, peer_id: $peer, peer_name: ("host-" + $peer), handle: "harness",
+      entered_at: ($at | todate), hold_group: $hold, prior_groups: [$prior], actor: "lifecycle-sweep"}' \
+    >> "$WORK/hold-records/hold-records.jsonl"
+}
+live_peer() { # live_peer <peer id> <group> ...   the peer as NetBird management lists it, in these groups
+  local f="$WORK/netbird-api/api/peers" groups
+  groups="$(printf '%s\n' "$@" | tail -n +2 | jq -R '{id: ("g-" + .), name: .}' | jq -cs .)"
+  jq -c --arg peer "$1" --argjson groups "$groups" \
+    '[.[] | select(.id != $peer)] + [{id: $peer, name: ("host-" + $peer), connected: true, ip: "100.127.0.10", groups: $groups}]' \
+    "$f" > "$f.new" && mv "$f.new" "$f"
 }
 reg() { q "$1" portal_registry "$2"; }
 cdb() { q "$1" id_console_onboard "$2"; }
@@ -242,6 +288,13 @@ reg_claim() { # reg_claim <site> <system handle>  -> the claimed slot's anchor, 
   echo "${out:-refused: slot pool exhausted}"
 }
 
+reg_go() { # reg_go <site> <subcommand> [arg ...]   the portal's own code at that site (portal-schema/main.go)
+  local site="$1" sub="$2"; shift 2
+  docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -v "$WORK/harness-schema:/usr/local/bin/harness-schema:ro" \
+    --entrypoint /usr/local/bin/harness-schema "$IMAGE" \
+    "$sub" "host=$PFX-$site user=postgres password=$PW dbname=portal_registry sslmode=disable" "$@"
+}
+
 reg_render() { # reg_render <site> <dir>   the portal's renderACL at that site, into <dir>/config.json5
   # The router config starts as portal-schema/router-base.json5; acl.Render adds
   # each approved org of that site's registry that the config does not hold yet.
@@ -252,6 +305,30 @@ reg_render() { # reg_render <site> <dir>   the portal's renderACL at that site, 
     render "host=$PFX-$1 user=postgres password=$PW dbname=portal_registry sslmode=disable" /router/config.json5 /router/rocksdb
 }
 
+reg_api() { # reg_api <site> <METHOD> <path> [json]  -> "<http status> <error code>", the code "-" when none
+  # One request to the portal's own routes at that site, as the operator
+  # (harness-schema call): the handler, the registry and the store's triggers
+  # as a deployment runs them. The error's message is left in $SCRATCH/reg_api.message.
+  local out
+  out="$(docker run --rm --network "$NET" -v "$WORK/harness-schema:/usr/local/bin/harness-schema:ro" \
+    --entrypoint /usr/local/bin/harness-schema "$IMAGE" \
+    call "host=$PFX-$1 user=postgres password=$PW dbname=portal_registry sslmode=disable" "$2" "$3" ${4:+"$4"})"
+  sed -n 2p <<<"$out" > "$SCRATCH/reg_api.message"
+  head -1 <<<"$out"
+}
+
+reg_portal() { # reg_portal <site> <command> [args ...]   the portal's own code at that site: harness-schema <command> <dsn> [args]
+  local s="$1" c="$2"; shift 2
+  docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -v "$WORK/harness-schema:/usr/local/bin/harness-schema:ro" \
+    --entrypoint /usr/local/bin/harness-schema "$IMAGE" \
+    "$c" "host=$PFX-$s user=postgres password=$PW dbname=portal_registry sslmode=disable" "$@"
+}
+
+reg_rerender() { # reg_rerender <site> <dir>   the portal's periodic render (KeepACLRendered) at that site, into <dir>/config.json5
+  docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -v "$WORK/harness-schema:/usr/local/bin/harness-schema:ro" \
+    -v "$2:/router" --entrypoint /usr/local/bin/harness-schema "$IMAGE" \
+    rerender "host=$PFX-$1 user=postgres password=$PW dbname=portal_registry sslmode=disable" /router/config.json5 /router/rocksdb
+}
 con() { # con <site> <METHOD> <path> [json]   the console's machine API, with the runner's token
   local port="CONSOLE_PORT_$1"
   curl -fsS -X "$2" "http://127.0.0.1:${!port}$3" -H "Authorization: Bearer $CONSOLE_TOKEN" \
@@ -300,6 +377,16 @@ con_decide() { # con_decide <site> <operator key id> <approve|revoke>  -> "<http
 opkey_file() { # opkey_file <site> <handle>  -> the sha256 of the handle's key file in that site's key directory, or "absent"
   local f="$WORK/operator-keys-$1/$2.key"
   if [[ -f "$f" ]]; then sha256sum < "$f" | cut -c1-64; else echo absent; fi
+}
+
+reg_tool() { # reg_tool <site> <dir> <tool> <args ...>   a portal command-line tool, built from this tree, run against
+  # that site's registry with <dir> mounted at /work; its DSN is $DSN in the arguments. Prints its output; its exit status.
+  local site="$1" dir="$2" tool="$3" dsn a args=()
+  shift 3
+  dsn="host=$PFX-$site user=postgres password=$PW dbname=portal_registry sslmode=disable"
+  for a in "$@"; do args+=("${a//\$DSN/$dsn}"); done
+  docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -v "$WORK/$tool:/usr/local/bin/$tool:ro" \
+    -v "$dir:/work" --entrypoint "/usr/local/bin/$tool" "$IMAGE" "${args[@]}" 2>&1
 }
 
 # Slots, ranges and a slot's enrolment record (schema version 10). The
@@ -399,14 +486,19 @@ runner_cycle() { # runner_cycle <site>   one poll cycle of that site's runner, t
 }
 
 admin_stores_apply_revokes() { # admin_stores_apply_revokes <site> <revokes.tsv>   each revoke's NetBird and Kratos writes
-  local s="$1" handle id code port="KRATOS_ADMIN_$1"
+  # The Kratos write is the one the runner makes at a replicated site
+  # (GOAT_KRATOS_REVOKER_DSN, crates/goat-cli/src/cmd/admin.rs): goat_revoke_identity
+  # as goat_identity_revoker, which records the revocation and leaves the
+  # identity's credential rows alone; the guard deactivates the identity.
+  local s="$1" handle id got
   [[ -f "$2" ]] || return 0
   while IFS= read -r handle; do
     nb "$s" "UPDATE setup_keys SET revoked = true, updated_at = now() WHERE name = '$handle' AND NOT revoked;" >/dev/null
     for id in $(kr "$s" "SELECT id FROM identities WHERE traits->>'name' = '$handle' AND state <> 'inactive';"); do
-      code="$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "http://127.0.0.1:${!port}/admin/identities/$id" \
-        -H 'Content-Type: application/json' -d '[{"op": "replace", "path": "/state", "value": "inactive"}]')"
-      [[ "$code" == 200 ]] || { echo "admin_stores_apply_revokes: Kratos at site $s answered $code for $handle" >&2; return 1; }
+      got="$(docker exec -i -e PGPASSWORD="$KRATOS_REVOKER_PW" "$PFX-$s" psql -X -v ON_ERROR_STOP=1 -tAq \
+        "host=127.0.0.1 port=5432 dbname=kratos user=goat_identity_revoker" \
+        -c "SELECT goat_revoke_identity('$id', 'onboard-runner-$s');" 2>&1)"
+      [[ "$got" == t ]] || { echo "admin_stores_apply_revokes: goat_revoke_identity at site $s for $handle: $got" >&2; return 1; }
     done
   done < "$2"
 }

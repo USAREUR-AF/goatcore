@@ -6,11 +6,25 @@
 //!     manifest.json   every item: kind, name, digest, source; the checkout
 //!                     commit, the digest of the pin table, the tools used
 //!     images/         one OCI image layout holding every image the site's pins name
+//!     packages.txt    with `--ubuntu`: the site's package set (ops/scripts/bundle-packages.py
+//!                     --group <site>_hosts: a role's list the site switches off is not in it)
+//!     apt-sources.tsv with `--ubuntu`: each other apt source that set needs, with its key pin
+//!     apt/            with `--ubuntu`: a partial mirror of that Ubuntu release, and of
+//!                     each other source under apt/sources/<name>/ with its signing key
+//!     bin/<sha256>    each file the roles download, named by its declared digest
 //!
 //! Built here: the images (copied by digest with `crane`, so a pinned digest is
-//! the digest in the layout) and the manifest. Not built yet: the package mirror
-//! (`apt/`) and the binaries (`bin/`); the manifest lists both kinds as not in
-//! the bundle. `--dry-run` prints what would be copied and writes nothing.
+//! the digest in the layout), the package mirror (resolved by
+//! ops/scripts/bundle-apt.sh in the release's container, pinned by digest in
+//! ops/goatbuilder/bundle-ubuntu.yaml; each other apt source in
+//! ops/goatbuilder/apt-sources.yaml whose packages the site installs, such as
+//! Docker's, with its key checked against the sha256 its role pins), the binaries (each download
+//! ops/scripts/bundle-binaries.py lists with a declared digest and a URL,
+//! fetched and checked against that digest) and the manifest. The manifest
+//! names each declared download the bundle does not carry, and why: its URL is
+//! learned only at run time, or it has no declared digest; and each package no
+//! source carries. `--dry-run` prints what would be copied and writes
+//! nothing.
 
 use std::path::{Path, PathBuf};
 
@@ -25,7 +39,72 @@ pub struct Options<'a> {
     pub site: &'a str,
     pub arch: &'a str,
     pub out: Option<&'a Path>,
+    /// The Ubuntu release whose packages the bundle mirrors (a key of
+    /// ops/goatbuilder/bundle-ubuntu.yaml); none, and the bundle holds no packages.
+    pub ubuntu: Option<&'a str>,
     pub dry_run: bool,
+}
+
+/// The release's codename and pinned container, from ops/goatbuilder/bundle-ubuntu.yaml.
+fn ubuntu_container(repo: &Path, release: &str) -> std::result::Result<(String, String), String> {
+    let file = repo.join("ops/goatbuilder/bundle-ubuntu.yaml");
+    let v: serde_yaml::Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_yaml::from_str(&t).ok()).unwrap_or_default();
+    let r = &v["releases"][release];
+    match (r["codename"].as_str(), r["image"].as_str()) {
+        (Some(c), Some(i)) if i.contains("@sha256:") => Ok((c.to_string(), i.to_string())),
+        _ => Err(format!("GB-539: {} declares no container pinned by digest for Ubuntu {release}, so its packages cannot be resolved. Nothing was written.", file.display())),
+    }
+}
+
+/// ops/scripts/bundle-packages.py for the site's hosts (`--group <site>_hosts`), with `extra`.
+fn bundle_packages(repo: &Path, site: &str, extra: &[&str]) -> Result<String> {
+    let script = repo.join("ops/scripts/bundle-packages.py");
+    let group = format!("{}_hosts", site.replace('-', "_"));
+    let o = Cmd::new("python3").arg(&script).arg("--repo").arg(repo).args(["--group", &group]).args(extra).output().map_err(|e| goat_errors::coded("GB-320", format!("could not start python3 for {}: {e}", script.display())))?;
+    if !o.status.success() {
+        return Err(goat_errors::coded("GB-244", format!("{} failed: {}", script.display(), String::from_utf8_lossy(&o.stderr).trim())).into());
+    }
+    Ok(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// The site's package set, one per line: a role's list the site switches off is not in it.
+fn package_set(repo: &Path, site: &str) -> Result<String> {
+    Ok(bundle_packages(repo, site, &[])?.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| format!("{l}\n")).collect())
+}
+
+/// Each apt source other than the archive the site's set needs (ops/goatbuilder/apt-sources.yaml),
+/// with the sha256 its role pins for the source's key.
+fn apt_sources(repo: &Path, site: &str) -> Result<Vec<serde_json::Value>> {
+    let t = bundle_packages(repo, site, &["--sources"])?;
+    Ok(serde_json::from_str(&t).map_err(|e| goat_errors::coded("GB-244", format!("bundle-packages.py --sources printed no list: {e}")))?)
+}
+
+/// apt-sources.tsv as bundle-apt.sh reads it: name, uri, suite, components, key URL, key sha256.
+fn apt_sources_tsv(sources: &[serde_json::Value]) -> String {
+    sources
+        .iter()
+        .map(|s| {
+            let comps: Vec<&str> = s["components"].as_array().into_iter().flatten().filter_map(|c| c.as_str()).collect();
+            [s["name"].as_str(), s["uri"].as_str(), s["suite"].as_str(), Some(&comps.join(" ")), s["key_url"].as_str(), s["key_sha256"].as_str()].map(|f| f.unwrap_or("")).join("\t") + "\n"
+        })
+        .collect()
+}
+
+/// Each suite's InRelease in the mirror, with the Date the archive signed it.
+fn in_release_dates(apt: &Path) -> Vec<serde_json::Value> {
+    let mut out: Vec<serde_json::Value> = std::fs::read_dir(apt.join("dists"))
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let t = std::fs::read_to_string(e.path().join("InRelease")).ok()?;
+                    let date = t.lines().find_map(|l| l.strip_prefix("Date: ")).unwrap_or("").to_string();
+                    Some(json!({"suite": e.file_name().to_string_lossy(), "date": date}))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by(|a, b| a["suite"].as_str().cmp(&b["suite"].as_str()));
+    out
 }
 
 fn row(name: &str, detail: String) -> Check {
@@ -44,7 +123,7 @@ fn members(repo: &Path, site: &str) -> Vec<String> {
 }
 
 /// A goatlite's checkout: its images are the lite preset's, before anything is rendered.
-fn is_lite(repo: &Path) -> bool {
+pub(crate) fn is_lite(repo: &Path) -> bool {
     std::fs::read_to_string(repo.join("goatlite.yaml")).is_ok_and(|t| t.lines().any(|l| l.trim() == "preset: lite"))
 }
 
@@ -121,12 +200,47 @@ pub fn bundle(repo: &Path, o: &Options) -> Result<Report> {
     for r in &refs {
         checks.push(row("image", r.clone()));
     }
-    checks.push(row("note", "not in the bundle yet: the package mirror (apt/) and the binaries (bin/); a stand-up still fetches those".into()));
+    let ubuntu = match o.ubuntu.map(|r| ubuntu_container(repo, r).map(|c| (r, c))).transpose() {
+        Ok(u) => u,
+        Err(why) => {
+            checks.push(Check { name: "failed".into(), ok: false, detail: why, fix: Some("name a release ops/goatbuilder/bundle-ubuntu.yaml declares, or declare the release's official image there by digest".into()) });
+            return Ok(Report::new("bundle", checks, EXIT_REFUSED));
+        }
+    };
+    let apt_script = repo.join("ops/scripts/bundle-apt.sh");
+    let docker_args = |image: &str, dst: &Path| -> Vec<String> {
+        vec!["run".into(), "--rm".into(), "--platform".into(), format!("linux/{}", o.arch), "-v".into(), format!("{}:/out", dst.display()), "-v".into(), format!("{}:/bundle-apt.sh:ro", apt_script.display()), image.to_string(), "bash".into(), "/bundle-apt.sh".into(), "/out".into()]
+    };
+    match &ubuntu {
+        Some((release, (_, image))) => {
+            checks.push(row("cmd", format!("docker {}", docker_args(image, &out).join(" "))));
+            checks.push(row("note", format!("the package mirror (apt/): the site's package set and every dependency, from Ubuntu {release}'s archive")));
+        }
+        None => checks.push(row("note", "no --ubuntu release named: the bundle holds no packages, and a stand-up fetches them".into())),
+    }
+    let downloads = crate::bundle_coverage::binaries(repo, o.site, o.arch)?;
+    let plan = bin_plan(&downloads);
+    for (sha, urls, _) in &plan.fetch {
+        checks.push(row("binary", format!("bin/{sha} <- {}", urls.join(" | "))));
+    }
+    for n in &plan.not_carried {
+        checks.push(row("note", format!("not in the bundle: {} ({}): {}", n["task"].as_str().unwrap_or("?"), n["file"].as_str().unwrap_or("?"), n["why"].as_str().unwrap_or("?"))));
+    }
     if o.dry_run {
         return Ok(Report::new("bundle", checks, EXIT_REFUSED));
     }
+    // A manifest.json in --out says the bundle is finished. An earlier build's
+    // goes before anything is written, so a build that stops leaves none.
+    let stale = out.join("manifest.json");
+    if stale.exists() {
+        std::fs::remove_file(&stale).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", stale.display())))?;
+    }
     if !on_path("crane") {
         checks.push(Check { name: "failed".into(), ok: false, detail: "GB-455: goatbuilder bundle copies each image by its digest with crane, and crane is not on PATH. Nothing was written.".into(), fix: Some("install crane (go-containerregistry), then run again".into()) });
+        return Ok(Report::new("bundle", checks, EXIT_REFUSED));
+    }
+    if ubuntu.is_some() && !on_path("docker") {
+        checks.push(Check { name: "failed".into(), ok: false, detail: "GB-540: goatbuilder bundle --ubuntu resolves the site's packages in the release's container, with docker, and docker is not on PATH. Nothing was written.".into(), fix: Some("install docker, or run without --ubuntu for a bundle that holds no packages".into()) });
         return Ok(Report::new("bundle", checks, EXIT_REFUSED));
     }
     std::fs::create_dir_all(out.join("images")).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", out.join("images").display())))?;
@@ -148,12 +262,54 @@ pub fn bundle(repo: &Path, o: &Options) -> Result<Report> {
         checks.push(Check { name: "failed".into(), ok: false, detail: format!("the image layout does not hold the pinned digest of: {}", missing.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")), fix: Some("each pin names an image by digest; a copy that changes the digest is not the pinned image".into()) });
         return Ok(Report::new("bundle", checks, EXIT_REFUSED));
     }
-    let commit = Cmd::new("git").args(["rev-parse", "HEAD"]).current_dir(repo).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    let crane = Cmd::new("crane").arg("version").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    let items: Vec<serde_json::Value> = refs.iter().map(|r| {
+    // With --ubuntu, the package mirror: the set, then the release's container
+    // resolves and copies it (ops/scripts/bundle-apt.sh).
+    let wrote = |p: &Path, e: std::io::Error| goat_errors::coded("GB-254", format!("{}: {e}", p.display()));
+    let mut items: Vec<serde_json::Value> = refs.iter().map(|r| {
         let (name, digest) = r.rsplit_once('@').unwrap_or((r.as_str(), ""));
         json!({"kind": "image", "name": name, "digest": digest, "source": r})
     }).collect();
+    // The binaries: each declared digest with a URL, fetched once into bin/.
+    if let Err(why) = fetch_binaries(&out.join("bin"), &plan) {
+        checks.push(Check { name: "failed".into(), ok: false, detail: why, fix: Some("read which download failed above (an address that could not be reached, a release that no longer serves the file, bytes that changed since the digest was declared), then run again".into()) });
+        return Ok(Report::new("bundle", checks, EXIT_REFUSED));
+    }
+    items.extend(plan.carried.iter().cloned());
+    let mut not_in_bundle = plan.not_carried.clone();
+    let mut ubuntu_record = serde_json::Value::Null;
+    let mut apt_sources_record: Vec<serde_json::Value> = Vec::new();
+    match &ubuntu {
+        Some((release, (codename, image))) => {
+            std::fs::write(out.join("packages.txt"), package_set(repo, o.site)?).map_err(|e| wrote(&out.join("packages.txt"), e))?;
+            let sources = apt_sources(repo, o.site)?;
+            std::fs::write(out.join("apt-sources.tsv"), apt_sources_tsv(&sources)).map_err(|e| wrote(&out.join("apt-sources.tsv"), e))?;
+            let abs = out.canonicalize().map_err(|e| wrote(&out, e))?;
+            let status = Cmd::new("docker").args(docker_args(image, &abs)).status().map_err(|e| goat_errors::coded("GB-320", format!("could not start docker: {e}")))?;
+            if !status.success() {
+                checks.push(Check { name: "failed".into(), ok: false, detail: format!("bundle-apt.sh in {image} exited {}: the package mirror was not written", status.code().unwrap_or(1)), fix: Some("read its message above (an archive that could not be reached, an index whose digest did not match), then run again".into()) });
+                return Ok(Report::new("bundle", checks, EXIT_REFUSED));
+            }
+            let tsv = std::fs::read_to_string(abs.join("apt/packages.tsv")).map_err(|e| wrote(&abs.join("apt/packages.tsv"), e))?;
+            for l in tsv.lines() {
+                if let [name, version, arch, sha, path] = l.split('\t').collect::<Vec<_>>()[..] {
+                    items.push(json!({"kind": "package", "name": name, "version": version, "arch": arch, "digest": format!("sha256:{sha}"), "source": format!("apt/{path}")}));
+                }
+            }
+            for p in std::fs::read_to_string(abs.join("apt/not-in-archive.txt")).unwrap_or_default().lines().filter(|l| !l.trim().is_empty()) {
+                not_in_bundle.push(json!({"kind": "package", "name": p.trim(), "why": format!("Ubuntu {release}'s archive does not carry it: it comes from another apt source")}));
+            }
+            ubuntu_record = json!({"release": release, "codename": codename, "image": image, "in_release": in_release_dates(&abs.join("apt"))});
+            // Each other source the mirror holds, with the key the run checks against the role's pin.
+            for s in &sources {
+                let name = s["name"].as_str().unwrap_or("");
+                let key = ["asc", "gpg"].iter().map(|e| format!("apt/sources/{name}/key.{e}")).find(|k| abs.join(k).is_file()).unwrap_or_default();
+                apt_sources_record.push(json!({"name": name, "uri": s["uri"], "suite": s["suite"].as_str().unwrap_or("").replace("{codename}", codename), "components": s["components"], "key_sha256": s["key_sha256"], "key": key}));
+            }
+        }
+        None => not_in_bundle.push(json!({"kind": "packages", "why": "no --ubuntu release was named"})),
+    }
+    let commit = Cmd::new("git").args(["rev-parse", "HEAD"]).current_dir(repo).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let crane = Cmd::new("crane").arg("version").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     let manifest = json!({
         "schema": "goatbuilder.site-bundle/v1",
         "env": o.env,
@@ -163,14 +319,156 @@ pub fn bundle(repo: &Path, o: &Options) -> Result<Report> {
         "pin_table_sha256": sha256_file(&repo.join("ops/pins/fleet-pins.yaml")),
         "built_at": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "tools": [{"name": "crane", "version": crane}],
+        "ubuntu": ubuntu_record,
+        "apt_sources": apt_sources_record,
         "items": items,
-        "not_in_bundle": [{"kind": "packages", "why": "the package mirror is not built yet"}, {"kind": "binaries", "why": "the binaries are not built yet"}],
+        "not_in_bundle": not_in_bundle,
     });
     std::fs::write(out.join("manifest.json"), serde_json::to_string_pretty(&manifest).unwrap_or_default() + "\n").map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", out.join("manifest.json").display())))?;
-    checks.push(row("written", format!("{} ({} images)", out.join("manifest.json").display(), refs.len())));
+    let packages = items.iter().filter(|i| i["kind"] == "package").count();
+    checks.push(row("written", format!("{} ({} images, {} binaries, {packages} packages)", out.join("manifest.json").display(), refs.len(), plan.fetch.len())));
     let mut r = Report::new("bundle", checks, EXIT_REFUSED);
     r.exit = EXIT_OK;
     Ok(r)
+}
+
+/// What the bundle does with each declared download (ops/scripts/bundle-binaries.py).
+struct BinPlan {
+    /// Each digest to fetch once: (sha256, the URLs to try in order, the first
+    /// task that names it).
+    fetch: Vec<(String, Vec<String>, String)>,
+    /// A manifest item per declared download the bundle carries.
+    carried: Vec<serde_json::Value>,
+    /// A `not_in_bundle` entry per download the bundle cannot carry, with why.
+    not_carried: Vec<serde_json::Value>,
+}
+
+/// Every download with a declared digest has a bundle path, `bin/<sha256>`, or
+/// is named with the reason it has none. A download the site selects none of
+/// is not needed.
+fn bin_plan(rows: &[serde_json::Value]) -> BinPlan {
+    let mut p = BinPlan { fetch: Vec::new(), carried: Vec::new(), not_carried: Vec::new() };
+    for r in rows {
+        let check = r["check"].as_str().unwrap_or("?");
+        if check == "unselected" {
+            continue;
+        }
+        let task = r["task"].as_str().unwrap_or("?");
+        let named = |why: String| json!({"kind": "binary", "file": r["file"], "task": r["task"], "item": r["item"], "sha256": r["sha256"], "dest": r["dest"], "why": why});
+        // The rendered URL, or, where the role learns it at run time, the
+        // addresses the role itself would use, in its order (bundle_urls).
+        let urls: Vec<String> = match r["url"].as_str().filter(|u| !u.is_empty()) {
+            Some(u) => vec![u.to_string()],
+            None => r["bundle_urls"].as_array().into_iter().flatten().filter_map(|u| u.as_str().map(String::from)).collect(),
+        };
+        match r["sha256"].as_str().filter(|s| !s.is_empty()) {
+            Some(sha) if !urls.is_empty() => {
+                if !p.fetch.iter().any(|(s, _, _)| s == sha) {
+                    p.fetch.push((sha.to_string(), urls.clone(), task.to_string()));
+                }
+                // The file's name: the dest's last segment, or, for a dest that
+                // is a directory, the URL's.
+                let last = |p: &str| p.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+                let name = Some(last(r["dest"].as_str().unwrap_or(""))).filter(|n| !n.is_empty()).or_else(|| Some(last(&urls[0])).filter(|n| !n.is_empty())).unwrap_or_else(|| task.to_string());
+                p.carried.push(json!({"kind": "binary", "name": name, "digest": format!("sha256:{sha}"), "source": format!("bin/{sha}"), "url": urls[0], "file": r["file"], "task": r["task"], "item": r["item"], "dest": r["dest"]}));
+            }
+            Some(_) => p.not_carried.push(named("the checkout declares no address the bundle can fetch it from: its URL is learned only at run time".into())),
+            None => p.not_carried.push(named(format!("it has no declared digest ({check}), so no bundle can carry it"))),
+        }
+    }
+    p
+}
+
+/// Fetch each planned digest into `dir/<sha256>`: written to a `.part` file,
+/// checked, then renamed, so `bin/` holds only files with their digest. A file
+/// already there with its digest is kept. Each address is tried in order until
+/// one answers; bytes with another digest, or no address answering, stop the
+/// bundle.
+fn fetch_binaries(dir: &Path, plan: &BinPlan) -> std::result::Result<(), String> {
+    use std::time::Duration;
+    if plan.fetch.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("GB-254: {}: {e}", dir.display()))?;
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(30)).timeout_read(Duration::from_secs(120)).build();
+    for (sha, urls, task) in &plan.fetch {
+        let to = dir.join(sha);
+        if to.is_file() && sha256_file(&to) == *sha {
+            continue;
+        }
+        let part = dir.join(format!("{sha}.part"));
+        let mut tried = Vec::new();
+        let mut got = None;
+        for url in urls {
+            match fetch_one(&agent, url, &part) {
+                Ok(d) => {
+                    got = Some((url, d));
+                    break;
+                }
+                Err(why) => tried.push(format!("{url}: {why}")),
+            }
+        }
+        let Some((url, fetched)) = got else {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("GB-541: {task}: could not be fetched from any address the checkout declares ({}). The manifest was not written.", tried.join("; ")));
+        };
+        if fetched != *sha {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("GB-542: {task}: {url} has sha256 {fetched}, and the checkout declares {sha}: it is not the declared file, so it is not in the bundle. The manifest was not written."));
+        }
+        std::fs::rename(&part, &to).map_err(|e| format!("GB-254: {}: {e}", to.display()))?;
+    }
+    Ok(())
+}
+
+/// One address into `part`, returning the digest of what was written. A server
+/// fault, a rate limit or a cut-off body is tried again; an answer such as 404,
+/// or a name that does not resolve, is final for this address.
+fn fetch_one(agent: &ureq::Agent, url: &str, part: &Path) -> std::result::Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::time::Duration;
+    let mut last = String::new();
+    for attempt in 0..3u32 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_secs(2u64 << attempt));
+        }
+        match agent.get(url).call() {
+            Ok(resp) => {
+                let mut hasher = Sha256::default();
+                let copied = std::fs::File::create(part).and_then(|f| {
+                    let mut w = HashingWriter { inner: std::io::BufWriter::new(f), hasher: &mut hasher };
+                    std::io::copy(&mut resp.into_reader(), &mut w)?;
+                    std::io::Write::flush(&mut w.inner)
+                });
+                match copied {
+                    Ok(()) => return Ok(format!("{:x}", hasher.finalize())),
+                    Err(e) => last = format!("the download was cut off: {e}"),
+                }
+            }
+            Err(ureq::Error::Status(code, _)) if code != 429 && code < 500 => return Err(format!("the server answered {code}")),
+            Err(ureq::Error::Status(code, _)) => last = format!("the server answered {code}"),
+            Err(ureq::Error::Transport(t)) if t.kind() == ureq::ErrorKind::Dns => return Err(t.to_string()),
+            Err(ureq::Error::Transport(t)) => last = t.to_string(),
+        }
+    }
+    Err(last)
+}
+
+/// A writer that hashes what it writes.
+struct HashingWriter<'a, W: std::io::Write> {
+    inner: W,
+    hasher: &'a mut sha2::Sha256,
+}
+
+impl<W: std::io::Write> std::io::Write for HashingWriter<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        sha2::Digest::update(self.hasher, &buf[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 /// A run's `--bundle DIR` is this run's site bundle, or the run is refused before

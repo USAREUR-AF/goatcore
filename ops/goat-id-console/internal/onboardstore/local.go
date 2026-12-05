@@ -9,11 +9,11 @@ import (
 
 // LocalTables hold one site's own state and never replicate (design
 // island-mode-multi-writer.md §3.2). They exist only in a store opened with a
-// site (migration version 5); spock_mesh_admin_local_tables lists them, and
+// site (migration version 7); spock_mesh_admin_local_tables lists them, and
 // ops/ci/check-admin-repset-tables.py holds the two lists equal.
 var LocalTables = []string{"ssh_key_installs", "offboard_claims"}
 
-// localTablesSQL is migration version 5, applied only by a store opened with a
+// localTablesSQL is migration version 7, applied only by a store opened with a
 // site. It moves the installer's reports on an ssh key off the replicated
 // ssh_keys row (inventory C24, rule X9).
 //
@@ -112,7 +112,7 @@ func (s *Store) localReportLanded(ctx context.Context, id string, affected func(
 	return ErrSSHKeyWrongState
 }
 
-// offboardClaimsSQL is migration version 6, applied only by a store opened
+// offboardClaimsSQL is migration version 8, applied only by a store opened
 // with a site. It moves an offboard's claim off the replicated proposal row
 // (inventory C11, class 3).
 //
@@ -227,7 +227,7 @@ func (s *Store) requeueLocalOffboardClaims(ctx context.Context, cutoff int64, no
 // the claim. A result the row no longer takes, because another site's result
 // landed first, is refused and still drops the claim. Any site's result is accepted: both sites' runners may cut the
 // same person, and the result is the same. A row the replicated record already
-// says is offboarding (claimed before schema version 6, or by a site not yet
+// says is offboarding (claimed before schema version 8, or by a site not yet
 // on it) takes its result as before.
 func (s *Store) setOffboardResultHere(ctx context.Context, id, status, note, operatorAudit string) error {
 	tx, err := s.db.BeginTxx(ctx, nil)

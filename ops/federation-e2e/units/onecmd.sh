@@ -34,7 +34,7 @@ oc_env() { # $1 us, $2 them
     -e "GOAT_CONTEXT=$(ctx_of "$s" "$them")"
     -e "FED_WORK=/var/lib/goat-federation/$them"
     -e "FED_SIGNING_KEY=/etc/fed-e2e/signing.key"
-    -e "FED_CA_CERT=/etc/fed-e2e/ca.pem" -e "FED_CA_KEY=/etc/fed-e2e/ca-key.pem"
+    -e "FED_CA_CERT=/etc/fed-e2e/${FE2E_CA_FILE:-ca}.pem" -e "FED_CA_KEY=/etc/fed-e2e/${FE2E_CA_FILE:-ca}-key.pem"
     -e "FED_CORE_CN=core-$s" -e "FED_CORE_SAN=$(core_ip "$s")"
     -e "FED_ROUTER_DOCKER_HOST=ssh://goat@$(core_ip "$s")"
     -e GOAT_AWS_MODE=none -e GOAT_BIN=/usr/local/bin/goat -e HOME=/root -e GOAT_ANSIBLE_TRUNK_REMOTE=origin
@@ -120,7 +120,8 @@ SH
 # (goat_zenoh_acl_org_path, /etc/<site>-zenoh/acl-org-fragment.json5), copied to the driver
 # host for admission to merge into, and fe2e-core-role, which carries it back and runs the
 # role's play from the sovereign's checkout as core_deploy (lib/engine.sh) does: with
-# --check --diff for the dry run, without for the restart.
+# --check --diff for the dry run, without for the restart (REST on the play's loopback bind,
+# read from outside through core_rest_relay).
 oc_core_staging_role() { # $1 sovereign
   local s="$1" h; h="$(drv_host "$1")"
   host_exec "$h" install -d -m 0700 /var/lib/goat-core-admission
@@ -134,7 +135,7 @@ ssh goat@$(core_ip "$s") "sudo tee /etc/$s-zenoh/acl-org-fragment.json5 >/dev/nu
 extra=""; [ "\$1" = check ] && extra="--check --diff"
 cd /opt/goat/ops/ansible
 GOAT_AWS_MODE=none GOAT_ANSIBLE_TRUNK_REMOTE=origin HOME=/root ../scripts/with-aws none -- ../scripts/ansible-preflight.sh \
-  -i inventory/core-router.ini -e target=core_router -e site_id=$s -e goat_zenoh_rest_host=0.0.0.0 \$extra zenoh-deploy.yml
+  -i inventory/core-router.ini -e target=core_router -e site_id=$s \$extra zenoh-deploy.yml
 SH
   host_exec "$h" chmod 0755 /usr/local/sbin/fe2e-core-role
 }

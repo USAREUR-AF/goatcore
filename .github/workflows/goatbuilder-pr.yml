@@ -197,29 +197,11 @@ jobs:
         uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
         with:
           components: clippy
-      - name: Cache cargo registry + git deps
-        if: env.FULL == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: cargo-goatbuilder-pr-${{ hashFiles('crates/Cargo.lock') }}
-          restore-keys: |
-            cargo-goatbuilder-pr-
-      - name: Cache cargo build target
-        if: env.FULL == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: crates/target
-          key: target-goatbuilder-pr-${{ hashFiles('crates/Cargo.lock') }}
-          restore-keys: |
-            target-goatbuilder-pr-
-      # Documents only: the same caches, restored and never saved, so a short
-      # run never writes a partial build under the key the full run reads.
-      - name: Restore the cargo registry (documents only)
-        if: env.FULL != 'true'
+      # Restored and never saved: a pull request's save is 1.3 GB, can outlast
+      # the job's time limit after every test has passed, and is visible only to
+      # that pull request. goatbuilder-cache.yml saves both caches from main,
+      # where every pull request can read them.
+      - name: Restore the cargo registry + git deps
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -229,8 +211,7 @@ jobs:
           key: cargo-goatbuilder-pr-${{ hashFiles('crates/Cargo.lock') }}
           restore-keys: |
             cargo-goatbuilder-pr-
-      - name: Restore the cargo build target (documents only)
-        if: env.FULL != 'true'
+      - name: Restore the cargo build target
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/target
@@ -534,6 +515,7 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           python3 ops/tutorials/test_check_hardware_commands.py
+          python3 ops/e2e/test_doc_as_test.py
           ops/tutorials/check-hardware-commands.py crates/target/debug/goatbuilder
 
   # goatbuilder ships darwin binaries (goatbuilder-release.yml), so its unit,
@@ -569,12 +551,25 @@ jobs:
           key: target-goatbuilder-pr-macos-${{ hashFiles('crates/Cargo.lock') }}
           restore-keys: |
             target-goatbuilder-pr-macos-
+      # The Python every other workflow pins: ansible-core 2.20, which row E4 runs,
+      # does not import under the newest Python macos-15 may carry (3.15).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
       - name: Install the Python the pins and promote flows render with
         run: python3 -m pip install --quiet --break-system-packages pyyaml jsonschema || python3 -m pip install --quiet pyyaml jsonschema
       - name: Mark the time before the tests, for the state-directory guard
         run: touch "$RUNNER_TEMP/goatbuilder-tests-start"
       - name: cargo test
         run: cargo test -p goatbuilder
+      # Gate row E4 on darwin-arm64, as the host job runs it on linux-amd64. Without
+      # GOAT_GET_RELEASE_TEST_REQUIRED the test returns early when ansible-playbook
+      # is not on PATH, which the plain `cargo test` above allows.
+      - name: The goat-get deploy serves goatbuilder only once its signature verifies (gate row E4)
+        run: |
+          python3 -m venv "$RUNNER_TEMP/e4-ansible"
+          "$RUNNER_TEMP/e4-ansible/bin/python" -m pip install --quiet ansible-core==2.20.11
+          PATH="$RUNNER_TEMP/e4-ansible/bin:$PATH" GOAT_GET_RELEASE_TEST_REQUIRED=1 cargo test -p goatbuilder --test goat_get_verifies_release
       # Gate rows E1, E2 and E3 on darwin-arm64, as the host job runs them on
       # linux-amd64: the released darwin-arm64 binaries, from a cache keyed on their
       # pinned checksums, checked by fetch.sh. REQUIRED=1: a missing binary fails the job.

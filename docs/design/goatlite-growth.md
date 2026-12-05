@@ -39,7 +39,7 @@ A goatlite's certificate authority is minted on the first run with one holder: t
 
 Phase 4, or the render step before it, runs `ca-init --mode dev --allow-single-recipient` with the learner's age key as the single recipient (`ops/scripts/mint-site-certs.sh:207`). The private key is an ECDSA P-256 key in SEC 1 DER form, age-encrypted to the recipient list (`ops/enrollment/ca/age_ca.go:23`, `ops/enrollment/ca/age_ca.go:105`), stored at `~/.goat/state/<name>-ca/ca.key.age`. The root certificate is committed at `ops/enrollment/ca/<name>/root-cert.pem` and the public key at `ops/enrollment/public-keys/<ca_id>.pem`. A lite run mints no intermediate. SPIRE runs its own self-signed authority and does not chain to this root, so nothing below touches SPIRE.
 
-Outside goatlite, `ca-init` refuses fewer than two recipients (`ops/enrollment/cmd/ca-init/main.go:160`, `ops/enrollment/cmd/ca-init/main.go:407`), and `ca-init --verify` reports a key with fewer than two as a problem (`ops/enrollment/cmd/ca-init/verify.go:55`).
+Outside goatlite, `ca-init` refuses fewer than two recipients (`ops/enrollment/cmd/ca-init/main.go:160`, `ops/enrollment/cmd/ca-init/main.go:435`), and `ca-init --verify` reports a key with fewer than two as a problem (`ops/enrollment/cmd/ca-init/verify.go:55`).
 
 ### 3.2 The three options
 
@@ -88,7 +88,7 @@ A second site can join a running single site. The procedure exists and treats th
 **The join.** `goatbuilder join-node` for a core node at a joiner site runs three passes on the joiner and one on the founder (`crates/goatbuilder/src/joinnode.rs:227` to `crates/goatbuilder/src/joinnode.rs:236`):
 
 1. the joiner is bootstrapped with replication off, so the empty database gets its schema once;
-2. `site-seed-from-peer.yml` copies the founder's identity and mesh rows into it, data only (`ops/ansible/site-seed-from-peer.yml:13`); the seed must come before any subscription (`ops/ansible/site-seed-from-peer.yml:40`);
+2. `site-seed-from-peer.yml` copies the founder's identity and mesh rows into it, data only (`ops/ansible/site-seed-from-peer.yml:13`); the seed must come before any subscription (`ops/ansible/site-seed-from-peer.yml:47`). It first waits, three minutes at most, for the joiner's management server to run and its migrated schema to be readable: with the site's own issuer the server exits at boot until that issuer, deployed just before the seed, answers. If the wait runs out, the seed stops naming the server's state, its last log lines and the database's error (built);
 3. the joiner is bootstrapped with replication on;
 4. `spock-mesh-wire.yml` runs on the founder alone, creating the founder's node and its subscription to the joiner without re-running the founder's bootstrap (`ops/ansible/spock-mesh-wire.yml:2`).
 
