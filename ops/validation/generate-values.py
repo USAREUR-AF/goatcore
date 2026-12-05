@@ -228,6 +228,9 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
     # (ADR 1207). Its context carries this name wherever the rows run goat.
     values["goat_sponsor_context"] = "acceptance"
     values["goatbuilder_env"] = _goatnet_of(group, pins_path) or group[: -len("_hosts")]
+    # The site's own member group: the deploy-ledger row compares this site
+    # (`goatbuilder diff --group`), so another site's state does not fail its stand-up.
+    values["goatbuilder_group"] = group
     for key, default in SCALAR_KEYS.items():
         v = _extract(text, key)
         if v is None:
@@ -374,6 +377,13 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
         if bg:
             values["breakglass_host"] = sorted(bg.values())[0]
             bg_node = _inventory_name_of(bg_from, bg_group, values["breakglass_host"])
+        elif _bool(_extract(text, "has_breakglass_node")):
+            # Declared, with no machine in its group yet: standup's phase 14 plans
+            # this as SKIPPED, and the rows that ask the node read SKIPPED with the
+            # same reason (declared_off_by), never FAIL on the absence.
+            values["breakglass_node_unbuilt"] = (
+                f"has_breakglass_node: true but no host in inventory group [{bg_group}] yet; "
+                "declared and not yet built is a real state, add the host when the box arrives")
         # The out-of-band interface the node declares (roles/breakglass-node,
         # ADR 1114 section 5), read as Ansible layers it for that node: its
         # group's group_vars file, then that group's directory, then the node's
