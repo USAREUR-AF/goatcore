@@ -3552,9 +3552,6 @@ export VM_TAP_FAREND=""
 # ops/e2e/vm/vm.sh
 export VM_TAP_MODEL=""
 
-# ops/e2e/vm/types/simple-boundary.sh
-export VM_UBUNTU=""
-
 # ops/e2e/vm/vm.sh
 export VM_UEFI=""
 
