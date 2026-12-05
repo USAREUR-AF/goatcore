@@ -109,9 +109,10 @@ vm_up() {
   vm_image && vm_seed || return 1
   qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$VM_WORK/disk.qcow2" "${VM_DISK_SIZE:-20G}"
   # The root disk on a virtio controller, or on an NVMe one (VM_ROOT_BUS=nvme: /dev/nvme0n1,
-  # as a small computer's root is).
+  # as a small computer's root is). It boots first: the firmware tries a virtio disk before an
+  # NVMe one, and stops at the seed, which holds no boot loader.
   local -a root=(-drive "file=$VM_WORK/disk.qcow2,if=virtio,format=qcow2")
-  [ "${VM_ROOT_BUS:-virtio}" != nvme ] || root=(-drive "file=$VM_WORK/disk.qcow2,if=none,id=root,format=qcow2" -device "nvme,drive=root,serial=goatroot")
+  [ "${VM_ROOT_BUS:-virtio}" != nvme ] || root=(-drive "file=$VM_WORK/disk.qcow2,if=none,id=root,format=qcow2" -device "nvme,drive=root,serial=goatroot,bootindex=0")
   VM_ACCEL=tcg
   local -a m net
   if [ "$VM_ARCH" = "$(dpkg --print-architecture 2>/dev/null || echo amd64)" ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then VM_ACCEL=kvm; fi

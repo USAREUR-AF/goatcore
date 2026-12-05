@@ -45,7 +45,7 @@ class SmallComputerType(unittest.TestCase):
 
     def test_vm_sh_puts_the_root_on_nvme_when_asked(self):
         src = (ROOT / "ops/e2e/vm/vm.sh").read_text()
-        self.assertIn('-device "nvme,drive=root,serial=goatroot"', src)
+        self.assertIn('-device "nvme,drive=root,serial=goatroot,bootindex=0"', src)
         self.assertIn('"${VM_DISK_SIZE:-20G}"', src)
 
     def test_run_sh_holds_a_type_as_its_target(self):
