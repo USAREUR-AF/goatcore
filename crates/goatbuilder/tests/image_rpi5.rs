@@ -360,7 +360,7 @@ fn the_card_is_read_back_by_the_builders_own_script_and_a_changed_byte_is_named(
 
 /// A flash asks for root once, for its write and its own read-back together:
 /// goatbuilder does not read the card before it (that read would ask for root)
-/// nor after it (again, and macOS has ejected the card). Here 01-flash.sh and
+/// nor after it (that read would ask for root again). Here 01-flash.sh and
 /// 01b-verify-image.sh are stand-ins that record each run.
 #[test]
 fn a_flash_is_proven_by_its_own_read_back_and_the_card_is_not_read_around_it() {
