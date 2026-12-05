@@ -144,3 +144,25 @@ class LabStandsUpFromTheSiteBundle(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LabFinishesWithTheAcceptanceGate(unittest.TestCase):
+    """The lab's goatlite is finished as tutorial 00 section 7 says: the values the assay
+    reads, the goatnet's probe identity, then `goatbuilder assay`, whose every applicable
+    row is PASS (it exits non-zero while any is not). `goatbuilder verify` reads one
+    component's deploy ledger (it takes a component) and does not finish a site."""
+
+    def test_the_run_finishes_with_the_tutorial_s_assay_on_the_clock(self):
+        run = function_body("run")
+        self.assertNotRegex(run, r'goatbuilder \$GB_FLAGS verify --env \$NAME"', "verify takes a component: it is not the site's acceptance gate")
+        values = run.find("python3 ops/validation/generate-values.py $NAME")
+        ident = run.find("ops/scripts/create-assay-probe-identity.sh $NAME")
+        assay = run.find("goatbuilder $GB_FLAGS assay $NAME")
+        self.assertTrue(values > 0 and ident > values and assay > ident, "values, then the probe identity, then the assay, as tutorial 00 section 7")
+        self.assertLess(assay, run.find('t1="$(date +%s.%N)"'), "the assay runs on the clock, so the judge sees its packets")
+        self.assertIn('tee "$RECORD/assay.log"', run)
+
+    def test_the_tutorial_still_finishes_that_way(self):
+        tut = (ROOT / "docs/tutorials/00-goatlite.md").read_text()
+        for line in ("python3 ops/validation/generate-values.py pasture", "ops/scripts/create-assay-probe-identity.sh pasture", "goatbuilder assay pasture"):
+            self.assertIn(line, tut)
