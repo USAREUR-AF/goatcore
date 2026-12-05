@@ -6022,6 +6022,35 @@ mod tests {
         assert!(core().is_ok());
     }
 
+    /// A joining site's group is a member of the goatnet it joins, in the pin
+    /// tables (tutorial 2, "The pins"): the end-state model decides each
+    /// pin-governed service there, health publishers included, and a site off
+    /// the goatnet would get none of them. Refused before any phase (GB-582),
+    /// naming the row to add; the lite sidecar counts as the fleet table does.
+    #[test]
+    fn a_joiner_whose_group_is_off_the_goatnets_members_is_refused() {
+        let t = joiner_checkout();
+        let pins = t.path().join("ops/pins");
+        std::fs::create_dir_all(&pins).unwrap();
+        let core = || plan(t.path(), &opts("zagros-b", "core", "zagros"));
+        let code = |r: Result<Vec<Phase>>| r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string())));
+        let not_582 = |r: Result<Vec<Phase>>| assert!(code(r).is_none_or(|(c, m)| c != "GB-582" || panic!("{m}")));
+        // The founder's goatnet lists only the founder: refused, for every class.
+        std::fs::write(pins.join("fleet-pins.yaml"), "goatnets:\n  zagros:\n    members: [zagros_hosts]\ncomponents: {}\n").unwrap();
+        let (c, m) = code(core()).expect("refused");
+        assert_eq!(c, "GB-582", "{m}");
+        assert!(m.contains("zagros_b_hosts") && m.contains("goatnets.zagros.members") && m.contains("ops/pins/fleet-pins.yaml"), "{m}");
+        assert_eq!(code(plan(t.path(), &opts("zagros-b", "obs", "zagros"))).map(|(c, _)| c).as_deref(), Some("GB-582"));
+        // A grown goatlite's goatnet is in the lite sidecar: the fix names that table.
+        std::fs::write(pins.join("fleet-pins.yaml"), "goatnets: {}\ncomponents: {}\n").unwrap();
+        std::fs::write(pins.join("lite-pins.yaml"), "goatnets:\n  zagros:\n    members:\n      - zagros_hosts\ncomponents: {}\n").unwrap();
+        let (c, m) = code(core()).expect("refused");
+        assert!(c == "GB-582" && m.contains("ops/pins/lite-pins.yaml"), "{m}");
+        // Listed: passes this check.
+        std::fs::write(pins.join("lite-pins.yaml"), "goatnets:\n  zagros:\n    members:\n      - zagros_hosts\n      - zagros_b_hosts\ncomponents: {}\n").unwrap();
+        not_582(core());
+    }
+
     /// ADR 1164 D1: a joining site runs SPIRE under its own trust domain. A
     /// name that resolves to the founder's (set in group_vars/all, or the same
     /// name in both sites' groups) is refused before any phase (GB-464); a name
