@@ -167,7 +167,7 @@ rows_with() {
 }
 
 type_cases() {
-  step phase-13-undeclared 1 "GB-604" "!scapegoat is running" -- join_13_undeclared
+  step phase-13-undeclared 1 "GB-604 scapegoat's site configuration is not declared" "!scapegoat is running" -- join_13_undeclared
   step nothing-installed 0 "absent" -- vm_ssh 'test ! -e /opt/scapegoat && test ! -e /etc/systemd/system/scapegoat.service && echo absent'
   step link 0 "198.51.100.1/24" -- sg_link
   step sensor 0 "silent until spoken to" -- sg_sensor_start
