@@ -1471,6 +1471,9 @@ export FOUNDER_NODE_MB=""
 export FOUNDER_OBS_MB=""
 
 # ops/e2e/vm/founder.sh
+export FOUNDER_PRESET=""
+
+# ops/e2e/vm/founder.sh
 export FOUNDER_SB_MB=""
 
 # ops/e2e/vm/founder.sh
@@ -1638,7 +1641,7 @@ export GOAT_DEPLOY_LADDER_SKIP=""
 # ops/scripts/deploy-component.sh
 export GOAT_DEPLOY_LOG_DIR=""
 
-# ops/ansible/roles/rollback-ledger/tasks/main.yml, ops/scripts/fresh-source.sh …
+# ops/ansible/roles/rollback-ledger/tasks/main.yml, ops/ansible/standup-bundle-sources.yml …
 export GOAT_DEPLOY_OFFLINE=""
 
 # ops/ansible/roles/isitup/tasks/rows-build.yml, ops/ansible/roles/rollback-ledger/tasks/main.yml
@@ -1694,6 +1697,15 @@ export GOAT_LEAK_NEEDLES=""
 
 # ops/secrets/posture.py
 export GOAT_LITE_CONFIG=""
+
+# ops/scripts/goatnet-lock.py
+export GOAT_LOCK_HOLDER=""
+
+# ops/scripts/goatnet-lock.py
+export GOAT_LOCK_SESSION=""
+
+# ops/scripts/ansible-preflight.sh
+export GOAT_LOCK_SKIP_REASON=""
 
 # ops/e2e/rehearsal.sh, ops/goatbuilder/parity-release.sh …
 export GOAT_MESH_PROBE=""

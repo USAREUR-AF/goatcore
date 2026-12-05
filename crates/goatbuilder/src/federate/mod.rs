@@ -887,6 +887,12 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
         // (acceptance_surfaces.py): the edge group this run uses, whatever the
         // environment held, so --edge-group is never typed a second time.
         runenv::set("FED_EDGE_GROUP", &edge_group);
+        // The checkout is judged once, as standup judges it, and every play is
+        // judged against that commit: a checkout at this goatbuilder's release
+        // tag is current with its release, not behind main (contract C3).
+        if let Some(trunk) = crate::fresh::trunk_for_plays(repo) {
+            runenv::set(crate::fresh::TRUNK_ENV, trunk);
+        }
     }
     let mut phases = plan(repo, o, &work, &edge_group, &resume);
     // A peering a forwarder relays: the forwarder runs inside phase 2 (federate/forwarder.rs).
@@ -1528,7 +1534,7 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             if ph.n == 5 {
                 let ca_set = confirm::confirmed_ca_set(&s.values, run.as_ref().map(|r| &r.state));
                 let directory_ran = if let Some(args) = directory_args(repo, &work, &ca_set) {
-                    let _ = runenv::command("python3").args(&args).current_dir(repo).status();
+                    let _ = runenv::command("python3").args(&args).envs(s.previous_signing_key.iter().map(|p| ("FED_PREVIOUS_SIGNING_KEY", p))).current_dir(repo).status();
                     checks.push(row("directory", "the directory step ran; it is advisory and its result changes no phase".into()));
                     true
                 } else {
