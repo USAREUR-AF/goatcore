@@ -211,6 +211,13 @@ type_cases() {
   sbn_declare ", our_source_env: ZAGROS_SBN_SOURCE" "  encryption:
     stage: 2
     ipsec: {mode: policy, initiator: true, gateway_env: ZAGROS_SBN_GATEWAY, auth: psk, psk_env: ZAGROS_SBN_PSK}"
+  # The role builds stage 2 for Ubuntu 24.04 hosts only: on another release phase 13
+  # refuses it, and that refusal is what the run reads.
+  if [ "${VM_UBUNTU:-24.04}" != 24.04 ]; then
+    step stage-2-phase-13 1 "Phase 13 " "encryption stage 2 (IPsec) is built for Ubuntu 24.04 boundary hosts; this host is Ubuntu $VM_UBUNTU" -- "${JOIN[@]}" --from 13 --to 13
+    not_run "stage 2's receiver and doctor --live: the role builds IPsec for Ubuntu 24.04 hosts only, and this host is Ubuntu $VM_UBUNTU"
+    return 0
+  fi
   step stage-2-phase-13 0 "Phase 13 " "udp ipsec" "up (IKE ESTABLISHED CHILD INSTALLED" "!fatal:" -- "${JOIN[@]}" --from 13 --to 13
   step stage-2-receiver 0 "cat034 from 40011" "cat048 from 40011" "cat034 from 40012" "cat048 from 40012" -- vm_ssh 'sleep 5; sudo cat /run/vm-receiver-2.json'
   step stage-2-doctor-live "$LIVE_EXIT" ${LIVE_SAYS[@]+"${LIVE_SAYS[@]}"} "stage 2: IPsec up" "!UNKNOWN" -- "${DOCTOR[@]}" --live
