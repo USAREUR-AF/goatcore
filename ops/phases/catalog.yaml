@@ -505,7 +505,9 @@ phases:
     sysctls,
     the clock presync unit).
     A goatlite first renders its config surface from goatlite.yaml and creates its local secrets store.
-    A joiner skips the ACL and env-door gates.
+    A joiner skips the ACL and env-door gates,
+    and is told which Spock peers it replicates with do not answer over SSH:
+    a warning only, since phase 6 goes on without reading such a peer and names it as owed.
   why: >-
     A configuration can be complete and consistent for a machine that does not match it;
     every invariant these gates check otherwise fails late,
@@ -534,7 +536,8 @@ phases:
     ops/scripts/standup-host-preflight.py,
     ops/scripts/goatlite-render.py,
     ops/secrets/posture.py,
-    ops/scripts/goatnet-lock.py
+    ops/scripts/goatnet-lock.py,
+    ops/ansible/spock-peers-answer.yml
   by_hand: >-
     goatbuilder standup <env> --site <site> --from 1 --to 1 --dry-run prints this phase's commands exactly as the run
     starts them;

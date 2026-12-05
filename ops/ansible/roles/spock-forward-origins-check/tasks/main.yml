@@ -48,26 +48,8 @@
       site's group_vars (both default to []).
   when: spock_forward_origins_bad_settings | default([]) | length > 0
 
-- name: "spock-forward-origins | start with this host"
-  ansible.builtin.set_fact:
-    spock_forward_origins_hosts: ["{{ inventory_hostname }}"]
-
-- name: "spock-forward-origins | add each peer that takes part in Spock"
-  ansible.builtin.set_fact:
-    spock_forward_origins_hosts: "{{ spock_forward_origins_hosts + [item] }}"
-  loop: "{{ groups['mgmt_hosts'] | default([]) }}"
-  when:
-    - spock_forward_origins_check_peers | bool
-    - item != inventory_hostname
-    - hostvars[item].participates_in_spock | default(false) | bool
-    - (hostvars[item].router_role | default('A')) == 'A'
-    # Only the peers this site replicates with. mgmt_hosts can hold every goatnet
-    # an inventory declares, and a peer that only "takes part in Spock" may belong
-    # to another goatnet: this check must never reach into one.
-    - >-
-      (inter_site_spock_topology | default('none')) == 'full_mesh'
-      or (hostvars[item].site_id | default('')) in (inter_site_spock_peers | default([]))
-      or (site_id | default('')) in (hostvars[item].inter_site_spock_peers | default([]))
+- name: "spock-forward-origins | this host and the peers this site replicates with"
+  ansible.builtin.include_tasks: peers.yml
 
 - name: "spock-forward-origins | read every subscription's forward_origins"
   ansible.builtin.script:
@@ -82,6 +64,9 @@
   ignore_unreachable: true
   loop: "{{ spock_forward_origins_hosts }}"
 
+# One test decides both lists: a result is unread when it carries
+# `unreachable` and it is true; every other result is read (collected below as
+# the rest), so no result is in neither.
 - name: "spock-forward-origins | find the hosts that did not answer"
   ansible.builtin.set_fact:
     spock_forward_origins_unread: >-
@@ -120,7 +105,7 @@
     # <database> TAB <subscription> TAB <0|1> TAB <forward_origins>
     spock_forward_origins_row: "{{ item.1.split('\t') }}"
   loop: >-
-    {{ spock_forward_origins_read.results | rejectattr('unreachable', 'defined')
+    {{ spock_forward_origins_read.results | reject('in', spock_forward_origins_unread)
        | list | subelements('stdout_lines') }}
   loop_control:
     label: "{{ item.0.item }}: {{ item.1 }}"
