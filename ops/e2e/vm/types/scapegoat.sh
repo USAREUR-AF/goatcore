@@ -7,7 +7,7 @@
 # machine's host_vars scapegoat_toml, then the archive's own install.sh, which keeps it.
 #
 # First the machine declares no scapegoat_toml: refused before anything is installed
-# (GB-603). Then the machine's wired interface, tap0, holds 198.51.100.1/24, as the
+# (GB-604). Then the machine's wired interface, tap0, holds 198.51.100.1/24, as the
 # site's network gives it, and the sensor is a far end of the link
 # (ops/e2e/vm/tap-farend.py sensor, at 198.51.100.2): it answers ARP and sends nothing
 # until a toy keepalive reaches it. scapegoat speaks first, the link is established,
@@ -167,7 +167,7 @@ rows_with() {
 }
 
 type_cases() {
-  step phase-13-undeclared 1 "GB-603" "!scapegoat is running" -- join_13_undeclared
+  step phase-13-undeclared 1 "GB-604" "!scapegoat is running" -- join_13_undeclared
   step nothing-installed 0 "absent" -- vm_ssh 'test ! -e /opt/scapegoat && test ! -e /etc/systemd/system/scapegoat.service && echo absent'
   step link 0 "198.51.100.1/24" -- sg_link
   step sensor 0 "silent until spoken to" -- sg_sensor_start
