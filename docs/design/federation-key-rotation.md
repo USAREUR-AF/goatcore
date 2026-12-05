@@ -85,9 +85,9 @@ Rotating our CA (K2) cannot keep data flowing with today's checks, because every
 | Node | Announce (a CA added) | Switch (own leaves change) | Retire, distrust, `gap --compromised` (a CA removed) |
 |---|---|---|---|
 | Edge, `partner-ca.pem` (or the bundle): its listener's anchor | restarts: the partner's next CA must be trusted before the partner switches | restarts with its new leaves | restarts at once |
-| Edge, `our-ca.pem` in fragment mode: read only by its dial to our core | no restart (**built**, `roles/goat-zenoh-edge/tasks/mounted-files-restart.yml`, `tests/test-mounted-files.sh`). The role keeps `our-ca.pem.loaded`, the copy the running edge loaded, and a file that keeps every CA of that copy is an add. The edge mounts each file on its own, so it loads the new file at its switch restart | restarts with its new leaves | restarts at once |
+| Edge, `our-ca.pem`: read by its dial to our core | restarts: the edge mounts the file on its own, so only a restart loads the added CA, and it needs that CA when it dials our core again after the core's switch | restarts with its new leaves | restarts at once |
 | Republisher, `core-ca.pem`: read at each dial to the core and the edge | no restart (**built**, `roles/goat-fed-republisher/tasks/core-ca.yml`, `tests/test-core-ca.sh`). Its directory is mounted, so its next dial reads the new file | restarts with its new leaf | restarts when our old CA is removed; the file holds no partner CA, so a distrust leaves it unchanged |
-| Core router | no change at announce | restarts with both roots and its new leaf, before the edge restarts | restarts when our old CA leaves its roots; its roots hold no partner CA, so a distrust leaves it unchanged |
+| Core router | no change at announce | restarts at phase 10 for its new leaf, before the edge restarts; admission does not change its trust roots | not restarted by the removal: admission does not change its trust roots |
 
 Switch and retire may share one restart per side: the roles apply the new leaves and the old CA's removal together, and each role restarts once for every change in one run. The stage order that runs them together is **designed, not built** (`crates/goatbuilder/src/federate/ca_stages.rs`).
 
