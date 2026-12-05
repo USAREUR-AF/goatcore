@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2034  # sourced by ../run.sh, which reads EXPECT
 # Row P60. Class 2: changes to an owned record.
-# Pass beyond the common conditions (inventory §10, "The non-owner decision is
-# refused"): a pod on slot idx 0, in A's range, sends the same ledger line to
+# Pass beyond the common conditions (inventory §10, "The lapse on arrival away
+# from the owner is refused; one decision, the owner's, at both sites"): a pod on slot idx 0, in A's range, sends the same ledger line to
 # A and to B while they are cut off. A records it and ratifies it. B records it
 # and, from its own state (the line's authority is not one it knows, or a
 # revocation it holds covers the line), lets it lapse on arrival. B does not

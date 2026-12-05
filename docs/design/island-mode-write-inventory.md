@@ -475,6 +475,7 @@ issued to two subjects.
 | `portal-c5-carriage-expiry-both-sides` | P55 | Both sites archive the same rule; no row in `spock.resolutions` differs |
 | `portal-c1-ledger-line-both-sides` | P59 | One row for a line sent to both sites |
 | `portal-c2-local-rule-decide-owner-only` | P60 | The non-owner decision is refused |
+| `portal-c2-local-rule-ratify-at-a-arrival-lapse-at-b` | P60 | The lapse on arrival away from the owner is refused; one decision, the owner's, at both sites |
 | `portal-x8-first-multipub-both-sides` | P28 | One pool handle |
 | `portal-x8-govern-reconcile-both-sides` | P38 | One nomination row |
 | `portal-x9-runtime-write-vs-rekey` | P34, P35 | Rekey survives B's runtime writes |
