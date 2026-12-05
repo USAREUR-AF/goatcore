@@ -7,8 +7,9 @@
 #    superuser password, which re-asserts the pg_hba line after a postgres-a
 #    recreate. A routine portal deploy without it skips this step; the cutover
 #    playbook always runs it.
-# 3. The registry schema (tasks/schema.yml), on every Postgres deploy, before
-#    the portal starts: the running portal changes no schema.
+# 3. With portal_store_install_sql, the registry schema (tasks/schema.yml),
+#    on every Postgres deploy, before the portal starts: the running portal
+#    changes no schema. Without it the portal migrates its own database.
 # 4. On that new host, the marker that says its rows are in Postgres.
 
 - name: goat-zenoh-portal-store | gate

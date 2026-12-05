@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed. Built in the pull request that adds this record: registry schema version 15 (`ops/goat-zenoh-portal/internal/registry/migrations/0014_apply_from_owner.sql`), the readers `goat_installer.sending_node()` and `goat_installer.forwards_origins()` in `ops/goat-zenoh-portal/installer/hub.sql`, and `SpockApplyRefused` |
+| Status | Proposed. Built in the pull request that adds this record: registry schema version 19 (`ops/goat-zenoh-portal/internal/registry/migrations/0019_apply_from_owner.sql`), the readers `goat_installer.sending_node()` and `goat_installer.forwards_origins()` in `ops/goat-zenoh-portal/installer/hub.sql`, and `SpockApplyRefused` |
 | Date | 2026-12-04 |
 | Repo scope | goat core |
 | Amends | [ADR 1165](1165-island-mode-multi-writer-every-site-admits.md) D3, class "changes to an owned record", for the portal registry |

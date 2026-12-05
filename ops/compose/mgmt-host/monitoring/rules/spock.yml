@@ -249,7 +249,7 @@ groups:
           runbook_url: "https://github.com/usareur-af/goatcore/blob/main/docs/adr/1205-the-highest-echelon-site-overrides-and-can-sever-every-other-site.md"
 
       # A replicated change of the portal registry arrived from a site that may
-      # not write it (registry schema version 15, ADR 1295): a slot's enrolment
+      # not write it (registry schema version 19, ADR 1295): a slot's enrolment
       # record from a site that does not own the slot, or a re-stamp from a site
       # that is not the hub, or any such change while a subscription forwards
       # origins or the sending node cannot be read. The receiving site kept its

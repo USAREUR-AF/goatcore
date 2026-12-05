@@ -369,6 +369,7 @@ class OneElevationPerStep(FlashTestCase):
         ud = builder / "cloud-init-configs/user-data"
         ud.write_text(ud.read_text().replace("REPLACE_WITH_YOUR_PUBLIC_KEY", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5TestKeyOnly test"))
         script = 'source "$1"; SCRIPT_DIR="$2"; disk_refusal() { return 0; }; main "$3" "$4"'
+        kw.setdefault("FLASH_ERASE_CONFIRMED", disk)  # goatbuilder's --yes, for this disk
         return subprocess.run([BASH, "-c", script, "_", str(builder / "01-flash.sh"), str(builder), disk, str(self.image)],
                               input="\n", capture_output=True, text=True, timeout=30,
                               env=self.env(STUB_OS=os_name, STUB_CALLS=str(self.calls), STUB_DD_OUT=str(self.out),
@@ -388,6 +389,18 @@ class OneElevationPerStep(FlashTestCase):
         sudo = [l for l in self.lines() if l.startswith("sudo ")]
         self.assertEqual(len(sudo), 1, self.lines())
         self.assertTrue(sudo[0].startswith("sudo -- env "), sudo)
+
+    def test_with_no_terminal_and_no_yes_nothing_is_written(self):
+        r = self.run_main("Darwin", "/dev/disk4", FLASH_ERASE_CONFIRMED="")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no terminal to confirm erasing /dev/disk4", r.stderr)
+        self.assertEqual([l for l in self.lines() if l.startswith(("sudo ", "dd "))], [], self.lines())
+        self.assertFalse(self.out.exists(), "nothing is written")
+
+    def test_yes_for_another_disk_does_not_confirm_this_one(self):
+        r = self.run_main("Darwin", "/dev/disk4", FLASH_ERASE_CONFIRMED="/dev/disk5")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertFalse(self.out.exists(), "nothing is written")
 
     def askpass_run(self, answer):
         """main with no terminal, a sudo that asks SUDO_ASKPASS again after a
@@ -442,7 +455,7 @@ class OneElevationPerStep(FlashTestCase):
         self.assertIn("ran", r.stdout)
         self.assertEqual([l for l in self.lines() if l.startswith("sudo ")], ["sudo -A -- echo ran"], self.lines())
 
-    def test_the_root_step_on_macos_writes_reads_back_then_ejects_and_asks_nothing(self):
+    def test_the_root_step_on_macos_writes_reads_back_then_unmounts_never_ejects_and_asks_nothing(self):
         r = self.fn('read_back() { echo "read_back $*" >> "$STUB_CALLS"; }\n'
                     'as_root_main darwin /dev/disk4 "$IMG" 0',
                     STUB_OS="Darwin", STUB_UID="0", STUB_DU_ROOT=MAC_ROOT, STUB_DU_DISK=MAC_SD, STUB_CALLS=str(self.calls), STUB_DD_OUT=str(self.out),
@@ -452,9 +465,12 @@ class OneElevationPerStep(FlashTestCase):
         self.assertEqual(self.out.read_bytes(), self.payload)
         steps = [l.split()[0] + " " + l.split()[1] for l in self.lines()]
         # Spotlight is off on the boot partition from the moment it is mounted
-        # for the copy, and the card is unmounted before it is read back.
+        # for the copy, and the card is unmounted before it is read back. At the
+        # end it is left attached, unmounted: an eject would remove /dev/disk4,
+        # and goatbuilder's verify-image reads the card by that name.
         self.assertEqual(steps, ["diskutil info", "diskutil info", "diskutil unmountDisk", "dd /dev/rdisk4", "diskutil mountDisk", "mdutil -i",
-                                 "diskutil unmountDisk", "read_back /dev/disk4", "diskutil eject"])
+                                 "diskutil unmountDisk", "read_back /dev/disk4", "diskutil unmountDisk"])
+        self.assertFalse([l for l in self.lines() if l.startswith("diskutil eject")], self.lines())
         self.assertIn("mdutil -i off %s" % (self.vols / "system-boot"), self.lines())
         self.assertTrue((self.vols / "system-boot" / "user-data").is_file())
 
@@ -596,6 +612,7 @@ class AuthorizedKeyList(OneElevationPerStep):
         if not builder.exists():
             shutil.copytree(FLASH.parent, builder)
         script = 'source "$1"; SCRIPT_DIR="$2"; disk_refusal() { return 0; }; main "$3" "$4"'
+        kw.setdefault("FLASH_ERASE_CONFIRMED", disk)  # goatbuilder's --yes, for this disk
         return subprocess.run([BASH, "-c", script, "_", str(builder / "01-flash.sh"), str(builder), disk, str(self.image)],
                               input="\n", capture_output=True, text=True, timeout=30,
                               env=self.env(STUB_OS=os_name, STUB_CALLS=str(self.calls), STUB_DD_OUT=str(self.out),

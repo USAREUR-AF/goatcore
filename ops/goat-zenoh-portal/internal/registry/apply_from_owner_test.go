@@ -1,6 +1,6 @@
 package registry_test
 
-// Schema version 15, the check at Spock's apply (design
+// Schema version 19, the check at Spock's apply (design
 // island-mode-multi-writer.md §5.2). What it does inside Spock's apply is run
 // by the partition harness (portal-c2-enrolment-arrives-from-non-owner,
 // portal-c2-restamp-arrives-from-non-hub); these cases cover what holds in one

@@ -2,6 +2,12 @@
 # tasks/schema.yml against a real Postgres (a throwaway container) and the
 # portal binary built from this checkout (SCHEMA_TEST_PORTAL_BIN, or built here
 # with go). It checks that:
+#   - with portal_store_install_sql off, the role's default, install-sql is
+#     not run and a database the login owns stays the login's with no schema;
+#     the database step creates a new database for the login, or hands it one
+#     the init script made, and records the hub; with it on, the database step
+#     creates the database for the owner role and install-sql runs from
+#     portal_image;
 #   - a new registry database belongs to the schema's owner role, which cannot
 #     log in, and the portal's login holds DML and no CREATE; a second run
 #     changes nothing;
@@ -54,6 +60,7 @@ if [[ -z "${SCHEMA_TEST_PORTAL_BIN:-}" ]]; then
 fi
 export SCHEMA_TEST_DOCKER="$DOCKER" SCHEMA_TEST_PG="$PG" SCHEMA_TEST_PORTAL_BIN
 export SCHEMA_TEST_STATE="$WORK/portal-running" SCHEMA_TEST_CALLS="$WORK/calls"
+export SCHEMA_TEST_RUNS="$WORK/runs"
 export PATH="$PWD/bin:$PATH" ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_INVENTORY_UNPARSED_WARNING=False
 trap '"$DOCKER" rm -f "$PG" >/dev/null 2>&1; rm -rf "$WORK"' EXIT
 "$DOCKER" run -d --name "$PG" -e POSTGRES_PASSWORD=portal-schema-test "${SCHEMA_TEST_IMAGE:-postgres:16}" \
@@ -155,6 +162,35 @@ check "the hub is recorded" "site_a" "$(sql portal_registry 'SELECT goat_install
 check "the portal was not stopped" "" "$(calls)"
 ok_play
 check "a second run changes nothing" "changed=0" "$(changed)"
+check "install-sql ran from portal_image" "goat-zenoh-portal:schema-test install-sql" "$(sort -u "$SCHEMA_TEST_RUNS")"
+
+echo "portal_store_install_sql off"
+running
+: > "$SCHEMA_TEST_RUNS"
+sql postgres "CREATE DATABASE off_login OWNER portal" >/dev/null
+ok_play -e portal_db_name=off_login -e portal_store_install_sql=false
+check "install-sql is not run" "" "$(cat "$SCHEMA_TEST_RUNS")"
+check "the database stays the login's" "portal" "$(owner_of off_login)"
+check "no schema is installed" "" "$(sql off_login "SELECT to_regclass('public.schema_migrations')")"
+check "the portal was not stopped" "" "$(calls)"
+check "nothing changes" "changed=0" "$(changed)"
+
+dplay() { ansible-playbook -i localhost, database.yml "$@" > "$LOG" 2>&1 || { sed -n '1,200p' "$LOG"; fail=1; }; }
+echo "the registry database with the role's default (off)"
+dplay -e portal_db_name=db_off
+check "a new database is the login's" "portal" "$(owner_of db_off)"
+check "the hub is recorded" "site_a" "$(sql db_off 'SELECT goat_installer.hub_site()' portal)"
+sql postgres "CREATE DATABASE db_off_init" >/dev/null
+dplay -e portal_db_name=db_off_init
+check "one the init script made is handed to the login" "portal" "$(owner_of db_off_init)"
+dplay -e portal_db_name=db_off_init
+check "a second run changes nothing" "changed=0" "$(changed)"
+echo "the registry database with portal_store_install_sql on"
+: > "$SCHEMA_TEST_RUNS"
+dplay -e portal_db_name=db_on -e portal_store_install_sql=true
+check "a new database is the owner role's" "portal_registry_owner" "$(owner_of db_on)"
+check "the hub waits for the schema install" "" "$(sql db_on "SELECT to_regnamespace('goat_installer')")"
+check "install-sql is not run by the database step" "" "$(cat "$SCHEMA_TEST_RUNS")"
 
 echo "the SQLite import's version 1 database"
 running
@@ -344,7 +380,7 @@ check "the login can no longer create there" "f" "$(sql open_b "SELECT has_schem
 sql template1 "GRANT CREATE ON SCHEMA public TO PUBLIC" >/dev/null
 sql postgres "CREATE DATABASE open_c OWNER portal_registry_owner" >/dev/null
 sql postgres "CREATE DATABASE open_d OWNER portal_registry_owner" >/dev/null
-DEPLOY_CREATE="$(sed -n 's/^ *\(CREATE DATABASE {{ portal_db_name }} .*;\)$/\1/p' ../../tasks/postgres-db.yml)"
+DEPLOY_CREATE="$(sed -n 's/^ *\(CREATE DATABASE {{ portal_db_name }} .*;\)$/\1/p' ../../tasks/registry-database.yml)"
 DEPLOY_CREATE="${DEPLOY_CREATE//'{{ portal_db_name }}'/deploy_made}"
 check "the deploy's create statement runs" "" "$(sql postgres "${DEPLOY_CREATE//':"owner"'/portal_registry_owner}")"
 sql template1 "REVOKE CREATE ON SCHEMA public FROM PUBLIC" >/dev/null

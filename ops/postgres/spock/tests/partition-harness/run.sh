@@ -42,8 +42,10 @@
 #   changes reach the other HARNESS_DELAY_SECONDS (default 15) late
 #   (../lib/replication-delay.sh), write_a and write_b run inside that window,
 #   then the delay is cleared and replication catches up. A scenario whose
-#   writes take longer than the delay fails: they were not inside it. The
-#   default, HARNESS_MODE=cut, is the cut above.
+#   writes take longer than the delay fails: they were not inside it. A
+#   scenario that declares CUT_ONLY='<why>' holds only across a cut; a delay
+#   run reports it not run, with the reason (HARNESS_CUT_ONLY=1 lists them).
+#   The default, HARNESS_MODE=cut, is the cut above.
 #   Two runs on one machine need their own names and ports (a run removes only
 #   containers under its own prefix): HARNESS_PFX (default ph), HARNESS_NET
 #   (partition-harness-net), and the host ports HARNESS_PORT_PG_A (55432),
@@ -75,7 +77,18 @@ select_scenarios() {
   for k in "${!all[@]}"; do (( k % n == i )) && echo "${all[$k]}"; done
   return 0
 }
+# cut_only_reason <file>: a scenario that holds only across a cut declares
+# CUT_ONLY='<why>' on a line of its own (its subject outlasts any replication
+# delay, or needs the sites unable to replicate); prints the reason, or nothing.
+cut_only_reason() { sed -n "s/^CUT_ONLY='\(.*\)'\$/\1/p" "$1"; }
 if [[ "${HARNESS_LIST:-}" == 1 ]]; then select_scenarios "$@"; exit; fi
+if [[ "${HARNESS_CUT_ONLY:-}" == 1 ]]; then
+  while IFS= read -r f; do
+    why="$(cut_only_reason "$f")"
+    [[ -z "$why" ]] || printf '%s\t%s\n' "$(basename "$f" .sh)" "$why"
+  done < <(select_scenarios "$@")
+  exit
+fi
 
 IMAGE="${IMAGE:?set IMAGE to a postgres-spock image}"
 PFX="${HARNESS_PFX:-ph}"
@@ -160,7 +173,7 @@ goat_table() { [[ "$1" == goat_* ]]; }
 # Insert-only tables stay across scenarios, as the ledgers do: a trigger fired
 # ALWAYS refuses their DELETE, in replica mode too. Their rows have random ids
 # and replicate, so they are equal at both sites (onboardstore.ReplicatedTables).
-insert_only_table() { goat_table "$1" || [[ "$1" == operator_key_requesters ]]; }
+insert_only_table() { goat_table "$1" || [[ "$1" == operator_key_requesters || "$1" == onboard_action_outcomes ]]; }
 while read -r t; do goat_table "$t" || NB_TABLES+=("$t"); done < <("${PY[@]}" tables netbird)
 nb_list="'$(IFS=,; echo "${NB_TABLES[*]}" | sed "s/,/','/g")'"
 for s in a b; do
@@ -277,7 +290,7 @@ wire netbird netbird_mgmt "$REPO/ops/postgres/spock/revocation-guard/netbird.sql
                           "$REPO/ops/postgres/spock/hub-authority/netbird.sql"
 wire kratos  ory_narrow   "$REPO/ops/postgres/spock/revocation-guard/kratos.sql" \
                           "$REPO/ops/postgres/spock/hub-authority/kratos.sql"
-wire hydra   ory_narrow
+wire hydra   ory_narrow   "$REPO/ops/postgres/spock/revocation-guard/hydra.sql"
 # Staged revocation kinds go live at a site while every peer's guard accepts
 # them, as spock-mesh-peering and ory-narrow-repset reconcile them after
 # installing the guard.
@@ -289,6 +302,9 @@ for s in a b; do
   live=$(q "$s" kratos "SELECT goat_revocation_kinds_reconcile(jsonb_build_array('$(q "$peer" kratos "SELECT goat_revocation_kinds_report();")'::jsonb));")
   [[ "$live" == "{kratos.identity.group,kratos.sessions}" ]] \
     || { echo "::error::site $s: staged kratos revocation kinds not live: $live"; exit 1; }
+  live=$(q "$s" hydra "SELECT goat_revocation_kinds_reconcile(jsonb_build_array('$(q "$peer" hydra "SELECT goat_revocation_kinds_report();")'::jsonb));")
+  [[ "$live" == "{hydra.consent}" ]] \
+    || { echo "::error::site $s: staged hydra revocation kinds not live: $live"; exit 1; }
 done
 admin_stores_wire
 ts_wait_replicating "${DBS[@]}"
@@ -377,6 +393,22 @@ kratos_create() { # kratos_create <site> <email> <name> [metadata_public json]  
   own=$(kr "$1" "SELECT metadata_admin->>'owner_site' FROM identities WHERE id = '$id';")
   [[ "$own" == "site_$1" ]] || { echo "kratos_create: identity $id at site_$1 has owner_site '$own'" >&2; return 1; }
   echo "$id"
+}
+# The hub-only Ory tools read their site's record only from the mgmt host's
+# Postgres, the container postgres-a (ops/ansible/roles/ory/files/ory-site-is-hub.sh).
+# ory_pg_path <site> prints a PATH whose docker sends postgres-a to that
+# site's container and everything else to the real docker.
+ory_pg_path() {
+  local d="$WORK/ory-pg-$1" real
+  real="$(command -v docker)"
+  if [[ ! -x "$d/docker" ]]; then
+    mkdir -p "$d"
+    printf '%s\n' '#!/usr/bin/env bash' 'args=()' \
+      "for a in \"\$@\"; do [[ \"\$a\" == postgres-a ]] && a='$PFX-$1'; args+=(\"\$a\"); done" \
+      "exec '$real' \"\${args[@]}\"" > "$d/docker"
+    chmod 755 "$d/docker"
+  fi
+  echo "$d:$PATH"
 }
 kname() { kr "$1" "SELECT traits->>'name' FROM identities WHERE id='$2';"; }
 pa_admin() { # pa_admin <site> <identity id>  -> yes|no: metadata_public.groups holds PLATFORM-ADMIN
@@ -506,8 +538,9 @@ fi
 # Scenarios leave rows behind, and one that diverges would make every later
 # one fail on its drift. After each scenario, both sites go back to the rows
 # they held at baseline, the tables a store keeps at each site included
-# (harness.py reset-tables). The revocation ledgers and the operator-key filer
-# table are insert-only and keep every row; no scenario reuses an id.
+# (harness.py reset-tables). The revocation ledgers, the operator-key filer
+# table and the console's release outcomes are insert-only and keep every row;
+# no scenario reuses an id.
 snapshot_baseline() {
   local s db t
   for s in a b; do for db in "${DBS[@]}"; do
@@ -540,6 +573,12 @@ run_scenario() { # run_scenario <file>
   SCRATCH="$WORK/$name.d"; mkdir -p "$SCRATCH"; : > "$SCRATCH/expect"
   LOGDUMP="$WORK/$name.logs"
   echo "== $name"
+  local cut_only; cut_only="$(cut_only_reason "$f")"
+  if [[ "$MODE" == delay && -n "$cut_only" ]]; then
+    echo "    not run in delay mode: cut only: $cut_only"
+    printf '%s\tNOT RUN\tcut only: %s\n' "$name" "$cut_only" >> "$RESULTS"
+    return 0
+  fi
   clear_logs
   local rc=0
   # A subshell on the left of || runs with errexit off, so a failing step
