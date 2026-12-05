@@ -39,8 +39,8 @@ PATTERNS = [
     re.compile(rf"\b{WHO}[,:;]? {DATE}\b", re.I),
     re.compile(rf"\b{WHO}[- ](?:decision|ruling|direction|directive|intent)\W{{0,3}}{DATE}\b", re.I),
     # Inside an attribution only, after a parenthesis or a comma: `owner: "..."` at the
-    # start of a YAML or struct field is data, not prose.
-    re.compile(rf"[(,]\s*{WHO}: [\"“]"),
+    # start of a YAML or struct field, or a template value, is data, not prose.
+    re.compile(rf"[(,]\s*{WHO}: [\"“](?!\{{\{{)"),
     # A colon, then a quotation mark: the word closing a string, or the word and a colon
     # before a code value, is not a quotation of a person.
     re.compile(r"\bverbatim\W{0,3}:\W{0,3}[\"“]\s*\w", re.I),
@@ -116,6 +116,7 @@ def self_test() -> int:
         f'"the refusal reason renders {vb}"',
         f'| "{vb.title()}" and "sorted" contradicted |',
         '  owner: "Board owners (example)"',
+        '- { path: "/var/lib/x", owner: "{{ the_user }}" }',
         f'println!("shown {vb}:");',
     ]
     fails = [s for s in refused if not hits(s)] + [s for s in passed if hits(s)]
