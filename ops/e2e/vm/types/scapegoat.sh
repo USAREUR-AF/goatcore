@@ -14,6 +14,11 @@
 # what the sensor sends is forwarded to a listener on the machine, and the site's
 # acceptance rows pass. Phase 13 again restarts nothing and keeps the site file. With
 # the service stopped, then with the sensor gone, the row that asks each must fail.
+#
+# On a real host (run.sh RUN_HOST, the hardware tier), which has no link to a far end,
+# the sensor is scapegoat's own simulator of the toy protocol, which also waits to be
+# spoken to, on the host's loopback, started once phase 13 has installed it; the session
+# is on the loopback too. The host is first cleared of an earlier run's scapegoat.
 VM_TAPS=1
 # One far end pair on the one hub: four loopback UDP ports from a free base.
 VM_TAP_FAREND="$(python3 -c '
@@ -35,18 +40,20 @@ SG_PORT=47000
 SG_SENSOR_PORT=47001
 SG_FORWARD_PORT=47100
 SG_FAMILY="platform_family: host-class"
-[ "$VM_ARCH" != arm64 ] || SG_FAMILY="platform_family: small-computer"
+[ "$VM_ARCH" != arm64 ] || [ -n "${RUN_HOST:-}" ] || SG_FAMILY="platform_family: small-computer"
+SG_LOCAL="198.51.100.1"; SG_PEER="198.51.100.2"; SG_EXPECT="expected_local_address = \"198.51.100.1/24\""
+[ -z "${RUN_HOST:-}" ] || { SG_LOCAL="127.0.0.1"; SG_PEER="127.0.0.1"; SG_EXPECT="# the session is on the host's loopback"; }
 # The site file: one session to the sensor on the wired link, every message it sends
 # copied to a listener on the machine. Keepalives every 3 s (the archive's toy profile).
 SG_TOML="scapegoat_toml: |
   profile = \"sim-local\"
   node_name = \"$NODE\"
-  expected_local_address = \"198.51.100.1/24\"
+  $SG_EXPECT
   [sessions.sensor]
   protocol = \"toy\"
   enabled = true
-  local = \"198.51.100.1:$SG_PORT\"
-  peer = \"198.51.100.2:$SG_SENSOR_PORT\"
+  local = \"$SG_LOCAL:$SG_PORT\"
+  peer = \"$SG_PEER:$SG_SENSOR_PORT\"
   forward = [\"127.0.0.1:$SG_FORWARD_PORT\"]"
 HOST_VARS="$SG_FAMILY
 $SG_TOML"
@@ -105,7 +112,24 @@ sg_sensor_stop() {
   cat "$RECORD/far-end-sensor.log"
   python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); print("\n".join("%s: %s" % kv for kv in r.items()))' "$RECORD/far-end-sensor.json"
 }
-type_cleanup() { sg_sensor_stop > /dev/null 2>&1 || true; }
+type_cleanup() {
+  if [ -n "${RUN_HOST:-}" ]; then sg_sim_stop > /dev/null 2>&1 || true; else sg_sensor_stop > /dev/null 2>&1 || true; fi
+}
+
+# On a host: scapegoat's toy simulator on the loopback, as the far end.
+sg_sim_start() {
+  # shellcheck disable=SC2016 # expanded on the host
+  vm_ssh "nohup scapegoat sim toy --bind 127.0.0.1:$SG_SENSOR_PORT --interval 1 --data-every 1 > /tmp/scapegoat-far-end.log 2>&1 < /dev/null & echo \$! > /tmp/scapegoat-far-end.pid; sleep 2; cat /tmp/scapegoat-far-end.log"
+}
+sg_sim_stop() {
+  # shellcheck disable=SC2016 # expanded on the host
+  vm_ssh 'test -s /tmp/scapegoat-far-end.pid && kill "$(cat /tmp/scapegoat-far-end.pid)" 2>/dev/null; rm -f /tmp/scapegoat-far-end.pid; cat /tmp/scapegoat-far-end.log'
+}
+
+# On a host: an earlier run's scapegoat taken away, so the refusal finds nothing installed.
+sg_host_clear() {
+  vm_ssh 'sudo sh -c "systemctl disable --now scapegoat 2>/dev/null; rm -rf /opt/scapegoat /etc/scapegoat /etc/systemd/system/scapegoat.service /usr/local/bin/scapegoat /opt/goat/releases/scapegoat; systemctl daemon-reload" && echo cleared'
+}
 
 # What the play installed, read on the machine: the release it came from, the site
 # file's owner and mode and whether it is the declared text, and the service.
@@ -167,11 +191,15 @@ rows_with() {
 }
 
 type_cases() {
+  [ -z "${RUN_HOST:-}" ] || step host-cleared 0 "cleared" -- sg_host_clear
   step phase-13-undeclared 1 "GB-604 scapegoat's site configuration is not declared" "!scapegoat is running" -- join_13_undeclared
   step nothing-installed 0 "absent" -- vm_ssh 'test ! -e /opt/scapegoat && test ! -e /etc/systemd/system/scapegoat.service && echo absent'
-  step link 0 "198.51.100.1/24" -- sg_link
-  step sensor 0 "silent until spoken to" -- sg_sensor_start
+  if [ -z "${RUN_HOST:-}" ]; then
+    step link 0 "198.51.100.1/24" -- sg_link
+    step sensor 0 "silent until spoken to" -- sg_sensor_start
+  fi
   step phase-13 0 "release verified:" "$SG_ARCHIVE" "scapegoat-deploy.yml" "failed=0" "!fatal:" -- join_13
+  [ -z "${RUN_HOST:-}" ] || step sensor 0 "silent until spoken to" -- sg_sim_start
   step installed 0 "USAREUR-AF/scapegoat@scapegoat-v0.1.0@sha256:" "/etc/scapegoat/scapegoat.toml root:root 640" "the site file is the declared text" "active" -- sg_installed
   step established 0 "established" -- sg_status
   step forwarded 0 "forwarded" -- sg_forwarded
@@ -186,7 +214,11 @@ type_cases() {
   step re-established 0 "established" -- sg_status
   # The sensor was spoken to by the machine's session (it sends no toy message before
   # that, tests/test_vm_type_scapegoat.py), and it answered there.
-  step sensor-stopped 0 "spoken_to_by: 198.51.100.1:$SG_PORT" -- sg_sensor_stop
+  if [ -n "${RUN_HOST:-}" ]; then
+    step sensor-stopped 0 "first keepalive from 127.0.0.1:$SG_PORT; answering there" -- sg_sim_stop
+  else
+    step sensor-stopped 0 "spoken_to_by: 198.51.100.1:$SG_PORT" -- sg_sensor_stop
+  fi
   # Two keepalive intervals and the margin with nothing from the sensor: the link is lost.
   step sensor-gone-caught 1 "FAIL  scapegoat-sensor-links-established" "PASS  scapegoat-service-runs" -- \
     rows_with "sleep 15" true
