@@ -148,12 +148,9 @@ checkpoint 2 on hardware proves.
 
    The founder's router takes its entry when it is redeployed, and the
    joiner's mesh address exists only once `join-node` has recorded it in
-   phase 8. So after `join-node` has passed phase 8, redeploy the founder's
-   router, from `ops/ansible`:
-
-   ```bash
-   ansible-playbook -i inventory/mgmt-hosts.ini zenoh-deploy.yml -e target=<founder-site>_hosts -l <founder host>
-   ```
+   phase 8. `join-node` does not redeploy the founder's router, so the run
+   below stops after phase 12, redeploys it, and resumes at phase 13, where
+   the joiner's own router is deployed.
 
    Without the joiner's entry its router only listens, and no sample crosses
    between the sites: `join-node` refuses the plan with GB-602. Without the
@@ -343,11 +340,23 @@ SKIP line instead.
 node-addition sequence (reach, key seeding, the narrowed baseline, the class's
 converge) in numbered phases:
 
+For a joining site's first core machine, the run stops after phase 12, when
+the joiner's mesh address is recorded. Redeploy the founder's router so it
+takes its entry for the joiner (step 1 of "Before the real run"), then resume
+at phase 13. The founder host is the founder group's host in
+`inventory/mgmt-hosts.ini`.
+
 ```text
 goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core --dry-run
 goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core \
-  --address <its LAN address> --yes
+  --address <its LAN address> --yes --to 12
+cd ops/ansible && ansible-playbook -i inventory/mgmt-hosts.ini zenoh-deploy.yml -e target=<founder-site>_hosts -l <founder host> && cd ../..
+goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core \
+  --address <its LAN address> --yes --from 13
 ```
+
+A further machine at a site that already joined runs the verb once, without
+`--to` and `--from`.
 
 Like `standup`, `join-node` draws its graph first and takes `--mode`; its
 graph is still a chain of its phases, so both modes run the same order. It prints the path of its log, then each phase's
