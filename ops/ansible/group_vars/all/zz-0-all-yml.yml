@@ -1,0 +1,240 @@
+# LAB ONLY (probe branch, never a PR): a group_vars/all/ directory hides group_vars/all.yml
+# (Ansible loads one or the other), so the probe's directory carries all.yml's values.
+---
+
+domain: legacy.example
+netbird_domain: "netbird.{{ domain }}"
+
+ghcr_org: "{{ lookup('env', 'GHCR_ORG') or 'usareur-af' }}"
+
+source_repo: "{{ lookup('env', 'GOAT_SOURCE_REPO') or 'USAREUR-AF/goatcore' }}"
+
+rosenpass_enabled: false
+rosenpass_up_flags: "{{ '--enable-rosenpass --rosenpass-permissive' if (rosenpass_enabled | bool) else '' }}"
+
+probation_explainer_enabled: false
+
+rathole_version: "v0.5.0"
+rathole_url: "https://github.com/rapiz1/rathole/releases/download/{{ rathole_version }}/rathole-x86_64-unknown-linux-gnu.zip"
+rathole_bin: /usr/local/bin/rathole
+rathole_config_dir: /etc/rathole
+rathole_heartbeat_timeout: 40
+rathole_retry_interval: 1
+
+
+nethost_mesh_ip: 100.127.1.23
+nethost_user: goat
+netbird_config_path: /opt/netbird/config.yaml
+
+tak_config_dir: /opt/tak
+tak_certs_dir: /opt/tak/certs
+tak_data_dir: /opt/tak/data
+tak_docker_image: "takserver:latest"
+tak_ca_name: goatCA
+tak_federation_name: goat-federation
+
+
+bridge_forwards: []
+
+aws_cmd: "{% if lookup('env', 'AWS_VAULT') %}{% else %}aws-vault exec {{ aws_profile | mandatory('aws_profile is unset. Run inside `aws-vault exec <account> --no-session -- ...`, or declare aws_profile per-instance in the playbook/group_vars. There is no home-instance default — see docs/design/instance-variability-model.md.') }} --no-session -- {% endif %}"
+
+service_tiers:
+  traefik: 0
+  netbird_mgmt: 0
+  netbird_signal: 0
+  postgres: 0
+  kratos: 0
+  hydra: 0
+  selfservice_ui: 0
+  zenoh_router: 0
+  mesh_dns: 0
+  spire_server: 0
+  spire_agent: 0
+  admit_audit: 0
+  netbird_dashboard: 0   # first OIDC login mints the account Owner; admin-gated
+  portal: 1
+  id_admin_console: 1
+  onboard_runner: 1
+  onboard_intake: 1
+  minio: 1
+  audit_subscriber: 1
+  goat_get: 1
+  goat_docs: 1
+  grant_keyd: 1            # no new grant becomes an encryption key without it
+  panoscope: 2
+  stethoscope: 2
+  flashlight: 2
+  isitup: 2
+  obs_stack: 2
+  goat_logship: 2
+  env_health_publishers: 2
+  relay_health: 2
+  relay_metrics_ingest: 2
+  compliance_proxy: 2
+  airdefenders: 3
+  zenoh_sandbox: 3
+  synth_vendors: 3
+  brief: 3
+  dataflows: 3
+
+site_deploy_tier_max: 3
+
+
+oci_t1_r2_endpoint: "image-mirror.example"
+
+oci_t1_ecr_endpoint: "123456789012.dkr.ecr.us-east-1.amazonaws.com"
+
+oci_t1_r2_access_key_id: "{{ lookup('env', 'R2_ACCESS_KEY_ID') }}"
+oci_t1_r2_secret_access_key: "{{ lookup('env', 'R2_SECRET_ACCESS_KEY') }}"
+
+
+isitup_relay_health_public_fqdn: ""
+
+isitup_external_services_catalog:
+  - id: relay-health-public
+    name: "Relay health — this goatnet"
+    desc: >-
+      This goatnet's relay fleet. Public address, its own sign-in.
+    fqdn: "{{ isitup_relay_health_public_fqdn }}"
+    type: external
+    kind: ui
+    access: offmesh
+    category: external
+    icon: heartbeat
+  - id: relay-health-goatnets
+    name: "Relay fleets — all goatnets"
+    desc: >-
+      One row per goatnet, each clicking through to that goatnet's relay
+      fleet.
+    fqdn: "{{ isitup_relay_health_public_fqdn }}"
+    type: external
+    health_path: /goatnets.html
+    link_path: /goatnets.html
+    kind: ui
+    access: offmesh
+    category: external
+    icon: globe
+  - id: consistency-aggregator
+    name: "Consistency — all goatnets"
+    desc: >-
+      Compares every goatnet against the others and names the drift. Off-mesh,
+      so it goes dark when the WAN does.
+    fqdn: consistency.zagros-prod.goat.example
+    type: external
+    kind: ui
+    access: offmesh
+    category: external
+    icon: chart
+  - id: collab-home
+    name: "Collaboration workspace"
+    fqdn: collab.goat.example
+    type: external
+    kind: ui
+    access: offmesh
+    category: external
+    icon: portal
+    desc: >-
+      Chat, docs and files behind one collab sign-in. Password self-service for
+      that account is at idm.collab.goat.example.
+  - id: collab-chat
+    name: "Team chat (Zulip)"
+    desc: >-
+      Team chat, on the collab sign-in.
+    fqdn: chat.collab.goat.example
+    type: external
+    kind: ui
+    access: offmesh
+    category: external
+    icon: chat
+  - id: collab-docs
+    name: "Team docs (Outline)"
+    desc: >-
+      Team documents, on the collab sign-in.
+    fqdn: outline.collab.goat.example
+    type: external
+    kind: ui
+    access: offmesh
+    category: external
+    icon: docs
+  - id: collab-files
+    name: "Team files"
+    desc: >-
+      Shared file storage, on the collab sign-in.
+    fqdn: files.collab.goat.example
+    type: external
+    kind: ui
+    access: offmesh
+    category: external
+    icon: folder
+
+ansible_managed: "Ansible managed — edit the role, not this file (ops/ansible)"
+
+admin_authorized_keys: >-
+  {{ (lookup('env', 'PLATFORM_ADMIN_SSH_PUBKEYS') | default('', true)).split('\n')
+     | map('trim') | select | list }}
+
+dropbear_authorized_keys: "{{ admin_authorized_keys }}"
+dropbear_initramfs_ssh_port: 2222
+
+smtp_from: "person-8@example.org"
+slack_warnings_channel: "#goat-alerts"
+alertmanager_email_subject_tag: "goat"
+obs_host_grafana_default_zone: "netbird-prod.goat.example"
+offline_ca_root_path: "/opt/goat/bootstrap/offline-ca-root.pem"
+obs_host_data_root_alert_record: "F-093"
+onboard_runner_mgmt_probe_record: "F-512"
+ory_brand_name: "goat"
+presence_health_site: "nova-a"
+onboard_runner_image: "ghcr.io/{{ ghcr_org }}/onboard-runner@sha256:3ed6f8dc01bfcaa8063029cbf2b7cff3cd4314aa293b17a2f4240357d0b4b444"
+kratos_selfservice_ui_image: "ghcr.io/{{ ghcr_org }}/kratos-selfservice-ui-node-patched:sha-ef94e9a@sha256:618352eac1cfe374e855afead991dda62373f82a983bf5f2d2be3e6153b02f8c"
+presence_health_image: "ghcr.io/{{ ghcr_org }}/goat-presence-health@sha256:88a12cf48c1dd9868659d573f3895ebff5accdce6537ac08007fad5166ed5a8e"
+
+
+goat_get_goatbuilder_release_repo: "USAREUR-AF/goatcore"
+goat_get_kmod_release_repo: "usareur-af/jetson-wireguard-kmod"
+goat_get_octopod_release_repo: "usareur-af/octo-pod"
+goat_get_mirror_base: "{{ goat_release_mirror_base | default('https://get.goat.example') }}"
+
+goat_get_traefik_dynamic_filename_legacy: "nova-goat-get.yml"
+portal_traefik_dynamic_filename_legacy: "nova-portal.yml"
+
+portal_cert_sign_uri_prefix_default: "urn:goat-nova:vendor="
+portal_audit_subscriber_id: "{{ audit_subscriber_id | default('nova-a') }}"
+
+portal_image: "ghcr.io/{{ ghcr_org }}/goat-zenoh-portal@sha256:48e871d5e0491d974279587f7b27fe4cc1d8727dc11a2aff7cd607010cef1367"
+grant_keyd_image: "ghcr.io/{{ ghcr_org }}/grant-keyd@sha256:af6802b0ab6c1be45755abbf61652c84544f30792eefc719928ecf7c717a53bf"
+id_admin_console_image: "ghcr.io/{{ ghcr_org }}/goat-id-console@sha256:2e94c8ed2c95e43ebda097669a327e0b031b91d832a1dc60f33bfb050d0af542"
+
+id_admin_console_image_compose_fallback: "ghcr.io/{{ ghcr_org }}/goat-id-console@sha256:2e94c8ed2c95e43ebda097669a327e0b031b91d832a1dc60f33bfb050d0af542"
+
+mesh_health_image: "ghcr.io/{{ ghcr_org }}/goat-mesh-health@sha256:c788a98aa3ce8b3aa00afe91e86d935115a41b4894a1f949d90844e31c68f9ea"
+node_net_health_image: "ghcr.io/{{ ghcr_org }}/goat-node-net-health@sha256:fc1741dc7b9035129acf9e0ec54d47adf39b097bdd39286618857f21caa2895a"
+ntp_health_pub_image: "ghcr.io/{{ ghcr_org }}/goat-ntp-health-pub@sha256:327760d397571be90a6ade4181d5c3024374ce065ce28e2882b0f460aa1789db"
+minio_delete_marker_evidence_site: "ZAGROS"
+
+goat_host_etc_dir: /etc/goat
+goat_host_opt_dir: /opt/goat
+goat_controller_state_dir: "{{ lookup('env', 'HOME') }}/.goat/state"
+
+public_door_idm_admin_pw_env: "GOAT_IDM_ADMIN_PW"
+portal_store_label: "org.usareur-af.goat-zenoh-portal.store"
+id_admin_console_store_label: "org.usareur-af.goat-id-console.store"
+goat_zenoh_ledger_component: "nova-zenoh"
+snitch_probe_launchd_label: "net.goat.snitch-probe"
+openobserve_root_email: "{{ lookup('env', 'VEGA_C_OPENOBSERVE_ROOT_EMAIL') | default('', true) }}"
+openobserve_root_password: "{{ lookup('env', 'VEGA_C_OPENOBSERVE_ROOT_PASSWORD') | default('', true) }}"
+openobserve_s3_access_key: "{{ lookup('env', 'VEGA_C_MINIO_ROOT_USER') | default('', true) }}"
+openobserve_s3_secret_key: "{{ lookup('env', 'VEGA_C_MINIO_ROOT_PASSWORD') | default('', true) }}"
+otel_openobserve_user: "{{ lookup('env', 'VEGA_C_OPENOBSERVE_ROOT_EMAIL') | default('', true) }}"
+otel_openobserve_pass: "{{ lookup('env', 'VEGA_C_OPENOBSERVE_ROOT_PASSWORD') | default('', true) }}"
+admit_audit_password_env: "VEGA_ADMIT_AUDIT_PASS"
+dev_ca_age_operator_env: "DEV_CA_AGE_OPERATOR_1"
+mesh_dns_nameserver_group: "goat-mesh-dns"
+relay_certbot_email: "person-28@example.org"
+
+public_door_kanidm_url: "https://idm.goat.example"
+collab_door_kanidm_url: "https://idm.collab.goat.example"
+goat_cert_organization: "goat"
+goat_offboard_github_orgs: "usareur-af,USAREUR-AF"
+
+island_write_classes: []
