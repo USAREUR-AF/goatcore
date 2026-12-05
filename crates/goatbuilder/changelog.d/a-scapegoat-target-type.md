@@ -9,4 +9,4 @@ nothing until it is spoken to first. Its root is encrypted. Phase 13 names the r
 component `scapegoat`; where the pins have no pin of it, phase 13 is a declared skip
 that names the missing pin, and the machine speaks to no sensor. The type declares no
 NetBird group yet, so `join-node --class scapegoat` refuses a run that reaches
-enrolment at its first phase (GB-430).
+enrolment at its first phase (GB-430). (#2464)
