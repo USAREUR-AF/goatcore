@@ -202,7 +202,7 @@ onboard-runner executes (§5).
 | C27 | `POST /operator-keys/{id}/approve` ag, `/api/onboard/operator-keys/{id}/approve` m → `ApproveOperatorKey` `operatorkeys.go:306`; reject `:335`; `GET /operator-key/collect/{id}` ss, `GET /api/onboard/operator-keys/{id}/collect` m → `CollectOperatorKey` `:360` | `operator_keys` (`status`, `secret`, `fingerprint`, `delivered_at`) | No status guard on the `UPDATE`. With a site configured approve, reject and collect are refused at a site that does not own the request, before anything is minted. The two-person rule reads the request's filer (C26) at the deciding site; a key row whose filer row has not arrived there is refused as unverifiable, never decided under a weaker rule | **2** | `owner_site`; `secret` to `console_local` (design §3.2) | `console-c2-operator-key-approve-owner-only` |
 | C28 | `POST /operator-keys/{id}/revoke` ag, `/api/onboard/operator-keys/{id}/revoke` m → `RevokeOperatorKey` `operatorkeys.go:386` | `operator_keys.status`; with a site (schema version 5), also a `goat_revocations` row of kind `console.operator_key` in the same transaction, one row per key (its id is derived from the kind and the key) | unguarded; on a database that holds the ledger, with a site or without one, every read takes the key's revocation from the ledger (`operator_keys_effective`): a revoked key is not active, listed, collectable or approvable whatever its row says (built) | **3** | Ledger row `console.operator_key` | `console-c3-operator-key-revoke-both-sides` |
 | C29 | `opkeys.Dir.Write` / `Remove` (`operatorkeys_api.go:233,249`, `operatorkeys_page.go:230,251`); `POST /api/onboard/operator-keys/reconcile` (`operatorkeys_api.go:319`) | Key directory on the host, read by the portal | Written only at the site that approved | **5** | Each site reconciles its key directory from the replicated rows on a timer | `console-c5-operator-key-dir-converges` |
-| C30 | Boot, `onboardstore.Open` `store.go:39` (`backfillOrgSource` `:133`) | `onboard_proposals` | Every start, every site | **5** | Versioned migration, hub only | `portal-c5-boot-migration-once` |
+| C30 | Boot, `onboardstore.Open` `store.go:84` (`backfillOrgSource` `:271`) | `onboard_proposals` | Every start, except at a site that is not the hub (`GOAT_SITE` ≠ `GOAT_HUB_SITE`) while `onboard_proposals` is in a Spock replication set: there `Open` skips the backfill and takes the hub's rewrite by replication. Where the table does not replicate, every site runs it, as single-site | **5** | None: the boot backfill runs at the hub only (`pgstore.Replicated`), not as a versioned migration | `console-c5-boot-backfill-once` |
 
 ### 4.2 `orgs.db`
 
@@ -214,7 +214,7 @@ onboard-runner executes (§5).
 | C34 | `POST /api/org-registry/orgs/{id}/aliases` m, org-attach → `AddAlias` `store.go:685` | `org_aliases` (PK = alias) | Error-string check (`:709`) | **4** | `value_collisions`: the `insert_exists` resolution with the alias | `console-c4-org-slug-both-sides` |
 | C35 | `POST /api/org-registry/orgs/{id}/merge` m → `MergeOrg` `merge.go:28`; `…/unmerge` → `UnmergeOrg` `merge.go:131` | `orgs`, `org_aliases` (unmerge deletes), `org_parent_edges` | Status, kind and nation read outside the tx | **X12** | Refused while any `orgs` subscription is not `replicating` | `console-x12-merge-refused-while-cut-off` |
 | C36 | `org_registry.go:198`, `org_match_review.go:502` → `RecordNegativePair` `match.go:212` | `org_match_overrides` (PK `(name_norm, org_id)`) | `ON CONFLICT DO NOTHING` | **1** | — | `console-c1-negative-pair-both-sides` |
-| C37 | Boot, `orgstore.Open` `store.go:135` (`backfillNationAlpha3` `:198`, `backfillSectorFromKind` `:245`) | `orgs` | Every start | **5** | Versioned migration, hub only | `portal-c5-boot-migration-once` |
+| C37 | Boot, `orgstore.Open` `store.go:169` (`backfillNationAlpha3` `:274`, `backfillSectorFromKind` `:321`) | `orgs` | Every start, except at a site that is not the hub while `orgs` is in a Spock replication set: there `Open` skips both backfills and takes the hub's rewrite by replication. Where the table does not replicate, every site runs them, as single-site | **5** | None: the boot backfills run at the hub only (`pgstore.Replicated`), not as a versioned migration | `console-c5-boot-backfill-once` |
 
 ### 4.3 In-memory invite store (`internal/store/invites.go`)
 
@@ -386,8 +386,10 @@ the five classes, or adds a rule the design does not yet state.
 | X15 | A counter on a shared row | N19: `accounts.network_serial` (bumped by every group, policy, nameserver and peer change and every enrolment; `IncrementNetworkSerial` `sql_store.go:3378`); `setup_keys.used_times` | Both sites increment from the same value and last-write-wins keeps one. The serial can then go backwards for peers at the other site, and the client ignores any network map whose serial is below the one it holds (NetBird `client/internal/engine.go`, `e.networkSerial > serial`); a map with an equal serial is taken. A one-off key can enrol a peer at each site | Designed, not built: (a) a BEFORE UPDATE trigger on `accounts`, enabled ALWAYS, keeps `network_serial` from going down at a site. Alone it does not converge: last-writer-wins drops an incoming update older than the local row without firing a trigger, so a site that wrote last with a lower serial keeps it, and the sites differ for good. (b) A table `goat_network_serial_served(site, account_id, serial)`, one row per site, written by each site only for itself, so its rows never conflict, in the `netbird_mgmt` set. (c) When another site's row lands, a trigger enabled ALWAYS raises the local `network_serial` to the highest any site served, under the replica role so the raise does not replicate; both sites end on that value. Open question: a write that arrives by replication does not make that site's management push network maps, so after heal a peer learns the other site's changes only at the next change its own management makes; what makes each site's management push after heal is not designed. Peers enrolled from one key above its `usage_limit`: a view over peers per setup key, feeding the resolution queue as `value_collisions` does for the console and portal stores; the NetBird store has no such view (designed, not built) |
 
 Measured by the partition harness (PR #2083), not covered by a rule above: Kratos rewrites an
-identity's credential rows with fresh ids on every admin write, so C41, C44, K4 and K11 at two
-cut-off sites never converge (F-590);
+identity's credential rows with fresh ids on every admin write, so C44, K4 and K11 at two
+cut-off sites never converge (F-590). C41, a create, converges by the hub's resolution of the
+class 4 collision: B's identity is deleted and A's is resaved, which writes A's credential rows
+again so they reach B (ADR 1205 D7, §11);
 N15 POSTed a missing warrant policy at each cut-off site (F-591). **Built** 2026-11-14:
 `netbird-acl-cutover.yml -e cut_off=true` only `PUT`s existing policy ids, and refuses with GB-295,
 before any write, a run that would create or delete a policy; the scenario models that mode.
@@ -452,7 +454,7 @@ issued to two subjects.
 | `portal-c4-prefix-both-sides` | P2 | One queue entry |
 | `portal-c4-probation-hold-both-sides` | P31 | One queue entry |
 | `portal-c5-slot-pool-init-once` | P36 | Pool rows identical; no exception |
-| `portal-c5-boot-migration-once` | P37, C30, C37 | Migration applied once |
+| `portal-c5-boot-migration-once` | P37 | Migration applied once |
 | `portal-c5-affiliation-repair-hub-only` | P13 | Repair runs at the hub only |
 | `portal-c5-affiliation-repair-off-hub-refused` | P13 | The grant half of the repair asked away from the hub is refused there; the hub's repair stands at both sites (design §5.2, version 12) |
 | `portal-c5-acl-render-after-heal` | P42 | Router config equal at both sites |
@@ -491,6 +493,7 @@ issued to two subjects.
 | `console-c4-operator-key-both-sides` | C26 | One queue entry |
 | `console-c4-org-slug-both-sides` | C31, C34 | One queue entry, resolved by org merge after heal |
 | `console-c5-operator-key-dir-converges` | C29 | Key directory equal at both sites |
+| `console-c5-boot-backfill-once` | C30, C37 | The console restarted at each site while cut off: the hub's start rewrites the legacy proposal and org, the other site's start leaves them as they were, the hub's values stand at both sites after heal, and no resolution is logged for the rewrite |
 | `console-x3-two-reissues-both-sides` | C16 | The reissue at the non-owner site is refused; one pending action at both sites |
 | `console-x3-parent-cycle-both-sides` | C33 | Cycle in the queue |
 | `console-x9-installer-report-vs-revoke` | C24, C25 | SSH key revoked at both sites |
@@ -659,13 +662,16 @@ and, for a one-site-only path, when its refusal scenario passes.
 | C26 | 4 | every site, a collision to the resolution queue | `console-c4-operator-key-both-sides`: built | `console-c4-operator-key-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C27 | 2 | one site only: the record's owner | `console-c2-operator-key-approve-owner-only`: built | `console-c2-operator-key-approve-owner-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `console-c2-operator-key-approve-owner-only` (409 `not_owner`) |
 | C28 | 3 | every site | `console-c3-operator-key-revoke-both-sides`: built | `console-c3-operator-key-revoke-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
+| C30 | 5 | one site only: the hub | `console-c5-boot-backfill-once`: built | `console-c5-boot-backfill-once` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `Open` at a site that is not the hub skips the backfill while the table replicates, in the same scenario |
 | C31 | 4 | every site, a collision to the resolution queue | `console-c4-org-slug-both-sides`: built | `console-c4-org-slug-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C32 | 2 | one site only: the record's owner | `console-c2-org-edit-owner-only`: built | `console-c2-org-edit-owner-only` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `console-c2-org-edit-owner-only` (409 `not_owner`) |
 | C34 | 4 | every site, a collision to the resolution queue | `console-c4-org-slug-both-sides`: built | `console-c4-org-slug-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C36 | 1 | every site | `console-c1-negative-pair-both-sides`: built | `console-c1-negative-pair-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
+| C37 | 5 | one site only: the hub | `console-c5-boot-backfill-once`: built | `console-c5-boot-backfill-once` with `HARNESS_MODE=delay`: built, run in the partition harness job | built: `Open` at a site that is not the hub skips the backfills while the table replicates, in the same scenario |
 | C38 | 1 | every site | `console-c1-invite-mint-both-sides`: built | `console-c1-invite-mint-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C39 | 4 | every site, a collision to the resolution queue | `console-c4-invite-token-both-sides`: built | `console-c4-invite-token-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 | C40 | 3 | every site | `console-c3-invite-revoke-vs-consume`: designed (the in-memory invite store has no Postgres table until C38's is built) | not measured in the partition harness job: designed | n/a |
+| C41 | 4 | every site, a collision to the resolution queue | `kratos-c4-same-email-both-sides`: built | `kratos-c4-same-email-both-sides` with `HARNESS_MODE=delay`: built, run in the partition harness job | n/a |
 
 The portal and console paths (§3, §4) get the same three columns once their stores are at the
 multi-writer schema (gate rows I1, I2).
