@@ -585,9 +585,10 @@ fn component_secrets(repo: &Path, env: &config::Environment, name: &str, comp: &
 }
 
 /// The variable that turns `component` off (the endstate catalog's
-/// `present: {var: ...}`, ops/goatbuilder/endstate/catalog.yaml), when the
-/// groups' group_vars set it false; None when the component is on, has no such
-/// flag, or is not in the catalog. Found by service name or ledger.
+/// `present: {var: ...}`, ops/goatbuilder/endstate/catalog.yaml), when every
+/// one of the groups' group_vars sets it false; None when any group leaves it
+/// on (unset or true), or the component has no such flag or is not in the
+/// catalog. Found by service name or ledger.
 fn declared_off(repo: &Path, groups: &[String], component: &str) -> Option<String> {
     let text = std::fs::read_to_string(repo.join("ops/goatbuilder/endstate/catalog.yaml")).ok()?;
     let doc: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
@@ -596,13 +597,17 @@ fn declared_off(repo: &Path, groups: &[String], component: &str) -> Option<Strin
             .then(|| svc.get("present")?.get("var")?.as_str().map(String::from))
             .flatten()
     })?;
-    let value = group_scalars(repo, groups).get(&var)?.to_ascii_lowercase();
-    matches!(value.as_str(), "false" | "no" | "off").then_some(var)
+    let off = |g: &String| {
+        group_scalars(repo, std::slice::from_ref(g))
+            .get(&var)
+            .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "false" | "no" | "off"))
+    };
+    (!groups.is_empty() && groups.iter().all(off)).then_some(var)
 }
 
 /// The skipped secrets row of a component the environment turns off.
 fn declared_off_row(env: &str, groups: &[String], name: &str, var: &str) -> Check {
-    ok(&format!("secrets:{env}:{name}"), format!("skipped: declared: {var} is false for {}, so {name} deploys nothing and needs none of its secrets", groups.join(", ")))
+    ok(&format!("secrets:{env}:{name}"), format!("{DECLARED_SKIP}{var} is false for every group of {env} ({}), so {name} deploys nothing and needs none of its secrets", groups.join(", ")))
 }
 
 /// The row for one component's secrets in one environment.
@@ -1541,9 +1546,13 @@ fn live_rows_skipped() -> Check {
     ok("tool:live-rows", "skipped: declared: a goatlite cuts no release, so the browser rows do not run from this machine".to_string())
 }
 
+/// How a row skipped as declared begins: "not checked", so it is counted as a
+/// check that did not run (Check::skipped), not as a pass.
+const DECLARED_SKIP: &str = "not checked: declared: ";
+
 /// A row only a release reads, skipped with the reason no release is cut here.
 fn release_row_skipped(name: &str, why: &str, what: &str) -> Check {
-    ok(name, format!("skipped: declared: {why}, so this machine does not need {what}"))
+    ok(name, format!("{DECLARED_SKIP}{why}, so this machine does not need {what}"))
 }
 
 /// Under the lite preset phase 1 of the standup creates the secrets file (its
@@ -2170,10 +2179,18 @@ pub fn summary(report: &crate::Report, repo: &Path, env: Option<&str>, site: Opt
         let note = fill(&format!("Note: {}. Fix: {}", plain(&c.detail), plain(c.fix.as_deref().unwrap_or_default())), "", "    ");
         out.push_str(&format!("\n{}\n", note.replacen("Note:", &bold("Note:"), 1)));
     }
-    if !skipped.is_empty() {
+    // Rows skipped as declared (the run needs none of them) are named apart
+    // from the rows --credentials would check.
+    let (declared, unprobed): (Vec<&Check>, Vec<&Check>) = skipped.iter().partition(|c| c.detail.starts_with(DECLARED_SKIP));
+    if !declared.is_empty() {
+        let names: Vec<&str> = declared.iter().map(|c| c.name.as_str()).collect();
+        let line = fill(&format!("Not checked, as declared: {}. This run does not need them; each row says why.", names.join(", ")), "", "      ");
+        out.push_str(&format!("\n{}\n", line.replacen("Not checked, as declared:", &bold("Not checked, as declared:"), 1)));
+    }
+    if !unprobed.is_empty() {
         // Named, so nobody has to pass --all to find out what was left out, and
         // nobody reads a green page as a statement about their credentials.
-        let names: Vec<&str> = skipped.iter().map(|c| c.name.as_str()).collect();
+        let names: Vec<&str> = unprobed.iter().map(|c| c.name.as_str()).collect();
         let line = fill(&format!("Not checked: {}. Nothing unlocked your credential store or asked for a password. To check these too, add --credentials.", names.join(", ")), "", "      ");
         out.push_str(&format!("\n{}\n", line.replacen("Not checked:", &bold("Not checked:"), 1)));
     }
