@@ -57,10 +57,23 @@ pub(crate) fn holds(layout: &Path, digest: &str) -> bool {
     read_index(layout)["manifests"].as_array().is_some_and(|a| a.iter().any(|m| m["digest"] == digest)) && closure(layout, digest).is_some()
 }
 
+/// A part file name no other copy on the host uses: this process, and a counter.
+fn part_name(dst: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let mut name = dst.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".part.{}.{n}", std::process::id()));
+    dst.with_file_name(name)
+}
+
 /// Copy the image `digest` from the layout `from` into the layout `to`: its blobs, then
-/// its entry in `to`'s index.json (written whole through a file beside it, under a lock,
-/// as several builds on one host share the cache).
-pub(crate) fn copy(from: &Path, to: &Path, digest: &str) -> std::io::Result<()> {
+/// its entry in `to`'s index.json, written whole through a file beside it. Each blob
+/// goes through a part file of its own (never a path another copy may hold, which can
+/// be a hard link to that copy's own bundle) and is renamed into place. `shared` is set
+/// for the host's cache, which several builds write at once: its index is rewritten under
+/// a lock file kept in the cache. A bundle's layout gets no lock file.
+pub(crate) fn copy(from: &Path, to: &Path, digest: &str, shared: bool) -> std::io::Result<()> {
     let err = |what: String| std::io::Error::other(what);
     let blobs = closure(from, digest).ok_or_else(|| err(format!("{} does not hold {digest} whole", from.display())))?;
     std::fs::create_dir_all(to.join("blobs/sha256"))?;
@@ -69,14 +82,20 @@ pub(crate) fn copy(from: &Path, to: &Path, digest: &str) -> std::io::Result<()> 
         if verified(to, d).is_some() {
             continue;
         }
-        let part = dst.with_extension("part");
+        let part = part_name(&dst);
         if std::fs::hard_link(&src, &part).is_err() {
-            std::fs::copy(&src, &part)?;
+            let mut w = std::fs::OpenOptions::new().write(true).create_new(true).open(&part)?;
+            std::io::copy(&mut std::fs::File::open(&src)?, &mut w)?;
         }
         std::fs::rename(&part, &dst)?;
     }
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(to.join(".goatbuilder.lock"))?;
-    lock.lock()?;
+    let lock = if shared {
+        let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(to.join(".goatbuilder.lock"))?;
+        f.lock()?;
+        Some(f)
+    } else {
+        None
+    };
     let entry = read_index(from)["manifests"].as_array().and_then(|a| a.iter().find(|m| m["digest"] == digest).cloned()).unwrap_or_else(|| {
         let b = verified(from, digest).unwrap_or_default();
         let mt = serde_json::from_slice::<serde_json::Value>(&b).ok().and_then(|v| v["mediaType"].as_str().map(String::from)).unwrap_or_else(|| "application/vnd.oci.image.manifest.v1+json".into());
@@ -89,10 +108,13 @@ pub(crate) fn copy(from: &Path, to: &Path, digest: &str) -> std::io::Result<()> 
         }
     }
     std::fs::write(to.join("oci-layout"), "{\"imageLayoutVersion\":\"1.0.0\"}")?;
-    let part = to.join("index.json.part");
+    let part = part_name(&to.join("index.json"));
     std::fs::write(&part, serde_json::to_string(&idx).unwrap_or_default())?;
     std::fs::rename(&part, to.join("index.json"))?;
-    lock.unlock()
+    match lock {
+        Some(f) => f.unlock(),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

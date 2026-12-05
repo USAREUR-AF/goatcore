@@ -257,7 +257,7 @@ pub fn bundle(repo: &Path, o: &Options) -> Result<Report> {
     std::fs::create_dir_all(out.join("images")).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", out.join("images").display())))?;
     if let Some(c) = &cache {
         for r in &cached {
-            crate::image_cache::copy(c, &out.join("images"), &digest_of(r)).map_err(|e| goat_errors::coded("GB-254", format!("{}: copying {r} from the image cache {}: {e}", out.join("images").display(), c.display())))?;
+            crate::image_cache::copy(c, &out.join("images"), &digest_of(r), false).map_err(|e| goat_errors::coded("GB-254", format!("{}: copying {r} from the image cache {}: {e}", out.join("images").display(), c.display())))?;
         }
     }
     if !to_pull.is_empty() {
@@ -270,7 +270,7 @@ pub fn bundle(repo: &Path, o: &Options) -> Result<Report> {
         // that cannot be written leaves this bundle whole, and is named.
         if let Some(c) = &cache {
             for r in &to_pull {
-                if let Err(e) = crate::image_cache::copy(&out.join("images"), c, &digest_of(r)) {
+                if let Err(e) = crate::image_cache::copy(&out.join("images"), c, &digest_of(r), true) {
                     checks.push(row("note", format!("not added to the image cache {}: {r}: {e}", c.display())));
                 }
             }
