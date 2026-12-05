@@ -1242,7 +1242,7 @@ def rotation_leaves_leg_checks():
     line = next((l.strip() for l in u.splitlines() if 'rot_admit "rot-admit-leaves-' in l), "")
     admit_fn = u.split("rot_admit() {", 1)[1].split("\n}\n", 1)[0] if "rot_admit() {" in u else ""
     exported = " ".join(l for l in u.splitlines() if l.lstrip().startswith("export"))
-    for f in ("review_and_admit", "admit_by_role", "core_declare", "rec", "ACL_ASSEMBLE", "REC"):
+    for f in ("review_and_admit", "admit_by_role", "core_declare", "role_peerings_declared", "rec", "ACL_ASSEMBLE", "REC"):
         check(re.search(r"\b%s\b" % f, exported), f"rotation leaves leg: {f} is not exported for the admission step's child shell")
     with tempfile.TemporaryDirectory() as d:
         for fails, want in ((0, "FAILS=0"), (1, "STOP rot-admit-leaves-xaa failed")):
