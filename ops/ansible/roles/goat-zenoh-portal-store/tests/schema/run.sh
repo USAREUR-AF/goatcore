@@ -323,13 +323,13 @@ check "the old database is the login's again, with its connection limit" "portal
 check "no new database is left behind" "0" "$(exists legacy_l_next)"
 
 echo "a database the login owns, at a schema version newer than the build's"
-legacy legacy_m || exit 1
-sql legacy_m "INSERT INTO public.schema_migrations (version, applied_at) VALUES ($((WANT + 1)), 1)" >/dev/null
+legacy legacy_newer || exit 1
+sql legacy_newer "INSERT INTO public.schema_migrations (version, applied_at) VALUES ($((WANT + 1)), 1)" >/dev/null
 running
-refused "the play fails, naming both versions" "version $((WANT + 1)), newer than the version $WANT this build installs" -e portal_db_name=legacy_m
+refused "the play fails, naming both versions" "version $((WANT + 1)), newer than the version $WANT this build installs" -e portal_db_name=legacy_newer
 check "the portal is started again" "stop goat-zenoh-portal start goat-zenoh-portal" "$(calls)"
-check "the old database is the login's again" "portal" "$(owner_of legacy_m)"
-check "no new database is left behind" "0" "$(exists legacy_m_next)"
+check "the old database is the login's again" "portal" "$(owner_of legacy_newer)"
+check "no new database is left behind" "0" "$(exists legacy_newer_next)"
 
 echo "a copy that fails after the portal stopped"
 legacy legacy_f || exit 1
