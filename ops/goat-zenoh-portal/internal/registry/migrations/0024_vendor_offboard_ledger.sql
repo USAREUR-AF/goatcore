@@ -1,4 +1,4 @@
--- Schema version 23: an org's offboarding holds at every site (inventory row
+-- Schema version 24: an org's offboarding holds at every site (inventory row
 -- P8; design island-mode-multi-writer.md §3.1 class 3, §5.2).
 --
 -- Offboarding deletes the org's row (DeleteVendor). A trigger on vendors,
@@ -89,12 +89,14 @@ BEGIN
 END $$;
 
 -- Each function above resolves every name through pg_catalog, the registry's
--- schema and then pg_temp, whatever search_path the caller has.
+-- schema and then pg_temp, whatever search_path the caller has (version 18).
+-- CREATE OR REPLACE clears the setting version 18 gave portal_resave_vendor,
+-- so it is set again here.
 DO $$
 DECLARE f text;
 BEGIN
   FOREACH f IN ARRAY ARRAY['portal_vendor_offboarded()', 'portal_vendor_removed()',
-                           'portal_vendor_rows_removed()'] LOOP
+                           'portal_vendor_rows_removed()', 'portal_resave_vendor(text)'] LOOP
     EXECUTE format('ALTER FUNCTION %s SET search_path = pg_catalog, %I, pg_temp', f, current_schema());
   END LOOP;
 END $$;

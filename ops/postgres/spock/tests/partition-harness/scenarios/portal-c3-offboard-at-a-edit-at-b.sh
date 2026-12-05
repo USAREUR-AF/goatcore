@@ -13,7 +13,7 @@
 # (ops/goat-zenoh-portal/internal/api/handlers.go): DeleteVendor's hard delete
 # (internal/registry/registry.go) and RevokeAssignedSlot (slots.go); and, at
 # B, an edit of the org's display name. Before the cut A claims a slot and
-# registers the org on its anchor, as onboarding does. At schema version 23
+# registers the org on its anchor, as onboarding does. At schema version 24
 # the delete's own trigger appends its ledger row (kind portal.vendor).
 
 SYS="ho$(xid | cut -c1-8)"
