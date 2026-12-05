@@ -242,6 +242,9 @@ export GRAFANA_OIDC_CLIENT_SECRET=""  # SECRET
 # ops/ansible/roles/grant-keyd/defaults/main.yml
 export GRANT_KEYD_PORTAL_TOKEN=""  # SECRET
 
+# ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh
+export HUB_DIRECTIVES_NETBIRD_TOKEN_FILE=""  # SECRET
+
 # ops/compose/mgmt-host/docker-compose.ory.yml
 export HYDRA_SECRETS_COOKIE=""  # SECRET
 
@@ -852,7 +855,7 @@ export DEV_EVID=""
 # ops/federation-e2e/env
 export DIRECTORY_REF=""
 
-# ops/scripts/austerity.sh, ops/upstream/candidate/zenoh/mixed-version.sh
+# ops/postgres/admin-stores-merge/drive.sh, ops/postgres/admin-stores-merge/merge.sh …
 export DOCKER=""
 
 # .github/workflows/_image-build.yml
@@ -860,6 +863,9 @@ export DOCKERFILE=""
 
 # ops/compose/goat-obs/dormancy-report/dormancy_report.py
 export DORMANCY_THRESHOLDS=""
+
+# ops/postgres/admin-stores-merge/drive.sh
+export DRILL_RECORD=""
 
 # ops/zenoh/docker-compose.yml, ops/zenoh/loadgen/main.go
 export DRY_RUN=""
@@ -1653,7 +1659,7 @@ export GOAT_DEPLOY_LADDER_SKIP=""
 # ops/scripts/deploy-component.sh
 export GOAT_DEPLOY_LOG_DIR=""
 
-# ops/ansible/roles/rollback-ledger/tasks/main.yml, ops/ansible/standup-bundle-sources.yml …
+# ops/ansible/roles/breakglass-node/tasks/main.yml, ops/ansible/roles/docker-engine/tasks/main.yml …
 export GOAT_DEPLOY_OFFLINE=""
 
 # ops/ansible/roles/isitup/tasks/rows-build.yml, ops/ansible/roles/rollback-ledger/tasks/main.yml
@@ -1836,6 +1842,9 @@ export GOAT_SMTP_SINK_SMTP=""
 # ops/ansible/group_vars/all.yml
 export GOAT_SOURCE_REPO=""
 
+# ops/identity/spock_site_fixture.py
+export GOAT_SPOCK_IMAGE=""
+
 # ops/e2e/suites/goat/stack.sh
 export GOAT_STACK_PG=""
 
@@ -2000,6 +2009,9 @@ export HUB_DIRECTIVES_HUB=""
 
 # ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh
 export HUB_DIRECTIVES_KRATOS=""
+
+# ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh
+export HUB_DIRECTIVES_NETBIRD=""
 
 # ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh
 export HUB_DIRECTIVES_OWNER_REASSERT=""
@@ -2270,6 +2282,9 @@ export MANAGEMENT_A_MEMORY_RESERVATION=""
 
 # ops/rpi-base-image/03b-headless-dropbear-unlock.sh
 export MASK=""
+
+# ops/postgres/admin-stores-merge/drive.sh
+export MAX_BACKUP_AGE_HOURS=""
 
 # ops/netbird/netbird-boot-selfheal.sh
 export MAX_RESTARTS_PER_BOOT=""
@@ -2580,6 +2595,12 @@ export OC_PREFIX=""
 # ops/federation-e2e/units/onecmd.sh
 export OC_SCENARIO=""
 
+# ops/postgres/admin-stores-merge/drive.sh
+export OFFHOST_COPY=""
+
+# ops/postgres/admin-stores-merge/drive.sh
+export OFFHOST_HASH=""
+
 # ops/goat-id-console/internal/config/config.go
 export ONBOARD_CLAIM_REQUEUE_AFTER=""
 
@@ -2673,6 +2694,9 @@ export PCRS=""
 # ops/ci/peering-fixtures.sh
 export PEERING_FIXTURES_PULL_WAIT=""
 
+# ops/postgres/admin-stores-merge/drive.sh
+export PEERS=""
+
 # ops/relay/metrics-publish.sh
 export PEERS_WINDOW_MIN=""
 
@@ -2697,7 +2721,7 @@ export PF_INNER_FOR=""
 # ops/mgmt-host-bootstrap/main.go
 export PGDSN=""
 
-# ops/ansible/roles/netbird-admin-reconcile/files/netbird-admin-reconcile.sh, ops/scripts/peer-dormancy-report.sh …
+# ops/ansible/roles/netbird-admin-reconcile/files/netbird-admin-reconcile.sh, ops/postgres/admin-stores-merge/drive.sh …
 export PG_CONTAINER=""
 
 # ops/ansible/roles/netbird-admin-reconcile/files/netbird-admin-reconcile.sh
@@ -3054,6 +3078,9 @@ export SCENARIO=""
 # ops/loadtest/rca-throughput-decomposition.sh
 export SCRATCH_ROCKSDB=""
 
+# ops/e2e/vm/platform-admin-web-hub-probe.sh
+export SEED_FILE=""
+
 # ops/e2e/vm/founder.sh
 export SELF11=""
 
@@ -3297,7 +3324,7 @@ export TAP_RUN_MARGIN=""
 # ops/e2e/bench/tap-run.sh
 export TAP_RUN_SSH=""
 
-# ops/e2e/vm/run.sh
+# ops/e2e/vm/run.sh, ops/postgres/admin-stores-merge/drive.sh
 export TARGET=""
 
 # ops/mgmt-host-bootstrap/Dockerfile, ops/postgres/spock/Dockerfile

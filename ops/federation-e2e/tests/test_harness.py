@@ -1096,11 +1096,59 @@ def mint_ca(keys, name):
     return "sha256:" + hashlib.sha256(der).hexdigest()
 
 
+def rotation_kept_reads_every_key_checks():
+    """The kept checks compare every key's material across a rotation, not only the keys the
+    run rotates: a run of FE2E_ROT_KEYS="ca ca-gap" still reads leaves, carrier, transport and
+    signing, so the CA leg's kept check has something to compare."""
+    with tempfile.TemporaryDirectory() as d:
+        script = ('set -u; ROT_KEYS="ca ca-gap"; '
+                  'rot_material() { echo "material of $2 on $1"; }; '
+                  'eval "$(sed -n \'/^ROT_ALL_KEYS=/p; /^rot_all_material()/,/^}/p\' units/rotation.sh)"; '
+                  'rot_all_material xaa "$1"')
+        p = subprocess.run(["bash", "-c", script, "x", os.path.join(d, "m.txt")], cwd=ROOT, capture_output=True, text=True)
+        got = [l[3:].strip() for l in read_text(os.path.join(d, "m.txt")).splitlines() if l.startswith("## ")] if os.path.exists(os.path.join(d, "m.txt")) else []
+        check(p.returncode == 0 and set(got) >= {"leaves", "carrier", "transport", "signing", "ca", "ca-gap"},
+              f"rotation kept: rot_all_material reads only the rotated keys: {got} {p.stderr.strip()[-200:]}")
+
+
+def rotation_partner_fps_checks():
+    """Every phase 5 the unit drives is given our CA fingerprint read from the CA file the lab
+    minted for the side, the CA it issues under now (ca, or the one the CA leg moved it to,
+    keys/ca-now), never from the package phase 5 compares it with: rot_confirmed and the
+    transport partner step use rot_ca_partner_fps, which rotation.sh itself defines. And
+    rot_ca_kept fails when it compares nothing."""
+    u = read_text(os.path.join(ROOT, "units", "rotation.sh"))
+    check('["identity"]["ca_fingerprint"]' not in u,
+          "partner fps: units/rotation.sh still reads a CA fingerprint from a package")
+    one = u.split("rot_one() {", 1)[1].split("\n}\n", 1)[0] if "rot_one() {" in u else ""
+    tr = one.split("      transport)", 1)[-1].split("\n        ;;", 1)[0]
+    check('fp="$(rot_ca_partner_fps "$s" "$(rot_ca_now "$s")")"' in tr,
+          "partner fps: the transport partner step does not read our CA fingerprint from the minted CA file")
+    with tempfile.TemporaryDirectory() as d:
+        keys = os.path.join(d, "xaa", "keys")
+        ca, nxt = mint_ca(keys, "ca"), mint_ca(keys, "ca-next")
+        script = ('set -u; eval "$(sed -n \'/^rot_ca_fp()/,/^}/p; /^rot_ca_now()/,/^}/p; /^rot_ca_partner_fps()/,/^}/p\' units/rotation.sh)"; '
+                  'rot_ca_partner_fps xaa "$(rot_ca_now xaa)"; echo ca-next > "$WORK/xaa/keys/ca-now"; rot_ca_partner_fps xaa "$(rot_ca_now xaa)"')
+        p = subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True, env={**os.environ, "WORK": d})
+        check(p.returncode == 0 and p.stdout.split("\n")[:2] == [f"--partner-ca-fingerprint {ca}", f"--partner-ca-fingerprint {nxt}"],
+              f"partner fps: rotation.sh does not give the minted current CA's fingerprint: {p.stdout!r} {p.stderr.strip()[-300:]}")
+    # rot_ca_kept with no material sections compares nothing, and must fail.
+    with tempfile.TemporaryDirectory() as d:
+        before = os.path.join(d, "before.txt")
+        write_text(before, "")
+        script = ('set -u; RECORD="$1"; rot_all_material() { : > "$2"; }; '
+                  'rec() { while [ "$1" != -- ]; do shift; done; shift; "$@"; }; '
+                  'eval "$(sed -n \'/^rot_ca_kept()/,/^}/p\' units/rotation-keys.d/ca.sh)"; rot_ca_kept xaa switch "$2"')
+        p = subprocess.run(["bash", "-c", script, "x", d, before], cwd=ROOT, capture_output=True, text=True)
+        check(p.returncode != 0 and "compared is not empty" in p.stdout,
+              f"partner fps: rot_ca_kept passes when it compares nothing: rc {p.returncode} {p.stdout.strip()!r}")
+
+
 def rotation_confirmed_checks():
     """units/rotation.sh journals each side's two confirmations before the first key turns, the
     way the partner's step after a transport rotation does: phases 5 and 6 with the partner's
-    verifying key, the partner's CA fingerprint from the partner's package, and our agreement's
-    digest. The lab binds the keyring by hand, so without this the first side to rotate
+    verifying key, the partner's CA fingerprint read from the partner's minted CA file (never
+    from the package phase 5 confirms), and our agreement's digest. The lab binds the keyring by hand, so without this the first side to rotate
     transport has no confirmation on record and stops at phase 5 for the call."""
     u = read_text(os.path.join(ROOT, "units", "rotation.sh"))
     main = re.search(r"^unit_main\(\) \{.*?^\}$", u, re.S | re.M)
@@ -1111,7 +1159,8 @@ def rotation_confirmed_checks():
         for s in ("xaa", "xab"):
             os.makedirs(os.path.join(d, s, "keys"))
             write_text(os.path.join(d, s, "keys", "signing.pub"), f"PUB-{s}\n")
-        # docker stands in for each driver: the partner's package carries its CA fingerprint,
+        fps = {s: mint_ca(os.path.join(d, s, "keys"), "ca") for s in ("xaa", "xab")}
+        # docker stands in for each driver: a package would carry another CA fingerprint,
         # our agreement's digest comes from sha256sum, each read on the host that holds it.
         script = ('set -u; NATED=xaa; PARTNER=xab; AVENUE=goatbuilder; RECORD="$1"; '
                   'other() { [ "$1" = xaa ] && echo xab || echo xaa; }; drv_host() { echo "drv-$1"; }; '
@@ -1121,13 +1170,13 @@ def rotation_confirmed_checks():
                   '*ca_fingerprint*) echo "FP-on-$2" ;; *) echo "docker $*" ;; esac; }; '
                   'drive_x() { echo "drive_x $* :: $DRIVE_EXTRA"; }; '
                   'export -f other drv_host docker drive_x; '
-                  'eval "$(sed -n \'/^rot_here()/p; /^rot_confirmed()/,/^}/p\' units/rotation.sh)"; '
+                  'eval "$(sed -n \'/^rot_here()/p; /^rot_ca_fp()/,/^}/p; /^rot_ca_now()/,/^}/p; /^rot_ca_partner_fps()/,/^}/p; /^rot_confirmed()/,/^}/p\' units/rotation.sh)"; '
                   'WORK="$1"; rot_confirmed xaa; rot_confirmed xab')
         p = subprocess.run(["bash", "-c", script, "x", d], cwd=ROOT, capture_output=True, text=True)
         out = (p.stdout + p.stderr).strip()
         for s, them in (("xaa", "xab"), ("xab", "xaa")):
             want = (f"drive_x {s} {them} goatbuilder 5 6 :: --partner-key PUB-{them} "
-                    f"--partner-ca-fingerprint FP-on-drv-{them} --agreement-digest DIGEST-on-drv-{s}-{them}")
+                    f"--partner-ca-fingerprint {fps[them]} --agreement-digest DIGEST-on-drv-{s}-{them}")
             check(p.returncode == 0 and want in out, f"rotation.sh: {s}'s confirmations are not journaled as the partner step's are: {p.returncode} {out!r}")
 
 
@@ -1151,7 +1200,7 @@ def rotation_leaves_leg_checks():
              # A step that reaches goatbuilder runs in the unit's shell (rot_here), its
              # output recorded by rec: each such command, named by its output file.
              'rot_here() { local o="$1"; shift; printf "HERE %s :: %s\\n" "$(basename "$o" .out)" "$*"; }\n'
-             'eval "$(sed -n \'/^rot_snap()/,/^}/p\' units/rotation.sh)"\n'
+             'eval "$(sed -n \'/^rot_snap()/,/^}/p; /^rot_admit()/,/^}/p\' units/rotation.sh)"\n'
              'eval "$(sed -n \'/^rot_one()/,/^}/p\' units/rotation.sh)"\n')
     with tempfile.TemporaryDirectory() as d:
         steps, here = {}, {}
@@ -1205,15 +1254,18 @@ def rotation_leaves_leg_checks():
               f"rotation leaves leg: a carrier rotation runs the leaves leg's admission or phases 11 to 13: {other_names}")
     # The admission step runs through rec.py in a child shell, so review_and_admit and what it
     # calls are exported, and a failed step inside it (admit_by_role records its own) fails it.
-    line = next((l.strip() for l in u.splitlines() if 'rec "rot-admit-leaves-' in l), "")
+    line = next((l.strip() for l in u.splitlines() if 'rot_admit "rot-admit-leaves-' in l), "")
+    admit_fn = u.split("rot_admit() {", 1)[1].split("\n}\n", 1)[0] if "rot_admit() {" in u else ""
     exported = " ".join(l for l in u.splitlines() if l.lstrip().startswith("export"))
-    for f in ("review_and_admit", "admit_by_role", "core_declare", "rec", "ACL_ASSEMBLE", "REC"):
+    for f in ("review_and_admit", "admit_by_role", "core_declare", "role_peerings_declared", "rec", "ACL_ASSEMBLE", "REC"):
         check(re.search(r"\b%s\b" % f, exported), f"rotation leaves leg: {f} is not exported for the admission step's child shell")
     with tempfile.TemporaryDirectory() as d:
-        for fails, want in ((0, "FAILS=0"), (1, "FAILS=1")):
+        for fails, want in ((0, "FAILS=0"), (1, "STOP rot-admit-leaves-xaa failed")):
             script = (f'REC={os.path.join(os.path.dirname(ROOT), "e2e", "rec.py")!r}; export E2E_RECORD_DIR={d!r}; FAILS=0\n'
                       'rec() { python3 "$REC" "$@" || FAILS=$((FAILS + 1)); }\n'
                       f'review_and_admit() {{ echo "admit $*" > "$E2E_RECORD_DIR/admit.called"; FAILS=$((FAILS + {fails})); }}; export -f review_and_admit\n'
+                      'die() { echo "STOP $*"; exit 1; }\n'
+                      f'rot_admit() {{{admit_fn}\n}}\n'
                       'k=leaves s=xaa them=xab N=fwd\n'
                       f'{line}\n'
                       'echo "FAILS=$FAILS"\n')
@@ -2060,6 +2112,210 @@ def old_retired_leaves_checks():
 
 catalog_checks()
 
+# A stand-in for goatbuilder's phases 3 to 14 on one side, enough for the CA leg's order:
+# a stage run (announce, retire, gap) writes a new package at phase 3 and stops at phase 5's
+# operator step, exit 0, naming the command that carries on; a plain run stops at 5 too unless
+# --accept-partner-package takes the partner's package. Phase 6 composes the agreement from
+# our package and the partner's package taken; with any confirmation value it compares
+# --agreement-digest with the agreement just composed (GB-191 on a mismatch, exit 1), and
+# without the digest stops waiting for it, exit 0. Phase 8 is logged; phase 10 stops.
+CA_LEG_GOATBUILDER = r"""
+gb() { # $1 side, $2 partner, $3 from, $4 to, $5 stage word or empty, $6... confirmation values
+  local s="$1" them="$2" from="$3" to="$4" stage="$5" n d own; shift 5
+  local extra="$*"; d="$T/drv-$s/var/lib/goat-federation/$them"; mkdir -p "$d"
+  echo "GB $s $from-$to ${stage:-plain} :: $extra" >> "$T/log"
+  for n in $(seq "$from" "$to"); do
+    case "$n" in
+      3) if [ -n "$stage" ]; then echo $(( $(cat "$T/pkg-$s") + 1 )) > "$T/pkg-$s"; echo "package $s $(cat "$T/pkg-$s")" > "$d/ours.canonical.json"; fi ;;
+      5) case "$extra" in
+           *--accept-partner-package*) cp "$T/pkg-$them" "$T/took-$s" ;;
+           *) echo "stopped: an operator step: do it as the run's table shows, then re-run with --from 6"
+              [ -z "$stage" ] || echo "the command that carries on: goatbuilder federate rotate $them ca $stage --next-ca <pem> --from 6"
+              echo "STOP5 $s ${stage:-plain}" >> "$T/log"; return 0 ;;
+         esac ;;
+      6) if [ "$s" = xaa ]; then echo "xaa=$(cat "$T/pkg-xaa") xab=$(cat "$T/took-xaa")"; else echo "xaa=$(cat "$T/took-xab") xab=$(cat "$T/pkg-xab")"; fi > "$d/agreement.json"
+         own="$(sha256sum "$d/agreement.json" | cut -d' ' -f1)"
+         if [ -n "$extra" ]; then
+           case "$extra" in
+             *--agreement-digest*)
+               local given="${extra##*--agreement-digest }"; given="${given%% *}"
+               if [ "$given" != "$own" ]; then echo "GB-191: --agreement-digest $given is not this agreement's digest $own"; echo "GB191 $s" >> "$T/log"; return 1; fi
+               echo "CONFIRMED $s $(cat "$d/agreement.json")" >> "$T/log" ;;
+             *) echo "waiting for the agreement digest to be compared: read $own to the partner"; return 0 ;;
+           esac
+         fi ;;
+      8) echo "PHASE8 $s ${stage:-plain}" >> "$T/log" ;;
+      10) [ "$from" -lt 10 ] && { echo "stopped: an operator step: re-run with --from 11"; return 0; } ;;
+    esac
+  done
+}
+drive() { gb "$1" "$2" "$4" "$5" ""; }
+drive_x() { local e="${DRIVE_EXTRA-}"; set -f; set -- "$@" $e; set +f; gb "$1" "$2" "$4" "$5" "" "${@:6}"; }
+drive_rotate() { # ROT_KEY ca, ROT_ARGS the stage and its flags
+  local st from=3 a; st="${ROT_ARGS%% *}"; a=" $ROT_ARGS "
+  case "$a" in *" --from "*) from="${a##* --from }"; from="${from%% *}" ;; esac
+  [ "$st" = switch ] && [ "$from" -lt 8 ] && from=8
+  gb "$1" "$2" "$from" 14 "$st"
+}
+"""
+
+
+def rotation_ca_leg_follows_the_phase_5_stop_checks():
+    """`rotate <partner> ca announce`, `retire` and `gap` re-run phase 3, so each stops at
+    phase 5's operator step (exit 0) and our side has not composed the new agreement. The CA
+    leg goes on as operators do: the partner's phase 5 takes our package and its phase 6
+    composes and stops for the digest; our phase 6 composes and compares with the digest of
+    the partner's agreement; the partner's phase 6 compares with the digest of ours and runs
+    on. Each digest comes from the other side's agreement. Then our side carries on from 7
+    (phase 8 runs before our admission), and the gap's resume re-issues our leaves."""
+    ca = os.path.join(ROOT, "units", "rotation-keys.d", "ca.sh")
+    stubs = ('set -u; A=xaa; B=xab; AVENUE=goatbuilder; N=fwd; FAILS=0; T="$1"; RECORD="$1/rec"; WORK="$1/work"; mkdir -p "$RECORD"\n'
+             'other() { [ "$1" = xaa ] && echo xab || echo xaa; }; drv_host() { echo "drv-$1"; }\n'
+             'docker() { [ "$1" = exec ] && [ "$3" = sha256sum ] && { echo "READ $2 $4" >> "$T/log"; sha256sum "$T/$2$4"; return; }; echo "docker $*"; }\n'
+             + CA_LEG_GOATBUILDER +
+             'rec() { local n="$1"; shift; while [ "$1" != -- ]; do shift; done; shift\n'
+             '  if "$@" > "$RECORD/$n.rec" 2>&1; then echo "STEP $n ok" >> "$T/log"; else echo "STEP $n FAIL" >> "$T/log"; FAILS=$((FAILS + 1)); fi; }\n'
+             'review_and_admit() { echo "ADMIT $1 $2" >> "$T/log"; }\n'
+             'rot_die() { echo "DIE $*" >> "$T/log"; exit 3; }\n'
+             'export T; export -f gb drive drive_x drive_rotate other drv_host docker review_and_admit\n'
+             'rot_here() { local o="$1"; shift; ( "$@" ) > "$o" 2>&1; }\n'
+             'rot_ca_fp() { echo "fp-$(basename "$1" .pem)"; }; rot_ca_now() { echo ca; }\n'
+             'rot_ca_partner_fps() { local s="$1" n out=""; shift; for n in "$@"; do out="$out --partner-ca-fingerprint fp-$n"; done; echo "${out# }"; }\n'
+             '. units/rotation-keys.d/ca.sh\n'
+             'N=t; die() { echo "DIE $*" >> "$T/log"; exit 3; }; eval "$(sed -n \'/^rot_admit()/,/^}/p\' units/rotation.sh)"\n'
+             'for f in rot_ca_record_is rot_ca_file_is rot_ca_accept rot_ca_core_roots rot_all_material rot_ca_leaves_under rot_ca_kept rot_ca_as_goatbuilder_reads; do eval "$f() { :; }"; done\n'
+             'for x in xaa xab; do echo 0 > "$T/pkg-$x"; echo 0 > "$T/took-$x"; mkdir -p "$WORK/$x/keys"; echo "PUB-$x" > "$WORK/$x/keys/signing.pub"; done\n'
+             'echo ca > "$WORK/xaa/keys/ca-gap-replaces"\n'
+             # The peering as the setup left it: both sides hold the same agreement.
+             'for x in xaa xab; do y="$(other "$x")"; mkdir -p "$T/drv-$x/var/lib/goat-federation/$y"; echo "xaa=0 xab=0" > "$T/drv-$x/var/lib/goat-federation/$y/agreement.json"; done\n')
+    legs = {
+        "ca": 'ROT_KEY=ca ROT_ARGS="$(rot_rotate_args_ca xaa | cut -d" " -f2-)" drive_rotate xaa xab goatbuilder 0 0 > "$T/rotate.out"; rot_partner_step_ca xaa xab first',
+        "ca-gap": 'ROT_KEY=ca ROT_ARGS="$(rot_rotate_args_ca-gap xaa | cut -d" " -f2-)" drive_rotate xaa xab goatbuilder 0 0 > "$T/rotate.out"; "rot_partner_step_ca-gap" xaa xab first',
+    }
+    for leg, run in legs.items():
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run(["bash", "-c", stubs + run + '\necho "FAILS=$FAILS"', "x", d], cwd=ROOT, capture_output=True, text=True)
+            log = read_text(os.path.join(d, "log")) if os.path.exists(os.path.join(d, "log")) else ""
+            lines = log.splitlines()
+            what = f"ca leg after the phase 5 stop ({leg}):"
+            check(p.returncode == 0 and "FAILS=0" in p.stdout and "GB191" not in log and "DIE" not in log,
+                  f"{what} a step failed or the run stopped: rc {p.returncode} {p.stdout.strip()[-200:]} {p.stderr.strip()[-300:]} log: {[l for l in lines if 'FAIL' in l or 'GB191' in l or 'DIE' in l]}")
+            # Every stage that stopped at 5 ends with the same new agreement confirmed on both
+            # sides, and our phase 8 runs after the stop and before our admission.
+            stops = [i for i, l in enumerate(lines) if l.startswith("STOP5 xaa ") and not l.endswith(" plain")]
+            check(stops, f"{what} no stage stopped at phase 5: {lines[:6]}")
+            for k, i in enumerate(stops):
+                end = stops[k + 1] if k + 1 < len(stops) else len(lines)
+                seg = lines[i:end]
+                conf = {l.split(" ", 2)[1]: l.split(" ", 2)[2] for l in seg if l.startswith("CONFIRMED ")}
+                gen = sum(1 for l in lines[:i + 1] if l.startswith("STOP5 xaa ") and not l.endswith(" plain"))
+                want = f"xaa={gen} xab=0"
+                check(conf.get("xaa") == want and conf.get("xab") == want,
+                      f"{what} after the stop {lines[i]!r} both sides do not confirm the agreement {want}: {conf}")
+                adm = next((j for j, l in enumerate(seg) if l == "ADMIT xaa xab"), None)
+                p8 = next((j for j, l in enumerate(seg) if l.startswith("PHASE8 xaa")), None)
+                check(adm is not None and p8 is not None and p8 < adm,
+                      f"{what} after the stop {lines[i]!r} our phase 8 does not run before our admission: {seg}")
+            if leg == "ca-gap":
+                check(any(l == "PHASE8 xaa gap" for l in lines),
+                      f"{what} the gap's resume does not re-issue our leaves at phase 8: {lines}")
+            # Each digest is read from the other side's agreement, never from the agreement it confirms.
+            other = {"xaa": "xab", "xab": "xaa"}
+            last = None
+            for l in lines:
+                if l.startswith("READ ") and l.endswith("/agreement.json"):
+                    last = l.split(" ")[1]
+                elif l.startswith("GB ") and "--agreement-digest" in l:
+                    side = l.split(" ")[1]
+                    check(last == f"drv-{other[side]}",
+                          f"{what} {side}'s --agreement-digest was not read from {other[side]}'s agreement (last read on {last}): {l}")
+def driver_pull_meets_staged_copy_checks():
+    """goatbuilder's phase 10 stages peerings.yml in the driver's checkout, uncommitted, for
+    review. core_declare then commits the reviewed copy to the trunk and pulls it on the driver:
+    a staged copy that is the declared blob is removed so the pull places it; one that differs
+    stops core_declare, naming both, with neither overwritten. admit_by_role declares
+    goatbuilder's staged copy when its peering list is the reviewed one, and stops naming both
+    when it is not. A failed admission in the rotation leg stops the unit there."""
+    eng = os.path.join(ROOT, "lib", "engine.sh")
+    rel = "ops/ansible/group_vars/core_router/peerings.yml"
+    stub = ('drv_host() { echo drv; }; '
+            'host_exec() { shift; local a=() x; for x in "$@"; do a+=("${x//\\/opt\\/goat/$DRV}"); done; "${a[@]}"; }; ')
+    genv = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org", "GIT_CONFIG_GLOBAL": "/dev/null"}
+
+    def world(d, staged):
+        g = lambda *a, cwd=None: subprocess.run(["git", *a], cwd=cwd, check=True, capture_output=True, env=genv)
+        g("init", "-q", "--bare", "-b", "main", os.path.join(d, "origin.git"))
+        c, drv = os.path.join(d, "xaa", "clone"), os.path.join(d, "drv")
+        g("clone", "-q", os.path.join(d, "origin.git"), c)
+        write_text(os.path.join(c, "README"), "x\n"); g("add", "README", cwd=c); g("commit", "-q", "-m", "one", cwd=c)
+        g("push", "-q", "origin", "HEAD:main", cwd=c)
+        g("clone", "-q", os.path.join(d, "origin.git"), drv)
+        if staged is not None:
+            os.makedirs(os.path.dirname(os.path.join(drv, rel)))
+            write_text(os.path.join(drv, rel), staged)
+        return c, drv
+
+    declared = "zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed-xab\n"
+    for name, staged, ok in (("none", None, True), ("same", declared, True), ("differs", declared + "# not reviewed\n", False)):
+        with tempfile.TemporaryDirectory() as d:
+            c, drv = world(d, staged)
+            src = os.path.join(d, "peerings.yml"); write_text(src, declared)
+            script = (f'set -u; WORK="{d}"; DRV="{drv}"; {stub}'
+                      'eval "$(sed -n \'/^core_declare()/,/^}/p\' "$1")"; core_declare xaa "$2" "$3" "xaa: admit"')
+            p = subprocess.run(["bash", "-c", script, "x", eng, rel, src], capture_output=True, text=True, env=genv)
+            head = subprocess.run(["git", "-C", drv, "log", "-1", "--format=%s"], capture_output=True, text=True).stdout.strip()
+            have = read_text(os.path.join(drv, rel)) if os.path.exists(os.path.join(drv, rel)) else None
+            if ok:
+                check(p.returncode == 0 and head == "xaa: admit" and have == declared,
+                      f"driver pull ({name}): core_declare does not bring the driver onto the trunk with the declared copy: rc {p.returncode} head {head!r} {p.stderr.strip()[-300:]}")
+            else:
+                check(p.returncode != 0 and head == "one" and have == staged
+                      and f"/opt/goat/{rel}" in p.stderr and src in p.stderr,
+                      f"driver pull ({name}): a staged copy that is not the declared one does not stop core_declare naming both, untouched: rc {p.returncode} head {head!r} {p.stderr.strip()[-300:]}")
+
+    # admit_by_role declares goatbuilder's staged copy when its list is the reviewed one.
+    render = "# Each admitted peering, from the subject of its reviewed fragment (phase 10).\n" + declared
+    gb = "# Each partner this core admits (the goat-zenoh role's zenoh_sovereign_peerings),\n# goatbuilder admission.\n" + declared
+    for name, staged, want in (("none", None, "render"), ("same list", gb, "staged"), ("other list", gb.replace("fed-xab", "fed-other"), None),
+                              ("same list, another key", gb + "zenoh_other: unreviewed\n", None)):
+        with tempfile.TemporaryDirectory() as d:
+            drv = os.path.join(d, "drv"); os.makedirs(drv)
+            subprocess.run(["git", "init", "-q", drv], check=True, env=genv)
+            if staged is not None:
+                os.makedirs(os.path.dirname(os.path.join(drv, rel)))
+                write_text(os.path.join(drv, rel), staged)
+            r = os.path.join(d, "render.yml"); write_text(r, render)
+            script = (f'set -u; WORK="{d}"; DRV="{drv}"; {stub}'
+                      'die() { echo "die: $*" >&2; exit 1; }; '
+                      'eval "$(sed -n \'/^role_peerings_declared()/,/^}/p\' "$1")"; role_peerings_declared xaa "$2"')
+            p = subprocess.run(["bash", "-c", script, "x", eng, r], capture_output=True, text=True, env=genv)
+            out = p.stdout.strip()
+            if want == "render":
+                check(p.returncode == 0 and out == r, f"admit_by_role ({name}): with no staged copy the reviewed render is not declared: {out!r} {p.stderr.strip()[-200:]}")
+            elif want == "staged":
+                check(p.returncode == 0 and out != r and os.path.exists(out) and read_text(out) == staged,
+                      f"admit_by_role ({name}): goatbuilder's staged copy is not what is declared: {out!r} {p.stderr.strip()[-200:]}")
+            else:
+                check(p.returncode != 0 and f"/opt/goat/{rel}" in p.stderr and r in p.stderr,
+                      f"admit_by_role ({name}): a staged document that is not the reviewed one does not stop, naming both: rc {p.returncode} {p.stderr.strip()[-300:]}")
+    check("role_peerings_declared" in read_text(eng).split("admit_by_role() {", 1)[-1].split("\n}\n", 1)[0],
+          "admit_by_role: does not declare through role_peerings_declared")
+
+    # A failed admission stops the rotation unit there, so later steps read BLOCKED.
+    u = read_text(os.path.join(ROOT, "units", "rotation.sh")) + read_text(os.path.join(ROOT, "units", "rotation-keys.d", "ca.sh"))
+    check(not re.search(r'rec "rot-[^"]*admit[^"]*" -- bash -c "FAILS=0; review_and_admit', u),
+          "rotation: an admission step is recorded with rec, not rot_admit, so a failed one does not stop the leg")
+    with tempfile.TemporaryDirectory() as d:
+        script = ('set -u; RECORD="$2"; FAILS=0; rec() { FAILS=$((FAILS + 1)); }; '
+                  'N=fwd; die() { printf "%s\\n" "$*" >> "$RECORD/stopped.reason"; exit 1; }; '
+                  'eval "$(sed -n \'/^rot_admit()/,/^}/p\' "$1")"; rot_admit rot-admit-leaves-xaa xaa xab; echo after')
+        p = subprocess.run(["bash", "-c", script, "x", os.path.join(ROOT, "units", "rotation.sh"), d], capture_output=True, text=True)
+        why = read_text(os.path.join(d, "stopped.reason")) if os.path.exists(os.path.join(d, "stopped.reason")) else ""
+        check(p.returncode != 0 and "after" not in p.stdout and "rot-admit-leaves-xaa" in why,
+              f"rotation: a failed admission does not stop the unit naming the step: rc {p.returncode} {why!r} {p.stderr.strip()[-200:]}")
+
+
 def rotation_ca_checks():
     """Our CA's rotation in stages (ADR 1242) is a key of the scenario: units/rotation-keys.d/ca.sh
     gives each stage's command line after `rotate <partner>` (announce with --next-ca, switch,
@@ -2090,7 +2346,7 @@ def rotation_ca_checks():
     if not os.path.isfile(ca):
         return
     load = ('A=xaa; B=xab; HERE="$PWD"; drive_rotate() { echo "ROTATE $ROT_KEY ${ROT_ARGS-}"; }; '
-            'eval "$(sed -n \'/^rot_load_key_steps()/,/^}/p\' units/rotation.sh)"; rot_load_key_steps; ')
+            'eval "$(sed -n \'/^rot_ca_fp()/,/^}/p; /^rot_ca_now()/,/^}/p; /^rot_ca_partner_fps()/,/^}/p; /^rot_load_key_steps()/,/^}/p\' units/rotation.sh)"; rot_load_key_steps; ')
     p = subprocess.run(["bash", "-c", "set -u; " + load +
                         'for k in ca ca-gap; do "rot_rotate_args_$k" xaa; done; '
                         'for f in rot_partner_step_ca rot_partner_step_ca-gap rot_before_ca rot_before_ca-gap rot_ca_material rot_ca_old_retired; do declare -F "$f" >/dev/null || echo "MISSING $f"; done; '
@@ -2291,7 +2547,11 @@ rotation_windows_checks()
 rotation_route_in_child_shells_checks()
 role_core_commits_ca_root_checks()
 rotation_ca_checks()
+rotation_ca_leg_follows_the_phase_5_stop_checks()
+driver_pull_meets_staged_copy_checks()
 rotation_ca_placement_checks()
+rotation_partner_fps_checks()
+rotation_kept_reads_every_key_checks()
 for f in FAIL:
     print(f"FAIL {f}")
 print("ok: federation e2e harness checks" if not FAIL else f"{len(FAIL)} harness check(s) failed")

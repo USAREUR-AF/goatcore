@@ -3,8 +3,10 @@
 # docs/design/federation-key-rotation.md §4 and §6), read by units/rotation.sh.
 #
 # Two keys. `ca` rotates each side's CA without a gap, in the stages goatbuilder runs:
-#   announce  `rotate <partner> ca announce --next-ca <pem>`; the partner confirms our new
-#             package, naming both CAs, and admits it; we confirm the agreement, admit and run
+#   announce  `rotate <partner> ca announce --next-ca <pem>`, which stops at phase 5's
+#             operator step; the partner confirms our new package, naming both CAs, and
+#             composes; each side confirms the agreement with the digest of the other's; the
+#             partner admits; we carry on with the same announce from phase 7, admit and run
 #             phases 11 to 13; strict acceptance on both sides.
 #   switch    the site's core router trusts the next CA beside the current one first; then
 #             `rotate <partner> ca switch`, admission and phases 11 to 13, where our leaves
@@ -13,12 +15,14 @@
 #             the CA certificate the drive names (FED_CA_CERT), the operator's profile
 #             certificate re-issued under it and the context's roots, so the profile derives
 #             it; then
-#             `rotate <partner> ca retire`, the partner confirms our package naming the next
-#             CA alone and admits it, and we confirm, admit and run phases 11 to 13.
+#             `rotate <partner> ca retire`, which stops at phase 5; the partner confirms our
+#             package naming the next CA alone, the agreement is confirmed both ways and the
+#             partner admits it; we carry on with the plain run's phases 7 to 9, admit and run
+#             phases 11 to 13.
 # `ca-gap` is the gap rotation of a CA that may be compromised: the site's CA as goatbuilder
-# reads it moves to a new CA first (the same setup), then `rotate <partner> ca gap --compromised --next-ca <pem>` runs to the partner's
-# confirmation, the partner takes our package naming the new CA alone, and the same gap again
-# re-issues our leaves; admission and phases 11 to 13 follow.
+# reads it moves to a new CA first (the same setup), then `rotate <partner> ca gap --compromised --next-ca <pem>` runs to phase 5's stop,
+# the partner takes our package naming the new CA alone, the agreement is confirmed both ways,
+# and the same gap again from phase 7 re-issues our leaves; admission and phases 11 to 13 follow.
 #
 # The lab mints each new CA as the setup mints the first (lib/engine.sh gen_sovereign), with
 # the operator's profile certificate re-issued under it, under $WORK/<side>/keys with its own
@@ -31,12 +35,8 @@
 # refused with GB-189 and is not driven (rotation.sh marks ca-distrust BLOCKED).
 
 ROT_CA_DIR=/etc/fed-e2e
-
-# The fingerprint goatbuilder gives a CA: sha256 over its DER.
-rot_ca_fp() { # $1 a PEM certificate on this host
-  printf 'sha256:%s\n' "$(openssl x509 -in "$1" -outform DER | sha256sum | cut -d' ' -f1)"
-}
-export -f rot_ca_fp
+# rot_ca_fp, rot_ca_now and rot_ca_partner_fps are units/rotation.sh's: every phase 5 the
+# unit drives reads our CA fingerprints from the minted CA files through them.
 
 # The fingerprints of the certificates in a PEM file read on stdin, sorted, comma-joined.
 rot_ca_fps() {
@@ -47,15 +47,6 @@ pems = re.findall(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", t,
 print(",".join(sorted("sha256:" + hashlib.sha256(ssl.PEM_cert_to_DER_cert(p)).hexdigest() for p in pems)) or "none")'
 }
 export -f rot_ca_fps
-
-# The partner's phase 5 flags: one --partner-ca-fingerprint per CA of side $1 named, read
-# from the CA files the lab minted, as an operator reads their own CA aloud on the call. Phase 5
-# compares them with the CA set our package names, so they never come from the package.
-rot_ca_partner_fps() { # $1 side, $2... CA names
-  local s="$1" n out=""; shift
-  for n in "$@"; do out="$out --partner-ca-fingerprint $(rot_ca_fp "$WORK/$s/keys/$n.pem")"; done
-  echo "${out# }"
-}
 
 # Every other key's material is unchanged across stage $2 of side $1 (rot_one's kept compare
 # brackets the announce; switch and retire run after it). The leaves change at switch, which
@@ -75,7 +66,10 @@ a, b, t = parts(sys.argv[1]), parts(sys.argv[2]), sys.argv[3]
 skip = {x for x in a if x.split("-")[0] == "ca"} | ({"leaves"} if t == "switch" else set())
 problems = [f"{x}: changed" for x in a if x not in skip and a[x] != b.get(x)]
 problems += [f"{x}: no material read" for x in a if x not in skip and not "".join(a[x]).strip()]
-print("compared:", sorted(x for x in a if x not in skip), "; problems:", problems or "none")
+compared = sorted(x for x in a if x not in skip)
+if not compared:
+    problems.append("compared is not empty: no key's material was read before the stage")
+print("compared:", compared, "; problems:", problems or "none")
 sys.exit(1 if problems else 0)
 PY
 }
@@ -142,11 +136,6 @@ sys.exit(1 if bad else 0)
 PY
 }
 export -f rot_ca_judge
-
-# The CA side $1 issues under now (the setup's ca, then each new one the site's CA as goatbuilder reads it moves to).
-rot_ca_now() { # $1 side
-  cat "$WORK/$1/keys/ca-now" 2>/dev/null || echo ca
-}
 
 # A new CA for side $1 named $2, minted as the setup mints the first, valid long enough to
 # outlive the agreement's term and the leaves it signs, with the operator's profile
@@ -249,40 +238,60 @@ rot_ca_accept() { # $1 side, $2 partner, $3 stage
   done
 }
 
-# The partner takes our new package after stage $3, as an operator does on the call: phase 5
-# confirms the package the partner fetched by our copy's digest, with our verifying key and one
-# fingerprint per CA we read aloud ($4..., the CA files the lab minted); phase 6 compares the
-# agreement the partner composes with the digest of ours; then the partner's admission (the
-# setup's review_and_admit, which installs the CA set phase 5 placed) and its phases 11 to 13.
+# The partner takes our new package after stage $3, which re-ran phase 3 and stopped at phase
+# 5's operator step (exit 0) before our phase 6, and the two sides compare the new agreement's
+# digest as operators do on the call, each read from the other side's agreement, never from
+# the agreement it confirms:
+#   1. the partner's phase 5 confirms the package it fetched by our copy's digest, with our
+#      verifying key and one fingerprint per CA we read aloud ($4..., the CA files the lab
+#      minted); its phase 6 composes the new agreement and stops for the digest;
+#   2. our phase 6 composes the same agreement and compares it with the digest of the
+#      partner's (`--agreement-digest` is a flag of the plain run, not of `rotate`);
+#   3. the partner's phase 6 compares its agreement with the digest of ours, and its phases
+#      run on to phase 10's stop.
+# Then the partner's admission (the setup's review_and_admit, which installs the CA set phase 5
+# placed) and its phases 11 to 13. Our side carries on from phase 7 (rot_ca_ours_on).
 rot_ca_partner_takes() { # $1 rotating side, $2 partner, $3 stage, $4... our CA names
   local s="$1" them="$2" t="$3" h w d pub fps ad o rc=0; shift 3
   h="$(drv_host "$s")"; w="/var/lib/goat-federation/$them"
   d="$(docker exec "$h" sha256sum "$w/ours.canonical.json" | cut -d' ' -f1)"
   pub="$(cat "$WORK/$s/keys/signing.pub")"
   fps="$(rot_ca_partner_fps "$s" "$@")"
+  o="$RECORD/rot-ca-partner-composes-$t-$s.out"
+  DRIVE_EXTRA="--accept-partner-package $d --partner-key $pub $fps" \
+    rot_here "$o" drive_x "$them" "$s" "$AVENUE" 5 6 || rc=$?
+  rec "rot-ca-partner-composes-$t-$s" -- bash -c "cat '$o'; exit $rc"
+  ad="$(docker exec "$(drv_host "$them")" sha256sum "/var/lib/goat-federation/$s/agreement.json" | cut -d' ' -f1)"
+  o="$RECORD/rot-ca-confirm-$t-$s.out"; rc=0
+  DRIVE_EXTRA="--agreement-digest $ad" rot_here "$o" drive_x "$s" "$them" "$AVENUE" 6 6 || rc=$?
+  rec "rot-ca-confirm-$t-$s" -- bash -c "cat '$o'; exit $rc"
   ad="$(docker exec "$h" sha256sum "$w/agreement.json" | cut -d' ' -f1)"
-  o="$RECORD/rot-ca-partner-step-$t-$s.out"
-  DRIVE_EXTRA="--accept-partner-package $d --partner-key $pub $fps --agreement-digest $ad" \
-    rot_here "$o" drive_x "$them" "$s" "$AVENUE" 5 14 || rc=$?
+  o="$RECORD/rot-ca-partner-step-$t-$s.out"; rc=0
+  DRIVE_EXTRA="--agreement-digest $ad" rot_here "$o" drive_x "$them" "$s" "$AVENUE" 6 14 || rc=$?
   rec "rot-ca-partner-step-$t-$s" -- bash -c "cat '$o'; exit $rc"
-  rec "rot-ca-partner-admit-$t-$s" -- bash -c "FAILS=0; review_and_admit '$them' '$s' '$N-rot'; [ \"\$FAILS\" = 0 ]"
+  rot_admit "rot-ca-partner-admit-$t-$s" "$them" "$s"
   o="$RECORD/rot-ca-partner-from-11-$t-$s.out"; rc=0
   rot_here "$o" drive "$them" "$s" "$AVENUE" 11 13 || rc=$?
   rec "rot-ca-partner-from-11-$t-$s" -- bash -c "cat '$o'; exit $rc"
 }
 
-# Our side goes on after stage $3: with "confirm", phase 6 confirms the agreement the partner
-# composed (its digest read from the partner's copy, as on the call); then admission and
-# phases 11 to 13, as the leaves leg does.
-rot_ca_ours_on() { # $1 side, $2 partner, $3 stage, [$4 confirm]
-  local s="$1" them="$2" t="$3" ad o rc=0
-  if [ "${4:-}" = confirm ]; then
-    ad="$(docker exec "$(drv_host "$them")" sha256sum "/var/lib/goat-federation/$s/agreement.json" | cut -d' ' -f1)"
-    o="$RECORD/rot-ca-confirm-$t-$s.out"
-    DRIVE_EXTRA="--agreement-digest $ad" rot_here "$o" drive_x "$s" "$them" "$AVENUE" 6 6 || rc=$?
-    rec "rot-ca-confirm-$t-$s" -- bash -c "cat '$o'; exit $rc"
-  fi
-  rec "rot-ca-admit-$t-$s" -- bash -c "FAILS=0; review_and_admit '$s' '$them' '$N-rot'; [ \"\$FAILS\" = 0 ]"
+# Our side goes on after stage $3: with $4, the command the stage's stop names carries on from
+# phase 7, after rot_ca_partner_takes confirmed our phase 6: "plain" is the plain run's phases
+# 7 to 9 (retire's), other words the same `rotate <partner>` stage from phase 7 (announce's,
+# and the gap's, whose phase 8 re-issues our leaves), which stops at phase 10. Then admission
+# and phases 11 to 13, as the leaves leg does.
+rot_ca_ours_on() { # $1 side, $2 partner, $3 stage, [$4 plain | the words after `rotate <partner>`]
+  local s="$1" them="$2" t="$3" o rc=0
+  case "${4:-}" in
+    "") ;;
+    plain)
+      o="$RECORD/rot-ca-on-$t-$s.out"
+      rot_here "$o" drive "$s" "$them" "$AVENUE" 7 9 || rc=$?
+      rec "rot-ca-on-$t-$s" -- bash -c "cat '$o'; exit $rc"
+      rc=0 ;;
+    *) rot_ca_stage "$s" "$them" "$4 --from 7" "rot-ca-on-$t-$s" ;;
+  esac
+  rot_admit "rot-ca-admit-$t-$s" "$s" "$them"
   o="$RECORD/rot-ca-from-11-$t-$s.out"; rc=0
   rot_here "$o" drive "$s" "$them" "$AVENUE" 11 13 || rc=$?
   rec "rot-ca-from-11-$t-$s" -- bash -c "cat '$o'; exit $rc"
@@ -320,7 +329,7 @@ rot_partner_step_ca() { # $1 side, $2 partner, $3 first|second
   next="$(rot_ca_fp "$WORK/$s/keys/ca-next.pem")"
   rot_ca_record_is "$s" "rot-ca-announced-$s" announced "current=$(rot_ca_fp "$WORK/$s/keys/$cur.pem")" "next=$next"
   rot_ca_partner_takes "$s" "$them" announce "$cur" ca-next
-  rot_ca_ours_on "$s" "$them" announce confirm
+  rot_ca_ours_on "$s" "$them" announce "$(rot_rotate_args_ca "$s")"
   rot_ca_file_is "$s" "rot-ca-file-both-$s" "$cur" ca-next
   rot_ca_accept "$s" "$them" announce
   # switch: the core trusts the next CA before our leaves move to it.
@@ -338,20 +347,21 @@ rot_partner_step_ca() { # $1 side, $2 partner, $3 first|second
   rot_ca_stage "$s" "$them" "ca retire" "rot-ca-retire-$s-ran"
   rot_ca_record_is "$s" "rot-ca-retired-$s" retired "current=$next" "next=" "retired=$(rot_ca_fp "$WORK/$s/keys/$cur.pem")"
   rot_ca_partner_takes "$s" "$them" retire ca-next
-  rot_ca_ours_on "$s" "$them" retire confirm
+  rot_ca_ours_on "$s" "$them" retire plain
   rot_ca_kept "$s" retire "$RECORD/rot-ca-retire-$s-before.txt"
   rot_ca_file_is "$s" "rot-ca-file-next-$s" ca-next
 }
 
-# After the gap stopped for the partner's confirmation: the partner takes our package naming
-# the new CA alone, then the same gap again re-issues our leaves under it.
+# After the gap stopped at phase 5: the partner takes our package naming the new CA alone and
+# both sides confirm the new agreement, then the same gap again, from phase 7, re-issues our
+# leaves under it at phase 8.
 rot_partner_step_ca-gap() { # $1 side, $2 partner, $3 first|second
   local s="$1" them="$2" old new; old="$(cat "$WORK/$s/keys/ca-gap-replaces")"
   new="$(rot_ca_fp "$WORK/$s/keys/ca-gap.pem")"
   rot_ca_record_is "$s" "rot-ca-gap-recorded-$s" gap "next=$new" compromised "retired=$(rot_ca_fp "$WORK/$s/keys/$old.pem")"
   rot_ca_partner_takes "$s" "$them" gap ca-gap
-  rot_ca_stage "$s" "$them" "$(rot_rotate_args_ca-gap "$s")" "rot-ca-gap-resumed-$s-ran"
-  rot_ca_ours_on "$s" "$them" gap confirm
+  rot_ca_stage "$s" "$them" "$(rot_rotate_args_ca-gap "$s") --from 7" "rot-ca-gap-resumed-$s-ran"
+  rot_ca_ours_on "$s" "$them" gap
   rot_ca_leaves_under "$s" "rot-ca-gap-leaves-next-$s" ca-gap
   rot_ca_file_is "$s" "rot-ca-gap-file-next-$s" ca-gap
 }

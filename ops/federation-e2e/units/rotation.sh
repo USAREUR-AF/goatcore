@@ -58,8 +58,38 @@ export -f drive
 # rot_here <output file> <command...>: the command in a subshell of this shell, its output
 # to the file; returns its exit status.
 rot_here() { local o="$1"; shift; ( "$@" ) > "$o" 2>&1; }
+# Phase 10's admission on side $2 for its peering with $3, recorded as step $1. A failed one
+# stops the unit there: the steps after it would run on a driver that may be behind its trunk,
+# so they read BLOCKED with this reason instead.
+rot_admit() { # $1 step, $2 side, $3 partner
+  local f="$FAILS"
+  rec "$1" -- bash -c "FAILS=0; review_and_admit '$2' '$3' '$N-rot'; [ \"\$FAILS\" = 0 ]"
+  [ "$FAILS" = "$f" ] || die "$1 failed: $2's admission of its peering with $3 did not complete, so the steps after it are not run"
+}
 # shellcheck source=/dev/null
 . "$HERE/lib/flow.sh"
+
+# Our CA fingerprints as an operator reads them aloud: from the CA files the lab minted for
+# a side ($WORK/<side>/keys), never from the package phase 5 compares them with.
+# The fingerprint goatbuilder gives a CA: sha256 over its DER.
+rot_ca_fp() { # $1 a PEM certificate on this host
+  printf 'sha256:%s\n' "$(openssl x509 -in "$1" -outform DER | sha256sum | cut -d' ' -f1)"
+}
+export -f rot_ca_fp
+# The CA side $1 issues under now: the setup's ca, then each new one the site's CA as
+# goatbuilder reads it moves to.
+rot_ca_now() { # $1 side (units/rotation-keys.d/ca.sh writes keys/ca-now)
+  cat "$WORK/$1/keys/ca-now" 2>/dev/null || echo ca
+}
+
+# The partner's phase 5 flags: one --partner-ca-fingerprint per CA of side $1 named, read
+# from the CA files the lab minted, as an operator reads their own CA aloud on the call. Phase 5
+# compares them with the CA set our package names, so they never come from the package.
+rot_ca_partner_fps() { # $1 side, $2... CA names
+  local s="$1" n out=""; shift
+  for n in "$@"; do out="$out --partner-ca-fingerprint $(rot_ca_fp "$WORK/$s/keys/$n.pem")"; done
+  echo "${out# }"
+}
 
 # Per-key extensions: every units/rotation-keys.d/*.sh, read in name order. A file that
 # defines rot_partner_step_<key> runs the partner's step for that key (arguments: the
@@ -79,7 +109,9 @@ rot_load_key_steps
 # (a key left out is not rotated and its checks are not recorded). ca is our CA's rotation in
 # stages (announce, switch, retire) and ca-gap its gap rotation with --compromised, both from
 # units/rotation-keys.d/ca.sh.
-ROT_KEYS="${FE2E_ROT_KEYS:-leaves carrier transport signing ca ca-gap}"
+# Every key the scenario knows; the kept checks read all of them, whichever the run rotates.
+ROT_ALL_KEYS="leaves carrier transport signing ca ca-gap"
+ROT_KEYS="${FE2E_ROT_KEYS:-$ROT_ALL_KEYS}"
 
 # drive with more arguments for the command (DRIVE_EXTRA, split on spaces): the partner's
 # step passes --accept-partner-package with it.
@@ -87,7 +119,7 @@ ROT_KEYS="${FE2E_ROT_KEYS:-leaves carrier transport signing ca ca-gap}"
 eval "$(declare -f drive | sed '1s/^drive /drive_x /; s/\(goatbuilder -C \/opt\/goat --yes federate .*--to "\$to"\)$/\1 $DRIVE_EXTRA/')"
 export -f drive_x
 # Phase 10 of the leaves leg runs lib/engine.sh's review_and_admit in rec's child shell.
-export -f review_and_admit admit_by_role core_declare rec
+export -f review_and_admit admit_by_role core_declare role_peerings_declared rec
 export ACL_ASSEMBLE REC
 # drive's environment for `goatbuilder federate rotate <partner> <key>` (ROT_KEY): the rotation
 # re-runs phases (8 for the leaves, 3 after a carrier or transport key), which read the same
@@ -135,7 +167,7 @@ rot_material() {
 export -f rot_material
 
 rot_all_material() { # $1 side, $2 file
-  local k; for k in $ROT_KEYS; do echo "## $k"; rot_material "$1" "$k"; done > "$2" 2>&1
+  local k; for k in $ROT_ALL_KEYS; do echo "## $k"; rot_material "$1" "$k"; done > "$2" 2>&1
 }
 
 # The checks of one key on one side, and of the key itself, as the catalog names them.
@@ -294,7 +326,7 @@ PY
     # places the new edge and republisher leaves. The partner's edge trusts our CA, which a
     # leaves rotation keeps, so the partner runs nothing. Both steps fall in this side's
     # window. review_and_admit records its own steps through rec, so a failed one fails this.
-    rec "rot-admit-leaves-$s" -- bash -c "FAILS=0; review_and_admit '$s' '$them' '$N-rot'; [ \"\$FAILS\" = 0 ]"
+    rot_admit "rot-admit-leaves-$s" "$s" "$them"
     local lo="$RECORD/rot-from-11-leaves-$s.out" lrc=0
     rot_here "$lo" drive "$s" "$them" "$AVENUE" 11 13 || lrc=$?
     rec "rot-from-11-leaves-$s" -- bash -c "cat '$lo'; exit $lrc"
@@ -318,15 +350,16 @@ PY
         d="$(docker exec "$(drv_host "$s")" sha256sum "/var/lib/goat-federation/$them/ours.canonical.json" | cut -d' ' -f1)"
         # The lab binds the keyring by hand (lib/engine.sh), so no confirmation 1 is
         # journaled on the partner's side: its phase 5 asks the keys with the package. The
-        # values are the ones the call would read: our verifying key and our CA fingerprint.
+        # values are the ones the call would read: our verifying key and our CA fingerprint,
+        # read from our minted CA file, never from the package the partner confirms.
         pub="$(cat "$WORK/$s/keys/signing.pub")"
-        fp="$(docker exec "$(drv_host "$s")" python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["identity"]["ca_fingerprint"])' "/var/lib/goat-federation/$them/ours.canonical.json")"
+        fp="$(rot_ca_partner_fps "$s" "$(rot_ca_now "$s")")"
         # Nor is confirmation 2 journaled through the command: the agreement digest is
         # passed too. The agreement carries no WireGuard key, so it is the one held now.
         ad="$(docker exec "$(drv_host "$them")" sha256sum "/var/lib/goat-federation/$s/agreement.json" | cut -d' ' -f1)"
         t0="$(date +%s.%N)"; printf '%s\tpartner-step-start\n' "$t0" >> "$RECORD/rot-$k-$s.times"
         local po="$RECORD/rot-partner-step-$k-$s.out" prc=0
-        DRIVE_EXTRA="--accept-partner-package $d --partner-key $pub --partner-ca-fingerprint $fp --agreement-digest $ad" \
+        DRIVE_EXTRA="--accept-partner-package $d --partner-key $pub $fp --agreement-digest $ad" \
           rot_here "$po" drive_x "$them" "$s" "$AVENUE" 5 14 || prc=$?
         rec "rot-partner-step-$k-$s" -- bash -c "cat '$po'; exit $prc"
         # drive_x stops at phase 10's hand-off; phase 11 is where the partner replaces our
@@ -465,17 +498,18 @@ rot_retired() { # $1 key
 }
 
 # Both confirmations journaled on one side, as a call would leave them: phases 5 and 6 with
-# the partner's verifying key, the partner's CA fingerprint from its package, and our
+# the partner's verifying key, the partner's CA fingerprint read from its minted CA file (never
+# from the package phase 5 confirms), and our
 # agreement's digest, the values the partner's step after a transport rotation passes. The
 # lab binds the keyring by hand, so without this the side that rotates transport first has
 # none, and its rotate and the ordinary command after it stop at phase 5 for the call.
 rot_confirmed() { # $1 side
   local s="$1" them pub fp ad; them="$(other "$s")"
   pub="$(cat "$WORK/$them/keys/signing.pub")"
-  fp="$(docker exec "$(drv_host "$them")" python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["identity"]["ca_fingerprint"])' "/var/lib/goat-federation/$s/ours.canonical.json")"
+  fp="$(rot_ca_partner_fps "$them" "$(rot_ca_now "$them")")"
   ad="$(docker exec "$(drv_host "$s")" sha256sum "/var/lib/goat-federation/$them/agreement.json" | cut -d' ' -f1)"
   local co="$RECORD/rot-confirmed-$s.out" crc=0
-  DRIVE_EXTRA="--partner-key $pub --partner-ca-fingerprint $fp --agreement-digest $ad" \
+  DRIVE_EXTRA="--partner-key $pub $fp --agreement-digest $ad" \
     rot_here "$co" drive_x "$s" "$them" "$AVENUE" 5 6 || crc=$?
   rec "rot-confirmed-$s" -- bash -c "cat '$co'; exit $crc"
 }
