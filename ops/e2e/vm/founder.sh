@@ -1063,8 +1063,13 @@ PY
     # every site, the founder's own included (ops/postgres/spock/hub-authority/kratos.sql).
     # join-node phase 13 writes goat_hub_site from it at both sites: spock-mesh-wire, on the
     # founder (its mirror) and on the joiner, runs ory-narrow-repset.
-    on_laptop "cd ~/goatcore/ops/ansible/group_vars && for g in ${NET}_hosts $JG; do grep -qs '^goatnet_hub_site:' \$g/zz-vm-hub.yml || printf 'goatnet_hub_site: $NET\n' >> \$g/zz-vm-hub.yml; done"
-    DECLS+=("the goatnet's hub, the founder site $NET: goatnet_hub_site in group_vars/${NET}_hosts and group_vars/$JG (zz-vm-hub.yml), which ory-narrow-repset writes into goat_hub_site at each site (ADR 1205 D8, D10)")
+    # Each site names itself beside the hub (goatnet_site): the portal store records
+    # both, and refuses a run that names a hub and no site (goat-zenoh-portal-store
+    # tasks/hub-record.yml; design island-mode-multi-writer.md, schema version 13).
+    # Both are Spock node names, as spock-mesh-peering derives them: site_id with - as _.
+    HUBN="$(printf '%s' "$NET" | tr '-' '_')"; JN="$(printf '%s' "$JSITE" | tr '-' '_')"
+    on_laptop "cd ~/goatcore/ops/ansible/group_vars && for p in ${NET}_hosts:$HUBN $JG:$JN; do g=\${p%%:*}; f=\$g/zz-vm-hub.yml; grep -qs '^goatnet_hub_site:' \$f || printf 'goatnet_hub_site: $HUBN\n' >> \$f; grep -qs '^goatnet_site:' \$f || printf 'goatnet_site: %s\n' \${p#*:} >> \$f; done"
+    DECLS+=("the goatnet's hub, the founder site $HUBN, and each site's own name: goatnet_hub_site and goatnet_site in group_vars/${NET}_hosts and group_vars/$JG (zz-vm-hub.yml), which ory-narrow-repset writes into goat_hub_site at each site (ADR 1205 D8, D10)")
     # The joining site and the founder recognise each other's SPIRE trust domains by
     # federation (ADR 1164 D2; join-node refuses without it, GB-467): each publishes
     # its bundle endpoint on its mesh address and takes the other's bundle from the
