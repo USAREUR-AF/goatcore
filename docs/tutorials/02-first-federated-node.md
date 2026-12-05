@@ -213,7 +213,7 @@ checkpoint 2 on hardware proves.
 
 Your hardware is any machine you reach over the network: a physical board or a cloud host.
 
-For a physical machine you also need a label printer with durable (laminated) tape: every network technician or administrator and every platform engineer or administrator carries one for site work. Name each machine in the inventory before power-on and label it at unboxing ([`bare-metal-install.md` section 5](../operations/bare-metal-install.md#5-standards-for-every-node-it-will-move), [ADR 1282](../adr/1282-machine-names-and-labels.md)), never later.
+For a physical machine, the site practice is to name each machine in the inventory before power-on and to label it at unboxing, with durable (laminated) tape from a label printer ([`bare-metal-install.md` section 5](../operations/bare-metal-install.md#5-standards-for-every-node-it-will-move), [ADR 1282](../adr/1282-machine-names-and-labels.md)). It is practice, not a prerequisite: nothing in this tutorial checks for a label, and a machine without one joins the same way.
 
 ```text
 goatbuilder doctor --env <env> --credentials
@@ -336,10 +336,27 @@ site declares absent reads N/A, not FAIL.
 
 **Checkpoint 2.** `goatbuilder assay <joiner-site>` is green for the joiner,
 with the fresh-peer rows run from the joiner's network and a goat context for
-each site on the machine that runs it. The cross-site round trip uses the
-contexts named after the two sites, `<joiner-site>` and `<founder-site>`; add
-`--var goat_context=<name> --var goat_context_peer=<name>` when yours are named
-otherwise. **Checkpoint 3**, the federation
+each site on the machine that runs it. The cross-site round trip publishes
+through one site's router and listens on the other's, with the contexts named
+after the two sites, `<joiner-site>` and `<founder-site>`. Without them its
+row is `UNKNOWN`, which is never a pass, and the assay exits 3 (GB-048). On a
+goatlite, install both on that machine, your laptop, from the goatnet's
+certificate authority:
+
+```text
+ops/scripts/create-founder-identity.sh <founder-site>
+ops/scripts/create-founder-identity.sh <joiner-site>
+```
+
+The first is the context tutorial 0 installed, and running it again changes
+nothing. The second reads the joiner's `vars.yml` and its certificate manifest,
+`ops/enrollment/manifests/<joiner-site>-certs.yaml`, and points the context at
+the joiner's router. Each ends `verified: goat --context <site> status opens an
+mTLS session to the router`; check the joiner's with
+`goat --context <joiner-site> status`. On a goatnet whose identity console
+issues welcome packages, each site's context comes from the package instead.
+Add `--var goat_context=<name> --var goat_context_peer=<name>` to the assay
+when your contexts are named otherwise. **Checkpoint 3**, the federation
 evidence: every replication subscription reports `replicating` in both
 directions (`goatbuilder assay <founder-site>` reads the founder's half); a write on the founder appears in the joiner's database; the
 same deletion replicates back; and `signal-federation-verify.yml` passes, naming
@@ -359,8 +376,18 @@ at the founder. It waits for that identity at the joiner, deletes it there,
 and waits for the deletion to reach the founder. It passes on exit 0 with
 `identity-roundtrip: PASS …`. It refuses, writing nothing, when the address
 already exists. When it fails part way, it still deletes what it created and
-says so. Each admin URL is that site's Kratos admin API, for example through
-`ssh -L` to the management host. **Checkpoint 4:**
+says so. Each admin URL is that site's Kratos admin API, which the management
+host publishes on `127.0.0.1:4434` only. Forward one local port to each site's
+management host, in a terminal you leave open:
+
+```text
+ssh -N -L 14434:127.0.0.1:4434 <user>@<founder host> &
+ssh -N -L 24434:127.0.0.1:4434 <user>@<joiner host> &
+```
+
+Then run the probe with
+`--founder http://127.0.0.1:14434 --joiner http://127.0.0.1:24434`, and stop
+both forwards when it is done (`kill %1 %2`). **Checkpoint 4:**
 
 ```text
 goatbuilder status --env <env>
