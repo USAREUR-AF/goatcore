@@ -277,7 +277,10 @@ EOF
     # sends the box this laptop's goat rather than have the box fetch the release.
     local offline_env=""
     case " $GB_FLAGS " in *" --offline "*) offline_env="env GOAT_DEPLOY_OFFLINE=1 " ;; esac
-    { gb "${offline_env}python3 ops/validation/generate-values.py $NAME" && gb "${offline_env}ops/scripts/create-assay-probe-identity.sh $NAME"; } 2>&1 | tee "$RECORD/assay-setup.log" || failed "the assay set-up (generate-values.py, create-assay-probe-identity.sh)" "assay-setup.log"
+    # The laptop trusts the goatnet's root, as tutorial 00 has the person do before the
+    # assay: the rows it runs from the laptop reach the box over HTTPS.
+    { gb "sudo cp ops/enrollment/ca/$NAME/root-cert.pem /usr/local/share/ca-certificates/$NAME-root.crt && sudo update-ca-certificates" \
+        && gb "${offline_env}python3 ops/validation/generate-values.py $NAME" && gb "${offline_env}ops/scripts/create-assay-probe-identity.sh $NAME"; } 2>&1 | tee "$RECORD/assay-setup.log" || failed "the assay set-up (the root trusted, generate-values.py, create-assay-probe-identity.sh)" "assay-setup.log"
     if [ "$rc" = 0 ]; then
       gb "goatbuilder $GB_FLAGS assay $NAME" 2>&1 | tee "$RECORD/assay.log" || failed "the acceptance gate, goatbuilder assay" "assay.log"
     fi
