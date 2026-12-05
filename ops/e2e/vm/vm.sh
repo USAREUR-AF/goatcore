@@ -5,7 +5,7 @@
 #
 # VM_TAP_MODEL: a card that reports a link speed, as a wired port does (virtio has none).
 VM_TAP_MODEL="${VM_TAP_MODEL:-e1000}"
-# Set before vm_up: VM_WORK, VM_ARCH (amd64|arm64), VM_UBUNTU (24.04), VM_PORT,
+# Set before vm_up: VM_WORK, VM_ARCH (amd64|arm64), VM_UBUNTU (24.04, 26.04), VM_PORT,
 # VM_MEM, VM_CPUS, VM_TAPS (how many extra wired interfaces), VM_IMAGES (the cache).
 # VM_TAP_FAREND=<udp port base>: each extra interface's hub also carries two far ends,
 # a and b (ops/e2e/vm/tap-farend.py).
@@ -104,6 +104,22 @@ vm_tap_net() {
 # vm_mac N: QEMU's own locally administered prefix, and the interface's number.
 vm_mac() { printf '%s:%02x' "$(printf '%s:' 52 54 00 00 00 | sed 's/:$//')" "$1"; }
 
+# vm_accel ARCH: kvm where this machine runs ARCH itself and /dev/kvm is usable, else tcg.
+vm_accel() {
+  if [ "$1" = "$(dpkg --print-architecture 2>/dev/null || echo amd64)" ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then echo kvm; else echo tcg; fi
+}
+
+# vm_machine ARCH ACCEL: sets VM_QEMU to the emulator and its machine line for ARCH, the
+# one every harness VM boots with (vm_up, founder.sh, ops/vm-image/build.sh and
+# zero-saas/lab.sh): q35 for amd64; virt with UEFI firmware (VM_UEFI) for arm64.
+vm_machine() {
+  case "$1" in
+    amd64) VM_QEMU=(qemu-system-x86_64 -machine "q35,accel=$2" -cpu "$([ "$2" = kvm ] && echo host || echo max)") ;;
+    arm64) VM_QEMU=(qemu-system-aarch64 -machine "virt,accel=$2" -cpu "$([ "$2" = kvm ] && echo host || echo cortex-a72)" -bios "${VM_UEFI:-/usr/share/qemu-efi-aarch64/QEMU_EFI.fd}") ;;
+    *) vm_die "no architecture $1"; return 1 ;;
+  esac
+}
+
 # vm_up: boot, and wait for SSH.
 vm_up() {
   vm_image && vm_seed || return 1
@@ -113,9 +129,8 @@ vm_up() {
   # NVMe one, and stops at the seed, which holds no boot loader.
   local -a root=(-drive "file=$VM_WORK/disk.qcow2,if=virtio,format=qcow2")
   [ "${VM_ROOT_BUS:-virtio}" != nvme ] || root=(-drive "file=$VM_WORK/disk.qcow2,if=none,id=root,format=qcow2" -device "nvme,drive=root,serial=goatroot,bootindex=0")
-  VM_ACCEL=tcg
+  VM_ACCEL="$(vm_accel "$VM_ARCH")"
   local -a m net
-  if [ "$VM_ARCH" = "$(dpkg --print-architecture 2>/dev/null || echo amd64)" ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then VM_ACCEL=kvm; fi
   net=(-netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$VM_PORT-:22" -device "virtio-net-pci,netdev=n0,mac=$(vm_mac 0)")
   # Each extra interface is one end of a QEMU hub, with nothing else on it but the far
   # ends VM_TAP_FAREND puts there: a link that is up and carries what the test sends.
@@ -125,11 +140,8 @@ vm_up() {
   done
   # The wire to the other VM: its frames go as UDP datagrams between two loopback ports.
   [ -z "${VM_LINK:-}" ] || net+=(-netdev "dgram,id=l0,local.type=inet,local.host=127.0.0.1,local.port=${VM_LINK%%:*},remote.type=inet,remote.host=127.0.0.1,remote.port=${VM_LINK##*:}" -device "virtio-net-pci,netdev=l0,mac=$(vm_mac "$VM_LINK_MAC")")
-  case "$VM_ARCH" in
-    amd64) m=(qemu-system-x86_64 -machine "q35,accel=$VM_ACCEL" -cpu "$([ "$VM_ACCEL" = kvm ] && echo host || echo max)" -device i6300esb -action watchdog=none) ;;
-    arm64) m=(qemu-system-aarch64 -machine "virt,accel=$VM_ACCEL" -cpu "$([ "$VM_ACCEL" = kvm ] && echo host || echo cortex-a72)" -bios "${VM_UEFI:-/usr/share/qemu-efi-aarch64/QEMU_EFI.fd}" -device i6300esb -action watchdog=none) ;;
-    *) vm_die "no architecture $VM_ARCH"; return 1 ;;
-  esac
+  vm_machine "$VM_ARCH" "$VM_ACCEL" || return 1
+  m=("${VM_QEMU[@]}" -device i6300esb -action watchdog=none)
   local -a wrap=()
   if ! command -v "${m[0]}" >/dev/null; then
     # A machine with no emulator for this architecture runs it from a container.
@@ -148,10 +160,40 @@ vm_up() {
   local tries=$((VM_BOOT_WAIT / 5))
   for i in $(seq 1 "$tries"); do
     kill -0 "$VM_PID" 2>/dev/null || { vm_die "the VM exited before SSH came up: $(tail -2 "$VM_WORK/qemu.log" | tr '\n' ' ')"; return 1; }
-    if vm_ssh true 2>/dev/null; then vm_ssh 'sudo cloud-init status --wait >/dev/null 2>&1 || true'; return 0; fi
+    if vm_ssh true 2>/dev/null; then vm_ssh 'sudo cloud-init status --wait >/dev/null 2>&1 || true'; vm_named; return; fi
     sleep 5
   done
   vm_die "no SSH after ${VM_BOOT_WAIT} s ($VM_WORK/console.log)"
+}
+
+# vm_named: every interface vm_seed names (mgmt0, tap<N>, link0) has its name. On the
+# first boot cloud-init renames them; where an interface is already up it cannot (Ubuntu
+# 26.04: "[busy] Error renaming"), and the netplan link files it wrote name it at the
+# next boot, so the machine is restarted once. A name still missing is refused.
+vm_named() {
+  local names=(mgmt0) i missing boot
+  for i in $(seq 1 "$VM_TAPS"); do names+=("tap$((i - 1))"); done
+  [ -z "${VM_LINK:-}" ] || names+=(link0)
+  vm_missing() {
+    local have n out=""
+    have=" $(vm_ssh 'ip -o link' | sed -n 's/^[0-9]*: \([^:@ ]*\).*/\1/p' | tr '\n' ' ') "
+    for n in "${names[@]}"; do case "$have" in *" $n "*) ;; *) out="$out $n" ;; esac; done
+    echo "${out# }"
+  }
+  missing="$(vm_missing)"
+  [ -n "$missing" ] || return 0
+  echo "vm: no interface named $missing after the first boot; restarting once so udev names it"
+  boot="$(vm_ssh cat /proc/sys/kernel/random/boot_id)"
+  vm_ssh 'sudo systemctl reboot' >/dev/null 2>&1 || true
+  local now=""
+  for i in $(seq 1 $((VM_BOOT_WAIT / 5))); do
+    sleep 5
+    now="$(vm_ssh cat /proc/sys/kernel/random/boot_id 2>/dev/null)" || now=""
+    [ -z "$now" ] || [ "$now" = "$boot" ] || break
+  done
+  [ -n "$now" ] && [ "$now" != "$boot" ] || { vm_die "the restart did not come back over SSH within ${VM_BOOT_WAIT} s ($VM_WORK/console.log)"; return 1; }
+  missing="$(vm_missing)"
+  [ -z "$missing" ] || { vm_die "no interface named $missing, after a restart either ($VM_WORK/console.log)"; return 1; }
 }
 
 vm_ssh() {

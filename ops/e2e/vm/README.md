@@ -12,6 +12,11 @@ cache (`VM_IMAGES`, default `~/.cache/goat-vm-images`).
 - KVM when the VM's architecture is this machine's and `/dev/kvm` is usable, else
   emulation. A machine with no emulator for the architecture runs it from the
   container in `Dockerfile`. The record's `accel` says which.
+- Each interface has the name the seed gives it (`mgmt0`, `tap<N>`, `link0`) before
+  any phase runs. Where cloud-init could not rename one on the first boot (on
+  Ubuntu 26.04 the interface is already up), `vm_named` in `vm.sh` restarts the
+  machine once, so it boots with the names, and stops the run if one is still
+  missing (`tests/test_vm_harness_interface_names.py`).
 - `types/<type>.sh` says what the machine needs and what its checks must read. It
   may give the synthetic goatnet release components (`COMPONENTS`, rows of
   `fleet-pins.yaml`) and the pins rendered for the machine's group
@@ -68,6 +73,13 @@ ops/vm-image/zero-saas/lab.sh prepare-laptop --work /path/lab
 ops/e2e/vm/founder.sh --work /path/lab --image /path/image/goatlite-ubuntu-24.04-amd64.qcow2 --record /path/record \
   [--phase-11-stand-in [--joiner-site beta]] [--keep]
 ```
+
+`--arch arm64` and `--ubuntu 26.04`, given the same to all three commands, run the
+founder, the node and every `--then` machine as arm64 VMs of that Ubuntu release, on
+an arm64 machine with KVM (built; not yet measured). The emulator and its machine line
+come from one place, `vm_machine` in `vm.sh`: q35 for amd64, virt with UEFI firmware for
+arm64. The phone's stand-in (`--node-image debian-13`) and `--then first-bite` are
+amd64 only, and refuse `--arch arm64`.
 
 Three shapes, each named in the record (`declared_stop`, `node_site`, `stand_ins`,
 `declarations`, `not_run`):
