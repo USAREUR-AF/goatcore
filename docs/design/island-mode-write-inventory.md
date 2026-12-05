@@ -222,9 +222,9 @@ onboard-runner executes (§5).
 
 | # | Route → method | Today | Class | Change | Scenario |
 |---|---|---|---|---|---|
-| C38 | `POST /invites` ag (`handlers.go:2371`) → `Create` `:70` | Process map, lost on restart | **1** | Postgres table (design §5 B3) | `console-c1-invite-mint-both-sides` |
-| C39 | `POST /invites/{token}/accept` pub (`candidate_invites.go:81`) → `GetForAccept`, Kratos `CreateIdentity`, recovery mint, then `MarkUsed` `:139` | `MarkUsed` runs after the identity exists; its failure is only logged | **4** | Mark used first, in the same transaction as the read | `console-c4-invite-token-both-sides` |
-| C40 | `POST /invites/{token}/revoke` ag (`handlers.go:2404`) → `Revoke` `:160` | in memory | **3** | Ledger row `console.invite` (designed; it needs the Postgres table of C38, not built) | `console-c3-invite-revoke-vs-consume` |
+| C38 | `POST /invites` ag (`handlers.go:2371`) → `Create` `:70` | Process map, lost on restart | **1** | Postgres table (design §5 B3) | `console-c1-admin-invite-mint-both-sides` |
+| C39 | `POST /invites/{token}/accept` pub (`candidate_invites.go:81`) → `GetForAccept`, Kratos `CreateIdentity`, recovery mint, then `MarkUsed` `:139` | `MarkUsed` runs after the identity exists; its failure is only logged | **4** | Mark used first, in the same transaction as the read | `console-c4-admin-invite-accept-both-sides` |
+| C40 | `POST /invites/{token}/revoke` ag (`handlers.go:2404`) → `Revoke` `:160` | in memory | **3** | Ledger row `console.invite` (designed; it needs the Postgres table of C38, not built) | `console-c3-admin-invite-revoke-vs-accept` |
 
 ### 4.4 Kratos admin writes from the console (`internal/kratos/client.go`)
 
