@@ -6,7 +6,7 @@
     "rust-code-analysis-cli": "0.0.25"
   },
   "test_args": {
-    "_why": "cargo test arguments per package for each mutant. goatbuilder and goat-cli run their unit tests only: the integration tests take 640 s per goatbuilder build against 45 s, so a scope score is a lower bound.",
+    "_why": "cargo test arguments per package for each mutant. goatbuilder and goat-cli run their unit tests (--bins): goatbuilder's integration tests take 640 s per run against 45 s for its unit tests on 16 threads. A scope with test_filter runs its module's tests first and retests only the mutants they miss against all unit tests.",
     "goatbuilder": [
       "--bins"
     ],
@@ -29,7 +29,11 @@
         "missed": null,
         "timeout": null,
         "unviable": null,
-        "score": null
+        "score": null,
+        "test_filter": [
+          "inspect::",
+          "federate::plan::"
+        ]
       },
       "gb-standup": {
         "files": [
@@ -43,7 +47,10 @@
         "missed": null,
         "timeout": null,
         "unviable": null,
-        "score": null
+        "score": null,
+        "test_filter": [
+          "standup::"
+        ]
       },
       "gb-joinnode": {
         "files": [
@@ -57,7 +64,10 @@
         "missed": null,
         "timeout": null,
         "unviable": null,
-        "score": null
+        "score": null,
+        "test_filter": [
+          "joinnode::"
+        ]
       },
       "gb-federate-admit": {
         "files": [
@@ -72,7 +82,10 @@
         "missed": null,
         "timeout": null,
         "unviable": null,
-        "score": null
+        "score": null,
+        "test_filter": [
+          "federate::admit"
+        ]
       },
       "gb-pins": {
         "files": [
@@ -85,7 +98,10 @@
         "missed": null,
         "timeout": null,
         "unviable": null,
-        "score": null
+        "score": null,
+        "test_filter": [
+          "pins::"
+        ]
       },
       "gb-doctor": {
         "files": [
@@ -98,7 +114,10 @@
         "missed": null,
         "timeout": null,
         "unviable": null,
-        "score": null
+        "score": null,
+        "test_filter": [
+          "doctor::"
+        ]
       },
       "goat-errors": {
         "files": [
@@ -127,7 +146,10 @@
         "missed": null,
         "timeout": null,
         "unviable": null,
-        "score": null
+        "score": null,
+        "test_filter": [
+          "cmd::admin::"
+        ]
       },
       "panoscope-core": {
         "files": [
