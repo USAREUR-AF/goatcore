@@ -167,31 +167,20 @@ name. `<founder node>` and `<joiner node>` below are always written that way.
 
    Without it, phase 0 refuses with GB-509.
 
-   A goatlite founder on a LAN is not on its own mesh: its box has no NetBird
-   client. `join-node` mints the joiner's key with the groups the founder's
-   peer holds, so phase 10 fails until the founder's box is enrolled. Before
-   the run, give the founder's `vars.yml` the same `mesh_enrollment_url` line,
-   install the NetBird client on the founder's box (the installer in
-   tutorial 0, section 1), and enrol it by rerunning the founder's phase 12,
-   which enrols a site's own hosts once the site declares that URL:
+   `join-node` mints the joiner's key with the groups the founder's peer
+   holds, so phase 10 fails unless the founder's box is on its own mesh. Check
+   on the founder's box: `netbird status` must show the management service
+   connected. A goatlite founder on a LAN may not be: its box may have no
+   NetBird client, and its `vars.yml` may have no `mesh_enrollment_url`. Then,
+   before the run, give the founder's `vars.yml` the same
+   `mesh_enrollment_url` line, install the NetBird client on the founder's box
+   if it has none (the installer in tutorial 0, section 1), and enrol it by
+   rerunning the founder's phase 12, which enrols a site's own hosts once the
+   site declares that URL:
 
    ```bash
    ops/scripts/with-secrets goatbuilder standup <goatnet> --site <founder-site> --from 12 --to 12 --yes
    ```
-
-   Each router must be reachable on two addresses: its mesh address, which the
-   other site's router dials, and `goatlite_host`, which the goat contexts on
-   your laptop dial. A goatlite renders
-   `zenoh_listen_host_override: "{{ goatlite_host }}"`, which binds the LAN
-   address only. In the joiner's `vars.yml`, and in the founder's before its
-   router is redeployed below, listen on every address:
-
-   ```yaml
-   zenoh_listen_host_override: "0.0.0.0"
-   ```
-
-   The router then listens on every interface of the machine, so the host
-   firewall must close port 7447 to every network that should not reach it.
 
    The two sites' data routers dial each other over the mesh, and each site
    declares the link in its own group_vars. A router dials the other router's

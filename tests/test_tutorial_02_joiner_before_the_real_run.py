@@ -124,8 +124,6 @@ class BeforeTheRealRun(unittest.TestCase):
     def test_a_lan_founder_is_enrolled_on_its_mesh_before_the_run(self):
         self.assertRegex(self.s, r"standup <goatnet> --site <founder-site> --from 12 --to 12")
 
-    def test_each_router_listens_on_its_mesh_address_and_goatlite_host(self):
-        self.assertIn('zenoh_listen_host_override: "0.0.0.0"', self.s)
 
 if __name__ == "__main__":
     unittest.main()
