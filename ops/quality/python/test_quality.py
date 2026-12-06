@@ -123,11 +123,23 @@ def test_check_holds_a_listed_function_to_its_baseline(repo: Path, capsys):
     assert "changed function over 30" in capsys.readouterr().out
 
 
-def test_check_ignores_an_unchanged_function_over_the_threshold_unless_it_rose(repo: Path, capsys):
+def test_check_judges_an_unchanged_file_only_with_whole_tree(repo: Path, capsys):
     commit(repo, "ops/b.py", BRANCHY)
     git(repo, "branch", "-f", "base")
     cov = str(coverage_json(repo, {}))
     assert run_crap(repo, "check", "--coverage", cov, "--base", "base") == 0
+    assert run_crap(repo, "check", "--coverage", cov, "--base", "base",
+                    baseline={"crap": {"ops/b.py::many": 50.0}}) == 0
+    assert run_crap(repo, "check", "--coverage", cov, "--base", "base", "--whole-tree",
+                    baseline={"crap": {"ops/b.py::many": 50.0}}) == 1
+    assert "rose above its baseline" in capsys.readouterr().out
+
+
+def test_check_holds_a_listed_function_in_a_changed_file(repo: Path, capsys):
+    commit(repo, "ops/b.py", BRANCHY)
+    git(repo, "branch", "-f", "base")
+    commit(repo, "ops/b.py", BRANCHY + "\n\ndef other():\n    return 0\n")
+    cov = str(coverage_json(repo, {}))
     assert run_crap(repo, "check", "--coverage", cov, "--base", "base",
                     baseline={"crap": {"ops/b.py::many": 50.0}}) == 1
     assert "rose above its baseline" in capsys.readouterr().out

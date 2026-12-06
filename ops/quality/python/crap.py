@@ -10,14 +10,16 @@ imports counts as cov = 0.
 
 usage:
   crap.py report --coverage COV.json [--top N] [--json OUT]
-  crap.py check  --coverage COV.json --base REF [--baseline baseline.json] [--threshold 30]
+  crap.py check  --coverage COV.json --base REF [--whole-tree] [--baseline baseline.json] [--threshold 30]
   crap.py over   --coverage COV.json [--threshold 30]     # the baseline's "crap" map
 
 check refuses (exit 1) when, against REF:
   - a function that is new exceeds the threshold;
   - a function whose lines changed exceeds the threshold and either is not in the
     baseline or scores higher than its baseline entry;
-  - any function in the baseline scores higher than its entry.
+  - a function in the baseline scores higher than its entry: among the changed
+    files, or anywhere with --whole-tree (the weekly run, whose coverage is
+    every test's).
 A function is keyed "path::Qualified.name". Exit 2: cannot read an input.
 """
 from __future__ import annotations
@@ -160,8 +162,12 @@ def cmd_check(args, scores, _unparsed) -> int:
                 failures.append(f"new function over {args.threshold:g}: {fmt_row(key, e)}")
             elif key not in listed or e["crap"] > listed[key]:
                 failures.append(f"changed function over {args.threshold:g}: {fmt_row(key, e)}")
+    changed = changed_lines(root, args.base)
     for key, was in sorted(listed.items()):
         now = scores.get(key)
+        # coverage from a change's own tests says nothing about other files: judge only theirs
+        if not args.whole_tree and (not now or now["path"] not in changed):
+            continue
         if now and now["crap"] > was:
             failures.append(f"CRAP rose above its baseline {was:g}: {fmt_row(key, now)}")
     for f in failures:
@@ -183,6 +189,9 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--baseline", default=str(DEFAULT_BASELINE))
     ap.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD)
     ap.add_argument("--top", type=int, default=15)
+    ap.add_argument("--whole-tree", action="store_true",
+                    help="check: hold every baseline entry, not only those in changed files "
+                         "(for a coverage report of every test)")
     ap.add_argument("--json")
     args = ap.parse_args(argv)
     if args.command == "check" and not args.base:
