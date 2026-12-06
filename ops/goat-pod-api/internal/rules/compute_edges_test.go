@@ -61,7 +61,7 @@ func TestCarriedEndDateIsTheLatestOrNone(t *testing.T) {
 		if (got == nil) != (c.want == nil) || (got != nil && !got.Equal(*c.want)) {
 			t.Errorf("%s: until = %v, want %v", name, got, c.want)
 		}
-		if want := []string{"adapter.g1", srcA + ".g1"}; !reflect.DeepEqual(r.Effective[0].Principals, want) {
+		if want := []string{srcA + ".g1", "adapter.g1"}; !reflect.DeepEqual(r.Effective[0].Principals, want) {
 			t.Errorf("%s: principals = %v, want %v", name, r.Effective[0].Principals, want)
 		}
 	}
