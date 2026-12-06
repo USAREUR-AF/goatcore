@@ -682,14 +682,18 @@ phases:
 - verb: standup
   phase: 6
   id: ory
-  kind: A
+  kind: A + GATE
   title: identity stack (Ory), then the rest of site-bootstrap
   what: >-
     Deploys Ory (Kratos and Hydra),
     then runs the rest of site-bootstrap:
     it waits for the NetBird schema,
     seeds the account and prints the single-use setup key.
-    A joiner seeds its data from the founder,
+    A joiner first runs join-node phase 0's read-only checks (join-readiness.py):
+    every existing Spock peer has free replication slots and origin states for it
+    and no dead replication state (GB-504 to GB-507), with the rest of that
+    phase's checks,
+    then seeds its data from the founder,
     re-runs site-bootstrap with Spock on,
     and wires Spock replication in both directions with the founder.
     In island mode (inter_site_spock_topology: explicit),
@@ -712,7 +716,8 @@ phases:
     ops/ansible/site-bootstrap.yml,
     ops/ansible/site-bootstrap-for.yml,
     ops/ansible/spock-mesh-wire.yml,
-    ops/ansible/site-seed-from-peer.yml
+    ops/ansible/site-seed-from-peer.yml,
+    ops/scripts/join-readiness.py
   by_hand: >-
     goatbuilder standup <env> --site <site> --from 6 --to 6 --dry-run prints this phase's commands exactly as the run
     starts them;

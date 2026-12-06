@@ -131,6 +131,11 @@ steps:
     label: "the rest of site-bootstrap"
     needs: []
     why: "runs alone, in the plan's order: what it writes is not declared yet (docs/design/goatbuilder-run-graph.md, order of work step 4)"
+  - id: join-readiness
+    phase: 6
+    label: "join-node phase 0's checks"
+    needs: []
+    why: "runs alone, in the plan's order: what it writes is not declared yet (docs/design/goatbuilder-run-graph.md, order of work step 4)"
   - id: seed-from-peer
     phase: 6
     label: "seed-from-peer"

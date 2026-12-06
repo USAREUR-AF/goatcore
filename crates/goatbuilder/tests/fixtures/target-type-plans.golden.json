@@ -19937,6 +19937,11 @@
     {
       "name": "graph",
       "ok": true,
+      "detail": "  6  [joiner] join-node phase 0's checks, read-only: every ..."
+    },
+    {
+      "name": "graph",
+      "ok": true,
       "detail": "  6  [joiner] seed-from-peer (pass 2 - data-only copy from ..."
     },
     {
@@ -20023,11 +20028,6 @@
       "name": "graph",
       "ok": true,
       "detail": " 12  the live NetBird account holds only the declared ACL f..."
-    },
-    {
-      "name": "graph",
-      "ok": true,
-      "detail": " 12  mint the NetBird service identities this goatnet needs..."
     },
     {
       "name": "graph",
@@ -20232,6 +20232,16 @@
     {
       "name": "phase",
       "ok": true,
+      "detail": "=== Phase 6 [GATE] [joiner] join-node phase 0's checks, read-only: every existing Spock peer has room for this site and no dead replication state, and the secrets and declarations the run reads (join-readiness.py) ==="
+    },
+    {
+      "name": "cmd",
+      "ok": true,
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '<repo>/ops/scripts/join-readiness.py' zagros-b --node mgmt-zagros-b-01-a --converge core --state-dir <home>/.goat/state --play '../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini '"
+    },
+    {
+      "name": "phase",
+      "ok": true,
       "detail": "=== Phase 6 [A] [joiner] seed-from-peer (pass 2 — data-only copy from founder zagros; guarded) ==="
     },
     {
@@ -20415,9 +20425,9 @@
       "detail": "=== Phase 12 [T] mint the NetBird service identities this goatnet needs (creates only what is missing) ==="
     },
     {
-      "name": "cmd",
+      "name": "note",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/netbird-service-identities.py' zagros-b --group zagros_b_hosts --mint"
+      "detail": "SKIPPED — a joining site mints no identity: it uses its founder zagros's, which the founder's standup made"
     },
     {
       "name": "phase",
@@ -20427,7 +20437,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/netbird-service-identities.py' zagros-b --group zagros_b_hosts --live"
+      "detail": "python3 '<repo>/ops/scripts/netbird-service-identities.py' zagros --group zagros_hosts --live"
     },
     {
       "name": "phase",

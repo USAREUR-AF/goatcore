@@ -688,6 +688,45 @@ phase_in_subshell() {
   return 1
 }
 
+# pins_absent <component>: the SKIPPED reason when ops/pins/fleet-pins.yaml
+# declares the component absent for this site's group or its goatnet, as
+# goatbuilder reads it (crate::pins::declared_absent, for the components phase 12
+# asks about, none of them opt-in); nothing when the group runs it, its goatnet
+# is a goatlite's (the sidecar marks a component with no fleet value absent while
+# its group_vars pin the image), or the table cannot be read.
+pins_absent() {
+  python3 - "$REPO" "$1" "$GROUP" <<'PY' 2>/dev/null || true
+import sys, yaml
+from pathlib import Path
+repo, comp, group = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+def load(p):
+    return (yaml.safe_load(p.read_text()) or {}) if p.is_file() else {}
+fleet = load(repo / "ops/pins/fleet-pins.yaml")
+goatnets = dict(fleet.get("goatnets") or {})
+spec = dict((fleet.get("components") or {}).get(comp) or {})
+if not spec:
+    sys.exit(0)
+devs = dict(spec.get("deviations") or {})
+gn = next((n for n, g in goatnets.items() if group in ((g or {}).get("members") or [])), None)
+if gn is None:
+    sys.exit(0)
+dev = next((devs[s] for s in (group, gn) if s in devs), None)
+if isinstance(dev, dict) and dev.get("absent") is True:
+    print(f"SKIPPED — ops/pins/fleet-pins.yaml declares {comp} absent on {group}")
+PY
+}
+# step12_unless_absent <skip reason or empty> <label> <command>: the phase-12 row,
+# or its SKIPPED line when the pins declare the component absent here.
+step12_unless_absent() {
+  if [ -n "$1" ]; then
+    if [ 12 -ge "$FROM" ] && [ 12 -le "$TO" ]; then
+      printf '\n=== Phase 12 [A] %s ===\n    %s\n' "$2" "$1"
+    fi
+  else
+    step 12 A "$2" "$3"
+  fi
+}
+
 step() {   # step <n> <kind> <label> <command...>
   local n="$1" kind="$2" label="$3"; shift 3
   [ "$n" -lt "$FROM" ] && return 0
@@ -1334,6 +1373,14 @@ step 6 A "ory (kratos/hydra/ui)" \
 #     generic play; a site that keeps its own $SITE-seed-from-peer.yml gets that
 #     one instead.
 if [ "$JOINER" = 1 ]; then
+# Before the first row that creates replication on an existing peer: join-node
+# phase 0's read-only check that every Spock peer has room (free slots and
+# origin states) and no dead replication state (GB-504 to GB-507), with the rest
+# of that phase's checks (secrets and declarations the run reads).
+READY_NODE="$(python3 "$REPO/ops/scripts/inventory-hosts.py" "$GROUP" 2>/dev/null | head -1 || true)"
+[ -n "$READY_NODE" ] || READY_NODE="$GROUP"
+step 6 GATE "[joiner] join-node phase 0's checks, read-only: every existing Spock peer has room for this site and no dead replication state, and the secrets and declarations the run reads (join-readiness.py)" \
+  "cd '$REPO/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '$REPO/ops/scripts/join-readiness.py' $SITE --node $(sh_word "$READY_NODE") --converge core --state-dir $(sh_word "$STATE_DIR") --play $(sh_quote "${ANSIBLE_PRE#OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES } ${INV[*]} ")"
 SEED_PLAY=site-seed-from-peer.yml
 [ -f "$REPO/ops/ansible/${SITE}-seed-from-peer.yml" ] && SEED_PLAY="${SITE}-seed-from-peer.yml"
 # A site's own copy must have been derived from the generic play as it is now
@@ -1677,8 +1724,20 @@ step 12 GATE "the live NetBird account holds only the declared ACL for $ACL_SITE
 #     below also refuses to deploy without its token, so a skipped mint stops
 #     the run here instead of deploying services that run without their
 #     capability — a portal without it refuses every machine enrollment.
+# A joining site shares its founder's identities (one bootstrap identity per
+# goatnet): it checks them under the founder's name and mints none, which would
+# add a second admin identity to the shared account.
+ID_SITE="$SITE"; ID_GROUP="$GROUP"
+if [ "$JOINER" = 1 ] && [ -n "$JOIN_FOUNDER_SITE" ]; then
+  ID_SITE="$JOIN_FOUNDER_SITE"; ID_GROUP="$JOIN_FOUNDER_GROUP"
+  if [ 12 -ge "$FROM" ] && [ 12 -le "$TO" ]; then
+    printf '\n=== Phase 12 [T] %s ===\n    SKIPPED — %s\n' "mint the NetBird service identities this goatnet needs (creates only what is missing)" \
+      "a joining site mints no identity: it uses its founder $ID_SITE's, which the founder's standup made"
+  fi
+else
 step 12 T "mint the NetBird service identities this goatnet needs (creates only what is missing)" \
   "python3 '$REPO/ops/scripts/netbird-service-identities.py' $SITE --group $GROUP --mint"
+fi
 # The mint stored each new token and wrote a reference; the steps after it read
 # their environment, and a run whose shell already holds resolved values reads
 # no new reference. Take the tokens from the tool that made them, over a pipe,
@@ -1699,10 +1758,13 @@ carry_minted_tokens() {
       if [ "$rec" = "GOAT_EMIT_COMPLETE=1" ]; then complete=1; continue; fi
       # shellcheck disable=SC2163  # rec is one NAME=value record: this exports NAME with its value.
       case "$rec" in [A-Z]*=?*) export "$rec" ;; esac
-    done < <(python3 "$REPO/ops/scripts/netbird-service-identities.py" "$SITE" --group "$GROUP" --emit-env --require-all </dev/null || true)
+    done < <(python3 "$REPO/ops/scripts/netbird-service-identities.py" "$ID_SITE" --group "$ID_GROUP" --emit-env --require-all </dev/null || true)
     [ "$complete" = 1 ] || exit 1
     return 0
   fi
+  # A joining site mints nothing here (it uses its founder's identities), so
+  # there is nothing to carry, as in goatbuilder.
+  [ "$ID_SITE" = "$SITE" ] || return 0
   while IFS= read -r -d '' rec; do
     # shellcheck disable=SC2163  # rec is one NAME=value record: this exports NAME with its value.
     case "$rec" in [A-Z]*=?*) export "$rec" ;; esac
@@ -1710,7 +1772,7 @@ carry_minted_tokens() {
 }
 [ "$PARALLEL" = 1 ] || carry_minted_tokens
 step 12 GATE "every required NetBird service identity is present and verified" \
-  "python3 '$REPO/ops/scripts/netbird-service-identities.py' $SITE --group $GROUP --live"
+  "python3 '$REPO/ops/scripts/netbird-service-identities.py' $(sh_word "$ID_SITE") --group $(sh_word "$ID_GROUP") --live"
 # With phase 11 automated nobody signs in during the standup: a person in the
 # Ory admin group who signs in afterwards is promoted by the reconcile timer.
 if [ "$PHASE11_MINT" = 1 ]; then
@@ -1772,7 +1834,10 @@ fi
 #      the rest of phase 12 depends on (onboarding intake + runner, grant-keyd).
 #      It was reached only by a hand-run portal-deploy.yml, so a
 #      standup that followed this script got a goatnet with no portal.
-step 12 A "portal (registry, certificate minting, grant rows)" \
+#      A component the site's pins member declares absent (the admin write
+#      surfaces at a joining site) is a SKIPPED line here, as in goatbuilder.
+PORTAL_ABSENT="$(pins_absent portal)"
+step12_unless_absent "$PORTAL_ABSENT" "portal (registry, certificate minting, grant rows)" \
   "cd '$REPO/ops/ansible' && $FOUNDER_CHECK && $ANSIBLE_PRE ${INV[*]} portal-deploy.yml -e target=$GROUP -l '$FOUNDER_LIMIT' -e 'postgres_superuser_password={{ lookup(\"env\", \"${SITE_UPPER}_PG_PASS\") }}'"
 
 # Phase 12. pub/sub state-of-record Repl (Block 86) — mirror the portal registry to
@@ -1822,13 +1887,13 @@ step 12 A "pubsub-state Repl mirror (Block 86)" \
 #      onboarding a whole cohort. Respects
 #      onboard_intake_enabled; needs intake.<public> DNS — an A round-robin over
 #      the relay EIPs (Cloudflare), NOT a CNAME onto the netbird apex (GH #151).
-step 12 A "onboarding intake front desk (public, ADR 1062 stage 1)" \
+step12_unless_absent "${PORTAL_ABSENT:+$PORTAL_ABSENT, and the intake forwards to that portal}" "onboarding intake front desk (public, ADR 1062 stage 1)" \
   "cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} onboard-intake-deploy.yml -e target=$GROUP -e site_id=$SITE"
 
 # Phase 12. onboard-runner (ADR 1062 stage 3) — the daemon that turns an admin
 #      approval into an automatic mint + welcome email. Respects
 #      onboard_runner_enabled. Without it, stage-3 approvals never mint.
-step 12 A "onboard-runner (auto-mint on approval, ADR 1062 stage 3)" \
+step12_unless_absent "$(pins_absent onboard-runner)" "onboard-runner (auto-mint on approval, ADR 1062 stage 3)" \
   "cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} onboard-runner-deploy.yml -e target=$GROUP -e site_id=$SITE"
 
 # Phase 12. grant-keyd — grant-keyed encryption key distribution (ADRs 1094/1106).
@@ -1836,7 +1901,7 @@ step 12 A "onboard-runner (auto-mint on approval, ADR 1062 stage 3)" \
 #      Needs the portal (above) and SPIRE (phase 9). Its token is resolved on the
 #      host and registered in the portal's key directory; the play fails unless
 #      the portal accepts it. Single-homed on the founder.
-step 12 A "grant-keyd (encryption key distribution)" \
+step12_unless_absent "$(pins_absent grant-keyd)" "grant-keyd (encryption key distribution)" \
   "cd '$REPO/ops/ansible' && $FOUNDER_CHECK && $ANSIBLE_PRE ${INV[*]} grant-keyd-deploy.yml -e target=$GROUP -l '$FOUNDER_LIMIT'"
 
 # Phase 12. notional publishers/subscribers (synthetic demo traffic) — OPTIONAL per

@@ -195,6 +195,16 @@ impl Site {
     /// `<SITE>_NB_API_TOKEN` and, on a joining site, the founder's, which it takes
     /// (ADR 1274: NetBird's users and tokens replicate from the founder, so a
     /// joiner never mints one).
+    /// The site and group whose NetBird service identities this site uses: a
+    /// joining site's founder's (one bootstrap identity per goatnet; the
+    /// identities live in the shared account), else its own.
+    pub(crate) fn identities_scope(&self) -> (&str, &str) {
+        match self.joiner_founder() {
+            Some(f) if !self.join_founder_group.is_empty() => (f, self.join_founder_group.as_str()),
+            _ => (self.site.as_str(), self.group.as_str()),
+        }
+    }
+
     pub(crate) fn nb_token_names(&self) -> Vec<String> {
         std::iter::once(format!("{}_NB_API_TOKEN", self.upper)).chain(self.founder_var("NB_API_TOKEN")).collect()
     }
@@ -850,6 +860,11 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     if s.joiner {
         // site-seed-from-peer.yml is the generic play; a site that keeps its
         // own <site>-seed-from-peer.yml gets that one instead.
+        // Before the first row that creates replication on an existing peer:
+        // join-node phase 0's read-only check that every Spock peer has room
+        // (free slots and origin states) and no dead replication state.
+        let node = inventory_hosts(repo, &[g], false).into_iter().next().unwrap_or_else(|| g.clone());
+        ev.push(p(6, "GATE", "[joiner] join-node phase 0's checks, read-only: every existing Spock peer has room for this site and no dead replication state, and the secrets and declarations the run reads (join-readiness.py)".into(), format!("cd '{r}/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES python3 '{r}/ops/scripts/join-readiness.py' {site} --node {} --converge core --state-dir {} --play {}", sh_word(&node), sh_word(&s.state_dir), sh_quote(&format!("{} {inv} ", pre.strip_prefix("OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ").unwrap_or(pre))))));
         let seed_play = site_play(repo, site, "seed-from-peer.yml");
         if let Some((label, cmd)) = site_play_gate(repo, r, site, "seed-from-peer.yml") {
             ev.push(p(6, "GATE", label, cmd));
@@ -1011,8 +1026,18 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     }
     let acl_upper = s.acl_site.replace('-', "_").to_uppercase();
     ev.push(p(12, "GATE", format!("the live NetBird account holds only the declared ACL for {}, and no All-group rule", s.acl_site), format!("python3 '{r}/ops/scripts/netbird-policy-posture.py' {} --url {} --token-env {}", sh_quote(&s.acl_site), sh_word(&format!("https://{fqdn}")), sh_word(&format!("{acl_upper}_NB_API_TOKEN")))));
-    ev.push(p(12, "T", "mint the NetBird service identities this goatnet needs (creates only what is missing)".into(), format!("python3 '{r}/ops/scripts/netbird-service-identities.py' {site} --group {g} --mint")));
-    ev.push(p(12, "GATE", "every required NetBird service identity is present and verified".into(), format!("python3 '{r}/ops/scripts/netbird-service-identities.py' {site} --group {g} --live")));
+    // A joining site shares its founder's identities: it checks them under the
+    // founder's name and mints none, which would add a second admin identity
+    // to the shared account.
+    let (id_site, id_group) = s.identities_scope();
+    if s.joiner_founder().is_some() {
+        if in_range(12, o) {
+            ev.push(Event::Skip { n: 12, kind: "T", label: "mint the NetBird service identities this goatnet needs (creates only what is missing)".into(), lines: vec![format!("SKIPPED — a joining site mints no identity: it uses its founder {id_site}'s, which the founder's standup made")] });
+        }
+    } else {
+        ev.push(p(12, "T", "mint the NetBird service identities this goatnet needs (creates only what is missing)".into(), format!("python3 '{r}/ops/scripts/netbird-service-identities.py' {site} --group {g} --mint")));
+    }
+    ev.push(p(12, "GATE", "every required NetBird service identity is present and verified".into(), format!("python3 '{r}/ops/scripts/netbird-service-identities.py' {} --group {} --live", sh_word(id_site), sh_word(id_group))));
     // With phase 11 automated nobody signs in during the standup: a person in
     // the Ory admin group who signs in afterwards (a goatlite's admin is) is
     // promoted by the existing reconcile timer (ADR 1274), installed here.
@@ -1044,7 +1069,22 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
             (None, _) => ev.push(p(12, "A", "[internet] mesh CoreDNS (only if this site has a mesh zone)".into(), format!("cd '{r}' && python3 ops/dns/generate-mesh-hosts.py && {{ if [ -f ops/dns/{site}/mesh-hosts ]; then cd ops/ansible && {pre} {inv} goat-coredns.yml --limit {g}; else echo '    no ops/dns/{site}/mesh-hosts — this site declares no mesh zone; skipping mesh CoreDNS'; fi; }}"))),
         }
     }
-    ev.push(p(12, "A", "portal (registry, certificate minting, grant rows)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} portal-deploy.yml -e target={g} -l '{lim}' -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{u}_PG_PASS\") }}}}'")));
+    // The admin surfaces through the pins, as phase 14 plans a type's services:
+    // a component the site's member of a fleet-pins.yaml goatnet declares absent
+    // runs no play here. A goatlite's sidecar marks a component with no fleet
+    // value absent while its group_vars pin the image, so it is not read here.
+    let pins = crate::pins::load_table(&repo.join("ops/pins/fleet-pins.yaml")).ok();
+    let absent = |c: &str| pins.as_ref().and_then(|t| crate::pins::declared_absent(t, c, g).filter(|gn| !t.lite.contains(gn))).map(|_| format!("SKIPPED — ops/pins/fleet-pins.yaml declares {c} absent on {g}"));
+    let portal_absent = absent("portal");
+    let row12 = |ev: &mut Vec<Event>, label: &str, skip: Option<String>, cmd: String| match skip {
+        Some(why) => {
+            if in_range(12, o) {
+                ev.push(Event::Skip { n: 12, kind: "A", label: label.to_string(), lines: vec![why] });
+            }
+        }
+        None => ev.push(p(12, "A", label.to_string(), cmd)),
+    };
+    row12(&mut ev, "portal (registry, certificate minting, grant rows)", portal_absent.clone(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} portal-deploy.yml -e target={g} -l '{lim}' -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{u}_PG_PASS\") }}}}'"));
     if s.obs && o.to >= 12 {
         ev.push(Event::LegJoin { leg: "host", at: 12 });
     }
@@ -1062,9 +1102,9 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     }
     ev.push(p(12, "GATE", "every input the phases after the manual step will reach is set (the NetBird service token phase 11 issues)".into(), format!("python3 '{r}/ops/scripts/standup-required-inputs.py' {site} --profile {} --from 12", s.profile)));
     ev.push(p(12, "A", "pubsub-state Repl mirror (Block 86)".into(), format!("cd '{r}/ops/ansible' && if ls group_vars/{g}/pubsub-state.yml >/dev/null 2>&1; then {pre} {inv} pubsub-state-mirror-deploy.yml -e target={g}; else echo 'no group_vars/{g}/pubsub-state.yml — the pub/sub state mirror is not configured for this goatnet; skipping. It needs a Forgejo you run for this goatnet (goatcore ships no Forgejo role): see ops/ansible/roles/pubsub-state-repo/README.md, then re-run --from 12'; fi")));
-    ev.push(p(12, "A", "onboarding intake front desk (public, ADR 1062 stage 1)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} onboard-intake-deploy.yml -e target={g} -e site_id={site}")));
-    ev.push(p(12, "A", "onboard-runner (auto-mint on approval, ADR 1062 stage 3)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} onboard-runner-deploy.yml -e target={g} -e site_id={site}")));
-    ev.push(p(12, "A", "grant-keyd (encryption key distribution)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} grant-keyd-deploy.yml -e target={g} -l '{lim}'")));
+    row12(&mut ev, "onboarding intake front desk (public, ADR 1062 stage 1)", portal_absent.map(|w| format!("{w}, and the intake forwards to that portal")), format!("cd '{r}/ops/ansible' && {pre} {inv} onboard-intake-deploy.yml -e target={g} -e site_id={site}"));
+    row12(&mut ev, "onboard-runner (auto-mint on approval, ADR 1062 stage 3)", absent("onboard-runner"), format!("cd '{r}/ops/ansible' && {pre} {inv} onboard-runner-deploy.yml -e target={g} -e site_id={site}"));
+    row12(&mut ev, "grant-keyd (encryption key distribution)", absent("grant-keyd"), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} grant-keyd-deploy.yml -e target={g} -l '{lim}'"));
     ev.push(p(12, "A", "notional pub/sub (synthetic vendors — opt-in via synth_vendors_enabled)".into(), format!("cd '{r}/ops/ansible' && {{ [ ! -e group_vars/{g}/synth-vendors.yml ] || [ -r group_vars/{g}/synth-vendors.yml ] || {{ echo 'cannot read group_vars/{g}/synth-vendors.yml' >&2; false; }}; }} && if grep -qE '^[[:space:]]*synth_vendors_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' group_vars/{g}/synth-vendors.yml 2>/dev/null; then {pre} {inv} zenoh-synth-vendors-slot-pool-deploy.yml -e target={g}; else echo 'synth_vendors_enabled not true for {g} — notional pub/sub not requested, skipping'; fi")));
     if internet && !s.joiner {
         ev.push(p(12, "A", "[internet] dead-man watcher on the goatnet's relay-health box (only where its group declares deadman_watch_enabled)".into(), format!("cd '{r}/ops/ansible' && if [ -f inventory/{site}-relay-health.ini ]; then {pre} -i inventory/{site}-relay-health.ini deadman-watch-deploy.yml -e target={rh}; else echo 'no inventory/{site}-relay-health.ini — this goatnet declares no relay-health box; skipping'; fi")));
@@ -2089,7 +2129,8 @@ fn minted_tokens(repo: &Path, s: &Site, cmd: &str, rs: &RunState) -> Vec<(String
 /// The command a resume past phase 12 loads the site's service tokens with:
 /// one read of the store, every required token or a refusal naming the rest.
 fn resume_tokens_command(repo: &Path, s: &Site) -> String {
-    format!("python3 '{}/ops/scripts/netbird-service-identities.py' {} --group {} --emit-env --require-all", repo.display(), s.site, s.group)
+    let (site, group) = s.identities_scope();
+    format!("python3 '{}/ops/scripts/netbird-service-identities.py' {} --group {} --emit-env --require-all", repo.display(), sh_word(site), sh_word(group))
 }
 
 /// The service tokens for a run that starts past the mint, or the refusal text.
@@ -3848,6 +3889,82 @@ mod tests {
         let mut dashed = test_site(true);
         dashed.join_founder_site = "zagros-a".into();
         assert_eq!(dashed.founder_var("NB_ENCKEY").as_deref(), Some("ZAGROS_A_NB_ENCKEY"));
+    }
+
+    /// A joining site shares its founder's NetBird service identities (one
+    /// bootstrap identity per goatnet): phase 12 checks the founder's, under the
+    /// founder's name and group, and plans no mint, which would add a second
+    /// admin identity to the shared account. A founder mints and checks its own.
+    #[test]
+    fn a_joiner_checks_the_founders_service_identities_and_mints_none() {
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        let ids = |s: &Site| -> Vec<(String, String)> { phase_lines(s, &o).into_iter().filter(|l| l.0 == 12 && l.2.contains("netbird-service-identities.py")).map(|l| (l.1, l.2)).collect() };
+        let j = ids(&test_site(true));
+        assert!(!j.iter().any(|l| l.1.contains("--mint")), "a joiner mints nothing: {j:?}");
+        assert_eq!(j.len(), 1, "{j:?}");
+        assert!(j[0].1.ends_with("/ops/scripts/netbird-service-identities.py' alpha --group alpha_hosts --live"), "{}", j[0].1);
+        assert!(resume_tokens_command(Path::new("/r"), &test_site(true)).ends_with("netbird-service-identities.py' alpha --group alpha_hosts --emit-env --require-all"));
+        let f = ids(&test_site(false));
+        assert!(f.iter().any(|l| l.1.ends_with("netbird-service-identities.py' zagros --group zagros_hosts --mint")), "{f:?}");
+        assert!(f.iter().any(|l| l.1.ends_with("netbird-service-identities.py' zagros --group zagros_hosts --live")), "{f:?}");
+        assert!(resume_tokens_command(Path::new("/r"), &test_site(false)).ends_with("netbird-service-identities.py' zagros --group zagros_hosts --emit-env --require-all"));
+    }
+
+    /// Phase 12 plans the portal, its public intake, onboard-runner and
+    /// grant-keyd through the pins, as phase 14 plans a type's services: a
+    /// component the site's member declares absent is a SKIPPED line naming the
+    /// deviation, and runs no play.
+    #[test]
+    fn phase_12_skips_the_admin_surfaces_the_pins_declare_absent() {
+        let o = Options { ack: "", env: "zagros", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        let tree = tempfile::tempdir().unwrap();
+        let pins = tree.path().join("ops/pins");
+        std::fs::create_dir_all(&pins).unwrap();
+        let comp = |name: &str, var: &str| format!("  {name}:\n    var: {var}\n    fleet: \"x@sha256:1\"\n    deviations:\n      zagros_hosts:\n        absent: true\n        reason: the admin write surfaces stay at the founder\n");
+        std::fs::write(pins.join("fleet-pins.yaml"), format!("goatnets:\n  zagros:\n    members: [alpha_hosts, zagros_hosts]\ncomponents:\n{}{}{}", comp("portal", "portal_image"), comp("onboard-runner", "onboard_runner_image"), comp("grant-keyd", "grant_keyd_image"))).unwrap();
+        let ev = plan(tree.path(), &test_site(true), &o, "RESUME");
+        let ran = |play: &str| ev.iter().any(|e| matches!(e, Event::Phase(p) if p.cmd.contains(play)));
+        for play in ["portal-deploy.yml", "onboard-intake-deploy.yml", "onboard-runner-deploy.yml", "grant-keyd-deploy.yml"] {
+            assert!(!ran(play), "{play} is not planned at a site that declares it absent");
+        }
+        let skip = |label: &str| ev.iter().find_map(|e| match e { Event::Skip { n: 12, label: l, lines, .. } if l.starts_with(label) => Some(lines.join(" ")), _ => None });
+        assert_eq!(skip("portal (registry").as_deref(), Some("SKIPPED — ops/pins/fleet-pins.yaml declares portal absent on zagros_hosts"));
+        assert_eq!(skip("onboarding intake").as_deref(), Some("SKIPPED — ops/pins/fleet-pins.yaml declares portal absent on zagros_hosts, and the intake forwards to that portal"));
+        assert_eq!(skip("onboard-runner").as_deref(), Some("SKIPPED — ops/pins/fleet-pins.yaml declares onboard-runner absent on zagros_hosts"));
+        assert_eq!(skip("grant-keyd").as_deref(), Some("SKIPPED — ops/pins/fleet-pins.yaml declares grant-keyd absent on zagros_hosts"));
+        // The founder, which runs them, keeps every row.
+        let mut f = test_site(false);
+        f.group = "alpha_hosts".into();
+        let fev = plan(tree.path(), &f, &o, "RESUME");
+        for play in ["portal-deploy.yml", "onboard-intake-deploy.yml", "onboard-runner-deploy.yml", "grant-keyd-deploy.yml"] {
+            assert!(fev.iter().any(|e| matches!(e, Event::Phase(p) if p.cmd.contains(play))), "{play} at the founder");
+        }
+        // A goatlite's sidecar (ops/pins/lite-pins.yaml, rendered) marks a
+        // component with no fleet value absent although its group_vars pin the
+        // image and phase 12 deploys it: that is not a deviation the site
+        // declared, so the row stays.
+        std::fs::write(pins.join("lite-pins.yaml"), "goatnets:\n  meadow:\n    members: [meadow_hosts]\ncomponents:\n  grant-keyd:\n    deviations:\n      meadow:\n        absent: true\n").unwrap();
+        let mut lite = test_site(false);
+        lite.group = "meadow_hosts".into();
+        let lev = plan(tree.path(), &lite, &o, "RESUME");
+        assert!(lev.iter().any(|e| matches!(e, Event::Phase(p) if p.cmd.contains("grant-keyd-deploy.yml"))), "grant-keyd at a goatlite");
+    }
+
+    /// A joining site's phase 6 creates replication on every existing Spock
+    /// peer: before the first row that does, the room check join-node's phase 0
+    /// runs (join-readiness.py: room on every peer, GB-504 to GB-507, and its
+    /// other checks), read-only. A founder has no
+    /// peer to check.
+    #[test]
+    fn a_joiner_checks_its_peers_have_replication_room_before_phase_6_wires_spock() {
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        let j = phase_lines(&test_site(true), &o);
+        let gate = j.iter().position(|l| l.0 == 6 && l.2.contains("/ops/scripts/join-readiness.py' zagros ")).expect("the room gate");
+        assert!(j[gate].2.contains(" --converge core --state-dir /s --play "), "{}", j[gate].2);
+        let pass3 = j.iter().position(|l| l.1.starts_with("[joiner] re-run site-bootstrap with Spock on")).unwrap();
+        let seed = j.iter().position(|l| l.1.starts_with("[joiner] seed-from-peer")).unwrap();
+        assert!(gate < seed && gate < pass3, "before the seed and pass 3");
+        assert!(!phase_lines(&test_site(false), &o).iter().any(|l| l.2.contains("join-readiness.py")));
     }
 
     fn phase_lines(s: &Site, o: &Options) -> Vec<(u32, String, String)> {
