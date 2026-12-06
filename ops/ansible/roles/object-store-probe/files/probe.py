@@ -447,6 +447,7 @@ def measure_bucket(config, mc, target):
             try:
                 measured[key] = calendar.timegm(time.strptime(stamp, "%Y%m%d%H"))
             except ValueError:
+                # An hour stamp that does not parse is left out of the series.
                 pass
     return measured
 
@@ -507,27 +508,28 @@ def main(argv=None):
         with open(arguments.config) as stream:
             config = json.load(stream)
         validate(config)
-        lock = open(Path(config["state_dir"]) / (config["store"] + ".lock"), "w")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            raise Failure("another pass for this store is still running") from None
-        mc, now = MC(config), int(time.time())
-        filename = "goat_s3_probe_%s.prom" % config["store"]
-        series = Series(config["store"])
-        ok, up = core_pass(config, mc, now, series)
-        # A store that does not answer is not listed: the listing would only
-        # time out, and the last values stay with their age.
-        measure = (arguments.usage_now or usage_due(config, now)) and up
-        if measure:
-            # The fast part is written BEFORE the listing starts: a long
-            # listing must not make the store look unwatched.
-            early = Series(config["store"])
-            early.values = {name: list(lines) for name, lines in series.values.items()}
-            usage_pass(config, mc, now, early, False)
-            early.write(config["textfile_dir"], filename)
-        ok = usage_pass(config, mc, now, series, measure) and ok
-        series.write(config["textfile_dir"], filename)
+        # The lock is held for the whole pass and released when the file closes.
+        with open(Path(config["state_dir"]) / (config["store"] + ".lock"), "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise Failure("another pass for this store is still running") from None
+            mc, now = MC(config), int(time.time())
+            filename = "goat_s3_probe_%s.prom" % config["store"]
+            series = Series(config["store"])
+            ok, up = core_pass(config, mc, now, series)
+            # A store that does not answer is not listed: the listing would only
+            # time out, and the last values stay with their age.
+            measure = (arguments.usage_now or usage_due(config, now)) and up
+            if measure:
+                # The fast part is written BEFORE the listing starts: a long
+                # listing must not make the store look unwatched.
+                early = Series(config["store"])
+                early.values = {name: list(lines) for name, lines in series.values.items()}
+                usage_pass(config, mc, now, early, False)
+                early.write(config["textfile_dir"], filename)
+            ok = usage_pass(config, mc, now, series, measure) and ok
+            series.write(config["textfile_dir"], filename)
     except Failure as error:
         print("goat-s3-probe: " + str(error), file=sys.stderr)
         return 3
