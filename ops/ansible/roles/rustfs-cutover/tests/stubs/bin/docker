@@ -132,6 +132,15 @@ if args[:2] == ["compose", "run"]:
         # becomes a new object under the target prefix. Nothing is overwritten
         # here because the caller never copies a key the store holds.
         source = args[args.index("-v") + 1].split(":")[0]
+        # The copied events stay private: no file or directory of the spool is
+        # open to other users. The mc image's own user (65532) cannot read such
+        # a spool (lab VM, 2026-12-06), so the copy must run as root.
+        for root, _, files in os.walk(source):
+            for path in [root] + [os.path.join(root, n) for n in files]:
+                if os.stat(path).st_mode & 0o007:
+                    done("stub docker: the copy spool is open to other users: %s" % path, 3)
+        if args[args.index("-u") + 1:args.index("-u") + 2] != ["0"] if "-u" in args else True:
+            done("mc: <ERROR> Unable to read from /copy/: permission denied (the copy does not run as root)", 1)
         for root, _, files in os.walk(source):
             for name in files:
                 full = os.path.join(root, name)
