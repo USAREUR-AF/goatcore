@@ -40,8 +40,15 @@ PROJECT="rustfsfixture$$"
 umask 077
 
 cleanup() {
-  docker compose -f "$WORK/compose/docker-compose.yml" -p "$PROJECT" --profile init down -v >/dev/null 2>&1 || true
-  rm -rf "$WORK"
+  local compose=(docker compose -f "$WORK/compose/docker-compose.yml" -p "$PROJECT" --profile init)
+  # RustFS writes its data as its own UID. A runner that is not root cannot
+  # remove those files, so they are removed from inside a container, as root.
+  if [ -f "$WORK/compose/docker-compose.yml" ]; then
+    "${compose[@]}" run --rm -T --no-deps -u 0 -v "$WORK/data:/wipe" --entrypoint /bin/sh mc-init \
+      -c 'rm -rf /wipe/* /wipe/.[!.]*' </dev/null >/dev/null 2>&1 || true
+  fi
+  "${compose[@]}" down -v >/dev/null 2>&1 || true
+  rm -rf "$WORK" || echo "warning: could not remove $WORK" >&2
 }
 trap cleanup EXIT
 
