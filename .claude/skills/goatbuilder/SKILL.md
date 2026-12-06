@@ -65,6 +65,7 @@ document for a program at every verbosity; `--progress json` streams events on s
 | `goatbuilder fastlane` | One merged commit to every goatnet, the deliberate exception to the ladder. Needs `--reason` and `--ack` |
 | `goatbuilder standup` | A site from nothing to verified, 14 phases. `--from`/`--to` to resume or stop; `--bundle` for an offline site |
 | `goatbuilder join-node` | One more machine of a class (core, obs, breakglass, network-jump, phone) at a live site. `--slots` reads replication slots; `--reseed` rebuilds a node from its founder |
+| `goatbuilder migrate admin-stores` | A goatnet's admin stores into the one database `goat_admin` (ADR 1296), every site in one command through `drive.sh`, stopping at the first site that fails with its rollback. `--dry-run` first; `--drill` on the drill goatnet. Each site commits `admin_stores_shared_database: true` and `admin_stores_merge_offhost` first (GB-592) |
 | `goatbuilder teardown` | Standup's mirror; records are kept. `--services` stops services and keeps data |
 | `goatbuilder bundle` | Every image, file and (with `--ubuntu 24.04`) package a site needs, for a standup that downloads nothing |
 | `goatbuilder grow` | Hand a goatlite over to the full configuration |
