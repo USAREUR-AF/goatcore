@@ -792,6 +792,23 @@ play ok "host N, the return with the acceptance" --tags return "${MARGIN[@]}" "$
   || fail "the return after a recent gap is not recorded with its count"
 pass "the return soon after a failed handover counts the objects stored up to one margin past the gap; rollback and return refuse while the site declares minio_enabled: false"
 
+# ---- host P: the return counts what RustFS stored just before the handover boundary ----
+# The second writer stores an event up to one batch interval after receiving
+# it, so the first writer's last batch can sit in a RustFS object stored before
+# the boundary. When that batch never reached MinIO (killed at the limit, or
+# "batch upload failed"), stage 5 says the return counts and copies it.
+through_stage4 host-p
+play ok "host P, stage 5" --tags stop-first-writer "${CONFIRM[@]}"
+age="$(python3 -c 'import sys,time,datetime as d; b=d.datetime.strptime(sys.argv[1][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=d.timezone.utc).timestamp(); print(time.time() - (b - 20))' "$(record 'd["stages"]["stop-first-writer"]["handover_boundary"]')")"
+put_object rustfs 2026/12/05/07/just-before-the-boundary.ndjson "$age" 2
+MARGIN=(-e rustfs_cutover_compare_margin_seconds=30)
+play refuse "host P, the return counts an object stored just before the boundary" --tags return "${MARGIN[@]}"
+said "RustFS holds 2 audit event(s) that MinIO lacks, in 1 object(s)"
+play ok "host P, the return with the acceptance" --tags return "${MARGIN[@]}" "${ACCEPT[@]}"
+[ "$(world get stores.minio.objects | python3 -c 'import json,sys; print(sorted(json.load(sys.stdin)))')" = "['2026/12/05/07/just-before-the-boundary.ndjson']" ] \
+  || fail "the object stored just before the boundary is not on MinIO"
+pass "the return counts and copies the events RustFS stored up to one margin before the handover boundary"
+
 # ---- host O: a Postgres portal on an image without the schema installer (GB-586) ------
 # Stage 4, the rollback and the return redeploy the portal through
 # goat-zenoh-portal-store, which stops on such an image. They refuse first.
