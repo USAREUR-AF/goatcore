@@ -63,6 +63,12 @@
       {%- set _ = out.append(name ~ ' (it names the MinIO value; remove it, or set it to ' ~ want ~ ')') -%}
       {%- endif -%}
       {%- endfor -%}
+      {#- Stage 6 removed the second writer. Its scrape target would go down and
+          page (AuditWriterDown), and until the monitoring play runs again the
+          main writer's target still carries store="minio". -#}
+      {%- if lookup('vars', 'audit_subscriber_second_writer_target', default='') | string | length > 0 -%}
+      {%- set _ = out.append('audit_subscriber_second_writer_target (the second writer is gone; remove it, then run the monitoring play so the writer target reads store="rustfs")') -%}
+      {%- endif -%}
       {{ out | to_json }}
 
 # Stage 2 wrote the row `pending`. It is written again here for a host whose
