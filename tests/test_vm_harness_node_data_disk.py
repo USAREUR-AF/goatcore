@@ -106,22 +106,28 @@ class NodeDataDisk(unittest.TestCase):
         self.assertIn('real_disk_unmanaged "$1"', helper)
         self.assertIn('if [ -n "$REAL_DISK" ]', helper)
 
-    def check(self, status, mount, tokens):
+    def check(self, status, mount, tokens, reboots=True):
+        # The machine stood in for: its boot id changes once the reboot has run, unless it never reboots.
         script = ('sleep() { :; }\nREAL_DISK=/dev/nvme1n1; FOUNDER_REBOOT_SETTLE=0\n'
-                  'on_real() { echo "on_real $1" >> "$LOG"; case "$1" in *reboot*) return 255 ;; true) return 0 ;; esac;'
+                  'on_real() { echo "on_real $1" >> "$LOG"; case "$1" in'
+                  ' *reboot*) [ "$REBOOTS" = 1 ] && touch "$LOG.rebooted"; return 255 ;;'
+                  ' *boot_id*) if [ -e "$LOG.rebooted" ]; then echo 2222-after; else echo 1111-before; fi; return 0 ;; esac;'
                   ' printf "%s\\n" "$STATUS" "mount: $MOUNT" "tpm2 tokens: $TOKENS" "journal: unlocked"; }\n'
                   + function(self.src, "real_disk_tpm2_check") + "real_disk_tpm2_check\n")
         with tempfile.TemporaryDirectory() as d:
             log = Path(d) / "calls"
-            p = sh(script, {"LOG": str(log), "STATUS": status, "MOUNT": mount, "TOKENS": tokens})
+            p = sh(script, {"LOG": str(log), "STATUS": status, "MOUNT": mount, "TOKENS": tokens,
+                            "REBOOTS": "1" if reboots else "0"})
             return p.returncode, p.stdout + p.stderr, log.read_text()
 
     def test_the_check_reboots_the_machine_then_reads_the_volume_opened_by_its_tpm(self):
         rc, out, calls = self.check("/dev/mapper/goat-data is active and is in use.", "/dev/mapper/goat-data", "1")
         self.assertEqual(rc, 0, out)
         lines = calls.split("\n")
-        self.assertIn("reboot", lines[0])
-        self.assertEqual(lines[1], "on_real true")
+        self.assertIn("boot_id", lines[0])
+        self.assertIn("reboot", lines[1])
+        self.assertIn("boot_id", lines[2])
+        self.assertIn("1111-before -> 2222-after", out)
         self.assertIn("cryptsetup status goat-data", calls)
         self.assertIn("/dev/nvme1n1", calls)
         self.assertIn("journal: unlocked", out)
@@ -132,6 +138,14 @@ class NodeDataDisk(unittest.TestCase):
                                       ("/dev/mapper/goat-data is active and is in use.", "/dev/mapper/goat-data", "0")):
             rc, out, _ = self.check(status, mount, tokens)
             self.assertNotEqual(rc, 0, f"{status} / {mount} / {tokens}: {out}")
+
+    def test_the_check_fails_when_the_machine_never_reboots(self):
+        # Phase 5 left the volume open with its passphrase: without a new boot every read would pass.
+        rc, out, calls = self.check("/dev/mapper/goat-data is active and is in use.", "/dev/mapper/goat-data", "1",
+                                    reboots=False)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("1111-before", out)
+        self.assertNotIn("cryptsetup status goat-data", calls)
 
     def test_the_check_runs_once_at_the_runs_end_when_the_setting_is_given(self):
         self.assertIn('[ -n "$STOPPED" ] || [ -z "$REAL_DISK" ] || host_step real-disk-tpm-unlock real_disk_tpm2_check'
