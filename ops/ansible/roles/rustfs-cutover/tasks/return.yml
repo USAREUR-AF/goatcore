@@ -168,6 +168,16 @@
           lacks is unknown, so they cannot be counted. Nothing was changed.
         quiet: true
 
+    # The comparisons start one margin before that time, as stage 5's own check
+    # does. The second writer stores each event within one batch interval of
+    # receiving it, so an event the first writer received just before it was
+    # stopped can sit in a RustFS object stored before the boundary. When the
+    # first writer's last batch was lost (killed at the limit, or "batch upload
+    # failed"), MinIO lacks those events and only that object holds them.
+    - name: return | the comparisons start one margin before the window
+      ansible.builtin.set_fact:
+        cutover_return_since_epoch: "{{ (cutover_return_window.since_epoch | int) - (rustfs_cutover_compare_margin_seconds | int) }}"
+
     - name: return | is the evictor installed, and is a pass pending?
       ansible.builtin.stat:
         path: "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/pending-pass.json"
@@ -270,7 +280,7 @@
         apply: {tags: [always]}
       vars:
         diff_subject: rustfs
-        diff_since_epoch: "{{ cutover_return_window.since_epoch }}"
+        diff_since_epoch: "{{ cutover_return_since_epoch }}"
         diff_until_epoch: "{{ cutover_return_first_until }}"
 
     - name: return | the quota of the MinIO audit bucket and what it holds
@@ -333,7 +343,7 @@
         apply: {tags: [always]}
       vars:
         diff_subject: rustfs
-        diff_since_epoch: "{{ cutover_return_window.since_epoch }}"
+        diff_since_epoch: "{{ cutover_return_since_epoch }}"
         diff_until_epoch: "{{ cutover_return_first_until }}"
         diff_copy: true
       when: cutover_return_verdict.needs_copy | bool
@@ -462,7 +472,7 @@
         apply: {tags: [always]}
       vars:
         diff_subject: rustfs
-        diff_since_epoch: "{{ cutover_return_window.since_epoch }}"
+        diff_since_epoch: "{{ cutover_return_since_epoch }}"
         diff_until_epoch: "{{ ((cutover_return_writer_epoch | int) + (rustfs_cutover_return_settle_seconds | int)) if cutover_return_main != 'minio' else cutover_return_first_until }}"
         diff_copy: "{{ cutover_return_accepted | bool }}"
 
