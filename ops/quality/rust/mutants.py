@@ -56,6 +56,13 @@ def tmpdir_with_repo_links() -> str:
     for e in ROOT.iterdir():
         if e.name != "crates":
             os.symlink(e, os.path.join(d, e.name))
+    # cargo-mutants runs cargo through $CARGO. This wrapper gives cargo, and so
+    # the tests, the caller's TMPDIR back: a test's temporary folder must not
+    # sit beside the repository links (a .git above it changes what it sees).
+    w = os.path.join(d, ".cargo-with-caller-tmpdir")
+    with open(w, "w") as f:
+        f.write('#!/bin/sh\nTMPDIR="$GOAT_MUTANTS_CALLER_TMPDIR" exec "$GOAT_MUTANTS_CARGO" "$@"\n')
+    os.chmod(w, 0o755)
     return d
 
 
@@ -67,7 +74,7 @@ def run_mutants(extra: list[str], out: Path, shard: bool = True) -> int:
               f" cargo install --locked cargo-mutants@{want}", file=sys.stderr)
         return 2
     jobs = min(int(os.environ.get("MUTANTS_JOBS", "4")), 16)
-    args = ["cargo", "mutants", "--dir", str(CRATES), "-o", str(out), "-j", str(jobs),
+    args = ["cargo-mutants", "mutants", "--dir", str(CRATES), "-o", str(out), "-j", str(jobs),
             "--timeout-multiplier", os.environ.get("MUTANTS_TIMEOUT_MULTIPLIER", "3"),
             "--cargo-arg=--locked"]
     if shard and os.environ.get("MUTANTS_SHARD"):
@@ -75,11 +82,15 @@ def run_mutants(extra: list[str], out: Path, shard: bool = True) -> int:
     out.mkdir(parents=True, exist_ok=True)
     # at most 16 threads in all: the parallel builds share them
     per = str(max(1, 16 // jobs))
-    env = dict(os.environ, TMPDIR=tmpdir_with_repo_links(), CARGO_BUILD_JOBS=per,
-               RUST_TEST_THREADS=os.environ.get("RUST_TEST_THREADS", per))
+    links = tmpdir_with_repo_links()
+    env = dict(os.environ, TMPDIR=links, CARGO_BUILD_JOBS=per,
+               RUST_TEST_THREADS=os.environ.get("RUST_TEST_THREADS", per),
+               CARGO=os.path.join(links, ".cargo-with-caller-tmpdir"),
+               GOAT_MUTANTS_CARGO=shutil.which("cargo") or "cargo",
+               GOAT_MUTANTS_CALLER_TMPDIR=os.environ.get("TMPDIR", tempfile.gettempdir()))
     print("+", " ".join(args + extra), flush=True)
     rc = subprocess.run(args + extra, env=env).returncode
-    shutil.rmtree(env["TMPDIR"], ignore_errors=True)
+    shutil.rmtree(links, ignore_errors=True)
     # cargo-mutants: 0 all caught, 2 some missed, 3 some timed out, 4 baseline failed
     return 0 if rc in (0, 2, 3) else rc
 
