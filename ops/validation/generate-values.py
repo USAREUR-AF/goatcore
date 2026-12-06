@@ -21,7 +21,6 @@ import ipaddress
 import re
 import sys
 from pathlib import Path
-from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -559,13 +558,8 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
         _extract(text, "join_founder_site"))
     values["joiner_keeps_founder_apex"] = site_joiner and not _bool(
         _extract(text, "signal_federation_proxy_enabled"))
-    # The name the row resolves is the one the joiner's client reconnects to: the role's
-    # override where a site declares one, else the host the site enrols at
-    # (mesh_enrollment_url; a LAN goatnet's is netbird.<zone>, and it publishes no
-    # record for the bare zone), else the zone itself, as the role defaults.
-    enrol = _extract(text, "mesh_enrollment_url")
-    apex = (_extract(text, "mesh_coredns_mgmt_apex_fqdn") or (urlsplit(enrol).hostname if enrol else None)
-            or values.get("site_dns_zone"))
+    # The name the row resolves is the one the role pins: its override, else the zone.
+    apex = _extract(text, "mesh_coredns_mgmt_apex_fqdn") or values.get("site_dns_zone")
     if apex:
         values["mesh_dns_apex_fqdn"] = apex
     if joiner:
