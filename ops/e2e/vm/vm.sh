@@ -87,7 +87,10 @@ EOF
 }
 
 # vm_tap_farend_base: sets VM_TAP_FAREND to a base whose far-end ports (base+10N+0..3
-# for interfaces 1 and 2) are free, and holds it for this shell's life. QEMU binds a
+# for interfaces 1 and 2) are free, and holds it for this shell's life. The bases lie
+# below the kernel's ephemeral range (32768 and up on Ubuntu): a port there can be
+# handed mid-run to any socket bound to port 0, such as a QEMU user network
+# forwarding its guest's UDP. QEMU binds a
 # dgram netdev's port with SO_REUSEADDR, so two VMs on one base both start and take
 # each other's frames; a base only checked free is free again for the next run until
 # this run's QEMU binds it. The hold is a lock on /tmp/goat-vm-tap-farend/<base>.lock,
@@ -97,7 +100,7 @@ vm_tap_farend_base() {
   local dir=/tmp/goat-vm-tap-farend base
   # Any account's runs share the directory and its locks.
   mkdir -p "$dir" 2>/dev/null && chmod 1777 "$dir" 2>/dev/null
-  for base in $(seq 41000 100 59900); do
+  for base in $(seq 24000 100 32600); do
     # The braces keep 2>/dev/null to the open: exec alone would make it the shell's.
     { exec 7>>"$dir/$base.lock"; } 2>/dev/null || continue
     chmod 666 "$dir/$base.lock" 2>/dev/null
@@ -124,7 +127,7 @@ EOF
     fi
     exec 7>&-
   done
-  vm_die "no free far-end ports from 41000 to 59999 (each base held by a run, or in use)"
+  vm_die "no free far-end ports from 24000 to 32699 (each base held by a run, or in use)"
 }
 
 # vm_tap_net N: the netdev and device arguments of extra interface N, one a line: one
