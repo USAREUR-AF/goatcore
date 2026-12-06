@@ -72,6 +72,7 @@ def run_mutants(extra: list[str], out: Path) -> int:
             "--cargo-arg=--locked", "--no-times"]
     if os.environ.get("MUTANTS_SHARD"):
         args += ["--shard", os.environ["MUTANTS_SHARD"]]
+    out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, TMPDIR=tmpdir_with_repo_links())
     print("+", " ".join(args + extra), flush=True)
     rc = subprocess.run(args + extra, env=env).returncode
