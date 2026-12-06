@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+# A store that is retired: stop its timer and remove its output, so its
+# series end with it. ObjectStoreProbeAbsent fires for a series that
+# disappears; the retire runbook silences it for this store first
+# (docs/operations/object-store-monitoring.md, silence table).
+
+- name: "{{ probe_store }} | stop and disable the probe timer"
+  ansible.builtin.systemd_service:
+    name: "goat-s3-probe@{{ probe_store }}.timer"
+    enabled: false
+    state: stopped
+  failed_when: false
+
+- name: "{{ probe_store }} | remove the probe output, configuration and credential"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ object_store_probe_textfile_dir }}/goat_s3_probe_{{ probe_store }}.prom"
+    - "{{ object_store_probe_dir }}/{{ probe_store }}.json"
+    - "{{ object_store_probe_dir }}/{{ probe_store }}.env"
+    - "{{ object_store_probe_dir }}/{{ probe_store }}.state.json"
+    - "{{ object_store_probe_dir }}/{{ probe_store }}.usage.json"

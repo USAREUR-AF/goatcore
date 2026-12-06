@@ -1,0 +1,75 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# Render the templates of the three object store consumers (audit writer,
+# portal audit reader, evictor) with each role's own defaults and one fixture
+# site, and write the values of the variables their tasks decide on. run.sh
+# runs this play against two trees and compares the output byte for byte.
+#
+# Connects to no host: localhost, local connection, no facts.
+- name: render the object store consumers for one fixture site
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    roles_dir: "{{ lookup('env', 'OSS_ROLES_DIR') }}"
+    out_dir: "{{ lookup('env', 'OSS_OUT_DIR') }}"
+    consumer_templates:
+      - {role: audit-subscriber, src: docker-compose.yml.j2}
+      - {role: audit-subscriber, src: env.j2}
+      - {role: goat-zenoh-portal, src: docker-compose.yml.j2}
+      - {role: goat-zenoh-portal, src: portal.env.j2}
+      - {role: audit-fifo-evict, src: config.json.j2}
+      - {role: audit-fifo-evict, src: evictor.env.j2}
+      - {role: audit-fifo-evict, src: goat-audit-fifo-evict.sh.j2}
+      - {role: audit-fifo-evict, src: goat-audit-fifo-evict.service.j2}
+      - {role: audit-fifo-evict, src: goat-audit-fifo-evict.timer.j2}
+  tasks:
+    - name: Load each consumer role's defaults
+      ansible.builtin.include_vars:
+        file: "{{ roles_dir }}/{{ item }}/defaults/main.yml"
+      loop: [audit-subscriber, goat-zenoh-portal, audit-fifo-evict]
+
+    - name: Values the audit writer's tasks set before they render
+      ansible.builtin.set_fact:
+        audit_subscriber_s3_access_key_value: "{{ lookup('env', audit_subscriber_s3_access_key_envvar) }}"
+        audit_subscriber_s3_secret_key_value: "{{ lookup('env', audit_subscriber_s3_secret_key_envvar) }}"
+        audit_fifo_evict_secret: "{{ lookup('env', audit_fifo_evict_secret_envvar) }}"
+
+    - name: Create the output directories
+      ansible.builtin.file:
+        path: "{{ out_dir }}/{{ item }}"
+        state: directory
+        mode: "0700"
+      loop: [audit-subscriber, goat-zenoh-portal, audit-fifo-evict]
+
+    - name: Render each template
+      ansible.builtin.template:
+        src: "{{ roles_dir }}/{{ item.role }}/templates/{{ item.src }}"
+        dest: "{{ out_dir }}/{{ item.role }}/{{ item.src | regex_replace('[.]j2$', '') }}"
+        mode: "0600"
+      loop: "{{ consumer_templates }}"
+      loop_control:
+        label: "{{ item.role }}/{{ item.src }}"
+
+    - name: Write the values the consumer tasks decide on
+      ansible.builtin.copy:
+        dest: "{{ out_dir }}/resolved.json"
+        mode: "0600"
+        content: "{{ _resolved | to_nice_json(sort_keys=True) }}\n"
+      vars:
+        _resolved:
+          audit_subscriber_s3_endpoint: "{{ audit_subscriber_s3_endpoint }}"
+          audit_subscriber_s3_ca_bundle: "{{ audit_subscriber_s3_ca_bundle }}"
+          audit_subscriber_s3_access_key_envvar: "{{ audit_subscriber_s3_access_key_envvar }}"
+          audit_subscriber_s3_secret_key_envvar: "{{ audit_subscriber_s3_secret_key_envvar }}"
+          audit_subscriber_state_dir: "{{ audit_subscriber_state_dir }}"
+          audit_subscriber_apply_lifecycle: "{{ audit_subscriber_apply_lifecycle | bool }}"
+          audit_subscriber_metrics_port: "{{ audit_subscriber_metrics_port }}"
+          portal_audit_s3_ca_bundle: "{{ portal_audit_s3_ca_bundle }}"
+          portal_audit_s3_secret_key_envvar: "{{ portal_audit_s3_secret_key_envvar }}"
+          audit_fifo_evict_endpoint: "{{ audit_fifo_evict_endpoint }}"
+          audit_fifo_evict_ca_path: "{{ audit_fifo_evict_ca_path }}"
+          audit_fifo_evict_quota_gib: "{{ audit_fifo_evict_quota_gib }}"
+          audit_fifo_evict_secret_envvar: "{{ audit_fifo_evict_secret_envvar }}"

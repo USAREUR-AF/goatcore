@@ -1,0 +1,9 @@
+---
+# Parse-only fixture for the minio-retire role.
+- name: minio-retire | parse-only fixture
+  hosts: localhost
+  gather_facts: false
+  vars:
+    site_id: fixture-site
+  roles:
+    - role: ../..

@@ -1,0 +1,22 @@
+---
+# One line in the run journal, beside the record: UTC time, stage, result
+# (start, ok, stopped), detail. `--tags status` prints it, and the recovery
+# time of a rollback or a return is the time between its two lines.
+#   journal_stage    the stage or entry point
+#   journal_result   start | ok | stopped
+#   journal_detail   optional; else the note the stage left in cutover_notes
+- name: journal | make the record directory
+  ansible.builtin.file:
+    path: "{{ rustfs_cutover_record_dir }}"
+    state: directory
+    mode: "0750"
+
+- name: journal | one line
+  vars:
+    _detail: "{{ journal_detail | default((cutover_notes | default({}))[journal_stage] | default('') if journal_result != 'start' else '') }}"
+  ansible.builtin.lineinfile:
+    path: "{{ rustfs_cutover_journal_path }}"
+    line: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}\t{{ journal_stage }}\t{{ journal_result }}\t{{ _detail | string | regex_replace('[\\t\\r\\n]+', ' ') | truncate(400, true, '...') }}"
+    insertafter: EOF
+    create: true
+    mode: "0640"

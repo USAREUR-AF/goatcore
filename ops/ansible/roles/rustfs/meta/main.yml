@@ -1,0 +1,21 @@
+---
+galaxy_info:
+  role_name: rustfs
+  author: goat-maintainer
+  license: Apache-2.0
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Ubuntu
+      versions:
+        - jammy
+        - noble
+
+# Universal deploy-rollback ledger (ADR 1060).
+dependencies:
+  - role: rollback-ledger
+    when: rustfs_enabled | default(false) | bool
+    vars:
+      rollback_component: rustfs
+      rollback_artifact_type: data
+      rollback_ref: "{{ rustfs_image }}"
+      rollback_restore_pointer: "RustFS bucket data. An image re-pin does NOT restore objects. During a move from MinIO, MinIO still holds every object written before the writer moved (ADR 1222)"

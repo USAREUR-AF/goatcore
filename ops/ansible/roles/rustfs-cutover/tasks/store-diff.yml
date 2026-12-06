@@ -1,0 +1,45 @@
+---
+# Compare the audit objects of the two stores by event, on the host
+# (files/audit_store_diff.py). It reads only, unless diff_copy is true.
+#   diff_subject       rustfs | minio: the store whose events are looked for
+#                      in the other store
+#   diff_since_epoch   compare the objects the subject stored since this time
+#   diff_until_epoch   optional: and no later than this time
+#   diff_copy          optional, only with diff_subject rustfs: copy each
+#                      RustFS object that holds an event MinIO lacks to MinIO
+#                      under the same key, and read each copy back
+# Sets cutover_store_diff: the script's JSON result ({ok, problems,
+# only_events, only_objects, only_bytes, copied, ...}). A run that printed no
+# result is {ok: false}.
+- name: store diff | compare the two stores by event
+  vars:
+    _dirs: {minio: "{{ rustfs_cutover_minio_compose_dir }}", rustfs: "{{ rustfs_cutover_rustfs_compose_dir }}"}
+    _other: "{{ 'minio' if diff_subject == 'rustfs' else 'rustfs' }}"
+    _args:
+      - "--subject-dir={{ _dirs[diff_subject] }}"
+      - "--against-dir={{ _dirs[_other] }}"
+      - "--bucket={{ rustfs_cutover_bucket }}"
+      - "--prefix={{ rustfs_cutover_writer_prefix }}"
+      - "--since={{ diff_since_epoch | int }}"
+      - "--until={{ diff_until_epoch | default('') }}"
+      - "--margin={{ rustfs_cutover_compare_margin_seconds | int }}"
+    _copy_args:
+      - "--copy"
+      - "--spool={{ rustfs_cutover_return_spool_dir }}"
+      - "--list-out={{ rustfs_cutover_return_copy_list }}"
+  ansible.builtin.script:
+    cmd: "audit_store_diff.py {{ (_args + (_copy_args if (diff_copy | default(false) | bool and diff_subject == 'rustfs') else [])) | map('quote') | join(' ') }}"
+    executable: python3
+  register: _store_diff_run
+  changed_when: diff_copy | default(false) | bool
+  failed_when: false
+
+- name: store diff | the result
+  vars:
+    _line: "{{ (_store_diff_run.stdout_lines | default([]) | select('match', '^[{]') | list | last) | default('') }}"
+  ansible.builtin.set_fact:
+    cutover_store_diff: >-
+      {{ (_line | from_json) if _line | length > 0
+         else {'ok': false, 'only_events': none,
+               'problems': ['the comparison printed no result (exit ' ~ (_store_diff_run.rc | default('none')) ~ '): '
+                            ~ ((_store_diff_run.stderr | default('')) | regex_replace('\s+', ' ') | truncate(300, true, '...'))]} }}

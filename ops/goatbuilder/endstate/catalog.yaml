@@ -457,6 +457,13 @@ services:
     surfaces: [minio-console]
     oidc_clients: [minio]
     oidc_clients_when: minio_operator_idp_enabled
+  rustfs:
+    class: mgmt
+    play: rustfs-bootstrap.yml
+    present: {var: rustfs_enabled, default: false}
+    containers: [rustfs]
+    ledger: rustfs
+    mesh: {internal: [tcp/9010]}
   compliance-proxy:
     class: mgmt
     present: {var: compliance_proxy_enabled}

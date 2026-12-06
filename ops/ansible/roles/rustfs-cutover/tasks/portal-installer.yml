@@ -1,0 +1,35 @@
+---
+# The portal image can install its registry schema (GB-586), asked before a
+# stage moves the portal. Stage 4, the rollback and the return redeploy the
+# portal through goat-zenoh-portal-store, which on a Postgres portal with
+# portal_store_install_sql runs `install-sql` from portal_image and stops when
+# the image has none. Stopped there, the record names one store for the portal
+# while the running portal reads the other, and the rollback stops at the same
+# task. So the image is asked here, before anything changes, the same way the
+# store role asks it.
+- name: portal installer | ask the portal image for its schema version
+  ansible.builtin.command:
+    argv: [docker, run, --rm, --network, none, "{{ portal_image }}", install-sql, --schema-version]
+  register: _cutover_install_sql
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - (portal_store | default('sqlite')) == 'postgres'
+    - portal_store_install_sql | default(true) | bool
+
+- name: portal installer | the portal image has install-sql
+  ansible.builtin.assert:
+    that:
+      - _cutover_install_sql.rc == 0
+      - _cutover_install_sql.stdout | trim is match('^[0-9]+$')
+    fail_msg: >-
+      GB-586: the portal image {{ portal_image }} has no install-sql
+      (`install-sql --schema-version` printed no schema version: {{
+      ((_cutover_install_sql.stdout | default('')) ~ ' ' ~ (_cutover_install_sql.stderr | default(''))) | trim | truncate(200) }}).
+      Moving the portal would stop in goat-zenoh-portal-store with the record and
+      the running portal naming different stores. Pin a portal image built from the
+      installer's commit or later, or set portal_store_install_sql: false, and deploy
+      the portal before this stage. Nothing was changed.
+    quiet: true
+  when: _cutover_install_sql is not skipped

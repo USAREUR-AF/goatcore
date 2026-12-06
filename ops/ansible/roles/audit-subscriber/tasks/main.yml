@@ -57,38 +57,77 @@
 - name: audit-subscriber | metadata-writer cutover gate
   ansible.builtin.include_tasks: cutover-gate.yml
 
+- name: audit-subscriber | the object store selector names a store this role knows
+  ansible.builtin.assert:
+    that:
+      - audit_subscriber_object_store in ['minio', 'rustfs']
+    fail_msg: >-
+      audit_subscriber_object_store is {{ audit_subscriber_object_store }}; it is
+      minio or rustfs. The running subscriber is untouched.
+    quiet: true
+
+# A selector moved by hand would move the writer outside rustfs-cutover.yml's
+# order and checks. Only evaluated where the site runs RustFS or selects it.
+- name: audit-subscriber | the selector agrees with this host's cutover record
+  ansible.builtin.include_tasks: ../../../tasks/object-store-selector-guard.yml
+  vars:
+    object_store_guard_consumer: audit_subscriber
+    object_store_guard_selected: "{{ audit_subscriber_object_store }}"
+    object_store_guard_variable: audit_subscriber_object_store
+  when:
+    - audit_subscriber_container_name == 'audit-subscriber'
+    - (rustfs_enabled | default(false) | bool) or audit_subscriber_object_store != 'minio'
+
+- name: audit-subscriber | a writer on RustFS uses the RustFS credential names
+  ansible.builtin.assert:
+    that:
+      - "'_RUSTFS_' in audit_subscriber_s3_access_key_envvar"
+      - "'_RUSTFS_' in audit_subscriber_s3_secret_key_envvar"
+    fail_msg: >-
+      audit_subscriber_object_store is rustfs, and the writer's credential names
+      are {{ audit_subscriber_s3_access_key_envvar }} and
+      {{ audit_subscriber_s3_secret_key_envvar }}. Those name the MinIO
+      credential: RustFS would refuse every upload while the writer keeps running.
+      Set both in this site's group_vars to the RustFS names
+      ({{ site_id | upper | replace('-', '_') }}_RUSTFS_AUDIT_SUBSCRIBER_S3_ACCESS_KEY and
+      _SECRET_KEY). The running subscriber is untouched.
+    quiet: true
+  when: audit_subscriber_object_store == 'rustfs'
+
 - name: Prepare public storage trust directory
   ansible.builtin.file:
-    path: "{{ minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt') | dirname }}"
+    path: "{{ audit_subscriber_store_client_ca_path | dirname }}"
     state: directory
     mode: "0755"
-  when: minio_tls_enabled | default(false) | bool
+  when: audit_subscriber_store_tls_enabled | bool
 
 - name: Install organization storage trust on this consumer
   ansible.builtin.copy:
-    src: "{{ minio_tls_ca_src }}"
-    dest: "{{ minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt') }}"
+    src: "{{ audit_subscriber_store_ca_src }}"
+    dest: "{{ audit_subscriber_store_client_ca_path }}"
     mode: "0644"
-  when: minio_tls_enabled | default(false) | bool
+  when: audit_subscriber_store_tls_enabled | bool
 
 - name: Validate metadata writer TLS and observation identity
   ansible.builtin.assert:
     that:
       - audit_subscriber_receiving_site | length > 0
       - audit_subscriber_s3_endpoint | length == 0 or audit_subscriber_s3_endpoint is match('^https://')
-      - audit_subscriber_s3_endpoint | length == 0 or minio_tls_enabled | default(false) | bool
+      - audit_subscriber_s3_endpoint | length == 0 or audit_subscriber_store_tls_enabled | bool
     fail_msg: "The metadata writer requires verified storage HTTPS and an explicit receiving site."
   when: audit_subscriber_v2_enabled | bool
 
-# minio_tls_enabled and minio_s3_endpoint are minio ROLE defaults; a host that
+# The store's TLS switch and endpoint (minio_tls_enabled and minio_s3_endpoint,
+# or the rustfs_ pair) are that store ROLE's defaults; a host that
 # applies only this role may see neither, so the endpoint can default to "" or
 # carry an empty host (https://:9000). Either would deploy the V2 writer
 # observe-only, or pointed at nothing, behind a green play. So whatever
-# minio_tls_enabled says, a V2 writer without an endpoint needs the explicit
+# the store's TLS switch says, a V2 writer without an endpoint needs the explicit
 # opt-in; with storage TLS the endpoint must also name a host.
 - name: audit-subscriber | a V2 writer names its storage endpoint, or opts into observe-only
   vars:
-    _tls: "{{ minio_tls_enabled | default(false) | bool }}"
+    _tls: "{{ audit_subscriber_store_tls_enabled | bool }}"
+    _store: "{{ audit_subscriber_object_store }}"
     _observe: "{{ audit_subscriber_observe_only | bool }}"
   ansible.builtin.assert:
     that:
@@ -100,10 +139,10 @@
            ~ audit_subscriber_s3_endpoint ~ '; set one or the other.')
           if (_observe | bool) else
           ('The V2 writer has no storage endpoint with a host name: audit_subscriber_s3_endpoint is "'
-           ~ audit_subscriber_s3_endpoint ~ '". With storage TLS it defaults to minio_s3_endpoint; on this host '
-           ~ 'minio_tls_enabled is ' ~ (minio_tls_enabled | default('undefined')) ~ ' and minio_s3_endpoint is '
-           ~ (minio_s3_endpoint | default('undefined')) ~ '. Set minio_tls_enabled and minio_s3_endpoint '
-           ~ '(or minio_service_host) in group_vars for this host, or set audit_subscriber_observe_only: true '
+           ~ audit_subscriber_s3_endpoint ~ '". With storage TLS it defaults to ' ~ _store ~ '_s3_endpoint; on this host '
+           ~ _store ~ '_tls_enabled is ' ~ (lookup('vars', _store ~ '_tls_enabled', default='undefined')) ~ ' and ' ~ _store ~ '_s3_endpoint is '
+           ~ (lookup('vars', _store ~ '_s3_endpoint', default='undefined')) ~ '. Set ' ~ _store ~ '_tls_enabled and ' ~ _store ~ '_s3_endpoint '
+           ~ '(or ' ~ _store ~ '_service_host) in group_vars for this host, or set audit_subscriber_observe_only: true '
            ~ 'to run without durable storage on purpose (docs/operations/audit-replay-cutover.md).'))
          ~ ' The running subscriber is untouched.' }}
     quiet: true
@@ -113,18 +152,19 @@
   ansible.builtin.assert:
     that:
       - audit_subscriber_s3_endpoint | length == 0
-        or audit_subscriber_s3_endpoint | regex_replace('/+$', '') == minio_s3_endpoint | default('') | regex_replace('/+$', '')
+        or audit_subscriber_s3_endpoint | regex_replace('/+$', '') == audit_subscriber_store_endpoint | regex_replace('/+$', '')
     fail_msg: >-
       audit_subscriber_s3_endpoint is {{ audit_subscriber_s3_endpoint }}, but storage
-      TLS is verified for minio_s3_endpoint ({{ minio_s3_endpoint | default('unset') }}).
+      TLS is verified for {{ audit_subscriber_object_store }}_s3_endpoint
+      ({{ audit_subscriber_store_endpoint | default('unset', true) }}).
       With any other name every upload fails host-name verification while the
       writer keeps running and stores nothing. Leave audit_subscriber_s3_endpoint
-      unset (it defaults to minio_s3_endpoint) or set it to that value
+      unset (it defaults to the selected store's endpoint) or set it to that value
       (docs/operations/audit-replay-cutover.md). The running subscriber is untouched.
     quiet: true
   when:
     - audit_subscriber_v2_enabled | bool
-    - minio_tls_enabled | default(false) | bool
+    - audit_subscriber_store_tls_enabled | bool
 
 
 - name: audit-subscriber | validate V2 cutover configuration
@@ -157,7 +197,28 @@
       - audit_subscriber_watermark.stat.exists
       - audit_subscriber_watermark.stat.isreg
     fail_msg: "Drain the old writer and initialize the V2 watermark above its last stored batch before deployment."
-  when: audit_subscriber_v2_enabled | bool
+  when:
+    - audit_subscriber_v2_enabled | bool
+    - audit_subscriber_seed_state_after | string | length == 0
+
+# A new state directory is seeded only for a writer that asks for it, and only
+# when no watermark is there. A path that exists and is not a regular file is
+# refused: seeding would not repair it.
+- name: audit-subscriber | a state directory to seed holds no watermark, or a regular one
+  ansible.builtin.assert:
+    that:
+      - audit_subscriber_seed_state_after | string is match('^[0-9]+$')
+      - not audit_subscriber_watermark.stat.exists or audit_subscriber_watermark.stat.isreg
+    fail_msg: >-
+      audit_subscriber_seed_state_after is "{{ audit_subscriber_seed_state_after }}" and
+      {{ audit_subscriber_state_dir }}/watermark.json
+      {{ 'is not a regular file' if audit_subscriber_watermark.stat.exists else 'is absent' }}.
+      The value is a whole number (0 for a writer that starts on an empty store),
+      and a watermark that exists must be a regular file. Nothing was changed.
+    quiet: true
+  when:
+    - audit_subscriber_v2_enabled | bool
+    - audit_subscriber_seed_state_after | string | length > 0
 
 - name: audit-subscriber | V2 bind-mount sources exist as files
   ansible.builtin.include_tasks: v2-mounts.yml
@@ -251,7 +312,7 @@
       # this spool by design — resets the clock on every file and the rule
       # quietly matches nothing.
       e {{ audit_subscriber_local_ndjson_dir }} - - - m:{{ audit_subscriber_local_ndjson_retain_days }}d
-    dest: /etc/tmpfiles.d/audit-subscriber-tail.conf
+    dest: /etc/tmpfiles.d/{{ audit_subscriber_container_name }}-tail.conf
     owner: root
     group: root
     mode: "0644"
@@ -260,13 +321,13 @@
 
 - name: audit-subscriber | remove local-tail retention rule when tail is off
   ansible.builtin.file:
-    path: /etc/tmpfiles.d/audit-subscriber-tail.conf
+    path: /etc/tmpfiles.d/{{ audit_subscriber_container_name }}-tail.conf
     state: absent
   when: audit_subscriber_local_ndjson_dir | length == 0
 
 - name: audit-subscriber | apply local-tail retention now
   ansible.builtin.command:
-    cmd: systemd-tmpfiles --clean /etc/tmpfiles.d/audit-subscriber-tail.conf
+    cmd: systemd-tmpfiles --clean /etc/tmpfiles.d/{{ audit_subscriber_container_name }}-tail.conf
   when: _audit_tail_tmpfiles is changed
   changed_when: true
 
@@ -323,6 +384,57 @@
     chdir: "{{ audit_subscriber_compose_dir }}"
   changed_when: true
 
+# Seed a new state directory with the image itself, through the project that
+# was just rendered, so the run has the writer's own environment and mounts.
+# `compose run` does not publish the metrics port and does not take the
+# container name, so it cannot disturb a running writer. The exit code is not
+# the result: the watermark file is.
+- name: audit-subscriber | seed the new state directory
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - run
+      - --rm
+      - --no-deps
+      - -T
+      - "{{ audit_subscriber_container_name }}"
+      - --initialize-state-after
+      - "{{ audit_subscriber_seed_state_after | string }}"
+    chdir: "{{ audit_subscriber_compose_dir }}"
+  register: audit_subscriber_seed
+  changed_when: true
+  failed_when: false
+  when:
+    - audit_subscriber_v2_enabled | bool
+    - audit_subscriber_seed_state_after | string | length > 0
+    - not audit_subscriber_watermark.stat.exists
+
+- name: audit-subscriber | inspect the watermark after seeding
+  ansible.builtin.stat:
+    path: "{{ audit_subscriber_state_dir }}/watermark.json"
+  register: audit_subscriber_watermark_seeded
+  when:
+    - audit_subscriber_v2_enabled | bool
+    - audit_subscriber_seed_state_after | string | length > 0
+
+- name: audit-subscriber | the seeded state directory holds its own watermark
+  ansible.builtin.assert:
+    that:
+      - audit_subscriber_watermark_seeded.stat.exists
+      - audit_subscriber_watermark_seeded.stat.isreg
+      - audit_subscriber_watermark_seeded.stat.size > 0
+    fail_msg: >-
+      {{ audit_subscriber_state_dir }}/watermark.json is missing or empty after
+      the seed run (exit {{ audit_subscriber_seed.rc | default('not run') }}). The
+      writer exits at start without it, so it was not started. Seed output:
+      {{ (audit_subscriber_seed.stdout | default('')) ~ (audit_subscriber_seed.stderr | default('')) | truncate(600) }}
+    quiet: true
+  when:
+    - audit_subscriber_v2_enabled | bool
+    - audit_subscriber_seed_state_after | string | length > 0
+    - not ansible_check_mode
+
 - name: audit-subscriber | bring up (or refresh) the project
   ansible.builtin.command:
     cmd: "docker compose up -d --remove-orphans"
@@ -377,7 +489,10 @@
     apply:
       tags:
         - lifecycle
-  when: audit_subscriber_apply_lifecycle | bool
+  when:
+    - audit_subscriber_apply_lifecycle | bool
+    # These tasks administer MinIO. The rustfs role applies the same rules on RustFS.
+    - audit_subscriber_object_store != 'rustfs'
   tags:
     - lifecycle
 # Deploy ledger now written by the shared `rollback-ledger`

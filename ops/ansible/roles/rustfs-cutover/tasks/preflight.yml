@@ -1,0 +1,153 @@
+---
+# Stage 1. Changes nothing on the host. Every later stage starts from the same
+# measurements, so a stage run alone meets the same refusals.
+
+- name: preflight | rung
+  ansible.builtin.import_tasks: rung-gate.yml
+
+- name: preflight | the drill comes first
+  ansible.builtin.import_tasks: drill-gate.yml
+
+- name: preflight | gather and judge
+  ansible.builtin.import_tasks: measure.yml
+
+# The one set of store variables every consumer of RustFS reads (ADR 1222). A
+# consumer role in another play sees them only from the site's group_vars.
+- name: preflight | the RustFS endpoint variables resolve, and name a TLS endpoint
+  ansible.builtin.assert:
+    that:
+      - rustfs_tls_enabled | default(false) | bool
+      - rustfs_service_host | default('') is match('^[A-Za-z0-9][A-Za-z0-9.-]+$')
+      - rustfs_s3_endpoint | default('') == 'https://' ~ (rustfs_service_host | default('')) ~ ':' ~ (rustfs_api_port | default(9010) | string)
+      - rustfs_cutover_ca_path | length > 0
+    fail_msg: >-
+      The site's group_vars must set rustfs_tls_enabled: true, rustfs_service_host,
+      and rustfs_s3_endpoint equal to https://<rustfs_service_host>:<rustfs_api_port>
+      (found rustfs_tls_enabled={{ rustfs_tls_enabled | default('undefined') }},
+      rustfs_service_host={{ rustfs_service_host | default('undefined') }},
+      rustfs_s3_endpoint={{ rustfs_s3_endpoint | default('undefined') }}). The audit
+      writer and the portal refuse an http store. Do not turn minio_tls_enabled off
+      to pass this check. Nothing was changed.
+    quiet: true
+
+- name: preflight | each consumer's RustFS credential is set, and is not its MinIO credential
+  vars:
+    _site_env: "{{ site_id | upper | replace('-', '_') }}"
+    # The evictor's secret is required only where the site has an evictor: it is
+    # installed on the host, or the site declares audit_fifo_evict_enabled.
+    _names: "{{ ['AUDIT_SUBSCRIBER_S3_ACCESS_KEY', 'AUDIT_SUBSCRIBER_S3_SECRET_KEY', 'PORTAL_AUDIT_S3_SECRET_KEY'] + (['AUDIT_EVICTOR_S3_SECRET_KEY'] if cutover_evictor_present | bool else []) }}"
+    _missing: >-
+      {%- set out = [] -%}
+      {%- for n in _names if lookup('env', _site_env ~ '_RUSTFS_' ~ n) | length == 0 -%}
+      {%- set _ = out.append(_site_env ~ '_RUSTFS_' ~ n) -%}
+      {%- endfor -%}
+      {{ out | join(' ') }}
+    _reused: >-
+      {%- set out = [] -%}
+      {%- for n in _names if n.endswith('SECRET_KEY') and lookup('env', _site_env ~ '_RUSTFS_' ~ n) | length > 0
+            and lookup('env', _site_env ~ '_RUSTFS_' ~ n) == lookup('env', _site_env ~ '_' ~ n) -%}
+      {%- set _ = out.append(_site_env ~ '_RUSTFS_' ~ n) -%}
+      {%- endfor -%}
+      {{ out | join(' ') }}
+  ansible.builtin.assert:
+    that:
+      - _missing | trim | length == 0
+      - _reused | trim | length == 0
+    fail_msg: >-
+      {{ ('Not set in the operator environment: ' ~ (_missing | trim) ~ '. ') if _missing | trim | length > 0 else '' }}{{
+         ('Equal to the MinIO value of the same consumer: ' ~ (_reused | trim)
+          ~ '. A RustFS credential is new: the MinIO credentials are retired with MinIO and must then fail. ')
+         if _reused | trim | length > 0 else '' }}Names only are shown. Nothing was changed.
+    quiet: true
+
+- name: preflight | RustFS is healthy over TLS with the site CA, on its pinned image
+  ansible.builtin.assert:
+    that:
+      - rustfs_cutover_health_url is match('^https://')
+      - _cutover_health.status | default(0) == 200
+      - cutover_containers[rustfs_cutover_rustfs_container].present
+      - cutover_containers[rustfs_cutover_rustfs_container].health == 'healthy'
+      - rustfs_image | default('') is match('^[^@ ]+@sha256:[a-f0-9]{64}$')
+      - cutover_containers[rustfs_cutover_rustfs_container].image == rustfs_image | default('')
+    fail_msg: >-
+      RustFS is not healthy over TLS on its pinned image: GET
+      {{ rustfs_cutover_health_url }} with CA {{ rustfs_cutover_ca_path }} answered
+      {{ _cutover_health.status | default('nothing') }} ({{ _cutover_health.msg | default('') | truncate(200) }});
+      container {{ rustfs_cutover_rustfs_container }} is
+      {{ cutover_containers[rustfs_cutover_rustfs_container] | to_json }}; the pin is
+      {{ rustfs_image | default('not set: opt the goatnet in to rustfs in ops/pins/fleet-pins.yaml') }}.
+      Run step 1 again (deploy-component.sh rustfs). Nothing was changed.
+    quiet: true
+
+- name: preflight | the audit writer and the portal run their pinned images
+  ansible.builtin.assert:
+    that:
+      - audit_subscriber_image | default('') is match('^[^@ ]+@sha256:[a-f0-9]{64}$')
+      - portal_image | default('') is match('^[^@ ]+@sha256:[a-f0-9]{64}$')
+      - (cutover_first_writer_stopped | bool and not cutover_consolidated | bool)
+        or cutover_containers[rustfs_cutover_first_writer_container].image | default('absent') == audit_subscriber_image
+      - cutover_containers[rustfs_cutover_portal_container].image | default('absent') == portal_image
+    fail_msg: >-
+      The cutover moves the images the pin table names, and a host that runs
+      another image is deployed first. Writer: runs
+      {{ cutover_containers[rustfs_cutover_first_writer_container].image | default('absent') }},
+      pin {{ audit_subscriber_image | default('not set') }}. Portal: runs
+      {{ cutover_containers[rustfs_cutover_portal_container].image | default('absent') }},
+      pin {{ portal_image | default('not set') }}. Nothing was changed.
+    quiet: true
+
+- name: preflight | the portal image can install its registry schema
+  ansible.builtin.import_tasks: portal-installer.yml
+
+- name: preflight | MinIO and the first writer are up while they are still in use
+  ansible.builtin.assert:
+    that:
+      - cutover_containers[rustfs_cutover_minio_container].status | default('absent') == 'running'
+      # cutover_stop_resuming: stage 5 was interrupted after it stopped the
+      # first writer, and this run of stage 5 finishes it (stop-first-writer.yml).
+      - cutover_first_writer_stopped | bool or cutover_stop_resuming | default(false) | bool
+        or (cutover_containers[rustfs_cutover_first_writer_container].status | default('absent') == 'running'
+            and cutover_first_counters.uploaded is not none)
+    fail_msg: >-
+      MinIO is {{ cutover_containers[rustfs_cutover_minio_container].status | default('absent') }} and the
+      first writer is {{ cutover_containers[rustfs_cutover_first_writer_container].status | default('absent') }}
+      (counters {{ cutover_first_counters | to_json }} from {{ rustfs_cutover_first_writer_metrics_url }}).
+      The cutover starts from a healthy site. Nothing was changed.
+    quiet: true
+
+- name: preflight | both stores fit on the disk with every bucket at its quota
+  ansible.builtin.assert:
+    that:
+      - cutover_one_filesystem | bool
+      - cutover_budget.ok
+    fail_msg: >-
+      {{ 'The data directories are not on one filesystem with ' ~ rustfs_cutover_data_mount
+         ~ ': set rustfs_cutover_data_mount to the mount that holds them. ' if not cutover_one_filesystem | bool else '' }}{{
+         cutover_budget.problems | join('. ') }}.
+      Measured on this host: {{ cutover_budget | to_json }}. Nothing was changed.
+    quiet: true
+
+- name: preflight | the RustFS audit bucket is protected the way the MinIO audit bucket is
+  ansible.builtin.assert:
+    that:
+      - cutover_settings_diff.ok
+    fail_msg: >-
+      {{ cutover_settings_diff.problems | join('. ') }}.
+      MinIO: {{ cutover_settings.minio | to_json }}. RustFS: {{ cutover_settings.rustfs | to_json }}.
+      The writer sends no retention header, so the bucket default is the only
+      lock on a new audit object. Nothing was changed.
+    quiet: true
+
+- name: preflight | what was measured
+  ansible.builtin.debug:
+    msg:
+      - "site {{ site_id }} | {{ cutover_ladder.message | default('') }}"
+      - "disk: {{ cutover_budget.fs_avail_bytes }} B available of {{ cutover_budget.fs_total_bytes }} B; with every bucket at its quota {{ cutover_budget.avail_after_bytes }} B remain; the line is {{ cutover_budget.line_bytes }} B"
+      - "audit bucket: MinIO {{ cutover_settings.minio.lock_mode }} {{ cutover_settings.minio.lock_days }} d, quota {{ cutover_settings.minio.quota_bytes }} B; RustFS {{ cutover_settings.rustfs.lock_mode }} {{ cutover_settings.rustfs.lock_days }} d, quota {{ cutover_settings.rustfs.quota_bytes }} B"
+      - "stages complete in the record: {{ cutover_stages.keys() | list | sort | join(', ') | default('none', true) }}"
+      - "evictor: {{ 'present; its RustFS secret is required' if cutover_evictor_present | bool else 'not installed and not declared on this site; no evictor secret is required and stage 4 moves none' }}"
+      - "{{ ('NOTE: this site sets audit_fifo_evict_quota_gib to ' ~ lookup('vars', 'audit_fifo_evict_quota_gib', default='') ~ ' and the RustFS audit quota is ' ~ (rustfs_audit_bucket_quota_gib | default('unset')) ~ '. After stage 7 the evictor role refuses that value. Stage 7 lists it with the lines to change.') if (cutover_evictor_present | bool and lookup('vars', 'audit_fifo_evict_quota_gib', default='') | string | length > 0 and lookup('vars', 'audit_fifo_evict_quota_gib', default='') | string != rustfs_audit_bucket_quota_gib | default('') | string) else 'evictor quota: no fixed value in group_vars differs from the RustFS audit quota' }}"
+
+- name: preflight | passed
+  ansible.builtin.set_fact:
+    cutover_preflight_passed: true

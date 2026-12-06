@@ -1,0 +1,239 @@
+---
+# Stage 2. A second audit writer stores to RustFS beside the first, so every
+# new event is stored in both stores. The first writer is not touched.
+
+- name: second-writer | rung
+  ansible.builtin.import_tasks: rung-gate.yml
+
+- name: second-writer | nothing to do once the first writer has stopped
+  ansible.builtin.debug:
+    msg: "The record shows the first writer stopped at {{ cutover_stages['stop-first-writer'].completed_at | default('') }}; stage 2 belongs to the overlap and is skipped."
+  when: cutover_first_writer_stopped | bool
+
+- name: second-writer | start it and prove both writers
+  when: not (cutover_first_writer_stopped | bool)
+  block:
+    - name: second-writer | preflight
+      ansible.builtin.include_tasks:
+        file: preflight.yml
+        apply: {tags: [second-writer]}
+      when: not (cutover_preflight_passed | default(false) | bool)
+
+    # Before the ledger row: a refusal here must leave nothing behind (lab run,
+    # 2026-12-05: the refused run had written a pending row).
+    - name: second-writer | the first writer's mounts
+      ansible.builtin.command:
+        argv: [docker, inspect, --format, !unsafe '{{range .Mounts}}{{.Source}}={{.Destination}} {{end}}', "{{ rustfs_cutover_first_writer_container }}"]
+      register: _first_mounts
+      changed_when: false
+      check_mode: false
+
+    # Blocker B2: a second writer on the first writer's state directory exits at
+    # start, and so does one on a new directory that was not seeded.
+    - name: second-writer | the second writer shares nothing with the first
+      vars:
+        _sources: "{{ _first_mounts.stdout.split() | map('regex_replace', '=.*$', '') | list }}"
+      ansible.builtin.assert:
+        that:
+          - rustfs_cutover_second_writer_state_dir not in _sources
+          - rustfs_cutover_second_writer_tail_dir not in _sources
+          - rustfs_cutover_second_writer_container != rustfs_cutover_first_writer_container
+          - rustfs_cutover_second_writer_metrics_url != rustfs_cutover_first_writer_metrics_url
+          - rustfs_cutover_second_writer_tail_dir | length > 0
+        fail_msg: >-
+          The second writer must have its own state directory, local tail,
+          container and metrics port. The first writer mounts {{ _sources | join(', ') }};
+          the second is given state {{ rustfs_cutover_second_writer_state_dir }}, tail
+          {{ rustfs_cutover_second_writer_tail_dir }}, container
+          {{ rustfs_cutover_second_writer_container }}, metrics
+          {{ rustfs_cutover_second_writer_metrics_url }}. Nothing was changed.
+        quiet: true
+
+    # A `pending` ledger row: a cutover began here and has not finished. The
+    # record stage promotes it. A run with no --tags wrote it already through
+    # the role's ledger dependency; a run of this stage alone writes it here.
+    # The ledger appends nothing when its newest row already names this ref.
+    - name: second-writer | the ledger row for a cutover that has begun
+      ansible.builtin.include_role:
+        name: rollback-ledger
+        apply: {tags: [second-writer]}
+      vars:
+        rollback_component: "{{ rustfs_cutover_ledger_component }}"
+        rollback_artifact_type: forward-only
+        rollback_reversible: false
+        rollback_ref: "{{ rustfs_cutover_ref }}"
+        rollback_promote_mode: explicit
+        rollback_restore_pointer: "No rollback after the first audit writer stops: RustFS then holds events MinIO lacks. Before that point: rustfs-cutover.yml --tags rollback (docs/operations/object-store-migration.md)"
+
+    # The values every later stage compares with. Kept from the first run of
+    # this stage: a second run must not move the baseline.
+    - name: second-writer | record the first writer as it is before the second starts
+      ansible.builtin.include_tasks:
+        file: record-patch.yml
+        apply: {tags: [second-writer]}
+      vars:
+        cutover_patch:
+          stages:
+            second-writer:
+              started_at: "{{ cutover_measured_at }}"
+              drill: "{{ cutover_drill | default({}) }}"
+              first_writer_baseline:
+                counters: "{{ cutover_first_counters }}"
+                restarts: "{{ cutover_containers[rustfs_cutover_first_writer_container].restarts }}"
+                started_at: "{{ cutover_containers[rustfs_cutover_first_writer_container].started_at }}"
+      when: cutover_stages['second-writer'].first_writer_baseline is not defined
+
+    # Before the second writer starts: Prometheus must already be set to scrape
+    # it. A writer that starts first and fails this later would run with no
+    # alert watching it. With a URL the play asks Prometheus for its targets (a
+    # target that is down is enough here; `up` is asserted after the start).
+    # Without one it reads what the site declares.
+    - name: second-writer | ask Prometheus for its targets
+      ansible.builtin.uri:
+        url: "{{ rustfs_cutover_prometheus_url | regex_replace('/+$', '') }}/api/v1/targets?state=active"
+        return_content: true
+        timeout: 10
+      register: _second_targets
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      when: rustfs_cutover_prometheus_url | length > 0
+
+    - name: second-writer | Prometheus is set to scrape the second writer, before it starts
+      vars:
+        _needles:
+          - "{{ rustfs_cutover_second_writer_container }}:"
+          - ":{{ rustfs_cutover_second_writer_metrics_port }}"
+        _configured: >-
+          {{ (_second_targets.json.data.activeTargets | default([]))
+             | map(attribute='labels.instance', default='') | select('search', _needles | map('regex_escape') | join('|')) | list }}
+        _declared: >-
+          {{ ((hostvars[groups[rustfs_cutover_obs_group][0]].obs_scrape_targets | default([])
+               if (rustfs_cutover_obs_group | length > 0 and groups[rustfs_cutover_obs_group] | default([]) | length > 0) else [])
+              | map(attribute='addr') | list + [audit_subscriber_second_writer_target | default('')])
+             | select('search', _needles | map('regex_escape') | join('|')) | list }}
+      ansible.builtin.assert:
+        that:
+          - rustfs_cutover_prometheus_url | length > 0 or _declared | length > 0
+          - rustfs_cutover_prometheus_url | length == 0 or _configured | length > 0
+        fail_msg: >-
+          Prometheus is not set to scrape the second writer, so the second writer was
+          NOT started.
+          {{ ('Prometheus at ' ~ rustfs_cutover_prometheus_url ~ ' lists no target for it (status '
+              ~ (_second_targets.status | default('none')) ~ ').')
+             if rustfs_cutover_prometheus_url | length > 0 else
+             'The site declares no scrape target for it, and rustfs_cutover_prometheus_url is not set.' }}
+          On a site that runs monitoring on the same host, set
+          audit_subscriber_second_writer_target: "{{ rustfs_cutover_second_writer_container }}:9303"
+          (the port inside the container) and run the monitoring play. On a site with a
+          separate monitoring host, add an obs_scrape_targets entry of job
+          audit-subscriber with addr {{ rustfs_cutover_second_writer_container }}:9303 on the mgmt
+          network, or <host>:{{ rustfs_cutover_second_writer_metrics_port }} (the port published on the
+          host), and deploy that host. Then set rustfs_cutover_prometheus_url (it is
+          measured) or rustfs_cutover_obs_group (it is read as declared). Nothing was changed.
+        quiet: true
+
+    - name: second-writer | deploy the second writer and prove that it stores
+      ansible.builtin.include_tasks:
+        file: second-writer-up.yml
+        apply: {tags: [second-writer]}
+
+    - name: second-writer | probe the FIRST writer again
+      ansible.builtin.include_tasks:
+        file: writer-probe.yml
+        apply: {tags: [second-writer]}
+      vars:
+        probe_metrics_url: "{{ rustfs_cutover_first_writer_metrics_url }}"
+        probe_container: "{{ rustfs_cutover_first_writer_container }}"
+
+    - name: second-writer | the first writer was not restarted and lost nothing
+      vars:
+        _base: "{{ cutover_record.stages['second-writer'].first_writer_baseline }}"
+      ansible.builtin.assert:
+        that:
+          - cutover_probe.status == 'running'
+          - cutover_probe.restarts | int == _base.restarts | int
+          - cutover_probe.started_at == _base.started_at
+          - cutover_probe.counters.uploaded is not none
+          - cutover_probe.counters.uploaded | int >= _base.counters.uploaded | default(0, true) | int
+          - cutover_probe.counters.write_errors | default(0, true) | int == _base.counters.write_errors | default(0, true) | int
+          - cutover_probe.counters.drops | default(0, true) | int == _base.counters.drops | default(0, true) | int
+        fail_msg: >-
+          The FIRST writer ({{ rustfs_cutover_first_writer_container }}) changed while the
+          second started: it is {{ cutover_probe.status }}, restarts {{ cutover_probe.restarts }},
+          started {{ cutover_probe.started_at }}, counters {{ cutover_probe.counters | to_json }};
+          before this stage: {{ _base | to_json }}. The first writer is the only
+          complete copy until the overlap passes. Stop and find out why before any
+          later stage; `--tags rollback` stops the second writer.
+        quiet: true
+
+    - name: second-writer | ask Prometheus whether it scrapes the second writer
+      ansible.builtin.uri:
+        url: "{{ rustfs_cutover_prometheus_url | regex_replace('/+$', '') }}/api/v1/query?query=up"
+        return_content: true
+        timeout: 10
+      register: _second_scrape
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      when: rustfs_cutover_prometheus_url | length > 0
+
+    # An unscraped writer fails with no alert: the only rule for a dead writer
+    # then waits 24 hours.
+    - name: second-writer | Prometheus scrapes the second writer
+      vars:
+        _needles:
+          - "{{ rustfs_cutover_second_writer_container }}:"
+          - ":{{ rustfs_cutover_second_writer_metrics_port }}"
+        _up: >-
+          {{ (_second_scrape.json.data.result | default([]))
+             | selectattr('metric.instance', 'defined')
+             | selectattr('metric.instance', 'search', _needles | map('regex_escape') | join('|'))
+             | map(attribute='value') | map('last') | list }}
+        _declared: >-
+          {{ ((hostvars[groups[rustfs_cutover_obs_group][0]].obs_scrape_targets | default([])
+               if (rustfs_cutover_obs_group | length > 0 and groups[rustfs_cutover_obs_group] | default([]) | length > 0) else [])
+              | map(attribute='addr') | list + [audit_subscriber_second_writer_target | default('')])
+             | select('search', _needles | map('regex_escape') | join('|')) | list }}
+      ansible.builtin.assert:
+        that:
+          - rustfs_cutover_prometheus_url | length > 0 or rustfs_cutover_obs_group | length > 0
+          - rustfs_cutover_prometheus_url | length == 0 or '1' in _up
+          - rustfs_cutover_prometheus_url | length > 0 or _declared | length > 0
+        fail_msg: >-
+          No proof that Prometheus scrapes the second writer.
+          {{ 'Prometheus at ' ~ rustfs_cutover_prometheus_url ~ ' reports up=' ~ (_up | to_json) ~ ' for a target naming it.'
+             if rustfs_cutover_prometheus_url | length > 0 else
+             ('The obs group ' ~ rustfs_cutover_obs_group ~ ' declares no obs_scrape_targets entry for it.'
+              if rustfs_cutover_obs_group | length > 0 else
+              'Set rustfs_cutover_prometheus_url (measured) or rustfs_cutover_obs_group (declared).') }}
+          The target must be {{ rustfs_cutover_second_writer_container }}:9303 on the mgmt network
+          (audit_subscriber_second_writer_target on a site that runs monitoring on the
+          same host, an obs_scrape_targets entry of job audit-subscriber on a site with
+          a monitoring host), or <host>:{{ rustfs_cutover_second_writer_metrics_port }}. THE SECOND
+          WRITER IS RUNNING AND NOT SCRAPED: fix the target and run this stage again,
+          or stop it with the rollback named below.
+        quiet: true
+
+    - name: second-writer | record the stage
+      ansible.builtin.include_tasks:
+        file: record-patch.yml
+        apply: {tags: [second-writer]}
+      vars:
+        _first: "{{ cutover_second_probe.newest.epoch | int }}"
+        cutover_patch:
+          stages:
+            second-writer:
+              completed_at: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+              second_writer:
+                container: "{{ rustfs_cutover_second_writer_container }}"
+                state_dir: "{{ rustfs_cutover_second_writer_state_dir }}"
+                tail_dir: "{{ rustfs_cutover_second_writer_tail_dir }}"
+                metrics_url: "{{ rustfs_cutover_second_writer_metrics_url }}"
+                restarts: "{{ cutover_second_probe.restarts }}"
+                started_at: "{{ cutover_second_probe.started_at }}"
+                counters: "{{ cutover_second_probe.counters }}"
+              # Comparisons start at the next full hour after the first object.
+              overlap_start: >-
+                {{ cutover_record.stages['second-writer'].overlap_start
+                   | default('%Y-%m-%dT%H:00:00Z' | strftime(((_first | int) // 3600 + 1) * 3600, utc=true)) }}

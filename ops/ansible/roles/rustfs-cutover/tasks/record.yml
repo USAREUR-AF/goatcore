@@ -1,0 +1,130 @@
+---
+# Stage 7. The ledger row (ADR 1060) and the record of every measured value.
+# A `deploy` row for rustfs-cutover on a host means its cutover finished.
+
+- name: record | the cutover is complete on this host
+  ansible.builtin.assert:
+    that:
+      - cutover_first_writer_stopped | bool
+      - cutover_consolidated | bool
+    fail_msg: >-
+      The record does not show stages 5 and 6 complete on this host, so there is no
+      finished cutover to record (stages: {{ cutover_stages.keys() | list | sort | join(', ') | default('none', true) }}).
+      Nothing was changed.
+    quiet: true
+
+- name: record | gather and judge once more
+  ansible.builtin.import_tasks: measure.yml
+
+# What the site's group_vars say now. The cutover passed each selector to the
+# role it ran; the site must declare the same, or the next routine deploy of
+# that consumer refuses (tasks/object-store-selector-guard.yml).
+- name: record | the selectors the site must now declare
+  ansible.builtin.set_fact:
+    cutover_to_commit: >-
+      {{ ['audit_subscriber_object_store', 'portal_audit_object_store', 'audit_fifo_evict_object_store']
+         | reject('in', (['audit_subscriber_object_store'] if (audit_subscriber_object_store | default('minio')) == 'rustfs' else [])
+                       + (['portal_audit_object_store'] if (portal_audit_object_store | default('minio')) == 'rustfs' else [])
+                       + (['audit_fifo_evict_object_store'] if (audit_fifo_evict_object_store | default('minio')) == 'rustfs' else []))
+         | map('regex_replace', '$', ': rustfs') | list }}
+    # The credential names are not derived from a selector (goatbuilder doctor
+    # and deploy-secrets-needed.py read their defaults in one shape), so the
+    # site declares the RustFS names too. A consumer role refuses a selector of
+    # rustfs with a name that lacks _RUSTFS_.
+    cutover_names_to_commit: >-
+      {%- set out = [] -%}
+      {%- for name, suffix in [
+            ('audit_subscriber_s3_access_key_envvar', 'AUDIT_SUBSCRIBER_S3_ACCESS_KEY'),
+            ('audit_subscriber_s3_secret_key_envvar', 'AUDIT_SUBSCRIBER_S3_SECRET_KEY'),
+            ('portal_audit_s3_secret_key_envvar', 'PORTAL_AUDIT_S3_SECRET_KEY'),
+            ('audit_fifo_evict_secret_envvar', 'AUDIT_EVICTOR_S3_SECRET_KEY')]
+            if (name != 'audit_fifo_evict_secret_envvar' or cutover_evictor_present | bool) -%}
+      {%- set want = rustfs_cutover_secret_prefix ~ '_' ~ suffix -%}
+      {%- if lookup('vars', name, default='') | string != want -%}
+      {%- set _ = out.append(name ~ ': ' ~ want) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {#- The secrets preflight reads this to decide whether a writer deploy needs the MinIO root credentials. -#}
+      {%- if lookup('vars', 'audit_subscriber_apply_lifecycle', default=true) | bool -%}
+      {%- set _ = out.append('audit_subscriber_apply_lifecycle: false') -%}
+      {%- endif -%}
+      {{ out | to_json }}
+    # A site may also set a consumer's endpoint or quota literally. The cutover
+    # gave each consumer the RustFS value for its own runs; a literal MinIO
+    # value left in group_vars would be used by the next routine deploy.
+    cutover_literals_to_change: >-
+      {%- set out = [] -%}
+      {%- for name, want in [
+            ('audit_subscriber_s3_endpoint', rustfs_s3_endpoint),
+            ('audit_fifo_evict_endpoint', rustfs_s3_endpoint),
+            ('audit_fifo_evict_quota_gib', rustfs_audit_bucket_quota_gib | default('') | string)] -%}
+      {%- set have = lookup('vars', name, default='') | string -%}
+      {%- if have | length > 0 and have != (want | string) -%}
+      {%- set _ = out.append(name ~ ' (it names the MinIO value; remove it, or set it to ' ~ want ~ ')') -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {#- Stage 6 removed the second writer. Its scrape target would go down and
+          page (AuditWriterDown), and until the monitoring play runs again the
+          main writer's target still carries store="minio". -#}
+      {%- if lookup('vars', 'audit_subscriber_second_writer_target', default='') | string | length > 0 -%}
+      {%- set _ = out.append('audit_subscriber_second_writer_target (the second writer is gone; remove it, then run the monitoring play so the writer target reads store="rustfs")') -%}
+      {%- endif -%}
+      {{ out | to_json }}
+
+# Stage 2 wrote the row `pending`. It is written again here for a host whose
+# ledger lost it; the ledger appends nothing when its newest row names this ref.
+- name: record | the ledger row
+  ansible.builtin.include_role:
+    name: rollback-ledger
+    apply: {tags: [record]}
+  vars:
+    rollback_component: "{{ rustfs_cutover_ledger_component }}"
+    rollback_artifact_type: forward-only
+    rollback_reversible: false
+    rollback_ref: "{{ rustfs_cutover_ref }}"
+    rollback_promote_mode: explicit
+    rollback_restore_pointer: "No rollback after the first audit writer stops: RustFS then holds events MinIO lacks (docs/operations/object-store-migration.md)"
+
+- name: record | promote the ledger row, the cutover finished
+  ansible.builtin.include_role:
+    name: rollback-ledger
+    tasks_from: promote
+    apply: {tags: [record]}
+  vars:
+    rollback_component: "{{ rustfs_cutover_ledger_component }}"
+    rollback_ref: "{{ rustfs_cutover_ref }}"
+
+- name: record | write every measured value
+  ansible.builtin.include_tasks:
+    file: record-patch.yml
+    apply: {tags: [record]}
+  vars:
+    cutover_patch:
+      ledger_ref: "{{ rustfs_cutover_ref }}"
+      ladder:
+        goatnet: "{{ rustfs_cutover_goatnet }}"
+        decision: "{{ cutover_ladder }}"
+        skip: "{{ cutover_ladder_skip }}"
+      to_commit: "{{ cutover_to_commit + (cutover_names_to_commit | from_json) }}"
+      literals_to_change: "{{ cutover_literals_to_change | from_json }}"
+      stages:
+        record:
+          completed_at: "{{ cutover_record.stages.record.completed_at | default(now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ')) }}"
+          last_run_at: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+          measured:
+            host: "{{ cutover_host_facts }}"
+            disk_budget: "{{ cutover_budget }}"
+            bucket_settings: "{{ cutover_settings }}"
+            bucket_settings_verdict: "{{ cutover_settings_diff }}"
+            containers: "{{ cutover_containers }}"
+            main_writer_counters: "{{ cutover_first_counters }}"
+            rustfs_health_status: "{{ _cutover_health.status | default(0) }}"
+
+- name: record | what comes next
+  ansible.builtin.debug:
+    msg:
+      - "Site {{ site_id }}: the cutover is recorded in {{ rustfs_cutover_record_path }} and in the {{ rustfs_cutover_ledger_component }} ledger ({{ rustfs_cutover_ref }})."
+      - "Handover boundary: {{ cutover_stages['stop-first-writer'].handover_boundary | default('unrecorded') }}. MinIO lacks every event after it."
+      - "{{ ('Commit to the group_vars of this site now: ' ~ ((cutover_to_commit + (cutover_names_to_commit | from_json)) | join('; ')) ~ '. Until then a routine deploy of that consumer refuses.') if (cutover_to_commit + (cutover_names_to_commit | from_json)) | length > 0 else 'The site declares every selector, credential name and lifecycle switch for RustFS.' }}"
+      - "{{ ('Also change in group_vars: ' ~ (cutover_literals_to_change | from_json | join('; ')) ~ '.') if (cutover_literals_to_change | from_json) | length > 0 else 'No literal endpoint, credential name or quota in group_vars names MinIO.' }}"
+      - "Soak: run `--tags soak` once a day for {{ rustfs_cutover_soak_days }} days. MinIO keeps running as it is. Then minio-retire.yml."

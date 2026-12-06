@@ -1,0 +1,137 @@
+#!/bin/sh
+# Rendered by ops/ansible/roles/rustfs on {{ ansible_date_time.iso8601 }}
+# Source: ops/ansible/roles/rustfs/templates/mc-init.sh.j2
+#
+# Idempotent bucket, Object Lock, lifecycle, quota and user setup for RustFS.
+# It follows the MinIO role's mc-init.sh.j2 step for step and prints the same
+# `created:` / `updated:` / `unchanged:` lines, which the role reads to decide
+# whether anything changed.
+set -eu
+
+# ---- audit-integrity: Object Lock bucket ------------------------------------
+# Object Lock can only be enabled when the bucket is created.
+if mc ls "local/{{ rustfs_audit_bucket }}" >/dev/null 2>&1; then
+  echo "unchanged: bucket {{ rustfs_audit_bucket }} already exists"
+else
+  mc mb --with-lock "local/{{ rustfs_audit_bucket }}"
+  echo "created: bucket {{ rustfs_audit_bucket }} with Object Lock"
+fi
+
+mc retention set --default \
+  "{{ rustfs_audit_object_lock_mode }}" "{{ rustfs_audit_retention_days }}d" \
+  "local/{{ rustfs_audit_bucket }}"
+echo "updated: {{ rustfs_audit_bucket }} default retention = {{ rustfs_audit_object_lock_mode }} {{ rustfs_audit_retention_days }}d"
+
+# The same two rules the audit-subscriber role applies on MinIO.
+cat > /tmp/audit-lifecycle.json <<'JSON'
+{
+  "Rules": [
+    {
+      "ID": "audit-integrity-three-tier",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "" },
+      "Expiration": { "Days": {{ rustfs_audit_expiration_days }} },
+      "NoncurrentVersionExpiration": { "NoncurrentDays": {{ rustfs_audit_noncurrent_days }} },
+      "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": {{ rustfs_audit_multipart_abort_days }} }
+    },
+    {
+      "ID": "audit-integrity-zombie-delete-markers",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "" },
+      "Expiration": { "ExpiredObjectDeleteMarker": true }
+    }
+  ]
+}
+JSON
+mc ilm import "local/{{ rustfs_audit_bucket }}" < /tmp/audit-lifecycle.json
+echo "updated: {{ rustfs_audit_bucket }} lifecycle = expire {{ rustfs_audit_expiration_days }}d, noncurrent {{ rustfs_audit_noncurrent_days }}d"
+
+# ---- runtime-detection-archive: Object Lock COMPLIANCE ----------------------
+if mc ls "local/{{ rustfs_runtime_detection_bucket }}" >/dev/null 2>&1; then
+  echo "unchanged: bucket {{ rustfs_runtime_detection_bucket }} already exists"
+else
+  mc mb --with-lock "local/{{ rustfs_runtime_detection_bucket }}"
+  echo "created: bucket {{ rustfs_runtime_detection_bucket }} with Object Lock"
+fi
+
+mc retention set --default \
+  COMPLIANCE "{{ rustfs_runtime_detection_retention_days }}d" \
+  "local/{{ rustfs_runtime_detection_bucket }}"
+echo "updated: {{ rustfs_runtime_detection_bucket }} default retention = COMPLIANCE {{ rustfs_runtime_detection_retention_days }}d"
+
+# ---- telemetry-otlp: plain bucket with expiry -------------------------------
+if mc ls "local/{{ rustfs_telemetry_bucket }}" >/dev/null 2>&1; then
+  echo "unchanged: bucket {{ rustfs_telemetry_bucket }} already exists"
+else
+  mc mb "local/{{ rustfs_telemetry_bucket }}"
+  echo "created: bucket {{ rustfs_telemetry_bucket }} (no Object Lock)"
+fi
+
+cat > /tmp/lifecycle.json <<'JSON'
+{
+  "Rules": [
+    {
+      "ID": "expire-telemetry-after-{{ rustfs_telemetry_retention_days }}d",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "" },
+      "Expiration": { "Days": {{ rustfs_telemetry_retention_days }} }
+    }
+  ]
+}
+JSON
+mc ilm import "local/{{ rustfs_telemetry_bucket }}" < /tmp/lifecycle.json
+echo "updated: {{ rustfs_telemetry_bucket }} expiration = {{ rustfs_telemetry_retention_days }}d"
+
+# ---- quotas -----------------------------------------------------------------
+{% for bucket, quota in [
+     (rustfs_audit_bucket, rustfs_audit_bucket_quota_gib),
+     (rustfs_telemetry_bucket, rustfs_telemetry_bucket_quota_gib),
+     (rustfs_runtime_detection_bucket, rustfs_runtime_detection_bucket_quota_gib)] %}
+{% if quota %}
+mc quota set "local/{{ bucket }}" --size "{{ quota }}GiB"
+echo "updated: {{ bucket }} quota = {{ quota }} GiB"
+{% else %}
+echo "unchanged: {{ bucket }} has no quota"
+{% endif %}
+{% endfor %}
+
+# ---- per-service users ------------------------------------------------------
+{% for user in rustfs_extra_users %}
+{% set sec_var = (user.name | upper | replace('-', '_')) + '_SECRET' %}
+echo "--- mc extra user: {{ user.name }} ---"
+mc admin policy create local "{{ user.policy_name }}" "/policies/{{ user.policy_name }}.json"
+echo "updated: policy {{ user.policy_name }}"
+mc admin user add local "{{ user.name }}" "${{ '{' }}{{ sec_var }}{{ '}' }}"
+echo "updated: user {{ user.name }}"
+# As the MinIO role: an attach that fails for any reason but "already
+# attached" fails the deploy, so a user without its policy is never reported
+# as set up (AC-06).
+if attach_out=$(mc admin policy attach local "{{ user.policy_name }}" --user "{{ user.name }}" 2>&1); then
+  echo "updated: attached policy {{ user.policy_name }} to user {{ user.name }}"
+else
+  case "$attach_out" in
+    *already*|*exists*) echo "unchanged: policy {{ user.policy_name }} already attached to user {{ user.name }}" ;;
+    *) echo "Policy attachment failed: $attach_out" >&2; exit 1 ;;
+  esac
+fi
+{% endfor %}
+
+# ---- evidence for the deploy log --------------------------------------------
+echo "--- mc admin info ---"
+mc admin info local
+echo "--- mc ls ---"
+mc ls local/
+echo "--- mc retention info ({{ rustfs_audit_bucket }}) ---"
+mc retention info --default "local/{{ rustfs_audit_bucket }}"
+echo "--- mc ilm rule list ({{ rustfs_audit_bucket }}) ---"
+mc ilm rule list "local/{{ rustfs_audit_bucket }}" || true
+echo "--- mc quota info (all three buckets) ---"
+for b in "{{ rustfs_audit_bucket }}" "{{ rustfs_telemetry_bucket }}" "{{ rustfs_runtime_detection_bucket }}"; do
+  mc quota info "local/$b" 2>&1 | sed "s|^|  $b: |" || true
+done
+{% if rustfs_extra_users %}
+echo "--- mc admin user list (extra users) ---"
+for u in {% for user in rustfs_extra_users %}"{{ user.name }}" {% endfor %}; do
+  mc admin user info local "$u" 2>&1 | sed "s|^|  $u: |" || true
+done
+{% endif %}

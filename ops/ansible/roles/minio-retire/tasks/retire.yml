@@ -1,0 +1,171 @@
+---
+# The changes. Each is safe to repeat: a second run finds MinIO gone and the
+# files absent, and writes the same record.
+
+- name: retire | what this play does and does not do
+  ansible.builtin.debug:
+    msg:
+      - "Site {{ site_id }}: stopping and removing the MinIO containers, its alert rules, its console route, its sign-in client and the files that hold its credentials."
+      - "The data directory {{ minio_retire_data_root }} is NOT deleted, by this play or by any other. Deleting it is a separate decision."
+      - "After this, no return to MinIO exists: `rustfs-cutover.yml --tags return` refuses once MinIO is retired. Bringing MinIO back is then a restore from its data directory."
+
+- name: retire | size of the MinIO data directory
+  ansible.builtin.command:
+    argv: [du, -sb, "{{ minio_retire_data_root }}"]
+  register: _retire_du
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: retire | is the compose project still there?
+  ansible.builtin.stat:
+    path: "{{ minio_retire_compose_dir }}/docker-compose.yml"
+  register: _retire_compose
+
+# The console's sign-in client is an identity write only the founding site
+# makes (gate row I4), so only the founding site removes it.
+- name: retire | is the console's sign-in client registered?
+  ansible.builtin.uri:
+    url: "{{ minio_retire_hydra_admin }}/admin/clients/{{ minio_retire_hydra_client_id }}"
+    status_code: [200, 404]
+    timeout: 10
+  register: _retire_client
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  when: goatnet_founder | default(true) | bool
+
+# Removing the client is a Hydra client write (class 5, island-mode-write-inventory.md
+# K15), which runs only at the hub as the site's own record says. Asked here,
+# before the removal begins, a site that is not the hub refuses with nothing
+# changed instead of stopping halfway (GB-562, GB-563, GB-564).
+- name: "retire | the sign-in client is removed only at the hub (GB-562, GB-563, GB-564)"
+  ansible.builtin.include_tasks: "{{ role_path }}/../ory/tasks/hub-only.yml"
+  vars:
+    ory_hub_only_tool: minio-retire
+  when:
+    - goatnet_founder | default(true) | bool
+    - _retire_client.status | default(0) == 200
+
+# From here the way back is gone, and a stop says so (stop.yml).
+- name: retire | the removal begins
+  ansible.builtin.set_fact:
+    retire_started: true
+
+# `down` stops and removes the containers and the project network. The data
+# directory is a bind mount and is not touched by it.
+- name: retire | stop and remove the MinIO containers
+  ansible.builtin.command:
+    argv: [docker, compose, down]
+    chdir: "{{ minio_retire_compose_dir }}"
+  changed_when: true
+  when:
+    - _retire_compose.stat.exists
+    - _retire_minio.rc == 0
+
+- name: retire | MinIO is gone
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.State.Status}}', "{{ minio_retire_container }}"]
+  register: _retire_after
+  changed_when: false
+  failed_when: _retire_after.rc == 0
+  check_mode: false
+
+- name: retire | remove the MinIO alert rules the minio role dropped
+  ansible.builtin.file:
+    path: "{{ minio_retire_rules_file }}"
+    state: absent
+  register: _retire_rules
+
+# As the minio role's own handler: Prometheus is in another compose project,
+# and a SIGHUP makes it read its rule files again. No Prometheus here is fine.
+- name: retire | have Prometheus read its rule files again
+  ansible.builtin.command:
+    argv: [docker, kill, --signal, HUP, prometheus]
+  changed_when: true
+  failed_when: false
+  when: _retire_rules is changed
+
+- name: retire | remove the console route
+  ansible.builtin.file:
+    path: "{{ minio_retire_console_route }}"
+    state: absent
+  register: _retire_route
+
+- name: retire | remove the console's sign-in client
+  ansible.builtin.uri:
+    url: "{{ minio_retire_hydra_admin }}/admin/clients/{{ minio_retire_hydra_client_id }}"
+    method: DELETE
+    status_code: [204, 404]
+    timeout: 10
+  register: _retire_client_delete
+  changed_when: _retire_client_delete.status == 204
+  when:
+    - goatnet_founder | default(true) | bool
+    - _retire_client.status | default(0) == 200
+
+- name: retire | remove the files that hold a MinIO credential
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ minio_retire_secret_files }}"
+  register: _retire_secrets
+
+- name: retire | promote the ledger row, MinIO is retired
+  ansible.builtin.include_role:
+    name: rollback-ledger
+    tasks_from: promote
+  vars:
+    rollback_component: "{{ minio_retire_ledger_component }}"
+    rollback_ref: "{{ minio_retire_ref }}"
+
+- name: retire | make the record directory
+  ansible.builtin.file:
+    path: "{{ minio_retire_record_dir }}"
+    state: directory
+    mode: "0750"
+
+- name: retire | write the record
+  vars:
+    _site_env: "{{ site_id | upper | replace('-', '_') }}"
+    _record:
+      schema: goat-minio-retire/v1
+      site_id: "{{ site_id }}"
+      ledger_ref: "{{ minio_retire_ref }}"
+      retired_at: "{{ retire_done.retired_at | default(now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ')) }}"
+      last_run_at: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+      data_directory: "{{ minio_retire_data_root }}"
+      data_directory_bytes: "{{ (_retire_du.stdout | default('') ).split() | first | default(0) | int }}"
+      data_directory_deleted: false
+      soak_clean_days: "{{ (retire_soak_rows | object_store_soak_verdict(now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ'), minio_retire_soak_days, retire_cutover.stages['stop-first-writer'].completed_at)).clean_days }}"
+      locked_data_left: "{{ retire_done.locked_data_left | default(retire_locked | default([])) }}"
+      locked_data_acknowledged_for: "{{ retire_done.locked_data_acknowledged_for | default(minio_retire_ack_locked_data) }}"
+      ladder_skip: "{{ {'reason': minio_retire_skip_rung_reason, 'ack': minio_retire_skip_rung_ack} if minio_retire_skip_rung_ack | trim | length > 0 else {} }}"
+      scrape_jobs: "{{ ([('none declared by ' ~ minio_retire_obs_group) if minio_retire_obs_group | length > 0 else ''] + [('none scraped by ' ~ minio_retire_prometheus_url) if minio_retire_prometheus_url | length > 0 else '']) | select | join('; ') | default('not checked: neither minio_retire_obs_group nor minio_retire_prometheus_url is set', true) }}"
+      minio_image: "{{ minio_retire_ref.split('@', 1)[1] }}"
+      sign_in_client: "{{ 'removed' if (_retire_client_delete.status | default(0)) == 204 else ('absent' if (_retire_client.status | default(0)) == 404 else 'not checked (not the founding site, or the identity service did not answer)') }}"
+      credentials_to_retire_in_the_operator_store:
+        - "{{ minio_root_user_envvar | default(_site_env ~ '_MINIO_ROOT_USER') }}"
+        - "{{ minio_root_password_envvar | default(_site_env ~ '_MINIO_ROOT_PASSWORD') }}"
+        - "{{ _site_env }}_AUDIT_SUBSCRIBER_S3_ACCESS_KEY"
+        - "{{ _site_env }}_AUDIT_SUBSCRIBER_S3_SECRET_KEY"
+        - "{{ _site_env }}_PORTAL_AUDIT_S3_SECRET_KEY"
+        - "{{ _site_env }}_AUDIT_EVICTOR_S3_SECRET_KEY"
+  block:
+    - name: retire | keep the record for the summary
+      ansible.builtin.set_fact:
+        retire_record: "{{ _record }}"
+
+    - name: retire | write it
+      ansible.builtin.copy:
+        dest: "{{ minio_retire_record_path }}"
+        content: "{{ retire_record | to_nice_json(sort_keys=True) }}\n"
+        mode: "0640"
+
+- name: retire | done
+  ansible.builtin.debug:
+    msg:
+      - "Site {{ site_id }}: MinIO is retired. Record: {{ minio_retire_record_path }}; ledger: {{ minio_retire_ledger_component }} ({{ minio_retire_ref }})."
+      - "DATA LEFT IN PLACE: {{ minio_retire_data_root }}, {{ retire_record.data_directory_bytes }} bytes. This play never deletes it. {{ ('Still inside a lock period: ' ~ (retire_record.locked_data_left | join('; ')) ~ '.') if retire_record.locked_data_left | length > 0 else 'No object in it is inside a lock period.' }}"
+      - "Retire these in the operator secret store (names only; the values are not read here): {{ retire_record.credentials_to_retire_in_the_operator_store | join(', ') }}."
+      - "Scrape jobs: {{ retire_record.scrape_jobs }}. Sign-in client: {{ retire_record.sign_in_client }}."

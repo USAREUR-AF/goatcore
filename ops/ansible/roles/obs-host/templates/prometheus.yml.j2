@@ -15,6 +15,22 @@ global:
 
 rule_files:
   - /etc/prometheus/rules/*.yml
+{% if obs_otlp_receiver_enabled | default(false) | bool %}
+
+# RustFS pushes its own metrics over OTLP (ADR 1222). See
+# obs_otlp_receiver_enabled in the role defaults before changing this.
+otlp:
+  promote_resource_attributes:
+{% for attribute in obs_otlp_promote_resource_attributes %}
+    - {{ attribute }}
+{% endfor %}
+
+# Pushed samples carry the sender's timestamps and can arrive late or out of
+# order after a restart on either side.
+storage:
+  tsdb:
+    out_of_order_time_window: {{ obs_otlp_out_of_order_window }}
+{% endif %}
 
 alerting:
   alertmanagers:
@@ -80,6 +96,12 @@ scrape_configs:
           # to nothing here and every bandwidth panel would read as no-data —
           # which on a capacity dashboard means "the link is idle".
           host: "{{ t.host | default(t.name) }}"
+{% if t.store is defined %}
+          # Which object store an audit writer stores to (ADR 1222). Optional
+          # per target. rules/object-store.yml reads it: a probed store with
+          # no writer target that names it raises AuditWriterNotScraped.
+          store: "{{ t.store }}"
+{% endif %}
 {% endfor %}
 {% endfor %}
 {% if obs_blackbox_enabled | default(false) %}

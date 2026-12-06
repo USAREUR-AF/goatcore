@@ -1,0 +1,12 @@
+---
+# Constants of the role, not site settings.
+#
+# The `docker inspect` format that prints the value of one named variable of a
+# running container, and nothing else. @NAME@ is replaced with the variable.
+# The writer and portal images hold no shell and no printenv.
+#
+# It is here and not in defaults/main.yml because it needs the !unsafe tag (it
+# is a Go template, not Jinja), and the pin and intent tools read every role's
+# defaults/main.yml with a plain YAML loader that refuses that tag
+# (ops/consistency/python/goat_consistency/resolve.py, role_defaults).
+rustfs_cutover_env_format: !unsafe '{{if .State.Running}}{{range .Config.Env}}{{if eq (index (split . "=") 0) "@NAME@"}}{{join (slice (split . "=") 1) "="}}{{end}}{{end}}{{end}}'

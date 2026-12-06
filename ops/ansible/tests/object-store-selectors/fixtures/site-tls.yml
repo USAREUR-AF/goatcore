@@ -1,0 +1,23 @@
+---
+# A fixture site that serves its object store over TLS and runs the V2 audit
+# writer. Every value is synthetic.
+ansible_managed: "Ansible managed"
+ansible_date_time: {iso8601: "fixture"}
+inventory_hostname: mgmt-fixture-01
+site_id: fixture-site
+site_dns_zone: example.test
+mesh_ip_a: 192.0.2.10
+zenoh_stack: fixture-zenoh
+portal_image: "registry.example.test/goat-zenoh-portal@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+audit_subscriber_image: "registry.example.test/goat-audit-subscriber@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+audit_subscriber_v2_enabled: true
+audit_subscriber_local_ndjson_dir: /var/log/goat-audit-tail
+minio_enabled: true
+minio_tls_enabled: true
+minio_service_host: minio.fixture-site.example.test
+minio_api_port: 9000
+minio_s3_endpoint: "https://minio.fixture-site.example.test:9000"
+minio_tls_ca_src: /fixture/ca.crt
+minio_client_ca_path: /etc/goat/storage-ca/ca.crt
+minio_audit_bucket_quota_gib: 100
+audit_fifo_evict_enabled: true

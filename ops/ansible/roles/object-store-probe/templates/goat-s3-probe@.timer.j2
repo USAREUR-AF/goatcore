@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Probe the %i object store every {{ object_store_probe_interval }}
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec={{ object_store_probe_interval }}
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

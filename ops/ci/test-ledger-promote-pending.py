@@ -284,6 +284,39 @@ def main():
                 return dep.get("vars", {}) or {}
         return None
 
+    def task_ledger_explicit(role):
+        """True when the role writes its ledger row from its own tasks, an
+        include_role of rollback-ledger (its main entry, not promote) with
+        rollback_promote_mode: explicit. A role does this when the row's ref is
+        only known once its tasks have run (minio-retire reads it from the
+        running container), so a meta dependency cannot write it."""
+        def walk(tasks):
+            for t in tasks or []:
+                if not isinstance(t, dict):
+                    continue
+                for key in ("block", "rescue", "always"):
+                    if walk(t.get(key)):
+                        return True
+                for key in ("include_role", "ansible.builtin.include_role",
+                            "import_role", "ansible.builtin.import_role"):
+                    spec = t.get(key)
+                    if (isinstance(spec, dict) and spec.get("name") == "rollback-ledger"
+                            and spec.get("tasks_from", "main") == "main"
+                            and (t.get("vars") or {}).get("rollback_promote_mode") == "explicit"):
+                        return True
+            return False
+        class TaskLoader(yaml.SafeLoader):
+            pass
+        # Ansible's !unsafe marks a string Jinja must not render; read it as the string.
+        TaskLoader.add_constructor("!unsafe", lambda loader, node: loader.construct_scalar(node))
+        for f in task_files(role):
+            try:
+                if walk(yaml.load(read_text(f), Loader=TaskLoader)):
+                    return True
+            except yaml.YAMLError:
+                continue
+        return False
+
     def includes_promote(role):
         for f in task_files(role):
             if "tasks_from: promote" in read_text(f):
@@ -329,7 +362,8 @@ def main():
     orphan_incl = [r for r in all_roles
                    if r != "rollback-ledger"
                    and includes_promote(r)
-                   and (ledger_dep_vars(r) or {}).get("rollback_promote_mode") != "explicit"]
+                   and (ledger_dep_vars(r) or {}).get("rollback_promote_mode") != "explicit"
+                   and not task_ledger_explicit(r)]
     check(
         "a role declaring explicit mode also includes the promote step (no stuck-pending)",
         not orphan_mode,

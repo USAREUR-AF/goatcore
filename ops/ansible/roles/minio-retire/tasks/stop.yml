@@ -1,0 +1,38 @@
+---
+# A gate refused or a task failed. Writes the `stopped` line to the journal and
+# ends the run with the way back. The text comes from the same filter the
+# cutover uses (object_store_cutover_rollback), so it is built in one place.
+#   retire_stop_stage   retire-gates (nothing was stopped or removed) | retire
+- name: stop | the way back from the state this site is in
+  vars:
+    # Retired: this run reached the removal of the containers, or an earlier run finished.
+    _retired: "{{ (retire_started | default(false) | bool) or (retire_done | default({}) | length > 0) }}"
+  ansible.builtin.set_fact:
+    retire_stop_retired: "{{ _retired | bool }}"
+    retire_stop_rollback: >-
+      {{ retire_cutover | default({}) | object_store_cutover_rollback(minio_retire_cutover_command, site_id | default(''), _retired) }}
+    retire_stop_task: "{{ ansible_failed_task.name | default('a task') }}"
+    retire_stop_reason: "{{ (ansible_failed_result.msg | default('the task failed') | string) | regex_replace('\\s+', ' ') | truncate(240, true, '...') }}"
+
+# The journal lives in the cutover's record directory. A host with no cutover
+# has none, and a refusal there writes nothing.
+- name: stop | is there a journal directory?
+  ansible.builtin.stat:
+    path: "{{ minio_retire_journal_path | dirname }}"
+  register: _retire_journal_dir
+
+- name: stop | journal the stop
+  ansible.builtin.import_tasks: journal.yml
+  vars:
+    journal_stage: "{{ retire_stop_stage }}"
+    journal_result: stopped
+    journal_detail: "{{ retire_stop_task }}: {{ retire_stop_reason }} | rollback: {{ retire_stop_rollback.kind }}"
+  when: _retire_journal_dir.stat.isdir | default(false)
+
+- name: stop | STOPPED, with the rollback
+  ansible.builtin.fail:
+    msg:
+      - "STOPPED at {{ retire_stop_stage }} for site {{ site_id | default('unknown') }}, in the task \"{{ retire_stop_task }}\". The reason is in the failed task above."
+      - "{{ 'Nothing was stopped or removed: MinIO is as it was.' if (retire_stop_stage == 'retire-gates' or not (retire_stop_retired | bool)) else 'The retirement began and did not finish. Run minio-retire.yml again to finish it.' }}"
+      - "ROLLBACK: {{ (retire_cutover | default({}) | object_store_cutover_rollback(minio_retire_cutover_command, site_id | default(''), retire_stop_retired, minio_retire_data_root)).text }}"
+      - "DECISION: the goatnet's platform admin on duty, then the operator."

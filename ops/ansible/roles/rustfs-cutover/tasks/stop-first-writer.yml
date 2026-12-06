@@ -1,0 +1,348 @@
+---
+# Stage 5. THE POINT OF NO RETURN. The first writer stops. Until now MinIO is
+# complete and a rollback is a change of configuration (`--tags rollback`).
+# After this stage RustFS holds events that MinIO lacks, and no rollback by
+# configuration exists. The way back is then `--tags return`, which counts
+# those events and copies them to MinIO first.
+#
+# A run that is interrupted after the stop began is finished by the next run of
+# this stage. A handover that fails is undone at once (the first writer starts
+# again) and leaves a record from which this stage can be tried again, or the
+# return can run, with no edit by hand.
+
+- name: stop-first-writer | rung
+  ansible.builtin.import_tasks: rung-gate.yml
+
+- name: stop-first-writer | already done
+  ansible.builtin.debug:
+    msg: "The record shows the first writer stopped at {{ cutover_stages['stop-first-writer'].handover_boundary | default('') }}; the point of no return is passed and stage 5 is not repeated."
+  when: cutover_first_writer_stopped | bool
+
+- name: stop-first-writer | stop it
+  when: not (cutover_first_writer_stopped | bool)
+  block:
+    - name: stop-first-writer | what this stage ends
+      ansible.builtin.debug:
+        msg:
+          - "Site {{ site_id }}: STAGE 5 IS THE POINT OF NO RETURN. It stops the audit writer that stores to MinIO."
+          - "Before it: MinIO holds every event, and `--tags rollback` returns the site to MinIO with no loss."
+          - "After it: RustFS holds events that MinIO lacks. A rollback by configuration is no longer possible, and `--tags rollback` refuses."
+          - "The way back after it is `--tags return`: a data operation that copies the events only RustFS holds to MinIO before it moves anything."
+          - "It runs only with -e rustfs_cutover_confirm_stop_first_writer={{ site_id }}"
+
+    - name: stop-first-writer | the operator named this site
+      ansible.builtin.assert:
+        that:
+          - rustfs_cutover_confirm_stop_first_writer | string == site_id
+        fail_msg: >-
+          Refused: stage 5 is the point of no return and needs
+          -e rustfs_cutover_confirm_stop_first_writer={{ site_id }}
+          (given: "{{ rustfs_cutover_confirm_stop_first_writer }}"). After the first writer
+          stops, a rollback by configuration is no longer possible. Stages 1 to 4
+          are unchanged and both writers are running. Nothing was changed.
+        quiet: true
+
+    - name: stop-first-writer | stages 2, 3 and 4 are complete, and the portal reads RustFS
+      ansible.builtin.assert:
+        that:
+          - cutover_stages['second-writer'].completed_at is defined
+          - cutover_stages.overlap.completed_at is defined
+          - cutover_stages.readers.completed_at is defined
+          - (cutover_record.consumers | default({})).portal_audit | default('minio') == 'rustfs'
+        fail_msg: >-
+          The record does not show stages 2, 3 and 4 complete with the portal on
+          RustFS (stages: {{ cutover_stages.keys() | list | sort | join(', ') }}; consumers:
+          {{ cutover_record.consumers | default({}) | to_json }}). Nothing was changed.
+        quiet: true
+
+    # A run killed after `docker stop` was sent leaves the first writer stopped
+    # and the stage begun, not complete. This run then finishes the stage: it
+    # does not signal the writer again, and it counts the stop from the time
+    # the interrupted run recorded.
+    - name: stop-first-writer | is the first writer already stopped by an interrupted run?
+      ansible.builtin.command:
+        argv: [docker, inspect, --format, !unsafe '{{.State.Status}}', "{{ rustfs_cutover_first_writer_container }}"]
+      register: _stop_first_status
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: stop-first-writer | resume an interrupted stop
+      vars:
+        _begun: "{{ cutover_stages['stop-first-writer'] | default({}) }}"
+      ansible.builtin.set_fact:
+        cutover_stop_resuming: >-
+          {{ _begun.started_epoch is defined and _begun.completed_at is not defined
+             and (_stop_first_status.stdout | default('') | trim) in ['exited', 'dead', 'created'] }}
+
+    - name: stop-first-writer | say that this run finishes an interrupted stop
+      ansible.builtin.debug:
+        msg: >-
+          The record shows that stage 5 began at {{ cutover_stages['stop-first-writer'].started_at }}
+          and did not finish, and the first writer is {{ _stop_first_status.stdout | trim }}. This run
+          finishes that handover. It does not signal the first writer again.
+      when: cutover_stop_resuming | bool
+
+    - name: stop-first-writer | preflight
+      ansible.builtin.include_tasks:
+        file: preflight.yml
+        apply: {tags: [stop-first-writer]}
+      when: not (cutover_preflight_passed | default(false) | bool)
+
+    - name: stop-first-writer | probe the second writer
+      ansible.builtin.include_tasks:
+        file: writer-probe.yml
+        apply: {tags: [stop-first-writer]}
+      vars:
+        probe_metrics_url: "{{ rustfs_cutover_second_writer_metrics_url }}"
+        probe_container: "{{ rustfs_cutover_second_writer_container }}"
+
+    # The second writer is about to be the only writer.
+    - name: stop-first-writer | the second writer is storing to RustFS now, clean since stage 2
+      vars:
+        _second: "{{ cutover_stages['second-writer'].second_writer }}"
+      ansible.builtin.assert:
+        that:
+          - cutover_probe.status == 'running'
+          - cutover_probe.fresh | bool
+          - cutover_probe.restarts | int == _second.restarts | int and cutover_probe.started_at == _second.started_at
+          - cutover_probe.counters.write_errors is not none and cutover_probe.counters.write_errors | int == 0
+          - cutover_probe.counters.drops is not none and cutover_probe.counters.drops | int == 0
+        fail_msg: >-
+          The second writer is not a safe only writer: {{ cutover_probe | to_json }} (at
+          stage 2: {{ _second | to_json }}). The first writer was NOT stopped.
+        quiet: true
+
+    - name: stop-first-writer | keep the second writer's probe
+      ansible.builtin.set_fact:
+        cutover_second_probe: "{{ cutover_probe }}"
+
+    # The daily reports end where stage 3 read them. The second writer can miss
+    # events without counting an error (a writer that hung, or lost its
+    # session), so before the first writer stops, MinIO must hold no event that
+    # RustFS lacks from the end of the newest report until now. After a failed
+    # handover the comparison also covers everything since that attempt began.
+    # The newest objects are left out: the second writer may not have stored
+    # its copy of their events yet.
+    - name: stop-first-writer | stage 3 recorded where the daily comparison ends
+      ansible.builtin.assert:
+        that:
+          - cutover_stages.overlap.compare.compared_until_epoch | default(none) is not none
+        fail_msg: >-
+          The stage 3 record does not say where the daily comparison ends (it was
+          written by an earlier version of this play). Run `--tags overlap` again
+          with the reports, then this stage. The first writer was NOT stopped.
+        quiet: true
+
+    - name: stop-first-writer | compare the stores since the daily comparison ended
+      ansible.builtin.include_tasks:
+        file: store-diff.yml
+        apply: {tags: [stop-first-writer]}
+      vars:
+        _from: "{{ [cutover_stages.overlap.compare.compared_until_epoch | int]
+                   + (cutover_record.failed_handovers | default([]) | map(attribute='first_writer_stop.started_epoch') | map('int') | list) }}"
+        diff_subject: minio
+        diff_since_epoch: "{{ (_from | min) - (rustfs_cutover_compare_margin_seconds | int) }}"
+        diff_until_epoch: "{{ ('%s' | strftime | int) - (rustfs_cutover_fresh_object_seconds | int) }}"
+
+    - name: stop-first-writer | RustFS holds every event MinIO holds since the daily comparison ended
+      ansible.builtin.assert:
+        that:
+          - cutover_store_diff.ok | default(false)
+          - cutover_store_diff.only_events | default(-1) | int == 0
+        fail_msg: >-
+          {{ ('Stage 5 failed before on this host (' ~ (cutover_record.failed_handovers | length) ~ ' time(s), last at '
+              ~ (cutover_record.failed_handovers | last).failed_at ~ '). ') if cutover_record.failed_handovers | default([]) | length > 0 else '' }}Since
+          {{ cutover_stages.overlap.compare.compared_until | default('the end of the daily comparison') }}{{ ' and the first failed attempt' if cutover_record.failed_handovers | default([]) | length > 0 else '' }},
+          MinIO holds {{ cutover_store_diff.only_events | default('an unknown number of') }} audit event(s) that RustFS lacks
+          ({{ cutover_store_diff.problems | default([]) | join('; ') | default('compared by event', true) }}).
+          RustFS is not a complete copy, so the first writer was NOT stopped. The
+          overlap must start again: run the rollback named below, find why the
+          second writer missed events, then run the stages from `--tags second-writer`.
+        quiet: true
+
+    - name: stop-first-writer | the first writer's counters before the stop
+      ansible.builtin.include_tasks:
+        file: writer-probe.yml
+        apply: {tags: [stop-first-writer]}
+      vars:
+        probe_metrics_url: "{{ rustfs_cutover_first_writer_metrics_url }}"
+        probe_container: "{{ rustfs_cutover_first_writer_container }}"
+
+    # started_epoch is what a later run counts the stop from, if this run is
+    # interrupted. It is written before the writer is signalled. An earlier
+    # run's value is kept, also when the writer still runs: a run killed
+    # within the drain after `docker stop` leaves the writer running for up
+    # to rustfs_cutover_stop_grace_seconds, though it may take no new events.
+    # A later start would move the handover boundary, and the return would
+    # not count the RustFS objects stored in between.
+    - name: stop-first-writer | record that the stop begins
+      ansible.builtin.include_tasks:
+        file: record-patch.yml
+        apply: {tags: [stop-first-writer]}
+      vars:
+        _begun: "{{ cutover_stages['stop-first-writer'] | default({}) }}"
+        cutover_patch:
+          stages:
+            stop-first-writer:
+              started_at: "{{ _begun.started_at | default(now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ')) }}"
+              started_epoch: "{{ _begun.started_epoch | default('%s' | strftime) | int }}"
+              confirmed_for_site: "{{ rustfs_cutover_confirm_stop_first_writer }}"
+              first_writer_before: "{{ _begun.first_writer_before | default(cutover_probe) }}"
+              second_writer_before: "{{ _begun.second_writer_before | default(cutover_second_probe) }}"
+      when: not (cutover_stop_resuming | bool)
+
+    - name: stop-first-writer | stop the first writer
+      ansible.builtin.include_tasks:
+        file: stop-writer.yml
+        apply: {tags: [stop-first-writer]}
+      vars:
+        stop_container: "{{ rustfs_cutover_first_writer_container }}"
+        stop_resume_epoch: "{{ cutover_stages['stop-first-writer'].started_epoch | default(0) | int }}"
+
+    - name: stop-first-writer | keep how the first writer ended
+      ansible.builtin.set_fact:
+        cutover_first_stop: "{{ cutover_stop }}"
+
+    - name: stop-first-writer | the newest MinIO object after the stop
+      ansible.builtin.command:
+        argv: [docker, compose, run, --rm, -T, --entrypoint, mc, mc-init, --json, ls, --recursive, "local/{{ rustfs_cutover_bucket }}/{{ rustfs_cutover_writer_prefix }}/"]
+        chdir: "{{ rustfs_cutover_minio_compose_dir }}"
+      register: _stop_minio_ls
+      failed_when: false
+      changed_when: false
+      check_mode: false
+
+    # One writer must accept events at every moment. If the second writer does
+    # not store a new object after the stop, the first writer is started again
+    # at once and the stage fails.
+    - name: stop-first-writer | the second writer stores a new object after the stop
+      block:
+        - name: stop-first-writer | wait for an object newer than the stop
+          ansible.builtin.command:
+            argv: [docker, compose, run, --rm, -T, --entrypoint, mc, mc-init, --json, ls, --recursive, "local/{{ rustfs_cutover_bucket }}/{{ rustfs_cutover_writer_prefix }}/"]
+            chdir: "{{ rustfs_cutover_rustfs_compose_dir }}"
+          register: _stop_rustfs_ls
+          until: >-
+            _stop_rustfs_ls.rc == 0
+            and ((_stop_rustfs_ls.stdout | object_store_newest_object).epoch | default(0) | int) > (cutover_first_stop.signalled_epoch | int)
+          retries: "{{ ((rustfs_cutover_fresh_object_seconds | int) // 15) + 1 }}"
+          delay: 15
+          changed_when: false
+          check_mode: false
+
+        - name: stop-first-writer | the second writer's counters after the stop
+          ansible.builtin.include_tasks:
+            file: writer-probe.yml
+            apply: {tags: [stop-first-writer]}
+          vars:
+            probe_metrics_url: "{{ rustfs_cutover_second_writer_metrics_url }}"
+            probe_container: "{{ rustfs_cutover_second_writer_container }}"
+
+        - name: stop-first-writer | the only writer is clean
+          ansible.builtin.assert:
+            that:
+              - cutover_probe.status == 'running'
+              - cutover_probe.counters.write_errors is not none and cutover_probe.counters.write_errors | int == 0
+              - cutover_probe.counters.drops is not none and cutover_probe.counters.drops | int == 0
+            fail_msg: "The second writer after the stop: {{ cutover_probe | to_json }}"
+            quiet: true
+      rescue:
+        - name: stop-first-writer | start the first writer again
+          ansible.builtin.command:
+            argv: [docker, start, "{{ rustfs_cutover_first_writer_container }}"]
+          changed_when: true
+
+        - name: stop-first-writer | the second writer as the failed handover left it
+          ansible.builtin.include_tasks:
+            file: writer-probe.yml
+            apply: {tags: [stop-first-writer]}
+          vars:
+            probe_metrics_url: "{{ rustfs_cutover_second_writer_metrics_url }}"
+            probe_container: "{{ rustfs_cutover_second_writer_container }}"
+
+        - name: stop-first-writer | keep it
+          ansible.builtin.set_fact:
+            cutover_second_failed_probe: "{{ cutover_probe }}"
+
+        - name: stop-first-writer | the first writer after its restart
+          ansible.builtin.include_tasks:
+            file: writer-probe.yml
+            apply: {tags: [stop-first-writer]}
+          vars:
+            probe_metrics_url: "{{ rustfs_cutover_first_writer_metrics_url }}"
+            probe_container: "{{ rustfs_cutover_first_writer_container }}"
+            probe_compose_dir: "{{ rustfs_cutover_minio_compose_dir }}"
+
+        # The attempt leaves `stages`, so stage 5 has not begun and can be tried
+        # again. The time MinIO had no writer is kept in `minio_gaps`. The first
+        # writer's baseline becomes its state after the restart.
+        - name: stop-first-writer | record the failed handover
+          ansible.builtin.include_tasks:
+            file: record-patch.yml
+            apply: {tags: [stop-first-writer]}
+          vars:
+            cutover_replace: true
+            cutover_patch: >-
+              {{ cutover_record | object_store_failed_handover(now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                                                               cutover_first_stop, cutover_probe, cutover_second_failed_probe) }}
+
+        - name: stop-first-writer | fail the stage
+          ansible.builtin.fail:
+            msg: >-
+              The second writer did not store a new, clean object on RustFS within
+              {{ rustfs_cutover_fresh_object_seconds }} s of the stop, so the first writer was
+              STARTED AGAIN ({{ cutover_probe.status }} since {{ cutover_probe.started_at }}). It was down
+              from {{ cutover_first_stop.started_at }}: MinIO lacks the events of that time
+              unless the second writer stored them on RustFS. The time is recorded
+              under minio_gaps. The point of no return is NOT passed. Two ways on, and
+              neither needs an edit of the record. To try again: read both writers'
+              logs and counters, then run this stage again. It compares the two stores
+              since this attempt and refuses if RustFS missed an event. To go back: run
+              the rollback named below.
+
+    - name: stop-first-writer | record the handover
+      ansible.builtin.include_tasks:
+        file: record-patch.yml
+        apply: {tags: [stop-first-writer]}
+      vars:
+        cutover_patch:
+          consumers: {audit_subscriber: rustfs}
+          stages:
+            stop-first-writer:
+              completed_at: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+              handover_boundary: "{{ cutover_first_stop.started_at }}"
+              first_writer_stop: "{{ cutover_first_stop }}"
+              minio_newest_object: "{{ (_stop_minio_ls.stdout | default('') if (_stop_minio_ls.rc | default(1)) == 0 else '') | object_store_newest_object }}"
+              rustfs_first_object_after_stop: "{{ _stop_rustfs_ls.stdout | object_store_newest_object }}"
+              second_writer_after: "{{ cutover_probe }}"
+
+    # RustFS holds every event either way, because the second writer ran through
+    # the stop. These facts decide whether MinIO holds the first writer's last
+    # batch, which matters only for a return to MinIO. A stop that an interrupted
+    # run began is judged by the newest MinIO object alone.
+    - name: stop-first-writer | the first writer stored its last batch on MinIO
+      vars:
+        _minio_newest: "{{ cutover_record.stages['stop-first-writer'].minio_newest_object }}"
+      ansible.builtin.assert:
+        that:
+          - not (cutover_first_stop.killed | bool)
+          - cutover_first_stop.upload_failed_lines | int == 0
+          - (_minio_newest.epoch | default(0) | int) >= (cutover_first_stop.signalled_epoch | int)
+        fail_msg: >-
+          The first writer is stopped and the handover is recorded; RustFS holds the
+          events. But MinIO may lack the first writer's last batch: exit code
+          {{ cutover_first_stop.exit_code }} (137 means the {{ cutover_first_stop.grace_seconds }} s limit
+          ran out), {{ cutover_first_stop.upload_failed_lines }} "batch upload failed" line(s),
+          newest MinIO object {{ _minio_newest | to_json }} against a stop at
+          {{ cutover_first_stop.started_at }}. Write this in the deployment log. `--tags return`
+          compares the stores from before the stop, so it counts and copies those
+          events too. Continue with `--tags consolidate`.
+        quiet: true
+
+    # Last: every task of this block runs only while the stage is not marked,
+    # so a task after this one would be skipped (as the check above was until
+    # the lab run of 2026-12-05).
+    - name: stop-first-writer | mark the stage for the rest of this run
+      ansible.builtin.set_fact:
+        cutover_first_writer_stopped: true

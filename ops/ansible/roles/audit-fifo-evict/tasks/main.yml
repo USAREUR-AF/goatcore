@@ -12,7 +12,41 @@
       and append its deploy-history entry. PENDING is not deployable.
     quiet: true
 
-- name: Resolve the evictor's MinIO secret from the operator environment
+- name: The object store selector names a store this role knows
+  ansible.builtin.assert:
+    that:
+      - audit_fifo_evict_object_store in ['minio', 'rustfs']
+    fail_msg: >-
+      audit_fifo_evict_object_store is {{ audit_fifo_evict_object_store }}; it is
+      minio or rustfs. Nothing was changed.
+    quiet: true
+
+# A selector moved by hand would point the one service that deletes locked
+# audit data at a store outside rustfs-cutover.yml's order and checks. Only
+# evaluated where the site runs RustFS or selects it.
+- name: The selector agrees with this host's cutover record
+  ansible.builtin.include_tasks: ../../../tasks/object-store-selector-guard.yml
+  vars:
+    object_store_guard_consumer: audit_fifo_evict
+    object_store_guard_selected: "{{ audit_fifo_evict_object_store }}"
+    object_store_guard_variable: audit_fifo_evict_object_store
+  when: (rustfs_enabled | default(false) | bool) or audit_fifo_evict_object_store != 'minio'
+
+- name: An evictor on RustFS uses the RustFS secret name
+  ansible.builtin.assert:
+    that:
+      - "'_RUSTFS_' in audit_fifo_evict_secret_envvar"
+    fail_msg: >-
+      audit_fifo_evict_object_store is rustfs, and audit_fifo_evict_secret_envvar is
+      {{ audit_fifo_evict_secret_envvar }}, which names the MinIO secret: the
+      evictor could not sign in to RustFS and would never relieve the bucket. Set
+      it in this site's group_vars to
+      {{ site_id | upper | replace('-', '_') }}_RUSTFS_AUDIT_EVICTOR_S3_SECRET_KEY.
+      Nothing was changed.
+    quiet: true
+  when: audit_fifo_evict_object_store == 'rustfs'
+
+- name: Resolve the evictor's object store secret from the operator environment
   ansible.builtin.set_fact:
     audit_fifo_evict_secret: "{{ lookup('env', audit_fifo_evict_secret_envvar) }}"
   no_log: true
@@ -33,9 +67,9 @@
       {{ audit_fifo_evict_secret_envvar }} must be set in the operator
       environment (mint once with `openssl rand -hex 24` into
       .envrc.local.d/30-site-services.envrc, and declare the matching user in
-      minio_extra_users so mc-init creates it);
+      {{ audit_fifo_evict_object_store }}_extra_users so mc-init creates it);
       audit_fifo_evict_quota_gib must be > 0 and must match
-      minio_audit_bucket_quota_gib for this host — a service evicting against
+      {{ audit_fifo_evict_object_store }}_audit_bucket_quota_gib for this host: a service evicting against
       the wrong ceiling is worse than one not running; and the low-water mark
       must sit below the high-water mark.
     quiet: true
@@ -43,13 +77,15 @@
 - name: Assert the declared quota matches the bucket quota this host sets
   ansible.builtin.assert:
     that:
-      - (audit_fifo_evict_quota_gib | int) == (minio_audit_bucket_quota_gib | int)
+      - (audit_fifo_evict_quota_gib | int) == ((rustfs_audit_bucket_quota_gib if audit_fifo_evict_object_store == 'rustfs' else minio_audit_bucket_quota_gib) | int)
     fail_msg: >-
-      audit_fifo_evict_quota_gib ({{ audit_fifo_evict_quota_gib }}) disagrees
-      with minio_audit_bucket_quota_gib ({{ minio_audit_bucket_quota_gib }}).
+      audit_fifo_evict_quota_gib ({{ audit_fifo_evict_quota_gib }}) disagrees with
+      {{ audit_fifo_evict_object_store }}_audit_bucket_quota_gib
+      ({{ rustfs_audit_bucket_quota_gib if audit_fifo_evict_object_store == 'rustfs' else minio_audit_bucket_quota_gib }}),
+      the quota this host sets on the selected store.
       The evictor would measure against a ceiling the server does not enforce.
     quiet: true
-  when: minio_audit_bucket_quota_gib is defined
+  when: (rustfs_audit_bucket_quota_gib is defined) if audit_fifo_evict_object_store == 'rustfs' else (minio_audit_bucket_quota_gib is defined)
 
 - name: With storage TLS on, the evictor uses the verified HTTPS endpoint (GHSA-9qmp)
   ansible.builtin.assert:
@@ -57,46 +93,46 @@
       - audit_fifo_evict_endpoint is match('^https://')
       - audit_fifo_evict_ca_path | length > 0
     fail_msg: >-
-      minio_tls_enabled is true but the evictor endpoint is
+      {{ audit_fifo_evict_object_store }}_tls_enabled is true but the evictor endpoint is
       {{ audit_fifo_evict_endpoint }}. The object store answers only HTTPS after
       the storage TLS cutover, so an http:// evictor stops evicting and the audit
       bucket fills to its quota. Leave audit_fifo_evict_endpoint at its default
-      (minio_s3_endpoint) or set an https:// endpoint, with
+      ({{ audit_fifo_evict_object_store }}_s3_endpoint) or set an https:// endpoint, with
       audit_fifo_evict_ca_path naming the site CA.
     quiet: true
-  when: minio_tls_enabled | default(false) | bool
+  when: audit_fifo_evict_store_tls_enabled | bool
 
 - name: Prepare the storage trust directory for the evictor
   ansible.builtin.file:
     path: "{{ audit_fifo_evict_ca_path | dirname }}"
     state: directory
     mode: "0755"
-  when: minio_tls_enabled | default(false) | bool
+  when: audit_fifo_evict_store_tls_enabled | bool
 
 - name: Install the site CA the evictor verifies the object store against
   ansible.builtin.copy:
-    src: "{{ minio_tls_ca_src }}"
+    src: "{{ audit_fifo_evict_store_ca_src }}"
     dest: "{{ audit_fifo_evict_ca_path }}"
     mode: "0644"
   when:
-    - minio_tls_enabled | default(false) | bool
-    - minio_tls_ca_src | default('') | length > 0
+    - audit_fifo_evict_store_tls_enabled | bool
+    - audit_fifo_evict_store_ca_src | length > 0
 
 - name: The site CA the evictor trusts is present
   ansible.builtin.stat:
     path: "{{ audit_fifo_evict_ca_path }}"
   register: audit_fifo_evict_ca_stat
-  when: minio_tls_enabled | default(false) | bool
+  when: audit_fifo_evict_store_tls_enabled | bool
 
 - name: Refuse to install an HTTPS evictor with no site CA to verify against
   ansible.builtin.assert:
     that:
       - audit_fifo_evict_ca_stat.stat.exists
     fail_msg: >-
-      {{ audit_fifo_evict_ca_path }} is missing. Set minio_tls_ca_src (the minio
-      role installs it there) or place the organization CA at that path.
+      {{ audit_fifo_evict_ca_path }} is missing. Set {{ audit_fifo_evict_object_store }}_tls_ca_src
+      (the store's role installs it there) or place the organization CA at that path.
     quiet: true
-  when: minio_tls_enabled | default(false) | bool
+  when: audit_fifo_evict_store_tls_enabled | bool
 
 - name: Create the evictor directory
   ansible.builtin.file:
