@@ -12,4 +12,4 @@ takes the founder's in its place (GB-501). Tutorial 2 runs `join-node` under
 `ops/scripts/with-secrets` and lists the joining site's `spire.yml`, its SPIRE federation
 with the founder and `grant_keyd_standby: true`. `goatbuilder doctor` says which checkout
 a goatbuilder built from source runs from (F-586), and GB-582 and GB-584 name tutorial 2's
-items by title (#PR).
+items by title (#2595).
