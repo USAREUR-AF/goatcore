@@ -349,11 +349,6 @@
   "ops/operators/gen-roster.py::load_manifests": 45.5,
   "ops/operators/gen-roster.py::main": 257.5,
   "ops/operators/gen-roster.py::preserved_generated_at": 43.8,
-  "ops/operators/validate.py::_gather_manifests": 45.0,
-  "ops/operators/validate.py::classify_shape": 242.5,
-  "ops/operators/validate.py::main": 191.6,
-  "ops/operators/validate.py::run_json": 50.4,
-  "ops/operators/validate.py::run_report": 779.3,
   "ops/pins/generate-pins.py::_check_goatnet_into": 132.0,
   "ops/pins/generate-pins.py::render": 420.0,
   "ops/pins/generate-pins.py::run": 870.0,
@@ -1316,18 +1311,18 @@
    "unviable": 0
   },
   "operators-validate": {
-   "caught": 36,
+   "caught": 175,
    "files": {
     "ops/operators/validate.py": {
-     "caught": 36,
-     "missed": 163,
-     "score": 0.1809,
+     "caught": 175,
+     "missed": 24,
+     "score": 0.8794,
      "timeout": 0,
      "unviable": 0
     }
    },
-   "missed": 163,
-   "score": 0.1809,
+   "missed": 24,
+   "score": 0.8794,
    "timeout": 0,
    "tool": "cosmic-ray 8.9.0",
    "unviable": 0
