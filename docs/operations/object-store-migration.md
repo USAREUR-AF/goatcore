@@ -359,6 +359,8 @@ The stage works in this order:
 
 It asserts, for the portal: the running container's environment names the RustFS endpoint, the portal answers its health path, and its log shows no failed audit read over three read intervals. The portal restarts once in this stage.
 
+**Move every other reader of the audit bucket before this stage, not at retirement.** From stage 5 MinIO receives no new events, so a service that still reads MinIO shows a view that stops at the handover and stays stale for the whole soak. On the sites of this fleet `microscope`, `stethoscope` and `panoscope` read the bucket directly (`microscope_audit_endpoint`, `stethoscope_audit_endpoint`, and panoscope's MinIO endpoint). For each one: give it a read identity on RustFS in `rustfs_extra_users`, point its endpoint at RustFS, deploy it through its own role, and list it in `rustfs_cutover_extra_readers` so that this stage checks it. To find them on a host, list the containers whose environment names the MinIO endpoint or an audit bucket.
+
 Both writers keep running. At the move, the portal can count up to one batch of events twice.
 
 **Rollback of stage 4.** Run the [rollback](#rollback-of-stages-2-to-4).
@@ -453,6 +455,8 @@ The stage also lists every endpoint or quota that the site's `group_vars` set to
 One of them stops a deploy if you leave it. A site that sets `audit_fifo_evict_quota_gib` from the MinIO quota, with a RustFS quota that differs, is refused by the evictor role after the move: the evictor would measure RustFS against the MinIO quota. The preflight prints a note about this value from stage 1 on, and stage 7 lists it. Remove the line, and the role then takes the quota of the selected store.
 
 On a site with no evictor the list has seven lines: it leaves out `audit_fifo_evict_secret_envvar`.
+
+On a site that set `audit_subscriber_second_writer_target` for stage 2, the stage also lists it. Remove it in the same commit and run the monitoring play: the second writer is gone, so its target would page as down, and until Prometheus is rendered again the main writer's target still carries `store="minio"`.
 
 ### All stages in one command
 
@@ -581,7 +585,7 @@ Then stop the scrape of MinIO. A scrape of a store that is gone stays down for g
 - On a site that runs monitoring on the site host, run the monitoring play. Its Prometheus configuration renders the `minio` and `minio-bucket` jobs only while the site declares MinIO enabled.
 - On a site with a separate monitoring host, remove the MinIO entries from `obs_scrape_targets` and deploy that host.
 
-Then move every other service that still names the MinIO address. On the sites of this fleet, the settings `microscope_audit_endpoint` and `stethoscope_audit_endpoint` put the MinIO address into the environment of those two services. Remove each setting, or point it at RustFS, and deploy the service through its own role.
+Then check that no other service still names the MinIO address. Those readers should have moved before stage 4 (see [Stage 4](#stage-4-readers-move)). The retirement refuses while any running container's environment names the MinIO endpoint, and it names each one.
 
 Then run the retirement play:
 
