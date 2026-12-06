@@ -64,9 +64,11 @@ class Failed(Exception):
     pass
 
 
-def mc(compose_dir, args, mount=None):
+def mc(compose_dir, args, mount=None, user=None):
     """Run one mc command through the store's init service. Returns stdout bytes."""
     cmd = [DOCKER, "compose", "run", "--rm", "-T"]
+    if user is not None:
+        cmd += ["-u", user]
     if mount:
         cmd += ["-v", mount]
     cmd += ["--entrypoint", "mc", "mc-init"] + list(args)
@@ -236,9 +238,14 @@ def run(args):
     cursor = 0        # next against object not yet loaded
     spool = None
     if args.copy:
+        # Everything this run creates is owner-only, the directories between
+        # the spool and each copied file included (makedirs gives a mode to the
+        # last directory alone).
+        os.umask(0o077)
         os.makedirs(args.spool, exist_ok=True)
+        # mkdtemp makes the directory 0700: the audit events copied through it
+        # are readable by root alone, on the host and in the mc container.
         spool = tempfile.mkdtemp(prefix="copy-", dir=args.spool)
-        os.chmod(spool, 0o755)
     try:
         for chunk in chunks(subject):
             low, high = chunk[0]["mtime"] - margin, chunk[-1]["mtime"] + margin
@@ -304,17 +311,17 @@ def copy_chunk(args, spool, to_copy, against_keys, result):
             result["copied"]["collisions"].append(r["key"])
             continue
         path = os.path.join(spool, r["key"])
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as fh:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        # Owner-only from creation: the file holds audit events.
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
             fh.write(body)
         wanted.append((r, body, only, "copied"))
-    for root, dirs, files in os.walk(spool):
-        os.chmod(root, 0o755)
-        for name in files:
-            os.chmod(os.path.join(root, name), 0o644)
     if wanted:
+        # The mc image runs as a non-root user that cannot read the private
+        # spool, so this one copy runs as root in its container. The spool is
+        # mounted read-only.
         mc(args.against_dir, ["--json", "cp", "--recursive", "/copy/", "local/%s/%s/" % (args.bucket, args.prefix)],
-           mount="%s:/copy:ro" % spool)
+           mount="%s:/copy:ro" % spool, user="0")
     for name in os.listdir(spool):
         shutil.rmtree(os.path.join(spool, name), ignore_errors=True)
     # Read back from the other store and compare with the source.
@@ -335,7 +342,7 @@ def copy_chunk(args, spool, to_copy, against_keys, result):
     if args.list_out and lines:
         with open(args.list_out, "a", encoding="utf-8") as fh:
             fh.writelines(lines)
-        os.chmod(args.list_out, 0o640)
+        os.chmod(args.list_out, 0o600)
 
 
 def main():
