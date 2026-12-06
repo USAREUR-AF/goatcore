@@ -5546,7 +5546,10 @@ mod tests {
     /// A checkout with one founder and one joiner site, for the plan tests
     /// that must also run in a public clone.
     fn joiner_checkout() -> tempfile::TempDir {
-        let t = tempfile::tempdir().unwrap();
+        // Its path carries a group name, P2P: a check of what a phase's command
+        // says reads the command, never where the checkout happens to live (a
+        // random temp-dir name can hold any three letters).
+        let t = tempfile::Builder::new().prefix("goatbuilder-P2P-").tempdir().unwrap();
         let gv = t.path().join("ops/ansible/group_vars");
         std::fs::create_dir_all(gv.join("zagros_b_hosts")).unwrap();
         std::fs::write(gv.join("zagros_b_hosts/vars.yml"), "goatnet_founder: false\njoin_founder_site: zagros\nsite_enrollment_dns: netbird.example.net\nsite_dns_zone: zagros.example.org\n").unwrap();
