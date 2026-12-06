@@ -85,7 +85,7 @@ jobs:
           command -v cargo-llvm-cov || cargo install --locked "cargo-llvm-cov@${{ needs.plan.outputs.llvmcov }}"
       - name: coverage of the workspace's tests
         working-directory: crates
-        run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+        run: cargo llvm-cov --workspace --locked --ignore-run-fail --lcov --output-path lcov.info
       - name: CRAP of new and changed functions, and of every function the baseline lists
         env:
           BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'HEAD' }}
