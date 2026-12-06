@@ -448,7 +448,7 @@ def measure_bucket(config, mc, target):
                 measured[key] = calendar.timegm(time.strptime(stamp, "%Y%m%d%H"))
             except ValueError:
                 # An hour stamp that does not parse is left out of the series.
-                pass
+                measured.pop(key, None)
     return measured
 
 

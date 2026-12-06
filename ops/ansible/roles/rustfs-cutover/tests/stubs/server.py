@@ -56,7 +56,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(404, "not found")
         world["hydra_clients"] = [c for c in clients if c != cid]
         W.save(world)
-        self.reply(204, "")
+        return self.reply(204, "")
 
     def do_GET(self):
         with open(pointer, encoding="utf-8") as fh:
@@ -84,8 +84,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not c or c["status"] != "running" or not c.get("metrics"):
             return self.reply(503, "down")
         m = c["metrics"]
-        self.reply(200, "goat_audit_batches_uploaded_total %d\ngoat_audit_write_errors_total %d\ngoat_audit_drop_total %d\n"
-                   % (m["uploaded"], m["write_errors"], m["drops"]))
+        return self.reply(200, "goat_audit_batches_uploaded_total %d\ngoat_audit_write_errors_total %d\ngoat_audit_drop_total %d\n"
+                          % (m["uploaded"], m["write_errors"], m["drops"]))
 
 
 def serve(port, tls):
