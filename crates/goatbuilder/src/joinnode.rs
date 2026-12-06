@@ -1461,6 +1461,75 @@ pub(crate) fn mesh_dns_token_gate(r: &str, token: &str) -> String {
     format!("'{r}/ops/scripts/with-secrets' '{r}/ops/scripts/require-secret.sh' GB-281 {} {}", sh_word(token), sh_quote(MESH_DNS_TOKEN_FOR))
 }
 
+/// The zone a founder serves with its LAN DNS (lan-coredns), as
+/// lan-coredns-deploy.yml reads it: the founder's group declares
+/// `lan_coredns_enabled: true`, and `ops/dns/<site_id>/<lan_dns_zone>.hosts` is
+/// in the checkout. Its zone and that file's path, relative to the checkout.
+struct LanZone {
+    zone: String,
+    rel: String,
+}
+
+fn founder_lan_zone(repo: &Path, founder: &str, founder_group: &str) -> Option<LanZone> {
+    let says = |k: &str| crate::federate::preflight::group_var(repo, founder_group, k).or_else(|| crate::federate::preflight::group_var(repo, "all", k));
+    if says("lan_coredns_enabled").as_deref() != Some("true") {
+        return None;
+    }
+    let id = says("site_id").unwrap_or_else(|| founder.to_string());
+    let zone = says("lan_dns_zone").unwrap_or_else(|| format!("{id}.lan"));
+    let rel = format!("ops/dns/{id}/{zone}.hosts");
+    repo.join(&rel).is_file().then_some(LanZone { zone, rel })
+}
+
+/// A hosts file's lines as (address, name) pairs, comments dropped.
+fn hosts_pairs(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .map(|l| l.split('#').next().unwrap_or("").split_whitespace().collect::<Vec<_>>())
+        .filter(|f| f.len() > 1)
+        .flat_map(|f| f[1..].iter().map(|n| (f[0].to_string(), n.to_string())).collect::<Vec<_>>())
+        .collect()
+}
+
+/// Phase 13's DNS step for a joiner of a goatnet whose founder serves its zone
+/// with LAN DNS (a goatlite on one LAN): there is no mesh zone to replicate,
+/// and every peer resolves the zone through the founder's LAN DNS (its
+/// account-init nameserver group). The joiner's names resolve there only if
+/// the founder's zone file carries them, so a joiner whose own LAN zone has a
+/// name of the zone that the founder's file lacks, or has at another address,
+/// is refused when the plan is made (GB-615), naming each line; otherwise the
+/// founder's LAN DNS is run again, so it serves the file as committed. A
+/// joiner with no LAN zone of its own gets a SKIP line.
+fn lan_dns_at_founder(cx: &Converge, ev: &mut Vec<Phase>, lan: &LanZone) -> Result<()> {
+    let Converge { repo, r, site_group, founder_site: founder, founder_group, pre, inv, .. } = *cx;
+    let site = cx.o.site;
+    let says = |k: &str| crate::federate::preflight::group_var(repo, site_group, k).or_else(|| crate::federate::preflight::group_var(repo, "all", k));
+    let id = says("site_id").unwrap_or_else(|| site.to_string());
+    let own_rel = format!("ops/dns/{id}/{}.hosts", says("lan_dns_zone").unwrap_or_else(|| lan.zone.clone()));
+    let own = (says("lan_coredns_enabled").as_deref() == Some("true")).then(|| std::fs::read_to_string(repo.join(&own_rel)).ok()).flatten();
+    let Some(own) = own else {
+        let why = format!("[mesh DNS] {founder} serves the goatnet's zone {} with its LAN DNS ({}), not a mesh zone, so there is no replica to run; {site} serves no LAN zone of its own, so only the names in that file resolve", lan.zone, lan.rel);
+        ev.push(p13("SKIP", &why, format!("echo {}", sh_quote(&format!(">> {why}")))));
+        return Ok(());
+    };
+    let founders = hosts_pairs(&std::fs::read_to_string(repo.join(&lan.rel)).unwrap_or_default());
+    let suffix = format!(".{}", lan.zone);
+    let missing: Vec<String> = hosts_pairs(&own)
+        .into_iter()
+        .filter(|(_, n)| n.ends_with(&suffix))
+        .filter(|(a, n)| !founders.iter().any(|(fa, fname)| fname == n && fa == a))
+        .map(|(a, n)| {
+            let now = founders.iter().find(|(_, fname)| *fname == n).map(|(fa, _)| format!(" (it has {n} at {fa})")).unwrap_or_default();
+            format!("{a}    {n}{now}")
+        })
+        .collect();
+    if !missing.is_empty() {
+        return Err(goat_errors::coded("GB-615", format!("{founder} serves the goatnet's zone {} with its LAN DNS, and every peer resolves the zone there; {} lacks names {site} serves in {own_rel}, so no peer would resolve them. Add these lines to {}, then run join-node again. Nothing was changed:\n  {}", lan.zone, lan.rel, lan.rel, missing.join("\n  "))).into());
+    }
+    let label = format!("[mesh DNS] {founder}'s LAN DNS serves {site}'s names: {founder} serves the goatnet's zone {} with its LAN DNS ({}), which carries every name of {own_rel}; run again at {founder}, so every peer that resolves the zone finds {site}'s names. There is no mesh zone to replicate at {site}", lan.zone, lan.rel);
+    ev.push(p13("A", &label, format!("cd '{r}/ops/ansible' && {pre} {inv} lan-coredns-deploy.yml -e target={founder_group}")));
+    Ok(())
+}
+
 /// Phase 13's mesh DNS step for a joiner's core node (gate row I3, ADR 1235).
 /// A site cut off from its founder still resolves the goatnet's names only if
 /// it runs a resolver of its own. goat-coredns.yml puts a CoreDNS replica of
@@ -1483,7 +1552,14 @@ fn mesh_dns(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     let Converge { repo, gv, site_group, founder_site: founder, founder_group, pre, inv, .. } = *cx;
     let (site, node) = (cx.o.site, cx.o.node);
     let r = repo.display().to_string();
-    let m = mesh_dns_values(repo, gv, site, founder)?;
+    let m = match mesh_dns_values(repo, gv, site, founder) {
+        Ok(m) => m,
+        Err(e) if e.downcast_ref::<goat_errors::Coded>().is_some_and(|c| c.code == "GB-280") => {
+            let Some(lan) = founder_lan_zone(repo, founder, founder_group) else { return Err(e) };
+            return lan_dns_at_founder(cx, ev, &lan);
+        }
+        Err(e) => return Err(e),
+    };
     let MeshDns { zone, dir, first_name, group_name, api, token, peer_group } = &m;
     let p = |kind: &'static str, label: String, cmd: String| Phase { n: 13, kind, label, cmd, writes: Vec::new() };
     let replica = format!("cd '{r}/ops/ansible' && {pre} {inv} goat-coredns.yml -l {node} -e mesh_dns_zone_dir_name={} -e mesh_coredns_smoke_test_name={}", sh_word(dir), sh_word(first_name));

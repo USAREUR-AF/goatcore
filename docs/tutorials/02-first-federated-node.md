@@ -385,6 +385,12 @@ name. `<founder node>` and `<joiner node>` below are always written that way.
    for each service, `oauth2.<site_id>.<zone>` among them. The joiner serves its
    own sign-in under that name, and its dashboard sends every login there;
    `join-node` refuses a zone without it, naming the line to add (GB-584).
+   Add the same lines of the joiner's own names to the founder's
+   `ops/dns/<founder-site_id>/<zone>.hosts` too: every machine on the goatnet,
+   your laptop included, resolves the zone through the founder's LAN DNS, so a
+   name only the joiner's file has resolves nowhere else. `join-node` refuses a
+   founder's file that lacks one, listing each line to add (GB-615), and phase
+   13 runs the founder's LAN DNS again so it serves them.
 
 ## Run it on your hardware
 
