@@ -62,6 +62,7 @@ mod reseed;
 mod rollback;
 mod runner;
 mod runs;
+mod scapegoat_machine;
 mod secrets;
 mod services;
 mod settings;
