@@ -169,8 +169,13 @@ scrape_configs:
   - job_name: audit-subscriber
     static_configs:
       - targets: ["audit-subscriber:9303"]
+{% if (rustfs_enabled | default(false) | bool) or (audit_subscriber_object_store | default('minio')) != 'minio' %}
+        # Only a site that has opted in to RustFS labels its writer by store.
+        # ObjectStoreProbeMissing pages for a labelled writer with no probe,
+        # and a site that never opted in runs no probe.
         labels:
           store: "{{ audit_subscriber_object_store | default('minio') }}"
+{% endif %}
 {% if audit_subscriber_second_writer_target | default('') | length > 0 %}
       - targets: ["{{ audit_subscriber_second_writer_target }}"]
         labels:

@@ -19,6 +19,8 @@ on:
       - 'ops/compose/goat-obs/prometheus/tests/object-store-slow.test.yml'
       - 'ops/compose/goat-obs/prometheus/tests/object-store-native.test.yml'
       - 'tests/test_object_store_probe.py'
+      - 'tests/test_goat_obs_writer_store_label.py'
+      - 'ops/compose/goat-obs/prometheus/prometheus.yml'
       - '.github/workflows/object-store-probe.yml'
   workflow_dispatch:
 
@@ -73,6 +75,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/ansible-venv"
           "$RUNNER_TEMP/ansible-venv/bin/python" -m pip install -q 'ansible-core>=2.16,<2.21'
           echo "$RUNNER_TEMP/ansible-venv/bin" >> "$GITHUB_PATH"
+      - name: a site that never opted in labels no writer by store (no ObjectStoreProbeMissing page)
+        run: python3 -W error::ResourceWarning tests/test_goat_obs_writer_store_label.py
       - name: install the ansible collections the roles use
         timeout-minutes: 8
         run: ops/ci/ansible-collections.sh install

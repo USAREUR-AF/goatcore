@@ -101,7 +101,7 @@ Do the steps in this order. The rules page when a writer is up and no probe meas
 
    The role runs one pass and stops if a check fails. It starts the timer only after a clean pass.
 
-1. Give every audit writer target a `store` label. On the shared stack the first writer gets it from `audit_subscriber_object_store`. For the second writer, set `audit_subscriber_second_writer_target`, for example `audit-subscriber-rustfs:9303` (9303 is the port inside the container; 9304 is the port published on the host). On an obs host, add `store: minio` or `store: rustfs` to each `obs_scrape_targets` entry of job `audit-subscriber`.
+1. Give every audit writer target a `store` label. On the shared stack the first writer gets it from `audit_subscriber_object_store`, on a site that sets `rustfs_enabled: true` (or a selector other than `minio`); a site that never opted in renders no `store` label, so `ObjectStoreProbeMissing` stays quiet there. For the second writer, set `audit_subscriber_second_writer_target`, for example `audit-subscriber-rustfs:9303` (9303 is the port inside the container; 9304 is the port published on the host). On an obs host, add `store: minio` or `store: rustfs` to each `obs_scrape_targets` entry of job `audit-subscriber`.
 
 1. Deploy the obs stack. It loads `object-store.yml`.
 
