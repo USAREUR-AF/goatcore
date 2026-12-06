@@ -5970,6 +5970,55 @@ mod tests {
         }
     }
 
+    /// A goatnet whose founder serves its zone with LAN DNS (a goatlite on one
+    /// LAN) has no mesh zone, so a joiner's mesh DNS replica has nothing to
+    /// serve, and GB-280 stopped the run. Peers resolve the zone through the
+    /// founder's LAN DNS, so the joiner's names must be in the founder's zone
+    /// file: the plan is refused (GB-615) naming each line the founder's file
+    /// lacks, and with them, phase 13 reloads the founder's LAN DNS in place of
+    /// a replica. A joiner with no LAN zone of its own gets a SKIP line; a
+    /// founder that does not run LAN DNS is still refused with GB-280.
+    #[test]
+    fn a_joiner_of_a_lan_dns_goatnet_puts_its_names_in_the_founders_zone() {
+        let t = joiner_checkout();
+        let w = |p: &str, s: &str| {
+            let f = t.path().join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, s).unwrap();
+        };
+        std::fs::remove_file(t.path().join("ops/dns/zagros/mesh-hosts")).unwrap();
+        w("ops/ansible/group_vars/zagros_hosts/lan.yml", "site_id: zagros\nlan_coredns_enabled: true\nlan_dns_zone: zagros.lan\n");
+        let founder = "192.0.2.10    mgmt-zagros-01.zagros.lan isitup.zagros.zagros.lan\n";
+        w("ops/dns/zagros/zagros.lan.hosts", founder);
+        w("ops/ansible/group_vars/zagros_b_hosts/lan.yml", "site_id: zagros-b\nlan_coredns_enabled: true\nlan_dns_zone: zagros.lan\n");
+        w("ops/dns/zagros-b/zagros.lan.hosts", &format!("{founder}192.0.2.20    mgmt-zagros-b-01.zagros.lan oauth2.zagros-b.zagros.lan\n"));
+        let o = opts("zagros-b", "core", "zagros");
+        let Err(e) = plan(t.path(), &o) else { panic!("a founder's zone without the joiner's names is refused") };
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-615"), "{e}");
+        let text = e.to_string();
+        for want in ["ops/dns/zagros/zagros.lan.hosts", "192.0.2.20    mgmt-zagros-b-01.zagros.lan", "192.0.2.20    oauth2.zagros-b.zagros.lan"] {
+            assert!(text.contains(want), "{want:?} in {text}");
+        }
+        assert!(!text.contains("isitup.zagros.zagros.lan"), "a name the founder's file has is not asked for: {text}");
+        // With the joiner's names in the founder's file: the founder's LAN DNS
+        // is reloaded in phase 13, and no mesh replica or token gate is planned.
+        w("ops/dns/zagros/zagros.lan.hosts", &format!("{founder}192.0.2.20    mgmt-zagros-b-01.zagros.lan oauth2.zagros-b.zagros.lan\n"));
+        let ph = plan(t.path(), &o).unwrap();
+        let lan = ph.iter().find(|p| p.cmd.contains("lan-coredns-deploy.yml -e target=zagros_hosts")).expect("the founder's LAN DNS is reloaded");
+        assert_eq!((lan.n, lan.kind), (13, "A"), "{}", lan.label);
+        assert!(lan.label.contains("ops/dns/zagros/zagros.lan.hosts"), "{}", lan.label);
+        assert!(ph.iter().all(|p| !p.cmd.contains("goat-coredns.yml") && !p.cmd.contains("GB-281")), "no mesh replica on a LAN DNS goatnet");
+        // A joiner with no LAN zone of its own: a SKIP line says why.
+        std::fs::remove_file(t.path().join("ops/dns/zagros-b/zagros.lan.hosts")).unwrap();
+        w("ops/ansible/group_vars/zagros_b_hosts/lan.yml", "site_id: zagros-b\nlan_dns_zone: zagros.lan\n");
+        let ph = plan(t.path(), &o).unwrap();
+        assert!(ph.iter().any(|p| p.n == 13 && p.kind == "SKIP" && p.label.contains("[mesh DNS]") && p.label.contains("LAN DNS")), "a SKIP line names the LAN DNS");
+        // A founder that runs no LAN DNS still has no zone to serve: GB-280.
+        w("ops/ansible/group_vars/zagros_hosts/lan.yml", "site_id: zagros\nlan_dns_zone: zagros.lan\n");
+        let Err(e) = plan(t.path(), &o) else { panic!("no zone to serve") };
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-280"), "{e}");
+    }
+
     /// Gate row I3: a joiner's core node runs its own mesh DNS replica in
     /// phase 13, after Ory and signal federation (ADR 1235). A gate first
     /// refuses an unset or unresolved founder API token (GB-281); the play
