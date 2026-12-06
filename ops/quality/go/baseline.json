@@ -11,31 +11,31 @@
   "crap_threshold": 30,
   "scopes": {
     "enroll-ca": {
-      "killed": 30,
-      "lived": 7,
-      "not_covered": 17,
+      "killed": 36,
+      "lived": 6,
+      "not_covered": 12,
       "timed_out": 0,
       "not_viable": 0,
       "total": 54,
-      "score": 0.5556
+      "score": 0.6667
     },
     "enroll-peerset": {
-      "killed": 62,
-      "lived": 8,
-      "not_covered": 2,
+      "killed": 72,
+      "lived": 0,
+      "not_covered": 0,
       "timed_out": 0,
       "not_viable": 0,
       "total": 72,
-      "score": 0.8611
+      "score": 1.0
     },
     "enroll-x509ca": {
-      "killed": 68,
-      "lived": 15,
-      "not_covered": 2,
+      "killed": 85,
+      "lived": 0,
+      "not_covered": 0,
       "timed_out": 0,
       "not_viable": 0,
       "total": 85,
-      "score": 0.8
+      "score": 1.0
     },
     "idc-coalition": {
       "killed": 20,
