@@ -258,6 +258,8 @@ goatbuilder builds from a reachable Ubuntu host with an SSH key. `goatbuilder do
 | **Platform matrix** (waits for every type row) | | | |
 | J31 | Every target type is built on each family it declares, across the chips (amd64, arm64) and Ubuntu releases that family supports | not measured: the VM harness (`.github/workflows/vm-types.yml`) runs each type on amd64 under KVM, and the network tap on arm64, emulated; the family files (`ops/goatbuilder/families/`) declare Ubuntu 24.04 built or measured and 26.04 not built | One measured CI-tier run per type and family, on each chip and Ubuntu release the family supports, and a hardware-tier sample per chip |
 
+**Note, not a row (the gate stays at 72 rows): the site installer.** [ADR 1283](../adr/1283-every-site-has-one-site-installer-that-installs-its-other-machines-over-the-lan.md) (Proposed) has each site declare one site installer, by default its break-glass node, built at the bench before the site's core, which installs the site's other host-class machines over the LAN ([site-installer.md](site-installer.md); designed). No 1.0 row depends on it, so it is held here as a note. Where it is built, standup phase 14 reads the break-glass node as already built, and the break-glass rows J13 and J14 keep their checks unchanged.
+
 ## Order of work
 
 The requirements depend on one another in this order. No dates are set here.
