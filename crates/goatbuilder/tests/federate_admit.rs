@@ -2410,7 +2410,8 @@ fn an_owed_restart_left_by_a_stopped_run_is_finished_by_the_next() {
 /// reported (GB-196), never confirmed.
 #[test]
 fn a_router_that_does_not_come_up_is_reported() {
-    for (mode, what) in [("down", "not running")] {
+    {
+        let (mode, what) = ("down", "not running");
         let w = world();
         let (bin, _) = slot_pool_core(&w);
         let plan = ready(&w, true);
