@@ -68,6 +68,10 @@ jobs:
         run: ops/postgres/spock/tests/ci-image/test.sh
       - name: The build job takes ensure for a conf/ or init/ change, the source build otherwise
         run: python3 ops/postgres/spock/tests/ci-image/test_build_path.py
+      - name: mirror-install.sh installs a step's files from the mirror, each checked against the lock
+        run: ops/postgres/spock/tests/rpm-mirror/test.sh
+      - name: build/rpms.lock pins every package the Dockerfile installs from outside, with a sha256 and url
+        run: python3 ops/postgres/spock/rpm-mirror.py check
 
   reproducible:
     # Build the image twice from this commit with the settings
@@ -539,6 +543,63 @@ jobs:
         env:
           IMAGE: postgres-spock:smoke
         run: python3 ops/postgres/spock/tests/forward-origins/test_three_sites.py
+
+  rpm-mirror:
+    # The RPM mirror the Dockerfile falls back to when an upstream package
+    # source does not answer (ops/postgres/spock/rpm-mirror.py): one image,
+    # postgres-spock:rpm-mirror-<first 12 of build/rpms.lock's sha256>, with
+    # every locked file for each architecture. Present already: nothing to
+    # do, and no upstream is read. Absent (the lock changed): every file is
+    # fetched from its upstream and checked against the lock (sha256, RPM
+    # header SHA-256, payload digest), and the image is pushed. Either way the
+    # Dockerfile's RPM_MIRROR must be that image's digest, or the step fails
+    # naming the pin command.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Resolve self-referential registry namespace (lowercased)
+        run: echo "REGISTRY_IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/postgres-spock" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: The lock is complete
+        run: python3 ops/postgres/spock/rpm-mirror.py check
+      - name: Is the mirror for this lock published?
+        id: have
+        run: |
+          set -euo pipefail
+          ref="$REGISTRY_IMAGE:rpm-mirror-$(sha256sum ops/postgres/spock/build/rpms.lock | cut -c1-12)"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          if digest="$(docker buildx imagetools inspect "$ref" --format '{{ .Manifest.Digest }}' 2>/dev/null)"; then
+            echo "digest=$digest" | tee -a "$GITHUB_OUTPUT"
+          fi
+      - name: Fetch every locked file from its upstream, checked against the lock
+        if: steps.have.outputs.digest == ''
+        run: python3 ops/postgres/spock/rpm-mirror.py fetch "$RUNNER_TEMP/rpms"
+      - name: Push the mirror
+        id: push
+        if: steps.have.outputs.digest == ''
+        env:
+          REF: ${{ steps.have.outputs.ref }}
+        run: python3 ops/postgres/spock/rpm-mirror.py image "$RUNNER_TEMP/rpms" "$REF" --push | tee -a "$GITHUB_OUTPUT"
+      - name: The Dockerfile's RPM_MIRROR is this mirror
+        env:
+          DIGEST: ${{ steps.have.outputs.digest || steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          pinned="$(sed -n 's/^ARG RPM_MIRROR=//p' ops/postgres/spock/Dockerfile)"
+          if [ "${pinned#*@}" != "$DIGEST" ]; then
+            echo "::error title=RPM_MIRROR::the Dockerfile pins '$pinned'; the mirror for build/rpms.lock is ghcr.io/usareur-af/postgres-spock@$DIGEST: ops/postgres/spock/rpm-mirror.py pin ghcr.io/usareur-af/postgres-spock@$DIGEST"
+            exit 1
+          fi
 
   build:
     runs-on: ubuntu-24.04

@@ -31,6 +31,16 @@
 #     extension in each replicated DB. Role creation + Spock subscriptions
 #     are driven by Ansible at runtime, not baked into the image.
 
+# The RPM mirror: every file the RUN steps below install from an outside
+# package source, pinned by sha256 in build/rpms.lock and kept in this image
+# in GHCR (ops/postgres/spock/rpm-mirror.py). Each step installs from its
+# upstream first; when the upstream does not answer, build/mirror-install.sh
+# installs the same step from here, every file checked against the lock.
+# scratch (an empty mirror) until the mirror is published and pinned here
+# (rpm-mirror.py pin <digest>): then a step whose upstream is down fails.
+ARG RPM_MIRROR=scratch
+FROM ${RPM_MIRROR} AS rpm-mirror
+
 FROM ghcr.io/pgedge/pgedge-postgres:16-spock5-minimal@sha256:676baa1c1b2234eced313d3bb9a4cb768bf217d90885b03eaf3d27fc283abac6
 
 # Baked config lives at /etc/postgresql/. The upstream entrypoint doesn't use
@@ -106,9 +116,19 @@ ARG PGDG_LIBSSH2_SHA256_X86_64=14e53249dfd8f8fe82b9bd86695f78e707cc26a40b3d4926c
 ARG PGDG_LIBSSH2_SHA256_AARCH64=1086f9514fd9257a57e96efd51f203b76e3f9981c6bdee330e16515688c3662a
 ARG PGDG_KEY_SHA256_X86_64=a70c9527426017d00fa4e6f9d2941d515357a27a7be82e155248ece53bbe5453
 ARG PGDG_KEY_SHA256_AARCH64=cc506fa92aa97e8e58f88551a2ec99a61d9d603f7f2c1ae0c06191f58c29979f
+#
+# pgBackRest requires postgresql-libs, which the pgEdge repository's
+# pgedge-libpq5 provides (that repository has priority 1), so this install
+# reads pgEdge as well as PGDG. When either does not answer, the two files and
+# pgedge-libpq5 come from the RPM mirror (above; build/rpms.lock, step
+# pgbackrest).
 ARG SOURCE_DATE_EPOCH
 RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-time.py \
+    --mount=type=bind,from=rpm-mirror,target=/mirror \
+    --mount=type=bind,source=build/rpms.lock,target=/tmp/rpms.lock \
+    --mount=type=bind,source=build/mirror-install.sh,target=/tmp/mirror-install.sh \
     set -eu \
+ && mark=$(python3 /tmp/pin-install-time.py mark) \
  && case "${TARGETARCH:-amd64}" in \
       amd64) RPM_ARCH=x86_64; KEY=PGDG-RPM-GPG-KEY-RHEL; \
              KEY_SHA=$PGDG_KEY_SHA256_X86_64; BR_SHA=$PGBACKREST_SHA256_X86_64; SSH_SHA=$PGDG_LIBSSH2_SHA256_X86_64 ;; \
@@ -119,17 +139,20 @@ RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-t
  && base="https://download.postgresql.org/pub/repos/yum/common/redhat/rhel-9-${RPM_ARCH}" \
  && ssh_rpm="pgdg-libssh2-${PGDG_LIBSSH2_VERSION}-1PGDG.${PGBACKREST_RHEL_SUFFIX}.${RPM_ARCH}.rpm" \
  && br_rpm="pgbackrest-${PGBACKREST_VERSION}-1PGDG.${PGBACKREST_RHEL_SUFFIX}.${RPM_ARCH}.rpm" \
- && mkdir /tmp/pgdg && cd /tmp/pgdg \
- && curl -fsSL --proto '=https' -o "$KEY" "https://download.postgresql.org/pub/repos/yum/keys/$KEY" \
- && curl -fsSL --proto '=https' -o "$ssh_rpm" "$base/$ssh_rpm" \
- && curl -fsSL --proto '=https' -o "$br_rpm" "$base/$br_rpm" \
- && printf '%s  %s\n' "$KEY_SHA" "$KEY" "$SSH_SHA" "$ssh_rpm" "$BR_SHA" "$br_rpm" | sha256sum -c - \
- && rpm --dbpath /tmp/pgdg/db --initdb \
- && rpm --dbpath /tmp/pgdg/db --import "$KEY" \
- && rpm --dbpath /tmp/pgdg/db --checksig "$ssh_rpm" "$br_rpm" \
- && cd / \
- && mark=$(python3 /tmp/pin-install-time.py mark) \
- && dnf install -y --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0 "/tmp/pgdg/$ssh_rpm" "/tmp/pgdg/$br_rpm" \
+ && if ( mkdir /tmp/pgdg && cd /tmp/pgdg \
+      && curl -fsSL --proto '=https' -o "$KEY" "https://download.postgresql.org/pub/repos/yum/keys/$KEY" \
+      && curl -fsSL --proto '=https' -o "$ssh_rpm" "$base/$ssh_rpm" \
+      && curl -fsSL --proto '=https' -o "$br_rpm" "$base/$br_rpm" \
+      && printf '%s  %s\n' "$KEY_SHA" "$KEY" "$SSH_SHA" "$ssh_rpm" "$BR_SHA" "$br_rpm" | sha256sum -c - \
+      && rpm --dbpath /tmp/pgdg/db --initdb \
+      && rpm --dbpath /tmp/pgdg/db --import "$KEY" \
+      && rpm --dbpath /tmp/pgdg/db --checksig "$ssh_rpm" "$br_rpm" \
+      && cd / \
+      && dnf install -y --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0 "/tmp/pgdg/$ssh_rpm" "/tmp/pgdg/$br_rpm" ); \
+    then :; \
+    else echo "pgbackrest: the upstream install did not finish; installing from the RPM mirror" >&2 \
+      && sh /tmp/mirror-install.sh pgbackrest install --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0; \
+    fi \
  && rm -rf /tmp/pgdg \
  && mkdir -p /etc/pgbackrest /var/log/pgbackrest /var/spool/pgbackrest \
  && chown -R postgres:postgres /var/log/pgbackrest /var/spool/pgbackrest /etc/pgbackrest \
@@ -154,11 +177,16 @@ RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-t
 # appstream/baseos) resolve from the repos as they stand. Resolution order:
 #   1. dnf install pgedge-postgresql16-contrib-<version>-<release>
 #   2. fall back to PGDG community RPM if that pgEdge package is missing
+#   3. when neither answers, the pgEdge package and the dependencies it was
+#      built with from the RPM mirror (build/rpms.lock, step contrib)
 # Bump both ARGs with the base (see header): the contrib must match the
 # server's minor.
 ARG POSTGRES_CONTRIB_VERSION=16.15
 ARG PGEDGE_CONTRIB_RELEASE=1.el9
 RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-time.py \
+    --mount=type=bind,from=rpm-mirror,target=/mirror \
+    --mount=type=bind,source=build/rpms.lock,target=/tmp/rpms.lock \
+    --mount=type=bind,source=build/mirror-install.sh,target=/tmp/mirror-install.sh \
     set -eu \
  && case "${TARGETARCH:-amd64}" in \
       amd64) RPM_ARCH=x86_64 ;; \
@@ -166,7 +194,9 @@ RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-t
     esac \
  && mark=$(python3 /tmp/pin-install-time.py mark) \
  && (dnf install -y --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0 "pgedge-postgresql16-contrib-${POSTGRES_CONTRIB_VERSION}-${PGEDGE_CONTRIB_RELEASE}" 2>/dev/null \
-     || dnf install -y --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0 "https://download.postgresql.org/pub/repos/yum/common/redhat/rhel-9-${RPM_ARCH}/postgresql16-contrib-${POSTGRES_CONTRIB_VERSION}-2PGDG.rhel9.${RPM_ARCH}.rpm") \
+     || dnf install -y --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0 "https://download.postgresql.org/pub/repos/yum/common/redhat/rhel-9-${RPM_ARCH}/postgresql16-contrib-${POSTGRES_CONTRIB_VERSION}-2PGDG.rhel9.${RPM_ARCH}.rpm" \
+     || { echo "contrib: the upstream install did not finish; installing from the RPM mirror" >&2 \
+          && sh /tmp/mirror-install.sh contrib install --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0; }) \
  && dnf clean all --setopt=logdir=/tmp/dnf-log \
  && rm -rf /var/cache/dnf /tmp/dnf-log /var/cache/ldconfig/aux-cache \
  && python3 /tmp/pin-install-time.py pin "$mark" \
@@ -181,7 +211,13 @@ RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-t
 # found there. The archive keeps every release's packages, signed with the
 # same Rocky key the base already holds, and gpgcheck stays on.
 ARG ROCKY_RELEASE=9.8
+#
+# When the archive does not answer, the same files from the RPM mirror
+# (build/rpms.lock, step os-fixes).
 RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-time.py \
+    --mount=type=bind,from=rpm-mirror,target=/mirror \
+    --mount=type=bind,source=build/rpms.lock,target=/tmp/rpms.lock \
+    --mount=type=bind,source=build/mirror-install.sh,target=/tmp/mirror-install.sh \
     set -eu \
  && set -- \
       ca-certificates-2026.2.92_v9.0.319-90.3.el9_8 \
@@ -198,15 +234,21 @@ RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-t
       sqlite-libs-3.34.1-11.el9_8 \
       vim-minimal-2:8.2.2637-26.el9_8.23 \
  && mark=$(python3 /tmp/pin-install-time.py mark) \
- && dnf upgrade -y --setopt=logdir=/tmp/dnf-log --setopt='*.countme=0' \
+ && set -f \
+ && excl="--exclude=pgedge* --exclude=postgresql* --exclude=spock* --exclude=pgbackrest* --exclude=openssl*" \
+ && if dnf upgrade -y --setopt=logdir=/tmp/dnf-log --setopt='*.countme=0' \
       --setopt=install_weak_deps=False --disablerepo='*' \
       --repofrompath="rocky-vault-baseos,https://dl.rockylinux.org/vault/rocky/${ROCKY_RELEASE}/BaseOS/\$basearch/os/" \
       --repofrompath="rocky-vault-appstream,https://dl.rockylinux.org/vault/rocky/${ROCKY_RELEASE}/AppStream/\$basearch/os/" \
       --enablerepo='rocky-vault-*' \
       --setopt='rocky-vault-*.gpgcheck=1' \
       --setopt='rocky-vault-*.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9' \
-      --exclude='pgedge*' --exclude='postgresql*' --exclude='spock*' \
-      --exclude='pgbackrest*' --exclude='openssl*' "$@" \
+      $excl "$@"; \
+    then :; \
+    else echo "os-fixes: the Rocky archive did not answer; upgrading from the RPM mirror" >&2 \
+      && sh /tmp/mirror-install.sh os-fixes upgrade --setopt=logdir=/tmp/dnf-log --setopt='*.countme=0' \
+           --setopt=install_weak_deps=False $excl; \
+    fi \
  && rpm -q -- "$@" \
  && dnf clean all --setopt=logdir=/tmp/dnf-log \
  && rm -rf /var/cache/dnf /tmp/dnf-log /var/cache/ldconfig/aux-cache \
