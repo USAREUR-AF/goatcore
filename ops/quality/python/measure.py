@@ -120,8 +120,13 @@ def run(root: Path, tests: list[str], selftests: list[str], out: Path, workers: 
     # the per-process data files join the pytest data; "no data to combine" is not an error here
     subprocess.run([sys.executable, "-m", "coverage", "combine", "--append", "-q", str(data_dir)],
                    cwd=root, env=env)
-    subprocess.run([sys.executable, "-m", "coverage", "json", "-q", "-o", str(out.resolve())],
-                   cwd=root, env=env, check=True)
+    r = subprocess.run([sys.executable, "-m", "coverage", "json", "-q", "-o", str(out.resolve())],
+                       cwd=root, env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        if "No data to report" not in r.stdout + r.stderr:
+            print(r.stdout + r.stderr, file=sys.stderr)
+            return 2
+        out.write_text('{"files": {}}\n')  # no test ran: every function counts as cov = 0
     for f in failed:
         print("measure: failed (its coverage still counts):", f)
     print(f"measure: wrote {out}")
