@@ -1,8 +1,10 @@
+use crate::errors::GoatError;
 use crate::narrator::{
     derive_stethoscope_from_portal, observe_stethoscope_check, Consequence, Narrator,
 };
 use clap::Subcommand;
-use panoscope_core::portal::{ImportDiff, NewTopic, PortalClient, Topic};
+use panoscope_core::portal::{ImportDiff, NewTopic, PortalClient, PortalError, Topic};
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -412,7 +414,7 @@ async fn create(
     let id = portal
         .create_topic(vendor, req)
         .await
-        .map_err(super::vendor::map_portal_err)?;
+        .map_err(|error| map_topic_create_err(error, key))?;
     println!("created topic `{key}` (id={id}, org={vendor})");
     if narrator.is_enabled() {
         narrator.emit(Consequence::PortalConfirmed {
@@ -434,6 +436,76 @@ async fn create(
     // Opt-out next-step nudge (stderr, TTY-only, GOAT_NO_FUN-suppressed).
     crate::fun::hint(&format!("watch it live with `goat sub '{key}'`, or publish with `goat pub {key} <payload>`"));
     Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{error}")]
+pub(crate) struct TopicCreateError {
+    pub(crate) error: anyhow::Error,
+    pub(crate) diagnostics: String,
+}
+
+fn map_topic_create_err(error: PortalError, key: &str) -> anyhow::Error {
+    let status = error.http_status().map(|status| status.as_u16());
+    let code = error.error_code();
+    let details = error.details();
+    let recovery = details.and_then(|details| details.recovery.as_ref());
+    let fields = details.map_or(&[][..], |details| details.field_errors.as_slice());
+    let mut diagnostics = String::new();
+    if let Some(code) = code {
+        let _ = writeln!(diagnostics, "  api-code: {code}");
+    }
+    if let Some(recovery) = recovery {
+        let _ = writeln!(diagnostics, "  recovery-action: {}", recovery.action);
+    }
+    for field in fields {
+        let _ = writeln!(
+            diagnostics,
+            "  field: {} ({}): {}",
+            field.field, field.code, field.message
+        );
+    }
+    let recovery = recovery.map(|recovery| recovery.message.as_str());
+    let server = super::vendor::server_line(&error);
+    let mapped = match (status, code) {
+        (Some(409), Some("exists")) => GoatError::TopicConflict {
+            topic: key.to_string(),
+            hint: format!(
+                "{}{server}",
+                recovery.unwrap_or("Review the existing topic or choose a different key.")
+            ),
+        }
+        .into(),
+        (Some(400), Some("validate")) => GoatError::PortalRefused {
+            status: 400,
+            path: error.path().to_string(),
+            hint: format!(
+                "{}{}",
+                recovery.unwrap_or("Correct the topic fields and submit again."),
+                if fields.is_empty() { &server } else { "" }
+            ),
+        }
+        .into(),
+        (Some(409), _) => anyhow::anyhow!(
+            "the portal refused topic creation (HTTP 409). {}{server}",
+            recovery.unwrap_or("Check whether the topic key already exists before retrying.")
+        ),
+        _ => {
+            if let Some(recovery) = recovery {
+                let _ = writeln!(diagnostics, "  recovery: {recovery}");
+            }
+            super::vendor::map_portal_err(error)
+        }
+    };
+    if diagnostics.is_empty() {
+        mapped
+    } else {
+        TopicCreateError {
+            error: mapped,
+            diagnostics,
+        }
+        .into()
+    }
 }
 
 async fn delete(

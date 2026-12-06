@@ -15,11 +15,25 @@
 // (and, for the guard cases, that NO POST happened).
 
 import { test, expect, type Route, type Request } from "@playwright/test";
+import { readFileSync } from "node:fs";
 
 const KEY = "acme/radar1/RADAR-EXAMPLE/status";
 
+type TopicCreateFixture = {
+  name: string;
+  status: number;
+  headers: Record<string, string>;
+  body: { field_errors?: Array<{ field: string; message: string }> };
+  apiCode: string;
+  guidance: string;
+};
+
+const failures: TopicCreateFixture[] = JSON.parse(readFileSync(
+  new URL("../fixtures/topic-create-errors.json", import.meta.url), "utf8",
+));
+
 // Install the API mocks and return a live array of captured POST bodies.
-async function mockPortalApi(page: import("@playwright/test").Page): Promise<Array<Record<string, unknown>>> {
+async function mockPortalApi(page: import("@playwright/test").Page, failure?: TopicCreateFixture): Promise<Array<Record<string, unknown>>> {
   const posts: Array<Record<string, unknown>> = [];
 
   // Vendor list — populates the vendor-select dropdown on init.
@@ -36,6 +50,11 @@ async function mockPortalApi(page: import("@playwright/test").Page): Promise<Arr
     if (req.method() === "POST") {
       const body = JSON.parse(req.postData() || "{}");
       posts.push(body);
+      if (failure && posts.length === 1) {
+        return route.fulfill({
+          status: failure.status, headers: failure.headers, body: JSON.stringify(failure.body),
+        });
+      }
       return route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -111,3 +130,45 @@ test.describe("topic-registration protobuf footgun guard", () => {
     });
   });
 });
+
+for (const fixture of failures) {
+  test(`topic creation displays ${fixture.name}`, async ({ page }) => {
+    const posts = await mockPortalApi(page, fixture);
+    await openForm(page);
+    const form = page.locator("#create-topic-form");
+    const result = page.locator("#topic-create-result");
+    const format = form.locator("#t-format");
+    const formatName = form.locator("#t-format-msgname");
+    const description = form.locator("#t-desc");
+    const invalid = fixture.body.field_errors;
+    await form.locator("#t-key").fill(KEY);
+    await format.selectOption(invalid ? "protobuf:" : "json");
+    if (invalid) {
+      await formatName.fill("a".repeat(33));
+      await description.fill("a".repeat(2001));
+    }
+    await form.getByRole("button", { name: "Register topic" }).click();
+    await expect(result).toContainText(`API code: ${fixture.apiCode}`);
+    await expect(result).toContainText(fixture.guidance, { ignoreCase: true });
+    await expect(result).toContainText("Error:");
+    await expect(form.locator("#t-key")).toHaveValue(KEY);
+    await expect(form.getByRole("button", { name: "Register topic" })).toBeEnabled();
+    expect(posts).toHaveLength(1);
+
+    if (invalid) {
+      await expect(formatName).toBeFocused();
+      await expect(formatName).toHaveValue("a".repeat(33));
+      await expect(description).toHaveValue("a".repeat(2001));
+      await expect(formatName).toHaveAttribute("aria-invalid", "true");
+      await expect(description).toHaveAttribute("aria-invalid", "true");
+      await expect(formatName).toHaveAccessibleDescription(invalid[0].message);
+      await expect(description).toHaveAccessibleDescription(invalid[1].message);
+      await formatName.fill("PositionAttitude");
+      await description.fill("Corrected");
+      await form.getByRole("button", { name: "Register topic" }).click();
+      await expect(result).toContainText('"id": 1');
+      await expect(form.locator("[aria-invalid]")).toHaveCount(0);
+      expect(posts).toHaveLength(2);
+    }
+  });
+}

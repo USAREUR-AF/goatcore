@@ -42,3 +42,13 @@ func capped(fields ...fieldCap) error {
 	}
 	return nil
 }
+
+func cappedFieldErrors(fields ...fieldCap) []fieldError {
+	var violations []fieldError
+	for _, f := range fields {
+		if err := capped(f); err != nil {
+			violations = append(violations, fieldError{Field: f.name, Code: "too_long", Message: err.Error()})
+		}
+	}
+	return violations
+}
