@@ -150,7 +150,7 @@ def changed_tests(root: Path, base: str) -> tuple[list[str], list[str]]:
             if p in s["files"]:
                 tests.update(t for t in s.get("tests", []) if t in all_tests)
         names = {Path(p).name, Path(p).stem.replace("-", "_")}
-        hits = subprocess.run(["git", "grep", "-l", "-F", *sum((["-e", n] for n in names), []), "--", *all_tests],
+        hits = subprocess.run(["git", "grep", "-l", "-w", "-F", *sum((["-e", n] for n in names), []), "--", *all_tests],
                               cwd=root, capture_output=True, text=True).stdout
         tests.update(h for h in hits.splitlines() if h)
         if p in selftests:
