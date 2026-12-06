@@ -128,7 +128,7 @@ name. `<founder node>` and `<joiner node>` below are always written that way.
    machine address in `lan_bind_ip` and `mesh_ip_a`. Set `lan_bind_ip` to the
    joiner's machine address. Set `mesh_ip_a` to the placeholder
    `"TBD_<JOINER>_MESH_IP_A"`: `join-node` records the joiner's mesh address
-   there in phase 8 and mints the router's certificate for it. A real address
+   there in phase 10, when the node has enrolled. A real address
    declared before then must already be in the router certificate's names, or
    phase 0 refuses with GB-503. Then each secret the
    file reads, `lookup('env', '<FOUNDER>_...')`, takes the joiner's prefix,
@@ -190,10 +190,13 @@ name. `<founder node>` and `<joiner node>` below are always written that way.
    zenoh_listen_host_override: "0.0.0.0"
    ```
 
+   The router then listens on every interface of the machine, so the host
+   firewall must close port 7447 to every network that should not reach it.
+
    The two sites' data routers dial each other over the mesh, and each site
    declares the link in its own group_vars. A router dials the other router's
-   mesh address, the `mesh_ip_a` that phase 8 records for each site (`standup`
-   for the founder, `join-node` for the joiner). Name it by reference rather
+   mesh address, the `mesh_ip_a` recorded for each site (by `standup`'s
+   phase 8 for the founder, by `join-node`'s phase 10 for the joiner). Name it by reference rather
    than copying the address, because a mesh address changes when a machine
    enrols again. In the joiner's `group_vars/<joiner node>_hosts/zenoh.yml`,
    name the founder's router:
@@ -212,7 +215,7 @@ name. `<founder node>` and `<joiner node>` below are always written that way.
 
    The founder's router takes its entry when it is redeployed, and the
    joiner's mesh address exists only once `join-node` has recorded it in
-   phase 8. `join-node` does not redeploy the founder's router, so the run
+   phase 10. `join-node` does not redeploy the founder's router, so the run
    below stops after phase 12, redeploys it, and resumes at phase 13, where
    the joiner's own router is deployed.
 
