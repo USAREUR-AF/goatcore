@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Stand-in sudo for the stage test: a task with become (roles/ory/tasks/hub-only.yml)
+# runs its command as the test user. Ansible calls `sudo -H -S -n -u root [-p prompt] <cmd>`.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -u|-p) shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+exec "$@"

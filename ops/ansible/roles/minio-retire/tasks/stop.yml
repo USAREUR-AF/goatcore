@@ -33,6 +33,6 @@
   ansible.builtin.fail:
     msg:
       - "STOPPED at {{ retire_stop_stage }} for site {{ site_id | default('unknown') }}, in the task \"{{ retire_stop_task }}\". The reason is in the failed task above."
-      - "{{ 'Nothing was stopped or removed: MinIO is as it was.' if retire_stop_stage == 'retire-gates' else 'The retirement began and did not finish. Run minio-retire.yml again to finish it.' }}"
+      - "{{ 'Nothing was stopped or removed: MinIO is as it was.' if (retire_stop_stage == 'retire-gates' or not (retire_stop_retired | bool)) else 'The retirement began and did not finish. Run minio-retire.yml again to finish it.' }}"
       - "ROLLBACK: {{ (retire_cutover | default({}) | object_store_cutover_rollback(minio_retire_cutover_command, site_id | default(''), retire_stop_retired, minio_retire_data_root)).text }}"
       - "DECISION: the goatnet's platform admin on duty, then the operator."

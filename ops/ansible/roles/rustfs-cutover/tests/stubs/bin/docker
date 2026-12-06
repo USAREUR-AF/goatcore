@@ -153,6 +153,8 @@ if args[:2] == ["compose", "down"]:
     done("stub docker: compose down in unknown dir %s" % CWD, 2)
 
 if args[:1] == ["exec"]:
+    if args[1] == "-u":
+        args = args[:1] + args[3:]
     c = world["containers"].get(args[1])
     if c is None or c["status"] != "running":
         done("Error: container %s is not running" % args[1], 1)
@@ -161,6 +163,10 @@ if args[:1] == ["exec"]:
         done('OCI runtime exec failed: exec: "printenv": executable file not found in $PATH', 127)
     if "healthcheck" in args:
         done("", 0 if c.get("healthy", True) else 1)
+    if args[1] == "postgres-a" and args[2] == "psql":
+        # roles/ory/files/ory-site-is-hub.sh: a kratos database with no Spock is one site.
+        if "SELECT to_regclass('spock.local_node') IS NULL" in args:
+            done("t")
     done("stub docker: unknown exec %r" % args, 2)
 
 if args[:1] == ["logs"]:

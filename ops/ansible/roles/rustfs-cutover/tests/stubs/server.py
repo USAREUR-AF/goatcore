@@ -6,6 +6,8 @@
   http   /api/v1/query        Prometheus `up`, one series per running writer
   http   /api/v1/targets      Prometheus targets: every writer it is set to scrape,
                               running or not, and the MinIO jobs while world.minio_scrape_jobs
+  http   /admin/clients/<id>  Hydra admin on the Prometheus port: GET 200 while <id> is in
+                              world.hydra_clients, else 404; DELETE removes it (204)
 The stand-in host answered for is the one named in the file <pointer>, read on
 every request, so one server serves each test host in turn.
 usage: server.py <pointer> <cert> <key> <health port> <prom port> <port>=<container> ...
@@ -36,11 +38,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def hydra_client(self, world):
+        prefix = "/admin/clients/"
+        if self.server.server_address[1] != prom_port or not self.path.startswith(prefix):
+            return None
+        return self.path[len(prefix):], world.get("hydra_clients") or []
+
+    def do_DELETE(self):
+        with open(pointer, encoding="utf-8") as fh:
+            os.environ["STUB_WORLD"] = fh.read().strip()
+        world = W.load()
+        found = self.hydra_client(world)
+        if found is None:
+            return self.reply(405, "no")
+        cid, clients = found
+        if cid not in clients:
+            return self.reply(404, "not found")
+        world["hydra_clients"] = [c for c in clients if c != cid]
+        W.save(world)
+        self.reply(204, "")
+
     def do_GET(self):
         with open(pointer, encoding="utf-8") as fh:
             os.environ["STUB_WORLD"] = fh.read().strip()
         world = W.load()
         port = self.server.server_address[1]
+        found = self.hydra_client(world)
+        if found is not None:
+            return self.reply(200 if found[0] in found[1] else 404, "{}", "application/json")
         if port == health_port:
             c = world["containers"].get("rustfs", {})
             return self.reply(200 if c.get("status") == "running" and c.get("health") == "healthy" else 503, "ok")
