@@ -336,6 +336,33 @@ class ReadinessTest(unittest.TestCase):
         self.assertEqual(codes(res), ["GB-506"])
         self.assertIn("kratos", res.findings[0].text)
 
+    def nospock(self):
+        return "".join(f"nospock|{db}\n" for db in ("netbird", "kratos", "hydra"))
+
+    def founder_peers(self, peers):
+        (self.repo.dir / "ops/ansible/group_vars/alpha_hosts/spock.yml").write_text(f"inter_site_spock_peers: {peers}\n")
+
+    def test_a_founder_with_no_spock_node_and_no_other_peer_passes_and_says_so(self):
+        # A goatlite founder has no Spock node until phase 13's mirror makes one.
+        self.founder_peers(["gamma"])
+        res = self.repo.run(facts={"alpha-core": {"stdout": "max|32\nslots|0\norigins|0\n" + self.nospock()}, "beta-core": {"stdout": HEALTHY}})
+        self.assertEqual(codes(res), [], [f.text for f in res.findings])
+        self.assertTrue(any("alpha" in o and "no Spock node yet" in o and "phase 13" in o for o in res.ok), res.ok)
+
+    def test_a_founder_with_no_spock_node_that_lists_another_peer_is_refused(self):
+        # A founder already federated with another site has lost its node: refused.
+        self.founder_peers(["beta", "gamma"])
+        res = self.repo.run(facts={"alpha-core": {"stdout": "max|32\nslots|0\norigins|0\n" + self.nospock()}, "beta-core": {"stdout": HEALTHY}})
+        self.assertEqual(codes(res), ["GB-506"], [f.text for f in res.findings])
+        self.assertIn("no Spock node", res.findings[0].text)
+
+    def test_a_peer_that_is_not_the_founder_with_no_spock_node_is_refused(self):
+        # Only the founder-side mirror makes a node; phase 13 would stop at any other peer.
+        self.founder_peers(["gamma"])
+        res = self.repo.run(facts={"alpha-core": {"stdout": HEALTHY}, "beta-core": {"stdout": "max|32\nslots|0\norigins|0\n" + self.nospock()}})
+        self.assertEqual(codes(res), ["GB-506"], [f.text for f in res.findings])
+        self.assertIn("beta", res.findings[0].text)
+
     def test_a_failed_read_of_a_database_the_site_does_not_replicate_is_ignored(self):
         res = self.repo.run(facts={"alpha-core": {"stdout": HEALTHY + "suberr|other\n"}, "beta-core": {"stdout": HEALTHY}})
         self.assertEqual(codes(res), [])
