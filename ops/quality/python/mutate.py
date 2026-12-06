@@ -180,7 +180,7 @@ def run_session(root: Path, pool: Workers, files: list[str], command: str, scope
             run = [it for i, it in enumerate(kept) if i % n == k]
             if only_lines is not None:
                 run = [it for it in run if any(
-                    only_lines.get(m.module_path, set()) & set(range(m.start_pos[0], m.end_pos[0] + 1))
+                    only_lines.get(str(m.module_path), set()) & set(range(m.start_pos[0], m.end_pos[0] + 1))
                     for m in it.mutations)]
             ids = {it.job_id for it in run}
             skip = [it.job_id for it in everything if it.job_id not in ids]
