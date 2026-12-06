@@ -558,6 +558,8 @@ Some audit events end up stored twice, by design: the overlap at stage 6, the mo
 
 So every reader of the audit bucket must treat a repeated event as one event. A reader that counts, exports or alerts on audit events must not report a duplicate as a second event. Before the dev drill, check each reader against a store that holds a known duplicate: the portal's audit search, the evictor's accounting, and any count or export built on the bucket. A reader that miscounts blocks the drill. This check is open.
 
+The portal's per-org publish count counts a repeated event once from the registry schema version that adds `audit_counted_events`, within its duplicate window (one hour by default) and for copies whose times differ by at most 100 ms. A portal older than that counts every copy, so its count runs high during and after a move; nothing is lost. In the lab on 6 December, a portal built with that change replayed a RustFS bucket holding 73,131 stored events and counted 72,424, the number of distinct events. See `docs/design/portal-vendor-progress.md`, "Repeated audit events", which arrives with that portal change.
+
 ## The soak
 
 Run one soak check each day for seven days after stage 5:
