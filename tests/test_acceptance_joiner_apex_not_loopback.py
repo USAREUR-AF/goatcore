@@ -65,13 +65,12 @@ class TheFlag(unittest.TestCase):
         v = values(BASE + "goatnet_founder: false\nmesh_coredns_mgmt_apex_fqdn: enrol.example.net\n")
         self.assertEqual(v["mesh_dns_apex_fqdn"], "enrol.example.net")
 
-    def test_a_lan_goatnets_joiner_resolves_the_name_it_enrols_at(self):
-        # A LAN goatnet publishes netbird.<zone>, where its nodes enrol, and never the bare
-        # zone: the row asks for the name the joiner's client reconnects to.
+    def test_a_lan_joiner_is_read_at_the_name_the_role_pins(self):
+        # The role pins mesh_coredns_mgmt_apex_fqdn, else site_dns_zone, never the host the
+        # site enrols at: the row reads that same name, so a pin that comes back is caught.
         lan = "site_id: beta\nsite_dns_zone: zagros.lan\nmesh_ip_a: 100.127.0.20\ngoatnet_founder: false\n"
-        for url in ('"https://netbird.zagros.lan:443"', "https://netbird.zagros.lan", "'https://netbird.zagros.lan:443/'"):
-            v = values(lan + f"mesh_enrollment_url: {url}\n")
-            self.assertEqual(v["mesh_dns_apex_fqdn"], "netbird.zagros.lan", url)
+        v = values(lan + "mesh_enrollment_url: \"https://netbird.zagros.lan:443\"\n")
+        self.assertEqual(v["mesh_dns_apex_fqdn"], "zagros.lan")
 
     def test_the_role_override_still_wins_over_the_enrollment_url(self):
         v = values(BASE + "goatnet_founder: false\nmesh_enrollment_url: https://netbird.example.net:443\n"
@@ -107,10 +106,16 @@ class TheRow(unittest.TestCase):
         out, want = self.run_cmd("127.0.0.1       STREAM netbird.example.net")
         self.assertNotIn(want, out)
         self.assertIn("127.0.0.1", out)
-
-    def test_unresolved_fails(self):
-        out, want = self.run_cmd("")
+        out, want = self.run_cmd("127.0.1.1       STREAM netbird.example.net")
         self.assertNotIn(want, out)
+
+    def test_unresolved_passes(self):
+        # A LAN goatnet publishes no record for its bare zone: only the founder resolves it,
+        # through the pin. A joiner with no pin has no answer for it, which is the state #2461
+        # asks for; only loopback means the pin came back.
+        out, want = self.run_cmd("")
+        self.assertIn(want, out)
+        self.assertIn("unresolved", out)
 
     def test_an_address_off_loopback_passes(self):
         out, want = self.run_cmd("198.51.100.7    STREAM netbird.example.net")
