@@ -101,31 +101,31 @@
       "score": 0.6341
     },
     "zp-access": {
-      "killed": 454,
+      "killed": 508,
       "lived": 0,
-      "not_covered": 56,
+      "not_covered": 0,
       "timed_out": 0,
       "not_viable": 0,
-      "total": 510,
-      "score": 0.8902
+      "total": 508,
+      "score": 1.0
     },
     "zp-acl": {
-      "killed": 170,
+      "killed": 179,
       "lived": 0,
-      "not_covered": 12,
+      "not_covered": 3,
       "timed_out": 0,
       "not_viable": 0,
       "total": 182,
-      "score": 0.9341
+      "score": 0.9835
     },
     "zp-siteid": {
-      "killed": 32,
-      "lived": 4,
+      "killed": 36,
+      "lived": 0,
       "not_covered": 1,
       "timed_out": 0,
       "not_viable": 0,
       "total": 37,
-      "score": 0.8649
+      "score": 0.973
     }
   },
   "crap": {
@@ -253,12 +253,7 @@
     "ops/goat-zenoh-portal/cmd/pubsub-apply/main.go:main": 90.0,
     "ops/goat-zenoh-portal/cmd/store-migrate/main.go:dump": 156.0,
     "ops/goat-zenoh-portal/cmd/store-migrate/main.go:run": 506.0,
-    "ops/goat-zenoh-portal/internal/access/coalition.go:rosterOrgNations": 42.0,
-    "ops/goat-zenoh-portal/internal/access/dataroles.go:(*DataRoster).ClassifyOrgMaterial": 56.0,
-    "ops/goat-zenoh-portal/internal/access/graph.go:Assemble": 85.1,
-    "ops/goat-zenoh-portal/internal/access/graph.go:MatchMachineHandle": 42.0,
-    "ops/goat-zenoh-portal/internal/access/query.go:(*Graph).Why": 33.73,
-    "ops/goat-zenoh-portal/internal/access/query.go:(*Graph).whoForNode": 32.01,
+    "ops/goat-zenoh-portal/internal/access/graph.go:Assemble": 85.0,
     "ops/goat-zenoh-portal/internal/api/access.go:(*Server).collectAccessSources": 127.85,
     "ops/goat-zenoh-portal/internal/api/bulk.go:(*Server).importTopics": 55.42,
     "ops/goat-zenoh-portal/internal/api/bundle_prune.go:(*Server).RunBundlePrune": 56.0,

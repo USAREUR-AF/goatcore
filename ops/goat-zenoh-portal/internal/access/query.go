@@ -200,6 +200,31 @@ func (g *Graph) whoForNode(n Node) WhoResult {
 	}
 	// Then explicit read-tier edges: a person reports its own; a
 	// vendor/peer/slot reports the union across the org's people.
+	res.Reads = append(res.Reads, g.tierReads(n)...)
+
+	if n.State == StateCutOff {
+		res.Notes = append(res.Notes, "this identity is CUT OFF (declared but negatively enforced) — edges shown are the declared intent, not live access")
+	}
+	if len(res.Writes) == 0 && n.Kind != KindPerson {
+		res.Notes = append(res.Notes, "no write rule rendered for org `"+n.Vendor+"` — it can publish nothing until its Zenoh anchor is in the ACL")
+	}
+	if len(res.Writes) == 0 && n.Kind == KindPerson {
+		// Honesty: zero write rows on a person means "no anchor attributed to
+		// this identity", not "known unable to publish" — writes are cert-
+		// gated at the router, and a cert/grant outside the vendor/slot
+		// registry (e.g. the static operator ops/** rule) is invisible here.
+		res.Notes = append(res.Notes, "writes unattributed — no slot/org anchor is linked to this identity in the registry; publishes through certs outside it (e.g. operator certs) are not shown")
+	}
+	sortAccess(res.Writes)
+	sortAccess(res.Reads)
+	return res
+}
+
+// tierReads is the explicit read-tier half of whoForNode's reads: a person's
+// own may-read edges, or for any other node the union across its org's people,
+// one row per topic and reason.
+func (g *Graph) tierReads(n Node) []Access {
+	var out []Access
 	personFilter := ""
 	if n.Kind == KindPerson {
 		personFilter = n.ID
@@ -220,25 +245,9 @@ func (g *Graph) whoForNode(n Node) WhoResult {
 			continue
 		}
 		seenRead[key] = true
-		res.Reads = append(res.Reads, Access{Topic: g.label(e.To), Layer: e.Layer, Reason: e.Reason})
+		out = append(out, Access{Topic: g.label(e.To), Layer: e.Layer, Reason: e.Reason})
 	}
-
-	if n.State == StateCutOff {
-		res.Notes = append(res.Notes, "this identity is CUT OFF (declared but negatively enforced) — edges shown are the declared intent, not live access")
-	}
-	if len(res.Writes) == 0 && n.Kind != KindPerson {
-		res.Notes = append(res.Notes, "no write rule rendered for org `"+n.Vendor+"` — it can publish nothing until its Zenoh anchor is in the ACL")
-	}
-	if len(res.Writes) == 0 && n.Kind == KindPerson {
-		// Honesty: zero write rows on a person means "no anchor attributed to
-		// this identity", not "known unable to publish" — writes are cert-
-		// gated at the router, and a cert/grant outside the vendor/slot
-		// registry (e.g. the static operator ops/** rule) is invisible here.
-		res.Notes = append(res.Notes, "writes unattributed — no slot/org anchor is linked to this identity in the registry; publishes through certs outside it (e.g. operator certs) are not shown")
-	}
-	sortAccess(res.Writes)
-	sortAccess(res.Reads)
-	return res
+	return out
 }
 
 // anchorWriteRoot returns the write-anchor STRING for a node: its own when it
@@ -537,24 +546,7 @@ func (g *Graph) Why(query, key string) WhyResult {
 
 	// mesh — a person's own attributed peer (the peer-name custody edge) is
 	// checked first; the org spine is the fallback transport answer.
-	meshOK := false
-	meshReason := "no netbird peer matched org `" + n.Vendor + "` or this person's peer-name prefix"
-	if n.Kind == KindPerson {
-		for _, e := range g.Edges {
-			if e.Kind == EdgeOnMesh && e.To == n.ID {
-				meshOK, meshReason = true, e.Reason
-				break
-			}
-		}
-	}
-	if !meshOK {
-		for _, e := range g.Edges {
-			if e.Kind == EdgeOnMesh && e.To == vendorNode {
-				meshOK, meshReason = true, e.Reason
-				break
-			}
-		}
-	}
+	meshOK, meshReason := g.meshStep(n, vendorNode)
 	res.Steps = append(res.Steps, Step{Layer: "mesh", Verdict: allowDeny(meshOK), Reason: meshReason})
 
 	// identity (informational for write; reflects cut-off state)
@@ -618,6 +610,24 @@ func (g *Graph) Why(query, key string) WhyResult {
 	}
 	res.Notes = append(res.Notes, "read step: "+readReason)
 	return res
+}
+
+// meshStep is Why's mesh gate: a person's own attributed peer first, then the
+// org spine's, with the reason of the edge that answered.
+func (g *Graph) meshStep(n Node, vendorNode string) (bool, string) {
+	if n.Kind == KindPerson {
+		for _, e := range g.Edges {
+			if e.Kind == EdgeOnMesh && e.To == n.ID {
+				return true, e.Reason
+			}
+		}
+	}
+	for _, e := range g.Edges {
+		if e.Kind == EdgeOnMesh && e.To == vendorNode {
+			return true, e.Reason
+		}
+	}
+	return false, "no netbird peer matched org `" + n.Vendor + "` or this person's peer-name prefix"
 }
 
 func allowDeny(ok bool) string {
