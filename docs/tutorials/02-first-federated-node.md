@@ -538,6 +538,19 @@ join-node's phase 15 runs the acceptance rows against the site's end state
 (`endstate.py model <site>`, passed as `--endstate`): a row for a service the
 site declares absent reads N/A, not FAIL.
 
+**Make your laptop resolve the joiner's names first.** Phase 15's rows reach the
+joiner's services from your laptop by their names, `<service>.<joiner-site_id>.<zone>`.
+A laptop on the goatnet's mesh resolves the zone through the founder's LAN DNS,
+which serves the joiner's lines once they are in the founder's zone file (item 8
+of "Before the real run"). A laptop that resolves the founder's names from its
+hosts file, as tutorial 0 sets it up, needs one more line, for the joiner: replace
+`192.0.2.60` with the joiner's core machine's address, and `zagros` and
+`zagros-b` with your founder's and joiner's names. **On your laptop:**
+
+```text
+echo '192.0.2.60 dashboard.zagros-b.zagros.lan auth.zagros-b.zagros.lan oauth2.zagros-b.zagros.lan mgmt.zagros-b.zagros.lan zenoh.zagros-b.zagros.lan' | sudo tee -a /etc/hosts
+```
+
 **Checkpoint 2.** `goatbuilder assay <joiner-site>` is green for the joiner,
 with the fresh-peer rows run from the joiner's network and a goat context for
 each site on the machine that runs it. The cross-site round trip puts a
