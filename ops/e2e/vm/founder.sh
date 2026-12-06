@@ -370,7 +370,7 @@ case "$THEN" in
   *) die "--then takes obs, breakglass, network-jump, simple-boundary, vendor-gateway, goat-processors, federation-boundary, overlay, network-tap or first-bite" ;;
 esac
 # --node-address: the --then machine is the real machine named, not a VM (gate rows J22,
-# J16 and J14 on hardware). Its user is the one the laptop reaches it as.
+# J16, J14 and J9 on hardware). Its user is the one the laptop reaches it as.
 TP_USER=ubuntu; NJ_USER=ubuntu; BG_USER=ubuntu; FB_USER=ubuntu; REAL_USER=""; REAL_ADDR=""; REAL_N=""
 # The break-glass machine's out-of-band interface: the VM's oob0, or the real machine's
 # second interface, which the person names (FOUNDER_OOB_INTERFACE).
