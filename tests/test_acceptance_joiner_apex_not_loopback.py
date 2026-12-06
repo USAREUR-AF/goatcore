@@ -65,6 +65,19 @@ class TheFlag(unittest.TestCase):
         v = values(BASE + "goatnet_founder: false\nmesh_coredns_mgmt_apex_fqdn: enrol.example.net\n")
         self.assertEqual(v["mesh_dns_apex_fqdn"], "enrol.example.net")
 
+    def test_a_lan_goatnets_joiner_resolves_the_name_it_enrols_at(self):
+        # A LAN goatnet publishes netbird.<zone>, where its nodes enrol, and never the bare
+        # zone: the row asks for the name the joiner's client reconnects to.
+        lan = "site_id: beta\nsite_dns_zone: zagros.lan\nmesh_ip_a: 100.127.0.20\ngoatnet_founder: false\n"
+        for url in ('"https://netbird.zagros.lan:443"', "https://netbird.zagros.lan", "'https://netbird.zagros.lan:443/'"):
+            v = values(lan + f"mesh_enrollment_url: {url}\n")
+            self.assertEqual(v["mesh_dns_apex_fqdn"], "netbird.zagros.lan", url)
+
+    def test_the_role_override_still_wins_over_the_enrollment_url(self):
+        v = values(BASE + "goatnet_founder: false\nmesh_enrollment_url: https://netbird.example.net:443\n"
+                   "mesh_coredns_mgmt_apex_fqdn: enrol.example.net\n")
+        self.assertEqual(v["mesh_dns_apex_fqdn"], "enrol.example.net")
+
 
 class TheRow(unittest.TestCase):
     def row(self):
