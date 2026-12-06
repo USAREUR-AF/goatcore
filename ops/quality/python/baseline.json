@@ -1333,18 +1333,18 @@
    "unviable": 0
   },
   "pins": {
-   "caught": 0,
+   "caught": 63,
    "files": {
     "ops/pins/generate-pins.py": {
-     "caught": 0,
-     "missed": 146,
-     "score": 0.0,
+     "caught": 63,
+     "missed": 83,
+     "score": 0.4315,
      "timeout": 0,
      "unviable": 0
     }
    },
-   "missed": 146,
-   "score": 0.0,
+   "missed": 83,
+   "score": 0.4315,
    "timeout": 0,
    "tool": "cosmic-ray 8.9.0",
    "unviable": 0

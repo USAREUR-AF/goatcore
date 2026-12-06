@@ -29,7 +29,7 @@ command = "python3 ops/release/tests/test_ladder_gate.py"
 
 [scope.pins]
 files = ["ops/pins/generate-pins.py"]
-tests = ["tests/test_unmigrated_pins.py"]
+tests = ["tests/test_unmigrated_pins.py", "tests/test_generate_pins_render.py"]
 
 [scope.operators-validate]
 files = ["ops/operators/validate.py"]
