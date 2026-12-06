@@ -435,7 +435,23 @@ said "Run the monitoring play for this site"
 world set minio_scrape_jobs null
 pass "step 3 refuses: MinIO still declared on, an unclean soak, locked data without the site's name, a container still on MinIO"
 
-play ok "retire" "${END[@]}"
+# At the founding site the retirement also removes the console's sign-in client,
+# a Hydra client write that runs only at the hub (roles/ory/tasks/hub-only.yml).
+# The hub read comes before any change, so a site that cannot show it is the hub
+# refuses with MinIO untouched.
+FOUNDER=(-e goatnet_founder=true -e "minio_retire_hydra_admin=http://127.0.0.1:$PROM_PORT")
+world set hydra_clients '["minio"]'
+play refuse "retire at the founding site, the hub record cannot be read" "${END[@]}" "${FOUNDER[@]}"
+said "GB-564: minio-retire refused"
+said "Nothing was stopped or removed: MinIO is as it was."
+[ "$(world get containers.minio.status)" = running ] || fail "a retirement refused at the hub gate stopped MinIO"
+[ -s "$H/minio/.env" ] || fail "a retirement refused at the hub gate removed a file"
+world get hydra_clients | grep -q '"minio"' || fail "a retirement refused at the hub gate removed the sign-in client"
+world set containers.postgres-a '{"image": "postgres", "status": "running", "health": "none", "restarts": 0, "started_at": "2026-12-01T00:00:00.000000Z", "exit_code": 0, "env": {}, "mounts": [], "log": "", "metrics": null}'
+pass "retire at the founding site refuses before any change when the hub record cannot be read"
+
+play ok "retire" "${END[@]}" "${FOUNDER[@]}"
+world get hydra_clients | grep -q '"minio"' && fail "the founding site's retirement left the sign-in client"
 world get containers | grep -q '"minio"' && fail "MinIO is still there"
 [ "$(cat "$H/minio-data/audit-integrity/object")" = "an audit object" ] || fail "THE DATA DIRECTORY WAS TOUCHED"
 [ ! -e "$H/minio/.env" ] && [ ! -e "$H/rules/minio.yml" ] || fail "a credential file or the rules file was left"
@@ -445,7 +461,7 @@ world get containers | grep -q '"minio"' && fail "MinIO is still there"
 [ "$(world get ledger | python3 -c 'import json,sys; print(json.load(sys.stdin)[-1]["ref"])')" = "minio-retire/1@registry.example.test/minio@sha256:$(printf 'a%.0s' $(seq 64))" ] \
   || fail "the retirement's ledger ref does not name the image of the running MinIO: $(world get ledger | python3 -c 'import json,sys; print(json.load(sys.stdin)[-1]["ref"])')"
 said "DATA LEFT IN PLACE"
-play ok "retire, run again" "${END[@]}"
+play ok "retire, run again" "${END[@]}" "${FOUNDER[@]}"
 [ "$(world get ledger | python3 -c 'import json,sys; print(len({r["ref"] for r in json.load(sys.stdin) if r["component"] == "minio-retire"}))')" = 1 ] \
   || fail "a second retirement run wrote another ref (the container is gone, the ref comes from the record)"
 [ "$(cat "$H/minio-data/audit-integrity/object")" = "an audit object" ] || fail "the second retirement run touched the data directory"

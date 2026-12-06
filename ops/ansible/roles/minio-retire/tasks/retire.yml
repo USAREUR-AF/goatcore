@@ -22,6 +22,31 @@
     path: "{{ minio_retire_compose_dir }}/docker-compose.yml"
   register: _retire_compose
 
+# The console's sign-in client is an identity write only the founding site
+# makes (gate row I4), so only the founding site removes it.
+- name: retire | is the console's sign-in client registered?
+  ansible.builtin.uri:
+    url: "{{ minio_retire_hydra_admin }}/admin/clients/{{ minio_retire_hydra_client_id }}"
+    status_code: [200, 404]
+    timeout: 10
+  register: _retire_client
+  failed_when: false
+  changed_when: false
+  check_mode: false
+  when: goatnet_founder | default(true) | bool
+
+# Removing the client is a Hydra client write (class 5, island-mode-write-inventory.md
+# K15), which runs only at the hub as the site's own record says. Asked here,
+# before the removal begins, a site that is not the hub refuses with nothing
+# changed instead of stopping halfway (GB-562, GB-563, GB-564).
+- name: "retire | the sign-in client is removed only at the hub (GB-562, GB-563, GB-564)"
+  ansible.builtin.include_tasks: "{{ role_path }}/../ory/tasks/hub-only.yml"
+  vars:
+    ory_hub_only_tool: minio-retire
+  when:
+    - goatnet_founder | default(true) | bool
+    - _retire_client.status | default(0) == 200
+
 # From here the way back is gone, and a stop says so (stop.yml).
 - name: retire | the removal begins
   ansible.builtin.set_fact:
@@ -66,19 +91,6 @@
     path: "{{ minio_retire_console_route }}"
     state: absent
   register: _retire_route
-
-# The console's sign-in client is an identity write only the founding site
-# makes (gate row I4), so only the founding site removes it.
-- name: retire | is the console's sign-in client registered?
-  ansible.builtin.uri:
-    url: "{{ minio_retire_hydra_admin }}/admin/clients/{{ minio_retire_hydra_client_id }}"
-    status_code: [200, 404]
-    timeout: 10
-  register: _retire_client
-  failed_when: false
-  changed_when: false
-  check_mode: false
-  when: goatnet_founder | default(true) | bool
 
 - name: retire | remove the console's sign-in client
   ansible.builtin.uri:
