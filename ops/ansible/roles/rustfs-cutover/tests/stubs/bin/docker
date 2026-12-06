@@ -36,6 +36,7 @@ def which_store():
     if here(v["rustfs_compose_dir"]):
         return "rustfs", v["rustfs_endpoint"]
     done("stub docker: unknown compose dir %s" % CWD, 2)
+    return None, None  # not reached: done() exits
 
 
 def listing(store, endpoint):

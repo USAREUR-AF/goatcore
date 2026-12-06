@@ -11,7 +11,6 @@ credential or provider text is written.
 import importlib.util
 import json
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
