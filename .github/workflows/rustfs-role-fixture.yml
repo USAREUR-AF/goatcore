@@ -58,7 +58,10 @@ jobs:
 
   plays:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The stage test runs 124 plays against the stand-in host, and several wait
+    # out real stop and settle windows. On a hosted runner a 30-minute limit
+    # stopped it with six of its hosts still to run.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
