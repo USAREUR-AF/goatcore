@@ -233,7 +233,7 @@ while [ $# -gt 0 ]; do
     --preset) PRESET="${2:-}"; shift 2 ;;
     --arch) ARCH="${2:-}"; shift 2 ;;
     --ubuntu) UBUNTU="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,203p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
     *) echo "founder: unknown argument $1" >&2; exit 2 ;;
   esac
 done
