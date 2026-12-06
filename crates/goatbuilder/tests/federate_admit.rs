@@ -2278,10 +2278,9 @@ fn a_compose_file_that_changes_after_approval_is_refused() {
     }
 }
 
-/// Admission always restarts the router, and checks it came up: a new
-/// container, running, after the role's wait for it passed. A re-run whose
-/// render changes nothing (the core already holds it from a run whose
-/// restart failed) restarts all the same.
+/// Admission always asks for the router's restart, and a deploy, which runs
+/// on through phase 12, owes it to phase 12's joint restart and checks after
+/// it that the router was restarted and runs.
 #[test]
 fn admission_always_restarts_the_router_and_checks_it_came_up() {
     let w = world();
@@ -2299,15 +2298,8 @@ fn admission_always_restarts_the_router_and_checks_it_came_up() {
     // Admission asked the role for the restart, owed to phase 12.
     assert!(w.log().contains("deploy asks for the restart"), "{}", w.log());
     assert!(w.log().contains("-e goat_zenoh_admit_restart=true") && w.log().contains("-e goat_zenoh_restart_owed=true"), "{}", w.log());
-    // The re-run: the restart still owed is done by phase 12 and checked.
-    std::fs::remove_file(w.root.path().join("mode")).unwrap();
-    let (out, _) = review(&w, &bin, &plan);
-    assert!(out.status.success(), "{}", says(&out));
-    let digest = digest_of(&w);
-    w.clear_log();
-    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
-    assert!(out.status.success(), "{}", says(&out));
-    assert!(says(&out).contains("c1") && says(&out).contains("is running"), "{}\n{}", says(&out), w.log());
+    // A run that stops before phase 12's check passes is finished by the next:
+    // an_owed_restart_left_by_a_stopped_run_is_finished_by_the_next.
 }
 
 /// A run that stops between admission and phase 12 leaves the admission
