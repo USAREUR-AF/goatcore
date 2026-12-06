@@ -282,8 +282,9 @@ var ReplicatedTables = []string{
 // §3.2): the site's name, the API-key digests a site learns on first use,
 // the audit log and its cursor, progress counters, trashgoat specs,
 // vendor_topic_activity, which nothing writes, the changes this site's apply
-// did not take (schema version 22), a re-seed's copy markers, and the slots
-// this site's owner re-assert writes again after heal (schema version 25).
+// did not take (schema version 22), a re-seed's copy markers, the slots
+// this site's owner re-assert writes again after heal (schema version 25), and
+// the marks of the audit events this site's tailer counted (schema version 27).
 var LocalTables = []string{
 	"portal_site",
 	"portal_apply_refused",
@@ -295,7 +296,8 @@ var LocalTables = []string{
 	"vendor_progress",
 	"trashgoat_specs",
 	"vendor_topic_activity",
-	"carriage_pod_visits", // migration 23: what this site saw of each pod's pulls and ledger
+	"carriage_pod_visits",  // migration 23: what this site saw of each pod's pulls and ledger
+	"audit_counted_events", // migration 27: the audit events this site's tailer counted, for one window
 }
 
 // Tables are every table at the current version that has a multi-writer

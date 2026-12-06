@@ -169,7 +169,7 @@ func TestListCatalogCarriesPublishRollupAndAlias(t *testing.T) {
 	}
 	if err := r.ApplyAuditObject(ctx, "sub", "audit/obj-1", []AuditProgressUpdate{
 		{Prefix: slot.SlotID, LastPublishAt: 1_700_000_000, PublishDelta: 41, LastTopic: slot.SlotID + "/tracks/v1"},
-	}); err != nil {
+	}, AuditDuplicates{}); err != nil {
 		t.Fatalf("apply audit object: %v", err)
 	}
 

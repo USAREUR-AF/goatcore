@@ -246,7 +246,7 @@ func TestAuditCursorRoundTrip(t *testing.T) {
 // applyObject is the common call shape, so a signature change surfaces once.
 func applyObject(t *testing.T, r *registry.Registry, key string, updates ...registry.AuditProgressUpdate) error {
 	t.Helper()
-	return r.ApplyAuditObject(context.Background(), "site-A", key, updates)
+	return r.ApplyAuditObject(context.Background(), "site-A", key, updates, registry.AuditDuplicates{})
 }
 
 func TestApplyAuditObjectKeepsOneRowPerOrg(t *testing.T) {
@@ -398,7 +398,7 @@ func TestApplyAuditObjectRetryAppliesExactlyOnce(t *testing.T) {
 	// back together, which is what lets the retry below be safe.
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := r.ApplyAuditObject(cancelled, "site-A", key, []registry.AuditProgressUpdate{upd}); err == nil {
+	if err := r.ApplyAuditObject(cancelled, "site-A", key, []registry.AuditProgressUpdate{upd}, registry.AuditDuplicates{}); err == nil {
 		t.Fatal("cancelled apply returned nil; the failure path is not exercised")
 	}
 	rows, _ := r.ListProgress(ctx, true)

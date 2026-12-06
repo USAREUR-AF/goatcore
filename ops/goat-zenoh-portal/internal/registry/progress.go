@@ -213,6 +213,11 @@ type AuditProgressUpdate struct {
 	// carried so the swimlane keeps its "most recently touched" field without
 	// the registry storing one row per topic to derive it from.
 	LastTopic string
+	// Marks identify the publishes PublishDelta counts, one each.
+	// ApplyAuditObject takes one off PublishDelta for each mark that matches
+	// an event it has already counted (audit_counted.go).
+	// A publish with no mark cannot be matched and always counts.
+	Marks []AuditEventMark
 }
 
 // ApplyAuditObject applies one audit object's aggregated writes — the
@@ -242,13 +247,27 @@ type AuditProgressUpdate struct {
 // internal/activity instead, which reads the audit-subscriber's Prometheus
 // counters — already labelled by DECLARED key pattern, 224 series against
 // these 86,810 rows, bounded by the component that actually sees the traffic.
-func (r *Registry) ApplyAuditObject(ctx context.Context, subscriberID, lastKey string, updates []AuditProgressUpdate) error {
+//
+// ONE COUNT PER EVENT holds across objects as well. The bucket can hold one
+// event in two objects (an object-store move and its return store some events
+// twice), and the cursor cannot see that. The same transaction reads the marks
+// of the events already counted near this object's times, counts only the
+// publishes that match none of them, records their marks under lastKey and
+// deletes the marks that have left dup.Window (countOnce). That adds one
+// indexed read, one row holding 24 bytes a publish and one indexed delete to the
+// object's commit; the table holds about one window of objects.
+func (r *Registry) ApplyAuditObject(ctx context.Context, subscriberID, lastKey string, updates []AuditProgressUpdate, dup AuditDuplicates) error {
 	now := time.Now().Unix()
+	dup = dup.withDefaults()
 	tx, err := r.beginLocked(ctx)
 	if err != nil {
 		return fmt.Errorf("begin audit-object tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	updates, err = countOnce(ctx, tx, subscriberID, lastKey, updates, dup)
+	if err != nil {
+		return err
+	}
 	for _, u := range updates {
 		// Same sticky/monotonic semantics as MarkPublish, one row per
 		// vendor instead of one write per event: COALESCE keeps an
