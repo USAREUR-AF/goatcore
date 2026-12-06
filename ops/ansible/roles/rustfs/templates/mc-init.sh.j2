@@ -103,11 +103,17 @@ mc admin policy create local "{{ user.policy_name }}" "/policies/{{ user.policy_
 echo "updated: policy {{ user.policy_name }}"
 mc admin user add local "{{ user.name }}" "${{ '{' }}{{ sec_var }}{{ '}' }}"
 echo "updated: user {{ user.name }}"
-attach_out=$(mc admin policy attach local "{{ user.policy_name }}" --user "{{ user.name }}" 2>&1) || true
-case "$attach_out" in
-  *already*|*exists*) echo "unchanged: policy {{ user.policy_name }} already attached to user {{ user.name }}" ;;
-  *) echo "updated: attached policy {{ user.policy_name }} to user {{ user.name }} ($attach_out)" ;;
-esac
+# As the MinIO role: an attach that fails for any reason but "already
+# attached" fails the deploy, so a user without its policy is never reported
+# as set up (AC-06).
+if attach_out=$(mc admin policy attach local "{{ user.policy_name }}" --user "{{ user.name }}" 2>&1); then
+  echo "updated: attached policy {{ user.policy_name }} to user {{ user.name }}"
+else
+  case "$attach_out" in
+    *already*|*exists*) echo "unchanged: policy {{ user.policy_name }} already attached to user {{ user.name }}" ;;
+    *) echo "Policy attachment failed: $attach_out" >&2; exit 1 ;;
+  esac
+fi
 {% endfor %}
 
 # ---- evidence for the deploy log --------------------------------------------
