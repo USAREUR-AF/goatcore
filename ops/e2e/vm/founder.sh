@@ -566,12 +566,12 @@ LISTEN_RC=0; LISTENERS=$([ "$THEN" != network-jump ] || [ -z "$REAL" ] || real_n
 # only a blank disk is ever named. Prints what the machine said; 1 when it is not blank.
 real_disk_blank() {
   local kind out
-  kind="$(on_real "lsblk -dno TYPE $REAL_DISK")" || return 1
+  kind="$(on_real "lsblk -dno TYPE $REAL_DISK")" || { echo "lsblk could not read $REAL_DISK over SSH"; return 1; }
   [ "$kind" = disk ] || { echo "$REAL_DISK is a $kind, not a whole disk"; return 1; }
-  out="$(on_real "sudo -n wipefs -n $REAL_DISK && lsblk -no MOUNTPOINT $REAL_DISK")" || return 1
+  out="$(on_real "sudo -n wipefs -n $REAL_DISK && lsblk -no MOUNTPOINT $REAL_DISK")" || { echo "wipefs or lsblk could not read $REAL_DISK over SSH"; return 1; }
   echo "$out"; [ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ]
 }
-[ -z "$REAL_DISK" ] || DISK_SAYS="$(real_disk_blank)" || die "FOUNDER_NODE_DATA_DISK $REAL_DISK on $REAL is not a blank whole disk, so phase 5 would format a disk in use: $(printf '%s' "${DISK_SAYS:-it could not be read over SSH}" | paste -sd ';' -). Name a blank whole disk, or wipe this one, and run again; no VM was made"
+[ -z "$REAL_DISK" ] || DISK_SAYS="$(real_disk_blank)" || die "FOUNDER_NODE_DATA_DISK $REAL_DISK on $REAL is not a blank whole disk, so phase 5 would format a disk in use: $(printf '%s' "$DISK_SAYS" | paste -sd ';' -). Name a blank whole disk, or wipe this one, and run again; no VM was made"
 REAL_FAMILY=host-class; TP_FAMILY=host-class; NJ_FAMILY=host-class; BG_FAMILY=small-computer; FB_FAMILY=host-class
 qemu-img create -q -f qcow2 -F qcow2 -b "$WORK/laptop.qcow2" "$R/laptop.qcow2"
 qemu-img create -q -f qcow2 -F qcow2 -b "$IMAGE" "$R/box.qcow2" ${BOX_DISK:+"$BOX_DISK"}
