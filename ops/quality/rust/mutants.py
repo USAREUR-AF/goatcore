@@ -67,18 +67,29 @@ def run_mutants(extra: list[str], out: Path, shard: bool = True) -> int:
               f" cargo install --locked cargo-mutants@{want}", file=sys.stderr)
         return 2
     jobs = min(int(os.environ.get("MUTANTS_JOBS", "4")), 16)
+    # the built crates/target is copied to each build folder, so a mutant
+    # rebuilds the workspace crates only, not every dependency
     args = ["cargo", "mutants", "--dir", str(CRATES), "-o", str(out), "-j", str(jobs),
             "--timeout-multiplier", os.environ.get("MUTANTS_TIMEOUT_MULTIPLIER", "3"),
-            "--cargo-arg=--locked"]
+            "--cargo-arg=--locked", "--copy-target=true"]
     if shard and os.environ.get("MUTANTS_SHARD"):
         args += ["--shard", os.environ["MUTANTS_SHARD"]]
     out.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, TMPDIR=tmpdir_with_repo_links())
+    # at most 16 threads in all: the parallel builds share them
+    per = str(max(1, 16 // jobs))
+    env = dict(os.environ, TMPDIR=tmpdir_with_repo_links(), CARGO_BUILD_JOBS=per,
+               RUST_TEST_THREADS=os.environ.get("RUST_TEST_THREADS", per))
     print("+", " ".join(args + extra), flush=True)
     rc = subprocess.run(args + extra, env=env).returncode
     shutil.rmtree(env["TMPDIR"], ignore_errors=True)
     # cargo-mutants: 0 all caught, 2 some missed, 3 some timed out, 4 baseline failed
     return 0 if rc in (0, 2, 3) else rc
+
+
+def prebuild(package: str) -> None:
+    """Build the package's tests once in crates/target, for --copy-target."""
+    subprocess.run(["cargo", "test", "--no-run", "--locked", "-p", package, *test_args(package)[1:]],
+                   cwd=CRATES, check=True)
 
 
 def test_args(package: str) -> list[str]:
@@ -98,6 +109,7 @@ def cmd_diff(a) -> int:
             continue
         with tempfile.NamedTemporaryFile("w", suffix=".diff", delete=False) as f:
             f.write(diff)
+        prebuild(pkg)
         rc = run_mutants(["--in-diff", f.name, "-p", pkg, *test_args(pkg)], Path(a.out) / pkg) or rc
     return rc
 
@@ -116,6 +128,7 @@ def cmd_scope(a) -> int:
         extra += ["--re", r]
     pkg = scopes[a.name]["files"][0].split("/")[0]
     out = Path(a.out)
+    prebuild(pkg)
     flt = scopes[a.name].get("test_filter")
     if not flt:
         return run_mutants(extra + ["-p", pkg, *test_args(pkg)], out)
