@@ -842,12 +842,20 @@ real_disk() {
 }
 # real_disk_tpm2_check: the real machine rebooted once, then its data volume read open and
 # mounted with no passphrase given, its LUKS header holding a TPM2 token; the boot's
-# journal lines for the volume go to the record.
+# journal lines for the volume go to the record. The volume is read only once the
+# machine answers from a new boot (its boot id changed): phase 5 left it open with its
+# passphrase, so a reboot that never ran would leave every read passing.
 real_disk_tpm2_check() {
-  local i out
+  local i out before now=""
+  before="$(on_real 'cat /proc/sys/kernel/random/boot_id')" && [ -n "$before" ] || { echo "the real machine's boot id could not be read before its reboot"; return 1; }
   on_real 'sudo -n systemctl reboot' || true
   sleep "${FOUNDER_REBOOT_SETTLE:-30}"
-  for i in $(seq 1 30); do on_real true 2>/dev/null && break; [ "$i" = 30 ] && { echo "the real machine did not come back on SSH after its reboot"; return 1; }; sleep 10; done
+  for i in $(seq 1 30); do
+    now="$(on_real 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)" && [ -n "$now" ] && [ "$now" != "$before" ] && break
+    [ "$i" = 30 ] && { echo "the real machine did not answer from a new boot: boot id still $before"; return 1; }
+    sleep 10
+  done
+  echo "boot id $before -> $now"
   out="$(on_real "sudo -n cryptsetup status goat-data | head -1; echo \"mount: \$(findmnt -no SOURCE /opt/goat-data)\"; echo \"tpm2 tokens: \$(sudo -n cryptsetup luksDump $REAL_DISK | grep -c systemd-tpm2)\"; sudo -n journalctl -b -o short-monotonic --no-pager | grep -iE 'goat-data|tpm2' | tail -12")" || true
   printf '%s\n' "$out"
   printf '%s\n' "$out" | grep -q '^/dev/mapper/goat-data is active' \
