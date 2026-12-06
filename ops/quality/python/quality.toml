@@ -33,7 +33,7 @@ tests = ["tests/test_unmigrated_pins.py"]
 
 [scope.operators-validate]
 files = ["ops/operators/validate.py"]
-command = "python3 ops/operators/test_validate_grammar.py"
+command = "python3 ops/operators/test_validate_grammar.py && python3 -m pytest -x -q -p no:cacheprovider tests/test_operators_validate_modes.py"
 
 [scope.operators-roster]
 files = ["ops/operators/gen-roster.py"]
