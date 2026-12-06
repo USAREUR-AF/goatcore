@@ -125,9 +125,12 @@ name. `<founder node>` and `<joiner node>` below are always written that way.
    `site_id_upper`, `goatnet_site: <joiner node>`, and
    `goatlite_host: <joiner host address>`, the joiner's own machine, which
    its router and its goat context use. The copy also carries the founder's
-   machine address in `lan_bind_ip` and `mesh_ip_a`, which the router's
-   certificate is made for: set both to the joiner's machine address. Then
-   each secret the
+   machine address in `lan_bind_ip` and `mesh_ip_a`. Set `lan_bind_ip` to the
+   joiner's machine address. Set `mesh_ip_a` to the placeholder
+   `"TBD_<JOINER>_MESH_IP_A"`: `join-node` records the joiner's mesh address
+   there in phase 8 and mints the router's certificate for it. A real address
+   declared before then must already be in the router certificate's names, or
+   phase 0 refuses with GB-503. Then each secret the
    file reads, `lookup('env', '<FOUNDER>_...')`, takes the joiner's prefix,
    `<JOINER>_...`: `join-site-secrets.py` makes the joiner's name of each
    shared secret resolve to the founder's value, and mints the rest. Then add
@@ -154,6 +157,38 @@ name. `<founder node>` and `<joiner node>` below are always written that way.
    when it resolves to another machine, the founder's box on a LAN or the
    relays on the internet; `:8443` only when it resolves to the machine
    itself.
+
+   A joining site has no SPIRE agent of its own, so its fabric-health reads a
+   static identity. In `group_vars/<joiner node>_hosts/fabric-health.yml`:
+
+   ```yaml
+   fabric_health_identity_source: "static"
+   ```
+
+   Without it, phase 0 refuses with GB-509.
+
+   A goatlite founder on a LAN is not on its own mesh: its box has no NetBird
+   client. `join-node` mints the joiner's key with the groups the founder's
+   peer holds, so phase 10 fails until the founder's box is enrolled. Before
+   the run, give the founder's `vars.yml` the same `mesh_enrollment_url` line,
+   install the NetBird client on the founder's box (the installer in
+   tutorial 0, section 1), and enrol it by rerunning the founder's phase 12,
+   which enrols a site's own hosts once the site declares that URL:
+
+   ```bash
+   ops/scripts/with-secrets goatbuilder standup <goatnet> --site <founder-site> --from 12 --to 12 --yes
+   ```
+
+   Each router must be reachable on two addresses: its mesh address, which the
+   other site's router dials, and `goatlite_host`, which the goat contexts on
+   your laptop dial. A goatlite renders
+   `zenoh_listen_host_override: "{{ goatlite_host }}"`, which binds the LAN
+   address only. In the joiner's `vars.yml`, and in the founder's before its
+   router is redeployed below, listen on every address:
+
+   ```yaml
+   zenoh_listen_host_override: "0.0.0.0"
+   ```
 
    The two sites' data routers dial each other over the mesh, and each site
    declares the link in its own group_vars. A router dials the other router's
