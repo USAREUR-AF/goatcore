@@ -240,9 +240,9 @@ host onto its own mesh. A LAN-only goatnet skips this section entirely.
 The relays are built in two places, on purpose — provisioning is Terraform's job,
 configuration is the driver's:
 
-1. **Provision (before the run, Terraform):** `terraform-<env>/` creates the relay VPSes, the public DNS zone, and the records. *The driver has no terraform phase* — you apply this before the run.
-2. **Connect (phase 5, internet):** `site-rathole-client.yml` (or the site's own `<site>-rathole-client.yml`) links the management host out to the relays (rathole tunnel).
-3. **Build the tier (phase 7, two steps):** `generate-relays.sh` reads Terraform's `relays` output → writes `inventory/hosts-<site>.ini`; then `relay-server.yml` installs **coturn + rathole + the certbot TLS-renewal path** onto those hosts. Two steps because a relay VPS that exists in Terraform but has no inventory row is a relay no playbook can target, and nothing reports it.
+1. **Provision and build (between phases 4 and 5, by hand):** `terraform-<env>/` creates the relay VPSes and their records in the public zone; `generate-relays.sh` reads Terraform's `relays` output and writes `inventory/hosts-<site>.ini`; `relay-server.yml` installs **coturn + rathole + the NetBird relay + the certbot TLS-renewal path** and writes each relay's rathole credentials. *The driver has no terraform phase.* The steps are [goatnet-standup.md §Relay tier](goatnet-standup.md#relay-tier).
+2. **Connect (phase 5, internet):** the driver generates the relay inventory again, then `site-rathole-client.yml` (or the site's own `<site>-rathole-client.yml`) links the management host out to the relays (rathole tunnel) with the credentials step 1 wrote.
+3. **Converge and prove (phase 7):** `relay-server.yml` runs again on the same inventory and the relay's certificate renewal is proven. A relay VPS that exists in Terraform but has no inventory row is a relay no playbook can target, and nothing reports it: the inventory is generated from Terraform's output, never written by hand.
 
 A **joiner** builds no relays of its own — phase 7 wires it into the *founder's*
 relay ingress and re-renders the dispatch.
