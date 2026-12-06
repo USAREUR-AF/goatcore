@@ -444,11 +444,19 @@ def safe_tail(text: str) -> str:
     return " / ".join(keep[-2:])[:300]
 
 
-def check_peer(res: Result, peer: str, st: PeerState | None, unreachable: str | None, target: str, dbs: list[str], declared: set[str], host: str) -> None:
+def check_peer(res: Result, peer: str, st: PeerState | None, unreachable: str | None, target: str, dbs: list[str], declared: set[str], host: str, first_join: bool = False) -> None:
+    """`first_join`: the peer is the new site's founder and lists no other Spock peer, so a
+    database with no Spock node there is one phase 13's founder-side mirror makes."""
     if st is None or st.max_slots is None:
         why = unreachable or "the play returned no Postgres state"
         res.fail("GB-506", f"peer {peer} ({host}): its Postgres could not be read ({why}). Phase 13 wires this site to it; open the goatnet's door (ops/scripts/door-open.sh <env>) or fix its reach, then re-run")
         return
+    bare = [d for d in st.nospock if d in dbs]
+    if bare and not first_join:
+        res.fail("GB-506", f"peer {peer} ({host}): {', '.join(bare)} there has no Spock node, and {peer} is not a founder making its first join: phase 13 makes a node only at the founder, on its first join, so wiring {target} to it would stop. Find why {peer} has no Spock node, then re-run")
+        return
+    if bare:
+        res.ok.append(f"peer {peer}: {', '.join(bare)} has no Spock node yet, and {peer} is the founder and lists no other Spock peer: phase 13's founder-side mirror makes it")
     unread = [d for d in st.suberr if d in dbs]
     if unread:
         res.fail("GB-506", f"peer {peer} ({host}): its Spock subscriptions in {', '.join(unread)} could not be read, so whether it holds dead replication state is unknown. Phase 13 wires {target} to it in that database; read spock.sub_show_status() there by hand, then re-run")
@@ -541,6 +549,9 @@ def evaluate(repo: Path, site: str, node: str, converge: str, env: dict, state_d
         check_lock(res, site, lock)
     if spock:
         dbs = replicated_dbs(gvars)
+        founder = str(gvars.get("join_founder_site") or "").strip()
+        founder_peers = group_vars(repo, f"{site_us(founder)}_hosts").get("inter_site_spock_peers") or [] if founder else []
+        alone = founder and not [p for p in founder_peers if str(p).strip() != site]
         for peer in peers:
             g = f"{site_us(peer)}_hosts"
             hosts = [h for h, hv in groups.get(g, []) if hv.get("router_role", "A").upper() == "A"]
@@ -558,7 +569,7 @@ def evaluate(repo: Path, site: str, node: str, converge: str, env: dict, state_d
             else:
                 st = parse_peer(f.get("stdout", ""))
                 why = None if st.max_slots is not None else (safe_tail(f.get("stderr", "")) or "its Postgres returned no replication state")
-                check_peer(res, peer, st if st.max_slots is not None else None, why, site, dbs, declared, host)
+                check_peer(res, peer, st if st.max_slots is not None else None, why, site, dbs, declared, host, first_join=bool(alone and peer == founder))
     return res
 
 
