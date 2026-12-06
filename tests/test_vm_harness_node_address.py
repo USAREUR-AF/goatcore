@@ -182,7 +182,7 @@ class NodeAddress(unittest.TestCase):
             self.assertEqual(stdin[0], (ROOT / "ops/e2e/vm/node-link.py").read_text())
             self.assertIn("tee /etc/systemd/system/goat-lab-link.service", calls[1])
             self.assertRegex(stdin[1], rf"tap --dev lan0 --mac {LAB_MAC} --address 10\.88\.0\.9/24 "
-                                       r"--peer 127\.0\.0\.1:\d+ --listen 0\.0\.0\.0:\d+\n")
+                                       r"--peer 127\.0\.0\.1:\d+ --listen 127\.0\.0\.1:\d+\n")
             self.assertIn("authorized_keys", calls[2])
             self.assertEqual(stdin[2], "ssh-ed25519 AAAAlaptop lab\n")
             self.assertIn("systemctl enable -q goat-lab-link", calls[3])
