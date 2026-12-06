@@ -386,9 +386,9 @@ name. `<founder node>` and `<joiner node>` below are always written that way.
    own sign-in under that name, and its dashboard sends every login there;
    `join-node` refuses a zone without it, naming the line to add (GB-584).
    Add the same lines of the joiner's own names to the founder's
-   `ops/dns/<founder-site_id>/<zone>.hosts` too: every machine on the goatnet,
-   your laptop included, resolves the zone through the founder's LAN DNS, so a
-   name only the joiner's file has resolves nowhere else. `join-node` refuses a
+   `ops/dns/<founder-site_id>/<zone>.hosts` too: every machine that uses the
+   founder's LAN DNS, a laptop on the goatnet's mesh included, resolves the zone
+   there, so a name only the joiner's file has resolves nowhere else. `join-node` refuses a
    founder's file that lacks one, listing each line to add (GB-615), and phase
    13 runs the founder's LAN DNS again so it serves them.
 
@@ -548,7 +548,7 @@ hosts file, as tutorial 0 sets it up, needs one more line, for the joiner: repla
 `zagros-b` with your founder's and joiner's names. **On your laptop:**
 
 ```text
-echo '192.0.2.60 dashboard.zagros-b.zagros.lan auth.zagros-b.zagros.lan oauth2.zagros-b.zagros.lan mgmt.zagros-b.zagros.lan zenoh.zagros-b.zagros.lan' | sudo tee -a /etc/hosts
+echo '192.0.2.60 dashboard.zagros-b.zagros.lan auth.zagros-b.zagros.lan oauth2.zagros-b.zagros.lan portal.zagros-b.zagros.lan mgmt.zagros-b.zagros.lan zenoh.zagros-b.zagros.lan' | sudo tee -a /etc/hosts
 ```
 
 **Checkpoint 2.** `goatbuilder assay <joiner-site>` is green for the joiner,

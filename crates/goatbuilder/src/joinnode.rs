@@ -1504,10 +1504,10 @@ fn lan_dns_at_founder(cx: &Converge, ev: &mut Vec<Phase>, lan: &LanZone) -> Resu
     let site = cx.o.site;
     let says = |k: &str| crate::federate::preflight::group_var(repo, site_group, k).or_else(|| crate::federate::preflight::group_var(repo, "all", k));
     let id = says("site_id").unwrap_or_else(|| site.to_string());
-    let own_rel = format!("ops/dns/{id}/{}.hosts", says("lan_dns_zone").unwrap_or_else(|| lan.zone.clone()));
+    let own_rel = format!("ops/dns/{id}/{}.hosts", says("lan_dns_zone").unwrap_or_else(|| format!("{id}.lan")));
     let own = (says("lan_coredns_enabled").as_deref() == Some("true")).then(|| std::fs::read_to_string(repo.join(&own_rel)).ok()).flatten();
     let Some(own) = own else {
-        let why = format!("[mesh DNS] {founder} serves the goatnet's zone {} with its LAN DNS ({}), not a mesh zone, so there is no replica to run; {site} serves no LAN zone of its own, so only the names in that file resolve", lan.zone, lan.rel);
+        let why = format!("[mesh DNS] {founder} serves the goatnet's zone {} with its LAN DNS ({}), not a mesh zone, so there is no replica to run; {site} serves no LAN zone of its own, so its names, oauth2.{id}.{} among them, resolve only once they are added to that file by hand", lan.zone, lan.rel, lan.zone);
         ev.push(p13("SKIP", &why, format!("echo {}", sh_quote(&format!(">> {why}")))));
         return Ok(());
     };
@@ -1555,7 +1555,9 @@ fn mesh_dns(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     let m = match mesh_dns_values(repo, gv, site, founder) {
         Ok(m) => m,
         Err(e) if e.downcast_ref::<goat_errors::Coded>().is_some_and(|c| c.code == "GB-280") => {
-            let Some(lan) = founder_lan_zone(repo, founder, founder_group) else { return Err(e) };
+            // The zone mesh DNS looked for: the site's site_dns_zone, else the founder's.
+            let wanted = [gv_first(gv, "site_dns_zone"), group_value(repo, founder_group, "site_dns_zone").and_then(|v| v.as_str().map(|t| t.trim().to_string())).unwrap_or_default()].into_iter().find(|z| !z.is_empty());
+            let Some(lan) = founder_lan_zone(repo, founder, founder_group).filter(|l| wanted.as_deref() == Some(l.zone.as_str())) else { return Err(e) };
             return lan_dns_at_founder(cx, ev, &lan);
         }
         Err(e) => return Err(e),
@@ -6063,34 +6065,39 @@ mod tests {
             std::fs::write(f, s).unwrap();
         };
         std::fs::remove_file(t.path().join("ops/dns/zagros/mesh-hosts")).unwrap();
-        w("ops/ansible/group_vars/zagros_hosts/lan.yml", "site_id: zagros\nlan_coredns_enabled: true\nlan_dns_zone: zagros.lan\n");
-        let founder = "192.0.2.10    mgmt-zagros-01.zagros.lan isitup.zagros.zagros.lan\n";
-        w("ops/dns/zagros/zagros.lan.hosts", founder);
-        w("ops/ansible/group_vars/zagros_b_hosts/lan.yml", "site_id: zagros-b\nlan_coredns_enabled: true\nlan_dns_zone: zagros.lan\n");
-        w("ops/dns/zagros-b/zagros.lan.hosts", &format!("{founder}192.0.2.20    mgmt-zagros-b-01.zagros.lan oauth2.zagros-b.zagros.lan\n"));
+        w("ops/ansible/group_vars/zagros_hosts/lan.yml", "site_id: zagros\nlan_coredns_enabled: true\nlan_dns_zone: zagros.example.org\n");
+        let founder = "192.0.2.10    mgmt-zagros-01.zagros.example.org isitup.zagros.zagros.example.org\n";
+        w("ops/dns/zagros/zagros.example.org.hosts", founder);
+        w("ops/ansible/group_vars/zagros_b_hosts/lan.yml", "site_id: zagros-b\nlan_coredns_enabled: true\nlan_dns_zone: zagros.example.org\n");
+        w("ops/dns/zagros-b/zagros.example.org.hosts", &format!("{founder}192.0.2.20    mgmt-zagros-b-01.zagros.example.org oauth2.zagros-b.zagros.example.org\n"));
         let o = opts("zagros-b", "core", "zagros");
         let Err(e) = plan(t.path(), &o) else { panic!("a founder's zone without the joiner's names is refused") };
         assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-615"), "{e}");
         let text = e.to_string();
-        for want in ["ops/dns/zagros/zagros.lan.hosts", "192.0.2.20    mgmt-zagros-b-01.zagros.lan", "192.0.2.20    oauth2.zagros-b.zagros.lan"] {
+        for want in ["ops/dns/zagros/zagros.example.org.hosts", "192.0.2.20    mgmt-zagros-b-01.zagros.example.org", "192.0.2.20    oauth2.zagros-b.zagros.example.org"] {
             assert!(text.contains(want), "{want:?} in {text}");
         }
-        assert!(!text.contains("isitup.zagros.zagros.lan"), "a name the founder's file has is not asked for: {text}");
+        assert!(!text.contains("isitup.zagros.zagros.example.org"), "a name the founder's file has is not asked for: {text}");
         // With the joiner's names in the founder's file: the founder's LAN DNS
         // is reloaded in phase 13, and no mesh replica or token gate is planned.
-        w("ops/dns/zagros/zagros.lan.hosts", &format!("{founder}192.0.2.20    mgmt-zagros-b-01.zagros.lan oauth2.zagros-b.zagros.lan\n"));
+        w("ops/dns/zagros/zagros.example.org.hosts", &format!("{founder}192.0.2.20    mgmt-zagros-b-01.zagros.example.org oauth2.zagros-b.zagros.example.org\n"));
         let ph = plan(t.path(), &o).unwrap();
         let lan = ph.iter().find(|p| p.cmd.contains("lan-coredns-deploy.yml -e target=zagros_hosts")).expect("the founder's LAN DNS is reloaded");
         assert_eq!((lan.n, lan.kind), (13, "A"), "{}", lan.label);
-        assert!(lan.label.contains("ops/dns/zagros/zagros.lan.hosts"), "{}", lan.label);
+        assert!(lan.label.contains("ops/dns/zagros/zagros.example.org.hosts"), "{}", lan.label);
         assert!(ph.iter().all(|p| !p.cmd.contains("goat-coredns.yml") && !p.cmd.contains("GB-281")), "no mesh replica on a LAN DNS goatnet");
         // A joiner with no LAN zone of its own: a SKIP line says why.
-        std::fs::remove_file(t.path().join("ops/dns/zagros-b/zagros.lan.hosts")).unwrap();
-        w("ops/ansible/group_vars/zagros_b_hosts/lan.yml", "site_id: zagros-b\nlan_dns_zone: zagros.lan\n");
+        std::fs::remove_file(t.path().join("ops/dns/zagros-b/zagros.example.org.hosts")).unwrap();
+        w("ops/ansible/group_vars/zagros_b_hosts/lan.yml", "site_id: zagros-b\nlan_dns_zone: zagros.example.org\n");
         let ph = plan(t.path(), &o).unwrap();
         assert!(ph.iter().any(|p| p.n == 13 && p.kind == "SKIP" && p.label.contains("[mesh DNS]") && p.label.contains("LAN DNS")), "a SKIP line names the LAN DNS");
+        // A founder whose LAN zone is not the goatnet's zone: GB-280.
+        w("ops/ansible/group_vars/zagros_hosts/lan.yml", "site_id: zagros\nlan_coredns_enabled: true\nlan_dns_zone: zagros.lan\n");
+        w("ops/dns/zagros/zagros.lan.hosts", "192.0.2.10    mgmt-zagros-01.zagros.lan\n");
+        let Err(e) = plan(t.path(), &o) else { panic!("another zone than the goatnet's") };
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-280"), "{e}");
         // A founder that runs no LAN DNS still has no zone to serve: GB-280.
-        w("ops/ansible/group_vars/zagros_hosts/lan.yml", "site_id: zagros\nlan_dns_zone: zagros.lan\n");
+        w("ops/ansible/group_vars/zagros_hosts/lan.yml", "site_id: zagros\nlan_dns_zone: zagros.example.org\n");
         let Err(e) = plan(t.path(), &o) else { panic!("no zone to serve") };
         assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-280"), "{e}");
     }
