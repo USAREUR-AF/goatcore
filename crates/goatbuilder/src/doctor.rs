@@ -425,7 +425,7 @@ fn checkout_check(repo: &Path, frozen: bool, offline: bool) -> Check {
     if branch != "main" && branch != "master" {
         return refused(
             "checkout",
-            format!("{} is on '{}': releases run from a main checkout, or from a checkout exactly at {tag}, the release of this goatbuilder (rc.sh deploys from the invoking checkout; F-586)", repo.display(), if branch.is_empty() { "a detached HEAD" } else { &branch }),
+            format!("{} is on '{}': releases run from a main checkout, or from a checkout exactly at {tag}, the release of this goatbuilder (rc.sh deploys from the invoking checkout; F-586); a goatbuilder built from source runs from a main checkout, not from the commit it was built at", repo.display(), if branch.is_empty() { "a detached HEAD" } else { &branch }),
             "git checkout main && git pull --ff-only origin main",
         );
     }

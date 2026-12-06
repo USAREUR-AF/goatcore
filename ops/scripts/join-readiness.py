@@ -189,6 +189,16 @@ def replicated_dbs(target_vars: dict) -> list[str]:
 
 def check_env(res: Result, site: str, spock: bool, peers: list[str], target_vars: dict, luks_var: str | None, env: dict) -> None:
     names: list[tuple[str, str]] = [(f"{upper(site)}_REPLICATOR_PASS", f"{site}'s own Spock wiring")] if spock else []
+    # The replicator password is shared by every site of a goatnet: a joiner's phase 3
+    # (join-site-secrets.py) gives its name the founder's value, so before phase 3 has
+    # run, the founder's value stands in for it.
+    founder = str(target_vars.get("join_founder_site") or "").strip()
+    own = f"{upper(site)}_REPLICATOR_PASS"
+    if spock and founder and not truthy(target_vars.get("goatnet_founder", True)) and not env.get(own):
+        stand_in = f"{upper(founder)}_REPLICATOR_PASS"
+        names = [(stand_in, f"{site}'s own Spock wiring, which phase 3 (join-site-secrets.py) gives the founder's value")]
+        if env.get(stand_in) and not env[stand_in].startswith(UNRESOLVED_PREFIXES):
+            res.ok.append(f"secrets: {own} is not set yet; phase 3 (join-site-secrets.py) gives it {stand_in}'s value, which is set")
     names += [(f"{upper(p)}_REPLICATOR_PASS", f"peer {p}'s half of the wiring (it runs on {p})") for p in peers]
     cf = target_vars.get("cloudflare_api_token")
     if isinstance(cf, str):
@@ -196,6 +206,7 @@ def check_env(res: Result, site: str, spock: bool, peers: list[str], target_vars
     if luks_var:
         names.append((luks_var, "the node's LUKS passphrase"))
     missing, unresolved = [], []
+    names = [(n, why) for i, (n, why) in enumerate(names) if n not in [m for m, _ in names[:i]]]
     for n, why in names:
         v = env.get(n, "")
         if not v:
@@ -374,6 +385,7 @@ class PeerState:
     orphans: list[str] = field(default_factory=list)
     subs: list[tuple[str, str, str, str]] = field(default_factory=list)  # db, name, status, provider
     suberr: list[str] = field(default_factory=list)  # databases whose subscriptions could not be read
+    nospock: list[str] = field(default_factory=list)  # databases with no Spock node yet: no subscriptions
     walcap: int | None = None  # max_slot_wal_keep_size in bytes (-1: unlimited)
     pgfree: int | None = None  # bytes free on the volume holding PGDATA
 
@@ -403,6 +415,8 @@ def parse_peer(stdout: str) -> PeerState:
                 st.pgfree = int(float(f[1]))
             elif k == "suberr" and len(f) > 1:
                 st.suberr.append(f[1])
+            elif k == "nospock" and len(f) > 1:
+                st.nospock.append(f[1])
             elif k == "sub" and len(f) > 4:
                 st.subs.append((f[1], f[2], f[3], f[4]))
         except ValueError:
