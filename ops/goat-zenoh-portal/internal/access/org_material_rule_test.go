@@ -16,6 +16,7 @@ func nationalityRoster(t *testing.T) *DataRoster {
 	path := filepath.Join(t.TempDir(), "roster.json")
 	body := `{
       "orgs": [
+        {"id": "", "nation": "FRA", "members": [{"handle": "orphan", "vendor_tag": "no-org", "nationality": "FRA"}]},
         {"id": "us-cmd", "nation": "USA", "composition": "national", "members": [
           {"handle": "ann", "vendor_tag": "us-ann", "nationality": "USA", "email_hash": "h-ann"},
           {"handle": "cal", "vendor_tag": "us-cal", "nationality": "CA", "email_hash": "h-cal"},
@@ -96,6 +97,9 @@ func TestOrgAndProducerNationality(t *testing.T) {
 	}
 	if n, ok := dr.ProducerNationality("us-cal"); n != "CAN" || !ok {
 		t.Errorf("ProducerNationality(us-cal) = (%q, %v), want CAN folded from CA", n, ok)
+	}
+	if _, ok := dr.ProducerNationality("no-org"); ok {
+		t.Error("a member of an org with no id was indexed")
 	}
 	if _, ok := dr.ProducerNationality("us-nod"); ok {
 		t.Error("an undeclared holder reported a nationality")

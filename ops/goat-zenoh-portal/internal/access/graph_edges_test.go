@@ -178,3 +178,29 @@ func TestPrefixCovers_TrailingSlashesAndGlobs(t *testing.T) {
 		t.Errorf("trimTrailingSlash(a///) = %q", got)
 	}
 }
+
+func TestWhy_CutOffPersonIsDeniedEverything(t *testing.T) {
+	g := Assemble(fixture())
+	w := g.Why("ops@ghost.example", "ghost/telemetry/v1")
+	if w.WriteVerdict != "deny" || w.ReadVerdict != "deny" {
+		t.Fatalf("verdicts = %s/%s, want deny/deny", w.WriteVerdict, w.ReadVerdict)
+	}
+	var idStep Step
+	for _, st := range w.Steps {
+		if st.Layer == "identity" {
+			idStep = st
+		}
+	}
+	if idStep.Verdict != "deny" || idStep.Reason != "Ory identity is disabled / revoked (cut off)" {
+		t.Fatalf("identity step = %+v", idStep)
+	}
+	var cut bool
+	for _, n := range w.Notes {
+		if n == "identity is CUT OFF — negative enforcement overrides any granted edge" {
+			cut = true
+		}
+	}
+	if !cut {
+		t.Fatalf("notes = %q, want the cut-off note", w.Notes)
+	}
+}
