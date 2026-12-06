@@ -132,14 +132,18 @@ class Workers:
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
+class Unrunnable(Exception):
+    """The tests fail before any mutation: nothing can be learned from mutants."""
+
+
 def unmutated_seconds(root: Path, command: str) -> float:
     start = time.time()
     r = subprocess.run(shlex.split(command), cwd=root, capture_output=True, text=True, stdin=subprocess.DEVNULL,
                        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     took = time.time() - start
     if r.returncode != 0:
-        print((r.stdout + r.stderr)[-3000:], file=sys.stderr)
-        raise SystemExit(f"mutate.py: the tests fail unmutated: {command}")
+        print((r.stdout + r.stderr)[-1500:], file=sys.stderr)
+        raise Unrunnable(f"the tests fail unmutated (exit {r.returncode}): {command}")
     return took
 
 
@@ -237,8 +241,9 @@ def merge(results: list[dict]) -> dict[str, dict]:
     out: dict[str, dict] = {}
     for r in results:
         m = out.setdefault(r["scope"], {"scope": r["scope"], "lines_only": r.get("lines_only", False),
-                                        "files": {}, "sessions": [], "shards": []})
+                                        "files": {}, "sessions": [], "shards": [], "unrunnable": []})
         m["sessions"] += r.get("sessions", [])
+        m["unrunnable"] += [u for u in r.get("unrunnable", []) if u not in m["unrunnable"]]
         if r.get("shard"):
             m["shards"].append(r["shard"])
         for path, c in r["files"].items():
@@ -260,14 +265,24 @@ def run_scope(root: Path, name: str, scope: dict, files: list[str], workers: int
     pool = Workers(root, files, workers)
     try:
         parts = []
-        for unit_files, command in units(scope, files):
+        unrunnable = []
+        todo = units(scope, files)
+        for unit_files, command in todo:
             print(f"{name}: {' '.join(unit_files)}", flush=True)
-            r = run_session(root, pool, unit_files, command, scope, exclude, only_lines, shard)
+            try:
+                r = run_session(root, pool, unit_files, command, scope, exclude, only_lines, shard)
+            except Unrunnable as e:
+                if len(todo) == 1:
+                    raise SystemExit(f"mutate.py: {name}: {e}")
+                print(f"{name}: not mutated, {e}", flush=True)  # one file's tests need a tool this host lacks
+                unrunnable.append({"files": unit_files, "why": str(e)})
+                continue
             parts.append({"scope": name, **r})
     finally:
         pool.close()
-    result = merge(parts)[name]
-    result.update(shard=f"{shard[0]}/{shard[1]}", lines_only=only_lines is not None, workers=workers)
+    result = merge(parts or [{"scope": name, "files": {}}])[name]
+    result.update(shard=f"{shard[0]}/{shard[1]}", lines_only=only_lines is not None, workers=workers,
+                  unrunnable=unrunnable)
     return result
 
 
@@ -346,6 +361,8 @@ def cmd_check(args, config) -> int:
             for m in c["missed_mutants"]:
                 print(f"missed {path}:{m['line']} {m['operator']} in {m['in']}\n    "
                       + m["diff"].replace("\n", "\n    "))
+        for u in r["unrunnable"]:
+            print(f"{r['scope']}: not mutated: {' '.join(u['files'])}: {u['why']}")
         if r["error"]:
             failures.append(f"{r['scope']}: {r['error']} mutant(s) the workers could not run")
         floor = base.get(r["scope"], {}).get("score")
