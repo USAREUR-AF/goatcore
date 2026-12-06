@@ -38,49 +38,49 @@
       "score": 0.8
     },
     "idc-coalition": {
-      "killed": 20,
-      "lived": 13,
+      "killed": 32,
+      "lived": 1,
       "not_covered": 0,
       "timed_out": 0,
       "not_viable": 0,
       "total": 33,
-      "score": 0.6061
+      "score": 0.9697
     },
     "idc-onboardlint": {
-      "killed": 25,
-      "lived": 30,
-      "not_covered": 8,
+      "killed": 56,
+      "lived": 2,
+      "not_covered": 5,
       "timed_out": 0,
       "not_viable": 0,
       "total": 63,
-      "score": 0.3968
+      "score": 0.8889
     },
     "idc-permissions": {
-      "killed": 14,
+      "killed": 16,
       "lived": 0,
-      "not_covered": 2,
+      "not_covered": 0,
       "timed_out": 0,
       "not_viable": 0,
       "total": 16,
-      "score": 0.875
+      "score": 1.0
     },
     "idc-repoaccess": {
-      "killed": 44,
-      "lived": 4,
-      "not_covered": 11,
+      "killed": 59,
+      "lived": 0,
+      "not_covered": 0,
       "timed_out": 0,
       "not_viable": 0,
       "total": 59,
-      "score": 0.7458
+      "score": 1.0
     },
     "idc-siteid": {
-      "killed": 32,
-      "lived": 4,
+      "killed": 36,
+      "lived": 0,
       "not_covered": 1,
       "timed_out": 0,
       "not_viable": 0,
       "total": 37,
-      "score": 0.8649
+      "score": 0.973
     },
     "pod-acl": {
       "killed": 54,
@@ -211,7 +211,6 @@
     "ops/goat-id-console/internal/pgstore/pgstore.go:applyOne": 56.0,
     "ops/goat-id-console/internal/pgtest/pgtest.go:DSN": 90.0,
     "ops/goat-id-console/internal/pgtest/snapshot.go:Snapshot": 210.0,
-    "ops/goat-id-console/internal/repoaccess/pending.go:(*Config).TiersWithGrants": 56.0,
     "ops/goat-id-console/internal/storemigrate/storemigrate.go:Export": 35.9,
     "ops/goat-id-console/internal/storemigrate/storemigrate.go:Import": 31.38,
     "ops/goat-id-console/internal/welcome/welcome.go:build": 83.1,
