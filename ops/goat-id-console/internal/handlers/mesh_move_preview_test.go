@@ -26,7 +26,6 @@ func TestMeshMovePreview(t *testing.T) {
 	const token = "fixture-netbird-token"
 	s := newAccessTestServer(t, email, "Preview Target", nil)
 	s.Cfg.MembershipAuthority = "ungoverned"
-	s.Cfg.DevBypassAuth = true
 	s.Cfg.EnrollWatchToken = token
 	if err := s.Onboard.CreateProposal(ctx, &onboardstore.Proposal{
 		Sponsor: "sponsor-1", Env: "zagros", Handle: "preview-target", Email: email,
@@ -63,7 +62,7 @@ func TestMeshMovePreview(t *testing.T) {
 	}))
 	t.Cleanup(nb.Close)
 	s.Cfg.NotifyMgmtURL = nb.URL
-	s.Cfg.MovePlannerReadURL = nb.URL
+	s.Cfg.MovePlannerReadURL = "https://mgmt-read.example.test"
 
 	const good = `printf '%s' '{"from_group":"ZAGROS-DEVELOPER","to_group":"ZAGROS-OBSERVER","movers":[{"peer_id":"p-preview","name":"Fixture laptop","other_groups":["ZAGROS-P2P"]}],"already_at_destination":0}'`
 	tests := []struct {
@@ -75,7 +74,8 @@ func TestMeshMovePreview(t *testing.T) {
 		{"already there", "PLATFORM-ADMIN", s.csrfNonce, "p-done", from, to,
 			`printf '%s' '{"from_group":"ZAGROS-DEVELOPER","to_group":"ZAGROS-OBSERVER","movers":[],"already_at_destination":1}'`,
 			`"already_at_destination":1`, 200, true},
-		{"IAM Admin refused", "IAM-ADMIN", s.csrfNonce, peer, from, to, "", "permission", 403, false},
+		{"IAM admin can preview", "IAM-ADMIN", s.csrfNonce, peer, from, to, good, `"peer_id":"p-preview"`, 200, true},
+		{"console access required", "NETBIRD-ADMIN", s.csrfNonce, peer, from, to, "", "no group with admin access", 403, false},
 		{"missing CSRF", "PLATFORM-ADMIN", "", peer, from, to, "", "CSRF token mismatch", 400, false},
 		{"missing device", "PLATFORM-ADMIN", s.csrfNonce, "", from, to, "", "Select a device", 400, false},
 		{"other user device", "PLATFORM-ADMIN", s.csrfNonce, "p-other", from, to, "", "unavailable for this user", 404, false},
@@ -144,7 +144,7 @@ func TestMeshMovePreview(t *testing.T) {
 				}
 				return
 			}
-			if got, err := os.ReadFile(mgmtPath); err != nil || string(got) != nb.URL {
+			if got, err := os.ReadFile(mgmtPath); err != nil || string(got) != s.Cfg.MovePlannerReadURL {
 				t.Fatalf("planner did not get the configured NetBird URL through its environment: %v", err)
 			}
 			wantArgs := []string{"--profile-dir=" + dir, "--context=zagros", "admin", "members", "move",
@@ -235,7 +235,8 @@ func TestMeshMovePreview(t *testing.T) {
 		post("confirm", platform, admin, peer, initial.ConfirmationToken+"x", 409)
 		post("confirm", platform, "another-admin@example.test", peer, initial.ConfirmationToken, 409)
 		post("confirm", platform, admin, "p-done", initial.ConfirmationToken, 409)
-		post("confirm", "IAM-ADMIN", admin, peer, initial.ConfirmationToken, 403)
+		post("confirm", "NETBIRD-ADMIN", admin, peer, initial.ConfirmationToken, 403)
+		post("confirm", "IAM-ADMIN", admin, peer, initial.ConfirmationToken, 200)
 
 		expired := s.issueMeshMoveConfirmation(meshMoveBinding{
 			ActorEmail: admin, Realm: "tenant", Identity: "id-1", Site: "zagros", Peer: peer, From: from, To: to,
@@ -331,11 +332,20 @@ esac
 			!strings.Contains(body, "ops/warrant/membership/zagros/orgs/fixture.yaml") {
 			t.Fatal("reloaded page did not contain the saved declaration")
 		}
-		for _, body := range []string{userPage("IAM-ADMIN", actorID), userPage(platform, "bbbbbbbb-1111-4111-8111-111111111111")} {
-			if strings.Contains(body, savedID) {
-				t.Fatal("saved declaration was disclosed outside the originating administrator's session")
-			}
+		if body := userPage("IAM-ADMIN", actorID); !strings.Contains(body, savedID) {
+			t.Fatal("same actor with console admin permission could not recover the review")
 		}
+		if body := userPage(platform, "bbbbbbbb-1111-4111-8111-111111111111"); strings.Contains(body, savedID) {
+			t.Fatal("saved declaration was disclosed to another administrator")
+		}
+		originalKratos := s.Kratos["tenant"]
+		s.Kratos["tenant"], _ = fakeKratos(t, "id-1", email, "Preview Target", []string{platform}, "active")
+		if body := userPage("IAM-ADMIN", actorID); strings.Contains(body, savedID) {
+			t.Fatal("saved declaration was disclosed after the target outranked the actor")
+		}
+		post("preview", "IAM-ADMIN", admin, peer, "", 403)
+		post("confirm", "IAM-ADMIN", admin, peer, changedDeclaration.ConfirmationToken, 403)
+		s.Kratos["tenant"] = originalKratos
 
 		auditCount := func(operationID, outcome string) int {
 			t.Helper()

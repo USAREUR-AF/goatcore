@@ -62,7 +62,7 @@ and Zenoh audit fan-out are TODO behind interfaces.
 
 ## Move a peer between mesh groups
 
-1. As a `PLATFORM-ADMIN`, open **Users → Access → Peers** on the user's detail
+1. As a console administrator, open **Users → Access → Peers** on the user's detail
    page and select **Move Group** for the device. Choose a current source
    group and a different destination group. The destination search matches
    group names case-insensitively.
@@ -107,8 +107,8 @@ for changes to `PLATFORM-ADMIN`, `BREAKGLASS`, or `EXTERNAL-INFRA`.
 
 ### Reopen a governed move result
 
-Reopen **Move Group** for the same peer after reloading the page. The
-confirming administrator can recover saved YAML or a declaration preparation
+Reopen **Move Group** for the same peer on the console site that confirmed the
+move. The confirming administrator can recover saved YAML or a declaration preparation
 failure and its next step for seven days. Repeating the same confirmation
 returns the saved result under the same operation ID. The console saves the
 review and its audit record atomically in PostgreSQL, including a failure

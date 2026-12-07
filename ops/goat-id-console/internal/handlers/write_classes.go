@@ -159,6 +159,8 @@ var routeWriteClasses = map[string]routeClass{
 	"POST /api/users/state":               cls("C44", cRevoke),
 	"POST /api/users/reinstatement-check": noWrite("reads"),
 	"POST /users/new":                     cls("C41", cUnique),
+	"POST /users/{id}/mesh-move/preview":  noWrite("reads current membership and prepares a plan"),
+	"POST /users/{id}/mesh-move/confirm":  noWrite("persists only site-local review and audit records"),
 	"POST /users/{id}/groups":             cls("C43 (X6)", cOwned, cRevoke),
 	"POST /users/{id}/revoke-sessions":    cls("C47 (X11)", cRevoke),
 	"POST /users/{id}/reset-2fa":          cls("C46", cOwned),

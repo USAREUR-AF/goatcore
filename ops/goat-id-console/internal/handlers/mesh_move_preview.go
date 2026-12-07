@@ -130,10 +130,6 @@ func (s *Server) handleMeshMoveConfirm(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMeshMoveReview(w http.ResponseWriter, r *http.Request, confirm bool) {
 	w.Header().Set("Cache-Control", "no-store")
-	if !containsString(actorFromCtx(r.Context()).Groups, platformAdminGroup) {
-		http.Error(w, "You don’t have permission to review a mesh move.", http.StatusForbidden)
-		return
-	}
 	peerID, from, to := r.PostForm.Get("peer"), r.PostForm.Get("from"), r.PostForm.Get("to")
 	if peerID == "" || strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" ||
 		strings.EqualFold(from, to) || strings.EqualFold(from, "All") || strings.EqualFold(to, "All") {

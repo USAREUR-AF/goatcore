@@ -35,6 +35,11 @@ const moveIdentity = {
   traits: { ...identity.traits, email: 'move-target@example.invalid', name: 'Move Target' },
   verifiable_addresses: [{ value: 'move-target@example.invalid', verified: true, via: 'email', status: 'completed' }],
 };
+const privilegedMoveIdentity = {
+  ...moveIdentity,
+  id: '00000000-0000-4000-8000-000000000006',
+  metadata_public: { ...moveIdentity.metadata_public, groups: ['PLATFORM-ADMIN'] },
+};
 const governedIdentity = {
   ...identity,
   id: '00000000-0000-4000-8000-000000000005',
@@ -149,6 +154,7 @@ createServer(async (req, res) => {
   if (path === `/admin/identities/${heldIdentity.id}`) return res.end(JSON.stringify(heldIdentity));
   if (path === `/admin/identities/${releaseIdentity.id}`) return res.end(JSON.stringify(releaseIdentity));
   if (path === `/admin/identities/${moveIdentity.id}`) return res.end(JSON.stringify(moveIdentity));
+  if (path === `/admin/identities/${privilegedMoveIdentity.id}`) return res.end(JSON.stringify(privilegedMoveIdentity));
   if (path === `/admin/identities/${governedIdentity.id}`) return res.end(JSON.stringify(governedIdentity));
   if (path.endsWith('/sessions') || path === '/admin/oauth2/auth/sessions/consent') return res.end('[]');
   if (path === '/admin/recovery/code') return res.end(JSON.stringify({

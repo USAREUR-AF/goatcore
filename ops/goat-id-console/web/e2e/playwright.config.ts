@@ -55,6 +55,7 @@ function consoleServer(port = CONSOLE_PORT, site = "zagros", membershipScopePath
   const here = dirname(fileURLToPath(import.meta.url));
   const repoOps = join(here, "..", "..", "..");
   return {
+    cwd: join(here, "..", ".."),
     // One pair of throwaway schemas per port, dropped and recreated at start:
     // Playwright ends the server with a signal a shell trap does not survive,
     // so cleanup on exit is not reliable and a fresh-per-run schema would leak
@@ -64,7 +65,7 @@ function consoleServer(port = CONSOLE_PORT, site = "zagros", membershipScopePath
       `psql "$E2E_PG_DSN" -v ON_ERROR_STOP=1 -qc ` +
       `'DROP SCHEMA IF EXISTS e2e_${port}_onboard CASCADE; CREATE SCHEMA e2e_${port}_onboard; ` +
       `DROP SCHEMA IF EXISTS e2e_${port}_org CASCADE; CREATE SCHEMA e2e_${port}_org;' && ` +
-      `exec go run ${join(here, "..", "..", "cmd", "console")}`,
+      "exec go run ./cmd/console",
     url: `http://127.0.0.1:${port}/healthz`,
     // Never reuse: a leftover console from an aborted run would skip the
     // state wipe above and test stale code. Point CONSOLE_URL at your own

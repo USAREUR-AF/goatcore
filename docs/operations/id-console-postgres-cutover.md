@@ -158,8 +158,9 @@ proposal including those made while on Postgres. The Postgres databases are left
 **Inside the 28 days, two rules hold.** Accounts and proposals created after the cutover live only in
 Postgres; the export brings every one of them into the fresh SQLite files, so the rollback never
 restores the stale archive over them. The export copies the legacy version 1 tables.
-It accepts onboarding schema versions 2 and 3, which add PostgreSQL-only move reviews
-and move review audit records. Those records remain in PostgreSQL after a SQLite rollback.
+A console initialized without a site stays at onboarding schema version 1 when it
+creates the site-local move review and audit tables. Their records remain in PostgreSQL
+after a SQLite rollback.
 An incompatible schema version requires a matching exporter or phase 2 refuses the rollback.
 
 **Schema versions above 1 and this rollback.** The onboarding store has schema versions 2 and 3 and

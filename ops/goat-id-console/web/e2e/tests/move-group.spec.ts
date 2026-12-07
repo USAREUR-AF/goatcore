@@ -103,7 +103,7 @@ test("a platform admin opens the move dialog for each selected peer", async ({ p
   }
 });
 
-test("an IAM admin sees a disabled move action and can discover the reason", async ({ page }) => {
+test("an IAM admin can open Move Group for an eligible peer", async ({ page }) => {
   await page.setExtraHTTPHeaders({
     "X-Forwarded-Email": "iam-admin@example.invalid",
     "X-Forwarded-Groups": "IAM-ADMIN",
@@ -111,35 +111,8 @@ test("an IAM admin sees a disabled move action and can discover the reason", asy
   await page.goto(USER_DETAIL);
 
   const row = page.getByRole("row").filter({ hasText: PEERS[0].id });
-  const move = row.getByRole("button", { name: "Move Group", exact: true });
-  const tooltip = page.getByRole("tooltip");
-  const reason = /you don.t have permission to move this device.*contact an administrator/i;
-
-  await expect(move).toBeVisible();
-  await expect(move).toBeDisabled();
-  await move.hover();
-  await expect(tooltip).toBeVisible();
-  await expect(tooltip).toHaveText(reason);
-  expect(await tooltip.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-  await page.getByRole("heading", { name: "Peers", exact: true }).hover();
-  await expect(tooltip).toBeHidden();
-
-  await move.focus();
-  await page.keyboard.press("Shift+Tab");
-  await page.keyboard.press("Tab");
-  await expect(move).toBeFocused();
-  await expect(tooltip).toBeVisible();
-  await expect(move).toHaveAccessibleDescription(reason);
-  const dialog = page.getByRole("dialog", { name: "Move Group" });
-  for (const key of ["Enter", "Space"]) {
-    await page.keyboard.press(key);
-    await expect(dialog).toHaveCount(0);
-  }
-  // Use the mouse directly because Playwright will refuse to click an aria-disabled button.
-  const bounds = await move.boundingBox();
-  expect(bounds).not.toBeNull();
-  await page.mouse.click(bounds!.x + bounds!.width / 2, bounds!.y + bounds!.height / 2);
-  await expect(dialog).toHaveCount(0);
+  await row.getByRole("button", { name: "Move Group", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Move Group" })).toBeVisible();
 });
 
 test.describe("disabled move explanation", () => {
@@ -151,13 +124,14 @@ test.describe("disabled move explanation", () => {
   });
 
   test("keyboard users can dismiss the tooltip and keep button focus", async ({ page }) => {
-    await page.goto(USER_DETAIL);
+    await page.goto("/users/00000000-0000-4000-8000-000000000006");
     const row = page.getByRole("row").filter({ hasText: PEERS[0].id });
     const move = row.getByRole("button", { name: "Move Group", exact: true });
     const tooltip = row.getByRole("tooltip");
 
     await move.focus();
     await expect(tooltip).toBeVisible();
+    await expect(move).toHaveAccessibleDescription(/you don.t have permission to move this device/i);
     await page.keyboard.press("Escape");
     await expect(tooltip).toBeHidden();
     await expect(move).toBeFocused();
@@ -170,7 +144,7 @@ test.describe("disabled move explanation", () => {
 
   test("the tooltip stays inside a narrow viewport", async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 568 });
-    await page.goto(USER_DETAIL);
+    await page.goto("/users/00000000-0000-4000-8000-000000000006");
     const row = page.getByRole("row").filter({ hasText: PEERS[0].id });
     const move = row.getByRole("button", { name: "Move Group", exact: true });
     const tooltip = row.getByRole("tooltip");

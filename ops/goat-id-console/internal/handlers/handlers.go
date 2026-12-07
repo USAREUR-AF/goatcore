@@ -1946,7 +1946,7 @@ func (s *Server) handleUserDetail(w http.ResponseWriter, r *http.Request) {
 		HasSecondFactor:      identity.HasSecondFactor(),
 		Aff:                  s.resolveAffiliation(*identity),
 		Authority:            s.membershipAuthority(),
-		CanMovePeer:          containsString(actorFromCtx(r.Context()).Groups, platformAdminGroup),
+		CanMovePeer:          !targetOutranksActor(actorFromCtx(r.Context()), identity),
 		MovePreviewAvailable: s.movePlannerAvailable(),
 	}
 	var lookupErr error

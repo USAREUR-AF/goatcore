@@ -332,7 +332,7 @@ cannot tell whether that file is current: `membership.py --check` with the same
 
 1. Edit the relevant scope fragment, or use
    `goat admin members move ... --write-entry` in the declaration checkout.
-   For one device's mesh move, a platform admin can preview and confirm in
+   For one device's mesh move, a console administrator can preview and confirm in
    [Move Group](../../ops/goat-id-console/README.md#move-a-peer-between-mesh-groups).
    The console identifies the fragment and supplies YAML to add or replace
    the device entry. If the fragment is missing, it supplies the new file.
