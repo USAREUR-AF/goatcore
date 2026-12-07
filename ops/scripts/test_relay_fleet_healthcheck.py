@@ -7,9 +7,12 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
+import ssl
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -100,6 +103,7 @@ class FleetTests(unittest.TestCase):
         with (
             patch.object(health, "resolve_all", return_value=["192.0.2.99"]),
             patch.object(health, "probe_tcp", return_value="OPEN"),
+            patch.object(health, "probe_tls", return_value="OPEN"),
         ):
             result = health.check_fleets(fleets, 1)
         self.assertTrue(result["healthy"])
@@ -121,13 +125,14 @@ class FleetTests(unittest.TestCase):
             patch.object(
                 health, "resolve_all", return_value=["192.0.2.1", "192.0.2.99"]
             ),
+            patch.object(health, "probe_tls", return_value="OPEN"),
             patch.object(
-                health, "probe_tcp", side_effect=["OPEN", "OPEN", "REFUSED"]
+                health, "probe_tcp", side_effect=["OPEN", "REFUSED"]
             ) as probe,
         ):
             result = health.check_fleets(self.fleet(), 1)
         self.assertFalse(result["healthy"])
-        self.assertEqual(probe.call_count, 3)
+        self.assertEqual(probe.call_count, 2)
         self.assertEqual(
             result["checks"][-1]["target"], "pool.example.test->192.0.2.99"
         )
@@ -136,6 +141,7 @@ class FleetTests(unittest.TestCase):
         with (
             patch.object(health, "resolve_all", return_value=[]),
             patch.object(health, "probe_tcp", return_value="OPEN"),
+            patch.object(health, "probe_tls", return_value="OPEN"),
         ):
             result = health.check_fleets(self.fleet(), 1)
         self.assertFalse(result["healthy"])
@@ -173,6 +179,7 @@ class FleetTests(unittest.TestCase):
             contextlib.redirect_stderr(err),
             patch.object(health, "resolve_all", return_value=["192.0.2.99"]),
             patch.object(health, "probe_tcp", return_value=status),
+            patch.object(health, "probe_tls", return_value=status),
             patch.dict(os.environ, {"REGIONS": "", "RELAY_HC_TIMEOUT": "1"}),
         ):
             os.environ.pop("REGIONS")
@@ -211,6 +218,7 @@ class FleetTests(unittest.TestCase):
         with (
             patch.object(health, "resolve_all", return_value=["192.0.2.99"]) as resolve,
             patch.object(health, "probe_tcp", return_value="OPEN"),
+            patch.object(health, "probe_tls", return_value="OPEN"),
         ):
             result = health.check_fleets(fleets, 1, {"fra"})
         self.assertTrue(result["healthy"])
@@ -257,6 +265,138 @@ class FleetTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 2)
             self.assertTrue(result.stderr)
+
+
+
+NAME = "relay-fra.zagros.example"
+
+
+def _openssl(*args, cwd):
+    subprocess.run(["openssl", *args], cwd=cwd, check=True, capture_output=True)
+
+
+def make_ca(directory):
+    """A throwaway root, written as ca.pem / ca.key in directory."""
+    _openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+             "-nodes", "-days", "30", "-subj", "/CN=relay health test root",
+             "-keyout", "ca.key", "-out", "ca.pem",
+             "-addext", "basicConstraints=critical,CA:TRUE",
+             "-addext", "keyUsage=critical,keyCertSign,cRLSign", cwd=directory)
+    return directory / "ca.pem"
+
+
+def make_leaf(directory, stem, name, days):
+    """A certificate for name, valid days, signed by directory's ca.pem."""
+    (directory / f"{stem}.ext").write_text(
+        f"subjectAltName=DNS:{name}\n"
+        "basicConstraints=CA:FALSE\n"
+        "keyUsage=critical,digitalSignature\n"
+        "extendedKeyUsage=serverAuth\n"
+        "authorityKeyIdentifier=keyid\n"
+        "subjectKeyIdentifier=hash\n"
+    )
+    _openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+             "-subj", f"/CN={name}", "-keyout", f"{stem}.key", "-out", f"{stem}.csr",
+             cwd=directory)
+    _openssl("x509", "-req", "-in", f"{stem}.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+             "-CAcreateserial", "-days", str(days), "-extfile", f"{stem}.ext",
+             "-out", f"{stem}.pem", cwd=directory)
+    return directory / f"{stem}.pem", directory / f"{stem}.key"
+
+
+class TlsProbeTests(unittest.TestCase):
+    """probe_tls against a real TLS listener in this process."""
+
+    def setUp(self):
+        if not shutil.which("openssl"):
+            self.skipTest("openssl is required")
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.ca = make_ca(self.dir)
+
+    def serve(self, cert, key):
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        self.addCleanup(listener.close)
+        stop = threading.Event()
+
+        def accept():
+            listener.settimeout(0.2)
+            while not stop.is_set():
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    continue
+                with conn:
+                    try:
+                        with context.wrap_socket(conn, server_side=True):
+                            pass
+                    except (ssl.SSLError, OSError):
+                        pass
+
+        thread = threading.Thread(target=accept, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(stop.set)
+        port = patch.object(health, "PORT", listener.getsockname()[1])
+        port.start()
+        self.addCleanup(port.stop)
+
+    def probe(self, name=NAME, cafile="ca", min_days=25):
+        ca = str(self.ca) if cafile == "ca" else cafile
+        return health.probe_tls("127.0.0.1", 2, name, min_days, ca)
+
+    def test_a_trusted_certificate_for_the_name_with_time_left_is_open(self):
+        self.serve(*make_leaf(self.dir, "leaf", NAME, 60))
+        self.assertEqual(self.probe(), "OPEN")
+
+    def test_a_certificate_inside_the_floor_reports_its_days(self):
+        self.serve(*make_leaf(self.dir, "leaf", NAME, 10))
+        self.assertRegex(self.probe(), r"^EXPIRES_IN_(9|10)D$")
+
+    def test_a_certificate_for_another_name_is_untrusted(self):
+        self.serve(*make_leaf(self.dir, "leaf", "relay-dub.zagros.example", 60))
+        self.assertEqual(self.probe(), "UNTRUSTED")
+
+    def test_a_chain_to_an_unknown_root_is_untrusted(self):
+        self.serve(*make_leaf(self.dir, "leaf", NAME, 60))
+        self.assertEqual(self.probe(cafile=None), "UNTRUSTED")
+
+    def test_without_a_declared_name_the_chain_and_expiry_are_still_checked(self):
+        self.serve(*make_leaf(self.dir, "leaf", "relay-dub.zagros.example", 10))
+        self.assertRegex(self.probe(name=None), r"^EXPIRES_IN_(9|10)D$")
+
+    def test_nothing_listening_is_refused(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            free = s.getsockname()[1]
+        with patch.object(health, "PORT", free):
+            self.assertEqual(self.probe(), "REFUSED")
+
+
+class TlsSettingsTests(unittest.TestCase):
+    def test_tls_name_is_read_from_the_row_and_validated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "relays.conf").write_text(
+                f"fra 192.0.2.1 eu-central-1 i-0 zagros enroll_host=netbird.zagros.example tls_name={NAME}\n"
+            )
+            self.assertEqual(health.load_fleet("zagros", root)[0]["tls_name"], NAME)
+            (root / "relays.conf").write_text(
+                "fra 192.0.2.1 eu-central-1 i-0 zagros enroll_host=netbird.zagros.example tls_name=-bad-\n"
+            )
+            with self.assertRaises(ValueError):
+                health.load_fleet("zagros", root)
+
+    def test_bad_floor_and_missing_ca_file_are_usage_errors(self):
+        for env in ({"RELAY_HC_MIN_DAYS": "soon"}, {"RELAY_HC_CA_FILE": "/no/such/ca.pem"}):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), patch.dict(os.environ, env):
+                self.assertEqual(health.main(["--environment", "all"]), 2)
+            self.assertIn("relay-fleet-healthcheck:", err.getvalue())
 
 
 if __name__ == "__main__":
