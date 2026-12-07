@@ -104,6 +104,7 @@
 - name: object-store | name the cutover role for the includes below
   ansible.builtin.set_fact:
     object_store_cutover_role: rustfs-cutover
+  tags: [always]
 
 - name: object-store guard | read this host's cutover record
   ansible.builtin.slurp:

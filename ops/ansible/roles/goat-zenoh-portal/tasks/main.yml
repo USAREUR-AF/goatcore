@@ -28,12 +28,15 @@
 # static scanner follows include_role without evaluating conditions and never
 # terminates (Trivy 0.75's Ansible checker used 112 GB on this tree and was
 # killed). A scanner evaluates defaults, not set_fact, so the name is set here.
+- name: "island write classes | gate G3"
+  ansible.builtin.import_tasks: ../../../tasks/assert-island-write-class-g3.yml
+  tags: [always]
+
+# After the G3 import, which every surface role runs first
+# (ops/ansible/tests/island-write-class-g3/test_role_g3.py).
 - name: object-store | name the cutover role for the includes below
   ansible.builtin.set_fact:
     object_store_cutover_role: rustfs-cutover
-
-- name: "island write classes | gate G3"
-  ansible.builtin.import_tasks: ../../../tasks/assert-island-write-class-g3.yml
   tags: [always]
 
 - name: Refuse replay enablement pending owner governance

@@ -29,6 +29,7 @@
 - name: object-store | name the cutover role for the includes below
   ansible.builtin.set_fact:
     object_store_cutover_role: rustfs-cutover
+  tags: [always]
 
 - name: audit-subscriber | where the declared object store stands now, after the readers
   ansible.builtin.include_tasks: store-round.yml

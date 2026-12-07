@@ -36,6 +36,7 @@
 - name: object-store | name the cutover role for the includes below
   ansible.builtin.set_fact:
     object_store_cutover_role: rustfs-cutover
+  tags: [always]
 
 - name: audit-subscriber | no site turns on the audit spool yet
   # docs/design/island-mode-audit-spool.md §8: the flag declares a phone site's

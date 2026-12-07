@@ -12,6 +12,7 @@
 - name: object-store | name the cutover role for the includes below
   ansible.builtin.set_fact:
     object_store_cutover_role: rustfs-cutover
+  tags: [always]
 
 - name: Require a reviewed immutable mc client image before installation
   ansible.builtin.assert:
