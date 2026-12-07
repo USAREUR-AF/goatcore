@@ -9,4 +9,4 @@ group_vars and refused with GB-194 ("nothing says where their CA goes for the ed
 now reads the switch through the same function as the others: the edge group, else `peering_edges`,
 else `all`. GB-275, phase 12's refusal when the edge is another machine, now names where to set
 the switch: a hand-written file under `ops/ansible/group_vars/<edge_group>/`, or under
-`peering_edges/` or `all/`; goatbuilder does not read it from a site group's group_vars. (#PR)
+`peering_edges/` or `all/`; goatbuilder does not read it from a site group's group_vars. (#2667)
