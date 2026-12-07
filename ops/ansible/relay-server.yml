@@ -439,6 +439,35 @@
           changed_when: false
           failed_when: relay_tls_check.rc != 0
 
+        # PROVE THE RENEWAL HOOK RESTARTS THE RELAY. The container task above
+        # recreates netbird-relay, so on its own the certificate check below
+        # would pass whether or not a renewal can ever reach the relay. This
+        # runs the installed hook the way certbot does after a renewal and
+        # fails the deploy unless the container's start time moved: a missing
+        # hook, a hook that is not executable and a hook that exits 0 without
+        # restarting the relay all fail here. The check below then proves the
+        # restarted relay serves the certificate on disk. The cost is one
+        # extra relay restart per deploy.
+        - name: Prove the renewal hook restarts the relay
+          ansible.builtin.shell: |
+            set -euo pipefail
+            hook=/etc/letsencrypt/renewal-hooks/deploy/netbird-relay-restart.sh
+            if [ ! -x "$hook" ]; then
+              echo "no executable deploy hook at $hook: a renewed certificate never reaches the relay" >&2
+              exit 1
+            fi
+            before=$(docker inspect -f '{% raw %}{{.State.StartedAt}}{% endraw %}' netbird-relay)
+            "$hook"
+            after=$(docker inspect -f '{% raw %}{{.State.StartedAt}}{% endraw %}' netbird-relay)
+            if [ "$before" = "$after" ]; then
+              echo "$hook exited 0 but did not restart netbird-relay (started $before)" >&2
+              exit 1
+            fi
+          args:
+            executable: /bin/bash
+          register: relay_hook_proof
+          changed_when: true
+
         # PROVE THE RELAY SERVES THE CERTIFICATE ON DISK. The renewal dry-run
         # proves certbot can renew; it says nothing about the certificate the
         # running relay holds in memory. A relay with a renewed certificate on

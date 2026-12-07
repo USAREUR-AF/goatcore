@@ -7,6 +7,9 @@ refuses it. relay-server.yml answers that twice:
 
 - a certbot deploy hook restarts the relay after every renewal, and a restart
   that fails fails the hook;
+- the deploy runs that hook itself and fails unless the relay's container
+  start time moved, so a missing hook or one that restarts nothing fails the
+  deploy rather than being hidden by the deploy's own container recreate;
 - the deploy compares the certificate the relay serves with the one on disk and
   fails when they differ, or when nothing answers.
 
@@ -30,6 +33,7 @@ from test_ansible_secret_tasks import extract, redirect_etc, rename, require_ans
 ROOT = Path(__file__).resolve().parents[1]
 PLAY = ROOT / 'ops/ansible/relay-server.yml'
 HOOK_TASK = 'Restart the relay after every certificate renewal (certbot deploy hook)'
+PROOF_TASK = 'Prove the renewal hook restarts the relay'
 CHECK_TASK = 'Prove the relay serves the certificate on disk'
 NAME = 'relay.zagros.example.org'
 
@@ -37,6 +41,31 @@ NAME = 'relay.zagros.example.org'
 FAKE_DOCKER = '''#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_LOG"
 exit "${FAKE_DOCKER_RC:-0}"
+'''
+
+
+# Stand-in docker that keeps a relay: `restart` replaces the TLS server on
+# FAKE_PORT with one presenting the certificate named in FAKE_STATE/cert and
+# moves the start time that `inspect` prints.
+STATEFUL_DOCKER = '''#!/bin/sh
+printf '%s\\n' "$*" >> "$FAKE_LOG"
+case "$1" in
+  inspect) cat "$FAKE_STATE/started" ;;
+  restart)
+    [ "${FAKE_DOCKER_RC:-0}" = 0 ] || exit "$FAKE_DOCKER_RC"
+    if [ -f "$FAKE_STATE/pid" ]; then
+      pid=$(cat "$FAKE_STATE/pid")
+      kill "$pid" 2>/dev/null || true
+      n=0
+      while kill -0 "$pid" 2>/dev/null && [ $n -lt 50 ]; do sleep 0.1; n=$((n+1)); done
+    fi
+    openssl s_server -quiet -accept "$FAKE_PORT" -cert "$(cat "$FAKE_STATE/cert")" \\
+      -key "$(cat "$FAKE_STATE/key")" </dev/null >/dev/null 2>&1 &
+    echo $! > "$FAKE_STATE/pid"
+    n=$(cat "$FAKE_STATE/started" 2>/dev/null || echo 0)
+    echo $((n + 1)) > "$FAKE_STATE/started"
+    ;;
+esac
 '''
 
 
@@ -153,6 +182,92 @@ class DeployProvesTheRelayServesTheCertificateOnDisk(unittest.TestCase):
         r = run_play(self.tmp, self.tasks)
         self.assertNotEqual(r.returncode, 0, 'a relay that answered nothing passed')
         self.assertIn('no certificate', r.stdout + r.stderr)
+
+
+class DeployRunsTheHookAndSeesTheRelayRestart(unittest.TestCase):
+    """The deploy's own proof that a renewal reaches the relay.
+
+    The relay starts on an old certificate and a renewed one is on disk, the
+    state after certbot renews and before anything restarts the relay. The
+    deploy runs the hook, checks the start time moved, and checks the relay now
+    serves the certificate on disk.
+    """
+
+    def setUp(self):
+        require_ansible_playbook(self)
+        for tool in ('openssl', 'timeout'):
+            if not shutil.which(tool):
+                self.skipTest(f'{tool} is required')
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.port = free_port()
+        live = self.tmp / 'live' / NAME
+        live.mkdir(parents=True)
+        old, old_key = make_cert(self.tmp, 'old')
+        renewed, renewed_key = make_cert(self.tmp, 'renewed')
+        shutil.copy(renewed, live / 'fullchain.pem')
+
+        bindir = self.tmp / 'bin'
+        bindir.mkdir()
+        (bindir / 'docker').write_text(STATEFUL_DOCKER)
+        (bindir / 'docker').chmod(0o755)
+        self.state = self.tmp / 'state'
+        self.state.mkdir()
+        self.log = self.tmp / 'docker.log'
+        self.env = {'PATH': f'{bindir}:{os.environ["PATH"]}', 'FAKE_LOG': str(self.log),
+                    'FAKE_STATE': str(self.state), 'FAKE_PORT': str(self.port)}
+        self.addCleanup(self.stop_relay)
+
+        # The relay as certbot leaves it: running on the old certificate.
+        self.present(old, old_key)
+        subprocess.run(['docker', 'restart', 'netbird-relay'], env=dict(os.environ, **self.env), check=True)
+        self.wait_listening()
+        self.present(renewed, renewed_key)
+
+        tasks = extract(PLAY, [HOOK_TASK, PROOF_TASK, CHECK_TASK])
+        redirect_etc(tasks, self.tmp)
+        rename(tasks, {'/etc/letsencrypt/live/': f'{self.tmp}/live/',
+                       '127.0.0.1:33073': f'127.0.0.1:{self.port}'})
+        tasks[2]['retries'], tasks[2]['delay'] = 5, 1
+        self.install, self.proof_and_check = tasks[0], tasks[1:]
+        self.hook = self.tmp / 'netbird-relay-restart.sh'
+
+    def present(self, cert, key):
+        (self.state / 'cert').write_text(str(cert))
+        (self.state / 'key').write_text(str(key))
+
+    def wait_listening(self):
+        for _ in range(50):
+            with socket.socket() as s:
+                if s.connect_ex(('127.0.0.1', self.port)) == 0:
+                    return
+            time.sleep(0.1)
+        self.fail('the stand-in relay never listened')
+
+    def stop_relay(self):
+        pid = self.state / 'pid'
+        if pid.exists():
+            subprocess.run(['kill', pid.read_text().strip()], capture_output=True)
+
+    def deploy(self, tasks):
+        return run_play(self.tmp, tasks, self.env)
+
+    def test_passes_when_the_hook_restarts_the_relay_onto_the_renewed_certificate(self):
+        r = self.deploy([self.install, *self.proof_and_check])
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-3000:])
+        self.assertEqual(self.log.read_text().count('restart netbird-relay'), 2)
+
+    def test_fails_when_the_hook_is_removed(self):
+        r = self.deploy(self.proof_and_check)
+        self.assertNotEqual(r.returncode, 0, 'the deploy passed with no renewal hook')
+        self.assertIn('no executable deploy hook', r.stdout + r.stderr)
+
+    def test_fails_when_the_hook_restarts_nothing(self):
+        self.hook.write_text('#!/bin/sh\nexit 0\n')
+        self.hook.chmod(0o755)
+        r = self.deploy(self.proof_and_check)
+        self.assertNotEqual(r.returncode, 0, 'the deploy passed with a hook that restarts nothing')
+        self.assertIn('did not restart netbird-relay', r.stdout + r.stderr)
 
 
 if __name__ == '__main__':
