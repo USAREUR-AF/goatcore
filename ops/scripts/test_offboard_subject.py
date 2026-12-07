@@ -45,7 +45,7 @@ class SubjectTests(unittest.TestCase):
         for value in ["example-user", "person@example.test", "PERSON@EXAMPLE.TEST"]:
             with self.subTest(value=value):
                 self.assertEqual(self.resolve(value),
-                                 [("test", "example-user", "person@example.test", "example")])
+                                 [("test", "example-user", "person@example.test", None)])
 
     def test_unicode_email_is_not_an_ascii_alias(self):
         self.manifest(email="k@example.test")
@@ -98,76 +98,6 @@ class SubjectTests(unittest.TestCase):
         self.manifest("test-two", email="different@example.test")
         with self.assertRaises(subject.Refusal):
             self.resolve(goatnets=["test", "test-two"])
-
-    def test_conflicting_github_logins_name_the_goatnets(self):
-        self.manifest("test-two", github="different")
-        rows = self.resolve(goatnets=["test", "test-two"])
-        with self.assertRaises(subject.Refusal) as caught:
-            subject.resolve_github(rows, "", False, self.operators)
-        self.assertIn("test=example", str(caught.exception))
-        self.assertIn("test-two=different", str(caught.exception))
-
-    def test_invalid_github_login_refuses_without_echoing_manifest(self):
-        path = self.operators / "test/example-user.yml"
-        for github in ("@secret-login", "-secret-login", "bad_name", "x" * 40, 123):
-            value = {"identity": {"handle": "example-user",
-                                  "email": "person@example.test",
-                                  "github": github,
-                                  "note": "do-not-echo-this"}}
-            path.write_text(yaml.safe_dump(value))
-            with self.subTest(github=github), self.assertRaises(subject.Refusal) as caught:
-                self.resolve()
-            self.assertEqual(str(caught.exception),
-                             "example-user.yml: invalid identity.github")
-            self.assertNotIn(str(github), str(caught.exception))
-            self.assertNotIn("do-not-echo-this", str(caught.exception))
-
-    def test_invalid_github_login_in_nonmatching_manifest_is_ignored(self):
-        self.manifest(handle="teammate", email="teammate@example.test",
-                      github="@secret-login")
-        self.assertEqual(self.resolve(),
-                         [("test", "example-user", "person@example.test", "example")])
-
-    def test_github_binding_uses_manifest_and_matches_case_insensitively(self):
-        rows = self.resolve()
-        self.assertEqual(subject.resolve_github(rows, "", False, self.operators), ("example", "manifest"))
-        self.assertEqual(subject.resolve_github(rows, "ExAmPlE", False, self.operators),
-                         ("example", "manifest"))
-
-    def test_github_binding_requires_acknowledgement_when_manifest_omits_login(self):
-        self.manifest(github=None)
-        rows = self.resolve()
-        with self.assertRaises(subject.Refusal):
-            subject.resolve_github(rows, "example", False, self.operators)
-        self.assertEqual(subject.resolve_github(rows, "example", True, self.operators),
-                         ("example", "operator-unverified"))
-
-    def test_unverified_login_owned_by_another_person_is_refused(self):
-        self.manifest(github=None)
-        self.manifest(goatnet="other", handle="teammate", email="teammate@example.test",
-                      github="Teammate-Login")
-        rows = self.resolve()
-        with self.assertRaises(subject.Refusal) as caught:
-            subject.resolve_github(rows, "teammate-login", True, self.operators)
-        self.assertIn("teammate", str(caught.exception))
-        self.assertEqual(subject.resolve_github(rows, "unclaimed-login", True, self.operators),
-                         ("unclaimed-login", "operator-unverified"))
-
-    def test_unverified_login_named_by_the_subject_elsewhere_is_accepted(self):
-        self.manifest(github=None)
-        self.manifest(goatnet="other", handle="example-user", email="PERSON@example.test",
-                      github="example")
-        rows = self.resolve()
-        self.assertEqual(subject.resolve_github(rows, "example", True, self.operators),
-                         ("example", "operator-unverified"))
-
-    def test_unverified_login_refused_when_another_manifest_is_unreadable(self):
-        self.manifest(github=None)
-        (self.operators / "other").mkdir()
-        (self.operators / "other/broken.yml").write_text("identity: [")
-        rows = self.resolve()
-        with self.assertRaises(subject.Refusal):
-            subject.resolve_github(rows, "unclaimed-login", True, self.operators)
 
     def test_invalid_manifests_fail_without_echoing_content(self):
         path = self.operators / "test/example-user.yml"
@@ -233,7 +163,7 @@ else:
         if all_goatnets:
             args.append("--all-goatnets")
         if apply:
-            args.append("--apply")
+            args += ["--apply", "--reason", "left-service", "--confirmed-by", "test-confirmer", "--operator", "test-operator", "--yes"]
         env = dict(os.environ, PATH=str(bindir) + os.pathsep + os.environ["PATH"],
                    HOME=str(self.home), FIXTURE_ROOT=str(self.root), FIXTURE_LOG=str(log))
         env.pop("GOAT_PROFILE_DIR", None)

@@ -296,7 +296,7 @@ func TestRevocationsAreNotOwnerFiltered(t *testing.T) {
 		t.Fatalf("offboard result at site_a: %v", err)
 	}
 	p2 := newProposalIn(t, b, ProposalOnboarded)
-	if ok, err := a.MarkOffboardedFrom(ctx, p2.ID, "admin@example.org", "left"); err != nil || !ok {
+	if ok, err := a.MarkOffboardedFrom(ctx, p2.ID, "admin@example.org", "left", ""); err != nil || !ok {
 		t.Fatalf("offboard mark at site_a of a site_b proposal: %v, %v", ok, err)
 	}
 	p3 := newProposalIn(t, b, ProposalOffboarding)
@@ -370,20 +370,15 @@ func init() {
 			p := newProposalIn(t, by, ProposalProposed)
 			return func(at *Store) error { return at.UpdateDraftNote(context.Background(), p.ID, "still incomplete") }
 		}},
-		ownedWrite{"SetProposalGitHub", func(t *testing.T, by *Store) func(*Store) error {
-			p := withManifest(t, by, ProposalOnboarded)
+		ownedWrite{"ApproveReviewedProposal", func(t *testing.T, by *Store) func(*Store) error {
+			p := newProposalIn(t, by, ProposalSponsorApproved)
 			return func(at *Store) error {
-				_, err := at.SetProposalGitHub(context.Background(), p.ID, "octo-login")
-				return err
+				return at.ApproveReviewedProposal(t.Context(), p, "admin", "", "{}", "example-org")
 			}
 		}},
-		ownedWrite{"SetProposalRepoGrants", func(t *testing.T, by *Store) func(*Store) error {
+		ownedWrite{"QueueSecurityAdvance", func(t *testing.T, by *Store) func(*Store) error {
 			p := newProposalIn(t, by, ProposalOnboarded)
-			return func(at *Store) error { return at.SetProposalRepoGrants(context.Background(), p.ID, `[]`) }
-		}},
-		ownedWrite{"SetProposalRepoOverrides", func(t *testing.T, by *Store) func(*Store) error {
-			p := newProposalIn(t, by, ProposalOnboarded)
-			return func(at *Store) error { return at.SetProposalRepoOverrides(context.Background(), p.ID, `{}`) }
+			return func(at *Store) error { return at.QueueSecurityAdvance(t.Context(), p, "{}", "example-org") }
 		}},
 		ownedWrite{"ArchiveProposal", func(t *testing.T, by *Store) func(*Store) error {
 			p := newProposalIn(t, by, ProposalOnboarded)

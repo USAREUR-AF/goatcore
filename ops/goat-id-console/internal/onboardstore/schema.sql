@@ -80,17 +80,11 @@ CREATE TABLE IF NOT EXISTS onboard_proposals (
     -- as a mesh link (portal base + this path) so the enrollee pulls their own
     -- cert bundle over the private mesh — no operator hand-off.
     bundle_path     TEXT COLLATE "C" NOT NULL DEFAULT '',
-    -- JSON array of the GitHub repo-collaborator grants attempted at provision
-    -- ({owner, repo, permission, outcome}), recorded fail-open so the welcome
-    -- package can surface which repos the person was added to
-    -- (docs/design/onboarding-github-repo-grants.md). '[]' when none / feature off.
+    -- Legacy grant history and explicitly approved security-notice outcomes.
     repo_grants     TEXT COLLATE "C" NOT NULL DEFAULT '[]',
-    -- JSON object of per-onboardee repo-grant OVERRIDES (the "audible" layer on top
-    -- of the on-rails policy engine): {add:[{repo,permission}], remove:[{repo}]}.
-    -- Set at sponsor-approve / admin-approve / provision to add a repo the policy
-    -- wouldn't grant, or drop one it would. The effective set = policy ⊕ overrides
-    -- (docs/design/onboarding-github-repo-grants.md §2). '{}' when none.
+    -- Retired repository overrides; lifecycle handlers no longer write them.
     repo_overrides  TEXT COLLATE "C" NOT NULL DEFAULT '{}',
+    security_advance_pending TEXT COLLATE "C" NOT NULL DEFAULT '',
     -- Collaboration-environment account the runner provisioned (collab.enabled),
     -- recorded read-only for mesh-plane AWARENESS — the mesh tracks who has collab
     -- access but never governs it. '' when not provisioned. The one-time setup link
@@ -137,6 +131,11 @@ CREATE TABLE IF NOT EXISTS onboard_proposals (
     offboard_finished_by TEXT COLLATE "C" NOT NULL DEFAULT '',
     offboard_finish_outcome TEXT COLLATE "C" NOT NULL DEFAULT '',
     offboard_finish_summary TEXT COLLATE "C" NOT NULL DEFAULT '',
+    offboard_github_status TEXT COLLATE "C" NOT NULL DEFAULT '',
+    offboard_github_note TEXT COLLATE "C" NOT NULL DEFAULT '',
+    offboard_github_id BIGINT NOT NULL DEFAULT 0,
+    offboard_github_org TEXT COLLATE "C" NOT NULL DEFAULT '',
+    offboard_github_checked_at BIGINT NOT NULL DEFAULT 0,
     -- When a runner claimed this row (onboarding/offboarding); the requeue
     -- sweep's anchor for a claim a dead runner abandoned (goat#977). 0 when
     -- unclaimed or requeued.

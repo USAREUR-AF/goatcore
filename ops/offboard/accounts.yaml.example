@@ -9,7 +9,7 @@ schema: goat-offboard-accounts/v1
 accounts:
   # A service with a plug-in: ops/offboard/plugins/<type> must exist and be
   # executable. match says who the person is there: email (their login
-  # email), github (the GitHub login bound in their manifest), or declared
+  # email), or declared
   # (identity.accounts.<id> in their manifest, or --account-handle <id>=<h>).
   - id: paging
     type: pagerduty

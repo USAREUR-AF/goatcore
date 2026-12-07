@@ -7,14 +7,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/onboardstore"
 )
 
 // offboard_verify.go — the offboard-verification view (goat#319): a
 // read-only, admin-gated page that answers "is this person actually gone?"
-// across the four identity planes. Verification is a different job from the
+// across the access planes. Verification is a different job from the
 // cut (#260 / the CLI's revoke): the planes don't stay in sync on their own,
 // and residue — an offboarded admin still holding an op-key or a shell key —
 // is the known failure mode this page exists to make visible.
@@ -47,10 +49,13 @@ const (
 // offboardPlane is one row of the view: a plane, its still-present flag, and
 // the evidence line backing the flag.
 type offboardPlane struct {
-	Key    string // login | operator-keys | ssh-keys | mesh | fabric
-	Label  string
-	Status string // present | absent | unknown
-	Detail string
+	Key        string // login | operator-keys | ssh-keys | mesh | fabric | github
+	Label      string
+	Status     string // present | absent | unknown
+	Detail     string
+	CleanupURL string
+	RecheckURL string
+	Historical bool
 }
 
 // offboardVerifyVars is the page payload.
@@ -97,7 +102,7 @@ func (s *Server) handleOffboardVerify(w http.ResponseWriter, r *http.Request) {
 	} else {
 		handle = person
 	}
-	p, found, err := s.Onboard.LatestProposalFor(ctx, person)
+	p, found, err := s.offboardVerifyRecord(ctx, person, r.URL.Query().Get("departure"))
 	switch {
 	case err != nil:
 		ov.Receipt = receiptNone
@@ -132,9 +137,12 @@ func (s *Server) handleOffboardVerify(w http.ResponseWriter, r *http.Request) {
 	mesh, fabric := s.portalPlanes(ctx, person)
 
 	ov.Planes = []offboardPlane{login, opKeys, sshKeys, mesh, fabric}
+	if github, ok := s.githubOffboardPlane(r, p); ok {
+		ov.Planes = append(ov.Planes, github)
+	}
 	ov.Verdict = verdictClear
 	for _, pl := range ov.Planes {
-		if pl.Status == planeUnknown && ov.Verdict != verdictLingering {
+		if (pl.Status == planeUnknown || pl.Historical) && ov.Verdict != verdictLingering {
 			ov.Verdict = verdictUnverified
 		}
 		if pl.Status == planePresent {
@@ -142,6 +150,86 @@ func (s *Server) handleOffboardVerify(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.render(w, r, "offboard_verify", vars)
+}
+
+// A Verify link from Departures identifies the exact record. A standalone
+// lookup by email or handle still shows the person's latest proposal.
+func (s *Server) offboardVerifyRecord(ctx context.Context, person, departureID string) (*onboardstore.Proposal, bool, error) {
+	if departureID == "" {
+		return s.Onboard.LatestProposalFor(ctx, person)
+	}
+	p, err := s.Onboard.GetProposal(ctx, departureID)
+	if err != nil {
+		return nil, false, err
+	}
+	if !slices.Contains(onboardstore.DepartureStatuses, p.Status) ||
+		(!strings.EqualFold(p.Handle, person) && !strings.EqualFold(p.Email, person)) {
+		return nil, false, nil
+	}
+	return p, true, nil
+}
+
+func (s *Server) githubOffboardPlane(r *http.Request, p *onboardstore.Proposal) (offboardPlane, bool) {
+	enabled := s.GitHubOffboard != nil
+	if !enabled && (p == nil || p.OffboardGitHubStatus == "") {
+		return offboardPlane{}, false
+	}
+	pl := offboardPlane{Key: "github", Label: "Private GitHub repositories", Status: planeUnknown,
+		Detail: "No GitHub cleanup check recorded."}
+	if p == nil {
+		return pl, true
+	}
+	if s.personAboveTierVr6w(r, p) {
+		pl.Detail = tierCeilingRefusal
+		return pl, true
+	}
+	if enabled && slices.Contains(onboardstore.DepartureStatuses, p.Status) {
+		pl.CleanupURL = "/departures/" + url.PathEscape(p.ID) + "/github"
+	}
+	status, note := p.OffboardGitHubStatus, p.OffboardGitHubNote
+	if status == onboardstore.GitHubOffboardVerified && pl.CleanupURL != "" &&
+		p.OffboardGitHubOrg != "" && strings.EqualFold(p.OffboardGitHubOrg, s.githubCleanupOrg()) {
+		ids, err := offboardGitHubIDs(p)
+		if err == nil && len(ids) != 0 {
+			q := url.Values{"person": {p.Handle}, "departure": {p.ID}, "recheck": {"github"}}
+			pl.RecheckURL = "/offboard-verify?" + q.Encode()
+			if r.URL.Query().Get("recheck") == "github" {
+				ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+				defer cancel()
+				status, note = checkDepartedGitHub(ctx, ids, s.GitHubOffboard.Check)
+				setGitHubPlaneResult(&pl, status, note)
+				pl.Detail = "Checked GitHub just now. " + pl.Detail
+				return pl, true
+			}
+		}
+	}
+	setGitHubPlaneResult(&pl, status, note)
+	pl.Historical = status == onboardstore.GitHubOffboardVerified
+	if p.OffboardGitHubAt > 0 {
+		pl.Detail += " Last recorded " + time.Unix(p.OffboardGitHubAt, 0).UTC().Format("2006-01-02 15:04 UTC") + "."
+	}
+	if !enabled && status != onboardstore.GitHubOffboardVerified {
+		pl.Detail += " GitHub cleanup is not configured at this console."
+	}
+	return pl, true
+}
+
+func setGitHubPlaneResult(pl *offboardPlane, status, note string) {
+	switch status {
+	case onboardstore.GitHubOffboardVerified:
+		pl.Status = planeAbsent
+		pl.Detail = "No private repository access or pending invitations found."
+	case onboardstore.GitHubOffboardPresent:
+		pl.Status = planePresent
+		pl.Detail = "GitHub found remaining private repository access."
+	case onboardstore.GitHubOffboardPending:
+		pl.Detail = "GitHub cleanup is queued."
+	case onboardstore.GitHubOffboardOpen:
+		pl.Detail = "GitHub cleanup needs review."
+	}
+	if note != "" {
+		pl.Detail += " " + note
+	}
 }
 
 // loginPlane checks the Ory identity plane. Disabled-but-retained is absent

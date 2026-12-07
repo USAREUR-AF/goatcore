@@ -1,0 +1,17 @@
+code: X-ADVANCE-001
+tool: goat-id-console
+title: a GitHub access action lacks deployment configuration
+what: "Grants require one configured advance-notice repository and its restricted token. Private repository cleanup uses a separate organization and token. The console leaves cleanup open if its configuration is incomplete."
+causes:
+  - "SECURITY_ADVANCE_REPO is not one owner/repository"
+  - "only one of SECURITY_ADVANCE_REPO and GITHUB_SECURITY_ADVANCE_TOKEN is set"
+  - "the notice repository belongs to an organization different from GITHUB_OFFBOARD_ORG"
+  - "GITHUB_OFFBOARD_ORG or GITHUB_OFFBOARD_TOKEN is missing or malformed"
+fixes:
+  - "set both values through the deployment configuration, using a credential restricted to that repository"
+  - "leave both values empty to disable optional security-notice grants"
+  - "configure the organization and dedicated cleanup token, then retry from Departures"
+read: docs/design/identity-lifecycle-github-boundary.md
+exit: 1
+matches:
+  - "X-ADVANCE-001: "

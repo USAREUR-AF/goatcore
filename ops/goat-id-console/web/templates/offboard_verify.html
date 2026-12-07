@@ -18,7 +18,7 @@
   {{if eq $ov.Verdict "lingering"}}
     <strong>Still present.</strong> One or more planes still hold live access or credentials — the offboard is not complete.
   {{else if eq $ov.Verdict "unverified"}}
-    <strong>Cannot verify.</strong> No plane shows the person as present, but at least one plane could not be read. Re-check when the plane is reachable.
+    <strong>Cannot verify.</strong> At least one plane needs a current check.
   {{else}}
     <strong>Clear.</strong> Every plane reports the person absent.
   {{end}}
@@ -36,9 +36,10 @@
       <td>
         {{if eq .Status "present"}}<span class="access-pill deny">STILL PRESENT</span>
         {{else if eq .Status "unknown"}}<span class="access-pill">unknown</span>
+        {{else if .Historical}}<span class="access-pill">absent at last check</span>
         {{else}}<span class="access-pill allow">absent</span>{{end}}
       </td>
-      <td class="muted">{{.Detail}}</td>
+      <td class="muted">{{.Detail}}{{if .RecheckURL}} <a href="{{.RecheckURL}}">Recheck GitHub access</a>{{end}}{{if .CleanupURL}} <a href="{{.CleanupURL}}">GitHub cleanup</a>{{end}}</td>
     </tr>
     {{end}}
   </tbody>
@@ -50,8 +51,8 @@
     <p>Offboard recorded{{if $ov.ReceiptBy}} by <strong>{{$ov.ReceiptBy}}</strong>{{end}}{{if $ov.ReceiptAt}} at {{$ov.ReceiptAt}} (unix){{end}}.{{if $ov.ReceiptNote}} Note: {{$ov.ReceiptNote}}{{end}}</p>
     <p class="muted">
       This is the console's own row. The CLI's full revoke outcome travels
-      encrypted to the operator roster and is not readable here — the plane
-      checks above are live reads, not a replay of that receipt.
+      encrypted to the operator roster and is not readable here. The table
+      shows the access checks available to the console.
     </p>
   {{else if eq $ov.Receipt "not-offboarded"}}
     <p><strong>No offboard recorded.</strong> The console knows this person (row status: <code>{{$ov.RowStatus}}</code>) and has no offboard mark for them.</p>
