@@ -396,7 +396,18 @@ printf 'MC_HOST_evictor=https://goat-audit-evictor:synthetic@rustfs.fixture.test
 play refuse "retire, no drill record" "${END[@]}" -e "rustfs_cutover_drill_record=$WORK/no-such-record.json"
 said "Drill gate: no drill record at $WORK/no-such-record.json"
 said "Nothing was stopped or removed: MinIO is as it was."
-play refuse "retire, the site still declares MinIO on"
+# Round 4: the site has not declared minio_enabled: false at all. The umbrella
+# play imports minio-retire.yml on every converge, so this must be a quiet
+# no-op, not a refusal: no gate runs, nothing on the host changes.
+play ok "retire, round 4 is a no-op while the site still declares MinIO on"
+said "round 4 is a no-op on fixture-site"
+said "minio_enabled is unset, which defaults to true, not false"
+[ "$(world get containers.minio.status)" = running ] || fail "a round 4 no-op touched MinIO"
+calls | tail -1 | grep -qE '^inspect .* minio$' || fail "a round 4 no-op ran more than the two facts reads"
+# minio_enabled: false, but the site has not finished declaring the end state
+# (a consumer selector still names minio): round 4 is past its entry check, so
+# the gate below still refuses, as it always has.
+play refuse "retire, minio_enabled false but a consumer still names minio" -e minio_enabled=false
 said "must declare the end state before MinIO is retired"
 said "STOPPED at retire-gates for site fixture-site"
 play refuse "retire, two soak rows of which one failed" "${END[@]}"
@@ -474,6 +485,24 @@ said "ROLLBACK: none: MinIO is retired at this site"
 play ok "status after the retirement" --tags status
 said "MinIO is RETIRED on this host"
 pass "after the retirement the return refuses, and every stop says that no rollback exists"
+
+# ---- host P: a site born without MinIO -----------------------------------------
+# facts.yml computes retire_record_complete and retire_minio_present before any
+# check of minio_enabled. A site with neither a cutover record nor a MinIO
+# container (minio-retire has never had anything to do here) must still end ok
+# with the "no cutover record" wording, not the "no MinIO container" wording
+# that a site that already finished retiring would get.
+new_host host-p
+world del containers.minio
+PLAY=play-retire.yml
+play ok "retire, a site born without MinIO" "${END[@]}"
+said "round 4 is a quiet skip on fixture-site"
+said "no cutover record on this host shows a finished cutover for this site (a site born without MinIO, or the cutover has not reached here yet)"
+grep -qF "no MinIO container exists on this host (already retired)" "$LAST" \
+  && fail "a site born without MinIO got the already-retired wording instead of the no-record wording"
+calls | tail -1 | grep -qE '^inspect .* minio$' || fail "a site born without MinIO ran more than the two facts reads"
+PLAY=play.yml
+pass "a site born without MinIO: round 4 ends ok with the no-cutover-record wording, and nothing past the facts reads ran"
 
 # ---- host B: rollback after stage 4, and the rung rule -------------------------
 new_host host-b

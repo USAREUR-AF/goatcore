@@ -81,6 +81,8 @@ def writers_to(world, endpoint):
 
 if __name__ == "__main__":
     # world.py init '<json vars>'   |   world.py get <dotted.path>   |   world.py set <dotted.path> '<json>'
+    # world.py del <dotted.path>: remove a key (a site "born without MinIO" has
+    # no minio container at all, not merely a stopped one).
     cmd = sys.argv[1]
     if cmd == "init":
         os.makedirs(os.environ["STUB_WORLD"], exist_ok=True)
@@ -97,4 +99,12 @@ if __name__ == "__main__":
         for part in parts[:-1]:
             node = node[part]
         node[parts[-1]] = json.loads(sys.argv[3])
+        save(world)
+    elif cmd == "del":
+        world = load()
+        node = world
+        parts = sys.argv[2].split(".")
+        for part in parts[:-1]:
+            node = node[part]
+        del node[parts[-1]]
         save(world)

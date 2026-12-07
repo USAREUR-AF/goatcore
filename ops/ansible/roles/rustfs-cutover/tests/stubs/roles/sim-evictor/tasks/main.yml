@@ -1,0 +1,16 @@
+---
+- name: The selector against this host's cutover record
+  ansible.builtin.include_tasks: "{{ lookup('env', 'REAL_ROLES') }}/../tasks/object-store-selector-guard.yml"
+  vars:
+    object_store_guard_consumer: audit_fifo_evict
+    object_store_guard_selected: "{{ audit_fifo_evict_object_store }}"
+    object_store_guard_variable: audit_fifo_evict_object_store
+  when: (rustfs_enabled | default(false) | bool) or audit_fifo_evict_object_store != 'minio'
+- name: hooks before and the hold, taken from the real role
+  ansible.builtin.include_tasks: "{{ role_path }}/tasks/evictor-before.yml"
+- name: sim evictor | deploy
+  ansible.builtin.command:
+    argv: [python3, "{{ stub_dir }}/role.py", audit-fifo-evict, "{{ {'store': audit_fifo_evict_object_store, 'enabled': audit_fifo_evict_effective_enabled | bool} | to_json }}"]
+  changed_when: true
+- name: hooks after, taken from the real role
+  ansible.builtin.include_tasks: "{{ role_path }}/tasks/evictor-after.yml"

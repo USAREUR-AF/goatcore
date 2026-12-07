@@ -1,0 +1,13 @@
+---
+- name: a reader role converges its declaration on the stand-in host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars_files:
+    - "{{ lookup('env', 'STUB_SITE_VARS') }}"
+  tasks:
+    - name: the roles named in sim_roles, in order
+      ansible.builtin.include_role:
+        name: "{{ item }}"
+      loop: "{{ sim_roles }}"

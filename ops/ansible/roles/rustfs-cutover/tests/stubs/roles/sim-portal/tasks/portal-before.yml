@@ -1,0 +1,11 @@
+- name: portal | the declared move of the audit reader begins
+  ansible.builtin.include_role:
+    name: rustfs-cutover
+    tasks_from: reader-round.yml
+  vars:
+    reader_round_step: '{{ ''portal-before'' if object_store_guard_verdict == ''move_reader''
+      else ''portal-back-before'' }}'
+  when:
+  - (rustfs_enabled | default(false) | bool) or portal_audit_object_store != 'minio'
+  - object_store_guard_for | default('') == 'portal_audit'
+  - object_store_guard_verdict | default('converged') in ['move_reader', 'move_back_reader']
