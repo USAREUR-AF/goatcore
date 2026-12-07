@@ -36,7 +36,16 @@ tasks/assert-admin-write-host.yml and `goatbuilder join-node` read it (GB-475).
     island-g3-record.py --write   rewrite it (with --verify, and GITHUB_TOKEN and
                                   GITHUB_REPOSITORY set, as CI checks it)
     island-g3-record.py --explain what holds each class back
+
+A record owed (OWED, beside the record) lets the check pass a record that is
+stale only because a deciding path changed since the attested run: the record
+must still be what the attested runs give with that one comparison left out,
+and every other check holds. It names the pull requests it waits on and the
+day it was set, and it lapses OWED_DAYS days after that day. It is removed by
+the next record (--verify --write removes it); while it stands and the record
+is current without it, the check fails until it is removed.
 """
+import datetime
 import json
 import os
 import re
@@ -56,6 +65,10 @@ WORKFLOW = ".github/workflows/partition-harness.yml"
 # Each delay run that counts: committed beside the record, checked by --verify.
 ATTESTATIONS = "ops/ansible/files/island-write-class-g3-attestations.json"
 RECORD_SCRIPT = "ops/ci/island-g3-record.py"
+# A record owed: outside every deciding path, so removing it decides no run.
+OWED = "ops/ansible/files/island-write-class-g3-owed.json"
+OWED_KEYS = {"about", "since", "pull_requests"}
+OWED_DAYS = 7
 ATTEST_KEYS = {"workflow", "job", "job_id", "run_id", "head_sha", "conclusion", "names"}
 UNVERIFIED = 0
 CLASSES = ["1", "2", "3", "4", "5"]
@@ -323,7 +336,7 @@ def workflow_at(sha):
     return r.stdout if r.returncode == 0 else ""
 
 
-def attestation_names(a, verify, token, paths=()):
+def attestation_names(a, verify, token, paths=(), owed=False):
     """The names attestation `a` lets count: none unless it is well formed and,
     with verify, two Actions API reads (the job, then its run) agree that the
     job is the delay job of a push or dispatch of the harness workflow's path
@@ -331,7 +344,8 @@ def attestation_names(a, verify, token, paths=()):
     attempt, that attempt and the job concluded success with its delay steps
     successful; the commit is on main,
     the paths that decide a run are the same there as at HEAD, and the delay
-    step of that job at that commit runs each name."""
+    step of that job at that commit runs each name. With owed, the deciding
+    paths need not be the same (a record owed, see OWED); all else holds."""
     if not isinstance(a, dict) or set(a) != ATTEST_KEYS or a["workflow"] != WORKFLOW \
             or a["conclusion"] != "success" or not re.fullmatch(r"[0-9a-f]{40}", str(a["head_sha"])) \
             or type(a["job_id"]) is not int or type(a["run_id"]) is not int \
@@ -347,7 +361,7 @@ def attestation_names(a, verify, token, paths=()):
         job = fetch_job(a["job_id"], token)
         run = fetch_run(a["run_id"], token)
         text, others = workflow_at(a["head_sha"]), other_workflows_at(a["head_sha"])
-        if not text or not on_main(a["head_sha"]) or not tree_equal(a["head_sha"], paths) \
+        if not text or not on_main(a["head_sha"]) or not (owed or tree_equal(a["head_sha"], paths)) \
                 or links_at(a["head_sha"], paths):
             return set()
         steps = read_delay_steps(text)
@@ -499,7 +513,7 @@ def other_workflows_at(sha):
     return out
 
 
-def attested_names(verify, token):
+def attested_names(verify, token, owed=False):
     """Every name a committed attestation lets count (see attestation_names)."""
     global UNVERIFIED
     try:
@@ -522,7 +536,7 @@ def attested_names(verify, token):
                           f"is attested only for files that are their own content")
     names = set()
     for a in entries:
-        names |= attestation_names(a, verify, token, paths)
+        names |= attestation_names(a, verify, token, paths, owed)
     if not verify:
         UNVERIFIED = len(entries)
     return names
@@ -635,7 +649,7 @@ class Context:
         return None
 
 
-def compute(verify=False, token=None):
+def compute(verify=False, token=None, owed=False):
     global UNVERIFIED
     UNVERIFIED = 0
     secs = sections((ROOT / INVENTORY).read_text())
@@ -650,7 +664,7 @@ def compute(verify=False, token=None):
             raise Refused(f"{INVENTORY}: §11 gives {pid} class {said}, §3 to §7 give {paths[pid]}")
     pending, failing = read_tsv("pending.tsv"), read_tsv("expected-failing.tsv")
     unpassed = pending | failing
-    ctx = Context(pending, failing, read_delay_names(), attested_names(verify, token))
+    ctx = Context(pending, failing, read_delay_names(), attested_names(verify, token, owed))
     classes = {}
     for c in CLASSES:
         blocking = []
@@ -677,6 +691,30 @@ def render(classes):
     }, indent=2, sort_keys=True) + "\n"
 
 
+def today():
+    return datetime.datetime.now(datetime.timezone.utc).date()
+
+
+def read_owed():
+    """The record owed (OWED) as {since, pull_requests}, or None when there is none."""
+    try:
+        doc = json.loads((ROOT / OWED).read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise Refused(f"{OWED} cannot be read: {e}")
+    prs = doc.get("pull_requests") if isinstance(doc, dict) else None
+    if not isinstance(doc, dict) or set(doc) != OWED_KEYS or not isinstance(doc["about"], str) \
+            or not isinstance(prs, list) or not prs or not all(type(n) is int and n > 0 for n in prs) \
+            or not isinstance(doc["since"], str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", doc["since"]):
+        raise Refused(f"{OWED} must hold exactly about, since (YYYY-MM-DD) and pull_requests (pull request numbers)")
+    try:
+        since = datetime.date.fromisoformat(doc["since"])
+    except ValueError:
+        raise Refused(f"{OWED}: since is not a date: {doc['since']}")
+    return {"since": since, "pull_requests": prs}
+
+
 def main(argv):
     verify = "--verify" in argv
     try:
@@ -698,8 +736,38 @@ def main(argv):
     if "--write" in argv:
         target.write_text(text)
         print(f"island-g3-record: wrote {RECORD}")
+        if verify and (ROOT / OWED).exists():
+            (ROOT / OWED).unlink()
+            print(f"island-g3-record: removed {OWED}: this record is the one it owed")
         return 0
-    if not target.exists() or target.read_text() != text:
+    try:
+        owed = read_owed()
+    except Refused as e:
+        print(f"island-g3-record: {e}", file=sys.stderr)
+        return 1
+    current = target.exists() and target.read_text() == text
+    if current and owed:
+        print(f"island-g3-record: {RECORD} is current, so the record {OWED} owes is made; remove {OWED}",
+              file=sys.stderr)
+        return 1
+    if not current and owed:
+        age = (today() - owed["since"]).days
+        prs = ", ".join(f"#{n}" for n in owed["pull_requests"])
+        if not 0 <= age <= OWED_DAYS:
+            print(f"island-g3-record: {RECORD} is stale and the record {OWED} owes (since {owed['since']}, for {prs}) "
+                  f"is past its {OWED_DAYS} days; record G3 again", file=sys.stderr)
+            return 1
+        try:
+            stale_only = target.exists() and target.read_text() == render(compute(verify, os.environ.get("GITHUB_TOKEN"), owed=True))
+        except Refused as e:
+            print(f"island-g3-record: {e}", file=sys.stderr)
+            return 1
+        if stale_only:
+            until = owed["since"] + datetime.timedelta(days=OWED_DAYS)
+            print(f"island-g3-record: {RECORD} is stale only because a path that decided its attested runs changed; "
+                  f"a record is owed since {owed['since']} for {prs}, accepted through {until}")
+            return 0
+    if not current:
         print(f"island-g3-record: {RECORD} is stale; run GITHUB_TOKEN=$(gh auth token) GITHUB_REPOSITORY=<owner>/<repo> "
               "ops/ci/island-g3-record.py --verify --write (CI checks with --verify)", file=sys.stderr)
         return 1

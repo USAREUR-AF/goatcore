@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """ops/ci/island-g3-record.py: gate G3 per write class, from the inventory and the harness lists."""
 import contextlib
+import datetime
 import importlib.util
 import io
 import json
@@ -386,12 +387,13 @@ class Record(unittest.TestCase):
         self.assertEqual(g3.compute()["1"], [])
 
     def verified(self, job=None, at=None, token="t", others=None, on_main=True, tree=True, real_git=False,
-                 run=None, links=None):
+                 run=None, links=None, argv=None):
         """compute(verify=True) with the Actions API answering `job` for the
         attested job id, the workflow at the attested sha as `at`, the other
         workflow files there as `others` ({path: text}), the sha on main or
         not, and the tree that decides the run equal to HEAD's or not. With
-        real_git, git answers all but the API."""
+        real_git, git answers all but the API. With argv, main(argv) runs
+        instead of compute, and its exit code is returned."""
         real_run = {"id": 22, "name": "partition harness", "event": "push", "path": g3.WORKFLOW,
                     "head_repository": {"full_name": "o/r"}, "head_branch": "main", "head_sha": "a" * 40,
                     "run_attempt": 1, "conclusion": "success"}
@@ -431,6 +433,10 @@ class Record(unittest.TestCase):
         from unittest import mock
         try:
             with mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"}):
+                if argv is not None:
+                    with mock.patch.dict(os.environ, {"GITHUB_TOKEN": token or ""}), \
+                            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        return g3.main(argv)
                 return g3.compute(verify=True, token=token), calls
         finally:
             for s, f in old.items():
@@ -511,6 +517,75 @@ class Record(unittest.TestCase):
         }.items():
             c, _ = self.verified(**kw)
             self.assertTrue(c["1"], why)
+
+    def owed(self, since=None, prs=(2449,), **over):
+        """Commit a record owed, set `since` (default today) for `prs`."""
+        doc = {"about": "a record owed", "since": str(since or g3.today()), "pull_requests": list(prs)}
+        doc.update(over)
+        (self.root / g3.OWED).write_text(json.dumps(doc))
+
+    def fresh(self):
+        """A class-1 path measured by an attested delay run, and its record committed."""
+        self.harness(["portal-c1-a"], ["portal-c1-a"])
+        (self.root / g3.INVENTORY).write_text(inventory([("P1", "1")], [measured("P1", "1", "portal-c1-a")]))
+        self.assertEqual(self.verified()[0]["1"], [])
+        (self.root / g3.RECORD).write_text(g3.render(self.verified()[0]))
+
+    def test_a_record_stale_only_by_a_changed_deciding_path_passes_while_a_record_is_owed(self):
+        self.fresh()
+        self.assertEqual(self.verified(argv=["--verify"]), 0)
+        self.assertEqual(self.verified(argv=["--verify"], tree=False), 1, "stale, no record owed")
+        self.owed()
+        self.assertEqual(self.verified(argv=["--verify"], tree=False), 0, "stale, a record owed")
+
+    def test_a_record_owed_lapses_after_its_days(self):
+        self.fresh()
+        day = datetime.timedelta(days=1)
+        for since, code in ((g3.today() - g3.OWED_DAYS * day, 0), (g3.today() - (g3.OWED_DAYS + 1) * day, 1),
+                            (g3.today() + day, 1)):
+            self.owed(since=since)
+            self.assertEqual(self.verified(argv=["--verify"], tree=False), code, since)
+
+    def test_a_record_owed_passes_nothing_but_the_changed_deciding_path(self):
+        # Every other way a record is stale still fails while a record is owed.
+        self.fresh()
+        self.owed()
+        for why, kw in {
+            "a run that failed": {"job": {"conclusion": "failure"}},
+            "a commit that is not on main": {"on_main": False},
+            "a symlink where the filter reads, at the attested commit": {"links": {"a" * 40: ["ops/x"]}},
+            "an Actions API error": {"job": "error"},
+            "no token": {"token": None},
+        }.items():
+            self.assertEqual(self.verified(argv=["--verify"], tree=False, **kw), 1, why)
+        self.lists(pending=["portal-c1-b"])
+        self.assertEqual(self.verified(argv=["--verify"], tree=False), 1, "a pending scenario of the class")
+        self.lists()
+        (self.root / g3.RECORD).write_text(g3.render({c: ["held"] for c in g3.CLASSES}))
+        self.assertEqual(self.verified(argv=["--verify"], tree=False), 1, "a record that differs anyway")
+
+    def test_a_record_owed_must_name_its_day_and_pull_requests(self):
+        self.fresh()
+        for bad in ({"since": "7 Dec"}, {"since": "2026-13-01"}, {"pull_requests": []},
+                    {"pull_requests": ["#2449"]}, {"pull_requests": [True]}, {"extra": 1}):
+            self.owed(**bad)
+            self.assertEqual(self.verified(argv=["--verify"], tree=False), 1, bad)
+        (self.root / g3.OWED).write_text("{")
+        self.assertEqual(self.verified(argv=["--verify"], tree=False), 1)
+
+    def test_a_fresh_record_clears_the_record_owed(self):
+        self.fresh()
+        self.owed()
+        self.assertEqual(self.verified(argv=["--verify"]), 1, "current, with a record owed still standing")
+        self.assertEqual(self.verified(argv=["--verify", "--write"]), 0)
+        self.assertFalse((self.root / g3.OWED).exists())
+        self.assertEqual(self.verified(argv=["--verify"]), 0)
+
+    def test_the_record_owed_is_outside_every_deciding_path(self):
+        # Removing it in the next record must not change what decided that record's runs.
+        paths = g3.decisive_paths((self.old_root / g3.WORKFLOW).read_text())
+        self.assertFalse([p for p in paths if g3.glob_re(p).fullmatch(g3.OWED)
+                          or g3.OWED.startswith(p.split("*")[0].rstrip("/") + "/")])
 
     def test_the_tree_that_decides_a_run_is_compared_with_git(self):
         import subprocess

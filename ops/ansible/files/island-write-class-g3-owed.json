@@ -1,0 +1,5 @@
+{
+  "about": "A G3 record is owed: these pull requests change paths that decided the attested partition-harness runs. ops/ci/island-g3-record.py accepts the record as stale only by those paths for 7 days from since; the next record, attested from a run on main after they land, removes this file (--verify --write).",
+  "pull_requests": [2449, 2478, 2485, 2628, 2630, 2636, 2638, 2639, 2642],
+  "since": "2026-12-07"
+}
