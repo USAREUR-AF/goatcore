@@ -19,4 +19,4 @@ The recorded plans (`tests/fixtures/target-type-plans.golden.json`) gain that
 row and lose nothing.
 
 The move itself is three steps for an operator, in
-`docs/operations/object-store-migration.md`.
+`docs/operations/object-store-migration.md` (#2603).

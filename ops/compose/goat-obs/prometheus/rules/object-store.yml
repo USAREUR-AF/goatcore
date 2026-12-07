@@ -469,11 +469,14 @@ groups:
       # only answer to "can the store accept an audit write" (the probe is
       # read-only), so a writer that is not watched leaves that unanswered. Until this rule, the only
       # signal was ScrapeTargetDownProlonged after 24 hours. It covers every
-      # target of the job, so a second writer on its own port and container
-      # name is covered when its target exists (AuditWriterNotScraped checks
-      # that it does).
+      # writer target that carries a `store` label, so a second writer on its
+      # own port and container name is covered when its target exists
+      # (AuditWriterNotScraped checks that it does). Only a site that opted in
+      # to the store move labels its writers by store (the shared Prometheus
+      # renders the label only then), so this rule pages nowhere else: a
+      # writer-down alert for every site is a separate change.
       - alert: AuditWriterDown
-        expr: up{job="audit-subscriber"} == 0
+        expr: up{job="audit-subscriber", store!=""} == 0
         for: 5m
         labels:
           severity: critical

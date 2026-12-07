@@ -599,17 +599,18 @@ tests:
                 was expected: see the silence table.
                 Runbook: docs/operations/object-store-monitoring.md#auditwriterdown
 
-  - name: a writer with no store label is still covered by AuditWriterDown
+  # A site that never opted in to the store move renders no store label on its
+  # writer. Merging the store move must not add a page there: AuditWriterDown
+  # stays silent for an unlabelled writer, even one that is down.
+  - name: a writer with no store label (a site that never opted in) does not page
     interval: 1m
     input_series:
       - series: 'up{job="audit-subscriber",instance="audit-subscriber:9303"}'
         values: '1x4 0x20'
-    promql_expr_test:
-      - expr: ALERTS{alertstate="firing"}
-        eval_time: 11m
-        exp_samples:
-          - labels: 'ALERTS{alertname="AuditWriterDown",alertstate="firing",component="audit-subscriber",severity="critical",job="audit-subscriber",instance="audit-subscriber:9303"}'
-            value: 1
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: AuditWriterDown
+        exp_alerts: []
 
   - name: the second writer was never added to the scrape targets (plan item H5)
     interval: 1m

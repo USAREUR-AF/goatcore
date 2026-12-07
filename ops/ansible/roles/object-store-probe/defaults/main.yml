@@ -25,6 +25,11 @@
 # writes (measured: docs/operations/object-store-monitoring.md).
 # Runbook: docs/operations/object-store-monitoring.md.
 
+# Whether this host runs the probe at all. It follows the RustFS opt-in, so a
+# site that never opted in to the store move is not changed by this role.
+# A MinIO-only site that wants the store-neutral alerts sets it to true.
+object_store_probe_enabled: "{{ rustfs_enabled | default(false) }}"
+
 # The stores this host probes. During a move (ADR 1222) both run on one host
 # and both are probed; minio-retire.yml ends the MinIO probe.
 object_store_probe_stores: >-

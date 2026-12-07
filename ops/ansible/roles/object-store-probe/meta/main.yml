@@ -10,7 +10,10 @@ galaxy_info:
         - jammy
         - noble
 dependencies:
+  # The ledger row follows the probe's own switch, so a site that never opted
+  # in to the store move gets no ledger directory and no row either.
   - role: rollback-ledger
+    when: object_store_probe_enabled | bool
     vars:
       rollback_component: object-store-probe
       rollback_artifact_type: image
