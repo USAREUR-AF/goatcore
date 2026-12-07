@@ -53,6 +53,22 @@ transcript =
 ```
 `sig` itself is excluded from the transcript it covers. `signer` binds the claimed identity, so a signature cannot be moved to another signer; the verifier maps `signer` to a trusted public key. `signer_svid` (decision §7 rev 2) is an OPTIONAL, **self-describing** carrier of that key: the key-service's own SVID (PEM), so a member validates it against the SPIRE root + expected key-service SPIFFE ID and obtains the verifying key without a side channel — and an old cached bundle stays verifiable after the key-service rotates its identity. It is deliberately **excluded from the transcript**, so its presence or absence never changes `sig` or the conformance vectors; a member MAY instead be handed the verifying key out of band. Verification failure, an absent signature, or the wrong key is `ErrBadSignature` — the member treats the bundle as untrusted and unwraps nothing.
 
+### Member hybrid key package — a member's suite `v2` public key
+
+Status: **built** (Rust core [`sdk/core/src/keypackage.rs`](sdk/core/src/keypackage.rs); verifier in grant-keyd [`keyd/src/hybrid.rs`](keyd/src/hybrid.rs)); the Go reference does not read it yet. A member's SVID carries its P-256 (`v1`) key; the X-Wing public key does not fit in the certificate SPIRE issues, so the member publishes it in this signed record, placed at `<cert_dir>/<member-id>.xwing.json` (a federated member: `<cert_dir>/federated/<trust-domain>/<path>.xwing.json`).
+```
+{ "v": 1, "suite": "v2-x25519-mlkem768",
+  "member": "<full SPIFFE ID>", "pk": <1216-byte X-Wing public key>,
+  "issued_at": <uint64 Unix seconds>, "not_after": <uint64 Unix seconds>,
+  "svid": "<the member's SVID leaf, PEM>", "sig": <ECDSA-P256/SHA-256, DER> }
+```
+```
+transcript =
+  len8("grant-crypto/keypackage-sig/v1") ‖ "grant-crypto/keypackage-sig/v1" ‖ be32(v) ‖
+  len8(suite)‖suite ‖ len8(member)‖member ‖ len8(pk)‖pk ‖ be64(issued_at) ‖ be64(not_after)
+```
+`sig` is made with the private key of the SVID in `svid`, which is not in the transcript (it is the key the signature is checked under). Unknown fields are refused. A verifier accepts the package only when all hold, and otherwise treats the member as having no hybrid key: `member` equals the member's expected SPIFFE ID; `svid` chains to the SPIRE trust root and carries that SPIFFE ID, checked at `issued_at` (SVIDs live for hours, the package for days); `sig` verifies under the SVID's key; `issued_at` is not more than 300 s in the future; `not_after` has not passed; and `not_after − issued_at` is within the verifier's lifetime cap (grant-keyd: 30 days unless configured). **Rotation:** the member generates a new hybrid key, signs a new package with its current SVID and replaces the file; the old seed stays with the member while any generation wrapped to it is still needed.
+
 ## Conformance
 
 An implementation is conformant if, for a fixed suite and fixed key material, it (a) produces envelopes/wraps/bundles another implementation opens, and (b) opens those another implementation produced, with identical accept/reject decisions on the negative cases (wrong key, wrong generation, wrong release-set, wrong topic, tampered bytes, unknown suite, bad signature).
