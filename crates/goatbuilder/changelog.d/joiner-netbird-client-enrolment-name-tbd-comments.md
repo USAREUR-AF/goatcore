@@ -13,4 +13,4 @@ address the founder's zone file `ops/dns/<founder>/<zone>.hosts` gives it, into 
 `/etc/hosts` before the enrolment preflight, which found the name unreachable.
 
 Phase 12's `TBD_` gate reads values, not comments: the header of a scaffolded file ("Every TBD_ below
-is a decision this scaffold refused to guess"), which tutorial 2's joiner copies, no longer fails it.
+is a decision this scaffold refused to guess"), which tutorial 2's joiner copies, no longer fails it. (#2679)
