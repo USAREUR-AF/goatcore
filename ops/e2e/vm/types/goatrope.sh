@@ -49,16 +49,16 @@ rope_send_active() { vm_ssh 'systemctl is-active goatrope-send@feed-a'; }
 rope_sent() {
   sleep 3
   # shellcheck disable=SC2016 # it runs on the VM
-  vm_ssh "f=$ROPE_FILE; sudo test -e \"\$f\" || f=/var/lib/private/goatrope/send/feed-a.jsonl; sudo cat \"\$f\"; printf 'lines: %s\n' \"\$(sudo wc -l < \"\$f\")\""
+  vm_ssh "f=$ROPE_FILE; sudo test -e \"\$f\" || f=/var/lib/private/goatrope/send/feed-a.jsonl; sudo cat \"\$f\"; printf 'lines: %s\n' \"\$(sudo cat \"\$f\" | wc -l)\""
 }
 
 type_cases() {
   tap_declare "no goatrope_extra_toml" "$ROPE_TAP" > /dev/null
-  step refused-no-role 2 "GB-605" "its host_vars declare no goatrope_extra_toml" "!Phase 1 ·" -- "${JOIN[@]}" --dry-run
+  step refused-no-role 1 "GB-605" "its host_vars declare no goatrope_extra_toml" "!Phase 1 ·" -- "${JOIN[@]}" --dry-run
   tap_declare "a goatrope_extra_toml with no role" "$ROPE_TAP
 goatrope_extra_toml: |
   # nothing" > /dev/null
-  step refused-only-records 2 "GB-605" "a machine that only records is a network-tap" "!Phase 1 ·" -- "${JOIN[@]}" --dry-run
+  step refused-only-records 1 "GB-605" "a machine that only records is a network-tap" "!Phase 1 ·" -- "${JOIN[@]}" --dry-run
   step declared-send 0 "declared: send" -- tap_declare send "$ROPE_SEND"
   step plan-names-the-send 0 "decode-and-send: send feed-a on tap0 to 1 destination" -- "${JOIN[@]}" --dry-run
   step phase-13 0 "release verified: $GOATROPE_ARCHIVE" "TASK [goatrope | install the tap]" "failed=0" "!fatal:" -- join_13

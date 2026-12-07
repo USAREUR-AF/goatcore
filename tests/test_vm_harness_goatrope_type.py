@@ -75,7 +75,7 @@ class GoatropeVmType(unittest.TestCase):
         p = source(then="type_cases")
         self.assertEqual(p.returncode, 0, p.stderr)
         steps = {m.group(1): m.group(2) for m in re.finditer(r"^STEP (\S+) (\d+)", p.stdout, re.M)}
-        want = {"refused-no-role": "2", "refused-only-records": "2", "plan-names-the-send": "0", "phase-13": "0",
+        want = {"refused-no-role": "1", "refused-only-records": "1", "plan-names-the-send": "0", "phase-13": "0",
                 "goatrope-check": "0", "send-running": "0", "sent-to-the-file": "0", "listen-sends-nothing": "0",
                 "phase-13-again": "0", "goatrope-left-alone": "0", "doctor-live": "1"}
         for name, rc in want.items():
