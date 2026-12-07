@@ -2449,6 +2449,15 @@ export MIN_PEERS=""
 export MODE=""
 
 # ops/goat-id-console/internal/config/config.go
+export MOVE_PLANNER_GOAT_BIN=""
+
+# ops/goat-id-console/internal/config/config.go
+export MOVE_PLANNER_PROFILE_DIR=""
+
+# ops/goat-id-console/internal/config/config.go
+export MOVE_PLANNER_READ_URL=""
+
+# ops/goat-id-console/internal/config/config.go
 export MTLS_ONBOARD_ALLOWED_CLIENT_IDS=""
 
 # ops/nat-check.sh

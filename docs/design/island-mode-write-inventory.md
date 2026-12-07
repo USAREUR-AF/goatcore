@@ -218,6 +218,18 @@ onboard-runner executes (§5).
 | C36 | `org_registry.go:198`, `org_match_review.go:502` → `RecordNegativePair` `match.go:212` | `org_match_overrides` (PK `(name_norm, org_id)`) | `ON CONFLICT DO NOTHING` | **1** | — | `console-c1-negative-pair-both-sides` |
 | C37 | Boot, `orgstore.Open` `store.go:169` (`backfillNationAlpha3` `:276`, `backfillSectorFromKind` `:325`) | `orgs` | Every start. While `orgs` is in a Spock replication set, `Open` rewrites only the orgs this site owns (`owner_site`), and at the hub those with no owner too; another site's orgs reach it by replication. Where the table does not replicate, every site rewrites every org, as single-site | **5** | None: each org is backfilled at its owner site (`pgstore.Replicated`, the store's owner filter), not by a versioned migration | `console-c5-boot-backfill-once`, `console-c5-boot-backfill-owner-edit` |
 
+### Console move review writes
+
+The move-review and audit tables are local to the single-homed console
+deployment. The role’s admin-write-host guard remains in force. These tables
+are outside the replicated write set until the listed scenarios pass in the
+two-site partition harness.
+
+| Route → store call | Tables | Class | Single-writer behavior | Scenario before lifting |
+|---|---|---|---|---|
+| `POST /users/{id}/mesh-move/confirm` → `SaveMeshMoveReview` | `mesh_move_reviews`, `mesh_move_review_audit` | **1** | Derived operation ID, first committed result and audit event share one transaction | Concurrent or retried confirmation converges to one matching result and audit event |
+| Console expiry worker → `DeleteExpiredMeshMoveReviews` | `mesh_move_reviews` | **2** | The console hosting the review expires its own handoff. Its audit record is retained | Expiry on the owning site cannot remove audit history or another site’s active review |
+
 ### 4.3 Admin invite store (`internal/onboardstore/admin_invites.go`)
 
 The console's admin invites were a process map (`internal/store/invites.go`, `Memory`, kept for handler tests). They are rows of `admin_invites` in the onboarding store, with each site's accept a row of `admin_invite_uses`, which every `Open` of the store makes, with a site or without one, and which replicates with the store's other tables (`onboardstore.ReplicatedTables`). Only the SHA-256 of an accept token is stored; an invite is named by its id (`ainv-<hex>`).
