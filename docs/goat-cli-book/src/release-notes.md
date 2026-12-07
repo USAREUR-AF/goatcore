@@ -44,9 +44,10 @@ running: `goat --version`. To get the latest, see [Install & verify](install.md)
   records an owner site**, and names the owner's id console (ADR 1286). (#1959)
 - **`goat admin platform-admin revoke --full`** runs every Ory step and reports
   each one. (#1818)
-- **A revocation holds at every site.** A NetBird role demotion caps the role
-  at every site, and a removed Kratos login group stays removed (rule X6).
-  (#1819, #1820)
+- **`goat admin platform-admin` and `goat members` read back what they
+  wrote.** Where a recorded revocation (rule X6) holds a NetBird role down or
+  keeps a Kratos login group off, the step fails and names the reinstatement,
+  instead of reporting a write the database refused. (#1819, #1820)
 - **A key reissue takes the role's default lifetime** when the manifest gives
   no reason for a longer one. (#1673)
 - **`goat pub --sign` and `goat sub --provenance`**, and the new `goat pod` and
