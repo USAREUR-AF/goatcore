@@ -490,8 +490,10 @@
     cmd: >-
       set -o pipefail;
       ip=$(ip -4 -o addr show wt0 | awk '{print $4}' | cut -d/ -f1);
-      python3 {{ simple_bn_root }}/bn_monitor_check.py "$ip" {{ simple_bn_monitor_port }} {{ simple_bn_monitor_tls_client_ca }}
-      {{ simple_bn_monitor_tls_check_cert }} {{ simple_bn_monitor_tls_check_key }}
+      python3 {{ (simple_bn_root ~ '/bn_monitor_check.py') | quote }} "$ip" {{ simple_bn_monitor_port | string | quote }}
+      {{ simple_bn_monitor_tls_client_ca | quote }}
+      {{ ((simple_bn_monitor_tls_check_cert | quote) ~ ' ' ~ (simple_bn_monitor_tls_check_key | quote))
+         if (simple_bn_monitor_tls_check_cert | length > 0) else '' }}
     executable: /bin/bash
   environment: "{{ {'OPENSSL_CONF': simple_bn_fips_openssl_conf} if (simple_bn_fips | bool) else {} }}"
   register: _simple_bn_monitor_tls
