@@ -99,7 +99,10 @@ jobs:
             git diff --name-only "$1" HEAD
           }
           # Whether one path is a document (yes) or read by a build job (no).
+          # ops/ci/doc-test-inputs.txt lists the Markdown files tests read
+          # (kept complete by ops/ci/check-doc-test-inputs.py).
           is_doc() {
+            if grep -qxF -- "$1" ops/ci/doc-test-inputs.txt; then echo no; return; fi
             case "$1" in
               docs/reference/*|docs/operators/*|docs/tutorials/*|ops/federation/*) echo no ;;
               tests/*|*/tests/*|*/testdata/*|*/fixtures/*|*/templates/*|*/files/*) echo no ;;
@@ -840,6 +843,10 @@ jobs:
         run: python3 ops/ci/check-go-job-inputs.py --self-test
       - name: every path Go code reads is an input of the go job
         run: python3 ops/ci/check-go-job-inputs.py
+      - name: check-doc-test-inputs --self-test
+        run: python3 ops/ci/check-doc-test-inputs.py --self-test
+      - name: every Markdown file a test reads classifies as code in the merge queue
+        run: python3 ops/ci/check-doc-test-inputs.py
       - name: check-no-quoted-chat --self-test
         run: python3 ops/ci/check-no-quoted-chat.py --self-test
       - name: check-table-header-alignment finds a misaligned header (tests)
