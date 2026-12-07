@@ -1,6 +1,6 @@
 ---
 heading: For someone deploying
-title: "Fixed: a founder's sites: is not drift, and a pins row without ca_id_var signs its intent"
+title: "Fixed: tutorial 2 passes doctor and phase 0: sites: is not drift, a pins row without ca_id_var signs, a joiner does not take the founder's SPIRE identity"
 ---
 
 Tutorial 2 has you declare the founder and the joiner under the environment's `sites:` in

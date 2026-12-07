@@ -190,7 +190,11 @@ name. `<founder node>` and `<joiner node>` below are always written that way.
    fabric_health_identity_source: "static"
    ```
 
-   Without it, phase 0 refuses with GB-509.
+   Without it, phase 0 refuses with GB-509. A founder rendered by a release
+   before 0.18.2 also sets `fabric_health_identity_source: "spire"` in its
+   `spire.yml`: delete that line from the joiner's copy, because `spire.yml`
+   is read after `fabric-health.yml` and its value wins. GB-509 names the file
+   whose value wins.
 
    `join-node` mints the joiner's key with the groups the founder's peer
    holds, so phase 10 fails unless the founder's box is on its own mesh. Check
