@@ -1,0 +1,33 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# Round 1 reverted: the one place the mirror writer stops. object-store.yml
+# includes this file in its trailing play, after the writer play has deployed
+# and verified the main writer (make before break: the mirror never stops
+# before the main writer converges) and after the portal and the evictor
+# plays. A site that reverts rounds 2 and 1 in one commit reaches the writer
+# while the record still places its readers on RustFS; the reader plays then
+# move the readers back, and this file stops the mirror in the same run. It
+# makes no other move: every other round is the writer play's.
+#
+# unmirror.yml checks that MinIO is the complete copy first (the rollback's
+# checks), then stops the mirror and clears round 1 from the record; through
+# declared.yml it writes the journal lines, and any failed check ends the run
+# with the four-line stop. The main writer is not touched.
+#
+#   - ansible.builtin.include_role:
+#       name: audit-subscriber
+#       tasks_from: store-unmirror.yml
+
+- name: audit-subscriber | where the declared object store stands now, after the readers
+  ansible.builtin.include_tasks: store-round.yml
+
+- name: audit-subscriber | the mirror writer stops, round 1 reverted
+  ansible.builtin.include_role:
+    name: rustfs-cutover
+    tasks_from: declared.yml
+  vars:
+    cutover_declared_stages: [unmirror]
+  when:
+    - not ansible_check_mode
+    - audit_subscriber_store_round == 'unmirror'

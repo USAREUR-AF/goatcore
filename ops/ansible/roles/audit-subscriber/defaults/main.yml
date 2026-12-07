@@ -100,9 +100,61 @@ audit_subscriber_metrics_port: 9303
 # is the one input that decides the writer's endpoint, storage CA and
 # credential variables, so the three always change together. A goatnet that has
 # not started its move leaves it unset and renders what it rendered before.
-# rustfs-cutover.yml is the only play that moves it; do not flip it by hand
-# (docs/operations/object-store-migration.md).
+# It moves either through rustfs-cutover.yml, stage by stage, or as a declared
+# round (below): a reviewed settings commit, converged by this role, which
+# makes the one move the commit asks for and refuses any other. Do not flip it
+# by hand outside those two (docs/operations/object-store-migration.md).
 audit_subscriber_object_store: "minio"
+
+# -- The declared rounds of the object store move (ADR 1222) -----------------
+# The move from MinIO to RustFS is four settings commits, each followed by one
+# converge. This role reads what the commit declares, compares it with this
+# host's cutover record (/var/lib/goat/rustfs-cutover/cutover.json, the
+# evidence of what happened), and makes the one move the declaration asks of
+# the writer (tasks/store-round.yml). Every move runs the cutover's own stages
+# (roles/rustfs-cutover, included through its tasks/declared.yml), with every
+# check those stages make; none is written twice.
+#
+#   round 1  audit_subscriber_mirror_store: rustfs. After this role has
+#            deployed and verified the main writer, a second writer (the
+#            mirror) stores every event to RustFS beside it: stage 2 of the
+#            cutover, which refuses to start it until Prometheus is set to
+#            scrape it. group_vars/all.yml derives that scrape target,
+#            audit_subscriber_second_writer_target, from this declaration, so
+#            the site never sets it by hand.
+#   round 3  audit_subscriber_object_store: rustfs, and the mirror line
+#            removed. Once the record shows the readers on RustFS, this deploy
+#            is the handover: stages 5, 6 and 7. It runs only with the typed
+#            confirmation below and refuses, changing nothing, without it. A
+#            mirror line left in place is ignored once the writer is declared
+#            on RustFS.
+#   revert   audit_subscriber_object_store back to minio while the record
+#            shows the handover: this deploy is the return to MinIO, which
+#            runs only with the typed acceptance below.
+#
+# Only for this site's main writer. A deploy that the cutover itself makes (it
+# passes object_store_guard_moving) or a second writer never reads them.
+audit_subscriber_mirror_store: ""
+# The two typed confirmations. Each takes the site id, so a command pasted from
+# another site fails:
+#   -e audit_subscriber_confirm_store_move=<site id>                 the handover
+#   -e audit_subscriber_return_accept_rustfs_only_events=<site id>   the return
+# Both are typed on the command line, never committed; ops/ci check enforces
+# repo and overlay hygiene (ops/ci/check-typed-confirmations.py). The empty
+# values here are the only ones a file may hold.
+audit_subscriber_confirm_store_move: ""
+audit_subscriber_return_accept_rustfs_only_events: ""
+# The commands a refusal names: the converge that runs a round, and the
+# cutover play whose --tags status prints the record and the journal. Set them
+# where the site's inventory differs.
+audit_subscriber_store_move_command: >-
+  OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh
+  -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini
+  object-store.yml -e target={{ target | default('<site>_hosts') }}
+audit_subscriber_cutover_command: >-
+  {{ rustfs_cutover_command | default('OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh'
+     ~ ' -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini rustfs-cutover.yml -e target='
+     ~ (target | default('<site>_hosts'))) }}
 # The selected store's values. Each reads the store role's own variable, which
 # a site sets in its group_vars (minio_* or rustfs_*). Override one of these
 # only for a store that neither role deploys.

@@ -1,0 +1,101 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# Where this site's declaration of its writer stands against what this host's
+# cutover record shows happened (ADR 1222, the declared rounds of the object
+# store move, docs/operations/object-store-migration.md). Reads only.
+#
+# The site declares the next state in its group_vars, one reviewed commit per
+# round, and a routine deploy of this role converges the writer to it. The
+# record (/var/lib/goat/rustfs-cutover/cutover.json) is the evidence of what
+# happened, written by the cutover stages that did it. This file compares the
+# two and sets audit_subscriber_store_round to the one move the declaration
+# asks of the writer, if any:
+#
+#   none      nothing to move: the writer is where the site declares it
+#   mirror    round 1. audit_subscriber_mirror_store: rustfs, the writer still
+#             on MinIO, and no handover begun. A second writer stores every
+#             event to RustFS beside the first (stage 2 of the cutover)
+#   handover  round 3. audit_subscriber_object_store: rustfs, the record shows
+#             the readers on RustFS, and the first writer has not stopped.
+#             Runs only with the typed confirmation (store-move.yml)
+#   finish    round 3 again, after a run that stopped the first writer and
+#             did not finish consolidate and record. The point of no return is
+#             behind, so it needs no confirmation
+#   return    round 3 reverted. audit_subscriber_object_store: minio, and the
+#             record shows the writer on RustFS, a stop of the first writer
+#             begun, or a return begun. Runs only with the typed acceptance
+#             (store-move.yml)
+#   unmirror  round 1 reverted. audit_subscriber_mirror_store is empty again,
+#             the writer declared and recorded on MinIO, and the record shows
+#             the mirror writer a declaration started (stage 2), every reader
+#             on MinIO, no stop of the first writer begun, no time MinIO had no
+#             writer and no return under way. The mirror writer stops after
+#             MinIO is shown complete; no confirmation, since MinIO holds every
+#             event. It stops only in the trailing play of object-store.yml
+#             (store-unmirror.yml), after the main writer is deployed and
+#             verified and the reader plays have run, never before the main
+#             writer converges. While the record still places a reader on
+#             RustFS the mirror keeps running: revert round 2 too, and the run
+#             that moves the readers back stops it
+#
+# A declaration that is further from the record than one of these moves is
+# left as `none`, and the selector guard refuses it as it does today.
+- name: audit-subscriber | read this host's cutover record
+  ansible.builtin.slurp:
+    src: "{{ object_store_cutover_record_path | default('/var/lib/goat/rustfs-cutover/cutover.json') }}"
+  register: _audit_subscriber_store_record_raw
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: audit-subscriber | the move the declaration asks of the writer
+  vars:
+    _record: >-
+      {{ (_audit_subscriber_store_record_raw.content | b64decode | from_json)
+         if (_audit_subscriber_store_record_raw.content is defined) else {} }}
+    _consumers: "{{ _record.consumers | default({}) }}"
+    _stages: "{{ _record.stages | default({}) }}"
+    _stop: "{{ _stages['stop-first-writer'] | default({}) }}"
+    _writer: "{{ _consumers.audit_subscriber | default('minio') }}"
+    _readers_moved: "{{ _consumers.portal_audit | default('minio') == 'rustfs' and _stages.readers.completed_at is defined }}"
+    _stop_done: "{{ _stop.completed_at is defined }}"
+    _stop_begun: "{{ _stop.started_epoch is defined or _stop.started_at is defined }}"
+    _complete: "{{ _stop_done | bool and _stages.consolidate.completed_at is defined and _stages.record.completed_at is defined }}"
+    _mirror: "{{ _stages['second-writer'] | default({}) }}"
+    _readers_on_minio: "{{ _consumers.portal_audit | default('minio') == 'minio' and _consumers.audit_fifo_evict | default('minio') == 'minio' }}"
+    # Round 1 reverted, with nothing else in the way of stopping the mirror,
+    # except perhaps a reader still on RustFS.
+    _unmirror_asked: >-
+      {{ _selected == 'minio' and audit_subscriber_mirror_store == '' and _writer == 'minio'
+         and _mirror.completed_at is defined and _mirror.started_by | default('play') == 'declaration'
+         and _stop | length == 0 and _record.minio_gaps | default([]) | length == 0
+         and _record.return_in_progress is not defined }}
+    _selected: "{{ audit_subscriber_object_store }}"
+  ansible.builtin.set_fact:
+    audit_subscriber_store_record: "{{ _record }}"
+    audit_subscriber_store_round: >-
+      {{ 'return' if (_selected == 'minio' and (_writer == 'rustfs' or (_stop_begun | bool and not _stop_done | bool)
+                                                or _record.return_in_progress is defined
+                                                or _record.minio_gaps | default([]) | length > 0))
+         else 'handover' if (_selected == 'rustfs' and _readers_moved | bool and not _stop_done | bool)
+         else 'finish' if (_selected == 'rustfs' and _stop_done | bool and not _complete | bool)
+         else 'mirror' if (_selected == 'minio' and audit_subscriber_mirror_store == 'rustfs')
+         else 'unmirror' if (_unmirror_asked | bool and _readers_on_minio | bool)
+         else 'none' }}
+    audit_subscriber_unmirror_waits: "{{ _unmirror_asked | bool and not _readers_on_minio | bool }}"
+
+- name: audit-subscriber | say which move this deploy makes
+  ansible.builtin.debug:
+    msg: >-
+      Object store round for {{ site_id | default('this site') }}: {{ audit_subscriber_store_round }}
+      (selector {{ audit_subscriber_object_store }}, mirror
+      "{{ audit_subscriber_mirror_store }}", record:
+      {{ 'none on this host' if audit_subscriber_store_record | length == 0
+         else 'consumers ' ~ (audit_subscriber_store_record.consumers | default({}) | to_json) ~ ', stages '
+              ~ (audit_subscriber_store_record.stages | default({}) | list | sort | join(', ') | default('none', true)) }}).
+      {{ 'The site still declares audit_subscriber_mirror_store: rustfs; with the writer declared on RustFS it is ignored, and the line can go.'
+         if (audit_subscriber_mirror_store == 'rustfs' and audit_subscriber_object_store == 'rustfs') else '' }}
+      {{ 'The site no longer declares the mirror writer, and the record still places a reader on RustFS, which reads what the
+          mirror stores: the mirror keeps running. Revert round 2 as well; the run that moves the readers back stops it.'
+         if audit_subscriber_unmirror_waits | bool else '' }}

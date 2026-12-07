@@ -1,0 +1,204 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# The handover to RustFS (round 3) and the return to MinIO (round 3 reverted),
+# when store-round.yml found that the site's declaration asks for one. Runs
+# before the role renders or restarts anything.
+#
+# Round 1 reverted (unmirror) is classified by store-round.yml but never made
+# here: this file runs before the main writer is deployed, and stopping the
+# mirror first would break before it makes. object-store.yml stops the mirror
+# in its trailing play (store-unmirror.yml), after the writer play has deployed
+# and verified the main writer and the reader plays have run.
+#
+# Neither move is written here. Both are the cutover's own stages
+# (roles/rustfs-cutover), included with rustfs-cutover/tasks/declared.yml,
+# which wraps each stage in its journal lines and its stop. Every evidence
+# gate of those stages runs on the host at execution time, so a stale or wrong
+# declaration refuses there.
+#
+# Two channels decide each move. The reviewed settings commit declares what may
+# happen. A typed confirmation decides when it happens:
+#
+#   -e audit_subscriber_confirm_store_move=<site id>
+#   -e audit_subscriber_return_accept_rustfs_only_events=<site id>
+#
+# Both are typed on the command line, never committed; ops/ci check enforces
+# repo and overlay hygiene. Without the right one, this file refuses before
+# anything changes, and the writer keeps running as it does now.
+
+# --- Round 3 reverted: the return reverts round 2 with it -----------------------
+# The return moves the writer AND both readers back to MinIO. A site that
+# reverts only round 3 would be left declaring its readers on RustFS while the
+# host runs them on MinIO, and the next deploy of the portal would refuse. So
+# the return asks for both reverts in the same commit, before anything else.
+- name: audit-subscriber | the return runs only when the readers are declared on MinIO too
+  vars:
+    _portal: "{{ portal_audit_object_store | default('minio') }}"
+    _evictor: "{{ audit_fifo_evict_object_store | default('minio') }}"
+    _still: "{{ (['portal_audit_object_store: rustfs'] if _portal != 'minio' else [])
+                + (['audit_fifo_evict_object_store: rustfs'] if _evictor != 'minio' else []) }}"
+  ansible.builtin.fail:
+    msg:
+      - >-
+        STOPPED at the return for site {{ site_id }}, before any change. This site's settings
+        declare audit_subscriber_object_store: minio, so this deploy is the return to MinIO, which
+        moves the writer and both readers back. A return reverts rounds 3 AND 2 together, and
+        these settings still declare a reader on RustFS: {{ _still | join(', ') }}. After the
+        return the declaration would contradict the host, and the next deploy of that reader
+        would refuse. Nothing was changed; the writer keeps storing where it stores now.
+      - >-
+        ROLLBACK: none needed: nothing moved in this run. Revert {{ _still | join(' and ') }} in
+        this site's group_vars (the round 2 commit) together with the round 3 revert, then run the
+        deploy again. To stay on RustFS, revert the settings commit that set
+        audit_subscriber_object_store back to minio.
+      - >-
+        STATE: {{ audit_subscriber_cutover_command }} --tags status   (prints the cutover journal
+        and the state; it changes nothing)
+      - "DECISION: the goatnet's platform admin on duty, then the operator."
+  when:
+    - audit_subscriber_store_round == 'return'
+    - _still | length > 0
+
+- name: audit-subscriber | the mirror store is one this role knows
+  ansible.builtin.assert:
+    that:
+      - audit_subscriber_mirror_store in ['', 'rustfs']
+      - audit_subscriber_mirror_store == '' or (rustfs_enabled | default(false) | bool)
+    fail_msg: >-
+      audit_subscriber_mirror_store is "{{ audit_subscriber_mirror_store }}". It is empty, or
+      rustfs on a site that sets rustfs_enabled: true (RustFS deployed beside MinIO first).
+      The running subscriber is untouched.
+    quiet: true
+
+# --- Round 3: the handover ----------------------------------------------------
+# After the handover this role goes on to deploy the main writer from the
+# site's own settings. They must render the writer the handover started, or
+# that deploy restarts the only writer on another store or credential.
+- name: audit-subscriber | the site declares the writer the handover starts
+  vars:
+    _prefix: "{{ site_id | upper | replace('-', '_') }}_RUSTFS"
+  ansible.builtin.assert:
+    that:
+      - audit_subscriber_s3_endpoint | regex_replace('/+$', '') == rustfs_s3_endpoint | default('') | regex_replace('/+$', '')
+      - audit_subscriber_s3_access_key_envvar == _prefix ~ '_AUDIT_SUBSCRIBER_S3_ACCESS_KEY'
+      - audit_subscriber_s3_secret_key_envvar == _prefix ~ '_AUDIT_SUBSCRIBER_S3_SECRET_KEY'
+    fail_msg: >-
+      The site declares audit_subscriber_object_store: rustfs, but its writer settings do not
+      name the writer the handover starts: endpoint {{ audit_subscriber_s3_endpoint }} (RustFS is
+      {{ rustfs_s3_endpoint | default('unset') }}), credential names
+      {{ audit_subscriber_s3_access_key_envvar }} and {{ audit_subscriber_s3_secret_key_envvar }}
+      ({{ _prefix }}_AUDIT_SUBSCRIBER_S3_ACCESS_KEY and _SECRET_KEY expected). The deploy after
+      the handover would restart the only writer with them. Remove a literal
+      audit_subscriber_s3_endpoint and set both names in the same settings commit. Nothing was
+      changed{{ '; the first writer keeps running on MinIO' if audit_subscriber_store_round == 'handover' else '' }}.
+    quiet: true
+  when: audit_subscriber_store_round in ['handover', 'finish']
+
+- name: audit-subscriber | the handover runs only when the operator names this site
+  ansible.builtin.fail:
+    msg:
+      - >-
+        STOPPED at the handover for site {{ site_id }}, before any change. This site's settings
+        declare audit_subscriber_object_store: rustfs, and this host's cutover record shows the
+        readers on RustFS and the first writer storing to MinIO, so this deploy is the handover:
+        the first writer stops (the point of no return), the main writer moves to RustFS, and the
+        mirror writer retires. It runs only when the confirmation names this site
+        (given: "{{ audit_subscriber_confirm_store_move }}"). Run:
+        {{ audit_subscriber_store_move_command }} -e audit_subscriber_confirm_store_move={{ site_id }}
+        The first writer keeps running on MinIO. Nothing was changed.
+      - >-
+        ROLLBACK: none needed: nothing moved in this run, and both writers run as before. To stay
+        on MinIO, revert the settings commit that set audit_subscriber_object_store: rustfs.
+      - >-
+        STATE: {{ audit_subscriber_cutover_command }} --tags status   (prints the cutover journal
+        and the state; it changes nothing)
+      - >-
+        DECISION: the goatnet's platform admin on duty, then the operator, choose the time of the
+        handover. Type the confirmation for that one run; never commit it.
+  when:
+    - audit_subscriber_store_round == 'handover'
+    - audit_subscriber_confirm_store_move | string != site_id
+
+# --- Round 3 reverted: the return -----------------------------------------------
+- name: audit-subscriber | the return runs only when the operator accepts the count
+  vars:
+    _handed_over: "{{ (audit_subscriber_store_record.consumers | default({})).audit_subscriber | default('minio') == 'rustfs' }}"
+    _boundary: "{{ (audit_subscriber_store_record.stages | default({}))['stop-first-writer'].handover_boundary | default('an unrecorded time') }}"
+    _what: "{{ ('the writer handed over to RustFS at ' ~ _boundary) if _handed_over | bool else 'a handover or a return that began and did not finish' }}"
+  ansible.builtin.fail:
+    msg:
+      - >-
+        STOPPED at the return for site {{ site_id }}, before any change. This site's settings
+        declare audit_subscriber_object_store: minio, and this host's cutover record shows
+        {{ _what }}, so this deploy is the return to MinIO. RustFS may hold audit events that MinIO lacks, and
+        the return runs only when the operator accepts their count by naming this site
+        (given: "{{ audit_subscriber_return_accept_rustfs_only_events }}"). The writer keeps
+        storing where it stores now. Nothing was changed.
+      - >-
+        ROLLBACK: none needed: nothing moved in this run. To stay on RustFS, revert the settings
+        commit that set audit_subscriber_object_store back to minio.
+      - >-
+        STATE: {{ audit_subscriber_cutover_command }} --tags status   (prints the cutover journal
+        and the state; it changes nothing)
+      - >-
+        DECISION: the goatnet's platform admin on duty, then the operator. First see the count:
+        {{ audit_subscriber_cutover_command }} --tags return   (it counts the audit events only
+        RustFS holds and refuses while there are any, naming the count; when there are none it
+        completes the return itself and loses nothing). Then, with the count on the screen:
+        {{ audit_subscriber_store_move_command }} -e audit_subscriber_return_accept_rustfs_only_events={{ site_id }}
+  when:
+    - audit_subscriber_store_round == 'return'
+    - audit_subscriber_return_accept_rustfs_only_events | string != site_id
+
+# --- The move -----------------------------------------------------------------
+- name: audit-subscriber | check mode makes no move
+  ansible.builtin.debug:
+    msg: >-
+      Check mode: the {{ audit_subscriber_store_round }} would run
+      {{ 'after the main writer is deployed' if audit_subscriber_store_round == 'mirror'
+         else 'in the trailing play of object-store.yml, after the main writer and the readers converge'
+         if audit_subscriber_store_round == 'unmirror' else 'here' }},
+      through the cutover's stages. Nothing is moved under --check.
+  when:
+    - ansible_check_mode
+    - audit_subscriber_store_round in ['mirror', 'handover', 'finish', 'return', 'unmirror']
+
+# Round 1 reverted: said here, made later. The main writer must be deployed and
+# verified before the mirror beside it stops.
+- name: audit-subscriber | the mirror writer stops after the main writer converges
+  ansible.builtin.debug:
+    msg: >-
+      Round 1 reverted: the mirror writer keeps running for now. The trailing play of
+      object-store.yml stops it after the main writer converges, once MinIO is shown complete.
+  when:
+    - not ansible_check_mode
+    - audit_subscriber_store_round == 'unmirror'
+
+# The include loads rustfs-cutover's defaults (an include_role always loads the
+# included role's defaults), so the stages read the same values as when
+# rustfs-cutover.yml runs them. The confirmation is handed to the stage that
+# asks for it: stop-first-writer.yml reads rustfs_cutover_confirm_stop_first_writer.
+- name: audit-subscriber | the handover to RustFS, through the cutover's stages 5, 6 and 7
+  ansible.builtin.include_role:
+    name: rustfs-cutover
+    tasks_from: declared.yml
+  vars:
+    cutover_declared_stages: [preflight, stop-first-writer, consolidate, record]
+    rustfs_cutover_confirm_stop_first_writer: "{{ audit_subscriber_confirm_store_move }}"
+  when:
+    - not ansible_check_mode
+    - audit_subscriber_store_round in ['handover', 'finish']
+
+# return.yml starts the writer on MinIO before the readers move back, copies
+# the accepted events, moves the readers and clears the record.
+- name: audit-subscriber | the return to MinIO, through the cutover's return
+  ansible.builtin.include_role:
+    name: rustfs-cutover
+    tasks_from: declared.yml
+  vars:
+    cutover_declared_stages: [return]
+    rustfs_cutover_return_accept_rustfs_only_events: "{{ audit_subscriber_return_accept_rustfs_only_events }}"
+  when:
+    - not ansible_check_mode
+    - audit_subscriber_store_round == 'return'

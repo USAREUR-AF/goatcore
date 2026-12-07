@@ -66,8 +66,52 @@
       minio or rustfs. The running subscriber is untouched.
     quiet: true
 
+# The declared rounds of the object store move (defaults/main.yml). For this
+# site's main writer only, and not when the cutover itself deploys it (it then
+# passes object_store_guard_moving): compare what the site declares with this
+# host's cutover record and name the one move the declaration asks for, in
+# audit_subscriber_store_round. Reads only. A site that never opted in reads
+# nothing here and deploys exactly as before.
+- name: audit-subscriber | no declared move until the record is read
+  ansible.builtin.set_fact:
+    audit_subscriber_store_round: none
+  when:
+    - audit_subscriber_container_name == 'audit-subscriber'
+    - not (object_store_guard_moving | default(false) | bool)
+
+# A cutover record on this host means a move began here. The round, the guard
+# and the moves below run while one exists, even after the site removed
+# rustfs_enabled with its round 1 revert: that is exactly the run in which the
+# mirror writer must be stopped on evidence. Reads only.
+- name: audit-subscriber | is there a cutover record on this host?
+  ansible.builtin.stat:
+    path: "{{ object_store_cutover_record_path | default('/var/lib/goat/rustfs-cutover/cutover.json') }}"
+    get_checksum: false
+  register: _audit_subscriber_cutover_record
+  check_mode: false
+  when: audit_subscriber_container_name == 'audit-subscriber'
+
+- name: audit-subscriber | does the object store move apply to this host?
+  ansible.builtin.set_fact:
+    audit_subscriber_object_store_move: >-
+      {{ (rustfs_enabled | default(false) | bool) or audit_subscriber_object_store != 'minio'
+         or (_audit_subscriber_cutover_record.stat.exists | default(false) | bool) }}
+  when: audit_subscriber_container_name == 'audit-subscriber'
+
+- name: audit-subscriber | where the declared object store stands against this host's record
+  ansible.builtin.include_tasks: store-round.yml
+  when:
+    - audit_subscriber_container_name == 'audit-subscriber'
+    - not (object_store_guard_moving | default(false) | bool)
+    - audit_subscriber_object_store_move | bool or audit_subscriber_mirror_store | length > 0
+
 # A selector moved by hand would move the writer outside rustfs-cutover.yml's
-# order and checks. Only evaluated where the site runs RustFS or selects it.
+# order and checks. Only evaluated where the site runs RustFS, selects it, or
+# holds a cutover record.
+# The guard refuses a round skipped. For the writer's two declared moves it
+# does not refuse: it answers move_writer_handover or return_writer, and
+# store-move.yml makes the move with the cutover's own checks and the typed
+# confirmation.
 - name: audit-subscriber | the selector agrees with this host's cutover record
   ansible.builtin.include_tasks: ../../../tasks/object-store-selector-guard.yml
   vars:
@@ -76,7 +120,7 @@
     object_store_guard_variable: audit_subscriber_object_store
   when:
     - audit_subscriber_container_name == 'audit-subscriber'
-    - (rustfs_enabled | default(false) | bool) or audit_subscriber_object_store != 'minio'
+    - audit_subscriber_object_store_move | bool
 
 - name: audit-subscriber | a writer on RustFS uses the RustFS credential names
   ansible.builtin.assert:
@@ -93,6 +137,18 @@
       _SECRET_KEY). The running subscriber is untouched.
     quiet: true
   when: audit_subscriber_object_store == 'rustfs'
+
+# Round 3 and its revert: the handover to RustFS and the return to MinIO, when
+# the declaration asks for one. Before the role renders or installs anything,
+# so a refusal for a missing typed confirmation changes nothing. After the
+# move, the deploy below goes on from the site's settings and verifies the
+# converged writer.
+- name: audit-subscriber | the handover or the return the declaration asks for
+  ansible.builtin.include_tasks: store-move.yml
+  when:
+    - audit_subscriber_container_name == 'audit-subscriber'
+    - not (object_store_guard_moving | default(false) | bool)
+    - audit_subscriber_store_round | default('none') != 'none' or audit_subscriber_mirror_store | length > 0
 
 - name: Prepare public storage trust directory
   ansible.builtin.file:
@@ -495,5 +551,33 @@
     - audit_subscriber_object_store != 'rustfs'
   tags:
     - lifecycle
+
+# Round 1: the mirror writer (defaults/main.yml, audit_subscriber_mirror_store).
+# Runs last, once the main writer above is deployed and verified, and on every
+# deploy while the mirror is declared: a second run changes nothing and keeps
+# the first baseline. It is stage 2 of the cutover itself, through
+# rustfs-cutover/tasks/declared.yml: the preflight, the second writer's own
+# state directory, port and tail, the check that Prometheus is set to scrape
+# it before it starts (the target comes from group_vars/all.yml,
+# audit_subscriber_second_writer_target), the proof that it stored a batch
+# with 0 write errors and 0 drops, and the first writer's baseline in the
+# record. The include_role loads rustfs-cutover's defaults, so the stage reads
+# the values rustfs-cutover.yml would. The second writer it deploys is this
+# role again, under another container name, and so skips every block above
+# that is for the main writer only.
+#
+# Untagged, like the deploy above: `--tags lifecycle` never starts a writer.
+- name: audit-subscriber | the mirror writer stores every event to RustFS beside the main writer (round 1)
+  ansible.builtin.include_role:
+    name: rustfs-cutover
+    tasks_from: declared.yml
+  vars:
+    cutover_declared_stages: [preflight, second-writer]
+  when:
+    - audit_subscriber_container_name == 'audit-subscriber'
+    - not (object_store_guard_moving | default(false) | bool)
+    - audit_subscriber_store_round | default('none') == 'mirror'
+    - not ansible_check_mode
+
 # Deploy ledger now written by the shared `rollback-ledger`
 # meta-dependency (meta/main.yml) per ADR 1060 — no per-role task here.
