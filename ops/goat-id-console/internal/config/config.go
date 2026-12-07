@@ -269,8 +269,8 @@ type Config struct {
 	// (ONBOARD_CLAIM_SWEEP_EVERY). A minute unless set: the requeue window is
 	// minutes, not seconds. A blank or unusable value keeps the minute.
 	ClaimSweepEvery time.Duration
-	NotifyGetURL      string // mesh download surface, e.g. https://get.site.netbird.example.net
-	NotifyPortalURL   string // mesh portal, e.g. https://portal.site.netbird.example.net
+	NotifyGetURL    string // mesh download surface, e.g. https://get.site.netbird.example.net
+	NotifyPortalURL string // mesh portal, e.g. https://portal.site.netbird.example.net
 	// GuideRepoBaseURL is the org base the onboarding guide composes worked-example
 	// links from, e.g. "https://github.com/usareur-af". Repositories get renamed and
 	// move between organizations, so the guide stores SLUGS and composes links here;
