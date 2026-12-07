@@ -4820,7 +4820,7 @@ mod tests {
         assert!(!ph.iter().any(|p| p.cmd.contains("GB-43")), "{}", ph[0].cmd);
         let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("scapegoat enrols");
         assert!(p10.cmd.contains(&format!("-e '{{\"mesh_enroll_group_names\":[\"ZG-{suffix}\"]}}'")), "{}", p10.cmd);
-        assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer") || p.cmd.contains("P2P")), "never the founder peer's groups, never P2P");
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer") || names(&t, &p.cmd, "P2P")), "never the founder peer's groups, never P2P");
         for other in ["obs", "breakglass", "core", "simple-boundary", "network-tap", "first-bite", "goat-processors", "vendor-gateway", "goatrope"] {
             let not = declared_group_problem(t.path(), "zagros", other, false, suffix).unwrap();
             assert!(not.contains(&format!("{suffix} is not a group a {other} type may declare")), "{not}");
