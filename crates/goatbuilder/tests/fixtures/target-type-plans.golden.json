@@ -18194,7 +18194,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ZAGROS_RELAY_SECRET\") }}'"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros.ini relay-renewal-proof.yml -e goat_relay_le_http01=true -e 'nb_relay_auth_secret={{ lookup(\"env\", \"ZAGROS_RELAY_SECRET\") }}'"
     },
     {
       "name": "note",

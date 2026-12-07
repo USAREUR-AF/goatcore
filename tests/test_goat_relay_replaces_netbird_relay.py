@@ -21,13 +21,19 @@ Checked, in the play and the role:
     HTTP-01, as relay-server.yml issued it, when the run asks for it
     (goat_relay_le_http01, which stand-up phase 7 passes): a lineage the relay
     already holds is kept and staged, the renewal hook is installed, and the
-    self-signed certificate NetBird clients reject is never generated.
+    self-signed certificate NetBird clients reject is never generated;
+  - under either challenge, the deploy runs the installed renewal hook and
+    fails unless goat-relay restarted, then fails unless goat-relay on 33073
+    serves the certificate on disk (relay-server.yml's two deploy proofs);
+  - the hook fails when the restart fails, so certbot logs it.
 
 Run: python3 -m pytest tests/test_goat_relay_replaces_netbird_relay.py -v
 """
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -96,7 +102,7 @@ class ThePlay(unittest.TestCase):
     def test_the_dry_run_is_left_to_the_proof_play_when_told(self):
         t = next(t for t in self.pre if t.get("name", "").startswith("LE — prove unattended renewal"))
         self.assertIn("not (relay_renewal_proof_later | default(false) | bool)", t["when"])
-        self.assertIn("goat_relay_le_dns01 | default(false) | bool", t["when"])
+        self.assertIn("goat_relay_le_mode | length > 0", t["when"])
 
     def test_coturn_comes_with_the_role_when_asked(self):
         roles = [r if isinstance(r, dict) else {"role": r} for r in self.deploy["roles"]]
@@ -154,6 +160,96 @@ class TheCertificateMode(unittest.TestCase):
             self.assertIn("goat_relay_le_mode | length == 0", self.when(n), n)
         defaults = yaml.safe_load((ANSIBLE / "roles/goat-relay/defaults/main.yml").read_text())
         self.assertIs(defaults["goat_relay_le_http01"], False)
+
+
+# A docker stub: `inspect` prints the container's start time from a file, and
+# `restart` moves it, unless DOCKER_RESTART_FAILS is set.
+DOCKER = """#!/bin/bash
+state="$STUB_DIR/started"
+case "$1" in
+  inspect) cat "$state" ;;
+  restart) [ -n "${DOCKER_RESTART_FAILS:-}" ] && { echo "restart failed" >&2; exit 1; }
+           echo "t$(( $(tr -dc 0-9 < "$state") + 1 ))" > "$state"; echo "$2" ;;
+  *) exit 2 ;;
+esac
+"""
+
+
+class TheDeployProvesTheHook(unittest.TestCase):
+    """The hook-restart proof and the hook itself, run against a docker stub."""
+
+    def setUp(self):
+        plays = tasks(ANSIBLE / "goat-relay-deploy.yml")
+        deploy = next(p for p in plays if p.get("hosts") == "goat_relay_hosts")
+        self.pre = {t.get("name", ""): t for t in deploy["pre_tasks"]}
+        self.post = deploy["post_tasks"]
+        self.post_by = {t.get("name", ""): t for t in self.post}
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        (self.d / "bin").mkdir()
+        (self.d / "bin/docker").write_text(DOCKER)
+        (self.d / "bin/docker").chmod(0o755)
+        (self.d / "started").write_text("t1\n")
+        self.hook = self.d / "goat-relay-restage.sh"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def render(self, text):
+        return jinja2.Environment().from_string(text).render(goat_relay_container_name="goat-relay", relay_dns_name="relay-a.zagros.example.org")
+
+    def run_sh(self, script, **env):
+        e = dict(os.environ, PATH=f"{self.d / 'bin'}:{os.environ['PATH']}", STUB_DIR=str(self.d), **env)
+        return subprocess.run(["bash", "-c", script], env=e, capture_output=True, text=True)
+
+    def proof(self):
+        t = self.post_by["Prove the renewal hook restarts goat-relay"]
+        return self.render(t["ansible.builtin.shell"]).replace("/etc/letsencrypt/renewal-hooks/deploy/goat-relay-restage.sh", str(self.hook))
+
+    def test_both_proofs_run_under_either_challenge_after_the_listener_is_up(self):
+        order = names(self.post)
+        hook = order.index("Prove the renewal hook restarts goat-relay")
+        served = order.index("Prove goat-relay serves the certificate on disk")
+        self.assertTrue(order.index("Smoke — assert TCP 33073 listener present") < hook < served, order)
+        for n in ("Prove the renewal hook restarts goat-relay", "Prove goat-relay serves the certificate on disk"):
+            self.assertEqual(self.post_by[n]["when"], "goat_relay_le_mode | default('') | length > 0", n)
+        installed = self.pre["LE — install certbot deploy-hook (restage cert + restart goat-relay)"]["ansible.builtin.copy"]["dest"]
+        self.assertIn(installed, self.post_by["Prove the renewal hook restarts goat-relay"]["ansible.builtin.shell"])
+
+    def test_a_hook_that_restarts_passes(self):
+        self.hook.write_text("#!/bin/bash\ndocker restart goat-relay\n")
+        self.hook.chmod(0o755)
+        r = self.run_sh(self.proof())
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_hook_that_exits_0_without_restarting_fails(self):
+        self.hook.write_text("#!/bin/bash\nexit 0\n")
+        self.hook.chmod(0o755)
+        r = self.run_sh(self.proof())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("did not restart goat-relay", r.stderr)
+
+    def test_no_executable_hook_fails(self):
+        r = self.run_sh(self.proof())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no executable deploy hook", r.stderr)
+
+    def test_the_served_certificate_is_compared_with_the_lineage(self):
+        sh = self.render(self.post_by["Prove goat-relay serves the certificate on disk"]["ansible.builtin.shell"])
+        self.assertIn('-in "/etc/letsencrypt/live/relay-a.zagros.example.org/fullchain.pem"', sh)
+        self.assertIn("openssl s_client -connect 127.0.0.1:33073", sh)
+        self.assertIn('if [ "$disk" != "$served" ]', sh)
+
+    def test_the_hook_fails_when_the_restart_fails(self):
+        hook = self.render(self.pre["LE — install certbot deploy-hook (restage cert + restart goat-relay)"]["ansible.builtin.copy"]["content"])
+        self.assertNotIn("|| true", hook)
+        # Only the restart, from the installed hook: the staging lines need root paths.
+        restart = [l for l in hook.splitlines() if l.startswith("docker restart")]
+        self.assertEqual(restart, ["docker restart goat-relay"])
+        script = "set -eu\n" + "\n".join(restart) + "\n"
+        self.assertEqual(self.run_sh(script).returncode, 0)
+        self.assertNotEqual(self.run_sh(script, DOCKER_RESTART_FAILS="1").returncode, 0)
+        self.assertIn("set -eu", hook)
 
 
 class TheColocatedPlay(unittest.TestCase):

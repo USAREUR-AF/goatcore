@@ -1436,7 +1436,7 @@ step 7 T "[internet] the relay hosts as goat_relay_hosts (inventory/$SITE-goat-r
 step 7 A "[internet] relay tier (goat-relay + coturn + rathole + TLS renewal)" \
   "cd '$REPO/ops/ansible' && $ANSIBLE_PRE -i $RELAY_HOSTS_INV -i $RELAY_ALIAS_OWN goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_${SITE_UPPER}\") }}'$RENEWAL_LATER"
 renewal_start "the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13)" \
-  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE -i inventory/hosts-$SITE.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}'"
+  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE -i inventory/hosts-$SITE.ini relay-renewal-proof.yml -e goat_relay_le_http01=true -e 'nb_relay_auth_secret={{ lookup(\"env\", \"${SITE_UPPER}_RELAY_SECRET\") }}'"
 fi
 
 # Phase 7. [joiner+internet] Wire this site into the FOUNDER's relay ingress dispatch

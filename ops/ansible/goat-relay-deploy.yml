@@ -346,7 +346,9 @@
 
     # Deploy-hook re-stages the renewed cert (deref'd to stable, non-symlink
     # files the role's two-file bind-mount can serve) + restarts the container.
-    # certbot fires it on first issuance AND every unattended renewal.
+    # certbot fires it on first issuance AND every unattended renewal. A failed
+    # restart fails the hook (set -eu), so certbot logs the failure instead of
+    # leaving the relay on the old certificate in silence.
     - name: LE — ensure certbot renewal-hooks/deploy dir exists
       ansible.builtin.file:
         path: /etc/letsencrypt/renewal-hooks/deploy
@@ -364,7 +366,7 @@
           D=/etc/letsencrypt/live/{{ relay_dns_name }}
           install -m 0644 "$D/fullchain.pem" /etc/goat-relay/cert.pem
           install -m 0644 "$D/privkey.pem"   /etc/goat-relay/key.pem
-          docker restart {{ goat_relay_container_name | default('goat-relay') }} 2>/dev/null || true
+          docker restart {{ goat_relay_container_name | default('goat-relay') }}
       when: goat_relay_le_mode | length > 0
 
     - name: LE — check for an existing cert
@@ -429,8 +431,12 @@
       register: le_cert_after
       failed_when: not le_cert_after.stat.exists
       when: goat_relay_le_mode | length > 0
+    # Under either challenge, for the relay's own lineage: HTTP-01 renews by
+    # certbot answering on port 80 itself, so the dry run also proves nothing
+    # holds port 80 when the timer fires.
     - name: LE — prove unattended renewal actually works (certbot --dry-run)
-      ansible.builtin.command: certbot renew --dry-run --non-interactive
+      ansible.builtin.command:
+        argv: [certbot, renew, --dry-run, --non-interactive, --cert-name, "{{ relay_dns_name }}"]
       register: le_dryrun
       changed_when: false
       failed_when: le_dryrun.rc != 0
@@ -446,7 +452,7 @@
       # later phases (relay-renewal-proof.yml) and says so with
       # relay_renewal_proof_later.
       when:
-        - goat_relay_le_dns01 | default(false) | bool
+        - goat_relay_le_mode | length > 0
         - not (relay_renewal_proof_later | default(false) | bool)
 
     # First-issuance staging (the deploy-hook only fires on renewals). key 0644
@@ -633,6 +639,65 @@
       register: udp_listener
       changed_when: false
       failed_when: "'UDP_OK' not in udp_listener.stdout"
+
+    # PROVE THE RENEWAL HOOK RESTARTS THE RELAY, as relay-server.yml proves it
+    # for the NetBird relay. The role above (re)started goat-relay, so on its
+    # own the certificate check below would pass whether or not a renewal can
+    # ever reach the relay. This runs the installed hook the way certbot does
+    # after a renewal and fails the deploy unless the container's start time
+    # moved: a missing hook, a hook that is not executable and a hook that exits
+    # 0 without restarting the relay all fail here. Under either Let's Encrypt
+    # challenge. The cost is one extra relay restart per deploy.
+    - name: Prove the renewal hook restarts goat-relay
+      ansible.builtin.shell: |
+        set -euo pipefail
+        hook=/etc/letsencrypt/renewal-hooks/deploy/goat-relay-restage.sh
+        c={{ goat_relay_container_name | default('goat-relay') }}
+        if [ ! -x "$hook" ]; then
+          echo "no executable deploy hook at $hook: a renewed certificate never reaches the relay" >&2
+          exit 1
+        fi
+        before=$(docker inspect -f '{% raw %}{{.State.StartedAt}}{% endraw %}' "$c")
+        "$hook"
+        after=$(docker inspect -f '{% raw %}{{.State.StartedAt}}{% endraw %}' "$c")
+        if [ "$before" = "$after" ]; then
+          echo "$hook exited 0 but did not restart $c (started $before)" >&2
+          exit 1
+        fi
+      args:
+        executable: /bin/bash
+      register: goat_relay_hook_proof
+      changed_when: true
+      when: goat_relay_le_mode | default('') | length > 0
+
+    # PROVE THE RELAY SERVES THE CERTIFICATE ON DISK. The renewal dry run
+    # proves certbot can renew; it says nothing about the certificate the
+    # running relay holds in memory. A relay with a renewed certificate on disk
+    # and an expired one in memory passes every other check here and still
+    # refuses every client. This compares the two by fingerprint and fails the
+    # deploy when they differ, or when nothing answers on 33073. Under either
+    # Let's Encrypt challenge.
+    - name: Prove goat-relay serves the certificate on disk
+      ansible.builtin.shell: |
+        set -euo pipefail
+        disk=$(openssl x509 -noout -fingerprint -sha256 \
+          -in "/etc/letsencrypt/live/{{ relay_dns_name }}/fullchain.pem")
+        served=$(timeout 10 openssl s_client -connect 127.0.0.1:33073 \
+          -servername "{{ relay_dns_name }}" </dev/null 2>/dev/null \
+          | openssl x509 -noout -fingerprint -sha256) || served='no certificate'
+        if [ "$disk" != "$served" ]; then
+          echo "goat-relay on 33073 serves: $served" >&2
+          echo "the certificate on disk is: $disk" >&2
+          exit 1
+        fi
+      args:
+        executable: /bin/bash
+      register: goat_relay_served_cert
+      changed_when: false
+      retries: 5
+      delay: 3
+      until: goat_relay_served_cert.rc == 0
+      when: goat_relay_le_mode | default('') | length > 0
 
     - name: Smoke — capture container state for the deploy record
       ansible.builtin.shell: |
