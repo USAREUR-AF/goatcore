@@ -43,16 +43,35 @@
       rustfs. The running portal is untouched.
     quiet: true
 
-# A selector moved by hand would point the audit reader at a store outside
-# rustfs-cutover.yml's order and checks. Only evaluated where the site runs
-# RustFS or selects it.
-- name: portal | the selector agrees with this host's cutover record
+# A cutover record on this host means a move began here. The guard and the
+# declared move below run while one exists, even after the site removed
+# rustfs_enabled with its round 1 revert: that is exactly the run in which the
+# reader must move back to MinIO on evidence. Reads only.
+- name: portal | is there a cutover record on this host?
+  ansible.builtin.stat:
+    path: "{{ object_store_cutover_record_path | default('/var/lib/goat/rustfs-cutover/cutover.json') }}"
+    get_checksum: false
+  register: _portal_cutover_record
+  check_mode: false
+
+- name: portal | does the object store move apply to this host?
+  ansible.builtin.set_fact:
+    portal_object_store_move: >-
+      {{ (rustfs_enabled | default(false) | bool) or portal_audit_object_store != 'minio'
+         or (_portal_cutover_record.stat.exists | default(false) | bool) }}
+
+# The declared rounds of the object store move (ADR 1222): the selector may
+# lead this host's cutover record by one round. The guard names the one move
+# this role may make (object_store_guard_verdict) and refuses a round skipped
+# or a move without evidence. Only evaluated where the site runs RustFS,
+# selects it, or holds a cutover record.
+- name: portal | the selector against this host's cutover record
   ansible.builtin.include_tasks: ../../../tasks/object-store-selector-guard.yml
   vars:
     object_store_guard_consumer: portal_audit
     object_store_guard_selected: "{{ portal_audit_object_store }}"
     object_store_guard_variable: portal_audit_object_store
-  when: (rustfs_enabled | default(false) | bool) or portal_audit_object_store != 'minio'
+  when: portal_object_store_move | bool
 
 - name: portal | an audit reader on RustFS uses the RustFS secret name
   ansible.builtin.assert:
@@ -66,6 +85,38 @@
       running portal is untouched.
     quiet: true
   when: portal_audit_object_store == 'rustfs'
+
+# Round 2, or its revert: this role moves the audit reader itself, with the
+# pieces stage 4 of rustfs-cutover.yml uses (roles/rustfs-cutover/tasks/
+# reader-round.yml). Moving to RustFS, the record names RustFS before anything
+# here changes; the reader is checked after the deploy, at the end of this
+# file. Moving back, the reader is moved first and recorded after its check.
+- name: portal | the declared move of the audit reader begins
+  ansible.builtin.include_role:
+    name: rustfs-cutover
+    tasks_from: reader-round.yml
+  vars:
+    reader_round_step: "{{ 'portal-before' if object_store_guard_verdict == 'move_reader' else 'portal-back-before' }}"
+  when:
+    - not ansible_check_mode
+    - portal_object_store_move | bool
+    - object_store_guard_for | default('') == 'portal_audit'
+    - object_store_guard_verdict | default('converged') in ['move_reader', 'move_back_reader']
+
+# The move writes the record and restarts the portal, and its checks run for
+# real even under --check, so check mode only says what a real run would do.
+- name: portal | check mode makes no declared move
+  ansible.builtin.debug:
+    msg: >-
+      Check mode: a real run would move the portal's audit reader
+      {{ 'to RustFS' if object_store_guard_verdict == 'move_reader' else 'back to MinIO' }}
+      here, check it after the deploy and record it (roles/rustfs-cutover/tasks/reader-round.yml).
+      Nothing is moved under --check.
+  when:
+    - ansible_check_mode
+    - portal_object_store_move | bool
+    - object_store_guard_for | default('') == 'portal_audit'
+    - object_store_guard_verdict | default('converged') in ['move_reader', 'move_back_reader']
 
 - name: Prepare public storage trust directory
   ansible.builtin.file:
@@ -1063,6 +1114,23 @@
 # recreated to load it: wait until it answers again (tasks/router-wait.yml).
 - name: Wait for the router the portal's start recreates
   ansible.builtin.include_tasks: router-wait.yml
+
+# Round 2, or its revert: the portal is restarted and checked through its own
+# interface on the store it was given, and the record follows. When this is
+# the last reader to move, the other readers are checked, eviction is enabled
+# where the site declares it, and the readers round is recorded complete
+# (roles/rustfs-cutover/tasks/reader-round.yml).
+- name: portal | the declared move of the audit reader, checked and recorded
+  ansible.builtin.include_role:
+    name: rustfs-cutover
+    tasks_from: reader-round.yml
+  vars:
+    reader_round_step: "{{ 'portal-after' if object_store_guard_verdict == 'move_reader' else 'portal-back-after' }}"
+  when:
+    - not ansible_check_mode
+    - portal_object_store_move | bool
+    - object_store_guard_for | default('') == 'portal_audit'
+    - object_store_guard_verdict | default('converged') in ['move_reader', 'move_back_reader']
 
 # Deploy ledger (/var/lib/goat/goat-zenoh-portal/deploy-history.jsonl) is now
 # written by the shared `rollback-ledger` meta-dependency (meta/main.yml) per

@@ -485,8 +485,9 @@ portal_audit_s3_endpoint: "http://{{ mesh_ip_a }}:9000"
 # <SITE>_RUSTFS_PORTAL_AUDIT_S3_SECRET_KEY, and the role refuses a reader that
 # selects rustfs with a name that lacks _RUSTFS_. A goatnet that has not
 # started its move leaves it unset and renders what it rendered before.
-# rustfs-cutover.yml is the only play that moves it
-# (docs/operations/object-store-migration.md).
+# It moves in round 2 of the declared move, by this role once the evidence
+# holds, or in stage 4 of rustfs-cutover.yml; a selector that skips a round is
+# refused (docs/operations/object-store-migration.md).
 portal_audit_object_store: "minio"
 # The selected store's values, read from that store role's own variables in the
 # site's group_vars.
