@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed. Designed, not built: merging this record changes no role, pin or goatnet. The partner IPsec edge is row 13 of [`validated-encryption-every-hop.md`](../design/validated-encryption-every-hop.md), and the pull request that builds it moves that row's state. Deployment follows goatbuilder 1.0, with the rest of the line in [ADR 1302](1302-every-hop-is-encrypted-and-authenticated-on-a-fips-140-3-validated-module.md) |
+| Status | Proposed. Designed, not built: merging this record changes no role, pin or goatnet. The partner IPsec edge is row 13 of [`validated-encryption-every-hop.md`](../design/validated-encryption-every-hop.md) (added by goatcore #2708), and the pull request that builds it moves that row's state. Deployment follows goatbuilder 1.0, with the rest of the line in [ADR 1302](1302-every-hop-is-encrypted-and-authenticated-on-a-fips-140-3-validated-module.md) |
 | Date | 2026-12-07 |
 | Repo scope | goat core: `ops/ansible/roles/goat-peering-edge/`, `ops/ansible/roles/ubuntu-pro-fips/`; design [`validated-encryption-every-hop.md`](../design/validated-encryption-every-hop.md) row 13 |
 | Supersedes | — |
@@ -29,7 +29,7 @@ The boundary host (`simple-bn`, row 2 of the design doc) faced the same choice, 
 
 3. **The gate's "claimed" outcome means the certified module, enforced, with its certificate recorded, and nothing else.** The gate reads the module from the running host: provider `fips` active at version 3.1.2, the default provider inactive, the module's self-test passed, and charon reporting every registered algorithm from `openssl` except its nonce generator. A host where any of these fails, including every host on `fips-updates`, is "not validated" and needs the waiver to proceed, as the gate's waiver works today.
 
-4. **The kernel ESP path is not validated until a certified kernel exists for the release.** charon negotiates keys in the provider, and the Linux kernel's XFRM code encrypts each packet. On 24.04 no kernel with its own CMVP certificate is offered (the `fips-updates` kernel is patched past its certificate). The design doc's row 13 states this in plain words. It changes when Ubuntu Pro's certified `fips` stream, kernel included, is offered for the release the edge runs; the edge then takes that kernel and this decision is revisited.
+4. **The kernel ESP path is not validated until a certified kernel exists for the release.** charon negotiates keys in the provider, and the Linux kernel's XFRM code encrypts each packet. On 24.04 no kernel with its own CMVP certificate is offered (the `fips-updates` kernel is patched past its certificate). The pull request that builds the edge writes this into row 13 of the design doc, which [goatcore #2708](https://github.com/USAREUR-AF/goatcore/pull/2708) adds. It changes when Ubuntu Pro's certified `fips` stream, kernel included, is offered for the release the edge runs; the edge then takes that kernel and this decision is revisited.
 
 5. **Proof at runtime.** The build pull request carries a probe in the shape of [ADR 1302](1302-every-hop-is-encrypted-and-authenticated-on-a-fips-140-3-validated-module.md) decision 10: the provider reports FIPS mode from the running charon, a tunnel establishes with the approved suite, and a proposal outside the Approved list (ChaCha20-Poly1305, Curve25519) is refused. It shares the boundary host's probe where the two are the same.
 
@@ -49,7 +49,7 @@ The boundary host (`simple-bn`, row 2 of the design doc) faced the same choice, 
 
 **Negative.**
 - goat builds and pins a cryptographic module itself rather than taking it from the vendor, and owes its rebuild when OpenSSL ships a later validated version.
-- CMVP 4985's tested environments are x86-64 (Ubuntu 22.04, Debian 11, others) and Apple M1. On Ubuntu 24.04 the unmodified module runs in an environment the certificate does not list, and the design doc says so.
+- CMVP 4985's tested environments are x86-64 (Ubuntu 22.04, Debian 11, others) and Apple M1. On Ubuntu 24.04 the unmodified module runs in an environment the certificate does not list, and the build pull request states this in row 13 of the design doc.
 - The per-packet ESP encryption stays outside a validated module (decision 4) until a certified kernel exists.
 - Security fixes to OpenSSL's FIPS provider arrive only with a new validated version, not with Ubuntu's archive updates.
 
