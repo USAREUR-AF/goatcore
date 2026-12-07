@@ -318,7 +318,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -950,7 +950,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts --obs zagros_obs_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_obs_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts --obs zagros_obs_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_obs_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -1587,7 +1587,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_breakglass_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_breakglass_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -2254,7 +2254,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_network_jump_hosts/' && cd '<repo>/ops/ansible' && { d=$(python3 ../scripts/inventory-hosts.py zagros_network_jump_hosts --inventory inventory/zagros-network-jump.ini --ssh-target --user operator --host node-x) && m=$(python3 ../scripts/inventory-hosts.py zagros_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$d\" ] && [ \"$d\" != \"$m\" ] || { echo 'GB-432: inventory/zagros-network-jump.ini declares no address for node-x under [zagros_network_jump_hosts], or declares the one the mesh inventory records for it' >&2; exit 1; }; }"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_network_jump_hosts/' && cd '<repo>/ops/ansible' && { d=$(python3 ../scripts/inventory-hosts.py zagros_network_jump_hosts --inventory inventory/zagros-network-jump.ini --ssh-target --user operator --host node-x) && m=$(python3 ../scripts/inventory-hosts.py zagros_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$d\" ] && [ \"$d\" != \"$m\" ] || { echo 'GB-432: inventory/zagros-network-jump.ini declares no address for node-x under [zagros_network_jump_hosts], or declares the one the mesh inventory records for it' >&2; exit 1; }; }"
     },
     {
       "name": "phase",
@@ -3111,7 +3111,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_b_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_b_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -4115,7 +4115,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts --obs zagros_b_obs_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_b_obs_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts --obs zagros_b_obs_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_b_obs_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -4777,7 +4777,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_b_breakglass_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_b_breakglass_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -5469,7 +5469,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_b_network_jump_hosts/' && cd '<repo>/ops/ansible' && { d=$(python3 ../scripts/inventory-hosts.py zagros_b_network_jump_hosts --inventory inventory/zagros-b-network-jump.ini --ssh-target --user operator --host node-x) && m=$(python3 ../scripts/inventory-hosts.py zagros_b_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$d\" ] && [ \"$d\" != \"$m\" ] || { echo 'GB-432: inventory/zagros-b-network-jump.ini declares no address for node-x under [zagros_b_network_jump_hosts], or declares the one the mesh inventory records for it' >&2; exit 1; }; }"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_b_network_jump_hosts/' && cd '<repo>/ops/ansible' && { d=$(python3 ../scripts/inventory-hosts.py zagros_b_network_jump_hosts --inventory inventory/zagros-b-network-jump.ini --ssh-target --user operator --host node-x) && m=$(python3 ../scripts/inventory-hosts.py zagros_b_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$d\" ] && [ \"$d\" != \"$m\" ] || { echo 'GB-432: inventory/zagros-b-network-jump.ini declares no address for node-x under [zagros_b_network_jump_hosts], or declares the one the mesh inventory records for it' >&2; exit 1; }; }"
     },
     {
       "name": "phase",
@@ -6326,7 +6326,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_c_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_c_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_c_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_c_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -7280,7 +7280,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_c_hosts --obs zagros_c_obs_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_c_obs_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_c_hosts --obs zagros_c_obs_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_c_obs_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -7942,7 +7942,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_c_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_c_breakglass_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_c_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_c_breakglass_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -8634,7 +8634,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_c_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_c_network_jump_hosts/' && cd '<repo>/ops/ansible' && { d=$(python3 ../scripts/inventory-hosts.py zagros_c_network_jump_hosts --inventory inventory/zagros-c-network-jump.ini --ssh-target --user operator --host node-x) && m=$(python3 ../scripts/inventory-hosts.py zagros_c_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$d\" ] && [ \"$d\" != \"$m\" ] || { echo 'GB-432: inventory/zagros-c-network-jump.ini declares no address for node-x under [zagros_c_network_jump_hosts], or declares the one the mesh inventory records for it' >&2; exit 1; }; }"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_c_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_c_network_jump_hosts/' && cd '<repo>/ops/ansible' && { d=$(python3 ../scripts/inventory-hosts.py zagros_c_network_jump_hosts --inventory inventory/zagros-c-network-jump.ini --ssh-target --user operator --host node-x) && m=$(python3 ../scripts/inventory-hosts.py zagros_c_network_jump_hosts --inventory inventory/mgmt-hosts-mesh.ini --ssh-target --user operator --host node-x) && [ -n \"$d\" ] && [ \"$d\" != \"$m\" ] || { echo 'GB-432: inventory/zagros-c-network-jump.ini declares no address for node-x under [zagros_c_network_jump_hosts], or declares the one the mesh inventory records for it' >&2; exit 1; }; }"
     },
     {
       "name": "phase",
@@ -9336,7 +9336,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -9978,7 +9978,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts --obs zagros_obs_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_obs_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts --obs zagros_obs_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_obs_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -10625,7 +10625,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_breakglass_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_breakglass_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -11302,7 +11302,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_network_jump_hosts/' && cd '<repo>/ops/ansible' && { d=$(python3 ../scripts/inventory-hosts.py zagros_network_jump_hosts --inventory inventory/zagros-network-jump.ini --ssh-target --user operator --host node-x) && [ -n \"$d\" ] || { echo 'GB-432: inventory/zagros-network-jump.ini declares no address for node-x under [zagros_network_jump_hosts], or declares the one the mesh inventory records for it' >&2; exit 1; }; }"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_network_jump_hosts/' && cd '<repo>/ops/ansible' && { d=$(python3 ../scripts/inventory-hosts.py zagros_network_jump_hosts --inventory inventory/zagros-network-jump.ini --ssh-target --user operator --host node-x) && [ -n \"$d\" ] || { echo 'GB-432: inventory/zagros-network-jump.ini declares no address for node-x under [zagros_network_jump_hosts], or declares the one the mesh inventory records for it' >&2; exit 1; }; }"
     },
     {
       "name": "phase",
@@ -12179,7 +12179,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts --class phone && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_b_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts --class phone && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_b_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -13177,7 +13177,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_simple_boundary_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_simple_boundary_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -13799,7 +13799,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/zagros_b_simple_boundary_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' zagros_b_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/zagros_b_simple_boundary_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -14616,7 +14616,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' gamma_hosts && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/gamma_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' gamma_hosts && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/gamma_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
@@ -15810,7 +15810,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' delta_hosts --class phone && ! grep -rqn 'TBD_' '<repo>/ops/ansible/group_vars/delta_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
+      "detail": "python3 '<repo>/ops/scripts/standup-config-preflight.py' delta_hosts --class phone && ! grep -rqnE '^[^#]*TBD_' '<repo>/ops/ansible/group_vars/delta_hosts/' && ! grep -n 'TBD_' '<repo>/ops/ansible/inventory/mgmt-hosts-mesh.ini' | grep -qw node-x"
     },
     {
       "name": "phase",
