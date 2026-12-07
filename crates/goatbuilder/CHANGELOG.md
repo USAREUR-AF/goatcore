@@ -87,6 +87,35 @@ that restarts `netbird-relay` after each renewal, so the relay no longer serves 
 it expires. The deploy runs the installed hook and fails unless the container restarted, and fails
 when the certificate served on `127.0.0.1:33073` is not `fullchain.pem`. (#2675)
 
+#### Added: spock-mesh-peering wires an admin-store database
+
+An entry of `spock_mesh_databases` may carry `repsets`, a list of `{name, tables}` (the `repset` key is
+the one-item form), with each table named `schema.table`, or `table` for one in `public`. The pass
+installs the spock extension in the database at this site and at each peer before its grants, and
+creates each named repset with its tables by their qualified names. `spock_mesh_goat_admin_database`
+is the admin stores' entry in `goat_admin`: the registry in set `portal_registry`, the id console's two
+stores in set `id_console` (ADR 1296). (#2659)
+
+#### Changed: goat_admin may carry spock when spock_mesh_databases names it
+
+The admin-store paths (the shared-database step, `registry-schema.sh shared-install`, and the
+provisioning checks of `goat-zenoh-portal-store` and `id-admin-console-store`) no longer refuse a
+`goat_admin` that carries the spock extension where `spock_mesh_databases` names it; one that carries
+it where nothing names it is still refused (GB-538). (#2660)
+
+#### Added: GB-622, goat_admin replicated while a site keeps the admin stores in their own databases
+
+`spock-mesh-peering` refuses, with GB-622, a goatnet whose `spock_mesh_databases` names `goat_admin`
+while this site or a peer it wires keeps the admin stores in their own databases
+(`admin_stores_shared_database` false or unset), naming the site. (#2671)
+
+#### Fixed: the relay TLS alerts fire when they should and name the right hook
+
+`RelayTlsExpiryUnobserved` uses `absent(...)`, so it fires when no relay certificate is observed; the
+expiry alerts fire at 25, 14 and 7 days, one tier per fault; and the critical alert's text names the
+hook each relay play installs instead of one a relay built by `relay-server.yml` did not have. Every
+relay rule has a promtool test. (#2688)
+
 #### Fixed: in a bilateral session, federate test gives phase 14 our own probe launcher
 
 In an acceptance session (`goatbuilder federate test --bilateral`, or
@@ -175,6 +204,20 @@ which does not fix it. The renderer and the example site now set it in a `fabric
 own, and GB-509 names the file whose value wins. (#2672)
 
 ### For someone contributing
+
+#### Changed: gate rows measured on main
+
+I1: the portal registry v27 and the id console's stores at onboarding v10 (#2681). J22: the vm-types
+run at 3ee1d8e6 (#2686). J29 and J31: goatrope measured at the CI tier, and J31's cells on Ubuntu
+24.04 (#2666, #2674). J30: scapegoat's VM runs at the CI tier (#2555). G3: classes 1 to 5 attested from
+main's partition-harness run 47869696945 (#2689).
+
+#### Added: the VM harness runs goatrope, takes scapegoat's family from VM_FAMILY, and can be born on goat_admin
+
+`ops/e2e/vm/types/goatrope.sh` is the goatrope target type's VM run (J29) (#2669);
+`ops/e2e/vm/types/scapegoat.sh` takes its family from `VM_FAMILY`, as the other types do (#2662); and
+with `--write-classes`, `ops/e2e/vm/founder.sh` stands up a goatnet born on `goat_admin` that
+replicates it (#2661).
 
 #### Changed: gate row A6 reads built
 
