@@ -193,7 +193,10 @@
       algs=$(swanctl --list-algs);
       echo "$algs" | grep -q 'AES_GCM_16\[openssl\]' || { echo "AES_GCM_16 is not provided by the openssl plugin"; exit 1; };
       ! echo "$algs" | grep -q -E '\[(aesni|aes)\]' || { echo "the aesni or aes plugin is loaded"; exit 1; };
-      echo "charon: FIPS provider loaded, AES-GCM from openssl; CMVP certificate {{ simple_bn_fips_cmvp_certificate }}"
+      echo "$algs" | grep -q 'RNG_STRONG\[openssl\]' || { echo "RNG_STRONG is not provided by the openssl plugin"; exit 1; };
+      other=$(echo "$algs" | grep -E '^  [A-Z0-9_]+\[' | grep -v -e '\[openssl\]' -e '^  NONCE_GEN\[nonce\]$');
+      test -z "$other" || { echo "algorithms from a plugin other than openssl: $other"; exit 1; };
+      echo "charon: FIPS provider loaded, every algorithm from openssl; CMVP certificate {{ simple_bn_fips_cmvp_certificate }}"
     executable: /bin/bash
   register: _sbn_fips_charon
   retries: 3

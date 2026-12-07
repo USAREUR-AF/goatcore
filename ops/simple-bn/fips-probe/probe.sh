@@ -11,8 +11,9 @@
 #   3. it refuses a client offering only TLS_CHACHA20_POLY1305_SHA256 and a client with no
 #      certificate;
 #   4. strongSwan's charon, with the role's goat-fips.strongswan.conf and OpenSSL configuration,
-#      has fips.so mapped and takes AES-GCM from the openssl plugin with aesni and aes not
-#      loaded; without the FIPS configuration its openssl plugin registers no AES-GCM.
+#      has fips.so mapped and takes every algorithm it registers (ciphers, hashers, PRFs, XOFs,
+#      DRBGs, the RNG) from the openssl plugin, the nonce generator aside; without the FIPS
+#      configuration its openssl plugin registers no AES-GCM.
 # Part 4 needs root and charon-systemd; SKIP_CHARON=1 leaves it out (reported, never a pass).
 # Prints one line per check, PASS or FAIL, and exits non-zero on any FAIL.
 set -u
@@ -134,6 +135,12 @@ else
     check "fips.so is mapped into charon" grep -q '/fips\.so$' "/proc/$cpid/maps"
     check "charon takes AES_GCM_16 from the openssl plugin" grep -q 'AES_GCM_16\[openssl\]' "$work/algs.txt"
     check "charon has neither the aesni nor the aes plugin loaded" sh -c "! grep -q -E '\[(aesni|aes)\]' '$work/algs.txt'"
+    check "charon takes HASH_SHA2_256 and RNG_STRONG from the openssl plugin" \
+        sh -c "grep -q 'HASH_SHA2_256\[openssl\]' '$work/algs.txt' && grep -q 'RNG_STRONG\[openssl\]' '$work/algs.txt'"
+    # Every registered algorithm comes from openssl; the one exception is the nonce generator,
+    # which is not a cryptographic algorithm and draws its bytes from the RNG above.
+    check "every algorithm charon registers, but the nonce generator, comes from the openssl plugin" \
+        sh -c "grep -E '^  [A-Z0-9_]+\[' '$work/algs.txt' | grep -v -e '\[openssl\]' -e '^  NONCE_GEN\[nonce\]\$' | sed 's/^/    not openssl: /' | grep . && exit 1; grep -q '\[openssl\]' '$work/algs.txt'"
     run_charon ""
     check "negative control: without the FIPS configuration charon's openssl plugin registers no AES_GCM_16" \
         sh -c "! grep -q 'AES_GCM_16\[openssl\]' '$work/algs.txt'"

@@ -46,11 +46,12 @@
     or not (_sbn_fips_providers.stdout | regex_search('name: OpenSSL FIPS Provider\s+version: \S+\s+status: active'))
     or (_sbn_fips_providers.stdout | regex_search('(?m)^\s+default$'))
 
-# strongSwan: the openssl plugin in FIPS mode, and the plugins that would do AES outside the module
-# (aesni, aes) not loaded. One file of goat's own, read after the packaged charon/*.conf, so it
+# strongSwan: the openssl plugin in FIPS mode, and every plugin that would register a cipher, hasher,
+# PRF, XOF, DRBG or RNG outside the module (aesni, aes, rc2, sha1, sha2, md5, random, xcbc, fips-prf,
+# mgf1, drbg) not loaded. One file of goat's own, read after the packaged charon/*.conf, so it
 # overrides them without touching a package's configuration file (it is written before the package
 # is installed). charon reads OPENSSL_CONF from its unit's drop-in.
-- name: simple-bn | fips - strongSwan takes AES and the rest from the openssl plugin in FIPS mode
+- name: simple-bn | fips - strongSwan takes every algorithm from the openssl plugin in FIPS mode
   ansible.builtin.copy:
     dest: /etc/strongswan.d/goat-fips.conf
     src: goat-fips.strongswan.conf
