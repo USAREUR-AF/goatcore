@@ -127,16 +127,22 @@ def read_jsonl(path):
                     rows.append(json.loads(line))
                 except ValueError:
                     continue
-    except OSError:
-        pass
+    except FileNotFoundError:
+        # No ledger yet: the first run of an overlap starts one.
+        return rows
+    except OSError as exc:
+        log("cannot read %s (%s); treating it as empty" % (path, exc.__class__.__name__))
     return rows
 
 
 def append_jsonl(path, row):
     os.makedirs(os.path.dirname(path), mode=0o750, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
+    # Owner-only from the moment the file exists: the ledgers are evidence
+    # the plays read as root, and no other user needs them.
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, sort_keys=True) + "\n")
-    os.chmod(path, 0o640)
+    os.chmod(path, 0o600)
 
 
 def counters(metrics_text):
