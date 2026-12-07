@@ -153,7 +153,7 @@ name. `<founder node>` and `<joiner node>` below are always written that way.
    the hub refuses to write the joiner's client (GB-476).
    Keep the copy's `netbird_version`: the joiner's machine installs the same
    NetBird client as the founder's, and a site that declares none is refused
-   at the run's first phase (GB-460).
+   at the run's first phase (GB-624).
 
    The joiner runs its own SPIRE server, federated with the founder's, and its
    key service in standby. Copy the founder's `spire.yml` to

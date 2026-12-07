@@ -3091,11 +3091,17 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
             ev.insert(at, p(o.from.max(1), "GATE", "the node's disk encryption is declared: a node of a family that encrypts with LUKS declares its entries, or its site the exclusion — refused before the node changes (GB-481)", format!("echo {} >&2; exit 1", sh_quote(&why))));
         }
     }
-    // GB-460: a class with its own group resolves the site facts its enrolment reads.
+    // GB-460: a class with its own group resolves the site facts its enrolment
+    // reads; GB-624: a core machine's site declares its NetBird client.
     if !refused {
         if let Some(why) = class_site_facts(repo, target, o)? {
             let at = ev.iter().position(|ph| ph.n >= 1).unwrap_or(ev.len());
-            ev.insert(at, p(o.from.max(1), "GATE", &format!("--class {} resolves the site facts its enrolment reads (netbird_version; its site, for the goatnet's root): refused before the node changes (GB-460)", o.class), format!("echo {} >&2; exit 1", sh_quote(&why))));
+            let label = if o.class == "core" {
+                "--class core: the site declares the NetBird client its machines install (netbird_version): refused before the node changes (GB-624)".to_string()
+            } else {
+                format!("--class {} resolves the site facts its enrolment reads (netbird_version; its site, for the goatnet's root): refused before the node changes (GB-460)", o.class)
+            };
+            ev.insert(at, p(o.from.max(1), "GATE", &label, format!("echo {} >&2; exit 1", sh_quote(&why))));
         }
     }
     // GB-589: a machine whose phase 13 runs the agent-only SPIRE node resolves its trust domain.
@@ -3386,9 +3392,9 @@ fn declared(repo: &Path, o: &Options) -> Result<()> {
     obs_site_facts(repo, t, o)
 }
 
-/// GB-460: a core machine sits in the site's group and is judged on one fact,
+/// GB-624: a core machine sits in the site's group and is judged on one fact,
 /// the NetBird client (`netbird_version`) the site's group declares.
-/// A machine whose class has its own inventory group (every class but
+/// GB-460: a machine whose class has its own inventory group (every class but
 /// core and phone, whose machines sit in the site's group) takes none of the
 /// facts the site's group carries, and its enrolment reads two of them for the
 /// machine itself: the NetBird client it enrols with (the host baseline's
@@ -3430,7 +3436,7 @@ fn class_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result
             return Ok(None);
         }
         return Ok(Some(format!(
-            "GB-460: the site's group, {}, does not declare netbird_version: the host baseline (phase 5) installs no NetBird client without it, and phase 9 finds none. Declare it in group_vars/{}/vars.yml. Nothing on the machine was changed",
+            "GB-624: the site's group, {}, does not declare netbird_version: the host baseline (phase 5) installs no NetBird client without it, and phase 9 finds none. Declare it in group_vars/{}/vars.yml. Nothing on the machine was changed",
             group, group
         )));
     }
@@ -5174,7 +5180,7 @@ mod tests {
 
     /// A core joiner sits in the site's group, whose netbird_version is the
     /// NetBird client the host baseline installs; a site that does not declare
-    /// it is refused at the run's first phase (GB-460), not at phase 9's GB-332.
+    /// it is refused at the run's first phase (GB-624), not at phase 9's GB-332.
     #[test]
     fn a_core_joiner_needs_the_netbird_client_its_site_declares() {
         let t = joiner_checkout();
@@ -5185,7 +5191,7 @@ mod tests {
         let v = t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml");
         std::fs::write(&v, "goatnet_founder: false\njoin_founder_site: zagros\nsite_enrollment_dns: netbird.example.net\nsite_dns_zone: zagros.example.org\n").unwrap();
         let e = class_site_facts(t.path(), core, &o).unwrap().expect("refused");
-        assert!(e.starts_with("GB-460: the site's group, zagros_b_hosts, does not declare netbird_version"), "{e}");
+        assert!(e.starts_with("GB-624: the site's group, zagros_b_hosts, does not declare netbird_version"), "{e}");
         assert!(e.contains("Declare it in group_vars/zagros_b_hosts/vars.yml"), "{e}");
         // Not judged for a run that stops before enrolment.
         assert_eq!(class_site_facts(t.path(), core, &Options { to: 6, ..opts("zagros-b", "core", "zagros") }).unwrap(), None);
