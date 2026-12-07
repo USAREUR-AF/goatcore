@@ -184,9 +184,8 @@ host's OpenSSL FIPS provider is active with `fips=yes` as the default property a
 register a cipher, hasher, PRF, XOF, DRBG or RNG ahead of `openssl` not loaded), refuses any IKE or ESP proposal token
 outside the FIPS Approved list, and checks that the running charon has the module loaded and takes every algorithm it
 registers from the `openssl` plugin. That covers IKE, the key exchange and the keys it derives. The ESP packets
-themselves are encrypted by the Linux kernel (XFRM), not by charon, so on a stock kernel the data path is not on a
-validated module; it is once the host runs a kernel whose crypto has its own CMVP certificate, such as Ubuntu Pro
-FIPS's kernel (designed, with the host's move to Ubuntu Pro FIPS above). The probe is
+themselves are encrypted by the Linux kernel (XFRM), not by charon, so the data path is not validated until a
+certified kernel is offered for the release. The probe is
 [`ops/simple-bn/fips-probe/probe.sh`](../../ops/simple-bn/fips-probe/probe.sh)
 ([validated-encryption-every-hop.md](validated-encryption-every-hop.md), row 2). Turning it on for a goatnet is a
 deployment step that follows goatbuilder 1.0.
