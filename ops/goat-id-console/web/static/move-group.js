@@ -12,6 +12,8 @@ document.querySelectorAll("[data-move-peer]").forEach((button) => {
   const resultHeading = result.querySelector("[data-move-preview-heading]");
   const resultDetail = result.querySelector("[data-move-preview-detail]");
   const declaration = form.querySelector("[data-move-declaration]");
+  const apply = form.querySelector("[data-move-apply]");
+  const applyCommand = apply.querySelector("[data-move-apply-command]");
   const fields = form.querySelector("[data-move-fields]");
   const edit = form.querySelector("[data-move-edit]");
   const dismiss = form.querySelector("[data-move-dismiss]");
@@ -26,15 +28,15 @@ document.querySelectorAll("[data-move-peer]").forEach((button) => {
   }
 
   function updatePreviewStyle() {
-    const showingDeclaration = !declaration.hidden;
-    fields.hidden = showingDeclaration;
-    preview.hidden = showingDeclaration;
-    edit.hidden = !showingDeclaration;
-    dismiss.textContent = showingDeclaration ? "Close" : "Cancel";
-    dismiss.classList.toggle("move-group-cancel", !showingDeclaration);
+    const showingHandoff = !declaration.hidden || !apply.hidden;
+    fields.hidden = showingHandoff;
+    preview.hidden = showingHandoff;
+    edit.hidden = !showingHandoff;
+    dismiss.textContent = showingHandoff ? "Close" : "Cancel";
+    dismiss.classList.toggle("move-group-cancel", !showingHandoff);
     const filled = Boolean(source.value && destination?.value);
     preview.classList.toggle("primary", filled);
-    preview.disabled = showingDeclaration || !previewURL || !filled || Boolean(pending);
+    preview.disabled = showingHandoff || !previewURL || !filled || Boolean(pending);
     confirm.hidden = !confirmURL || !confirmation;
     confirm.disabled = Boolean(pending);
   }
@@ -46,10 +48,13 @@ document.querySelectorAll("[data-move-peer]").forEach((button) => {
     result.hidden = false;
   }
 
-  function clearDeclaration() {
+  function clearHandoff() {
     declaration.hidden = true;
     declaration.querySelector("[data-move-declaration-yaml]").value = "";
     declaration.querySelector("[data-copy-status]").textContent = "";
+    apply.hidden = true;
+    applyCommand.value = "";
+    apply.querySelector("[data-copy-status]").textContent = "";
   }
 
   function showDeclaration(proposal, review) {
@@ -71,7 +76,7 @@ document.querySelectorAll("[data-move-peer]").forEach((button) => {
     pending?.abort();
     pending = undefined;
     confirmation = "";
-    clearDeclaration();
+    clearHandoff();
     result.hidden = true;
     resultHeading.textContent = "";
     resultDetail.textContent = "";
@@ -140,7 +145,7 @@ document.querySelectorAll("[data-move-peer]").forEach((button) => {
     const request = new AbortController();
     pending = request;
     if (!isConfirmation) confirmation = "";
-    clearDeclaration();
+    clearHandoff();
     updatePreviewStyle();
     showPreviewResult("pending", isConfirmation ? "Rechecking plan…" : "Checking move…");
     let operationID;
@@ -163,7 +168,14 @@ document.querySelectorAll("[data-move-peer]").forEach((button) => {
         const next = confirmation ? " Review the updated plan and confirm again." : "";
         showPreviewResult("failure", "Plan changed", describePlan(plan) + next);
       } else if (plan.confirmation_state === "declaration_ready") {
-        if (plan.operation_id) saved = plan;
+        if (plan.operation_id) {
+          saved = {
+            ...plan,
+            declaration: undefined,
+            confirmation_state: "saved_review",
+            notice: "Preview and confirm a fresh move to prepare YAML.",
+          };
+        }
         showDeclaration(plan.declaration, plan);
         showPreviewResult("success", "Declaration ready for review", "No membership changes were applied.");
         declaration.querySelector("[data-copy-button]").focus();
@@ -171,7 +183,15 @@ document.querySelectorAll("[data-move-peer]").forEach((button) => {
         saved = plan;
         showPreviewResult("success", "Declaration review saved", plan.notice + ` Saved result: ${plan.operation_id}.`);
       } else if (plan.confirmation_state === "confirmed") {
-        showPreviewResult("success", "Plan confirmed", "No membership changes were applied.");
+        const detail = plan.apply_command
+          ? "Run the command below to change this device’s membership."
+          : "No membership changes were applied.";
+        showPreviewResult("success", "Plan confirmed", detail);
+        if (plan.apply_command) {
+          applyCommand.value = plan.apply_command;
+          apply.hidden = false;
+          apply.querySelector("[data-copy-button]").focus();
+        }
       } else {
         showPreviewResult("success", "Preview succeeded", describePlan(plan));
       }

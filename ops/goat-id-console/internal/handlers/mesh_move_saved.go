@@ -19,6 +19,7 @@ import (
 
 const meshMoveReviewRetention = 7 * 24 * time.Hour
 const meshMoveReviewAuditAction = "mesh_move_declaration_review"
+const meshMoveReceiptNotice = "Preview and confirm a fresh move to prepare YAML."
 
 type meshMoveSavedResult struct {
 	From        string               `json:"from_group"`
@@ -127,6 +128,9 @@ func (s *Server) saveMeshMoveReview(w http.ResponseWriter, r *http.Request, bind
 	if created {
 		// Mirror the committed record to existing console audit sinks.
 		s.Audit.Emit(r.Context(), event)
+	} else if row.Status == http.StatusOK {
+		writeSavedMeshMoveReview(w, row, meshMoveReceiptNotice)
+		return
 	}
 	writeSavedMeshMoveReview(w, row, result.Error)
 }
@@ -194,6 +198,18 @@ func (s *Server) loadMeshMoveReviews(r *http.Request, user *userDetail) {
 			!slices.Contains(user.MoveGroups, review.Result.To) ||
 			(!slices.Contains(peer.Groups, review.Result.From) && !slices.Contains(peer.Groups, review.Result.To))) {
 			continue
+		}
+		if review.Result.Declaration != nil {
+			receipt, err := json.Marshal(struct {
+				From              string `json:"from_group"`
+				To                string `json:"to_group"`
+				ConfirmationState string `json:"confirmation_state"`
+				Notice            string `json:"notice"`
+			}{review.Result.From, review.Result.To, "saved_review", meshMoveReceiptNotice})
+			if err != nil {
+				continue
+			}
+			review.JSON = string(receipt)
 		}
 		user.MoveReviews[peer.ID] = review
 		delete(user.UnavailableMoveReviews, peer.ID)

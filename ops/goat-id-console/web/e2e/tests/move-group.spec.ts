@@ -368,7 +368,11 @@ test("unchanged plan confirms through the actual endpoint", async ({ page, reque
   await dialog.getByRole("button", { name: "Preview Move" }).click();
   await expect(dialog.getByRole("status")).toContainText("Preview succeeded");
   await dialog.getByRole("button", { name: "Confirm Move" }).click();
-  await expect(dialog.getByRole("status")).toContainText("Plan confirmed");
+  await expect(dialog.locator("[data-move-preview-result]")).toContainText("Plan confirmed");
+  await expect(dialog.getByLabel("CLI command")).toHaveValue(
+    `goat --context='zagros' admin members move --env='zagros' --planes=mesh --peer-id='${PEERS[0].id}' --from='ZAGROS-DEVELOPER' --to='ZAGROS-OBSERVER' --apply`,
+  );
+  await expect(dialog.getByRole("button", { name: "Copy command" })).toBeVisible();
   const writes = await request.get(IDENTITY_URL + "/__fixture/netbird-writes");
   expect(await writes.json()).toBe(0);
 });
@@ -488,7 +492,7 @@ test("governed preview shows effective changes and confirmation saves a read-onl
   await expect(dialog.getByRole("status")).toContainText(
     "Warrant would add ZAGROS-DEV-DEVELOPER, ZAGROS-DEV-OBSERVER and remove ZAGROS-DEV-MONITOR.",
   );
-  const [first, duplicate] = await dialog.locator("form").evaluate(async (form: HTMLFormElement, token) => {
+  const responses = await dialog.locator("form").evaluate(async (form: HTMLFormElement, token) => {
     const body = new URLSearchParams(new FormData(form) as unknown as Record<string, string>);
     body.set("confirmation", token);
     const url = form.dataset.moveConfirmUrl!;
@@ -497,19 +501,25 @@ test("governed preview shows effective changes and confirmation saves a read-onl
       return { status: response.status, plan: await response.json() };
     }));
   }, proof);
+  const first = responses.find(result => result.plan.confirmation_state === "declaration_ready")!;
+  const duplicate = responses.find(result => result.plan.confirmation_state === "saved_review")!;
   expect(first.status).toBe(200);
   expect(first.plan.operation_id).toMatch(/^move-/);
-  expect(duplicate).toEqual(first);
+  expect(duplicate.status).toBe(200);
+  expect(duplicate.plan.operation_id).toBe(first.plan.operation_id);
+  expect(duplicate.plan.declaration).toBeUndefined();
   expect(first.plan.declaration.yaml).toContain('peer_id: "d3e4f5a60718293b4c5d6e7f"');
   expect(first.plan.declaration.yaml).toContain("grant: [ZAGROS-DEV-DEVELOPER]");
 
   await page.reload();
   await move.click();
-  await expect(dialog.getByText("Declaration ready for review", { exact: true })).toBeVisible();
-  await expect(dialog.getByLabel("Proposed YAML")).toHaveValue(first.plan.declaration.yaml);
-  await expect(dialog.getByText(/open a pull request for review/)).toBeVisible();
+  await expect(dialog.getByText("Declaration review saved", { exact: true })).toBeVisible();
+  await expect(dialog.getByLabel("Proposed YAML")).toBeHidden();
   await expect(dialog.getByText(new RegExp(first.plan.operation_id))).toBeVisible();
 
+  await preview.click();
+  await confirm.click();
+  await expect(dialog.getByLabel("Proposed YAML")).toHaveValue(first.plan.declaration.yaml);
   await dialog.getByRole("button", { name: "Edit move" }).click();
   // This live group passes the coverage gate but cannot be declared in this scope.
   await destination("ZAGROS-DEVELOPER");

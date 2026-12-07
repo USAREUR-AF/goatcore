@@ -57,12 +57,14 @@
           - netbird_dashboard_split_enabled | default(false) | bool
           - id_admin_console_move_planner_host_bin is match('^/')
           - id_admin_console_move_planner_host_profile_dir is match('^/')
-        fail_msg: Set absolute Move Group planner paths and enable the split NetBird dashboard before deploying the planner.
+          - id_admin_console_move_planner_sha256 is match('^[a-f0-9]{64}$')
+        fail_msg: Set absolute planner paths, the SHA-256 from the verified release, and enable the split NetBird dashboard.
 
     - name: Inspect the planner binary
       ansible.builtin.stat:
         path: "{{ id_admin_console_move_planner_host_bin }}"
         follow: true
+        checksum_algorithm: sha256
       register: id_admin_console_move_planner_bin_stat
 
     - name: Inspect the planner profile
@@ -75,8 +77,12 @@
       ansible.builtin.assert:
         that:
           - id_admin_console_move_planner_bin_stat.stat.isreg | default(false)
+          - id_admin_console_move_planner_bin_stat.stat.checksum | default('') == id_admin_console_move_planner_sha256
+          - id_admin_console_move_planner_bin_stat.stat.uid | default(-1) == 0
+          - not (id_admin_console_move_planner_bin_stat.stat.wgrp | default(true))
+          - not (id_admin_console_move_planner_bin_stat.stat.woth | default(true))
           - id_admin_console_move_planner_profile_stat.stat.isdir | default(false)
-        fail_msg: Install an executable planner binary and a dedicated readable profile before deploying the console.
+        fail_msg: Install the verified planner binary with root ownership and no group or world write access, and install a dedicated readable profile.
 
 - name: id-admin-console | require the NetBird service identity (console-enrollwatch)
   ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/require-netbird-service-identity.yml"

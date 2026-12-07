@@ -88,11 +88,14 @@ and Zenoh audit fan-out are TODO behind interfaces.
    See the [warrant runbook](../../docs/operations/warrant-runbook.md#4a-membership--which-peer-holds-which-group)
    for validation and deployment.
 
-The console can preview and confirm plans for scopes without enforced
-declarations. In those scopes confirmation ends after review. The console
-does not submit pull requests, change live membership, or report whether a
-declaration has converged. The workflow acts on the selected NetBird peer's
-mesh groups. Ory identity groups are managed separately.
+For a report-only or explicitly ungoverned scope, confirmation gives the
+administrator a copyable `goat admin members move --apply` command for the
+reviewed peer and groups. Run it with an administrator's CLI profile for
+the target goatnet. The CLI checks warrant authority and live state again
+before applying the move. If the console cannot verify the scope, it asks
+an administrator to check the membership authority configuration and installed
+scope declaration. The console prepares the handoff. Operators open the PR
+or run the command, and Ory identity groups are managed separately.
 
 For quarantine and release, use the reviewed
 [warrant hold procedure](../../docs/operations/warrant-runbook.md#4a-membership--which-peer-holds-which-group)
@@ -108,16 +111,19 @@ for changes to `PLATFORM-ADMIN`, `BREAKGLASS`, or `EXTERNAL-INFRA`.
 ### Reopen a governed move result
 
 Reopen **Move Group** for the same peer on the console site that confirmed the
-move. The confirming administrator can recover saved YAML or a declaration preparation
+move. The confirming administrator can recover a receipt or a declaration preparation
 failure and its next step for seven days. Repeating the same confirmation
-returns the saved result under the same operation ID. The console saves the
+returns the receipt under the same operation ID. Preview and confirm a fresh
+move to prepare copyable YAML. The console saves the
 review and its audit record atomically in PostgreSQL, including a failure
-to verify the device after confirmation. If the device is unavailable,
-held or cannot be verified, a previously successful review appears as a
-historical receipt without copyable YAML. The audit page can
+to verify the device after confirmation. The audit page can
 recover the record after a restart and after the handoff expires. Older
 reviews lacking a durable audit record require a fresh preview. Legacy
-SQLite exports omit both the review and its audit record.
+SQLite exports omit both the review and its audit record. The expiry job
+removes receipts after seven days. Site-local audit rows currently have no
+automatic expiry or archive. Set the deployment's retention and archive
+policy before enabling the feature, keeping audit rows available at least as
+long as their receipts.
 
 ### Configure the planner
 
@@ -126,7 +132,10 @@ SQLite exports omit both the review and its audit record.
   profile directory. Supply both paths inside the container for container
   deployments. With Ansible, supply `id_admin_console_move_planner_host_bin`
   and `id_admin_console_move_planner_host_profile_dir` to mount the compatible
-  binary and dedicated profile read-only. Leave both empty to disable the
+  binary and dedicated profile read-only. Set
+  `id_admin_console_move_planner_sha256` to the digest from the verified
+  release. Install the binary in a root-controlled path, owned by root, with
+  group and world write access disabled. Leave both paths empty to disable the
   planner. The standard console image ships without the executable.
 - Set `NOTIFY_GOATNET` and `ENROLL_WATCH_NB_TOKEN` for the target NetBird
   instance. The planner requires `MOVE_PLANNER_READ_URL` to point at the HTTPS
@@ -134,7 +143,9 @@ SQLite exports omit both the review and its audit record.
   configuration and requires the split management route when the planner
   is configured. That route enforces read methods even for
   the watcher’s admin-scoped PAT. The planner reads peers, groups, policies,
-  and, on enforcing scopes, activity events and setup keys. The watcher and
+  and, on enforcing scopes, activity events and setup keys. The CLI planner
+  refuses redirects and does not use HTTP proxies. The console limits planner
+  concurrency and captured output. The watcher and
   existing console functions continue to use `NOTIFY_MGMT_URL`.
 - For governed confirmation, supply a CLI build that supports
   `--prepare-declaration`. Follow the

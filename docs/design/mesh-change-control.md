@@ -430,6 +430,19 @@ On a governed scope each of these writes or prints the entry instead:
 | `ops/scripts/external-service-finish.py` | writes the host's `exact` entry into `services.yaml` in the same PR |
 | `ops/scripts/lifecycle-sweep.py` | dormancy holds become `exact: [<P>-PROBATION-<role>]` entries for `holds.yaml` in a PR (a narrowing) |
 
+Move Group is available on authoritative tenant identity records. The
+preview and confirm routes check the realm before resolving peer ownership
+through onboarding records. Enforced previews show the effective change.
+Only a fresh confirmation returns copyable YAML. Saved reviews reopen as
+receipts under the original operation ID.
+
+For report-only and explicitly ungoverned scopes, Move Group confirmation
+provides a copyable, mesh-only CLI command scoped to the reviewed peer and
+groups. The operator runs it with their administrator profile. The CLI
+resolves authority and plans against current membership before applying.
+When the console cannot establish authority, it shows which configuration to
+check and withholds the handoff.
+
 ### 4.6 Quarantine and release
 
 Move Group omits quarantine, probation and P2P groups. Its CLI proposal path

@@ -118,7 +118,7 @@ services:
       - "{{ id_admin_console_notify_mgmt_url | urlsplit('hostname') }}:{{ id_admin_console_notify_mgmt_host_addr }}"
 {% endif %}
 {% if _move_planner %}
-      - "mgmt-read.{{ site_id }}.{{ public_mgmt_fqdn }}:{{ id_admin_console_notify_mgmt_host_addr }}"
+      - "{{ id_admin_console_move_planner_read_url | urlsplit('hostname') }}:{{ id_admin_console_notify_mgmt_host_addr }}"
 {% endif %}
 {% endif %}
     # No docker-level healthcheck — the chainguard/static base has no

@@ -377,17 +377,40 @@ impl NetbirdClient {
     /// the TLS layer refuses, are an error: a CA that was named is never
     /// dropped silently. Empty `roots_pem` is [`NetbirdClient::new`].
     pub fn with_roots(base_url: String, token: String, roots_pem: &[u8]) -> Result<Self, String> {
-        if roots_pem.is_empty() || base_url.is_empty() || token.is_empty() {
+        Self::with_tls_policy(base_url, token, roots_pem, false)
+    }
+
+    /// Keep a planner credential on its explicitly configured endpoint.
+    pub fn without_redirects(
+        base_url: String,
+        token: String,
+        roots_pem: &[u8],
+    ) -> Result<Self, String> {
+        Self::with_tls_policy(base_url, token, roots_pem, true)
+    }
+
+    fn with_tls_policy(
+        base_url: String,
+        token: String,
+        roots_pem: &[u8],
+        direct: bool,
+    ) -> Result<Self, String> {
+        if base_url.is_empty() || token.is_empty() || (roots_pem.is_empty() && !direct) {
             return Ok(Self::new(base_url, token));
         }
-        let certs = reqwest::Certificate::from_pem_bundle(roots_pem)
-            .map_err(|e| format!("the CA roots are not PEM certificates: {e}"))?;
-        if certs.is_empty() {
-            return Err("the CA roots hold no certificate".into());
-        }
         let mut builder = Client::builder().timeout(Duration::from_secs(10));
-        for c in certs {
-            builder = builder.add_root_certificate(c);
+        if direct {
+            builder = builder.redirect(reqwest::redirect::Policy::none()).no_proxy();
+        }
+        if !roots_pem.is_empty() {
+            let certs = reqwest::Certificate::from_pem_bundle(roots_pem)
+                .map_err(|e| format!("the CA roots are not PEM certificates: {e}"))?;
+            if certs.is_empty() {
+                return Err("the CA roots hold no certificate".into());
+            }
+            for c in certs {
+                builder = builder.add_root_certificate(c);
+            }
         }
         let http = builder
             .build()
@@ -1245,6 +1268,23 @@ mod group_update_tests {
 
     fn requests(seen: &Seen) -> Vec<SeenRequest> {
         seen.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn planner_client_does_not_follow_management_redirects() {
+        let (base, seen) = fixture_mgmt(|_, path| {
+            if path == "/api/peers" {
+                ("302 Found\r\nLocation: /redirected", String::new())
+            } else {
+                ("200 OK", "[]".into())
+            }
+        })
+        .await;
+        let client = NetbirdClient::without_redirects(base, "fixture-token".into(), &[]).unwrap();
+        assert!(client.list_peers().await.is_err());
+        let seen = requests(&seen);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].path, "/api/peers");
     }
 
     fn put_body(seen: &Seen) -> serde_json::Value {

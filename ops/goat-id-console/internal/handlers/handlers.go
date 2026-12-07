@@ -722,9 +722,12 @@ func (s *Server) adminGate(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) requestLogger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
+		id := requestID(r)
+		w.Header().Set("X-Request-ID", id)
 		ww := &statusRecorder{ResponseWriter: w, status: 200}
 		next.ServeHTTP(ww, r)
 		slog.Info("http",
+			slog.String("request_id", id),
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),
 			slog.String("query", r.URL.RawQuery),
@@ -752,6 +755,7 @@ type ctxKey int
 const (
 	ctxKeyActor ctxKey = iota
 	ctxKeyIdP
+	ctxKeyRequestID
 )
 
 // Actor is the operator making this request. Identity fields are derived from
@@ -1946,7 +1950,7 @@ func (s *Server) handleUserDetail(w http.ResponseWriter, r *http.Request) {
 		HasSecondFactor:      identity.HasSecondFactor(),
 		Aff:                  s.resolveAffiliation(*identity),
 		Authority:            s.membershipAuthority(),
-		CanMovePeer:          !targetOutranksActor(actorFromCtx(r.Context()), identity),
+		CanMovePeer:          idp.Key == tenantIdPKey && !targetOutranksActor(actorFromCtx(r.Context()), identity),
 		MovePreviewAvailable: s.movePlannerAvailable(),
 	}
 	var lookupErr error
@@ -3030,18 +3034,15 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// requestID is the id every audit row written for r carries. A caller that
-// sends X-Request-ID names it; otherwise the first call mints one and stamps it
-// on the request, so a later call in the same request (a draft completion and
-// the decision that caused it) returns the same id and the rows join on it.
+// requestID is minted by the console and shared by logs and audit rows.
 func requestID(r *http.Request) string {
-	if id := r.Header.Get("X-Request-ID"); id != "" {
+	if id, ok := r.Context().Value(ctxKeyRequestID).(string); ok {
 		return id
 	}
 	buf := make([]byte, 12)
 	_, _ = rand.Read(buf)
 	id := base64.RawURLEncoding.EncodeToString(buf)
-	r.Header.Set("X-Request-ID", id)
+	*r = *r.WithContext(context.WithValue(r.Context(), ctxKeyRequestID, id))
 	return id
 }
 

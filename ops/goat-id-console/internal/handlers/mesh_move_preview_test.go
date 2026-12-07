@@ -108,6 +108,38 @@ func TestMeshMovePreview(t *testing.T) {
 			"group membership changed", 409, true},
 	}
 
+	t.Run("operator realm cannot review a tenant peer", func(t *testing.T) {
+		operator, _ := fakeKratos(t, "operator-id", email, "Operator record", nil, "active")
+		s.Cfg.IdPs["operator"] = config.IdP{Key: "operator", Label: "Operator"}
+		s.Kratos["operator"] = operator
+		s.Hydra["operator"] = s.Hydra["tenant"]
+		t.Cleanup(func() {
+			delete(s.Cfg.IdPs, "operator")
+			delete(s.Kratos, "operator")
+			delete(s.Hydra, "operator")
+		})
+		page := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/users/operator-id?idp=operator", nil)
+		page.Header.Set("X-Forwarded-Email", "admin@example.test")
+		page.Header.Set("X-Forwarded-Groups", "PLATFORM-ADMIN")
+		pageResponse := httptest.NewRecorder()
+		s.Routes().ServeHTTP(pageResponse, page)
+		if pageResponse.Code != http.StatusOK || strings.Contains(pageResponse.Body.String(), "data-move-peer") {
+			t.Fatalf("operator realm page returned %d or exposed Move Group", pageResponse.Code)
+		}
+		for _, action := range []string{"preview", "confirm"} {
+			form := url.Values{"csrf": {s.csrfNonce}, "peer": {peer}, "from": {from}, "to": {to}}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/users/operator-id/mesh-move/"+action+"?idp=operator", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("X-Forwarded-Email", "admin@example.test")
+			req.Header.Set("X-Forwarded-Groups", "PLATFORM-ADMIN")
+			rec := httptest.NewRecorder()
+			s.Routes().ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "tenant identity") {
+				t.Fatalf("%s returned %d: %s", action, rec.Code, rec.Body)
+			}
+		}
+	})
+
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -176,7 +208,9 @@ func TestMeshMovePreview(t *testing.T) {
 			rec := httptest.NewRecorder()
 			s.Routes().ServeHTTP(rec, req)
 			body := rec.Body.String()
-			if rec.Code != tc.status || !strings.Contains(body, tc.message) || !strings.Contains(body, "test-preview-reference") {
+			reference := rec.Header().Get("X-Request-ID")
+			if rec.Code != tc.status || !strings.Contains(body, tc.message) || reference == "" ||
+				!strings.Contains(body, reference) || strings.Contains(body, "test-preview-reference") {
 				t.Fatalf("status = %d, want %d with %q and reference; body: %s", rec.Code, tc.status, tc.message, body)
 			}
 			for _, private := range []string{token, "private upstream detail", nb.URL, "policy covers"} {
@@ -228,8 +262,8 @@ func TestMeshMovePreview(t *testing.T) {
 		const platform = "PLATFORM-ADMIN"
 		writePlan("ZAGROS-P2P")
 		initial := decode(post("preview", platform, admin, peer, "", 200))
-		if initial.ConfirmationToken == "" {
-			t.Fatal("missing confirmation binding from preview")
+		if initial.ConfirmationToken == "" || initial.ApplyCommand != "" {
+			t.Fatalf("unexpected preview response: %+v", initial)
 		}
 		post("confirm", platform, admin, peer, "", 409)
 		post("confirm", platform, admin, peer, initial.ConfirmationToken+"x", 409)
@@ -251,17 +285,33 @@ func TestMeshMovePreview(t *testing.T) {
 		}
 		post("confirm", platform, admin, peer, initial.ConfirmationToken, 409)
 		confirmed := decode(post("confirm", platform, admin, peer, changed.ConfirmationToken, 200))
-		if confirmed.ConfirmationState != "confirmed" || confirmed.ConfirmationToken != "" {
+		wantCommand := "goat --context='zagros' admin members move --env='zagros' --planes=mesh --peer-id='p-preview' --from='ZAGROS-DEVELOPER' --to='ZAGROS-OBSERVER' --apply"
+		if confirmed.ConfirmationState != "confirmed" || confirmed.ConfirmationToken != "" || confirmed.ApplyCommand != wantCommand {
 			t.Fatalf("confirmation response = %+v", confirmed)
 		}
 
 		scope := filepath.Join(dir, "_scope.yaml")
+		s.Cfg.MembershipAuthority, s.Cfg.MembershipScopePath = "scope", scope
+		unavailable := post("confirm", platform, admin, peer, changed.ConfirmationToken, 409)
+		if !strings.Contains(unavailable.Body.String(), "check the console’s membership authority") || strings.Contains(unavailable.Body.String(), "--apply") {
+			t.Fatalf("unexpected response for an unreadable scope: %s", unavailable.Body)
+		}
+		if err := os.WriteFile(scope, []byte("version: 1\nscope: zagros\nconverge: report\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		report := decode(post("preview", platform, admin, peer, "", 200))
+		if report.Authority != authorityReport || report.ApplyCommand != "" {
+			t.Fatalf("unexpected report-only preview: %+v", report)
+		}
+		reportConfirmed := decode(post("confirm", platform, admin, peer, report.ConfirmationToken, 200))
+		if reportConfirmed.ApplyCommand != wantCommand {
+			t.Fatalf("unexpected report-only confirmation: %+v", reportConfirmed)
+		}
 		if err := os.WriteFile(scope, []byte("version: 1\nscope: zagros\nconverge: enforce\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		s.Cfg.MembershipAuthority, s.Cfg.MembershipScopePath = "scope", scope
 		const actorID = "aaaaaaaa-1111-4111-8111-111111111111"
-		postGoverned := func(action, proof string, want int) meshMovePlan {
+		postGovernedResponse := func(action, proof string, want int) *httptest.ResponseRecorder {
 			t.Helper()
 			form := url.Values{"csrf": {s.csrfNonce}, "peer": {peer}, "from": {from}, "to": {to}, "confirmation": {proof}}
 			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/users/id-1/mesh-move/"+action+"?idp=tenant", strings.NewReader(form.Encode()))
@@ -274,6 +324,11 @@ func TestMeshMovePreview(t *testing.T) {
 			if res.Code != want {
 				t.Fatalf("%s status = %d, want %d; body: %s", action, res.Code, want, res.Body)
 			}
+			return res
+		}
+		postGoverned := func(action, proof string, want int) meshMovePlan {
+			t.Helper()
+			res := postGovernedResponse(action, proof, want)
 			if want == http.StatusBadGateway {
 				return meshMovePlan{}
 			}
@@ -299,7 +354,7 @@ esac
 		}
 		withDeclaration("orgs/fixture.yaml", "2099-01-01")
 		governedPreview := postGoverned("preview", "", 200)
-		if governedPreview.Declaration == nil || governedPreview.Declaration.Effective == nil {
+		if governedPreview.Declaration == nil || governedPreview.Declaration.Effective == nil || governedPreview.Declaration.YAML != "" {
 			t.Fatal("preview did not return the effective warrant declaration")
 		}
 		withDeclaration("orgs/fixture.yaml", "2099-02-01")
@@ -329,8 +384,8 @@ esac
 		}
 		savedID := meshMoveOperationID(changedDeclaration.ConfirmationToken)
 		if body := userPage(platform, actorID); !strings.Contains(body, savedID) ||
-			!strings.Contains(body, "ops/warrant/membership/zagros/orgs/fixture.yaml") {
-			t.Fatal("reloaded page did not contain the saved declaration")
+			!strings.Contains(body, meshMoveReceiptNotice) || strings.Contains(body, "orgs/fixture.yaml") {
+			t.Fatal("reloaded page did not contain a receipt without declaration data")
 		}
 		if body := userPage("IAM-ADMIN", actorID); !strings.Contains(body, savedID) {
 			t.Fatal("same actor with console admin permission could not recover the review")
@@ -389,8 +444,8 @@ esac
 
 		withDeclaration("../unrelated.yaml", "2099-02-01")
 		replayed := postGoverned("confirm", changedDeclaration.ConfirmationToken, 200)
-		if replayed.Declaration == nil || replayed.Declaration.Fragment != prepared.Declaration.Fragment {
-			t.Fatal("duplicate confirmation did not replay the saved declaration")
+		if replayed.Declaration != nil || replayed.ConfirmationState != "saved_review" {
+			t.Fatal("duplicate confirmation did not return a receipt without YAML")
 		}
 		if count := auditCount(savedID, "ok"); count != 1 {
 			t.Fatalf("duplicate confirmation emitted %d audit records; want one", count)
@@ -414,12 +469,34 @@ esac
 		}
 
 		s.Cfg.MembershipScopePath = ""
-		unverified := postGoverned("confirm", governedPreview.ConfirmationToken, 409)
-		if unverified.Authority != authorityUnknown || unverified.ConfirmationToken != "" {
-			t.Fatalf("unverified authority offered confirmation: %+v", unverified)
+		unverified := postGovernedResponse("confirm", governedPreview.ConfirmationToken, 409)
+		if !strings.Contains(unverified.Body.String(), "check the console’s membership authority") {
+			t.Fatalf("unexpected response for an unverified scope: %s", unverified.Body)
 		}
 	})
 
+}
+
+func TestMeshMovePlannerLimits(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "planner")
+	s := &Server{Cfg: &config.Config{MovePlannerBin: path, MovePlannerProfile: dir}}
+	for _, redirect := range []string{"", " >&2"} {
+		script := "#!/bin/sh\nexec /bin/dd if=/dev/zero bs=1024 count=512" + redirect + "\n"
+		if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if _, failure := s.planMeshMove(t.Context(), "zagros", "peer", "from", "to", nil); failure == nil || failure.reason != "planner_output_limit" {
+			t.Fatalf("planner output %q returned %+v", redirect, failure)
+		}
+	}
+	for range cap(meshMovePlannerSlots) {
+		meshMovePlannerSlots <- struct{}{}
+		defer func() { <-meshMovePlannerSlots }()
+	}
+	if _, failure := s.planMeshMove(t.Context(), "zagros", "peer", "from", "to", nil); failure == nil || failure.reason != "planner_busy" {
+		t.Fatalf("saturated planner returned %+v", failure)
+	}
 }
 
 func TestSavedMeshMoveSuccessCanBeReplayedWithoutYAML(t *testing.T) {
@@ -488,6 +565,7 @@ func TestMeshMoveRejectsManagedGroupsBeforePlanner(t *testing.T) {
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
 			req.PostForm = url.Values{"peer": {"peer-a"}, "from": {tc.from}, "to": {tc.to}}
 			req = req.WithContext(context.WithValue(req.Context(), ctxKeyActor, Actor{Groups: []string{platformAdminGroup}}))
+			req = req.WithContext(context.WithValue(req.Context(), ctxKeyIdP, config.IdP{Key: tenantIdPKey}))
 			rec := httptest.NewRecorder()
 			server.handleMeshMoveReview(rec, req, confirm)
 			if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), tc.refusal) {

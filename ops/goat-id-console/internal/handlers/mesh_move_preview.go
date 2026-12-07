@@ -31,6 +31,7 @@ type meshMovePlan struct {
 	Authority            string               `json:"authority"`
 	ConfirmationToken    string               `json:"confirmation_token,omitempty"`
 	ConfirmationState    string               `json:"confirmation_state,omitempty"`
+	ApplyCommand         string               `json:"apply_command,omitempty"`
 	Declaration          *meshMoveDeclaration `json:"declaration,omitempty"`
 }
 
@@ -130,6 +131,10 @@ func (s *Server) handleMeshMoveConfirm(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMeshMoveReview(w http.ResponseWriter, r *http.Request, confirm bool) {
 	w.Header().Set("Cache-Control", "no-store")
+	if idpFromCtx(r.Context()).Key != tenantIdPKey {
+		http.Error(w, "Open the member’s tenant identity to review a device move.", http.StatusForbidden)
+		return
+	}
 	peerID, from, to := r.PostForm.Get("peer"), r.PostForm.Get("from"), r.PostForm.Get("to")
 	if peerID == "" || strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" ||
 		strings.EqualFold(from, to) || strings.EqualFold(from, "All") || strings.EqualFold(to, "All") {
@@ -235,12 +240,12 @@ func (s *Server) handleMeshMoveReview(w http.ResponseWriter, r *http.Request, co
 	}
 
 	authority := s.membershipAuthority().Mode
-	if saved != nil {
-		if authority != authorityEnforce {
-			fail("Warrant membership authority could not be verified. Preview the move again.", http.StatusConflict)
-			return
-		}
-		writeSavedMeshMoveReview(w, *saved, "")
+	if authority == authorityUnknown {
+		fail("Membership authority could not be verified. Ask a network administrator to check the console’s membership authority configuration and installed scope declaration.", http.StatusConflict)
+		return
+	}
+	if saved != nil && authority != authorityEnforce {
+		fail("Warrant membership authority could not be verified. Preview the move again.", http.StatusConflict)
 		return
 	}
 	var plan meshMovePlan
@@ -271,6 +276,10 @@ func (s *Server) handleMeshMoveReview(w http.ResponseWriter, r *http.Request, co
 		plan.ConfirmationToken = s.issueMeshMoveConfirmation(binding, plan, time.Now())
 		plan.ConfirmationState = "changed"
 	case confirm && plan.Authority == authorityEnforce && plan.Declaration != nil:
+		if saved != nil {
+			writeSavedMeshMoveReview(w, *saved, meshMoveReceiptNotice)
+			return
+		}
 		plan.ConfirmationState = "declaration_ready"
 		if operationID != "" {
 			s.saveMeshMoveReview(w, r, binding, operationID, http.StatusOK, meshMoveSavedResult{From: from, To: to, Declaration: plan.Declaration})
@@ -278,8 +287,20 @@ func (s *Server) handleMeshMoveReview(w http.ResponseWriter, r *http.Request, co
 		}
 	case confirm:
 		plan.ConfirmationState = "confirmed"
+		if (authority == authorityReport || authority == authorityUngoverned) && len(plan.Movers) > 0 {
+			// Quote each value for a POSIX shell and select exactly the reviewed peer.
+			quote := func(value string) string {
+				return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+			}
+			plan.ApplyCommand = "goat --context=" + quote(binding.Site) +
+				" admin members move --env=" + quote(binding.Site) + " --planes=mesh --peer-id=" + quote(peerID) +
+				" --from=" + quote(from) + " --to=" + quote(to) + " --apply"
+		}
 	default:
 		plan.ConfirmationToken = s.issueMeshMoveConfirmation(binding, plan, time.Now())
+	}
+	if plan.ConfirmationState != "declaration_ready" && plan.Declaration != nil {
+		plan.Declaration.YAML = ""
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -363,7 +384,31 @@ func classifyMeshMovePlannerError(stderr string) *meshMovePreviewFailure {
 	return &meshMovePreviewFailure{"unclassified_planner_error", "Move preview could not be completed. Try again. If the problem continues, contact an administrator with the request ID.", http.StatusBadGateway}
 }
 
+var meshMovePlannerSlots = make(chan struct{}, 4)
+
+type meshMovePlannerOutput struct {
+	buffer   bytes.Buffer
+	limit    int
+	cancel   context.CancelFunc
+	exceeded bool
+}
+
+func (out *meshMovePlannerOutput) Write(p []byte) (int, error) {
+	if len(p) > out.limit-out.buffer.Len() {
+		out.exceeded = true
+		out.cancel()
+		return 0, errors.New("move planner exceeded its output limit")
+	}
+	return out.buffer.Write(p)
+}
+
 func (s *Server) planMeshMove(ctx context.Context, site, peerID, from, to string, declaration *meshMoveDeclarationRequest) (meshMovePlan, *meshMovePreviewFailure) {
+	select {
+	case meshMovePlannerSlots <- struct{}{}:
+		defer func() { <-meshMovePlannerSlots }()
+	default:
+		return meshMovePlan{}, &meshMovePreviewFailure{"planner_busy", "The move planner is busy. Try again shortly.", http.StatusServiceUnavailable}
+	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
@@ -383,12 +428,19 @@ func (s *Server) planMeshMove(ctx context.Context, site, peerID, from, to string
 	cmd.Env = []string{
 		"GOAT_NB_API_TOKEN=" + token,
 		"GOAT_NB_MGMT_URL=" + s.movePlannerReadURL(),
+		"GOAT_NB_READ_ONLY=1",
 		"NO_COLOR=1",
 	}
 	var plan meshMovePlan
-	var stderr bytes.Buffer
+	stdout := meshMovePlannerOutput{limit: 256 << 10, cancel: cancel}
+	stderr := meshMovePlannerOutput{limit: 64 << 10, cancel: cancel}
+	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	output, err := cmd.Output()
+	cmd.WaitDelay = time.Second
+	err := cmd.Run()
+	if stdout.exceeded || stderr.exceeded {
+		return plan, &meshMovePreviewFailure{"planner_output_limit", "The move planner returned too much data. Contact a network administrator.", http.StatusBadGateway}
+	}
 	if ctx.Err() != nil {
 		return plan, &meshMovePreviewFailure{"planner_timeout", "Move preview timed out. Try again.", http.StatusGatewayTimeout}
 	}
@@ -397,13 +449,14 @@ func (s *Server) planMeshMove(ctx context.Context, site, peerID, from, to string
 		if !errors.As(err, &exitErr) {
 			return plan, &meshMovePreviewFailure{"planner_start", "Could not start the move planner. Contact an administrator.", http.StatusServiceUnavailable}
 		}
-		return plan, classifyMeshMovePlannerError(stderr.String())
+		return plan, classifyMeshMovePlannerError(stderr.buffer.String())
 	}
-	if json.Unmarshal(output, &plan) != nil || plan.From != from || plan.To != to || plan.Movers == nil ||
+	if json.Unmarshal(stdout.buffer.Bytes(), &plan) != nil || plan.From != from || plan.To != to || plan.Movers == nil ||
 		plan.AlreadyAtDestination < 0 || len(plan.Movers)+plan.AlreadyAtDestination > 1 ||
 		(len(plan.Movers) == 1 && plan.Movers[0].ID != peerID) {
 		return meshMovePlan{}, &meshMovePreviewFailure{"invalid_plan", "The console could not verify the move plan. Refresh the page and retry.", http.StatusBadGateway}
 	}
+	plan.ApplyCommand = ""
 	if declaration == nil {
 		plan.Declaration = nil
 	}

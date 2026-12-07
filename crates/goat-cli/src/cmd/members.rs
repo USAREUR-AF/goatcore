@@ -620,6 +620,9 @@ fn identity_patch_ops(
 // ---------------------------------------------------------------------------
 
 async fn run_move(ctx: &super::Ctx, a: MoveArgs) -> anyhow::Result<()> {
+    if std::env::var("GOAT_NB_READ_ONLY").as_deref() == Ok("1") && (a.apply || a.write_entry) {
+        anyhow::bail!("the read-only Move Group planner cannot apply a move or write a declaration");
+    }
     match a.planes.as_str() {
         "mesh" | "ory" | "both" => {}
         other => anyhow::bail!("--planes must be mesh|ory|both, got `{other}`"),

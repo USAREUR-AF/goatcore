@@ -8,6 +8,7 @@
   vars:
     site_id: zagros-dev
     site_dns_zone: example.test
+    public_mgmt_fqdn: management.example.test
     ghcr_org: usareur-af
     id_admin_console_fqdn: admin.auth.zagros-dev.example.test
     idrt_dir: "{{ lookup('env', 'TMPDIR') | default('/tmp', true) }}"
@@ -53,6 +54,19 @@
         src: "{{ idrt_dir }}/idrt-{{ item }}.env"
       loop: [sqlite, postgres, shared-false, shared-true]
       register: idrt_out
+
+    - name: Verify the planner uses the dashboard read host
+      ansible.builtin.assert:
+        that:
+          - id_admin_console_move_planner_read_url == 'https://mgmt-read.zagros-dev.example.test'
+
+    - name: Verify the planner respects the dashboard read endpoint override
+      ansible.builtin.assert:
+        that:
+          - id_admin_console_move_planner_read_url == netbird_dashboard_mgmt_read_url
+          - (id_admin_console_move_planner_read_url | urlsplit('hostname')) == 'mgmt-read.override.example.test'
+      vars:
+        netbird_dashboard_mgmt_read_url: https://mgmt-read.override.example.test
 
     - name: admin_stores_shared_database false renders byte-identical to the default
       ansible.builtin.assert:

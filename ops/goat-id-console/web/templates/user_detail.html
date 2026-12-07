@@ -318,6 +318,16 @@
                         <p class="muted" data-move-declaration-reference hidden></p>
                         {{template "move_declaration_pr_steps" .}}
                       </section>
+                      <section class="move-group-declaration" data-move-apply hidden>
+                        <h4>Run the move in your terminal</h4>
+                        <p>Run this command with your administrator’s goat CLI profile. The CLI checks the scope and current membership again before changing NetBird.</p>
+                        <div data-copy-row>
+                          <label for="move-group-command-{{.ID}}">CLI command</label>
+                          <textarea id="move-group-command-{{.ID}}" data-move-apply-command readonly rows="3" spellcheck="false"></textarea>
+                          <button type="button" data-copy-button data-copy-source="move-group-command-{{.ID}}">Copy command</button>
+                          <span class="muted" data-copy-status role="status"></span>
+                        </div>
+                      </section>
                       <div class="move-group-actions">
                         <button type="button" data-move-preview disabled>Preview Move</button>
                         <button type="button" class="primary" data-move-confirm hidden>Confirm Move</button>

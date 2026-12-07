@@ -27,8 +27,7 @@ func countDraftCompletionAudits(s *Server, id string) int {
 	return n
 }
 
-// requestID mints once per request: the second call returns what the first
-// minted, and a caller-supplied header is used as given.
+// requestID mints once per request and ignores caller-supplied headers.
 func TestRequestID_MintedOncePerRequest(t *testing.T) {
 	r := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", nil)
 	first := requestID(r)
@@ -40,8 +39,8 @@ func TestRequestID_MintedOncePerRequest(t *testing.T) {
 	}
 	given := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/", nil)
 	given.Header.Set("X-Request-ID", "caller-set")
-	if got := requestID(given); got != "caller-set" {
-		t.Fatalf("caller-set id replaced: got %q", got)
+	if got := requestID(given); got == "" || got == "caller-set" {
+		t.Fatalf("expected a server-generated ID, got %q", got)
 	}
 }
 
