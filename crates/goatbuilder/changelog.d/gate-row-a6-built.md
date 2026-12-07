@@ -9,4 +9,4 @@ read built, each with the pull requests that built it: the running lines of
 steps that run at the same time (#2655), `teardown` on the run graph (#2657),
 the site bundle's package mirror, binaries, item-by-item checks and optional
 signature (#2654, and the earlier pull requests the table names), and the
-secret store's write before phase 1.
+secret store's write before phase 1 (#2658).
