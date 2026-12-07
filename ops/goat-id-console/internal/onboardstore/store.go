@@ -144,6 +144,11 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 		}
 	}
 	logOwnerSiteMigration(before, st.site)
+	// These site-local tables are outside the replicated and SQLite schemas.
+	if _, err := db.ExecContext(ctx, meshMoveReviewSchema); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("create mesh move reviews: %w", err)
+	}
 	if err := pgstore.RequireTables(ctx, db, Tables...); err != nil {
 		_ = db.Close()
 		return nil, err
