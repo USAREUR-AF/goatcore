@@ -131,9 +131,14 @@ def summarise(stack_dir, peers_dir):
         by_peer = {}
         for x in rows:
             by_peer.setdefault(x["peer"], []).append(x)
+        r[f"{ph}: peer sample sweeps"] = str(len({x["t"] for x in rows}))
         drops = sum(max(0.0, num(v[-1]["uplink_drops"]) - num(v[0]["uplink_drops"])) for v in by_peer.values())
-        sent = sum(max(0.0, num(v[-1]["uplink_bytes"]) - num(v[0]["uplink_bytes"])) for v in by_peer.values())
-        r[f"{ph}: uplink sent per peer, Mbit/s"] = (sent * 8 / max(b - a, 1) / 1e6 / max(len(by_peer), 1))
+        # Rate over each peer's own sample span: a sweep of 50 status calls can
+        # take minutes under load, so the phase length overstates the span.
+        rates = [max(0.0, num(v[-1]["uplink_bytes"]) - num(v[0]["uplink_bytes"])) * 8 / 1e6
+                 / (num(v[-1]["t"]) - num(v[0]["t"])) for v in by_peer.values()
+                 if len(v) > 1 and num(v[-1]["t"]) > num(v[0]["t"])]
+        r[f"{ph}: uplink sent per peer, Mbit/s"] = statistics.mean(rates) if rates else None
         r[f"{ph}: uplink packets dropped by the shaper"] = f"{drops:.0f}"
     pings = tsv(os.path.join(peers_dir, "ping.tsv"))
     for ph, (a, b) in phases.items():

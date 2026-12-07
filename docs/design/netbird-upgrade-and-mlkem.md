@@ -23,7 +23,7 @@ One pull request per step. Each step's record (pull request, measurement file) i
 | # | Step | Gate to finish | State |
 |---|---|---|---|
 | 1 | Tracking: watch row 5, #2699 owning the whole effort, ADR 1303, this document | Merged on green main | designed (this pull request) |
-| 2 | Load-test environment of about 50 peers; first run reproduces the Rosenpass Signal saturation at the pinned version | A recorded run under `docs/measurements/` that shows the saturation | environment built (`ops/netbird-loadtest/`); run 1 not yet measured |
+| 2 | Load-test environment of about 50 peers; first run reproduces the Rosenpass Signal saturation at the pinned version | A recorded run under `docs/measurements/` that shows the saturation | measured: run 1 reproduces the saturation (0 of 50 peers reach the full mesh, every uplink at its cap; `docs/measurements/netbird-load-test-2026-12/`) |
 | 3 | Upgrade without post-quantum: fork sync to the latest stable release, management, signal, relay, host agents and goat-client together | Load test, goat's NetBird tests and acceptance pass on the upgrade | not built |
 | 4 | ML-KEM: `pq_mlkem_enabled` and `pq_mlkem_strict` plumbed like `rosenpass_enabled`; `goat admin pqc` and `goat client pqc` drive ML-KEM; per-peer runtime probe | Load test with the canary, then the first stable release with #7098, permissive and strict, mixed client versions, measured against the Rosenpass run | not built |
 | 5 | Rollout up the ladder after goatbuilder 1.0 closes, the first development goatnet first | The probe passes on each goatnet before the next | not built |
