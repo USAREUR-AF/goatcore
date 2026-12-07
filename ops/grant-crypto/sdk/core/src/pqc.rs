@@ -93,9 +93,11 @@ impl HybridSecret {
         xof.update(seed);
         let mut expanded = [0u8; 96];
         xof.finalize_xof().read(&mut expanded);
-        let d = B32::clone_from_slice(&expanded[0..32]);
-        let z = B32::clone_from_slice(&expanded[32..64]);
+        let mut d = B32::clone_from_slice(&expanded[0..32]);
+        let mut z = B32::clone_from_slice(&expanded[32..64]);
         let (dk, ek) = MlKem768::generate_deterministic(&d, &z);
+        d.as_mut_slice().zeroize();
+        z.as_mut_slice().zeroize();
         let mut sk_x = [0u8; X25519_LEN];
         sk_x.copy_from_slice(&expanded[64..96]);
         expanded.zeroize();
@@ -168,8 +170,9 @@ fn encapsulate(pk: &HybridPublic) -> Result<([u8; 32], Vec<u8>), Error> {
     let ek_arr =
         ml_kem::Encoded::<MlEk>::try_from(&pk.raw[..MLKEM_EK_LEN]).map_err(|_| Error::Malformed)?;
     let ek = MlEk::from_bytes(&ek_arr);
-    let (ct_m, ss_m) = ek.encapsulate(&mut OsRng).map_err(|_| Error::Unwrap)?;
+    let (ct_m, mut ss_m) = ek.encapsulate(&mut OsRng).map_err(|_| Error::Unwrap)?;
     let ss = combine(&ss_m, ss_x.as_bytes(), &ct_x, &pk_x);
+    ss_m.as_mut_slice().zeroize();
     let mut ct = Vec::with_capacity(HYBRID_CIPHERTEXT_LEN);
     ct.extend_from_slice(ct_m.as_slice());
     ct.extend_from_slice(&ct_x);
@@ -185,14 +188,17 @@ pub fn xwing_decapsulate(sk: &HybridSecret, ct: &[u8]) -> Result<[u8; 32], Error
     }
     let (ct_m, ct_x) = ct.split_at(MLKEM_CT_LEN);
     let ct_arr = ml_kem::Ciphertext::<MlKem768>::try_from(ct_m).map_err(|_| Error::Unwrap)?;
-    let ss_m = sk
+    let mut ss_m = sk
         .mlkem_dk
         .decapsulate(&ct_arr)
         .map_err(|_| Error::Unwrap)?;
     let mut eph = [0u8; X25519_LEN];
     eph.copy_from_slice(ct_x);
+    // x25519-dalek's SharedSecret zeroizes itself on drop.
     let ss_x = sk.x25519.diffie_hellman(&XPublic::from(eph));
-    Ok(combine(&ss_m, ss_x.as_bytes(), ct_x, &sk.public.x25519()))
+    let ss = combine(&ss_m, ss_x.as_bytes(), ct_x, &sk.public.x25519());
+    ss_m.as_mut_slice().zeroize();
+    Ok(ss)
 }
 
 fn kek(ss: &[u8; 32]) -> Result<[u8; KEY_LEN], Error> {
@@ -267,4 +273,25 @@ pub fn unwrap_dek_v2(w: &WrappedDek, recipient: &HybridSecret) -> Result<[u8; KE
     dek.copy_from_slice(&pt);
     pt.zeroize();
     Ok(dek)
+}
+
+#[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+    use zeroize::{Zeroize, ZeroizeOnDrop};
+
+    fn wipes_on_drop<T: ZeroizeOnDrop>() {}
+    fn wipeable<T: Zeroize>() {}
+
+    /// Every type that holds hybrid secret key material wipes itself: the ML-KEM
+    /// decapsulation key on drop (ml-kem's `zeroize` feature), and x25519-dalek's
+    /// static and shared secrets, which implement `Zeroize` with `#[zeroize(drop)]`
+    /// only when its `zeroize` feature is on. `HybridSecret` wipes its seed in its
+    /// own `Drop`. This fails to compile if a dependency loses its zeroize support.
+    #[test]
+    fn secret_key_types_zeroize() {
+        wipes_on_drop::<MlDk>();
+        wipeable::<StaticSecret>();
+        wipeable::<x25519_dalek::SharedSecret>();
+    }
 }

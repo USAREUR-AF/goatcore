@@ -27,7 +27,7 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 # rand_core 0.10, which conflicts with the aes-gcm/p256 stack here on rand_core
 # 0.6.) `deterministic` exposes key generation from the seed's (d, z), which X-Wing
 # key expansion needs.
-ml-kem = { version = "0.2", features = ["deterministic"] }
+ml-kem = { version = "0.2", features = ["deterministic", "zeroize"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 sha3 = "0.10"
 serde = { version = "1", features = ["derive"] }
