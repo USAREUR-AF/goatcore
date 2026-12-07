@@ -538,6 +538,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -1190,6 +1195,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -1813,6 +1823,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -2535,6 +2550,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -3691,6 +3711,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -4380,6 +4405,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -5028,6 +5058,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -5775,6 +5810,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -6856,6 +6896,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -7545,6 +7590,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -8193,6 +8243,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -8944,6 +8999,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -9552,6 +9612,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -10218,6 +10283,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -10851,6 +10921,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -11583,6 +11658,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -12764,6 +12844,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -13393,6 +13478,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -14040,6 +14130,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -15221,6 +15316,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -16390,6 +16490,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -17435,6 +17540,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -18074,7 +18184,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros.ini -i inventory/zagros-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"ZAGROS_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros.ini -i inventory/zagros-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"ZAGROS_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -18661,6 +18771,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -19098,6 +19213,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -20078,6 +20198,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -21040,6 +21165,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",

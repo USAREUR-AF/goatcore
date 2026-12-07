@@ -9,6 +9,8 @@ on disk, the NetBird relay container kept serving the one it started with, and
 every relay failed when that certificate expired. Phase 7 now runs
 `goat-relay-colocated.yml` on the same relay hosts: goat-relay with the hook
 that re-stages a renewed certificate and restarts it, coturn STUN and rathole.
+The certificate stays Let's Encrypt: by DNS-01 where the relay inventory
+declares it, else by HTTP-01, as `relay-server.yml` issued it.
 A step before it writes `inventory/<site>-goat-relay-alias.ini` when the
 overlay keeps none. On a goatnet whose relays run the NetBird relay container,
 `goatbuilder standup <env> --site <site> --from 7 --to 7` replaces it on the

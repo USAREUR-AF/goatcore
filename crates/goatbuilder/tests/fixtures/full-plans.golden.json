@@ -880,6 +880,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -1474,7 +1479,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini -i inventory/dev-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DEV\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini -i inventory/dev-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DEV\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -2012,6 +2017,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -2977,6 +2987,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -3571,7 +3586,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-preprod.ini -i inventory/preprod-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_PREPROD\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-preprod.ini -i inventory/preprod-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_PREPROD\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -4109,6 +4124,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -5074,6 +5094,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -5668,7 +5693,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini -i inventory/alpha-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini -i inventory/alpha-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -6206,6 +6231,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -7171,6 +7201,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -7765,7 +7800,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini -i inventory/alpha-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini -i inventory/alpha-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -8303,6 +8338,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -9268,6 +9308,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -9862,7 +9907,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini -i inventory/beta-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_BETA\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini -i inventory/beta-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_BETA\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -10400,6 +10445,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -11365,6 +11415,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -11959,7 +12014,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini -i inventory/alpha-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini -i inventory/alpha-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -12497,6 +12552,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -13462,6 +13522,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -14056,7 +14121,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini -i inventory/beta-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_BETA\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini -i inventory/beta-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_BETA\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -14594,6 +14659,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -15559,6 +15629,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -16153,7 +16228,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini -i inventory/alpha-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini -i inventory/alpha-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -16691,6 +16766,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -17656,6 +17736,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -18250,7 +18335,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini -i inventory/beta-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_BETA\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-beta.ini -i inventory/beta-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"BETA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_BETA\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -18788,6 +18873,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -19753,6 +19843,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -20347,7 +20442,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-gamma.ini -i inventory/gamma-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"GAMMA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_GAMMA\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-gamma.ini -i inventory/gamma-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"GAMMA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_GAMMA\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -20885,6 +20980,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -21850,6 +21950,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -22444,7 +22549,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-delta.ini -i inventory/delta-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"DELTA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DELTA\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws zagros-example -- ../scripts/ansible-preflight.sh -i inventory/hosts-delta.ini -i inventory/delta-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"DELTA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DELTA\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -22982,6 +23087,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -23947,6 +24057,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -24541,7 +24656,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros-dev.ini -i inventory/zagros-dev-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS_DEV\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros-dev.ini -i inventory/zagros-dev-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS_DEV\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -25079,6 +25194,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -26044,6 +26164,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -26638,7 +26763,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini -i inventory/alpha-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-alpha.ini -i inventory/alpha-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"ALPHA_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ALPHA\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -27176,6 +27301,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -28141,6 +28271,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -28735,7 +28870,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros-dev.ini -i inventory/zagros-dev-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS_DEV\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-zagros-dev.ini -i inventory/zagros-dev-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"ZAGROS_DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS_DEV\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -29273,6 +29408,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -30238,6 +30378,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -30832,7 +30977,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini -i inventory/dev-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DEV\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini -i inventory/dev-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DEV\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -31370,6 +31515,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -32335,6 +32485,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -32929,7 +33084,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-prod.ini -i inventory/prod-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"PROD_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_PROD\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-prod.ini -i inventory/prod-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"PROD_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_PROD\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -33467,6 +33622,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -34432,6 +34592,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -35026,7 +35191,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini -i inventory/dev-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DEV\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-dev.ini -i inventory/dev-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"DEV_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_DEV\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -35564,6 +35729,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",
@@ -36529,6 +36699,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "deploy_coturn=true  default: standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"
     },
     {
@@ -37123,7 +37298,7 @@
     {
       "name": "cmd",
       "ok": true,
-      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-preprod.ini -i inventory/preprod-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_PREPROD\") }}' -e relay_renewal_proof_later=true"
+      "detail": "cd '<repo>/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws default -- ../scripts/ansible-preflight.sh -i inventory/hosts-preprod.ini -i inventory/preprod-goat-relay-alias.ini goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{ lookup(\"env\", \"PREPROD_RELAY_SECRET\") }}' -e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_PREPROD\") }}' -e relay_renewal_proof_later=true"
     },
     {
       "name": "phase",
@@ -37661,6 +37836,11 @@
       "name": "input",
       "ok": true,
       "detail": "skip_tags archive_load=archive_load  default: standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "goat_relay_le_http01=true  default: standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"
     },
     {
       "name": "input",

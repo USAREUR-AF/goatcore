@@ -552,6 +552,7 @@ pub(super) fn fixed(site: &str) -> Vec<Input> {
         fixed("confirm_cutover", "YES", "the ACL cutover is confirmed by running the phase (standup phase 12)"),
         fixed("relay_target", "goat_relay_hosts", "the relay ingress group a joiner is wired into"),
         fixed("skip_tags archive_load", "archive_load", "standup phase 7 pulls the goat-relay image its role pins; the offline image archive is not used"),
+        fixed("goat_relay_le_http01", "true", "standup phase 7 issues the relay certificate by HTTP-01 where DNS-01 is not declared, as relay-server.yml did"),
         fixed("deploy_coturn", "true", "standup phase 7 deploys coturn STUN beside goat-relay, as the relay tier always carried it"),
         fixed("target_site", site, "the site itself"),
         fixed("acl_inventory", "localhost,", "the ACL plays run on this machine against the NetBird API"),

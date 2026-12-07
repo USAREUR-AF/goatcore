@@ -16,7 +16,12 @@ Checked, in the play and the role:
     gives none, so coturn's external-ip is not the instance's private address;
   - the play leaves its certbot dry run to relay-renewal-proof.yml when told
     (relay_renewal_proof_later), as relay-server.yml did;
-  - goat-relay-colocated.yml runs the data plane before the rathole ingress.
+  - goat-relay-colocated.yml runs the data plane before the rathole ingress;
+  - a relay with no DNS-01 declared takes its Let's Encrypt certificate by
+    HTTP-01, as relay-server.yml issued it, when the run asks for it
+    (goat_relay_le_http01, which stand-up phase 7 passes): a lineage the relay
+    already holds is kept and staged, the renewal hook is installed, and the
+    self-signed certificate NetBird clients reject is never generated.
 
 Run: python3 -m pytest tests/test_goat_relay_replaces_netbird_relay.py -v
 """
@@ -26,6 +31,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
+import jinja2
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,6 +102,58 @@ class ThePlay(unittest.TestCase):
         roles = [r if isinstance(r, dict) else {"role": r} for r in self.deploy["roles"]]
         self.assertEqual([r["role"] for r in roles], ["goat-relay", "coturn"])
         self.assertIn("deploy_coturn", roles[1]["when"])
+
+
+class TheCertificateMode(unittest.TestCase):
+    def setUp(self):
+        plays = tasks(ANSIBLE / "goat-relay-deploy.yml")
+        self.pre = next(p for p in plays if p.get("hosts") == "goat_relay_hosts")["pre_tasks"]
+        self.by = {t.get("name", ""): t for t in self.pre}
+        self.order = names(self.pre)
+
+    def when(self, name):
+        w = self.by[name]["when"]
+        return w if isinstance(w, list) else [w]
+
+    def test_dns01_wins_then_http01_then_none(self):
+        t = self.by["LE — choose the challenge (DNS-01, HTTP-01 or none)"]
+        expr = t["ansible.builtin.set_fact"]["goat_relay_le_mode"]
+        env = jinja2.Environment()
+        env.filters["bool"] = lambda v: v in (True, "true", "True", "yes", 1)
+        for dns01, http01, want in [(True, True, "dns01"), (True, False, "dns01"), (False, True, "http01"), (False, False, "")]:
+            got = env.from_string(expr).render(goat_relay_le_dns01=dns01, goat_relay_le_http01=http01).strip()
+            self.assertEqual(got, want, (dns01, http01))
+
+    def test_http01_issues_only_where_no_lineage_exists(self):
+        t = self.by["LE — obtain cert via certbot HTTP-01 (standalone, port 80)"]
+        argv = t["ansible.builtin.command"]["argv"]
+        self.assertEqual(argv[:5], ["certbot", "certonly", "--standalone", "--preferred-challenges", "http"])
+        self.assertIn("goat_relay_le_mode == 'http01'", self.when(t["name"]))
+        self.assertIn("not (le_cert.stat.exists | default(false))", self.when(t["name"]))
+
+    def test_either_challenge_installs_the_hook_and_stages_the_certificate(self):
+        for n in ("LE — install certbot deploy-hook (restage cert + restart goat-relay)",
+                  "LE — check for an existing cert",
+                  "LE — require the certificate on disk before it is staged",
+                  "LE — stage cert into the role's mount path"):
+            self.assertEqual(self.when(n), ["goat_relay_le_mode | length > 0"], n)
+        i = self.order.index
+        self.assertTrue(i("LE — choose the challenge (DNS-01, HTTP-01 or none)")
+                        < i("LE — check for an existing cert")
+                        < i("LE — obtain cert via certbot HTTP-01 (standalone, port 80)")
+                        < i("LE — require the certificate on disk before it is staged")
+                        < i("LE — stage cert into the role's mount path")
+                        < i("Generate self-signed cert"), self.order)
+
+    def test_dns01_only_steps_stay_dns01(self):
+        for n in ("LE — write Cloudflare DNS-01 credentials (0600)", "LE — obtain cert via certbot DNS-01 (Cloudflare)"):
+            self.assertTrue(any("goat_relay_le_dns01" in w for w in self.when(n)), n)
+
+    def test_no_self_signed_certificate_under_either_challenge(self):
+        for n in ("Generate self-signed cert", "Chmod self-signed cert + key for Chainguard nonroot reader"):
+            self.assertIn("goat_relay_le_mode | length == 0", self.when(n), n)
+        defaults = yaml.safe_load((ANSIBLE / "roles/goat-relay/defaults/main.yml").read_text())
+        self.assertIs(defaults["goat_relay_le_http01"], False)
 
 
 class TheColocatedPlay(unittest.TestCase):

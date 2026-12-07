@@ -900,7 +900,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         let alias = sh_word(&format!("inventory/{site}-goat-relay-alias.ini"));
         let hosts = sh_word(&format!("inventory/hosts-{site}.ini"));
         ev.push(p(7, "T", format!("[internet] the relay hosts as goat_relay_hosts (inventory/{site}-goat-relay-alias.ini, kept when it exists)"), format!("'{r}/ops/scripts/standup-relay-alias.sh' {site}")));
-        ev.push(p(7, "A", "[internet] relay tier (goat-relay + coturn + rathole + TLS renewal)".into(), format!("cd '{r}/ops/ansible' && {pre} -i {hosts} -i {alias} goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e 'relay_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'cloudflare_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'{later}")));
+        ev.push(p(7, "A", "[internet] relay tier (goat-relay + coturn + rathole + TLS renewal)".into(), format!("cd '{r}/ops/ansible' && {pre} -i {hosts} -i {alias} goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'cloudflare_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'{later}")));
         if renewal {
             ev.push(Event::RenewalStart {
                 label: "the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13)".into(),
@@ -4809,6 +4809,9 @@ mod tests {
         for want in [
             "-i inventory/hosts-zagros.ini -i inventory/zagros-goat-relay-alias.ini goat-relay-colocated.yml",
             "--skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true",
+            // A relay with no DNS-01 declared takes its certificate by HTTP-01,
+            // as relay-server.yml issued it, never the self-signed one clients reject.
+            "-e goat_relay_le_http01=true",
             "-e 'relay_secret={{ lookup(\"env\", \"ZAGROS_RELAY_SECRET\") }}'",
             "-e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS\") }}'",
         ] {
@@ -4844,7 +4847,7 @@ mod tests {
 
         // The script avenue: the same two commands, the legacy play gone.
         let sh = std::fs::read_to_string(repo_root().join("ops/scripts/goat-standup.sh")).unwrap();
-        assert!(sh.contains("goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true"), "the script runs goat-relay");
+        assert!(sh.contains("goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true"), "the script runs goat-relay");
         assert!(sh.contains("/ops/scripts/standup-relay-alias.sh' $SITE"), "the script writes the alias with the same script");
         assert!(!sh.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("relay-server.yml")), "the script runs no relay-server.yml");
     }
