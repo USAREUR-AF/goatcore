@@ -64,6 +64,15 @@ plays already did; a `GOAT_AWS_MODE` you set yourself is kept. A failing `goat-c
 acceptance row now shows the verb's first `FAIL` line, and the assay prints a FAIL or WARN
 row's text whole instead of cutting it at 90 characters (#2668).
 
+#### Fixed: a CA stage's admission leaves our core router running until phase 12's joint restart
+
+When `goatbuilder federate deploy` runs phase 10 on through phase 12 as one driver, admission places
+the core's new leaf and configuration and owes the router's restart (`goat_zenoh_restart_owed`, the
+mark in `/var/lib/goat/restart-owed`) instead of recreating it; phase 12's joint restart restarts the
+core with the edge and the republisher, and the check that the router runs again moves after it
+(GB-196). A run that stops at phase 12 keeps "placed, restart owed to phase 12" in its journal, and
+the next run's phase 12 finishes it. (#2558)
+
 #### Fixed: in a bilateral session, federate test gives phase 14 our own probe launcher
 
 In an acceptance session (`goatbuilder federate test --bilateral`, or
@@ -129,7 +138,8 @@ that fails lets the others beside it finish, and no later stop starts (#2657).
 
 Tutorial 0 names the Playwright install for a laptop Linux other than Ubuntu 24.04, and the
 federation page asks for a WireGuard peering's FIPS statement before the call (#2663). Tutorial 2 says
-how to take a newer release, lists the founder's site, and uses `sudo netbird status` (#2676).
+how to take a newer release, lists the founder's site, and uses `sudo netbird status` (#2676), and
+makes the site contexts before `join-node`'s phase 15 (#2680).
 
 #### Fixed: tutorial 2 passes doctor and phase 0: sites: is not drift, a pins row without ca_id_var signs, a joiner does not take the founder's SPIRE identity
 
