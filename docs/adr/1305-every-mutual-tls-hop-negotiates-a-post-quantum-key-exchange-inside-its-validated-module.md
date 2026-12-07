@@ -24,9 +24,9 @@ The validated modules goat uses differ in what they provide:
 |---|---|---|---|
 | Go Cryptographic Module v1.0.0 | 5247 | yes | no |
 | Go Cryptographic Module v1.26.0 | 5581 | yes | yes |
-| AWS-LC FIPS 2.0.0 | 4816 | no | no |
-| AWS-LC FIPS 3.1.0 (data router FIPS image) | 5298, 5314 | ML-KEM-512, 768, 1024 | no |
-| AWS-LC FIPS 4.0.0 | 5595, 5596 | yes | yes |
+| AWS-LC Cryptographic Module (static) | 4816 | no | no |
+| AWS-LC 3 Cryptographic Module (data router FIPS image) | 5298 (dynamic), 5314 (static) | ML-KEM-512, 768, 1024 | no |
+| AWS-LC 4 Cryptographic Module | 5595 (dynamic), 5596 (static) | yes | yes |
 | OpenSSL FIPS Provider 3.1.2 (Pi base image; boundary host and partner edge, designed) | 4985 | no | no |
 
 Both TLS stacks goat runs in FIPS mode accept X25519MLKEM768: Go 1.26 under `GODEBUG=fips140=only` negotiates it by default, and rustls's FIPS provider marks it `fips=true`, because the ML-KEM part is approved. X25519 is not an approved key-agreement curve, so one of its two parts is outside the approved set. SecP256r1MLKEM768 combines ECDH on P-256 (SP 800-56A) with ML-KEM-768, and both parts are approved.

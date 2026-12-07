@@ -82,7 +82,7 @@ goat's position: every layer of goat moves to post-quantum cryptography, and goa
 | Layer | Today | Next step | State |
 |---|---|---|---|
 | Data fabric links (Zenoh TLS) | X25519MLKEM768 offered first by the router images; classical clients fall back to X25519 | SecP256r1MLKEM768 first on FIPS routers and goat's clients | X25519MLKEM768 in use; FIPS form designed |
-| Grant-crypto envelopes | suite `v1-ecdh-p256`; readers of suite `v2-x25519-mlkem768` (X-Wing) being built | readers accept v2, then writers default to v2 behind one setting | being switched on, readers first |
+| Grant-crypto envelopes | writers emit suite `v1-ecdh-p256`; the Go reference and the Rust core open suite `v2-x25519-mlkem768` (X-Wing) | the C ABI and the Go, Python and TS bindings open v2; then writers default to v2 behind one setting | readers built; writers designed |
 | Mesh tunnels (WireGuard) | X25519 key exchange; NetBird's ML-KEM pre-shared key not adopted | adopt at NetBird's first stable release with it ([ADR 1303](../adr/1303-the-mesh-takes-netbirds-hybrid-ml-kem-key-after-an-upgrade-and-a-50-peer-load-test.md)) | designed |
 | Signatures and certificates | ECDSA P-256 (SPIRE, site CA) | ML-DSA (FIPS 204) on internal mutual-TLS hops once the validated module on both ends approves it, the TLS stack supports ML-DSA certificates and the issuer issues them | P-256 in use; ML-DSA designed |
 | Symmetric encryption | AES-256-GCM in grant-crypto envelopes; AES-GCM suites in TLS 1.3 | none | in use |
@@ -96,7 +96,7 @@ Numbers follow the hop map on the goatdocs security page. "Measured" here means 
 | 1 Browser to front door | X25519MLKEM768 with current browsers: Traefik v3.7.16 (Go 1.26.10) with no group setting negotiates it by default, and also accepts SecP256r1MLKEM768 and SecP384r1MLKEM1024; X25519 for a client without a hybrid group (measured with an OpenSSL 3.5.5 client) | unchanged; the browser's end is not a validated module, so the hop makes no FIPS claim | in use, measured |
 | 2 Front door to web services | none (plain HTTP) | TLS with SecP256r1MLKEM768 in Traefik's Go module; the backend's end depends on its library (rows 7 and 8) | designed |
 | 3 Web services to database | none (no TLS) | TLS on the OpenSSL FIPS Provider 3.1.2, which has no ML-KEM: ECDH on P-256 in the module, not post-quantum, until a certified OpenSSL provider with ML-KEM is available (OpenSSL 3.5's is in CMVP review) | designed |
-| 4 Program to data router | X25519MLKEM768 when the program offers it (`crates/panoscope-core/src/tls.rs` does); X25519 or P-256 otherwise | SecP256r1MLKEM768 on both ends, in AWS-LC FIPS 3.1.0 (rustls 0.23.46 provides `SECP256R1MLKEM768`) | X25519MLKEM768 in use; target designed |
+| 4 Program to data router | X25519MLKEM768 when the program offers it (`crates/panoscope-core/src/tls.rs` does); X25519 or P-256 otherwise | SecP256r1MLKEM768 on both ends, in the AWS-LC 3 Cryptographic Module (the FIPS image's rustls 0.23.43, `RUSTLS_FIPS_HOLD` in `ops/zenoh/pqc-image/Dockerfile.fips`, provides `SECP256R1MLKEM768`) | X25519MLKEM768 in use; target designed |
 | 5 Router to router | X25519MLKEM768 (both ends run the router image) | SecP256r1MLKEM768 | X25519MLKEM768 in use; target designed |
 | 6 Partner to edge router | X25519MLKEM768 when the partner offers it | SecP256r1MLKEM768 | X25519MLKEM768 in use; target designed |
 | 7 Machine to machine, the mesh | WireGuard, X25519 | NetBird's ML-KEM pre-shared key (§7.1); not an approved key exchange, as WireGuard is not | designed |
@@ -109,8 +109,8 @@ Numbers follow the hop map on the goatdocs security page. "Measured" here means 
 |---|---|---|---|---|
 | Go Cryptographic Module v1.0.0 | 5247 | yes | no | Go 1.26.11, `GODEBUG=fips140=only`: X25519MLKEM768 (the default), SecP256r1MLKEM768 and SecP384r1MLKEM1024 negotiate; X25519 alone is refused; P-256 negotiates |
 | Go Cryptographic Module v1.26.0 | 5581 | yes | yes | as v1.0.0 |
-| AWS-LC FIPS 3.1.0 | 5298, 5314 | ML-KEM-512, 768, 1024 | no | rustls's FIPS provider offers X25519MLKEM768 first, marked `fips=true` (fips-probe) |
-| AWS-LC FIPS 4.0.0 | 5595, 5596 | yes | yes | not measured; no goat image uses it |
+| AWS-LC 3 Cryptographic Module (security policy version 3.1.0) | 5298 (dynamic), 5314 (static) | ML-KEM-512, 768, 1024 | no | rustls's FIPS provider offers X25519MLKEM768 first, marked `fips=true` (fips-probe) |
+| AWS-LC 4 Cryptographic Module (security policy version 4.0.0) | 5595 (dynamic), 5596 (static) | yes | yes | not measured; no goat image uses it |
 | OpenSSL FIPS Provider 3.1.2 | 4985 | no | no | none: no ML-KEM in the module |
 
 A Go program in FIPS mode negotiates X25519MLKEM768 unless it sets its group list, so each Go hop under ADR 1305 sets SecP256r1MLKEM768 explicitly.
