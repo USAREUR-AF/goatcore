@@ -1,0 +1,21 @@
+# {{ ansible_managed | default('Managed by the goat-peering-edge role') }}
+# OpenSSL configuration for charon on this partner IPsec edge (ADR 1304): the FIPS provider
+# and the base provider only, with fips=yes as the default property, so no algorithm can be
+# fetched from the default provider. Module: CMVP certificate {{ peering_edge_cmvp_certificate }}.
+openssl_conf = openssl_init
+
+.include {{ peering_edge_fips_module_cnf }}
+
+[openssl_init]
+providers = provider_sect
+alg_section = algorithm_sect
+
+[provider_sect]
+fips = fips_sect
+base = base_sect
+
+[base_sect]
+activate = 1
+
+[algorithm_sect]
+default_properties = fips=yes

@@ -245,13 +245,25 @@ peering_edge_strongswan_plugin_conf_dir: /etc/strongswan.d/charon
 # crypto -> refuse. There is no path that proceeds silently.
 peering_edge_fips_waived_reason: ""
 
-# The CMVP certificate number, DECLARED by an operator who read it off the
-# public database at csrc.nist.gov. Empty by default and empty means the FIPS
-# claim is NOT made — fips-pqc-path.md is explicit that the certificate is
-# verified on the database rather than inferred from a kernel reporting itself
-# enabled. A host with fips_enabled=1 and no certificate recorded here still
-# needs a waiver, and that is the point.
-peering_edge_cmvp_certificate: ""
+# The validated module (ADR 1304; docs/design/validated-encryption-every-hop.md, row 13): the
+# OpenSSL FIPS Provider 3.1.2, CMVP certificate 4985, built from OpenSSL's release by its security
+# policy (`enable-fips`, `make install_fips`) and installed on the host before this role runs. Ubuntu
+# Pro `fips-updates` is not validated: its provider carries fixes past its certificate, so its
+# version is not the one below and the gate does not count it.
+#
+# "claimed" means all three: the provider named here is active at this version under the role's
+# OpenSSL configuration, the default provider is not, and the certificate number is recorded. The
+# kernel's fips_enabled is recorded and is not part of the claim: the kernel's ESP path is not on a
+# validated module on 24.04 (no certified kernel is offered), and the state file says so.
+#
+# A deployment that runs another validated module overrides version and certificate together.
+peering_edge_fips_module_version: "3.1.2"
+peering_edge_cmvp_certificate: "4985"
+peering_edge_fips_module_cnf: /usr/lib/ssl/fipsmodule.cnf
+peering_edge_fips_openssl_conf: /etc/goat-peering-edge/openssl-fips.cnf
+# Proposal tokens on the FIPS Approved list. On a claimed host every token of every IKE and ESP
+# proposal must match; anything else (chacha20poly1305, curve25519, sha1, modp1024 ...) is refused.
+peering_edge_fips_proposal_token: '^(aes(128|192|256)(gcm(8|12|16))?|prfsha(256|384|512)|sha(256|384|512)|ecp(256|384|521)|modp(2048|3072|4096|6144|8192)|esn|noesn)$'
 
 # --------------------------------------------------------------------------
 # Packaging / service

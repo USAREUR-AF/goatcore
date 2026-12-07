@@ -97,6 +97,39 @@
   changed_when: false
   failed_when: false
 
+# The validated module, read under the role's own OpenSSL configuration (fips and base providers,
+# fips=yes by default): ADR 1304. The configuration is written only when the module's
+# fipsmodule.cnf is on the host; without it the module cannot be loaded and the reading says so.
+- name: peering-edge | the validated module's configuration is on the host
+  ansible.builtin.stat:
+    path: "{{ peering_edge_fips_module_cnf }}"
+  register: _pe_fips_module_cnf
+
+- name: peering-edge | OpenSSL configuration directory for charon
+  ansible.builtin.file:
+    path: "{{ peering_edge_fips_openssl_conf | dirname }}"
+    state: directory
+    mode: "0755"
+  when: _pe_fips_module_cnf.stat.exists
+
+- name: peering-edge | OpenSSL configuration for charon (FIPS and base providers, fips=yes by default)
+  ansible.builtin.template:
+    src: openssl-fips.cnf.j2
+    dest: "{{ peering_edge_fips_openssl_conf }}"
+    mode: "0644"
+  register: _pe_fips_cnf
+  notify: Restart strongswan
+  when: _pe_fips_module_cnf.stat.exists
+
+- name: peering-edge | list OpenSSL providers under the role's FIPS configuration
+  ansible.builtin.command: openssl list -providers
+  environment:
+    OPENSSL_CONF: "{{ peering_edge_fips_openssl_conf }}"
+  register: _pe_fips_providers
+  changed_when: false
+  failed_when: false
+  when: _pe_fips_module_cnf.stat.exists
+
 - name: peering-edge | read the strongSwan version
   ansible.builtin.command: swanctl --version
   register: _pe_swanctl_version
@@ -119,6 +152,23 @@
     peering_edge_openssl_providers: >-
       {{ _pe_openssl_providers.stdout_lines | default([]) | map('trim')
          | select('match', '^[a-z0-9_-]+$') | list }}
+    # The FIPS provider active at the declared version, and the default provider not loaded, under
+    # the configuration charon runs with. Loading the provider runs its self-tests; "active" means
+    # they passed.
+    peering_edge_fips_module_active_version: >-
+      {{ (_pe_fips_providers.stdout | default('')
+          | regex_findall('name: OpenSSL FIPS Provider\s+version: (\S+)\s+status: active')
+          | first | default('')) }}
+    peering_edge_fips_default_provider_loaded: >-
+      {{ (_pe_fips_providers.stdout | default('')) is search('(?m)^\s+default$') }}
+    # Which Ubuntu Pro FIPS stream is enabled. fips-updates is recorded and never counted.
+    peering_edge_pro_fips_stream: >-
+      {{ (((_pe_pro_raw.stdout | default('') | trim) | from_json).services | default([])
+           | selectattr('status', 'equalto', 'enabled') | map(attribute='name')
+           | select('in', ['fips', 'fips-updates', 'fips-preview']) | first | default('none'))
+         if (_pe_pro_raw.rc | default(1) == 0
+             and (_pe_pro_raw.stdout | default('') | trim).startswith('{'))
+         else 'unknown' }}
     peering_edge_strongswan_version: >-
       {{ (_pe_swanctl_version.stdout | default('') | trim) or 'unknown' }}
     # `default('{}')` fires only on UNDEFINED, not on an empty string, and
@@ -139,23 +189,28 @@
       {%- endif -%}
 
 # --------------------------------------------------------------------------
-# The FIPS decision. Three inputs, four outcomes, no silent path.
+# The FIPS decision (ADR 1304). Three inputs, four outcomes, no silent path.
 # --------------------------------------------------------------------------
-#   observed = the host is running validated crypto (kernel AND OpenSSL agree)
-#   claimed  = observed AND an operator has recorded the CMVP certificate
-#              number read off the public database. fips-pqc-path.md is
-#              explicit: verify the certificate, do not trust a kernel to
-#              report itself enabled. So an empty certificate means the claim
-#              is NOT made even on a host that says fips_enabled=1.
+#   enforced = the validated module named in defaults is active at its version
+#              under charon's OpenSSL configuration, and the default provider
+#              is not loaded. Ubuntu Pro fips-updates does not meet it: its
+#              provider carries fixes past its certificate.
+#   claimed  = enforced AND the module's CMVP certificate number is recorded.
+#              The kernel's fips_enabled is recorded, never counted: the
+#              kernel's ESP path is not on a validated module on 24.04.
+#   The charon check after the restart below refuses a claimed host whose
+#   running charon takes any algorithm from outside the module.
 - name: peering-edge | decide the FIPS posture
   ansible.builtin.set_fact:
     peering_edge_fips_observed: >-
-      {{ (peering_edge_kernel_fips_enabled | bool)
-         and (peering_edge_openssl_fips_provider | bool) }}
+      {{ (peering_edge_fips_module_active_version == (peering_edge_fips_module_version | string))
+         and not (peering_edge_fips_default_provider_loaded | bool) }}
+
+- name: peering-edge | decide the FIPS claim
+  ansible.builtin.set_fact:
     peering_edge_fips_claimed: >-
-      {{ (peering_edge_kernel_fips_enabled | bool)
-         and (peering_edge_openssl_fips_provider | bool)
-         and (peering_edge_cmvp_certificate | length > 0) }}
+      {{ (peering_edge_fips_observed | bool)
+         and ((peering_edge_cmvp_certificate | string) is match('^[0-9]+$')) }}
 
 - name: peering-edge | classify the decision
   ansible.builtin.set_fact:
@@ -200,6 +255,10 @@
         openssl_providers: "{{ peering_edge_openssl_providers }}"
         strongswan_version: "{{ peering_edge_strongswan_version }}"
         ubuntu_pro_attached: "{{ peering_edge_pro_attached | bool }}"
+        # fips-updates is recorded and never counted as validated (ADR 1304).
+        ubuntu_pro_fips_stream: "{{ peering_edge_pro_fips_stream }}"
+        fips_module_active_version: "{{ peering_edge_fips_module_active_version or 'not active' }}"
+        default_provider_loaded: "{{ peering_edge_fips_default_provider_loaded | bool }}"
       fips:
         required: "{{ peering_edge_fips_required | bool }}"
         observed: "{{ peering_edge_fips_observed | bool }}"
@@ -207,6 +266,11 @@
         # itself. An empty certificate is not a weaker claim; it is no claim.
         claimed: "{{ peering_edge_fips_claimed | bool }}"
         cmvp_certificate: "{{ peering_edge_cmvp_certificate }}"
+        module: "OpenSSL FIPS Provider {{ peering_edge_fips_module_version }}"
+        # IKE (keys, authentication) runs in charon on the module; each ESP
+        # packet is encrypted by the kernel's XFRM code, which is not on a
+        # validated module until a certified kernel exists for the release.
+        kernel_esp_validated: false
         waived_reason: "{{ peering_edge_fips_waived_reason }}"
 
 - name: peering-edge | state directory
@@ -254,20 +318,24 @@
   ansible.builtin.fail:
     msg: >-
       goat-peering-edge refuses: peering_edge_fips_required is true and this
-      host cannot make the FIPS claim.
-      kernel fips_enabled={{ peering_edge_kernel_fips_enabled }},
-      openssl fips provider={{ peering_edge_openssl_fips_provider }},
-      cmvp_certificate={{ '(empty)' if peering_edge_cmvp_certificate | length == 0
-                          else peering_edge_cmvp_certificate }}.
-      {% if peering_edge_fips_observed | bool %}
-      The host IS running validated crypto but no certificate number has been
-      recorded. Read it off csrc.nist.gov for the module this host runs and set
-      peering_edge_cmvp_certificate; do not infer it from the kernel.
-      {% else %}
-      This platform ({{ peering_edge_platform }}, {{ ansible_kernel }}) is not
-      running a FIPS kernel with a FIPS OpenSSL provider. On L4T the Canonical
-      FIPS kernel and NVIDIA's tegra kernel are mutually exclusive, so this is
-      expected and is not fixable on this host.
+      host cannot make the FIPS claim (ADR 1304).
+      validated module: OpenSSL FIPS Provider {{ peering_edge_fips_module_version }}
+      (CMVP {{ peering_edge_cmvp_certificate | default('', true) or '(empty)' }});
+      active version under {{ peering_edge_fips_openssl_conf }}:
+      {{ peering_edge_fips_module_active_version or 'not active' }};
+      default provider loaded={{ peering_edge_fips_default_provider_loaded }};
+      Ubuntu Pro FIPS stream={{ peering_edge_pro_fips_stream }}.
+      {% if not _pe_fips_module_cnf.stat.exists %}
+      {{ peering_edge_fips_module_cnf }} is missing: install the OpenSSL FIPS
+      Provider {{ peering_edge_fips_module_version }} from OpenSSL's release by its
+      security policy (enable-fips, make install_fips) first.
+      {% elif peering_edge_fips_observed | bool %}
+      The module is enforced but no CMVP certificate number is recorded in
+      peering_edge_cmvp_certificate.
+      {% endif %}
+      {% if peering_edge_pro_fips_stream == 'fips-updates' %}
+      Ubuntu Pro fips-updates is not validated: its provider carries fixes past
+      its certificate, so it does not meet the claim.
       {% endif %}
       Either set peering_edge_fips_waived_reason to the reason this link
       proceeds anyway, or set peering_edge_fips_required=false to state that
@@ -409,6 +477,49 @@
     - _pe_algs.rc | default(1) == 0
     - not (_pe_algs.stdout | default('') is search('AES_GCM_16\[openssl\]'))
 
+# A claimed host: charon takes every algorithm from the openssl plugin in FIPS
+# mode. One file of goat's own, read after the packaged charon/*.conf, so it
+# overrides them (ADR 1304 decision 2), and charon's unit points OpenSSL at the
+# role's FIPS configuration. Written only on a claimed host: without the module
+# the openssl plugin registers nothing and charon would have no hashers.
+- name: peering-edge | charon takes every algorithm from the openssl plugin (claimed host)
+  ansible.builtin.copy:
+    src: goat-fips.strongswan.conf
+    dest: /etc/strongswan.d/goat-fips.conf
+    mode: "0644"
+  notify: Restart strongswan
+  when: peering_edge_decision == 'proceed-claimed'
+
+- name: peering-edge | charon's unit drop-in directory (claimed host)
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ peering_edge_service }}.d"
+    state: directory
+    mode: "0755"
+  when: peering_edge_decision == 'proceed-claimed'
+
+- name: peering-edge | charon's unit points OpenSSL at the FIPS configuration (claimed host)
+  ansible.builtin.copy:
+    dest: "/etc/systemd/system/{{ peering_edge_service }}.d/goat-fips.conf"
+    content: "[Service]\nEnvironment=OPENSSL_CONF={{ peering_edge_fips_openssl_conf }}\n"
+    mode: "0644"
+  notify: Restart strongswan
+  when: peering_edge_decision == 'proceed-claimed'
+
+- name: peering-edge | every IKE and ESP proposal is on the FIPS Approved list (claimed host)
+  ansible.builtin.assert:
+    that:
+      - _pe_fips_bad_tokens | length == 0
+    fail_msg: >-
+      goat-peering-edge refuses: proposal tokens not on the FIPS Approved list:
+      {{ _pe_fips_bad_tokens | join(', ') }}
+    quiet: true
+  vars:
+    _pe_fips_tokens: >-
+      {{ ((peering_edge_ike_proposals ~ ',' ~ peering_edge_esp_proposals) | replace(' ', '')).split(',')
+         | map('split', '-') | flatten | reject('equalto', '') | list }}
+    _pe_fips_bad_tokens: "{{ _pe_fips_tokens | reject('match', peering_edge_fips_proposal_token) | unique | list }}"
+  when: peering_edge_decision == 'proceed-claimed'
+
 - name: peering-edge | strongswan.d drop-in
   ansible.builtin.template:
     src: goat-peering-edge.strongswan.conf.j2
@@ -452,6 +563,30 @@
   ansible.builtin.meta: flush_handlers
 
 # Credential rotation (K6), only with a rotation id; the SA is loaded above.
+# The module is loaded in the running charon and supplies every algorithm it
+# registers, the nonce generator aside: a claimed host whose charon does not
+# is refused here, after the evidence is on the host.
+- name: peering-edge | charon runs on the validated module (claimed host)
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail;
+      pid=$(pgrep -x charon-systemd | head -1);
+      test -n "$pid" || { echo "charon-systemd is not running"; exit 1; };
+      grep -q '/fips\.so$' /proc/$pid/maps || { echo "the FIPS provider is not loaded in charon"; exit 1; };
+      algs=$(swanctl --list-algs);
+      echo "$algs" | grep -q 'AES_GCM_16\[openssl\]' || { echo "AES_GCM_16 is not provided by the openssl plugin"; exit 1; };
+      echo "$algs" | grep -q 'RNG_STRONG\[openssl\]' || { echo "RNG_STRONG is not provided by the openssl plugin"; exit 1; };
+      other=$(echo "$algs" | grep -E '^  [A-Z0-9_]+\[' | grep -v -e '\[openssl\]' -e '^  NONCE_GEN\[nonce\]$');
+      test -z "$other" || { echo "algorithms from a plugin other than openssl: $other"; exit 1; };
+      echo "charon: OpenSSL FIPS Provider {{ peering_edge_fips_module_version }} loaded, every algorithm from openssl; CMVP certificate {{ peering_edge_cmvp_certificate }}"
+    executable: /bin/bash
+  register: _pe_fips_charon
+  retries: 3
+  delay: 3
+  until: _pe_fips_charon.rc == 0
+  changed_when: false
+  when: peering_edge_decision == 'proceed-claimed'
+
 - name: peering-edge | credential rotation
   ansible.builtin.include_tasks: rotate.yml
   when: peering_edge_rotation | length > 0
