@@ -175,6 +175,30 @@
           Re-run ops/ansible/inventory/generate.sh after `terraform apply`
           completes; the script reads the goat_relays output.
 
+    # coturn's external-ip is goat_relay_public_ip. The goat_relay_hosts
+    # generator writes it; the relay inventory lines a stand-up deploys
+    # through its alias do not, and the role's fallback is the instance's private
+    # address. Read it from instance metadata (IMDSv2) when it is not set,
+    # as relay-server.yml does.
+    - name: Detect public IP from EC2 metadata (IMDSv2) when the inventory has none
+      ansible.builtin.shell: |
+        TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" \
+          -H "X-aws-ec2-metadata-token-ttl-seconds: 30")
+        curl -s -H "X-aws-ec2-metadata-token: $TOKEN" \
+          http://169.254.169.254/latest/meta-data/public-ipv4
+      register: goat_relay_imds_ip
+      changed_when: false
+      when:
+        - goat_relay_public_ip is not defined
+        - deploy_coturn | default(false) | bool
+
+    - name: Set goat_relay_public_ip from instance metadata
+      ansible.builtin.set_fact:
+        goat_relay_public_ip: "{{ goat_relay_imds_ip.stdout | trim }}"
+      when:
+        - goat_relay_imds_ip is not skipped
+        - goat_relay_imds_ip.stdout | default('') | trim | length > 0
+
     # ==================================================================
     # Docker prereqs (mirrors relay-server.yml install pattern). The
     # goat-relay role at roles/goat-relay/ assumes docker is present.
@@ -367,7 +391,12 @@
       # play stops BEFORE the tasks that start the relay container — which
       # is worse than no check, because it half-deploys: certificates
       # issued, relay never started, nothing listening on 33073.
-      when: goat_relay_le_dns01 | default(false) | bool
+      # A stand-up that reaches acceptance runs the same dry run beside its
+      # later phases (relay-renewal-proof.yml) and says so with
+      # relay_renewal_proof_later.
+      when:
+        - goat_relay_le_dns01 | default(false) | bool
+        - not (relay_renewal_proof_later | default(false) | bool)
 
     # First-issuance staging (the deploy-hook only fires on renewals). key 0644
     # for the Chainguard-distroless nonroot reader (same trade-off the role

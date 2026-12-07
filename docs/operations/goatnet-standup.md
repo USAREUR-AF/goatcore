@@ -106,7 +106,7 @@ the profile from the config (`dashboard_cert_delivery_mode: acme` means
 internet); pass `--profile` to override.
 
 The internet topologies additionally need a **relay tier** (Terraform +
-`relay-server.yml`) and a **public DNS zone** stood up before phase 5 — see
+`goat-relay-colocated.yml`) and a **public DNS zone** stood up before phase 5 — see
 `zagros-prod-standup-runbook.md` §"Relay tier" for
 the worked instance; the sovereign case repoints its Terraform tree and
 Cloudflare token to its own accounts.
