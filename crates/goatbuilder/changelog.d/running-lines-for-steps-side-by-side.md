@@ -8,4 +8,4 @@ proof each print their own running line while they run, named by the step and
 showing the task its log last named. On a terminal the running steps are one
 block, one line each in the order they started, redrawn in place; in a pipe or
 a log each prints its own `running` line every 30 seconds; with `--progress
-json` each is a `step-running` event whose `node` names the step.
+json` each is a `step-running` event whose `node` names the step (#2655).
