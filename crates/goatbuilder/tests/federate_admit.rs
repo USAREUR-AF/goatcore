@@ -2425,6 +2425,66 @@ fn a_router_that_does_not_come_up_is_reported() {
     }
 }
 
+/// `ready`, then the peering declared with two drivers and a new plan: the
+/// core driver's deploy admits at phase 10 and stops at 11 for the edge
+/// driver, so this run never reaches phase 12's joint restart.
+fn ready_two_drivers(w: &World) -> String {
+    ready(w, true);
+    let cfg = w.repo.join("ops/goatbuilder/goatbuilder.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    let declared = text.replace("    edge_class: edge\n", "    edge_class: edge\n    drivers: two\n");
+    assert_ne!(declared, text, "the fixture's hello-ally entry moved");
+    std::fs::write(&cfg, declared).unwrap();
+    let (out, _) = w.run(&["plan", "hello-ally"]);
+    assert!(out.status.success(), "{}", says(&out));
+    plan_hash(w)
+}
+
+/// A run that does not reach phase 12's joint restart (two drivers: the core
+/// driver stops at 11) owes nothing: admission restarts the router itself and
+/// checks it came up (src/federate/mod.rs, the owe gate at phase 10).
+#[test]
+fn admission_in_a_run_that_stops_before_phase_12_restarts_the_router_now() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    let plan = ready_two_drivers(&w);
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    let digest = digest_of(&w);
+    w.clear_log();
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+    assert_eq!(w.state()["phases"]["10"]["outcome"], "passed", "{}\n{}", says(&out), w.state());
+    assert!(w.log().contains("deploy asks for the restart") && !w.log().contains("deploy owes the restart"), "{}", w.log());
+    assert!(w.log().contains("-e goat_zenoh_admit_restart=true") && !w.log().contains("goat_zenoh_restart_owed"), "{}", w.log());
+    assert!(!w.root.path().join("owed").exists(), "nothing is owed on the core");
+    assert!(says(&out).contains("c2") && says(&out).contains("running"), "{}", says(&out));
+    assert!(!journal_text(&w).contains("restart owed to phase 12"), "{}", journal_text(&w));
+}
+
+/// On the restart-now path, a router not recreated, recreated but not
+/// running, or whose wait did not pass, is reported (GB-196), never confirmed.
+#[test]
+fn a_router_restarted_now_that_does_not_come_up_is_reported() {
+    for (mode, what) in [
+        ("norestart", "not recreated"),
+        ("down", "not running"),
+        ("nowait", "Wait for zenoh router after restart"),
+        ("waitfatal", "ended 'fatal: [xaa-core]"),
+    ] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        let plan = ready_two_drivers(&w);
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(out.status.success(), "{mode}: {}", says(&out));
+        let digest = digest_of(&w);
+        std::fs::write(w.root.path().join("mode"), mode).unwrap();
+        let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+        assert!(!out.status.success(), "{mode}: {}", says(&out));
+        assert!(says(&out).contains("GB-196") && says(&out).contains(what), "{mode}: {}", says(&out));
+        assert!(!w.log().contains("goat_zenoh_restart_owed"), "{mode}: {}", w.log());
+    }
+}
+
 /// The render may name one CA bundle only, the one admission binds: an
 /// endpoint that carries its own root, or a root_ca_certificate elsewhere
 /// than the TLS folder's bundle, is refused before anything is placed.
