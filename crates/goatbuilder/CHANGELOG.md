@@ -73,6 +73,20 @@ core with the edge and the republisher, and the check that the router runs again
 (GB-196). A run that stops at phase 12 keeps "placed, restart owed to phase 12" in its journal, and
 the next run's phase 12 finishes it. (#2558)
 
+#### Fixed: phase 12 restarts the edge only for a mounted file whose bytes the running edge does not hold
+
+`goat-zenoh-edge` restarted the edge whenever a mounted file was newer than the container's start. It
+now compares each newer file's bytes with the file the running container holds at the same path, and
+restarts only for one that differs, naming it; a file written again with the same bytes restarts
+nothing. (#2684)
+
+#### Fixed: a relay serves its renewed certificate
+
+`relay-server.yml` installs a certbot deploy hook, `/etc/letsencrypt/renewal-hooks/deploy/netbird-relay-restart.sh`,
+that restarts `netbird-relay` after each renewal, so the relay no longer serves its old certificate until
+it expires. The deploy runs the installed hook and fails unless the container restarted, and fails
+when the certificate served on `127.0.0.1:33073` is not `fullchain.pem`. (#2675)
+
 #### Fixed: in a bilateral session, federate test gives phase 14 our own probe launcher
 
 In an acceptance session (`goatbuilder federate test --bilateral`, or
