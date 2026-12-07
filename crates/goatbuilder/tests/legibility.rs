@@ -2463,6 +2463,10 @@ fn c11_release() {
     );
 }
 
+/// The programs release starts by name: `git` (worktree, tag, push), `go` (the
+/// intent's signing) and `env` (the live rows).
+const RELEASE_PROGRAMS: [&str; 3] = ["git", "go", "env"];
+
 /// Each command row of release's plan is on the terminal page whole, on one
 /// line and in order, and parses as the argv of a program that exists; a step
 /// it does in its own process is marked `#`. No row is the plan's own words
@@ -2521,10 +2525,12 @@ fn a_release_dry_run_prints_each_command_whole() {
             let argv = shlex::split(inner)
                 .unwrap_or_else(|| panic!("does not parse as a command: {line}"));
             let prog = &argv[0];
+            // A program by path is the checkout's own script; one by name is a
+            // program release starts by name, whether or not this machine has it.
             let found = if prog.contains('/') {
                 Path::new(prog).is_file()
             } else {
-                std::env::split_paths(&real_path()).any(|d| d.join(prog).is_file())
+                RELEASE_PROGRAMS.contains(&prog.as_str())
             };
             assert!(found, "{prog} is no program: {line}");
         } else if let Some(rest) = line.strip_prefix("goatbuilder ") {
