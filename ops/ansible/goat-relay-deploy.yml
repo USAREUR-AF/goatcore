@@ -140,6 +140,13 @@
     # hostname/IP, set per-host via inventory by generate.sh.
     goat_relay_bind_addr: "0.0.0.0:33073"
 
+    # The uid goat-relay runs as inside its container: the `nonroot` user of
+    # the Chainguard runtime image (ops/goat-relay/Dockerfile, BASE_RUNTIME_CC;
+    # the image config's User is 65532). The private key is staged owned by
+    # this uid with mode 0400, so the relay can read it and no other account
+    # on the host can. Change it only together with the image's user.
+    goat_relay_container_uid: 65532
+
     # Production shards default — `--shards <num cores>` on c7i.2xlarge = 8.
     # Empty string lets the binary pick `cores.len()`.
     goat_relay_shards: ""
@@ -357,7 +364,7 @@
             install "${@:3}" "$1" "$2.new"
             mv -f "$2.new" "$2"
           }
-          stage "$D/privkey.pem" /etc/goat-relay/key.pem -m 0644
+          stage "$D/privkey.pem" /etc/goat-relay/key.pem -m 0400 -o {{ goat_relay_container_uid }}
           stage "$D/fullchain.pem" /etc/goat-relay/cert.pem -m 0644
           if ! docker inspect "$C" >/dev/null 2>&1; then
             echo "goat-relay-restage: no $C container yet; certificate staged" >&2
@@ -440,14 +447,14 @@
       # issued, relay never started, nothing listening on 33073.
       when: goat_relay_le_dns01 | default(false) | bool
 
-    # First-issuance staging (the deploy-hook only fires on renewals). key 0644
-    # for the Chainguard-distroless nonroot reader (same trade-off the role
-    # README notes for the self-signed path below).
+    # First-issuance staging (the deploy-hook only fires on renewals). The key
+    # is owned by the container's uid with mode 0400: the Chainguard nonroot
+    # user reads it, and no other account on the host can.
     - name: LE — stage cert into the role's mount path
       ansible.builtin.shell: |
         set -eu
         L=/etc/letsencrypt/live/{{ relay_dns_name }}
-        install -m 0644 "$L/privkey.pem" /etc/goat-relay/key.pem.new
+        install -m 0400 -o {{ goat_relay_container_uid }} "$L/privkey.pem" /etc/goat-relay/key.pem.new
         mv -f /etc/goat-relay/key.pem.new /etc/goat-relay/key.pem
         install -m 0644 "$L/fullchain.pem" /etc/goat-relay/cert.pem.new
         mv -f /etc/goat-relay/cert.pem.new /etc/goat-relay/cert.pem
@@ -493,19 +500,21 @@
       args:
         creates: /etc/goat-relay/cert.pem
 
-    # Chainguard-runtime container needs world-readable cert + key (the
-    # `nonroot` user inside the container can't read 0600 root:root files).
-    # Single-tenant relay host, no shared FS, SG locked to TCP/UDP 33073 only;
-    # acceptable trade-off for Phase 1+2 self-signed certs. Real CA-signed
-    # certs delivered via offline-CA bundle (Block 22J) before Phase 3 use
-    # explicit per-file ownership the role consumes.
-    - name: Chmod self-signed cert + key for Chainguard nonroot reader
+    # The Chainguard-runtime container runs as its `nonroot` uid, which cannot
+    # read a 0600 root:root key. The certificate is public and world-readable;
+    # the key is owned by the container's uid with mode 0400, so the relay
+    # reads it and no other account on the host can.
+    - name: Make the self-signed cert world-readable
       ansible.builtin.file:
-        path: "{{ item }}"
+        path: /etc/goat-relay/cert.pem
         mode: "0644"
-      loop:
-        - /etc/goat-relay/cert.pem
-        - /etc/goat-relay/key.pem
+      when: goat_relay_self_signed_cert | bool
+
+    - name: Give the self-signed key to the container's uid, readable by it alone
+      ansible.builtin.file:
+        path: /etc/goat-relay/key.pem
+        owner: "{{ goat_relay_container_uid }}"
+        mode: "0400"
       when: goat_relay_self_signed_cert | bool
 
     # phase0 → phase1 image transport. Download the local-built tarball via
