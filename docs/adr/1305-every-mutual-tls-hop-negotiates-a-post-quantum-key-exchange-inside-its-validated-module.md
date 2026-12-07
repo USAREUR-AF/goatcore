@@ -8,7 +8,7 @@
 | Supersedes | — |
 | Superseded by | — |
 | Amends | [ADR 1302](1302-every-hop-is-encrypted-and-authenticated-on-a-fips-140-3-validated-module.md) (adds a key-exchange rule to decision 1 and a negotiated-group check to decision 10's probe; nothing in 1302 is withdrawn), [ADR 1079](1079-zenoh-pqc-hybrid-tls.md) (on a FIPS router, SecP256r1MLKEM768 is offered before X25519MLKEM768) |
-| Related | [ADR 1303](1303-the-mesh-takes-netbirds-hybrid-ml-kem-key-after-an-upgrade-and-a-50-peer-load-test.md) (post-quantum key for the WireGuard mesh), [ADR 1304](1304-the-partner-ipsec-edge-runs-strongswan-on-the-openssl-fips-provider-3-1-2-and-fips-updates-is-not-validated.md) (partner IPsec edge module), [ADR 0407](0407-internal-x509-ca-for-service-tls.md) (site CA) |
+| Related | [ADR 1303](1303-the-mesh-takes-netbirds-hybrid-ml-kem-key-after-an-upgrade-and-a-50-peer-load-test.md) (post-quantum key for the WireGuard mesh), ADR 1304, the partner IPsec edge module ([goatcore #2710](https://github.com/USAREUR-AF/goatcore/pull/2710), in review), [ADR 0407](0407-internal-x509-ca-for-service-tls.md) (site CA) |
 
 ## TL;DR (for a layperson)
 
