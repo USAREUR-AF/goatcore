@@ -1087,7 +1087,11 @@ Status: built in code; no goatnet sets the list.
   site only with its refusal at a second site measured by a named scenario that passes.
   Every scenario a §11 cell names must exist and be neither pending nor failing. The
   result, only whether each class passed, is committed as
-  `ops/ansible/files/island-write-class-g3.json`; `island-g3-record.yml` checks it is current, and
+  `ops/ansible/files/island-write-class-g3.json`; `island-g3-record.yml` checks it is current (a record
+  owed, `ops/ansible/files/island-write-class-g3-owed.json`, naming the pull requests it waits on and
+  the day it was set, lets a record stale only because a deciding path changed pass for 7 days, every
+  other check holding; the next record removes it, and the check fails while it stands beside a current
+  record), and
   `--explain` lists what holds each class back. A table the script cannot read, a path
   with two §11 rows, and a §11 class that differs from §3 to §7 are refused, never
   passed. `assert-admin-write-host.yml` refuses (GB-475) a class the record does not
