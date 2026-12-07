@@ -196,7 +196,7 @@ The Netbird relay on each VPS terminates TLS for peer connections on port 33073.
 1. Ansible installs certbot and runs `certbot certonly --standalone -d <relay-dns-name>`
 2. The full `/etc/letsencrypt` directory is mounted into the container (`-v /etc/letsencrypt:/etc/letsencrypt:ro`). Mounting only `live/` does not work because cert files are symlinks to `../../archive/`.
 3. The relay binary starts with `--tls-cert-file` and `--tls-key-file` pointing to the mounted cert paths
-4. Certbot auto-renews via systemd timer. The relay container must be restarted to pick up renewed certs.
+4. Certbot auto-renews via systemd timer. The relay reads its certificate only at start, so `relay-server.yml` installs a certbot deploy hook that restarts the container after each renewal, and the deploy proves the hook works. See `docs/design/relay-certificate-reload.md`.
 
 **DNS names:** region 1 is `relay.legacy.example` (no region suffix). region 2 and region 3 are `relay-rlb.legacy.example` and `relay-rlc.legacy.example`.
 
