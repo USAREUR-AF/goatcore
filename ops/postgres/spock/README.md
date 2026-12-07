@@ -74,8 +74,14 @@ ops/postgres/spock/
 │   ├── 00-verify-config.sql fails fast if wal_level/spock preload missing
 │   ├── 01-databases.sql     CREATE DATABASE netbird, netbird_idp, netbird_events
 │   └── 02-spock-extension.sql CREATE EXTENSION spock in replicated DBs
+├── build/
+│   ├── rpms.lock            every RPM file the image installs from outside, by sha256
+│   └── mirror-install.sh    installs a step's files from the RPM mirror when its upstream is down
+├── rpm-mirror.py            makes and checks rpms.lock and the RPM mirror image
 └── README.md
 ```
+
+The RPM mirror and its lock: `docs/design/postgres-os-refresh.md`, "The RPM mirror".
 
 ## Run
 
