@@ -191,7 +191,7 @@ func TestMixedBundleV1AndV2(t *testing.T) {
 	}
 }
 
-// TestOpenAcceptsV2Envelope: an envelope labelled v2 (payload AEAD as v1, suite
+// TestOpenAcceptsV2Envelope: an envelope labeled v2 (payload AEAD as v1, suite
 // bound in the AAD) opens; a reader accepts both labels.
 func TestOpenAcceptsV2Envelope(t *testing.T) {
 	dek := mustDEK(t)
@@ -202,7 +202,7 @@ func TestOpenAcceptsV2Envelope(t *testing.T) {
 	}
 	env.Suite = SuiteV1ECDHP256
 	if _, err := Open(dek, env, nil); !errors.Is(err, ErrDecrypt) {
-		t.Fatalf("v2 envelope relabelled v1: want ErrDecrypt, got %v", err)
+		t.Fatalf("v2 envelope relabeled v1: want ErrDecrypt, got %v", err)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/x509"
 	"encoding/json"
+	"flag"
 	"os"
 	"testing"
 )
@@ -13,8 +14,10 @@ import (
 // v2FixturePath is a v2 bundle and envelope written by this Go reference and
 // opened by the Rust core (sdk/core/tests/pqc_roundtrip.rs): the Go→Rust half of
 // the v2 interop check. The Rust→Go half is tests/rustcrypto_wire_interop.sh.
-// Regenerate with GRANT_CRYPTO_WRITE_V2_FIXTURE=1 go test -run TestV2Fixture.
+// Regenerate with: go test -run TestV2Fixture -write-v2-fixture
 const v2FixturePath = "testdata/v2-fixture.json"
+
+var writeV2 = flag.Bool("write-v2-fixture", false, "rewrite "+v2FixturePath)
 
 type v2Fixture struct {
 	Note        string    `json:"note"`
@@ -29,7 +32,7 @@ type v2Fixture struct {
 }
 
 func TestV2Fixture(t *testing.T) {
-	if os.Getenv("GRANT_CRYPTO_WRITE_V2_FIXTURE") == "1" {
+	if *writeV2 {
 		writeV2Fixture(t)
 	}
 	raw, err := os.ReadFile(v2FixturePath)

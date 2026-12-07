@@ -68,7 +68,7 @@ func TestUnwrapRejectsUnsupportedSuite(t *testing.T) {
 }
 
 // TestSuiteRelabelFailsAuthentication: the suite is bound into the AEAD's
-// additional data, so relabelling a v1 artifact as v2 (both supported) fails
+// additional data, so relabeling a v1 artifact as v2 (both supported) fails
 // authentication rather than being read under the other suite.
 func TestSuiteRelabelFailsAuthentication(t *testing.T) {
 	dek := mustDEK(t)
@@ -78,7 +78,7 @@ func TestSuiteRelabelFailsAuthentication(t *testing.T) {
 	}
 	env.Suite = SuiteV2X25519MLKEM768
 	if _, err := Open(dek, env, nil); !errors.Is(err, ErrDecrypt) {
-		t.Fatalf("Open of a v1 envelope relabelled v2: want ErrDecrypt, got %v", err)
+		t.Fatalf("Open of a v1 envelope relabeled v2: want ErrDecrypt, got %v", err)
 	}
 
 	rk := echKey(t)
@@ -88,13 +88,13 @@ func TestSuiteRelabelFailsAuthentication(t *testing.T) {
 	}
 	w.Suite = SuiteV2X25519MLKEM768
 	if _, err := UnwrapDEK(w, rk); !errors.Is(err, ErrUnwrap) {
-		t.Fatalf("UnwrapDEK of a v1 wrap relabelled v2: want ErrUnwrap, got %v", err)
+		t.Fatalf("UnwrapDEK of a v1 wrap relabeled v2: want ErrUnwrap, got %v", err)
 	}
 	hk, err := GenerateHybridKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := UnwrapDEKHybrid(w, hk); !errors.Is(err, ErrUnwrap) {
-		t.Fatalf("UnwrapDEKHybrid of a v1 wrap relabelled v2: want ErrUnwrap, got %v", err)
+		t.Fatalf("UnwrapDEKHybrid of a v1 wrap relabeled v2: want ErrUnwrap, got %v", err)
 	}
 }

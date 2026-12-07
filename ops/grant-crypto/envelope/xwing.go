@@ -103,13 +103,14 @@ func NewHybridPublicKey(b []byte) (*HybridPublicKey, error) {
 func (p *HybridPublicKey) Bytes() []byte { return append([]byte(nil), p.raw...) }
 
 func xwingCombine(ssM, ssX, ctX, pkX []byte) []byte {
-	h := sha3.New256()
-	h.Write(ssM)
-	h.Write(ssX)
-	h.Write(ctX)
-	h.Write(pkX)
-	h.Write(xwingLabel)
-	return h.Sum(nil)
+	in := make([]byte, 0, len(ssM)+len(ssX)+len(ctX)+len(pkX)+len(xwingLabel))
+	in = append(in, ssM...)
+	in = append(in, ssX...)
+	in = append(in, ctX...)
+	in = append(in, pkX...)
+	in = append(in, xwingLabel...)
+	ss := sha3.Sum256(in)
+	return ss[:]
 }
 
 // xwingEncapsulate returns the X-Wing shared secret and ciphertext for pub.
