@@ -58,6 +58,6 @@ on GitHub; each job checks out only `ops/netbird-loadtest`, `ops/pins` and
 | smoke, every seam in minutes | `--peers 4 --warm-s 90 --churn-s 60 --quiet-s 30 --sample-s 15` |
 | baseline | `--peers 50 --rosenpass off` |
 | Rosenpass | `--peers 50 --rosenpass on` |
-| a candidate client | add `--client-version X.Y.Z`; candidate images are exported at the top of the job script (`NETBIRD_MGMT_IMAGE` and the other variables `pins.sh` sets) |
+| a candidate client | add `--client-version X.Y.Z` and its tarball line in `client-sha256.txt` (copied from the release's checksums file; `peers/run.sh` runs `sha256sum -c` before extracting and refuses a version with no line); candidate images are exported at the top of the job script (`NETBIRD_MGMT_IMAGE` and the other variables `pins.sh` sets), each as `name@sha256:<digest>`, and `pins.sh` refuses any other reference |
 
 Status: built. Recorded runs: `docs/measurements/netbird-load-test-2026-12/`.

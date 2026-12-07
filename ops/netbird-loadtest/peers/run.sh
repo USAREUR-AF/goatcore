@@ -72,11 +72,19 @@ python3 -m http.server "$KEY_PORT" --bind "$PEERS_ADDR" --directory "$serve" > /
 serve_pid=$!
 
 step "client $VER"
-if [ ! -x "$NB" ]; then
-  sudo -n mkdir -p "/opt/nb/$VER"
-  curl -sSfL "https://github.com/netbirdio/netbird/releases/download/v$VER/netbird_${VER}_linux_amd64.tar.gz" \
-    | sudo -n tar xz -C "/opt/nb/$VER" netbird || fail "download of netbird $VER"
+# The tarball is checked against client-sha256.txt before anything is
+# extracted, on every run, so a cached binary is always the verified one.
+asset="netbird_${VER}_linux_amd64.tar.gz"
+sumline="$(grep -E "^[0-9a-f]{64}  ${asset//./\\.}\$" "$here/../client-sha256.txt" || true)"
+[ -n "$sumline" ] || fail "no sha256 for $asset in client-sha256.txt"
+sudo -n mkdir -p "/opt/nb/$VER"
+if ! (cd "/opt/nb/$VER" && echo "$sumline" | sha256sum -c --status > /dev/null 2>&1); then
+  dl="$(mktemp)"
+  curl -sSfL -o "$dl" "https://github.com/netbirdio/netbird/releases/download/v$VER/$asset" || { rm -f "$dl"; fail "download of $asset"; }
+  sudo -n install -m 0644 "$dl" "/opt/nb/$VER/$asset"; rm -f "$dl"
+  (cd "/opt/nb/$VER" && echo "$sumline" | sha256sum -c --status) || { sudo -n rm -f "/opt/nb/$VER/$asset"; fail "sha256 mismatch for $asset"; }
 fi
+sudo -n tar xzf "/opt/nb/$VER/$asset" -C "/opt/nb/$VER" netbird || fail "extract of $asset"
 "$NB" version | grep -qx "$VER" || fail "netbird binary is not $VER"
 sudo -n modprobe wireguard
 sudo -n sysctl -qw net.ipv4.ip_forward=1 fs.inotify.max_user_instances=4096 fs.inotify.max_user_watches=1048576

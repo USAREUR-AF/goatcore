@@ -3,7 +3,9 @@
 # load-test run uses. Default: the pinned versions of record, read from
 # ops/pins/fleet-pins.yaml and ops/upstream/deps/netbird.yaml in the same
 # checkout. Any variable already set wins, so a run of a candidate version sets
-# it in the job.
+# it in the job. Every image must be referenced by digest (@sha256:<64 hex>);
+# any other reference, pinned or overridden, ends the run here. The client
+# tarball's sha256 per version is in client-sha256.txt (checked by peers/run.sh).
 _lt_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 eval "$(python3 - "$_lt_root" <<'PY'
 import sys, yaml
@@ -26,3 +28,10 @@ for k, v in vals.items():
 PY
 )"
 unset _lt_root
+for _lt_v in NETBIRD_MGMT_IMAGE SIGNAL_SERVER_IMAGE POSTGRES_SPOCK_IMAGE MGMT_HOST_BOOTSTRAP_IMAGE NETBIRD_RELAY_IMAGE; do
+  if ! [[ "${!_lt_v}" =~ ^[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]; then
+    echo "pins.sh: $_lt_v='${!_lt_v}' is not referenced by digest (@sha256:<64 hex>); refusing" >&2
+    exit 2
+  fi
+done
+unset _lt_v
