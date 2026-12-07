@@ -67,7 +67,7 @@ store's AutoMigrate, which left the main store's model list in 0.83), `auto-peer
 management build for `ops/netbird/client-patches/`. From 0.83.0 the
 `peers.peer_status_connected/last_seen/session_started_at` columns are no longer written;
 goatcore's SQL readers read `peer_connections` and `management_instances` when those tables exist
-and the old columns otherwise. The tables 0.83 to 0.85 add stay out of the `netbird_mgmt` repset,
+and the old columns otherwise. From 0.78 management reads `public_id` of groups, policies, routes and nameserver groups as a non-null string and backfills it only when it starts with migrations on, so goatcore's direct SQL writers (`mgmt-host-bootstrap create-account`, `goat-netbird-account-init.yml`) set it where the column exists. The tables 0.83 to 0.85 add stay out of the `netbird_mgmt` repset,
 so liveness is per site ([ADR 1306](../adr/1306-netbird-0-85-tables-stay-out-of-the-management-repset.md)),
 and a joiner of an upgraded goatnet adds the columns a fresh schema lacks before its seed (same
 ADR). Relay: a 0.85.0 management issues the legacy relay token, and its clients send the version 1
