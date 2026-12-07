@@ -44,7 +44,10 @@ The role assumes:
   available (the project-wide `requirements.yml` already includes
   these).
 - TLS cert + key pre-staged at `goat_relay_cert_host_path` /
-  `goat_relay_key_host_path`. Production: real CA-signed delivered
+  `goat_relay_key_host_path`, named `cert.pem` and `key.pem` in one
+  directory: the container mounts that directory read-only, so a renewal
+  renamed into place reaches the relay on SIGHUP
+  (`docs/design/relay-certificate-reload.md`). Production: real CA-signed delivered
   out-of-band. First-light: self-signed via `openssl req -x509 ...`
   (the role does NOT generate certs — security-relevant; out of
   scope).

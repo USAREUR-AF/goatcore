@@ -13,6 +13,7 @@
 //! for cross-session working state.
 
 pub mod auth;
+pub mod certreload;
 pub mod keepalive;
 pub mod listener;
 pub mod routing;
