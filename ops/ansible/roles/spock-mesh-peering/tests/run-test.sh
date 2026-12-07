@@ -127,7 +127,24 @@ echo "[run-test] phase 3 — export cluster-shared replicator password env"
 unset TEST_B_REPLICATOR_PASS
 export TEST_A_REPLICATOR_PASS="$TEST_PASSWORD"
 
-echo "[run-test] phase 4 — run the role via test playbook (initial mesh wiring)"
+echo "[run-test] phase 4 — run the role via test playbook (initial mesh wiring), goat_admin skipped"
+ansible-playbook \
+  -i inventory.ini \
+  playbook.yml \
+  -e '{"spock_mesh_skip_databases": ["goat_admin"]}' \
+  -v
+
+echo "[run-test] phase 4b — the skipped goat_admin has no spock extension, so no repset, node or subscription"
+for cn in test-postgres-a test-postgres-b; do
+  ext=$(docker exec -u postgres "$cn" psql -U postgres -d goat_admin -tA \
+    -c "SELECT count(*) FROM pg_extension WHERE extname = 'spock';" | tr -d '[:space:]')
+  if [[ "$ext" != "0" ]]; then
+    echo "[run-test] FAIL — spock_mesh_skip_databases [goat_admin]: $cn has the spock extension in goat_admin" >&2
+    exit 1
+  fi
+done
+
+echo "[run-test] phase 4c — run the role again without the skip: goat_admin is wired now"
 ansible-playbook \
   -i inventory.ini \
   playbook.yml \

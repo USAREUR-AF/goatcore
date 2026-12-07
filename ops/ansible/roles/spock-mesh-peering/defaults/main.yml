@@ -95,6 +95,13 @@ spock_mesh_databases:
   - name: "{{ spock_mesh_database }}"
     replication_sets: "{{ spock_mesh_replication_sets }}"
 
+# Databases of spock_mesh_databases this run leaves alone, by name: no spock
+# extension, repset, node or subscription in them, and no expected
+# subscriptions for them. join-node passes [goat_admin] while it seeds and
+# wires the mesh, before the admin stores' schemas exist there, and wires
+# goat_admin in a later run without it.
+spock_mesh_skip_databases: []
+
 # The lowest version a store's own schema (its schema_migrations table) must
 # be at, here and at every peer, before this role wires the database the
 # store is in into replication (tasks/schema-floor.yml). Keyed by store: an

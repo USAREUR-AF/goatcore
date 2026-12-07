@@ -128,6 +128,11 @@ Tunables (defaults in `defaults/main.yml`):
 - `spock_mesh_databases` — Block 64R (ADR 1084) multi-database list; default
   is one entry built from the two legacy vars above, preserving pre-64R
   behavior exactly.
+- `spock_mesh_skip_databases` (default `[]`) — names of entries in
+  `spock_mesh_databases` this run leaves alone (no extension, repset, node,
+  subscription or expected-subscriptions line). join-node passes
+  `[goat_admin]` while it seeds and wires the mesh, then wires `goat_admin`
+  once the admin stores' schemas exist.
 
 ## Multi-database + curated repsets (Block 64R, ADR 1084)
 
