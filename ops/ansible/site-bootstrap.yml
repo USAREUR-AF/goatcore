@@ -1548,9 +1548,10 @@
         - (inter_site_spock_topology | default('none')) != 'none'
         - ory_spock_enabled | default(false) | bool
 
-    - name: Apply spock-drift-watch role again, reading the sites Phase 7B wired
-      # Phase 4B ran it before any peer was known. Phase 7B set
-      # spock_mesh_target_peers on this host, so drift-watch now reads this site
+    - name: Apply spock-drift-watch role again, reading the sites the peering step wired
+      # The first application ran before any peer was known. The peering step
+      # (spock-mesh-peering) set spock_mesh_target_peers on this host, so
+      # drift-watch now reads this site
       # and each peer site it wires, and after the role above the replicator may
       # read goat_ceiling_refused here (ADR 1205 D10).
       ansible.builtin.include_role:
