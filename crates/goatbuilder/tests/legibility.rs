@@ -2421,6 +2421,11 @@ fn c11_release() {
     let h = release_world();
     with_ca_key(&h);
     as_git_checkout(&h);
+    // The dry run first: it makes nothing, while the real run makes a worktree
+    // named by the second it started, which a dry run in that same second would
+    // take for one already made.
+    let page =
+        at_a_terminal(&release_cmd(&h, &[], &["--dry-run"])).unwrap_or_else(|e| panic!("{e}"));
     let mut real = release_cmd(&h, &[], &["--yes"]);
     real.env("GB_REC_PASS_WHEN", " worktree add ");
     let (out, procs) = run_recorded(real, &h.root.path().join("rec/real"));
@@ -2445,8 +2450,6 @@ fn c11_release() {
         "{lines:?}\n{}",
         text(&out)
     );
-    let page =
-        at_a_terminal(&release_cmd(&h, &[], &["--dry-run"])).unwrap_or_else(|e| panic!("{e}"));
     let acts: Vec<Proc> = acts
         .into_iter()
         .map(|p| Proc {
