@@ -675,13 +675,13 @@ host_step() {
 # last Docker-Content-Digest after the redirects, with an anonymous pull token where the
 # registry asks for one (ghcr.io). Never only the typed pin.
 registry_digest() {
-  local nametag="${1%@*}" host path repo tag
+  local nametag="${1%@*}" registry path repo tag
   local -a auth=()
-  host="${nametag%%/*}"; path="${nametag#*/}"; repo="${path%:*}"; tag="${path##*:}"
-  if [ "$host" = ghcr.io ]; then
+  registry="${nametag%%/*}"; path="${nametag#*/}"; repo="${path%:*}"; tag="${path##*:}"
+  if [ "$registry" = ghcr.io ]; then
     auth=(-H "Authorization: Bearer $(curl -sS -m 30 "https://ghcr.io/token?scope=repository:$repo:pull" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')")
   fi
-  curl -sSIL -m 30 ${auth[@]+"${auth[@]}"} -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' "https://$host/v2/$repo/manifests/$tag" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { d = $2 } END { print d }'
+  curl -sSIL -m 30 ${auth[@]+"${auth[@]}"} -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' "https://$registry/v2/$repo/manifests/$tag" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" { d = $2 } END { print d }'
 }
 # The network-jump machine's connector against the stand-in console and SSH device of
 # its release, on the machine (types/network-jump.sh): nj_material writes the stand-in's
