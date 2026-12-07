@@ -2989,12 +2989,6 @@ fn teardown_failure(log: Option<&str>) -> (String, Option<Check>) {
     }
 }
 
-/// `teardown <env> --site <s>`: the standup's applied steps in reverse, each
-/// coming down as ops/goatbuilder/teardown.yaml declares. Without `--services`
-/// it refuses (exit 3) when any reached step would destroy data, is not built,
-/// or is undeclared — a half-removed site is worse than a standing one. With
-/// `--services` it stops every compose-down service, volumes kept, proves each
-/// stop on the host, and lists what it left in place.
 /// One step a teardown takes down: a step the stand-up applied, with the steps
 /// it needed in the stand-up (indices into the list, always earlier ones).
 #[derive(Debug, Clone)]
@@ -3136,6 +3130,13 @@ fn draw_teardown(steps: &[DownStep], layer: &[usize], o: &Options, site: &str) -
     out
 }
 
+/// `teardown <env> --site <s>`: the standup's applied steps on the stand-up's
+/// graph with every edge reversed, each coming down as
+/// ops/goatbuilder/teardown.yaml declares, its graph drawn before the first
+/// stop. Without `--services` it refuses (exit 3) when any reached step would
+/// destroy data, is not built, or is undeclared — a half-removed site is worse
+/// than a standing one. With `--services` it stops every compose-down service,
+/// volumes kept, proves each stop on the host, and lists what it left in place.
 pub fn teardown(repo: &Path, o: &Options, services: bool) -> Result<Report> {
     let s = read_site(repo, o)?;
     let resume = format!("goatbuilder teardown {} --site {}", o.env, s.site);
