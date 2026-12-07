@@ -12,4 +12,4 @@ also writes `release_key_exprs`, `release_interest_key_exprs`,
 `republisher_cn` and `republisher_release_key_exprs`, read from the
 agreement's access-control fragment. The review shows the read rules and the
 republisher's subject it binds, and a field the fragment no longer grants
-is taken out of the entry.
+is taken out of the entry (#2677).
