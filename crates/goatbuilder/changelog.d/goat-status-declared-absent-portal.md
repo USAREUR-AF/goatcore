@@ -9,4 +9,4 @@ and exited 1 on `portal /api/health 404`. `ops/scripts/create-founder-identity.s
 now records in the context why the site runs no portal (`portal_absent`, the
 end-state model's gap, from the new `endstate.py not-running <site> portal`),
 and `goat status` reads that portal row as N/A with the reason. Run the
-script again for an existing joining-site context to add the line.
+script again for an existing joining-site context to add the line (#2682).
