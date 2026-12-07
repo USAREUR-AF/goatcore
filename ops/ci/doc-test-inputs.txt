@@ -8,9 +8,10 @@ docs/design/env-doors.md
 docs/design/environment-parity.md
 docs/design/federation-two-drivers.md
 docs/design/goatbuilder-build-targets.md
-docs/design/goatbuilder.md
 docs/design/goatbuilder-v1-gate.md
+docs/design/goatbuilder.md
 docs/design/goatlite-growth.md
+docs/design/goatlite.md
 docs/design/isitup-status-page.md
 docs/design/island-mode-write-inventory.md
 docs/design/netbird-relay-wire-protocol.md

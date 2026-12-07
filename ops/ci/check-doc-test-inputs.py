@@ -17,6 +17,10 @@ string, in
     first #[cfg(test)], outside comments;
   - a Go *_test.go file, or a .bats / .sh file under a tests/ directory,
     outside comments.
+A test can also read documents it does not name, by walking a directory:
+crates/goatbuilder/tests/doc_configs.rs validates every ```yaml or ```yml
+block under docs/ that holds the exact line `schema: goatbuilder/v1`. Every
+docs/**/*.md holding such a block counts as read by that test.
 Each such path that exists in the tree must classify `no` under the `is_doc`
 in ci.yml, run as written there.
 
@@ -38,6 +42,8 @@ LIST = "ops/ci/doc-test-inputs.txt"
 DOC = re.compile(r"docs/[A-Za-z0-9_./-]+\.md")
 SLASH_COMMENT = re.compile(r"^\s*(//|/\*|\*)")
 HASH_COMMENT = re.compile(r"^\s*#")
+WALKER = "crates/goatbuilder/tests/doc_configs.rs"
+SCHEMA_LINE = "schema: goatbuilder/v1"
 
 
 def in_tests_dir(path: str) -> bool:
@@ -91,6 +97,28 @@ def named(path: str, text: str) -> set[str]:
     return {m for c in chunks for m in DOC.findall(c)}
 
 
+def holds_config_example(text: str) -> bool:
+    """Whether a document holds a block doc_configs.rs validates (its blocks_in rules)."""
+    body = None
+    for l in text.splitlines():
+        t = l.lstrip()
+        if body is None:
+            if t.startswith("```yaml") or t.startswith("```yml"):
+                body = []
+        elif t.startswith("```"):
+            if any(b.strip() == SCHEMA_LINE for b in body):
+                return True
+            body = None
+        else:
+            body.append(l)
+    return False
+
+
+def walked(docs: dict[str, str]) -> dict[str, list[str]]:
+    """The documents a directory-walking test reads, each with that test."""
+    return {d: [WALKER] for d, text in docs.items() if holds_config_example(text)}
+
+
 def is_doc_function(ci_text: str) -> str:
     """The `is_doc` shell function as ci.yml writes it, dedented."""
     lines = ci_text.splitlines()
@@ -110,14 +138,14 @@ def classify(function: str, paths: list[str]) -> dict[str, str]:
     return {p: d for d, p in (l.split("\t", 1) for l in out.splitlines() if l)}
 
 
-def gaps(sources: dict[str, str], exists, function: str) -> list[str]:
-    readers: dict[str, list[str]] = {}
+def gaps(sources: dict[str, str], exists, function: str, docs: dict[str, str] | None = None) -> list[str]:
+    readers: dict[str, list[str]] = {d: list(t) for d, t in walked(docs or {}).items()}
     for path, text in sorted(sources.items()):
         for d in named(path, text):
             if exists(d):
                 readers.setdefault(d, []).append(path)
     answers = classify(function, sorted(readers))
-    return [f"{d}  (named by {', '.join(readers[d])})" for d in sorted(readers) if answers.get(d) != "no"]
+    return [f"{d}  (read by {', '.join(readers[d])})" for d in sorted(readers) if answers.get(d) != "no"]
 
 
 def self_test() -> int:
@@ -154,7 +182,22 @@ def self_test() -> int:
         ({"tests/x.bats": '# docs/design/a.md\n'}, 0, "a bats comment is not a read"),
         ({"tests/README.md": '[a](../docs/design/a.md)\n'}, 0, "a Markdown file is not a reader"),
     ]
+    example = "x\n```yaml\nschema: goatbuilder/v1\nsites: []\n```\n"
+    doc_cases = [
+        ({"docs/design/a.md": example}, 1, "a document with a goatbuilder/v1 yaml block fails"),
+        ({"docs/design/a.md": example.replace("```yaml", "```yml")}, 1, "a ```yml block counts too"),
+        ({"docs/design/listed.md": example}, 0, "a listed document with a block passes"),
+        ({"docs/design/a.md": example.replace("```yaml", "```")}, 0, "an untagged fence is not read"),
+        ({"docs/design/a.md": example.replace("schema: goatbuilder/v1", "sites: [a]")}, 0, "a fragment without the schema line is not read"),
+        ({"docs/design/a.md": example.replace("goatbuilder/v1", "goatbuilder/v1  # c")}, 0, "a schema line with a comment is not read"),
+        ({"docs/design/a.md": "schema: goatbuilder/v1\n"}, 0, "a schema line outside a block is not read"),
+    ]
     bad = 0
+    for docs, want, name in doc_cases:
+        got = len(gaps({}, lambda p: p in real, function, docs))
+        ok = (got > 0) == bool(want)
+        print(("ok    " if ok else "FAIL  ") + name)
+        bad += not ok
     for sources, want, name in cases:
         got = len(gaps(sources, lambda p: p in real, function))
         ok = (got > 0) == bool(want)
@@ -167,7 +210,7 @@ def self_test() -> int:
         print(("ok    " if ok else "FAIL  ") + f"ci.yml's is_doc classes {p} as {want}")
         bad += not ok
     os.unlink(fh.name)
-    total = len(cases) + 2
+    total = len(cases) + len(doc_cases) + 2
     print(f"{total - bad} passed, {bad} failed")
     return 1 if bad else 0
 
@@ -176,20 +219,28 @@ def main() -> int:
     if sys.argv[1:] == ["--self-test"]:
         return self_test()
     tracked = subprocess.check_output(["git", "ls-files"], text=True).split("\n")
+    if WALKER not in tracked:
+        print(f"check-doc-test-inputs: {WALKER} is gone; update WALKER and holds_config_example to the test that walks docs/")
+        return 1
     sources = {}
     for f in tracked:
         if f and kind(f) and os.path.isfile(f):
             with open(f, encoding="utf-8", errors="replace") as fh:
                 sources[f] = fh.read()
+    docs = {}
+    for f in tracked:
+        if f.startswith("docs/") and f.endswith(".md") and os.path.isfile(f):
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                docs[f] = fh.read()
     with open(CI, encoding="utf-8") as fh:
         function = is_doc_function(fh.read())
-    found = gaps(sources, os.path.isfile, function)
+    found = gaps(sources, os.path.isfile, function, docs)
     if found:
-        print(f"REFUSED: tests name {len(found)} Markdown file(s) that is_doc in {CI} classes as documents:")
+        print(f"REFUSED: tests read {len(found)} Markdown file(s) that is_doc in {CI} classes as documents:")
         print("\n".join("  " + g for g in found))
         print(f"Add each path to {LIST}.")
         return 1
-    print(f"ok: every docs/**/*.md path a test names classifies as code under is_doc ({len(sources)} test sources read)")
+    print(f"ok: every docs/**/*.md file a test reads classifies as code under is_doc ({len(sources)} test sources, {len(docs)} documents read)")
     return 0
 
 
