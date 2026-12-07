@@ -8,22 +8,33 @@
 //! for a federated member. [`SvidHybridKeys`] accepts a package only when:
 //!
 //! 1. it names exactly the member's SPIFFE ID;
-//! 2. the SVID it carries chains to the SPIRE trust root and carries that SPIFFE ID,
-//!    checked at the package's issue time (the member signed while its SVID was valid);
-//! 3. the signature verifies under that SVID's key;
-//! 4. it is not expired, not issued in the future (beyond a small clock skew), and
-//!    its lifetime is within the configured cap.
+//! 2. it is not expired, not issued in the future (beyond a small clock skew), and
+//!    its lifetime is within the configured cap;
+//! 3. it is the package last accepted for that member (same `issued_at`, same key),
+//!    or it is newer than that one: a package with an older or equal `issued_at`
+//!    and a different key is refused, so an older package put back cannot undo a
+//!    rotation;
+//! 4. the SVID it carries chains to the SPIRE trust root and carries that SPIFFE ID,
+//!    checked at the package's issue time, and for a package not yet accepted also
+//!    at receipt: a past SVID key cannot sign a backdated package;
+//! 5. the signature verifies under that SVID's key.
 //!
-//! Any failure fails the member, and with it the whole audience, exactly as a
-//! missing recipient key does. Rotation: the member generates a new hybrid key,
-//! signs a new package with its current SVID, and replaces the file; the daemon
-//! sees the changed key in the audience fingerprint and rotates the release-set.
+//! The last accepted `issued_at` and key per member is kept in a state file
+//! outside the member-key directory, so a restart does not reopen rollback. Any
+//! failure fails the member, and with it the whole audience, exactly as a missing
+//! recipient key does. Rotation: the member generates a new hybrid key, signs a new
+//! package with its current SVID, and replaces the file; grant-keyd must read it
+//! while that SVID is still valid. The daemon sees the changed key in the audience
+//! fingerprint and rotates the release-set.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use p256::ecdsa::VerifyingKey;
 use p256::PublicKey;
+use serde::{Deserialize, Serialize};
 
 use grant_crypto::keypackage::HybridKeyPackage;
 use grant_crypto::pqc::HybridPublic;
@@ -43,24 +54,72 @@ fn crypto(msg: String) -> ServiceError {
 }
 
 /// Where a member's hybrid key package lives under the member-key directory.
-pub fn package_path(dir: &std::path::Path, member_id: &str) -> Result<PathBuf, ServiceError> {
+pub fn package_path(dir: &Path, member_id: &str) -> Result<PathBuf, ServiceError> {
     Ok(member_pem_path(dir, member_id)?.with_extension("xwing.json"))
 }
+
+/// The package last accepted for one member.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Accepted {
+    issued_at: u64,
+    /// The package's `pk` field as written (base64 X-Wing public key).
+    pk: String,
+}
+
+/// The state file: full SPIFFE ID → the package last accepted for it.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcceptedState {
+    v: u32,
+    members: BTreeMap<String, Accepted>,
+}
+
+const STATE_VERSION: u32 = 1;
 
 /// Reads and verifies member hybrid key packages, anchored to SPIRE.
 pub struct SvidHybridKeys {
     dir: PathBuf,
     validator: SvidValidator,
     max_lifetime_secs: u64,
+    state_path: PathBuf,
+    accepted: Mutex<BTreeMap<String, Accepted>>,
 }
 
 impl SvidHybridKeys {
-    pub fn new(dir: impl Into<PathBuf>, validator: SvidValidator, max_lifetime_secs: u64) -> Self {
-        Self {
+    /// `state_path` holds the last accepted package per member; it must not be
+    /// writable by whoever writes `dir`. A missing file starts empty; an unreadable
+    /// or malformed one is an error (fail-closed).
+    pub fn new(
+        dir: impl Into<PathBuf>,
+        validator: SvidValidator,
+        max_lifetime_secs: u64,
+        state_path: impl Into<PathBuf>,
+    ) -> Result<Self, ServiceError> {
+        let state_path = state_path.into();
+        let accepted = match std::fs::read(&state_path) {
+            Ok(bytes) => {
+                let st: AcceptedState = serde_json::from_slice(&bytes)
+                    .map_err(|e| crypto(format!("state {}: {e}", state_path.display())))?;
+                if st.v != STATE_VERSION {
+                    return Err(crypto(format!(
+                        "state {}: version {} unknown",
+                        state_path.display(),
+                        st.v
+                    )));
+                }
+                st.members
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) => return Err(crypto(format!("state {}: {e}", state_path.display()))),
+        };
+        Ok(Self {
             dir: dir.into(),
             validator,
             max_lifetime_secs,
-        }
+            state_path,
+            accepted: Mutex::new(accepted),
+        })
     }
 
     /// The member's verified hybrid public key.
@@ -99,11 +158,70 @@ impl SvidHybridKeys {
                 self.max_lifetime_secs
             )));
         }
+
+        let mut accepted = self
+            .accepted
+            .lock()
+            .map_err(|_| crypto("state lock poisoned".into()))?;
+        let this = Accepted {
+            issued_at: pkg.issued_at,
+            pk: pkg.pk.clone(),
+        };
+        let already = match accepted.get(&expected) {
+            Some(last) if *last == this => true,
+            Some(last) if pkg.issued_at <= last.issued_at => {
+                return Err(crypto(format!(
+                    "package for {expected:?} is not newer than the one last accepted \
+                     (issued_at {} <= {})",
+                    pkg.issued_at, last.issued_at
+                )));
+            }
+            _ => false,
+        };
+
+        // The signer's SVID must have been valid when it signed.
         let svid_key: PublicKey =
             self.validator
                 .validate_at_unix(&pkg.svid, &expected, pkg.issued_at)?;
-        pkg.verify_signature(&VerifyingKey::from(svid_key))
-            .map_err(|e| crypto(format!("package for {expected:?}: {e:?}")))
+        // A package seen for the first time must also carry an SVID valid now, so
+        // a rotated-out or compromised SVID key cannot plant a backdated package.
+        if !already {
+            self.validator.validate_at_unix(&pkg.svid, &expected, now)?;
+        }
+        let key = pkg
+            .verify_signature(&VerifyingKey::from(svid_key))
+            .map_err(|e| crypto(format!("package for {expected:?}: {e:?}")))?;
+
+        if !already {
+            let mut next = accepted.clone();
+            next.insert(expected.clone(), this);
+            self.persist(&next)?;
+            *accepted = next;
+        }
+        Ok(key)
+    }
+
+    /// Write the state atomically (temp file + rename, mode 0600).
+    fn persist(&self, members: &BTreeMap<String, Accepted>) -> Result<(), ServiceError> {
+        use std::io::Write;
+        let st = AcceptedState {
+            v: STATE_VERSION,
+            members: members.clone(),
+        };
+        let json = serde_json::to_vec_pretty(&st).map_err(|e| crypto(format!("state: {e}")))?;
+        let tmp = self.state_path.with_extension("tmp");
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.mode(0o600);
+        }
+        let err = |e: std::io::Error| crypto(format!("state {}: {e}", self.state_path.display()));
+        let mut f = open.open(&tmp).map_err(err)?;
+        f.write_all(&json).map_err(err)?;
+        f.sync_all().map_err(err)?;
+        std::fs::rename(&tmp, &self.state_path).map_err(err)
     }
 }
 
@@ -172,9 +290,16 @@ mod tests {
         let sk = SigningKey::from_pkcs8_der(&key.serialize_der()).unwrap();
         (pem, sk)
     }
-    fn source(ca: &Ca, dir: &std::path::Path) -> SvidHybridKeys {
+    /// The state file lives in its own directory, as it must in a deployment.
+    fn source(ca: &Ca, dir: &std::path::Path, state: &TmpDir) -> SvidHybridKeys {
         let v = SvidValidator::new(TD, TrustBundle::from_pem(&ca.cert.pem()).unwrap());
-        SvidHybridKeys::new(dir, v, DEFAULT_MAX_LIFETIME_SECS)
+        SvidHybridKeys::new(
+            dir,
+            v,
+            DEFAULT_MAX_LIFETIME_SECS,
+            state.path().join("hybrid-accepted.json"),
+        )
+        .unwrap()
     }
     fn write(dir: &std::path::Path, member: &str, pkg: &HybridKeyPackage) {
         let path = package_path(dir, member).unwrap();
@@ -221,45 +346,116 @@ mod tests {
     }
 
     #[test]
-    fn a_valid_package_resolves_after_its_svid_expired() {
+    fn an_accepted_package_resolves_after_its_svid_expired() {
         let ca = ca();
         let dir = TmpDir::new();
+        let state = TmpDir::new();
         let s = svid(&ca, SPIFFE);
         let (p, hs) = package(&s, SPIFFE, T0 + 60, 7 * DAY);
         write(dir.path(), ID, &p);
-        // Three days later: the SVID is long expired, the package is not.
-        let got = source(&ca, dir.path())
-            .hybrid_key_at(ID, T0 + 3 * DAY)
-            .unwrap();
-        assert_eq!(got, hs.public());
+        // Read while the SVID is valid: accepted and recorded.
+        let src = source(&ca, dir.path(), &state);
+        assert_eq!(src.hybrid_key_at(ID, T0 + 120).unwrap(), hs.public());
+        // Three days later the SVID is long expired, the package is not: the same
+        // package still resolves, also after a restart (state read back from disk).
+        assert_eq!(src.hybrid_key_at(ID, T0 + 3 * DAY).unwrap(), hs.public());
+        let restarted = source(&ca, dir.path(), &state);
+        assert_eq!(
+            restarted.hybrid_key_at(ID, T0 + 3 * DAY).unwrap(),
+            hs.public()
+        );
+    }
+
+    #[test]
+    fn a_backdated_package_signed_with_a_past_svid_key_is_refused() {
+        let ca = ca();
+        let dir = TmpDir::new();
+        let state = TmpDir::new();
+        // The member's SVID of T0..T0+1h; its key is later held by someone else.
+        let old = svid(&ca, SPIFFE);
+        // A day later they sign their own X-Wing key, dated inside the old SVID's
+        // validity, and place it. keyd has never accepted it.
+        let (p, _) = package(&old, SPIFFE, T0 + 60, 7 * DAY);
+        write(dir.path(), ID, &p);
+        let src = source(&ca, dir.path(), &state);
+        assert!(src.hybrid_key_at(ID, T0 + DAY).is_err());
+        // Nothing was recorded: a refused package leaves no state.
+        assert!(!state.path().join("hybrid-accepted.json").exists());
+    }
+
+    #[test]
+    fn an_older_package_after_a_newer_one_is_refused() {
+        let ca = ca();
+        let dir = TmpDir::new();
+        let state = TmpDir::new();
+        let s = svid(&ca, SPIFFE);
+        let src = source(&ca, dir.path(), &state);
+        let (first, _) = package(&s, SPIFFE, T0 + 60, 7 * DAY);
+        write(dir.path(), ID, &first);
+        src.hybrid_key_at(ID, T0 + 100).unwrap();
+        // Rotation: a newer package, accepted.
+        let (second, hs2) = package(&s, SPIFFE, T0 + 600, 7 * DAY);
+        write(dir.path(), ID, &second);
+        assert_eq!(src.hybrid_key_at(ID, T0 + 700).unwrap(), hs2.public());
+        // The first package put back, still unexpired and correctly signed: refused,
+        // by this process and by a restarted one.
+        write(dir.path(), ID, &first);
+        assert!(src.hybrid_key_at(ID, T0 + 800).is_err());
+        assert!(source(&ca, dir.path(), &state)
+            .hybrid_key_at(ID, T0 + 800)
+            .is_err());
+        // Another key with the same issued_at as the accepted one: refused.
+        let (same_time, _) = package(&s, SPIFFE, T0 + 600, 7 * DAY);
+        write(dir.path(), ID, &same_time);
+        assert!(src.hybrid_key_at(ID, T0 + 800).is_err());
+        // The accepted package still resolves.
+        write(dir.path(), ID, &second);
+        assert_eq!(src.hybrid_key_at(ID, T0 + 800).unwrap(), hs2.public());
+    }
+
+    #[test]
+    fn a_malformed_state_file_fails_closed() {
+        let ca = ca();
+        let state = TmpDir::new();
+        std::fs::write(state.path().join("hybrid-accepted.json"), b"{").unwrap();
+        let v = SvidValidator::new(TD, TrustBundle::from_pem(&ca.cert.pem()).unwrap());
+        assert!(SvidHybridKeys::new(
+            "/nonexistent",
+            v,
+            DEFAULT_MAX_LIFETIME_SECS,
+            state.path().join("hybrid-accepted.json"),
+        )
+        .is_err());
     }
 
     #[test]
     fn package_refusals() {
         let ca = ca();
         let s = svid(&ca, SPIFFE);
-        let later = T0 + DAY;
+        // Inside the SVID's validity, so each case is refused for its own reason.
+        let now = T0 + 1800;
         let refused = |pkg: &HybridKeyPackage, src: &SvidHybridKeys, dir: &std::path::Path, now| {
             write(dir, ID, pkg);
             assert!(src.hybrid_key_at(ID, now).is_err());
         };
         let dir = TmpDir::new();
-        let src = source(&ca, dir.path());
+        let state = TmpDir::new();
+        let src = source(&ca, dir.path(), &state);
 
         // Missing file.
-        assert!(src.hybrid_key_at(ID, later).is_err());
+        assert!(src.hybrid_key_at(ID, now).is_err());
         // Expired.
-        let (p, _) = package(&s, SPIFFE, T0 + 60, DAY / 2);
-        refused(&p, &src, dir.path(), later);
+        let (p, _) = package(&s, SPIFFE, T0 + 60, 600);
+        refused(&p, &src, dir.path(), now);
         // Issued in the future.
         let (p, _) = package(&s, SPIFFE, T0 + 60, 7 * DAY);
         refused(&p, &src, dir.path(), T0 - 3600);
         // Lifetime over the cap.
         let (p, _) = package(&s, SPIFFE, T0 + 60, 31 * DAY);
-        refused(&p, &src, dir.path(), later);
-        // Signed outside the SVID's validity (issue time after it expired).
-        let (p, _) = package(&s, SPIFFE, T0 + 7200, 7 * DAY);
-        refused(&p, &src, dir.path(), later);
+        refused(&p, &src, dir.path(), now);
+        // Dated before the SVID's validity began (SVID valid now, not at issue).
+        let (p, _) = package(&s, SPIFFE, T0 - 600, 7 * DAY);
+        refused(&p, &src, dir.path(), now);
         // Names another member.
         let (p, _) = package(
             &s,
@@ -267,20 +463,22 @@ mod tests {
             T0 + 60,
             7 * DAY,
         );
-        refused(&p, &src, dir.path(), later);
+        refused(&p, &src, dir.path(), now);
         // Signed by another member's valid SVID for this member's id.
         let other = svid(&ca, "spiffe://zagros.zagros.example/weather/b");
         let (p, _) = package(&other, SPIFFE, T0 + 60, 7 * DAY);
-        refused(&p, &src, dir.path(), later);
+        refused(&p, &src, dir.path(), now);
         // SVID from a different CA.
         let stranger = svid(&super::tests::ca(), SPIFFE);
         let (p, _) = package(&stranger, SPIFFE, T0 + 60, 7 * DAY);
-        refused(&p, &src, dir.path(), later);
+        refused(&p, &src, dir.path(), now);
         // Tampered key.
         let (mut p, _) = package(&s, SPIFFE, T0 + 60, 7 * DAY);
         let (q, _) = package(&s, SPIFFE, T0 + 60, 7 * DAY);
         p.pk = q.pk;
-        refused(&p, &src, dir.path(), later);
+        refused(&p, &src, dir.path(), now);
+        // None of the refusals left state behind.
+        assert!(!state.path().join("hybrid-accepted.json").exists());
     }
 
     #[test]

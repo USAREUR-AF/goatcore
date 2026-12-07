@@ -390,10 +390,16 @@ fn recipient_source(cfg: &Config) -> Result<Box<dyn RecipientKeys>, BoxErr> {
     let max = cfg
         .member_hybrid_key_max_lifetime_secs
         .unwrap_or(hybrid::DEFAULT_MAX_LIFETIME_SECS);
-    eprintln!("grant-keyd: member hybrid key packages required (max lifetime {max} s)");
+    let Some(state) = &cfg.member_hybrid_key_state else {
+        return Err("member_hybrid_keys needs member_hybrid_key_state".into());
+    };
+    eprintln!(
+        "grant-keyd: member hybrid key packages required (max lifetime {max} s, state {})",
+        state.display()
+    );
     Ok(Box::new(hybrid::WithHybridKeys::new(
         base,
-        hybrid::SvidHybridKeys::new(&cfg.cert_dir, validator, max),
+        hybrid::SvidHybridKeys::new(&cfg.cert_dir, validator, max, state)?,
     )))
 }
 
@@ -526,7 +532,7 @@ fn keypackage(args: &[String]) -> Result<(), BoxErr> {
         return Err(format!("--member must be a full SPIFFE ID; {USAGE}").into());
     }
     let svid = std::fs::read_to_string(need("--svid")?)?;
-    let key_pem = std::fs::read_to_string(need("--svid-key")?)?;
+    let key_pem = zeroize::Zeroizing::new(std::fs::read_to_string(need("--svid-key")?)?);
     let svid_key = p256::ecdsa::SigningKey::from_pkcs8_pem(&key_pem)
         .map_err(|e| format!("--svid-key: not a PKCS#8 P-256 key: {e}"))?;
     let days: u64 = match opt("--lifetime-days") {

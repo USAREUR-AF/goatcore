@@ -11,9 +11,10 @@
 //! key; only then does the hybrid key stand for that member.
 //!
 //! This module holds the format, the signing transcript, and the signature check.
-//! Trust-root validation and the time policy (issue time inside the SVID's validity,
-//! expiry not passed, lifetime cap) belong to the verifier, which owns the SPIRE
-//! trust bundle. The layout is specified in `WIRE-FORMAT.md` § "Member hybrid key
+//! Trust-root validation, the time policy (SVID valid at the issue time and, for a
+//! package not seen before, at receipt; expiry not passed; lifetime cap) and the
+//! refusal of a package older than the one last accepted belong to the verifier,
+//! which owns the SPIRE trust bundle. The layout is specified in `WIRE-FORMAT.md` § "Member hybrid key
 //! package".
 
 use p256::ecdsa::signature::{Signer, Verifier};

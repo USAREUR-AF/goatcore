@@ -169,7 +169,8 @@ impl SvidValidator {
 
     /// As [`validate`], checked at a given Unix time. A member hybrid key package
     /// ([`crate::hybrid`]) validates the SVID that signed it at the package's
-    /// issue time: SVIDs live for hours, the package for days.
+    /// issue time, and at receipt the first time it is seen: SVIDs live for hours,
+    /// the package for days.
     pub(crate) fn validate_at_unix(
         &self,
         leaf_pem: &str,

@@ -63,9 +63,15 @@ Design: `grant-keyed-encryption.md`
   hybrid key package signed by the member's SVID (format in
   [WIRE-FORMAT.md](../WIRE-FORMAT.md#member-hybrid-key-package--a-members-suite-v2-public-key)).
   The SVID is validated against the SPIRE root for exactly that member at the
-  package's issue time; the package must be unexpired and live no longer than
-  `member_hybrid_key_max_lifetime_secs` (30 days unless set). A missing or invalid
-  package fails the audience. The audience fingerprint covers the hybrid key, so a
+  package's issue time, and at receipt for a package grant-keyd has not accepted
+  before; the package must be unexpired and live no longer than
+  `member_hybrid_key_max_lifetime_secs` (30 days unless set). grant-keyd records the
+  last accepted package per member (`issued_at` and key) in
+  `member_hybrid_key_state` (required, outside `cert_dir`, e.g.
+  `/var/lib/grant-keyd/hybrid-accepted.json`, mode 0600) and refuses any other
+  package whose `issued_at` is not higher, so an older package put back cannot undo
+  a rotation. A missing or invalid package, or a malformed state file, fails the
+  audience. The audience fingerprint covers the hybrid key, so a
   new package rotates the release-set. Bundles still wrap with suite `v1`.
   Members identified by the portal CA have no package path yet.
 - **`grant-keyd keypackage`** — generates a member's hybrid key and its package:
@@ -73,8 +79,9 @@ Design: `grant-keyed-encryption.md`
   --svid-key <key.pem> --out <id>.xwing.json --seed-out <seed> [--lifetime-days 7]`.
   The seed (32 bytes, mode 0600, never written over an existing file) is the
   member's secret; the package goes into `cert_dir`. **Rotation:** run it again with
-  a new seed file and replace the package; keep the old seed while any generation
-  wrapped to it is still needed.
+  a new seed file and replace the package while the SVID that signed it is still
+  valid (grant-keyd reads it on its next sweep); keep the old seed while any
+  generation wrapped to it is still needed.
 - **`metrics`** — the daemon's observability surface (see [Metrics](#metrics) below):
   a dependency-free `/metrics` + `/healthz` HTTP listener on `std::net::TcpListener`,
   started before anything that can block. No new crates — this tree's aws-lc/rustls
