@@ -1,0 +1,200 @@
+"""goat-relay's certbot deploy hook moves the relay onto a renewed certificate.
+
+The hook in goat-relay-deploy.yml restages the renewed files, sends the
+container SIGHUP so goat-relay reloads its certificate in place, and checks the
+certificate the relay serves. An image built before the reload existed stops on
+SIGHUP, so when the served certificate is still the old one the hook restarts
+the container; when even that does not help, the hook fails so certbot records
+it. Before the container exists (first issuance) the hook only restages.
+
+Each case installs the real hook from the play on localhost, with its /etc
+paths moved into the test's directory, and runs it against a stand-in docker
+that plays the relay with `openssl s_server` on a free port: one that reloads
+on SIGHUP, one that stops on it, one that never serves the renewal, and none.
+"""
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+
+import yaml
+
+from test_ansible_secret_tasks import extract, redirect_etc, rename, require_ansible_playbook
+
+ROOT = Path(__file__).resolve().parents[1]
+PLAY = ROOT / 'ops/ansible/goat-relay-deploy.yml'
+HOOK_TASK = 'LE — install certbot deploy-hook (restage cert + reload goat-relay)'
+NAME = 'relay.zagros.example.org'
+
+# Stand-in docker. FAKE_MODE says what kind of relay it plays:
+#   reload  SIGHUP serves the staged certificate (a goat-relay with reload)
+#   stops   SIGHUP stops the relay; restart serves the staged certificate
+#   stuck   nothing ever serves the staged certificate
+#   absent  no container: inspect fails
+FAKE_DOCKER = r'''#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_DIR/argv"
+stop() { [ -f "$FAKE_DIR/pid" ] && kill "$(cat "$FAKE_DIR/pid")" 2>/dev/null; rm -f "$FAKE_DIR/pid"; sleep 0.2; }
+serve() {
+  stop
+  nohup openssl s_server -quiet -accept "$FAKE_PORT" -cert "$1" -key "$2" \
+    </dev/null >/dev/null 2>&1 &
+  echo $! > "$FAKE_DIR/pid"
+  for _ in $(seq 50); do (exec 3<>"/dev/tcp/127.0.0.1/$FAKE_PORT") 2>/dev/null && return; sleep 0.1; done
+}
+staged=("$FAKE_STAGED/cert.pem" "$FAKE_STAGED/key.pem")
+case "$1 $FAKE_MODE" in
+  "inspect absent") exit 1 ;;
+  inspect*) exit 0 ;;
+  "kill reload") serve "${staged[@]}" ;;
+  "kill stops") stop ;;
+  "kill stuck") : ;;
+  "restart stops") serve "${staged[@]}" ;;
+  "restart stuck") serve "$FAKE_DIR/old.pem" "$FAKE_DIR/old.key" ;;
+esac
+exit 0
+'''
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+def make_cert(directory, stem):
+    """A self-signed certificate and key for NAME, written as <stem>.pem and <stem>.key."""
+    cert, key = directory / f'{stem}.pem', directory / f'{stem}.key'
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
+                    '-nodes', '-days', '2', '-subj', f'/CN={NAME}',
+                    '-keyout', str(key), '-out', str(cert)],
+                   check=True, capture_output=True)
+    return cert, key
+
+
+def install_hook(tmp, port):
+    """Run the play's hook task on localhost; return ansible-playbook's result."""
+    tasks = extract(PLAY, [HOOK_TASK])
+    redirect_etc(tasks, tmp)
+    rename(tasks, {'/etc/goat-relay/': f'{tmp}/goat-relay/',
+                   '/etc/letsencrypt/live/': f'{tmp}/live/',
+                   'sleep 2': 'sleep 0.1'})
+    play = [{'name': 'goat-relay hook', 'hosts': 'localhost', 'connection': 'local',
+             'gather_facts': False,
+             'vars': {'relay_dns_name': NAME, 'goat_relay_le_dns01': True,
+                      'goat_relay_bind_addr': f'127.0.0.1:{port}'},
+             'tasks': tasks}]
+    (tmp / 'play.yml').write_text(yaml.safe_dump(play, allow_unicode=True, sort_keys=False))
+    env = dict(os.environ, ANSIBLE_BECOME='False', ANSIBLE_NOCOLOR='1',
+               ANSIBLE_RETRY_FILES_ENABLED='False', ANSIBLE_LOCALHOST_WARNING='False',
+               ANSIBLE_INVENTORY_UNPARSED_WARNING='False')
+    env.pop('ANSIBLE_CONFIG', None)
+    return subprocess.run(['ansible-playbook', '-i', 'localhost,', 'play.yml'],
+                          cwd=tmp, env=env, capture_output=True, text=True, timeout=300)
+
+
+class GoatRelayRenewalHook(unittest.TestCase):
+
+    def setUp(self):
+        require_ansible_playbook(self)
+        for tool in ('openssl', 'timeout'):
+            if not shutil.which(tool):
+                self.skipTest(f'{tool} is required')
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.port = free_port()
+        self.staged = self.tmp / 'goat-relay'
+        self.live = self.tmp / 'live' / NAME
+        self.staged.mkdir()
+        self.live.mkdir(parents=True)
+
+        r = install_hook(self.tmp, self.port)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-3000:])
+        self.hook = self.tmp / 'goat-relay-restage.sh'
+
+        old, old_key = make_cert(self.tmp, 'old')
+        renewed, renewed_key = make_cert(self.tmp, 'renewed')
+        shutil.copy(old, self.staged / 'cert.pem')
+        shutil.copy(old_key, self.staged / 'key.pem')
+        shutil.copy(renewed, self.live / 'fullchain.pem')
+        shutil.copy(renewed_key, self.live / 'privkey.pem')
+        self.renewed = renewed
+
+        bindir = self.tmp / 'bin'
+        bindir.mkdir()
+        (bindir / 'docker').write_text(FAKE_DOCKER)
+        (bindir / 'docker').chmod(0o755)
+        self.env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', FAKE_DIR=str(self.tmp),
+                        FAKE_PORT=str(self.port), FAKE_STAGED=str(self.staged))
+        self.addCleanup(self.stop_relay)
+
+    def start_relay_on_old_certificate(self):
+        p = subprocess.Popen(['openssl', 's_server', '-quiet', '-accept', str(self.port),
+                              '-cert', str(self.tmp / 'old.pem'), '-key', str(self.tmp / 'old.key')],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        (self.tmp / 'pid').write_text(str(p.pid))
+        # The stand-in docker stops this server by its pid; reap it either way.
+        self.addCleanup(p.wait)
+        self.addCleanup(lambda: p.poll() is None and p.terminate())
+        for _ in range(50):
+            with socket.socket() as s:
+                if s.connect_ex(('127.0.0.1', self.port)) == 0:
+                    return
+            time.sleep(0.1)
+        self.fail('openssl s_server never listened')
+
+    def stop_relay(self):
+        pid = self.tmp / 'pid'
+        if pid.exists():
+            try:
+                os.kill(int(pid.read_text()), 15)
+            except (ProcessLookupError, ValueError):
+                pass
+
+    def run_hook(self, mode):
+        return subprocess.run([str(self.hook)], env=dict(self.env, FAKE_MODE=mode),
+                              capture_output=True, text=True, timeout=120)
+
+    def argv(self):
+        p = self.tmp / 'argv'
+        return p.read_text().splitlines() if p.exists() else []
+
+    def assert_staged_renewal(self):
+        self.assertEqual((self.staged / 'cert.pem').read_bytes(), self.renewed.read_bytes())
+
+    def test_a_relay_that_reloads_gets_sighup_and_is_not_restarted(self):
+        self.start_relay_on_old_certificate()
+        r = self.run_hook('reload')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('kill -s HUP goat-relay', self.argv())
+        self.assertFalse(any(a.startswith('restart') for a in self.argv()), self.argv())
+        self.assertIn('reloaded the renewed certificate', r.stderr)
+        self.assert_staged_renewal()
+
+    def test_an_older_image_that_stops_on_sighup_is_restarted_onto_the_renewal(self):
+        self.start_relay_on_old_certificate()
+        r = self.run_hook('stops')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([a for a in self.argv() if not a.startswith('inspect')],
+                         ['kill -s HUP goat-relay', 'restart goat-relay'])
+        self.assertIn('did not reload on SIGHUP; restarting it', r.stderr)
+
+    def test_a_relay_that_never_serves_the_renewal_fails_the_hook(self):
+        self.start_relay_on_old_certificate()
+        r = self.run_hook('stuck')
+        self.assertNotEqual(r.returncode, 0, 'a relay still serving the old certificate passed')
+        self.assertIn('does not serve the renewed certificate', r.stderr)
+
+    def test_before_the_container_exists_the_hook_only_restages(self):
+        r = self.run_hook('absent')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.argv(), ['inspect goat-relay'])
+        self.assert_staged_renewal()
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -39,14 +39,11 @@
 
 #![doc(html_root_url = "https://github.com/usareur-af/goatbird")]
 
-use std::fs::File;
-use std::io::BufReader;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::ServerConfig;
 
 use goat_relay_protocol::handshake::Validator;
@@ -54,6 +51,7 @@ use goat_relay_protocol::messages::MsgType;
 use goat_relay_protocol::VERSION as PROTOCOL_VERSION;
 
 use goat_relay::auth::TimedHmacValidator;
+use goat_relay::certreload::ReloadableCert;
 use goat_relay::listener::quic::{serve as serve_quic, QuicListenerConfig};
 use goat_relay::listener::ws::{serve as serve_ws, WsListenerConfig};
 use goat_relay::listener::ws_ktls;
@@ -435,6 +433,8 @@ fn main() -> ExitCode {
         if peer_counting { "ENABLED" } else { "disabled" }
     );
 
+    // Set when a listener runs: SIGHUP reloads the certificate through it.
+    let mut cert_reloader: Option<Arc<ReloadableCert>> = None;
     let listener_setup = match (cli.tls_cert.as_ref(), cli.tls_key.as_ref()) {
         (Some(cert_path), Some(key_path)) => {
             // Fail-closed relay-client authentication. The per-site shared
@@ -496,12 +496,15 @@ fn main() -> ExitCode {
                 "relay-client auth: ENABLED (netbird timed-HMAC, key = SHA256(GOAT_RELAY_AUTH_SECRET); policy = {mode}{rotation})"
             );
             match build_server_config(cert_path, key_path) {
-                Ok(tls_config) => Some(Arc::new(ListenerSetup {
-                    bind_addr: cli.bind_addr,
-                    tls_config,
-                    advertised_addr: cli.advertised_addr.clone(),
-                    validator,
-                })),
+                Ok((tls_config, certs)) => {
+                    cert_reloader = Some(certs);
+                    Some(Arc::new(ListenerSetup {
+                        bind_addr: cli.bind_addr,
+                        tls_config,
+                        advertised_addr: cli.advertised_addr.clone(),
+                        validator,
+                    }))
+                }
                 Err(e) => {
                     eprintln!("error: failed to build TLS config: {e}");
                     return ExitCode::from(1);
@@ -694,18 +697,46 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         {
             use tokio::signal::unix::{signal, SignalKind};
+            // SIGHUP reloads the TLS certificate in place (certreload): new
+            // handshakes get the renewed certificate, open sessions keep
+            // theirs, and nothing restarts. certbot's deploy hook sends it
+            // after a renewal. A failed reload keeps the current certificate.
+            let mut hup = match signal(SignalKind::hangup()) {
+                Ok(h) => Some(h),
+                Err(e) => {
+                    eprintln!("warning: SIGHUP handler install failed: {e} — certificate reload unavailable");
+                    None
+                }
+            };
+            async fn next_hup(h: &mut Option<tokio::signal::unix::Signal>) {
+                match h {
+                    Some(h) => {
+                        h.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            }
             match signal(SignalKind::terminate()) {
                 Ok(mut term) => {
+                    // One SIGINT future for the whole loop, so a SIGINT that
+                    // lands while a reload runs is not lost.
+                    let ctrl_c = tokio::signal::ctrl_c();
+                    tokio::pin!(ctrl_c);
+                    loop {
                     tokio::select! {
-                        r = tokio::signal::ctrl_c() => {
+                        r = &mut ctrl_c => {
                             if let Err(e) = r {
                                 eprintln!("warning: ctrl_c handler failed: {e}");
                             }
                             eprintln!("SIGINT received; signaling shard shutdown");
+                            break;
                         }
                         _ = term.recv() => {
                             eprintln!("SIGTERM received; signaling shard shutdown");
+                            break;
                         }
+                        _ = next_hup(&mut hup) => reload_certificate(cert_reloader.as_deref()),
+                    }
                     }
                 }
                 Err(e) => {
@@ -737,28 +768,28 @@ fn main() -> ExitCode {
 /// `max_early_data_size = u32::MAX`. The same config drives both the WS
 /// listener (which is happy with TLS 1.3 only) and the QUIC listener
 /// (which requires TLS 1.3 + the early-data-size constraint).
+///
+/// The certificate comes from a [`ReloadableCert`] rather than being fixed
+/// into the config, so [`reload_certificate`] can swap it without a
+/// restart. The returned handle is that resolver.
 fn build_server_config(
     cert_path: &std::path::Path,
     key_path: &std::path::Path,
-) -> Result<Arc<ServerConfig>, String> {
+) -> Result<(Arc<ServerConfig>, Arc<ReloadableCert>), String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
 
-    let certs = load_certs(cert_path)?;
-    if certs.is_empty() {
-        return Err(format!(
-            "no certificates found in '{}' (expected at least one PEM CERTIFICATE block)",
-            cert_path.display()
-        ));
-    }
-    let key = load_key(key_path)?;
+    let certs = Arc::new(ReloadableCert::load(
+        cert_path,
+        key_path,
+        Arc::new(rustls::crypto::ring::default_provider()),
+    )?);
 
     // TLS 1.3-only matches both upstream's QUIC requirement and our
     // production posture (1.2 deprecated). max_early_data_size = u32::MAX
     // is required by quinn's QuicServerConfig::try_from.
     let mut config = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
         .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .map_err(|e| format!("rustls server config build: {e}"))?;
+        .with_cert_resolver(certs.clone());
     config.max_early_data_size = u32::MAX;
     // F-022: rustls 0.23 defaults `enable_secret_extraction = false`
     // (security-relevant opt-in). `ktls::config_ktls_server` calls
@@ -779,33 +810,27 @@ fn build_server_config(
     // both use the same `ServerConfig`; netbird's WS dialer doesn't
     // require ALPN, so this is harmless on the WS path.
     config.alpn_protocols = vec![b"nb-quic".to_vec()];
-    Ok(Arc::new(config))
+    Ok((Arc::new(config), certs))
 }
 
-/// Read all PEM-encoded CERTIFICATE blocks from `path`.
-fn load_certs(path: &std::path::Path) -> Result<Vec<CertificateDer<'static>>, String> {
-    let file = File::open(path)
-        .map_err(|e| format!("open cert file '{}': {e}", path.display()))?;
-    let mut reader = BufReader::new(file);
-    rustls_pemfile::certs(&mut reader)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("parse cert PEM '{}': {e}", path.display()))
-}
-
-/// Read the first PEM-encoded private key block from `path`. Accepts
-/// PKCS#8, RSA-only, or SEC1 EC key formats (rustls-pemfile coverage).
-fn load_key(path: &std::path::Path) -> Result<PrivateKeyDer<'static>, String> {
-    let file = File::open(path)
-        .map_err(|e| format!("open key file '{}': {e}", path.display()))?;
-    let mut reader = BufReader::new(file);
-    rustls_pemfile::private_key(&mut reader)
-        .map_err(|e| format!("parse key PEM '{}': {e}", path.display()))?
-        .ok_or_else(|| {
-            format!(
-                "no private key found in '{}' (expected PKCS#8, RSA, or SEC1 PEM block)",
-                path.display()
-            )
-        })
+/// SIGHUP: read the certificate files again and serve them from the next
+/// handshake on. A relay in idle mode has no certificate to reload.
+fn reload_certificate(certs: Option<&ReloadableCert>) {
+    let Some(certs) = certs else {
+        eprintln!("SIGHUP received; no listener, so no certificate to reload");
+        return;
+    };
+    let (cert, key) = certs.paths();
+    match certs.reload() {
+        Ok(()) => eprintln!(
+            "SIGHUP received; certificate reloaded from '{}' and '{}'",
+            cert.display(),
+            key.display()
+        ),
+        Err(e) => eprintln!(
+            "SIGHUP received; certificate reload failed, still serving the current one: {e}"
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -813,6 +838,7 @@ mod tests {
     use super::*;
 
     use rcgen::CertificateParams;
+    use std::fs::File;
     use std::io::Write;
 
     /// Generate a self-signed cert + key and write them as PEM to a

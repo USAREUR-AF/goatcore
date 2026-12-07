@@ -300,8 +300,20 @@
       no_log: true
 
     # Deploy-hook re-stages the renewed cert (deref'd to stable, non-symlink
-    # files the role's two-file bind-mount can serve) + restarts the container.
-    # certbot fires it on first issuance AND every unattended renewal.
+    # files the role's two-file bind-mount can serve), then moves the running
+    # relay onto it. certbot fires it on first issuance AND every unattended
+    # renewal.
+    #
+    # SIGHUP first: goat-relay reloads its certificate in place on SIGHUP
+    # (goat-relay/src/certreload.rs), so new handshakes get the renewal and
+    # open relay sessions are not dropped. The hook then checks the
+    # certificate the relay serves against the restaged file. An image built
+    # before the reload existed treats SIGHUP as a stop, so when the served
+    # certificate does not match, the hook falls back to `docker restart`.
+    # If the relay still does not serve the renewal, the hook exits non-zero
+    # and certbot records the failure: it does not end in `|| true`.
+    # On first issuance the container does not exist yet; the hook restages
+    # and exits, and the role starts the relay on the staged files.
     - name: LE — ensure certbot renewal-hooks/deploy dir exists
       ansible.builtin.file:
         path: /etc/letsencrypt/renewal-hooks/deploy
@@ -309,17 +321,47 @@
         mode: "0755"
       when: goat_relay_le_dns01 | default(false) | bool
 
-    - name: LE — install certbot deploy-hook (restage cert + restart goat-relay)
+    - name: LE — install certbot deploy-hook (restage cert + reload goat-relay)
       ansible.builtin.copy:
         dest: /etc/letsencrypt/renewal-hooks/deploy/goat-relay-restage.sh
         mode: "0755"
         content: |
           #!/bin/bash
-          set -eu
+          set -euo pipefail
           D=/etc/letsencrypt/live/{{ relay_dns_name }}
+          C={{ goat_relay_container_name | default('goat-relay') }}
+          PORT={{ goat_relay_bind_addr | default('0.0.0.0:33073') | regex_replace('^.*:', '') }}
           install -m 0644 "$D/fullchain.pem" /etc/goat-relay/cert.pem
           install -m 0644 "$D/privkey.pem"   /etc/goat-relay/key.pem
-          docker restart {{ goat_relay_container_name | default('goat-relay') }} 2>/dev/null || true
+          if ! docker inspect "$C" >/dev/null 2>&1; then
+            echo "goat-relay-restage: no $C container yet; certificate staged" >&2
+            exit 0
+          fi
+          want=$(openssl x509 -noout -fingerprint -sha256 -in /etc/goat-relay/cert.pem)
+          served() {
+            timeout 10 openssl s_client -connect "127.0.0.1:$PORT" \
+              -servername "{{ relay_dns_name }}" </dev/null 2>/dev/null \
+              | openssl x509 -noout -fingerprint -sha256 || true
+          }
+          serves_renewal() {
+            for _ in $(seq "$1"); do
+              [ "$(served)" = "$want" ] && return 0
+              sleep 2
+            done
+            return 1
+          }
+          docker kill -s HUP "$C"
+          if serves_renewal 5; then
+            echo "goat-relay-restage: $C reloaded the renewed certificate" >&2
+            exit 0
+          fi
+          echo "goat-relay-restage: $C did not reload on SIGHUP; restarting it" >&2
+          docker restart "$C"
+          if serves_renewal 15; then
+            exit 0
+          fi
+          echo "goat-relay-restage: $C does not serve the renewed certificate" >&2
+          exit 1
       when: goat_relay_le_dns01 | default(false) | bool
 
     - name: LE — check for an existing cert
