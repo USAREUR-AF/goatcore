@@ -10,16 +10,16 @@ The components are built smallest first. Each row is one pull request. A row's s
 
 | # | Component | What changes | State |
 |---|---|---|---|
-| 1 | Sign-in: Ory Kratos and Hydra | Images built from the pinned upstream tags with Go's FIPS 140-3 module (`GOFIPS140`), run with `GODEBUG=fips140=on`, and `fips140=only` if sign-in still works end to end. These replace the mirrored `oryd/kratos:v1.3.1` and `oryd/hydra:v2.3.0` (`ops/ansible/roles/ory/defaults/main.yml:3-4`) | designed |
-| 2 | Boundary host | Every TLS endpoint it serves runs on the same AWS-LC FIPS module as the data router. The boundary monitor (`ops/simple-bn/bn_monitor.py`, port 8740) serves TLS. strongSwan's `openssl` plugin runs against a validated OpenSSL FIPS provider ([ADR 1263](../adr/1263-simple-boundary-node-partner-ipsec-gateway-fails-closed-and-real-data-needs-a-validated-module.md) decision 8). WireGuard stays and is listed as not approved (§4) | designed |
-| 3 | grant-crypto | The Rust core, grant-keyd and the Go reference move to validated modules: Rust on `aws-lc-rs` with its `fips` feature, in place of RustCrypto (`ops/grant-crypto/sdk/core/Cargo.toml:18-31`) and `ring` (`ops/grant-crypto/keyd/Cargo.toml:58`); Go built with `GOFIPS140`. ML-KEM for suite `v2-x25519-mlkem768` comes from the module only if ML-KEM is inside its validated boundary (§5) | designed |
+| 1 | Sign-in: Ory Kratos and Hydra | Images built from the pinned upstream tags with Go's FIPS 140-3 module (`GOFIPS140`), run with `GODEBUG=fips140=on`, and `fips140=only` if sign-in still works end to end. These replace the mirrored upstream `oryd/kratos` and `oryd/hydra` images | designed |
+| 2 | Boundary host | Every TLS endpoint it serves runs on the same AWS-LC FIPS module as the data router. The boundary monitor serves TLS. strongSwan's `openssl` plugin runs against a validated OpenSSL FIPS provider ([ADR 1263](../adr/1263-simple-boundary-node-partner-ipsec-gateway-fails-closed-and-real-data-needs-a-validated-module.md) decision 8). WireGuard stays and is listed as not approved (§4) | designed |
+| 3 | grant-crypto | The Rust core, grant-keyd and the Go reference move to validated modules: Rust on `aws-lc-rs` with its `fips` feature, in place of RustCrypto and `ring`; Go built with `GOFIPS140`. ML-KEM for suite `v2-x25519-mlkem768` comes from the module only if ML-KEM is inside its validated boundary (§5) | designed |
 | 4 | One `aws-lc-fips-sys` pin | The data router image (0.13.11, `ops/zenoh/pqc-image/Dockerfile.fips:50`), fips-probe (0.13.13, `ops/zenoh/pqc-image/fips-probe/Cargo.toml:34`, which in fact links 0.14.4 through `aws-lc-rs` 1.19.0) and grant-crypto share one pin. A build check refuses any second version | designed |
-| 5 | Databases | `postgres-a` serves TLS on a validated OpenSSL FIPS provider; `pg_hba.conf` accepts only `hostssl ... clientcert=verify-full`. Every client listed in ADR 1302's inventory connects with `sslmode=verify-full` and a SPIFFE client certificate. Spock and streaming replication follow the same rule | designed |
+| 5 | Databases | `postgres-a` serves TLS on a validated OpenSSL FIPS provider; `pg_hba.conf` accepts only `hostssl ... clientcert=verify-full`. Every database client connects with `sslmode=verify-full` and a SPIFFE client certificate. Spock and streaming replication follow the same rule | designed |
 | 6 | SPIRE on every site | The site playbooks deploy SPIRE, not only bring-up phases 9 and 13. It issues ec-p256 SPIFFE certificates to every workload with a hop, and gets a validated Go build (row 8) | designed |
-| 7 | Front door to backends | Traefik verifies each backend's SPIFFE certificate through a `serversTransport`, and presents its own where the backend acts on identity. The same applies to every oauth2-proxy sidecar's upstream and to door-admit's upstream. ChaCha20-Poly1305 is removed from Traefik's `default` TLS options (`ops/ansible/templates/traefik-acme/mgmt-dynamic.yml.j2:136-139`) | designed |
+| 7 | Front door to backends | Traefik verifies each backend's SPIFFE certificate through a `serversTransport`, and presents its own where the backend acts on identity. The same applies to every oauth2-proxy sidecar's upstream and to door-admit's upstream. ChaCha20-Poly1305 is removed from the front door's TLS options | designed |
 | 8 | The other Go components | Traefik, oauth2-proxy, NetBird signal and management, SPIRE, and goat's own Go services (`signal-server/`, `ops/goat-id-console/`, `ops/goat-zenoh-portal/`) built with `GOFIPS140` | designed |
-| 9 | Identity taken only from TLS or a signed token | Backends that read identity headers accept them only over mutual TLS from the front door: id-console (`ops/goat-id-console/internal/handlers/trusted_proxy.go:162-170`, where an empty list currently trusts everyone), relay-health, dex, the observability backends, the portal's `X-Goat-Operator-Actor`, and the compliance function. door-admit verifies the JWT signature (`ops/door-admit/door_admit.py:50-62`) | designed |
-| 10 | Application and monitoring hops | Router REST, portal to MinIO, grant-keyd to the portal, Prometheus scrapes, Grafana data sources, the OpenTelemetry collector, Alertmanager to the dead-man receiver: each becomes mutual TLS with SPIFFE certificates | designed |
+| 9 | Identity taken only from TLS or a signed token | Every backend that acts on identity handed to it by a front door accepts it only over mutual TLS from that front door, or verifies a signed token's signature against the issuer's keys before using any claim | designed |
+| 10 | Application and monitoring hops | Application services to each other and to object storage, the data router's management interface, and every monitoring hop (scrapes, dashboard data sources, telemetry collection, alert delivery inside the goatnet): each becomes mutual TLS with SPIFFE certificates | designed |
 | 11 | Defense in depth | Every compose service drops `NET_RAW`, and drops `ALL` where it can. Each service pair gets its own network, and the shared `mgmt` network is divided. blackbox and snitch are the named exceptions | designed |
 
 ## 2. The probe every row carries
@@ -40,18 +40,18 @@ A component counts as validated only when its probe passes and the CMVP certific
 | Go Cryptographic Module (`GOFIPS140`) | rows 1, 3 (Go reference), 6, 8, 9 | recorded by row 1's pull request from the CMVP listing | designed |
 | OpenSSL 3 FIPS provider at a validated version | rows 2 (strongSwan), 5 (Postgres), nginx | recorded by row 5's pull request | designed |
 
-## 4. What cannot be on a validated module
+## 4. Hops not put on TLS, and what protects each
 
-These hops are named so that no document counts them as validated encryption.
+These hops are named so that no document counts them as validated encryption. Each row states what the hop carries, what protects it, and whether that protection is validated.
 
-| Hop | Protection instead | Validated |
-|---|---|---|
-| The WireGuard mesh between machines; simple-bn stage 1 | ChaCha20-Poly1305 and Curve25519, under [ADR 0607](../adr/0607-wireguard-fips-waiver.md)'s waiver; every service hop inside it carries its own validated TLS | no |
-| STUN on coturn (3478) | none; it carries addresses, not service data | no |
-| Mesh DNS and the relay's DNS (53) | none; names only | no |
-| clevis to tang in the initramfs (7500) | the tang exchange itself, inside WireGuard | no |
-| rathole carrier (2333) | Noise; the client's own TLS to Traefik passes through it untouched, so the payload is validated once row 7 lands | the payload, once row 7 lands |
-| Operator SSH | OpenSSH; validated only on a host whose OpenSSH uses a validated OpenSSL FIPS provider | per host |
+| Hop | Carries | Protection | Validated |
+|---|---|---|---|
+| The WireGuard mesh between machines; simple-bn stage 1 | every packet between machines | ChaCha20-Poly1305 and Curve25519, under [ADR 0607](../adr/0607-wireguard-fips-waiver.md)'s waiver. Every service hop inside it carries its own validated TLS | no |
+| STUN on coturn | network addresses for connection setup; no service data | none | no |
+| Mesh DNS and the relay's DNS | names and addresses; no service data | none | no |
+| clevis to tang in the initramfs | the blinded key-recovery exchange that unlocks a disk | the tang protocol keeps the disk key off the wire; inside WireGuard | no |
+| rathole carrier | the client's own TLS to the front door, untouched | Noise on the carrier; the TLS inside it | the payload, once row 7 lands; the carrier, no |
+| Operator SSH | administrative sessions, service data in the fullest sense | OpenSSH | only on a host whose OpenSSH uses a validated OpenSSL FIPS provider; recorded per host class, and a host class without it is residual risk |
 
 ## 5. Questions a probe settles
 
