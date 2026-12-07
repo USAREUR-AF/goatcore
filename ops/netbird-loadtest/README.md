@@ -36,14 +36,15 @@ synthetic and generated per run. Both sides remove what they started.
 | `peers.tsv` | peers | every 30 s per peer: connected peers, map size, oldest handshake, connected peers past a missed rekey, quantum-resistant peers, uplink bytes and shaper drops |
 | `ping.tsv` | peers | 10 random overlay pairs per sample, 3 pings each |
 | `events.tsv` | peers | every up and churn event |
-| `signal-messages.tsv` | peers | offers and answers the clients sent, per 10 s (from their journals; the signal-server counts no messages) |
+| `signal-messages.tsv` | peers | offers and answers the clients sent, per 10 s, from their journals' `sending offer` / `sending answer` lines; clients from 0.85 log those at debug, so for them the file is empty and the report shows no send count. The signal-server counts only messages it delivered (`signal_server_deliver_duration_seconds_count` in `signal-metrics-final.txt`) |
 | `journal-counts.tsv` | peers | client log lines matching failure patterns |
 
 `report.py label=<stack dir>,<peers dir> ...` prints one Markdown table, a
 column per run, per phase: signal Mbit/s in and out, messages per
 second as offers and answers sent, Signal bytes in per offer or answer, CPU and memory, time to first handshake,
 time to the full mesh, connected pairs, missed rekeys, quantum resistance,
-uplink use and drops, ping loss.
+uplink use and drops, ping loss; and for the whole run, messages the signal-server delivered
+and Signal bytes in per delivered message.
 
 ## Running
 

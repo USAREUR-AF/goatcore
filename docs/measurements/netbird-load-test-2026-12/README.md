@@ -1,4 +1,8 @@
-# NetBird load test, run 1: Rosenpass at 50 peers on the pinned version (2026-12-07)
+# NetBird load test, December 2026
+
+Runs of `ops/netbird-loadtest/` for ADR 1303. Run 1 is step 2; run 2 is step 3.
+
+## Run 1: Rosenpass at 50 peers on the pinned version (2026-12-07)
 
 **Question.** Step 2 of ADR 1303: at 50 peers, does NetBird 0.71.4 with
 Rosenpass on reproduce the Signal saturation that ADR 0602 and ADR 1134
@@ -76,3 +80,60 @@ a sweep of 50 peers took about 220 s instead of 30 s. That gave 2 sweeps in warm
 in churn and 1 in quiet. The connectivity percentages use every sweep: 5 of about
 340 status calls failed and count as unconnected. Uplink rate needs two sweeps of a
 peer in the phase, so quiet has none.
+
+## Run 2: NetBird 0.85.0 with post-quantum off (2026-12-07)
+
+**Question.** Step 3 of ADR 1303: at 50 peers with post-quantum off, does NetBird
+0.85.0 form and hold the mesh as 0.71.4 did in run 1's baseline, with no more Signal,
+management or signal-server load?
+
+**Method.** As run 1's baseline (same hosts, phases, 2 Mbit/s uplinks and fleet limits;
+churn seed 1 gives the same 31 down-up, 34 roam and 21 restart events), with these changes:
+- **Peers:** 50 NetBird 0.85.0 clients (`--client-version 0.85.0`, tarball checked
+  against `client-sha256.txt`), Rosenpass and ML-KEM off.
+- **Stack:** management built from `ops/netbird/` at NetBird v0.85.0 with goat's
+  patches (the `netbird-mgmt` build of goatcore #2721), NetBird relay 0.85.0, the same
+  signal-server and postgres-spock. Image digests are in `stack-versions.tsv`.
+- **Sampler:** `peers/sample.sh` queries the 50 daemons in parallel (committed with this
+  record), so a sweep takes as long as the slowest status call.
+- **Message counts:** 0.85.0 clients log `sending offer` / `sending answer` at debug,
+  so their journals give no send count. The signal-server's own counter of delivered
+  messages is the count for this run; `report.py` now prints it for every run.
+
+Data is in `data/run2-v085-off/`. Rebuild the table, with run 1 beside it, with:
+
+    ops/netbird-loadtest/report.py \
+      baseline=docs/measurements/netbird-load-test-2026-12/data/run1-baseline,docs/measurements/netbird-load-test-2026-12/data/run1-baseline \
+      v085-off=docs/measurements/netbird-load-test-2026-12/data/run2-v085-off,docs/measurements/netbird-load-test-2026-12/data/run2-v085-off
+
+**Results.**
+
+| Metric | run 1 baseline (0.71.4) | run 2 (0.85.0) |
+|---|---|---|
+| warm: peers reaching the full mesh | 50 of 50 (median 138 s, p90 247 s) | 50 of 50 (median 137 s, p90 257 s) |
+| warm / churn / quiet: peer pairs connected, % | 100.0 / 97.7 / 100.0 | 100.0 / 97.4 / 100.0 |
+| warm / churn / quiet: connected pairs past a missed rekey, % | 0 / 0 / 0 | 0 / 0 / 0 |
+| warm / churn / quiet: overlay ping loss, % | 0.0 / 2.4 / 0.0 | 0.0 / 6.3 / 0.0 |
+| warm / churn / quiet: Signal in, Mbit/s | 0.1 / 0.2 / 0.0 | 0.1 / 0.2 / 0.0 |
+| Messages the signal-server delivered, whole run | 39,590 | 39,487 |
+| Signal bytes in per delivered message, whole run | 783 | 801 |
+| Signal CPU, peak % of its 1 CPU / memory peak, MiB of 512 | 6 / 12.4 | 5 / 12.4 |
+| Management CPU peak % / memory peak, MiB | 4 / 40.0 | 5 / 45.5 |
+| Client log lines `failed to send` / `context deadline exceeded` | 0 / 28 | 7 / 30 |
+| Uplink sent per peer, Mbit/s (cap 2); shaper drops | 0.1; 0 | 0.1; 0 |
+
+**What it shows.**
+- **0.85.0 with post-quantum off behaves as 0.71.4 does.** Every peer reaches the full
+  mesh in the same time, connected pairs match in every phase, and no pair misses a
+  rekey.
+- **The 0.85.0 stack carries no more load.** Signal traffic and the signal-server's
+  delivered messages are within 1 % of run 1, and 18 bytes more per message. Management
+  peaks 5 MiB higher (45.5 against 40.0 MiB of 512); its CPU and the signal-server's stay
+  under 6 %.
+- **Churn ping loss is 45 of 711 pings, against 15 of 621.** 27 of the 45 were to or
+  from a peer within 120 s of its down-up event, while it reconnects; connected pairs
+  in churn match run 1. The pinged pairs are random and unseeded, so one run each does
+  not separate the version from the pairs drawn.
+- **goat's signal-server and the 0.85.0 management work with 0.85.0 clients
+  unchanged.** The NetBird relay 0.85.0 (`relay.log`) accepted 132 client connections
+  and refused none; 8 closed on a health-check timeout, 7 in churn and 1 22 s into quiet.

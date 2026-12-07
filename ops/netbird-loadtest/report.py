@@ -73,6 +73,9 @@ def summarise(stack_dir, peers_dir):
 
     st = tsv(os.path.join(stack_dir, "stack.tsv"))
     sm = tsv(os.path.join(peers_dir, "signal-messages.tsv"))
+    # Clients from 0.85 log "sending offer/answer" at debug, so their journals
+    # hold no send lines: no count, rather than a count of zero.
+    sent_logged = any(num(m["offers"]) + num(m["answers"]) for m in sm)
     for ph, (a, b) in phases.items():
         rows = [x for x in st if a <= num(x["t"]) <= b]
         if len(rows) < 2:
@@ -83,7 +86,7 @@ def summarise(stack_dir, peers_dir):
         r[f"{ph}: signal in, Mbit/s"] = rx * 8 / dt / 1e6
         r[f"{ph}: signal out, Mbit/s"] = tx * 8 / dt / 1e6
         msgs = sum(num(m["offers"]) + num(m["answers"]) for m in sm if a <= num(m["t"]) < b)
-        r[f"{ph}: offers and answers sent per s"] = msgs / max(b - a, 1)
+        r[f"{ph}: offers and answers sent per s"] = msgs / max(b - a, 1) if sent_logged else None
         r[f"{ph}: signal bytes in per offer or answer"] = (rx / msgs) if msgs > 0 else None
         peak = 0.0
         for p, q in zip(rows, rows[1:]):
@@ -96,6 +99,19 @@ def summarise(stack_dir, peers_dir):
         r[f"{ph}: management CPU % mean / peak"] = "%.0f / %.0f" % (
             statistics.mean(num(x["mgmt_cpu"]) for x in rows), max(num(x["mgmt_cpu"]) for x in rows))
         r[f"{ph}: management memory peak, MiB"] = max(num(x["mgmt_mem_mib"]) for x in rows)
+
+    # Messages the signal-server delivered, whole run, from its own counter.
+    delivered = 0.0
+    final = os.path.join(stack_dir, "signal-metrics-final.txt")
+    if os.path.exists(final):
+        for line in open(final):
+            if line.startswith("signal_server_deliver_duration_seconds_count{") and 'outcome="delivered"' in line:
+                delivered += num(line.split()[-1])
+    if delivered:
+        r["whole run: messages the signal-server delivered"] = f"{delivered:.0f}"
+        if len(st) > 1:
+            rx = num(st[-1]["sig_rx"]) - num(st[0]["sig_rx"])
+            r["whole run: signal bytes in per delivered message"] = rx / delivered
 
     pr = tsv(os.path.join(peers_dir, "peers.tsv"))
     ups = {}
