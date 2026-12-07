@@ -93,8 +93,8 @@ An entry of `spock_mesh_databases` may carry `repsets`, a list of `{name, tables
 the one-item form), with each table named `schema.table`, or `table` for one in `public`. The pass
 installs the spock extension in the database at this site and at each peer before its grants, and
 creates each named repset with its tables by their qualified names. `spock_mesh_goat_admin_database`
-is the admin stores' entry in `goat_admin`: the registry in set `portal_registry`, the id console's two
-stores in set `id_console` (ADR 1296). (#2659)
+is the admin stores' entry in `goat_admin`: one replication set for the portal's registry and one for
+the id console's two stores (ADR 1296). (#2659)
 
 #### Changed: goat_admin may carry spock when spock_mesh_databases names it
 
