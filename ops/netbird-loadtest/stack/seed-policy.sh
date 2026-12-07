@@ -9,6 +9,9 @@
 # for that reason and no other. The group is not `All`, so the policy is not a
 # default All->All.
 #
+# Every column management scans into a non-nullable field is set: a NULL
+# policy_rules.description fails every peer login ("cannot scan NULL").
+#
 # Usage: seed-policy.sh <account_id>   (prints the group id)
 set -euo pipefail
 acct="${1:?usage: seed-policy.sh <account_id>}"
@@ -20,8 +23,8 @@ BEGIN;
 INSERT INTO groups (id, account_id, name, issued) VALUES ('$gid', '$acct', 'pqc-loadtest', 'api');
 INSERT INTO policies (id, account_id, name, description, enabled, source_posture_checks)
   VALUES ('$pol', '$acct', 'pqc-loadtest mesh', 'load-test scratch store', true, '[]');
-INSERT INTO policy_rules (id, policy_id, name, enabled, action, destinations, sources, bidirectional, protocol, ports)
-  VALUES ('$rule', '$pol', 'pqc-loadtest mesh', true, 'accept', '["$gid"]', '["$gid"]', true, 'all', '[]');
+INSERT INTO policy_rules (id, policy_id, name, description, enabled, action, destinations, sources, bidirectional, protocol, ports)
+  VALUES ('$rule', '$pol', 'pqc-loadtest mesh', '', true, 'accept', '["$gid"]', '["$gid"]', true, 'all', '[]');
 UPDATE accounts SET network_serial = network_serial + 1 WHERE id = '$acct';
 COMMIT;
 SQL

@@ -130,5 +130,6 @@ done
 kill "$sample_pid" 2>/dev/null || true
 wait "$sample_pid" 2>/dev/null || true
 curl -s -m 3 http://127.0.0.1:9090/metrics > "$OUT/signal-metrics-final.txt" || true
+# shellcheck disable=SC2024  # the record is ours; only psql in the container needs root
 sudo -n docker exec pqcload-postgres-a-1 psql -U postgres -d netbird -tAc "SELECT count(*) FROM peers" > "$OUT/peers-in-store" || true
 case "$state" in done*) exit 0 ;; *) exit 1 ;; esac

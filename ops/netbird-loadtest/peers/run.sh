@@ -175,6 +175,7 @@ kill "$sampler_pid" 2>/dev/null || true; wait "$sampler_pid" 2>/dev/null || true
 
 step "journal summary"
 since="@$t0"
+# shellcheck disable=SC2024  # the record is ours; only journalctl needs root
 sudo -n journalctl --since "$since" -u 'pqc-nb-*' -o cat --no-pager 2>/dev/null > "$serve/j.txt" || true
 {
   echo -e "pattern\tlines"

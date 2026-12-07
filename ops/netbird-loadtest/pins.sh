@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # ops/netbird-loadtest/pins.sh — sourced: the images and client version a
 # load-test run uses. Default: the pinned versions of record, read from
 # ops/pins/fleet-pins.yaml and ops/upstream/deps/netbird.yaml in the same
