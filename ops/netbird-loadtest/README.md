@@ -31,24 +31,25 @@ synthetic and generated per run. Both sides remove what they started.
 
 | File | Side | Holds |
 |---|---|---|
-| `stack.tsv` | stack | every 5 s: signal and management CPU and memory, bytes in and out of each container, signal connected peers and messages forwarded |
+| `stack.tsv` | stack | every 5 s: signal and management CPU and memory, bytes in and out of each container, signal connected peers and federation forwards |
 | `signal-metrics.tsv` | stack | every `signal_server_*` Prometheus sample |
 | `peers.tsv` | peers | every 30 s per peer: connected peers, map size, oldest handshake, connected peers past a missed rekey, quantum-resistant peers, uplink bytes and shaper drops |
 | `ping.tsv` | peers | 10 random overlay pairs per sample, 3 pings each |
 | `events.tsv` | peers | every up and churn event |
+| `signal-messages.tsv` | peers | offers and answers the clients sent, per 10 s (from their journals; the signal-server counts no messages) |
 | `journal-counts.tsv` | peers | client log lines matching failure patterns |
 
 `report.py label=<stack dir>,<peers dir> ...` prints one Markdown table, a
-column per run, per phase: signal Mbit/s in and out, messages forwarded per
-second, bytes per forwarded message, CPU and memory, time to first handshake,
+column per run, per phase: signal Mbit/s in and out, messages per
+second as offers and answers sent, Signal bytes in per offer or answer, CPU and memory, time to first handshake,
 time to the full mesh, connected pairs, missed rekeys, quantum resistance,
 uplink use and drops, ping loss.
 
 ## Running
 
-`submit.sh <run id> <goatcore commit> <stack addr> <peers addr> "<peers/run.sh options>"`
+`submit.sh <job name> <goatcore commit> <stack addr> <peers addr> "<label>:<peers/run.sh options>;..."`
 fills `jobs/stack-job.sh` and `jobs/peers-job.sh` and hands both to the job
-relay named by `SUBMIT`. The two jobs must start together. The commit must be
+relay named by `SUBMIT`. The two jobs must start together; each runs the listed runs one after another, and a run id keeps one run's setup key and state apart from the next. The commit must be
 on GitHub; each job checks out only `ops/netbird-loadtest`, `ops/pins` and
 `ops/upstream/deps`.
 

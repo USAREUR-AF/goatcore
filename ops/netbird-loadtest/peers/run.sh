@@ -9,17 +9,17 @@
 # phases: warm (all peers up, no churn), churn (seeded random down/up, roam to
 # a new address, daemon restart), quiet (no churn). A sampler records each
 # peer's state every SAMPLE_S seconds. When the run ends, /state on
-# PEERS_ADDR:8099 says done, which ends the stack side.
+# PEERS_ADDR:8099/<run id>/state says done, which ends the stack side.
 #
 # Usage: run.sh --stack-addr <ip> --peers-addr <ip> --out <dir>
 #          [--peers 50] [--rosenpass off|on|permissive] [--uplink 2mbit]
 #          [--warm-s 300] [--churn-s 900] [--quiet-s 300] [--churn-every-s 10]
-#          [--seed 1] [--sample-s 30] [--client-version X.Y.Z]
+#          [--seed 1] [--sample-s 30] [--client-version X.Y.Z] [--run-id run]
 # Exit:  0 run completed (whatever the metrics show) · 1 harness failure · 2 usage
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 STACK_ADDR="" PEERS_ADDR="" OUT="" N=50 RP=off UPLINK=2mbit WARM_S=300 CHURN_S=900 QUIET_S=300
-CHURN_EVERY_S=10 SEED=1 SAMPLE_S=30 VER="" KEY_PORT=8099
+CHURN_EVERY_S=10 SEED=1 SAMPLE_S=30 VER="" KEY_PORT=8099 RUN_ID=run
 while [ $# -gt 0 ]; do
   case "$1" in
     --stack-addr) STACK_ADDR="$2"; shift 2 ;;
@@ -35,6 +35,7 @@ while [ $# -gt 0 ]; do
     --seed) SEED="$2"; shift 2 ;;
     --sample-s) SAMPLE_S="$2"; shift 2 ;;
     --client-version) VER="$2"; shift 2 ;;
+    --run-id) RUN_ID="$2"; shift 2 ;;
     *) sed -n '/^# Usage/,/^# Exit/p' "$0" >&2; exit 2 ;;
   esac
 done
@@ -47,8 +48,9 @@ mkdir -p "$OUT"
 NB="/opt/nb/$VER/netbird"
 SRV=/srv/pqc RUNS=/run/pqc
 serve="$(mktemp -d)"
+mkdir -p "$serve/$RUN_ID"
 step() { echo "peers: $(date -u +%FT%TZ) $*"; }
-setstate() { echo "$1" > "$serve/state"; }
+setstate() { echo "$1" > "$serve/$RUN_ID/state"; }
 ns_addr() { echo "10.200.$(( $1 / 200 + ${2:-0} )).$(( $1 % 200 + 10 ))"; }  # <peer> [roam generation]
 
 teardown() {
@@ -81,7 +83,7 @@ sudo -n sysctl -qw net.ipv4.ip_forward=1 fs.inotify.max_user_instances=4096 fs.i
 
 step "setup key from the stack host"
 key=""
-for _ in $(seq 1 120); do key="$(curl -sf -m 3 "http://$STACK_ADDR:$KEY_PORT/setup-key" || true)"; [ -n "$key" ] && break; sleep 5; done
+for _ in $(seq 1 120); do key="$(curl -sf -m 3 "http://$STACK_ADDR:$KEY_PORT/$RUN_ID/setup-key" || true)"; [ -n "$key" ] && break; sleep 5; done
 [ -n "$key" ] || fail "no setup key from $STACK_ADDR:$KEY_PORT in 10 min"
 sudo -n mkdir -p "$SRV" "$RUNS"; sudo -n chmod 700 "$RUNS"
 echo "$key" | sudo -n tee "$RUNS/setup-key" > /dev/null; sudo -n chmod 600 "$RUNS/setup-key"
@@ -176,10 +178,16 @@ kill "$sampler_pid" 2>/dev/null || true; wait "$sampler_pid" 2>/dev/null || true
 step "journal summary"
 since="@$t0"
 # shellcheck disable=SC2024  # the record is ours; only journalctl needs root
-sudo -n journalctl --since "$since" -u 'pqc-nb-*' -o cat --no-pager 2>/dev/null > "$serve/j.txt" || true
+sudo -n journalctl --since "$since" -u 'pqc-nb-*' -o short-unix --no-pager 2>/dev/null > "$serve/j.txt" || true
+# Signal messages the clients sent, per 10 s: the signal-server has no message
+# counter, so the report divides its bytes by these.
+awk 'BEGIN{OFS="\t"; print "t","offers","answers"}
+     /sending offer with serial/{o[int($1/10)*10]++; k[int($1/10)*10]=1}
+     /sending answer with serial/{a[int($1/10)*10]++; k[int($1/10)*10]=1}
+     END{for (t in k) print t, o[t]+0, a[t]+0}' "$serve/j.txt" | sort -n > "$OUT/signal-messages.tsv"
 {
   echo -e "pattern\tlines"
-  for p in rosenpass "sending offer" "received offer" "context deadline exceeded" "ICE" "connection timeout" "failed to send" "ResourceExhausted" "message larger than max"; do
+  for p in rosenpass "sending offer" "sending answer" "OnRemoteOffer" "context deadline exceeded" "ICE" "connection timeout" "failed to send" "ResourceExhausted" "message larger than max"; do
     echo -e "$p\t$(grep -ci -- "$p" "$serve/j.txt" || true)"
   done
   echo -e "all\t$(wc -l < "$serve/j.txt")"

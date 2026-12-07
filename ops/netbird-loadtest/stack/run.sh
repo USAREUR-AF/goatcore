@@ -9,12 +9,14 @@
 #
 # Every value is synthetic and made here; nothing is read from a goatnet.
 #
-# Usage: run.sh --stack-addr <ip> --peers-addr <ip> --out <dir> [--max-s 3600] [--sample-s 5]
+# Usage: run.sh --stack-addr <ip> --peers-addr <ip> --out <dir> [--run-id run] [--max-s 3600] [--sample-s 5]
+# The key is served as /<run id>/setup-key, and only a peer-host state that
+# names the same run id ends this side.
 # Env:   pins come from ops/netbird-loadtest/pins.sh unless already set.
 # Exit:  0 stack served a run to its end · 1 failure · 2 usage
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-STACK_ADDR="" PEERS_ADDR="" OUT="" MAX_S=3600 SAMPLE_S=5 KEY_PORT=8099
+STACK_ADDR="" PEERS_ADDR="" OUT="" MAX_S=3600 SAMPLE_S=5 KEY_PORT=8099 RUN_ID=run
 while [ $# -gt 0 ]; do
   case "$1" in
     --stack-addr) STACK_ADDR="$2"; shift 2 ;;
@@ -22,6 +24,7 @@ while [ $# -gt 0 ]; do
     --out) OUT="$2"; shift 2 ;;
     --max-s) MAX_S="$2"; shift 2 ;;
     --sample-s) SAMPLE_S="$2"; shift 2 ;;
+    --run-id) RUN_ID="$2"; shift 2 ;;
     *) echo "usage: run.sh --stack-addr <ip> --peers-addr <ip> --out <dir> [--max-s N] [--sample-s N]" >&2; exit 2 ;;
   esac
 done
@@ -30,8 +33,8 @@ mkdir -p "$OUT"
 # shellcheck source=../pins.sh
 . "$here/../pins.sh"
 
-work="${RUN_SCRATCH:-$(mktemp -d)}/stack"
-mkdir -p "$work/marker" "$work/serve"
+work="${RUN_SCRATCH:-$(mktemp -d)}/stack-$RUN_ID"
+mkdir -p "$work/marker" "$work/serve/$RUN_ID"
 cp "$here/compose.yml" "$work/compose.yml"
 dc() { sudo -n docker compose -p pqcload -f "$work/compose.yml" --env-file "$work/.env" "$@"; }
 step() { echo "stack: $(date -u +%FT%TZ) $*"; }
@@ -100,8 +103,8 @@ account_id="$(echo "$acct_out" | awk '/^account_id:/{print $2}')"
 group_id="$(bash "$here/seed-policy.sh" "$account_id")"
 key_out="$(dc --profile bootstrap run --rm -T bootstrap create-setup-key --account "$account_id" --role peer \
   --ttl 24h --name pqcload-peers --usage 0 --auto-groups "$group_id")"
-echo "$key_out" | awk '/^plaintext:/{print $2}' > "$work/serve/setup-key"
-[ -s "$work/serve/setup-key" ] || { step "create-setup-key gave no key"; exit 1; }
+echo "$key_out" | awk '/^plaintext:/{print $2}' > "$work/serve/$RUN_ID/setup-key"
+[ -s "$work/serve/$RUN_ID/setup-key" ] || { step "create-setup-key gave no key"; exit 1; }
 echo "$account_id" > "$OUT/account-id"
 
 step "serve setup key on $STACK_ADDR:$KEY_PORT"
@@ -122,7 +125,7 @@ bash "$here/sample.sh" "$OUT" "$SAMPLE_S" &
 sample_pid=$!
 start=$(date +%s)
 while :; do
-  state="$(curl -s -m 3 "http://$PEERS_ADDR:$KEY_PORT/state" 2>/dev/null || true)"
+  state="$(curl -s -m 3 "http://$PEERS_ADDR:$KEY_PORT/$RUN_ID/state" 2>/dev/null || true)"
   case "$state" in done*|failed*) step "peer host: $state"; break ;; esac
   [ $(( $(date +%s) - start )) -lt "$MAX_S" ] || { step "peer host not done after ${MAX_S}s"; break; }
   sleep 10

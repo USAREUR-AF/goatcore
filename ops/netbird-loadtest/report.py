@@ -72,6 +72,7 @@ def summarise(stack_dir, peers_dir):
          "uplink": cfg.get("uplink"), "mgmt": (ver.get("netbird_mgmt_image") or "").split("@")[0].split("/")[-1]}
 
     st = tsv(os.path.join(stack_dir, "stack.tsv"))
+    sm = tsv(os.path.join(peers_dir, "signal-messages.tsv"))
     for ph, (a, b) in phases.items():
         rows = [x for x in st if a <= num(x["t"]) <= b]
         if len(rows) < 2:
@@ -79,11 +80,11 @@ def summarise(stack_dir, peers_dir):
         dt = num(rows[-1]["t"]) - num(rows[0]["t"]) or 1
         rx = num(rows[-1]["sig_rx"]) - num(rows[0]["sig_rx"])
         tx = num(rows[-1]["sig_tx"]) - num(rows[0]["sig_tx"])
-        fwd = num(rows[-1]["sig_forwarded"]) - num(rows[0]["sig_forwarded"])
         r[f"{ph}: signal in, Mbit/s"] = rx * 8 / dt / 1e6
         r[f"{ph}: signal out, Mbit/s"] = tx * 8 / dt / 1e6
-        r[f"{ph}: messages forwarded per s"] = fwd / dt
-        r[f"{ph}: bytes in per forwarded message"] = (rx / fwd) if fwd > 0 else None
+        msgs = sum(num(m["offers"]) + num(m["answers"]) for m in sm if a <= num(m["t"]) < b)
+        r[f"{ph}: offers and answers sent per s"] = msgs / max(b - a, 1)
+        r[f"{ph}: signal bytes in per offer or answer"] = (rx / msgs) if msgs > 0 else None
         peak = 0.0
         for p, q in zip(rows, rows[1:]):
             d = num(q["t"]) - num(p["t"]) or 1
