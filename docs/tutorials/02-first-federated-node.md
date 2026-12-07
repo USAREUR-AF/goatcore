@@ -102,16 +102,24 @@ git fetch --tags origin
 git stash push -m "my site before <new tag>"
 git checkout <new tag>
 git stash pop
-python3 ops/goatbuilder/gen-config.py
 ```
 
 Files you created, such as your site's group_vars, are untracked and stay
 where they are. If `git stash pop` reports a conflict, the file holds both
 versions between `<<<<<<<` and `>>>>>>>`: keep your values on top of the
-release's, then `git stash drop`. The last line regenerates
-`ops/goatbuilder/goatbuilder.yaml` from the new release's pins and ladder;
-without it, `doctor` refuses the file as edited by hand
-(GB-613, "`components:` differs from what its sources generate").
+release's, then `git stash drop`.
+
+A founder built by tutorial 1, whose `ops/goatbuilder/goatbuilder.yaml`
+`gen-config.py` wrote, then regenerates it from the new release's pins and
+ladder; without it, `doctor` refuses the file as edited by hand (GB-613,
+"`components:` differs from what its sources generate"):
+
+```bash
+python3 ops/goatbuilder/gen-config.py
+```
+
+A founder that started as a goatlite skips this: its ladder has no live rung,
+so `gen-config.py` writes nothing and `doctor` makes no such check.
 
 A founder that started as a goatlite has `goatlite.yaml` and no
 `ops/goatbuilder/goatbuilder.yaml`, so `join-node` stops with GB-244. Grow it first, then declare the joining site in the grown config,
