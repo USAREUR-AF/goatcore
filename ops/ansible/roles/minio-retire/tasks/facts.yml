@@ -1,0 +1,62 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# ops/ansible/roles/minio-retire/tasks/facts.yml
+#
+# Round 4 of the declarative cutover: three plain facts, read once, that
+# decide whether this host's retirement runs at all. The umbrella playbook
+# (ops/ansible/object-store.yml) imports minio-retire.yml LAST on every site,
+# every converge, so this file must be safe and cheap to run everywhere,
+# including a site that never asked for RustFS. Nothing here writes anything.
+#
+#   retire_declared_off     the site's group_vars say minio_enabled: false.
+#                           minio_enabled defaults to true (roles/minio/tasks/
+#                           main.yml), so "true, or left unset" is the only
+#                           no-op case.
+#   retire_record_complete  the cutover record on this host
+#                           (minio_retire_cutover_record_path) shows a
+#                           finished cutover for this site_id: the record
+#                           stage and the stop-first-writer stage both
+#                           completed, and no return to MinIO is in progress.
+#                           This is the same test gates.yml makes later
+#                           ("the cutover finished on this host"), computed
+#                           here as a fact instead of an assert so a missing
+#                           or unfinished record does not fail the play.
+#   retire_minio_present    a container named minio_retire_container exists on
+#                           this host, in any state (running or stopped).
+#                           This is the same inspect gates.yml itself runs
+#                           later ("is MinIO still there?").
+#
+# The retirement (the gates and the removal) runs only when all three are
+# true. Anything else is a quiet no-op or a quiet skip: a site that still
+# declares minio_enabled true, or one that declares it false but was either
+# born without MinIO or has already been retired.
+
+- name: facts | read the cutover record for this host
+  ansible.builtin.slurp:
+    src: "{{ minio_retire_cutover_record_path }}"
+  register: _retire_facts_cutover
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: facts | is a MinIO container present on this host, in any state?
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.State.Status}}', "{{ minio_retire_container }}"]
+  register: _retire_facts_minio
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: "facts | round 4 result: retire_declared_off, retire_record_complete, retire_minio_present"
+  vars:
+    _cutover: "{{ (_retire_facts_cutover.content | b64decode | from_json) if _retire_facts_cutover.content is defined else {} }}"
+  ansible.builtin.set_fact:
+    retire_declared_off: "{{ not (minio_enabled | default(true) | bool) }}"
+    retire_record_complete: >-
+      {{ (site_id | default('') | length > 0)
+         and (_cutover.site_id | default('')) == (site_id | default(''))
+         and _cutover.stages.record.completed_at is defined
+         and _cutover.stages['stop-first-writer'].completed_at is defined
+         and _cutover.return_in_progress is not defined }}
+    retire_minio_present: "{{ (_retire_facts_minio.rc | default(1)) == 0 }}"

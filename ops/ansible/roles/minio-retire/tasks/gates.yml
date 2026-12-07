@@ -151,8 +151,9 @@
     fail_msg: >-
       The soak record {{ minio_retire_soak_path }} does not show {{ minio_retire_soak_days }} clean
       days in a row: {{ _verdict.problems | join('. ') }} ({{ _verdict.clean_days }} clean day(s) up to
-      {{ _verdict.newest_day | default('no row') }}). Run `rustfs-cutover.yml --tags soak` once a
-      day. MinIO is the only fallback until the soak passes. Nothing was changed.
+      {{ _verdict.newest_day | default('no row') }}). The object-store-compare timer writes one
+      soak row per day after the handover; `rustfs-cutover.yml --tags soak` writes the same row by
+      hand. MinIO is the only fallback until the soak passes. Nothing was changed.
     quiet: true
 
 - name: gates | RustFS answers its health path over TLS, verified with the site CA

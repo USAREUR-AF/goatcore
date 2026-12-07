@@ -8,7 +8,18 @@
 #     -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini \
 #     minio-retire.yml -e target=<site>_hosts
 #
-# It refuses, and stops or removes nothing, unless all of these hold:
+# Round 4 of the declarative cutover design: the umbrella playbook
+# (object-store.yml) imports this play LAST on every site, every converge, so
+# it is safe to run here, too, on every site, every time:
+#   - minio_enabled true, or unset (default true): a quiet no-op. Nothing
+#     below is checked, nothing changes.
+#   - minio_enabled: false, but no finished cutover record or no MinIO
+#     container on the host: a quiet skip (a site born without MinIO, or one
+#     already retired). Nothing below is checked, nothing changes.
+#   - minio_enabled: false, a finished cutover record, and a MinIO container
+#     present: everything below runs as written.
+#
+# It refuses, and stops or removes nothing, unless all of these also hold:
 #   - rustfs-cutover.yml finished on the host (its record stage), and no
 #     return to MinIO is in progress;
 #   - the run is the drill, or a complete drill record exists (the same record
