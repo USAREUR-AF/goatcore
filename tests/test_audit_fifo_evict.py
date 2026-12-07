@@ -285,8 +285,19 @@ class Eviction(unittest.TestCase):
                           "Warn when over high-water while eviction is disabled")
         self.assertLess(timer_index, warn_index)
         self.assertIn("ansible.builtin.debug", tasks[warn_index])
+        # The warning reads the EFFECTIVE flag: during a declared move to
+        # RustFS, eviction stays held (measure-only) until every reader has
+        # moved and been checked, whatever audit_fifo_evict_enabled says, and
+        # an over-water bucket must warn then too.
         self.assertEqual(tasks[warn_index]["when"],
-                         ["_evict_probe.rc == 4", "not (audit_fifo_evict_enabled | bool)"])
+                         ["_evict_probe.rc == 4", "not (audit_fifo_evict_effective_enabled | bool)"])
+        hold_index = next(i for i, task in enumerate(tasks) if task["name"] ==
+                          "Eviction on RustFS waits for every reader's check")
+        self.assertLess(hold_index, timer_index)
+        effective = tasks[hold_index]["ansible.builtin.set_fact"]["audit_fifo_evict_effective_enabled"]
+        # Effective can only ever narrow the declared flag, never widen it:
+        # a site that has not enabled eviction never evicts because of a move.
+        self.assertIn("(audit_fifo_evict_enabled | bool) and", effective)
         self.assertFalse(any("ansible.builtin.fail" in task for task in tasks),
                          "no task may fail the converge on a measurement")
         defaults = yaml.safe_load((ROOT / "ops/ansible/roles/audit-fifo-evict/defaults/main.yml").read_text())
