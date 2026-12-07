@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# {{ ansible_managed }}
+# usage: object-store-compare.sh [--check]
+set -euo pipefail
+exec python3 '{{ object_store_compare_dir }}/object_store_compare_day.py' --config '{{ object_store_compare_dir }}/config.json' "$@"

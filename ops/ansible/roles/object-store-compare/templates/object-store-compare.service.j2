@@ -1,0 +1,17 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Compare the object stores one day at a time, before and after the RustFS handover (ADR 1222)
+Documentation=file://{{ object_store_compare_dir }}/object_store_compare_day.py
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart={{ object_store_compare_dir }}/object-store-compare.sh
+# Exit 1 means today's row is not clean (events missing in the target, or a
+# soak problem), or the comparison or soak check did not complete. The row (or
+# the printed line, when nothing was written) carries the detail, and the
+# retirement gate pages on what the ledger says, so this is not a unit
+# failure.
+SuccessExitStatus=0
+TimeoutStartSec={{ object_store_compare_timeout_seconds }}
