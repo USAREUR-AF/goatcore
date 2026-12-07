@@ -104,6 +104,21 @@ for cn in test-postgres-a test-postgres-b; do
     );" >/dev/null
 done
 
+echo "[run-test] phase 2c — create goat_admin, its three store schemas and a table in each, on both"
+# The admin-store database of ADR 1296: no spock extension here, which the
+# role must install itself (nothing else does in a store's database).
+for cn in test-postgres-a test-postgres-b; do
+  docker exec -u postgres "$cn" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+    -c "CREATE DATABASE goat_admin;" >/dev/null
+  docker exec -u postgres "$cn" psql -U postgres -d goat_admin -v ON_ERROR_STOP=1 -c "
+    CREATE SCHEMA portal_registry;
+    CREATE SCHEMA id_console_onboard;
+    CREATE SCHEMA id_console_orgs;
+    CREATE TABLE portal_registry.vendors (id text PRIMARY KEY, site text NOT NULL);
+    CREATE TABLE id_console_onboard.onboard_proposals (id text PRIMARY KEY, site text NOT NULL);
+    CREATE TABLE id_console_orgs.orgs (id text PRIMARY KEY, site text NOT NULL);" >/dev/null
+done
+
 echo "[run-test] phase 3 — export cluster-shared replicator password env"
 # All sites share the same replicator pass. test-b joined test-a
 # (join_founder_site: test-a in group_vars), and the role reads the value
@@ -189,6 +204,26 @@ for i in $(seq 1 10); do
     echo "[run-test] FAIL — curated-repset write did not replicate" >&2
     exit 1
   fi
+done
+
+echo "[run-test] phase 6c — goat_admin: a row in each store schema written on a arrives on b"
+for t in portal_registry.vendors id_console_onboard.onboard_proposals id_console_orgs.orgs; do
+  TOKEN3="admin-$t-$(date +%s)"
+  docker exec -u postgres test-postgres-a psql -U postgres -d goat_admin -v ON_ERROR_STOP=1 \
+    -c "INSERT INTO $t (id, site) VALUES ('$TOKEN3', 'test-a');" >/dev/null
+  for i in $(seq 1 10); do
+    count=$(docker exec -u postgres test-postgres-b psql -U postgres -d goat_admin -tA \
+      -c "SELECT COUNT(*) FROM $t WHERE id='$TOKEN3';" | tr -d '[:space:]')
+    if [[ "$count" == "1" ]]; then
+      echo "[run-test] goat_admin $t write replicated to b in ${i}s"
+      break
+    fi
+    sleep 1
+    if [[ $i -eq 10 ]]; then
+      echo "[run-test] FAIL — goat_admin $t write did not replicate" >&2
+      exit 1
+    fi
+  done
 done
 
 echo "[run-test] phase 7 — re-run role; expect zero-change idempotency"

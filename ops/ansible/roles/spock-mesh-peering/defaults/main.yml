@@ -258,6 +258,26 @@ spock_mesh_netbird_mgmt_tables:
 #
 # Rows are seeded by site-seed-from-peer.yml before the subscription, as for
 # netbird: membership is added with synchronize_data false.
+#
+# With admin_stores_shared_database true the three stores are schemas of
+# goat_admin (ADR 1296 D1), and a goatnet born on goat_admin replicates it as
+# the one entry below: the registry's set and the console's set, each table
+# named with its store's schema (tasks/per-database.yml installs the spock
+# extension there and adds each table by its qualified name):
+#
+#   spock_mesh_databases:
+#     - "{{ spock_mesh_goat_admin_database }}"
+spock_mesh_goat_admin_database:
+  name: "{{ admin_stores_database }}"
+  replication_sets: [portal_registry, id_console]
+  repsets:
+    - name: portal_registry
+      tables: "{{ spock_mesh_portal_registry_tables | map('regex_replace', '^', portal_db_schema ~ '.') | list }}"
+    - name: id_console
+      tables: >-
+        {{ (spock_mesh_id_console_onboard_tables | map('regex_replace', '^', id_admin_console_onboard_db_schema ~ '.') | list)
+           + (spock_mesh_id_console_orgs_tables | map('regex_replace', '^', id_admin_console_org_db_schema ~ '.') | list) }}
+
 spock_mesh_portal_registry_tables:
   - vendors
   - topics
