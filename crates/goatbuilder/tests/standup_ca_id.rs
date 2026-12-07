@@ -5,6 +5,9 @@
 //! (`portal_cert_sign_ca_id`). When the two differ, standup refuses before its
 //! first phase, a dry run included, naming both files and both values (GB-617).
 
+#[path = "common/test_home.rs"]
+mod test_home;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -46,7 +49,8 @@ fn checkout(manifest_id: &str, vars_id: &str) -> tempfile::TempDir {
 }
 
 fn dry_run(root: &Path) -> (i32, String) {
-    let o = Command::new(env!("CARGO_BIN_EXE_goatbuilder"))
+    // A home of the test's own: a dry run still writes its run record.
+    let o = test_home::isolate(&mut Command::new(env!("CARGO_BIN_EXE_goatbuilder")))
         .args(["-C"])
         .arg(root)
         .args(["standup", "zagros", "--site", "zagros", "--profile", "lan", "--dry-run"])
