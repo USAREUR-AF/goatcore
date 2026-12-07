@@ -577,3 +577,25 @@ goat_offboard_github_orgs: "usareur-af,USAREUR-AF"
 #     goatnet's group_vars, never in a site's or a host's vars: the guard
 #     refuses a play whose hosts carry different lists. ---
 island_write_classes: []
+
+# --- The mirror writer's scrape target (ADR 1222; the declared rounds of the
+#     object store move, docs/operations/object-store-migration.md). Round 1
+#     declares audit_subscriber_mirror_store: rustfs, and the audit-subscriber
+#     role then starts a second writer (container audit-subscriber-rustfs,
+#     port 9303 inside it) only once Prometheus is set to scrape it. The
+#     shared stack's prometheus.yml renders the target from this value, and the
+#     cutover's stage 2 reads it as the declared target, so a site that
+#     declares the mirror never sets it by hand. It disappears with the mirror,
+#     and when round 3 declares the writer on RustFS. A site that set it in its
+#     own group_vars for the stage-by-stage play keeps that value.
+#     The derivation is kept under its own name as well, so stage 2 can tell a
+#     derived value from one a site set: on a site with a separate monitoring
+#     host the derived value says nothing about what that host scrapes. The
+#     monitoring play also keeps the target while this host's cutover record
+#     shows the mirror running (ops/ansible/obs.yml). ---
+audit_subscriber_second_writer_target_derived: >-
+  {{ 'audit-subscriber-rustfs:9303'
+     if ((audit_subscriber_mirror_store | default('')) == 'rustfs'
+         and (audit_subscriber_object_store | default('minio')) != 'rustfs')
+     else '' }}
+audit_subscriber_second_writer_target: "{{ audit_subscriber_second_writer_target_derived }}"

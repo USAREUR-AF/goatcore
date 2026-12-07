@@ -1,0 +1,15 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# The portal audit reader, before it moves to RustFS: the record names RustFS
+# first, as for the evictor (reader-evictor-before.yml). Stage 4 runs it and
+# then deploys the portal; in round 2 the portal role runs it through
+# reader-round.yml and then deploys itself.
+
+- name: readers | record the portal's store, before it moves
+  ansible.builtin.include_tasks:
+    file: record-patch.yml
+    apply: {tags: [readers]}
+  vars:
+    cutover_patch:
+      consumers: {portal_audit: rustfs}

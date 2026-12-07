@@ -1,0 +1,125 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# object-store-compare: see defaults/main.yml for why this timer exists.
+
+- name: Is a cutover record already on this host?
+  ansible.builtin.stat:
+    path: "{{ object_store_compare_cutover_record_path }}"
+  register: _object_store_compare_record
+
+# The site is in a move when either is true: the writer role's mirror switch
+# is set (round 1's declaration, before rustfs-cutover.yml has written its
+# first record), or a cutover record already exists on the host (every round
+# after that). A site that has never opted in to RustFS, and a site that has
+# finished retiring MinIO and removed the record, are both the "not in a
+# move" case below: this role removes its timer there instead of installing
+# one with nothing to compare.
+- name: Has MinIO's retirement already been recorded here?
+  ansible.builtin.stat:
+    path: "{{ object_store_compare_retire_record_path }}"
+  register: _object_store_compare_retired
+
+# The move ends at the retirement: the cutover record stays on the host as
+# evidence, but once retire.json exists there is no second store to compare
+# and no soak left to prove, so the timer is removed with the move's end.
+- name: The site is moving its object store
+  ansible.builtin.set_fact:
+    object_store_compare_in_move: >-
+      {{ ((audit_subscriber_mirror_store | default('') | length > 0) or (_object_store_compare_record.stat.exists | default(false)))
+         and not (_object_store_compare_retired.stat.exists | default(false)) }}
+
+- name: Install and run the comparison timer (the site is in a move)
+  when: object_store_compare_in_move | bool
+  block:
+    - name: Create the install directory
+      ansible.builtin.file:
+        path: "{{ object_store_compare_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0750"
+
+    # Reuses the engine rustfs-cutover.yml uses, rather than keeping a second
+    # copy of the comparison logic: one file, read from the sibling role, is
+    # the reviewed and tested source (roles/rustfs-cutover/tests/
+    # test_audit_store_diff.py).
+    - name: Install the comparison engine (reused from rustfs-cutover)
+      ansible.builtin.copy:
+        src: "{{ role_path }}/../rustfs-cutover/files/audit_store_diff.py"
+        dest: "{{ object_store_compare_dir }}/audit_store_diff.py"
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Install this role's own engine
+      ansible.builtin.copy:
+        src: object_store_compare_day.py
+        dest: "{{ object_store_compare_dir }}/object_store_compare_day.py"
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Install the wrapper
+      ansible.builtin.template:
+        src: object-store-compare.sh.j2
+        dest: "{{ object_store_compare_dir }}/object-store-compare.sh"
+        owner: root
+        group: root
+        mode: "0750"
+
+    - name: Render the configuration
+      ansible.builtin.template:
+        src: config.json.j2
+        dest: "{{ object_store_compare_dir }}/config.json"
+        owner: root
+        group: root
+        mode: "0640"
+
+    - name: Install the systemd units
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - object-store-compare.service
+        - object-store-compare.timer
+      register: _object_store_compare_units
+
+    - name: Reload systemd when a unit changed
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when: _object_store_compare_units is changed
+
+    # A dry run of the installed engine and configuration, never the ledgers:
+    # a broken render or a missing engine is caught here, before the timer is
+    # ever trusted to run unattended.
+    - name: Check the installed engine and configuration
+      ansible.builtin.command:
+        argv:
+          - "{{ object_store_compare_dir }}/object-store-compare.sh"
+          - --check
+      register: _object_store_compare_check
+      changed_when: false
+      failed_when: false
+
+    - name: The check passed
+      ansible.builtin.assert:
+        that:
+          - _object_store_compare_check.rc == 0
+        fail_msg: >-
+          object-store-compare's configuration or engine did not check out
+          (exit {{ _object_store_compare_check.rc }}): {{ _object_store_compare_check.stdout_lines | default([]) | join('; ') }}.
+          The timer was NOT started.
+        quiet: true
+
+    - name: Enable and start the comparison timer
+      ansible.builtin.systemd_service:
+        name: object-store-compare.timer
+        enabled: true
+        state: started
+
+- name: Remove the comparison timer (the site is not in a move)
+  ansible.builtin.include_tasks: absent.yml
+  when: not (object_store_compare_in_move | bool)

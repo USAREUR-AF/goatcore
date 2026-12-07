@@ -32,14 +32,9 @@
          and (cutover_record.consumers | default({})).audit_fifo_evict | default('minio') == 'rustfs' }}
 
 - name: readers back | no eviction pass on RustFS is pending
-  ansible.builtin.assert:
-    that:
-      - not _back_evictor.results[1].stat.exists
-    fail_msg: >-
-      {{ _back_evictor.results[1].item }} exists: an eviction pass on RustFS has
-      not finished, and moving the evictor now would resume it against MinIO. Let
-      the next timer pass finish it, then run this again. No reader was moved.
-    quiet: true
+  ansible.builtin.include_tasks:
+    file: reader-back-evictor-pending.yml
+    apply: {tags: [always]}
   when: cutover_rollback_evictor | bool
 
 - name: readers back | return the portal audit reader to MinIO
@@ -56,21 +51,10 @@
 - name: readers back | restart the portal now, before it is checked
   ansible.builtin.meta: flush_handlers
 
-- name: readers back | check the portal reads MinIO
+- name: readers back | check the portal reads MinIO, then record it there
   ansible.builtin.include_tasks:
-    file: reader-check.yml
+    file: reader-back-portal.yml
     apply: {tags: [always]}
-  vars:
-    reader_expect_endpoint: "{{ rustfs_cutover_minio_reader_endpoint }}"
-  when: cutover_rollback_portal | bool
-
-- name: readers back | record the portal's store
-  ansible.builtin.include_tasks:
-    file: record-patch.yml
-    apply: {tags: [always]}
-  vars:
-    cutover_patch:
-      consumers: {portal_audit: minio}
   when: cutover_rollback_portal | bool
 
 - name: readers back | return the evictor to MinIO, as the site declares it

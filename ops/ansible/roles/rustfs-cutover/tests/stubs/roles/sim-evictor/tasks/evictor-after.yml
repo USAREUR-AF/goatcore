@@ -1,0 +1,11 @@
+- name: The declared move of the evictor, recorded
+  ansible.builtin.include_role:
+    name: rustfs-cutover
+    tasks_from: reader-round.yml
+  vars:
+    reader_round_step: '{{ ''evictor-after'' if object_store_guard_verdict == ''move_reader''
+      else ''evictor-back-after'' }}'
+  when:
+  - (rustfs_enabled | default(false) | bool) or audit_fifo_evict_object_store != 'minio'
+  - object_store_guard_for | default('') == 'audit_fifo_evict'
+  - object_store_guard_verdict | default('converged') in ['move_reader', 'move_back_reader']

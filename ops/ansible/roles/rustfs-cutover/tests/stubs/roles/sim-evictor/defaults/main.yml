@@ -1,0 +1,2 @@
+audit_fifo_evict_object_store: minio
+audit_fifo_evict_enabled: false

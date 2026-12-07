@@ -1,0 +1,16 @@
+---
+- name: portal | the selector against this host's cutover record
+  ansible.builtin.include_tasks: "{{ lookup('env', 'REAL_ROLES') }}/../tasks/object-store-selector-guard.yml"
+  vars:
+    object_store_guard_consumer: portal_audit
+    object_store_guard_selected: "{{ portal_audit_object_store }}"
+    object_store_guard_variable: portal_audit_object_store
+  when: (rustfs_enabled | default(false) | bool) or portal_audit_object_store != 'minio'
+- name: hooks before, taken from the real role
+  ansible.builtin.include_tasks: "{{ role_path }}/tasks/portal-before.yml"
+- name: sim portal | deploy
+  ansible.builtin.command:
+    argv: [python3, "{{ stub_dir }}/role.py", goat-zenoh-portal, "{{ {'store': portal_audit_object_store, 'guard_moving': false} | to_json }}"]
+  changed_when: true
+- name: hooks after, taken from the real role
+  ansible.builtin.include_tasks: "{{ role_path }}/tasks/portal-after.yml"

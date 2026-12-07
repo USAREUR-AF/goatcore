@@ -35,6 +35,21 @@
 # in <site>_hosts group_vars and re-running this playbook — but only AFTER
 # the operator pre-creates the audit-integrity bucket with Object-Lock
 # COMPLIANCE 1y per ADR 0811 (Block 82S.3 — irreversible).
+#
+# Object store move (ADR 1222, docs/operations/object-store-migration.md). On
+# a site that declares a round of the move in its group_vars, this play also
+# makes the writer's move for that round: the mirror writer
+# (audit_subscriber_mirror_store: rustfs), the handover
+# (audit_subscriber_object_store: rustfs once the readers are on RustFS), or
+# the return (audit_subscriber_object_store back to minio after the handover).
+# The handover and the return refuse, changing nothing, unless the run carries
+# the typed confirmation that names the site:
+#
+#   -e audit_subscriber_confirm_store_move=<site id>
+#   -e audit_subscriber_return_accept_rustfs_only_events=<site id>
+#
+# Both are typed on the command line, never committed; ops/ci check enforces
+# repo and overlay hygiene. A site that declares no round deploys as before.
 
 - name: deploy goat-audit-subscriber (Block 82S.2)
   hosts: "{{ target | mandatory }}"   # -e target=<site>_hosts

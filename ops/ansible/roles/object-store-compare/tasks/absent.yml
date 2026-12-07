@@ -1,0 +1,38 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+# A site that has never opted in to RustFS, or has finished the move and
+# retired MinIO, has nothing left to compare. Stop and remove the timer and
+# the engine. NEVER remove days.jsonl or soak.jsonl here: they are the
+# evidence of the move, read by the round 2 guard and by minio-retire.yml's
+# gate, and this role does not own either file's retention.
+
+- name: "object-store-compare | stop and disable the timer"
+  ansible.builtin.systemd_service:
+    name: object-store-compare.timer
+    enabled: false
+    state: stopped
+  failed_when: false
+
+- name: "object-store-compare | remove the units"
+  ansible.builtin.file:
+    path: "/etc/systemd/system/{{ item }}"
+    state: absent
+  loop:
+    - object-store-compare.service
+    - object-store-compare.timer
+  register: _object_store_compare_units_removed
+
+- name: "object-store-compare | reload systemd when a unit was removed"
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: _object_store_compare_units_removed is changed
+
+- name: "object-store-compare | remove the engine, the wrapper and the configuration"
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ object_store_compare_dir }}/audit_store_diff.py"
+    - "{{ object_store_compare_dir }}/object_store_compare_day.py"
+    - "{{ object_store_compare_dir }}/object-store-compare.sh"
+    - "{{ object_store_compare_dir }}/config.json"

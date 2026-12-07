@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Hourly object store comparison and daily soak check (ADR 1222)
+
+[Timer]
+OnCalendar={{ object_store_compare_oncalendar }}
+Persistent=true
+AccuracySec=5min
+
+[Install]
+WantedBy=timers.target

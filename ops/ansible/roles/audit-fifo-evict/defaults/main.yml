@@ -41,8 +41,12 @@ audit_fifo_evict_quota_gib: "{{ (rustfs_audit_bucket_quota_gib | default(0)) if 
 # the storage CA below, so they always change together:
 # an evictor measuring one store against the other store's quota is worse than
 # one not running. A goatnet that has not started its move leaves it unset and
-# renders what it rendered before. rustfs-cutover.yml is the only play that
-# moves it (docs/operations/object-store-migration.md).
+# renders what it rendered before. It moves in round 2 of the declared move, by
+# this role once the evidence holds, or in stage 4 of rustfs-cutover.yml; a
+# selector that skips a round is refused
+# (docs/operations/object-store-migration.md). On RustFS, eviction stays off
+# (measure only) until every reader has moved and been checked, whatever
+# audit_fifo_evict_enabled says (audit_fifo_evict_effective_enabled).
 #
 # The secret name (audit_fifo_evict_secret_envvar, below) is not derived from
 # it: goatbuilder doctor and deploy-secrets-needed.py read that default in one

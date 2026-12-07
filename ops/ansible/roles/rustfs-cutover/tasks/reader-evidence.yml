@@ -1,0 +1,176 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# Round 2 of the declared object store move: may a reader move to RustFS?
+# object-store-selector-guard.yml includes this file (through include_role, so
+# this role's defaults apply) when a reader's selector names RustFS and the
+# record places it on MinIO. It answers in one fact and moves nothing:
+#
+#   object_store_reader_evidence: {ok, problems, clean_days, days_required,
+#                                  ledger, ledger_rows, overlap_start}
+#
+# The evidence is stage 3's, judged by the same tasks (overlap-judge.yml):
+#   - the comparison ledger the daily timer writes
+#     (/var/lib/goat/object-store-compare/days.jsonl, or
+#     rustfs_cutover_compare_ledger_path; one JSON object per line) shows at
+#     least rustfs_cutover_overlap_days clean days, consecutive from the
+#     overlap start in the record with no day left out, the newest ending no
+#     longer ago than rustfs_cutover_compare_max_age_seconds;
+#   - the newest object the mirror writer stored is locked GOVERNANCE for the
+#     retention days, within rustfs_cutover_retention_tolerance_seconds;
+#   - neither writer has failed a write, dropped an event or restarted since
+#     the mirror's baseline.
+# The preflight and the rung come first, as for stage 4. Every unmet item is
+# named, not only the first.
+#
+# It is judged once per run: a second reader in the same run reads the same
+# answer. When the evidence holds, the overlap stage is recorded as stage 3
+# records it, because the handover (stage 5) requires it.
+
+# The block's condition is asked again before each of its tasks, so it reads a
+# flag set once here, not the answer the block itself sets.
+- name: reader evidence | is there an answer from earlier in this run?
+  ansible.builtin.set_fact:
+    _reader_evidence_fresh: "{{ object_store_reader_evidence is not defined }}"
+
+- name: reader evidence | judge it, once per run
+  when: _reader_evidence_fresh | bool
+  vars:
+    # Where the object-store-compare timer writes its days. A site that moves
+    # that role's record directory sets this to the same path.
+    _ledger_path: "{{ rustfs_cutover_compare_ledger_path }}"
+  block:
+    - name: reader evidence | nothing judged yet
+      ansible.builtin.set_fact:
+        _reader_evidence_problems: []
+        _reader_evidence_loaded: false
+
+    - name: reader evidence | the record, the site, the rung and the preflight
+      block:
+        - name: reader evidence | load
+          ansible.builtin.include_tasks: load.yml
+
+        - name: reader evidence | the record is read
+          ansible.builtin.set_fact:
+            _reader_evidence_loaded: true
+
+        - name: reader evidence | the mirror writer has run, and the first writer has not stopped
+          ansible.builtin.assert:
+            that:
+              - cutover_stages['second-writer'].completed_at is defined
+              - not (cutover_first_writer_stopped | bool)
+            fail_msg: >-
+              The record shows {{ 'the first writer stopped' if cutover_first_writer_stopped | bool
+              else 'no mirror writer run (stage second-writer)' }} on this host, so the readers'
+              round does not apply.
+            quiet: true
+
+        - name: reader evidence | preflight
+          ansible.builtin.include_tasks: preflight.yml
+          when: not (cutover_preflight_passed | default(false) | bool)
+      rescue:
+        - name: reader evidence | keep what failed
+          ansible.builtin.set_fact:
+            _reader_evidence_problems: >-
+              {{ _reader_evidence_problems + [ansible_failed_task.name ~ ': '
+                 ~ (ansible_failed_result.msg | default('the task failed') | string | regex_replace('\s+', ' ') | truncate(600, true, '...'))] }}
+
+    - name: reader evidence | read the comparison ledger
+      ansible.builtin.slurp:
+        src: "{{ _ledger_path }}"
+      register: _reader_evidence_ledger
+      failed_when: false
+      changed_when: false
+      check_mode: false
+      when: _reader_evidence_loaded | bool
+
+    - name: reader evidence | the ledger, read
+      when: _reader_evidence_loaded | bool
+      block:
+        # Every row of the ledger that ends after the overlap began. A row of an
+        # earlier overlap (before a rollback) ends before it and is left out; a row
+        # that straddles the start is kept, and the judgement names it.
+        - name: reader evidence | the compared days of this overlap
+          vars:
+            _start: "{{ cutover_stages['second-writer'].overlap_start | default('') }}"
+            _text: "{{ (_reader_evidence_ledger.content | b64decode) if _reader_evidence_ledger.content is defined else '' }}"
+            _parsed: >-
+              {%- set out = namespace(rows=[], bad=[]) -%}
+              {%- for line in _text.splitlines() if line | trim | length > 0 -%}
+              {%- if (line | trim).startswith('{') and (line | trim).endswith('}') -%}
+              {%- set row = line | from_json -%}
+              {%- if (row.until | default('') | string)[:19] > _start[:19] -%}
+              {%- set out.rows = out.rows + [row] -%}
+              {%- endif -%}
+              {%- else -%}
+              {%- set out.bad = out.bad + [loop.index] -%}
+              {%- endif -%}
+              {%- endfor -%}
+              {{ {'rows': out.rows, 'bad': out.bad} | to_json }}
+          ansible.builtin.set_fact:
+            _reader_evidence_rows: "{{ (_parsed | from_json).rows }}"
+            _reader_evidence_ledger_problems: >-
+              {{ ([('the comparison ledger ' ~ _ledger_path ~ ' is absent: the object-store-compare timer'
+                    ~ ' has not run on this host yet (round 1 installs it; its first row comes one day after the overlap began, '
+                    ~ _start ~ ')')] if _reader_evidence_ledger.content is not defined else [])
+                 + ([('lines ' ~ ((_parsed | from_json).bad | join(', ')) ~ ' (counting non-empty lines) of the comparison ledger are not JSON objects')]
+                    if (_parsed | from_json).bad | length > 0 else []) }}
+      rescue:
+        - name: reader evidence | the ledger could not be read
+          ansible.builtin.set_fact:
+            _reader_evidence_rows: []
+            _reader_evidence_ledger_problems:
+              - "the comparison ledger {{ _ledger_path }} could not be read as one JSON object per line: {{ ansible_failed_result.msg | default('') | string | truncate(300, true, '...') }}"
+
+    - name: reader evidence | the three proofs of the overlap, every one judged
+      ansible.builtin.include_tasks: overlap-judge.yml
+      vars:
+        overlap_compare_rows: "{{ _reader_evidence_rows }}"
+        overlap_compare_source: >-
+          the ledger {{ _ledger_path }} holds {{ _reader_evidence_rows | length }}
+          compared day(s) since the overlap began
+        overlap_collect: true
+      when: _reader_evidence_loaded | bool
+
+    - name: reader evidence | the answer
+      vars:
+        _gates: "{{ [_overlap_gate_retention | default({}), _overlap_gate_writers | default({}), _overlap_gate_compare | default({})] }}"
+        _failed: "{{ _gates | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='msg') | map('regex_replace', '\\s+', ' ') | list }}"
+        _problems: "{{ _reader_evidence_problems + (_reader_evidence_ledger_problems | default([])) + (_failed if _reader_evidence_loaded | bool else []) }}"
+      ansible.builtin.set_fact:
+        object_store_reader_evidence:
+          ok: "{{ _reader_evidence_loaded | bool and _problems | length == 0 }}"
+          problems: "{{ _problems }}"
+          clean_days: "{{ (cutover_compare | default({})).clean_days | default(0) }}"
+          days_required: "{{ rustfs_cutover_overlap_days | int }}"
+          ledger: "{{ _ledger_path }}"
+          ledger_rows: "{{ _reader_evidence_rows | default([]) | length }}"
+          overlap_start: "{{ (cutover_stages | default({}))['second-writer'].overlap_start | default('') }}"
+
+    # The handover (stage 5) requires a completed overlap stage. The ledger's
+    # days stand where stage 3 lists the report files.
+    - name: reader evidence | record the overlap, as stage 3 does
+      ansible.builtin.include_tasks: record-patch.yml
+      vars:
+        cutover_patch:
+          stages:
+            overlap:
+              completed_at: "{{ now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+              retention_gate: "{{ cutover_retention_gate }}"
+              retention_gate_object: "{{ cutover_second_probe.newest }}"
+              compare: "{{ cutover_compare }}"
+              compare_ledger: "{{ _ledger_path }}"
+              compare_ledger_days: "{{ _reader_evidence_rows | map(attribute='since') | list }}"
+              first_writer: "{{ cutover_first_probe }}"
+              second_writer: "{{ cutover_second_probe }}"
+      when: object_store_reader_evidence.ok | bool
+
+    - name: reader evidence | journal the overlap
+      ansible.builtin.include_tasks: journal.yml
+      vars:
+        journal_stage: overlap
+        journal_result: ok
+        journal_detail: >-
+          judged from the ledger for the readers' round: {{ object_store_reader_evidence.clean_days }} clean day(s)
+          of {{ object_store_reader_evidence.days_required }}
+      when: object_store_reader_evidence.ok | bool

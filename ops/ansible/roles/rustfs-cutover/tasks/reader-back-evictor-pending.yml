@@ -1,0 +1,17 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# The evictor, before it moves back to MinIO: no eviction pass on RustFS may
+# be pending. The rollback and the return run it through readers-back.yml; in
+# a reverted round 2 the evictor role runs it through reader-round.yml.
+# Reads _back_evictor: the stat of [config.json, pending-pass.json].
+
+- name: readers back | no eviction pass on RustFS is pending
+  ansible.builtin.assert:
+    that:
+      - not _back_evictor.results[1].stat.exists
+    fail_msg: >-
+      {{ _back_evictor.results[1].item }} exists: an eviction pass on RustFS has
+      not finished, and moving the evictor now would resume it against MinIO. Let
+      the next timer pass finish it, then run this again. No reader was moved.
+    quiet: true

@@ -1,0 +1,239 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# Round 2 of the declared object store move, run by the reader roles
+# themselves. When object-store-selector-guard.yml answers move_reader or
+# move_back_reader, the portal role and the evictor role each make their own
+# move with the pieces stage 4 uses, in the same order, through include_role
+# of this file (so this role's defaults apply):
+#
+#   - ansible.builtin.include_role:
+#       name: rustfs-cutover
+#       tasks_from: reader-round.yml
+#     vars:
+#       reader_round_step: portal-before
+#
+# The role deploys itself between its two steps.
+#
+#   portal-before        record the portal on RustFS (reader-portal-before.yml)
+#   portal-after         restart and check it (reader-portal-after.yml), record
+#                        the check, then, when the evictor has moved or is not
+#                        installed, check every other reader, enable eviction
+#                        where declared and record the stage
+#                        (reader-finish.yml)
+#   evictor-before       no pass pending, record the evictor on RustFS
+#                        (reader-evictor-before.yml). When the portal has moved
+#                        and was checked, the evictor is the last reader: the
+#                        other readers are checked now, and the role deploys
+#                        with eviction as declared. Otherwise it deploys
+#                        measure-only (object_store_reader_eviction_hold), and
+#                        the portal enables eviction after its check
+#   evictor-after        when the evictor was the last reader: record the stage
+#   portal-back-before   journal the start of the move back
+#   portal-back-after    restart and check the portal on MinIO, then record it
+#                        (reader-back-portal.yml)
+#   evictor-back-before  no pass on RustFS pending
+#                        (reader-back-evictor-pending.yml)
+#   evictor-back-after   record the evictor on MinIO
+#
+# A reader that moves back also takes the completed readers' stage out of the
+# record (kept under readers_returned): the readers' round must then be done
+# again in full before the writer may hand over, and the evictor holds
+# eviction until it is.
+#
+# Each move is recorded with moved_by: declaration (record-patch.yml). The
+# selector guard moves a reader back on a declaration only when a declaration
+# moved it; a reader moved by rustfs-cutover.yml --tags readers stays where the
+# play put it until the play finishes or undoes the cutover.
+#
+# Every step writes the journal (stage readers, or readers-back) and, when a
+# task fails, ends the run with the four lines every stop prints: STOPPED,
+# ROLLBACK, STATE and DECISION.
+
+- name: reader round | the record as it is now
+  ansible.builtin.slurp:
+    src: "{{ rustfs_cutover_record_path }}"
+  register: _reader_round_record
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+- name: reader round | parse the record
+  ansible.builtin.set_fact:
+    cutover_record: "{{ (_reader_round_record.content | b64decode | from_json) if _reader_round_record.content is defined else {} }}"
+    cutover_stages: "{{ ((_reader_round_record.content | b64decode | from_json) if _reader_round_record.content is defined else {}).stages | default({}) }}"
+    _reader_round_back: "{{ reader_round_step in ['portal-back-before', 'portal-back-after', 'evictor-back-before', 'evictor-back-after'] }}"
+
+# Every consumer this round moves is recorded as moved by a declaration
+# (record-patch.yml, moved_by): only such a reader moves back on a declaration.
+- name: reader round | {{ reader_round_step }}
+  vars:
+    cutover_moved_by: declaration
+  block:
+    - name: reader round | the move begins
+      ansible.builtin.include_tasks: journal.yml
+      vars:
+        journal_stage: "{{ 'readers-back' if _reader_round_back | bool else 'readers' }}"
+        journal_result: start
+        journal_detail: "{{ reader_round_step }}, declared in the site's settings"
+      when: reader_round_step in ['portal-before', 'evictor-before', 'portal-back-before', 'evictor-back-before']
+
+    # -- The portal moves to RustFS ------------------------------------------------
+    - name: reader round | the portal, before it moves
+      ansible.builtin.include_tasks: reader-portal-before.yml
+      when: reader_round_step == 'portal-before'
+
+    - name: reader round | the portal, after it moved
+      when: reader_round_step == 'portal-after'
+      block:
+        - name: reader round | the portal, restarted and checked
+          ansible.builtin.include_tasks: reader-portal-after.yml
+
+        - name: reader round | record the portal's check
+          ansible.builtin.include_tasks: record-patch.yml
+          vars:
+            cutover_patch:
+              stages: {readers: {portal: "{{ cutover_reader_check }}"}}
+
+        - name: reader round | is the evictor installed on this host, and is a pass pending?
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/config.json"
+            - "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/pending-pass.json"
+          register: _reader_round_evictor
+
+        # A skipped task still registers its result, so the stat has its own
+        # name and is copied only where it ran.
+        - name: reader round | is the portal the last reader to move?
+          ansible.builtin.set_fact:
+            _readers_evictor: "{{ _reader_round_evictor }}"
+            _reader_round_last: >-
+              {{ not _reader_round_evictor.results[0].stat.exists
+                 or (cutover_record.consumers | default({})).audit_fifo_evict | default('minio') == 'rustfs' }}
+
+        - name: reader round | the other readers, eviction, and the stage record
+          ansible.builtin.include_tasks: reader-finish.yml
+          when: _reader_round_last | bool
+
+    # -- The evictor moves to RustFS -----------------------------------------------
+    - name: reader round | the evictor, before it moves
+      when: reader_round_step == 'evictor-before'
+      block:
+        - name: reader round | no pass pending, and the evictor recorded on RustFS
+          ansible.builtin.include_tasks: reader-evictor-before.yml
+
+        - name: reader round | is the evictor the last reader to move?
+          ansible.builtin.set_fact:
+            object_store_reader_finish_now: >-
+              {{ (cutover_record.consumers | default({})).portal_audit | default('minio') == 'rustfs'
+                 and (cutover_stages.readers | default({})).portal is defined }}
+
+        - name: reader round | eviction waits for the portal's check
+          ansible.builtin.set_fact:
+            object_store_reader_eviction_hold: "{{ not (object_store_reader_finish_now | bool) }}"
+
+        - name: reader round | the other readers are checked before eviction is enabled
+          ansible.builtin.include_tasks: reader-finish.yml
+          vars:
+            reader_finish_steps: [extra]
+          when: object_store_reader_finish_now | bool
+
+    - name: reader round | the evictor, after it moved
+      ansible.builtin.include_tasks: reader-finish.yml
+      vars:
+        reader_finish_steps: [complete]
+        reader_finish_portal_check: "{{ cutover_stages.readers.portal }}"
+      when:
+        - reader_round_step == 'evictor-after'
+        - object_store_reader_finish_now | default(false) | bool
+
+    # -- A reader moves back to MinIO ----------------------------------------------
+    - name: reader round | the portal, back on MinIO
+      when: reader_round_step == 'portal-back-after'
+      block:
+        - name: reader round | restart the portal now, before it is checked
+          ansible.builtin.meta: flush_handlers
+
+        - name: reader round | check the portal reads MinIO, then record it there
+          ansible.builtin.include_tasks: reader-back-portal.yml
+
+    - name: reader round | the evictor, before it moves back
+      when: reader_round_step == 'evictor-back-before'
+      block:
+        - name: reader round | is the evictor installed, and is a pass pending?
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/config.json"
+            - "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/pending-pass.json"
+          register: _reader_round_back_evictor
+
+        - name: reader round | keep the stat
+          ansible.builtin.set_fact:
+            _back_evictor: "{{ _reader_round_back_evictor }}"
+
+        - name: reader round | no eviction pass on RustFS is pending
+          ansible.builtin.include_tasks: reader-back-evictor-pending.yml
+          when: _back_evictor.results[0].stat.exists
+
+    - name: reader round | record the reader back on MinIO, and the readers' round no longer complete
+      ansible.builtin.include_tasks: record-patch.yml
+      vars:
+        _consumer: "{{ 'portal_audit' if reader_round_step == 'portal-back-after' else 'audit_fifo_evict' }}"
+        cutover_replace: true
+        cutover_patch: >-
+          {{ cutover_record | combine({
+               'consumers': (cutover_record.consumers | default({})) | combine({_consumer: 'minio'}),
+               'stages': (cutover_record.stages | default({})) | dict2items | rejectattr('key', 'equalto', 'readers') | items2dict,
+               'readers_returned': (cutover_record.readers_returned | default([]))
+                 + [{'at': now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ'), 'consumer': _consumer,
+                     'readers_stage': (cutover_record.stages | default({})).readers | default({})}]}) }}
+      when: reader_round_step in ['portal-back-after', 'evictor-back-after']
+
+    - name: reader round | the move ends
+      ansible.builtin.include_tasks: journal.yml
+      vars:
+        journal_stage: "{{ 'readers-back' if _reader_round_back | bool else 'readers' }}"
+        journal_result: ok
+        journal_detail: >-
+          {{ reader_round_step }}:
+          {{ ('the readers moved and were checked; eviction '
+              ~ ('enabled' if (cutover_stages.readers | default({})).eviction_enabled | default(false) | bool else 'not enabled'))
+             if (cutover_stages.readers | default({})).completed_at is defined and not _reader_round_back | bool
+             else ('the other readers have not all moved: the stage completes when the last one does'
+                   if not _reader_round_back | bool
+                   else 'the reader is back on MinIO; the readers round is no longer complete') }}
+      when: reader_round_step in ['portal-after', 'evictor-after', 'portal-back-after', 'evictor-back-after']
+
+  rescue:
+    - name: reader round | journal the stop
+      ansible.builtin.include_tasks: journal.yml
+      vars:
+        journal_stage: "{{ 'readers-back' if _reader_round_back | bool else 'readers' }}"
+        journal_result: stopped
+        journal_detail: >-
+          {{ reader_round_step }}: {{ ansible_failed_task.name | default('a task') }}:
+          {{ ansible_failed_result.msg | default('the task failed') | string | regex_replace('\s+', ' ') | truncate(240, true, '...') }}
+
+    - name: reader round | STOPPED, with the way back
+      vars:
+        _variable: "{{ 'portal_audit_object_store' if reader_round_step.startswith('portal') else 'audit_fifo_evict_object_store' }}"
+        _way_back: >-
+          {{ ('Both writers are running and MinIO holds every event. Fix the cause and run the deploy again as
+               declared: the move is made and checked again. Or set ' ~ _variable ~ ': minio again (revert the
+               round 2 commit) and run the deploy: the role moves this reader back once MinIO is shown complete.
+               Where the evictor already reads RustFS, it measures only and deletes nothing until the readers
+               round completes.')
+             if not _reader_round_back | bool else
+             ('The reader may already run on MinIO, and the record still places it on RustFS. Fix the cause and
+               run the deploy again: the move back is made and checked again. Or set ' ~ _variable ~ ': rustfs
+               again: the role then moves it to RustFS on the evidence.') }}
+      ansible.builtin.fail:
+        msg:
+          - >-
+            STOPPED at the readers' round ({{ reader_round_step }}) for site {{ site_id | default('unknown') }},
+            in the task "{{ ansible_failed_task.name | default('a task') }}". The reason is in the failed task above.
+          - "ROLLBACK: {{ _way_back | regex_replace('\\s+', ' ') }}"
+          - "STATE: {{ rustfs_cutover_command }} --tags status   (prints the journal {{ rustfs_cutover_journal_path }} and the state; it changes nothing)"
+          - "DECISION: the goatnet's platform admin on duty, then the operator. Do not move a reader or edit the record by hand."

@@ -16,7 +16,7 @@ The probe asks the store over the S3 API and writes its own series. The rules re
 | Textfile | A metrics file that node_exporter reads from a directory and serves to Prometheus |
 | Guard | A rule that fires when another rule's input series is missing or old |
 | Audit writer | The `audit-subscriber` container that stores audit batches in the `audit-integrity` bucket |
-| Second writer | The writer that stores to RustFS during a move. Its container is `audit-subscriber-rustfs` and its metrics port is 9304 |
+| Second writer | The writer that stores to RustFS during a move. Its container is `audit-subscriber-rustfs` and its metrics port is 9304. Under the declarative rounds it is the mirror writer: round 1 declares `audit_subscriber_mirror_store: rustfs`, and `audit_subscriber_second_writer_target` is derived from that declaration on the shared stack. In the tag flow the site sets the target by hand |
 | Native metrics | Metrics that RustFS produces about itself and pushes over OTLP |
 | OTLP | The OpenTelemetry Protocol. RustFS uses it to push metrics over HTTP |
 
@@ -249,7 +249,9 @@ A store is probed and no writer target names it. Add the writer to the scrape ta
 
 ## Silences for a store move
 
-A planned step must not page. Create each silence when its stage starts, with the matcher and the end shown. Stage names are those of the [move runbook](object-store-migration.md).
+Under the declarative rounds of the [move runbook](object-store-migration.md), `object-store.yml` runs the monitoring play before the writer on every round, so the scrape targets and their `store` labels change in the same converge as the services. The silences for a target left behind (the stage 5 `AuditWriterDown` with `store="minio"`, and the stage 6 `AuditWriterDown` for the second writer) do not arise on that path. The round 3 run still leaves the main writer's target down for a moment: from the stop of the first writer until the main writer starts on RustFS in stage 6. Stage 5 waits up to 70 seconds for the stop and then for one new object from the second writer, so the window is normally a few minutes, under the 5 minute hold of `AuditWriterDown`. A slow handover can still page. The rows about MinIO with no writer (`ObjectStoreAuditBucketNoWrites`, `MinIOAuditBucketNoWrites`, and `AuditWriterNotScraped` with `store="minio"`) still apply from round 3 until round 4, because MinIO is probed until the site declares `minio_enabled: false`. On a site with a separate monitoring host, the monitoring play of `object-store.yml` does not reach that host, and the whole table applies.
+
+The table is for the tag flow. A planned step must not page. Create each silence when its stage starts, with the matcher and the end shown. Stage names are those of the [move runbook](object-store-migration.md).
 
 | Stage | Alert | Matcher | Why it fires | Silence |
 |---|---|---|---|---|

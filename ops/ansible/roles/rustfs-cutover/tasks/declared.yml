@@ -1,0 +1,58 @@
+---
+# The cutover's stages, run for a role that converges a declaration rather than
+# by an operator with --tags (the declared rounds of the object store move,
+# docs/operations/object-store-migration.md). The audit-subscriber role
+# includes this file when the site's settings ask its writer for the next
+# round: the mirror writer (stages preflight and second-writer), the handover
+# (preflight, stop-first-writer, consolidate, record), the return (return), or
+# the mirror stopped when round 1 is reverted (unmirror).
+#
+#   - ansible.builtin.include_role:
+#       name: rustfs-cutover
+#       tasks_from: declared.yml
+#     vars:
+#       cutover_declared_stages: [preflight, second-writer]
+#
+# The stage files are the ones rustfs-cutover.yml runs, unchanged, and each is
+# wrapped as tasks/main.yml wraps it: a journal line when it starts and when it
+# ends, and on any failed task the `stopped` line and the rollback for the
+# state reached (stop.yml). An include_role loads this role's defaults and its
+# dependency (the ledger row, which appends nothing when its newest row names
+# this ref), as a run of rustfs-cutover.yml with no --tags does.
+
+- name: rustfs-cutover | declared | the stages asked for are stages of the cutover
+  ansible.builtin.assert:
+    that:
+      - cutover_declared_stages | default([]) | length > 0
+      - cutover_declared_stages | difference(['preflight', 'second-writer', 'stop-first-writer', 'consolidate', 'record', 'return', 'unmirror']) | length == 0
+    fail_msg: >-
+      cutover_declared_stages is {{ cutover_declared_stages | default([]) | to_json }}. It names
+      one or more of preflight, second-writer, stop-first-writer, consolidate, record,
+      return and unmirror, in the order they run. Nothing was changed.
+    quiet: true
+
+# A move back (unmirror, return) also runs on a site whose round 1 revert
+# removed rustfs_enabled, as long as this host holds a cutover record
+# (load.yml, cutover_load_record_suffices).
+- name: rustfs-cutover | declared | read the record, the site and the rung
+  block:
+    - name: rustfs-cutover | declared | load
+      ansible.builtin.include_tasks: load.yml
+      vars:
+        cutover_load_record_suffices: "{{ cutover_declared_stages | difference(['unmirror', 'return']) | length == 0 }}"
+  rescue:
+    - name: rustfs-cutover | declared | load stopped
+      ansible.builtin.include_tasks: stop.yml
+      vars:
+        cutover_stop_stage: load
+        cutover_stop_journal: false
+
+# A consumer these stages move is recorded as moved by a declaration
+# (record-patch.yml, moved_by).
+- name: rustfs-cutover | declared | each stage, in order
+  ansible.builtin.include_tasks: declared-stage.yml
+  vars:
+    cutover_moved_by: declaration
+  loop: "{{ cutover_declared_stages }}"
+  loop_control:
+    loop_var: cutover_declared_stage

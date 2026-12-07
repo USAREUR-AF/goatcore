@@ -1,0 +1,56 @@
+---
+# The main writer's round logic: the real audit-subscriber task files, in the
+# order main.yml runs them, with the stub writer role standing in for the deploy.
+- name: audit writer rounds against the stand-in host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+  vars_files:
+    - "{{ lookup('env', 'STUB_SITE_VARS') }}"
+  vars:
+    real: "{{ lookup('env', 'REAL_ROLES') }}/audit-subscriber"
+  tasks:
+    - name: round reset
+      ansible.builtin.set_fact:
+        audit_subscriber_store_round: none
+    - name: store-round
+      ansible.builtin.include_role:
+        name: "{{ real }}"
+        tasks_from: store-round.yml
+      when: (rustfs_enabled | default(false) | bool) or (audit_subscriber_object_store | default('minio')) != 'minio' or (audit_subscriber_mirror_store | default('')) | length > 0
+    - name: the selector guard, as main.yml includes it
+      ansible.builtin.include_tasks: "{{ lookup('env', 'REAL_ROLES') }}/../tasks/object-store-selector-guard.yml"
+      vars:
+        object_store_guard_consumer: audit_subscriber
+        object_store_guard_selected: "{{ audit_subscriber_object_store | default('minio') }}"
+        object_store_guard_variable: audit_subscriber_object_store
+      when:
+        - (rustfs_enabled | default(false) | bool) or (audit_subscriber_object_store | default('minio')) != 'minio'
+    - name: store-move
+      ansible.builtin.include_role:
+        name: "{{ real }}"
+        tasks_from: store-move.yml
+      when: audit_subscriber_store_round != 'none' or (audit_subscriber_mirror_store | default('')) | length > 0
+    - name: the main writer deploy (stub)
+      ansible.builtin.include_role:
+        name: audit-subscriber
+    - name: mirror
+      ansible.builtin.include_role:
+        name: rustfs-cutover
+        tasks_from: declared.yml
+      vars:
+        cutover_declared_stages: [preflight, second-writer]
+      when: audit_subscriber_store_round == 'mirror' and not ansible_check_mode
+    # store-move.yml only reminds that round 1 reverts in the trailing play of
+    # object-store.yml (after the writer is deployed and the reader plays have
+    # run); it never stops the mirror itself. This stub has no reader plays of
+    # its own, so it reaches store-unmirror.yml here, standing in for that
+    # trailing play for a host that never declared a reader on RustFS. Its own
+    # first task recomputes the round, so it is a no-op while a reader is
+    # still on RustFS (the host W scenario moves the readers first).
+    - name: unmirror
+      ansible.builtin.include_role:
+        name: "{{ real }}"
+        tasks_from: store-unmirror.yml
+      when: audit_subscriber_store_round == 'unmirror' and not ansible_check_mode

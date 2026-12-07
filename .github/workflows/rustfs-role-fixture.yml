@@ -90,3 +90,23 @@ jobs:
         run: ops/ansible/tests/object-store-selectors/run.sh --base "origin/$BASE_REF"
       - name: the cutover and retirement stages against a stand-in host
         run: ops/ansible/roles/rustfs-cutover/tests/test-stages.sh
+
+  rounds:
+    runs-on: ubuntu-24.04
+    # The declared rounds (readers and writer) of the object store move,
+    # against the same stand-in host as the plays job's stage test.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: install ansible-core
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible-venv"
+          "$RUNNER_TEMP/ansible-venv/bin/python" -m pip install -q 'ansible-core>=2.16,<2.21'
+          echo "$RUNNER_TEMP/ansible-venv/bin" >> "$GITHUB_PATH"
+      - name: install the ansible collections the roles use
+        timeout-minutes: 8
+        run: ops/ci/ansible-collections.sh install
+      - name: the declared rounds of the readers against a stand-in host
+        run: ops/ansible/roles/rustfs-cutover/tests/test-rounds-readers.sh
+      - name: the declared rounds of the writer against a stand-in host
+        run: ops/ansible/roles/rustfs-cutover/tests/test-rounds-writer.sh

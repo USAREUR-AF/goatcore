@@ -2,6 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # audit-fifo-evict — see defaults/main.yml for why this service exists.
 
+# The cutover role is named through this fact, set at run time, and never
+# written literally in an include. The writer, portal and evictor roles include
+# rustfs-cutover, and rustfs-cutover includes them back; at run time
+# object_store_guard_moving and the round conditions stop that loop, but a
+# static scanner follows include_role without evaluating conditions and never
+# terminates (Trivy 0.75's Ansible checker used 112 GB on this tree and was
+# killed). A scanner evaluates defaults, not set_fact, so the name is set here.
+- name: object-store | name the cutover role for the includes below
+  ansible.builtin.set_fact:
+    object_store_cutover_role: rustfs-cutover
+  tags: [always]
+
 - name: Require a reviewed immutable mc client image before installation
   ansible.builtin.assert:
     that:
@@ -21,16 +33,36 @@
       minio or rustfs. Nothing was changed.
     quiet: true
 
-# A selector moved by hand would point the one service that deletes locked
-# audit data at a store outside rustfs-cutover.yml's order and checks. Only
-# evaluated where the site runs RustFS or selects it.
-- name: The selector agrees with this host's cutover record
+# A cutover record on this host means a move began here. The guard and the
+# declared move below run while one exists, even after the site removed
+# rustfs_enabled with its round 1 revert: that is exactly the run in which the
+# evictor must move back to MinIO on evidence. Reads only.
+- name: Is there a cutover record on this host?
+  ansible.builtin.stat:
+    path: "{{ object_store_cutover_record_path | default('/var/lib/goat/rustfs-cutover/cutover.json') }}"
+    get_checksum: false
+  register: _audit_fifo_evict_cutover_record
+  check_mode: false
+
+- name: Does the object store move apply to this host?
+  ansible.builtin.set_fact:
+    audit_fifo_evict_object_store_move: >-
+      {{ (rustfs_enabled | default(false) | bool) or audit_fifo_evict_object_store != 'minio'
+         or (_audit_fifo_evict_cutover_record.stat.exists | default(false) | bool) }}
+
+# The declared rounds of the object store move (ADR 1222): the selector may
+# lead this host's cutover record by one round. The guard names the one move
+# this role may make (object_store_guard_verdict) and refuses a round skipped
+# or a move without evidence: this is the one service that deletes locked
+# audit data. Only evaluated where the site runs RustFS, selects it, or holds
+# a cutover record.
+- name: The selector against this host's cutover record
   ansible.builtin.include_tasks: ../../../tasks/object-store-selector-guard.yml
   vars:
     object_store_guard_consumer: audit_fifo_evict
     object_store_guard_selected: "{{ audit_fifo_evict_object_store }}"
     object_store_guard_variable: audit_fifo_evict_object_store
-  when: (rustfs_enabled | default(false) | bool) or audit_fifo_evict_object_store != 'minio'
+  when: audit_fifo_evict_object_store_move | bool
 
 - name: An evictor on RustFS uses the RustFS secret name
   ansible.builtin.assert:
@@ -45,6 +77,67 @@
       Nothing was changed.
     quiet: true
   when: audit_fifo_evict_object_store == 'rustfs'
+
+# Round 2, or its revert: this role moves the evictor itself, with the pieces
+# stage 4 of rustfs-cutover.yml uses (roles/rustfs-cutover/tasks/
+# reader-round.yml), before it changes anything. Moving to RustFS: no eviction
+# pass on MinIO may be pending, and the record names RustFS first. Moving back:
+# no pass on RustFS may be pending.
+- name: The declared move of the evictor begins
+  ansible.builtin.include_role:
+    name: "{{ object_store_cutover_role }}"
+    tasks_from: reader-round.yml
+  vars:
+    reader_round_step: "{{ 'evictor-before' if object_store_guard_verdict == 'move_reader' else 'evictor-back-before' }}"
+  when:
+    - not ansible_check_mode
+    - audit_fifo_evict_object_store_move | bool
+    - object_store_guard_for | default('') == 'audit_fifo_evict'
+    - object_store_guard_verdict | default('converged') in ['move_reader', 'move_back_reader']
+
+# The move writes the record, and its checks run for real even under --check,
+# so check mode only says what a real run would do.
+- name: Check mode makes no declared move of the evictor
+  ansible.builtin.debug:
+    msg: >-
+      Check mode: a real run would move the evictor
+      {{ 'to RustFS' if object_store_guard_verdict == 'move_reader' else 'back to MinIO' }}
+      here, after it checks that no eviction pass is pending, and record it
+      (roles/rustfs-cutover/tasks/reader-round.yml). Nothing is moved under --check.
+  when:
+    - ansible_check_mode
+    - audit_fifo_evict_object_store_move | bool
+    - object_store_guard_for | default('') == 'audit_fifo_evict'
+    - object_store_guard_verdict | default('converged') in ['move_reader', 'move_back_reader']
+
+# Eviction deletes audit objects, so on RustFS it waits until every reader has
+# moved and been checked (the readers round complete in the record), as stage 4
+# enables it last. Until then the evictor measures only, whatever
+# audit_fifo_evict_enabled says. The timer and the unit read this value.
+# rustfs-cutover.yml passes object_store_guard_moving and decides itself.
+- name: Eviction on RustFS waits for every reader's check
+  vars:
+    _judged: >-
+      {{ audit_fifo_evict_object_store_move | bool
+         and object_store_guard_for | default('') == 'audit_fifo_evict'
+         and not (object_store_guard_moving | default(false) | bool) }}
+    _hold: >-
+      {{ _judged | bool and audit_fifo_evict_object_store == 'rustfs'
+         and ((object_store_reader_eviction_hold | default(true) | bool)
+              if object_store_guard_verdict | default('converged') == 'move_reader'
+              else ((object_store_guard_state.record_present | default(false) | bool)
+                    and not (object_store_guard_state.readers_complete | default(false) | bool))) }}
+  ansible.builtin.set_fact:
+    audit_fifo_evict_effective_enabled: "{{ (audit_fifo_evict_enabled | bool) and not (_hold | bool) }}"
+    audit_fifo_evict_held: "{{ (audit_fifo_evict_enabled | bool) and (_hold | bool) }}"
+
+- name: Say that eviction is held until the readers round completes
+  ansible.builtin.debug:
+    msg: >-
+      audit_fifo_evict_enabled is true, and the evictor runs measure-only on RustFS for now:
+      this host's cutover record does not show every reader moved and checked yet. Eviction
+      is enabled by the run that completes the readers round. Nothing is deleted until then.
+  when: audit_fifo_evict_held | bool
 
 - name: Resolve the evictor's object store secret from the operator environment
   ansible.builtin.set_fact:
@@ -246,4 +339,19 @@
       AuditEvictionDisabledOverHighWater alert stays live until you do.
   when:
     - _evict_probe.rc == 4
-    - not (audit_fifo_evict_enabled | bool)
+    - not (audit_fifo_evict_effective_enabled | bool)
+
+# Round 2, or its revert: when the evictor was the last reader to move, the
+# readers round is recorded complete; moving back, the record follows the move
+# (roles/rustfs-cutover/tasks/reader-round.yml).
+- name: The declared move of the evictor, recorded
+  ansible.builtin.include_role:
+    name: "{{ object_store_cutover_role }}"
+    tasks_from: reader-round.yml
+  vars:
+    reader_round_step: "{{ 'evictor-after' if object_store_guard_verdict == 'move_reader' else 'evictor-back-after' }}"
+  when:
+    - not ansible_check_mode
+    - audit_fifo_evict_object_store_move | bool
+    - object_store_guard_for | default('') == 'audit_fifo_evict'
+    - object_store_guard_verdict | default('converged') in ['move_reader', 'move_back_reader']

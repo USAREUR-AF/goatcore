@@ -1,0 +1,7 @@
+---
+# Parse-only fixture for the object-store-compare role.
+- name: object-store-compare | parse-only fixture
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: ../..

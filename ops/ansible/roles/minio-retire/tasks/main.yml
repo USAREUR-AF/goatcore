@@ -6,11 +6,68 @@
 # Retire MinIO at one site (ADR 1222). Everything up to "stop MinIO" reads only
 # and refuses with the reason. The data directory is never deleted.
 #
+# Round 4 of the declarative cutover design. The umbrella playbook
+# (ops/ansible/object-store.yml) imports minio-retire.yml LAST on every site,
+# every converge run, so this role must be safe to run everywhere, every time.
+# facts.yml computes three plain, readable facts before anything else runs:
+#
+#   retire_declared_off      the site declares minio_enabled: false.
+#   retire_record_complete   the cutover record on this host shows a finished
+#                            cutover for this site.
+#   retire_minio_present     a MinIO container exists on this host.
+#
+# minio_enabled true, or unset (it defaults true): round 4 is a quiet no-op,
+#   one debug line, no gate runs, nothing changes. This is a site that never
+#   opted in to RustFS.
+# minio_enabled: false, but no finished cutover record, or no MinIO
+#   container: a quiet skip, one debug line naming which. This is a site born
+#   without MinIO, or one already retired. No gate runs, nothing changes.
+# minio_enabled: false, a finished cutover record, and a MinIO container
+#   present: the gates and the retirement below run exactly as they always
+#   have.
+#
+# Running this play directly (ops/ansible/minio-retire.yml, not through the
+# umbrella) reads the same three facts and behaves identically.
+#
 # Recovery (docs/design/staged-delivery-pattern.md). The run writes one line to
 # the migration's journal when it starts, one when it ends, and on any failed
 # task one `stopped` line and the way back from the state the site is in
 # (stop.yml). After MinIO's containers are removed there is none: the return to
 # MinIO (rustfs-cutover.yml --tags return) refuses once this play has run.
+
+- name: "facts | round 4: retire_declared_off, retire_record_complete, retire_minio_present"
+  ansible.builtin.import_tasks: facts.yml
+
+- name: "round 4 | minio_enabled is true, or unset (it defaults to true)"
+  ansible.builtin.debug:
+    msg: >-
+      minio-retire: round 4 is a no-op on {{ site_id | default('this host') }}.
+      minio_enabled is {{ minio_enabled | default('unset, which defaults to true') }},
+      not false, so this site has not asked to retire MinIO. Nothing was
+      checked past this line and nothing was changed.
+  when: not retire_declared_off
+
+- name: "round 4 | end here: the site has not declared minio_enabled: false"
+  ansible.builtin.meta: end_host
+  when: not retire_declared_off
+
+- name: "round 4 | minio_enabled is false, but this host has nothing to retire"
+  ansible.builtin.debug:
+    msg: >-
+      minio-retire: round 4 is a quiet skip on {{ site_id | default('this host') }}.
+      minio_enabled: false, but
+      {{ 'no cutover record on this host shows a finished cutover for this site (a site born without MinIO, or the cutover has not reached here yet)'
+         if not retire_record_complete
+         else 'no MinIO container exists on this host (already retired)' }}.
+      Nothing was checked past this line and nothing was changed.
+  when: retire_declared_off and not (retire_record_complete and retire_minio_present)
+
+- name: "round 4 | end here: nothing on this host to retire"
+  ansible.builtin.meta: end_host
+  when: retire_declared_off and not (retire_record_complete and retire_minio_present)
+
+# From here on: retire_declared_off and retire_record_complete and
+# retire_minio_present all hold. Everything below is unchanged by round 4.
 
 # The ledger ref names the image that is retired. `.Config.Image` is the image
 # string the container was started from; the role deploys MinIO by digest. A

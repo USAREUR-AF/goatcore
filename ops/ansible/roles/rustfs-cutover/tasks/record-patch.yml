@@ -1,6 +1,16 @@
 ---
 # Merge cutover_patch into the host's record. The record is the only file the
 # cutover owns: 0640 root, no secret in it.
+#
+# Each consumer whose store this patch changes is also stamped with who moved
+# it, under moved_by in the record: {portal_audit: play} for example.
+#   cutover_moved_by   play (the default): rustfs-cutover.yml run with --tags
+#                      moved it. declaration: a role moved it because the
+#                      site's group_vars declared a round (reader-round.yml,
+#                      declared.yml)
+# The selector guard reads it: a reader moves back to MinIO on a declaration
+# only when a declaration moved it to RustFS. A record written before this
+# stamp existed has no moved_by, and reads as play.
 - name: record | make the record directory
   ansible.builtin.file:
     path: "{{ rustfs_cutover_record_dir }}"
@@ -10,10 +20,21 @@
 - name: record | merge into the record
   vars:
     _base: {schema: goat-object-store-cutover/v1, site_id: "{{ site_id }}", procedure: "{{ rustfs_cutover_procedure }}"}
-  ansible.builtin.set_fact:
-    cutover_record: >-
+    _before: "{{ (cutover_record | default({})).consumers | default({}) }}"
+    _merged: >-
       {{ cutover_patch if (cutover_replace | default(false) | bool)
          else (_base | combine(cutover_record | default({}), recursive=True) | combine(cutover_patch, recursive=True)) }}
+    # The consumers whose store this patch changes, each with who moved it.
+    _stamps: >-
+      {%- set s = namespace(d={}) -%}
+      {%- for k, v in (_merged.consumers | default({})).items() if v != (_before[k] | default('minio')) -%}
+        {%- set s.d = s.d | combine({k: cutover_moved_by | default('play')}) -%}
+      {%- endfor -%}
+      {{ s.d | to_json }}
+  ansible.builtin.set_fact:
+    cutover_record: >-
+      {{ _merged if (_stamps | from_json | length == 0)
+         else _merged | combine({'moved_by': (_merged.moved_by | default({})) | combine(_stamps | from_json)}) }}
 
 - name: record | write the record
   ansible.builtin.copy:

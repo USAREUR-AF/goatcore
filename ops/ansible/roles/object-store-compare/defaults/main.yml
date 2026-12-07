@@ -1,0 +1,118 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# defaults for ops/ansible/roles/object-store-compare
+#
+# The comparison timer of the declarative cutover (ADR 1222). While a site is
+# moving its object store from MinIO to RustFS, something must keep comparing
+# the two stores every day, before and after the handover, instead of an
+# operator running a report by hand. This role installs one systemd timer
+# that does that, reusing the same comparison engine rustfs-cutover.yml uses
+# (roles/rustfs-cutover/files/audit_store_diff.py).
+#
+# WHAT IT DOES, every hour, from the cutover record this role reads
+# (object_store_compare_cutover_record_path, owned and written by
+# rustfs-cutover.yml):
+#   - before the handover (the record shows the mirror has proven itself and
+#     the first writer has not stopped): compares every full 24 hour window
+#     of the overlap that has closed and is not yet compared, MinIO against
+#     RustFS, and appends one row per window to days.jsonl.
+#     object-store-selector-guard.yml reads this ledger for round 2's
+#     clean-day count, and refuses when its newest row is too old.
+#   - after the handover (the record shows the site consolidated on RustFS):
+#     performs the same clean-day checks rustfs-cutover.yml --tags soak does,
+#     once per UTC day, and appends one row to soak.jsonl IN THE SAME SHAPE
+#     that role writes,
+#     because minio-retire.yml's gate (object_store_soak_verdict in
+#     filter_plugins/object_store_cutover.py) reads that one file.
+#   - before the mirror has proven itself, or in the few minutes between the
+#     first writer stopping and the site consolidating on RustFS, there is
+#     nothing yet to compare: the run does nothing and exits 0.
+#
+# WHAT IT DOES NOT DO. It writes nothing to either store, and it never deletes
+# or overwrites an object (audit_store_diff.py's own rule). It carries no
+# credential of its own: every store read goes through the store's own
+# `docker compose run --rm --entrypoint mc mc-init` service, exactly the way
+# rustfs-cutover.yml reads the stores, so there is no secret for this role to
+# protect or to leak into a log.
+#
+# A site that has not opted in to the move (rustfs_enabled is not set, and no
+# cutover record exists on the host) gets no timer: see tasks/main.yml.
+
+object_store_compare_dir: /opt/object-store-compare
+object_store_compare_record_dir: /var/lib/goat/object-store-compare
+object_store_compare_days_path: "{{ object_store_compare_record_dir }}/days.jsonl"
+
+# How often the timer fires: every hour. The engine computes its own
+# comparison windows from the record and exits at once when no window has
+# closed since its last row, so most runs do nothing. Hourly keeps the newest
+# row within about an hour of its window's close, whatever hour the overlap
+# started at; a daily timer let the newest row age past the guard's freshness
+# limit for most overlap start hours. A missed run or a doubled run costs
+# nothing: the next run compares every window still owed.
+object_store_compare_oncalendar: "*-*-* *:17:00"
+# One run's ceiling: a full day's worth of events, read and hashed, on the
+# slowest lab rate audit_store_diff.py measures. A run that catches up on
+# several windows and reaches it stops; the rows it wrote stay, and the next
+# run goes on from the newest.
+object_store_compare_timeout_seconds: 1800
+
+# -- The cutover record this role reads (owned and written by rustfs-cutover.yml) --
+object_store_compare_cutover_record_path: "/var/lib/goat/rustfs-cutover/cutover.json"
+# The retirement record; once it exists the move is over and the timer goes.
+object_store_compare_retire_record_path: "/var/lib/goat/minio-retire/retire.json"
+# Where this role appends the soak row after the handover, in the rustfs-cutover
+# role's own record directory: minio-retire.yml's gate reads this one file, and
+# a site must see no gap in it whichever role wrote today's row.
+object_store_compare_soak_path: "/var/lib/goat/rustfs-cutover/soak.jsonl"
+
+# -- Stores. The cutover record carries no path to either compose directory or
+#    data root, so they are declared here, with the same derivation
+#    roles/rustfs-cutover/defaults/main.yml uses from each store role's own
+#    variables (a site that overrides minio_compose_dir or rustfs_compose_dir
+#    is read correctly by both roles). -------------------------------------
+object_store_compare_minio_compose_dir: "{{ minio_compose_dir | default('/opt/minio') }}"
+object_store_compare_rustfs_compose_dir: "{{ rustfs_compose_dir | default('/opt/rustfs') }}"
+object_store_compare_minio_data_root: "{{ minio_data_root | default('/opt/docker-data/minio') }}"
+object_store_compare_rustfs_data_root: "{{ rustfs_data_root | default('/opt/docker-data/rustfs') }}"
+object_store_compare_minio_container: "minio"
+object_store_compare_rustfs_container: "{{ rustfs_container_name | default('rustfs') }}"
+object_store_compare_bucket: "{{ rustfs_audit_bucket | default('audit-integrity') }}"
+# The key prefix both writers store under (the subscriber id); same default as
+# rustfs_cutover_writer_prefix.
+object_store_compare_prefix: "{{ audit_subscriber_id | default(site_id ~ '-A') }}"
+# The mount that holds both data directories; same default as rustfs_cutover_data_mount.
+object_store_compare_data_mount: "/opt/docker-data"
+
+# The health URL of RustFS as a client on this host reaches it, and the CA it
+# is verified against: the same values rustfs-cutover.yml's measure.yml uses.
+object_store_compare_health_url: "{{ rustfs_s3_endpoint | default('') }}/health"
+object_store_compare_ca_path: "{{ rustfs_client_ca_path | default(minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt')) }}"
+
+# -- Writers ------------------------------------------------------------------
+object_store_compare_first_writer_container: "audit-subscriber"
+object_store_compare_first_writer_metrics_url: "http://127.0.0.1:{{ audit_subscriber_metrics_port | default(9303) }}/metrics"
+# Same defaults as rustfs_cutover_second_writer_container / _metrics_port.
+object_store_compare_second_writer_container: "audit-subscriber-rustfs"
+object_store_compare_second_writer_metrics_port: 9304
+object_store_compare_second_writer_metrics_url: "http://127.0.0.1:{{ object_store_compare_second_writer_metrics_port }}/metrics"
+
+# -- Comparison tolerances, from the same expressions rustfs-cutover.yml uses
+#    (roles/rustfs-cutover/defaults/main.yml: rustfs_cutover_compare_margin_seconds
+#    and rustfs_cutover_fresh_object_seconds; rustfs_cutover_stop_grace_seconds'
+#    default of 70 is inlined below because this role does not include the
+#    rustfs-cutover role and so does not see its default). -----------------
+object_store_compare_margin_seconds: "{{ ((audit_subscriber_batch_interval_ms | default(60000) | int) // 1000) * 2 + 70 }}"
+# audit_store_diff.py's own built-in default; no rustfs-cutover task overrides
+# it either, so this role does not change it.
+object_store_compare_time_tolerance_seconds: 2
+# Two batch intervals and a margin: the soak check's "an object stored in the
+# last two batch intervals" rule, same formula as rustfs_cutover_fresh_object_seconds.
+object_store_compare_fresh_object_seconds: "{{ ((audit_subscriber_batch_interval_ms | default(60000) | int) // 1000) * 2 + 60 }}"
+
+# -- Soak thresholds, after the handover (roles/rustfs-cutover/defaults/main.yml:
+#    rustfs_cutover_min_free_fraction and rustfs_cutover_soak_memory_fraction) --
+object_store_compare_min_free_fraction: 0.15
+object_store_compare_memory_fraction: 0.75
+
+object_store_compare_python: "{{ ansible_python_interpreter | default('/usr/bin/python3') }}"

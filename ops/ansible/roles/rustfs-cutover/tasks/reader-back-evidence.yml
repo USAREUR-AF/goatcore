@@ -1,0 +1,52 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# Round 2 reverted: may a reader move back to MinIO? object-store-selector-
+# guard.yml includes this file (through include_role, so this role's defaults
+# apply) when a reader's selector names MinIO again and the record places it on
+# RustFS. It answers in one fact and moves nothing:
+#
+#   object_store_reader_back_evidence: {ok, problems}
+#
+# The evidence is the rollback's (minio-complete.yml, which rollback.yml
+# imports): MinIO runs, the first writer has run without a break since the
+# mirror's baseline, the site still declares MinIO, and the portal image can
+# install its schema. MinIO is then the complete copy, and a reader that moves
+# back hides nothing. Judged once per run.
+
+# The block's condition is asked again before each of its tasks, so it reads a
+# flag set once here, not the answer the block itself sets.
+- name: reader back evidence | is there an answer from earlier in this run?
+  ansible.builtin.set_fact:
+    _reader_back_fresh: "{{ object_store_reader_back_evidence is not defined }}"
+
+- name: reader back evidence | judge it, once per run
+  when: _reader_back_fresh | bool
+  block:
+    - name: reader back evidence | nothing judged yet
+      ansible.builtin.set_fact:
+        _reader_back_problems: []
+
+    - name: reader back evidence | the record, then the rollback's checks
+      block:
+        # A round 1 revert removes rustfs_enabled; the record on this host
+        # still shows the move, and the reader must be able to move back.
+        - name: reader back evidence | load
+          ansible.builtin.include_tasks: load.yml
+          vars:
+            cutover_load_record_suffices: true
+
+        - name: reader back evidence | MinIO is still the complete copy
+          ansible.builtin.include_tasks: minio-complete.yml
+      rescue:
+        - name: reader back evidence | keep what failed
+          ansible.builtin.set_fact:
+            _reader_back_problems: >-
+              {{ [ansible_failed_task.name ~ ': '
+                  ~ (ansible_failed_result.msg | default('the task failed') | string | regex_replace('\s+', ' ') | truncate(600, true, '...'))] }}
+
+    - name: reader back evidence | the answer
+      ansible.builtin.set_fact:
+        object_store_reader_back_evidence:
+          ok: "{{ _reader_back_problems | length == 0 }}"
+          problems: "{{ _reader_back_problems }}"

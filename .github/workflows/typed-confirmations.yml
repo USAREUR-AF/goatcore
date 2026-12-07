@@ -1,0 +1,52 @@
+# The five typed confirmations of the object store move
+# (audit_subscriber_confirm_store_move, audit_subscriber_return_accept_rustfs_only_events,
+# minio_retire_ack_locked_data, rustfs_cutover_confirm_stop_first_writer,
+# rustfs_cutover_return_accept_rustfs_only_events) stay typed at run time with
+# -e, one site at a time, and never land in a site's own settings or in a role
+# default. The check is ops/ci/check-typed-confirmations.py. It runs on every
+# change anywhere a committed assignment could appear: group_vars, host_vars,
+# inventory (files of any extension), and the roles that declare and test the
+# five names.
+#
+# Rollback: rm this file, the check and its test.
+
+name: typed-confirmations
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'ops/ansible/**'
+      - 'ops/ci/check-typed-confirmations.py'
+      - 'ops/ci/test_check_typed_confirmations.py'
+      - '.github/workflows/typed-confirmations.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'ops/ansible/**'
+      - 'ops/ci/check-typed-confirmations.py'
+      - 'ops/ci/test_check_typed_confirmations.py'
+      - '.github/workflows/typed-confirmations.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  typed-confirmations:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: pip install --quiet pyyaml==6.0.2 pytest==8.3.4
+      - name: No typed confirmation has a value in group_vars, host_vars, inventory or a role default
+        run: python3 ops/ci/check-typed-confirmations.py
+      - name: The check refuses a committed assignment it finds
+        run: python3 -m pytest -q ops/ci/test_check_typed_confirmations.py

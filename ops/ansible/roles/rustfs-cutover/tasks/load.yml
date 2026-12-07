@@ -1,10 +1,23 @@
 ---
 # Runs for every tag. Reads only.
 
+- name: load | read this host's cutover record
+  ansible.builtin.slurp:
+    src: "{{ rustfs_cutover_record_path }}"
+  register: _cutover_record_raw
+  failed_when: false
+  changed_when: false
+  check_mode: false
+
+# A move back (a reader moving back to MinIO, the mirror stopped, the return)
+# passes cutover_load_record_suffices: reverting round 1 removes rustfs_enabled
+# from the site's settings, and the record on this host is then what shows a
+# move began here. Every other run needs rustfs_enabled.
 - name: load | the site runs RustFS and names itself
   ansible.builtin.assert:
     that:
-      - rustfs_enabled | default(false) | bool
+      - (rustfs_enabled | default(false) | bool)
+        or ((cutover_load_record_suffices | default(false) | bool) and _cutover_record_raw.content is defined)
       - site_id is defined
       - site_id | length > 0
     fail_msg: >-
@@ -13,14 +26,6 @@
       deploy-component.sh rustfs (docs/operations/object-store-migration.md).
       Nothing was changed.
     quiet: true
-
-- name: load | read this host's cutover record
-  ansible.builtin.slurp:
-    src: "{{ rustfs_cutover_record_path }}"
-  register: _cutover_record_raw
-  failed_when: false
-  changed_when: false
-  check_mode: false
 
 - name: load | parse the record
   ansible.builtin.set_fact:

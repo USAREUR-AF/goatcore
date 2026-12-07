@@ -1,0 +1,33 @@
+- name: The declared move of the evictor begins
+  ansible.builtin.include_role:
+    name: rustfs-cutover
+    tasks_from: reader-round.yml
+  vars:
+    reader_round_step: '{{ ''evictor-before'' if object_store_guard_verdict == ''move_reader''
+      else ''evictor-back-before'' }}'
+  when:
+  - (rustfs_enabled | default(false) | bool) or audit_fifo_evict_object_store != 'minio'
+  - object_store_guard_for | default('') == 'audit_fifo_evict'
+  - object_store_guard_verdict | default('converged') in ['move_reader', 'move_back_reader']
+- name: Eviction on RustFS waits for every reader's check
+  vars:
+    _judged: "{{ ((rustfs_enabled | default(false) | bool) or audit_fifo_evict_object_store\
+      \ != 'minio')\n   and object_store_guard_for | default('') == 'audit_fifo_evict'\n\
+      \   and not (object_store_guard_moving | default(false) | bool) }}"
+    _hold: "{{ _judged | bool and audit_fifo_evict_object_store == 'rustfs'\n   and\
+      \ ((object_store_reader_eviction_hold | default(true) | bool)\n        if object_store_guard_verdict\
+      \ | default('converged') == 'move_reader'\n        else ((object_store_guard_state.record_present\
+      \ | default(false) | bool)\n              and not (object_store_guard_state.readers_complete\
+      \ | default(false) | bool))) }}"
+  ansible.builtin.set_fact:
+    audit_fifo_evict_effective_enabled: '{{ (audit_fifo_evict_enabled | bool) and
+      not (_hold | bool) }}'
+    audit_fifo_evict_held: '{{ (audit_fifo_evict_enabled | bool) and (_hold | bool)
+      }}'
+- name: Say that eviction is held until the readers round completes
+  ansible.builtin.debug:
+    msg: 'audit_fifo_evict_enabled is true, and the evictor runs measure-only on RustFS
+      for now: this host''s cutover record does not show every reader moved and checked
+      yet. Eviction is enabled by the run that completes the readers round. Nothing
+      is deleted until then.'
+  when: audit_fifo_evict_held | bool

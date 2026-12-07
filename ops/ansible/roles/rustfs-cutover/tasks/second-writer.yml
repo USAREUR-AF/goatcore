@@ -76,6 +76,10 @@
           stages:
             second-writer:
               started_at: "{{ cutover_measured_at }}"
+              # play (rustfs-cutover.yml --tags second-writer) or declaration
+              # (round 1, declared.yml). Only a mirror a declaration started
+              # is stopped when the declaration is removed (unmirror.yml).
+              started_by: "{{ cutover_moved_by | default('play') }}"
               drill: "{{ cutover_drill | default({}) }}"
               first_writer_baseline:
                 counters: "{{ cutover_first_counters }}"
@@ -107,10 +111,19 @@
         _configured: >-
           {{ (_second_targets.json.data.activeTargets | default([]))
              | map(attribute='labels.instance', default='') | select('search', _needles | map('regex_escape') | join('|')) | list }}
+        # The value group_vars/all.yml derives from the mirror line is not a
+        # declaration of what a separate monitoring host scrapes. It counts
+        # only with rustfs_cutover_prometheus_url, whose live checks prove it;
+        # on an obs group site the target must be among the group's declared
+        # obs_scrape_targets. A value the site set itself counts everywhere.
+        _site_target: >-
+          {{ [] if (audit_subscriber_second_writer_target | default('') == audit_subscriber_second_writer_target_derived | default('')
+                    and rustfs_cutover_prometheus_url | length == 0)
+             else [audit_subscriber_second_writer_target | default('')] }}
         _declared: >-
           {{ ((hostvars[groups[rustfs_cutover_obs_group][0]].obs_scrape_targets | default([])
                if (rustfs_cutover_obs_group | length > 0 and groups[rustfs_cutover_obs_group] | default([]) | length > 0) else [])
-              | map(attribute='addr') | list + [audit_subscriber_second_writer_target | default('')])
+              | map(attribute='addr') | list + _site_target)
              | select('search', _needles | map('regex_escape') | join('|')) | list }}
       ansible.builtin.assert:
         that:
@@ -190,10 +203,19 @@
              | selectattr('metric.instance', 'defined')
              | selectattr('metric.instance', 'search', _needles | map('regex_escape') | join('|'))
              | map(attribute='value') | map('last') | list }}
+        # The value group_vars/all.yml derives from the mirror line is not a
+        # declaration of what a separate monitoring host scrapes. It counts
+        # only with rustfs_cutover_prometheus_url, whose live checks prove it;
+        # on an obs group site the target must be among the group's declared
+        # obs_scrape_targets. A value the site set itself counts everywhere.
+        _site_target: >-
+          {{ [] if (audit_subscriber_second_writer_target | default('') == audit_subscriber_second_writer_target_derived | default('')
+                    and rustfs_cutover_prometheus_url | length == 0)
+             else [audit_subscriber_second_writer_target | default('')] }}
         _declared: >-
           {{ ((hostvars[groups[rustfs_cutover_obs_group][0]].obs_scrape_targets | default([])
                if (rustfs_cutover_obs_group | length > 0 and groups[rustfs_cutover_obs_group] | default([]) | length > 0) else [])
-              | map(attribute='addr') | list + [audit_subscriber_second_writer_target | default('')])
+              | map(attribute='addr') | list + _site_target)
              | select('search', _needles | map('regex_escape') | join('|')) | list }}
       ansible.builtin.assert:
         that:
@@ -215,6 +237,11 @@
           or stop it with the rollback named below.
         quiet: true
 
+    # Kept from the first run of this stage, as the baseline above is. Every
+    # later converge (the declared round 1 runs this stage on every deploy)
+    # must not move completed_at, the second writer's start or overlap_start:
+    # round 2's evidence compares the mirror with these values, and a
+    # re-recorded block would hide a mirror restart from it.
     - name: second-writer | record the stage
       ansible.builtin.include_tasks:
         file: record-patch.yml
@@ -237,3 +264,26 @@
               overlap_start: >-
                 {{ cutover_record.stages['second-writer'].overlap_start
                    | default('%Y-%m-%dT%H:00:00Z' | strftime(((_first | int) // 3600 + 1) * 3600, utc=true)) }}
+      when: (cutover_stages['second-writer'] | default({})).second_writer is not defined
+
+    # A later run finds the stage recorded. The mirror must be the same process
+    # the overlap began with: a restart can lose the events of its last batch,
+    # and the overlap's clean days would then vouch for a copy that has a gap.
+    - name: second-writer | the mirror has not restarted since the overlap began
+      vars:
+        _recorded: "{{ cutover_stages['second-writer'].second_writer }}"
+      ansible.builtin.assert:
+        that:
+          - cutover_second_probe.restarts | int == _recorded.restarts | int
+          - cutover_second_probe.started_at | string == _recorded.started_at | string
+        fail_msg: >-
+          The mirror restarted during the overlap: the second writer
+          ({{ rustfs_cutover_second_writer_container }}) now shows restarts
+          {{ cutover_second_probe.restarts }}, started {{ cutover_second_probe.started_at }}; the
+          record shows restarts {{ _recorded.restarts }}, started {{ _recorded.started_at }} when
+          the overlap began ({{ cutover_stages['second-writer'].overlap_start | default('not recorded') }}).
+          Its copy may have a gap, so the overlap must start again: revert round 2 if it is
+          declared, stop the mirror with --tags rollback or by reverting round 1, then declare
+          round 1 again, which starts a new mirror and a new overlap. Nothing was recorded.
+        quiet: true
+      when: (cutover_stages['second-writer'] | default({})).second_writer is defined

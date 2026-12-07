@@ -22,4 +22,5 @@ docs/operations/cgnat-validation-runbook.md
 docs/operations/goat-cli-install.md
 docs/operations/goatnet-standup.md
 docs/operations/host-site-node-credentialing.md
+docs/operations/object-store-migration.md
 docs/operations/sovereign-federation-runbook.md

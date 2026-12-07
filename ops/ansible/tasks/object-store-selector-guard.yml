@@ -1,31 +1,110 @@
 ---
 # SPDX-License-Identifier: Apache-2.0
 #
-# object-store-selector-guard.yml: a consumer's object store selector agrees
-# with what rustfs-cutover.yml recorded on this host (ADR 1222).
+# object-store-selector-guard.yml: may this consumer go where its object store
+# selector points? (ADR 1222, the declared rounds of the object store move,
+# docs/operations/object-store-migration.md)
 #
-# Each consumer of the object store (the audit writer, the portal audit reader,
-# the evictor) selects its store with one variable. rustfs-cutover.yml moves the
-# consumers in a fixed order with a check before each move, and records which
-# store each one uses in /var/lib/goat/rustfs-cutover/cutover.json. A selector
-# changed by hand in group_vars would move a consumer outside that order: a
-# reader pointed at a store that holds no history, or a writer moved with no
-# second writer running, which loses every event of the gap.
+# Three consumers use the audit object store, and each one selects its store
+# with one variable in the site's group_vars:
 #
-# So a consumer role includes this file before it renders anything:
+#   audit_subscriber   the audit writer          audit_subscriber_object_store
+#   portal_audit       the portal's audit reader portal_audit_object_store
+#   audit_fifo_evict   the evictor               audit_fifo_evict_object_store
+#
+# The host keeps a record of which store each consumer really uses, and of how
+# far the move has come: /var/lib/goat/rustfs-cutover/cutover.json. The record
+# is written by whoever made the move, never by hand.
+#
+# A site moves in rounds. Each round is one reviewed commit to its group_vars,
+# followed by one run of the deploy:
+#
+#   round 1  a mirror writer stores every event to RustFS beside the first
+#            writer, and a daily timer compares the two stores
+#   round 2  the readers (the portal, then the evictor) move to RustFS once the
+#            comparison ledger shows enough clean days
+#   round 3  the writer hands over to RustFS (typed confirmation at run time)
+#   round 4  MinIO is retired
+#
+# So a selector may lead the record by exactly one round. This file compares
+# the two and tells the calling role which one move, if any, it may make:
+#
+#   object_store_guard_verdict   one of
+#     converged             the selector and the record agree: deploy as declared
+#     move_reader           a reader selects RustFS, the record places it on
+#                           MinIO, round 1 is done and the evidence holds (the
+#                           ledger's clean days, the lock on the newest mirror
+#                           object, both writers clean): the role moves it.
+#                           Also given to the portal while the record places it
+#                           on RustFS and the readers round is not complete (a
+#                           run that stopped part way, or the evictor moved
+#                           after it): the role checks it again and completes
+#                           the round
+#     move_back_reader      a reader selects MinIO again (round 2 reverted), the
+#                           record places it on RustFS, a declaration moved it
+#                           there (moved_by in the record), the first writer
+#                           never stopped and MinIO is shown complete: the role
+#                           moves it back. A reader that rustfs-cutover.yml
+#                           --tags readers moved (moved_by play, or no moved_by
+#                           in a record written before the stamp) is refused
+#                           instead: in that flow the site's selectors say minio
+#                           until stage 7, and a routine deploy of the portal
+#                           or the evictor must not undo stage 4
+#     move_writer_handover  the writer selects RustFS, rounds 1 and 2 are done
+#                           and the first writer has not stopped: the writer
+#                           role decides (it needs the typed confirmation)
+#     return_writer         the writer selects MinIO and the record places it
+#                           on RustFS (round 3 reverted): the writer role
+#                           decides (it needs the typed acceptance)
+#     refuse                anything else: a round skipped, or a move with no
+#                           evidence. This file then fails the run, with the
+#                           reason, the round that comes first and the way back
+#   object_store_guard_reason   one sentence: why this verdict
+#   object_store_guard_for      the consumer judged, so a role never acts on
+#                               another consumer's verdict
+#   object_store_guard_record_store, object_store_guard_selected_store
+#   object_store_guard_state    what the record shows: record_present,
+#                               mirror_started, overlap_start, overlap_checked,
+#                               readers_complete, portal_checked,
+#                               handover_begun, handover_done, consolidated,
+#                               return_in_progress, minio_gaps, consumers,
+#                               moved_by
+#
+# This file never moves a consumer and never writes the record. The roles do
+# that, with the pieces rustfs-cutover.yml stage 4 uses (roles/rustfs-cutover/
+# tasks/reader-*.yml). For a reader move it does read the evidence first,
+# through roles/rustfs-cutover/tasks/reader-evidence.yml and
+# reader-back-evidence.yml, which read only (once per run; the result is kept
+# in object_store_reader_evidence and object_store_reader_back_evidence).
+#
+# A consumer role includes it before it renders anything:
 #
 #   vars:
 #     object_store_guard_consumer: portal_audit      # key in the record
 #     object_store_guard_selected: "{{ portal_audit_object_store }}"
 #     object_store_guard_variable: portal_audit_object_store
 #
-# It refuses when the selector and the record disagree, and says which of the
-# two ways forward applies. A host with no record uses MinIO, unless the site
-# declares that it runs no MinIO at all (minio_enabled: false), which is a site
-# built on RustFS and has nothing to move.
+# A host with no record uses MinIO, unless the site declares that it runs no
+# MinIO at all (minio_enabled: false) AND no MinIO container exists on the
+# host: that site was built on RustFS, has nothing to move, and every selector
+# converges, as before the rounds. With a MinIO container on the host, the
+# same line is round 4 declared before rounds 1 to 3, and the guard refuses.
 #
-# Reads only. rustfs-cutover.yml passes object_store_guard_moving: true for the
-# role runs that ARE the move.
+# rustfs-cutover.yml passes object_store_guard_moving: true for the role runs
+# that ARE the move (stage 4, the rollback, the return). The verdict is then
+# converged and nothing is read.
+
+# The cutover role is named through this fact, set at run time, and never
+# written literally in an include. The writer, portal and evictor roles include
+# rustfs-cutover, and rustfs-cutover includes them back; at run time
+# object_store_guard_moving and the round conditions stop that loop, but a
+# static scanner follows include_role without evaluating conditions and never
+# terminates (Trivy 0.75's Ansible checker used 112 GB on this tree and was
+# killed). A scanner evaluates defaults, not set_fact, so the name is set here.
+- name: object-store | name the cutover role for the includes below
+  ansible.builtin.set_fact:
+    object_store_cutover_role: rustfs-cutover
+  tags: [always]
 
 - name: object-store guard | read this host's cutover record
   ansible.builtin.slurp:
@@ -36,26 +115,223 @@
   check_mode: false
   when: not (object_store_guard_moving | default(false) | bool)
 
-- name: object-store guard | the selector agrees with the record
+# Only asked on a host with no record whose site declares minio_enabled:
+# false. The same inspect minio-retire's facts.yml makes: any state counts.
+- name: object-store guard | is a MinIO container on this host?
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.State.Status}}', "{{ minio_retire_container | default('minio') }}"]
+  register: _object_store_guard_minio
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - not (object_store_guard_moving | default(false) | bool)
+    - _object_store_guard_record.content is not defined
+    - not (minio_enabled | default(true) | bool)
+
+- name: object-store guard | what the record shows, and the move the selector asks for
   vars:
+    _moving: "{{ object_store_guard_moving | default(false) | bool }}"
     _record: >-
       {{ (_object_store_guard_record.content | b64decode | from_json)
-         if (_object_store_guard_record.content is defined) else {} }}
+         if (not _moving and _object_store_guard_record.content is defined) else {} }}
+    # No record, and the site declares no MinIO. Born on RustFS only when no
+    # MinIO container is here either.
+    _no_minio_declared: "{{ not _moving and _record | length == 0 and not (minio_enabled | default(true) | bool) }}"
+    _minio_here: "{{ _no_minio_declared | bool and (_object_store_guard_minio.rc | default(1)) == 0 }}"
+    _born_on_rustfs: "{{ _no_minio_declared | bool and not _minio_here | bool }}"
+    _stages: "{{ _record.stages | default({}) }}"
+    _consumers: "{{ _record.consumers | default({}) }}"
+    _stop: "{{ _stages['stop-first-writer'] | default({}) }}"
+    _state:
+      record_present: "{{ _record | length > 0 }}"
+      site_id: "{{ _record.site_id | default('') }}"
+      mirror_started: "{{ (_stages['second-writer'] | default({})).completed_at is defined }}"
+      overlap_start: "{{ (_stages['second-writer'] | default({})).overlap_start | default('') }}"
+      overlap_checked: "{{ (_stages.overlap | default({})).completed_at is defined }}"
+      readers_complete: "{{ (_stages.readers | default({})).completed_at is defined }}"
+      portal_checked: "{{ (_stages.readers | default({})).portal is defined }}"
+      handover_begun: "{{ _stop.started_epoch is defined or _stop.started_at is defined or _stop.completed_at is defined }}"
+      handover_done: "{{ _stop.completed_at is defined }}"
+      consolidated: "{{ (_stages.consolidate | default({})).completed_at is defined }}"
+      return_in_progress: "{{ _record.return_in_progress is defined }}"
+      minio_gaps: "{{ _record.minio_gaps | default([]) | length > 0 }}"
+      consumers:
+        audit_subscriber: "{{ _consumers.audit_subscriber | default('minio') }}"
+        portal_audit: "{{ _consumers.portal_audit | default('minio') }}"
+        audit_fifo_evict: "{{ _consumers.audit_fifo_evict | default('minio') }}"
+      # Who moved each consumer: play or declaration (record-patch.yml).
+      moved_by: "{{ _record.moved_by | default({}) }}"
+    _selected: "{{ object_store_guard_selected }}"
     _recorded: >-
-      {{ (_record.consumers | default({}))[object_store_guard_consumer]
-         | default('minio' if (_record | length > 0 or (minio_enabled | default(true) | bool)) else object_store_guard_selected) }}
-  ansible.builtin.assert:
-    that:
-      - object_store_guard_selected == _recorded
-    fail_msg: >-
-      {{ object_store_guard_variable }} is {{ object_store_guard_selected }}, and this
-      host's cutover record says this consumer uses {{ _recorded }}
-      ({{ 'no record on this host' if _record | length == 0 else 'record of site ' ~ (_record.site_id | default('unknown')) }}).
-      {{ ('The cutover moved it: set ' ~ object_store_guard_variable ~ ': ' ~ _recorded
-          ~ ' in the group_vars of this site and commit it.')
-         if _recorded == 'rustfs' else
-         ('Only rustfs-cutover.yml moves a consumer to RustFS: remove the selector from group_vars and run the cutover'
-          ~ ' (docs/operations/object-store-migration.md).') }}
-      Nothing was changed.
-    quiet: true
-  when: not (object_store_guard_moving | default(false) | bool)
+      {{ _selected if _moving
+         else (_consumers[object_store_guard_consumer]
+               | default(_selected if _born_on_rustfs | bool else 'minio')) }}
+    # MinIO may lack events once the first writer's stop began, while MinIO had
+    # no writer, or while a return is under way.
+    _minio_short: "{{ _state.handover_begun | bool or _state.minio_gaps | bool or _state.return_in_progress | bool }}"
+    _reader: "{{ object_store_guard_consumer in ['portal_audit', 'audit_fifo_evict'] }}"
+    _var: "{{ object_store_guard_variable }}"
+    _round1: >-
+      Round 1 comes first: declare audit_subscriber_mirror_store: rustfs in this site's group_vars, run the
+      deploy, and let the comparison timer collect the declared clean days
+      (rustfs_cutover_overlap_days) before any reader moves.
+    _round2: >-
+      Round 2 comes first: declare portal_audit_object_store: rustfs (and audit_fifo_evict_object_store:
+      rustfs where the evictor runs) and run the deploy, so the readers move and are checked before the
+      writer hands over.
+    # One verdict, as JSON, from the rules in the header.
+    _judged: >-
+      {%- set v = namespace(verdict='refuse', reason='', back='') -%}
+      {%- set undo = 'Remove the line ' ~ _var ~ ': ' ~ _selected ~ " from this site's group_vars (revert the commit that set it). The record and every consumer are unchanged; this "
+          ~ "consumer keeps using " ~ _recorded ~ '.' -%}
+      {%- if _moving -%}
+        {%- set v.verdict = 'converged' -%}{%- set v.reason = 'rustfs-cutover.yml makes this move itself (object_store_guard_moving).' -%}
+      {%- elif _minio_here | bool -%}
+        {%- set v.reason = "The site declares minio_enabled: false, which is round 4, the retirement of MinIO. This host holds "
+            ~ "no cutover record, and a MinIO container (" ~ (minio_retire_container | default('minio')) ~ ") is still here, so "
+            ~ "this is not a site built on RustFS: rounds 1, 2 and 3 come first. Round 1 declares "
+            ~ "audit_subscriber_mirror_store: rustfs, round 2 moves the readers, round 3 hands the writer over, each in "
+            ~ "its own commit and run; round 4 retires MinIO once the soak shows the declared clean days." -%}
+        {%- set v.back = "Remove minio_enabled: false from this site's group_vars (revert the commit that set it), together "
+            ~ 'with any selector that commit set to rustfs. The record and every consumer are unchanged; MinIO keeps '
+            ~ 'running and this consumer keeps using minio.' -%}
+      {%- elif _selected == _recorded and object_store_guard_consumer == 'audit_subscriber' and _selected == 'minio'
+              and _state.minio_gaps | bool -%}
+        {%- set v.verdict = 'return_writer' -%}
+        {%- set v.reason = 'A failed handover left a time MinIO had no writer (a recorded gap). Only the return cleans it: '
+            ~ 'it counts and copies what RustFS alone holds from that time. The writer role decides, with the typed acceptance.' -%}
+      {%- elif _selected == _recorded and not (object_store_guard_consumer == 'portal_audit' and _selected == 'rustfs'
+              and _state.mirror_started | bool and not _state.readers_complete | bool
+              and not _minio_short | bool) -%}
+        {%- set v.verdict = 'converged' -%}{%- set v.reason = 'The selector and the record agree.' -%}
+      {%- elif _selected == _recorded -%}
+        {%- set v.verdict = 'move_reader' -%}
+        {%- set v.reason = 'The record places the portal on RustFS but the readers round is not complete: a run stopped part way through '
+            ~ 'it, or a reader has not moved yet. This run checks the portal again and completes the round when every reader '
+            ~ 'has moved.' -%}
+      {%- elif _reader and _selected == 'rustfs' -%}
+        {%- if _minio_short | bool -%}
+          {%- set v.reason = "The record shows the first writer's stop begun, a time MinIO had no writer, or a return under way, while it "
+              ~ "places this reader on MinIO. Only the writer's return finishes that: it moves every reader itself." -%}
+          {%- set v.back = undo ~ ' Then finish the return: the writer role runs it when audit_subscriber_object_store is minio, with the typed acceptance.' -%}
+        {%- elif not _state.mirror_started | bool -%}
+          {%- set v.reason = 'No mirror writer has stored to RustFS on this host yet, so RustFS is not shown to hold any history. ' ~ _round1 -%}
+          {%- set v.back = undo -%}
+        {%- else -%}
+          {%- set v.verdict = 'move_reader' -%}{%- set v.reason = 'Round 2: the mirror writer runs and this reader may move once the evidence holds.' -%}
+        {%- endif -%}
+      {%- elif _reader -%}
+        {%- if _minio_short | bool -%}
+          {%- set v.reason = "The record shows the first writer's stop begun, a time MinIO had no writer, or a return under way. RustFS "
+              ~ "holds, or may hold, events MinIO lacks, and moving this reader back would hide them. The way back from here is "
+              ~ "the return of round 3, which counts those events and copies them first." -%}
+          {%- set v.back = 'Set ' ~ _var ~ ': rustfs again (revert this commit). To go back to MinIO, revert the round 3 commit instead '
+              ~ '(audit_subscriber_object_store: minio) and run the deploy with -e '
+              ~ 'audit_subscriber_return_accept_rustfs_only_events=<site id>: the writer role returns the writer and every '
+              ~ 'reader together.' -%}
+        {%- elif (_record.moved_by | default({}))[object_store_guard_consumer] | default('play') != 'declaration' -%}
+          {%- set v.reason = 'The cutover play (rustfs-cutover.yml --tags readers) moved this reader to RustFS, not a declaration in '
+              ~ "this site's group_vars, so a deploy of this role does not move it back. The ways forward are the play's own: "
+              ~ 'finish the cutover (stage 7 lists the selector lines to commit), or undo it with --tags rollback while the first '
+              ~ 'writer has not stopped, or --tags return after it stopped.' -%}
+          {%- set v.back = 'None needed: nothing moved. To deploy this role before the cutover finishes, set ' ~ _var
+              ~ ": rustfs in this site's group_vars and commit it: the record shows the cutover moved it there." -%}
+        {%- else -%}
+          {%- set v.verdict = 'move_back_reader' -%}{%- set v.reason = 'Round 2 reverted: the first writer never stopped, so this reader may move back once MinIO is shown complete.' -%}
+        {%- endif -%}
+      {%- elif object_store_guard_consumer == 'audit_subscriber' and _selected == 'rustfs' -%}
+        {%- if not _state.mirror_started | bool -%}
+          {%- set v.reason = 'No mirror writer has stored to RustFS on this host, and no reader has moved. ' ~ _round1 -%}
+          {%- set v.back = undo -%}
+        {%- elif not (_state.readers_complete | bool and _state.consumers.portal_audit == 'rustfs') -%}
+          {%- set v.reason = 'The record does not show the readers moved and checked (consumers ' ~ (_state.consumers | to_json) ~ '). ' ~ _round2 -%}
+          {%- set v.back = undo -%}
+        {%- else -%}
+          {%- set v.verdict = 'move_writer_handover' -%}{%- set v.reason = 'Round 3: the readers are on RustFS and the first writer has not stopped. The writer role decides, with the '
+              ~ 'typed confirmation.' -%}
+        {%- endif -%}
+      {%- elif object_store_guard_consumer == 'audit_subscriber' -%}
+        {%- set v.verdict = 'return_writer' -%}{%- set v.reason = 'Round 3 reverted: the record places the writer on RustFS. The writer role decides, with the typed acceptance.' -%}
+      {%- else -%}
+        {%- set v.reason = 'The rounds know no consumer named ' ~ object_store_guard_consumer ~ ', so nothing may move it.' -%}
+        {%- set v.back = undo -%}
+      {%- endif -%}
+      {{ {'verdict': v.verdict, 'reason': v.reason, 'back': v.back} | to_json }}
+  ansible.builtin.set_fact:
+    object_store_guard_for: "{{ object_store_guard_consumer }}"
+    object_store_guard_state: "{{ _state }}"
+    object_store_guard_record_store: "{{ _recorded }}"
+    object_store_guard_selected_store: "{{ _selected }}"
+    object_store_guard_record_label: >-
+      {{ 'no record on this host' if _record | length == 0 else 'record of site ' ~ (_record.site_id | default('unknown')) }}
+    object_store_guard_verdict: "{{ (_judged | from_json).verdict }}"
+    object_store_guard_reason: "{{ (_judged | from_json).reason }}"
+    object_store_guard_way_back: "{{ (_judged | from_json).back }}"
+
+# The evidence for a reader moving to RustFS: the same checks stage 3 makes,
+# read from the comparison ledger the timer writes. Read once per run.
+- name: object-store guard | the evidence for moving a reader to RustFS
+  ansible.builtin.include_role:
+    name: "{{ object_store_cutover_role }}"
+    tasks_from: reader-evidence.yml
+  when:
+    - object_store_guard_verdict == 'move_reader'
+    - object_store_guard_evidence | default(true) | bool
+
+- name: object-store guard | a reader moves to RustFS only on evidence
+  ansible.builtin.set_fact:
+    object_store_guard_verdict: refuse
+    object_store_guard_reason: >-
+      This reader may not move to RustFS yet. Unmet evidence:
+      {{ object_store_reader_evidence.problems | join(' | ') }}
+    object_store_guard_way_back: >-
+      None needed: nothing moved, and every consumer keeps its store. A ledger that is absent or short
+      fills with time: keep the declaration and run the deploy again after the next compared day (the
+      timer adds one a day). A failed day, a wrong lock or a writer that failed does not heal: remove the
+      line {{ object_store_guard_variable }}: rustfs from this site's group_vars, revert round 1 as well
+      (the mirror writer stops), fix the cause, and declare round 1 again, which starts a new overlap.
+  when:
+    - object_store_guard_verdict == 'move_reader'
+    - object_store_guard_evidence | default(true) | bool
+    - not (object_store_reader_evidence.ok | default(false) | bool)
+
+# The evidence for a reader moving back: the checks rollback.yml makes before
+# it returns the readers (MinIO running, the first writer unbroken since the
+# mirror began). Read once per run.
+- name: object-store guard | the evidence for moving a reader back to MinIO
+  ansible.builtin.include_role:
+    name: "{{ object_store_cutover_role }}"
+    tasks_from: reader-back-evidence.yml
+  when:
+    - object_store_guard_verdict == 'move_back_reader'
+    - object_store_guard_evidence | default(true) | bool
+
+- name: object-store guard | a reader moves back to MinIO only while MinIO is complete
+  ansible.builtin.set_fact:
+    object_store_guard_verdict: refuse
+    object_store_guard_reason: >-
+      MinIO is not shown to be the complete copy, so this reader stays on RustFS:
+      {{ object_store_reader_back_evidence.problems | join(' | ') }}
+    object_store_guard_way_back: >-
+      Set {{ object_store_guard_variable }}: rustfs again (revert this commit): nothing moved. MinIO may
+      lack events, and the way back from here compares the two stores by event first: the return,
+      `--tags return` of rustfs-cutover.yml, or the writer role's return round.
+  when:
+    - object_store_guard_verdict == 'move_back_reader'
+    - object_store_guard_evidence | default(true) | bool
+    - not (object_store_reader_back_evidence.ok | default(false) | bool)
+
+- name: object-store guard | refuse a round skipped or a move without evidence
+  ansible.builtin.fail:
+    msg:
+      - >-
+        STOPPED: {{ object_store_guard_variable }} is {{ object_store_guard_selected_store }}, and this host's
+        cutover record says {{ object_store_guard_consumer }} uses {{ object_store_guard_record_store }}
+        ({{ object_store_guard_record_label }}). {{ object_store_guard_reason }} Nothing was changed.
+      - "ROLLBACK: {{ object_store_guard_way_back }}"
+      - >-
+        STATE: {{ rustfs_cutover_command | default('ansible-playbook rustfs-cutover.yml -e target=' ~ (target | default('<site>_hosts'))) }}
+        --tags status   (prints the journal and the record of this host; it changes nothing)
+      - "DECISION: the goatnet's platform admin on duty, then the operator. Do not edit the record or move a consumer by hand."
+  when: object_store_guard_verdict == 'refuse'

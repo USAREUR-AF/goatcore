@@ -1,14 +1,20 @@
 # Move a site's object store from MinIO to RustFS
 
-This page is for the operator who moves one site. The move has three steps, and every site runs the same three steps (ADR 1222):
+This page is for the operator who moves one site's audit store from MinIO to RustFS (ADR 1222). Both are S3 object stores. The audit writer stores audit events in one of them, and the portal and the evictor read from it.
+
+The move is four rounds. A round is one reviewed change to the site's `group_vars`, followed by one run of one playbook, `ops/ansible/object-store.yml`. The change declares the next state of the site. The run moves the site to that state when the evidence on the host says the move is safe, and refuses with the reason and the way back when it does not. [The declarative move: four rounds](#the-declarative-move-four-rounds) is the path to follow.
+
+Underneath, the rounds run the same three steps that every site has always run:
 
 1. Deploy RustFS beside MinIO, at its pinned image.
-2. Run the cutover play. It moves the site's consumers to RustFS in stages.
-3. After the soak, run the retirement play. It stops MinIO.
+2. The cutover stages. They move the site's consumers to RustFS one at a time.
+3. After the soak, the retirement. It stops MinIO.
 
-No step deletes data. The MinIO data directory stays on the disk until a person decides to delete it.
+The plays of those steps stay callable on their own. Running the cutover play one stage at a time with `--tags` is the tag flow. Use it to read the status of a site, to recover, and when you want to control the move one stage at a time. [Step 2](#step-2-the-cutover-stages) describes every stage, and each round names the stages it runs.
 
-A site that does not run these steps is not changed. `rustfs_enabled` is false by default, and RustFS is an opt-in component.
+No step and no round deletes data. The MinIO data directory stays on the disk until a person decides to delete it.
+
+A site that does not take part is not changed. `rustfs_enabled` is false by default, and RustFS is an opt-in component. A site that declares nothing new is converged by `object-store.yml` exactly as it is today.
 
 ## Terms
 
@@ -16,7 +22,8 @@ A site that does not run these steps is not changed. `rustfs_enabled` is false b
 |---|---|
 | Audit writer | The service that stores audit events in the object store. It stores one object, called a batch, per 10,000 events or 60 seconds |
 | First writer | The audit writer that stores to MinIO. It is the writer the site runs today |
-| Second writer | A second audit writer that stores to RustFS during the move. It runs beside the first writer |
+| Second writer | A second audit writer that stores to RustFS during the move. It runs beside the first writer. Its container is `audit-subscriber-rustfs`, and it publishes its metrics on port 9304 of the host |
+| Mirror writer | The second writer when a declaration starts it: round 1 declares `audit_subscriber_mirror_store: rustfs`, and the writer role starts it. Same container, same port |
 | Overlap | The time during which both writers run. Every event is then stored in both stores |
 | Reader | A service that reads audit objects. The portal is the reader in this repository |
 | Evictor | The service that deletes the oldest audit data when the bucket is nearly full |
@@ -31,23 +38,251 @@ A site that does not run these steps is not changed. `rustfs_enabled` is false b
 | Ledger | The file `deploy-history.jsonl` under `/var/lib/goat/<component>/` on the host (ADR 1060) |
 | Rung | One level of the release ladder (ADR 1120): dev first, then each level above it |
 | Soak | Seven days of normal operation on RustFS, with one check each day |
+| Round | One reviewed change to the site's `group_vars` and one run of `object-store.yml` after it is merged. The move has four. For example, round 2 is the commit that sets the two reader selectors to `rustfs`, and the run that moves the readers |
+| Declaration | What the site's `group_vars` say the site should be: the selectors, the mirror line and `minio_enabled`. The record says what happened; the declaration says what should happen next |
+| Tag flow | Running `rustfs-cutover.yml` one stage at a time with `--tags`, as this page described before the rounds |
+| Comparison timer | The systemd timer `object-store-compare` on the site host. Once a day it compares the two stores by event, or after the handover makes the soak check |
+| Comparison ledger | The file `/var/lib/goat/object-store-compare/days.jsonl` on the host. The comparison timer appends one row per compared day. Round 2 reads it |
+| Typed confirmation | A value given with `-e` on the command line for one run, and never committed. It names the site id, so a command pasted from another site fails. Three acts need one |
+| `moved_by` | A key in the record that names who moved each consumer: `play` (the tag flow) or `declaration` (a round). A record written before the key existed reads as `play` |
+
+## The declarative move: four rounds
+
+Each round is a small change to the site's `group_vars`, merged through the normal review route. The review is the approval of the change. After the merge you run one command from `ops/ansible`:
+
+```zsh
+OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini object-store.yml -e target=<site>_hosts
+```
+
+`<site>_hosts` is the site's inventory group. The same command converges every round. Only the commit before it changes, and for three acts a typed confirmation on the end of it.
+
+Every role in the run compares the declaration with the host's record (`cutover.json`) and does one of three things: nothing, when the host is already where the site declares it; the one move the declaration asks for, when the evidence holds; or a refusal that changes nothing and prints the reason and the way back. A declaration that is more than one round ahead of the record is refused, the same as a selector changed by hand.
+
+### What one run does, in order
+
+`object-store.yml` runs these plays against the same target, in this order, on every round:
+
+1. `rustfs-bootstrap.yml` and `minio-bootstrap.yml`. RustFS does nothing without `rustfs_enabled: true`. MinIO is skipped on a site that declares `minio_enabled: false`. It is not stopped by this play.
+2. `object-store-probe.yml`, which measures whichever stores the site runs.
+3. The comparison timer (role `object-store-compare`). It is installed while the site is in a move: the mirror is declared, or a record exists on the host.
+4. `obs.yml`, the monitoring play.
+5. `audit-subscriber-deploy.yml`, the audit writer. Round 1, round 3 and the return happen here.
+6. `portal-deploy.yml` and `audit-fifo-evict.yml`, the two readers. Round 2 and its revert happen here.
+7. A short play that stops the mirror writer when round 1 was reverted together with round 2. It does nothing on any other run.
+8. `minio-retire.yml`, round 4. It runs last, because it is the one move with no way back.
+
+**Monitoring runs before the writer.** The scrape target of the mirror writer is rendered from the round 1 declaration (see [The scrape of the second writer](#the-scrape-of-the-second-writer)). Stage 2 refuses to start a writer that Prometheus is not set to scrape, so the target must exist first. Because `obs.yml` runs earlier in the same run, round 1 needs one run, not a monitoring run followed by a second run. The same order means that the targets and their `store` labels change in the same run as the services on every later round. On a site with a separate monitoring host this does not hold; see the same section.
+
+### The rounds
+
+| Round | The commit declares | What one run does | The evidence the run requires | The way back |
+|---|---|---|---|---|
+| 1 | `audit_subscriber_mirror_store: rustfs`, with `rustfs_enabled: true` | Starts the mirror writer beside the first writer: stages 1 and 2. Installs the comparison timer | Stage 1 and stage 2 checks: TLS, secrets, disk, quotas, pins, and the scrape of the mirror before it starts | Revert the commit. The mirror stops once the readers are on MinIO and MinIO is shown complete |
+| 2 | `portal_audit_object_store: rustfs`, and `audit_fifo_evict_object_store: rustfs` where the evictor runs | Moves the portal, then the evictor, through their own roles: stage 4 | Stage 3's checks, read from the comparison ledger: the declared clean days, the lock on the newest mirror object, both writers clean | Revert the commit. Each reader that a declaration moved moves back once MinIO is shown complete |
+| 3 | `audit_subscriber_object_store: rustfs`, and the mirror line removed | The handover: stages 5, 6 and 7. Only with the typed confirmation | Stage 5's checks: the readers moved, MinIO holds no event that RustFS lacks, the mirror writer fresh and clean | The return: revert rounds 3 and 2 in one commit, and type the acceptance |
+| 4 | `minio_enabled: false` | Retires MinIO through the retirement gates: step 3 | The retirement gates: the soak clean for the declared days, the locks, no container or scrape job that names MinIO | None. A restore from the MinIO data directory |
+
+The days are settings of the site. `rustfs_cutover_overlap_days` (7 by default) is the number of clean compared days that round 2 requires. `minio_retire_soak_days` (7 by default) is the number of clean soak days that round 4 requires.
+
+### Three acts need a typed confirmation
+
+A routine deploy that meets a declaration would carry out its move. For most moves that is the point. Three acts are hard to undo, so each needs two things, and neither is enough alone:
+
+1. **The reviewed commit declares what may happen.**
+2. **A typed confirmation decides when it happens.** You type it with `-e` on the command line for the one run, with the site id as its value. You never commit it.
+
+| Act | The typed confirmation |
+|---|---|
+| The handover (round 3): the first writer stops, the point of no return | `-e audit_subscriber_confirm_store_move=<site id>` |
+| The return (round 3 reverted): you accept the count of events only RustFS holds | `-e audit_subscriber_return_accept_rustfs_only_events=<site id>` |
+| The retirement (round 4), when MinIO still holds locked objects | `-e minio_retire_ack_locked_data=<site id>` |
+
+Without the confirmation the role refuses before the act, changes nothing of its own, and names the confirmation it needs in the refusal. Between the merge and the run you plan, a routine deploy cannot carry out the act by accident. It can only stop and say why.
+
+The CI check `ops/ci/check-typed-confirmations.py` (workflow `typed-confirmations`) refuses a commit that gives a value, in `group_vars`, `host_vars` or any inventory file, to any of five names: the three above, and the tag flow's own `rustfs_cutover_confirm_stop_first_writer` and `rustfs_cutover_return_accept_rustfs_only_events`. It also refuses a non-empty role default for any of the five. A role may declare one with an empty default, and a page may name it.
+
+### Round 1: the mirror writer
+
+Before round 1, set the variables of [Before you start](#before-you-start) and deploy RustFS with [Step 1](#step-1-deploy-rustfs-beside-minio). `object-store.yml` runs `rustfs-bootstrap.yml` too, but that play does not apply the rung order. `deploy-component.sh` does.
+
+The round 1 commit adds one line to the site's `group_vars`:
+
+```yaml
+audit_subscriber_mirror_store: rustfs
+```
+
+Then run the converge command. The run installs the comparison timer, renders the mirror writer's scrape target (on a site that runs monitoring on the site host), deploys the main writer as before, and then runs stage 1 and stage 2 (the [preflight](#stage-1-preflight) and the [second writer](#stage-2-second-writer)) to start the mirror writer. Every check of those two stages applies. The record shows the second-writer stage with `started_by: declaration`.
+
+Every later run while the line stays runs stage 2 again. A second run changes nothing and keeps the first baseline.
+
+The overlap starts at the next full hour after the first object the mirror stores on RustFS. From then on the comparison timer compares one full day each run. See [The comparison timer](#the-comparison-timer).
+
+### Round 2: the readers
+
+Wait until the comparison ledger shows the declared number of clean days. The round 2 commit sets the two reader selectors and their RustFS secret names:
+
+```yaml
+portal_audit_object_store: rustfs
+audit_fifo_evict_object_store: rustfs
+portal_audit_s3_secret_key_envvar: <SITE>_RUSTFS_PORTAL_AUDIT_S3_SECRET_KEY
+audit_fifo_evict_secret_envvar: <SITE>_RUSTFS_AUDIT_EVICTOR_S3_SECRET_KEY
+```
+
+On a site with no evictor, leave out the two evictor lines. Remove in the same commit any `audit_fifo_evict_endpoint` or `audit_fifo_evict_quota_gib` that the site sets to a MinIO value: the evictor role refuses a quota that is not the quota of the store it selects.
+
+Then run the converge command. The portal play judges the evidence once for the run (the stage 3 checks):
+
+- The comparison ledger holds at least `rustfs_cutover_overlap_days` clean days in a row, from the overlap start in the record, with no day left out. The newest day ended no more than 26 hours ago (`rustfs_cutover_compare_max_age_seconds`).
+- The newest object the mirror stored is locked in GOVERNANCE mode for the retention period.
+- Neither writer has failed a write, dropped an event or restarted since the mirror's baseline.
+
+When the evidence holds, the record gets the overlap stage as stage 3 writes it. The portal is then recorded on RustFS, restarted and checked as [stage 4](#stage-4-readers-move) checks it. The evictor play follows: it requires that no eviction pass is pending, records the evictor on RustFS, checks every reader in `rustfs_cutover_extra_readers`, and enables eviction where the site declares `audit_fifo_evict_enabled: true`. The readers stage is complete when the last reader has moved and been checked. Each move is recorded with `moved_by: declaration`.
+
+When the evidence does not hold, the portal play refuses and nothing moves. The reason starts with `This reader may not move to RustFS yet. Unmet evidence:` and names every unmet item. A ledger that is short fills with time: keep the commit, and run the converge again after the next compared day.
+
+The timer runs hourly and catches up on every closed day in one run, so the newest row stays inside the age rule on its own. A failed day, a wrong lock or a writer that failed does not heal. Revert rounds 2 and 1, fix the cause, and declare round 1 again. That starts a new overlap.
+
+Move every other reader of the audit bucket before round 2, as for stage 4. See [Stage 4](#stage-4-readers-move).
+
+### Round 3: the handover
+
+**Round 3 is the point of no return.** It runs stage 5, and after stage 5 a revert of the settings alone is no longer enough. See [What the method guarantees](#what-the-method-guarantees-and-what-it-does-not).
+
+Before the run, confirm that each RustFS storage alert has fired in a test. The play cannot check this.
+
+The round 3 commit declares the writer on RustFS and its RustFS secret names, and removes the mirror line:
+
+```yaml
+audit_subscriber_object_store: rustfs
+audit_subscriber_s3_access_key_envvar: <SITE>_RUSTFS_AUDIT_SUBSCRIBER_S3_ACCESS_KEY
+audit_subscriber_s3_secret_key_envvar: <SITE>_RUSTFS_AUDIT_SUBSCRIBER_S3_SECRET_KEY
+audit_subscriber_apply_lifecycle: false
+```
+
+Remove in the same commit the line `audit_subscriber_mirror_store: rustfs`, a literal `audit_subscriber_s3_endpoint`, and an `audit_subscriber_second_writer_target` that the site set by hand. The writer role refuses the handover, before any change, while the writer's endpoint or its two secret names are not the RustFS ones. A mirror line left in place is ignored once the writer is declared on RustFS, and the run says so.
+
+Then run the converge command with the typed confirmation, at the time you and the platform admin on duty chose:
+
+```zsh
+OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini object-store.yml -e target=<site>_hosts -e audit_subscriber_confirm_store_move=<site id>
+```
+
+The writer role runs stages 1, 5, 6 and 7 ([preflight](#stage-1-preflight), [stop the first writer](#stage-5-stop-the-first-writer), [consolidate](#stage-6-consolidate), [record](#stage-7-record)) before it renders anything else. Every check of stage 5 runs on the host at that moment, so a stale or wrong declaration refuses there. When the handover is done, the role deploys the main writer from the site's settings and checks it, and the later plays converge the readers, which are already on RustFS.
+
+Without the confirmation, the run stops at the writer play. The first line starts `STOPPED at the handover for site <site id>, before any change.` and the line names the command with the confirmation. The first writer keeps running on MinIO.
+
+Plays before the writer still converge in that refused run, and the monitoring play follows the host's record as well as the declaration: until the record shows the handover done, the main writer keeps `store="minio"` and the mirror keeps its scrape target. A refused round 3 therefore changes no monitoring, exactly as its message says.
+
+If a run stopped after the first writer stopped and before stage 7 completed, run the converge command again. The point of no return is behind, so this run needs no confirmation. It finishes stages 6 and 7. If the run was interrupted during the stop itself, the next run is a handover again and needs the confirmation; stage 5 then finishes the handover and does not signal the writer again. If the handover fails, see [If the handover fails](#if-the-handover-fails).
+
+Stage 7 then lists any line the site has not yet declared for RustFS. With complete round 2 and round 3 commits it lists none: those commits are the lines that the tag flow prints at stage 7.
+
+From here the comparison timer writes one soak row a day. See [The soak](#the-soak).
+
+### Round 4: retire MinIO
+
+Wait until the soak rows show the declared number of clean days. The round 4 commit is one line:
+
+```yaml
+minio_enabled: false
+```
+
+Then run the converge command. In the same run, the MinIO bootstrap is skipped, the probe stops measuring MinIO, and on a site that runs monitoring on the site host the monitoring play stops rendering the MinIO scrape jobs. On a site with a separate monitoring host, remove the MinIO entries from that host's `obs_scrape_targets` and deploy it first. The retirement play then runs every gate of [Step 3](#step-3-retire-minio).
+
+When MinIO still holds locked objects, which is the usual case within 30 days of the handover, the gate refuses until you name the site:
+
+```zsh
+OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini object-store.yml -e target=<site>_hosts -e minio_retire_ack_locked_data=<site id>
+```
+
+**The retirement play runs on every run of `object-store.yml`, on every site, so it decides first whether it has anything to do.** It reads three facts: whether the site declares `minio_enabled: false`, whether the record on the host shows a finished cutover for this site, and whether a MinIO container exists on the host. The three cases:
+
+| The host | What the play does |
+|---|---|
+| `minio_enabled` is true or unset | A quiet no-op. One line, starting `minio-retire: round 4 is a no-op on`. No gate runs, nothing changes |
+| `minio_enabled: false`, and no finished cutover in the record or no MinIO container | A quiet skip. One line, starting `minio-retire: round 4 is a quiet skip on`, that names which of the two. No gate runs, nothing changes. This is a site built without MinIO, a site whose cutover has not finished, or a site already retired |
+| `minio_enabled: false`, a finished cutover, and a MinIO container | Every gate and the retirement, as in [Step 3](#step-3-retire-minio) |
+
+Declaring `minio_enabled: false` early does not skip the rounds. While a MinIO container runs on the host and the host has no cutover record, the selector guard refuses every consumer that also declares RustFS, naming the rounds that come first; the retirement play itself still skips quietly, so the premature commit retires nothing. Remove the premature line and run the rounds in order.
+
+A direct run of `minio-retire.yml` reads the same three facts and behaves the same way. **This is a change.** A direct run used to stop with a refusal on a site whose cutover had not finished, or that did not declare `minio_enabled: false`. It now ends with one line and succeeds, and it writes no journal line and no ledger row. A successful run is therefore not proof of a retirement. Read the line it prints, or `/var/lib/goat/minio-retire/retire.json`.
+
+### Going back by a revert
+
+Going back is a revert of the last round's commit, then the same converge command.
+
+**Revert round 2.** Each reader that a declaration moved moves back to MinIO, when the first writer never stopped and MinIO is shown to be the complete copy: MinIO running, and the first writer unbroken since the mirror began. The portal is restarted and checked on MinIO. The readers stage leaves the record, and is kept under `readers_returned`. While the readers stage is not complete, an evictor on RustFS measures only and deletes nothing.
+
+A reader that the tag flow moved (`rustfs-cutover.yml --tags readers`, recorded as `moved_by: play`) does not move back on a revert. In the tag flow the site's selectors stay on `minio` until stage 7, so a routine deploy of the portal or the evictor must not undo stage 4. That deploy refuses, and its reason says the reader was moved by the cutover play, `so a deploy of this role does not move it back`. The ways forward are the tag flow's own: finish the cutover, `--tags rollback` while the first writer has not stopped, or `--tags return` after it stopped. A record written before `moved_by` existed reads as `play`.
+
+**Revert round 1.** The mirror writer stops, with no confirmation, because MinIO holds every event. The run first checks that MinIO is the complete copy with the same checks the rollback makes, then stops the mirror writer and removes its container. The stages that depended on the mirror (second writer, overlap and readers) leave the record and are kept under `mirrors_stopped`. RustFS keeps running with the objects the mirror stored. Declaring round 1 again starts a new mirror with a new baseline and a new overlap.
+
+The mirror stops only when the record places every reader on MinIO. If you revert round 1 alone while a reader is on RustFS, the mirror keeps running, because that reader reads what the mirror stores. The run says so and ends with `Revert round 2 as well; the run that moves the readers back stops it.` Its scrape target goes with the declaration, so the mirror then runs unscraped. Do not leave a site in that state.
+
+**Revert rounds 1 and 2 in one commit.** One run does both. The writer play finds a reader still on RustFS and keeps the mirror, the reader plays move the readers back, and the short play after them stops the mirror.
+
+A mirror that the tag flow started (`--tags second-writer`) is not stopped by a revert. Stop it with `--tags rollback`.
+
+**Revert round 3: the return.** A commit that sets `audit_subscriber_object_store` back to `minio` while the record shows the handover is the [return to MinIO](#return-to-minio). The return moves the writer and both readers back, so it needs rounds 3 and 2 reverted together. A commit that reverts only round 3 refuses before any change, with `A return reverts rounds 3 AND 2 together`, and names the reader lines still on RustFS.
+
+With both reverted, the run refuses until you accept the count of events that only RustFS holds. First see the count. Run the tag flow's return with no acceptance: it counts, refuses while there are any, and names the count. When there are none, it completes the return itself and loses nothing:
+
+```zsh
+OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini rustfs-cutover.yml -e target=<site>_hosts --tags return
+```
+
+Then, with the count on the screen, run the converge command with the acceptance:
+
+```zsh
+OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini object-store.yml -e target=<site>_hosts -e audit_subscriber_return_accept_rustfs_only_events=<site id>
+```
+
+The writer role then runs the return as the tag flow does, before it renders anything else. Reverting round 3 restores the mirror line too. After the return the record no longer shows the mirror, so the next run starts a new round 1. To stay on MinIO without a new mirror, revert round 1 as well.
+
+A failed handover also has a declarative way back: the record keeps the gap (the time MinIO had no writer), so with the writer selector back on `minio` the writer role classifies the run as a return and asks for the typed acceptance. `--tags return` remains equivalent. See [If the handover fails](#if-the-handover-fails).
+
+**Round 4 has no revert.** Bringing MinIO back after the retirement is a restore from its data directory.
+
+### When a declared round stops
+
+A stop inside a round prints the same four lines as a stop in the tag flow (see [Every stop prints the rollback](#every-stop-prints-the-rollback)), because the round runs the same stage files. The `ROLLBACK` line of a stop inside a writer stage names the tag-flow command. That command works, but the declaration still stands, and the next converge asks for the same move again. Fix the cause and run the converge again, or revert the round's commit.
+
+A reader that stops part way through its move prints a `ROLLBACK` line that names the revert. Run the converge again to repeat the move and its checks, or revert round 2.
+
+Under `--check`, the writer role names the move it would make and makes none.
+
+Do not pass a selector or the mirror line with `-e`. An extra variable overrides the declaration, and the run would then converge a state that no commit shows.
+
+### The comparison timer
+
+The comparison timer is the systemd timer `object-store-compare` on the site host. It runs hourly (`object_store_compare_oncalendar`) and reads the record:
+
+- **Before the handover**, once the record shows the overlap start, it compares the next full 24 hour window that is not yet compared, by event, with the engine the return and stage 5 use. It appends one row to the comparison ledger, `/var/lib/goat/object-store-compare/days.jsonl`. A row holds `since`, `until`, `status`, `missing_in_target`, `source_events` and `target_events`. Round 2 reads this ledger.
+- **After the handover**, once the record shows stage 6 complete, it makes the soak check of `--tags soak` and appends one row to `/var/lib/goat/rustfs-cutover/soak.jsonl`, in the same shape. Round 4 reads that file.
+- Before the overlap starts, and between the stop of the first writer and the end of stage 6, it has nothing to compare. It says so and exits 0.
+
+Each run compares every closed day that has no row yet, so a host that was down catches up in one run. After the handover it writes at most one soak row per day.
+
+The timer replaces the daily reports that the tag flow asks you to make by hand. It reads the stores through each store's own `mc-init` service, carries no credential, and writes nothing to either store.
+
+A day that is not clean is a row with `status` `FAIL`, or a soak row with `clean: false`. The run then exits 1 and the systemd unit fails, so the host shows a failed service until a clean day; the row in the ledger carries the detail.
 
 ## The order of sites
 
-1. **The lab.** The lab is not a rung. It holds only throwaway stores and synthetic data. Run all three steps there first.
-2. **The lowest rung (dev).** Run all three steps, including the seven-day soak.
+1. **The lab.** The lab is not a rung. It holds only throwaway stores and synthetic data. Run the whole move there first.
+2. **The lowest rung (dev).** Run the whole move, including the soak.
 3. **Each rung above, one at a time.** A rung starts only after the rung below it has finished its cutover and its soak is clean.
-4. **Partner sites.** Each partner site decides its own date. It runs the same three steps from the release it has installed.
+4. **Partner sites.** Each partner site decides its own date. It runs the same move from the release it has installed.
 
-Step 1 obeys this order without any action from you: `deploy-component.sh` refuses a rung whose RustFS image is not yet pinned and running on the rung below (error GB-373). Steps 2 and 3 are not image pins, so the same script cannot check them. Read [Rungs](#rungs) before you run step 2 or step 3 on a rung above the lowest.
+Step 1 obeys this order without any action from you: `deploy-component.sh` refuses a rung whose RustFS image is not yet pinned and running on the rung below (error GB-373). The rounds, and steps 2 and 3 under them, are not image pins, so the same script cannot check them. Read [Rungs](#rungs) before you run any round on a rung above the lowest.
 
 ## What the method guarantees, and what it does not
 
 The cutover never stops a writer before another writer is shown to store events. The audit writer cannot ask for an event again, so a gap between writers loses every event of the gap.
 
-- Before stage 5, MinIO holds every event. A rollback is a change of configuration, and it loses nothing.
-- **Stage 5 is the point of no return. After it, RustFS holds events that MinIO lacks, and a rollback by configuration is no longer possible.** The way back is then the [return to MinIO](#return-to-minio). It copies those events to MinIO before it moves anything.
-- After step 3 (retirement) there is no way back by any play. Bringing MinIO back is then a restore from its data directory.
+- Before stage 5, MinIO holds every event. A rollback is a change of configuration, and it loses nothing. Under the rounds that is a revert of round 1 or round 2.
+- **Stage 5 is the point of no return. After it, RustFS holds events that MinIO lacks, and a rollback by configuration is no longer possible.** Round 3 runs stage 5. The way back is then the [return to MinIO](#return-to-minio), with the count of those events accepted by a typed confirmation. It copies those events to MinIO before it moves anything.
+- After step 3 (retirement, round 4) there is no way back by any play. Bringing MinIO back is then a restore from its data directory.
 - The cutover does not copy history. After the move, RustFS holds the events written since the second writer started. MinIO holds the older events until they pass their 30 days. This is the reason step 3 waits.
 
 ## Recovery rules
@@ -57,9 +292,9 @@ These plays follow the rules for a live data migration in `docs/design/staged-de
 | Rule | How these plays meet it |
 |---|---|
 | Backup before each step | No step deletes or overwrites data, so the copy that a step could lose always exists: MinIO is complete until stage 5, and RustFS holds the newer events after it. The one step that writes data, the return, reads each copied object back and compares its checksum before it moves anything. See [Limits](#limits-of-the-return) |
-| Rollback per phase | Every stop prints the rollback command for the state the run reached. Stages 2 to 4 have `--tags rollback`. After the point of no return the command is `--tags return`. The point of no return needs an explicit confirmation |
+| Rollback per phase | Every stop prints the rollback command for the state the run reached. Stages 2 to 4 have `--tags rollback`, and under the rounds a revert of round 1 or 2. After the point of no return the command is `--tags return`, and under the rounds a revert of rounds 3 and 2. The point of no return needs an explicit confirmation |
 | Detection | Each gate that fails stops the run, writes a `stopped` line to the journal, and prints the rollback command |
-| A drilled restore | The preflight of both plays refuses unless the run is the drill itself or a complete drill record exists |
+| A drilled restore | The preflight of both plays refuses unless the run is the drill itself or a complete drill record exists. The rounds run the same preflight and the same retirement gates |
 
 ### Every stop prints the rollback
 
@@ -81,17 +316,29 @@ The rollback line depends on the state the site is in, not on the task that stop
 | Stage 5 has begun, or a handover failed, or stage 5 is complete | The cutover command with `--tags return` |
 | MinIO is retired | `none`, with the path of the MinIO data directory |
 
-The command in the line is `rustfs_cutover_command` plus the tag. Set that variable in the site's `group_vars` if the site runs the play with other inventory files.
+The command in the line is `rustfs_cutover_command` plus the tag. Set that variable in the site's `group_vars` if the site runs the play with other inventory files. The refusals of the rounds name the converge command from `audit_subscriber_store_move_command`, and the status command from `audit_subscriber_cutover_command`. Set those two where the site's inventory differs.
+
+A stop inside a round has the same four lines. See [When a declared round stops](#when-a-declared-round-stops).
 
 ### Status and the journal
 
-Print the journal and the state of the cutover on a host. This changes nothing:
+The status entry of the tag flow is the view of the record for both paths. Print the journal and the state of the cutover on a host. This changes nothing:
 
 ```zsh
 OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini rustfs-cutover.yml -e target=<site>_hosts --tags status
 ```
 
 The journal is `/var/lib/goat/rustfs-cutover/journal.tsv`. Each line has four fields: the UTC time, the stage, the result (`start`, `ok` or `stopped`) and a detail. The retirement play writes to the same journal.
+
+A round writes the same lines under the same stage names: `preflight` and `second-writer` for round 1, `stop-first-writer`, `consolidate` and `record` for round 3, `return` for the return, and `unmirror` when the mirror stops. The readers write `readers` when they move and `readers-back` when they move back. The `start` line of each reader step carries the step and `declared in the site's settings` in its detail. A quiet no-op or skip of round 4 writes no line.
+
+Each run of `object-store.yml` also prints which move it asks of the writer, in a line that starts `Object store round for`. The move is one of `none`, `mirror`, `handover`, `finish`, `return` or `unmirror`.
+
+The record keeps three more things for the rounds. The status entry does not print them yet, so read `cutover.json` for them:
+
+- `moved_by`: who moved each consumer, `play` or `declaration`. A revert moves a reader back only when it shows `declaration`.
+- `started_by` in the second-writer stage: `play` or `declaration`. A revert of round 1 stops only a mirror that a declaration started.
+- `mirrors_stopped` and `readers_returned`: one entry per revert of round 1 or of a reader, with the stages that the revert took out of the record.
 
 The status entry also prints:
 
@@ -138,7 +385,7 @@ Run every command of the drill with the drill flag:
 OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini rustfs-cutover.yml -e target=<site>_hosts --tags preflight -e rustfs_cutover_drill=true
 ```
 
-The flag is accepted only on the goatnet that the file names as `drill_goatnet`.
+The flag is accepted only on the goatnet that the file names as `drill_goatnet`. When the drill runs through the rounds, add the same flag to the `object-store.yml` command.
 
 After the drill, write the result into the same file. Read the recovery time from `--tags status`.
 
@@ -175,23 +422,27 @@ Set these in the site's `group_vars`. A consumer role in another play reads them
 | `rustfs_audit_bucket_quota_gib` | A number | See [Disk space](#disk-space) |
 | `rustfs_telemetry_bucket_quota_gib`, `rustfs_runtime_detection_bucket_quota_gib` | Numbers | A bucket with no quota has no bound, and the preflight refuses it |
 | `rustfs_extra_users` | The writer, reader and evictor users | The same entries as `minio_extra_users`, each with a new secret |
-| The scrape target of the second writer | See [The scrape of the second writer](#the-scrape-of-the-second-writer) | The second writer must be scraped before it starts |
-| `rustfs_cutover_prometheus_url` or `rustfs_cutover_obs_group` | A URL, or an inventory group | Stage 2 uses one of them to prove the scrape. Step 3 uses the URL to check that no MinIO job is still scraped |
+| The scrape target of the second writer | See [The scrape of the second writer](#the-scrape-of-the-second-writer) | The second writer must be scraped before it starts. On a site that runs monitoring on the site host, round 1 derives it |
+| `rustfs_cutover_prometheus_url` or `rustfs_cutover_obs_group` | A URL, or an inventory group | Stage 2 (round 1) uses one of them to prove the scrape. Step 3 (round 4) uses the URL to check that no MinIO job is still scraped |
+| `rustfs_cutover_overlap_days`, `minio_retire_soak_days` | Numbers, 7 by default | The clean compared days before round 2, and the clean soak days before round 4 |
 
 The goatnet must also list `rustfs` under `opt_in:` in `ops/pins/fleet-pins.yaml`.
 
-Do not set a selector (`audit_subscriber_object_store`, `portal_audit_object_store`, `audit_fifo_evict_object_store`) before the cutover. The cutover play moves each consumer and then tells you which lines to commit. A consumer role refuses a selector that disagrees with the host's record.
+Each selector (`audit_subscriber_object_store`, `portal_audit_object_store`, `audit_fifo_evict_object_store`) changes in its own round: the two reader selectors in round 2, the writer selector in round 3. Do not set one ahead of its round. A consumer role refuses a selector that is more than one round ahead of the host's record, and the refusal names the round that comes first. In the tag flow, set no selector until stage 7 tells you which lines to commit.
 
-Do not pass a consumer variable with `-e` on a cutover command. An extra variable overrides the value the play gives a consumer for a stage.
+Do not pass a consumer variable with `-e` on a cutover command or on the converge command. An extra variable overrides the value the play gives a consumer for a stage, and the declaration of the site.
 
 ### The scrape of the second writer
 
-Stage 2 refuses to start the second writer until Prometheus is set to scrape it. The setting depends on the kind of site.
+Stage 2 refuses to start the second writer until Prometheus is set to scrape it. The setting depends on the kind of site and on the path.
 
 | Kind of site | Setting | Value | Then |
 |---|---|---|---|
-| Monitoring runs on the site host | `audit_subscriber_second_writer_target` in the site's `group_vars` | `audit-subscriber-rustfs:9303` | Run the monitoring play. It restarts Prometheus |
-| A separate monitoring host | One more `obs_scrape_targets` entry of job `audit-subscriber`, in that host's `group_vars` | `audit-subscriber-rustfs:9303` on the `mgmt` network, or `<site host>:9304` | Deploy the monitoring host |
+| Monitoring runs on the site host, the rounds | Nothing to set. `ops/ansible/group_vars/all.yml` derives `audit_subscriber_second_writer_target` from the round 1 declaration | `audit-subscriber-rustfs:9303` while the mirror is declared (round 1), and kept while the host's record shows the mirror running and the handover not finished, so a refused round 3 or an interrupted run never drops a live mirror's target; empty otherwise | Nothing. The monitoring play runs inside `object-store.yml` before the writer |
+| Monitoring runs on the site host, the tag flow | `audit_subscriber_second_writer_target` in the site's `group_vars` | `audit-subscriber-rustfs:9303` | Run the monitoring play. It restarts Prometheus |
+| A separate monitoring host, either path | One more `obs_scrape_targets` entry of job `audit-subscriber`, in that host's `group_vars` | `audit-subscriber-rustfs:9303` on the `mgmt` network, or `<site host>:9304` | Deploy the monitoring host before round 1 or stage 2. `object-store.yml` runs the monitoring play against the site's group only |
+
+Under the rounds, the derived target appears with the mirror line and goes away once the record shows the handover consolidated, or on a round 1 revert once the mirror is stopped. A value that the site set in its own `group_vars` for the tag flow is kept, and on a site with a separate monitoring host the derived value does not satisfy stage 2's check: there the obs host's declared `obs_scrape_targets` entry remains required, and you remove it yourself in the round 3 change.
 
 Port 9303 is the port inside the writer's container. Prometheus uses it when it reaches the writer by container name on a shared network. Port 9304 is the port the second writer publishes on the site host. Use it only with the host's address.
 
@@ -204,7 +455,7 @@ If the target is up before the start and goes down after it, stage 2 fails with 
 
 ### Sites with no evictor
 
-A site that has no evictor needs no evictor secret on RustFS. The play treats a site as having an evictor when `/opt/audit-fifo-evict/config.json` exists on the host, or when the site declares `audit_fifo_evict_enabled: true`. On a site with neither, the preflight does not ask for `<SITE>_RUSTFS_AUDIT_EVICTOR_S3_SECRET_KEY`, stage 4 moves no evictor, and stage 7 lists no evictor secret name. The preflight prints which case applies.
+A site that has no evictor needs no evictor secret on RustFS. The play treats a site as having an evictor when `/opt/audit-fifo-evict/config.json` exists on the host, or when the site declares `audit_fifo_evict_enabled: true`. On a site with neither, the preflight does not ask for `<SITE>_RUSTFS_AUDIT_EVICTOR_S3_SECRET_KEY`, stage 4 moves no evictor, and stage 7 lists no evictor secret name. The preflight prints which case applies. The round 2 commit of such a site has no evictor lines.
 
 ### Secrets
 
@@ -219,13 +470,13 @@ Each consumer has its own secret on RustFS. The names are the MinIO names with `
 
 The preflight refuses a RustFS secret that is not set, and one that equals the MinIO secret of the same consumer. It shows names only.
 
-The cutover gives each consumer its RustFS secret name for the cutover's own runs. After stage 7 you commit the same names to the site's `group_vars`. A consumer role refuses to deploy a consumer that selects `rustfs` with a secret name that lacks `_RUSTFS_`.
+Under the rounds, each secret name changes in the commit that moves its consumer: the portal and evictor names in round 2, the two writer names in round 3. In the tag flow, the cutover gives each consumer its RustFS secret name for the cutover's own runs, and after stage 7 you commit the same names to the site's `group_vars`. A consumer role refuses to deploy a consumer that selects `rustfs` with a secret name that lacks `_RUSTFS_`.
 
 ### Disk space
 
 Both stores use one disk during the overlap. The preflight measures the disk and both stores on the host. It then assumes that every bucket of both stores grows to its quota, and it requires that 15% of the disk stays available. Below 15% the host's low-disk alert already fires.
 
-If the preflight refuses, lower `rustfs_audit_bucket_quota_gib` for the overlap and deploy step 1 again. Do not lower the 15% line. You can raise the quota again after step 3.
+If the preflight refuses, lower `rustfs_audit_bucket_quota_gib` for the overlap and deploy step 1 again. Do not lower the 15% line. You can raise the quota again after step 3 (round 4).
 
 ## Step 1: deploy RustFS beside MinIO
 
@@ -273,13 +524,29 @@ What step 1 asserts:
 
 MinIO is not changed by step 1.
 
+Every run of `object-store.yml` runs `rustfs-bootstrap.yml` again. On a site where step 1 has run, that changes nothing. It does not replace step 1 on a rung above the lowest, because only `deploy-component.sh` applies the rung order.
+
 **Rollback of step 1.** Nothing depends on RustFS yet. Stop its compose project on the host if you do not continue. An older RustFS image is not a rollback: no test shows that an older release reads data that a newer release wrote.
 
-## Step 2: the cutover
+## Step 2: the cutover stages
+
+The cutover has seven stages. The rounds run them for you:
+
+| Stage | Run by |
+|---|---|
+| 1, preflight | Rounds 1 and 3, and the round 2 evidence |
+| 2, second writer | Round 1 |
+| 3, overlap check | Round 2, from the comparison ledger |
+| 4, readers move | Round 2, through the portal and evictor roles |
+| 5, 6 and 7 | Round 3 |
+
+Each stage also stays a tag of the cutover play, `rustfs-cutover.yml`. Use the tags for `--tags status`, for the rollback and the return, for recovery when a round stopped, and when you want to run the move one stage at a time. A stage behaves the same whichever path runs it, and every check below applies to both.
 
 Run the cutover play from `ops/ansible`, through the preflight wrapper. `<site>_hosts` is the site's inventory group.
 
-The play has seven stages. Each stage is a tag. Each stage checks its conditions before it changes anything, and each stage reads the record first. You can run a stage twice. A second run changes nothing and keeps the first measurements.
+Each stage checks its conditions before it changes anything, and each stage reads the record first. You can run a stage twice. A second run changes nothing and keeps the first measurements.
+
+Do not mix the two paths for one consumer. A reader that the tag flow moved does not move back on a revert, and a mirror that the tag flow started does not stop on a revert. See [Going back by a revert](#going-back-by-a-revert).
 
 ### Stage 1: preflight
 
@@ -325,7 +592,9 @@ The stage records the first writer's counters before the second writer starts. L
 
 ### Stage 3: overlap check
 
-Wait until the overlap has lasted seven days. Compare the two stores by event for each full day, and keep one report file per day on the controller. The play needs the reports as a list:
+Under the rounds, round 2 makes this check from the comparison ledger, and you make no report. The rest of this section is the tag flow.
+
+Wait until the overlap has lasted seven days. Compare the two stores by event for each full day, and keep one report file per day on the controller. Where the comparison timer runs on the host, each row of `/var/lib/goat/object-store-compare/days.jsonl` holds the same fields as a report. The play needs the reports as a list:
 
 ```zsh
 OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini rustfs-cutover.yml -e target=<site>_hosts --tags overlap -e '{"rustfs_cutover_compare_reports": ["<path to day 1 report>", "<path to day 2 report>"]}'
@@ -359,6 +628,8 @@ The stage works in this order:
 
 It asserts, for the portal: the running container's environment names the RustFS endpoint, the portal answers its health path, and its log shows no failed audit read over three read intervals. The portal restarts once in this stage.
 
+Under the rounds, the same pieces run inside the portal role and the evictor role, in the order of `object-store.yml`: the portal first, then the evictor. The evictor that moves second requires that no eviction pass is pending, checks the other readers, and enables eviction as declared. On a site with no evictor the portal is the last reader and does those steps itself. See [Round 2](#round-2-the-readers).
+
 **Move every other reader of the audit bucket before this stage, not at retirement.** From stage 5 MinIO receives no new events, so a service that still reads MinIO shows a view that stops at the handover and stays stale for the whole soak. On the sites of this fleet `microscope`, `stethoscope` and `panoscope` read the bucket directly (`microscope_audit_endpoint`, `stethoscope_audit_endpoint`, and panoscope's MinIO endpoint). For each one: give it a read identity on RustFS in `rustfs_extra_users`, point its endpoint at RustFS, deploy it through its own role, and list it in `rustfs_cutover_extra_readers` so that this stage checks it. To find them on a host, list the containers whose environment names the MinIO endpoint or an audit bucket.
 
 Both writers keep running. At the move, the portal can count up to one batch of events twice.
@@ -376,6 +647,8 @@ The stage refuses unless you name the site:
 ```zsh
 OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini rustfs-cutover.yml -e target=<site>_hosts --tags stop-first-writer -e rustfs_cutover_confirm_stop_first_writer=<site id>
 ```
+
+Under the rounds, round 3 runs this stage, and `audit_subscriber_confirm_store_move` is the confirmation. The writer role hands its value to this stage. See [Round 3](#round-3-the-handover).
 
 It asserts, before the stop:
 
@@ -404,6 +677,8 @@ Stage 5 is not in the record as begun. You do not edit the record. There are two
 **Try stage 5 again.** Read both writers' logs and counters first. Then run the stage 5 command again. Before it stops the first writer, the play compares the two stores by event since the failed attempt, or since the end of the newest comparison report if that is earlier. It refuses if MinIO holds an event that RustFS lacks. A second writer that hung can miss events and count no error, and this check finds that. If it refuses, RustFS is not a complete copy. Go back with the return, find the cause, and start the overlap again from stage 2.
 
 **Go back.** Run the [return to MinIO](#return-to-minio). `--tags rollback` refuses while a gap is recorded, because MinIO is then not the complete copy.
+
+Under the rounds, try again by running the round 3 command again, with the confirmation. To go back, run `--tags return` of the cutover play: the record shows the first writer on MinIO and no stop begun, so a revert of round 3 does not start the return here, and a revert of round 2 refuses while the gap is recorded. When the return has finished, revert rounds 3 and 2 so that the declaration matches the host.
 
 #### If stage 5 is interrupted
 
@@ -435,7 +710,11 @@ The second writer's state directory and local tail stay on the host as evidence.
 OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini rustfs-cutover.yml -e target=<site>_hosts --tags record
 ```
 
-The stage promotes the `rustfs-cutover` ledger row to `deploy`, and writes every measured value to the record. It prints the lines that the site must now commit. They are three selectors, four secret names, and the switch that stops the MinIO lifecycle tasks of the audit writer:
+The stage promotes the `rustfs-cutover` ledger row to `deploy`, and writes every measured value to the record. It then compares the site's settings with the end state and prints each line the site has not yet declared.
+
+**Under the rounds, those lines are the round 2 and round 3 commits themselves.** Stage 7 runs in the round 3 run, after both commits are merged, so it finds them declared and prints that the site declares every selector, credential name and lifecycle switch for RustFS. Any line it still prints is one the commits left out. Add it in a follow-up commit.
+
+**In the tag flow,** the site has declared none of them yet. The stage prints the lines that the site must now commit. They are three selectors, four secret names, and the switch that stops the MinIO lifecycle tasks of the audit writer:
 
 ```yaml
 audit_subscriber_object_store: rustfs
@@ -460,7 +739,7 @@ On a site that set `audit_subscriber_second_writer_target` for stage 2, the stag
 
 ### All stages in one command
 
-With no `--tags`, the play runs every stage in order. It stops at the first stage that is not ready: at stage 3 until the reports cover the overlap, and at stage 5 until you name the site.
+This is the tag flow's own single command. Under the rounds you do not need it. With no `--tags`, the play runs every stage in order. It stops at the first stage that is not ready: at stage 3 until the reports cover the overlap, and at stage 5 until you name the site.
 
 A run with no `--tags` writes a `pending` row to the `rustfs-cutover` ledger when it starts, as every deploy does. The row stays `pending` until stage 7. A run with `--tags preflight` writes nothing.
 
@@ -473,6 +752,8 @@ OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inven
 ```zsh
 OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini rustfs-cutover.yml -e target=<site>_hosts --tags rollback
 ```
+
+Under the rounds, a revert of round 2, or of rounds 1 and 2, makes the same move with the same checks. See [Going back by a revert](#going-back-by-a-revert). The rollback stays the way back for a site that moved by the tag flow.
 
 The rollback returns the portal and the evictor to MinIO, stops the second writer, and clears the stages in the record. It first asserts that MinIO is running and that the first writer has run without a restart and without a new error since before stage 2. If that does not hold, MinIO may be the incomplete copy, and the rollback refuses.
 
@@ -489,6 +770,8 @@ A stage 5 that began and was interrupted before it stopped the first writer does
 The return is the way back once the first writer has stopped. It works after a failed handover, after stage 5, and after stages 6 and 7. It does not work after step 3.
 
 First decide whether to return at all. If RustFS is healthy, staying on RustFS and repairing the fault there loses nothing and hides nothing.
+
+Under the rounds, the return is a revert of rounds 3 and 2 in one commit, and a run with the typed acceptance. See [Going back by a revert](#going-back-by-a-revert). The writer role runs the same return described here, with every check and every refusal. The commands below are the tag flow's.
 
 Run the return:
 
@@ -516,7 +799,7 @@ With the acceptance the play works in this order:
 
 The site is then as it was before stage 2. A new cutover starts again at stage 2, with a new overlap.
 
-After the return, change the site's `group_vars` back if you committed the lines of stage 7: remove the three selectors, set the four secret names to the MinIO names, and remove `audit_subscriber_apply_lifecycle: false`. Until then a routine deploy of a consumer refuses.
+After a return by tag, change the site's `group_vars` back if you committed the lines of stage 7: remove the three selectors, set the four secret names to the MinIO names, and remove `audit_subscriber_apply_lifecycle: false`. Until then a routine deploy of a consumer refuses. A return by revert has made that change already: the reverted commits are the change.
 
 The return gives each consumer its MinIO endpoint and secret name itself. The secret names follow the standard shape, `<SITE>_AUDIT_SUBSCRIBER_S3_ACCESS_KEY` and so on. A site whose MinIO secret names differ sets the four `rustfs_cutover_minio_*_envvar` variables.
 
@@ -566,23 +849,25 @@ The portal's per-org publish count counts a repeated event once from the registr
 
 ## The soak
 
-Run one soak check each day for seven days after stage 5:
+After the handover, the comparison timer makes one soak check each day and appends its row (see [The comparison timer](#the-comparison-timer)). You do not need to run the check by hand. On a site where the timer does not run, run one soak check each day for seven days after stage 5:
 
 ```zsh
 OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini rustfs-cutover.yml -e target=<site>_hosts --tags soak
 ```
 
-Each run appends one row to `/var/lib/goat/rustfs-cutover/soak.jsonl`. A day is clean when RustFS is healthy over TLS, the writer has not restarted and has no new write error or drop, a recent object is on RustFS, the disk is above the 15% line, and RustFS memory is under 75% of its limit. A run on a day that is not clean writes the row and fails. The count of clean days then starts again.
+The timer and the command each append one row to `/var/lib/goat/rustfs-cutover/soak.jsonl`, in the same shape. A day is clean when RustFS is healthy over TLS, the writer has not restarted and has no new write error or drop, a recent object is on RustFS, the disk is above the 15% line, and RustFS memory is under 75% of its limit. A run on a day that is not clean writes the row and fails. The count of clean days then starts again.
 
 MinIO keeps running during the soak. Do not change it.
 
 ## Step 3: retire MinIO
 
-First commit the end state to the site's `group_vars`: `minio_enabled: false`, and the lines from stage 7.
+Under the rounds, round 4 runs this step inside `object-store.yml`. See [Round 4](#round-4-retire-minio). The gates and the removal below are the same on both paths. This section describes them, and the direct run of the tag flow.
+
+First commit the end state to the site's `group_vars`: `minio_enabled: false`, and, in the tag flow, the lines from stage 7.
 
 Then stop the scrape of MinIO. A scrape of a store that is gone stays down for good.
 
-- On a site that runs monitoring on the site host, run the monitoring play. Its Prometheus configuration renders the `minio` and `minio-bucket` jobs only while the site declares MinIO enabled.
+- On a site that runs monitoring on the site host, run the monitoring play. Its Prometheus configuration renders the `minio` and `minio-bucket` jobs only while the site declares MinIO enabled. Round 4 does this in the same run, before the retirement.
 - On a site with a separate monitoring host, remove the MinIO entries from `obs_scrape_targets` and deploy that host.
 
 Then check that no other service still names the MinIO address. Those readers should have moved before stage 4 (see [Stage 4](#stage-4-readers-move)). The retirement refuses while any running container's environment names the MinIO endpoint, and it names each one.
@@ -593,17 +878,19 @@ Then run the retirement play:
 OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini minio-retire.yml -e target=<site>_hosts
 ```
 
-It refuses unless all of these hold. A refused run stops and removes nothing. It leaves a `pending` row in the `minio-retire` ledger, which is the ledger's normal record of a run that did not finish.
+The play first decides whether it has anything to do, from three facts: the site declares `minio_enabled: false`, the record shows a finished cutover for this site (stages 5 and 7 complete, no return in progress), and a MinIO container exists on the host. Unless all three hold, the run ends with one line and succeeds, and nothing is checked or changed. The three cases are in the table under [Round 4](#round-4-retire-minio). **This is a change from earlier releases**, where such a run stopped with a refusal. A successful run is not proof of a retirement.
+
+When all three hold, it refuses unless all of these hold too. A refused run stops and removes nothing. It leaves a `pending` row in the `minio-retire` ledger, which is the ledger's normal record of a run that did not finish.
 
 - The cutover record shows a finished cutover with every consumer on RustFS, and no return to MinIO in progress.
 - The run is the drill, or a complete drill record exists (see [the drill](#before-any-site-the-drill)). The retirement reads the same file and the same two variables as the cutover.
-- The soak record shows seven clean days in a row, and the newest row is no more than one day old.
+- The soak record shows `minio_retire_soak_days` (7 by default) clean days in a row after the handover, and the newest row is no more than one day old.
 - The site declares `minio_enabled: false` and all three selectors as `rustfs`.
 - On the host, the writer, the portal and every listed reader name the RustFS endpoint, the evictor's credential file names RustFS (where an evictor is installed), and no other running container names the MinIO endpoint. A refusal names each such container and the variables of its environment that hold the address. It prints no value.
 - No MinIO scrape job is left: the monitoring host's group declares none (`rustfs_cutover_obs_group`), and Prometheus lists none among its targets (`rustfs_cutover_prometheus_url`). Each check runs when its variable is set. The record says which checks ran.
 - The newest object in each locked MinIO bucket is past its lock period. MinIO must be running for this to be read. A MinIO that has stopped or crashed is refused: start it and run the play again. A rerun after an earlier run began the removal is the only case that skips this check, because that run already passed it.
 
-The last condition has one exception. After a parallel run, MinIO holds the audit history from before the overlap. Once MinIO stops, no reader reaches that history, although the data stays on the disk. If you accept that, name the site:
+The last condition has one exception. After a parallel run, MinIO holds the audit history from before the overlap. Once MinIO stops, no reader reaches that history, although the data stays on the disk. If you accept that, name the site. This is the third typed confirmation; under the rounds, add it to the `object-store.yml` command instead:
 
 ```zsh
 OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini minio-retire.yml -e target=<site>_hosts -e minio_retire_ack_locked_data=<site id>
@@ -638,6 +925,8 @@ OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh -i inven
 
 For the retirement, the two variables are `minio_retire_skip_rung_reason` and `minio_retire_skip_rung_ack`.
 
+Under the rounds, rounds 1, 2 and 3 run the same preflight, and round 4 runs the same retirement gates. On a rung above the lowest, give the same values with `-e` on the `object-store.yml` command of each round: the two `rustfs_cutover_skip_rung_*` values for rounds 1 to 3, and the two `minio_retire_skip_rung_*` values for round 4. Link the evidence from the rung below in the round's commit too, so the review sees it.
+
 The play writes both values to the record. The rollback, the return, the status entry and the soak check are never held by this rule.
 
 ### Open item: the play does not read the rung below
@@ -669,24 +958,26 @@ This is not done yet, for three reasons. Each needs a decision by the maintainer
 
 | What | Where |
 |---|---|
-| Progress, which store each consumer uses, every measured value, every failed handover, rollback and return | `/var/lib/goat/rustfs-cutover/cutover.json` on the host |
-| One line per start, end and stop of a stage, of both plays | `/var/lib/goat/rustfs-cutover/journal.tsv` on the host |
+| Progress, which store each consumer uses, every measured value, every failed handover, rollback and return, who moved each consumer (`moved_by`), and every revert of round 1 or of a reader (`mirrors_stopped`, `readers_returned`) | `/var/lib/goat/rustfs-cutover/cutover.json` on the host |
+| One line per start, end and stop of a stage, of both plays and of every round | `/var/lib/goat/rustfs-cutover/journal.tsv` on the host |
+| The compared days of the overlap, one row per day | `/var/lib/goat/object-store-compare/days.jsonl` on the host |
 | The objects a return copied to MinIO: key, size, SHA-256, events | `/var/lib/goat/rustfs-cutover/return-copied.tsv` on the host |
 | The result of the drill | `ops/drills/object-store-migration/record.json` in the deployment overlay |
 | The soak, one row per day | `/var/lib/goat/rustfs-cutover/soak.jsonl` on the host |
 | Ledger rows | `/var/lib/goat/rustfs/`, `/var/lib/goat/rustfs-cutover/` and `/var/lib/goat/minio-retire/` on the host |
 | What was retired and what was left | `/var/lib/goat/minio-retire/retire.json` on the host |
 
-Copy these files into the deployment log entry for the site. Keep operator approval, the run of each stage, and the verified result as separate lines.
+Copy these files into the deployment log entry for the site. Keep operator approval, the run of each stage, and the verified result as separate lines. Under the rounds, the merged commit of each round is the approval of its change; record the commit, the run and the verified result of each round as separate lines.
 
 ## What these plays do not do
 
 - **They do not copy history.** The method is a parallel run. A site that needs its full history in RustFS on the day of the move needs a copy, which is a separate tool and a separate plan.
 - **They do not build storage monitoring.** RustFS serves no MinIO metrics, so the MinIO alert rules have no input on RustFS. The replacement probe and rules must be in place before stage 5.
-- **They do not compare events for the overlap.** Stage 3 judges the comparison reports that you give it. The plays compare the stores themselves in two places only: the return to MinIO, and stage 5, from the end of the newest report (or the first failed handover, if earlier) until the stop. Both compare the objects since one moment, not seven days.
+- **The tag flow does not compare events for the overlap.** Stage 3 run by tag judges the comparison reports that you give it. Under the rounds the comparison timer compares each day on the host, and round 2 reads its ledger, so no report is made by hand. The timer is installed only by `object-store.yml`. Beyond the timer, the plays compare the stores in two places: the return to MinIO, and stage 5, from the end of the newest compared day (or the first failed handover, if earlier) until the stop.
 - **They do not take a backup before a step.** No step deletes or overwrites data. See [Recovery rules](#recovery-rules).
 - **They do not return a site whose RustFS cannot be read.**
-- **They do not move readers that another repository deploys.** Move each one with its own role, then list it in `rustfs_cutover_extra_readers`, and stage 4 checks it.
+- **They do not set up a separate monitoring host.** On a site whose monitoring runs on another host, add and remove that host's scrape entries yourself.
+- **They do not move readers that another repository deploys.** Move each one with its own role, then list it in `rustfs_cutover_extra_readers`, and stage 4 (round 2) checks it.
 - **They do not delete data.**
 
 ## When RustFS becomes the default for new sites

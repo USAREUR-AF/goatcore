@@ -1,0 +1,69 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# Round 1 reverted: the site removed audit_subscriber_mirror_store: rustfs from
+# its group_vars, and the record shows the mirror writer a declaration started
+# (stage 2, started_by: declaration) still running beside the first writer.
+# The audit writer role runs this through declared.yml (store-move.yml), so it
+# has the journal lines and the four-line stop of every stage.
+#
+# MinIO holds every event while the first writer has run without a break, so
+# stopping the mirror loses nothing and needs no typed confirmation: it is the
+# undo the design promises for a round 1 revert. This file checks that first
+# (minio-complete.yml, the rollback's own checks), then stops the second writer
+# and removes its container (stop-mirror.yml, the rollback's own stop), then
+# takes the stages that depended on the mirror out of the record. They are
+# kept under mirrors_stopped, as reader-round.yml keeps a returned readers'
+# stage under readers_returned. A new round 1 starts again with a new baseline
+# and a new overlap.
+#
+# It refuses while the record places a reader on RustFS: that reader reads what
+# the mirror stores. Revert round 2 first; the reader roles move the readers
+# back, and the next run of the audit writer stops the mirror.
+
+- name: unmirror | the record shows a declared mirror, no reader on RustFS and no handover begun
+  vars:
+    _consumers: "{{ cutover_record.consumers | default({}) }}"
+    _stop: "{{ cutover_stages['stop-first-writer'] | default({}) }}"
+  ansible.builtin.assert:
+    that:
+      - (cutover_stages['second-writer'] | default({})).completed_at is defined
+      - (cutover_stages['second-writer'] | default({})).started_by | default('play') == 'declaration'
+      - _consumers.audit_subscriber | default('minio') == 'minio'
+      - _consumers.portal_audit | default('minio') == 'minio'
+      - _consumers.audit_fifo_evict | default('minio') == 'minio'
+      - _stop | length == 0
+    fail_msg: >-
+      This host's record does not show a mirror writer that a declaration started, with every
+      consumer on MinIO and no handover begun (stages {{ cutover_stages | list | sort | join(', ') | default('none', true) }},
+      consumers {{ _consumers | to_json }}). A reader on RustFS reads what the mirror stores:
+      revert round 2 first and run the deploy. A mirror started by rustfs-cutover.yml --tags
+      second-writer is stopped by --tags rollback. Nothing was changed.
+    quiet: true
+
+- name: unmirror | MinIO is still the complete copy
+  ansible.builtin.import_tasks: minio-complete.yml
+
+- name: unmirror | stop the mirror writer and remove its container
+  ansible.builtin.import_tasks: stop-mirror.yml
+
+- name: unmirror | record the mirror stopped, and round 1 no longer done
+  ansible.builtin.include_tasks: record-patch.yml
+  vars:
+    _cleared: [second-writer, overlap, readers]
+    cutover_replace: true
+    cutover_patch: >-
+      {{ cutover_record | combine({
+           'stages': cutover_stages | dict2items | rejectattr('key', 'in', _cleared) | items2dict,
+           'mirrors_stopped': (cutover_record.mirrors_stopped | default([]))
+             + [{'at': now(utc=true).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                 'stages': cutover_stages | dict2items | selectattr('key', 'in', _cleared) | items2dict,
+                 'second_writer_was': _stop_mirror_before.stdout | default('') | trim | default('absent', true),
+                 'second_writer_stop': cutover_stop | default({}),
+                 'first_writer': cutover_probe}]}) }}
+
+- name: unmirror | done
+  ansible.builtin.debug:
+    msg:
+      - "Site {{ site_id }}: the mirror writer is stopped and its container removed. MinIO is the store of record, as before round 1."
+      - "RustFS keeps running with the objects the mirror stored, locked for the retention period. Declaring round 1 again starts a new mirror with a new overlap."

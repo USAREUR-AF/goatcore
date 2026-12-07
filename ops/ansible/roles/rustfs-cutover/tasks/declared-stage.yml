@@ -1,0 +1,26 @@
+---
+# One stage of declared.yml, wrapped as tasks/main.yml wraps every stage: the
+# journal line at the start and at the end, and stop.yml as the rescue, which
+# writes the `stopped` line and ends the run with the rollback for the state
+# the run reached.
+#   cutover_declared_stage   the stage, which is also the name of its file
+
+- name: rustfs-cutover | declared | {{ cutover_declared_stage }}
+  block:
+    - name: rustfs-cutover | declared | {{ cutover_declared_stage }} begins
+      ansible.builtin.include_tasks: journal.yml
+      vars:
+        journal_stage: "{{ cutover_declared_stage }}"
+        journal_result: start
+    - name: rustfs-cutover | declared | {{ cutover_declared_stage }}
+      ansible.builtin.include_tasks: "{{ cutover_declared_stage }}.yml"
+    - name: rustfs-cutover | declared | {{ cutover_declared_stage }} ends
+      ansible.builtin.include_tasks: journal.yml
+      vars:
+        journal_stage: "{{ cutover_declared_stage }}"
+        journal_result: ok
+  rescue:
+    - name: rustfs-cutover | declared | {{ cutover_declared_stage }} stopped
+      ansible.builtin.include_tasks: stop.yml
+      vars:
+        cutover_stop_stage: "{{ cutover_declared_stage }}"

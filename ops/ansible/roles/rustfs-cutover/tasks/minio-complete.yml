@@ -1,0 +1,87 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# Is MinIO still the complete copy? The checks the rollback of stages 2 to 4
+# makes before it returns any reader (rollback.yml imports this file), and that
+# a reader role makes in a declared round before it moves back to MinIO
+# (reader-back-evidence.yml). Reads only. It refuses once the first writer has
+# stopped, while the record shows MinIO without a writer or a return under
+# way, when the site no longer declares MinIO, when the portal image cannot
+# install its schema, and when the first writer has not run without a break
+# since the mirror began.
+# Sets cutover_probe (the first writer now).
+
+- name: rollback | refuse after the first writer has stopped
+  ansible.builtin.assert:
+    that:
+      - not (cutover_first_writer_stopped | bool)
+      - cutover_record.minio_gaps | default([]) | length == 0
+      - cutover_record.return_in_progress is not defined
+    fail_msg: >-
+      Refused: this rollback covers stages 2 to 4 only.
+      {{ ('The record shows that stage 5, the point of no return, is complete (handover boundary '
+          ~ (cutover_stages['stop-first-writer'].handover_boundary | default('not recorded')) ~ '). ')
+         if cutover_first_writer_stopped | bool else '' }}{{
+         ('The record shows that MinIO had no writer for a time ('
+          ~ (cutover_record.minio_gaps | default([]) | map(attribute='from') | join(', ')) ~ '). ')
+         if cutover_record.minio_gaps | default([]) | length > 0 else '' }}{{
+         'A return to MinIO was begun and has not finished. ' if cutover_record.return_in_progress is defined else '' }}RustFS
+      holds, or may hold, events that MinIO lacks, and pointing the readers back
+      would hide them. Use the return named below: it counts those events first.
+      Nothing was changed.
+    quiet: true
+
+# The roles render a consumer's MinIO store only while the site declares MinIO
+# (minio_enabled, true when unset). With minio_enabled: false the portal would
+# be given no audit store when it moves back.
+- name: rollback | the site still declares MinIO
+  ansible.builtin.assert:
+    that:
+      - minio_enabled | default(true) | bool
+    fail_msg: >-
+      Refused: the site's settings declare minio_enabled: false, so the portal
+      would be given no audit store on MinIO. Remove that line from the site's
+      group_vars, or set it to true, and run the rollback again. Nothing was changed.
+    quiet: true
+
+- name: rollback | the portal image can install its registry schema
+  ansible.builtin.import_tasks: portal-installer.yml
+
+# Imported, not included: the tasks then carry the tags of whoever imports this
+# file (never and rollback for the rollback), and none when a reader role
+# reaches it through include_role in a declared round.
+- name: rollback | probe the first writer
+  ansible.builtin.import_tasks: writer-probe.yml
+  vars:
+    probe_metrics_url: "{{ rustfs_cutover_first_writer_metrics_url }}"
+    probe_container: "{{ rustfs_cutover_first_writer_container }}"
+
+- name: rollback | MinIO and the first writer are running
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.State.Status}}', "{{ rustfs_cutover_minio_container }}"]
+  register: _rollback_minio
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Returning readers to a store nobody writes to would trade one fault for
+# another. The baseline shows whether the first writer ran without a break.
+- name: rollback | MinIO is the complete copy
+  vars:
+    _base: "{{ cutover_stages['second-writer'].first_writer_baseline | default({}) }}"
+  ansible.builtin.assert:
+    that:
+      - _rollback_minio.stdout | default('') | trim == 'running'
+      - cutover_probe.status == 'running'
+      - cutover_probe.counters.uploaded is not none
+      - _base | length == 0 or (cutover_probe.restarts | int == _base.restarts | int and cutover_probe.started_at == _base.started_at)
+      - _base | length == 0 or cutover_probe.counters.drops | default(0, true) | int == _base.counters.drops | default(0, true) | int
+      - _base | length == 0 or cutover_probe.counters.write_errors | default(0, true) | int == _base.counters.write_errors | default(0, true) | int
+    fail_msg: >-
+      MinIO is {{ _rollback_minio.stdout | default('absent') | trim }} and the first writer is
+      {{ cutover_probe | to_json }}; before stage 2 it was {{ _base | to_json }}. This rollback
+      assumes the first writer stored every event to MinIO without a break. It did
+      not, or that cannot be shown, so MinIO may be the incomplete copy. Nothing
+      was changed. Use `--tags return`: it compares the two stores by event before
+      it moves anything.
+    quiet: true

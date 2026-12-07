@@ -123,5 +123,5 @@
     fail_msg: >-
       Today is not a clean soak day for {{ site_id }}: {{ cutover_soak_row.problems | join('. ') }}.
       The row is written and the count of clean days starts again. MinIO is still
-      running; decide by where the data is (docs/operations/object-store-migration.md, "After stage 5").
+      running; decide by where the data is (docs/operations/object-store-migration.md, "The soak").
     quiet: true
