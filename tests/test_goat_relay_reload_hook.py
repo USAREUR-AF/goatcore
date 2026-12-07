@@ -5,7 +5,9 @@ container SIGHUP so goat-relay reloads its certificate in place, and checks the
 certificate the relay serves. An image built before the reload existed stops on
 SIGHUP, so when the served certificate is still the old one the hook restarts
 the container; when even that does not help, the hook fails so certbot records
-it. Before the container exists (first issuance) the hook only restages.
+it. Before the container exists (first issuance) the hook only restages. It
+refuses a renewal that is not for the relay's name or expires within 7 days,
+and stages the private key owned by the container's uid with mode 0400.
 
 Each case installs the real hook from the play on localhost, with its /etc
 paths moved into the test's directory, and runs it against a stand-in docker
@@ -65,11 +67,12 @@ def free_port():
         return s.getsockname()[1]
 
 
-def make_cert(directory, stem):
-    """A self-signed certificate and key for NAME, written as <stem>.pem and <stem>.key."""
+def make_cert(directory, stem, name=NAME, days=30):
+    """A self-signed certificate for `name`, valid `days`, written as <stem>.pem and <stem>.key."""
     cert, key = directory / f'{stem}.pem', directory / f'{stem}.key'
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
-                    '-nodes', '-days', '2', '-subj', f'/CN={NAME}',
+                    '-nodes', '-days', str(days), '-subj', f'/CN={name}',
+                    '-addext', f'subjectAltName=DNS:{name}',
                     '-keyout', str(key), '-out', str(cert)],
                    check=True, capture_output=True)
     return cert, key
@@ -85,7 +88,10 @@ def install_hook(tmp, port):
     play = [{'name': 'goat-relay hook', 'hosts': 'localhost', 'connection': 'local',
              'gather_facts': False,
              'vars': {'relay_dns_name': NAME, 'goat_relay_le_dns01': True,
-                      'goat_relay_bind_addr': f'127.0.0.1:{port}'},
+                      'goat_relay_bind_addr': f'127.0.0.1:{port}',
+                      # The test cannot give a file to another user; on a
+                      # relay this is the container's uid, 65532.
+                      'goat_relay_container_uid': os.getuid()},
              'tasks': tasks}]
     (tmp / 'play.yml').write_text(yaml.safe_dump(play, allow_unicode=True, sort_keys=False))
     env = dict(os.environ, ANSIBLE_BECOME='False', ANSIBLE_NOCOLOR='1',
@@ -122,6 +128,7 @@ class GoatRelayRenewalHook(unittest.TestCase):
         shutil.copy(renewed, self.live / 'fullchain.pem')
         shutil.copy(renewed_key, self.live / 'privkey.pem')
         self.renewed = renewed
+        self.old = old
 
         bindir = self.tmp / 'bin'
         bindir.mkdir()
@@ -165,6 +172,36 @@ class GoatRelayRenewalHook(unittest.TestCase):
 
     def assert_staged_renewal(self):
         self.assertEqual((self.staged / 'cert.pem').read_bytes(), self.renewed.read_bytes())
+
+    def renew_with(self, **cert_args):
+        cert, key = make_cert(self.tmp, 'bad', **cert_args)
+        shutil.copy(cert, self.live / 'fullchain.pem')
+        shutil.copy(key, self.live / 'privkey.pem')
+
+    def assert_refused(self, r, reason):
+        self.assertNotEqual(r.returncode, 0, 'a renewal the hook should refuse was accepted')
+        self.assertIn(reason, r.stderr)
+        self.assertEqual((self.staged / 'cert.pem').read_bytes(), self.old.read_bytes(),
+                         'the refused renewal replaced the staged certificate')
+        self.assertEqual(self.argv(), [], 'the relay was touched for a refused renewal')
+
+    def test_the_key_is_staged_readable_by_the_relay_alone(self):
+        r = self.run_hook('absent')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        st = (self.staged / 'key.pem').stat()
+        self.assertEqual(oct(st.st_mode & 0o777), '0o400')
+        self.assertEqual(st.st_uid, os.getuid())
+        self.assertEqual(oct((self.staged / 'cert.pem').stat().st_mode & 0o777), '0o644')
+
+    def test_a_renewal_for_another_name_is_refused(self):
+        self.start_relay_on_old_certificate()
+        self.renew_with(name='relay.other.example.org')
+        self.assert_refused(self.run_hook('reload'), f'is not for {NAME}; not staged')
+
+    def test_a_renewal_that_expires_within_seven_days_is_refused(self):
+        self.start_relay_on_old_certificate()
+        self.renew_with(days=3)
+        self.assert_refused(self.run_hook('reload'), 'expires within 7 days; not staged')
 
     def test_a_relay_that_reloads_gets_sighup_and_is_not_restarted(self):
         self.start_relay_on_old_certificate()
