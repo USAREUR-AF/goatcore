@@ -405,6 +405,17 @@ Measured on 11 Dec 2026, one pool machine (an 8 vCPU spot VM) per job: the `pyth
 
 To move another job: give it the canonical `runs-on`, keep S2 to S4, and check the job needs nothing a fresh Ubuntu 24.04 machine with Docker, build tools and rustup lacks. A pool job that uses `actions/setup-python` first makes `/opt/hostedtoolcache` its tool cache (`AGENT_TOOLSDIRECTORY`): the Python builds setup-python installs find their `libpython` by that path, and installed anywhere else, a subprocess started without `LD_LIBRARY_PATH` loads the system's `libpython` and loses the job's packages, or does not start. Built: the step "tool cache at the path setup-python's builds are made for" in `python-tests`.
 
+## Runner minutes per merged pull request
+
+`ops/ci/ci-minutes/ci-minutes.py` adds up the job durations GitHub Actions spent on a sample of pull requests merged in a date window, per trigger (`pull_request` on every head the pull request had, `merge_group` and `push` on the commit that landed, and the window's scheduled runs shared across its merged pull requests), per workflow and per job. It reads job durations from the commits' check runs, so a pull request costs a handful of API calls, and it caches every answer, so a second run with the same arguments makes none. Built. The measured baselines are in the same directory, one file per window:
+
+| File | Window | Median minutes per merged pull request | Mean |
+|---|---|---|---|
+| `baseline-2026-11-23-to-2026-12-06.md` | two weeks; the merge queue started on 2 December, so its first half has no `merge_group` runs | 461 | 824 |
+| `baseline-2026-12-03-to-2026-12-06.md` | merge queue on every merge | 629 | 755 |
+
+A change meant to save minutes is measured against the second file with the same command over a later window.
+
 ## Where they run
 
 The `ops-ci-guards` job in `ci.yml` runs on every pull request and on every push to `main`. It runs both checks with their `--self-test`, then each guard that judges the tree from a plain checkout. The step runs every guard even after one fails and names each failure.
