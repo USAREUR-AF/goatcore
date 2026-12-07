@@ -704,10 +704,10 @@ mod tests {
         }
     }
 
-    /// X-SSH-001 at a standup phase before the goatnet exists (C4 round 2, phase
-    /// 1) offers the key on this laptop, not `goat admin ssh-key`, which needs a
-    /// goatnet; once the goatnet exists, and at every other verb, it offers
-    /// `goat admin ssh-key` as before.
+    /// X-SSH-001 at a standup phase before the goatnet exists (C4 round 2 met it
+    /// at phase 1) offers the key on this laptop, not `goat admin ssh-key`,
+    /// which needs a goatnet. Once the goatnet exists, and at every other verb,
+    /// it offers `goat admin ssh-key` as before.
     #[test]
     fn a_refused_key_before_the_goatnet_exists_offers_the_laptop_s_key() {
         let out = "fatal: [box]: UNREACHABLE! => {\"msg\": \"Failed to connect to the host via ssh: ubuntu@192.0.2.50: Permission denied (publickey).\"}\n";
