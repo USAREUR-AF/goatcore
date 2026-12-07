@@ -166,6 +166,32 @@ scrape_configs:
   # its container and publishes 9304 on the host); set
   # audit_subscriber_second_writer_target to audit-subscriber-rustfs:9303 for it. An unscraped writer fails
   # with no alert.
+  #
+  # The declaration alone runs ahead of the host: a round 3 run refused for its
+  # typed confirmation, or stopped after the first writer stopped, still has
+  # the mirror running and the first writer not yet on RustFS. So the monitoring
+  # play reads this host's cutover record (obs_cutover_record, ops/ansible/obs.yml)
+  # and the targets follow it as well:
+  #   - the second writer stays a target while the record shows it started and
+  #     not yet retired by consolidate, and the site still declares the move
+  #     toward RustFS (the mirror line, or the writer on RustFS). A round 1
+  #     revert drops it: that run stops the mirror.
+  #   - the first writer reads store rustfs only once the record shows
+  #     consolidate done, or, with no record, when its selector says rustfs.
+  # With no record readable, the declaration decides, as before.
+{% set _cutover = obs_cutover_record | default({}, true) %}
+{% set _cutover_stages = _cutover.stages | default({}) %}
+{% set _cutover_mirror = _cutover_stages['second-writer'] | default({}) %}
+{% set _toward_rustfs = (audit_subscriber_mirror_store | default('')) == 'rustfs' or (audit_subscriber_object_store | default('minio')) == 'rustfs' %}
+{% set _second_target = audit_subscriber_second_writer_target | default('') %}
+{% if _second_target | length == 0 and _cutover_mirror | length > 0 and _cutover_stages.consolidate is not defined and _toward_rustfs %}
+{%   set _second_target = (_cutover_mirror.second_writer | default({})).container | default('audit-subscriber-rustfs', true) ~ ':9303' %}
+{% endif %}
+{% if _cutover | length > 0 %}
+{%   set _first_store = 'rustfs' if (_cutover_stages.consolidate | default({})).completed_at is defined else 'minio' %}
+{% else %}
+{%   set _first_store = audit_subscriber_object_store | default('minio') %}
+{% endif %}
   - job_name: audit-subscriber
     static_configs:
       - targets: ["audit-subscriber:9303"]
@@ -174,10 +200,10 @@ scrape_configs:
         # ObjectStoreProbeMissing pages for a labelled writer with no probe,
         # and a site that never opted in runs no probe.
         labels:
-          store: "{{ audit_subscriber_object_store | default('minio') }}"
+          store: "{{ _first_store }}"
 {% endif %}
-{% if audit_subscriber_second_writer_target | default('') | length > 0 %}
-      - targets: ["{{ audit_subscriber_second_writer_target }}"]
+{% if _second_target | length > 0 %}
+      - targets: ["{{ _second_target }}"]
         labels:
           store: "{{ audit_subscriber_second_writer_store | default('rustfs') }}"
 {% endif %}

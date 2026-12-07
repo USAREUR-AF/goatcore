@@ -1,0 +1,217 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# ops/ansible/object-store.yml
+#
+# The declarative cutover from MinIO to RustFS (ADR 1222), as one playbook.
+#
+# WHAT THIS REPLACES. The move used to be seven stages run by hand with
+# --tags, in a fixed order, with a manual step between each one. This file
+# replaces that with four settings changes. A site's group_vars declare what
+# the site wants (round by round, below); this one playbook converges the
+# whole storage surface to that declaration, every time it runs. Nothing
+# moves because this playbook ran; something moves only when a site's own
+# declaration asks for it and the evidence on the host says it is safe. Every
+# play below already guards itself: a presence flag (rustfs_enabled,
+# minio_enabled, audit_subscriber_mirror_store, portal_audit_object_store,
+# audit_fifo_evict_object_store, audit_subscriber_object_store) or a check
+# inside its own role decides whether that play does anything at all. This
+# file does not repeat those guards; it only puts the plays in the one order
+# that is safe to run them in, every time.
+#
+# THE FOUR ROUNDS. Each round is a small, reviewed change to a site's
+# group_vars, merged like any other change. After each merge, the operator
+# runs this one playbook once. The site moves one round further only as far
+# as its own declaration and its own evidence allow; a site with no
+# declaration at all is converged exactly as it is today.
+#
+#   Round 1   The site declares rustfs_enabled: true and
+#             audit_subscriber_mirror_store: rustfs. This playbook then
+#             stands up RustFS beside MinIO, starts the store-neutral probe
+#             for both stores, starts a second audit writer that mirrors
+#             every event to RustFS beside the first writer (which keeps
+#             running on MinIO, untouched), and installs the comparison
+#             timer (hourly; it compares each day once that day has
+#             closed). Nothing is removed and nothing stops.
+#
+#   Round 2   The site declares portal_audit_object_store: rustfs and
+#             audit_fifo_evict_object_store: rustfs. This playbook moves the
+#             portal's audit reader and the eviction job to RustFS, each
+#             through its own role's own guard, once the comparison timer's
+#             ledger shows the declared number of clean days.
+#
+#   Round 3   The site declares audit_subscriber_object_store: rustfs and
+#             removes the mirror line. This is the handover: the first
+#             writer stops, the mirror writer is proven to still store, the
+#             main writer comes up on RustFS, and the mirror writer retires.
+#             It runs only with a typed confirmation on the command line
+#             (never committed), because a routine deploy that merely meets
+#             this declaration must not perform the handover by accident.
+#
+#   Round 4   The site declares minio_enabled: false. This playbook then
+#             retires MinIO, once the comparison timer's soak rows show the
+#             declared number of clean days after the handover. It never
+#             deletes the MinIO data directory.
+#
+# GOING BACK. Reverting the round 1 or round 2 commit and running this
+# playbook again moves the readers back to MinIO and stops the mirror
+# writer: ordinary rollback, driven by the declaration. Reverting both in one
+# commit works in one run: the readers move back in their plays, and the
+# mirror stops in the short play after them. The mirror only ever stops in
+# that short play, after the writer play has deployed and verified the main
+# writer. Reverting round 1 removes rustfs_enabled, so every declared step
+# also runs while a cutover record is on the host: the record, not the
+# declaration, says a move began there. Reverting round 3 is
+# the return to MinIO, which needs its own typed acceptance of any event
+# only RustFS holds, and reverts round 2 in the same commit (the return moves
+# the readers back too, and refuses while a reader is still declared on
+# RustFS); round 4 has no revert by configuration (MinIO's data
+# directory is left in place for a restore).
+#
+# WHY THIS ORDER. RustFS and the probe come up before anything reads or
+# writes to them, so every later play finds a store and a measurement
+# already there. The comparison timer comes up next: it must be watching
+# before there is anything to compare, and it is the one component every
+# later round's guard reads from. The writer deploy (which performs the
+# handover when round 3's declaration and its typed confirmation are both
+# present) runs after the probe and the comparison timer so the handover is
+# never the first thing to touch the host. The portal and the evictor follow
+# the writer because they read what the writer has already written.
+# Monitoring runs on every round so its targets and labels change in the
+# same converge as the services, never a separate step. MinIO (or its
+# retirement) runs last, because retiring it is the one irreversible move
+# and everything it could affect must already be converged first.
+#
+# USAGE. Exactly like every play it imports:
+#
+#   cd ops/ansible
+#   OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/ansible-preflight.sh \
+#     -i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini \
+#     object-store.yml -e target=<site>_hosts
+#
+# -e target=<group> is required (every imported play asserts it with
+# `{{ target | mandatory }}`); this playbook does not read or default it, it
+# only runs each play against the same target in the order above.
+#
+# A single-stage entry point stays callable on its own for any one component
+# (rustfs-bootstrap.yml, object-store-probe.yml, audit-subscriber-deploy.yml,
+# portal-deploy.yml, audit-fifo-evict.yml, obs.yml, minio-bootstrap.yml,
+# minio-retire.yml): an operator recovering one piece wants the small play,
+# not the umbrella. This file is for the ordinary case of converging
+# everything at once, every round.
+
+# ---------------------------------------------------------------------- 1 --
+# RustFS, beside MinIO. Does nothing on a site that has not set
+# rustfs_enabled: true.
+- name: "object-store | RustFS substrate"
+  ansible.builtin.import_playbook: rustfs-bootstrap.yml
+  vars:
+    target: "{{ target }}"
+
+# MinIO's own substrate. Idempotent on a site that already runs it; a site
+# that declares minio_enabled: false and has never run MinIO stays untouched,
+# the same way deploy-component.sh already treats the flag everywhere else.
+- name: "object-store | MinIO substrate"
+  ansible.builtin.import_playbook: minio-bootstrap.yml
+  vars:
+    target: "{{ target }}"
+
+# ---------------------------------------------------------------------- 2 --
+# The store-neutral probe. Measures whichever stores the site runs; it is
+# what keeps the storage alert rules fed with real input once MinIO's own
+# metrics stop existing.
+- name: "object-store | store probe"
+  ansible.builtin.import_playbook: object-store-probe.yml
+  vars:
+    target: "{{ target }}"
+
+# The comparison and soak timer (hourly; one row per closed day). Installed
+# only on a site in a move (round 1's mirror switch, or a cutover record
+# already on the host); removed otherwise. It must be watching before round 1's second writer starts, and
+# it keeps writing through the handover and up to retirement.
+- name: "object-store | daily comparison timer"
+  hosts: "{{ target | mandatory }}"
+  become: true
+  gather_facts: true
+  roles:
+    - role: object-store-compare
+
+# ---------------------------------------------------------------------- 3 --
+# Monitoring. Runs before the writer, so that round 1's mirror finds its
+# scrape target already rendered before it starts, and runs on every round,
+# so the targets and labels for whichever stores and writers are declared
+# change in the same converge as the services, never a separate
+# silence-and-unsilence step. In the round 3 run this drops the mirror's
+# target before the handover; the handover's own checks read the writers'
+# metrics endpoints directly, not Prometheus, so nothing in the handover
+# depends on the target, and the mirror is retired in the same run.
+- name: "object-store | observability"
+  ansible.builtin.import_playbook: obs.yml
+  vars:
+    target: "{{ target }}"
+
+# ---------------------------------------------------------------------- 4 --
+# The audit writer. Round 1's mirror, round 3's handover (with its typed
+# confirmation) and the ordinary converge of a site that has moved on both
+# live inside this one play, guarded by audit-subscriber's own role.
+- name: "object-store | audit writer"
+  ansible.builtin.import_playbook: audit-subscriber-deploy.yml
+  vars:
+    target: "{{ target }}"
+
+# ---------------------------------------------------------------------- 5 --
+# The portal's audit reader, moved by round 2's declaration.
+- name: "object-store | portal"
+  ansible.builtin.import_playbook: portal-deploy.yml
+  vars:
+    target: "{{ target }}"
+
+# The FIFO eviction job, moved by round 2's declaration.
+- name: "object-store | audit eviction"
+  ansible.builtin.import_playbook: audit-fifo-evict.yml
+  vars:
+    target: "{{ target }}"
+
+
+# Round 1 reverted (alone, or together with round 2): the one place the mirror
+# writer stops. The writer play above has deployed and verified the main
+# writer, and the reader plays have moved any reader back, so the mirror stops
+# in this same run, after the main writer converges. Does nothing on any other
+# run (roles/audit-subscriber/tasks/store-unmirror.yml). The round 1 revert
+# removes rustfs_enabled, so a cutover record on the host also opens it.
+- name: "object-store | the mirror writer stops once the readers are back"
+  hosts: "{{ target | mandatory }}"
+  become: true
+  gather_facts: false
+  vars:
+    admin_write_surface: "goat-audit-subscriber (audit-integrity WORM writer)"
+  pre_tasks:
+    - name: "Guard: the audit writer is single-homed (ADR 1084 D3)"
+      ansible.builtin.include_tasks: tasks/assert-admin-write-host.yml
+  tasks:
+    - name: object-store | is there a cutover record on this host?
+      ansible.builtin.stat:
+        path: "{{ object_store_cutover_record_path | default('/var/lib/goat/rustfs-cutover/cutover.json') }}"
+        get_checksum: false
+      register: _object_store_unmirror_record
+      check_mode: false
+
+    - name: object-store | round 1 reverted, after the readers
+      ansible.builtin.include_role:
+        name: audit-subscriber
+        tasks_from: store-unmirror.yml
+      when:
+        - (rustfs_enabled | default(false) | bool) or (_object_store_unmirror_record.stat.exists | default(false) | bool)
+        - (audit_subscriber_container_name | default('audit-subscriber')) == 'audit-subscriber'
+
+# ---------------------------------------------------------------------- 6 --
+# MinIO's retirement, round 4's declaration. Last, because it is the one
+# irreversible move and everything above must already be converged first.
+# On a site that does not hold a finished cutover record and running MinIO
+# containers it skips quietly, stopping and removing nothing: round 4 is a
+# no-op on a site that was built without MinIO and simply declares
+# minio_enabled: false from day one.
+- name: "object-store | MinIO retirement"
+  ansible.builtin.import_playbook: minio-retire.yml
+  vars:
+    target: "{{ target }}"

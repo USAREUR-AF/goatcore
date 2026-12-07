@@ -351,6 +351,25 @@
     # of bleeding another site's hosts into a fork. The verbatim dir-sync above stages
     # the raw-Jinja copies; these tasks overwrite them with the rendered files
     # before the stack comes up.
+    # The object store move (ADR 1222): the audit writers' scrape targets and
+    # store labels in prometheus.yml follow this host's cutover record as well
+    # as the site's declaration, so a run that stopped part way never leaves
+    # the mirror writer unscraped or relabels the first writer early. Reads
+    # only; with no record the template follows the declaration alone.
+    - name: Read this host's cutover record for the audit writer targets
+      ansible.builtin.slurp:
+        src: "{{ object_store_cutover_record_path | default('/var/lib/goat/rustfs-cutover/cutover.json') }}"
+      register: _obs_cutover_record_raw
+      failed_when: false
+      changed_when: false
+      check_mode: false
+
+    - name: The cutover record the audit writer targets follow
+      ansible.builtin.set_fact:
+        obs_cutover_record: >-
+          {{ (_obs_cutover_record_raw.content | b64decode | from_json)
+             if _obs_cutover_record_raw.content is defined else {} }}
+
     - name: Stage prometheus.yml (rendered per-site; notify-restart on change; closes F-137)
       ansible.builtin.template:
         src: "{{ compose_src_dir }}/prometheus/prometheus.yml"
