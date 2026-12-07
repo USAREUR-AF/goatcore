@@ -18,9 +18,6 @@ from test_offboard_driver import STUB
 HERE = Path(__file__).resolve().parent
 
 
-GH = '#!/usr/bin/env python3\nimport json, os, pathlib, sys\nstate = pathlib.Path(os.environ["FIXTURE_STATE"])\nmode = os.environ.get("FIXTURE_MODE", "success")\nargs = sys.argv[1:]\nwith (state / "calls.jsonl").open("a") as stream:\n    stream.write(json.dumps(["gh"] + args) + "\\n")\nendpoint = next(a for a in args if a.startswith("orgs/"))\norg = endpoint.split("/")[1]\nmember = state / f"member-{org}"\noutside = state / f"outside-{org}"\nif not (state / "seeded").exists():\n    member.touch() if org == "first-org" else None\n    (state / "seeded").touch()\nif "-X" in args and "PUT" in args:\n    if mode == "conversion-refused":\n        print("Resource not accessible: enterprise policy", file=sys.stderr); sys.exit(1)\n    if member.exists():\n        member.unlink(); outside.touch()\nelif "members?" in endpoint:\n    if member.exists(): print("example")\nelif "outside_collaborators?" in endpoint:\n    if outside.exists(): print("example")\n'
-
-
 class TransitionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -47,14 +44,11 @@ class TransitionTests(unittest.TestCase):
         for name in ("git", "goat", "op", "sleep"):
             (self.bindir / name).symlink_to(stub)
         gh = self.bindir / "gh"
-        gh.write_text(GH)
+        gh.write_text(STUB)
         gh.chmod(0o755)
-        declared = self.root / "ops/ansible/group_vars/all.yml"
-        declared.parent.mkdir(parents=True)
-        declared.write_text('goat_offboard_github_orgs: "first-org,second-org"\n')
 
     def invoke(self, to="developer", mode="success", apply=True):
-        env = dict(os.environ, GOAT_OFFBOARD_GITHUB_ORGS="", PATH=str(self.bindir) + os.pathsep + os.environ["PATH"],
+        env = dict(os.environ, PATH=str(self.bindir) + os.pathsep + os.environ["PATH"],
                    FIXTURE_ROOT=str(self.root), FIXTURE_STATE=str(self.state), FIXTURE_MODE=mode,
                    HOME=str(self.root))
         argv = ["bash", str(self.root / "ops/scripts/offboard.sh"), "example-user",
@@ -86,6 +80,7 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(record["runs"][-1]["outcome"], "success")
         self.assertEqual(record["state"], "complete")
         self.assertIn("demoted", proc.stdout)
+        self.assertFalse(any(call[0] == "gh" for call in self.calls()))
 
     def test_a_transition_record_is_never_continued_as_a_departure(self):
         self.invoke()
@@ -95,6 +90,12 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(offboard_departure.records(self.root / "ops/departures", "example-user"), [])
         self.assertEqual(len(offboard_departure.records(self.root / "ops/departures",
                                                         "example-user", kind="transition")), 1)
+
+    def test_outside_collaborator_transition_is_retired(self):
+        proc = self.invoke(to="outside-collaborator")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("unknown transition outside-collaborator", proc.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_plan_only_changes_nothing(self):
         proc = self.invoke(apply=False)
@@ -113,26 +114,6 @@ class TransitionTests(unittest.TestCase):
         proc = self.invoke(mode="admin-survives")
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual(self.record()["runs"][-1]["outcome"], "failed")
-
-    def test_outside_collaborator_converts_and_reads_back(self):
-        proc = self.invoke(to="outside-collaborator")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        puts = [call for call in self.calls() if call[0] == "gh" and "PUT" in call]
-        self.assertEqual([call[-1] for call in puts], ["orgs/first-org/outside_collaborators/example"])
-        self.assertFalse(any(call[0] == "goat" for call in self.calls()))
-        record = self.record()
-        self.assertEqual(record["to"], {"github": "outside-collaborator"})
-        results = {row["where"]: row["result"] for row in record["runs"][-1]["rows"]}
-        self.assertEqual(results, {"first-org": "converted", "second-org": "not in this organisation"})
-        self.assertEqual(record["state"], "complete")
-
-    def test_a_refused_conversion_fails_and_says_why(self):
-        proc = self.invoke(to="outside-collaborator", mode="conversion-refused")
-        self.assertNotEqual(proc.returncode, 0)
-        row = self.record()["runs"][-1]["rows"][0]
-        self.assertEqual(row["result"], "FAILED")
-        self.assertIn("enterprise", row["why"])
-
 
 if __name__ == "__main__":
     unittest.main()

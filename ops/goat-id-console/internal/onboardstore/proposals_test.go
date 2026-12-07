@@ -91,7 +91,7 @@ func TestMarkOffboardedFrom_DoesNotOverwriteApproved(t *testing.T) {
 		t.Fatalf("CreateProposal(approved): %v", err)
 	}
 
-	ok, err := st.MarkOffboardedFrom(ctx, p.ID, "operator@example.test", "offboard after restore")
+	ok, err := st.MarkOffboardedFrom(ctx, p.ID, "operator@example.test", "offboard after restore", "")
 	if err != nil {
 		t.Fatalf("MarkOffboardedFrom(approved) err = %v, want nil", err)
 	}
@@ -143,7 +143,7 @@ func TestMarkOffboardedFrom_PreservesOrOverwritesNote(t *testing.T) {
 	// Machine offboard with a blank note preserves the archive reason — and
 	// "blank" includes whitespace-only, which is trimmed before the CASE so
 	// it cannot blank out the recorded reason.
-	ok, err = st.MarkOffboardedFrom(ctx, p.ID, "operator@example.test", "   ")
+	ok, err = st.MarkOffboardedFrom(ctx, p.ID, "operator@example.test", "   ", "")
 	if err != nil || !ok {
 		t.Fatalf("MarkOffboardedFrom(blank-note): ok=%v err=%v", ok, err)
 	}
@@ -175,7 +175,7 @@ func TestMarkOffboardedFrom_PreservesOrOverwritesNote(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("ArchiveProposal-2: ok=%v err=%v", ok, err)
 	}
-	ok, err = st.MarkOffboardedFrom(ctx, p2.ID, "operator@example.test", "left the org")
+	ok, err = st.MarkOffboardedFrom(ctx, p2.ID, "operator@example.test", "left the org", "")
 	if err != nil || !ok {
 		t.Fatalf("MarkOffboardedFrom(explicit-note): ok=%v err=%v", ok, err)
 	}

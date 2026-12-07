@@ -6515,7 +6515,7 @@ entries:
       - an account has no id, a repeated id, or no type
       - a manual account has no `what`
       - credential_env holds something other than variable names
-      - match is not email, github or declared
+      - match is not email or declared
     fixes:
       - "compare the file with ops/offboard/accounts.yaml.example"
       - "ops/scripts/offboard.sh <handle> --goatnet <g>   (plan mode lists every account once the file loads)"
