@@ -12,4 +12,4 @@ that re-stages a renewed certificate and restarts it, coturn STUN and rathole.
 A step before it writes `inventory/<site>-goat-relay-alias.ini` when the
 overlay keeps none. On a goatnet whose relays run the NetBird relay container,
 `goatbuilder standup <env> --site <site> --from 7 --to 7` replaces it on the
-same certificate. `goat-standup.sh` runs the same rows.
+same certificate. `goat-standup.sh` runs the same rows (#2692).
