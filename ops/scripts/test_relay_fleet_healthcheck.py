@@ -335,7 +335,7 @@ class TlsProbeTests(unittest.TestCase):
                         with context.wrap_socket(conn, server_side=True):
                             pass
                     except (ssl.SSLError, OSError):
-                        pass
+                        pass  # a probe that refuses the certificate ends the handshake
 
         thread = threading.Thread(target=accept, daemon=True)
         thread.start()

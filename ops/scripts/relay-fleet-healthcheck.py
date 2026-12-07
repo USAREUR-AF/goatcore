@@ -165,6 +165,7 @@ def probe_tls(address, timeout, name=None, min_days=25, cafile=None):
     when verification fails (expired, wrong name, untrusted chain); REFUSED
     or FILTERED as for a TCP connect."""
     context = ssl.create_default_context(cafile=cafile)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     if name is None:
         context.check_hostname = False
     try:
