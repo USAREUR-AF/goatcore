@@ -1,0 +1,23 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# The portal audit reader, after it was deployed on MinIO again: check it
+# reads MinIO (reader-check.yml), then record it there. A consumer is moved
+# first and recorded after on the way back (readers-back.yml says why). The
+# rollback and the return run it through readers-back.yml; in a reverted round
+# 2 the portal role runs it through reader-round.yml.
+
+- name: readers back | check the portal reads MinIO
+  ansible.builtin.include_tasks:
+    file: reader-check.yml
+    apply: {tags: [always]}
+  vars:
+    reader_expect_endpoint: "{{ rustfs_cutover_minio_reader_endpoint }}"
+
+- name: readers back | record the portal's store
+  ansible.builtin.include_tasks:
+    file: record-patch.yml
+    apply: {tags: [always]}
+  vars:
+    cutover_patch:
+      consumers: {portal_audit: minio}

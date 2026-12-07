@@ -1,0 +1,20 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# The portal audit reader, after it was deployed on RustFS: restart it now and
+# check it through its own interface (reader-check.yml). Stage 4 and the
+# portal role in round 2 both run it. Sets cutover_reader_check.
+
+# The portal role restarts the portal from a handler when its .env changed.
+# Run it now: left to the end of the play, the restart comes after the check
+# below, and the portal that keeps running is one nobody watched (lab run,
+# 2026-12-05).
+- name: readers | restart the portal now, before it is checked
+  ansible.builtin.meta: flush_handlers
+
+- name: readers | check the portal reads RustFS
+  ansible.builtin.include_tasks:
+    file: reader-check.yml
+    apply: {tags: [readers]}
+  vars:
+    reader_expect_endpoint: "{{ rustfs_s3_endpoint }}"

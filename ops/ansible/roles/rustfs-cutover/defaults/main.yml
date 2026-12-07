@@ -144,6 +144,9 @@ rustfs_cutover_compare_reports: []
 # one day and two hours, so a daily comparison that runs late still passes.
 # Stage 5 compares the stores itself from the end of the newest report.
 rustfs_cutover_compare_max_age_seconds: 93600
+# The daily comparison ledger the object-store-compare timer writes, read by
+# the round 2 evidence (one row per compared day of the overlap).
+rustfs_cutover_compare_ledger_path: "/var/lib/goat/object-store-compare/days.jsonl"
 # Retain-until of an object the real writer stored must be its write time plus
 # the retention days, within this many seconds.
 rustfs_cutover_retention_tolerance_seconds: 60

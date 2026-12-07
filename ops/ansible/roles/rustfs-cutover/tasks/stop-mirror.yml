@@ -1,0 +1,44 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# Stop the second writer (the mirror writer of round 1) and remove its
+# container: SIGINT, then the wait for its last batch (stop-writer.yml), then
+# `docker compose down` in its compose directory. It leaves the record and the
+# journal to the caller, and RustFS running with its data.
+#
+# Two callers:
+#   rollback.yml   --tags rollback of stages 2 to 4. It imports this file, so
+#                  these tasks carry its tags (never, rollback)
+#   unmirror.yml   round 1 reverted (the site no longer declares the mirror),
+#                  run untagged by the audit writer role through declared.yml
+# The include below applies the tag always, as return.yml does, so the stop
+# runs under --tags rollback and in an untagged run alike.
+#
+# Registers _stop_mirror_before: the second writer's container state before
+# the stop (rc 0 when the container exists). Sets cutover_stop when it stopped
+# a running writer (stop-writer.yml).
+
+- name: stop mirror | is the second writer there?
+  ansible.builtin.command:
+    argv: [docker, inspect, --format, !unsafe '{{.State.Status}}', "{{ rustfs_cutover_second_writer_container }}"]
+  register: _stop_mirror_before
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: stop mirror | stop the second writer
+  ansible.builtin.include_tasks:
+    file: stop-writer.yml
+    apply: {tags: [always]}
+  vars:
+    stop_container: "{{ rustfs_cutover_second_writer_container }}"
+  when:
+    - _stop_mirror_before.rc == 0
+    - _stop_mirror_before.stdout | trim == 'running'
+
+- name: stop mirror | remove the second writer's container
+  ansible.builtin.command:
+    argv: [docker, compose, down]
+    chdir: "{{ rustfs_cutover_second_writer_compose_dir }}"
+  changed_when: true
+  when: _stop_mirror_before.rc == 0

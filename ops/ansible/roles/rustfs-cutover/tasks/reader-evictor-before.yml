@@ -1,0 +1,41 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# The evictor, before it moves to RustFS: no eviction pass on MinIO may be
+# pending, and the record names RustFS before the evictor changes. Stage 4
+# (readers.yml) runs it and then points the evictor at RustFS in measure-only
+# mode; in round 2 the evictor role runs it through reader-round.yml and then
+# deploys itself. Registers _readers_evictor: [config.json, pending-pass.json].
+
+- name: readers | is the evictor installed on this host, and is a pass pending?
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/config.json"
+    - "{{ audit_fifo_evict_dir | default('/opt/audit-fifo-evict') }}/pending-pass.json"
+  register: _readers_evictor
+
+- name: readers | no eviction pass on MinIO is pending
+  ansible.builtin.assert:
+    that:
+      - not _readers_evictor.results[1].stat.exists
+    fail_msg: >-
+      {{ _readers_evictor.results[1].item }} exists: an eviction pass on the
+      current store has not finished. Moving the evictor now would resume that
+      pass against the other store. Let the next timer pass finish it, then run
+      this stage again. Nothing was changed.
+    quiet: true
+  when: _readers_evictor.results[0].stat.exists
+
+# The record is written before each move, not after it. A run that is killed
+# between the two then leaves a record that says RustFS, and the rollback
+# returns that consumer. Written after, a killed run would leave a consumer
+# on RustFS that the record places on MinIO, and the rollback would skip it.
+- name: readers | record the evictor's store, before it moves
+  ansible.builtin.include_tasks:
+    file: record-patch.yml
+    apply: {tags: [readers]}
+  vars:
+    cutover_patch:
+      consumers: {audit_fifo_evict: rustfs}
+      stages: {readers: {evictor: "{{ 'measure-only on rustfs' if _readers_evictor.results[0].stat.exists else 'not installed on this host' }}"}}
