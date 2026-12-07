@@ -46,7 +46,7 @@ A tool or image built from this repository is the same for every deployment that
 
 ## Writing from chat
 
-When writing an ADR, design doc, or ops guidance from our chats, state the decision in plain language. Keep chat meant only as session context out of the repository, even when paraphrased. Only quote a requirement the speaker explicitly intended to put on record. Correct its spelling and grammar, expand shorthand, and drop conversational filler. Introduce the Markdown blockquote with `Stated requirement:` and omit personal and date attribution. Preserve technical terms, scope, timing, and the meaning of what is expressed. If an option is approved with a short reply, name the option.
+When writing an ADR, design doc, or ops guidance from chat, state requirements and decisions in the document's own voice and in plain language. Do not quote the conversation. Keep session-only context out of the repository, even when paraphrased. Correct spelling and grammar, expand shorthand, and drop conversational filler. Preserve technical terms, scope, timing, and meaning. If a short reply approves an option, name the option.
 
 ## Before you push
 
