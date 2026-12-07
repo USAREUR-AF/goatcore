@@ -56,7 +56,7 @@ INFRA_EXTRA="$(python3 "$HERE/goatnet-facts.py" var "$GOATNET" peer_report_infra
 # peer_connections row plus the heartbeat of the management instance holding it:
 # connected = that instance heartbeated within upstream's InstanceStaleAfter
 # (5 minutes); last seen = the later of the two timestamps. Both tables are
-# site-local (ADR 1084 D6): on a multi-site goatnet this reads the liveness THIS
+# site-local (ADR 1306): on a multi-site goatnet this reads the liveness THIS
 # site's management holds, so run it against each site and take the later
 # last-seen. The \if branch keeps the old columns for a database before 0.83.0.
 tmp="$(mktemp)"

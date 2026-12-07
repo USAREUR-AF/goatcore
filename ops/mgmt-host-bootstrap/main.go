@@ -761,7 +761,7 @@ func cmdListPeers(dsn *string) *cobra.Command {
 // liveness is its peer_connections row plus the heartbeat of the management
 // instance holding it. Connected means that instance heartbeated within
 // upstream's InstanceStaleAfter (5 minutes); last seen is the later of the
-// two timestamps. Both tables are site-local (ADR 1084 D6), so on a multi-site
+// two timestamps. Both tables are site-local (ADR 1306), so on a multi-site
 // goatnet this reports the peers whose sync stream THIS site's management
 // holds. The legacy query serves a database still on a release before 0.83.0.
 const (

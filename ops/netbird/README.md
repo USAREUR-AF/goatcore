@@ -1,6 +1,6 @@
 # Netbird build artifacts (multi-master HA + AutoPeerName + offline service-user token)
 
-Patched build of the Netbird management server, from upstream v0.83.2. Three
+Patched build of the Netbird management server, from upstream v0.85.0. Three
 **management-server** deltas vs upstream, applied in this order by the
 [`Dockerfile`](Dockerfile):
 
@@ -8,7 +8,7 @@ Patched build of the Netbird management server, from upstream v0.83.2. Three
    `NETBIRD_SKIP_MIGRATIONS` env var. Required for multi-master Spock
    replication, where uncoordinated AutoMigrate across sites breaks logical
    replication. It gates the main store's AutoMigrate (`store.NewSqlStore`),
-   the Postgres activity store's migration, and, from v0.83.2, the access log
+   the Postgres activity store's migration, and, since v0.83.2, the access log
    store's AutoMigrate (`accesslogs/manager.OpenConn`), which moved out of the
    main store's model list but still runs against the main Postgres database
    unless `NB_ACCESS_LOG_POSTGRES_DSN` points elsewhere. SQLite stores are per
@@ -25,19 +25,18 @@ Patched build of the Netbird management server, from upstream v0.83.2. Three
    `management/` + `shared/management/`, excluding `*_test.go`). Used by
    `goat admin` and the operator-onboard pipeline.
 
-3. **`patches/service-user-token-bootstrap.patch`** — adds
-   `netbird-mgmt service-user bootstrap-token --name <n> [--role admin]
-   [--expires-in-days 365] [--account-id <id>] [--datadir <dir>]`, which mints a
-   service user and an API token directly against the store, with no dashboard
-   and no OIDC login, for the standup's first scripted API call. Re-running it
-   upserts the same service user (`svc-<name>`). From v0.83.2 it opens the store
-   through upstream's admin command openers (`withAdminStoreOnly`), which
-   replaced the token command's store helper.
+3. **`patches/service-user-token-bootstrap.patch`** — adds `netbird-mgmt
+   service-user` with `bootstrap-user`, `bootstrap-token-install` and
+   `bootstrap-token-revoke` (ADR 1274): the bootstrap admin service user and its
+   token are made directly against the store, with no dashboard and no OIDC
+   login, and the token is switched on only with the caller's stored, read-back
+   copy. Its `--datadir` flag binds upstream's admin-command variable
+   (`adminDatadir`).
 
-**Not carried at v0.83.2:**
+**Not carried since v0.85.0:**
 
 - `peer-id-bound-relay-tokens.patch` (ADR 1021) — dropped. It was off on every
-  goatnet, and upstream #8493 (v0.84.0-rc.1) is the upstream form of peer-bound
+  goatnet, and upstream #8493 (released in v0.84.0) is the upstream form of peer-bound
   relay tokens. `Relay.PeerBoundTokens` in `management.json` is now an unknown
   key that management ignores. The relay-side fuse
   (`ops/ci/check-relay-peer-bound-tokens-gate.sh`) stays: `goat_relay_require_peer_bound`
@@ -48,12 +47,12 @@ Patched build of the Netbird management server, from upstream v0.83.2. Three
   peer attribution is done by name and registry
   ([`docs/design/peer-identity-resolution.md`](../../docs/design/peer-identity-resolution.md)
   Option B). The `setup_keys.user_id` column it added stays on databases that ran
-  it; a database created at v0.83.2 does not have it.
+  it; a database created at v0.85.0 does not have it.
 
 **Client patches.** [`client-patches/`](client-patches/) holds the two ADR 1081
 Layer 1 client changes (signal backoff jitter, offer circuit breaker), written
 against the v0.71.4 client source. No build in this repository applies them: the
-management build never compiled client code, so they left it at v0.83.2. They are
+management build never compiled client code, so they left it at v0.85.0. They are
 the source for a client build (the goat-client fork branch) and are rebased when
 that build moves.
 
@@ -96,12 +95,12 @@ that build moves.
 # Single-arch (host arch). NETBIRD_REF can be a tag, a branch, or a commit SHA.
 # The Dockerfile default tracks the SHA the current patches are rebased against.
 docker build -t goat/netbird-mgmt:patched \
-    --build-arg NETBIRD_REF=6d4814d22726c16961be79409dfbf6a2b2f7537b .
+    --build-arg NETBIRD_REF=1cbd780bbed539a0e8bd2f62b201110f9f81ba8c .
 
 # Multi-arch (push to registry)
 docker buildx build --platform linux/amd64,linux/arm64 \
     -t ghcr.io/usareur-af/netbird-mgmt:patched-6d4814d \
-    --build-arg NETBIRD_REF=6d4814d22726c16961be79409dfbf6a2b2f7537b --push .
+    --build-arg NETBIRD_REF=1cbd780bbed539a0e8bd2f62b201110f9f81ba8c --push .
 ```
 
 ## Coordinated upgrade procedure (uses the entrypoint)

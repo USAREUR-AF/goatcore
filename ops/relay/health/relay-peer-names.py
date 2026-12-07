@@ -131,7 +131,7 @@ def fetch_peers():
     # peer's liveness is its peer_connections row plus the heartbeat of the
     # management instance holding it. Connected = that instance heartbeated
     # within upstream's InstanceStaleAfter (5 minutes); seen = the later of the
-    # two timestamps. Both tables are site-local (ADR 1084 D6), so on a
+    # two timestamps. Both tables are site-local (ADR 1306), so on a
     # multi-site goatnet this shows the liveness THIS site's management holds.
     # A database before 0.83.0 has no peer_connections and keeps the old columns.
     if _has_peer_connections():

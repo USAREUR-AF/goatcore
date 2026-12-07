@@ -2,7 +2,7 @@
 
 **Status:** written. Governed by [ADR 1248](../adr/1248-goat-follows-stock-upstream-netbird-and-wireguard-and-retires-its-departures.md) (Proposed).
 **Reviewed by:** the `goat-owners` team.
-**Pinned upstream:** NetBird `NETBIRD_REF` in [`ops/netbird/Dockerfile`](../../ops/netbird/Dockerfile) = `6d4814d2` (v0.83.2).
+**Pinned upstream:** NetBird `NETBIRD_REF` in [`ops/netbird/Dockerfile`](../../ops/netbird/Dockerfile) = `1cbd780b` (v0.85.0).
 
 goat runs stock NetBird and WireGuard wherever it can (ADR 1248). This page lists
 the places where goat departs from stock upstream and what would retire each one,

@@ -29,7 +29,7 @@
 # path end-to-end (mint at refresh -> present as the client would -> validate
 # with the relay's validator).
 #
-# The management build does not carry the patch from upstream v0.83.2 (upstream
+# The management build does not carry the patch from upstream v0.85.0 (upstream
 # #8493 is its upstream form). Management then mints no peer-bound tokens at all,
 # so the relay-side toggle must stay false for the same reason: requiring
 # peer-bound tokens would refuse every peer. Check 3 below is skipped while the

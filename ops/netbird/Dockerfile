@@ -20,7 +20,7 @@
 #
 # See ops/netbird/README.md for the patches and ADR 0301 for skip-migrations.
 
-ARG NETBIRD_REF=6d4814d22726c16961be79409dfbf6a2b2f7537b  # upstream v0.83.2
+ARG NETBIRD_REF=1cbd780bbed539a0e8bd2f62b201110f9f81ba8c  # upstream v0.85.0
 
 # --- Stage 1: build the patched binary natively ---
 FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS builder

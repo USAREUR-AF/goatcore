@@ -242,7 +242,7 @@ for s in a b; do docker logs "$PFX-nb-$s" 2>&1 | grep -iE 'version|migrat' | hea
 docker rm -fv "$PFX-nb-a" "$PFX-nb-b" >/dev/null
 echo "  ${#NB_TABLES[@]} repset tables present at both sites; management stopped (writes below are SQL)"
 # NetBird 0.83.0 (upstream #8426) keeps peer liveness in peer_connections and
-# management_instances, both site-local (ADR 1084 D6), and a schema it creates
+# management_instances, both site-local (ADR 1306), and a schema it creates
 # has no peers.peer_status_connected/last_seen. NB_PC is "t" on such a schema;
 # nb_peer and the scenarios that write liveness branch on it, so the harness
 # runs against the pinned image before and after the move.

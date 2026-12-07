@@ -11,7 +11,7 @@
 # Before NetBird 0.83.0 MarkPeerConnected updated the peers row
 # (SavePeerStatus), which reaches A after the heal as an UPDATE of a row A
 # deleted. From 0.83.0 it upserts B's site-local peer_connections row instead
-# (ADR 1084 D6), the peers row is untouched, and nothing conflicts. B's
+# (ADR 1306), the peers row is untouched, and nothing conflicts. B's
 # connection row outlives the replicated delete; every reader joins from peers,
 # so it is never shown.
 
