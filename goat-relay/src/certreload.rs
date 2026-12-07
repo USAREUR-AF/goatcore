@@ -75,11 +75,6 @@ impl ReloadableCert {
             Err(poisoned) => Arc::clone(&poisoned.into_inner()),
         }
     }
-
-    /// Paths the certificate is read from, for log lines.
-    pub fn paths(&self) -> (&Path, &Path) {
-        (&self.cert_path, &self.key_path)
-    }
 }
 
 impl ResolvesServerCert for ReloadableCert {

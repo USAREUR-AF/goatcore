@@ -820,13 +820,8 @@ fn reload_certificate(certs: Option<&ReloadableCert>) {
         eprintln!("SIGHUP received; no listener, so no certificate to reload");
         return;
     };
-    let (cert, key) = certs.paths();
     match certs.reload() {
-        Ok(()) => eprintln!(
-            "SIGHUP received; certificate reloaded from '{}' and '{}'",
-            cert.display(),
-            key.display()
-        ),
+        Ok(()) => eprintln!("SIGHUP received; certificate reloaded"),
         Err(e) => eprintln!(
             "SIGHUP received; certificate reload failed, still serving the current one: {e}"
         ),
