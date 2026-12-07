@@ -32,6 +32,9 @@
       GB-622: spock_mesh_databases names {{ smga_db }}, and these sites keep the admin stores in
       their own databases (admin_stores_shared_database false or unset): {{ smga_old | from_json | join(', ') }}.
       The admin stores replicate in {{ smga_db }} only on a goatnet whose every site keeps them
-      there (ADR 1296 rollout step 5).
+      there (ADR 1296 rollout step 5). Either move each of those sites to {{ smga_db }}
+      (ops/postgres/admin-stores-merge/drive.sh, ADR 1296), then set
+      admin_stores_shared_database: true in its group_vars; or take {{ smga_db }} out of
+      spock_mesh_databases until every site has moved. Nothing was wired.
     quiet: true
   when: smga_db in (spock_mesh_databases | default([]) | map(attribute='name') | list)

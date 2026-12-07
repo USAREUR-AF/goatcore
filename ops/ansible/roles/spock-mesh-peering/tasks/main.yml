@@ -221,6 +221,9 @@
       other sites reach this site's Postgres at (its mesh IP, ADR 1084). Nothing was wired.
     quiet: true
 
+- name: "spock-mesh | goat_admin only on a goatnet whose every site keeps the admin stores there (GB-622)"
+  ansible.builtin.include_tasks: goat-admin-sites.yml
+
 - name: "spock-mesh | summary of computed mesh wiring"
   ansible.builtin.debug:
     msg: |
@@ -291,9 +294,6 @@
 - name: "spock-mesh | the databases this run wires (spock_mesh_databases less spock_mesh_skip_databases)"
   ansible.builtin.set_fact:
     spock_mesh_wired_databases: "{{ spock_mesh_databases | rejectattr('name', 'in', spock_mesh_skip_databases) | list }}"
-
-- name: "spock-mesh | goat_admin only on a goatnet whose every site keeps the admin stores there (GB-622)"
-  ansible.builtin.include_tasks: goat-admin-sites.yml
 
 - name: "spock-mesh | run the full peering pass for each federated database"
   ansible.builtin.include_tasks: per-database.yml

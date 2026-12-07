@@ -35,5 +35,17 @@ case_ old-goatnet-not-replicated   0      "$NETBIRD" unset unset
 # The message names the site on the old databases.
 grep -q 'own databases (admin_stores_shared_database false or unset): peer\.' "$tmp/peer-on-old-databases.log" \
   || { echo "  FAIL the refusal does not name the peer"; fail=1; }
+# The message names both fixes.
+grep -q 'admin-stores-merge/drive.sh' "$tmp/peer-on-old-databases.log" \
+  && grep -q 'admin_stores_shared_database: true' "$tmp/peer-on-old-databases.log" \
+  && grep -q 'take goat_admin out of spock_mesh_databases' "$tmp/peer-on-old-databases.log" \
+  || { echo "  FAIL the refusal does not name the fix"; fail=1; }
+# The refusal runs before anything is changed on a peer: main.yml includes it
+# before the remote-side replicator role task.
+m=../../tasks/main.yml
+r=$(grep -n 'include_tasks: goat-admin-sites.yml' "$m" | cut -d: -f1)
+w=$(grep -n 'remote-side: ensure replicator role exists on each peer' "$m" | cut -d: -f1)
+if [[ -n "$r" && -n "$w" && "$r" -lt "$w" ]]; then echo "  ok   refused before the peers' replicator role (main.yml $r < $w)"
+else echo "  FAIL main.yml includes goat-admin-sites.yml (line ${r:-none}) after the peers' replicator role (line ${w:-none})"; fail=1; fi
 if [[ "$fail" == 0 ]]; then echo "spock-mesh-peering goat-admin-sites: PASS"; else echo "spock-mesh-peering goat-admin-sites: FAIL"; fi
 exit "$fail"
