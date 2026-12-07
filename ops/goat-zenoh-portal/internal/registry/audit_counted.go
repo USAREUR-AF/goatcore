@@ -13,7 +13,7 @@ import (
 // The audit bucket can hold one event in more than one object: two writers
 // store the same events while an object store is being replaced, a reader that
 // moves between stores reads both writers' objects, and a return to the old
-// store copies whole objects back (docs/operations/object-store-migration.md).
+// store copies whole objects back (the object-store move, #47).
 // The cursor keeps the tailer from reading one object twice; it cannot see that
 // two objects hold the same event. ApplyAuditObject does, from the marks the
 // tailer passes for each publish it counts, and keeps the marks of the events

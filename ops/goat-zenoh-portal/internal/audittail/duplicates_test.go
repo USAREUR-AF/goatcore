@@ -14,7 +14,7 @@ import (
 
 // The audit bucket can hold one event in two objects: two writers store the
 // same events during an object-store move, and a return copies whole objects
-// back (docs/operations/object-store-migration.md). These tests drive the
+// back (#47). These tests drive the
 // tailer over such a bucket and check that publish_count counts each event
 // once, and two publishes that can be told apart twice.
 

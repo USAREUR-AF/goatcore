@@ -435,9 +435,9 @@ func (a *objectAgg) add(ev *auditEvent, fields map[string]json.RawMessage, vSet 
 }
 
 // eventMark identifies one publish for registry.ApplyAuditObject, which counts
-// it once however many objects hold it. The fingerprint is the same identity
-// the object-store comparison uses (ops/ansible/roles/rustfs-cutover/files/
-// audit_store_diff.py): a hash of every field of the record except event_id,
+// it once however many objects hold it. The fingerprint is the identity the
+// object-store move compares events by (#47): a hash of every field of the
+// record except event_id,
 // which names the object the copy is in, and ts, which two writers can stamp
 // a few milliseconds apart and which is compared apart, within a tolerance. A
 // ts that does not parse stays in the hash and must then be equal.

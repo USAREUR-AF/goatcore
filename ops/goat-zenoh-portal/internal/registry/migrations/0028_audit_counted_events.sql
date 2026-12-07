@@ -6,9 +6,8 @@
 -- cursor stops it reading one object twice, but the bucket can hold one event
 -- in two objects: two writers store the same events for a while during an
 -- object-store move, a reader that moves between stores reads both writers'
--- objects, and a return copies whole objects back
--- (docs/operations/object-store-migration.md, "Readers must tolerate duplicate
--- events"). Each of those copies used to count again.
+-- objects, and a return copies whole objects back (the object-store move,
+-- #47). Each of those copies used to count again.
 --
 -- One row per audit object the tailer applied: the identities of the publishes
 -- it counted from that object, packed into marks (24 bytes each: a 16-byte

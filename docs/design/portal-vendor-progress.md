@@ -182,8 +182,10 @@ New package `internal/audittail/`:
 
 ### Repeated audit events
 
-Status: built and tested against Postgres in the module's tests; not yet
-measured on a store that holds known duplicates.
+Status: built and tested against Postgres in the module's tests, and measured
+once in the lab on 6 December 2026: a replay of a RustFS bucket that holds
+73,131 stored events, 707 of them second copies, counted 72,424, the number of
+distinct events.
 
 The tailer adds one to an org's `publish_count` for each publish it reads. The
 cursor stops it reading one object twice, but the audit bucket can hold one
