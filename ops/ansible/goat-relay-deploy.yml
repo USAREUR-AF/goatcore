@@ -616,6 +616,22 @@
       changed_when: false
       failed_when: "'UDP_OK' not in udp_listener.stdout"
 
+    # PROVE THE RENEWAL HOOK MOVES THE RELAY ONTO A RENEWAL. The role starts
+    # goat-relay on the staged files, so every check above passes whether or
+    # not a renewal can ever reach the running relay. This runs the installed
+    # hook the way certbot does after a renewal: it restages the certificate,
+    # sends SIGHUP, and exits non-zero unless the relay serves the staged
+    # certificate. A missing or non-executable hook, a relay that neither
+    # reloads nor restarts onto the certificate, or one serving another
+    # certificate fails the deploy. An image without the reload stops on
+    # SIGHUP and the hook restarts it: one restart per deploy until that
+    # image ships. relay-server.yml proves its own hook the same way.
+    - name: LE — prove the renewal hook moves goat-relay onto the staged certificate
+      ansible.builtin.command: /etc/letsencrypt/renewal-hooks/deploy/goat-relay-restage.sh
+      register: le_hook_proof
+      changed_when: true
+      when: goat_relay_le_dns01 | default(false) | bool
+
     - name: Smoke — capture container state for the deploy record
       ansible.builtin.shell: |
         set -e

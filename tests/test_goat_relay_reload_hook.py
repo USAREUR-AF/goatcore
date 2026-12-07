@@ -233,5 +233,21 @@ class GoatRelayRenewalHook(unittest.TestCase):
         self.assert_staged_renewal()
 
 
+class TheDeployProvesTheHook(unittest.TestCase):
+    """The role starts goat-relay on the staged files, so the deploy's other
+    checks pass whether or not a renewal can reach the running relay. The
+    play runs the installed hook after the relay is up, as certbot would."""
+
+    def test_the_play_runs_the_installed_hook_after_the_relay_starts(self):
+        plays = yaml.safe_load(PLAY.read_text())
+        dest = extract(PLAY, [HOOK_TASK])[0]['ansible.builtin.copy']['dest']
+        proof = [t for play in plays for t in play.get('post_tasks') or []
+                 if t.get('ansible.builtin.command') == dest]
+        self.assertEqual(len(proof), 1, f'post_tasks never run {dest}')
+        self.assertIn('goat_relay_le_dns01', str(proof[0].get('when')))
+        self.assertIsNone(proof[0].get('ignore_errors'), 'a failed hook must fail the deploy')
+        self.assertIsNone(proof[0].get('failed_when'), 'a failed hook must fail the deploy')
+
+
 if __name__ == '__main__':
     unittest.main()
