@@ -12,4 +12,4 @@ committed file as written; every section the sources generate is still compared 
 A goatnet's row in `ops/pins/fleet-pins.yaml` written as tutorial 1 shows it names no `ca_id_var`,
 so its intent had no `ca_id` and `intent-sign` refused it. `goatbuilder pins` and
 `generate-pins.py` now read the CA id from `goat_ca_id` when the row names no key; a row that
-names one is read as before. (#PR)
+names one is read as before. (#2672)
