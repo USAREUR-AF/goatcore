@@ -100,10 +100,11 @@ fn stand_in_cosign() {
     std::fs::write(std::env::var("STAND_IN_ROOT").unwrap(), s.trusted_root()).unwrap();
 }
 
-/// `goatbuilder bundle` into `<t>/out`, with `tools` first on PATH (and only
-/// /usr/bin and /bin after it when `bare`).
+/// `goatbuilder bundle` into `<t>/out`, with `tools` first on PATH (and, when
+/// `bare`, no other directory of PATH that holds a cosign).
 fn bundle(t: &tempfile::TempDir, tools: &Path, extra: &[&str], bare: bool) -> (i32, String) {
-    let rest = if bare { "/usr/bin:/bin".to_string() } else { std::env::var("PATH").unwrap_or_default() };
+    let path = std::env::var("PATH").unwrap_or_default();
+    let rest = if bare { path.split(':').filter(|d| !Path::new(d).join("cosign").exists()).collect::<Vec<_>>().join(":") } else { path };
     let o = Command::new(env!("CARGO_BIN_EXE_goatbuilder"))
         .args(["bundle", "-C"])
         .arg(t.path())
