@@ -179,7 +179,15 @@ ansible-galaxy collection install -r ops/ansible/requirements.yml
 
 ⚠️ Every terminal you use for this tutorial activates the environment first, with `. ~/.venvs/goatlite/bin/activate`. `goatbuilder` runs `python3` and `ansible-playbook` from your `PATH`, so in a terminal without the environment the first phase that needs them fails.
 
-Install the browser for the two browser checks. `--with-deps` also installs the system libraries Chromium needs on Linux, and asks for your password to do it; macOS needs none, and it asks for nothing there:
+Install the browser for the two browser checks. `--with-deps` also installs the system libraries Chromium needs on Linux, and asks for your password to do it; macOS needs none, and it asks for nothing there.
+
+On Ubuntu 26.04, Playwright refuses with `Playwright does not support chromium on ubuntu26.04-x64`. Install its Ubuntu 24.04 build instead: set Playwright's platform override first, in this terminal and in every terminal you use for this tutorial, the same way the repository's own 26.04 laptop image does (`ops/vm-image/zero-saas/laptop-provision.sh`). On an ARM laptop write `ubuntu24.04-arm64`:
+
+```text
+export PLAYWRIGHT_HOST_PLATFORM_OVERRIDE=ubuntu24.04-x64
+```
+
+Then install:
 
 ```bash
 (cd ops/goat-id-console/web/e2e && npm ci && npx playwright install --with-deps chromium)
