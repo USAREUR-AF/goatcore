@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed (2026-12-05). Reverting this change returns scapegoat to being refused at join-node's first phase (GB-430). Built in `ops/goatbuilder/targets/scapegoat.yaml`, `crates/goatbuilder/src/joinnode.rs` and `ops/ansible/netbird_acl_taxonomy.yml`; not measured |
+| Status | Accepted (2026-12-07). Reverting this change returns scapegoat to being refused at join-node's first phase (GB-430). Built in `ops/goatbuilder/targets/scapegoat.yaml`, `crates/goatbuilder/src/joinnode.rs` and `ops/ansible/netbird_acl_taxonomy.yml`; not measured |
 | Date | 2026-12-05 |
 | Repo scope | goat core (`ops/goatbuilder/targets/scapegoat.yaml`, `crates/goatbuilder/src/joinnode.rs`, `ops/ansible/netbird_acl_taxonomy.yml`); each deployment's rule intents hold the class's rules |
 | Supersedes | — |
@@ -53,4 +53,3 @@ Access control by group membership (AC-3, AC-4, AC-6): a scapegoat's reach comes
 
 - A scapegoat needs a second group, or a site wants one group per sensor.
 - A scapegoat needs reach on the mesh beyond the core router's fabric port and the nameserver.
-- The maintainer's review changes this decision.
