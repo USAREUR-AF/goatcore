@@ -563,7 +563,9 @@ verified` and exit 3: the joiner's router is deployed at phase 13, so nothing
 answers there yet. The contexts are installed all the same, so go on: phase 15
 uses them once phase 13 has deployed the router. After the run, check the
 joiner's with `goat --context <joiner-site> status`, or run its two commands
-again, which now end `verified`. Resume the run:
+again, which now end `verified`. The joiner's portal row reads N/A, naming
+the gap: the joining site runs no portal yet, and the command records that in
+the context. Resume the run:
 
 ```text
 ops/scripts/with-secrets goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core \
