@@ -49,7 +49,10 @@ class Checkpoints(unittest.TestCase):
             # The cross-site row runs as each site's operator (ops/** crosses, hello/** does not).
             self.assertIn(f"ops/scripts/create-founder-identity.sh {site} --operator", before_resume,
                           f"the operator context command for {site} does not come before phase 13 resumes")
-        for needed in ("goat --context <joiner-site> status", "UNKNOWN", "phase 15"):
+        # The joiner's router comes up at phase 13: before it, the joiner's two
+        # runs install their contexts and exit 3, and the reader goes on.
+        for needed in ("goat --context <joiner-site> status", "UNKNOWN", "phase 15",
+                       "installed, not yet\nverified", "exit 3"):
             self.assertIn(needed, before_resume, f"the step before phase 13 resumes does not name {needed}")
         # The script's router is tls/<goatlite_host>:7447 from the site's vars.yml.
         # A joiner copy that keeps the founder's address gives a <joiner-site>

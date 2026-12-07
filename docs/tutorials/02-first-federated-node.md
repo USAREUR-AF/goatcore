@@ -555,9 +555,15 @@ that declares no `goatlite_host` (a full preset), on the `mesh_ip_a` that
 before the run. If the joiner's
 `vars.yml` still holds the founder's address there, the contexts reach the
 founder's router, their `verified` lines still print, and the cross-site row
-proves only one router: set it as in step 1 of "Before the real run". Each ends `verified: goat --context <site> status opens an
-mTLS session to the router`; check the joiner's with
-`goat --context <joiner-site> status`. Then resume:
+proves only one router: set it as in step 1 of "Before the real run".
+
+The founder's two end `verified: goat --context <founder-site> status opens an
+mTLS session to the router`. The joiner's two end `installed, not yet
+verified` and exit 3: the joiner's router is deployed at phase 13, so nothing
+answers there yet. The contexts are installed all the same, so go on: phase 15
+uses them once phase 13 has deployed the router. After the run, check the
+joiner's with `goat --context <joiner-site> status`, or run its two commands
+again, which now end `verified`. Resume the run:
 
 ```text
 ops/scripts/with-secrets goatbuilder join-node <env> --site <joiner-site> --node <node-name> --class core \
