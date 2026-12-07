@@ -3807,6 +3807,21 @@ export TEST_GITHUB_PARTITION_PHASE=""
 # ops/goat-id-console/internal/handlers/github_partition_test.go
 export TEST_GITHUB_PARTITION_SITE=""
 
+# ops/goat-id-console/internal/handlers/github_partition_test.go
+export TEST_GITHUB_PARTITION_DEPARTURE=""
+
+# ops/goat-id-console/internal/handlers/github_partition_test.go
+export TEST_GITHUB_PARTITION_DSN=""
+
+# ops/goat-id-console/internal/handlers/github_partition_test.go
+export TEST_GITHUB_PARTITION_ID=""
+
+# ops/goat-id-console/internal/handlers/github_partition_test.go
+export TEST_GITHUB_PARTITION_PHASE=""
+
+# ops/goat-id-console/internal/handlers/github_partition_test.go
+export TEST_GITHUB_PARTITION_SITE=""
+
 # ops/snitch/internal/auth/browser_auth_test.go
 export TEST_PG_DSN=""
 

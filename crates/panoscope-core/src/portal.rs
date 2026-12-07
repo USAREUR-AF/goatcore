@@ -1219,7 +1219,6 @@ pub struct Proposal {
     pub note: String,
 }
 
-
 /// Result of `POST /api/onboard/proposals/{id}/approve` — the manifest + the
 /// operator command (the manual mint fallback when no runner is deployed).
 #[derive(Debug, Clone, Deserialize)]
@@ -3806,7 +3805,6 @@ impl PortalClient {
             Err(PortalError::http(status, &resp))
         }
     }
-
 
     /// GET a one-time onboarding-bundle tarball and write it to `dest`. `path`
     /// is the portal-relative `bundle_url` from [`OnboardedOrg`] /
