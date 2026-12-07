@@ -19,12 +19,23 @@
 #       name: audit-subscriber
 #       tasks_from: store-unmirror.yml
 
+# The cutover role is named through this fact, set at run time, and never
+# written literally in an include. The writer, portal and evictor roles include
+# rustfs-cutover, and rustfs-cutover includes them back; at run time
+# object_store_guard_moving and the round conditions stop that loop, but a
+# static scanner follows include_role without evaluating conditions and never
+# terminates (Trivy 0.75's Ansible checker used 112 GB on this tree and was
+# killed). A scanner evaluates defaults, not set_fact, so the name is set here.
+- name: object-store | name the cutover role for the includes below
+  ansible.builtin.set_fact:
+    object_store_cutover_role: rustfs-cutover
+
 - name: audit-subscriber | where the declared object store stands now, after the readers
   ansible.builtin.include_tasks: store-round.yml
 
 - name: audit-subscriber | the mirror writer stops, round 1 reverted
   ansible.builtin.include_role:
-    name: rustfs-cutover
+    name: "{{ object_store_cutover_role }}"
     tasks_from: declared.yml
   vars:
     cutover_declared_stages: [unmirror]

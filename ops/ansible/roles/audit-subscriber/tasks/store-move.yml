@@ -181,7 +181,7 @@
 # asks for it: stop-first-writer.yml reads rustfs_cutover_confirm_stop_first_writer.
 - name: audit-subscriber | the handover to RustFS, through the cutover's stages 5, 6 and 7
   ansible.builtin.include_role:
-    name: rustfs-cutover
+    name: "{{ object_store_cutover_role }}"
     tasks_from: declared.yml
   vars:
     cutover_declared_stages: [preflight, stop-first-writer, consolidate, record]
@@ -194,7 +194,7 @@
 # the accepted events, moves the readers and clears the record.
 - name: audit-subscriber | the return to MinIO, through the cutover's return
   ansible.builtin.include_role:
-    name: rustfs-cutover
+    name: "{{ object_store_cutover_role }}"
     tasks_from: declared.yml
   vars:
     cutover_declared_stages: [return]

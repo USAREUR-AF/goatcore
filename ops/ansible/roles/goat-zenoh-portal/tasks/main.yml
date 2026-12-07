@@ -21,6 +21,17 @@
 
 # Gate G3 per write class (GB-475), in every play that runs this role and
 # whatever --tags selects: ops/ansible/tasks/assert-island-write-class-g3.yml.
+# The cutover role is named through this fact, set at run time, and never
+# written literally in an include. The writer, portal and evictor roles include
+# rustfs-cutover, and rustfs-cutover includes them back; at run time
+# object_store_guard_moving and the round conditions stop that loop, but a
+# static scanner follows include_role without evaluating conditions and never
+# terminates (Trivy 0.75's Ansible checker used 112 GB on this tree and was
+# killed). A scanner evaluates defaults, not set_fact, so the name is set here.
+- name: object-store | name the cutover role for the includes below
+  ansible.builtin.set_fact:
+    object_store_cutover_role: rustfs-cutover
+
 - name: "island write classes | gate G3"
   ansible.builtin.import_tasks: ../../../tasks/assert-island-write-class-g3.yml
   tags: [always]
@@ -93,7 +104,7 @@
 # file. Moving back, the reader is moved first and recorded after its check.
 - name: portal | the declared move of the audit reader begins
   ansible.builtin.include_role:
-    name: rustfs-cutover
+    name: "{{ object_store_cutover_role }}"
     tasks_from: reader-round.yml
   vars:
     reader_round_step: "{{ 'portal-before' if object_store_guard_verdict == 'move_reader' else 'portal-back-before' }}"
@@ -1122,7 +1133,7 @@
 # (roles/rustfs-cutover/tasks/reader-round.yml).
 - name: portal | the declared move of the audit reader, checked and recorded
   ansible.builtin.include_role:
-    name: rustfs-cutover
+    name: "{{ object_store_cutover_role }}"
     tasks_from: reader-round.yml
   vars:
     reader_round_step: "{{ 'portal-after' if object_store_guard_verdict == 'move_reader' else 'portal-back-after' }}"

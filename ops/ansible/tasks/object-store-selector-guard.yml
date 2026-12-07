@@ -94,6 +94,17 @@
 # that ARE the move (stage 4, the rollback, the return). The verdict is then
 # converged and nothing is read.
 
+# The cutover role is named through this fact, set at run time, and never
+# written literally in an include. The writer, portal and evictor roles include
+# rustfs-cutover, and rustfs-cutover includes them back; at run time
+# object_store_guard_moving and the round conditions stop that loop, but a
+# static scanner follows include_role without evaluating conditions and never
+# terminates (Trivy 0.75's Ansible checker used 112 GB on this tree and was
+# killed). A scanner evaluates defaults, not set_fact, so the name is set here.
+- name: object-store | name the cutover role for the includes below
+  ansible.builtin.set_fact:
+    object_store_cutover_role: rustfs-cutover
+
 - name: object-store guard | read this host's cutover record
   ansible.builtin.slurp:
     src: "{{ object_store_cutover_record_path | default('/var/lib/goat/rustfs-cutover/cutover.json') }}"
@@ -261,7 +272,7 @@
 # read from the comparison ledger the timer writes. Read once per run.
 - name: object-store guard | the evidence for moving a reader to RustFS
   ansible.builtin.include_role:
-    name: rustfs-cutover
+    name: "{{ object_store_cutover_role }}"
     tasks_from: reader-evidence.yml
   when:
     - object_store_guard_verdict == 'move_reader'
@@ -289,7 +300,7 @@
 # mirror began). Read once per run.
 - name: object-store guard | the evidence for moving a reader back to MinIO
   ansible.builtin.include_role:
-    name: rustfs-cutover
+    name: "{{ object_store_cutover_role }}"
     tasks_from: reader-back-evidence.yml
   when:
     - object_store_guard_verdict == 'move_back_reader'

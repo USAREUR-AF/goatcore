@@ -26,6 +26,17 @@
 # counted but not stored. The subscriber is the canonical audit path
 # (ADR 0858).
 
+# The cutover role is named through this fact, set at run time, and never
+# written literally in an include. The writer, portal and evictor roles include
+# rustfs-cutover, and rustfs-cutover includes them back; at run time
+# object_store_guard_moving and the round conditions stop that loop, but a
+# static scanner follows include_role without evaluating conditions and never
+# terminates (Trivy 0.75's Ansible checker used 112 GB on this tree and was
+# killed). A scanner evaluates defaults, not set_fact, so the name is set here.
+- name: object-store | name the cutover role for the includes below
+  ansible.builtin.set_fact:
+    object_store_cutover_role: rustfs-cutover
+
 - name: audit-subscriber | no site turns on the audit spool yet
   # docs/design/island-mode-audit-spool.md §8: the flag declares a phone site's
   # spool absent until the spool is built. Turning it on deploys nothing, so the
@@ -569,7 +580,7 @@
 # Untagged, like the deploy above: `--tags lifecycle` never starts a writer.
 - name: audit-subscriber | the mirror writer stores every event to RustFS beside the main writer (round 1)
   ansible.builtin.include_role:
-    name: rustfs-cutover
+    name: "{{ object_store_cutover_role }}"
     tasks_from: declared.yml
   vars:
     cutover_declared_stages: [preflight, second-writer]
