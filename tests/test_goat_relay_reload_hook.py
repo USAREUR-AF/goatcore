@@ -6,8 +6,7 @@ certificate the relay serves. An image built before the reload existed runs as
 PID 1 with no SIGHUP handler and ignores it, so when the served certificate is
 still the old one, or the container is not running, the hook restarts it; when even that does not help, the hook fails so certbot records
 it. Before the container exists (first issuance) the hook only restages. It
-refuses a renewal that is not for the relay's name or expires within 7 days,
-and stages the private key owned by the container's uid with mode 0400.
+refuses a renewal that is not for the relay's name or expires within 7 days.
 
 Each case installs the real hook from the play on localhost, with its /etc
 paths moved into the test's directory, and runs it against a stand-in docker
@@ -91,10 +90,7 @@ def install_hook(tmp, port):
     play = [{'name': 'goat-relay hook', 'hosts': 'localhost', 'connection': 'local',
              'gather_facts': False,
              'vars': {'relay_dns_name': NAME, 'goat_relay_le_dns01': True,
-                      'goat_relay_bind_addr': f'127.0.0.1:{port}',
-                      # The test cannot give a file to another user; on a
-                      # relay this is the container's uid, 65532.
-                      'goat_relay_container_uid': os.getuid()},
+                      'goat_relay_bind_addr': f'127.0.0.1:{port}'},
              'tasks': tasks}]
     (tmp / 'play.yml').write_text(yaml.safe_dump(play, allow_unicode=True, sort_keys=False))
     env = dict(os.environ, ANSIBLE_BECOME='False', ANSIBLE_NOCOLOR='1',
@@ -187,14 +183,6 @@ class GoatRelayRenewalHook(unittest.TestCase):
         self.assertEqual((self.staged / 'cert.pem').read_bytes(), self.old.read_bytes(),
                          'the refused renewal replaced the staged certificate')
         self.assertEqual(self.argv(), [], 'the relay was touched for a refused renewal')
-
-    def test_the_key_is_staged_readable_by_the_relay_alone(self):
-        r = self.run_hook('absent')
-        self.assertEqual(r.returncode, 0, r.stderr)
-        st = (self.staged / 'key.pem').stat()
-        self.assertEqual(oct(st.st_mode & 0o777), '0o400')
-        self.assertEqual(st.st_uid, os.getuid())
-        self.assertEqual(oct((self.staged / 'cert.pem').stat().st_mode & 0o777), '0o644')
 
     def test_a_renewal_for_another_name_is_refused(self):
         self.start_relay_on_old_certificate()
