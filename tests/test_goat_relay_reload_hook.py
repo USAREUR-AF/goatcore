@@ -2,9 +2,9 @@
 
 The hook in goat-relay-deploy.yml restages the renewed files, sends the
 container SIGHUP so goat-relay reloads its certificate in place, and checks the
-certificate the relay serves. An image built before the reload existed stops on
-SIGHUP, so when the served certificate is still the old one the hook restarts
-the container; when even that does not help, the hook fails so certbot records
+certificate the relay serves. An image built before the reload existed runs as
+PID 1 with no SIGHUP handler and ignores it, so when the served certificate is
+still the old one, or the container is not running, the hook restarts it; when even that does not help, the hook fails so certbot records
 it. Before the container exists (first issuance) the hook only restages. It
 refuses a renewal that is not for the relay's name or expires within 7 days,
 and stages the private key owned by the container's uid with mode 0400.
@@ -12,7 +12,8 @@ and stages the private key owned by the container's uid with mode 0400.
 Each case installs the real hook from the play on localhost, with its /etc
 paths moved into the test's directory, and runs it against a stand-in docker
 that plays the relay with `openssl s_server` on a free port: one that reloads
-on SIGHUP, one that stops on it, one that never serves the renewal, and none.
+on SIGHUP, one that ignores it, one that is stopped, one that never serves the
+renewal, and none.
 """
 import os
 from pathlib import Path
@@ -34,7 +35,8 @@ NAME = 'relay.zagros.example.org'
 
 # Stand-in docker. FAKE_MODE says what kind of relay it plays:
 #   reload  SIGHUP serves the staged certificate (a goat-relay with reload)
-#   stops   SIGHUP stops the relay; restart serves the staged certificate
+#   ignores SIGHUP changes nothing; restart serves the staged certificate
+#   stopped the container is not running: kill fails; restart serves it
 #   stuck   nothing ever serves the staged certificate
 #   absent  no container: inspect fails
 FAKE_DOCKER = r'''#!/bin/bash
@@ -52,9 +54,10 @@ case "$1 $FAKE_MODE" in
   "inspect absent") exit 1 ;;
   inspect*) exit 0 ;;
   "kill reload") serve "${staged[@]}" ;;
-  "kill stops") stop ;;
+  "kill ignores") : ;;
+  "kill stopped") exit 1 ;;
   "kill stuck") : ;;
-  "restart stops") serve "${staged[@]}" ;;
+  "restart ignores"|"restart stopped") serve "${staged[@]}" ;;
   "restart stuck") serve "$FAKE_DIR/old.pem" "$FAKE_DIR/old.key" ;;
 esac
 exit 0
@@ -160,7 +163,7 @@ class GoatRelayRenewalHook(unittest.TestCase):
             try:
                 os.kill(int(pid.read_text()), 15)
             except (ProcessLookupError, ValueError):
-                pass
+                pass  # already gone, or never started: nothing to stop
 
     def run_hook(self, mode):
         return subprocess.run([str(self.hook)], env=dict(self.env, FAKE_MODE=mode),
@@ -212,13 +215,28 @@ class GoatRelayRenewalHook(unittest.TestCase):
         self.assertIn('reloaded the renewed certificate', r.stderr)
         self.assert_staged_renewal()
 
-    def test_an_older_image_that_stops_on_sighup_is_restarted_onto_the_renewal(self):
+    def test_an_older_image_that_ignores_sighup_is_restarted_onto_the_renewal(self):
         self.start_relay_on_old_certificate()
-        r = self.run_hook('stops')
+        r = self.run_hook('ignores')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([a for a in self.argv() if not a.startswith('inspect')],
                          ['kill -s HUP goat-relay', 'restart goat-relay'])
         self.assertIn('did not reload on SIGHUP; restarting it', r.stderr)
+
+    def test_a_stopped_container_is_started_onto_the_renewal(self):
+        # set -e must not end the hook at the failed SIGHUP.
+        r = self.run_hook('stopped')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([a for a in self.argv() if not a.startswith('inspect')],
+                         ['kill -s HUP goat-relay', 'restart goat-relay'])
+        self.assertIn('is not running; starting it', r.stderr)
+
+    def test_files_are_renamed_into_place_and_no_temporary_is_left(self):
+        before = (self.staged / 'cert.pem').stat().st_ino
+        r = self.run_hook('absent')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotEqual((self.staged / 'cert.pem').stat().st_ino, before)
+        self.assertEqual(sorted(p.name for p in self.staged.iterdir()), ['cert.pem', 'key.pem'])
 
     def test_a_relay_that_never_serves_the_renewal_fails_the_hook(self):
         self.start_relay_on_old_certificate()

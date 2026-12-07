@@ -178,6 +178,22 @@
   register: orphan_kill
   changed_when: "'killing orphan' in (orphan_kill.stdout | default(''))"
 
+# The container mounts the certificate's directory, not the two files: a
+# single-file bind mount stays on the file it was given, so a renewal staged
+# as a new file (goat-relay-deploy.yml's certbot hook renames it into place)
+# would never reach the relay, and SIGHUP would reload the old certificate.
+# The binary reads cert.pem and key.pem from that directory.
+- name: The certificate and key sit together as cert.pem and key.pem
+  ansible.builtin.assert:
+    that:
+      - goat_relay_cert_host_path | basename == 'cert.pem'
+      - goat_relay_key_host_path | basename == 'key.pem'
+      - goat_relay_cert_host_path | dirname == goat_relay_key_host_path | dirname
+    fail_msg: >-
+      goat_relay_cert_host_path and goat_relay_key_host_path must name cert.pem
+      and key.pem in one directory, which the container mounts whole (got
+      {{ goat_relay_cert_host_path }} and {{ goat_relay_key_host_path }}).
+
 - name: F-027 — run goat-relay container with network_mode=host
   community.docker.docker_container:
     name: "{{ goat_relay_container_name }}"
@@ -208,8 +224,7 @@
     ulimits:
       - "nofile:{{ goat_relay_nofile_limit }}:{{ goat_relay_nofile_limit }}"
     volumes:
-      - "{{ goat_relay_cert_host_path }}:/etc/goat-relay/cert.pem:ro"
-      - "{{ goat_relay_key_host_path }}:/etc/goat-relay/key.pem:ro"
+      - "{{ goat_relay_cert_host_path | dirname }}:/etc/goat-relay:ro"
     # GOAT_RELAY_AUTH_SECRET — per-site relay shared secret for
     # relay-client timed-HMAC auth (wire-compatible with netbird relay v2
     # + the legacy relay tier). Sourced from `goat_relay_auth_secret`
