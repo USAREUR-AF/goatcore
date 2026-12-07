@@ -13,7 +13,7 @@
 #   code     stable; `E_*` = goat's own codes (crates/goat-cli/src/errors.rs),
 #            `GB-NNN` = goatbuilder's, `X-<TOOL>-NNN` = a tool either binary calls
 #   tool     who prints it
-#   title    the claim, in the operator's words
+#   title    the claim, in the words an operator uses
 #   what     what happened, one or two sentences
 #   causes   the likely reasons, most likely first
 #   fixes    what to do, as commands where a command exists
@@ -770,7 +770,7 @@ entries:
   - code: GB-431
     tool: goatbuilder
     title: the NetBird group a machine's type declares cannot be minted at this site
-    what: "The type file declares the NetBird groups its node joins (`mesh_groups:`), and join-node phase 10 mints the node's key with exactly those. One of them is not a group this type may declare (BREAKGLASS, by the breakglass type only, ADR 1114; INFRA, by the obs type only, ADR 1275; FUSION, by the goat-processors type only, ADR 1275 2d; SIMPLE-BOUNDARY by the simple-boundary type only, TAP by the network-tap type only and VENDOR-GATEWAY by the vendor-gateway type only, ADR 1275 2a, 2b and 2f; FIRST-BITE, by the first-bite type only, ADR 1284; PEERING-EDGE, by the federation-boundary type only, ADR 1219; never a person tier; a private overlay's type may declare a group of its site's own taxonomy, never one of those reserved tiers, a tier of people (PLATFORM-ADMIN, MONITOR, DEVELOPER, OBSERVER, CREW, P2P, HANDSET) or a holding lane (PROBATION-*, QUARANTINED), ADR 1275 2e), or the site's taxonomy (ops/ansible/netbird_acl_taxonomy.yml) has no such group, so the declared ACL never made it, or no rule of the site's rule intents (ops/ansible/netbird_acl_matrix.yml) declares PLATFORM-ADMIN reaching it, `action: accept`, and either `protocol: all` with no port list (ADR 1114 §2: any port) or `protocol: tcp` with the port string \"22\" listed (SSH: not the ADR's wording but join-node's own minimum, what its later phases and a person need; a port written as a number is not counted, because the management API takes port strings), `bidirectional: false` stated (a rule that leaves it out is applied as bidirectional, and a bidirectional rule would let the node open connections to admins' devices), PLATFORM-ADMIN a source and the group a destination. A drop rule, a rule that names the group only as a source, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as HOST:BREAKGLASS (another scope's group, not this site's) are not counted. FUSION, the goat-processors type's group, also needs a rule that lets INFRA reach it on tcp 22 (`action: accept`, `protocol: all` with no port list or `protocol: tcp` with \"22\" listed, INFRA a source and FUSION a destination, either direction flag; ADR 1275 2d): the site's management hosts finish and tend the node over the mesh, as the substrate rule infra → all reaches every peer. A core or phone type that declares groups is refused too: it takes the founder peer's groups. The check reads the declaration, not the ACL the management API holds now: run the declared ACL after a change. The run is refused at its first phase, before the node changes. Nothing was changed."
+    what: "The type file declares the NetBird groups its node joins (`mesh_groups:`), and join-node phase 10 mints the node's key with exactly those. One of them is not a group this type may declare (BREAKGLASS, by the breakglass type only, ADR 1114; INFRA, by the obs type only, ADR 1275; FUSION, by the goat-processors type only, ADR 1275 2d; SIMPLE-BOUNDARY by the simple-boundary type only, TAP by the network-tap and goatrope types only (goatrope while it declares no relay, GB-605) and VENDOR-GATEWAY by the vendor-gateway type only, ADR 1275 2a, 2b and 2f; FIRST-BITE, by the first-bite type only, ADR 1284; PEERING-EDGE, by the federation-boundary type only, ADR 1219; never a person tier; a private overlay's type may declare a group of its site's own taxonomy, never one of those reserved tiers, a tier of people (PLATFORM-ADMIN, MONITOR, DEVELOPER, OBSERVER, CREW, P2P, HANDSET) or a holding lane (PROBATION-*, QUARANTINED), ADR 1275 2e), or the site's taxonomy (ops/ansible/netbird_acl_taxonomy.yml) has no such group, so the declared ACL never made it, or no rule of the site's rule intents (ops/ansible/netbird_acl_matrix.yml) declares PLATFORM-ADMIN reaching it, `action: accept`, and either `protocol: all` with no port list (ADR 1114 §2: any port) or `protocol: tcp` with the port string \"22\" listed (SSH: not the ADR's wording but join-node's own minimum, what its later phases and a person need; a port written as a number is not counted, because the management API takes port strings), `bidirectional: false` stated (a rule that leaves it out is applied as bidirectional, and a bidirectional rule would let the node open connections to admins' devices), PLATFORM-ADMIN a source and the group a destination. A drop rule, a rule that names the group only as a source, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as HOST:BREAKGLASS (another scope's group, not this site's) are not counted. FUSION, the goat-processors type's group, also needs a rule that lets INFRA reach it on tcp 22 (`action: accept`, `protocol: all` with no port list or `protocol: tcp` with \"22\" listed, INFRA a source and FUSION a destination, either direction flag; ADR 1275 2d): the site's management hosts finish and tend the node over the mesh, as the substrate rule infra → all reaches every peer. A core or phone type that declares groups is refused too: it takes the founder peer's groups. The check reads the declaration, not the ACL the management API holds now: run the declared ACL after a change. The run is refused at its first phase, before the node changes. Nothing was changed."
     causes:
       - "a goatlite, whose rendered taxonomy and ACL carry only INFRA, PLATFORM-ADMIN and DEVELOPER"
       - "a site whose taxonomy declares the group but whose rules never name it"
@@ -3053,11 +3053,11 @@ entries:
   - code: GB-251
     tool: goatbuilder
     title: no SSH user is declared for a new machine
-    what: "join-node reaches a new machine as the project's declared SSH user before anything is installed on it. The checkout declares none, and no name is right for every project's machines, so a real run refuses (a dry run plans with a placeholder)."
+    what: "join-node reaches a new machine over SSH before anything is installed on it, as the account the checkout declares for it: the node's ansible_user (host_vars, its inventory line, its group's group_vars or [<group>:vars]), else the project's SSH user. The checkout declares none, and no name is right for every project's machines, so a real run refuses (a dry run plans with a placeholder)."
     causes:
-      - "deploy.ssh_user (or lite.ssh_user) is not set in goatbuilder.yaml"
+      - "the node has no ansible_user, and deploy.ssh_user (or lite.ssh_user) is not set in goatbuilder.yaml"
     fixes:
-      - "set deploy.ssh_user in ops/goatbuilder/goatbuilder.yaml"
+      - "set the node's ansible_user on its inventory line, or deploy.ssh_user in ops/goatbuilder/goatbuilder.yaml"
       - "goatbuilder join-node ... --dry-run   (plans without it)"
     read: docs/design/goatbuilder.md
     matches:
@@ -6839,3 +6839,17 @@ entries:
       - "fix the cause the log names, then resume from phase 7, which runs the relay tier and the proof again"
     read: docs/operations/goatnet-standup.md
     exit: 1
+  - code: GB-610
+    tool: goatbuilder
+    title: the python3 on PATH cannot import yaml
+    what: "join-node's phases run their scripts with the python3 on PATH, and those scripts need PyYAML. That python3 cannot import yaml, so the first phase in range that runs one would stop on 'needs PyYAML' partway through the node. join-node checks before the first phase and refuses, naming that phase and, when it found one, the interpreter that can import yaml (Ansible's own)."
+    causes:
+      - "the terminal has not activated the Python environment that carries PyYAML"
+      - "a fresh machine whose system python3 has no PyYAML"
+    fixes:
+      - "activate the Python environment that carries PyYAML in this terminal, then re-run with the same --from"
+      - "pip install pyyaml   (for the python3 on PATH)"
+    read: docs/design/goatbuilder.md
+    matches:
+      - "cannot import yaml (PyYAML), so the run would stop there"
+    exit: 2

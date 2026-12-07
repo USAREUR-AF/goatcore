@@ -55,12 +55,26 @@ sc_wait() {
   echo "no $1 on SSH after $2 s"; tail -20 "$VM_WORK/console.log"; return 1
 }
 
-# tangd on this machine, on a free loopback port, which the VM reaches at 10.0.2.2.
-sc_tang() {
-  local tangd="" keygen="" p
+# tangd and tangd-keygen on this machine, the host that runs the VM (package tang).
+sc_tang_find() {
+  local p
+  tangd=""; keygen=""
   for p in /usr/libexec/tangd /usr/lib/x86_64-linux-gnu/tangd /usr/lib/aarch64-linux-gnu/tangd /usr/lib/tang/tangd; do [ -x "$p" ] && tangd="$p" && break; done
   for p in /usr/libexec/tangd-keygen /usr/lib/x86_64-linux-gnu/tangd-keygen /usr/lib/aarch64-linux-gnu/tangd-keygen /usr/lib/tang/tangd-keygen; do [ -x "$p" ] && keygen="$p" && break; done
   [ -n "$tangd" ] && [ -n "$keygen" ] || { echo "no tangd or tangd-keygen on this machine (package tang)"; return 1; }
+}
+
+# Read by run.sh before the VM is made: what the tang-server step needs on this machine.
+type_preflight() {
+  local tangd keygen t
+  sc_tang_find || return 1
+  for t in jose socat; do command -v "$t" >/dev/null 2>&1 || { echo "no $t on this machine (package $t)"; return 1; }; done
+}
+
+# tangd on this machine, on a free loopback port, which the VM reaches at 10.0.2.2.
+sc_tang() {
+  local tangd keygen p
+  sc_tang_find || return 1
   mkdir -p "$WORK/tang"; "$keygen" "$WORK/tang" >/dev/null
   TANG_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
   setsid socat "TCP-LISTEN:$TANG_PORT,bind=127.0.0.1,reuseaddr,fork" "EXEC:$tangd $WORK/tang" 2>/dev/null &
@@ -192,7 +206,7 @@ type_cases() {
   step prepared-as-03 0 "sbin/cryptsetup" "sbin/encrypt-rootfs.sh" "bin/dropbear" "goat-vm-hold" -- sc_prepare
   step initramfs-reached 0 "the initramfs answers" -- sc_to_initramfs
   step encrypt-rootfs 0 "Reencryption complete" "Encryption complete!" "!ERROR" -- sc_encrypt
-  step root-opened 0 "the root is open" "/dev/mapper/rootfs" "LUKS2" "aes-xts-plain64" "512 bits" -- sc_open
+  step root-opened 0 "the root is open" "/dev/mapper/rootfs" "LUKS2" "aes-xts-plain64" "keysize: 512" -- sc_open
   step bind-tang 0 "keyslot" "pbkdf2-sha256, 600000 iterations" "the Tang binding opens" "holds clevis" -- sc_bind_tang
   step unlocked-unattended 0 "the system answers" "/dev/mapper/rootfs" "!goat.hold" -- sc_reboot_unattended
   step enable-fips 0 "This image is FIPS-MODE" "!FIPS provider still not active" -- sc_fips

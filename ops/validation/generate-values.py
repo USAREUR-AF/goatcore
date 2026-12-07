@@ -228,6 +228,9 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
     # (ADR 1207). Its context carries this name wherever the rows run goat.
     values["goat_sponsor_context"] = "acceptance"
     values["goatbuilder_env"] = _goatnet_of(group, pins_path) or group[: -len("_hosts")]
+    # The site's own member group: the deploy-ledger row compares this site
+    # (`goatbuilder diff --group`), so another site's state does not fail its stand-up.
+    values["goatbuilder_group"] = group
     for key, default in SCALAR_KEYS.items():
         v = _extract(text, key)
         if v is None:
@@ -374,6 +377,13 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
         if bg:
             values["breakglass_host"] = sorted(bg.values())[0]
             bg_node = _inventory_name_of(bg_from, bg_group, values["breakglass_host"])
+        elif _bool(_extract(text, "has_breakglass_node")):
+            # Declared, with no machine in its group yet: standup's phase 14 plans
+            # this as SKIPPED, and the rows that ask the node read SKIPPED with the
+            # same reason (declared_off_by), never FAIL on the absence.
+            values["breakglass_node_unbuilt"] = (
+                f"has_breakglass_node: true but no host in inventory group [{bg_group}] yet; "
+                "declared and not yet built is a real state, add the host when the box arrives")
         # The out-of-band interface the node declares (roles/breakglass-node,
         # ADR 1114 section 5), read as Ansible layers it for that node: its
         # group's group_vars file, then that group's directory, then the node's
@@ -399,7 +409,9 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
                 clock_step = _extract(layer, "breakglass_clock_step_enabled") or clock_step
         values["breakglass_clock_step_armed"] = bool(bg) and _bool(http_time) and _bool(clock_step)
         oob = oob.strip("\"'")
-        values["breakglass_has_oob"] = bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", oob))
+        # Asked of the node itself, so only where a machine is in its group: an
+        # interface declared before the box arrives leaves these rows N/A.
+        values["breakglass_has_oob"] = bool(bg) and bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", oob))
         if values["breakglass_has_oob"]:
             values["breakglass_oob_interface"] = oob
         # network_jump_host: the network-gear jump box's own SSH target (ADR 1131).
@@ -538,6 +550,18 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
     joiner = _bool(values.get("participates_in_spock")) and not _bool(
         values.get("goatnet_founder", "true"))
     values["spock_joiner"] = joiner
+    # A joining site's DNS host keeps the founder's enrollment apex: mesh-coredns
+    # pins it to loopback only where the site's own management may take the
+    # client (a founder, or a joiner whose signal federation proxy is on). The
+    # role and spire's joining-site-federation.yml judge a joiner the same way.
+    site_joiner = not _bool(values.get("goatnet_founder", "true")) or bool(
+        _extract(text, "join_founder_site"))
+    values["joiner_keeps_founder_apex"] = site_joiner and not _bool(
+        _extract(text, "signal_federation_proxy_enabled"))
+    # The name the row resolves is the one the role pins: its override, else the zone.
+    apex = _extract(text, "mesh_coredns_mgmt_apex_fqdn") or values.get("site_dns_zone")
+    if apex:
+        values["mesh_dns_apex_fqdn"] = apex
     if joiner:
         sid = values["site_id"]
         intra = _bool(values.get("intra_site_pair"))
@@ -1072,12 +1096,16 @@ def _relay_public_ips(apex):
     resolve."""
     if not apex:
         return []
+    # A site with no route out (goatbuilder --offline) asks no outside resolver, only
+    # the system one, which there is the site's own DNS.
+    import os
+    offline = os.environ.get("GOAT_DEPLOY_OFFLINE") == "1"
     import ipaddress
     import shutil
     import socket
     import subprocess
     found = []
-    if shutil.which("dig"):
+    if not offline and shutil.which("dig"):
         try:
             out = subprocess.run(["dig", "+short", "+time=3", "+tries=1", "A", apex, "@1.1.1.1"],
                                  capture_output=True, text=True, timeout=10)

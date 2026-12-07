@@ -38,8 +38,9 @@ class NodeAddress(unittest.TestCase):
         return self.src[start:self.src.index("\nfi\n", start) + 4]
 
     def run_checks(self, then, real, env=None):
-        p = sh('die() { echo "$*" >&2; exit 2; }\nTHEN=%s; REAL=%s; SEG=23310; TP_N=9; NJ_N=6\n%s\n'
-               'echo "n=$REAL_N tp=$TP_USER nj=$NJ_USER mode=$TAP_MODE ports=$TAP_PORTS port=$LINK_PORT"\n'
+        p = sh('die() { echo "$*" >&2; exit 2; }\nTHEN=%s; REAL=%s; SEG=23310; TP_N=9; NJ_N=6; BG_N=5; FB_N=8\n%s\n'
+               'echo "n=$REAL_N tp=$TP_USER nj=$NJ_USER mode=$TAP_MODE ports=$TAP_PORTS port=$LINK_PORT mgmt=$TAP_MGMT"\n'
+               'echo "bg=$BG_USER oob=$BG_OOB fb=$FB_USER"\n'
                % (then, real, self.checks()), env=env)
         return p.returncode, p.stdout + p.stderr
 
@@ -56,6 +57,65 @@ class NodeAddress(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("n=6 tp=ubuntu nj=ubuntu", out)
 
+    def test_a_real_tap_takes_its_management_port(self):
+        rc, out = self.run_checks("network-tap", "ubuntu@192.0.2.10", {"FOUNDER_TAP_PORTS": "eth1"})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("mgmt=lan0", out)
+        rc, out = self.run_checks("network-tap", "ubuntu@192.0.2.10",
+                                  {"FOUNDER_TAP_PORTS": "eth1", "FOUNDER_TAP_MANAGEMENT": "ens5"})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("mgmt=ens5", out)
+        for bad, want in (("eth 0", "FOUNDER_TAP_MANAGEMENT is one interface name"),
+                          ("eth1", "FOUNDER_TAP_MANAGEMENT is not one of FOUNDER_TAP_PORTS")):
+            rc, out = self.run_checks("network-tap", "ubuntu@192.0.2.10",
+                                      {"FOUNDER_TAP_PORTS": "eth1", "FOUNDER_TAP_MANAGEMENT": bad})
+            self.assertEqual(rc, 2, out)
+            self.assertIn(want, out)
+
+    def test_a_real_break_glass_machine_takes_its_address_and_out_of_band_interface(self):
+        # Gate row J14 on hardware: the real machine joins in place of the bg VM, and
+        # its second interface, named by the person, is the out-of-band one.
+        rc, out = self.run_checks("breakglass", '""')
+        self.assertEqual(rc, 0, out)
+        self.assertIn("bg=ubuntu oob=oob0", out)
+        rc, out = self.run_checks("breakglass", "ubuntu@192.0.2.10", {"FOUNDER_OOB_INTERFACE": "ens6"})
+        self.assertEqual(rc, 0, out)
+        self.assertIn("n=5 ", out)
+        self.assertIn("bg=ubuntu oob=ens6", out)
+        for oob in ("", "ens 6", "e" * 16):
+            rc, out = self.run_checks("breakglass", "ubuntu@192.0.2.10", {"FOUNDER_OOB_INTERFACE": oob})
+            self.assertEqual(rc, 2, (oob, out))
+            self.assertIn("needs FOUNDER_OOB_INTERFACE", out)
+
+    def test_a_real_federation_boundary_takes_its_address(self):
+        # Gate row J9 on hardware: the real machine joins in place of the fb VM.
+        rc, out = self.run_checks("federation-boundary", '""')
+        self.assertEqual(rc, 0, out)
+        self.assertIn("fb=ubuntu", out)
+        rc, out = self.run_checks("federation-boundary", "ubuntu@192.0.2.10")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("n=8 ", out)
+        self.assertIn("fb=ubuntu", out)
+
+    def test_the_real_federation_boundary_is_declared_as_reached(self):
+        self.assertIn('if [ "$THEN" = federation-boundary ] && [ -z "$REAL" ]; then', self.src)
+        self.assertIn('[ "$THEN" != federation-boundary ] || [ -n "$REAL" ] || boot "$FB"', self.src)
+        self.assertIn("BG_FAMILY=$REAL_FAMILY; FB_FAMILY=$REAL_FAMILY", self.src)
+        for s in ("$FB ansible_host=$FB_ADDR ansible_user=$FB_USER", "platform_family: $FB_FAMILY"):
+            self.assertIn(s, self.src)
+        self.assertIn('if [ -n "$REAL" ]; then real_disk "$FBG"; else lab_disk_unencrypted "$FBG"; fi', self.src)
+
+    def test_the_real_break_glass_machine_is_declared_as_reached(self):
+        self.assertIn('if [ "$THEN" = breakglass ] && [ -z "$REAL" ]; then', self.src)
+        self.assertIn('[ "$THEN" != breakglass ] || [ -n "$REAL" ] || boot bg', self.src)
+        self.assertIn("TP_FAMILY=$REAL_FAMILY; NJ_FAMILY=$REAL_FAMILY; BG_FAMILY=$REAL_FAMILY", self.src)
+        for s in ("ansible_host=$BG_ADDR ansible_user=$BG_USER", "platform_family: $BG_FAMILY", "breakglass_oob_interface: $BG_OOB"):
+            self.assertIn(s, self.src)
+        self.assertIn('[ -n "$STOPPED" ] || if [ -n "$REAL" ]; then real_disk "$BGG"; else lab_disk_unencrypted "$BGG"; fi', self.src)
+        # The record says why the encryption check reads UNKNOWN for the machine it ran on.
+        self.assertIn('[ -z "$REAL" ] || BG_ROOT_SAYS="the real machine\'s disk is left as it is and not measured (GB-481)"', self.src)
+        self.assertIn("encryption check: $BG_ROOT_SAYS, so it reads UNKNOWN", self.src)
+
     def test_the_user_is_the_lab_projects_first_reach_account(self):
         # join-node reaches every new machine as the project's deploy.ssh_user, the
         # lab's ubuntu: a real machine reached as another account fails its phase 2.
@@ -69,7 +129,7 @@ class NodeAddress(unittest.TestCase):
     def test_what_the_option_refuses(self):
         tap = {"FOUNDER_TAP_PORTS": "eth1 eth2"}
         for then, real, env, says in (
-                ("obs", "ubuntu@192.0.2.10", {}, "takes the machine of --then network-tap or network-jump"),
+                ("obs", "ubuntu@192.0.2.10", {}, "takes the machine of --then network-tap, network-jump, breakglass or federation-boundary"),
                 ("network-tap", "192.0.2.10", tap, "is <user>@<IPv4 address>"),
                 ("network-tap", "ubuntu@pi.example.org", tap, "is <user>@<IPv4 address>"),
                 ("network-tap", "ubuntu@192.0.2.10", {}, "needs FOUNDER_TAP_PORTS"),
@@ -109,8 +169,12 @@ class NodeAddress(unittest.TestCase):
                     "mac() { printf '52:54:00:00:%02x:%02x' \"$1\" \"$2\"; }\n"
                     f'on_real() {{ n=$(ls {d}/call-* 2>/dev/null | wc -l); printf "%s\\n" "$*" > {d}/call-$n; cat > {d}/stdin-$n; '
                     f'case "$*" in *device-tree*) printf "board: Raspberry Pi 5 Model B Rev 1.1\\narch: aarch64\\nroot: /dev/mapper/rootfs\\n";; esac; }}\n')
-            p = sh(stub + link + unlink + 'real_node_link; rc=$?; echo "rc=$rc family=$REAL_FAMILY"; kill "${PIDS[@]}"; wait 2>/dev/null\n'
-                   'real_node_unlink\n')
+            # The segment process is killed only once it has printed its line: killed
+            # before Python has started, it would leave the log empty.
+            ready = (f'for _ in $(seq 400); do grep -q "^node-link segment:" {d}/node-link-segment.log 2>/dev/null && break; '
+                     'sleep 0.05; done\n')
+            p = sh(stub + link + unlink + 'real_node_link; rc=$?; echo "rc=$rc family=$REAL_FAMILY"\n' + ready
+                   + 'kill "${PIDS[@]}"; wait 2>/dev/null\nreal_node_unlink\n')
             self.assertIn("rc=0 family=small-computer", p.stdout, p.stderr)
             calls = [Path(d, f"call-{i}").read_text() for i in range(6)]
             stdin = [Path(d, f"stdin-{i}").read_text() for i in range(6)]
@@ -148,8 +212,8 @@ class RealDisk(unittest.TestCase):
     src = SCRIPT.read_text()
 
     def test_both_legs_declare_the_real_machines_disk_unmanaged(self):
-        for group in ("NJG", "TPG"):
-            self.assertIn(f'[ -n "$STOPPED" ] || if [ -n "$REAL" ]; then real_disk_unmanaged "${group}"; '
+        for group, helper in (("NJG", "real_disk"), ("TPG", "real_disk_unmanaged")):
+            self.assertIn(f'[ -n "$STOPPED" ] || if [ -n "$REAL" ]; then {helper} "${group}"; '
                           f'else lab_disk_unencrypted "${group}"; fi', self.src)
 
     def test_the_helper_declares_the_exclusion_and_records_it(self):
@@ -248,6 +312,12 @@ class TapDeclaration(unittest.TestCase):
         d = self.decl({"REAL": "goatnet@192.0.2.10", "TAP_MODE": "listen", "TAP_PORTS": "eth1", "TAP_WATCHDOG": "bcm2835_wdt"})
         self.assertEqual(d["tap"], {"mode": "listen", "source": "bypass-relay", "ports": ["eth1"], "management": "lan0"})
         self.assertEqual(d["tap_watchdog_module"], "bcm2835_wdt")
+
+    def test_a_real_tap_is_managed_on_the_port_its_default_route_leaves_by(self):
+        d = self.decl({"REAL": "ubuntu@192.0.2.10", "TAP_MODE": "listen", "TAP_PORTS": "mirror0", "TAP_WATCHDOG": "softdog",
+                       "TAP_MGMT": "ens5"})
+        self.assertEqual(d["tap"]["management"], "ens5")
+        self.assertEqual(d["goatrope_record"]["ports"], ["mirror0"])
 
     def test_a_real_tap_runs_doctor_live_and_goatrope_check_and_names_the_bench_session(self):
         start = self.src.index('if [ -z "$STOPPED" ] && [ "$THEN" = network-tap ]; then')

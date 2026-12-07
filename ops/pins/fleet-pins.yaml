@@ -34,6 +34,26 @@ components:
     deploy_playbook: postgres-spock-deploy.yml
     ledger_component: postgres-spock
     fleet: ghcr.io/{{ ghcr_org }}/postgres-spock@sha256:038f12f0e5339b2722754c06273a2277fcc4e4e17056c8afd2f52f28ed16e56c
+  # The compacted change journal (ADR 1290) in each site's replicated databases
+  # (roles/change-journal, change-journal-deploy.yml). The pin is the sha256 of
+  # ops/postgres/change-journal/sql/change_journal.sql (version 0.1.0); the role
+  # installs no other SQL, and a change to that file moves this pin with it.
+  # Opt-in, and the role's change_journal_enabled on top: a goatnet that does
+  # not list it, or does not set it, runs nothing. The journal is a table per
+  # database, rebuilt from the tracked tables' own writes, so it is state the
+  # site owns but holds no row the tables do not. A revert runs the play: an
+  # earlier pin re-installs that SQL; change_journal_state=absent removes it.
+  change-journal:
+    opt_in: true
+    owns_state: true
+    rollback: pin-revert
+    rollback_via: play
+    artifact_type: config
+    var: change_journal_ref
+    image_workflow: null
+    deploy_playbook: change-journal-deploy.yml
+    ledger_component: change-journal
+    fleet: change-journal@sha256:1d505b29622c7eeb6c4e1cf433d4ceea81ec2eecbadd61fb05fdfc900e43d5b4
   signal-server:
     owns_state: false
     rollback: pin-revert
@@ -162,6 +182,8 @@ components:
     image_workflow: .github/workflows/audit-subscriber-image.yml
     ledger_component: audit-subscriber
     single_homed_role: A
+    # io.goat.audit-subscriber.cutover label of the pinned image: v2 or none
+    cutover: none
     fleet: ghcr.io/{{ ghcr_org }}/goat-audit-subscriber@sha256:6aacd50c4f6a8937e1750374a4e0b9a1150ddffe66a81d37fdb77c9e1ff49ae5
   microscope:
     owns_state: true
@@ -634,11 +656,11 @@ components:
     var: vendor_bridge_picogrid_ecn_release
     artifact_type: release
     deploy_playbook: vendor-bridge-deploy.yml
-    fleet: "USAREUR-AF/vendor-bridges@picogrid-ecn-v0.1.0@sha256:68e7850889f4e0d9e5f330f5d01ce5b76b3b405053248bd75b173d439992c3ec"
+    fleet: "USAREUR-AF/vendor-bridges@picogrid-ecn-v0.1.1@sha256:d2cbb718cbc93806e37a68248742c6ab802bf62ed5a52288c643d2717ffed3b0"
     release:
       checksums: SHA256SUMS
       bundle: sigstore
-      files: {amd64: vendor-bridges-picogrid-ecn_0.1.0_linux_amd64.tar.gz, arm64: vendor-bridges-picogrid-ecn_0.1.0_linux_arm64.tar.gz}
+      files: {amd64: vendor-bridges-picogrid-ecn_0.1.1_linux_amd64.tar.gz, arm64: vendor-bridges-picogrid-ecn_0.1.1_linux_arm64.tar.gz}
       signer: https://github.com/USAREUR-AF/vendor-bridges/.github/workflows/bridge-release.yml
   # The mesh front of a cloud compliance dashboard (compliance-proxy-deploy.yml).
   # Its play turns the proxy on for every host it runs on and needs the cloud

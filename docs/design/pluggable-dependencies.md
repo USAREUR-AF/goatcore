@@ -10,9 +10,11 @@
 
 A team adopting goat chooses how its deploy secrets are held and declares that choice once. goat's own choice stays what ADR 1186 says: references only, resolved by 1Password per command, so no credential value sits on a disk. Another team may choose a simpler store — a gitignored plaintext file, values encrypted in git, or variables already in its shell — and owns that trade. A developer with only a laptop and the hardware or VMs can stand a goat environment up without first opening any SaaS account.
 
-The operator's words, which this design implements:
+This design must:
 
-> "ADR 1186 says no credential value ever sits on disk" we hold this true for ourselves, but we can't enforce this for others and devs will want an ability to rapidly get a goat env up without provisioning and configuring SaaS accounts and things like that
+- keep ADR 1186's rule, that no credential value sits on disk, for goat's own deployments;
+- not impose that rule on other teams, which cannot be made to keep it;
+- let a developer stand a goat environment up quickly without provisioning or configuring SaaS accounts.
 
 ## The posture
 
@@ -57,7 +59,7 @@ Presence is the posture's, not the shell's. Under a value store the values live 
 
 **Plain:** a developer uses the two reference stores the same way — the same reference grammar, the same run command, the same doctor rows and the same "sign in" fix — and meets a difference only where the stores really differ: how you authenticate, where the store lives, and OpenBao's CA certificate.
 
-The operator's words: "if possible and appropriate I'd like to hold symmetry in design of cred management and cli usage for op and openbao … but if that is not appropriate or it would make it contrived then don't force it."
+Credential management and command-line use are symmetric for 1Password and OpenBao where that is possible and appropriate, and differ where symmetry would be contrived.
 
 | Concern | Symmetric or different | What both do, or what differs and why |
 |---|---|---|
@@ -92,7 +94,7 @@ goatbuilder doctor --env <goatnet>              # secrets:env-file ok; every com
 | 2 | `op://` loader | `.envrc:34` | references live in `.envrc.local.d/*.refs` | value stores use their own file; the loader only acts on `.refs` files | fallback | built |
 | 3 | 1Password fix text | `deploy-component.sh:135`, `doctor.rs`, `push.rs` | the fix is `op run --env-file=…` | rendered by `posture.py hint` for the store in force | fallback | built |
 | 4 | references-only preflight | `ansible-preflight.sh:274`, `:293` | values arrive through `op run` | value stores routed through `with-secrets` | fallback | built |
-| 5 | presence check | `deploy-secrets-needed.py`, `doctor.rs`, `push.rs` | a value is in the shell | `posture.py available NAME…`, asked for the names the verb reads only, since a run keeps the probe's answer in its record | fallback | built; reads the reached roles' defaults too (goat-get's release token: any one of `GOAT_CLI_RELEASE_TOKEN`, `GH_TOKEN`, `GHCR_READ_TOKEN`; a line ending `# or: NAME` adds an alternative; a line ending `# when: <var>=<value>` is needed only where the goatnet's value, else the role's, is that value), 2026-10-30. Follows `include_role` / `import_role` and meta dependencies into the roles a component pulls in, and resolves a lookup whose argument is a role variable holding the name (`portal_db_password_env`), so the portal and console database passwords on Postgres goatnets are named before the play, 2026-11-07. Also walks the tasks the play runs (the roles the play lists, `include_tasks` into later phases, each `when:` carried down) and names the lookups they make, so a secret a task asserts after a container is recreated refuses first (deployment-e2e.md §What this is), 2026-11-09 |
+| 5 | presence check | `deploy-secrets-needed.py`, `doctor.rs`, `push.rs` | a value is in the shell | `posture.py available NAME…`, asked for the names the verb reads only, since a run keeps the probe's answer in its record | fallback | built; reads the reached roles' defaults too (goat-get's release token: any one of `GOAT_CLI_RELEASE_TOKEN`, `GH_TOKEN`, `GHCR_READ_TOKEN`; a line ending `# or: NAME` adds an alternative; a line ending `# when: <var>=<value>` is needed only where the goatnet's value, else the role's, is that value), 2026-10-30. Follows `include_role` / `import_role` and meta dependencies into the roles a component pulls in, and resolves a lookup whose argument is a role variable holding the name (`portal_db_password_env`), so the portal and console database passwords on Postgres goatnets are named before the play, 2026-11-07. Also walks the tasks the play runs (the roles the play lists, `include_tasks` into later phases, each `when:` carried down) and names the lookups they make, so a secret a task asserts after a container is recreated refuses first (deployment-e2e.md §What this is), 2026-11-09. A group_vars lookup with a literal fallback (`or 'value'`, `| default('value')`) or one that only tests the name (`{% if lookup(…) %}`) is not a need, as for role defaults; a group's vars are read where Ansible reads them, `group_vars/<group>/` or, with no such directory, `group_vars/<group>.yml`, 2026-12-05 |
 | 6 | live-value pre-commit guard | `ops/git-hooks/pre-commit:25` | values never reach a staged file | stays; under `env-file` the doctor's gitignored and 0600 rows guard the file | fallback | built |
 | 7 | the reference catalog | goat-credentials `refs/goat.refs` | every name has a 1Password item | `secrets init` generates the values | fallback | built |
 | 8 | new-site value generator | `ops/scripts/newsite-secrets.sh` | new values are written into 1Password | the same SPEC of names under every store: `1password`, `openbao` and `custom` take references as before; `env-file`, `sops` and `git-crypt` take the values through `posture.py set --stdin-json` (kept, never rotated, never printed); `env` is refused. Command: `ops/scripts/newsite-secrets.sh <site>` under the declared posture | fallback | built 2026-11-02 (goatlite phase B, ADR 1213) |

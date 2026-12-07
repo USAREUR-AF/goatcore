@@ -325,11 +325,23 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 # reasoning below does not apply to it: fresh-source.sh judges it against the pair
 # (goatcore.ref, the overlay's main), and the operator's secret references live in
 # the overlay checkout's master worktree, not in this tree's.
+# The overlay checkout an assembled tree names: overlay_path= (what assemble.sh
+# writes, and what goatbuilder's fresh.rs, goatnet-lock.py and rc.sh read), else
+# the older overlay_dir=, else GOAT_OVERLAY_DIR. Reading overlay_dir alone found
+# nothing in a tree assemble.sh made, so the secret references below were read
+# from the goatcore clone, none loaded, and every lookup('env') was empty.
+goat_assembled_overlay_dir() { # goat_assembled_overlay_dir <marker file>
+  local key v
+  for key in overlay_path overlay_dir; do
+    v="$(awk -F= -v k="$key" '$1==k{print substr($0, index($0, "=") + 1); exit}' "$1" 2>/dev/null || true)"
+    [ -n "$v" ] && { printf '%s\n' "$v"; return 0; }
+  done
+  printf '%s\n' "${GOAT_OVERLAY_DIR:-}"
+}
 ASSEMBLED=0; OVERLAY_DIR=""
 if [ -f "$REPO_ROOT/.goat-assembled" ]; then
   ASSEMBLED=1
-  OVERLAY_DIR="$(awk -F= '$1=="overlay_dir"{print substr($0, index($0, "=") + 1); exit}' "$REPO_ROOT/.goat-assembled" || true)"
-  [ -n "$OVERLAY_DIR" ] || OVERLAY_DIR="${GOAT_OVERLAY_DIR:-}"
+  OVERLAY_DIR="$(goat_assembled_overlay_dir "$REPO_ROOT/.goat-assembled")"
 fi
 
 # ---------------------------------------------------------------------
@@ -540,7 +552,9 @@ FS_ARGS=(--repo "$REPO_ROOT")
 [ "$ASSEMBLED" = 1 ] || FS_ARGS+=(--remote "$TRUNK_REMOTE")
 [ -n "${GOAT_FRESH_SOURCE_TRUNK:-}" ] && FS_ARGS+=(--quiet)
 if ! trunk_sha="$("$SCRIPT_DIR/fresh-source.sh" "${FS_ARGS[@]}")"; then
-  echo "ansible-preflight: REFUSE — see fresh-source above. Bypass only with a reason: GOAT_SKIP_ANSIBLE_PREFLIGHT=1 <your command>" >&2
+  # Not "ansible-preflight: REFUSE": that prefix reads as X-ANSIBLE-005 (pull
+  # main), and fresh-source's own refusal above carries the code that names the fix.
+  echo "ansible-preflight: stopped — fresh-source refused above; its code names the fix. Bypass only with a reason: GOAT_SKIP_ANSIBLE_PREFLIGHT=1 <your command>" >&2
   exit 1
 fi
 TRUNK_CMP="${trunk_sha:-$TRUNK_REMOTE/main}"

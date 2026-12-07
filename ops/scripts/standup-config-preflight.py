@@ -275,6 +275,42 @@ def check_first_host_name(group, v):
              f"management host {want[:-1]}<suffix>.")
 
 
+def _group_host_lines(inv, group):
+    """The host lines under [<group>] in `inv`, comments removed ([] when absent)."""
+    if not inv.is_file():
+        return []
+    out, inside = [], False
+    for line in inv.read_text().splitlines():
+        st = line.split("#", 1)[0].split(";", 1)[0].strip()
+        if st.startswith("["):
+            inside = st == f"[{group}]"
+        elif inside and st:
+            out.append(st)
+    return out
+
+
+def check_intra_site_pair(group, v, before_enrolment=False):
+    """[pair] intra_site_pair: true runs the intra-site Postgres streaming
+    replication play, which reads mesh_ip_b and the router_role=B host. Declared
+    before the second core machine exists, the run stopped in phase 6 on
+    'mesh_ip_b' is undefined. Refused here unless both are declared. Before
+    enrolment (join-node phases 3 and 7 pass --before-enrolment) the standby has
+    no mesh address yet, so a mesh placeholder (TBD_<...>MESH_IP<...>) stands for
+    mesh_ip_b; the router_role=B host line is required either way."""
+    if v.get("intra_site_pair") is not True:
+        return
+    mesh_b = str(v.get("mesh_ip_b") or "").strip()
+    has_mesh_b = bool(mesh_b) and (not mesh_b.startswith("TBD_") or (before_enrolment and bool(MESH_PLACEHOLDER.fullmatch(mesh_b))))
+    lines = _group_host_lines(REPO / "ops" / "ansible" / "inventory" / "mgmt-hosts.ini", group)
+    has_b = any(re.search(r"(^|\s)router_role=['\"]?[Bb]['\"]?(\s|$)", ln) for ln in lines)
+    if has_mesh_b and has_b:
+        return
+    lacking = [w for w, ok in (("mesh_ip_b", has_mesh_b), (f"a router_role=B host under [{group}] in inventory/mgmt-hosts.ini", has_b)) if not ok]
+    fail(f"[pair] intra_site_pair is true but the standby is not declared: no {' and no '.join(lacking)}. "
+         f"The pair play reads both and stops mid-run without them. Set intra_site_pair: false "
+         f"until the standby joins, or join the standby (its router_role=B line and mesh_ip_b) first.")
+
+
 def check_mgmt_hosts_membership(group, v):
     """[Spock discovery] Every inter-site Spock role finds its peers by walking
     groups['mgmt_hosts'] (roles/spock-mesh-peering). A management-stack group
@@ -541,6 +577,54 @@ def check_compose_required_present(group, pins, compose):
                  f"{spec.get('var')} pin). Remove the deviation; phase 5 stops without it")
 
 
+def check_audit_subscriber_cutover(group, v, pins):
+    """[audit cutover] The audit-subscriber pin row says in `cutover:` whether its
+    image is the metadata-only (V2) writer (v2 or none, from the image's
+    io.goat.audit-subscriber.cutover label); a deviation that declares no
+    `cutover:` inherits the row's. Phase 13's role gate
+    (roles/audit-subscriber/tasks/cutover-gate.yml) refuses the image unless
+    audit_subscriber_v2_enabled agrees with the label. Say so before the node
+    changes (GB-612)."""
+    row = next((s for s in (pins.get("components") or {}).values()
+                if (s or {}).get("var") == "audit_subscriber_image"), None)
+    if row is None or row.get("cutover") not in ("v2", "none"):
+        return
+    goatnet = next((gn for gn, spec in (pins.get("goatnets") or {}).items()
+                    if group in ((spec or {}).get("members") or [])), None)
+    devs = row.get("deviations") or {}
+    picked, where = row, "the fleet value"
+    for scope in (group, goatnet):
+        if scope and scope in devs:
+            picked, where = devs[scope] or {}, f"deviation '{scope}'"
+            break
+    if picked.get("absent") is True or (picked is row and row.get("fleet") is None):
+        return
+    flag = v.get("audit_subscriber_v2_enabled", False)
+    if isinstance(flag, str):
+        if "{{" in flag:
+            return
+        flag = flag.strip().lower() in ("true", "yes", "1")
+    v2 = picked.get("cutover", row["cutover"]) == "v2"
+    if v2 == bool(flag):
+        return
+    pin = f"{where} of the audit-subscriber row in ops/pins/fleet-pins.yaml"
+    if v2:
+        fail(f"GB-612: the pinned audit subscriber ({pin}, cutover: v2) is the metadata-only writer, "
+             f"and {group} has not cut over to it: phase 13's audit-subscriber role refuses the image "
+             f"unless audit_subscriber_v2_enabled: true. Cut the site over in "
+             f"ops/ansible/group_vars/{group}/ (audit_subscriber_v2_enabled: true, "
+             "audit_subscriber_receiving_site, a seeded state directory and, with storage, "
+             "minio_tls_enabled: true and an https:// endpoint; docs/operations/audit-replay-cutover.md), "
+             f"or declare audit-subscriber absent for {group} in ops/pins/fleet-pins.yaml "
+             "(deviations, absent: true, with its reason).")
+    else:
+        fail(f"GB-612: {group} sets audit_subscriber_v2_enabled: true, and the pinned audit subscriber "
+             f"({pin}, cutover: none) predates the metadata-only writer: phase 13's audit-subscriber role "
+             "refuses it, because it would ignore the V2 settings and keep storing message bodies. Pin the "
+             "released metadata-only image with cutover: v2 (docs/operations/audit-replay-cutover.md), or "
+             f"set audit_subscriber_v2_enabled: false in ops/ansible/group_vars/{group}/ until it is pinned.")
+
+
 def _pin_tables():
     """fleet-pins.yaml merged with its lite sidecar, as the resolver reads them;
     None when they cannot be read here."""
@@ -693,6 +777,37 @@ def scaffold_plan(group, ref_override=None):
 # key suffix -> how to fill it. Anything not listed becomes TBD_ if its value
 # looks env-specific (see _looks_env_specific).
 _DERIVE_SUFFIX = ("_site", "_site_id")
+
+# Keys ending _site that name ANOTHER site of the goatnet (its founder, its hub),
+# not the site being scaffolded. The derive rule must not rewrite them to the new
+# site: a joiner that names itself as its founder joins nothing. A site scaffolded
+# from a site of its own goatnet has the same founder and hub, so the reference's
+# value is kept, with a comment that says where it came from.
+_GOATNET_SITE_KEYS = ("join_founder_site", "goatnet_hub_site")
+
+# Keys whose value is one of the reference's machines: its mesh addresses and its
+# Zenoh router's identity. A new site's machines have their own.
+_REFERENCE_MACHINE_KEY = re.compile(r"^(mesh_ip(_[a-z0-9]+)?|[a-z0-9_]*_zid)$")
+
+# Keys that describe the reference site's hardware or its size: its disks, its
+# Docker data mount, whether it has a second core machine, its tier ceiling. They
+# are true of the reference's machines, not of the new site's. A scaffold from an
+# example site keeps them: there they are the preset's, and the tutorial says
+# which to check.
+_HARDWARE_KEY = re.compile(
+    r"^(luks_volumes_[a-z0-9_]+|require_docker_data_separate_mount|docker_engine_(data|containerd)_root"
+    r"|intra_site_pair|site_deploy_tier_max)$")
+_HARDWARE_NOTE = "set from this site's own hardware"
+
+# The first lines of a file a generator writes. A scaffold does not copy one: its
+# generator writes it for the new site (GBI-9).
+_GENERATED_HEAD = re.compile(r"GENERATED\b.*?(?:by|via)[\s#]+(\S+\.py)", re.S)
+
+
+def _generator_of(text):
+    """The generator a reference file names in its header, or None for a hand-kept file."""
+    m = _GENERATED_HEAD.search("\n".join(text.split("\n")[:6]))
+    return m.group(1) if m else None
 
 # A literal public IPv4 in the reference names one of ITS hosts (a relay, an
 # ingress) even though it names no environment, so a name check cannot see it.
@@ -868,10 +983,14 @@ def scaffold(group, site, ref_override=None, force=False):
     dest.mkdir(parents=True, exist_ok=True)
     upper = site.replace("-", "_").upper()
 
-    written, skipped, tbds = [], [], 0
+    written, skipped, generated, tbds = [], [], [], 0
     for src in sorted((GV / ref).glob("*.yml")):
         if src.name in file_excl or group_class:
             skipped.append(src.name)
+            continue
+        generator = _generator_of(src.read_text(errors="ignore"))
+        if generator:
+            generated.append((src.name, generator))
             continue
         out = dest / src.name
         if out.exists() and not force:
@@ -879,6 +998,7 @@ def scaffold(group, site, ref_override=None, force=False):
             continue
         lines, n, stale = [], 0, []
         parent = "VALUE"
+        dropping = False
         source = src.read_text(errors="ignore")
         if example:
             if EXAMPLE_HEADER_END in source:
@@ -886,6 +1006,13 @@ def scaffold(group, site, ref_override=None, force=False):
             source = _rethread(source, example, site)
         for line in source.split("\n"):
             m = re.match(r"^([a-z0-9_]+):[ \t]*(.*)$", line)
+            if dropping and not m and (line[:1] in (" ", "\t", "-") or not line.strip()):
+                # The body of a hardware key replaced by its sentinel.
+                if not line.strip():
+                    dropping = False
+                    lines.append(line)
+                continue
+            dropping = False
             if not m:
                 if line.lstrip().startswith("#"):
                     if _names_other_goatnet(site, line):
@@ -912,7 +1039,16 @@ def scaffold(group, site, ref_override=None, force=False):
                 continue
             parent = m.group(1)
             key, val = m.group(1), m.group(2).strip()
-            if any(key.endswith(x) for x in _DERIVE_SUFFIX):
+            if not example and _HARDWARE_KEY.match(key):
+                lines.append(f"{key}: TBD_{key.upper()}   # {_HARDWARE_NOTE}; was: {val[:40]}")
+                dropping = True
+                n += 1
+            elif not example and _REFERENCE_MACHINE_KEY.match(key) and val and not val.startswith("#"):
+                lines.append(f"{key}: TBD_{key.upper()}   # a machine of {ref}; was: {val[:40]}")
+                n += 1
+            elif key in _GOATNET_SITE_KEYS and not example:
+                lines.append(f"{key}: {val}   # the goatnet's founder, as {ref} names it")
+            elif any(key.endswith(x) for x in _DERIVE_SUFFIX):
                 lines.append(f"{key}: {site}")
             elif example and any(x in key for x in _NEVER_CARRY) and _env_binding(key, val, upper):
                 lines.append(line)
@@ -958,6 +1094,8 @@ def scaffold(group, site, ref_override=None, force=False):
         print(f"  wrote     {f}" + (f"   [{', '.join(bits)}]" if bits else ""))
     for f in skipped:
         print(f"  skipped   {f}   (already present, or excluded/by-class)")
+    for f, gen in generated:
+        print(f"  skipped   {f}   (generated: run {gen} once the site's inputs are filled)")
     print()
     stale_total = sum(st for _, _, st in written)
     print(f"  {len(written)} written · {len(skipped)} skipped · {tbds} TBD_ sentinels"
@@ -1096,11 +1234,16 @@ def main():
     # [ACL taxonomy] phase 1's ACL gate refuses a site with no stanza.
     check_acl_taxonomy_stanza(v)
 
+    # [pair] intra_site_pair needs its standby declared before the pair play.
+    check_intra_site_pair(args.group, v, args.before_enrolment or founder_before_enrolment(v))
+
     # [compose pins] nothing the management compose file requires is absent.
     compose = REPO / "ops/compose/mgmt-host/docker-compose.yml"
     pins = _pin_tables() if compose.is_file() else None
     if pins is not None:
         check_compose_required_present(args.group, pins, compose.read_text())
+        # [audit cutover] the audit subscriber's pin and the site's cutover agree.
+        check_audit_subscriber_cutover(args.group, v, pins)
 
     # [54-class] six Class-A cert-identity strings (CI also gates these once
     # portal_image renders; assert here so it fails BEFORE generate-pins).

@@ -24,9 +24,8 @@
 # are the exception: their functions resolve names through the database's own
 # path, so they go only into a database postgres owns, checked first.
 
-- name: "spock-mesh | [{{ spock_db.name }}] refuse a schema below its floor at any site"
-  ansible.builtin.include_tasks: schema-floor.yml
-  when: spock_db.name in (spock_mesh_schema_floor | default({}))
+- name: "spock-mesh | [{{ spock_db.name }}] refuse a store's schema below its floor at any site"
+  ansible.builtin.include_tasks: schema-floors.yml
 
 - name: "spock-mesh | [{{ spock_db.name }}] grant spock-schema permissions to replicator"
   ansible.builtin.command:
@@ -175,12 +174,14 @@
 
 # Postgres owning the database is not enough on its own: nothing in it (a table,
 # index, sequence, view or schema) may be owned by a role that is not a superuser
-# (pg_database_owner, which owns public, stands for postgres here).
+# (pg_database_owner, which owns public, stands for postgres here), unless no
+# login can act as it: a role that cannot log in and has no members, such as
+# cj_owner, which owns the change journal (ADR 1290).
 # The failure names each object and its owner.
 - name: "spock-mesh | [{{ spock_db.name }}] nothing in the database is owned by a login"
   ansible.builtin.command:
     argv: [docker, exec, -u, postgres, -e, "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none", "{{ spock_mesh_postgres_container }}", psql, -X, -U, postgres, -d, "{{ spock_db.name }}", -tAc,
-           "SELECT o.kind || ' ' || o.name || ' owned by ' || pg_get_userbyid(o.owner) FROM (SELECT c.relkind::text AS kind, n.nspname || '.' || c.relname AS name, c.relowner AS owner FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace UNION ALL SELECT 'schema', n.nspname::text, n.nspowner FROM pg_namespace n) o JOIN pg_roles r ON r.oid = o.owner WHERE NOT r.rolsuper AND r.rolname <> 'pg_database_owner' ORDER BY 1"]
+           "SELECT o.kind || ' ' || o.name || ' owned by ' || pg_get_userbyid(o.owner) FROM (SELECT c.relkind::text AS kind, n.nspname || '.' || c.relname AS name, c.relowner AS owner FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace UNION ALL SELECT 'schema', n.nspname::text, n.nspowner FROM pg_namespace n) o JOIN pg_roles r ON r.oid = o.owner WHERE NOT r.rolsuper AND r.rolname <> 'pg_database_owner' AND (r.rolcanlogin OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.roleid = r.oid)) ORDER BY 1"]
   when: >-
     (spock_mesh_revocation_guard | bool and spock_db.name in spock_mesh_revocation_guard_sql)
     or (spock_mesh_hub_authority | bool and spock_db.name in spock_mesh_hub_authority_sql)
@@ -467,11 +468,25 @@
             );
           END IF;
         END $$;
+  # The argv carries the replicator password, so the task hides its own output;
+  # the task after it says why a subscription was not created.
   no_log: true
+  register: spock_mesh_local_subs
+  failed_when: false
   changed_when: true
   loop: "{{ spock_mesh_target_peers }}"
   loop_control:
     label: "[{{ spock_db.name }}] sub_{{ item.node_name }}_to_{{ spock_mesh_local_node_name }} (pull from {{ item.site_id }})"
+
+# One task, no loop: each registered result holds the create task's argv and
+# stderr, both with the password, and a failed loop item is printed in full.
+- name: "spock-mesh | [{{ spock_db.name }}] local-side: a subscription that was not created says why"
+  ansible.builtin.fail:
+    msg: |-
+      {% for r in spock_mesh_local_subs.results if r.rc | default(0) != 0 %}
+      sub_{{ r.item.node_name }}_to_{{ spock_mesh_local_node_name }} was not created (pull from {{ r.item.site_id }} at publisher host {{ r.item.publisher_host }}): {{ ((r.stderr | default('')) | replace(spock_mesh_replicator_password, '********') if spock_mesh_replicator_password | length > 0 else (r.stderr | default(''))) | trim }}
+      {% endfor %}
+  when: spock_mesh_local_subs.results | selectattr('rc', 'defined') | rejectattr('rc', 'equalto', 0) | list | length > 0
 
 # ----------------------------------------------------------------------
 # Per-peer remote-side subscription (delegate_to peer)

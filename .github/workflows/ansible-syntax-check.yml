@@ -48,6 +48,7 @@ on:
       - 'ops/ci/check-pin-source-commits.py'
       - 'tests/test_pin_source_commits.py'
       - 'tests/test_portal_install_sql_refusal.py'
+      - 'tests/test_postgres_cutover_shared_database.py'
       - 'ops/pins/fleet-pins.yaml'
       - 'ops/ci/postgres-search-path-databases.yaml'
       # The registry schema test builds the portal and installs its migrations.
@@ -132,6 +133,9 @@ jobs:
 
       - name: spock-drift-watch reports unfinished table copies on a run with peers (stand-in psql)
         run: bash ops/ansible/roles/spock-drift-watch/tests/copy-count.sh
+
+      - name: a governor-only run writes no pgbackrest rollback-ledger row (localhost only)
+        run: bash ops/ansible/roles/pgbackrest/tests/governor-only-ledger.sh
 
       - name: wal-retention-governor switches archive_timeout by slot lag (real PostgreSQL 16)
         timeout-minutes: 10
@@ -218,8 +222,24 @@ jobs:
       - name: Peering edge certificate installation (disposable CAs, localhost only)
         run: bash ops/ansible/roles/goat-zenoh-edge/tests/test-certificates.sh
 
-      - name: Peering edge restarts for mounted files replaced after it started (stand-in docker, localhost only)
+      - name: Peering edge restarts for mounted files replaced after it started, not for a CA only added to our CA file (stand-in docker, localhost only)
         run: bash ops/ansible/roles/goat-zenoh-edge/tests/test-mounted-files.sh
+
+      - name: Republisher writes a CA only added to our CA file without a restart (localhost only)
+        run: bash ops/ansible/roles/goat-fed-republisher/tests/test-core-ca.sh
+
+      # The portal registry's readers name its database and schema from
+      # goat-zenoh-portal-store's defaults (admin_stores_shared_database, ADR
+      # 1296). BASE: the pull request's base, whose output the old layout's must equal.
+      - name: Portal registry readers follow the shared-database flag (localhost only)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          bash ops/ansible/roles/goat-zenoh/tests/lazy-registry-location.sh
+          bash ops/ansible/roles/spock-hub-directives/tests/env-render.sh
+          BASE="$BASE_SHA" bash ops/ansible/roles/spock-hub-directives/tests/portal-reassert.sh
+          BASE="$BASE_SHA" bash ops/ansible/roles/budget-notify/tests/unit-render.sh
 
       - name: Peering leaves read back from the running edge and republisher containers (stand-in docker, localhost only)
         run: bash ops/ansible/tests/leaf-readback/test-leaf-readback.sh
@@ -238,6 +258,23 @@ jobs:
 
       - name: Spock mesh refuses to wire a database below its schema floor at any site (stand-in docker, localhost only)
         run: bash ops/ansible/roles/spock-mesh-peering/tests/schema-floor/run.sh
+
+      - name: The forward-origins check goes on past a peer that does not answer, and names it as owed
+        run: bash ops/ansible/roles/spock-forward-origins-check/tests/unreachable-peer/run.sh
+
+      - name: A joiner is warned before phase 6 about a Spock peer that does not answer
+        run: bash ops/ansible/roles/spock-forward-origins-check/tests/peers-answer/run.sh
+
+      - name: Spock drift-watch names the portal registry where the store role puts it (localhost only)
+        run: bash ops/ansible/roles/spock-drift-watch/tests/env-render.sh
+
+      - name: Spock drift-watch reads the admin stores in their own databases and in goat_admin (throwaway Postgres containers)
+        # BASE: the pull request's base, whose script the old layout's metrics must equal.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          BASE="$BASE_SHA" bash ops/ansible/roles/spock-drift-watch/tests/admin-stores.sh
 
       - name: Portal store records the hub in the registry database (throwaway Postgres container)
         run: bash ops/ansible/roles/goat-zenoh-portal-store/tests/hub-record/run.sh
@@ -297,6 +334,12 @@ jobs:
       - name: The registry database belongs to a role that cannot log in, and a login-owned one is copied into it (throwaway Postgres container)
         run: bash ops/ansible/roles/goat-zenoh-portal-store/tests/schema/run.sh
 
+      - name: With admin_stores_shared_database the registry is a schema of goat_admin, and a site whose data has not moved is refused (throwaway Postgres container)
+        run: bash ops/ansible/roles/goat-zenoh-portal-store/tests/shared-database/run.sh
+
+      - name: With admin_stores_shared_database the console's stores are schemas of goat_admin, and a site whose data has not moved is refused (throwaway Postgres container)
+        run: bash ops/ansible/roles/id-admin-console-store/tests/shared-database/run.sh
+
   # Its own job: ancestry needs the full history (fetch-depth: 0), which no
   # other job here fetches.
   pin-source-commits:
@@ -319,6 +362,9 @@ jobs:
         run: |
           python3 -m pytest -q tests/test_pin_source_commits.py tests/test_portal_install_sql_refusal.py
           python3 ops/ci/check-pin-source-commits.py --base "$BASE_SHA"
+
+      - name: The SQLite-to-Postgres cutover and rollback refuse the shared admin database (localhost only)
+        run: GOAT_TEST_REQUIRE_ANSIBLE=1 python3 -m pytest -q tests/test_postgres_cutover_shared_database.py
 
   # Its own job: the stand-in Hydra runs take minutes, and per-role-syntax-check
   # is near its limit.

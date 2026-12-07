@@ -769,6 +769,40 @@ fn an_unresolved_reference_is_refused_before_it_reaches_the_node() {
     assert!(!argv.contains("op://"), "{argv}");
 }
 
+/// A node declared in the mesh inventory with the placeholder address before
+/// it is enrolled: every phase before enrolment of a `--via mesh` run loads the
+/// mesh inventory after the goatnet's, so the placeholder would win over the
+/// node's LAN address and phase 5 would fail on an unresolvable host name. The
+/// run is refused at its first phase with GB-606, naming the line to remove,
+/// before any play reaches the node. Phase 10 writes the line itself.
+#[test]
+fn a_placeholder_mesh_line_for_the_node_is_refused_before_any_play_reaches_it() {
+    let s = site();
+    let mesh = s.checkout.join("ops/ansible/inventory/mgmt-hosts-mesh.ini");
+    let text = std::fs::read_to_string(&mesh).unwrap();
+    std::fs::write(
+        &mesh,
+        text.replace("[gamma_hosts]\n", "[gamma_hosts]\ngamma-core-1 ansible_host=TBD_GAMMA_MESH_IP_A\n"),
+    )
+    .unwrap();
+    for from in [None, Some("5")] {
+        let (out, _) = join_node(&s, from);
+        let all = says(&out);
+        let argv = std::fs::read_to_string(&s.log).unwrap_or_default();
+        assert!(!out.status.success(), "from {from:?}: {all}");
+        assert!(
+            all.contains("GB-606")
+                && all.contains("gamma-core-1 ansible_host=TBD_GAMMA_MESH_IP_A")
+                && all.contains("inventory/mgmt-hosts-mesh.ini"),
+            "from {from:?}: the refusal names its code and the line: {all}"
+        );
+        assert!(
+            !argv.lines().any(|l| l.starts_with("play ") && l.contains("-l gamma-core-1")),
+            "from {from:?}: no play reached the node:\n{argv}"
+        );
+    }
+}
+
 /// Gate row C5: a first-login password variable that is empty is refused with
 /// its code (GB-535), naming the variable, before anything is sent to the node.
 #[test]
@@ -1955,6 +1989,11 @@ fn a_failed_join_node_step_is_recorded_with_its_exit_code() {
 /// instruction for a person and `--from 1`, and nothing after it runs. A
 /// node that answers but refuses the login (no key yet: phase 2 seeds it)
 /// has answered: phase 1 cannot prove a login before phase 2.
+/// The steps a joining core's run starts up to phase 1: phase 0's readiness
+/// gate and its warning about Spock peers that do not answer (a play, which
+/// phase 0 runs: not one past phase 1), then phase 1.
+const PHASES_TO_1: [u64; 3] = [0, 0, 1];
+
 #[test]
 fn a_node_that_does_not_answer_stops_the_run_at_phase_1() {
     let s = site();
@@ -1962,12 +2001,12 @@ fn a_node_that_does_not_answer_stops_the_run_at_phase_1() {
     let (out, v) = join_node(&s, None);
     let all = says(&out);
     assert!(!out.status.success(), "{all}");
-    assert_eq!(phases(&v), vec![0, 1], "{all}");
+    assert_eq!(phases(&v), PHASES_TO_1, "{all}");
     assert!(all.contains("GB-314") && all.contains("Connection timed out"), "{all}");
     assert!(all.contains("--address"), "the instruction names --address: {all}");
     assert!(all.contains("--from 1"), "{all}");
     let log = std::fs::read_to_string(&s.log).unwrap_or_default();
-    assert!(!log.lines().any(|l| l.starts_with("play ") || l.starts_with("sshpass")), "something ran past phase 1:\n{log}");
+    assert!(!log.lines().any(|l| (l.starts_with("play ") && !l.contains("spock-peers-answer.yml")) || l.starts_with("sshpass")), "something ran past phase 1:\n{log}");
 }
 
 /// When ssh fails and prints nothing, GB-314 says which case it was: ssh
@@ -1984,10 +2023,10 @@ fn an_ssh_failure_with_no_words_names_its_case_at_phase_1() {
         let (out, v) = join_node(&s, None);
         let all = says(&out);
         assert!(!out.status.success(), "{flag}: {all}");
-        assert_eq!(phases(&v), vec![0, 1], "{flag}: {all}");
+        assert_eq!(phases(&v), PHASES_TO_1, "{flag}: {all}");
         assert!(all.contains("GB-314") && all.contains(words), "{flag}: {all}");
         let log = std::fs::read_to_string(&s.log).unwrap_or_default();
-        assert!(!log.lines().any(|l| l.starts_with("play ") || l.starts_with("sshpass")), "{flag}: something ran past phase 1:\n{log}");
+        assert!(!log.lines().any(|l| (l.starts_with("play ") && !l.contains("spock-peers-answer.yml")) || l.starts_with("sshpass")), "{flag}: something ran past phase 1:\n{log}");
     }
 }
 
@@ -2001,10 +2040,10 @@ fn a_jump_host_that_refuses_is_not_the_node_answering() {
     let (out, v) = join_node(&s, None);
     let all = says(&out);
     assert!(!out.status.success(), "{all}");
-    assert_eq!(phases(&v), vec![0, 1], "{all}");
+    assert_eq!(phases(&v), PHASES_TO_1, "{all}");
     assert!(all.contains("GB-314"), "{all}");
     let log = std::fs::read_to_string(&s.log).unwrap_or_default();
-    assert!(!log.lines().any(|l| l.starts_with("play ") || l.starts_with("sshpass")), "something ran past phase 1:\n{log}");
+    assert!(!log.lines().any(|l| (l.starts_with("play ") && !l.contains("spock-peers-answer.yml")) || l.starts_with("sshpass")), "something ran past phase 1:\n{log}");
 }
 
 /// A Jetson's USB device-mode bridge address, 192.168.55.0/24 (l4tbr0), runs
@@ -2018,11 +2057,11 @@ fn the_jetson_usb_bridge_address_is_refused_at_phase_1() {
         let (out, v) = join_node_with(&s, None, &["--address", address]);
         let all = says(&out);
         assert!(!out.status.success(), "{address}: {all}");
-        assert_eq!(phases(&v), vec![0, 1], "{address}: {all}");
+        assert_eq!(phases(&v), PHASES_TO_1, "{address}: {all}");
         assert!(all.contains("GB-314") && all.contains("l4tbr0") && all.contains("--address"), "{address}: {all}");
         let log = std::fs::read_to_string(&s.log).unwrap_or_default();
         assert!(!log.lines().any(|l| l.starts_with("ssh ") && !l.starts_with("ssh -G")), "{address}: phase 1 connected:\n{log}");
-        assert!(!log.lines().any(|l| l.starts_with("play ") || l.starts_with("sshpass")), "{address}: something ran past phase 1:\n{log}");
+        assert!(!log.lines().any(|l| (l.starts_with("play ") && !l.contains("spock-peers-answer.yml")) || l.starts_with("sshpass")), "{address}: something ran past phase 1:\n{log}");
     }
     // An address beside it is not the bridge.
     let s = site();

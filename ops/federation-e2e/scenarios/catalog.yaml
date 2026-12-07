@@ -1352,19 +1352,25 @@ scenarios:
       partner_retired, its file of our CAs and its edge's file hold our current CA alone, and
       the old file is kept beside it (ca-distrusted); acceptance passes on both sides
       (acceptance-ca-distrusted); the partner's phase 5 refuses our package while it names the
-      distrusted CA, with GB-319 (ca-distrust-refuses-package); our side recovers with `rotate
-      <partner> ca gap --compromised --next-ca <pem>`, which replaces the announced CA and
+      distrusted CA, with GB-319 (ca-distrust-refuses-package); our side moves its site's CA as
+      goatbuilder reads it to a new CA, as the ca-gap key does (ca-distrust-recovery-profile),
+      and recovers with `rotate <partner> ca gap --compromised --next-ca <pem>`, which replaces the announced CA and
       retires our current one at once (ca-distrust-recovery-gap, ca-distrust-recovery-recorded);
       the partner takes the package naming the new CA alone (ca-distrust-partner-step-after);
       our side resumes from phase 7, its leaves are under the new CA and its CA file holds it
       alone (ca-distrust-recovery-resumed, ca-distrust-recovery-leaves, ca-distrust-recovered).
       The data stops until both sides move: samples-ca-distrust takes --gap.
+      Before the flows start, each core is admitted through the role once (core-by-role-first,
+      core-by-role-second): the lab's cores start from a seed config, and that first role
+      admission's router restart belongs to the setup, not to a key's window.
       Values are stored during and after every rotation and the last five of each flow are
       stored (samples-resume), and no .rotation-pending file remains. How much a flow may lose
       during a rotation is the operator's criterion of 4 Dec (rows B3 and B4): each rotating side
       may have one gap in delivery of 5 to 60 s, and nothing is lost outside it; samples-loss
       passes when every key's samples-<key> row passed.
     checks:
+      - {id: core-by-role-first, step: "rot-core-by-role-{A}"}
+      - {id: core-by-role-second, step: "rot-core-by-role-{B}"}
       - {id: rotate-leaves-first-ran, step: "rot-rotate-leaves-{A}-ran"}
       - {id: rotated-leaves-first, step: "rot-rotated-leaves-{A}"}
       - {id: kept-leaves-first, step: "rot-kept-leaves-{A}"}
@@ -1479,6 +1485,7 @@ scenarios:
       - {id: ca-distrusted-first, step: "rot-ca-distrusted-{A}"}
       - {id: acceptance-ca-distrusted-first, step: "rot-acceptance-ca-distrusted-{A}"}
       - {id: ca-distrust-refuses-package-first, step: "rot-ca-distrust-refuses-package-{A}"}
+      - {id: ca-distrust-recovery-profile-first, step: "rot-ca-distrust-recovery-profile-{A}"}
       - {id: ca-distrust-recovery-gap-first, step: "rot-ca-distrust-recovery-gap-{A}"}
       - {id: ca-distrust-recovery-recorded-first, step: "rot-ca-distrust-recovery-recorded-{A}"}
       - {id: ca-distrust-partner-step-after-first, step: "rot-ca-partner-step-after-distrust-{A}"}
@@ -1533,6 +1540,7 @@ scenarios:
       - {id: ca-distrusted-second, step: "rot-ca-distrusted-{B}"}
       - {id: acceptance-ca-distrusted-second, step: "rot-acceptance-ca-distrusted-{B}"}
       - {id: ca-distrust-refuses-package-second, step: "rot-ca-distrust-refuses-package-{B}"}
+      - {id: ca-distrust-recovery-profile-second, step: "rot-ca-distrust-recovery-profile-{B}"}
       - {id: ca-distrust-recovery-gap-second, step: "rot-ca-distrust-recovery-gap-{B}"}
       - {id: ca-distrust-recovery-recorded-second, step: "rot-ca-distrust-recovery-recorded-{B}"}
       - {id: ca-distrust-partner-step-after-second, step: "rot-ca-partner-step-after-distrust-{B}"}

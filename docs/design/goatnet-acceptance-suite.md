@@ -41,7 +41,7 @@ commands without the binary:
 | fabric | 13 | router identity and storages, a mesh beat under the site's own key, `goat status` chain, a `goat hello` round trip, a put/subscribe round trip, presence, fabric and presence health, the adminspace refuses a write |
 | time | 1 | `goat health --domain time` green and fresh |
 | observability | 6 | scrape targets up, alert rules loaded, Alertmanager reached, the deadman firing and routed outside |
-| deploy | 2 | every declared component's ledger names main's ref (`goatbuilder diff`); `goat health --domain consistency` |
+| deploy | 3 | every component declared for this site has a ledger naming the declared ref (`goatbuilder diff --group <site group>`); the same across the goatnet's every site, at `severity: warn`; `goat health --domain consistency` |
 | federation | 9 | joiner only: replication both ways, seeded from the founder, a sample from the joiner received through the founder's router, site-local tables kept out of the replicated set |
 | others | 20 | onboarding intake and review gate, portal, microscope, surfaces, services, audit, data, rescue nodes, enrolment |
 
@@ -69,11 +69,15 @@ UNKNOWN with the reason:
 | a goat older than the row's `min_goat` (default 0.5.4), or one without the verb or flag | — | UNKNOWN, naming `goat update` |
 | the portal answered 404, 429, 5xx, or refused | `E_PORTAL_NOT_FOUND`, `E_PORTAL_RATE_LIMITED`, `E_PORTAL_SERVER_ERROR` (7, 8, 9), `E_PORTAL_REFUSED`, … | FAIL with the code |
 | a clean exit whose JSON does not satisfy the row | `expect_jq` false | FAIL |
+| the same, on a row with `reread_after_s` (every `goat health` row: 30 s) | `expect_jq` false twice | the second read decides: a first beat taken soon after a restart is read again before it fails |
 | an answer that cannot grade the row either way (an empty presence set: idle, or a silently denied query, F-177) | `unknown_jq` true | UNKNOWN, with the row's `unknown_reason` |
 | a verb whose exit code summarises legs the row grades one by one (`goat status`) | `expect_rc: graded-by-json` | the JSON decides; no JSON is FAIL |
 
 A goat older than #2111 prints no code; its exit decides (3–6 UNKNOWN, 7–9 FAIL).
-A health beat nobody publishes is FAIL, never green. A control-node Python
+A health beat nobody publishes is FAIL, never green. The fabric, presence and
+consistency rows accept `idle` beside `green`: a site that has produced no events
+in that domain yet can report nothing else. The mesh, time and net rows accept
+`green` only. A control-node Python
 probe runs under the assay runner's own interpreter (which imports PyYAML), and
 a module missing on the probing machine is UNKNOWN with X-PY-001, never a FAIL
 of the goatnet.
@@ -211,7 +215,7 @@ probe type only when no existing one fits.
 capability flags + fleet-pins components + cloud-parity rows — decide which rows apply to
 which goatnet. A row whose `applies_when` is false renders N/A, not green.
 
-**Declared off** (built): a row with `declared_off_by: <key>` reads SKIP when the site sets that key to a reason, and the report prints the reason whole; with no reason the row runs, so leaving the key out never passes. A row's `declared_on_by: <key>` wins over the reason: a site that sets it is checked. `fed-signal-federation-proven` uses `signal_federation_absent_reason` (`ops/validation/run-acceptance.py`; `tests/test_assay_checkpoint_3_signal_federation.py` holds this).
+**Declared off** (built): a row with `declared_off_by: <key>` reads SKIP when the site sets that key to a reason, and the report prints the reason whole; with no reason the row runs, so leaving the key out never passes. A row's `declared_on_by: <key>` wins over the reason: a site that sets it is checked. `fed-signal-federation-proven` uses `signal_federation_absent_reason` (`ops/validation/run-acceptance.py`; `tests/test_assay_checkpoint_3_signal_federation.py` holds this). `breakglass-node-is-on-the-mesh` uses `breakglass_node_unbuilt`, which `generate-values.py` sets when the site declares `has_breakglass_node: true` and its break-glass inventory group holds no machine yet: the row reads SKIP with the reason standup's phase 14 prints for the same state, declared and not yet built, never FAIL on the absence. The two out-of-band rows, which ask the node itself, apply only where a machine is in that group: an interface declared before the machine exists leaves them N/A (`tests/test_acceptance_rows_judge_the_site_being_stood_up.py`).
 
 **Severity** (built): a row's `severity` is `gate` (the default) or `warn`. A failing `warn` row is recorded as WARN, listed with its evidence, and counted in its own column and on the GATE line; it does not fail the gate (`ops/validation/run-acceptance.py`, `warn_rows`) or `goatbuilder assay` (`crates/goatbuilder/src/assay.rs`). A failing `gate` row is FAIL and fails both. `tests/test_acceptance_severity_warn.py` holds this.
 

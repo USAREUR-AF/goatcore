@@ -2099,7 +2099,7 @@ def rotation_windows_checks():
 
 
 def samples_loss_decided_checks():
-    """The operator decided the loss tolerance (4 Dec): each rotating side may have at most one gap
+    """The loss tolerance (decided 4 Dec): each rotating side may have at most one gap
     of at most 60 s, and nothing is lost outside it, which samples.py check --gap judges. So
     samples-loss is a result, passing only when every key's samples row passed, never BLOCKED."""
     u = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
@@ -2465,6 +2465,41 @@ def probe_leaves_from_agreed_issuer_checks():
     oc = read_text(os.path.join(ROOT, "units", "onecmd.sh"))
     check('probe_leaves_mint "$them" "$s" "$pl/agreed-cert.pem" "$pl"' in oc and 'keys/forged.pem" "$pl/forged-cert.pem"' not in oc,
           "onecmd.sh: oc_accept still copies the setup's probe leaves instead of minting them from the agreed leaf's issuer")
+
+
+def rotation_cores_admitted_before_flows_checks():
+    """The rotation unit's peering comes up by goatbuilder's own route, whose cores start from
+    the lab's seed config. The first role admission then renders the core's config for the
+    first time (its sovereign peerings and ACL) and restarts the router. That restart belongs
+    to the setup, not to a key's rotation: the unit admits each core through the role once
+    after the peering is up and before the flows start, so no key's window carries it."""
+    unit = read_text(os.path.join(ROOT, "units", "rotation.sh"))
+    body = unit.split("\nunit_main() {", 1)[-1].split("\n}\n", 1)[0] if "\nunit_main() {" in unit else ""
+    i_up = body.find("rot_peering_up"); i_core = body.find("rot_cores_by_role"); i_flow = body.find("flow_start")
+    check(0 <= i_up < i_core < i_flow,
+          f"rotation.sh: unit_main does not admit the cores through the role after the peering is up and before the flows start (up {i_up}, cores {i_core}, flows {i_flow})")
+    fn = unit.split("rot_cores_by_role() {", 1)[-1].split("\n}\n", 1)[0] if "rot_cores_by_role() {" in unit else ""
+    check("review_and_admit" in fn and "ADMIT_READMIT" not in fn and '"$NATED" "$PARTNER"' in fn and "rot-core-by-role-" in fn,
+          "rotation.sh: rot_cores_by_role does not run the role admission (a first admission, which must restart) on both sides, as rot-core-by-role-<side>")
+    cat = read_text(os.path.join(ROOT, "scenarios", "catalog.yaml"))
+    check('step: "rot-core-by-role-{A}"' in cat and 'step: "rot-core-by-role-{B}"' in cat,
+          "catalog.yaml: key-rotation has no row for each side's core admitted through the role before the flows")
+
+
+def distrust_recovery_moves_site_ca_checks():
+    """The distrust recovery's gap (`ca gap --compromised --next-ca ca-after-distrust.pem`) waits
+    until the profile derives that CA (GB-318), as the ca-gap key's does. Before that stage the
+    recovery moves the site's CA as goatbuilder reads it to ca-after-distrust, and the core trusts
+    it beside the CA it replaces, the same setup rot_before_ca-gap gives the ca-gap key."""
+    ca = read_text(os.path.join(ROOT, "units", "rotation-keys.d", "ca.sh"))
+    fn = ca.split("rot_ca_mint_after_distrust() {", 1)[-1].split("\n}\n", 1)[0] if "rot_ca_mint_after_distrust() {" in ca else ""
+    check('rot_ca_core_roots "$s" ca-after-distrust' in fn and 'rot_ca_as_goatbuilder_reads "$s" ca-after-distrust "rot-ca-distrust-recovery-profile-$s"' in fn,
+          "ca.sh: the distrust recovery does not move the core's roots and the site's CA as goatbuilder reads it to ca-after-distrust before its gap")
+    i_setup = ca.find('rot_ca_mint_after_distrust "$s"'); i_gap = ca.find('rot-ca-distrust-recovery-gap-$s')
+    check(0 <= i_setup < i_gap, "ca.sh: the distrust recovery's setup does not run before its gap stage")
+    cat = read_text(os.path.join(ROOT, "scenarios", "catalog.yaml"))
+    check('step: "rot-ca-distrust-recovery-profile-{A}"' in cat and 'step: "rot-ca-distrust-recovery-profile-{B}"' in cat,
+          "catalog.yaml: no row for the distrust recovery's profile move on each side")
 
 
 def driver_pull_meets_staged_copy_checks():
@@ -2992,7 +3027,9 @@ role_core_commits_ca_root_checks()
 rotation_ca_checks()
 rotation_ca_leg_follows_the_phase_5_stop_checks()
 driver_pull_meets_staged_copy_checks()
+distrust_recovery_moves_site_ca_checks()
 probe_leaves_from_agreed_issuer_checks()
+rotation_cores_admitted_before_flows_checks()
 readmit_core_may_be_unchanged_checks()
 rotation_ca_placement_checks()
 rotation_partner_fps_checks()
