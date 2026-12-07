@@ -21,6 +21,9 @@
 # one goatnet carry between sites (ADR 1020), so the cross-site round trip
 # (ops/validation/goat-xsite-roundtrip.sh) runs as each site's operator.
 #
+# The context points at the router on the site's goatlite_host, or, at a site
+# that declares none (a joining site on a full preset), on its recorded mesh_ip_a.
+#
 # OPERATOR-RUN: minting key material is a deliberate act, never a playbook side
 # effect. Idempotent: an existing leaf is reused; an installed context whose
 # cert already matches is left alone.
@@ -79,9 +82,21 @@ if [ "$MODE" = "--revoke" ]; then
 fi
 
 ZONE="$(grep -E '^site_dns_zone:' "$GV" | head -1 | sed -E 's/^site_dns_zone:[[:space:]]*//; s/["'\'']//g; s/[[:space:]]*#.*$//')"
-HOST="$(grep -E '^goatlite_host:' "$GV" | head -1 | sed -E 's/^goatlite_host:[[:space:]]*//; s/["'\'']//g; s/[[:space:]]*#.*$//')"
-[ -n "$ZONE" ] && [ -n "$HOST" ] || die "$GV lacks site_dns_zone or goatlite_host"
+HOST="$(sed -n -E '/^goatlite_host:/{s/^goatlite_host:[[:space:]]*//; s/["'\'']//g; s/[[:space:]]*#.*$//; p; q;}' "$GV")"
+if [ -z "$HOST" ]; then
+  # A site that is not a goatlite (a joining site on a full preset) has no
+  # goatlite_host; its router binds the node's mesh address, which join-node
+  # records as mesh_ip_a at phase 10. The last address recorded wins; a placeholder is not an address.
+  HOST="$(sed -n 's/^mesh_ip_a:[[:space:]]*"\{0,1\}\([0-9.]*\)"\{0,1\}[[:space:]]*\(#.*\)\{0,1\}$/\1/p' "$GV" | tail -1)"
+fi
+[ -n "$ZONE" ] || die "$GV lacks site_dns_zone"
+[ -n "$HOST" ] || die "$GV declares neither goatlite_host nor a recorded mesh_ip_a (join-node records it at phase 10)"
 PORTAL="https://portal.${GOATNET}.${ZONE}"
+# A site that runs no portal by its own declarations (a joining site, until the
+# goatnet opens a write class) records why in the context as portal_absent, read
+# from the same model the endstate grades; goat status then reads its portal row
+# as N/A instead of probing a portal that is not there. Empty when it runs one.
+PORTAL_ABSENT="$(python3 "$REPO/ops/goatbuilder/endstate/endstate.py" not-running "$GOATNET" portal --root "$REPO" 2>/dev/null | tr -d '"\\' | head -1 || true)"
 ROUTER="tls/${HOST}:7447"
 ROOT_CERT="$REPO/$(yq -r '.ca.root_cert' "$MANIFEST")"
 OUT_DIR="$(yq -r '.out_dir' "$MANIFEST")"; OUT_DIR="${OUT_DIR/#\~/$HOME}"
@@ -92,6 +107,7 @@ echo "goatnet  $GOATNET"
 echo "context  $CTX_NAME at $CTX"
 echo "router   $ROUTER"
 echo "leaf     CN=$CN from $ROOT_CERT"
+[ -z "$PORTAL_ABSENT" ] || echo "portal   none at this site: $PORTAL_ABSENT"
 if [ "$MODE" = "--dry-run" ]; then
   "$REPO/ops/scripts/mint-site-certs.sh" "$GOATNET" --only "$LEAF" --dry-run
   echo "dry run: would install the context and run 'goat --context $CTX_NAME status'"
@@ -108,6 +124,14 @@ want="$(openssl x509 -in "$LEAF_CERT" -noout -fingerprint -sha256)"
 have=""; [ -f "$CTX/mtls.cert.pem" ] && have="$(openssl x509 -in "$CTX/mtls.cert.pem" -noout -fingerprint -sha256)"
 if [ "$have" = "$want" ]; then
   echo "installed: the context already holds this leaf"
+  # Only the portal_absent line follows the site's declarations again; every
+  # other line of the installed profile is left as it is.
+  if [ -f "$CTX/profile.toml" ]; then
+    kept="$(grep -v '^portal_absent = ' "$CTX/profile.toml" || true)"
+    ( umask 077
+      { printf '%s\n' "$kept"; [ -z "$PORTAL_ABSENT" ] || printf 'portal_absent = "%s"\n' "$PORTAL_ABSENT"; } > "$CTX/profile.toml.new"
+      mv "$CTX/profile.toml.new" "$CTX/profile.toml" )
+  fi
 else
   echo "installing the context"
   ( umask 077
@@ -122,6 +146,7 @@ router_endpoint = "$ROUTER"
 device_id = "$LEAF-$GOATNET"
 goatnet = "$GOATNET"
 TOML
+    [ -z "$PORTAL_ABSENT" ] || printf 'portal_absent = "%s"\n' "$PORTAL_ABSENT" >> "$CTX/profile.toml"
   )
 fi
 

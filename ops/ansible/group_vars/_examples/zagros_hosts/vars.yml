@@ -209,6 +209,9 @@ relay_credentials_ttl: "24h"
 # The host enrols on its own mesh; services bind the LAN address (the router
 # cert's SAN is this address — a LAN site never re-mints it, goatnet-standup.md phase 8).
 install_netbird_daemon: true
+# The NetBird client the host baseline installs (netbird-client-pin), here and on every
+# machine that joins this site with a copy of this file.
+netbird_version: "0.75.1"
 mesh_ip_a: "192.0.2.10"
 federation_peers_for_a: ""
 
@@ -236,6 +239,10 @@ zenoh_founder_cn: goat-founder-trial-peer
 # (a role default computes the name, which the scanners cannot read).
 portal_store: postgres
 portal_db_password: "{{ lookup('env', 'ZAGROS_PORTAL_DB_PASS') }}"
+# goat's admin stores share one database, goat_admin, one schema each (ADR
+# 1296). A new goatnet is born there: its host's first boot makes goat_admin
+# and none of the stores' own databases, so nothing is ever migrated.
+admin_stores_shared_database: true
 # No one has been admitted to a new goatnet yet, so there is no roster to
 # serve. An empty path is the role's documented way to say that; the
 # data-access panel reports the gap instead of failing. When this goatnet
@@ -270,7 +277,10 @@ zenoh_universal_read_cns:
   - goat-assay-probe-trial-peer
 zenoh_slot_pool_salt: "{{ lookup('env', 'ZAGROS_SLOT_POOL_SALT') }}"
 zenoh_slot_pool_size: 1000
-zenoh_listen_host_override: "{{ goatlite_host }}"
+# The router listens on goatlite_host, where the goat contexts dial it. Once it
+# peers with another site's router (goat_zenoh_connect_endpoints), that router
+# dials its mesh address, so it listens on every address (mTLS still required).
+zenoh_listen_host_override: "{{ '0.0.0.0' if goat_zenoh_connect_endpoints | default([]) else goatlite_host }}"
 goat_zenoh_rest_host: "127.0.0.1"
 # The fleet zenoh pin is the pqc-fips variant; the flag must move with it (row 25, F-260).
 goat_zenoh_fips_variant: true

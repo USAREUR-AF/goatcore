@@ -1,15 +1,15 @@
 # goatbuilder output levels: what a command shows while it runs
 
-Status: built in part, 2026-12-01. **Built** (the second to fourth PRs below):
+Status: built, 2026-12-07. **Built** (the second to fourth PRs below):
 the four levels and `GOATBUILDER_LEVEL`, the run's log and its retention, the
 failure block, quiet's table, debug's setting names for the project settings
 and a run's inputs, the running line of a step that runs in the foreground,
 with its usual time and its task, `--progress json`'s events, steps that
 run side by side included, the `skipped` and `stopped` results, the steps of
 `grow` and `image`, and the read-only verbs' child processes at verbose and
-debug, all unit- and fixture-tested, not measured on a host. **Designed, not
-built**: running lines for steps that run at the same time (in text, and
-`step-running` for them in JSON).
+debug, and the running lines of steps that run at the same time (one block on
+a terminal, each step's own line elsewhere, `step-running` with its `node` in
+JSON), all unit- and fixture-tested, not measured on a host.
 Tracking issue: #1562.
 
 | Related | |
@@ -127,10 +127,15 @@ alive:
   never redrawn there: a new `running` line prints every 30 seconds instead.
 - Steps that run at the same time (the observability legs, the image pull, the
   phase-12 waves, and the parallel legs of #1563 and #1564) each have their own
-  running line (**not built**: these steps write their own logs today, and their
-  join prints when they end). On a terminal they are one block, one line per running step, in
-  the order they started. Off a terminal, each prints its own line every 30
-  seconds.
+  running line, named by the step's graph node or its step id, with the task
+  its own log last names (**built**: `crates/goatbuilder/src/runner.rs`, a step
+  started in the background with its own log; the line stops when the verb
+  waits for the step or the run ends). On a terminal they are one block, one
+  line per running step, in the order they started, the foreground step's
+  among them; a line the run prints erases the block, prints, and draws the
+  block again under it. Off a terminal, each prints its own line every 30
+  seconds. In `--progress json`, each is a `step-running` event whose `node`
+  names the step.
 - The line is cut to fit 80 columns: the task is shortened from its end, never
   the time.
 
@@ -147,6 +152,18 @@ arbitrary line of output:
 - ansible's own headings, `PLAY [<name>]` and `TASK [<role> : <name>]`;
 - a line a goatcore script prints on purpose to name its step,
   `goatbuilder-task: <text>`.
+
+A line a step prints as `goatbuilder-owed: <text>` names work it left undone
+without failing. It does not reach the running line either: the run record keeps
+it (`owed[]` in [goatbuilder-legibility.md](goatbuilder-legibility.md)) and the
+run's end prints it, whether the run waited for the step or started it in the
+background.
+
+A line a step prints as `goatbuilder-warning: <text>` is something a person
+should know now that does not stop the step, such as a Spock peer that does not
+answer before the phase that reads it. It is shown at normal as
+`  warning: <text>` when it is read (at verbose the step's own line already
+shows it), and it stays in the run's log.
 
 Any other output never reaches the running line. A tool's last line may hold a
 value that must not be on the screen (a phase prints a setup key, for one), and
@@ -388,8 +405,9 @@ help, book, tutorial and tutor text.
    the run log and its retention; quiet's table for every verb; the harnesses
    on this machine set `GOATBUILDER_LEVEL=verbose`. Normal prints start and end
    lines only.
-3. **Built**, but for concurrent steps. The running line: the usual time from
-   run records, the task markers, the terminal and non-terminal forms.
+3. **Built.** The running line: the usual time from run records, the task
+   markers, the terminal and non-terminal forms, and the lines of steps that
+   run at the same time.
 4. **Built.** `--progress json` and its schema, with its own `step-finish` for
    each step run in the background, and only events on stderr.
 5. The verbs without phases today: `grow` and `image` move to `runner::phase`,

@@ -1918,6 +1918,20 @@ def twodriver_phase_14_checks():
     ran = [x for x in f.splitlines() if "$HP-$s-edrv $cl -o json" in x]
     check(len(ran) == 1 and "${TD_ACCEPT:+-e FED_SSH_KNOWN_HOSTS=/root/fed-edge-known-hosts}" in ran[0],
           "twodrivers.sh: phase 14's edge run is not given FED_SSH_KNOWN_HOSTS")
+    # The harness's SPIRE servers serve the bundle endpoint on the host port roles/spire
+    # publishes it on, which goat-peering-spire's inbound forward targets.
+    spd = read_text(os.path.join(ROOT, "..", "ansible", "roles", "spire", "defaults", "main.yml"))
+    hp = re.search(r'^spire_federation_bundle_host_port:\s*"?(\d+)"?\s*$', spd, re.M)
+    ss = re.search(r"^start_spire\(\) \{.*?^\}$", eng, re.S | re.M)
+    check(hp is not None and ss is not None and f"-p {hp.group(1)}:8443 " in ss.group(0),
+          "engine.sh: start_spire does not publish the bundle endpoint on roles/spire's spire_federation_bundle_host_port")
+    lh = read_text(os.path.join(ROOT, "live-host.sh"))
+    check(hp is not None and re.search(r'render-spire\.py .*\n.*/opt/spire/config/server\.conf "\$core" %s\n' % hp.group(1), lh) is not None,
+          "live-host.sh: spire-server on the host network does not listen on roles/spire's spire_federation_bundle_host_port")
+    ns = read_text(os.path.join(ROOT, "units", "nodesec.sh"))
+    nm = re.search(r"""^    core:mgmt\) echo '\{"tcp": \[8000, (\d+)\], "udp": \[\]\}' ;;$""", ns, re.M)
+    check(hp is not None and nm is not None and nm.group(1) == hp.group(1),
+          "nodesec.sh: the drill list declares the core's SPIRE server on another port than roles/spire's spire_federation_bundle_host_port")
     sp = re.search(r"^start_probe\(\) \{.*?^\}$", eng, re.S | re.M)
     check(sp is not None and 'far_ca="${7:-$w/pki/partner-ca.pem}"' in sp.group(0) and '"far-ca.pem:$far_ca"' in sp.group(0),
           "engine.sh: start_probe takes no partner CA path (its 7th argument, default <work>/pki/partner-ca.pem)")
@@ -2099,7 +2113,7 @@ def rotation_windows_checks():
 
 
 def samples_loss_decided_checks():
-    """The operator decided the loss tolerance (4 Dec): each rotating side may have at most one gap
+    """The loss tolerance (decided 4 Dec): each rotating side may have at most one gap
     of at most 60 s, and nothing is lost outside it, which samples.py check --gap judges. So
     samples-loss is a result, passing only when every key's samples row passed, never BLOCKED."""
     u = pathlib.Path(os.path.join(ROOT, "units", "rotation.sh")).read_text(encoding="utf-8")
@@ -2405,8 +2419,28 @@ def readmit_core_may_be_unchanged_checks():
     check(m is not None and bad.returncode != 0, "engine.sh: core_readmit_judge passes a changed live config with no restart")
     bad = judge(unchanged, "2")
     check(m is not None and bad.returncode != 0, "engine.sh: core_readmit_judge passes a core deploy that failed")
+    # A restart handler that only printed its name (skipped) is no restart.
+    skipped = changed.replace("RUNNING HANDLER [goat-zenoh : Restart zenoh router] ***\nchanged: [xab-core]\n",
+                              "RUNNING HANDLER [goat-zenoh : Restart zenoh router] ***\nskipping: [xab-core]\n")
+    bad = judge(skipped)
+    check(m is not None and bad.returncode != 0, "engine.sh: core_readmit_judge passes a changed live config whose restart handler skipped")
+    # With the restart owed (ADMIT_RESTART_OWED=1), the router restarts in phase 12's joint
+    # restart: the deploy must have written the owed mark and not restarted the router.
+    owed = skipped.replace("xab-core : ok", "RUNNING HANDLER [goat-zenoh : Owe zenoh router restart] ***\nchanged: [xab-core]\nxab-core : ok")
+    def judge_owed(out):
+        with tempfile.TemporaryDirectory() as d:
+            f = os.path.join(d, "out"); write_text(f, out)
+            return subprocess.run(["bash", "-c", (m.group(0) if m else "") + '\nADMIT_RESTART_OWED=1 core_readmit_judge "$1" 0', "x", f], capture_output=True, text=True)
+    ok = judge_owed(owed)
+    check(m is not None and ok.returncode == 0 and "owed" in ok.stdout, f"engine.sh: core_readmit_judge refuses a changed live config whose restart is owed: {ok.stdout.strip()} {ok.stderr.strip()[-200:]}")
+    bad = judge_owed(changed)
+    check(m is not None and bad.returncode != 0, "engine.sh: core_readmit_judge passes a router restarted now when the restart was to be owed")
+    ok = judge_owed(unchanged)
+    check(m is not None and ok.returncode == 0, "engine.sh: core_readmit_judge refuses an owed re-admission that changes nothing the router reads")
     body = re.search(r"^admit_by_role\(\) \{.*?^\}$", eng, re.S | re.M)
     body = body.group(0) if body else ""
+    check('-e goat_zenoh_restart_owed=true' in body and 'ADMIT_RESTART_OWED' in body,
+          "engine.sh: admit_by_role does not pass goat_zenoh_restart_owed to the core deploy when ADMIT_RESTART_OWED=1")
     check('--expect-in "Restart zenoh router"' in body and "ADMIT_READMIT" in body and "core_readmit_judge" in body,
           "engine.sh: admit_by_role does not keep the restart required on a first admission and judge a re-admission with core_readmit_judge")
     rot = read_text(os.path.join(ROOT, "units", "rotation.sh"))
@@ -2486,6 +2520,79 @@ def rotation_cores_admitted_before_flows_checks():
           "catalog.yaml: key-rotation has no row for each side's core admitted through the role before the flows")
 
 
+def distrust_recovery_moves_site_ca_checks():
+    """The distrust recovery's gap (`ca gap --compromised --next-ca ca-after-distrust.pem`) waits
+    until the profile derives that CA (GB-318), as the ca-gap key's does. Before that stage the
+    recovery moves the site's CA as goatbuilder reads it to ca-after-distrust, and the core trusts
+    it beside the CA it replaces, the same setup rot_before_ca-gap gives the ca-gap key."""
+    ca = read_text(os.path.join(ROOT, "units", "rotation-keys.d", "ca.sh"))
+    fn = ca.split("rot_ca_mint_after_distrust() {", 1)[-1].split("\n}\n", 1)[0] if "rot_ca_mint_after_distrust() {" in ca else ""
+    check('rot_ca_core_roots "$s" ca-after-distrust' in fn and 'rot_ca_as_goatbuilder_reads "$s" ca-after-distrust "rot-ca-distrust-recovery-profile-$s"' in fn,
+          "ca.sh: the distrust recovery does not move the core's roots and the site's CA as goatbuilder reads it to ca-after-distrust before its gap")
+    i_setup = ca.find('rot_ca_mint_after_distrust "$s"'); i_gap = ca.find('rot-ca-distrust-recovery-gap-$s')
+    check(0 <= i_setup < i_gap, "ca.sh: the distrust recovery's setup does not run before its gap stage")
+    # The recovery's gap moves both sides at once, as the ca-gap key's does: the partner's
+    # phases 11-13 are left to rot_ca_both_from_11, which runs them beside ours.
+    rec_body = ca[ca.find('rot_ca_mint_after_distrust "$s"'):ca.find('rot-ca-distrust-recovered-$s')]
+    check('ROT_CA_PARTNER_FROM_11=0 rot_ca_partner_takes "$s" "$them" after-distrust' in rec_body
+          and 'rot_ca_both_from_11 "$s" "$them" after-distrust' in rec_body and "rot_ca_ours_on" not in rec_body,
+          "ca.sh: the distrust recovery runs the partner's phases 11-13, our admission and ours one after the other")
+    cat = read_text(os.path.join(ROOT, "scenarios", "catalog.yaml"))
+    check('step: "rot-ca-distrust-recovery-profile-{A}"' in cat and 'step: "rot-ca-distrust-recovery-profile-{B}"' in cat,
+          "catalog.yaml: no row for the distrust recovery's profile move on each side")
+
+
+def ca_gap_both_sides_move_together_checks():
+    """A gap rotation stops the data from the partner's edge restart (its phases 11-13 drop our
+    old CA) until our edge restarts with leaves under the new CA (our phase 12). Run one after
+    the other, the partner's phases 11-13, our admission and our phases 11-13 make that gap
+    their sum (about 100 s). The ca-gap key runs the partner's phases 11-13 while our admission
+    and our phases 11-13 run, and records both afterwards, from the unit's own shell."""
+    ca = read_text(os.path.join(ROOT, "units", "rotation-keys.d", "ca.sh"))
+    step = ca.split("rot_partner_step_ca-gap() {", 1)[-1].split("\n}\n", 1)[0] if "rot_partner_step_ca-gap() {" in ca else ""
+    check("ROT_CA_PARTNER_FROM_11=0 rot_ca_partner_takes" in step and "rot_ca_both_from_11" in step and "rot_ca_ours_on" not in step,
+          "ca.sh: the ca-gap key runs the partner's phases 11-13 before our admission instead of beside it")
+    takes = ca.split("rot_ca_partner_takes() {", 1)[-1].split("\n}\n", 1)[0]
+    check('"${ROT_CA_PARTNER_FROM_11:-1}"' in takes, "ca.sh: rot_ca_partner_takes cannot leave its phases 11-13 to the caller")
+    both = ca.split("rot_ca_both_from_11() {", 1)[-1].split("\n}\n", 1)[0] if "rot_ca_both_from_11() {" in ca else ""
+    bg = both.split(") &", 1)[0] if ") &" in both else ""
+    i_admit = both.find('rot_admit "rot-ca-admit-$t-$s"'); i_bg = both.find(") &"); i_wait = both.find("wait ")
+    check(bool(bg) and 'drive "$them" "$s" "$AVENUE" 11 13' in bg and "rec " not in bg
+          and 0 <= i_admit < i_bg < i_wait
+          and 'rec "rot-ca-partner-from-11-$t-$s"' in both and 'rec "rot-ca-from-11-$t-$s"' in both,
+          "ca.sh: rot_ca_both_from_11 does not run our admission first and then the partner's phases 11-13 in the background beside ours, recording both after the wait")
+    # Between the background start and the wait, nothing may stop the unit (rot_die, exit, or
+    # rot_admit, whose failure stops it): the partner's run would be left behind.
+    between = both[i_bg:i_wait] if 0 <= i_bg < i_wait else ""
+    check(i_bg >= 0 and not any(w in between for w in ("rot_die", "exit ", "rot_admit", "rot_ca_stage")),
+          "ca.sh: rot_ca_both_from_11 can stop the unit while the partner's phases 11-13 run in the background")
+
+
+def ca_admissions_owe_core_restart_checks():
+    """Every admission of the CA key is followed by phases 11 to 13, so it owes the core's
+    restart to phase 12's joint restart (ROT_ADMIT_OWED=1, which rot_admit passes to the
+    admission as ADMIT_RESTART_OWED). The setup's admissions (rot_cores_by_role) are not
+    followed by phase 12, and never owe it. The distrust key's announce moves both sides at
+    once after the partner's step, as the gap and the recovery do."""
+    ca = read_text(os.path.join(ROOT, "units", "rotation-keys.d", "ca.sh"))
+    rot = read_text(os.path.join(ROOT, "units", "rotation.sh"))
+    admits = re.findall(r"^\s*(.*)\brot_admit \"rot-ca-", ca, re.M)
+    check(len(admits) >= 3 and all("ROT_ADMIT_OWED=1" in a for a in admits),
+          f"ca.sh: an admission of the CA key does not owe the core's restart (ROT_ADMIT_OWED=1): {admits}")
+    body = re.search(r"^rot_admit\(\) \{.*?^\}$", rot, re.S | re.M)
+    body = body.group(0) if body else ""
+    check("ADMIT_RESTART_OWED=" in body and "ROT_ADMIT_OWED" in body,
+          "rotation.sh: rot_admit does not pass ROT_ADMIT_OWED to the admission as ADMIT_RESTART_OWED")
+    by_role = re.search(r"^rot_cores_by_role\(\) \{.*?^\}$", rot, re.S | re.M)
+    check(by_role is not None and "OWED" not in by_role.group(0),
+          "rotation.sh: the setup's admissions owe the core's restart, but no phase 12 follows them")
+    step = re.search(r"^rot_partner_step_ca-distrust\(\) \{.*?^\}$", ca, re.S | re.M)
+    step = step.group(0) if step else ""
+    check('ROT_CA_PARTNER_FROM_11=0 rot_ca_partner_takes "$s" "$them" distrust' in step
+          and 'rot_ca_both_from_11 "$s" "$them" distrust' in step and "rot_ca_ours_on" not in step,
+          "ca.sh: the distrust key's announce runs the partner's phases 11-13 and ours one after the other")
+
+
 def driver_pull_meets_staged_copy_checks():
     """goatbuilder's phase 10 stages peerings.yml in the driver's checkout, uncommitted, for
     review. core_declare then commits the reviewed copy to the trunk and pulls it on the driver:
@@ -2532,7 +2639,7 @@ def driver_pull_meets_staged_copy_checks():
                       f"driver pull ({name}): a staged copy that is not the declared one does not stop core_declare naming both, untouched: rc {p.returncode} head {head!r} {p.stderr.strip()[-300:]}")
 
     # admit_by_role declares goatbuilder's staged copy when its list is the reviewed one.
-    render = "# Each admitted peering, from the subject of its reviewed fragment (phase 10).\n" + declared
+    render = "# Each admitted peering, its whole entry from its reviewed fragment (phase 10).\n" + declared
     gb = "# Each partner this core admits (the goat-zenoh role's zenoh_sovereign_peerings),\n# goatbuilder admission.\n" + declared
     for name, staged, want in (("none", None, "render"), ("same list", gb, "staged"), ("other list", gb.replace("fed-xab", "fed-other"), None),
                               ("same list, another key", gb + "zenoh_other: unreviewed\n", None)):
@@ -2558,6 +2665,34 @@ def driver_pull_meets_staged_copy_checks():
                       f"admit_by_role ({name}): a staged document that is not the reviewed one does not stop, naming both: rc {p.returncode} {p.stderr.strip()[-300:]}")
     check("role_peerings_declared" in read_text(eng).split("admit_by_role() {", 1)[-1].split("\n}\n", 1)[0],
           "admit_by_role: does not declare through role_peerings_declared")
+
+    # admit_by_role renders each partner's whole entry from its reviewed fragment, as
+    # goatbuilder's phase 10 writes it (admit_role.rs fragment_entry, #2677), so the staged
+    # copy of a reviewed admission is the reviewed document.
+    body = read_text(eng).split("admit_by_role() {", 1)[-1].split("\n}\n", 1)[0]
+    py = re.search(r"<<'PY'[^\n]*\n(.*?)\nPY\n", body, re.S)
+    rule = lambda rid, keys: ('      {\n        id: "%s",\n        messages: ["put", "delete"],\n        flows: ["egress"],\n'
+                              '        permission: "allow",\n        key_exprs: [\n%s        ],\n      },\n'
+                              % (rid, "".join(f'          "{k}",\n' for k in keys)))
+    subject = lambda sid, cn: f'      {{\n        id: "{sid}",\n        cert_common_names: ["{cn}"],\n      }},\n'
+    whole = ("// GENERATED\n##ACL-ORG-REGION write-rules\n" + rule("fed-w-xab", ["from/xab/**"])
+             + rule("fed-r-xab", ["from/xaa/all/**", "from/xaa/xab/**"]) + rule("fed-r-interest-xab", ["from/xaa/**"])
+             + rule("fed-rp-r-xab", ["release/all/**", "release/xab/**"]) + rule("fed-rp-w-xab", ["from/xaa/all/**"])
+             + "##ACL-ORG-REGION subjects\n" + subject("fed-xab", "fed.xab.xaa.01")
+             + subject("fed-rp-xab", "fed.xaa.xab.republisher.01") + "##ACL-ORG-REGION policies\n")
+    staged = {"zenoh_sovereign_peerings": [{
+        "sovereign": "xab", "cn": "fed.xab.xaa.01",
+        "release_key_exprs": ["from/xaa/all/**", "from/xaa/xab/**"], "release_interest_key_exprs": ["from/xaa/**"],
+        "republisher_cn": "fed.xaa.xab.republisher.01", "republisher_release_key_exprs": ["release/all/**", "release/xab/**"]}]}
+    plain = "// GENERATED\n##ACL-ORG-REGION subjects\n" + subject("fed-xab", "fed.xab.xaa.01")
+    for name, frag, want in (("whole", whole, staged),
+                             ("subject only", plain, {"zenoh_sovereign_peerings": [{"sovereign": "xab", "cn": "fed.xab.xaa.01"}]})):
+        with tempfile.TemporaryDirectory() as d:
+            write_text(os.path.join(d, "fragment-xab.json5"), frag)
+            p = subprocess.run(["python3", "-", d, "xab", "xac"], input=py.group(1) if py else "", capture_output=True, text=True)
+            got = yaml.safe_load(p.stdout) if p.returncode == 0 else None
+            check(py is not None and got == want,
+                  f"admit_by_role ({name}): the reviewed render is not the whole entry goatbuilder's phase 10 stages: rc {p.returncode} {p.stdout.strip()[-300:]} {p.stderr.strip()[-200:]}")
 
     # A failed admission stops the rotation unit there, so later steps read BLOCKED.
     u = read_text(os.path.join(ROOT, "units", "rotation.sh")) + read_text(os.path.join(ROOT, "units", "rotation-keys.d", "ca.sh"))
@@ -3011,6 +3146,9 @@ role_core_commits_ca_root_checks()
 rotation_ca_checks()
 rotation_ca_leg_follows_the_phase_5_stop_checks()
 driver_pull_meets_staged_copy_checks()
+distrust_recovery_moves_site_ca_checks()
+ca_gap_both_sides_move_together_checks()
+ca_admissions_owe_core_restart_checks()
 probe_leaves_from_agreed_issuer_checks()
 rotation_cores_admitted_before_flows_checks()
 readmit_core_may_be_unchanged_checks()

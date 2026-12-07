@@ -6,8 +6,10 @@ own encryption, Tang and FIPS steps (ops/rpi-base-image), with its root on an NV
 controller, and then held by doctor --target --live. The steps run unchanged except
 for what a GRUB machine needs: the root partition given by name, and the kernel
 command line in /etc/default/grub.d when there is no cmdline.txt."""
+import os
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -78,8 +80,33 @@ class PiStepsOnAGrubMachine(unittest.TestCase):
         r = subprocess.run(["bash", "-c", "dpkg-architecture() { return 127; }; " + line + '; echo "$ARCH_TRIPLET"'], capture_output=True, text=True, env=env)
         self.assertEqual(r.stdout.strip(), "%s-linux-gnu" % platform.machine())
 
+    def test_root_opened_reads_the_key_size_as_each_release_prints_it(self):
+        # cryptsetup status prints "keysize: 512 bits" on Ubuntu 24.04 and
+        # "keysize: 512 [bits]" on 26.04 (pm-arm64-small-computer-2604-1).
+        line = next(l for l in TYPE.read_text().splitlines() if l.strip().startswith("step root-opened "))
+        words = re.findall(r'"([^"]*)"', line.split(" -- ")[0])
+        for printed in ("keysize: 512 bits", "keysize: 512 [bits]"):
+            status = "/dev/mapper/rootfs\nthe root is open\n/dev/mapper/rootfs is active and is in use.\n  type:    LUKS2\n  cipher:  aes-xts-plain64\n  %s\n" % printed
+            for w in words:
+                self.assertIn(w, status, (printed, w))
+
     def test_the_fips_step_reads_the_scripts_own_last_words(self):
-        self.assertIn('step enable-fips 0 "This image is FIPS-MODE"', TYPE.read_text())
+        src = (RPI / "05-enable-fips.sh").read_text()
+        self.assertIn('step enable-fips 0 "This image is FIPS-ENFORCED"', TYPE.read_text())
+        self.assertIn('This image is FIPS-ENFORCED', src)
+
+    def test_the_rebooted_machine_is_held_to_goat_fips_check(self):
+        src = (RPI / "05-enable-fips.sh").read_text()
+        line = next(l for l in TYPE.read_text().splitlines() if l.strip().startswith("step fips-enforced "))
+        self.assertIn("sc_fips_check", line)
+        for word in re.findall(r'"([^"!][^"]*)"', line.split(" -- ")[0]):
+            if word.startswith("goat FIPS: "):
+                # the check's last line, with the release and certificate the script pins
+                self.assertIn('OSSL_FIPS_VERSION="3.1.2"', src)
+                self.assertIn('OSSL_FIPS_CMVP_CERTIFICATE="4985"', src)
+            else:
+                # a check goat-fips-check prints as PASS <name>
+                self.assertIn('"%s' % word.removeprefix("PASS "), src, word)
 
 
 def judge(doctor_output):
@@ -132,6 +159,33 @@ class TangdGoesWithTheRun(unittest.TestCase):
         self.assertIn("type_cleanup", trap)
         self.assertIn("type_cleanup() {", TYPE.read_text())
 
+
+
+TANGD_PATHS = [Path(d) / n for d in ("/usr/libexec", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib/tang") for n in ("tangd", "tangd-keygen")]
+
+
+class HostPreflight(unittest.TestCase):
+    """The type runs tangd on the host that runs the VM; a host without it stops before a VM is made."""
+
+    def test_a_host_without_tang_stops_before_the_vm(self):
+        if any(p.exists() for p in TANGD_PATHS):
+            self.skipTest("tang is installed on this machine")
+        with tempfile.TemporaryDirectory() as d:
+            stubs = Path(d) / "bin"
+            stubs.mkdir()
+            for t in ("qemu-img", "curl", "ssh", "ssh-keygen", "ansible-playbook", "xorriso", "goatbuilder"):
+                (stubs / t).write_text("#!/bin/sh\nexit 0\n")
+                (stubs / t).chmod(0o755)
+            env = dict(os.environ, PATH="%s:/usr/bin:/bin" % stubs, VM_IMAGES=str(Path(d) / "images"))
+            r = subprocess.run(["bash", str(ROOT / "ops/e2e/vm/run.sh"), "small-computer", "--goatbuilder", str(stubs / "goatbuilder"),
+                                "--work", str(Path(d) / "work")], capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("package tang", r.stderr)
+        self.assertNotIn("the VM:", r.stdout)
+
+    def test_run_sh_reads_the_types_preflight_before_the_vm(self):
+        src = (ROOT / "ops/e2e/vm/run.sh").read_text()
+        self.assertLess(src.index("type_preflight"), src.index("vm_up ||"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,8 +42,8 @@ for base in range(41000, 60000, 100):
 FAREND=(python3 "$HERE/tap-farend.py" "$VM_TAP_FAREND" feed)
 FAREND_UDP=(python3 "$HERE/tap-farend.py" "$VM_TAP_FAREND" udp)
 STEADY=(python3 "$HERE/tap-farend.py" "$VM_TAP_FAREND" steady)
-GOATROPE_PIN="USAREUR-AF/goatrope@goatrope-v0.4.1@sha256:469be7448b4d92120eeb903b19fbd7cf018601e603f7c8cadc342635526bf507"
-GOATROPE_ARCHIVE="goatrope-0.4.1.tar.gz"
+GOATROPE_PIN="USAREUR-AF/goatrope@goatrope-v0.4.2@sha256:da552c1da54edf58970dd15453bc2fe50884090a1a7bc69b6ac9fb4f4ec2c764"
+GOATROPE_ARCHIVE="goatrope-0.4.2.tar.gz"
 FB_PIN="USAREUR-AF/first-bite@v1.1.0@sha256:b8776f12584ae4bf283ca647b87c86d21b5e0835ff3ae153c4d8e7d89f4bc499"
 FB_amd64="first-bite-1.1.0-x86_64-linux-gnu.tar.gz"
 FB_arm64="first-bite-1.1.0-aarch64-linux-gnu.tar.gz"
@@ -79,7 +79,9 @@ TAP_RECORD="goatrope_record:
   filter: \"\"
   file_mb: 5
   files: 4"
-TAP_INLINE="platform_family: small-computer
+# The platform family: small-computer unless run.sh --family names another.
+VM_FAMILY="${VM_FAMILY:-small-computer}"
+TAP_INLINE="platform_family: $VM_FAMILY
 tap:
   mode: inline
   ports: [tap0, tap1]
@@ -87,7 +89,7 @@ tap:
 $TAP_RECORD
   ports: [tap0]
 tap_watchdog_module: i6300esb"
-TAP_LISTEN="platform_family: small-computer
+TAP_LISTEN="platform_family: $VM_FAMILY
 tap:
   mode: listen
   source: bypass-relay
@@ -268,11 +270,11 @@ tap_feed_first_bite() {
 }
 
 type_cases() {
-  tap_declare "no tap declared" "platform_family: small-computer
+  tap_declare "no tap declared" "platform_family: $VM_FAMILY
 $TAP_RECORD
   ports: [tap0]" > /dev/null
   step refused-no-mode 2 "GB-380" "declare no tap" "!Phase 1 ·" -- "${JOIN[@]}" --dry-run
-  tap_declare "management on a tap port" "platform_family: small-computer
+  tap_declare "management on a tap port" "platform_family: $VM_FAMILY
 tap:
   mode: inline
   ports: [tap0, tap1]

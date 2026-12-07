@@ -43,20 +43,29 @@
 # ----------------------------------------------------------------------
 
 - name: "spock-mesh | resolve cluster-shared replicator password from env"
+  # One value for the whole goatnet (class cluster in newsite-secrets.sh),
+  # read under the founder's name first: a machine that did not run this
+  # site's join holds it only there. The site's own name is read second.
   ansible.builtin.set_fact:
+    spock_mesh_replicator_pass_names: >-
+      {{ [join_founder_site | default(site_id, true), site_id]
+         | map('upper') | map('replace', '-', '_')
+         | map('regex_replace', '$', '_REPLICATOR_PASS') | unique | list }}
     spock_mesh_replicator_password: >-
-      {{ lookup('env', (site_id | upper | replace('-', '_')) ~ '_REPLICATOR_PASS') }}
+      {{ lookup('env', ((join_founder_site | default(site_id, true)) | upper | replace('-', '_')) ~ '_REPLICATOR_PASS')
+         or lookup('env', (site_id | upper | replace('-', '_')) ~ '_REPLICATOR_PASS') }}
   no_log: true
 
-- name: "spock-mesh | refuse to start without {{ (site_id | upper | replace('-', '_')) ~ '_REPLICATOR_PASS' }}"
+- name: "spock-mesh | refuse to start without the replicator password"
   ansible.builtin.assert:
     that:
       - spock_mesh_replicator_password | length > 0
     fail_msg: >-
-      {{ (site_id | upper | replace('-', '_')) ~ '_REPLICATOR_PASS' }} is empty.
+      {{ spock_mesh_replicator_pass_names | join(' and ') }} {{ 'are' if spock_mesh_replicator_pass_names | length > 1 else 'is' }} empty.
       The cluster-shared replicator password MUST be set in operator env
-      (.envrc.local; one cluster-wide value, the same for every site).
-      Without it the subscription DSN fails authentication.
+      (.envrc.local; one cluster-wide value, the same for every site, read
+      under the founder's name first). Without it the subscription DSN
+      fails authentication.
 
 - name: "spock-mesh | the Postgres server takes the session options its queries start with"
   ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-session-options-floor.yml"
@@ -212,6 +221,9 @@
       other sites reach this site's Postgres at (its mesh IP, ADR 1084). Nothing was wired.
     quiet: true
 
+- name: "spock-mesh | goat_admin only on a goatnet whose every site keeps the admin stores there (GB-622)"
+  ansible.builtin.include_tasks: goat-admin-sites.yml
+
 - name: "spock-mesh | summary of computed mesh wiring"
   ansible.builtin.debug:
     msg: |
@@ -272,9 +284,20 @@
     public: true
   when: (spock_mesh_schema_floor | default({})) | length > 0
 
+- name: "spock-mesh | where the console's stores are (the store role's own defaults)"
+  ansible.builtin.include_role:
+    name: id-admin-console-store
+    tasks_from: location.yml
+    public: true
+  when: (spock_mesh_schema_floor | default({})) | length > 0
+
+- name: "spock-mesh | the databases this run wires (spock_mesh_databases less spock_mesh_skip_databases)"
+  ansible.builtin.set_fact:
+    spock_mesh_wired_databases: "{{ spock_mesh_databases | rejectattr('name', 'in', spock_mesh_skip_databases) | list }}"
+
 - name: "spock-mesh | run the full peering pass for each federated database"
   ansible.builtin.include_tasks: per-database.yml
-  loop: "{{ spock_mesh_databases }}"
+  loop: "{{ spock_mesh_wired_databases }}"
   loop_control:
     loop_var: spock_db
     label: "{{ spock_db.name }} (repsets: {{ spock_db.replication_sets | join(',') }})"
@@ -287,6 +310,6 @@
     msg: |
       spock-mesh-peering for {{ site_id }}: PASS
         local node:    {{ spock_mesh_local_node_name }} ({{ spock_mesh_local_publisher_host }})
-        databases:     {{ spock_mesh_databases | map(attribute='name') | list | join(', ') }}
+        databases:     {{ spock_mesh_wired_databases | map(attribute='name') | list | join(', ') }}{{ (' (skipped: ' ~ (spock_mesh_skip_databases | join(', ')) ~ ')') if spock_mesh_skip_databases | length > 0 else '' }}
         peers wired:   {{ spock_mesh_target_peers | length }}
-        directional edges replicating: {{ spock_mesh_target_peers | length * 2 * (spock_mesh_databases | length) }}
+        directional edges replicating: {{ spock_mesh_target_peers | length * 2 * (spock_mesh_wired_databases | length) }}

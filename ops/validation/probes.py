@@ -18,6 +18,7 @@ import shlex
 import shutil
 import ssl
 import subprocess
+import time
 import socket
 import sys
 from dataclasses import dataclass, field
@@ -1450,9 +1451,14 @@ def goat_cli(params) -> Verdict:
         if locus:
             return Verdict(UNKNOWN, f"{code or 'rc=' + str(out.returncode)}{where}: the probe cannot "
                            f"speak for the goatnet — {err.splitlines()[-1][:90] if err else ''}", "goat-cli")
-        last = next((l for l in reversed(err.splitlines()) if l.startswith("error")), err[-120:])
+        last = next((l for l in reversed(err.splitlines()) if l.startswith("error")), "")
+        # Without an error line, the verb's own first FAIL line says what failed
+        # (`goatbuilder diff` prints one per component), whole: the head of its
+        # output is often its passing rows.
+        failed = next((l.strip() for l in (out.stdout + "\n" + err).splitlines()
+                       if l.lstrip().startswith("FAIL")), "")
         return Verdict(FAIL, f"rc={out.returncode}{' ' + code if code else ''}{where}: "
-                       f"{last[:110] or out.stdout.strip()[:110]}", "goat-cli")
+                       f"{last[:110] or failed or err[-120:][:110] or out.stdout.strip()[:110]}", "goat-cli")
     stdout = out.stdout.strip()
     # unknown_jq: an answer that cannot tell the goatnet's state either way
     # (an empty presence set is an idle goatnet or a silently denied query,
@@ -1469,6 +1475,15 @@ def goat_cli(params) -> Verdict:
         jq = subprocess.run(["jq", "-e", params["expect_jq"]], input=stdout,
                             capture_output=True, text=True)
         if jq.returncode != 0:
+            # reread_after_s: a beat sampled soon after a restart can be the one
+            # before the publisher's first green; the row reads it once more
+            # after that many seconds, and the second answer decides.
+            wait = int(params.get("reread_after_s") or 0)
+            if wait > 0:
+                time.sleep(wait)
+                again = goat_cli({k: v for k, v in params.items() if k != "reread_after_s"})
+                return Verdict(again.status, f"{again.evidence} (read again after {wait}s; "
+                               f"first: {stdout[:60]})", "goat-cli")
             return Verdict(FAIL, f"{params['expect_jq']} is false on: {stdout[:110]}", "goat-cli")
     return Verdict(PASS, f"ok{where}: {stdout[:110]}", "goat-cli")
 

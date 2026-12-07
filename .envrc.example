@@ -416,6 +416,9 @@ export RELAY_SSH_KEY_DIR=""  # SECRET
 # ops/preflight-enrollment.sh
 export ROSENPASS_ENABLED=""  # SECRET
 
+# ops/e2e/vm/run.sh
+export RUN_HOST_KEY=""  # SECRET
+
 # ops/validation/probes.py
 export SAFE_BROWSING_API_KEY=""  # SECRET
 
@@ -531,6 +534,9 @@ export ADMIT_AUDIT_MEMORY_RESERVATION=""
 # ops/federation-e2e/lib/engine.sh
 export ADMIT_READMIT=""
 
+# ops/federation-e2e/lib/engine.sh
+export ADMIT_RESTART_OWED=""
+
 # ops/ci/check-adr-status-vs-code.sh
 export ADR_STATUS_BASELINE=""
 
@@ -636,7 +642,7 @@ export BAO_ADDR=""
 # ops/secrets/posture.py
 export BAO_CACERT=""
 
-# ops/federation/roundtrip/fedcheck.sh, ops/federation/roundtrip/responder.py
+# ops/federation/roundtrip/fedcheck.sh, ops/federation/roundtrip/responder-start.sh …
 export BASE=""
 
 # ops/ansible/roles/topic-decode-health-guard/files/topic-decode-health-guard.sh
@@ -746,6 +752,21 @@ export CHROME=""
 
 # ops/postgres/spock/ci-image.sh
 export CI_IMAGE_PULL_WAIT=""
+
+# ops/ansible/roles/change-journal/files/change-journal-settle.sh
+export CJ_CONTAINER=""
+
+# ops/ansible/roles/change-journal/files/change-journal-settle.sh
+export CJ_DATABASES=""
+
+# ops/ansible/roles/change-journal/files/change-journal-settle.sh
+export CJ_DOCKER=""
+
+# ops/ansible/roles/change-journal/files/change-journal-settle.sh
+export CJ_PRUNE_AFTER=""
+
+# ops/ansible/roles/change-journal/files/change-journal-settle.sh
+export CJ_QUERY_TIMEOUT=""
 
 # ops/e2e/vm/founder.sh
 export CLASS=""
@@ -1153,6 +1174,9 @@ export FED_ACCEPTANCE_ATTEMPT=""
 export FED_ACCEPTANCE_GAP=""
 
 # ops/federation/standup/acceptance.sh
+export FED_ACCEPTANCE_RESPONDER=""
+
+# ops/federation/standup/acceptance.sh
 export FED_ACCEPTANCE_RT_TIMEOUT=""
 
 # ops/federation/standup/acceptance.sh
@@ -1277,6 +1301,9 @@ export FED_PL_FAR_IP=""
 
 # ops/federation/standup/probe-launcher.sh
 export FED_PL_FAR_PORT=""
+
+# ops/federation/standup/probe-launcher.sh
+export FED_PL_IMAGE=""
 
 # ops/federation/standup/probe-launcher.sh
 export FED_PL_LOCAL=""
@@ -1498,6 +1525,9 @@ export FOUNDER_NET=""
 export FOUNDER_NJ_MB=""
 
 # ops/e2e/vm/founder.sh
+export FOUNDER_NODE_DATA_DISK=""
+
+# ops/e2e/vm/founder.sh
 export FOUNDER_NODE_LINK_PORT=""
 
 # ops/e2e/vm/founder.sh
@@ -1507,7 +1537,13 @@ export FOUNDER_NODE_MB=""
 export FOUNDER_OBS_MB=""
 
 # ops/e2e/vm/founder.sh
+export FOUNDER_OOB_INTERFACE=""
+
+# ops/e2e/vm/founder.sh
 export FOUNDER_PRESET=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_REBOOT_SETTLE=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_SB_MB=""
@@ -1526,6 +1562,9 @@ export FOUNDER_STEP_TIMEOUT=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_TAP_FAREND=""
+
+# ops/e2e/vm/founder.sh
+export FOUNDER_TAP_MANAGEMENT=""
 
 # ops/e2e/vm/founder.sh
 export FOUNDER_TAP_MODE=""
@@ -1622,6 +1661,9 @@ export GOATSTUFF_REPO=""
 
 # Makefile, ops/scripts/daily-review.sh
 export GOAT_ACK=""
+
+# ops/compose/mgmt-host/docker-compose.yml, ops/postgres/spock/init/01b-admin-store-databases.sh
+export GOAT_ADMIN_STORES_SHARED=""
 
 # ops/enrollment/cmd/wg-cp0/bundle_create_invoke.go
 export GOAT_AGE_IDENTITY=""
@@ -2044,6 +2086,9 @@ export HUB_DIRECTIVES_OWNER_REASSERT=""
 export HUB_DIRECTIVES_PORTAL_DB=""
 
 # ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh
+export HUB_DIRECTIVES_PORTAL_SCHEMA=""
+
+# ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh
 export HUB_DIRECTIVES_POSTGRES=""
 
 # ops/ansible/roles/spock-hub-directives/files/spock-hub-directives.sh
@@ -2213,6 +2258,9 @@ export LAB_BOX_MEMORY_MB=""
 
 # ops/vm-image/zero-saas/lab.sh
 export LAB_CPUS=""
+
+# ops/vm-image/zero-saas/lab.sh
+export LAB_IMAGE_CACHE=""
 
 # ops/vm-image/zero-saas/lab.sh
 export LAB_LAPTOP_MEMORY_MB=""
@@ -2919,6 +2967,9 @@ export REGIONS=""
 # ops/bootstrap/build-image-ec2.sh
 export REGISTRY_MIRROR=""
 
+# ops/ansible/roles/goat-zenoh-portal-store/files/registry-schema.sh
+export REGISTRY_REPLICATED=""
+
 # ops/scripts/kanidm-door-audit.sh
 export REINVITE=""
 
@@ -3082,6 +3133,12 @@ export ROOT_PART=""
 export ROTATION_WAIT_SEC=""
 
 # ops/federation-e2e/units/rotation.sh
+export ROT_ADMIT_OWED=""
+
+# ops/federation-e2e/units/rotation-keys.d/ca.sh
+export ROT_CA_PARTNER_FROM_11=""
+
+# ops/federation-e2e/units/rotation.sh
 export ROT_NA=""
 
 # ops/loadtest/rca-throughput-decomposition.sh
@@ -3113,6 +3170,12 @@ export RP_LEDGER=""
 
 # ops/e2e/system.sh
 export RUNNER_ENVIRONMENT=""
+
+# ops/e2e/vm/run.sh, ops/e2e/vm/types/scapegoat.sh …
+export RUN_HOST=""
+
+# ops/e2e/vm/run.sh
+export RUN_HOST_KNOWN_HOSTS=""
 
 # ops/grant-crypto/transport-proof/run.sh
 export RUST_LOG=""
@@ -3355,7 +3418,16 @@ export T2_BASE_URL=""
 export T3_BASE_URL=""
 
 # ops/e2e/vm/types/small-computer.sh
+export TANG_BIND=""
+
+# ops/e2e/vm/types/small-computer.sh
+export TANG_HOST=""
+
+# ops/e2e/vm/types/small-computer.sh
 export TANG_PID=""
+
+# ops/e2e/vm/types/small-computer.sh
+export TANG_PORT=""
 
 # ops/e2e/vm/types/small-computer.sh, ops/rpi-base-image/04-bind-tang.sh …
 export TANG_THP=""
@@ -3365,6 +3437,9 @@ export TANG_URL=""
 
 # ops/e2e/vm/tap-count.py
 export TAP_COUNT_ROOT=""
+
+# ops/e2e/vm/founder.sh
+export TAP_MGMT=""
 
 # ops/e2e/bench/tap-run.sh
 export TAP_RUN_ID=""
@@ -3527,6 +3602,9 @@ export VM_CPUS=""
 
 # ops/e2e/vm/vm.sh
 export VM_DISK_SIZE=""
+
+# ops/e2e/vm/run.sh, ops/e2e/vm/types/billie.sh …
+export VM_FAMILY=""
 
 # ops/e2e/feeds-release.sh, ops/e2e/pipe-release.sh …
 export VM_IMAGES=""

@@ -13,7 +13,7 @@
 #   code     stable; `E_*` = goat's own codes (crates/goat-cli/src/errors.rs),
 #            `GB-NNN` = goatbuilder's, `X-<TOOL>-NNN` = a tool either binary calls
 #   tool     who prints it
-#   title    the claim, in the operator's words
+#   title    the claim, in the words an operator uses
 #   what     what happened, one or two sentences
 #   causes   the likely reasons, most likely first
 #   fixes    what to do, as commands where a command exists
@@ -755,7 +755,7 @@ entries:
   - code: GB-430
     tool: goatbuilder
     title: this machine class declares no NetBird groups of its own, so join-node does not enrol it
-    what: "`join-node` mints a node's setup key with the groups the founder's own peer holds, which are the site's INFRA group: what a management host joins, a core node or a phone node (which converges as core). No other class may take them: a break-glass node reaches only INFRA and NETWORK on port 22, and INFRA on udp 5353 (ADR 1114), a network-jump host is kept out of INFRA (ADR 1131), an observability host takes INFRA alone through its own type file's declaration (ADR 1275), not the founder peer's groups, and a goat-processors machine takes FUSION alone the same way (ADR 1275 2d), a simple-boundary, network-tap or vendor-gateway machine takes its own class, SIMPLE-BOUNDARY, TAP or VENDOR-GATEWAY (ADR 1275 2a, 2b, 2f), a first-bite machine takes its own class, FIRST-BITE (ADR 1284), and a federation-boundary machine is placed in PEERING-EDGE by the membership declaration after enrolling with no group (ADR 1219; ADR 1275 Decision 4). Until its type file declares the groups its node joins (`mesh_groups:`), the run is refused at its first phase, before the node changes, and phase 10 refuses on its own. Nothing was changed."
+    what: "`join-node` mints a node's setup key with the groups the founder's own peer holds, which are the site's INFRA group: what a management host joins, a core node or a phone node (which converges as core). No other class may take them: a break-glass node reaches only INFRA and NETWORK on port 22, and INFRA on udp 5353 (ADR 1114), a network-jump host is kept out of INFRA (ADR 1131), an observability host takes INFRA alone through its own type file's declaration (ADR 1275), not the founder peer's groups, and a goat-processors machine takes FUSION alone the same way (ADR 1275 2d), a simple-boundary, network-tap or vendor-gateway machine takes its own class, SIMPLE-BOUNDARY, TAP or VENDOR-GATEWAY (ADR 1275 2a, 2b, 2f), a first-bite machine takes its own class, FIRST-BITE (ADR 1284), a scapegoat machine takes its own class, SCAPEGOAT (ADR 1300), and a federation-boundary machine is placed in PEERING-EDGE by the membership declaration after enrolling with no group (ADR 1219; ADR 1275 Decision 4). Until its type file declares the groups its node joins (`mesh_groups:`), the run is refused at its first phase, before the node changes, and phase 10 refuses on its own. Nothing was changed."
     causes:
       - "join-node --class <class> for a class other than core or phone, over a range that includes phase 10"
     fixes:
@@ -770,7 +770,7 @@ entries:
   - code: GB-431
     tool: goatbuilder
     title: the NetBird group a machine's type declares cannot be minted at this site
-    what: "The type file declares the NetBird groups its node joins (`mesh_groups:`), and join-node phase 10 mints the node's key with exactly those. One of them is not a group this type may declare (BREAKGLASS, by the breakglass type only, ADR 1114; INFRA, by the obs type only, ADR 1275; FUSION, by the goat-processors type only, ADR 1275 2d; SIMPLE-BOUNDARY by the simple-boundary type only, TAP by the network-tap type only and VENDOR-GATEWAY by the vendor-gateway type only, ADR 1275 2a, 2b and 2f; FIRST-BITE, by the first-bite type only, ADR 1284; PEERING-EDGE, by the federation-boundary type only, ADR 1219; never a person tier; a private overlay's type may declare a group of its site's own taxonomy, never one of those reserved tiers, a tier of people (PLATFORM-ADMIN, MONITOR, DEVELOPER, OBSERVER, CREW, P2P, HANDSET) or a holding lane (PROBATION-*, QUARANTINED), ADR 1275 2e), or the site's taxonomy (ops/ansible/netbird_acl_taxonomy.yml) has no such group, so the declared ACL never made it, or no rule of the site's rule intents (ops/ansible/netbird_acl_matrix.yml) declares PLATFORM-ADMIN reaching it, `action: accept`, and either `protocol: all` with no port list (ADR 1114 §2: any port) or `protocol: tcp` with the port string \"22\" listed (SSH: not the ADR's wording but join-node's own minimum, what its later phases and a person need; a port written as a number is not counted, because the management API takes port strings), `bidirectional: false` stated (a rule that leaves it out is applied as bidirectional, and a bidirectional rule would let the node open connections to admins' devices), PLATFORM-ADMIN a source and the group a destination. A drop rule, a rule that names the group only as a source, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as HOST:BREAKGLASS (another scope's group, not this site's) are not counted. FUSION, the goat-processors type's group, also needs a rule that lets INFRA reach it on tcp 22 (`action: accept`, `protocol: all` with no port list or `protocol: tcp` with \"22\" listed, INFRA a source and FUSION a destination, either direction flag; ADR 1275 2d): the site's management hosts finish and tend the node over the mesh, as the substrate rule infra → all reaches every peer. A core or phone type that declares groups is refused too: it takes the founder peer's groups. The check reads the declaration, not the ACL the management API holds now: run the declared ACL after a change. The run is refused at its first phase, before the node changes. Nothing was changed."
+    what: "The type file declares the NetBird groups its node joins (`mesh_groups:`), and join-node phase 10 mints the node's key with exactly those. One of them is not a group this type may declare (BREAKGLASS, by the breakglass type only, ADR 1114; INFRA, by the obs type only, ADR 1275; FUSION, by the goat-processors type only, ADR 1275 2d; SIMPLE-BOUNDARY by the simple-boundary type only, TAP by the network-tap and goatrope types only (goatrope while it declares no relay, GB-605) and VENDOR-GATEWAY by the vendor-gateway type only, ADR 1275 2a, 2b and 2f; FIRST-BITE, by the first-bite type only, ADR 1284; SCAPEGOAT, by the scapegoat type only, ADR 1300; PEERING-EDGE, by the federation-boundary type only, ADR 1219; never a person tier; a private overlay's type may declare a group of its site's own taxonomy, never one of those reserved tiers, a tier of people (PLATFORM-ADMIN, MONITOR, DEVELOPER, OBSERVER, CREW, P2P, HANDSET) or a holding lane (PROBATION-*, QUARANTINED), ADR 1275 2e), or the site's taxonomy (ops/ansible/netbird_acl_taxonomy.yml) has no such group, so the declared ACL never made it, or no rule of the site's rule intents (ops/ansible/netbird_acl_matrix.yml) declares PLATFORM-ADMIN reaching it, `action: accept`, and either `protocol: all` with no port list (ADR 1114 §2: any port) or `protocol: tcp` with the port string \"22\" listed (SSH: not the ADR's wording but join-node's own minimum, what its later phases and a person need; a port written as a number is not counted, because the management API takes port strings), `bidirectional: false` stated (a rule that leaves it out is applied as bidirectional, and a bidirectional rule would let the node open connections to admins' devices), PLATFORM-ADMIN a source and the group a destination. A drop rule, a rule that names the group only as a source, a rule whose ports leave out 22, a bidirectional rule and a qualified name such as HOST:BREAKGLASS (another scope's group, not this site's) are not counted. FUSION, the goat-processors type's group, also needs a rule that lets INFRA reach it on tcp 22 (`action: accept`, `protocol: all` with no port list or `protocol: tcp` with \"22\" listed, INFRA a source and FUSION a destination, either direction flag; ADR 1275 2d): the site's management hosts finish and tend the node over the mesh, as the substrate rule infra → all reaches every peer. A core or phone type that declares groups is refused too: it takes the founder peer's groups. The check reads the declaration, not the ACL the management API holds now: run the declared ACL after a change. The run is refused at its first phase, before the node changes. Nothing was changed."
     causes:
       - "a goatlite, whose rendered taxonomy and ACL carry only INFRA, PLATFORM-ADMIN and DEVELOPER"
       - "a site whose taxonomy declares the group but whose rules never name it"
@@ -927,7 +927,7 @@ entries:
       - "goatbuilder federate runs on an operator's workspace, not on the edge host, and the edge group's install of the peering certificates is off"
       - "the inventory names this machine by an address of its own, not as ansible_connection=local"
     fixes:
-      - "set goat_zenoh_edge_install_certs: true for the edge group (the role then installs the leaves, the partner's CA and our CA's certificate from this machine, never a CA key); run goatbuilder federate allocate again when the deployment is rendered; then goatbuilder federate <peering> --from 12"
+      - "set goat_zenoh_edge_install_certs: true in a hand-written file under ops/ansible/group_vars/<edge_group>/ (for example certs.yml), or under group_vars/peering_edges/ or group_vars/all/ for every edge; goatbuilder does not read it from a site group's group_vars (the role then installs the leaves, the partner's CA and our CA's certificate from this machine, never a CA key); run goatbuilder federate allocate again when the deployment is rendered; then goatbuilder federate <peering> --from 12"
       - "if this machine is the edge host, mark it ansible_connection=local in the inventory"
     read: docs/design/federation-certificate-lifecycle.md
     matches:
@@ -3053,11 +3053,11 @@ entries:
   - code: GB-251
     tool: goatbuilder
     title: no SSH user is declared for a new machine
-    what: "join-node reaches a new machine as the project's declared SSH user before anything is installed on it. The checkout declares none, and no name is right for every project's machines, so a real run refuses (a dry run plans with a placeholder)."
+    what: "join-node reaches a new machine over SSH before anything is installed on it, as the account the checkout declares for it: the node's ansible_user (host_vars, its inventory line, its group's group_vars or [<group>:vars]), else the project's SSH user. The checkout declares none, and no name is right for every project's machines, so a real run refuses (a dry run plans with a placeholder)."
     causes:
-      - "deploy.ssh_user (or lite.ssh_user) is not set in goatbuilder.yaml"
+      - "the node has no ansible_user, and deploy.ssh_user (or lite.ssh_user) is not set in goatbuilder.yaml"
     fixes:
-      - "set deploy.ssh_user in ops/goatbuilder/goatbuilder.yaml"
+      - "set the node's ansible_user on its inventory line, or deploy.ssh_user in ops/goatbuilder/goatbuilder.yaml"
       - "goatbuilder join-node ... --dry-run   (plans without it)"
     read: docs/design/goatbuilder.md
     matches:
@@ -4342,7 +4342,7 @@ entries:
       - enforce with the Default policy action delete
       - the teardown play, which only deletes
       - "the run was at a site whose Spock node is not goatnet_hub_site, or at the hub while it is cut off (the message names the subscription and its state)"
-      - "the goatnet has more than one site (the site declares a netbird_mgmt replication set, or its NetBird database subscribes to another site) and declares no goatnet_hub_site"
+      - "the goatnet has more than one site (the site declares a netbird_mgmt replication set, its NetBird database subscribes to another site, or that database has Spock and its subscriptions cannot be read) and declares no goatnet_hub_site"
     fixes:
       - "wait for the heal; the hub then runs ops/ansible/netbird-acl-bootstrap.yml and netbird-acl-cutover.yml without cut_off and makes the creates and deletes"
       - "declare the hub's Spock node as goatnet_hub_site in the goatnet's group_vars (docs/design/island-mode-multi-writer.md, the hub's authority), then run it at the hub"
@@ -5641,6 +5641,14 @@ entries:
     fixes:
       - "ssh -v <ssh user>@<host> true 2>&1 | grep -i 'offering\\|denied'"
       - "goat admin ssh-key …   (register the key through the goatnet)"
+    # A standup step before the goatnet is made (phases 1 to 12) has no goatnet
+    # to register a key through: the key is the one on this laptop, loaded and
+    # on the box's user, as tutorial 0 section 1 sets it up.
+    fixes_before_goatnet:
+      - "ssh -v <ssh user>@<host> true 2>&1 | grep -i 'offering\\|denied'"
+      - "ssh-add <your key>   (load it into the agent; on macOS: ssh-add --apple-use-keychain <your key>)"
+      - "IdentityFile <your key> under the host's entry in ~/.ssh/config   (a key that is not ssh's default)"
+      - "ssh-copy-id <ssh user>@<host>   (or add the .pub line to that user's .ssh/authorized_keys through the provider's console)"
     read: docs/design/ssh-key-self-service.md
     matches:
       - "Permission denied \\(publickey"
@@ -6206,7 +6214,7 @@ entries:
     what: "ops/federation/standup/probe-launcher.sh (phase 14's run-owned acceptance probes) refused before it touched the edge host: a setting it needs is not set, a value that goes into a command on the edge host is not of its form, or the call is not one of start, stop and alive with their arguments. The message names the setting."
     causes:
       - "FED_PL_SSH (user@address of the edge host) or FED_PL_LOCAL=1 is not set"
-      - "FED_PL_REST_IP, FED_PL_FAR_IP, FED_PL_DIR, FED_PL_PORT or FED_PL_PINS is not set, or an address is not one IPv4 address"
+      - "FED_PL_REST_IP, FED_PL_FAR_IP, FED_PL_DIR or FED_PL_PORT is not set, neither FED_PL_IMAGE nor FED_PL_PINS is, or an address is not one IPv4 address"
       - "FED_PL_REST_IP is 0.0.0.0: the probe's REST port writes as the probe's identity, so it binds to one address"
       - "FED_PL_DIR lacks <kind>-cert.pem, <kind>-key.pem or far-ca.pem for the kind asked"
       - "a stop or alive handle is not one this launcher gave (goat-probe-<kind>-<run>)"
@@ -6218,13 +6226,14 @@ entries:
   - code: X-PROBE-002
     tool: probe-launcher.sh
     title: "the edge host's pins carry no zenoh image pinned by digest"
-    what: "ops/federation/standup/probe-launcher.sh takes the probe's image from the edge host's group_vars pins.yml (FED_PL_PINS), its zenoh_router_image. The file cannot be read, or that value is not an image pinned by @sha256 digest, so no probe was started."
+    what: "ops/federation/standup/probe-launcher.sh takes the probe's image from FED_PL_IMAGE (goatbuilder gives our edge's goat_zenoh_edge_image), else from the edge host's group_vars pins.yml (FED_PL_PINS), its zenoh_router_image. FED_PL_IMAGE is not an image pinned by @sha256 digest, or the pins file cannot be read or its value is not, so no probe was started."
     causes:
+      - "FED_PL_IMAGE is a tag, or still carries a template expression such as {{ ghcr_org }}"
       - "FED_PL_PINS names another file than the edge host's group_vars/<group>/pins.yml"
       - "the pins are not rendered yet, or zenoh_router_image is a tag or a template expression"
     fixes:
       - "goatbuilder pins   (render every member's pins.yml from ops/pins/fleet-pins.yaml)"
-      - "point FED_PL_PINS at the edge host's group_vars/<group>/pins.yml"
+      - "point FED_PL_PINS at the edge host's group_vars/<group>/pins.yml, or give FED_PL_IMAGE as <image>@sha256:<digest>"
     read: ops/pins/fleet-pins.yaml
     matches:
       - "^probe-launcher: .*\\(X-PROBE-002\\)"
@@ -6839,3 +6848,17 @@ entries:
       - "fix the cause the log names, then resume from phase 7, which runs the relay tier and the proof again"
     read: docs/operations/goatnet-standup.md
     exit: 1
+  - code: GB-610
+    tool: goatbuilder
+    title: the python3 on PATH cannot import yaml
+    what: "join-node's phases run their scripts with the python3 on PATH, and those scripts need PyYAML. That python3 cannot import yaml, so the first phase in range that runs one would stop on 'needs PyYAML' partway through the node. join-node checks before the first phase and refuses, naming that phase and, when it found one, the interpreter that can import yaml (Ansible's own)."
+    causes:
+      - "the terminal has not activated the Python environment that carries PyYAML"
+      - "a fresh machine whose system python3 has no PyYAML"
+    fixes:
+      - "activate the Python environment that carries PyYAML in this terminal, then re-run with the same --from"
+      - "pip install pyyaml   (for the python3 on PATH)"
+    read: docs/design/goatbuilder.md
+    matches:
+      - "cannot import yaml (PyYAML), so the run would stop there"
+    exit: 2

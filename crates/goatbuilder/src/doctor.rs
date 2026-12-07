@@ -14,7 +14,7 @@ use anyhow::{Result};
 use crate::config::{self, Component};
 use crate::{Check, Report, EXIT_REFUSED};
 
-pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool, browser_tests: bool) -> Result<Report> {
+pub fn run(repo: &Path, only_env: Option<&str>, only_site: Option<&str>, frozen: bool, credentials: bool, browser_tests: bool) -> Result<Report> {
     let mut checks = Vec::new();
 
     // 1. The config itself.
@@ -51,6 +51,9 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
             if let Some(l) = &c.lite {
                 checks.push(ok("lite", lite_summary(l, c.secrets.as_ref().map(|s| s.store.as_str()))));
             }
+            // The config is generated from the pins, the ladder and the project
+            // values: a hand edit is refused with the regenerate line (GB-613).
+            checks.extend(crate::genconfig::checks(repo));
             Some(c)
         }
         Err(e) => {
@@ -106,6 +109,7 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
     } else {
         None
     };
+    let mut ansible_version: Option<String> = None;
     for (tool, why, fix) in [
         ("git", "the source of record", "install git"),
         (
@@ -145,7 +149,9 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
             }
         }
         if tool == "ansible-playbook" && which(tool) {
-            checks.push(ansible_row(Cmd::new(tool).arg("--version").output()));
+            let out = Cmd::new(tool).arg("--version").output();
+            ansible_version = out.as_ref().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+            checks.push(ansible_row(out));
             continue;
         }
         if which(tool) {
@@ -200,6 +206,34 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
             format!("python3 not runnable: {e}"),
             "install python3",
         )),
+    }
+
+    // 2a. What the plays need from the ansible that runs them: the collections
+    // ops/ansible/requirements.yml lists, read by the ansible-galaxy beside
+    // ansible-playbook; and, where a connection goes through AWS Systems
+    // Manager, boto3 and botocore in ansible's own Python and the Session
+    // Manager plugin.
+    if let Some(playbook) = which_path("ansible-playbook") {
+        let required = required_collections(repo);
+        if !required.is_empty() {
+            let galaxy = playbook.with_file_name("ansible-galaxy");
+            let listed = Cmd::new(&galaxy)
+                .args(["collection", "list", "--format", "json"])
+                .output()
+                .map_err(|e| e.to_string())
+                .and_then(|o| galaxy_listing(o.status.success(), &String::from_utf8_lossy(&o.stdout), &String::from_utf8_lossy(&o.stderr)));
+            checks.push(collections_row(&required, &galaxy, listed));
+        }
+    }
+    let ssm = aws_ssm_need(repo, cfg.as_ref(), lite_cfg.as_ref(), only_env, only_site);
+    if ssm.connection.is_some() || ssm.door.is_some() {
+        if let Some(skip) = aws_skip.as_deref() {
+            checks.push(ok("python:aws-ssm", format!("skipped: declared: {skip}")));
+        } else {
+            let py = ansible_version.as_deref().and_then(ansible_python).unwrap_or_else(|| "python3".to_string());
+            let has = ssm.connection.is_some().then(|| python_at_has(&py, &["boto3", "botocore"]));
+            checks.extend(aws_ssm_rows(&ssm, &py, has, which("session-manager-plugin")));
+        }
     }
 
     // 2b. The environment's own op:// references. `op run` validates EVERY
@@ -328,12 +362,14 @@ pub fn run(repo: &Path, only_env: Option<&str>, frozen: bool, credentials: bool,
         // probe's answer in its record).
         let mut wanted = Vec::new();
         let table = crate::pins::load_table(&crate::pins::Paths::new(repo).table()).ok();
-        for env in cfg
+        let scoped: Vec<config::Environment> = cfg
             .environments
             .iter()
             .filter(|e| only_env.map(|o| o == e.name).unwrap_or(true))
             .filter(|e| e.converger != "pull-agent" && !e.groups.is_empty())
-        {
+            .map(|e| config::Environment { groups: secrets_groups(e, only_site), ..e.clone() })
+            .collect();
+        for env in &scoped {
             for (name, comp) in &cfg.components {
                 if let Some(var) = declared_off(repo, &env.groups, comp.ledger.as_deref().unwrap_or(name)) {
                     checks.push(declared_off_row(&env.name, &env.groups, name, &var));
@@ -389,7 +425,7 @@ fn checkout_check(repo: &Path, frozen: bool, offline: bool) -> Check {
     if branch != "main" && branch != "master" {
         return refused(
             "checkout",
-            format!("{} is on '{}': releases run from a main checkout, or from a checkout exactly at {tag}, the release of this goatbuilder (rc.sh deploys from the invoking checkout; F-586)", repo.display(), if branch.is_empty() { "a detached HEAD" } else { &branch }),
+            format!("{} is on '{}': releases run from a main checkout, or from a checkout exactly at {tag}, the release of this goatbuilder (rc.sh deploys from the invoking checkout; F-586); a goatbuilder built from source runs from a main checkout, not from the commit it was built at", repo.display(), if branch.is_empty() { "a detached HEAD" } else { &branch }),
             "git checkout main && git pull --ff-only origin main",
         );
     }
@@ -600,6 +636,19 @@ fn component_secrets(repo: &Path, env: &config::Environment, name: &str, comp: &
     (!needed.is_empty()).then_some(needed)
 }
 
+/// The groups whose deploys the secrets rows of `env` are computed over: with
+/// `--site`, only the site's own group when the environment holds it, so a
+/// component the site declares absent or turns off is a declared skip there and
+/// not a missing secret (no run of that site reaches it); otherwise every
+/// group of the environment.
+fn secrets_groups(env: &config::Environment, only_site: Option<&str>) -> Vec<String> {
+    let own = only_site.map(|s| format!("{}_hosts", s.replace('-', "_")));
+    match own {
+        Some(g) if env.groups.contains(&g) => vec![g],
+        _ => env.groups.clone(),
+    }
+}
+
 /// The variable that turns `component` off (the endstate catalog's
 /// `present: {var: ...}`, ops/goatbuilder/endstate/catalog.yaml), when every
 /// one of the groups' group_vars sets it false; None when any group leaves it
@@ -671,12 +720,17 @@ fn secrets_row(repo: &Path, state: &Path, env: &config::Environment, name: &str,
     // phase has run, so its absence is named with the phase, not refused. Once
     // this machine's standup record shows the phase done, it is missing like
     // any other variable.
-    let (later, missing): (Vec<&str>, Vec<&str>) = missing.into_iter().partition(|e| made_by_standup(e).is_some_and(|(phase, _)| standup_phase_done(state, e, phase) != Some(true)));
+    // A joining site's own secrets are written by its phase 3, so they are such
+    // values too.
+    let joiners = joiner_phase3_names(repo, env);
+    let sites = known_sites(repo, env);
+    let made = |e: &str| made_by_standup(e).map(|(p, w)| (p, w, e.strip_suffix(NB_TOKEN_SUFFIX).unwrap_or_default().to_string())).or_else(|| made_by_joiner_phase3(e, &joiners));
+    let (later, missing): (Vec<&str>, Vec<&str>) = missing.into_iter().partition(|e| made(e).is_some_and(|(phase, _, site)| site_phase_done(state, &site, phase, &sites) != Some(true)));
     let later_text = later
         .iter()
         .map(|e| {
-            let (phase, what) = made_by_standup(e).unwrap_or_default();
-            match standup_phase_done(state, e, phase) {
+            let (phase, what, site) = made(e).unwrap_or_default();
+            match site_phase_done(state, &site, phase, &sites) {
                 // A second operator machine has no record of a standup run elsewhere.
                 None => format!("no standup record on this machine ({}): before the first standup, {e} is made by phase {phase} ({what}); if this goatnet's standup ran on another machine, export {e} here", state.display()),
                 Some(_) => format!("{e} is made by phase {phase} of the standup ({what}), and this machine's standup record in {} shows phase {phase} not yet done for its site; once it does, this row checks it", state.display()),
@@ -710,19 +764,86 @@ pub fn made_by_standup(var: &str) -> Option<(u32, &'static str)> {
 /// The site's NetBird API token is `<SITE>_NB_API_TOKEN` (standup.rs names it so).
 const NB_TOKEN_SUFFIX: &str = "_NB_API_TOKEN";
 
+/// What a joining site's phase 3 writes: for each site of `env` whose group_vars
+/// declare `goatnet_founder: false`, its upper-cased name (`-` as `_`) and every
+/// name of ops/scripts/newsite-secrets.sh's SPEC under it, less the optional
+/// pair that needs --bootstrap-operator. join-site-secrets.py writes each of
+/// them, the shared ones resolving to the founder's.
+fn joiner_phase3_names(repo: &Path, env: &config::Environment) -> BTreeMap<String, std::collections::BTreeSet<String>> {
+    let spec = std::fs::read_to_string(repo.join("ops/scripts/newsite-secrets.sh")).unwrap_or_default();
+    let line = regex::Regex::new(r"^\$\{S\}_([A-Z0-9_]+)\|([^|]*)\|").unwrap();
+    let suffixes: Vec<String> = spec
+        .lines()
+        .filter_map(|l| line.captures(l))
+        .filter(|c| !c[2].starts_with("pair:"))
+        .map(|c| c[1].to_string())
+        .collect();
+    let mut out = BTreeMap::new();
+    for g in &env.groups {
+        let vars = group_scalars(repo, std::slice::from_ref(g));
+        if vars.get("goatnet_founder").map(String::as_str) != Some("false") {
+            continue;
+        }
+        let Some(site) = vars.get("site_id") else { continue };
+        let upper = site.to_uppercase().replace('-', "_");
+        let names = suffixes.iter().map(|s| format!("{upper}_{s}")).collect();
+        out.insert(upper, names);
+    }
+    out
+}
+
+/// `var` as a value a joining site's phase 3 writes: the phase, what it is,
+/// and the site whose record says whether that phase ran.
+fn made_by_joiner_phase3(var: &str, joiners: &BTreeMap<String, std::collections::BTreeSet<String>>) -> Option<(u32, &'static str, String)> {
+    joiners
+        .iter()
+        .find(|(_, names)| names.contains(var))
+        .map(|(site, _)| (3, "a joining site's secrets, which join-site-secrets.py writes, the shared ones from its founder", site.clone()))
+}
+
 /// What this machine's standup record (`<state>/standup-<site>-timings.tsv`,
 /// one row per step: ts, phase, label, seconds, rc, cause) says of `phase` for
 /// the site `var` belongs to (`var` less its suffix is the site upper-cased,
 /// `-` as `_`): None when there is no record for the site on this machine,
 /// Some(true) when `phase` or a later one finished with exit 0, else Some(false).
+#[cfg(test)]
 fn standup_phase_done(state: &Path, var: &str, phase: u32) -> Option<bool> {
-    let site_upper = var.strip_suffix(NB_TOKEN_SUFFIX)?;
+    site_phase_done(state, var.strip_suffix(NB_TOKEN_SUFFIX)?, phase, &[])
+}
+
+/// The upper-cased site names (`-` as `_`) the environment's groups declare.
+fn known_sites(repo: &Path, env: &config::Environment) -> Vec<String> {
+    env.groups.iter().filter_map(|g| group_scalars(repo, std::slice::from_ref(g)).get("site_id").map(|s| s.to_uppercase().replace('-', "_"))).collect()
+}
+
+/// Whether `rest`, the `<site>-<node>` of a join-node record's name, is the
+/// site `site_upper`'s. Site and node names both may hold `-`, so the longest
+/// prefix that names `site_upper` or another of the known `sites` decides.
+fn join_record_site_is(rest: &str, site_upper: &str, sites: &[String]) -> bool {
+    rest.match_indices('-')
+        .map(|(i, _)| rest[..i].to_uppercase().replace('-', "_"))
+        .rev()
+        .find(|p| p == site_upper || sites.contains(p))
+        .is_some_and(|p| p == site_upper)
+}
+
+/// [`standup_phase_done`] for the site whose upper-cased name is `site_upper`,
+/// from standup's record of the site and join-node's records of its machines
+/// (`join-node-<site>-<node>-timings.tsv`, the same columns): join-node runs a
+/// joining site's phases. `sites` are the other known sites, which tell a
+/// join-node record's site from its node.
+fn site_phase_done(state: &Path, site_upper: &str, phase: u32, sites: &[String]) -> Option<bool> {
     let records: Vec<std::path::PathBuf> = std::fs::read_dir(state)
         .ok()?
         .flatten()
         .filter(|e| {
             let file = e.file_name().to_string_lossy().to_string();
-            file.strip_prefix("standup-").and_then(|f| f.strip_suffix("-timings.tsv")).is_some_and(|site| site.to_uppercase().replace('-', "_") == site_upper)
+            let Some(stem) = file.strip_suffix("-timings.tsv") else { return false };
+            if let Some(site) = stem.strip_prefix("standup-") {
+                site.to_uppercase().replace('-', "_") == site_upper
+            } else {
+                stem.strip_prefix("join-node-").is_some_and(|rest| join_record_site_is(rest, site_upper, sites))
+            }
         })
         .map(|e| e.path())
         .collect();
@@ -1747,6 +1868,162 @@ fn ansible_row(out: std::io::Result<std::process::Output>) -> Check {
     }
 }
 
+/// The collections `ops/ansible/requirements.yml` lists, by name (`- name: ansible.posix`).
+fn required_collections(repo: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(repo.join("ops/ansible/requirements.yml")) else { return Vec::new() };
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("- name:"))
+        .map(|v| v.split('#').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'').to_string())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// Where `tool` is on PATH, as the shell resolves it.
+fn which_path(tool: &str) -> Option<PathBuf> {
+    let out = Cmd::new("sh").args(["-c", &format!("command -v {tool}")]).output().ok()?;
+    let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !p.is_empty()).then(|| PathBuf::from(p))
+}
+
+/// The Python interpreter ansible-playbook runs on, from its `--version` text
+/// (`python version = 3.12.3 (main, ...) [GCC 13.3.0] (/usr/bin/python3)`).
+fn ansible_python(version_text: &str) -> Option<String> {
+    let line = version_text.lines().find_map(|l| l.trim().strip_prefix("python version = "))?;
+    let start = line.rfind(" (")? + 2;
+    let path = line[start..].strip_suffix(')')?;
+    path.starts_with('/').then(|| path.to_string())
+}
+
+/// `ansible-galaxy collection list --format json`'s answer: its JSON, or why it
+/// gave none. On a machine where no collection was ever installed, no collection
+/// directory exists and it refuses with "None of the provided paths were usable":
+/// that is an empty listing, so the row names every collection as missing.
+fn galaxy_listing(success: bool, stdout: &str, stderr: &str) -> std::result::Result<String, String> {
+    if success {
+        return Ok(stdout.to_string());
+    }
+    if stderr.contains("None of the provided paths were usable") {
+        return Ok("{}".to_string());
+    }
+    Err(stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output").trim().to_string())
+}
+
+/// Every collection requirements.yml lists is installed where the ansible-galaxy
+/// beside ansible-playbook looks (`galaxy`, its path; `listed`, its
+/// `collection list --format json` output or why it did not run). A second
+/// ansible-galaxy elsewhere on PATH can answer an install for another ansible.
+fn collections_row(required: &[String], galaxy: &Path, listed: std::result::Result<String, String>) -> Check {
+    let name = "ansible:collections";
+    let fix = format!("{} collection install -r ops/ansible/requirements.yml", galaxy.display());
+    let text = match listed {
+        Ok(t) => t,
+        Err(e) => return refused(name, format!("{} did not list the installed collections: {e}", galaxy.display()), &fix),
+    };
+    let have: std::collections::BTreeSet<String> = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .map(|paths| paths.values().filter_map(|c| c.as_object()).flat_map(|c| c.keys().cloned().collect::<Vec<_>>()).collect())
+        .unwrap_or_default();
+    let missing: Vec<&str> = required.iter().map(String::as_str).filter(|c| !have.contains(*c)).collect();
+    if missing.is_empty() {
+        ok(name, format!("{} collection(s) of ops/ansible/requirements.yml installed for {}", required.len(), galaxy.display()))
+    } else {
+        refused(name, format!("not installed for {}: {} (ops/ansible/requirements.yml lists them; a play using one stops at parse time)", galaxy.display(), missing.join(", ")), &fix)
+    }
+}
+
+/// Why this run needs AWS Systems Manager on this machine. Two uses differ in
+/// what they need: an ansible connection `community.aws.aws_ssm` imports boto3
+/// and botocore in ansible's Python and runs the Session Manager plugin; an ssm
+/// door (`aws ssm start-session`, env-door.sh) runs the plugin only, and ansible
+/// then connects through it over ssh.
+#[derive(Debug, Default, PartialEq)]
+struct SsmNeed {
+    /// Why ansible connects over aws_ssm, or None.
+    connection: Option<String>,
+    /// Why an ssm door is opened, or None.
+    door: Option<String>,
+}
+
+/// The SSM needs of the environments and sites this run checks (`only_env`,
+/// `only_site`; all declared ones without them). Ansible connects over aws_ssm
+/// when an inventory under ops/ansible/inventory/ already says so, or when a
+/// site's standup writes one: generate-relays.sh writes the relay inventory of
+/// every internet site (a joiner's is its founder's) with an aws_ssm connection,
+/// in the run itself, so a fresh checkout holds no such file yet. A site is an
+/// internet site as standup decides it: `dashboard_cert_delivery_mode: acme` in
+/// its group's vars.yml, or a goatlite with a `lite.internet` block.
+fn aws_ssm_need(repo: &Path, cfg: Option<&config::Config>, lite: Option<&config::Config>, only_env: Option<&str>, only_site: Option<&str>) -> SsmNeed {
+    let mut need = SsmNeed::default();
+    let dir = repo.join("ops/ansible/inventory");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "ini")).collect())
+        .unwrap_or_default();
+    files.sort();
+    need.connection = files.iter().find_map(|f| {
+        let t = std::fs::read_to_string(f).ok()?;
+        t.lines()
+            .any(|l| !l.trim_start().starts_with(['#', ';']) && l.contains("ansible_connection") && l.contains("aws_ssm"))
+            .then(|| format!("{} connects over aws_ssm", rel(repo, f)))
+    });
+    let envs: Vec<&config::Environment> = cfg.map(|c| c.environments.iter().filter(|e| only_env.is_none_or(|o| o == e.name)).collect()).unwrap_or_default();
+    let in_scope = |site: &str| only_site.is_none_or(|o| o == site);
+    let sites: Vec<String> = match only_site {
+        Some(s) => vec![s.to_string()],
+        None => envs.iter().flat_map(|e| e.sites.iter().map(|s| s.name.clone())).collect(),
+    };
+    if need.connection.is_none() {
+        need.connection = sites.iter().find_map(|site| {
+            let gv = repo.join("ops/ansible/group_vars").join(format!("{}_hosts", site.replace('-', "_"))).join("vars.yml");
+            crate::standup::gv_matches(&gv, "dashboard_cert_delivery_mode", "acme").then(|| {
+                format!("site {site} is an internet site (dashboard_cert_delivery_mode: acme), so its standup writes a relay inventory with generate-relays.sh that connects over aws_ssm")
+            })
+        });
+    }
+    if need.connection.is_none() {
+        need.connection = lite.and_then(|c| c.lite.as_ref()).filter(|l| l.internet.is_some()).map(|l| {
+            format!("goatlite {} declares lite.internet, so its standup writes a relay inventory with generate-relays.sh that connects over aws_ssm", l.name)
+        });
+    }
+    need.door = envs.iter().find_map(|e| {
+        if e.transport.as_deref() == Some("ssm") {
+            return Some(format!("environment {} opens an ssm door", e.name));
+        }
+        e.sites.iter().find(|s| in_scope(&s.name) && s.transport.as_deref() == Some("ssm")).map(|s| format!("site {} of environment {} opens an ssm door", s.name, e.name))
+    });
+    need
+}
+
+/// The rows for `need` on this machine: boto3 and botocore in the Python
+/// ansible runs on (`py`; `has`, whether both import, asked only for an aws_ssm
+/// connection) and the Session Manager plugin on PATH (`plugin`), which both
+/// uses run.
+fn aws_ssm_rows(need: &SsmNeed, py: &str, has: Option<Result<bool>>, plugin: bool) -> Vec<Check> {
+    let mut rows = Vec::new();
+    if let (Some(reason), Some(has)) = (need.connection.as_deref(), has) {
+        let pip = format!("{py} -m pip install -r ops/ansible/requirements.txt");
+        rows.push(match has {
+            Ok(true) => ok("python:aws-ssm", format!("boto3 + botocore present in {py} ({reason})")),
+            Ok(false) => refused("python:aws-ssm", format!("GB-616 boto3 or botocore missing from {py}, the Python ansible runs on: {reason}, and that connection imports both"), &pip),
+            Err(e) => refused("python:aws-ssm", format!("GB-616 {py} not runnable: {e:#}"), &pip),
+        });
+    }
+    if let Some(reason) = need.connection.as_deref().or(need.door.as_deref()) {
+        rows.push(if plugin {
+            ok("tool:session-manager-plugin", format!("on PATH ({reason})"))
+        } else {
+            refused("tool:session-manager-plugin", format!("GB-616 session-manager-plugin is not on PATH: {reason}, and that runs it"), "install the AWS Session Manager plugin (macOS: brew install --cask session-manager-plugin)")
+        });
+    }
+    rows
+}
+
+fn python_at_has(py: &str, modules: &[&str]) -> Result<bool> {
+    let code = format!("import {}", modules.join(", "));
+    let status = Cmd::new(py).args(["-c", &code]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().map_err(|e| goat_errors::coded("GB-320", format!("could not start {py}: {e}")))?;
+    Ok(status.success())
+}
+
 /// Whether site `site`'s group (`<site>_hosts`, hyphens as underscores, the
 /// group standup reads) declares `assay_probe_enabled` true in its vars.yml, read
 /// as phase 12 reads it: a top-level key with a true value (true, yes, on or 1,
@@ -2159,9 +2436,31 @@ fn chromium_installed() -> bool {
 /// Every input a standup of `site` will reach, from one static scan
 /// (ops/scripts/standup-required-inputs.py, the same check goat-standup.sh runs as a
 /// phase-0 gate): one FAIL row per missing input or unset secret, all at once.
+/// A joining site's machines are join-node's (standup refuses it, GB-611), so
+/// there the scan reads join-node's plan for the site's first core instead.
 pub fn site_inputs(repo: &Path, site: &str) -> Vec<Check> {
     let script = repo.join("ops/scripts/standup-required-inputs.py");
-    let out = Cmd::new("python3").arg(&script).arg(site).arg("--json").current_dir(repo).output();
+    let mut cmd = Cmd::new("python3");
+    cmd.arg(&script).arg(site).arg("--json").current_dir(repo);
+    // Kept until the scan has read it; removed when dropped.
+    let mut _plan_file = None;
+    if crate::joinnode::site_is_joiner(repo, site) {
+        let group = format!("{}_hosts", site.replace('-', "_"));
+        let Some(node) = crate::standup::inventory_hosts(repo, &[&group], false).into_iter().next() else {
+            return vec![refused("inputs", format!("{site} joins a goatnet, so the input scan reads join-node's plan for its first core, the first host of {group}, and the inventory names no host of {group}"), &format!("declare the site's first core under [{group}] in ops/ansible/inventory/mgmt-hosts.ini, then run this again"))];
+        };
+        let text = match crate::joinnode::first_core_plan_text(repo, site, &node) {
+            Ok(t) => t,
+            Err(e) => return vec![refused("inputs", format!("{site} joins a goatnet, so the input scan reads join-node's plan for its first core, and join-node refuses it: {e:#}"), "fix what join-node names, then run this again")],
+        };
+        let file = PlanFile(std::env::temp_dir().join(format!("goatbuilder-join-node-plan-{site}-{}.txt", std::process::id())));
+        if let Err(e) = std::fs::write(&file.0, text) {
+            return vec![refused("inputs", format!("cannot write join-node's plan for {site} where the scan reads it ({}): {e}", file.0.display()), "free space in the temporary directory, then run this again")];
+        }
+        cmd.arg("--plan-file").arg(&file.0);
+        _plan_file = Some(file);
+    }
+    let out = cmd.output();
     let out = match out {
         Ok(o) => o,
         Err(e) => return vec![refused("inputs", format!("cannot run {}: {e}", rel(repo, &script)), "install python3 with PyYAML")],
@@ -2176,6 +2475,15 @@ pub fn site_inputs(repo: &Path, site: &str) -> Vec<Check> {
     site_input_rows(site, &v)
 }
 
+/// A plan written for the input scan to read, removed when dropped.
+struct PlanFile(PathBuf);
+
+impl Drop for PlanFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 fn site_input_rows(site: &str, v: &serde_json::Value) -> Vec<Check> {
     let list = |k: &str| v.get(k).and_then(|x| x.as_array()).cloned().unwrap_or_default();
     let s = |x: &serde_json::Value, k: &str| x.get(k).and_then(|y| y.as_str()).unwrap_or("").to_string();
@@ -2184,10 +2492,18 @@ fn site_input_rows(site: &str, v: &serde_json::Value) -> Vec<Check> {
     };
     let mut rows = Vec::new();
     for m in list("missing") {
+        let (var, group) = (s(&m, "var"), s(&m, "group"));
+        // Two kinds of input are not group variables: an environment variable a
+        // phase's command line expands, and an inventory file a phase passes.
+        let fix = match group.as_str() {
+            "(environment)" => format!("export {var} before the run (a file under .envrc.local.d/, which direnv loads, does it), or put its reference in your secrets posture and run under it (ops/scripts/with-secrets <command>)"),
+            "(inventory)" => format!("write ops/ansible/{var}, or run the step that generates it (a relay inventory: ops/ansible/inventory/generate-relays.sh <site>)"),
+            _ => format!("set {var} in ops/ansible/group_vars/{group}/ (or the inventory)"),
+        };
         rows.push(refused(
-            &format!("input:{}", s(&m, "group")),
-            format!("{} is required and not set: required by {}", s(&m, "var"), by(&m)),
-            &format!("set {} in ops/ansible/group_vars/{}/ (or the inventory)", s(&m, "var"), s(&m, "group")),
+            &format!("input:{group}"),
+            format!("{var} is required and not set: required by {}", by(&m)),
+            &fix,
         ));
     }
     for m in list("secrets") {
@@ -2629,9 +2945,18 @@ pub fn target(repo: &Path, type_name: &str, site: &str, node: Option<&str>, live
     if is_tap {
         for m in &machines {
             let name = format!("tap {m}");
-            checks.push(match targets.declarations(repo, t, site, m) {
-                Ok(lines) => ok(&name, lines.into_iter().map(|(line, at)| format!("{line} ({at})")).collect::<Vec<_>>().join("; ")),
+            checks.push(match crate::tap::required(repo, type_name, m) {
+                Ok((tap, at)) => ok(&name, format!("{} ({at})", tap.line())),
                 Err(e) => refused(&name, format!("{e:#}"), "declare the tap's mode, ports and management interface in the machine's host_vars (docs/design/goatbuilder-build-targets.md section 3.8)"),
+            });
+        }
+    }
+    if t.declares.iter().any(|d| d == crate::goatrope_roles::DECLARES) {
+        for m in &machines {
+            let name = format!("{} {m}", crate::goatrope_roles::DECLARES);
+            checks.push(match crate::goatrope_roles::required(repo, type_name, m) {
+                Ok((line, at)) => ok(&name, format!("{line} ({at})")),
+                Err(e) => refused(&name, format!("{e:#}"), "declare the machine's [[send]] or [[decode]] in goatrope_extra_toml in its host_vars, with no [relay] (ops/goatbuilder/targets/README.md)"),
             });
         }
     }
@@ -3085,6 +3410,78 @@ mod tests {
         assert!(row.detail.starts_with("not checked: declared: audit-subscriber is absent for meadow in ops/pins/fleet-pins.yaml"), "{row:?}");
     }
 
+    /// `doctor --site <site>` judges the secrets of what a run of that site
+    /// deploys: a component the site's member declares absent is a declared
+    /// skip, though another member of the goatnet runs it. Without --site, or
+    /// for an environment that does not hold the site, every group counts.
+    #[test]
+    fn doctor_site_reads_the_secrets_of_what_that_site_runs() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        write(r, "ops/goatbuilder/endstate/catalog.yaml", "services:\n  portal:\n    present: {pin: portal}\n    ledger: portal\n");
+        write(r, "ops/pins/fleet-pins.yaml", "goatnets:\n  meadow:\n    members: [meadow_hosts, meadow_b_hosts]\ncomponents:\n  portal:\n    var: portal_image\n    fleet: \"p@sha256:1\"\n    deviations:\n      meadow_b_hosts:\n        absent: true\n        reason: the admin write surfaces stay at the founder\n");
+        let table = crate::pins::load_table(&r.join("ops/pins/fleet-pins.yaml")).unwrap();
+        let env: config::Environment = serde_yaml::from_str("name: meadow\nconverger: push\ngroups: [meadow_hosts, meadow_b_hosts]\n").unwrap();
+        let joiner = secrets_groups(&env, Some("meadow-b"));
+        assert_eq!(joiner, ["meadow_b_hosts"]);
+        assert_eq!(declared_absent(r, Some(&table), &joiner, "portal").as_deref(), Some("meadow in ops/pins/fleet-pins.yaml"), "the joiner runs no portal");
+        assert_eq!(declared_absent(r, Some(&table), &secrets_groups(&env, Some("meadow")), "portal"), None, "the founder runs it");
+        assert_eq!(secrets_groups(&env, None), env.groups, "no --site: the whole environment");
+        assert_eq!(secrets_groups(&env, Some("elsewhere")), env.groups, "an environment without the site keeps every group");
+        assert_eq!(declared_absent(r, Some(&table), &secrets_groups(&env, None), "portal"), None);
+    }
+
+    /// A joining site's own secrets are written by its phase 3
+    /// (join-site-secrets.py, the shared ones taken from its founder), so a doctor
+    /// before that phase names it instead of failing the row. A founder's are
+    /// made before its standup (goatbuilder secrets init), so its row still fails.
+    #[test]
+    fn a_joining_sites_secrets_are_named_with_phase_3_not_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path();
+        std::fs::create_dir_all(repo.join("ops/scripts")).unwrap();
+        std::fs::write(
+            repo.join("ops/scripts/newsite-secrets.sh"),
+            "SPEC=$(cat <<EOF\n${S}_PG_PASS|hex32|postgres superuser\n${S}_KRATOS_COOKIE|hex32|\n${S}_PORTAL_OPERATOR_API_KEYS|pair:|optional\nEOF\n)\n",
+        )
+        .unwrap();
+        for (g, site, founder) in [("alpha_hosts", "alpha", "true"), ("beta_hosts", "beta", "false"), ("beta_x_hosts", "beta-x", "true")] {
+            std::fs::create_dir_all(repo.join("ops/ansible/group_vars").join(g)).unwrap();
+            std::fs::write(repo.join("ops/ansible/group_vars").join(g).join("vars.yml"), format!("site_id: {site}\ngoatnet_founder: {founder}\n")).unwrap();
+        }
+        let state = t.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let mut e = env("zagros");
+        e.groups = vec!["alpha_hosts".to_string(), "beta_hosts".to_string(), "beta_x_hosts".to_string()];
+        let none: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let needed = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<BTreeMap<String, String>>();
+
+        let row = secrets_row(repo, &state, &e, "kratos", &needed(&[("a", "BETA_KRATOS_COOKIE"), ("b", "BETA_PG_PASS")]), &none);
+        assert!(row.ok && row.skipped(), "{}", row.detail);
+        assert!(row.detail.contains("BETA_KRATOS_COOKIE is made by phase 3"), "{}", row.detail);
+        assert!(row.detail.contains("join-site-secrets.py"), "{}", row.detail);
+        let row = secrets_row(repo, &state, &e, "kratos", &needed(&[("a", "ALPHA_KRATOS_COOKIE")]), &none);
+        assert!(!row.ok, "a founder's secret is made before its standup: {}", row.detail);
+        let row = secrets_row(repo, &state, &e, "portal", &needed(&[("a", "BETA_PORTAL_OPERATOR_API_KEYS")]), &none);
+        assert!(!row.ok, "the optional pair is not written by phase 3: {}", row.detail);
+
+        // join-node runs a joining site's phase 3 and keeps its own record,
+        // join-node-<site>-<node>-timings.tsv. Once it shows phase 3 done, a value
+        // still missing fails the row. A record of another site, whose name only
+        // starts like this one's, does not count.
+        let rec = |file: &str, row: &str| std::fs::write(state.join(file), format!("{row}\n")).unwrap();
+        rec("join-node-beta-x-node-1-timings.tsv", "2026-12-05T08:00:00Z\t3\tsecrets\t4\t0\tok");
+        let row = secrets_row(repo, &state, &e, "kratos", &needed(&[("a", "BETA_KRATOS_COOKIE")]), &none);
+        assert!(row.ok && row.skipped(), "beta-x is another site: {}", row.detail);
+        rec("join-node-beta-node-1-timings.tsv", "2026-12-05T08:00:00Z\t2\tseed\t4\t0\tok");
+        let row = secrets_row(repo, &state, &e, "kratos", &needed(&[("a", "BETA_KRATOS_COOKIE")]), &none);
+        assert!(row.ok && row.skipped() && row.detail.contains("shows phase 3 not yet done"), "{}", row.detail);
+        rec("join-node-beta-node-1-timings.tsv", "2026-12-05T08:00:00Z\t3\tsecrets\t4\t0\tok");
+        let row = secrets_row(repo, &state, &e, "kratos", &needed(&[("a", "BETA_KRATOS_COOKIE")]), &none);
+        assert!(!row.ok, "join-node's phase 3 done and the secret missing must fail: {}", row.detail);
+        assert!(row.detail.starts_with("1 of 1 not on this machine: BETA_KRATOS_COOKIE"), "{}", row.detail);
+    }
+
     /// The site's NetBird API token is made at phase 11, the first login, so a
     /// doctor before the first standup names that phase instead of failing the
     /// row; a variable someone must supply before the standup still fails it.
@@ -3315,6 +3712,59 @@ mod tests {
         assert!(rows.iter().any(|r| r.detail.contains("GALAXY_ALPHA_SECRET")));
     }
 
+    /// A joining site's machines are join-node's: standup refuses it (GB-611),
+    /// so `doctor --site` scans join-node's plan for its first core instead of
+    /// failing on an empty scan. The joiner's own missing inputs are still
+    /// named, and a portal its pins declare absent is not asked for.
+    #[test]
+    fn site_inputs_at_a_joining_site_scan_its_join_node_plan() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let t = tempfile::tempdir().unwrap();
+        let w = |rel: &str, body: &str| {
+            let f = t.path().join(rel);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, body).unwrap();
+        };
+        let copy = |rel: &str| {
+            let out = Command::new("cp").arg("-R").arg(repo.join(rel)).arg(t.path().join(rel)).status().unwrap();
+            assert!(out.success(), "copy {rel}");
+        };
+        std::fs::create_dir_all(t.path().join("ops/ansible")).unwrap();
+        copy("ops/scripts");
+        copy("ops/goatbuilder");
+        // The scan reads the plays where its own checkout keeps them; the
+        // site's values are this checkout's.
+        for e in std::fs::read_dir(repo.join("ops/ansible")).unwrap().flatten() {
+            let name = e.file_name();
+            if name != "group_vars" && name != "inventory" {
+                let rel = format!("ops/ansible/{}", name.to_string_lossy());
+                copy(&rel);
+            }
+        }
+        w("ops/goatbuilder/goatbuilder.yaml", "schema: goatbuilder/v1\npreset: full\nrepo:\n  source: example-org/goatnet-from-scratch\n  image_namespace: ghcr.io/example-org\ncomponents:\n  zenoh-router:\n    declared_in: declared/pins.yaml\nenvironments:\n  - name: zagros\n    converger: push-ansible\n    sites:\n      - name: alpha\n        role: founder\n        classes:\n          core: {}\n      - name: beta\n        role: joiner\n        joins: alpha\n        classes:\n          core: {}\npromotion:\n  path:\n    - name: zagros\n      kind: rung\n      environment: zagros\n");
+        w("ops/ansible/group_vars/alpha_hosts/vars.yml", "goatnet_founder: true\nparticipates_in_spock: true\npublic_mgmt_fqdn: netbird.alpha.example\n");
+        w("ops/ansible/group_vars/beta_hosts/vars.yml", "goatnet_founder: false\njoin_founder_site: alpha\nparticipates_in_spock: true\nsite_dns_zone: beta.example\nsite_enrollment_dns: netbird.alpha.example\nnetbird_version: \"0.75.1\"\nmesh_ip_a: \"192.0.2.20\"\n");
+        // What join-node needs declared at a joiner that runs its own SPIRE
+        // server (ADR 1164), and its key service a standby (GB-487).
+        w("ops/ansible/group_vars/beta_hosts/spire.yml", "spire_server_bind_address: 192.0.2.20\ngoat_zenoh_extra_ca_paths: [\"/opt/spire/data/server/spire-ca.pem\"]\nspire_trust_sync_router_trust_file: \"/etc/beta-zenoh/tls/ca-root-cert.pem\"\nspire_trust_sync_restart_containers: [\"beta-zenoh-router\"]\n");
+        w("ops/ansible/group_vars/beta_hosts/grant_keyd.yml", "grant_keyd_standby: true\n");
+        w("ops/ansible/inventory/mgmt-hosts.ini", "[mgmt_hosts:children]\nalpha_hosts\nbeta_hosts\n[alpha_hosts]\nmgmt-alpha-01 ansible_host=192.0.2.10\n[beta_hosts]\nmgmt-beta-01 ansible_host=192.0.2.20\n");
+        w("ops/enrollment/manifests/beta-certs.yaml", "site_id: beta\nout_dir: /s/beta-leaves\nleaves:\n  - name: router\n    cn: goat-zenoh-router\n");
+        w("ops/dns/beta/mesh-hosts", "# beta mesh DNS\n100.127.0.2 isitup.beta.beta.example\n");
+        w("ops/pins/fleet-pins.yaml", "goatnets:\n  zagros:\n    members: [alpha_hosts, beta_hosts]\ncomponents:\n  portal:\n    var: portal_image\n    fleet: \"ghcr.io/example-org/goat-zenoh-portal@sha256:0\"\n    deviations:\n      beta_hosts:\n        absent: true\n        reason: this site runs no portal\n");
+        let rows = site_inputs(t.path(), "beta");
+        let all = rows.iter().map(|r| format!("{} {} {}", r.ok, r.name, r.detail)).collect::<Vec<_>>().join("\n");
+        assert!(!all.contains("produced no result"), "the scan read a plan:\n{all}");
+        assert!(!all.contains("join-node refuses"), "join-node plans the joiner's first core:\n{all}");
+        // mgmt-host-baseline.yml, join-node's phase 5, needs it and the site sets none.
+        assert!(rows.iter().any(|r| !r.ok && r.detail.contains("admin_authorized_keys")), "the joiner's own gaps are named:\n{all}");
+        assert!(!all.contains("portal_cert_sign_ca_id"), "no portal key at a site whose pins declare the portal absent:\n{all}");
+        // A joiner the inventory names no machine of has no first core to plan.
+        w("ops/ansible/inventory/mgmt-hosts.ini", "[mgmt_hosts:children]\nalpha_hosts\n[alpha_hosts]\nmgmt-alpha-01 ansible_host=192.0.2.10\n");
+        let rows = site_inputs(t.path(), "beta");
+        assert!(rows.len() == 1 && !rows[0].ok && rows[0].detail.contains("names no host of beta_hosts"), "{:?}", rows.iter().map(|r| &r.detail).collect::<Vec<_>>());
+    }
+
     #[test]
     fn site_inputs_names_a_missing_leaf_and_its_mint_command() {
         let v = serde_json::json!({
@@ -3328,6 +3778,137 @@ mod tests {
         assert_eq!(bad.len(), 1);
         assert!(bad[0].detail.contains("GB-071") && bad[0].detail.contains("zagros-leaves/router-cert.pem"));
         assert!(bad[0].fix.as_deref().unwrap_or("").contains("mint-site-certs.sh zagros --only router"));
+    }
+
+    #[test]
+    fn site_inputs_name_a_real_home_for_an_environment_variable_and_an_inventory() {
+        let v = serde_json::json!({
+            "checked": 3, "secrets": [], "conditional": [], "skipped": [],
+            "missing": [{"group": "(environment)", "var": "OWNER_EMAIL", "required_by": ["phase 5 (mgmt stack)"]},
+                        {"group": "(inventory)", "var": "inventory/hosts-zagros.ini", "required_by": ["phase 5 (relays)"]},
+                        {"group": "zagros_hosts", "var": "alpha_zone", "required_by": ["x"]}]
+        });
+        let rows = site_input_rows("zagros", &v);
+        let fix = |needle: &str| rows.iter().find(|r| r.detail.contains(needle)).and_then(|r| r.fix.clone()).unwrap_or_default();
+        for f in [fix("OWNER_EMAIL"), fix("hosts-zagros.ini")] {
+            assert!(!f.contains("group_vars/("), "a fix names a group_vars directory that is not a place: {f}");
+        }
+        assert!(fix("OWNER_EMAIL").contains("export OWNER_EMAIL") && fix("OWNER_EMAIL").contains(".envrc.local.d/") && fix("OWNER_EMAIL").contains("ops/scripts/with-secrets"));
+        assert!(fix("hosts-zagros.ini").contains("ops/ansible/inventory/hosts-zagros.ini") && fix("hosts-zagros.ini").contains("generate-relays.sh"));
+        assert!(fix("alpha_zone").contains("ops/ansible/group_vars/zagros_hosts/"));
+    }
+
+    #[test]
+    fn requirements_collections_are_read_by_name() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "ops/ansible/requirements.yml", "collections:\n  - name: ansible.posix\n    version: \">=1.5.0\"   # sysctl\n  - name: community.aws\n");
+        assert_eq!(required_collections(d.path()), vec!["ansible.posix".to_string(), "community.aws".to_string()]);
+    }
+
+    #[test]
+    fn collections_row_names_each_missing_collection_and_the_galaxy_beside_the_playbook() {
+        let req = vec!["ansible.posix".to_string(), "community.docker".to_string()];
+        let galaxy = Path::new("/venv/bin/ansible-galaxy");
+        let listed = r#"{"/venv/lib/ansible_collections": {"community.docker": {"version": "3.4.0"}}}"#;
+        let r = collections_row(&req, galaxy, Ok(listed.to_string()));
+        assert!(!r.ok && r.detail.contains("ansible.posix") && !r.detail.contains("community.docker"), "{}", r.detail);
+        assert_eq!(r.fix.as_deref(), Some("/venv/bin/ansible-galaxy collection install -r ops/ansible/requirements.yml"));
+        let both = r#"{"/a": {"community.docker": {"version": "3.4.0"}}, "/b": {"ansible.posix": {"version": "1.5.4"}}}"#;
+        assert!(collections_row(&req, galaxy, Ok(both.to_string())).ok);
+        assert!(!collections_row(&req, galaxy, Ok("{}".to_string())).ok);
+        assert!(!collections_row(&req, galaxy, Err("No such file".to_string())).ok);
+    }
+
+    #[test]
+    fn a_machine_with_no_collection_directory_lists_every_collection_as_missing() {
+        let err = "[ERROR]: - None of the provided paths were usable. Please specify a valid path with --collections-path\n";
+        let listed = galaxy_listing(false, "", err);
+        assert_eq!(listed.as_deref(), Ok("{}"));
+        let r = collections_row(&["ansible.posix".to_string()], Path::new("/venv/bin/ansible-galaxy"), listed);
+        assert!(!r.ok && r.detail.starts_with("not installed for /venv/bin/ansible-galaxy: ansible.posix"), "{}", r.detail);
+        assert_eq!(galaxy_listing(false, "", "boom\n"), Err("boom".to_string()));
+    }
+
+    #[test]
+    fn ansible_python_is_read_from_the_version_text() {
+        let t = "ansible-playbook [core 2.20.0]\n  config file = None\n  python version = 3.12.3 (main, Nov  6 2025, 13:44:16) [GCC 13.3.0] (/home/op/.venvs/goat/bin/python3)\n  jinja version = 3.1.6\n";
+        assert_eq!(ansible_python(t).as_deref(), Some("/home/op/.venvs/goat/bin/python3"));
+        assert_eq!(ansible_python("ansible-playbook [core 2.20.0]\n"), None);
+    }
+
+    #[test]
+    fn an_aws_ssm_inventory_needs_boto3_botocore_and_the_session_manager_plugin() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(aws_ssm_need(d.path(), None, None, None, None), SsmNeed::default());
+        write(d.path(), "ops/ansible/inventory/mgmt-hosts.ini", "[mgmt]\ncore-a ansible_host=192.0.2.10\n# ansible_connection=community.aws.aws_ssm in a comment\n");
+        assert_eq!(aws_ssm_need(d.path(), None, None, None, None), SsmNeed::default());
+        write(d.path(), "ops/ansible/inventory/hosts-zagros.ini", "[goat_relay_hosts]\nrelay-1 ansible_connection=community.aws.aws_ssm ansible_aws_ssm_instance_id=i-0\n");
+        let need = aws_ssm_need(d.path(), None, None, None, None);
+        assert!(need.connection.as_deref().expect("an aws_ssm inventory is a reason").contains("hosts-zagros.ini"), "{need:?}");
+        let rows = aws_ssm_rows(&need, "/venv/bin/python3", Some(Ok(false)), false);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| !r.ok));
+        assert!(rows[0].fix.as_deref().unwrap_or("").starts_with("/venv/bin/python3 -m pip install -r ops/ansible/requirements.txt"));
+        assert!(rows[1].name == "tool:session-manager-plugin");
+        assert!(aws_ssm_rows(&need, "/venv/bin/python3", Some(Ok(true)), true).iter().all(|r| r.ok));
+    }
+
+    /// A refused aws_ssm row carries GB-616, and the catalog entry names what to
+    /// install: the modules from ops/ansible/requirements.txt into ansible's
+    /// Python, and the Session Manager plugin.
+    #[test]
+    fn a_refused_aws_ssm_row_cites_a_catalogued_code_naming_what_to_install() {
+        let need = SsmNeed { connection: Some("site zagros is an internet site".into()), door: None };
+        let mut rows = aws_ssm_rows(&need, "/venv/bin/python3", Some(Ok(false)), false);
+        rows.extend(aws_ssm_rows(&need, "/nowhere/python3", Some(Err(anyhow::anyhow!("no such file"))), true));
+        for r in rows.iter().filter(|r| !r.ok) {
+            assert!(r.detail.starts_with("GB-616 "), "{}: {}", r.name, r.detail);
+        }
+        assert_eq!(rows.iter().filter(|r| !r.ok).count(), 3);
+        let e = goat_errors::explain("GB-616").expect("GB-616 is catalogued");
+        let fixes = e.fixes.join("\n");
+        for needle in ["-m pip install -r ops/ansible/requirements.txt", "boto3", "botocore", "session-manager-plugin"] {
+            assert!(fixes.contains(needle) || e.what.contains(needle), "GB-616 does not name {needle}: {fixes}");
+        }
+    }
+
+    fn env_with_site(name: &str, transport: Option<&str>, site: &str, site_transport: Option<&str>) -> config::Environment {
+        let mut e = env_t(name, transport);
+        e.sites.push(config::Site { name: site.into(), role: None, joins: None, converger: None, transport: site_transport.map(str::to_string), classes: Default::default() });
+        e
+    }
+
+    /// An internet site's standup writes its relay inventory (aws_ssm) in the
+    /// run: with none on disk yet, doctor still asks for what that connection needs.
+    #[test]
+    fn an_internet_site_needs_the_aws_ssm_rows_before_its_relay_inventory_exists() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), "ops/ansible/group_vars/zagros_hosts/vars.yml", "dashboard_cert_delivery_mode: acme\n");
+        write(d.path(), "ops/ansible/group_vars/pasture_hosts/vars.yml", "dashboard_cert_delivery_mode: internal\n");
+        let cfg = cfg_with(vec![env_with_site("zagros", Some("direct"), "zagros", None), env_with_site("pasture", Some("direct"), "pasture", None)]);
+        let need = aws_ssm_need(d.path(), Some(&cfg), None, None, None);
+        assert!(need.connection.as_deref().is_some_and(|r| r.contains("site zagros") && r.contains("generate-relays.sh")), "{need:?}");
+        assert_eq!(need.door, None);
+        assert!(aws_ssm_need(d.path(), None, None, None, Some("zagros")).connection.is_some(), "--site alone names the site");
+        assert_eq!(aws_ssm_need(d.path(), Some(&cfg), None, None, Some("pasture")), SsmNeed::default(), "a lan site writes no relay inventory");
+        assert_eq!(aws_ssm_need(d.path(), Some(&cfg), None, Some("pasture"), None), SsmNeed::default(), "--env scopes the sites");
+        let rows = aws_ssm_rows(&need, "/venv/bin/python3", Some(Ok(false)), true);
+        assert_eq!(rows.iter().map(|r| (r.name.as_str(), r.ok)).collect::<Vec<_>>(), [("python:aws-ssm", false), ("tool:session-manager-plugin", true)]);
+    }
+
+    /// An ssm door is an aws-CLI port forward and ansible connects through it
+    /// over ssh: the door needs the plugin, not boto3 or botocore.
+    #[test]
+    fn an_ssm_door_needs_only_the_session_manager_plugin() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = cfg_with(vec![env_with_site("zagros", Some("ssm"), "zagros", None), env_with_site("pasture", Some("direct"), "pasture", Some("ssm"))]);
+        let need = aws_ssm_need(d.path(), Some(&cfg), None, Some("zagros"), None);
+        assert_eq!(need.connection, None);
+        assert!(need.door.as_deref().is_some_and(|r| r.contains("environment zagros")), "{need:?}");
+        let rows = aws_ssm_rows(&need, "/venv/bin/python3", None, false);
+        assert_eq!(rows.iter().map(|r| (r.name.as_str(), r.ok)).collect::<Vec<_>>(), [("tool:session-manager-plugin", false)]);
+        assert!(aws_ssm_need(d.path(), Some(&cfg), None, Some("pasture"), None).door.as_deref().is_some_and(|r| r.contains("site pasture")));
+        assert_eq!(aws_ssm_need(d.path(), Some(&cfg), None, Some("pasture"), Some("other")).door, None, "--site scopes a site's own door");
     }
 
     #[test]
@@ -3596,6 +4177,8 @@ mod tests {
         let c = checkout_check(&t, false, false);
         assert!(!c.ok, "{c:?}");
         assert!(c.detail.contains("is on 'a detached HEAD': releases run from a main checkout") && c.detail.contains("F-586"), "{}", c.detail);
+        // A goatbuilder built from source, at no release tag, is told which checkout it runs from.
+        assert!(c.detail.contains("a goatbuilder built from source runs from a main checkout, not from the commit it was built at"), "{}", c.detail);
         assert_eq!(c.fix.as_deref(), Some("git checkout main && git pull --ff-only origin main"));
         let _ = std::fs::remove_dir_all(&t);
     }

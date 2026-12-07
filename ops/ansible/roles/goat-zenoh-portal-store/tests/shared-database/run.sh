@@ -15,12 +15,18 @@
 #     database, the role refuses with GB-593, naming drive.sh, and writes
 #     nothing (no goat_admin), also when goat_admin's schema lacks a table the
 #     old database holds;
-#   - an old database with no tables does not stop it;
+#   - a site born with the flag true on a postgres-spock image whose first boot
+#     still made the old database (empty, postgres's) and no goat_admin: the
+#     role makes goat_admin, installs the registry there, and leaves the old
+#     database as the first boot made it;
 #   - after ops/postgres/admin-stores-merge/merge.sh moved the registry, the
 #     role installs over the copy: the rows are there, every function reads
 #     schema portal_registry, the hub is recorded in goat_admin, the login
 #     works, the old database is as merge.sh left it, and a second run changes
 #     nothing;
+#   - goat_admin carrying the spock extension is refused (GB-538) unless
+#     spock_mesh_databases names it, and then the schema is installed; the
+#     registry's own database carrying it stays refused, named or not;
 #   - the flag true with portal_store_install_sql false is refused.
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -123,10 +129,17 @@ sql postgres "CREATE DATABASE goat_admin_y" >/dev/null
 on goat_admin_y portal_registry; refused "a schema with every table but no rows, beside an old database with rows, is refused" "holds rows" "${ON[@]}"
 check "the old database is unchanged" "$BEFORE" "$(counts portal_registry)"
 
-echo "an old database with no tables"
+echo "born with the flag true on an image whose first boot made the old database"
 sql postgres "CREATE DATABASE empty_old" >/dev/null
+check "no goat_admin_e yet" "0" "$(exists goat_admin_e)"
 on goat_admin_e empty_old; ok_play "${ON[@]}"
-check "passes, and the registry is installed in the shared database" "$WANT" "$(sql goat_admin_e 'SELECT max(version) FROM portal_registry.schema_migrations')"
+check "the role makes goat_admin_e, the bootstrap role's" "postgres" "$(owner_of goat_admin_e)"
+check "the registry is installed there" "$WANT" "$(sql goat_admin_e 'SELECT max(version) FROM portal_registry.schema_migrations')"
+check "the login works there through search_path" "site_a" "$(sql goat_admin_e 'SELECT portal_hub_site()' portal portal_registry)"
+check "the old database is left as the first boot made it: postgres's, empty" "postgres|0" \
+  "$(owner_of empty_old)|$(sql empty_old "SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace")"
+on goat_admin_e empty_old; ok_play "${ON[@]}"
+check "a second run changes nothing" "changed=0" "$(changed)"
 
 echo "the flag true after merge.sh moved the registry"
 DOCKER="$DOCKER" PG_CONTAINER="$PG" STATE_DIR="$WORK/merge-state" bash "$MERGE" portal_registry portal_registry --target goat_admin_m > "$WORK/merge.log" 2>&1 ||
@@ -145,6 +158,28 @@ check "the registry's functions run as the login" "site_a" "$(sql goat_admin_m '
 check "the old database is as merge.sh left it" "$OLD" "$(counts portal_registry)"
 on goat_admin_m portal_registry; ok_play "${ON[@]}"
 check "a second run changes nothing" "changed=0" "$(changed)"
+
+echo "a database that carries the spock extension (GB-538)"
+# postgres:16 has no spock; a stand-in extension of that name is what the
+# check reads (pg_extension).
+"$DOCKER" exec -i -u root "$PG" sh -s <<'SH' || fail=1
+d=$(pg_config --sharedir)/extension
+printf "default_version = '1.0'\nschema = spock\n" > "$d/spock.control"
+: > "$d/spock--1.0.sql"
+SH
+REPL='{"spock_mesh_databases": [{"name": "goat_admin_r", "replication_sets": ["portal_registry"]}, {"name": "own_r", "replication_sets": ["portal_registry"]}]}'
+sql postgres "CREATE DATABASE goat_admin_r" >/dev/null
+sql goat_admin_r "CREATE EXTENSION spock" >/dev/null
+on goat_admin_r registry_r; refused "goat_admin not named in spock_mesh_databases is refused" "carries the spock extension" "${ON[@]}"
+check "and nothing is installed there" "" "$(sql goat_admin_r "SELECT to_regnamespace('portal_registry')")"
+on goat_admin_r registry_r; ok_play "${ON[@]}" -e "$REPL"
+check "goat_admin named there: the schema is installed" "$WANT" "$(sql goat_admin_r 'SELECT max(version) FROM portal_registry.schema_migrations')"
+check "the login writes through search_path" "" "$(sql goat_admin_r "INSERT INTO govern_meta (key, value, updated_at) VALUES ('r', 'v', 1)" portal portal_registry)"
+on goat_admin_r registry_r; ok_play "${ON[@]}" -e "$REPL"
+check "a second run changes nothing" "changed=0" "$(changed)"
+sql postgres "CREATE DATABASE own_r" >/dev/null
+sql own_r "CREATE EXTENSION spock" >/dev/null
+refused "the flag false: the registry's own database stays refused, named or not" "carries the spock extension" -e portal_db_name=own_r -e "$REPL"
 
 echo "the flag true needs the installer"
 on goat_admin portal_registry_z; refused "portal_store_install_sql false is refused" "portal_store_install_sql is false" "${ON[@]}" -e portal_store_install_sql=false

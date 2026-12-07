@@ -591,13 +591,13 @@ mod tests {
         assert_eq!(verify_component(b"other\n", BILLIE, Format::Sigstore, &BILLIE_C, &root).unwrap_err().check, "signature");
     }
 
-    // goatrope 0.4.1 (gate J21), the network tap's own software, signed by its release
+    // goatrope 0.4.2 (gate J21), the network tap's own software, signed by its release
     // workflow with cosign's older bundle over SHA256SUMS: the file the public row pins.
-    const GOATROPE_SUMS: &[u8] = include_bytes!("../../tests/fixtures/signature/goatrope-v0.4.1/SHA256SUMS");
-    const GOATROPE: &str = include_str!("../../tests/fixtures/signature/goatrope-v0.4.1/SHA256SUMS.cosign-bundle");
+    const GOATROPE_SUMS: &[u8] = include_bytes!("../../tests/fixtures/signature/goatrope-v0.4.2/SHA256SUMS");
+    const GOATROPE: &str = include_str!("../../tests/fixtures/signature/goatrope-v0.4.2/SHA256SUMS.cosign-bundle");
     const GOATROPE_C: Component = Component {
         repo: "USAREUR-AF/goatrope",
-        tag: "goatrope-v0.4.1",
+        tag: "goatrope-v0.4.2",
         signer: "https://github.com/USAREUR-AF/goatrope/.github/workflows/release.yml",
     };
 
@@ -605,7 +605,7 @@ mod tests {
     fn item_9_goatrope_published_bundle_is_accepted_at_the_public_rows_pin() {
         let root = TrustRoot::parse(super::super::EMBEDDED_ROOT, "embedded").unwrap();
         let v = verify_component(GOATROPE_SUMS, GOATROPE, Format::Cosign, &GOATROPE_C, &root).unwrap();
-        assert_eq!(v.identity, format!("{}@refs/tags/goatrope-v0.4.1", GOATROPE_C.signer));
+        assert_eq!(v.identity, format!("{}@refs/tags/goatrope-v0.4.2", GOATROPE_C.signer));
         // The fixture is the file the public row pins; its one archive serves both
         // architectures, and its play runs from that archive (`release.play`).
         let pins: serde_yaml::Value =
@@ -613,7 +613,7 @@ mod tests {
         let row = &pins["components"]["goatrope"];
         assert_eq!(
             row["fleet"].as_str().unwrap(),
-            format!("USAREUR-AF/goatrope@goatrope-v0.4.1@sha256:{}", hex(&Sha256::digest(GOATROPE_SUMS)))
+            format!("USAREUR-AF/goatrope@goatrope-v0.4.2@sha256:{}", hex(&Sha256::digest(GOATROPE_SUMS)))
         );
         assert_eq!(row["var"].as_str(), Some("goatrope_release"));
         assert_eq!(row["artifact_type"].as_str(), Some("release"));
@@ -625,7 +625,7 @@ mod tests {
         let sums = String::from_utf8_lossy(GOATROPE_SUMS);
         for arch in ["amd64", "arm64"] {
             let file = row["release"]["files"][arch].as_str().unwrap();
-            assert_eq!(file, "goatrope-0.4.1.tar.gz", "{arch}");
+            assert_eq!(file, "goatrope-0.4.2.tar.gz", "{arch}");
             assert!(sums.lines().any(|l| l.split_whitespace().nth(1) == Some(file)), "{arch}: {file} is not a line of the signed SHA256SUMS");
         }
         // Another tag, another workflow of the repository, or other bytes are refused.
@@ -690,13 +690,13 @@ mod tests {
         assert_eq!(b.verified.identity, format!("{}@refs/tags/v1.1.0", FB_C.signer));
     }
 
-    // The vendor bridges' picogrid-ecn 0.1.0 (gate J19), signed by vendor-bridges'
+    // The vendor bridges' picogrid-ecn 0.1.1 (gate J19), signed by vendor-bridges'
     // bridge-release.yml at its tag, as the public table pins it.
-    const BRIDGE_SUMS: &[u8] = include_bytes!("../../tests/fixtures/signature/picogrid-ecn-v0.1.0/SHA256SUMS");
-    const BRIDGE: &str = include_str!("../../tests/fixtures/signature/picogrid-ecn-v0.1.0/SHA256SUMS.sigstore.json");
+    const BRIDGE_SUMS: &[u8] = include_bytes!("../../tests/fixtures/signature/picogrid-ecn-v0.1.1/SHA256SUMS");
+    const BRIDGE: &str = include_str!("../../tests/fixtures/signature/picogrid-ecn-v0.1.1/SHA256SUMS.sigstore.json");
     const BRIDGE_C: Component = Component {
         repo: "USAREUR-AF/vendor-bridges",
-        tag: "picogrid-ecn-v0.1.0",
+        tag: "picogrid-ecn-v0.1.1",
         signer: "https://github.com/USAREUR-AF/vendor-bridges/.github/workflows/bridge-release.yml",
     };
 
@@ -704,14 +704,14 @@ mod tests {
     fn item_9_vendor_bridge_published_bundle_is_accepted_at_the_public_tables_pin() {
         let root = TrustRoot::parse(super::super::EMBEDDED_ROOT, "embedded").unwrap();
         let v = verify_component(BRIDGE_SUMS, BRIDGE, Format::Sigstore, &BRIDGE_C, &root).unwrap();
-        assert_eq!(v.identity, format!("{}@refs/tags/picogrid-ecn-v0.1.0", BRIDGE_C.signer));
+        assert_eq!(v.identity, format!("{}@refs/tags/picogrid-ecn-v0.1.1", BRIDGE_C.signer));
         // The fixture is the file the public table pins, and each archive is a line of it.
         let pins: serde_yaml::Value =
             serde_yaml::from_str(include_str!("../../../../ops/pins/fleet-pins.yaml")).unwrap();
         let row = &pins["components"]["vendor-bridge-picogrid-ecn"];
         assert_eq!(
             row["fleet"].as_str().unwrap(),
-            format!("USAREUR-AF/vendor-bridges@picogrid-ecn-v0.1.0@sha256:{}", hex(&Sha256::digest(BRIDGE_SUMS)))
+            format!("USAREUR-AF/vendor-bridges@picogrid-ecn-v0.1.1@sha256:{}", hex(&Sha256::digest(BRIDGE_SUMS)))
         );
         assert_eq!(row["release"]["bundle"].as_str(), Some("sigstore"));
         assert_eq!(row["release"]["signer"].as_str(), Some(BRIDGE_C.signer));

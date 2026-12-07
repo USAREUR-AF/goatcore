@@ -432,7 +432,9 @@ def gap_at(spec, decls, joiner, v=None):
     that declares its name, and join-node builds it, unless the gap also names
     `waits_on_replication`: a surface whose store must replicate first stays a
     gap, under that entry's row and why, until the goatnet's
-    spock_mesh_databases names its database. A gap that names
+    spock_mesh_databases names its database: `shared_database` where the
+    site sets admin_stores_shared_database true (ADR 1296, the admin stores
+    in one database), `database` otherwise. A gap that names
     `closes_with: <key>` closes at a site whose group_vars set that key true
     (`closed_by`)."""
     g = spec.get("gap")
@@ -442,7 +444,8 @@ def gap_at(spec, decls, joiner, v=None):
         return None
     if g.get("opens") == "island_write_classes" and island_classes_open(v or {}):
         w = g.get("waits_on_replication")
-        if w and w["database"] not in replicated_databases(v or {}):
+        shared = w and w.get("shared_database") and truthy((v or {}).get("admin_stores_shared_database")) is True
+        if w and (w["shared_database"] if shared else w["database"]) not in replicated_databases(v or {}):
             return {"row": str(w["row"]), "why": str(w["why"])}
         return None
     if closed_by(g, v):
@@ -543,6 +546,10 @@ def model(site, root=REPO):
         if spec.get("oidc_clients_when") and switch_says(root, v, spec["oidc_clients_when"], group) is False:
             spec = dict(spec, oidc_clients=[])
         cls = spec.get("class", "mgmt")
+        # An obs-class service at a site with an obs host of its own runs from the obs-host
+        # role there, with the clients of the site's issuer that role gives it.
+        if cls == "obs" and obs and "obs_host_oidc_clients" in spec:
+            spec = dict(spec, oidc_clients=spec["obs_host_oidc_clients"])
         row = {
             "present": present,
             "contradiction": contradiction,
@@ -1301,13 +1308,18 @@ def check(root=REPO):
         if isinstance(g, dict) and g.get("opens") not in (None, "island_write_classes"):
             errs.append(f"catalog: {name}'s gap opens with `{g.get('opens')}`; the one switch a gap can open with is `island_write_classes`")
         w = g.get("waits_on_replication") if isinstance(g, dict) else None
-        if w is not None and not (isinstance(w, dict) and set(w) == {"database", "row", "why"} and all(isinstance(w[k], str) and w[k] for k in w) and g.get("opens") == "island_write_classes"):
-            errs.append(f"catalog: {name}'s gap waits_on_replication needs database, row and why, on a gap that opens with island_write_classes")
+        if w is not None and not (isinstance(w, dict) and {"database", "row", "why"} <= set(w) <= {"database", "shared_database", "row", "why"} and all(isinstance(w[k], str) and w[k] for k in w) and g.get("opens") == "island_write_classes"):
+            errs.append(f"catalog: {name}'s gap waits_on_replication needs database, row and why (and may name shared_database), on a gap that opens with island_write_classes")
         if isinstance(g, dict) and "closes_with" in g and not (isinstance(g["closes_with"], str) and re.fullmatch(r"[a-z][a-z0-9_]*", g["closes_with"])):
             errs.append(f"catalog: {name}'s gap closes_with `{g['closes_with']}`, which is not a group_vars key")
         jc = spec.get("joiner_oidc_clients")
         if jc is not None and not (isinstance(jc, list) and jc and all(isinstance(c, str) and "{site}" in c for c in jc)):
             errs.append(f"catalog: {name}'s joiner_oidc_clients must be a list of client ids, each naming the site ({{site}})")
+        oc = spec.get("obs_host_oidc_clients")
+        if oc is not None and not (isinstance(oc, list) and all(isinstance(c, str) and c for c in oc)):
+            errs.append(f"catalog: {name}'s obs_host_oidc_clients must be a list of client ids")
+        if oc is not None and spec.get("class", "mgmt") != "obs":
+            errs.append(f"catalog: {name} names obs_host_oidc_clients and is not of the obs class, which alone runs on an obs host")
         if isinstance(g, dict) and ({"containers", "surfaces", "oidc_clients"} & set(g)) and "closes_with" not in g:
             errs.append(f"catalog: {name}'s gap names what a site runs once it closes, and no closes_with switch closes it")
         if p.get("pin") and p["pin"] not in comps:
@@ -1473,6 +1485,22 @@ def self_test():
     return 1 if failed else 0
 
 
+def not_running(m, service):
+    """Why the site of model `m` runs no `service`, in the words the grade
+    prints: the catalog's gap ("declared, not yet built at this site: ...")
+    or the reason it is declared absent. Empty when the site runs it, or the
+    catalog names no such service. `goat status` reads it from the context
+    (`portal_absent`, written by ops/scripts/create-founder-identity.sh)."""
+    row = (m.get("services") or {}).get(service)
+    if not row:
+        return ""
+    if row.get("gap"):
+        return gap_text(row["gap"])
+    if row.get("present") is False:
+        return str(row.get("reason") or "declared absent at this site")
+    return ""
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--self-test", action="store_true")
@@ -1490,6 +1518,10 @@ def main(argv=None):
             p.add_argument("--facts-out")
             p.add_argument("--strict", action="store_true", help="a grade with no signal (UNOBSERVED) fails too")
             p.add_argument("--json-out", help="also write the grades to this file as JSON")
+    p = sub.add_parser("not-running", help="why the site runs no such service; prints nothing when it runs it")
+    p.add_argument("site")
+    p.add_argument("service")
+    p.add_argument("--root", default=str(REPO))
     p = sub.add_parser("check")
     p.add_argument("--root", default=str(REPO))
     a = ap.parse_args(argv)
@@ -1501,6 +1533,11 @@ def main(argv=None):
         ap.print_help()
         return 2
     m = model(a.site, Path(a.root))
+    if a.cmd == "not-running":
+        why = not_running(m, a.service)
+        if why:
+            print(why)
+        return 0
     if a.cmd == "model":
         print(json.dumps(m, indent=2))
         return 0

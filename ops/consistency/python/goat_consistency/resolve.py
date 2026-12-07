@@ -53,7 +53,8 @@ DEFAULT_ARTIFACT_TYPE = "image"
 # An opt-in component (`opt_in: true`) runs only on a goatnet that names it in its
 # own row's `opt_in:` list. Every other goatnet does not resolve, deploy or verify
 # it, and leaves it out of its intent, so a new opt-in row changes no existing
-# goatnet's resolved components (only `sources`, the table's own hash, moves).
+# goatnet's resolved components (only `sources`, the hash of each goatnet's part
+# of the table, moves, since every component definition is in that part).
 # load_tables records which goatnets opted in under OPTED_KEY, which no table may
 # write itself.
 OPTED_KEY = "_opted_in"
@@ -189,6 +190,33 @@ def check_storage_tls(cname, spec):
     for dev in (spec.get("deviations") or {}).values():
         dev = dev or {}
         if "storage_tls" in dev and dev["storage_tls"] not in ("required", "none"):
+            die(bad)
+
+
+CUTOVER_VAR = "audit_subscriber_image"
+
+
+def check_cutover(cname, spec):
+    """`cutover:` says whether the pinned audit-subscriber image is the
+    metadata-only (V2) writer (v2 or none, from its io.goat.audit-subscriber.cutover
+    label); the audit-subscriber row must declare it, and the config preflight
+    compares it with the site's audit_subscriber_v2_enabled (GB-612).
+    goatbuilder's pins.rs check_cutover refuses in the same words."""
+    bad = ("component '%s': `cutover:` is v2 or none, from the pinned "
+           "image's io.goat.audit-subscriber.cutover label" % cname)
+    if "cutover" not in spec:
+        if spec.get("var") == CUTOVER_VAR:
+            die("component '%s' pins %s and declares no `cutover:`; set it to v2 or "
+                "none, from the pinned image's io.goat.audit-subscriber.cutover label, in "
+                "ops/pins/fleet-pins.yaml" % (cname, CUTOVER_VAR))
+        return
+    if spec["cutover"] not in ("v2", "none"):
+        die(bad)
+    # A deviation may declare its own `cutover:` beside its value (it pins a
+    # different image); one that does not inherits the row's.
+    for dev in (spec.get("deviations") or {}).values():
+        dev = dev or {}
+        if "cutover" in dev and dev["cutover"] not in ("v2", "none"):
             die(bad)
 
 
@@ -355,8 +383,9 @@ def load_lite(path, goatnets, components):
     """Read the lite sidecar and merge it into the fleet table IN PLACE.
 
     A lite goatnet (ADR 1213) is declared here and never in fleet-pins.yaml,
-    so rendering one changes no byte of the fleet table and no committed
-    intent's `sources` hash. The sidecar carries two things only: `goatnets:`
+    so rendering one changes no byte of the fleet table. Each intent's
+    `sources` hashes only its own goatnet's part of each table
+    (intent.goatnet_slice), so another goatnet's rows move none of them. The sidecar carries two things only: `goatnets:`
     rows (the fleet shape) and, under `components:`, `deviations:` blocks for
     those goatnets or their members. Component DEFINITIONS (`var:`, `fleet:`,
     the join keys) live in fleet-pins.yaml, and a sidecar that tries to carry
@@ -498,6 +527,7 @@ def validate(goatnets, components):
             die("component '%s': `deviations:` must be a mapping" % cname)
         check_one_host(cname, spec)
         check_storage_tls(cname, spec)
+        check_cutover(cname, spec)
         if "opt_in" in spec and not isinstance(spec["opt_in"], bool):
             die("component '%s': `opt_in:` must be true or false" % cname)
         for scope, dev in devs.items():

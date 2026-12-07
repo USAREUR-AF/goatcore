@@ -63,6 +63,7 @@ pub mod declared;
 pub mod forwarder;
 pub mod hostalloc;
 pub mod edge_delivery;
+pub mod probe_env;
 pub mod hostfw;
 pub mod peering_files;
 mod admit;
@@ -451,13 +452,21 @@ fn plan_with(repo: &Path, o: &Options, work: &str, edge_group: &str, resume: &st
         .map(|f| f.trim().to_ascii_lowercase())
         .filter(|f| f.len() == 71 && f.starts_with("sha256:") && f[7..].chars().all(|c| c.is_ascii_hexdigit()))
         .collect();
-    let edge_play = if distrusted.is_empty() {
-        play("peering-zenoh-edge.yml")
+    // The edge router and the republisher each owe their restart instead of
+    // restarting in their own play (goat_peering_restart_together), and the
+    // republisher's run, limited to the edge and our core, restarts both in
+    // one task at its end: a CA stage stops the flow once, not twice. Two
+    // drivers split these plays (handoff::phase_12_half), each restarting its own.
+    const TOGETHER: &str = " -e goat_peering_restart_together=true";
+    let distrusted_cas = if distrusted.is_empty() {
+        String::new()
     } else {
         let list = distrusted.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(", ");
-        peering_play(repo, work, edge_group, edge_group, &format!(" -e '{{\"goat_zenoh_edge_distrusted_cas\": [{list}]}}'"), "peering-zenoh-edge.yml")
+        format!(" -e '{{\"goat_zenoh_edge_distrusted_cas\": [{list}]}}'")
     };
-    ev.push(p(12, "A", "deploy the sovereign edge router and the outbound republisher", format!("{} && {}", edge_play, play_on(&core_group, "peering-republisher.yml"))));
+    let edge_play = peering_play(repo, work, edge_group, edge_group, &format!("{distrusted_cas}{TOGETHER}"), "peering-zenoh-edge.yml");
+    let core_play = peering_play(repo, work, edge_group, &format!("{edge_group}:{core_group}"), TOGETHER, "peering-republisher.yml");
+    ev.push(p(12, "A", "deploy the sovereign edge router and the outbound republisher", format!("{edge_play} && {core_play}")));
     ev.push(p(13, "A", "federate the SPIRE trust domains (ADR 1157 step 2)", play("peering-spire.yml")));
     ev.push(p(14, "GATE", "acceptance — carries, refuses, and round-trips", format!("{}'{r}/ops/federation/standup/acceptance.sh' '{agreement}'{as_arg}", bilateral_env(work))));
     let _ = resume;
@@ -1054,7 +1063,21 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
         // (federate/edge_delivery.rs, GB-275).
         if ph.n == 12 && executes {
             if let Some(d) = edge_delivery::check(repo, &edge_group, &work) {
-                checks.push(Check { name: "failed".into(), ok: false, detail: d.clone(), fix: Some(format!("set goat_zenoh_edge_install_certs: true in group_vars/{edge_group}, run goatbuilder federate allocate when the deployment is rendered, then resume: {resume} --from 12")) });
+                checks.push(Check { name: "failed".into(), ok: false, detail: d.clone(), fix: Some(format!("set goat_zenoh_edge_install_certs: true in ops/ansible/group_vars/{edge_group}/certs.yml (or under group_vars/peering_edges/ or group_vars/all/), run goatbuilder federate allocate when the deployment is rendered, then resume: {resume} --from 12")) });
+                if let Some(r) = run.as_mut() {
+                    r.end(ph, state::Outcome::Failed, &d);
+                }
+                exit = EXIT_REFUSED;
+                break;
+            }
+        }
+        // Phase 14 in a bilateral session: our own probe launcher and the values
+        // it reads, from what phases 6 to 12 wrote, or GB-623 before
+        // acceptance.sh starts (federate/probe_env.rs). Two drivers split phase
+        // 14 for a drill's probes, which acceptance.sh keeps apart from these.
+        if ph.n == 14 && executes && !two_drivers {
+            if let Some(d) = probe_env::before_phase_14(repo, peering, &work, &edge_group, o.r#as) {
+                checks.push(Check { name: "failed".into(), ok: false, detail: d.clone(), fix: Some(format!("set each value named, then resume: {resume} --from 14")) });
                 if let Some(r) = run.as_mut() {
                     r.end(ph, state::Outcome::Failed, &d);
                 }
@@ -1693,6 +1716,12 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             // Confirmation 2, when asked for: the command admits the edge on
             // our core after the person approves what it admits.
             if let (10, Some(r), true) = (ph.n, run.as_mut(), admit::active(s)) {
+                // This run goes on through phase 12 as one driver, whose last play
+                // restarts what is owed together: admission owes the core's restart.
+                s.owe_core_restart = !two_drivers
+                    && s.edge.is_none()
+                    && s.runs(12, o.from, o.to)
+                    && phases.iter().any(|p| p.n == 12 && p.cmd.contains(" -e goat_peering_restart_together=true"));
                 let env_name = o.env.map(String::from).or_else(|| cfg.peerings.iter().find(|p| p.with == o.with).map(|p| p.environment.clone())).unwrap_or_default();
                 let step = admit::admit(repo, &r.paths, o.with, &env_name, &edge_group, s, &mut r.state, &r.id.clone());
                 checks.extend(step.rows);
@@ -1890,6 +1919,21 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                     r.end(ph, state::Outcome::Failed, &d);
                     exit = EXIT_REFUSED;
                     break;
+                }
+            }
+            // Phase 12 restarted the core router admission owed: it runs now.
+            if ph.n == 12 {
+                if let Some(owed) = admit::owed_core_from_journal(&r.state) {
+                    let c = admit::owed_core_check(repo, &owed);
+                    let failed = (!c.ok).then(|| c.detail.clone());
+                    checks.push(c);
+                    if let Some(d) = failed {
+                        r.end(ph, state::Outcome::Failed, &d);
+                        exit = EXIT_REFUSED;
+                        break;
+                    }
+                    let id = r.id.clone();
+                    admit::owed_core_done(&mut r.state, &id, &owed);
                 }
             }
             // Phase 14's summary names a package still waiting unconfirmed, in
@@ -2601,7 +2645,11 @@ mod tests {
         let cmds: Vec<&str> = r.checks.iter().filter(|c| c.name == "cmd").map(|c| c.detail.as_str()).collect();
         assert!(cmds[8].contains("--edge-group 'hello-ally_edge'"), "{}", cmds[8]);
         assert!(cmds[11].contains("peering-zenoh-edge.yml"));
-        assert!(cmds[11].contains("--limit 'hello-ally_core'") && cmds[11].ends_with(" peering-republisher.yml"), "{}", cmds[11]);
+        // One driver: both plays owe their restarts, and the republisher's run,
+        // limited to the edge and our core, restarts them together at its end.
+        let (edge, core) = cmds[11].split_once(" peering-zenoh-edge.yml && ").unwrap();
+        assert!(edge.ends_with(" -e goat_peering_restart_together=true"), "{edge}");
+        assert!(core.contains("--limit 'hello-ally_edge:hello-ally_core'") && core.ends_with(" -e goat_peering_restart_together=true peering-republisher.yml"), "{core}");
         assert!(!work.exists(), "a plan creates nothing");
     }
 

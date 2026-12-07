@@ -66,12 +66,15 @@ type Vendor struct {
 	// generateAPIKey), so there is no dictionary to attack and a work factor
 	// buys nothing. bcrypt's cost is meaningful only against guessable
 	// secrets; here it only spends CPU on every request.
-	APIKeySHA256   string  `db:"api_key_sha256"  json:"-"`
-	DisplayName    string  `db:"display_name"    json:"display_name"`
-	ApprovedAt     *int64  `db:"approved_at"     json:"approved_at,omitempty"`
-	Approver       *string `db:"approver"        json:"approver,omitempty"`
-	ACLRenderedAt  *int64  `db:"acl_rendered_at" json:"acl_rendered_at,omitempty"`
-	CreatedAt      int64   `db:"created_at"      json:"created_at"`
+	APIKeySHA256  string  `db:"api_key_sha256"  json:"-"`
+	DisplayName   string  `db:"display_name"    json:"display_name"`
+	ApprovedAt    *int64  `db:"approved_at"     json:"approved_at,omitempty"`
+	Approver      *string `db:"approver"        json:"approver,omitempty"`
+	ACLRenderedAt *int64  `db:"acl_rendered_at" json:"acl_rendered_at,omitempty"`
+	CreatedAt     int64   `db:"created_at"      json:"created_at"`
+	// BundleToken is empty in the row from schema version 27: the token is
+	// in portal_bundle_tokens at the minting site, where CreateVendor puts a
+	// token given here (MarkBundle, LookupBundle).
 	BundleToken    *string `db:"bundle_token"    json:"-"`
 	BundlePath     *string `db:"bundle_path"     json:"-"`
 	BundleMintedAt *int64  `db:"bundle_minted_at" json:"bundle_minted_at,omitempty"`
@@ -276,14 +279,19 @@ var ReplicatedTables = []string{
 	"carriage_local_rules",
 	"carriage_local_rule_decisions",
 	"carriage_pods", // migration 23: owner-only (owner_site), its visits in carriage_pod_visits
+	// migration 3 (ADR 1251), class 1 with no schema change (design §5.3):
+	// a keyless source's row is keyed by the slot claimed for it from this
+	// site's range, and is never updated or deleted.
+	"carriage_keyless",
 }
 
 // LocalTables hold one site's own state and are never replicated (design
 // §3.2): the site's name, the API-key digests a site learns on first use,
 // the audit log and its cursor, progress counters, trashgoat specs,
 // vendor_topic_activity, which nothing writes, the changes this site's apply
-// did not take (schema version 22), a re-seed's copy markers, and the slots
-// this site's owner re-assert writes again after heal (schema version 25).
+// did not take (schema version 22), a re-seed's copy markers, the slots
+// this site's owner re-assert writes again after heal (schema version 25),
+// and the bundle download tokens this site minted (schema version 27).
 var LocalTables = []string{
 	"portal_site",
 	"portal_apply_refused",
@@ -295,13 +303,12 @@ var LocalTables = []string{
 	"vendor_progress",
 	"trashgoat_specs",
 	"vendor_topic_activity",
-	"carriage_pod_visits", // migration 23: what this site saw of each pod's pulls and ledger
+	"carriage_pod_visits",  // migration 23: what this site saw of each pod's pulls and ledger
+	"portal_bundle_tokens", // migration 27: an org's bundle token, at the minting site (MarkBundle)
 }
 
-// Tables are every table at the current version that has a multi-writer
-// class. TablesSince1 (versions 3 and 4: carriage) have no multi-writer
-// class yet; spock-mesh-peering's list replicates them as written at
-// version 4 (ops/ci/check-admin-repset-tables.py).
+// Tables are every table at the current version: each has a multi-writer
+// class, replicated or local.
 var Tables = append(append([]string{}, ReplicatedTables...), LocalTables...)
 
 // ApplyOnlyTables are the local tables of schema versions 22 and 25 that only
@@ -316,7 +323,7 @@ func openTables() []string {
 		skip[t] = true
 	}
 	var out []string
-	for _, t := range append(append([]string{}, Tables...), TablesSince1...) {
+	for _, t := range Tables {
 		if !skip[t] {
 			out = append(out, t)
 		}
@@ -558,9 +565,9 @@ func (r *Registry) CreateVendor(ctx context.Context, v *Vendor) error {
 	}
 	defer func() { _ = tx.Rollback() }() //nolint:errcheck // no-op after Commit
 	err = tx.GetContext(ctx, &v.ID,
-		`INSERT INTO vendors (prefix, display_name, approved_at, approver, created_at, bundle_token, bundle_path, bundle_minted_at, synthetic, sponsor_authorized, sponsor_max_tier)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
-		v.Prefix, v.DisplayName, v.ApprovedAt, v.Approver, v.CreatedAt, v.BundleToken, v.BundlePath, v.BundleMintedAt, boolInt(v.Synthetic), boolInt(v.SponsorAuthorized), v.SponsorMaxTier)
+		`INSERT INTO vendors (prefix, display_name, approved_at, approver, created_at, bundle_path, bundle_minted_at, synthetic, sponsor_authorized, sponsor_max_tier)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+		v.Prefix, v.DisplayName, v.ApprovedAt, v.Approver, v.CreatedAt, v.BundlePath, v.BundleMintedAt, boolInt(v.Synthetic), boolInt(v.SponsorAuthorized), v.SponsorMaxTier)
 	if err != nil {
 		if pgstore.IsUniqueViolation(err) {
 			return ErrVendorExists
@@ -572,6 +579,11 @@ func (r *Registry) CreateVendor(ctx context.Context, v *Vendor) error {
 			`INSERT INTO vendor_api_keys (vendor_id, api_key_hash, api_key_sha256, created_at) VALUES ($1, $2, $3, $4)`,
 			v.ID, v.APIKeyHash, v.APIKeySHA256, v.CreatedAt); err != nil {
 			return fmt.Errorf("insert vendor api key: %w", err)
+		}
+	}
+	if v.BundleToken != nil && *v.BundleToken != "" {
+		if err := putBundleToken(ctx, tx, v.ID, *v.BundleToken); err != nil {
+			return err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -802,24 +814,57 @@ func (r *Registry) ApproveVendor(ctx context.Context, prefix, approver string) e
 	return mapSiteError(err)
 }
 
-// MarkBundle stores the bundle token + path and stamps the mint time, which
-// starts the link's lifetime (config BundleTTL).
+// MarkBundle stores the bundle path and stamps the mint time on the org row,
+// which starts the link's lifetime (config BundleTTL), and keeps the token in
+// portal_bundle_tokens, a local table (schema version 27, design §3.2): the
+// download secret is held only at the site that minted the tarball.
 // The tarball the row named before, if no row names it any more, is removed
 // (SetBundleDir).
 func (r *Registry) MarkBundle(ctx context.Context, prefix, token, path string) error {
 	now := time.Now().Unix()
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() //nolint:errcheck // no-op after Commit
 	// The self-join returns the row's bundle_path as it was before this UPDATE.
-	var old []sql.NullString
-	err := r.db.SelectContext(ctx, &old,
-		`UPDATE vendors AS v SET bundle_token = $1, bundle_path = $2, bundle_minted_at = $3
-		   FROM vendors AS o WHERE v.id = portal_org_id_held($4) AND o.id = v.id
-		 RETURNING o.bundle_path`,
-		token, path, now, prefix)
+	var old []struct {
+		ID   string         `db:"id"`
+		Path sql.NullString `db:"bundle_path"`
+	}
+	err = tx.SelectContext(ctx, &old,
+		`UPDATE vendors AS v SET bundle_token = NULL, bundle_path = $1, bundle_minted_at = $2
+		   FROM vendors AS o WHERE v.id = portal_org_id_held($3) AND o.id = v.id
+		 RETURNING v.id, o.bundle_path`,
+		path, now, prefix)
 	if err != nil {
 		return mapSiteError(err)
 	}
 	for _, o := range old {
-		r.dropBundleIfUnnamed(ctx, o.String, path)
+		if err := putBundleToken(ctx, tx, o.ID, token); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit bundle: %w", err)
+	}
+	for _, o := range old {
+		r.dropBundleIfUnnamed(ctx, o.Path.String, path)
+	}
+	return nil
+}
+
+// putBundleToken records token as the org's bundle token at this site,
+// replacing the one before; an empty token removes it.
+func putBundleToken(ctx context.Context, tx *sqlx.Tx, vendorID, token string) error {
+	q := `INSERT INTO portal_bundle_tokens (vendor_id, bundle_token) VALUES ($1, $2)
+	      ON CONFLICT (vendor_id) DO UPDATE SET bundle_token = EXCLUDED.bundle_token`
+	args := []any{vendorID, token}
+	if token == "" {
+		q, args = `DELETE FROM portal_bundle_tokens WHERE vendor_id = $1`, args[:1]
+	}
+	if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+		return fmt.Errorf("bundle token: %w", err)
 	}
 	return nil
 }
@@ -862,7 +907,9 @@ func (r *Registry) ConsumeBundleToken(ctx context.Context, prefix, token string)
 }
 
 // LookupBundle returns the bundle path and its mint time (Unix seconds, 0 when
-// unrecorded) for a matching token + vendor, or ErrNotFound. The token is not
+// unrecorded) for a matching token + vendor, or ErrNotFound. The token is
+// matched against this site's portal_bundle_tokens: a link minted at another
+// site is not found here. The token is not
 // cleared on read: siblings at the same org share one bundle
 // (docs/design/operator-onboard-utilities.md §83E), so the link serves several
 // downloads. Its lifetime is bounded by the caller against bundle_minted_at.
@@ -872,7 +919,9 @@ func (r *Registry) LookupBundle(ctx context.Context, prefix, token string) (stri
 		MintedAt sql.NullInt64  `db:"bundle_minted_at"`
 	}
 	err := r.reader().GetContext(ctx, &row,
-		`SELECT bundle_path, bundle_minted_at FROM vendors WHERE id = portal_org_id_held($1) AND bundle_token = $2`, prefix, token)
+		`SELECT v.bundle_path, v.bundle_minted_at FROM vendors v
+		   JOIN portal_bundle_tokens b ON b.vendor_id = v.id
+		  WHERE v.id = portal_org_id_held($1) AND b.bundle_token = $2`, prefix, token)
 	if errors.Is(err, sqlErrNoRows()) {
 		return "", 0, ErrNotFound
 	}
@@ -1025,7 +1074,9 @@ func (r *Registry) DeleteVendor(ctx context.Context, prefix string) error {
 	}
 	var old []sql.NullString
 	if err := r.db.SelectContext(ctx, &old,
-		`DELETE FROM vendors WHERE id = portal_org_id_held($1) RETURNING bundle_path`, prefix); err != nil {
+		`WITH gone AS (DELETE FROM vendors WHERE id = portal_org_id_held($1) RETURNING id, bundle_path),
+		      tok AS (DELETE FROM portal_bundle_tokens b USING gone WHERE b.vendor_id = gone.id)
+		 SELECT bundle_path FROM gone`, prefix); err != nil {
 		return mapSiteError(err)
 	}
 	for _, o := range old {

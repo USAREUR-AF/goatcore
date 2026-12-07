@@ -46,6 +46,11 @@ pub struct Entry {
     pub causes: Vec<String>,
     #[serde(default)]
     pub fixes: Vec<String>,
+    /// The fixes for a step that ran before the goatnet existed (standup's
+    /// phases 1 to 12), where `fixes` names something only a goatnet has.
+    /// Empty: `fixes` hold whenever the error comes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixes_before_goatnet: Vec<String>,
     #[serde(default)]
     pub read: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,6 +260,11 @@ impl Matcher for ExactCode {
         let mut out = Vec::new();
         let mut seen = BTreeSet::new();
         for m in code_regex().find_iter(text) {
+            // An Ansible task header names the check the task makes; the task is
+            // not the failure (a_code_in_a_task_name_is_not_a_hit).
+            if line_at(text, m.start()).starts_with("TASK [") {
+                continue;
+            }
             if let Some(e) = cat.get(m.as_str()) {
                 if seen.insert(e.code.clone()) {
                     out.push(Hit { code: e.code.clone(), layer: Layer::Code, evidence: line_at(text, m.start()), at: m.start(), score: None, entry: e.clone() });
@@ -498,6 +508,12 @@ pub fn render_entry_with(e: &Entry, indent: &str, b: Option<&Bundle>) -> String 
     for (i, f) in e.fixes.iter().enumerate() {
         s.push_str(&format!("{indent}  {} {}\n", if i == 0 { "fix: " } else { "     " }, f));
     }
+    if !e.fixes_before_goatnet.is_empty() {
+        s.push_str(&format!("{indent}  before the goatnet exists (standup phases 1 to 12):\n"));
+        for f in &e.fixes_before_goatnet {
+            s.push_str(&format!("{indent}        {f}\n"));
+        }
+    }
     if !e.read.is_empty() {
         s.push_str(&format!("{indent}  read: {}\n", e.read));
     }
@@ -654,6 +670,27 @@ mod tests {
         assert!(explain(&format!("GB-{}", 999)).is_none());
     }
 
+    /// A code in an Ansible task's name labels the check that task makes; the
+    /// task ran (skipped, ok) and is not the failure. A play's log carries every
+    /// task's header, so reading a code there blamed a guard that passed.
+    #[test]
+    fn a_code_in_a_task_name_is_not_a_hit() {
+        let named = format!("GB-{}", 351);
+        let text = format!(
+            "TASK [Refuse Spock subscriptions with forward_origins set ({named})] ***\n\
+             skipping: [mgmt-alpha-01]\n\
+             TASK [spock-mesh-peering : local-side: ensure subscription pulling FROM each peer] ***\n\
+             failed: [mgmt-alpha-01] (item=(censored due to no_log)) => {{\"changed\": true}}\n"
+        );
+        let i = interpret(&text);
+        let codes: Vec<&str> = i.hits.iter().map(|h| h.code.as_str()).collect();
+        assert!(!codes.contains(&named.as_str()), "{codes:?}");
+        // The same code in a failure's own words is still read.
+        let said = format!("fatal: [mgmt-alpha-01]: FAILED! => {{\"msg\": \"{named} refusing to wire Spock: forward_origins\"}}");
+        let codes: Vec<String> = interpret(&said).hits.iter().map(|h| h.code.clone()).collect();
+        assert!(codes.contains(&named), "{codes:?}");
+    }
+
     #[test]
     fn pattern_matches_anywhere_in_the_text() {
         let i = interpret("goatbuilder: deploy FAILED — log /tmp/x.log\n  fatal: [thor]: FAILED! => {\"msg\": \"Missing sudo password\"}");
@@ -700,6 +737,21 @@ mod tests {
         // The preflight's other refusals still read as the stale checkout.
         let stale = interpret("ansible-preflight: REFUSE — local main is 2 commit(s) behind origin/main.");
         assert_eq!(stale.hits[0].code, "X-ANSIBLE-005");
+    }
+
+    /// A file of an assembled tree that differs from the overlay commit (a
+    /// stand-up rendered it, or a hand edited it) is its own refusal (GB-607),
+    /// whose fix is to commit it to the overlay: not the stale checkout
+    /// (X-ANSIBLE-005) the preflight's following line used to make it read as.
+    #[test]
+    fn a_tree_edited_after_assembly_is_gb_607_not_a_stale_checkout() {
+        let text = "fresh-source: GB-607 REFUSE — 1 file(s) this tree deploys from differ from overlay commit 0123456789ab (edited after assembly); refusing before any host is touched (contract C3).\n  changed or missing:\n    ops/ansible/inventory/doors-groupvars.ini\nansible-preflight: stopped — fresh-source refused above; its code names the fix. Bypass only with a reason: GOAT_SKIP_ANSIBLE_PREFLIGHT=1 <your command>\n";
+        let i = interpret(text);
+        let codes = i.hits.iter().map(|h| h.code.as_str()).collect::<Vec<_>>();
+        assert_eq!(codes[0], "GB-607", "{codes:?}");
+        assert!(!codes.contains(&"X-ANSIBLE-005"), "{codes:?}");
+        assert!(i.hits[0].entry.fixes.iter().any(|f| f.contains("overlay")), "{:?}", i.hits[0].entry.fixes);
+        assert!(!i.hits[0].entry.fixes.iter().any(|f| f.contains("pull")), "{:?}", i.hits[0].entry.fixes);
     }
 
     /// bash -u's own words when a command reads a variable that is not set:

@@ -228,7 +228,7 @@ pub fn core_names_sources(edge_group: &str, core_group: &str) -> String {
 /// (`plan::peering_inventory_text`: peering-edges.ini and the per-peering
 /// files): its `ansible_host` (else its name) and `ansible_user`. `None` when
 /// the group has no host or several: then nothing is guessed.
-fn group_host(repo: &Path, group: &str) -> Option<(String, Option<String>)> {
+pub(crate) fn group_host(repo: &Path, group: &str) -> Option<(String, Option<String>)> {
     let text = super::plan::peering_inventory_text(repo);
     let mut inside = false;
     let mut hosts = Vec::new();
@@ -476,7 +476,8 @@ fn from_deployment(
     let under_way = read_at
         .as_ref()
         .and_then(|p| crate::federate::ca_rotation::read(Path::new(p)).ok().flatten().map(|r| (p.clone(), r)))
-        .filter(|(_, r)| matches!(r.stage.as_str(), "announced" | "switched" | "switched-back"));
+        // A switch --and-retire names our next CA alone, as our CA: no next.
+        .filter(|(_, r)| matches!(r.stage.as_str(), "announced" | "switched" | "switched-back") && !r.retire);
     let next_fp = under_way.as_ref().and_then(|(_, r)| r.next.clone());
     let next_cert = under_way
         .as_ref()

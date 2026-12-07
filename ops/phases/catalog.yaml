@@ -393,7 +393,8 @@ phases:
   title: >-
     deploy the edge,
     then the outbound republisher (`peering-zenoh-edge.yml`,
-    then `peering-republisher.yml` with `--limit <peering>_core`)
+    then `peering-republisher.yml` with `--limit <edge-group>:<peering>_core`,
+    whose last play restarts the edge and the republisher together)
   verify: >-
     the edge dials our core and accepts the partner's CN;
     the container `goat-fed-republisher-<them>` runs on the core host,
@@ -409,15 +410,17 @@ phases:
     the goat-zenoh-edge container and its configuration and certificates.
     On the core host:
     the goat-fed-republisher-<them> container and its files.
-  runs: ops/ansible/peering-zenoh-edge.yml, then ops/ansible/peering-republisher.yml --limit <peering>_core
+  runs: ops/ansible/peering-zenoh-edge.yml, then ops/ansible/peering-republisher.yml --limit <edge-group>:<peering>_core
   by_hand: >-
     cd ops/ansible && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws <profile> --
     ../scripts/ansible-preflight.sh -i inventory/peering-edges.ini [-i inventory/peering-<edge-group>.ini] --limit
     <edge-group> -e fed_edge_group=<edge-group> -e fed_work=<work> -e fed_counterparty=<counterparty-file>
-    peering-zenoh-edge.yml && cd ops/ansible && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws <profile> --
+    -e goat_peering_restart_together=true peering-zenoh-edge.yml && cd ops/ansible
+    && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws <profile> --
     ../scripts/ansible-preflight.sh -i inventory/peering-edges.ini [-i inventory/peering-<edge-group>.ini] --limit
-    <core-group> -e fed_edge_group=<edge-group> -e fed_work=<work> -e fed_counterparty=<counterparty-file>
-    peering-republisher.yml
+    <edge-group>:<core-group> -e fed_edge_group=<edge-group> -e fed_work=<work>
+    -e fed_counterparty=<counterparty-file>
+    -e goat_peering_restart_together=true peering-republisher.yml
   read: docs/operations/sovereign-federation-runbook.md#step-4--stand-up-your-edge-router
   failed_because: the edge does not link to your core, or the republisher is not subscribed
   then: read the edge log on your side; the [symptom table](#if-something-does-not-work)
@@ -651,7 +654,8 @@ phases:
     NetBird management,
     signal and Traefik,
     everything that does not need Ory (a joiner runs site-bootstrap-for).
-    An internet site then connects to its relays (rathole client).
+    An internet site then connects to its relays (rathole client);
+    a joiner owns none and connects to its founder's, from the founder's relay inventory.
   why: Ory and the account seed need this stack up; the seed waits for Ory and runs in phase 6.
   changes: >-
     The mgmt stack's containers and their configuration on the site's hosts;
@@ -688,6 +692,9 @@ phases:
     A joiner seeds its data from the founder,
     re-runs site-bootstrap with Spock on,
     and wires Spock replication in both directions with the founder.
+    In island mode (inter_site_spock_topology: explicit),
+    every other peer the joiner names in inter_site_spock_peers is wired the same way,
+    before the joiner's own wiring checks each one.
   why: >-
     Ory must be up before the account seed,
     and a joiner's replication needs both halves wired before its data is consistent with the founder's.
@@ -724,17 +731,23 @@ phases:
     On an internet site:
     the public TLS certificate through ACME (DNS-01),
     the relay inventory generated from terraform,
-    and the relay tier (coturn,
-    rathole,
-    TLS renewal).
-    A joiner is wired into its founder's relay ingress.
+    and the relay tier: goat-relay with the certbot deploy hook that reloads it on every renewal,
+    coturn STUN and rathole,
+    on the relay inventory's hosts,
+    named goat_relay_hosts by inventory/<site>-goat-relay-alias.ini
+    (written when the overlay keeps none).
+    On a goatnet whose relays run the NetBird relay container,
+    goat-relay replaces it on the same certificate.
+    A joiner has no relay tier of its own:
+    it takes its certificate on the token its group_vars declare
+    and is wired into its founder's relay ingress.
     A LAN site skips this phase.
   why: >-
     Peers on the internet reach the site through its relays and public names;
     without a valid certificate and relay tier they cannot enrol.
   changes: >-
     Traefik's public certificate,
-    the generated relay inventory,
+    the generated relay inventory and its goat-relay alias,
     the relay hosts' services;
     on a joiner,
     the founder's relay ingress.
@@ -742,7 +755,8 @@ phases:
   runs: >-
     ops/ansible/traefik-acme.yml,
     ops/ansible/inventory/generate-relays.sh,
-    ops/ansible/relay-server.yml,
+    ops/scripts/standup-relay-alias.sh,
+    ops/ansible/goat-relay-colocated.yml,
     ops/ansible/relay-ingress-add-site.yml
   by_hand: >-
     goatbuilder standup <env> --site <site> --from 7 --to 7 --dry-run prints this phase's commands exactly as the run
@@ -790,7 +804,7 @@ phases:
   what: >-
     Deploys the per-site zenoh router,
     bound to the host's mesh IP with the certificate from phase 4 or 8,
-    and the SPIRE server on the founder's first host for workload identity.
+    and the SPIRE server on the site's first host for workload identity.
     A joiner first turns on signal federation with its founder,
     with join-node phase 13's own steps:
     a gate on both sites' declarations,
@@ -1091,6 +1105,7 @@ phases:
     and the network-jump host,
     ADR 1131),
     then deploys the relay-health role on this goatnet's own box and on no other.
+    A joining site skips that step: the box is the goatnet's, stood up with its founder.
     The other goatnets' overviews gain the new goatnet when each is next deployed through its own release ladder.
   why: >-
     The rescue nodes are the way in when the mesh and the control plane are both down;
@@ -1308,6 +1323,8 @@ phases:
     and no subscription that is not replicating from a provider no inventory declares.
     It also checks this machine has 2 GiB free where the run writes.
     Each problem is one line with its code, GB-501 to GB-509, and the exact fix.
+    A joining core is then told which Spock peers its site replicates with do not answer over SSH:
+    a warning only, since phase 13 goes on without reading such a peer and names it as owed.
   why: >-
     Each of these stops a run partway through phase 13,
     twenty to forty minutes in,
@@ -1321,7 +1338,10 @@ phases:
     It writes one JSON file of what it read to the state directory.
   verify: >-
     the phase prints `join-readiness: the goatnet is ready to take <node>`
-  runs: ops/scripts/join-readiness.py, ops/scripts/ansible-preflight.sh (the read-only ops/ansible/join-readiness.yml)
+  runs: >-
+    ops/scripts/join-readiness.py,
+    ops/scripts/ansible-preflight.sh (the read-only ops/ansible/join-readiness.yml),
+    ops/ansible/spock-peers-answer.yml
   by_hand: >-
     cd ops/ansible &&
     python3 ../scripts/join-readiness.py <site> --node <node> --converge core --state-dir <state>
@@ -1761,7 +1781,9 @@ phases:
     then a data-only seed from the founder,
     then with Spock),
     deploys Ory,
-    wires the founder-side mirror and its own Spock wiring again,
+    wires the founder-side mirror
+    (in island mode the same mirror on each other peer the site names in inter_site_spock_peers)
+    and its own Spock wiring again,
     then turns on signal federation with its founder behind a gate,
     or prints a SKIP when the site declares it off.
     After signal federation,

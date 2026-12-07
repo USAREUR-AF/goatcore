@@ -166,6 +166,12 @@ pub(crate) struct Site {
     pub(crate) targets: Targets,
     /// The obs host's three legs, from its type's file.
     pub(crate) obs_legs: [Vec<Play>; 3],
+    /// `site_dns_zone` in the site's group_vars: the zone its dashboard,
+    /// management, Hydra and Kratos names sit under (`<name>.<site>.<zone>`).
+    pub(crate) site_dns_zone: String,
+    /// The peers besides the founder a joining site's Spock wiring subscribes
+    /// to, each owed the mirror before it (island mode, [`spock_mirror_peers`]).
+    pub(crate) spock_peers: Vec<String>,
 }
 
 impl Site {
@@ -285,6 +291,22 @@ pub(crate) fn gv_value(file: &Path, key: &str) -> Option<String> {
         other => serde_yaml::to_string(other).unwrap_or_default(),
     };
     Some(s.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// The sites besides `founder` a joining `site` names as its Spock peers in
+/// island mode (`inter_site_spock_topology: explicit`, `inter_site_spock_peers`
+/// in its group_vars). Its own wiring at phase 6 asserts each one's reverse
+/// subscription, so each is owed the mirror the founder gets. Any other
+/// topology, or no such list, owes none beyond the founder.
+pub(crate) fn spock_mirror_peers(gv: &Path, site: &str, founder: &str) -> Vec<String> {
+    let doc: Option<serde_yaml::Value> = std::fs::read_to_string(gv).ok().and_then(|t| serde_yaml::from_str(&t).ok());
+    let Some(doc) = doc.filter(|d| d.get("inter_site_spock_topology").and_then(|v| v.as_str()) == Some("explicit")) else {
+        return Vec::new();
+    };
+    doc.get("inter_site_spock_peers")
+        .and_then(|v| v.as_sequence())
+        .map(|peers| peers.iter().filter_map(|p| p.as_str()).filter(|p| *p != site && *p != founder && !p.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 /// The limit the plays that run on the site's first management host alone
@@ -466,6 +488,7 @@ fn read_site_in(repo: &Path, o: &Options, env: &SiteEnv) -> Result<Site> {
         },
         None => None,
     };
+    let spock_peers = if joiner { spock_mirror_peers(&gv, &site, &join_founder_site) } else { Vec::new() };
     let mut s = Site {
         targets,
         obs_legs,
@@ -494,6 +517,8 @@ fn read_site_in(repo: &Path, o: &Options, env: &SiteEnv) -> Result<Site> {
         join_founder_group,
         acl_site,
         mgmt_fqdn: mgmt_fqdn(&gv, lite_cfg.as_ref().and_then(|c| c.lite.as_ref())),
+        site_dns_zone: gv_first(&gv, "site_dns_zone"),
+        spock_peers,
         intra_pair: gv_matches(&gv, "intra_site_pair", "true"),
         fenced: gv_matches(&gv, "dashboard_oauth2_proxy_enabled", "true") || gv_matches(&gv, "netbird_dashboard_split_enabled", "true"),
         obs,
@@ -554,6 +579,18 @@ fn declares_founder(gv: &Path, lite: bool) -> bool {
 
 /// Phase 11 on a joining site while the founder's token is not available: the
 /// person stores the founder's token, never a first login or a mint here.
+/// Phase 11's /etc/hosts step: the four names a dashboard sign-in resolves
+/// under `<site>.<zone>` (the dashboard, the management API, Hydra as the
+/// dashboard's AUTH_AUTHORITY, Kratos), on one line at the first host's mesh
+/// address, which phase 8 records as mesh_ip_a. A site that declares no
+/// site_dns_zone is told where it goes. ops/scripts/goat-standup.sh and
+/// ops/scripts/standup-bootstrap-token.py print the same words.
+fn dashboard_hosts_step(site: &str, group: &str, zone: &str) -> String {
+    let z = if zone.is_empty() { "<site_dns_zone>" } else { zone };
+    let names = ["dashboard", "mgmt", "oauth2", "auth"].map(|n| format!("{n}.{site}.{z}")).join(" ");
+    format!("pin the four dashboard hosts in /etc/hosts as one line at the first host's mesh address (mesh_ip_a in group_vars/{group}/vars.yml): '<mesh_ip_a> {names}'")
+}
+
 fn joiner_phase11_cmd(founder_token: &str, upper: &str, resume: &str) -> String {
     format!("a joining site takes the founder's bootstrap NetBird token (ADR 1274): NetBird's users and tokens replicate from the founder, so this site never logs in first and never mints one. Store {founder_token} under the declared secrets posture (goatbuilder secrets hint {founder_token} says where); the founder site's standup made it in its phase 11. Each later phase of this run reads it as {upper}_NB_API_TOKEN, in its own environment only. THEN resume: {resume} --from 12")
 }
@@ -792,10 +829,18 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         // site-rathole-client.yml is the generic play; a site that keeps its
         // own <site>-rathole-client.yml gets that one instead.
         let rathole_play = site_play(repo, site, "rathole-client.yml");
-        // The relay inventory first: phase 5's relay connection and phase 7's
-        // relay tier both pass ansible the file this writes.
-        ev.push(p(5, "T", "[internet] generate relay inventory from terraform".into(), format!("'{r}/ops/ansible/inventory/generate-relays.sh' {site} terraform-{site}")));
-        ev.push(p(5, "A", format!("[internet] relay-connect (rathole-client, {rathole_play})"), format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini {inv} {rathole_play} -e rathole_client_target={g}")));
+        if s.joiner {
+            // A joiner owns no relays: it shares its founder's fleet (ADR 1085),
+            // so it connects to them from the founder's relay inventory.
+            let jfs = &s.join_founder_site;
+            ev.push(p(5, "T", format!("[joiner] generate the founder's ({}) relay inventory from terraform", or_q(jfs)), format!("{{ [ -n {q} ] || {{ echo 'joiner: join_founder_site not set in group_vars/{g}/vars.yml'; exit 1; }}; }} && '{r}/ops/ansible/inventory/generate-relays.sh' {w} {tf}", q = sh_quote(jfs), w = sh_word(jfs), tf = sh_word(&format!("terraform-{jfs}")))));
+            ev.push(p(5, "A", format!("[joiner] relay-connect to the founder's ({}) relays (rathole-client, {rathole_play})", or_q(jfs)), format!("cd '{r}/ops/ansible' && {pre} -i {} {inv} {rathole_play} -e rathole_client_target={g}", sh_word(&format!("inventory/hosts-{jfs}.ini")))));
+        } else {
+            // The relay inventory first: phase 5's relay connection and phase 7's
+            // relay tier both pass ansible the file this writes.
+            ev.push(p(5, "T", "[internet] generate relay inventory from terraform".into(), format!("'{r}/ops/ansible/inventory/generate-relays.sh' {site} terraform-{site}")));
+            ev.push(p(5, "A", format!("[internet] relay-connect (rathole-client, {rathole_play})"), format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini {inv} {rathole_play} -e rathole_client_target={g}")));
+        }
     }
     ev.push(p(6, "A", "ory (kratos/hydra/ui)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} ory-deploy.yml --limit {g} -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{u}_PG_PASS\") }}}}'")));
     let jfs = &s.join_founder_site;
@@ -812,20 +857,33 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         ev.push(p(6, "A", format!("[joiner] seed-from-peer (pass 2 — data-only copy from founder {}; guarded)", or_q(jfs)), format!("cd '{r}/ops/ansible' && {{ [ -n {jfs_q} ] || {{ echo 'joiner: group_vars/{g}/vars.yml must set join_founder_site (the founder site-id to seed from)'; exit 1; }}; }} && {pre} {inv} {seed_play} -e site_id={site}")));
     }
     // The rest of site-bootstrap, now that Ory is up: the seed's schema wait is
-    // bounded (netbird_schema_wait_seconds) and names its cause. A joiner runs
-    // the whole file again: its pass 3 turns Spock on, which the stack plays set.
+    // bounded (netbird_schema_wait_seconds) and names its cause. A joiner's
+    // pass 3 turns Spock on, which only the after-ory plays read, so it skips
+    // the stack plays as a founder does (no_stack_play_reads_what_a_joiners_pass_3_changes).
     if s.joiner {
         // Ory (Phase 7D) is staged across both sides: see join-node phase 13.
-        ev.push(p(6, "A", "[joiner] re-run site-bootstrap with Spock on (pass 3; Ory node + repset only; prints + saves the setup key)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} {sb} {ev_bootstrap} -e ory_spock_wire_subscriptions=false")));
+        ev.push(p(6, "A", "[joiner] re-run site-bootstrap with Spock on (pass 3; Ory node + repset only; prints + saves the setup key)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} {sb} {ev_bootstrap} -e ory_spock_wire_subscriptions=false --skip-tags stack")));
     } else {
         ev.push(p(6, "A", "the rest of site-bootstrap: wait for the netbird schema, seed the account, print + save the setup key".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} {sb} {ev_bootstrap} --skip-tags stack")));
     }
     if s.joiner {
         ev.push(p(6, "A", format!("[joiner] founder-side mirror (spock-mesh-wire on {}, peer={site} only — both-direction subscriptions)", or_q(jfg)), format!("cd '{r}/ops/ansible' && {{ [ -n {jfg_q} ] || {{ echo 'joiner: join_founder_site not set in group_vars/{g}/vars.yml'; exit 1; }}; }} && {pre} {inv} spock-mesh-wire.yml --limit {} -e '{{\"inter_site_spock_peers\":[\"{site}\"],\"ory_spock_reconcile_history\":false}}'", sh_word(jfg))));
+        // Island mode: every other peer the joiner names gets the same mirror,
+        // since the joiner's wiring next asserts each one's reverse subscription.
+        for peer in &s.spock_peers {
+            let pg = format!("{}_hosts", peer.replace('-', "_"));
+            ev.push(p(6, "A", format!("[joiner] peer-side mirror (spock-mesh-wire on {pg}, peer={site} only — both-direction subscriptions; inter_site_spock_peers in group_vars/{g}/vars.yml names it)"), format!("cd '{r}/ops/ansible' && {pre} {inv} spock-mesh-wire.yml --limit {} -e '{{\"inter_site_spock_peers\":[\"{site}\"],\"ory_spock_reconcile_history\":false}}'", sh_word(&pg))));
+        }
         ev.push(p(6, "A", "[joiner] the joiner's Spock wiring again, now that the founder's half exists (Ory subscription + history reconcile)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} spock-mesh-wire.yml --limit {g}")));
     }
     if internet {
-        ev.push(p(7, "A", "[internet] public TLS certificate (traefik-acme)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} traefik-acme.yml -e target={g} -e 'cf_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'")));
+        // A joiner's certificate is under its founder's zone: the token is the
+        // one its own group_vars declare as cloudflare_api_token, which
+        // traefik-acme.yml reads when no -e names another.
+        let cf = if s.joiner { String::new() } else { format!(" -e 'cf_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'") };
+        ev.push(p(7, "A", "[internet] public TLS certificate (traefik-acme)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} traefik-acme.yml -e target={g}{cf}")));
+    }
+    if internet && !s.joiner {
         // The relay's renewal proof (a full ACME round trip, minutes) runs
         // beside phases 8 to 12 when the run reaches acceptance, which joins
         // it; a run that stops earlier keeps it inside the relay tier. A
@@ -833,17 +891,28 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         // stopped in those phases took its proof with it.
         let renewal = o.from <= 12 && o.to >= 13;
         let later = if renewal && in_range(7, o) { " -e relay_renewal_proof_later=true" } else { "" };
-        ev.push(p(7, "A", "[internet] relay tier (coturn + rathole + TLS renewal)".into(), format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini relay-server.yml -e 'nb_relay_auth_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'relay_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'cloudflare_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'{later}")));
+        // The relay tier is goat-relay (goat-relay-colocated.yml: the goat-relay
+        // data plane with its certbot deploy hook, coturn STUN, then rathole) on
+        // the hosts of the relay inventory, through the alias that names them
+        // goat_relay_hosts (ops/scripts/standup-relay-alias.sh: kept when the
+        // overlay has one, refused over a goat_relay_hosts group the relay
+        // inventory declares itself, written otherwise).
+        let alias = sh_word(&format!("inventory/{site}-goat-relay-alias.ini"));
+        let hosts = sh_word(&format!("inventory/hosts-{site}.ini"));
+        ev.push(p(7, "T", format!("[internet] the relay hosts as goat_relay_hosts (inventory/{site}-goat-relay-alias.ini, kept when it exists)"), format!("'{r}/ops/scripts/standup-relay-alias.sh' {site}")));
+        ev.push(p(7, "A", "[internet] relay tier (goat-relay + coturn + rathole + TLS renewal)".into(), format!("cd '{r}/ops/ansible' && {pre} -i {hosts} -i {alias} goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true -e 'relay_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}' -e 'cloudflare_api_token={{{{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_{u}\") }}}}'{later}")));
         if renewal {
             ev.push(Event::RenewalStart {
                 label: "the relay's unattended TLS renewal proven (certbot --dry-run), beside the phases up to 12 (joined before phase 13)".into(),
-                cmd: format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini relay-renewal-proof.yml -e 'nb_relay_auth_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}'"),
+                cmd: format!("cd '{r}/ops/ansible' && {pre} -i inventory/hosts-{site}.ini relay-renewal-proof.yml -e goat_relay_le_http01=true -e 'nb_relay_auth_secret={{{{ lookup(\"env\", \"{u}_RELAY_SECRET\") }}}}'"),
                 log: format!("{}/standup-{site}-relay-renewal.log", s.state_dir),
             });
         }
+    }
+    if internet {
         if s.joiner {
-            // The founder's relay inventory first: the wiring passes it to
-            // ansible, and a fresh checkout does not hold that generated file.
+            // The founder's relay inventory again: phase 5 wrote it, but a run
+            // resumed from phase 6 or 7 on a fresh checkout does not hold it.
             ev.push(p(7, "T", format!("[joiner] generate the founder's ({}) relay inventory from terraform", or_q(jfs)), format!("{{ [ -n {jfs_q} ] || {{ echo 'joiner: join_founder_site not set in group_vars/{g}/vars.yml'; exit 1; }}; }} && '{r}/ops/ansible/inventory/generate-relays.sh' {w} {tf}", w = sh_word(jfs), tf = sh_word(&format!("terraform-{jfs}")))));
             ev.push(p(7, "A", format!("[joiner] wire {site} into the founder ({}) relay ingress + re-render", or_q(jfs)), format!("cd '{r}/ops/ansible' && {{ [ -n {jfs_q} ] || {{ echo 'joiner: join_founder_site not set in group_vars/{g}/vars.yml'; exit 1; }}; }} && {{ ls {hosts} >/dev/null 2>&1 || {{ echo {missing}; exit 1; }}; }} && {pre} -i {hosts} -i {alias} {inv} relay-ingress-add-site.yml -e target=goat_relay_hosts -e {founder} -e join_site={site}",
                 hosts = sh_word(&format!("inventory/hosts-{jfs}.ini")),
@@ -879,7 +948,8 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     // (ops/ansible/tasks/zenoh-slot-fragment-first-render.yml); otherwise the
     // role's refusal stands.
     ev.push(p(9, "A", "zenoh router".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} zenoh-deploy.yml -e target={g} -e zenoh_slot_fragment_bootstrap_if_unassigned=true")));
-    ev.push(p(9, "A", "SPIRE server on the founder (workload identity)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} spire-deploy.yml -e target={g} -l '{lim}' -e spire_enabled=true -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{u}_PG_PASS\") }}}}'")));
+    let spire_label = if s.joiner { "SPIRE server on this site (workload identity)" } else { "SPIRE server on this site, the founder (workload identity)" };
+    ev.push(p(9, "A", spire_label.into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} spire-deploy.yml -e target={g} -l '{lim}' -e spire_enabled=true -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{u}_PG_PASS\") }}}}'")));
     if s.obs && o.to >= 9 {
         ev.push(Event::LegStart { leg: "stack", label: "observability host: stack (Prometheus/Alertmanager/Grafana) — needs obs_scrape_targets".into(), cmd: leg_o3, log: format!("{}/standup-{site}-obs-stack.log", s.state_dir) });
     }
@@ -923,7 +993,7 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
                 ev.push(p(11, "MANUAL", "[joiner] the founder's bootstrap NetBird token".into(), joiner_phase11_cmd(&f, &s.upper, resume)));
             }
         } else {
-            ev.push(p(11, "MANUAL", "[internet] first login, admin-promote, the bootstrap NetBird token".into(), format!("handbook §'Phase 11' has the exact block. In short: enroll YOUR laptop (netbird up), pin the three dashboard hosts in /etc/hosts, read the one-time password from /opt/mgmt-host/.bootstrap-passwords/{oe}.txt, log in; re-run the phase-10 dashboard-deploy line ONCE (promotes you to admin — the UI 403s until then); create service user svc-{site}-netbird-infra (Team > Service Users, role admin), create its token, add 'export {u}_NB_API_TOKEN=<token>' to .envrc.local.d/30-site-services.envrc and store it in 1Password as {site}-netbird / api_token. THEN resume: {resume} --from 12")));
+            ev.push(p(11, "MANUAL", "[internet] first login, admin-promote, the bootstrap NetBird token".into(), format!("handbook §'Phase 11' has the exact block. In short: enroll YOUR laptop (netbird up), {}, read the one-time password from /opt/mgmt-host/.bootstrap-passwords/{oe}.txt, log in; re-run the phase-10 dashboard-deploy line ONCE (promotes you to admin — the UI 403s until then); create service user svc-{site}-netbird-infra (Team > Service Users, role admin), create its token, add 'export {u}_NB_API_TOKEN=<token>' to .envrc.local.d/30-site-services.envrc and store it in 1Password as {site}-netbird / api_token. THEN resume: {resume} --from 12", dashboard_hosts_step(site, g, &s.site_dns_zone))));
         }
     }
     let fqdn = &s.mgmt_fqdn;
@@ -983,7 +1053,22 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
             (None, _) => ev.push(p(12, "A", "[internet] mesh CoreDNS (only if this site has a mesh zone)".into(), format!("cd '{r}' && python3 ops/dns/generate-mesh-hosts.py && {{ if [ -f ops/dns/{site}/mesh-hosts ]; then cd ops/ansible && {pre} {inv} goat-coredns.yml --limit {g}; else echo '    no ops/dns/{site}/mesh-hosts — this site declares no mesh zone; skipping mesh CoreDNS'; fi; }}"))),
         }
     }
-    ev.push(p(12, "A", "portal (registry, certificate minting, grant rows)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} portal-deploy.yml -e target={g} -l '{lim}' -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{u}_PG_PASS\") }}}}'")));
+    // The admin surfaces through the pins, as phase 14 plans a type's services:
+    // a component the site's member of a fleet-pins.yaml goatnet declares absent
+    // runs no play here. A goatlite's sidecar marks a component with no fleet
+    // value absent while its group_vars pin the image, so it is not read here.
+    let pins = crate::pins::load_table(&repo.join("ops/pins/fleet-pins.yaml")).ok();
+    let absent = |c: &str| pins.as_ref().and_then(|t| crate::pins::declared_absent(t, c, g).filter(|gn| !t.lite.contains(gn))).map(|_| format!("SKIPPED — ops/pins/fleet-pins.yaml declares {c} absent on {g}"));
+    let portal_absent = absent("portal");
+    let row12 = |ev: &mut Vec<Event>, label: &str, skip: Option<String>, cmd: String| match skip {
+        Some(why) => {
+            if in_range(12, o) {
+                ev.push(Event::Skip { n: 12, kind: "A", label: label.to_string(), lines: vec![why] });
+            }
+        }
+        None => ev.push(p(12, "A", label.to_string(), cmd)),
+    };
+    row12(&mut ev, "portal (registry, certificate minting, grant rows)", portal_absent.clone(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} portal-deploy.yml -e target={g} -l '{lim}' -e 'postgres_superuser_password={{{{ lookup(\"env\", \"{u}_PG_PASS\") }}}}'"));
     if s.obs && o.to >= 12 {
         ev.push(Event::LegJoin { leg: "host", at: 12 });
     }
@@ -1001,9 +1086,9 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     }
     ev.push(p(12, "GATE", "every input the phases after the manual step will reach is set (the NetBird service token phase 11 issues)".into(), format!("python3 '{r}/ops/scripts/standup-required-inputs.py' {site} --profile {} --from 12", s.profile)));
     ev.push(p(12, "A", "pubsub-state Repl mirror (Block 86)".into(), format!("cd '{r}/ops/ansible' && if ls group_vars/{g}/pubsub-state.yml >/dev/null 2>&1; then {pre} {inv} pubsub-state-mirror-deploy.yml -e target={g}; else echo 'no group_vars/{g}/pubsub-state.yml — the pub/sub state mirror is not configured for this goatnet; skipping. It needs a Forgejo you run for this goatnet (goatcore ships no Forgejo role): see ops/ansible/roles/pubsub-state-repo/README.md, then re-run --from 12'; fi")));
-    ev.push(p(12, "A", "onboarding intake front desk (public, ADR 1062 stage 1)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} onboard-intake-deploy.yml -e target={g} -e site_id={site}")));
-    ev.push(p(12, "A", "onboard-runner (auto-mint on approval, ADR 1062 stage 3)".into(), format!("cd '{r}/ops/ansible' && {pre} {inv} onboard-runner-deploy.yml -e target={g} -e site_id={site}")));
-    ev.push(p(12, "A", "grant-keyd (encryption key distribution)".into(), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} grant-keyd-deploy.yml -e target={g} -l '{lim}'")));
+    row12(&mut ev, "onboarding intake front desk (public, ADR 1062 stage 1)", portal_absent.map(|w| format!("{w}, and the intake forwards to that portal")), format!("cd '{r}/ops/ansible' && {pre} {inv} onboard-intake-deploy.yml -e target={g} -e site_id={site}"));
+    row12(&mut ev, "onboard-runner (auto-mint on approval, ADR 1062 stage 3)", absent("onboard-runner"), format!("cd '{r}/ops/ansible' && {pre} {inv} onboard-runner-deploy.yml -e target={g} -e site_id={site}"));
+    row12(&mut ev, "grant-keyd (encryption key distribution)", absent("grant-keyd"), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} grant-keyd-deploy.yml -e target={g} -l '{lim}'"));
     ev.push(p(12, "A", "notional pub/sub (synthetic vendors — opt-in via synth_vendors_enabled)".into(), format!("cd '{r}/ops/ansible' && {{ [ ! -e group_vars/{g}/synth-vendors.yml ] || [ -r group_vars/{g}/synth-vendors.yml ] || {{ echo 'cannot read group_vars/{g}/synth-vendors.yml' >&2; false; }}; }} && if grep -qE '^[[:space:]]*synth_vendors_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' group_vars/{g}/synth-vendors.yml 2>/dev/null; then {pre} {inv} zenoh-synth-vendors-slot-pool-deploy.yml -e target={g}; else echo 'synth_vendors_enabled not true for {g} — notional pub/sub not requested, skipping'; fi")));
     if internet && !s.joiner {
         ev.push(p(12, "A", "[internet] dead-man watcher on the goatnet's relay-health box (only where its group declares deadman_watch_enabled)".into(), format!("cd '{r}/ops/ansible' && if [ -f inventory/{site}-relay-health.ini ]; then {pre} -i inventory/{site}-relay-health.ini deadman-watch-deploy.yml -e target={rh}; else echo 'no inventory/{site}-relay-health.ini — this goatnet declares no relay-health box; skipping'; fi")));
@@ -1106,6 +1191,11 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
         // deploy.cross_goatnet: false (goatlite-growth.md §6).
         ev.push(Event::Skip { n: 14, kind: "A", label: "join the cross-goatnet surfaces (this goatnet's own relay-health box)".into(), lines: vec![
             "SKIPPED — declared: deploy.cross_goatnet: false; this goatnet joins no cross-goatnet surface".into()] });
+    } else if s.joiner {
+        // The relay-health box is the goatnet's, built with its founder; a
+        // joining site has none of its own and no entry in cross-env.yaml.
+        ev.push(Event::Skip { n: 14, kind: "A", label: "join the cross-goatnet surfaces (this goatnet's own relay-health box)".into(), lines: vec![
+            format!("SKIPPED — a joining site: the relay-health box is the goatnet's, stood up with its founder {}; cross-env.yaml names the goatnet, not this site", or_q(&s.join_founder_site))] });
     } else {
         ev.push(p(14, "A", "join the cross-goatnet surfaces (this goatnet's own relay-health box)".into(), format!("'{r}/ops/goatnets/cross-env-apply.sh' --require {site} --only {site}")));
     }
@@ -2119,6 +2209,47 @@ fn phase_env(s: &Site) -> Vec<(&'static str, String)> {
 /// Before any phase: each of the site's machines that declares a platform
 /// family is one its type accepts (GB-376), and, for a run, every play the
 /// site's optional machines converge with is in this tree (GB-377).
+/// A founder's CA id is one value (GB-617): `mint-site-certs.sh` makes the CA
+/// the site's cert manifest names (`ca.ca_id`), and phase 12 signs the portal's
+/// certificate under `goat_ca_id` in the site's group_vars
+/// (`portal_cert_sign_ca_id`). When both are set and differ, refuse before the
+/// first phase, naming both files and values. A goatlite renders its own
+/// group_vars and a joiner trusts its founder's CA, so neither is judged here;
+/// a missing manifest is phase 4's to refuse.
+fn check_ca_id(repo: &Path, s: &Site) -> Result<()> {
+    if s.joiner || s.lite {
+        return Ok(());
+    }
+    let manifest_rel = format!("ops/enrollment/manifests/{}-certs.yaml", s.site);
+    let Some(ca_id) = std::fs::read_to_string(repo.join(&manifest_rel))
+        .ok()
+        .and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok())
+        .and_then(|m| m.get("ca")?.get("ca_id")?.as_str().map(|v| v.trim().to_string()))
+        .filter(|v| !v.is_empty())
+    else {
+        return Ok(());
+    };
+    let dir = format!("ops/ansible/group_vars/{}", s.group);
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(repo.join(&dir))
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml")).collect())
+        .unwrap_or_default();
+    files.sort();
+    for f in files {
+        // A templated value is Ansible's to resolve, not a CA id to compare.
+        let Some(v) = gv_value(&f, "goat_ca_id").filter(|v| !v.contains("{{")) else { continue };
+        if v != ca_id {
+            let vars_rel = format!("{dir}/{}", f.file_name().unwrap_or_default().to_string_lossy());
+            return Err(goat_errors::coded(
+                "GB-617",
+                format!("{vars_rel} sets goat_ca_id: {v}, and {manifest_rel} names the site's CA ca.ca_id: {ca_id}. Phase 12 signs the portal's certificate under goat_ca_id, so both must name the CA mint-site-certs.sh made: set goat_ca_id in {vars_rel} to {ca_id}"),
+            )
+            .into());
+        }
+        return Ok(());
+    }
+    Ok(())
+}
+
 fn check_targets(repo: &Path, s: &Site, o: &Options) -> Result<()> {
     let gv = repo.join("ops/ansible/group_vars").join(&s.group).join("vars.yml");
     let declared: Vec<_> = s.targets.phase_14().filter(|(_, k)| matches!(gv_value(&gv, &k.declared_by).as_deref(), Some("True" | "true"))).map(|(t, _)| t).collect();
@@ -2180,6 +2311,24 @@ fn check_targets(repo: &Path, s: &Site, o: &Options) -> Result<()> {
     Ok(())
 }
 
+/// A site that declares `goatnet_founder: false` joins a goatnet that already
+/// has a founder, and its first machine is join-node's (phases 1 to 15), as is
+/// every further machine there; standup builds a founder site only. Refused
+/// before phase 1, so nothing is planned or run, and the refusal names the
+/// command to run instead.
+fn refuse_a_joiner(repo: &Path, env: &str, site: &str) -> Result<()> {
+    let group = format!("{}_hosts", site.replace('-', "_"));
+    let gv = repo.join("ops/ansible/group_vars").join(&group).join("vars.yml");
+    if !gv_matches(&gv, "goatnet_founder", "false") {
+        return Ok(());
+    }
+    Err(goat_errors::coded(
+        "GB-611",
+        format!("group_vars/{group}/vars.yml declares goatnet_founder: false, so {site} joins a goatnet that has a founder: join-node builds its first machine and every later one, and standup builds only a founder site. Run: goatbuilder join-node {env} --site {site} --node <first core> --class core --dry-run, then the same without --dry-run (docs/tutorials/02-first-federated-node.md)"),
+    )
+    .into())
+}
+
 pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
     // A goatlite run (ADR 1213) declares its one environment in <repo>/goatlite.yaml,
     // not in this repository's own config; either file may declare the environment,
@@ -2196,15 +2345,20 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
     if !env.sites.is_empty() && !env.sites.iter().any(|s| s.name == o.site) {
         return Err(goat_errors::coded("GB-247", format!("site '{}' is not declared for environment '{}' (declared: {})", o.site, o.env, env.sites.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))).into());
     }
+    refuse_a_joiner(repo, o.env, o.site)?;
     let s = read_site(repo, o)?;
     let resume = format!("goatbuilder standup {} --site {}", o.env, s.site);
     let (from, to) = if o.obs_only { (1, 14) } else { (o.from, o.to) };
     let o = &Options { from, to, ..*o };
     check_targets(repo, &s, o)?;
+    check_ca_id(repo, &s)?;
     let planned = plan(repo, &s, o, &resume);
     let events = if o.parallel { planned } else { sequential(planned) };
+    let bundle_line = match o.bundle {
+        Some(b) => Some(crate::bundle::check_for(b, o.env, o.site)?),
+        None => None,
+    };
     if let Some(b) = o.bundle {
-        crate::bundle::check_for(b, o.env, o.site)?;
         // An offline run fetches nothing: the bundle covers it, or the run stops
         // here, before phase 1, naming each item it lacks (GB-548).
         if std::env::var("GOAT_DEPLOY_OFFLINE").is_ok_and(|v| v == "1") {
@@ -2222,6 +2376,8 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
         if s.obs { format!("{} (parallel leg)", s.obs_group) } else { format!("none — {}", s.obs_why) },
         if o.dry_run { "(DRY RUN — nothing executes)" } else { "" }
     ))];
+    // The bundle's signature, or that it has none (ADR 1279 decision 4).
+    checks.extend(bundle_line.map(|l| row("note", l)));
     // A goatlite's surface is not authored: phase 1 renders it from goatlite.yaml.
     if !o.obs_only && !s.group_vars_exists && !s.lite {
         checks.push(Check { name: "banner".into(), ok: true, detail: format!("!! ops/ansible/group_vars/{} does not exist. This goatnet has no config surface yet, so nothing below can run. Author it first — it is a FILE INVENTORY (~30 files), not a single vars.yml: ops/scripts/standup-config-preflight.py {} --scaffold-plan; an inventory group [{}]; a cert manifest ops/enrollment/manifests/{}-certs.yaml (copy TEMPLATE-certs.yaml). Full pre-phase list: docs/operations/goatnet-standup.md §\"Before phase 1\".", s.group, s.group, s.group, s.site), fix: None });
@@ -2904,12 +3060,154 @@ fn teardown_failure(log: Option<&str>) -> (String, Option<Check>) {
     }
 }
 
-/// `teardown <env> --site <s>`: the standup's applied steps in reverse, each
-/// coming down as ops/goatbuilder/teardown.yaml declares. Without `--services`
-/// it refuses (exit 3) when any reached step would destroy data, is not built,
-/// or is undeclared — a half-removed site is worse than a standing one. With
-/// `--services` it stops every compose-down service, volumes kept, proves each
-/// stop on the host, and lists what it left in place.
+/// One step a teardown takes down: a step the stand-up applied, with the steps
+/// it needed in the stand-up (indices into the list, always earlier ones).
+#[derive(Debug, Clone)]
+struct DownStep<'e> {
+    n: u32,
+    head: String,
+    label: &'e str,
+    /// The leg's name for an observability leg, as the drawing names it.
+    leg: Option<String>,
+    needs: Vec<usize>,
+}
+
+/// The applied steps of the plan, in plan order, each with what it needed
+/// (docs/design/goatbuilder-run-graph.md: teardown walks the stand-up's graph
+/// with every edge reversed). The phases are a chain; phase 12's wave steps
+/// need what the graph file says they need, and the step after the waves needs
+/// them all; a leg needs the step before it starts, and the first step at or
+/// after the phase it joins before needs the leg.
+fn down_steps<'e>(events: &'e [Event], decls: &[TeardownDecl], waves: &[DagStep], o: &Options) -> Vec<DownStep<'e>> {
+    let join_at = |want: &str| events.iter().find_map(|e| match e {
+        Event::LegJoin { leg, at } if *leg == want => Some(*at),
+        _ => None,
+    });
+    let mut steps: Vec<DownStep> = Vec::new();
+    let mut wave_ids: Vec<(usize, String)> = Vec::new();
+    let mut last: Option<usize> = None;
+    let mut joining: Vec<(usize, u32)> = Vec::new();
+    for e in events {
+        let (n, head, label, leg) = match e {
+            Event::Phase(p) if p.kind == "A" => (p.n, format!("phase {} [A]", p.n), p.label.as_str(), None),
+            Event::Phase(p) if p.kind == "T" && teardown_decl(decls, &p.label).is_some_and(|d| d.action == "forget-stale") => (p.n, format!("phase {} [T]", p.n), p.label.as_str(), None),
+            Event::LegStart { leg, label, .. } => (if *leg == "stack" { 9 } else { 2 }, format!("observability leg \"{leg}\" [A ∥]"), label.as_str(), Some(*leg)),
+            _ => continue,
+        };
+        if n < o.from || n > o.to {
+            continue;
+        }
+        let i = steps.len();
+        let mut needs: Vec<usize> = Vec::new();
+        match (leg, dag_lookup(waves, label).filter(|_| n == 12)) {
+            (Some(name), _) => {
+                needs.extend(last);
+                if let Some(at) = join_at(name) {
+                    joining.push((i, at));
+                }
+                steps.push(DownStep { n, head, label, leg: Some(format!("obs-{name}")), needs });
+                continue;
+            }
+            (None, Some(d)) => {
+                needs.extend(d.needs.iter().filter_map(|id| wave_ids.iter().find(|(_, w)| w == id).map(|(j, _)| *j)));
+                if needs.is_empty() {
+                    needs.extend(last);
+                }
+                // A leg joined before phase 12 is needed by every wave step.
+                needs.extend(joining.iter().filter(|(_, at)| *at <= n).map(|(j, _)| *j));
+                wave_ids.push((i, d.id.clone()));
+            }
+            (None, None) => {
+                if wave_ids.is_empty() {
+                    needs.extend(last);
+                } else {
+                    // The waves' last steps; an earlier wave step comes down after them.
+                    let needed: Vec<usize> = steps.iter().flat_map(|x| x.needs.iter().copied()).collect();
+                    needs.extend(wave_ids.drain(..).map(|(j, _)| j).filter(|j| !needed.contains(j)));
+                }
+                joining.retain(|(j, at)| {
+                    let joins = *at <= n;
+                    if joins {
+                        needs.push(*j);
+                    }
+                    !joins
+                });
+                last = Some(i);
+            }
+        }
+        steps.push(DownStep { n, head, label, leg: None, needs });
+    }
+    steps
+}
+
+/// Each step's layer in the reversed graph: a step comes down only after every
+/// step that needed it, so its layer is one more than the latest layer among
+/// the steps that needed it, and 0 when none did.
+fn down_layers(steps: &[DownStep]) -> Vec<usize> {
+    let mut layer = vec![0usize; steps.len()];
+    for i in (0..steps.len()).rev() {
+        for &j in &steps[i].needs {
+            layer[j] = layer[j].max(layer[i] + 1);
+        }
+    }
+    layer
+}
+
+/// The teardown's graph as plain ASCII within 80 columns, drawn before its
+/// first stop (goatbuilder-run-graph.md, "The drawing at the start of a run").
+/// Sequential draws the stops in their order; maximum speed draws the reversed
+/// graph's layers, the stops of a layer side by side.
+fn draw_teardown(steps: &[DownStep], layer: &[usize], o: &Options, site: &str) -> Vec<String> {
+    let mode = if o.parallel { "max-speed" } else { "sequential" };
+    let view = match o.graph {
+        GraphView::Main => "main stages",
+        GraphView::Detailed => "detailed",
+    };
+    let mut out = vec![format!("graph: teardown {site}, mode {mode}, {view}, the stand-up's graph reversed")];
+    let node = |d: &DownStep| d.leg.clone().unwrap_or_else(|| d.n.to_string());
+    let name = |d: &DownStep| match &d.leg {
+        Some(l) => format!("{l}: {}", untagged(d.label)),
+        None => format!("{} {}", d.n, untagged(d.label)),
+    };
+    let dedup = |v: Vec<String>| v.into_iter().fold(Vec::<String>::new(), |mut a, p| {
+        if a.last() != Some(&p) {
+            a.push(p);
+        }
+        a
+    });
+    match (o.graph, o.parallel) {
+        (GraphView::Main, false) => out.extend(graph_wrap(" ", 1, &dedup(steps.iter().rev().map(node).collect()), " > ")),
+        (GraphView::Detailed, false) => {
+            for d in steps.iter().rev() {
+                out.push(format!(" {}", graph_label(&name(d), GRAPH_WIDTH - 1)));
+            }
+        }
+        (view, true) => {
+            let top = layer.iter().copied().max().unwrap_or(0);
+            for k in 0..=top {
+                let at: Vec<&DownStep> = steps.iter().zip(layer).filter(|(_, l)| **l == k).map(|(d, _)| d).rev().collect();
+                if at.is_empty() {
+                    continue;
+                }
+                let head = format!(" {:>2}  ", k + 1);
+                let parts: Vec<String> = match view {
+                    GraphView::Main => dedup(at.iter().map(|d| node(d)).collect()),
+                    GraphView::Detailed => at.iter().map(|d| graph_label(&name(d), GRAPH_WIDTH - head.chars().count())).collect(),
+                };
+                out.extend(graph_wrap(&head, head.chars().count() - 2, &parts, " | "));
+            }
+        }
+    }
+    out
+}
+
+/// `teardown <env> --site <s>`: the standup's applied steps on the stand-up's
+/// graph with every edge reversed, each coming down as
+/// ops/goatbuilder/teardown.yaml declares, its graph drawn before the first
+/// stop. Without `--services` it refuses (exit 3) when any reached step would
+/// destroy data, is not built, or is undeclared — a half-removed site is worse
+/// than a standing one. With `--services` it stops every compose-down service,
+/// volumes kept, proves each stop on the host, and lists what it left in place.
 pub fn teardown(repo: &Path, o: &Options, services: bool) -> Result<Report> {
     let s = read_site(repo, o)?;
     let resume = format!("goatbuilder teardown {} --site {}", o.env, s.site);
@@ -2918,16 +3216,14 @@ pub fn teardown(repo: &Path, o: &Options, services: bool) -> Result<Report> {
     let mut checks = vec![row("banner", format!("teardown: site={}  group={}  {}", s.site, s.group, if o.dry_run { "(DRY RUN — nothing executes)" } else { "" }))];
     // The applied phases ([A], and a [T] step declared forget-stale: a tool
     // step leaves nothing on a host) and the observability legs, in plan
-    // order; a leg counts as the phase it starts with (host 2, stack 9).
-    let applied: Vec<(u32, String, &str)> = events.iter().filter_map(|e| match e {
-        Event::Phase(p) if p.kind == "A" => Some((p.n, format!("phase {} [A]", p.n), p.label.as_str())),
-        Event::Phase(p) if p.kind == "T" && teardown_decl(&decls, &p.label).is_some_and(|d| d.action == "forget-stale") => Some((p.n, format!("phase {} [T]", p.n), p.label.as_str())),
-        Event::LegStart { leg, label, .. } => { let n = if *leg == "stack" { 9 } else { 2 }; Some((n, format!("observability leg \"{leg}\" [A ∥]"), label.as_str())) }
-        _ => None,
-    }).filter(|(n, _, _)| *n >= o.from && *n <= o.to).collect();
-    let mut cmds: Vec<(u32, String, String, String)> = Vec::new();
+    // order, each with what it needed in the stand-up; a leg counts as the
+    // phase it starts with (host 2, stack 9).
+    let down = down_steps(&events, &decls, &load_dag(repo), o);
+    let layer = down_layers(&down);
+    checks.extend(draw_teardown(&down, &layer, o, &s.site).into_iter().map(|l| row("graph", l)));
+    let mut cmds: Vec<(usize, (u32, String, String, String))> = Vec::new();
     let mut blocking: Vec<String> = Vec::new();
-    for (n, head, label) in applied.iter().rev() {
+    for (i, DownStep { n, head, label, .. }) in down.iter().enumerate().rev() {
         checks.push(row("phase", format!("=== Teardown of {head} {label} ===")));
         let Some(d) = teardown_decl(&decls, label) else {
             checks.push(row("note", "undeclared: no line in ops/goatbuilder/teardown.yaml says how this step comes down".into()));
@@ -2939,7 +3235,7 @@ pub fn teardown(repo: &Path, o: &Options, services: bool) -> Result<Report> {
             checks.push(row("note", format!("{}: {}{why}", d.action, teardown_what(&d.action, &d.component))));
             checks.push(row("cmd", cmd.clone()));
             if SERVICE_ACTIONS.contains(&d.action.as_str()) || !services {
-                cmds.push((*n, label.to_string(), d.component.clone(), cmd));
+                cmds.push((i, (*n, label.to_string(), d.component.clone(), cmd)));
             } else {
                 blocking.push(format!("{n} {label} ({})", d.action));
             }
@@ -2965,7 +3261,15 @@ pub fn teardown(repo: &Path, o: &Options, services: bool) -> Result<Report> {
     if o.dry_run {
         return Ok(Report::new("teardown", checks, EXIT_OK));
     }
-    let (ran, ok) = run_teardown_steps(repo, &s.state_dir, &s.site, &resume, &cmds)?;
+    // Sequential: one stop at a time, in the reverse of the stand-up's order.
+    // Maximum speed: the reversed graph's layers, each one's stops side by side.
+    let layers: Vec<Vec<(u32, String, String, String)>> = if o.parallel {
+        let top = cmds.iter().map(|(i, _)| layer[*i]).max().unwrap_or(0);
+        (0..=top).map(|k| cmds.iter().filter(|(i, _)| layer[*i] == k).map(|(_, c)| c.clone()).collect::<Vec<_>>()).filter(|l| !l.is_empty()).collect()
+    } else {
+        cmds.iter().map(|(_, c)| vec![c.clone()]).collect()
+    };
+    let (ran, ok) = run_teardown_steps(repo, &s.state_dir, &s.site, &resume, &layers)?;
     checks.extend(ran);
     if !ok {
         let mut r = Report::new("teardown", checks, EXIT_REFUSED);
@@ -3000,10 +3304,14 @@ fn teardown_outcome(stopped: usize, absent: usize, unreported: usize) -> String 
     s
 }
 
-/// Run teardown's stops in order (phase, step label, component, command), each
-/// timed into `<state_dir>/teardown-<site>-timings.tsv` as standup times its
-/// phases; stop at the first that fails. The rows, and whether every stop passed.
-fn run_teardown_steps(repo: &Path, state_dir: &str, site: &str, resume: &str, steps: &[(u32, String, String, String)]) -> Result<(Vec<Check>, bool)> {
+/// Run teardown's stops (phase, step label, component, command) layer by
+/// layer: a layer of one stop runs it in the foreground; a layer of several
+/// runs them side by side, each with its own log and result file, and waits
+/// for all of them. Each stop is timed into `<state_dir>/teardown-<site>-timings.tsv`
+/// as standup times its phases. A layer with a failed stop is the last: its
+/// other stops finish, and no later layer starts. The rows, and whether every
+/// stop passed.
+fn run_teardown_steps(repo: &Path, state_dir: &str, site: &str, resume: &str, layers: &[Vec<(u32, String, String, String)>]) -> Result<(Vec<Check>, bool)> {
     let file = format!("teardown-{site}-timings.tsv");
     let started = std::time::Instant::now();
     let mut checks = Vec::new();
@@ -3014,34 +3322,86 @@ fn run_teardown_steps(repo: &Path, state_dir: &str, site: &str, resume: &str, st
     // for a component that was never deployed there.
     let result = Path::new(state_dir).join(format!(".teardown-{site}-result"));
     let (mut stopped, mut absent, mut unreported) = (0, 0, 0);
-    for (n, label, component, cmd) in steps {
-        let t0 = std::time::Instant::now();
-        let _ = std::fs::remove_file(&result);
-        // Each stop is a phase of the run, so the runner keeps its output in
-        // a log of its own and the failure below can read it.
-        let key = format!("teardown-{n}");
-        crate::runner::phase(&key, &format!("teardown of {component}"), "");
-        let status = Cmd::new("bash").args(["-euo", "pipefail", "-c", cmd]).current_dir(repo).env("GOAT_TEARDOWN_RESULT", &result).status().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
-        let rc = status.code().unwrap_or(1);
-        let secs = t0.elapsed().as_secs();
-        checks.push(row("time", format!("teardown {component} took {secs}s (exit {rc})")));
-        timings.push((*n, label.clone(), secs));
-        let (cause, interpreted) = if status.success() { ("ok".to_string(), None) } else { teardown_failure(crate::explain_phase::runner_log(&key).as_deref()) };
-        record_timing(state_dir, &file, *n, label, secs, rc, &cause);
-        if !status.success() {
-            let named = if cause == "uncatalogued" { String::new() } else { format!("; its output names {cause}") };
-            checks.push(Check { name: "failed".into(), ok: false, detail: format!("teardown of {component} FAILED — exit {rc} (GB-335{named}); the services before it are down, nothing after it ran"), fix: Some(format!("fix the cause, then re-run — every stop is idempotent: {resume} --services")) });
-            checks.extend(interpreted);
+    let mut found = |checks: &mut Vec<Check>, component: &str, result: &Path| match teardown_found(result) {
+        Some(true) => stopped += 1,
+        Some(false) => {
+            absent += 1;
+            checks.push(row("note", format!("{component}: nothing of it is on the host (never deployed there); nothing stopped, no teardown.jsonl row")));
+        }
+        None => unreported += 1,
+    };
+    let fix = format!("fix the cause, then re-run — every stop is idempotent: {resume} --services");
+    for layer in layers {
+        if let [(n, label, component, cmd)] = layer.as_slice() {
+            let t0 = std::time::Instant::now();
+            let _ = std::fs::remove_file(&result);
+            // Each stop is a phase of the run, so the runner keeps its output in
+            // a log of its own and the failure below can read it.
+            let key = format!("teardown-{n}");
+            crate::runner::phase(&key, &format!("teardown of {component}"), "");
+            let status = Cmd::new("bash").args(["-euo", "pipefail", "-c", cmd]).current_dir(repo).env("GOAT_TEARDOWN_RESULT", &result).status().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
+            let rc = status.code().unwrap_or(1);
+            let secs = t0.elapsed().as_secs();
+            checks.push(row("time", format!("teardown {component} took {secs}s (exit {rc})")));
+            timings.push((*n, label.clone(), secs));
+            let (cause, interpreted) = if status.success() { ("ok".to_string(), None) } else { teardown_failure(crate::explain_phase::runner_log(&key).as_deref()) };
+            record_timing(state_dir, &file, *n, label, secs, rc, &cause);
+            if !status.success() {
+                let named = if cause == "uncatalogued" { String::new() } else { format!("; its output names {cause}") };
+                checks.push(Check { name: "failed".into(), ok: false, detail: format!("teardown of {component} FAILED — exit {rc} (GB-335{named}); the services before it are down, nothing after it ran"), fix: Some(fix.clone()) });
+                checks.extend(interpreted);
+                ok = false;
+                break;
+            }
+            found(&mut checks, component, &result);
+            continue;
+        }
+        // Side by side: each stop with its own log and result file.
+        let names: Vec<&str> = layer.iter().map(|(_, _, c, _)| c.as_str()).collect();
+        checks.push(row("phase", format!("=== Teardown side by side: {} ===", names.join(" | "))));
+        let mut running = Vec::new();
+        for (n, label, component, cmd) in layer {
+            let log = format!("{state_dir}/teardown-{site}-{n}-{component}.log");
+            let res = Path::new(state_dir).join(format!(".teardown-{site}-{component}-result"));
+            let _ = std::fs::remove_file(&res);
+            if let Some(d) = Path::new(&log).parent() {
+                std::fs::create_dir_all(d).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", d.display())))?;
+            }
+            let f = std::fs::File::create(&log).map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?;
+            crate::runner::phase_node(&format!("teardown-{n}"), &format!("teardown of {component}"), "", component);
+            let child = Cmd::new("bash").args(["-euo", "pipefail", "-c", cmd]).current_dir(repo).env("GOAT_TEARDOWN_RESULT", &res).stdin(Stdio::null()).stdout(Stdio::from(f.try_clone().map_err(|e| goat_errors::coded("GB-254", format!("{log}: {e}")))?)).stderr(Stdio::from(f)).logged_at(&log).spawn().map_err(|e| goat_errors::coded("GB-320", format!("could not start bash: {e}")))?;
+            running.push((*n, label, component, log, res, std::time::Instant::now(), child, None::<(i32, u64)>));
+        }
+        // Every stop of the layer runs to its end, each timed when it ends.
+        while running.iter().any(|r| r.7.is_none()) {
+            for r in running.iter_mut().filter(|r| r.7.is_none()) {
+                if let Some(st) = r.6.try_wait().map_err(|e| goat_errors::coded("GB-322", format!("could not wait for bash: {e}")))? {
+                    crate::runner::background_done(&r.3, st.code());
+                    r.7 = Some((st.code().unwrap_or(1), r.5.elapsed().as_secs()));
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let mut failed = Vec::new();
+        for (n, label, component, log, res, _, _, done) in &running {
+            let (rc, secs) = done.unwrap_or((1, 0));
+            checks.push(row("time", format!("teardown {component} took {secs}s (exit {rc})")));
+            timings.push((*n, label.to_string(), secs));
+            let (cause, interpreted) = if rc == 0 { ("ok".to_string(), None) } else { teardown_failure(Some(log)) };
+            record_timing(state_dir, &file, *n, label, secs, rc, &cause);
+            if rc != 0 {
+                let named = if cause == "uncatalogued" { String::new() } else { format!("; its output names {cause}") };
+                checks.push(Check { name: "failed".into(), ok: false, detail: format!("teardown of {component} FAILED — exit {rc} (GB-335{named}; log: {log}); the other stops beside it ran to their end, no later stop ran"), fix: Some(fix.clone()) });
+                checks.extend(interpreted);
+                failed.push(component);
+            } else {
+                found(&mut checks, component, res);
+            }
+            let _ = std::fs::remove_file(res);
+        }
+        if !failed.is_empty() {
             ok = false;
             break;
-        }
-        match teardown_found(&result) {
-            Some(true) => stopped += 1,
-            Some(false) => {
-                absent += 1;
-                checks.push(row("note", format!("{component}: nothing of it is on the host (never deployed there); nothing stopped, no teardown.jsonl row")));
-            }
-            None => unreported += 1,
         }
     }
     let _ = std::fs::remove_file(&result);
@@ -3065,8 +3425,8 @@ mod tests {
     fn a_failed_teardown_stop_prints_its_code() {
         let t = crate::testdir::path("gb-teardown-fail-");
         std::fs::create_dir_all(&t).unwrap();
-        let steps = vec![(7, "goat-zenoh".to_string(), "goat-zenoh".to_string(), "exit 3".to_string())];
-        let (rows, ok) = run_teardown_steps(&t, &t.display().to_string(), "zagros", "goatbuilder teardown zagros --site zagros", &steps).unwrap();
+        let steps = [(7, "goat-zenoh".to_string(), "goat-zenoh".to_string(), "exit 3".to_string())];
+        let (rows, ok) = run_teardown_steps(&t, &t.display().to_string(), "zagros", "goatbuilder teardown zagros --site zagros", &steps.iter().cloned().map(|s| vec![s]).collect::<Vec<_>>()).unwrap();
         assert!(!ok);
         let failed: Vec<&Check> = rows.iter().filter(|c| c.name == "failed").collect();
         assert_eq!(failed.len(), 1, "{rows:?}");
@@ -3177,7 +3537,7 @@ mod tests {
     fn teardown_declarations_match_labels_and_name_their_dirs_as_the_script_does() {
         let decls = load_teardown(&repo_root()).unwrap();
         assert_eq!(teardown_decl(&decls, "portal (registry, certificate minting, grant rows)").unwrap().action, "compose-down");
-        assert_eq!(teardown_decl(&decls, "[internet] relay tier (coturn + rathole + TLS renewal)").unwrap().action, "refused");
+        assert_eq!(teardown_decl(&decls, "[internet] relay tier (goat-relay + coturn + rathole + TLS renewal)").unwrap().action, "refused");
         assert_eq!(teardown_decl(&decls, "break-glass node (ADR 1114)").unwrap().action, "keep");
         let intake = teardown_decl(&decls, "onboarding intake front desk (public)").unwrap();
         assert_eq!(serde_json::to_string(&intake.dirs).unwrap(), r#"[{"var":"onboard_intake_dir","default":"/opt/onboard-intake"},{"var":"intake_mesh_advisory_compose_dir","default":"/opt/intake-mesh-advisory"}]"#);
@@ -3453,6 +3813,103 @@ mod tests {
     /// Each stop teardown runs is a row in <state_dir>/teardown-<site>-timings.tsv,
     /// with standup's columns; a failed stop is the last row, with its exit code,
     /// and the run's summary carries the timing line.
+    /// A synthetic plan: phase 2, the host leg after it (joining before 12),
+    /// phase 5, phase 12's waves (w2 needs w1; w3 needs nothing), phase 14.
+    fn down_fixture() -> (Vec<Event>, Vec<DagStep>) {
+        let ph = |n: u32, label: &str| Event::Phase(Phase { n, kind: "A", label: label.into(), cmd: "true".into(), stop_after: false });
+        let ev = vec![
+            ph(2, "host baseline"),
+            Event::LegStart { leg: "host", label: "observability host".into(), cmd: "true".into(), log: "l".into() },
+            ph(5, "mgmt-stack"),
+            ph(12, "first wave step"),
+            ph(12, "second wave step"),
+            ph(12, "third wave step"),
+            Event::LegJoin { leg: "host", at: 12 },
+            ph(14, "cross-goatnet surfaces"),
+        ];
+        let d = |id: &str, label: &str, needs: &[&str]| DagStep { id: id.into(), phase: 12, label: label.into(), needs: needs.iter().map(|x| x.to_string()).collect(), leg: None, serial: None };
+        (ev, vec![d("w1", "first wave", &[]), d("w2", "second wave", &["w1"]), d("w3", "third wave", &[])])
+    }
+
+    fn down_options(parallel: bool, graph: GraphView) -> Options<'static> {
+        Options { ack: "", env: "e", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel, graph, bundle: None, check: false }
+    }
+
+    /// Teardown walks the stand-up's graph with every edge reversed: a step
+    /// comes down only after every step that needed it. Phase 14 first; then
+    /// the wave steps nothing else in phase 12 needed, side by side; the wave
+    /// step they needed; then the host leg, which every wave step needed, beside
+    /// phase 5; then phase 2.
+    #[test]
+    fn teardown_walks_the_standups_graph_with_every_edge_reversed() {
+        let (ev, dag) = down_fixture();
+        let o = down_options(true, GraphView::Detailed);
+        let down = down_steps(&ev, &[], &dag, &o);
+        let names: Vec<String> = down.iter().map(|d| d.leg.clone().unwrap_or_else(|| d.label.to_string())).collect();
+        assert_eq!(names, ["host baseline", "obs-host", "mgmt-stack", "first wave step", "second wave step", "third wave step", "cross-goatnet surfaces"]);
+        let layer = down_layers(&down);
+        assert_eq!(layer, vec![4, 3, 3, 2, 1, 1, 0]);
+        let drawn = draw_teardown(&down, &layer, &o, "zagros");
+        assert_eq!(drawn[0], "graph: teardown zagros, mode max-speed, detailed, the stand-up's graph reversed");
+        assert_eq!(drawn[1], "  1  14 cross-goatnet surfaces");
+        assert_eq!(drawn[2], "  2  12 third wave step | 12 second wave step");
+        assert_eq!(drawn[3], "  3  12 first wave step");
+        assert_eq!(drawn[4], "  4  5 mgmt-stack | obs-host: observability host");
+        assert_eq!(drawn[5], "  5  2 host baseline");
+        let main = draw_teardown(&down, &layer, &down_options(true, GraphView::Main), "zagros");
+        assert_eq!(&main[1..], ["  1  14", "  2  12", "  3  12", "  4  5 | obs-host", "  5  2"]);
+        // Sequential keeps the reverse of the stand-up's order, as before.
+        let seq = draw_teardown(&down, &layer, &down_options(false, GraphView::Main), "zagros");
+        assert_eq!(seq[1], " 14 > 12 > 5 > obs-host > 2");
+        let seq = draw_teardown(&down, &layer, &down_options(false, GraphView::Detailed), "zagros");
+        assert_eq!(seq.len(), 8);
+        assert_eq!(seq[7], " 2 host baseline");
+        // A range cuts the graph: --from 5 leaves phase 2 and the leg it starts with.
+        let cut = down_steps(&ev, &[], &dag, &Options { from: 5, ..o });
+        assert_eq!(cut.len(), 5);
+        assert!(cut.iter().all(|d| d.leg.is_none()));
+    }
+
+    /// Maximum speed runs a layer's stops side by side, each with its own log,
+    /// and lets each run to its end; a failed stop ends the teardown after its
+    /// layer, naming its log, and no later layer starts.
+    #[test]
+    fn a_layer_of_stops_runs_side_by_side_and_a_failure_ends_the_teardown_after_it() {
+        let t = tempfile::tempdir().unwrap();
+        let state = t.path().join("state");
+        let stop = |n: u32, c: &str, cmd: &str| (n, format!("{c} step"), c.to_string(), cmd.to_string());
+        let layers = vec![
+            vec![stop(12, "portal", "sleep 1; echo 'portal stopped'; exit 4"), stop(12, "grant-keyd", "sleep 1; printf stopped > \"$GOAT_TEARDOWN_RESULT\"")],
+            vec![stop(9, "zenoh", "touch later-ran")],
+        ];
+        let t0 = std::time::Instant::now();
+        let (checks, ok) = run_teardown_steps(t.path(), state.to_str().unwrap(), "zagros", "RESUME", &layers).unwrap();
+        assert!(!ok);
+        assert!(t0.elapsed().as_secs_f64() < 1.9, "the two stops ran side by side: {:?}", t0.elapsed());
+        assert!(!t.path().join("later-ran").exists(), "no later layer starts after a failure");
+        let failed: Vec<&Check> = checks.iter().filter(|c| c.name == "failed").collect();
+        assert_eq!(failed.len(), 1, "{checks:?}");
+        let log = format!("{}/teardown-zagros-12-portal.log", state.display());
+        assert!(failed[0].detail.contains("teardown of portal FAILED — exit 4") && failed[0].detail.contains(&log), "{}", failed[0].detail);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "portal stopped\n");
+        assert!(checks.iter().any(|c| c.name == "outcome" && c.detail.starts_with("1 stop(s) took a component down")), "{checks:?}");
+        let rows = std::fs::read_to_string(state.join("teardown-zagros-timings.tsv")).unwrap();
+        assert_eq!(rows.lines().count(), 2, "{rows}");
+    }
+
+    /// `teardown --mode max-speed` on a real plan draws the reversed graph before
+    /// its first stop and keeps the verdict it had.
+    #[test]
+    fn teardown_draws_its_graph_before_the_first_stop() {
+        let o = Options { ack: "", env: "zagros_dev", site: "zagros-dev", profile: None, from: 12, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: true, graph: GraphView::Detailed, bundle: None, check: false };
+        let r = teardown(&repo_root(), &o, true).unwrap();
+        let first_graph = r.checks.iter().position(|c| c.name == "graph").unwrap();
+        let first_stop = r.checks.iter().position(|c| c.detail.starts_with("=== Teardown of ")).unwrap();
+        assert!(first_graph < first_stop, "{:?}", r.checks);
+        assert!(r.checks[first_graph].detail.starts_with("graph: teardown zagros-dev, mode max-speed, detailed"));
+        assert!(r.checks.iter().any(|c| c.name == "graph" && c.detail.contains(" | ")), "phase 12's independent stops share a layer: {:?}", r.checks);
+    }
+
     #[test]
     fn teardown_records_each_stop_it_ran_in_its_timings_file() {
         let t = tempfile::tempdir().unwrap();
@@ -3462,7 +3919,8 @@ mod tests {
             (12, "portal".to_string(), "goat-zenoh-portal".to_string(), "exit 3".to_string()),
             (12, "grant-keyd".to_string(), "grant-keyd".to_string(), "true".to_string()),
         ];
-        let (checks, ok) = run_teardown_steps(t.path(), state.to_str().unwrap(), "zagros", "RESUME", &steps).unwrap();
+        let layers: Vec<Vec<_>> = steps.into_iter().map(|s| vec![s]).collect();
+        let (checks, ok) = run_teardown_steps(t.path(), state.to_str().unwrap(), "zagros", "RESUME", &layers).unwrap();
         assert!(!ok);
         let text = std::fs::read_to_string(state.join("teardown-zagros-timings.tsv")).unwrap();
         let rows: Vec<Vec<&str>> = text.lines().map(|l| l.split('\t').collect()).collect();
@@ -3539,7 +3997,7 @@ mod tests {
         assert_eq!(serde_json::to_string(&dns.dirs).unwrap(), r#"[{"var":"lan_coredns_dir","default":"/opt/lan-dns"}]"#);
         let routes = teardown_decl(&decls, "[lan] TLS routes for the mgmt stack (file certs)").unwrap();
         assert_eq!((routes.action.as_str(), routes.component.as_str()), ("service-stop", "traefik"));
-        let spire = teardown_decl(&decls, "SPIRE server on the founder (workload identity)").unwrap();
+        let spire = teardown_decl(&decls, "SPIRE server on this site, the founder (workload identity)").unwrap();
         assert_eq!(serde_json::to_string(&spire.services).unwrap(), r#"["spire-server","spire-agent"]"#);
     }
 
@@ -3713,7 +4171,7 @@ mod tests {
             repo: String::new(), site: "zagros".into(), group: "zagros_hosts".into(), upper: "ZAGROS".into(), obs_group: String::new(),
             state_dir: t.display().to_string(), ansible_pre: String::new(), inv: "", profile: "lan".into(), joiner: false,
             join_founder_site: String::new(), join_founder_group: String::new(), acl_site: "zagros".into(), mgmt_fqdn: String::new(),
-            intra_pair: false, fenced: false, obs: false, obs_why: String::new(), group_vars_exists: true, lite: false, nb_token_available: false, phase11_mint: false, mesh_dns: None, mesh_dns_hub: None,
+            intra_pair: false, fenced: false, obs: false, obs_why: String::new(), group_vars_exists: true, lite: false, nb_token_available: false, phase11_mint: false, mesh_dns: None, mesh_dns_hub: None, site_dns_zone: String::new(), spock_peers: Vec::new(),
             owner_email: "$OWNER_EMAIL".to_string(),
         };
         let mk = |id: &str, needs: &[&str], cmd: &str| Queued { id: id.into(), needs: needs.iter().map(|x| x.to_string()).collect(), label: id.into(), cmd: cmd.into() };
@@ -3762,7 +4220,7 @@ mod tests {
             state_dir: "/s".into(), ansible_pre: "PRE".into(), inv: "INV", profile: "lan".into(), joiner,
             join_founder_site: if joiner { "alpha".into() } else { String::new() }, join_founder_group: if joiner { "alpha_hosts".into() } else { String::new() },
             acl_site: "zagros".into(), mgmt_fqdn: String::new(), intra_pair: false, fenced: false, obs: false, obs_why: String::new(),
-            group_vars_exists: true, lite: false, nb_token_available: false, phase11_mint: false, mesh_dns: None, mesh_dns_hub: None, owner_email: "$OWNER_EMAIL".to_string(),
+            group_vars_exists: true, lite: false, nb_token_available: false, phase11_mint: false, mesh_dns: None, mesh_dns_hub: None, site_dns_zone: String::new(), spock_peers: Vec::new(), owner_email: "$OWNER_EMAIL".to_string(),
         }
     }
 
@@ -3784,8 +4242,179 @@ mod tests {
         assert_eq!(dashed.founder_var("NB_ENCKEY").as_deref(), Some("ZAGROS_A_NB_ENCKEY"));
     }
 
+    /// Phase 12 plans the portal, its public intake, onboard-runner and
+    /// grant-keyd through the pins, as phase 14 plans a type's services: a
+    /// component ops/pins/fleet-pins.yaml declares absent for the site's group
+    /// is a SKIPPED line naming the deviation, and runs no play.
+    #[test]
+    fn phase_12_skips_the_admin_surfaces_the_pins_declare_absent() {
+        let o = Options { ack: "", env: "zagros", site: "zagros", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        let tree = tempfile::tempdir().unwrap();
+        let pins = tree.path().join("ops/pins");
+        std::fs::create_dir_all(&pins).unwrap();
+        let comp = |name: &str, var: &str| format!("  {name}:\n    var: {var}\n    fleet: \"x@sha256:1\"\n    deviations:\n      zagros_hosts:\n        absent: true\n        reason: this site runs no admin surfaces\n");
+        std::fs::write(pins.join("fleet-pins.yaml"), format!("goatnets:\n  zagros:\n    members: [alpha_hosts, zagros_hosts]\ncomponents:\n{}{}{}", comp("portal", "portal_image"), comp("onboard-runner", "onboard_runner_image"), comp("grant-keyd", "grant_keyd_image"))).unwrap();
+        let plays = ["portal-deploy.yml", "onboard-intake-deploy.yml", "onboard-runner-deploy.yml", "grant-keyd-deploy.yml"];
+        let ev = plan(tree.path(), &test_site(false), &o, "RESUME");
+        let ran = |ev: &[Event], play: &str| ev.iter().any(|e| matches!(e, Event::Phase(p) if p.cmd.contains(play)));
+        for play in plays {
+            assert!(!ran(&ev, play), "{play} is not planned at a site whose pins declare it absent");
+        }
+        let skip = |label: &str| ev.iter().find_map(|e| match e { Event::Skip { n: 12, label: l, lines, .. } if l.starts_with(label) => Some(lines.join(" ")), _ => None });
+        assert_eq!(skip("portal (registry").as_deref(), Some("SKIPPED — ops/pins/fleet-pins.yaml declares portal absent on zagros_hosts"));
+        assert_eq!(skip("onboarding intake").as_deref(), Some("SKIPPED — ops/pins/fleet-pins.yaml declares portal absent on zagros_hosts, and the intake forwards to that portal"));
+        assert_eq!(skip("onboard-runner").as_deref(), Some("SKIPPED — ops/pins/fleet-pins.yaml declares onboard-runner absent on zagros_hosts"));
+        assert_eq!(skip("grant-keyd").as_deref(), Some("SKIPPED — ops/pins/fleet-pins.yaml declares grant-keyd absent on zagros_hosts"));
+        // A member of the same goatnet that declares nothing absent keeps every row.
+        let mut other = test_site(false);
+        other.group = "alpha_hosts".into();
+        let oev = plan(tree.path(), &other, &o, "RESUME");
+        for play in plays {
+            assert!(ran(&oev, play), "{play} at a site that runs it");
+        }
+        // A goatlite's sidecar (ops/pins/lite-pins.yaml, rendered) marks a
+        // component with no fleet value absent although its group_vars pin the
+        // image and phase 12 deploys it: that is not a deviation the site
+        // declared, so the row stays.
+        std::fs::write(pins.join("lite-pins.yaml"), "goatnets:\n  meadow:\n    members: [meadow_hosts]\ncomponents:\n  grant-keyd:\n    deviations:\n      meadow:\n        absent: true\n").unwrap();
+        let mut lite = test_site(false);
+        lite.group = "meadow_hosts".into();
+        assert!(ran(&plan(tree.path(), &lite, &o, "RESUME"), "grant-keyd-deploy.yml"), "grant-keyd at a goatlite");
+    }
+
     fn phase_lines(s: &Site, o: &Options) -> Vec<(u32, String, String)> {
         plan(&repo_root(), s, o, "RESUME").into_iter().filter_map(|e| match e { Event::Phase(p) => Some((p.n, p.label, p.cmd)), _ => None }).collect()
+    }
+
+    fn dry_run_options(from: u32, to: u32) -> Options<'static> {
+        Options { ack: "", env: "e", site: "zagros", profile: None, from, to, skip_obs: true, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false }
+    }
+
+    /// A joining internet site shares its founder's relay fleet (ADR 1085): it
+    /// connects to the founder's relays from the founder's relay inventory,
+    /// takes its certificate on the token its own group_vars declare (the
+    /// founder's zone token), and plans no relay tier, no relay renewal proof
+    /// and no relay inventory of its own. A founder keeps all of them.
+    #[test]
+    fn a_joining_internet_site_uses_its_founders_relays_and_plans_none_of_its_own() {
+        let o = dry_run_options(1, 14);
+        let mut j = test_site(true);
+        j.profile = "internet".into();
+        j.mesh_dns = Some(test_mesh_dns());
+        let lines = phase_lines(&j, &o);
+        assert!(!lines.iter().any(|l| l.2.contains("hosts-zagros.ini") || l.2.contains("terraform-zagros")), "a joiner's plan reads a relay inventory of its own");
+        assert!(!lines.iter().any(|l| l.2.contains("CLOUDFLARE_API_TOKEN_ZAGROS")), "a joiner's plan reads a Cloudflare token of its own");
+        assert!(!lines.iter().any(|l| l.1.contains("relay tier")), "a joiner's plan deploys relays");
+        assert!(!plan(&repo_root(), &j, &o, "RESUME").iter().any(|e| matches!(e, Event::RenewalStart { .. } | Event::RenewalJoin { .. })), "a joiner proves a relay renewal it does not own");
+        let gen = lines.iter().position(|l| l.0 == 5 && l.2.ends_with("ops/ansible/inventory/generate-relays.sh' alpha terraform-alpha")).expect("phase 5 generates the founder's relay inventory");
+        let connect = lines.iter().position(|l| l.0 == 5 && l.1.contains("relay-connect")).expect("phase 5 relay-connect");
+        assert!(gen < connect, "the founder's relay inventory comes before the relay connection");
+        assert!(lines[connect].2.contains(" -i inventory/hosts-alpha.ini ") && lines[connect].2.contains("-e rathole_client_target=zagros_hosts"), "{}", lines[connect].2);
+        let tls_row = lines.iter().find(|l| l.0 == 7 && l.1.contains("public TLS certificate")).expect("phase 7 TLS row");
+        assert!(tls_row.2.ends_with("traefik-acme.yml -e target=zagros_hosts"), "the TLS row passes no token of the joiner's own");
+        assert!(lines.iter().any(|l| l.0 == 7 && l.2.contains("relay-ingress-add-site.yml")), "the joiner is still wired into the founder's relay ingress");
+        // A founder keeps its own relays.
+        let mut f = test_site(false);
+        f.profile = "internet".into();
+        let fl = phase_lines(&f, &o);
+        assert!(fl.iter().any(|l| l.0 == 5 && l.2.ends_with("generate-relays.sh' zagros terraform-zagros")));
+        assert!(fl.iter().any(|l| l.0 == 5 && l.1.contains("relay-connect") && l.2.contains("-i inventory/hosts-zagros.ini")));
+        assert!(fl.iter().any(|l| l.0 == 7 && l.1.contains("public TLS certificate") && l.2.contains("CLOUDFLARE_API_TOKEN_ZAGROS")));
+        assert!(fl.iter().any(|l| l.0 == 7 && l.1.contains("relay tier")));
+    }
+
+    /// In island mode (inter_site_spock_topology: explicit) a joiner's own
+    /// wiring asserts the reverse subscription of every peer it names, so each
+    /// of those peers gets the mirror before it, not the founder alone.
+    #[test]
+    fn in_island_mode_every_peer_the_joiner_names_gets_the_mirror() {
+        let o = dry_run_options(1, 14);
+        let mut j = test_site(true);
+        j.spock_peers = vec!["gamma-c".into()];
+        let lines = phase_lines(&j, &o);
+        let founder = lines.iter().position(|l| l.0 == 6 && l.1.starts_with("[joiner] founder-side mirror")).expect("the founder's mirror");
+        let peer = lines.iter().position(|l| l.0 == 6 && l.1.starts_with("[joiner] peer-side mirror")).expect("the other peer's mirror");
+        let again = lines.iter().position(|l| l.1.starts_with("[joiner] the joiner's Spock wiring again")).unwrap();
+        assert!(founder < peer && peer < again, "both mirrors come before the joiner's wiring asserts them");
+        assert!(lines[founder].2.contains("spock-mesh-wire.yml --limit alpha_hosts -e '{\"inter_site_spock_peers\":[\"zagros\"]"), "{}", lines[founder].2);
+        assert!(lines[peer].1.contains("gamma_c_hosts"), "{}", lines[peer].1);
+        assert!(lines[peer].2.contains("spock-mesh-wire.yml --limit gamma_c_hosts -e '{\"inter_site_spock_peers\":[\"zagros\"],\"ory_spock_reconcile_history\":false}'"), "{}", lines[peer].2);
+        // Each mirror is its own node of the graph.
+        let dag = load_graph(&repo_root());
+        assert_eq!(graph_node(&dag, 6, &lines[peer].1).map(|d| d.id.as_str()), Some("peer-mirror"));
+        assert_eq!(graph_node(&dag, 6, &lines[founder].1).map(|d| d.id.as_str()), Some("founder-mirror"));
+    }
+
+    /// The peers owed a mirror, as read_site reads them from the joiner's
+    /// group_vars: in island mode the sites it names other than itself and its
+    /// founder (whose mirror is always planned); in any other topology none.
+    #[test]
+    fn the_peers_owed_a_mirror_are_the_ones_an_island_mode_joiner_names() {
+        let t = crate::testdir::path("gb-spock-peers-");
+        std::fs::create_dir_all(&t).unwrap();
+        let gv = t.join("vars.yml");
+        std::fs::write(&gv, "site_id: zagros\ninter_site_spock_topology: explicit\ninter_site_spock_peers:\n  - alpha\n  - gamma-c\n  - zagros\n  - delta\n").unwrap();
+        assert_eq!(spock_mirror_peers(&gv, "zagros", "alpha"), vec!["gamma-c".to_string(), "delta".to_string()]);
+        std::fs::write(&gv, "inter_site_spock_topology: explicit\ninter_site_spock_peers: [alpha]\n").unwrap();
+        assert!(spock_mirror_peers(&gv, "zagros", "alpha").is_empty());
+        std::fs::write(&gv, "inter_site_spock_topology: full_mesh\ninter_site_spock_peers: [alpha, gamma-c]\n").unwrap();
+        assert!(spock_mirror_peers(&gv, "zagros", "alpha").is_empty());
+        assert!(spock_mirror_peers(&t.join("absent.yml"), "zagros", "alpha").is_empty());
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    /// Phase 9's SPIRE row names the site it changes: this site's own server,
+    /// called the founder's only on the founder. Both labels keep their graph
+    /// node and their teardown declaration.
+    #[test]
+    fn the_spire_row_names_the_site_it_changes() {
+        let o = dry_run_options(1, 14);
+        let spire = |s: &Site| phase_lines(s, &o).into_iter().find(|l| l.0 == 9 && l.2.contains("spire-deploy.yml")).expect("the SPIRE row").1;
+        let (j, f) = (spire(&test_site(true)), spire(&test_site(false)));
+        assert_eq!(j, "SPIRE server on this site (workload identity)");
+        assert_eq!(f, "SPIRE server on this site, the founder (workload identity)");
+        let (dag, decls) = (load_graph(&repo_root()), load_teardown(&repo_root()).unwrap());
+        for l in [&j, &f] {
+            assert_eq!(graph_node(&dag, 9, l).map(|d| d.id.as_str()), Some("spire"), "{l}");
+            assert_eq!(serde_json::to_string(&teardown_decl(&decls, l).expect(l).services).unwrap(), r#"["spire-server","spire-agent"]"#);
+        }
+    }
+
+    /// The founder's phase 11 step names the four names a sign-in resolves,
+    /// under the site's zone, on one /etc/hosts line at the first host's mesh
+    /// address: the dashboard, the management API, Hydra (the dashboard's
+    /// AUTH_AUTHORITY) and Kratos.
+    #[test]
+    fn the_founders_phase_11_step_names_the_four_dashboard_hosts() {
+        let o = dry_run_options(1, 14);
+        let mut f = test_site(false);
+        f.profile = "internet".into();
+        f.site_dns_zone = "zagros.example.org".into();
+        let step = phase_lines(&f, &o).into_iter().find(|l| l.0 == 11 && l.1.contains("first login")).expect("the phase 11 step").2;
+        assert!(step.contains("'<mesh_ip_a> dashboard.zagros.zagros.example.org mgmt.zagros.zagros.example.org oauth2.zagros.zagros.example.org auth.zagros.zagros.example.org'"), "{step}");
+        assert!(step.contains("mesh_ip_a in group_vars/zagros_hosts/vars.yml"), "{step}");
+        assert!(!step.contains("three dashboard hosts"), "{step}");
+        // A site that declares no zone is told where it goes.
+        f.site_dns_zone.clear();
+        let step = phase_lines(&f, &o).into_iter().find(|l| l.0 == 11 && l.1.contains("first login")).unwrap().2;
+        assert!(step.contains("dashboard.zagros.<site_dns_zone>"), "{step}");
+    }
+
+    /// The cross-goatnet row deploys the goatnet's own relay-health box, which
+    /// is the founder's: a joining site skips it and says whose it is.
+    #[test]
+    fn a_joining_site_skips_the_goatnets_relay_health_box() {
+        let o = dry_run_options(1, 14);
+        let rows = |s: &Site| plan(&repo_root(), s, &o, "RESUME").into_iter().filter_map(|e| match e {
+            Event::Phase(p) if p.label.starts_with("join the cross-goatnet surfaces") => Some(format!("RUN {}", p.cmd)),
+            Event::Skip { label, lines, .. } if label.starts_with("join the cross-goatnet surfaces") => Some(lines.join(" | ")),
+            _ => None,
+        }).collect::<Vec<_>>();
+        let j = rows(&test_site(true));
+        assert_eq!(j.len(), 1, "{j:?}");
+        assert!(j[0].starts_with("SKIPPED — a joining site") && j[0].contains("founder alpha"), "{}", j[0]);
+        let f = rows(&test_site(false));
+        assert!(f.len() == 1 && f[0].starts_with("RUN ") && f[0].ends_with("cross-env-apply.sh' --require zagros --only zagros"), "{f:?}");
     }
 
     /// A joining internet site runs its own mesh DNS replica at phase 12, as
@@ -3943,11 +4572,12 @@ mod tests {
         let ory = lines.iter().position(|l| l.2.contains("ory-deploy.yml")).unwrap();
         let rest = lines.iter().position(|l| l.2.ends_with("--skip-tags stack")).unwrap();
         assert!(ory < rest, "Ory deploys before the account seed");
-        // A joiner's pass 3 turns Spock on, which the stack plays configure: the whole file again.
+        // A joiner's pass 3 runs the after-ory plays only: the stack plays read
+        // nothing pass 3 changes, so they would repeat pass 1 to no effect.
         let j = phase_lines(&test_site(true), &o);
         let jsb: Vec<&(u32, String, String)> = j.iter().filter(|l| l.2.contains(" site-bootstrap")).collect();
         assert!(jsb[0].2.ends_with("--skip-tags after-ory"));
-        assert!(!jsb[1].2.contains("--skip-tags"), "{}", jsb[1].2);
+        assert!(jsb[1].2.ends_with("-e ory_spock_wire_subscriptions=false --skip-tags stack"), "{}", jsb[1].2);
         // A joiner's site_id is a play variable: an extra one reaches every host.
         for l in &jsb {
             assert!(l.2.contains(" site-bootstrap-for.yml -e bootstrap_site=zagros "), "{}", l.2);
@@ -4178,9 +4808,9 @@ mod tests {
         assert_eq!(seq[join + 1..].iter().find(|x| x.parse::<u32>().is_ok()).map(String::as_str), Some("13"), "joined before phase 13: {seq:?}");
         assert!(seq[start + 1..join].iter().all(|x| x.parse::<u32>().is_ok_and(|n| (7..=12).contains(&n)) || x == "other"), "{seq:?}");
         let relay_cmd = match &ev[relay] { Event::Phase(p) => p.cmd.clone(), _ => unreachable!() };
-        assert!(relay_cmd.contains("relay-server.yml") && relay_cmd.contains("-e relay_renewal_proof_later=true"), "{relay_cmd}");
+        assert!(relay_cmd.contains("goat-relay-colocated.yml") && relay_cmd.contains("-e relay_renewal_proof_later=true"), "{relay_cmd}");
         let proof = format!("{:?}", ev[start]);
-        assert!(proof.contains("-i inventory/hosts-zagros.ini relay-renewal-proof.yml"), "{proof}");
+        assert!(proof.contains("-i inventory/hosts-zagros.ini relay-renewal-proof.yml -e goat_relay_le_http01=true"), "the proof covers an HTTP-01 relay too: {proof}");
         assert!(proof.contains("/s/standup-zagros-relay-renewal.log"), "{proof}");
 
         // A run that stops before acceptance proves renewal inside the relay tier, as before.
@@ -4201,15 +4831,81 @@ mod tests {
         assert!(!lan.iter().any(|e| tag(e) == "renewal"));
 
         // The plays: the relay tier skips the dry-run when told to; the proof play runs it.
-        let relay_play = std::fs::read_to_string(repo_root().join("ops/ansible/relay-server.yml")).unwrap();
-        let task = relay_play.split("- name: Prove unattended renewal actually works (certbot --dry-run)").nth(1).unwrap().split("- name:").next().unwrap();
+        let relay_play = std::fs::read_to_string(repo_root().join("ops/ansible/goat-relay-deploy.yml")).unwrap();
+        let task = relay_play.split("- name: LE — prove unattended renewal actually works (certbot --dry-run)").nth(1).unwrap().split("- name:").next().unwrap();
         assert!(task.contains("not (relay_renewal_proof_later | default(false) | bool)"), "{task}");
+        assert!(task.contains("- goat_relay_le_mode | length > 0"), "the inline dry run covers HTTP-01 too: {task}");
         let proof_play = std::fs::read_to_string(repo_root().join("ops/ansible/relay-renewal-proof.yml")).unwrap();
-        assert!(proof_play.contains("hosts: relay_servers") && proof_play.contains("certbot renew --dry-run --non-interactive"), "{proof_play}"); // oss-allow: shared relay inventory group name, as main relay-server.yml:31
+        assert!(proof_play.contains("hosts: relay_servers") && proof_play.contains("[certbot, renew, --dry-run, --non-interactive, --cert-name"), "{proof_play}"); // oss-allow: shared relay inventory group name, as main relay-server.yml:31
 
         // The script avenue: the same start after the relay tier and the same join.
         let sh = std::fs::read_to_string(repo_root().join("ops/scripts/goat-standup.sh")).unwrap();
-        assert!(sh.contains("relay-renewal-proof.yml") && sh.contains("relay_renewal_proof_later=true") && sh.contains("renewal_join 13"), "the script runs the same rows");
+        assert!(sh.contains("relay-renewal-proof.yml -e goat_relay_le_http01=true") && sh.contains("relay_renewal_proof_later=true") && sh.contains("renewal_join 13"), "the script runs the same rows");
+    }
+
+    /// Phase 7 deploys the relay tier through goat-relay
+    /// (goat-relay-colocated.yml), never the NetBird relay play
+    /// relay-server.yml, which installs no certbot deploy hook: its relay kept
+    /// serving the certificate it started with after certbot renewed the file,
+    /// and every relay failed when that certificate expired. The hosts are the
+    /// relay inventory's, named goat_relay_hosts by the site's alias, which
+    /// the step before writes when the overlay has none, keeps when it has
+    /// one, and refuses to write over a goat_relay_hosts group the inventory
+    /// declares itself. The script avenue runs the same commands.
+    #[test]
+    fn phase_7_deploys_the_relay_through_goat_relay() {
+        let o = Options { ack: "", env: "e", site: "zagros", profile: None, from: 7, to: 7, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        let mut s = test_site(false);
+        s.profile = "internet".into();
+        let ev = plan(&repo_root(), &s, &o, "RESUME");
+        let rows: Vec<&Phase> = ev.iter().filter_map(|e| match e { Event::Phase(p) if p.n == 7 => Some(p), _ => None }).collect();
+        let i = rows.iter().position(|p| p.label.starts_with("[internet] relay tier")).unwrap_or_else(|| panic!("{rows:?}"));
+        let relay = &rows[i].cmd;
+        assert!(!relay.contains("relay-server.yml"), "{relay}");
+        for want in [
+            "-i inventory/hosts-zagros.ini -i inventory/zagros-goat-relay-alias.ini goat-relay-colocated.yml",
+            "--skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true",
+            // A relay with no DNS-01 declared takes its certificate by HTTP-01,
+            // as relay-server.yml issued it, never the self-signed one clients reject.
+            "-e goat_relay_le_http01=true",
+            "-e 'relay_secret={{ lookup(\"env\", \"ZAGROS_RELAY_SECRET\") }}'",
+            "-e 'cloudflare_api_token={{ lookup(\"env\", \"CLOUDFLARE_API_TOKEN_ZAGROS\") }}'",
+        ] {
+            assert!(relay.contains(want), "{want}: {relay}");
+        }
+        let alias = rows[i - 1];
+        assert!(alias.kind == "T" && alias.label.contains("inventory/zagros-goat-relay-alias.ini"), "{alias:?}");
+
+        assert!(alias.cmd.ends_with("/ops/scripts/standup-relay-alias.sh' zagros"), "{}", alias.cmd);
+
+        // The alias script, run in a scratch tree: written, kept, refused. The
+        // relay inventory's group is the one relay-server.yml targets.
+        let d = tempfile::tempdir().unwrap();
+        let group = std::fs::read_to_string(repo_root().join("ops/ansible/relay-renewal-proof.yml")).unwrap().lines().find_map(|l| l.trim().strip_prefix("hosts: ").map(|g| g.split_whitespace().next().unwrap().to_string())).unwrap();
+        std::fs::create_dir_all(d.path().join("ops/scripts")).unwrap();
+        std::fs::create_dir_all(d.path().join("ops/ansible/inventory")).unwrap();
+        std::fs::copy(repo_root().join("ops/scripts/standup-relay-alias.sh"), d.path().join("ops/scripts/standup-relay-alias.sh")).unwrap();
+        let run = || crate::runner::Cmd::new("bash").args([d.path().join("ops/scripts/standup-relay-alias.sh").to_str().unwrap(), "zagros"]).output().unwrap();
+        let inv = d.path().join("ops/ansible/inventory");
+        std::fs::write(inv.join("hosts-zagros.ini"), format!("[{group}]\nrelay-a ansible_host=192.0.2.7\n")).unwrap();
+        let out = run();
+        assert!(out.status.success(), "{out:?}");
+        let written = inv.join("zagros-goat-relay-alias.ini");
+        assert_eq!(std::fs::read_to_string(&written).unwrap(), format!("[goat_relay_hosts:children]\n{group}\n"));
+        std::fs::write(&written, "[goat_relay_hosts:children]\n# kept\n").unwrap();
+        assert!(run().status.success());
+        assert!(std::fs::read_to_string(&written).unwrap().ends_with("# kept\n"), "an overlay's own alias is kept");
+        std::fs::remove_file(&written).unwrap();
+        std::fs::write(inv.join("hosts-zagros.ini"), format!("[{group}]\nrelay-a\n[goat_relay_hosts]\ngoat-relay-a\n")).unwrap();
+        let out = run();
+        assert!(!out.status.success() && !written.exists(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("declares its own [goat_relay_hosts] group"), "{out:?}");
+
+        // The script avenue: the same two commands, the legacy play gone.
+        let sh = std::fs::read_to_string(repo_root().join("ops/scripts/goat-standup.sh")).unwrap();
+        assert!(sh.contains("goat-relay-colocated.yml --skip-tags archive_load -e target=goat_relay_hosts -e deploy_coturn=true -e goat_relay_le_http01=true"), "the script runs goat-relay");
+        assert!(sh.contains("/ops/scripts/standup-relay-alias.sh' $SITE"), "the script writes the alias with the same script");
+        assert!(!sh.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("relay-server.yml")), "the script runs no relay-server.yml");
     }
 
     fn alive(pid: &str) -> bool {
@@ -4331,6 +5027,56 @@ mod tests {
         assert!(part[..first_after].iter().all(|t| *t == "stack") && part[first_after..].iter().all(|t| *t == "after-ory"), "{part:?}");
         assert!(tags[1 + first_after].0.contains("seed account"), "{}", tags[1 + first_after].0);
         assert!(text.contains("netbird_schema_wait_seconds"), "the schema wait is bounded by a named variable");
+    }
+
+    /// A joiner's pass 3 skips the `stack` plays on the strength of this: no
+    /// `stack` play reads a variable that differs between pass 1 and pass 3, so
+    /// running them again in pass 3 would only repeat pass 1. A `stack` play that
+    /// starts reading one must make pass 3 run it again.
+    #[test]
+    fn no_stack_play_reads_what_a_joiners_pass_3_changes() {
+        let text = std::fs::read_to_string(repo_root().join("ops/ansible/site-bootstrap.yml")).unwrap();
+        let plays: Vec<serde_yaml::Value> = serde_yaml::from_str(&text).unwrap();
+        let stack: Vec<&serde_yaml::Value> = plays.iter().filter(|p| p.get("tags").and_then(|t| t.as_sequence()).is_some_and(|t| t.iter().any(|x| x.as_str() == Some("stack")))).collect();
+        assert!(stack.len() > 5, "{}", stack.len());
+        // What the stack plays bring in: their imported play, the task files
+        // and the roles they or it import, read as text.
+        let mut bodies: Vec<(String, String)> = stack.iter().map(|p| (p.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string(), serde_yaml::to_string(p).unwrap())).collect();
+        bodies.push(("mgmt-host.yml".into(), std::fs::read_to_string(repo_root().join("ops/ansible/mgmt-host.yml")).unwrap()));
+        let (mut files, mut roles) = (Vec::new(), Vec::new());
+        for (_, b) in &bodies {
+            let lines: Vec<&str> = b.lines().map(str::trim).collect();
+            for (i, l) in lines.iter().enumerate() {
+                if let Some(f) = l.split_whitespace().find(|w| w.starts_with("tasks/") && w.ends_with(".yml")) {
+                    files.push(f.to_string());
+                }
+                let role = l.strip_prefix("- role: ").or_else(|| l.strip_prefix("role: "))
+                    .or_else(|| l.strip_prefix("name: ").filter(|_| i > 0 && lines[i - 1].ends_with("_role:")));
+                if let Some(r) = role {
+                    roles.push(r.trim_matches('"').to_string());
+                }
+            }
+        }
+        assert!(roles.iter().any(|r| r == "traefik") && files.iter().any(|f| f == "tasks/pgbackrest-config-preflight.yml"), "{roles:?} {files:?}");
+        for f in &files {
+            bodies.push((f.clone(), std::fs::read_to_string(repo_root().join("ops/ansible").join(f)).unwrap()));
+        }
+        let mut dirs: Vec<std::path::PathBuf> = roles.iter().map(|r| repo_root().join("ops/ansible/roles").join(r)).collect();
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|x| x == "yml" || x == "j2") {
+                    bodies.push((path.display().to_string(), std::fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        for var in ["participates_in_spock", "has_durable_independent_state", "ory_spock_wire_subscriptions"] {
+            for (n, b) in &bodies {
+                assert!(!b.contains(var), "{n} reads {var}: a joiner's pass 3 must run the stack plays again");
+            }
+        }
     }
 
     /// A burn-down on the fixture: reverse phase order, every converged record
@@ -4524,7 +5270,7 @@ mod tests {
             repo: "/r".into(), site: "pasture".into(), group: "pasture_hosts".into(), upper: "PASTURE".into(), obs_group: "pasture_obs_hosts".into(),
             state_dir: "/h/.goat/state".into(), ansible_pre: "PRE".into(), inv: INV, profile: "lan".into(), joiner: false,
             join_founder_site: String::new(), join_founder_group: String::new(), acl_site: "pasture".into(), mgmt_fqdn: "mgmt.pasture.lan".into(),
-            intra_pair: false, fenced: false, obs: false, obs_why: String::new(), group_vars_exists: false, lite, nb_token_available, phase11_mint: false, mesh_dns: None, mesh_dns_hub: None,
+            intra_pair: false, fenced: false, obs: false, obs_why: String::new(), group_vars_exists: false, lite, nb_token_available, phase11_mint: false, mesh_dns: None, mesh_dns_hub: None, site_dns_zone: String::new(), spock_peers: Vec::new(),
             owner_email: if lite { "a.learner@example.org".to_string() } else { "$OWNER_EMAIL".to_string() },
         }
     }
@@ -5310,6 +6056,25 @@ mod tests {
                 (r, _) => panic!("{jfs}: {:?}", r.map(|s| s.acl_site)),
             }
         }
+    }
+
+    /// A joining site's first machine is join-node's (phases 1 to 15), so standup
+    /// refuses a site that declares goatnet_founder: false before phase 1 and
+    /// names the join-node command; a founder, and a site with no group_vars yet,
+    /// go on to the plan.
+    #[test]
+    fn standup_refuses_a_joining_site_and_names_join_node() {
+        let repo = crate::testdir::path("gb-joiner-refused-");
+        let gv = repo.join("ops/ansible/group_vars/pasture_b_hosts");
+        std::fs::create_dir_all(&gv).unwrap();
+        assert!(refuse_a_joiner(&repo, "pasture", "pasture-b").is_ok(), "no group_vars yet");
+        std::fs::write(gv.join("vars.yml"), "goatnet_founder: true\n").unwrap();
+        assert!(refuse_a_joiner(&repo, "pasture", "pasture-b").is_ok(), "a founder");
+        std::fs::write(gv.join("vars.yml"), "goatnet_founder: false\njoin_founder_site: pasture\n").unwrap();
+        let e = refuse_a_joiner(&repo, "pasture", "pasture-b").expect_err("a joiner is refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-611"), "{e}");
+        assert!(e.to_string().contains("goatbuilder join-node pasture --site pasture-b --node <first core> --class core"), "{e}");
+        std::fs::remove_dir_all(&repo).ok();
     }
 
     /// A joiner that names no founder has no one to take the shared values

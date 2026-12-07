@@ -273,6 +273,8 @@ A site from verified to nothing — standup's mirror, records kept (a burn-down 
 | `--services` | Stop the services only (compose-down steps, volumes kept) and leave every step that holds data, or is not built, in place |  |
 | `--from <FROM>` | First standup phase to take down, 1..14 | `1` |
 | `--to <TO>` | Last standup phase to take down, 1..14 | `14` |
+| `--mode <MODE>` | How the stops run, on the stand-up's graph with every edge reversed: sequential (the default), one stop at a time in the reverse of the stand-up's order; or max-speed, every stop nothing still needs side by side, layer by layer |  |
+| `--graph <GRAPH>` | The view of the teardown's graph drawn before its first stop: main (a run's default) or detailed (every stop; --dry-run's default) |  |
 
 ## `goatbuilder join-node`
 
@@ -325,6 +327,7 @@ Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image the si
 | `--arch <ARCH>` | The architecture of the site's machines | `amd64` |
 | `--out <OUT>` | Where to write the bundle (default: the state directory, site-bundle-<env>-<site>-<arch>) |  |
 | `--ubuntu <UBUNTU>` | The Ubuntu release of the site's machines, as ops/goatbuilder/bundle-ubuntu.yaml names it (for example 24.04): the bundle mirrors the site's packages from that release's archive, resolved in its container with docker |  |
+| `--sign` | Sign the manifest keylessly with cosign, as you, so whoever receives the bundle can see who built it. Optional: a run checks each item against its checkout and does not need this signature; it checks one that is there |  |
 | `--dry-run` | Print what would be copied; write nothing |  |
 
 ## `goatbuilder grow`
@@ -667,6 +670,7 @@ Replace one key of a running peering and run the command again from the first ph
 | `--next-ca <NEXT_CA>` | `ca announce` and `ca gap`: our next CA's certificate (PEM, the certificate alone) |  |
 | `--compromised` | `ca gap`: the CA may be compromised; never overlapped, retired at once |  |
 | `--back` | `ca switch --back`: before phase 14 passes, put back the leaves the switch replaced |  |
+| `--and-retire` | `ca switch --and-retire`: switch and retire in one run, so each of our nodes restarts once: our package and the agreement name our next CA alone, and phase 8 re-issues our leaves under it |  |
 | `--fingerprint <FINGERPRINT>` | `ca distrust`: the fingerprint of the partner's CA this peering stops trusting now and never trusts again (sha256:<hex>, as read aloud) |  |
 | `--data-from-partner-stops` | `ca distrust` of the partner's last trusted CA: data from the partner stops until a package naming another CA is confirmed. Without it, that distrust is refused |  |
 | `--env <ENV>` | The environment the peering is declared on |  |
@@ -942,6 +946,7 @@ What is different from main right now (C8): main's declared ref against each hos
 |---|---|---|
 | `--env <ENV>` | The environment (the pins' goatnet key) |  |
 | `--all` | Every component the environment runs (the default without a component) |  |
+| `--group <GROUP>` | One member group of the environment instead of every member: a site's own comparison, which another site's drift does not fail |  |
 
 ## `goatbuilder runs`
 

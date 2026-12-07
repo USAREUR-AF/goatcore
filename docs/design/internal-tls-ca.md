@@ -298,6 +298,53 @@ the target host. Each `cert-sign` ceremony produces files the
 operator commits to a local-only path under their `~/.goat/`
 state dir; Ansible reads them via `lookup('file', ...)`.
 
+### 6.4 management-a's trust on a LAN site
+
+Status: built.
+
+The management server validates dashboard tokens against the issuer's
+JWKS, which it fetches from the public issuer URL through Traefik. On a
+LAN site Traefik serves the internal-CA certificate, so management-a needs
+the root in its trust store. `lan-traefik-routes.yml` builds
+`<tls_root>/lan-trust-bundle.pem` (the system CAs plus the delivered
+mgmt-identity chain, which ends in the root) and renders
+`/opt/mgmt-host/docker-compose.lan-tls.yml`, which mounts the bundle into
+management-a and sets `SSL_CERT_FILE` to it.
+
+Traefik depends on management-a in `ops/compose/mgmt-host/docker-compose.yml`,
+so any `docker compose up` of traefik also recreates management-a from the
+files that call names. Without the overlay, management-a comes back with no
+`SSL_CERT_FILE`, the JWKS fetch fails with `x509: certificate signed by
+unknown authority`, and every dashboard call answers 401. So:
+
+| Where | What keeps the overlay |
+|---|---|
+| a bare `docker compose` in `/opt/mgmt-host` | `.env` `COMPOSE_FILE` names it; `lan-traefik-routes.yml` pins it and `mgmt-host.yml` renders the same value |
+| a call with an explicit `-f` set (`mgmt-host.yml`, the `traefik` role) | names `docker-compose.lan-tls.yml` when it exists |
+| a management-a recreated without it anyway | `lan-traefik-routes.yml` reads the running container and re-ups it when `SSL_CERT_FILE` is absent, not only when the files changed |
+| a new call | `ops/ci/check-compose-overlay-safety.sh` refuses an explicit `-f` set that can recreate traefik or management-a without the ACME and lan-tls overlays |
+
+### 6.5 oauth2-proxy sidecars' trust on a LAN site
+
+Status: built.
+
+Each oauth2-proxy sidecar runs OIDC discovery against the site Hydra at
+`https://oauth2.<site>.<zone>/`. On a LAN site Traefik serves that name with
+an internal-CA certificate, which the oauth2-proxy image does not trust. The
+`oauth2-proxy-provider-ca` role takes the goatnet's root by the rule the
+onboard runner uses (`ops/enrollment/ca/<join_founder_site or site_id>/root-cert.pem`
+when `dashboard_cert_delivery_mode` is `file` and `netbird_api_ca` is not
+`public`) and places it at `/opt/mgmt-host/oauth2-proxy-provider-ca.pem`. The
+sidecar mounts it read-only at `/etc/oauth2-proxy/provider-ca.pem` and its env
+file sets `OAUTH2_PROXY_PROVIDER_CA_FILES` to it, with
+`OAUTH2_PROXY_USE_SYSTEM_TRUST_STORE=true` so the public roots stay trusted
+alongside it. Where no CA is declared the sidecar gets neither.
+
+| Role | How the mount is rendered |
+|---|---|
+| `oauth2-proxy-dashboard` (and its admin instance), `oauth2-proxy-id-console` | an overlay `/opt/mgmt-host/docker-compose.<service>.provider-ca.yml` from the shared role, named in the role's `docker compose` calls and in `mgmt-host-compose-watch`'s file list; removed where no CA is declared |
+| `oauth2-proxy-surface` | its own compose template |
+
 ## 7. Operator workflow
 
 ### 7.1 First-time CA setup (one-time per environment)

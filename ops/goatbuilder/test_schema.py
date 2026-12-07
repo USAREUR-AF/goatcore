@@ -153,7 +153,8 @@ class MinimalShape(unittest.TestCase):
         # goatbuilder refuses a lite: key its schema does not declare before the renderer
         # runs, so a key the renderer reads but the schema lacks can never be used.
         import ast
-        src = open(os.path.join(HERE, "..", "scripts", "goatlite-render.py")).read()
+        with open(os.path.join(HERE, "..", "scripts", "goatlite-render.py")) as fh:
+            src = fh.read()
         accepted = None
         for node in ast.walk(ast.parse(src)):
             if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub) and isinstance(node.right, ast.Set)
@@ -169,7 +170,8 @@ class MinimalShape(unittest.TestCase):
         # and writes it on the lab laptop, which bundles and stands up from it.
         import re
         import yaml
-        sh = open(os.path.join(HERE, "..", "vm-image", "zero-saas", "lab.sh")).read()
+        with open(os.path.join(HERE, "..", "vm-image", "zero-saas", "lab.sh")) as fh:
+            sh = fh.read()
         m = re.search(r'\ngoatlite_yaml\(\) \{\n  cat <<EOF\n(.*?)\nEOF\n\}\n', sh, re.S)
         self.assertIsNotNone(m, "lab.sh: goatlite_yaml() heredoc not found")
         self.assertIn('goatlite_yaml | on_laptop "cat > ~/goatcore/goatlite.yaml"', sh, "lab.sh writes goatlite_yaml() to the laptop's goatlite.yaml")
@@ -480,6 +482,19 @@ class ProjectValues(unittest.TestCase):
         self.assertEqual([e["name"] for e in cfg["environments"]], ["dev", "bench"])
         self.assertEqual(envs["bench"]["groups"], ["bench_hosts", "bench_obs_hosts"])
         self.assertEqual([s["environment"] for s in cfg["promotion"]["path"]], ["dev"])
+        self.assertEqual(validate.errors_for(cfg), [])
+
+    def test_an_environment_s_sites_are_carried_from_the_committed_config_as_written(self):
+        sites = [{"name": "dev", "role": "founder", "classes": {"core": {}}},
+                 {"name": "dev-b", "role": "joiner", "joins": "dev", "classes": {"core": {}}}]
+        first = self.gen(self.none)
+        first["environments"][0]["sites"] = sites
+        committed = self._write("goatbuilder.yaml", gen_config.render(first))
+        cfg = gen_config.generate(self.pins, self.ladder, self.none, self.none, committed)
+        self.assertEqual(cfg["environments"][0]["sites"], sites)
+        self.assertEqual(list(cfg["environments"][0]), ["name", "converger", "groups", "sites"])
+        self.assertEqual(gen_config.render(cfg), gen_config.render(first), "--check passes on the file as written")
+        self.assertNotIn("sites", self.gen(self.none)["environments"][0], "nothing invents a site")
         self.assertEqual(validate.errors_for(cfg), [])
 
     def test_no_project_file_names_no_one(self):

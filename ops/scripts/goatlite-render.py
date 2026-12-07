@@ -111,6 +111,10 @@ DEFAULT_RELAYS = ({"name": "a", "region": "us-east-2"}, {"name": "b", "region": 
 REF_PREFIXES = {"op://": "1password", "bao://": "openbao", "bw://": "vaultwarden"}
 RELAY_DATA_PORT = 33073     # the relay data plane (relay-server.yml, the goat-relay security group)
 RELAY_DNS_PREFIX = "goat-relay"  # terraform/modules/goat-relay: <prefix>-<relay name>.<zone>
+# The NetBird client the site's machines are pinned to (netbird-client-pin installs
+# nothing without it). Held equal to ops/e2e/vm/founder.sh NB_VERSION, and declared in
+# netbird-client-pin's netbird_client_pin_deb_sha256, by tests/test_goatlite_render_netbird.py.
+NETBIRD_CLIENT_VERSION = "0.75.1"
 
 
 class Refuse(Exception):
@@ -391,6 +395,9 @@ def sign_intent(f: dict, rep: "Report") -> None:
 
 def vars_yml(f: dict) -> str:
     n, up, zone, host = f["name"], f["upper"], f["zone"], f["host"]
+    nb_pin = (f"# The NetBird client the host baseline installs (netbird-client-pin), here and on every\n"
+              f"# machine that joins this site with a copy of this file.\n"
+              f'netbird_version: "{NETBIRD_CLIENT_VERSION}"')
     if f["disk_encryption"]:
         luks = f"""# -- Disk encryption: ON (goatnet-standup.md decision 1; os-baseline-and-luks.md R4) --
 # One data disk (goatlite.yaml data_disk, default /dev/nvme0n1 — CHECK IT: phase 2
@@ -426,6 +433,15 @@ luks_fido2_with_pin: false"""
     allow = f'lan_allowlist_cidr: "{f["lan_cidr"]}"' if f["lan_cidr"] else \
         f'# lan_allowlist_cidr: the host is named, not addressed; set the LAN CIDR here to fence the LAN-only routes\nlan_allowlist_cidr: ""'
     inet = f.get("internet")
+    if inet:
+        listen, listen_comment = "{{ mesh_ip_a }}", ""
+    else:
+        # The goat contexts dial goatlite_host; a peer site's router dials
+        # mesh_ip_a, which phase 8 or join-node records as the mesh address.
+        listen = "{{ '0.0.0.0' if goat_zenoh_connect_endpoints | default([]) else goatlite_host }}"
+        listen_comment = ("# The router listens on goatlite_host, where the goat contexts dial it. Once it\n"
+                          "# peers with another site's router (goat_zenoh_connect_endpoints), that router\n"
+                          "# dials its mesh address, so it listens on every address (mTLS still required).\n")
     if inet:
         head = f"""# {n} — a goatlite goatnet grown to the internet (ADR 1213, docs/design/goatlite.md §6):
 # ONE box, enrollable from anywhere through its own relays, stood up by
@@ -524,6 +540,7 @@ aws_profile: "{inet['aws_profile']}"
 # The host enrols on its own mesh in phase 8; the router and mesh CoreDNS bind
 # the mesh address.
 install_netbird_daemon: true
+{nb_pin}
 {mesh_line}"""
         resolver, mesh_mw = "le", "mesh-only-allowlist@file"
         svc_tls = "# ACME TLS for the per-service dynamic routers, mesh-only (traefik-acme.yml)."
@@ -567,6 +584,7 @@ relay_credentials_ttl: "24h"
 # The host enrols on its own mesh; services bind the LAN address (the router
 # cert's SAN is this address — a LAN site never re-mints it, goatnet-standup.md phase 8).
 install_netbird_daemon: true
+{nb_pin}
 mesh_ip_a: "{host}\""""
         resolver, mesh_mw = "", "lan-mesh-allowlist@file"
         svc_tls = "# File-provider TLS for the per-service dynamic routers (no ACME resolver here)."
@@ -742,6 +760,10 @@ zenoh_founder_cn: goat-founder-trial-peer
 # (a role default computes the name, which the scanners cannot read).
 portal_store: postgres
 portal_db_password: "{{{{ lookup('env', '{up}_PORTAL_DB_PASS') }}}}"
+# goat's admin stores share one database, goat_admin, one schema each (ADR
+# 1296). A new goatnet is born there: its host's first boot makes goat_admin
+# and none of the stores' own databases, so nothing is ever migrated.
+admin_stores_shared_database: true
 # No one has been admitted to a new goatnet yet, so there is no roster to
 # serve. An empty path is the role's documented way to say that; the
 # data-access panel reports the gap instead of failing. When this goatnet
@@ -776,7 +798,7 @@ zenoh_universal_read_cns:
   - goat-assay-probe-trial-peer
 zenoh_slot_pool_salt: "{{{{ lookup('env', '{up}_SLOT_POOL_SALT') }}}}"
 zenoh_slot_pool_size: 1000
-zenoh_listen_host_override: "{{{{ {'mesh_ip_a' if inet else 'goatlite_host'} }}}}"
+{listen_comment}zenoh_listen_host_override: "{listen}"
 goat_zenoh_rest_host: "127.0.0.1"
 # The fleet zenoh pin is the pqc-fips variant; the flag must move with it (row 25, F-260).
 goat_zenoh_fips_variant: true
@@ -1040,8 +1062,6 @@ spire_trust_domain: "{n}.{zone}"
 goat_zenoh_extra_ca_paths:
   - "/opt/spire/data/server/spire-ca.pem"
 
-fabric_health_identity_source: "spire"
-
 # spire-trust-sync: the merged trust bundle the router loads, and
 # the container to bounce when a rotated SPIRE CA lands in it.
 spire_trust_sync_router_trust_file: "/etc/{n}-zenoh/tls/ca-root-cert.pem"
@@ -1059,6 +1079,18 @@ spire_federation_enabled: false
 # a value" about 5 minutes after the real cause. The name must be a literal
 # here: that scanner's regex captures a quoted constant, not an expression.
 spire_db_password: "{{{{ lookup('env', '{up}_SPIRE_DB_PASS') }}}}"
+"""
+
+
+def fabric_health_yml(f: dict) -> str:
+    return f"""{HEADER}
+---
+# fabric-health on {f['name']}: its identity is an SVID from the SPIRE agent
+# socket, because the founder is the goatnet's SPIRE server (spire.yml). It is
+# set here, not in spire.yml, so a joining site that copies spire.yml does not
+# take it: a joiner has no SPIRE agent and sets "static" in its own
+# fabric-health.yml (GB-509).
+fabric_health_identity_source: "spire"
 """
 
 
@@ -1537,7 +1569,7 @@ def acl_taxonomy_block(f: dict) -> str:
 def acl_intents_block(f: dict) -> str:
     n, up = f["name"], f["upper"]
     return f"""  {n}:
-    # goatlite (ADR 1213): the zagros posture (operator intent 2026-07-15) shrunk
+    # goatlite (ADR 1213): the zagros posture (as intended 2026-07-15) shrunk
     # to one box. A: everyone <-> INFRA (the box). B: participants <->
     # participants (a goatlite's mesh is LAN P2P). The administrator keeps
     # any-port reach to the box, because the cutover deletes the Default
@@ -2176,6 +2208,7 @@ def render(f: dict, check: bool) -> Report:
     else:
         whole_file(lan_zone, zone_hosts(f), rep, check)
     whole_file(gv / "spire.yml", spire_yml(f), rep, check)
+    whole_file(gv / "fabric-health.yml", fabric_health_yml(f), rep, check)
     whole_file(gv / "grant-keyd.yml", grant_keyd_yml(f), rep, check)
     whole_file(gv / "minio.yml", minio_yml(f), rep, check)
     whole_file(gv / "audit-subscriber.yml", audit_subscriber_yml(f), rep, check)
@@ -2231,7 +2264,8 @@ def generated_remove(path: Path, rep: "Report", check: bool, status: str) -> Non
 def whole_files(f: dict) -> list:
     """Every whole file the render can write for this goatnet (LAN or internet)."""
     gv = REPO / "ops/ansible/group_vars" / f["group"]
-    return [gv / n for n in ("vars.yml", "spire.yml", "grant-keyd.yml", "minio.yml", "audit-subscriber.yml")] + \
+    return [gv / n for n in ("vars.yml", "spire.yml", "fabric-health.yml", "grant-keyd.yml", "minio.yml",
+                                   "audit-subscriber.yml")] + \
            [REPO / "ops/enrollment/manifests" / f"{f['name']}-certs.yaml",
             REPO / "ops/dns" / f["name"] / f"{f['zone']}.hosts",
             REPO / "ops/dns" / f["name"] / "mesh-hosts",

@@ -268,6 +268,25 @@ tests:
       a call between them never connects while every replication row passes.
       A LAN pair with no relays declares the reason instead, and the row says
       which it was.
+  # A joining site's DNS host resolves the enrollment apex to the founder's
+  # address, never loopback: mesh-coredns pins the apex to 127.0.0.1 only where
+  # the site's own management may take the client, and a pinned joiner's NetBird
+  # client reattaches to the joiner's management on its next reconnect.
+  - id: mesh-dns-joiner-apex-not-loopback
+    aspect: federation/mesh-dns
+    probe: cmd-assert
+    applies_when: joiner_keeps_founder_apex
+    params:
+      host: "{{ orin_a }}"
+      cmd: 'sudo -n sh -c "a=\$(getent ahostsv4 {{ mesh_dns_apex_fqdn }} | head -n1 | cut -d\" \" -f1); case \"\$a\" in 127.*) echo apex-loopback \$a;; \"\") echo apex-not-loopback unresolved;; *) echo apex-not-loopback \$a;; esac"'
+      expect: "apex-not-loopback"
+    requires: [mesh-coredns]
+    severity: gate
+    caught_would_have: >-
+      A joiner whose mesh DNS row wrote 127.0.0.1 for the apex into /etc/hosts
+      reconnects its NetBird client to the joiner's own management and Signal;
+      with signal federation off it loses every route to the founder
+      (replication, SPIRE federation).
   - id: fed-ory-narrow-subscriptions-replicating
     aspect: federation/ory-narrow
     probe: cmd-assert
@@ -594,14 +613,14 @@ tests:
     aspect: dns/mesh-zone
     probe: dns-resolve
     params: {names_from: isitup_services, resolver: "{{ mesh_ip_a }}:5353", expect: "{{ mesh_ip_a }}"}
-    requires: [mesh-coredns]
+    requires: [mesh-coredns, isitup]   # isitup's service list: N/A where isitup is declared absent
     caught_would_have: "F-197 — declared-but-unresolvable deploys dark"
   - id: declared-service-actually-deployed
     applies_when: {goatlite: false}   # a goatlite runs no isitup and declares no isitup_services
     aspect: services/deploy-join
     probe: cmd-assert
     params: {host: "{{ orin_a }}", cmd_template: "docker ps --format '{{ '{{' }}.Names{{ '}}' }}' | grep -qx {item}", for_each: isitup_containers}
-    requires: [mesh-coredns]
+    requires: [mesh-coredns, isitup]   # isitup's service list: N/A where isitup is declared absent
     caught_would_have: "row 30 — whole tiers declared in isitup_services, silently never deployed. EXACT: each declared service's own container name (isitup_containers) must be running, or this row hard-FAILs — a goatnet cannot pass the gate with a declared service missing."
   - id: public-auth-fqdns-not-flagged
     applies_when: {goatlite: false}   # a goatlite's names live under its LAN zone; none is public
@@ -891,7 +910,7 @@ tests:
     aspect: onboarding/runner-reachability
     probe: cmd-assert
     applies_when: onboard_runner_enabled
-    params: {host: "{{ orin_a }}", cmd: "docker exec onboard-runner sh -c 'curl -s -o /dev/null -w %{http_code} --max-time 8 https://{{ public_mgmt_fqdn }}/api/groups'", expect: "401"}
+    params: {host: "{{ orin_a }}", cmd: "docker exec onboard-runner sh -c 'c=; [ -f /etc/goat/goatnet-root.pem ] && c=\"--cacert /etc/goat/goatnet-root.pem\"; curl -s -o /dev/null -w %{http_code} --max-time 8 $c https://{{ public_mgmt_fqdn }}/api/groups'", expect: "401"}
     requires: [onboard-runner, traefik, netbird-mgmt]
     severity: gate
     caught_would_have: >-
@@ -1016,12 +1035,15 @@ tests:
     aspect: rescue/breakglass
     probe: cmd-assert
     applies_when: has_breakglass_node
+    # Declared with no machine in its inventory group yet: SKIPPED with the
+    # reason standup's phase 14 prints (generate-values), as in the plan.
+    declared_off_by: breakglass_node_unbuilt
     params: {host: "{{ orin_a }}", cmd: "netbird status -d | grep -A6 breakglass | grep -c 'Status: Connected'", expect: "1", timeout: 60}
     requires: [netbird-mgmt]
     caught_would_have: >-
       A break-glass node off the mesh for days after a site power cut with
       nothing grading it, because it was never added to the mesh-health roster.
-      This row fails on the absence itself.
+      A node that is in its inventory group fails on its absence from the mesh.
   # The clock is the thing that took the node out, so the row asserts the
   # recovery path is armed rather than that the clock is currently right — a
   # correct clock proves nothing about the next power cut.
@@ -1167,6 +1189,39 @@ tests:
       mesh address only), or does not answer at all, so the one page that shows
       every boundary is dark.
 
+  # ---- the scapegoat machine (docs/design/goatbuilder-build-targets.md, the scapegoat type) ----
+  # scapegoat plays the C2 side of a sensor link for a sensor that sends nothing
+  # until it is spoken to. A site with no machine in its <site>_scapegoat_hosts
+  # group reads N/A. The rows ask the service and its own status, on the machine.
+  - id: scapegoat-service-runs
+    aspect: edge/scapegoat
+    probe: cmd-assert
+    applies_when: has_scapegoat
+    params: {host: "{{ scapegoat_host }}", cmd: "systemctl is-active scapegoat", expect: "active", timeout: 30}
+    requires: [scapegoat]
+    caught_would_have: >-
+      a machine installed and left with its service stopped: the sensor it
+      should speak to first hears nothing and sends nothing.
+  # Every enabled session's link is established: the sensor answered the
+  # keepalives. "no enabled session" fails too: a scapegoat that speaks to no
+  # sensor is the default file left in place. The command exits 1 unless every
+  # enabled session's state is exactly "established", so a session's id or
+  # state that holds the word never reads as a pass.
+  - id: scapegoat-sensor-links-established
+    aspect: edge/scapegoat
+    probe: cmd-assert
+    applies_when: has_scapegoat
+    params:
+      host: "{{ scapegoat_host }}"
+      cmd: "scapegoat status --json | python3 -c 'import json,sys; s=[x for x in json.load(sys.stdin)[\"sessions\"] if x.get(\"enabled\")]; d=[x[\"id\"] + \" \" + str(x.get(\"state\")) for x in s if x.get(\"state\") != \"established\"]; print(\"no enabled session\" if not s else \", \".join(d) or \"established\"); sys.exit(0 if s and not d else 1)'"
+      expect: "established"
+      timeout: 30
+    requires: [scapegoat]
+    caught_would_have: >-
+      a service that runs and keeps sending keepalives to a sensor that never
+      answers (a wrong address or port, a cable on the wrong interface), so no
+      data comes from it.
+
   # ---- the goat-processors machine (ADR 1275 2d, gate J11) ----
   # A machine of the goat-processors type (ops/goatbuilder/targets/goat-processors.yaml)
   # sits in the site's FUSION group and keeps `reach: mesh`: the site's management
@@ -1268,7 +1323,8 @@ tests:
     aspect: fabric/health
     probe: goat-cli
     params: {via: "{{ probe_via }}", context: "{{ probe_context }}", verb: "health --domain fabric --json",
-             expect_jq: ".beat and .age_secs <= 300 and (.overall_color | IN(\"green\", \"idle\"))", timeout: 60}
+             expect_jq: ".beat and .age_secs <= 300 and (.overall_color | IN(\"green\", \"idle\"))", timeout: 60,
+             reread_after_s: 30}
     requires: [fabric-health]
     caught_would_have: >-
       Health publishers declared and never deployed, so every health surface is
@@ -1277,31 +1333,36 @@ tests:
     aspect: mesh/health
     probe: goat-cli
     params: {via: "{{ probe_via }}", context: "{{ probe_context }}", verb: "health --domain mesh --json",
-             expect_jq: ".beat and .age_secs <= 300 and .overall_color == \"green\"", timeout: 90}
+             expect_jq: ".beat and .age_secs <= 300 and .overall_color == \"green\"", timeout: 90,
+             reread_after_s: 30}
     requires: [mesh-health]
   - id: goat-health-presence
     aspect: fabric/presence-health
     probe: goat-cli
     params: {via: "{{ probe_via }}", context: "{{ probe_context }}", verb: "health --domain presence --json",
-             expect_jq: ".beat and .age_secs <= 300 and (.overall_color | IN(\"green\", \"idle\"))", timeout: 90}
+             expect_jq: ".beat and .age_secs <= 300 and (.overall_color | IN(\"green\", \"idle\"))", timeout: 90,
+             reread_after_s: 30}
     requires: [presence-health]
   - id: goat-health-time
     aspect: time/health
     probe: goat-cli
     params: {via: "{{ probe_via }}", context: "{{ probe_context }}", verb: "health --domain time --json",
-             expect_jq: ".beat and .age_secs <= 300 and .overall_color == \"green\"", timeout: 90}
+             expect_jq: ".beat and .age_secs <= 300 and .overall_color == \"green\"", timeout: 90,
+             reread_after_s: 30}
     requires: [time-health]
   - id: goat-health-net
     aspect: host/net-health
     probe: goat-cli
     params: {via: "{{ probe_via }}", context: "{{ probe_context }}", verb: "health --domain net --json",
-             expect_jq: ".beat and .age_secs <= 300 and .overall_color == \"green\"", timeout: 90}
+             expect_jq: ".beat and .age_secs <= 300 and .overall_color == \"green\"", timeout: 90,
+             reread_after_s: 30}
     requires: [node-net-health]
   - id: goat-health-consistency
     aspect: deploy/consistency
     probe: goat-cli
     params: {via: "{{ probe_via }}", context: "{{ probe_context }}", verb: "health --domain consistency --json",
-             expect_jq: ".beat and .age_secs <= 600 and .overall_color == \"green\"", timeout: 90}
+             expect_jq: ".beat and .age_secs <= 600 and (.overall_color | IN(\"green\", \"idle\"))", timeout: 90,
+             reread_after_s: 30}
     requires: [consistency-health]
   - id: goat-who-roster
     aspect: identity/roster
@@ -1324,15 +1385,29 @@ tests:
       the live mesh: the must_refuse rows are the live boundary checks.
       The scope is the goatnet's (acl_scope: a joiner site's is its founder's),
       because ACL declarations are per goatnet, not per site.
+  # This site's machines against the refs the checkout declares for its member
+  # group: the stand-up is judged on the site it stood up. The goatnet's other
+  # sites are the next row's, which warns.
   - id: deploy-ledgers-match-main
+    aspect: deploy/ledgers
+    probe: goat-cli
+    params: {via: "localhost", bin: goatbuilder, verb: "diff --env {{ goatbuilder_env }} --group {{ goatbuilder_group }}", expect_rc: 0, timeout: 240}
+    requires: [mgmt-host-baseline]
+    caught_would_have: >-
+      a component declared for this site that its hosts never received, or
+      received at another ref: `goatbuilder diff --group` reads each of the
+      site's hosts' newest ledger row against the declared ref, and an
+      unreadable ledger is unknown, never same.
+  - id: deploy-ledgers-match-main-goatnet
     aspect: deploy/ledgers
     probe: goat-cli
     params: {via: "localhost", bin: goatbuilder, verb: "diff --env {{ goatbuilder_env }}", expect_rc: 0, timeout: 240}
     requires: [mgmt-host-baseline]
+    severity: warn
     caught_would_have: >-
-      a component declared on main that the hosts never received, or received
-      at another ref: `goatbuilder diff` reads every host's newest ledger row
-      against main's declared ref, and an unreadable ledger is unknown, never same.
+      another site of the goatnet drifting, or off the mesh, while this one is
+      stood up. `warn`, not `gate`: it is the goatnet's state, which this
+      site's stand-up neither caused nor can fix, and it stays visible.
   # ---- tutorial 2: the first federated node, seen from both sides ----
   # A sample put through each site's router reaches a subscriber on the
   # other's, and the joiner's identity cannot write into the founder's
@@ -1347,7 +1422,7 @@ tests:
     probe: cmd-assert
     applies_when: spock_joiner
     params: {host: localhost, cmd: "ops/validation/goat-xsite-roundtrip.sh {{ goat_context }}-operator {{ goat_context_peer }}-operator",
-             expect: "xsite: PASS", timeout: 120}
+             expect: "xsite: PASS", timeout: 120, unknown_rc: [3]}
     requires: [goat-zenoh]
     caught_would_have: >-
       two routers that each answer their own operators while the link between

@@ -116,6 +116,15 @@ pub struct PhaseEntry {
     pub verdict: Option<String>,
 }
 
+/// Work a step did not do and a person still owes, from a `goatbuilder-owed:`
+/// line in its output (progress::owed_marker): the run record keeps it and the
+/// run's end prints it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct OwedEntry {
+    pub phase: String,
+    pub line: String,
+}
+
 /// A run as it ends: what the run record writes.
 #[derive(Debug, Clone)]
 pub struct Finished {
@@ -129,6 +138,8 @@ pub struct Finished {
     pub inputs: serde_json::Value,
     /// Files in the checkout the run wrote, relative to it, in the order written.
     pub wrote: Vec<String>,
+    /// What its steps said they left owed, each line once, in the order printed.
+    pub owed: Vec<OwedEntry>,
 }
 
 struct Run {
@@ -152,6 +163,7 @@ struct Run {
     phase_from: usize,
     inputs: serde_json::Value,
     wrote: Vec<String>,
+    owed: Vec<OwedEntry>,
     /// Unit tests share one process: a run belongs to the test thread that
     /// began it (`owner`), so another test's phase, command or end never joins
     /// it. A real run is the whole process, its worker threads included.
@@ -278,6 +290,7 @@ struct Pending {
 /// the `step-finish` event of the step that command belongs to, keyed to that
 /// step and no other, with why it failed when it did.
 pub fn background_done(log: &str, exit: Option<i32>) {
+    background_stop(Some(log));
     let mut guard = lock_run();
     let Some(r) = guard.as_mut() else { return };
     // The step may still be the open one: no step opened after it.
@@ -432,7 +445,9 @@ fn say(line: &str) {
             }
         }
         None => {
-            let _ = writeln!(std::io::stderr(), "{line}");
+            let mut e = std::io::stderr();
+            let _ = write!(e, "{}", around_block(line));
+            let _ = e.flush();
         }
     }
 }
@@ -471,6 +486,7 @@ pub fn begin(
         phase_from: 0,
         inputs: serde_json::Value::Array(Vec::new()),
         wrote: Vec::new(),
+        owed: Vec::new(),
         #[cfg(test)]
         owner: owner::token(),
     });
@@ -480,6 +496,7 @@ pub fn begin(
 /// End the run; its commands, in the order they started.
 /// End the run: everything the run record writes, or `None` outside a run.
 pub fn end() -> Option<Finished> {
+    background_stop(None);
     let mut r = lock_run().take()?;
     close_phase(&mut r);
     not_waited(&mut r);
@@ -493,6 +510,7 @@ pub fn end() -> Option<Finished> {
         commands: r.commands,
         inputs: r.inputs,
         wrote: r.wrote,
+        owed: r.owed,
     })
 }
 
@@ -902,17 +920,26 @@ impl Cmd {
             Ok(mut c) => {
                 // Only the streams the runner piped are its to stream; one the
                 // caller set (`stdout`, `stderr`) stays on the child for the caller.
+                // The run does not wait for this step, so an owed line goes into
+                // the run record as it is read, while the run is open.
+                let owed_to = || entry.phase.clone().map_or(OwedTo::Nowhere, OwedTo::Record);
                 if !self.stdout_set {
                     if let Some(o) = c.stdout.take() {
-                        copy_in_background(o, log.clone(), step.clone(), Arc::new(Mutex::new(None)));
+                        copy_in_background(o, log.clone(), step.clone(), Arc::new(Mutex::new(None)), owed_to());
                     }
                 }
                 if !self.stderr_set {
                     if let Some(e) = c.stderr.take() {
-                        copy_in_background(e, log, step.clone(), Arc::new(Mutex::new(None)));
+                        copy_in_background(e, log, step.clone(), Arc::new(Mutex::new(None)), owed_to());
                     }
                 }
                 entry.log_note = Some(IN_BACKGROUND.into());
+                // A step that writes its own log and runs beside others gets
+                // its own running line, named by its node or its step id.
+                if let (Some(id), Some(own)) = (entry.phase.clone(), self.own_log.as_ref()) {
+                    let node = lock_run().as_ref().and_then(|r| r.phase.as_ref()).and_then(|p| p.node.clone());
+                    background_ticker(own.display().to_string(), id.clone(), node.unwrap_or(id));
+                }
                 self.record(entry);
                 Ok(c)
             }
@@ -1100,23 +1127,31 @@ impl Cmd {
         }
         let step = entry.phase.clone().unwrap_or_else(|| "probe".to_string());
         let task: Task = Arc::new(Mutex::new(None));
+        let owed: Owed = Arc::new(Mutex::new(Vec::new()));
         let mut child = self.inner.spawn()?;
         let mut threads = Vec::new();
         if let Some(o) = child.stdout.take() {
-            threads.push(copy_in_background(o, log.clone(), step.clone(), task.clone()));
+            threads.push(copy_in_background(o, log.clone(), step.clone(), task.clone(), OwedTo::Collect(owed.clone())));
         }
         if let Some(e) = child.stderr.take() {
-            threads.push(copy_in_background(e, log, step.clone(), task.clone()));
+            threads.push(copy_in_background(e, log, step.clone(), task.clone(), OwedTo::Collect(owed.clone())));
         }
         // A step in a phase gets a running line while it runs
         // (goatbuilder-output-levels.md); a probe does not.
-        let ticker = entry.phase.as_ref().map(|id| Ticker::start(id.clone(), usual_now(), task));
+        let ticker = entry.phase.as_ref().map(|id| Ticker::start(id.clone(), usual_now(), TaskFrom::Stream(task), None));
         let status = child.wait();
         if let Some(t) = ticker {
             t.stop();
         }
         for t in threads {
             let _ = t.join();
+        }
+        // A line printed twice (a play that runs the same check twice) is kept once.
+        let lines = std::mem::take(&mut *owed.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(phase) = entry.phase.as_ref() {
+            for line in lines {
+                record_owed(phase, line);
+            }
         }
         status
     }
@@ -1186,9 +1221,14 @@ fn copy_in_background<R: Read + Send + 'static>(
     log: Option<Arc<Mutex<std::fs::File>>>,
     step: String,
     task: Task,
+    owed: OwedTo,
 ) -> std::thread::JoinHandle<()> {
     let to_terminal = crate::progress::shows(Level::Verbose);
+    #[cfg(test)]
+    let test_owner = owner::token();
     std::thread::spawn(move || {
+        #[cfg(test)]
+        owner::adopt(test_owner);
         // Whole lines, each redacted before it is shown or kept: no credential
         // value reaches the terminal or a log at any level (crate::redact).
         let mut redactor = crate::redact::Redactor::new();
@@ -1198,6 +1238,24 @@ fn copy_in_background<R: Read + Send + 'static>(
             if let Some(t) = crate::progress::task_marker(&text) {
                 if let Ok(mut g) = task.lock() {
                     *g = Some(t);
+                }
+            }
+            if let Some(line) = crate::progress::owed_marker(&text) {
+                match &owed {
+                    OwedTo::Collect(o) => {
+                        if let Ok(mut g) = o.lock() {
+                            g.push(line);
+                        }
+                    }
+                    OwedTo::Record(phase) => record_owed(phase, line),
+                    OwedTo::Nowhere => {}
+                }
+            }
+            // A warning is shown at the normal level as it is read; at verbose
+            // the step's own line already shows it.
+            if let Some(w) = crate::progress::warning_marker(&text) {
+                if !to_terminal && crate::progress::shows(Level::Normal) {
+                    say(&format!("  warning: {w}"));
                 }
             }
             let nl = if newline { "\n" } else { "" };
@@ -1238,6 +1296,28 @@ fn copy_in_background<R: Read + Send + 'static>(
 /// The current task a step's output last named (progress::task_marker).
 type Task = Arc<Mutex<Option<String>>>;
 
+/// The `goatbuilder-owed:` lines a step's output printed (progress::owed_marker).
+type Owed = Arc<Mutex<Vec<String>>>;
+
+/// Where a streamed step's owed lines go: collected for the runner to record
+/// when the step ends, or, for a step started in the background whose end the
+/// run does not wait for, into the run record as each line is read.
+enum OwedTo {
+    Collect(Owed),
+    Record(String),
+    Nowhere,
+}
+
+/// An owed line into the open run's record under `phase`, once.
+fn record_owed(phase: &str, line: String) {
+    if let Some(r) = lock_run().as_mut() {
+        let e = OwedEntry { phase: phase.to_string(), line };
+        if !r.owed.contains(&e) {
+            r.owed.push(e);
+        }
+    }
+}
+
 /// The open phase's usual time, for its running line.
 fn usual_now() -> Option<u64> {
     lock_run().as_ref().and_then(|r| r.phase.as_ref()).and_then(|p| p.usual)
@@ -1253,17 +1333,136 @@ fn redraws() -> bool {
         && std::io::stderr().is_terminal()
 }
 
+/// Where a running line reads its step's current task: the stream the runner
+/// copies (a step in the foreground), or the step's own log file (a step
+/// started in the background, whose output the runner does not read).
+enum TaskFrom {
+    Stream(Task),
+    Log(PathBuf),
+}
+
+impl TaskFrom {
+    fn current(&self) -> Option<String> {
+        match self {
+            TaskFrom::Stream(t) => t.lock().ok().and_then(|g| g.clone()),
+            TaskFrom::Log(p) => last_task(p),
+        }
+    }
+}
+
+/// The last task a log names with a trusted marker (progress::task_marker),
+/// read from its last 64 KiB.
+fn last_task(p: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(p).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(64 * 1024))).ok()?;
+    let mut b = Vec::new();
+    f.read_to_end(&mut b).ok()?;
+    String::from_utf8_lossy(&b).lines().rev().find_map(crate::progress::task_marker)
+}
+
+/// The running lines drawn on a terminal at normal: one block, one line per
+/// running step in the order the steps started (goatbuilder-output-levels.md,
+/// "The running line"). Each running step holds a slot; a line printed by the
+/// frame erases the block, prints, and draws the block again under it.
+struct Block {
+    /// (slot id, its line once it has one), in the order the steps started.
+    slots: Vec<(u64, Option<String>)>,
+    /// How many lines the block now on the terminal holds.
+    drawn: usize,
+    next: u64,
+}
+
+static BLOCK: Mutex<Block> = Mutex::new(Block { slots: Vec::new(), drawn: 0, next: 1 });
+
+/// What erases a block of `n` lines drawn with the cursor at the end of its
+/// last line, leaving the cursor at the start of its first.
+fn erase_block(n: usize) -> String {
+    if n == 0 {
+        return String::new();
+    }
+    let mut s = "\r\x1b[2K".to_string();
+    for _ in 1..n {
+        s.push_str("\x1b[1A\x1b[2K");
+    }
+    s
+}
+
+impl Block {
+    fn lines(&self) -> Vec<&str> {
+        self.slots.iter().filter_map(|(_, l)| l.as_deref()).collect()
+    }
+
+    /// Erase the block on the terminal and draw it again from the slots.
+    fn redraw(&mut self) -> String {
+        let lines = self.lines();
+        let out = format!("{}{}", erase_block(self.drawn), lines.join("\n"));
+        self.drawn = lines.len();
+        out
+    }
+}
+
+fn block_join() -> u64 {
+    let mut b = BLOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let id = b.next;
+    b.next += 1;
+    b.slots.push((id, None));
+    id
+}
+
+/// Set slot `id`'s line, and redraw the block when it changed.
+fn block_set(id: u64, line: String) {
+    let mut b = BLOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(slot) = b.slots.iter_mut().find(|(i, _)| *i == id) else { return };
+    if slot.1.as_deref() == Some(line.as_str()) {
+        return;
+    }
+    slot.1 = Some(line);
+    let out = b.redraw();
+    let mut e = std::io::stderr();
+    let _ = write!(e, "{out}");
+    let _ = e.flush();
+}
+
+/// Slot `id`'s step ended: its line goes, and the rest of the block is redrawn.
+fn block_leave(id: u64) {
+    let mut b = BLOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(i) = b.slots.iter().position(|(s, _)| *s == id) else { return };
+    let had = b.slots.remove(i).1.is_some();
+    if had || b.drawn > 0 {
+        let out = b.redraw();
+        let mut e = std::io::stderr();
+        let _ = write!(e, "{out}");
+        let _ = e.flush();
+    }
+}
+
+/// A frame line on the terminal while a block is drawn: the block is erased,
+/// the line printed, and the block drawn again under it.
+fn around_block(line: &str) -> String {
+    let mut b = BLOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if b.drawn == 0 {
+        return format!("{line}\n");
+    }
+    let erase = erase_block(b.drawn);
+    b.drawn = 0;
+    let again = b.redraw();
+    format!("{erase}{line}\n{again}")
+}
+
 /// The running line of one step (goatbuilder-output-levels.md, "The running
 /// line"): nothing for its first `running_after` seconds; then, on a terminal at
-/// normal, one line redrawn each second and erased when the step ends, and
-/// anywhere else a new line every `running_every` seconds. Never at quiet.
+/// normal, its line in the block, redrawn each second and gone when the step
+/// ends, and anywhere else a new line every `running_every` seconds. Never at
+/// quiet. A step that runs beside others (`label`) names itself in its line.
 struct Ticker {
     done: Arc<std::sync::atomic::AtomicBool>,
     thread: std::thread::JoinHandle<()>,
 }
 
 impl Ticker {
-    fn start(step: String, usual: Option<u64>, task: Task) -> Ticker {
+    fn start(step: String, usual: Option<u64>, task: TaskFrom, label: Option<String>) -> Ticker {
         let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stop = done.clone();
         let level = crate::progress::level();
@@ -1281,36 +1480,40 @@ impl Ticker {
             let t0 = Instant::now();
             let (after, every) = (crate::progress::running_after(), crate::progress::running_every());
             let mut last_print: Option<u64> = None;
-            let mut drawn = false;
+            let slot = redraw.then(block_join);
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 let el = t0.elapsed().as_secs();
                 if el < after || (level == Level::Quiet && !json) {
                     continue;
                 }
-                let current = task.lock().ok().and_then(|g| g.clone());
-                let line = crate::progress::running_line(el, usual, current.as_deref());
-                if redraw {
+                let current = task.current();
+                let shown = match (&label, &current) {
+                    (Some(l), Some(t)) => Some(format!("{l} \u{b7} {t}")),
+                    (Some(l), None) => Some(l.clone()),
+                    (None, t) => t.clone(),
+                };
+                let line = crate::progress::running_line(el, usual, shown.as_deref());
+                if let Some(id) = slot {
                     if last_print != Some(el) {
-                        let mut e = std::io::stderr();
-                        let _ = write!(e, "\r\x1b[2K{line}");
-                        let _ = e.flush();
-                        drawn = true;
+                        block_set(id, line);
                         last_print = Some(el);
                     }
                 } else if last_print.is_none_or(|p| el >= p + every) {
                     if json {
-                        event("step-running", serde_json::json!({"step": step, "elapsed_secs": el, "task": current}));
+                        let mut f = serde_json::json!({"step": step, "elapsed_secs": el, "task": current});
+                        if let Some(l) = &label {
+                            f["node"] = serde_json::json!(l);
+                        }
+                        event("step-running", f);
                     } else {
                         say_at(Level::Normal, &line);
                     }
                     last_print = Some(el);
                 }
             }
-            if drawn {
-                let mut e = std::io::stderr();
-                let _ = write!(e, "\r\x1b[2K");
-                let _ = e.flush();
+            if let Some(id) = slot {
+                block_leave(id);
             }
         });
         Ticker { done, thread }
@@ -1319,6 +1522,35 @@ impl Ticker {
     fn stop(self) {
         self.done.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = self.thread.join();
+    }
+}
+
+/// The running lines of the steps started in the background (the observability
+/// legs, the image pull, phase 12's waves, the relay renewal proof), by the log
+/// each step writes: each stops when the verb waits for its step
+/// (`background_done`) or when the run ends.
+static BACKGROUND: Mutex<Vec<(String, Ticker)>> = Mutex::new(Vec::new());
+
+fn background_ticker(log: String, step: String, label: String) {
+    let t = Ticker::start(step, None, TaskFrom::Log(PathBuf::from(&log)), Some(label));
+    BACKGROUND.lock().unwrap_or_else(|e| e.into_inner()).push((log, t));
+}
+
+fn background_stop(log: Option<&str>) {
+    let mut stopped = Vec::new();
+    {
+        let mut g = BACKGROUND.lock().unwrap_or_else(|e| e.into_inner());
+        let mut i = 0;
+        while i < g.len() {
+            if log.is_none_or(|l| g[i].0 == l) {
+                stopped.push(g.remove(i).1);
+            } else {
+                i += 1;
+            }
+        }
+    }
+    for t in stopped {
+        t.stop();
     }
 }
 
@@ -1458,6 +1690,65 @@ mod tests {
             "{log}"
         );
         assert!(Path::new(c.log.as_ref().unwrap()).starts_with(dir.join("logs")));
+    }
+
+    /// A step that prints a goatbuilder-owed line (the forward-origins check
+    /// naming a peer it could not read, through an Ansible debug task) leaves
+    /// it in the run record under its phase, once however often it printed.
+    #[test]
+    fn a_steps_owed_line_is_kept_in_the_run_record_once() {
+        let (_g, _sink) = capture();
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "standup", vec![], None);
+        phase("6", "spock", "pass 3");
+        let line = r#"    "msg": "goatbuilder-owed: spock-forward-origins site-c not read, it did not answer over SSH.""#;
+        let script = format!("echo 'ok: [site-a] => (item=site-c) => {{'; printf '%s\\n' '{line}' '{line}'; echo '}}'");
+        assert!(Cmd::new("sh").args(["-c", &script]).status().unwrap().success());
+        let run = end().unwrap();
+        assert_eq!(
+            run.owed,
+            vec![OwedEntry {
+                phase: "6".into(),
+                line: "spock-forward-origins site-c not read, it did not answer over SSH.".into()
+            }]
+        );
+    }
+
+    /// A step started in the background (`spawn`) prints a goatbuilder-owed
+    /// line: the run record keeps it under the step's phase, as it does for a
+    /// step the run waits for.
+    #[test]
+    fn a_background_steps_owed_line_is_kept_in_the_run_record() {
+        let (_g, _sink) = capture();
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "standup", vec![], None);
+        phase("6", "spock", "pass 3");
+        let mut child = Cmd::new("sh").args(["-c", "echo 'goatbuilder-owed: spock-forward-origins site-c not read'"]).spawn().unwrap();
+        child.wait().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while lock_run().as_ref().is_some_and(|r| r.owed.is_empty()) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let run = end().unwrap();
+        assert_eq!(run.owed, vec![OwedEntry { phase: "6".into(), line: "spock-forward-origins site-c not read".into() }]);
+    }
+
+    /// A step's goatbuilder-warning line is shown at the normal level, where a
+    /// step's own output is not, and the step goes on.
+    #[test]
+    fn a_steps_warning_line_is_shown_at_the_normal_level() {
+        let (_g, sink) = capture();
+        crate::progress::set_level_in_test(Some(Level::Normal));
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "standup", vec![], None);
+        phase("1", "gate", "");
+        let line = r#"    "msg": "goatbuilder-warning: spock peer site-c did not answer over SSH (timed out).""#;
+        assert!(Cmd::new("sh").args(["-c", &format!("printf '%s\\n' '{line}'; echo other-output")]).status().unwrap().success());
+        end();
+        crate::progress::set_level_in_test(None);
+        let shown = std::fs::read_to_string(sink.path()).unwrap_or_default();
+        assert!(shown.contains("warning: spock peer site-c did not answer over SSH (timed out)."), "{shown}");
+        assert!(!shown.contains("other-output"), "{shown}");
     }
 
     #[test]
@@ -1691,6 +1982,60 @@ mod tests {
         assert!(running[0].ends_with("of usually 7m50s \u{b7} TASK [goat-baseline : install]"), "{f}");
         assert!(!f.contains("secret-value-1234"), "{f}");
         assert!(lines.last().unwrap().starts_with("  ok in "), "{f}");
+    }
+
+    /// Steps that run at the same time each print their own running line (here
+    /// after 1 s, every 1 s, since the sink is not a terminal), named by their
+    /// node or step id, with the task each one's own log last named; a step's
+    /// lines stop when the verb waits for it.
+    #[test]
+    fn steps_that_run_at_the_same_time_each_print_their_own_running_line() {
+        let (_g, _sink) = capture();
+        crate::progress::set_level_in_test(Some(Level::Normal));
+        crate::progress::set_running_secs(1, 1);
+        let t = tempfile::tempdir().unwrap();
+        begin(t.path(), "standup", vec![], None);
+        let spawn = |log: &Path, script: &str| {
+            let f = std::fs::File::create(log).unwrap();
+            Cmd::new("sh").args(["-c", script]).stdout(Stdio::from(f.try_clone().unwrap())).stderr(Stdio::from(f)).logged_at(log).spawn().unwrap()
+        };
+        let (leg, wave) = (t.path().join("obs-host.log"), t.path().join("12-netbird.log"));
+        phase("observability-leg-host", "observability host", "");
+        let mut a = spawn(&leg, "echo 'TASK [goat-baseline : luks]'; echo 'secret-value-1234'; sleep 2.6");
+        phase_node("12", "netbird", "", "netbird-accounts");
+        let mut b = spawn(&wave, "echo 'PLAY [netbird accounts]'; sleep 2.6");
+        let sa = a.wait().unwrap();
+        background_done(&leg.display().to_string(), sa.code());
+        let sb = b.wait().unwrap();
+        background_done(&wave.display().to_string(), sb.code());
+        end();
+        crate::progress::set_running_secs(30, 30);
+        let f = frame();
+        let running: Vec<&str> = f.lines().filter(|l| l.starts_with("  running ")).collect();
+        assert!(running.iter().any(|l| l.ends_with("\u{b7} observability-leg-host \u{b7} TASK [goat-baseline : luks]")), "{f}");
+        assert!(running.iter().any(|l| l.ends_with("\u{b7} netbird-accounts \u{b7} PLAY [netbird accounts]")), "{f}");
+        assert!(!f.contains("secret-value-1234"), "{f}");
+        assert!(BACKGROUND.lock().unwrap().is_empty(), "every step's running line stopped when the verb waited for it");
+    }
+
+    /// On a terminal the running lines are one block in the order the steps
+    /// started; a frame line erases the block, prints, and draws it again
+    /// under itself; a step that ends leaves the block.
+    #[test]
+    fn the_running_lines_on_a_terminal_are_one_block_that_frame_lines_print_above() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut b = Block { slots: vec![(1, Some("  running 31s \u{b7} a".into())), (2, None), (3, Some("  running 40s \u{b7} c".into()))], drawn: 0, next: 4 };
+        assert_eq!(b.redraw(), "  running 31s \u{b7} a\n  running 40s \u{b7} c");
+        assert_eq!(b.drawn, 2);
+        b.slots.remove(0);
+        assert_eq!(b.redraw(), "\r\x1b[2K\x1b[1A\x1b[2K  running 40s \u{b7} c");
+        assert_eq!(erase_block(0), "");
+        assert_eq!(erase_block(1), "\r\x1b[2K");
+        let mut g = BLOCK.lock().unwrap();
+        let saved = std::mem::replace(&mut *g, Block { slots: vec![(9, Some("  running 31s \u{b7} a".into()))], drawn: 1, next: 10 });
+        drop(g);
+        assert_eq!(around_block("Phase 3 \u{b7} mesh"), "\r\x1b[2KPhase 3 \u{b7} mesh\n  running 31s \u{b7} a");
+        *BLOCK.lock().unwrap() = saved;
     }
 
     /// --progress json: stderr is one event per line, each carrying the schema;

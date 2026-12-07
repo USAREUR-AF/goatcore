@@ -33,9 +33,11 @@ mod envrefs;
 mod explain_phase;
 mod fastlane;
 mod federate;
+mod genconfig;
 mod first_bite_machine;
 mod fresh;
 mod fun;
+mod goatrope_roles;
 mod grow;
 mod image;
 mod i18n;
@@ -544,6 +546,16 @@ pub enum Cmd {
         /// Last standup phase to take down, 1..14.
         #[arg(long, default_value_t = 14, value_parser = standup::phase_arg)]
         to: u32,
+        /// How the stops run, on the stand-up's graph with every edge reversed:
+        /// sequential (the default), one stop at a time in the reverse of the
+        /// stand-up's order; or max-speed, every stop nothing still needs side
+        /// by side, layer by layer.
+        #[arg(long, value_enum)]
+        mode: Option<standup::RunMode>,
+        /// The view of the teardown's graph drawn before its first stop: main (a
+        /// run's default) or detailed (every stop; --dry-run's default).
+        #[arg(long, value_enum)]
+        graph: Option<standup::GraphView>,
     },
     /// One more machine of a class at a live site, declared → converged →
     /// verified: the node-addition sequence of
@@ -938,6 +950,10 @@ pub enum Cmd {
         /// Every component the environment runs (the default without a component).
         #[arg(long, conflicts_with = "component")]
         all: bool,
+        /// One member group of the environment instead of every member: a
+        /// site's own comparison, which another site's drift does not fail.
+        #[arg(long)]
+        group: Option<String>,
     },
     /// The runs this machine recorded, newest first: one row per run, with its
     /// id, verb, exit code, number of commands and arguments. Each run of a verb
@@ -1466,6 +1482,11 @@ pub struct BundleArgs {
     /// from that release's archive, resolved in its container with docker.
     #[arg(long)]
     pub ubuntu: Option<String>,
+    /// Sign the manifest keylessly with cosign, as you, so whoever receives the
+    /// bundle can see who built it. Optional: a run checks each item against its
+    /// checkout and does not need this signature; it checks one that is there.
+    #[arg(long)]
+    pub sign: bool,
     /// Print what would be copied; write nothing.
     #[arg(long)]
     pub dry_run: bool,
@@ -1973,15 +1994,16 @@ fn main() {
             // the file that declares its goatnet, goatlite.yaml, when that is all it has.
             let own = repo.join("ops/goatbuilder/goatbuilder.yaml");
             let lite = repo.join("goatlite.yaml");
-            let path = path.clone().unwrap_or_else(|| if !own.is_file() && lite.is_file() { lite } else { own });
-            config::validate_report(&path)
+            let path = path.clone().unwrap_or_else(|| if !own.is_file() && lite.is_file() { lite } else { own.clone() });
+            // The checkout's own config is generated: a hand edit is refused (GB-613).
+            config::validate_report(&path).map(|r| if path == own { r.with_checks(genconfig::checks(&repo)) } else { r })
         }
         Cmd::Image { model, step, check, host, device, image, unlock, headless, dry_run, ubuntu, keys } => image::run(
             &repo,
             &image::Options { model, step: step.as_deref(), check: *check, host: host.as_deref(), device: device.as_deref(), image: image.as_deref(), unlock: *unlock, headless: *headless, dry_run: *dry_run, ubuntu: ubuntu.as_deref(), authorized_keys: &keys.authorized_key, yes: cli.yes },
         ),
         Cmd::Doctor { site: Some(site), target: Some(target), node, live, .. } => doctor::target(&repo, target, site, node.as_deref(), *live),
-        Cmd::Doctor { env, site, all, credentials, browser_tests, .. } => doctor::run(&repo, env.as_deref(), cli.frozen, *credentials, *browser_tests).map(|mut r| {
+        Cmd::Doctor { env, site, all, credentials, browser_tests, .. } => doctor::run(&repo, env.as_deref(), site.as_deref(), cli.frozen, *credentials, *browser_tests).map(|mut r| {
             if let Some(site) = site {
                 let extra = doctor::site_inputs(&repo, site);
                 r = r.with_checks(extra);
@@ -2079,9 +2101,10 @@ fn main() {
             let req = converger::Converge { env, component: Some(component), group: group.as_deref(), node: None, actor: "", dry_run: *dry_run, verify_only: true, frozen: false, ladder: Default::default() };
             converger::select(&repo, cli.mock.as_deref()).and_then(|t| t.verify(&req))
         }
-        Cmd::Diff { component, env, all: _ } => match &cli.mock {
+        Cmd::Diff { component, env, all: _, group } => match &cli.mock {
+            Some(_) if group.is_some() => Err(goat_errors::coded("GB-242", "diff --group reads real hosts; a --mock fixture has no member groups to choose from".to_string()).into()),
             Some(dir) => verbs::Fixture::open(dir).and_then(|f| inspect::diff_mock(&f, env, component.as_deref())),
-            None => inspect::diff(&repo, env, component.as_deref()),
+            None => inspect::diff(&repo, env, component.as_deref(), group.as_deref()),
         },
         Cmd::Runs { sub, verb, last } => {
             let state = PathBuf::from(settings::state_dir_abs(&repo));
@@ -2170,12 +2193,15 @@ fn main() {
                 }
             }),
         },
-        Cmd::Teardown { env, site, profile, dry_run, services, from, to } => match &cli.mock {
+        Cmd::Teardown { env, site, profile, dry_run, services, from, to, mode, graph } => match &cli.mock {
             Some(dir) => verbs::Fixture::open(dir).and_then(|mut f| standup::teardown_mock(&mut f, env, site, standup::MockRun { dry_run: *dry_run, from: *from, to: *to })),
             None if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) => {
                 Err(goat_errors::coded("GB-008", "teardown is a mutation: pass --yes without a terminal (C10)").into())
             }
-            None => standup::teardown(&repo, &standup::Options { ack: "", env, site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: false, obs_only: false, dry_run: *dry_run, parallel: false, graph: standup::GraphView::Main, bundle: None, check: false }, *services),
+            None => {
+                let graph = graph.unwrap_or(if *dry_run { standup::GraphView::Detailed } else { standup::GraphView::Main });
+                standup::teardown(&repo, &standup::Options { ack: "", env, site, profile: profile.as_deref(), from: *from, to: *to, skip_obs: false, obs_only: false, dry_run: *dry_run, parallel: *mode == Some(standup::RunMode::MaxSpeed), graph, bundle: None, check: false }, *services)
+            }
         },
         Cmd::JoinNode { env, site, node, class, address, and, bundle, pass_var, via, from, to, dry_run, mode, graph, reseed, slots, peer, accept, ack } => {
             let graph = graph.unwrap_or(if *dry_run { standup::GraphView::Detailed } else { standup::GraphView::Main });
@@ -2209,7 +2235,7 @@ fn main() {
                 joinnode::join_node(&repo, &o)
             }
         }
-        Cmd::Bundle(BundleArgs { env, site, arch, out, ubuntu, dry_run }) => bundle::bundle(&repo, &bundle::Options { env, site, arch, out: out.as_deref(), ubuntu: ubuntu.as_deref(), dry_run: *dry_run }),
+        Cmd::Bundle(BundleArgs { env, site, arch, out, ubuntu, sign, dry_run }) => bundle::bundle(&repo, &bundle::Options { env, site, arch, out: out.as_deref(), ubuntu: ubuntu.as_deref(), sign: *sign, dry_run: *dry_run }),
         Cmd::Grow { dry_run } => {
             if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 Err(goat_errors::coded("GB-008", "grow is a mutation: pass --yes without a terminal (C10)").into())
@@ -2358,6 +2384,11 @@ fn main() {
                 (code.as_deref().and_then(goat_errors::explain).and_then(|x| x.exit).unwrap_or(EXIT_USAGE), Some(format!("{e:#}")), Vec::new())
             }
         };
+        // What the steps left owed prints where the run ends, so a run that
+        // passed with a peer it could not read does not read as complete.
+        for o in &run.owed {
+            progress::human(&format!("owed (phase {}): {}", o.phase, o.line));
+        }
         match runs::write(&run, exit, error.as_deref(), &stop) {
             Ok(path) => progress::human(&format!("run record: {}", path.display())),
             Err(e) => progress::human(&format!("goatbuilder: the run record was not written: {e:#}")),

@@ -500,8 +500,10 @@ start_spire() { # $1 sovereign: the SPIRE server on its core host
   python3 "$HERE/render-spire.py" "$SRC/ops/ansible/roles/spire/templates/server.conf.j2" "$(td "$s")" "$WORK/$s/server.conf"
   host_exec "$h" sh -c 'install -d -m 0755 /opt/spire/config; install -d -o 1000 -g 1000 -m 0750 /opt/spire/data /opt/spire/data/server'
   docker cp -q "$WORK/$s/server.conf" "$h:/opt/spire/config/server.conf"
+  # The bundle endpoint (container 8443) on host port 8444, where roles/spire publishes
+  # it (spire_federation_bundle_host_port) and the edge's inbound forward reaches it.
   host_exec "$h" docker run -d --name spire-server --restart unless-stopped \
-    -p 8443:8443 -v /opt/spire/config:/opt/spire/config:ro -v /opt/spire/data:/opt/spire/data \
+    -p 8444:8443 -v /opt/spire/config:/opt/spire/config:ro -v /opt/spire/data:/opt/spire/data \
     "$SPIRE_IMAGE" -config /opt/spire/config/server.conf >/dev/null
   for _ in $(seq 1 30); do
     host_exec "$h" docker exec spire-server /opt/spire/bin/spire-server healthcheck >/dev/null 2>&1 && return 0
@@ -787,11 +789,30 @@ for t in sys.argv[2:]:
     p = os.path.join(d, f"fragment-{t}.json5")
     if not os.path.exists(p):
         continue
-    m = re.search(r'id:\s*"fed-%s",\s*cert_common_names:\s*\["([^"]+)"\]' % re.escape(t), open(p).read())
+    text = open(p).read()
+    m = re.search(r'id:\s*"fed-%s",\s*cert_common_names:\s*\["([^"]+)"\]' % re.escape(t), text)
     if not m:
         sys.exit(f"no subject fed-{t} in {p}")
-    out.append({"sovereign": t, "cn": m.group(1)})
-print("# Each admitted peering, from the subject of its reviewed fragment (phase 10).")
+    # The whole entry, as goatbuilder's phase 10 writes it (admit_role.rs fragment_entry):
+    # the subject's CN, the release rules and our republisher's subject and rule, each
+    # from the fragment, a rule with no key expressions left out.
+    rules, subjects = {}, {}
+    for rid, body in re.findall(r'\{\s*id\s*:\s*"([^"]+)"\s*,([^{}]*?)\}', text, re.S):
+        for field, into in (("key_exprs", rules), ("cert_common_names", subjects)):
+            f = re.search(field + r'\s*:\s*\[([^\]]*)\]', body)
+            if f:
+                into[rid] = re.findall(r'"([^"]*)"', f.group(1))
+                break
+    e = {"sovereign": t, "cn": m.group(1)}
+    for key, rid in (("release_key_exprs", f"fed-r-{t}"), ("release_interest_key_exprs", f"fed-r-interest-{t}")):
+        if rules.get(rid):
+            e[key] = rules[rid]
+    rp = subjects.get(f"fed-rp-{t}") or []
+    if len(rp) == 1 and rules.get(f"fed-rp-r-{t}"):
+        e["republisher_cn"] = rp[0]
+        e["republisher_release_key_exprs"] = rules[f"fed-rp-r-{t}"]
+    out.append(e)
+print("# Each admitted peering, its whole entry from its reviewed fragment (phase 10).")
 print(yaml.safe_dump({"zenoh_sovereign_peerings": out}, sort_keys=False), end="")
 PY
   local pf; pf="$(role_peerings_declared "$s" "$d/peerings.yml")" || exit 1
@@ -802,8 +823,11 @@ PY
   if [ "${ADMIT_READMIT:-}" = 1 ]; then
     # A rotation admits the same peering again (rot_admit): the core may hold the same
     # peering, fragment and leaf, and then no restart is owed (core_readmit_judge).
-    local co="$WORK/$s/core-readmit-$them.out"
-    rec "s$n-$s-$them-core-role-admits" -- bash -c "core_deploy $s > '$co' 2>&1; rc=\$?; cat '$co'; core_readmit_judge '$co' \$rc"
+    # With ADMIT_RESTART_OWED=1 (a CA stage whose phases 11 to 13 follow), the core's
+    # restart is owed to phase 12's joint restart, beside its edge's.
+    local co="$WORK/$s/core-readmit-$them.out" owe=""
+    [ "${ADMIT_RESTART_OWED:-}" = 1 ] && owe="-e goat_zenoh_restart_owed=true"
+    rec "s$n-$s-$them-core-role-admits" -- bash -c "core_deploy $s $owe > '$co' 2>&1; rc=\$?; cat '$co'; ADMIT_RESTART_OWED='${ADMIT_RESTART_OWED:-}' core_readmit_judge '$co' \$rc"
   else
     rec "s$n-$s-$them-core-role-admits" --expect-in "Restart zenoh router" -- bash -c "core_deploy $s"
   fi
@@ -811,12 +835,26 @@ PY
 
 # The verdict on a core deploy that admits a peering again ($1 its output, $2 its exit): it
 # succeeded, and when it changed the router's live config (the role's F-258 publish task) it
-# restarted the router; when it changed nothing the router reads, no restart is owed.
+# restarted the router, or, with ADMIT_RESTART_OWED=1, recorded the restart owed to phase
+# 12 and did not restart; when it changed nothing the router reads, no restart is owed.
 core_readmit_judge() { # $1 output file, $2 exit status
   [ "$2" = 0 ] || { echo "the core deploy exited $2"; return 1; }
-  if sed 's/\x1b\[[0-9;]*m//g' "$1" | awk '/^TASK /{t=$0} /^changed:/ && t ~ /F-258 \| publish assembled live config/ {f=1} END {exit !f}'; then
-    grep -q 'Restart zenoh router' "$1" || { echo "the live config changed and the router was not restarted"; return 1; }
-    echo "the live config changed and the router restarted"
+  local plain ran owed
+  plain="$(sed 's/\x1b\[[0-9;]*m//g' "$1")"
+  # handler_changed <name>: the handler ran and reported changed (not skipped).
+  handler_changed() { printf '%s\n' "$plain" | awk -v h="$1" '/^(TASK|RUNNING HANDLER) /{t=$0} /^changed:/ && index(t, h) {f=1} END {exit !f}'; }
+  if printf '%s\n' "$plain" | awk '/^TASK /{t=$0} /^changed:/ && t ~ /F-258 \| publish assembled live config/ {f=1} END {exit !f}'; then
+    ran=0; owed=0
+    handler_changed "goat-zenoh : Restart zenoh router]" && ran=1
+    handler_changed "goat-zenoh : Owe zenoh router restart]" && owed=1
+    if [ "${ADMIT_RESTART_OWED:-}" = 1 ]; then
+      [ "$ran" = 0 ] || { echo "the router restarted now, but its restart was to be owed to phase 12"; return 1; }
+      [ "$owed" = 1 ] || { echo "the live config changed and no restart was owed"; return 1; }
+      echo "the live config changed and the router's restart is owed to phase 12"
+    else
+      [ "$ran" = 1 ] || { echo "the live config changed and the router was not restarted"; return 1; }
+      echo "the live config changed and the router restarted"
+    fi
   else
     echo "this admission changes nothing the router reads: no restart owed"
   fi
@@ -1085,6 +1123,8 @@ accept_as() { # $1 sovereign, $2 them, $3 avenue
   mkdir -p "$w"; cp "$WORK/$s/agreement-$them.json" "$w/agreement.json"
   local env=(
     "FED_WORK=$w" "GOAT_AWS_MODE=none" "FED_ACCEPTANCE_STRICT=1"
+    # The harness starts each core's responder itself (phase 14 above).
+    "FED_ACCEPTANCE_RESPONDER=0"
     # The checks read the acceptance-counts line, which goatbuilder shows at verbose.
     "GOATBUILDER_LEVEL=${GOATBUILDER_LEVEL:-verbose}"
     "FED_OURS_REST=http://$(core_ip "$s"):8000" "FED_THEIRS_REST=http://$(core_ip "$them"):8000"

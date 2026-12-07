@@ -257,7 +257,7 @@ and it never removes or changes another peering's resources.
 |---|---|---|---|
 | 10 | admit the edge on our core | splices the approved fragment into the core's access control (on a goat-zenoh role core in per-uuid-slot-pool mode, which keeps no fragment, declares the partner in the role's zenoh_sovereign_peerings instead, and the role renders the rules its dry run showed), gives the core its peering certificate, restarts the core router and checks it came back | the core runs on the new access configuration |
 | 11 | open the transport the AGREEMENT selected | `wireguard` runs `peering-wg.yml`, `ipsec-fips` runs `peering-edge.yml`, with the peering's values; through a forwarder, its entry too | the link is up. It never substitutes one transport for the other, and any other transport refuses |
-| 12 | deploy the edge, then the outbound republisher (`peering-zenoh-edge.yml`, then `peering-republisher.yml` with `--limit <peering>_core`) | the roles install the peering certificates on the edge and core host | the edge dials our core and accepts the partner's CN; the container `goat-fed-republisher-<them>` runs on the core host, its `/metrics` on loopback reads `goat_fed_republisher_local_subscribed 1` and `goat_fed_republisher_edge_linked 1`, and its log has one `release release/<set>/** -> wire from/<us>/<set>/**` line per offered set |
+| 12 | deploy the edge, then the outbound republisher (`peering-zenoh-edge.yml`, then `peering-republisher.yml` with `--limit <edge-group>:<peering>_core`, whose last play restarts the edge and the republisher together) | the roles install the peering certificates on the edge and core host | the edge dials our core and accepts the partner's CN; the container `goat-fed-republisher-<them>` runs on the core host, its `/metrics` on loopback reads `goat_fed_republisher_local_subscribed 1` and `goat_fed_republisher_edge_linked 1`, and its log has one `release release/<set>/** -> wire from/<us>/<set>/**` line per offered set |
 | 13 | federate the SPIRE trust domains (ADR 1157 step 2) | runs `peering-spire.yml` | our server refreshes their trust domain across the link, or the play says the step was not done for a side with no SPIRE server |
 
 <!-- END generated: phase-catalog federate deploy -->
@@ -333,7 +333,12 @@ Give your run your own probe launcher, `FED_PROBE_LAUNCHER_OURS`: its sessions r
 host with your own identities and dial the partner's edge, which the partner judges on its own
 trace. With `FED_SPIRE_OURS` your run also stages your bundle and one workload certificate for the
 partner to check. Only probe ids and certificates cross; never a key. Without your launcher the
-partner's refusal rows stay BLOCKED, naming you.
+partner's refusal rows stay BLOCKED, naming you. `goatbuilder federate test` gives it in a session
+(`--bilateral`, or `FED_ACCEPTANCE_SESSION`): `ops/federation/standup/probe-identities.sh`, with
+the values it and `probe-launcher.sh` read derived from your deployment, and the partner's core's
+name from `goat_federation_partner_core_cn` in the edge group's group_vars. A value it cannot derive
+stops phase 14 before it starts, with GB-623 naming it
+([the session, step 6](federation-between-two-standing-goatnets.md)).
 
 `combine` writes `<evidence>/bilateral/<session id>.json` and `.md`, with your rows and the
 partner's side by side, and exits 0 only when the required scope of both sides passed. `propose`
@@ -435,7 +440,7 @@ codes of `goat federate`: `20` refused · `21` malformed · `22` digest mismatch
 
 ## The earlier method
 
-Before 0.5.0, federation ran through `goat federate <verb>` and by hand around it. The operator decided on
+Before 0.5.0, federation ran through `goat federate <verb>` and by hand around it. Decided on
 11 November 2026:
 
 1. **`goat federate <verb>` is sunset.** In 0.5.0 it still runs and prints one line naming the
@@ -817,6 +822,10 @@ python3 ops/federation/roundtrip/responder.py from/<you> release/<one of their s
 # on yours, once per set you offer (phase 14 does this for every set)
 ops/federation/roundtrip/fedcheck.sh release/<one of your sets> from/<them>
 ```
+
+Phase 14 starts the responder on each side's own core before its checks
+(`ops/federation/roundtrip/responder-start.sh`) and leaves it running; the first command is for
+a round trip made by hand.
 
 A pass means the sample crossed, **their own router delivered it to a process on their side**, the
 payload arrived with the digest you sent, and the answer came back over the same agreement. It uses

@@ -34,6 +34,26 @@ components:
     deploy_playbook: postgres-spock-deploy.yml
     ledger_component: postgres-spock
     fleet: ghcr.io/{{ ghcr_org }}/postgres-spock@sha256:038f12f0e5339b2722754c06273a2277fcc4e4e17056c8afd2f52f28ed16e56c
+  # The compacted change journal (ADR 1290) in each site's replicated databases
+  # (roles/change-journal, change-journal-deploy.yml). The pin is the sha256 of
+  # ops/postgres/change-journal/sql/change_journal.sql (version 0.1.0); the role
+  # installs no other SQL, and a change to that file moves this pin with it.
+  # Opt-in, and the role's change_journal_enabled on top: a goatnet that does
+  # not list it, or does not set it, runs nothing. The journal is a table per
+  # database, rebuilt from the tracked tables' own writes, so it is state the
+  # site owns but holds no row the tables do not. A revert runs the play: an
+  # earlier pin re-installs that SQL; change_journal_state=absent removes it.
+  change-journal:
+    opt_in: true
+    owns_state: true
+    rollback: pin-revert
+    rollback_via: play
+    artifact_type: config
+    var: change_journal_ref
+    image_workflow: null
+    deploy_playbook: change-journal-deploy.yml
+    ledger_component: change-journal
+    fleet: change-journal@sha256:1d505b29622c7eeb6c4e1cf433d4ceea81ec2eecbadd61fb05fdfc900e43d5b4
   signal-server:
     owns_state: false
     rollback: pin-revert
@@ -111,13 +131,15 @@ components:
     # Standup's phase-1 inputs gate reads it (issue #1555). This digest (main
     # build sha-ca95376) carries the label with the value required.
     storage_tls: required
-    # This digest has install-sql (schema version 22), so the store role's
-    # portal_store_install_sql is true. Moving the pin means recording the new
+    # This digest has install-sql with --schema (registry schema version 27),
+    # so the store role's portal_store_install_sql is true and the registry
+    # installs into goat_admin when admin_stores_shared_database is true, as a
+    # new goatnet is born (ADR 1296). Moving the pin means recording the new
     # digest in ops/ci/check-portal-install-sql-pin.py and setting that default
     # to match.
-    fleet: ghcr.io/{{ ghcr_org }}/goat-zenoh-portal@sha256:48e871d5e0491d974279587f7b27fe4cc1d8727dc11a2aff7cd607010cef1367
-    # the commit its sha-ca95376 image was built from
-    source_commit: ca9537615014ee2619559e4a8791e2399cd02413
+    fleet: ghcr.io/{{ ghcr_org }}/goat-zenoh-portal@sha256:1360bfa70d4a43b9ffaad2d907b50ff2800fb3927cfdf435890e085e1c303c88
+    # the commit its sha-bc99125 image was built from
+    source_commit: bc991254ce1ffc9a80c5e33d4ac5ed1063ee2152
   consistency-health:
     owns_state: false
     rollback: pin-revert
@@ -142,9 +164,12 @@ components:
     image_workflow: .github/workflows/goat-id-console-image.yml
     ledger_component: id-admin-console
     single_homed_role: A
-    fleet: ghcr.io/{{ ghcr_org }}/goat-id-console@sha256:2e94c8ed2c95e43ebda097669a327e0b031b91d832a1dc60f33bfb050d0af542
-    # the commit its sha-e5c3908 image was built from
-    source_commit: e5c390895ca4f7401cab8bfc12aec7b339eb23ff
+    # The onboarding store at schema version 10 and the orgs store at 5 (gate
+    # row I1), and its stores as schemas of goat_admin when
+    # admin_stores_shared_database is true (ADR 1296).
+    fleet: ghcr.io/{{ ghcr_org }}/goat-id-console@sha256:b2d75b24b4923e34e309062d901f8aa7a817e970f145b1943b6ed105b4e34ac6
+    # the commit its sha-569f086 image was built from
+    source_commit: 569f0862ebb331d9bbd0d628881cf692dd8d611f
   onboard-runner:
     owns_state: true
     rollback: pin-revert
@@ -162,6 +187,8 @@ components:
     image_workflow: .github/workflows/audit-subscriber-image.yml
     ledger_component: audit-subscriber
     single_homed_role: A
+    # io.goat.audit-subscriber.cutover label of the pinned image: v2 or none
+    cutover: none
     fleet: ghcr.io/{{ ghcr_org }}/goat-audit-subscriber@sha256:6aacd50c4f6a8937e1750374a4e0b9a1150ddffe66a81d37fdb77c9e1ff49ae5
   microscope:
     owns_state: true
@@ -558,12 +585,31 @@ components:
     rollback: pin-revert
     var: goatrope_release
     artifact_type: release
-    fleet: "USAREUR-AF/goatrope@goatrope-v0.4.1@sha256:469be7448b4d92120eeb903b19fbd7cf018601e603f7c8cadc342635526bf507"
+    fleet: "USAREUR-AF/goatrope@goatrope-v0.4.2@sha256:da552c1da54edf58970dd15453bc2fe50884090a1a7bc69b6ac9fb4f4ec2c764"
     release:
       checksums: SHA256SUMS
-      files: {amd64: goatrope-0.4.1.tar.gz, arm64: goatrope-0.4.1.tar.gz}
+      files: {amd64: goatrope-0.4.2.tar.gz, arm64: goatrope-0.4.2.tar.gz}
       signer: https://github.com/USAREUR-AF/goatrope/.github/workflows/release.yml
       play: deploy/ansible/goatrope-deploy.yml
+  # scapegoat, the C2 side of a sensor link: it keeps the sensor sending and
+  # forwards what it sends (docs/design/goatbuilder-build-targets.md section 3.12).
+  # One archive for both architectures (Python, standard library only); SHA256SUMS
+  # keyless-signed by scapegoat's release.yml (cosign's older bundle). Its play is
+  # ops/ansible/scapegoat-deploy.yml, found by the component's name, which calls the
+  # archive's own deploy/install.sh. Opt-in: only a goatnet whose row lists it under
+  # `opt_in:` runs it, and then only on its scapegoat machines' groups, where join-node
+  # phase 13 installs it.
+  scapegoat:
+    opt_in: true
+    owns_state: true             # a machine keeps /etc/scapegoat on a rollback
+    rollback: pin-revert
+    var: scapegoat_release
+    artifact_type: release
+    fleet: "USAREUR-AF/scapegoat@scapegoat-v0.1.0@sha256:068c47a46db4e75e2f604edc9188b582647f9e3dd7ba2a1963aa6d783eca5bc5"
+    release:
+      checksums: SHA256SUMS
+      files: {amd64: scapegoat-0.1.0.tar.gz, arm64: scapegoat-0.1.0.tar.gz}
+      signer: https://github.com/USAREUR-AF/scapegoat/.github/workflows/release.yml
   # first-bite (gate J20), the decoder: it decodes binary messages captured on a
   # network interface against a declarative dictionary (docs/design/
   # goatbuilder-build-targets.md section 3.2). first-bite signs no checksums file:
@@ -634,11 +680,11 @@ components:
     var: vendor_bridge_picogrid_ecn_release
     artifact_type: release
     deploy_playbook: vendor-bridge-deploy.yml
-    fleet: "USAREUR-AF/vendor-bridges@picogrid-ecn-v0.1.0@sha256:68e7850889f4e0d9e5f330f5d01ce5b76b3b405053248bd75b173d439992c3ec"
+    fleet: "USAREUR-AF/vendor-bridges@picogrid-ecn-v0.1.1@sha256:d2cbb718cbc93806e37a68248742c6ab802bf62ed5a52288c643d2717ffed3b0"
     release:
       checksums: SHA256SUMS
       bundle: sigstore
-      files: {amd64: vendor-bridges-picogrid-ecn_0.1.0_linux_amd64.tar.gz, arm64: vendor-bridges-picogrid-ecn_0.1.0_linux_arm64.tar.gz}
+      files: {amd64: vendor-bridges-picogrid-ecn_0.1.1_linux_amd64.tar.gz, arm64: vendor-bridges-picogrid-ecn_0.1.1_linux_arm64.tar.gz}
       signer: https://github.com/USAREUR-AF/vendor-bridges/.github/workflows/bridge-release.yml
   # The mesh front of a cloud compliance dashboard (compliance-proxy-deploy.yml).
   # Its play turns the proxy on for every host it runs on and needs the cloud

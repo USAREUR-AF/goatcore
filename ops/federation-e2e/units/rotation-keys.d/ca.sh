@@ -260,7 +260,8 @@ rot_ca_accept() { # $1 side, $2 partner, $3 stage
 #   3. the partner's phase 6 compares its agreement with the digest of ours, and its phases
 #      run on to phase 10's stop.
 # Then the partner's admission (the setup's review_and_admit, which installs the CA set phase 5
-# placed) and its phases 11 to 13. Our side carries on from phase 7 (rot_ca_ours_on).
+# placed) and its phases 11 to 13. Every admission here is followed by phases 11 to 13, so it owes the
+# core's restart to phase 12's joint restart (ROT_ADMIT_OWED=1). Our side carries on from phase 7 (rot_ca_ours_on).
 rot_ca_partner_takes() { # $1 rotating side, $2 partner, $3 stage, $4... our CA names
   local s="$1" them="$2" t="$3" h w d pub fps ad o rc=0; shift 3
   h="$(drv_host "$s")"; w="/var/lib/goat-federation/$them"
@@ -279,10 +280,32 @@ rot_ca_partner_takes() { # $1 rotating side, $2 partner, $3 stage, $4... our CA 
   o="$RECORD/rot-ca-partner-step-$t-$s.out"; rc=0
   DRIVE_EXTRA="--agreement-digest $ad" rot_here "$o" drive_x "$them" "$s" "$AVENUE" 6 14 || rc=$?
   rec "rot-ca-partner-step-$t-$s" -- bash -c "cat '$o'; exit $rc"
-  rot_admit "rot-ca-partner-admit-$t-$s" "$them" "$s"
+  ROT_ADMIT_OWED=1 rot_admit "rot-ca-partner-admit-$t-$s" "$them" "$s"
+  # ROT_CA_PARTNER_FROM_11=0: the caller runs the partner's phases 11 to 13 (rot_ca_both_from_11).
+  [ "${ROT_CA_PARTNER_FROM_11:-1}" = 1 ] || return 0
   o="$RECORD/rot-ca-partner-from-11-$t-$s.out"; rc=0
   rot_here "$o" drive "$them" "$s" "$AVENUE" 11 13 || rc=$?
   rec "rot-ca-partner-from-11-$t-$s" -- bash -c "cat '$o'; exit $rc"
+}
+
+# After a gap's partner step, both sides move at once. Our admission runs first: its core
+# restart starts the gap (our edge reaches the core again only once it restarts with leaves
+# under the new CA, in our phase 12). Then the partner's phases 11 to 13 (its edge drops our old
+# CA) run in the background while ours run, so the partner's restart falls inside that one gap.
+# One after the other, the gap was the sum of the three runs. Nothing between the background
+# start and the wait can stop the unit, and both runs are recorded after the wait, from this
+# shell, so the step records are written one at a time.
+rot_ca_both_from_11() { # $1 side, $2 partner, $3 stage
+  local s="$1" them="$2" t="$3" o op prc=0 rc=0 pid
+  ROT_ADMIT_OWED=1 rot_admit "rot-ca-admit-$t-$s" "$s" "$them"
+  op="$RECORD/rot-ca-partner-from-11-$t-$s.out"; o="$RECORD/rot-ca-from-11-$t-$s.out"
+  ( rc=0; rot_here "$op" drive "$them" "$s" "$AVENUE" 11 13 || rc=$?; echo "$rc" > "$op.rc" ) &
+  pid=$!
+  rot_here "$o" drive "$s" "$them" "$AVENUE" 11 13 || rc=$?
+  wait "$pid" || true
+  prc="$(cat "$op.rc" 2>/dev/null || echo 1)"
+  rec "rot-ca-partner-from-11-$t-$s" -- bash -c "cat '$op'; exit $prc"
+  rec "rot-ca-from-11-$t-$s" -- bash -c "cat '$o'; exit $rc"
 }
 
 # Our side goes on after stage $3: with $4, the command the stage's stop names carries on from
@@ -301,7 +324,7 @@ rot_ca_ours_on() { # $1 side, $2 partner, $3 stage, [$4 plain | the words after 
       rc=0 ;;
     *) rot_ca_stage "$s" "$them" "$4 --from 7" "rot-ca-on-$t-$s" ;;
   esac
-  rot_admit "rot-ca-admit-$t-$s" "$s" "$them"
+  ROT_ADMIT_OWED=1 rot_admit "rot-ca-admit-$t-$s" "$s" "$them"
   o="$RECORD/rot-ca-from-11-$t-$s.out"; rc=0
   rot_here "$o" drive "$s" "$them" "$AVENUE" 11 13 || rc=$?
   rec "rot-ca-from-11-$t-$s" -- bash -c "cat '$o'; exit $rc"
@@ -362,8 +385,10 @@ rot_partner_step_ca-distrust() { # $1 side, $2 partner, $3 first|second
   local s="$1" them="$2" cur fp d pub fps o rc=0; cur="$(rot_ca_now "$s")"
   fp="$(rot_ca_fp "$WORK/$s/keys/ca-distrusted.pem")"
   rot_ca_record_is "$s" "rot-ca-distrust-announced-$s" announced "current=$(rot_ca_fp "$WORK/$s/keys/$cur.pem")" "next=$fp"
-  rot_ca_partner_takes "$s" "$them" distrust "$cur" ca-distrusted
-  rot_ca_ours_on "$s" "$them" distrust "$(rot_rotate_args_ca-distrust "$s")"
+  # Both sides move at once after the partner's step, as the gap does (rot_ca_both_from_11).
+  ROT_CA_PARTNER_FROM_11=0 rot_ca_partner_takes "$s" "$them" distrust "$cur" ca-distrusted
+  rot_ca_stage "$s" "$them" "$(rot_rotate_args_ca-distrust "$s") --from 7" "rot-ca-on-distrust-$s"
+  rot_ca_both_from_11 "$s" "$them" distrust
   # The partner distrusts it; our leaves stay on our current CA. Distrust runs phases 11 to 14
   # in one call, so it runs as phase 14 does (accept_as, with the acceptance surfaces): its own
   # phase 14 is strict acceptance from the partner's side.
@@ -384,18 +409,24 @@ rot_partner_step_ca-distrust() { # $1 side, $2 partner, $3 first|second
   # (GB-318), and the gap replaces the next CA and retires our current one at once, so the data
   # stops until both sides move. The partner takes the package naming the new CA alone; our
   # side resumes from phase 7 and re-issues its leaves under it, as the ca-gap key does.
-  rot_ca_mint_after_distrust "$s"
+  rot_ca_mint_after_distrust "$s" "$cur"
   rot_ca_stage "$s" "$them" "ca gap --compromised --next-ca $ROT_CA_DIR/ca-after-distrust.pem" "rot-ca-distrust-recovery-gap-$s"
   rot_ca_record_is "$s" "rot-ca-distrust-recovery-recorded-$s" gap "next=$(rot_ca_fp "$WORK/$s/keys/ca-after-distrust.pem")" compromised "retired=$(rot_ca_fp "$WORK/$s/keys/$cur.pem")"
-  rot_ca_partner_takes "$s" "$them" after-distrust ca-after-distrust
+  ROT_CA_PARTNER_FROM_11=0 rot_ca_partner_takes "$s" "$them" after-distrust ca-after-distrust
   rot_ca_stage "$s" "$them" "ca gap --compromised --next-ca $ROT_CA_DIR/ca-after-distrust.pem --from 7" "rot-ca-distrust-recovery-resumed-$s"
-  rot_ca_ours_on "$s" "$them" after-distrust
+  rot_ca_both_from_11 "$s" "$them" after-distrust
   rot_ca_leaves_under "$s" "rot-ca-distrust-recovery-leaves-$s" ca-after-distrust
   rot_ca_file_is "$s" "rot-ca-distrust-recovered-$s" ca-after-distrust
 }
-rot_ca_mint_after_distrust() { # $1 side
-  rot_ca_mint "$1" ca-after-distrust
-  rot_ca_key_to "$1" ca-after-distrust
+# The recovery's new CA, set up as rot_before_ca-gap sets up the ca-gap key's: its key where
+# FED_CA_KEY names it, the core trusting it beside the CA it replaces ($2), and the site's CA as
+# goatbuilder reads it moved to it, so the profile derives it (the gap waits for that: GB-318).
+rot_ca_mint_after_distrust() { # $1 side, $2 our current CA
+  local s="$1"
+  rot_ca_mint "$s" ca-after-distrust
+  rot_ca_key_to "$s" ca-after-distrust
+  rot_ca_core_roots "$s" ca-after-distrust "$2"
+  rot_ca_as_goatbuilder_reads "$s" ca-after-distrust "rot-ca-distrust-recovery-profile-$s"
 }
 
 # After announce (rot_one's rotate): the partner, our side, then switch and retire.
@@ -447,9 +478,9 @@ rot_partner_step_ca-gap() { # $1 side, $2 partner, $3 first|second
   local s="$1" them="$2" old new; old="$(cat "$WORK/$s/keys/ca-gap-replaces")"
   new="$(rot_ca_fp "$WORK/$s/keys/ca-gap.pem")"
   rot_ca_record_is "$s" "rot-ca-gap-recorded-$s" gap "next=$new" compromised "retired=$(rot_ca_fp "$WORK/$s/keys/$old.pem")"
-  rot_ca_partner_takes "$s" "$them" gap ca-gap
+  ROT_CA_PARTNER_FROM_11=0 rot_ca_partner_takes "$s" "$them" gap ca-gap
   rot_ca_stage "$s" "$them" "$(rot_rotate_args_ca-gap "$s") --from 7" "rot-ca-gap-resumed-$s-ran"
-  rot_ca_ours_on "$s" "$them" gap
+  rot_ca_both_from_11 "$s" "$them" gap
   rot_ca_leaves_under "$s" "rot-ca-gap-leaves-next-$s" ca-gap
   rot_ca_file_is "$s" "rot-ca-gap-file-next-$s" ca-gap
 }

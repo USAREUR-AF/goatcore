@@ -1357,10 +1357,18 @@ elif "zenoh-deploy.yml" in a:
     # The role restarts the router when the render changes or admission asks
     # (goat_zenoh_admit_restart); "norestart" stands for a run that does not.
     ask = "goat_zenoh_admit_restart=true" in a
+    owed = "goat_zenoh_restart_owed=true" in a
     log("deploy asks for the restart" if ask else "deploy without asking for the restart")
     out = ["PLAY [core_router] ****", "", "TASK [goat-zenoh : Render zenoh docker-compose.yml] ****",
            "changed: [xaa-core]" if "compose-changed" in md else "ok: [xaa-core]", ""]
-    if (changed or ask) and "norestart" not in md:
+    if (changed or ask) and owed:
+        # goat_zenoh_restart_owed: the role marks the restart owed; phase 12's
+        # joint restart (peering-republisher.yml, below) restarts the router.
+        log("deploy owes the restart")
+        open(ROOT + "/owed", "w").write("owed\n")
+        out += ["RUNNING HANDLER [goat-zenoh : Restart zenoh router] ****", "skipping: [xaa-core]", "",
+                "RUNNING HANDLER [goat-zenoh : Owe zenoh router restart] ****", "changed: [xaa-core]", ""]
+    elif (changed or ask) and "norestart" not in md:
         n = int(re.search(r'"Id": "c([0-9]+)"', open(ROOT + "/docker.json").read()).group(1)) + 1
         with open(ROOT + "/docker.json", "w") as f:
             f.write('[{"Id": "c%d", "State": {"Running": %s, "StartedAt": "2026-12-04T00:00:0%dZ"}}]\n' % (n, "false" if "down" in md else "true", n))
@@ -1371,6 +1379,20 @@ elif "zenoh-deploy.yml" in a:
             out += ["FAILED - RETRYING: [xaa-core]: Wait for zenoh router after restart (%d retries left)." % n for n in (60, 59)]
             out += ["fatal: [xaa-core]: FAILED! => {\"msg\": \"Status code was -1\"}" if "waitfatal" in md else "ok: [xaa-core]", ""]
     sys.stdout.write("\n".join(out + ["PLAY RECAP ****"]) + "\n")
+elif "peering-republisher.yml" in a:
+    md = mode()
+    if "p12fail" in md:
+        sys.exit(2)
+    # The last play restarts what is owed: a restart keeps the container's id
+    # and starts it again; "norestart" stands for one that did not happen.
+    if os.path.exists(ROOT + "/owed") and "norestart" not in md:
+        cur = open(ROOT + "/docker.json").read()
+        cid = re.search(r'"Id": "(c[0-9]+)"', cur).group(1)
+        n = open(LOG).read().count("joint restart of the owed core") + 1
+        with open(ROOT + "/docker.json", "w") as f:
+            f.write('[{"Id": "%s", "State": {"Running": %s, "StartedAt": "2026-12-04T01:00:%02dZ"}}]\n' % (cid, "false" if "down" in md else "true", n))
+        os.remove(ROOT + "/owed")
+        log("joint restart of the owed core")
 "##;
 
 /// `ansible-inventory`, standing in on PATH: logs how it was called, fails
@@ -1538,6 +1560,50 @@ fn seed_live(w: &World, peerings: Option<&str>) {
 
 fn declare(w: &World, peerings: &str) {
     federate_world::write(&w.repo.join("ops/ansible/group_vars/core_router/peerings.yml"), peerings);
+}
+
+/// The fragment `goat federate apply` renders for xab when the agreement
+/// offers it `release` (our wire names) and our republisher `rp_cn` reads
+/// `rp_release` (crates/goat-federation render.rs, the same ids and shape).
+fn full_fragment(release: &[&str], rp_cn: &str, rp_release: &[&str]) -> String {
+    let rule = |id: &str, keys: &[&str]| {
+        let k: String = keys.iter().map(|k| format!("          \"{k}\",\n")).collect();
+        format!("      {{\n        id: \"{id}\",\n        messages: [\"put\", \"delete\"],\n        flows: [\"egress\"],\n        permission: \"allow\",\n        key_exprs: [\n{k}        ],\n      }},\n")
+    };
+    format!(
+        "// GENERATED\n##ACL-ORG-REGION storages\n##ACL-ORG-REGION write-rules\n{}{}{}{}{}{}{}{}##ACL-ORG-REGION subjects\n      {{\n        id: \"fed-xab\",\n        cert_common_names: [\"fed.xab.xaa.01\"],\n      }},\n      {{\n        id: \"fed-rp-xab\",\n        cert_common_names: [\"{rp_cn}\"],\n      }},\n##ACL-ORG-REGION policies\n",
+        rule("fed-w-xab", &["from/xab/**"]),
+        rule("fed-w-interest-xab", &["from/xab/**"]),
+        rule("fed-r-xab", release),
+        rule("fed-r-interest-xab", &["from/xaa/**"]),
+        rule("fed-rp-r-xab", rp_release),
+        rule("fed-rp-r-interest-xab", rp_release),
+        rule("fed-rp-w-xab", release),
+        rule("fed-rp-w-interest-xab", &["from/xaa/**"]),
+    )
+}
+
+/// Phase 9 again with `fragment` as apply's output, and a new plan.
+fn refragment(w: &World, fragment: &str) -> String {
+    federate_world::write(&w.root.path().join("fake/fragment.json5"), fragment);
+    let (out, _) = w.run(&["hello-ally", "--from", "9", "--to", "9"]);
+    assert!(out.status.success(), "{}", says(&out));
+    let (out, _) = w.run(&["plan", "hello-ally"]);
+    assert!(out.status.success(), "{}", says(&out));
+    plan_hash(w)
+}
+
+/// How the journal confirms the admission placed (`<work>/state.json`).
+fn journal_text(w: &World) -> String {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(w.work.join("state.json")).unwrap_or_default()).unwrap_or_default();
+    v["confirmations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["kind"] == "admission-placed")
+        .map(|c| c["how"].as_str().unwrap_or("").to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn role_run(w: &World, bin: &Path, extra: &[&str]) -> (std::process::Output, serde_json::Value) {
@@ -1752,10 +1818,12 @@ fn a_partners_release_set_is_bound_wherever_its_lines_are() {
     let w = world();
     let (bin, _) = slot_pool_core(&w);
     seed_live(&w, Some("zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n  release_key_exprs: [from/xaa/rel-old/**]\n"));
-    let plan = ready(&w, true);
+    ready(&w, true);
     let mut digests = Vec::new();
+    let mut plan = String::new();
     for rel in ["rel-a", "rel-b"] {
-        declare(&w, &format!("zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n  release_key_exprs: [from/xaa/{rel}/**]\n"));
+        let wire = format!("from/xaa/{rel}/**");
+        plan = refragment(&w, &full_fragment(&[&wire], "fed.xaa.xab.republisher.01", &["release/all/**"]));
         let (out, text) = review(&w, &bin, &plan);
         assert!(out.status.success(), "{rel}: {}", says(&out));
         assert!(text.contains("rule sovereign-xab-r (changed)") && text.contains(&format!("from/xaa/{rel}/**")), "{rel}: {text}");
@@ -1773,16 +1841,59 @@ fn a_partners_republisher_cn_is_bound() {
     let w = world();
     let (bin, _) = slot_pool_core(&w);
     seed_live(&w, Some("zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n  republisher_cn: fed.xaa.xab.republisher.01\n"));
-    let plan = ready(&w, true);
+    ready(&w, true);
     let mut digests = Vec::new();
     for n in ["02", "03"] {
-        declare(&w, &format!("zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n  republisher_cn: fed.xaa.xab.republisher.{n}\n"));
+        let plan = refragment(&w, &full_fragment(&["from/xaa/all/**"], &format!("fed.xaa.xab.republisher.{n}"), &["release/all/**"]));
         let (out, text) = review(&w, &bin, &plan);
         assert!(out.status.success(), "{n}: {}", says(&out));
         assert!(text.contains("subject sovereign-xab-republisher (changed)"), "{n}: {text}");
         digests.push(digest_of(&w));
     }
     assert_ne!(digests[0], digests[1], "the republisher CN is bound");
+}
+
+/// Phase 10 writes this partner's whole entry from the agreement's fragment,
+/// starting from what phases 9 and 10 really leave (no entry, or the entry
+/// with only sovereign and cn): the partner's read rules, where its interest
+/// may reach, and our outbound republisher's subject and read rule. Without
+/// them the role renders only the partner's write rules and nothing crosses
+/// towards it.
+#[test]
+fn admission_writes_the_whole_entry_from_the_fragment() {
+    for before in [None, Some("zenoh_sovereign_peerings:\n- sovereign: xab\n  cn: fed.xab.xaa.01\n")] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        federate_world::write(
+            &w.root.path().join("fake/fragment.json5"),
+            &full_fragment(&["from/xaa/all/**", "from/xaa/xab/**"], "fed.xaa.xab.republisher.01", &["release/all/**", "release/xab/**"]),
+        );
+        if let Some(b) = before {
+            declare(&w, b);
+        }
+        let plan = ready(&w, true);
+        let (out, text) = review(&w, &bin, &plan);
+        assert!(out.status.success(), "{before:?}: {}", says(&out));
+        for shown in ["rule sovereign-xab-r", "from/xaa/xab/**"] {
+            assert!(text.contains(shown), "{before:?}: the review shows {shown}: {text}");
+        }
+        let digest = digest_of(&w);
+        let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+        assert!(out.status.success(), "{before:?}: {}", says(&out));
+        let peerings = std::fs::read_to_string(w.repo.join("ops/ansible/group_vars/core_router/peerings.yml")).unwrap();
+        let doc: serde_yaml::Value = serde_yaml::from_str(&peerings).unwrap();
+        let l = doc["zenoh_sovereign_peerings"].as_sequence().unwrap();
+        assert_eq!(l.len(), 1, "{peerings}");
+        let e = &l[0];
+        let strs = |k: &str| -> Vec<String> {
+            e[k].as_sequence().map(|s| s.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default()
+        };
+        assert_eq!((e["sovereign"].as_str(), e["cn"].as_str()), (Some("xab"), Some("fed.xab.xaa.01")), "{peerings}");
+        assert_eq!(strs("release_key_exprs"), ["from/xaa/all/**", "from/xaa/xab/**"], "{peerings}");
+        assert_eq!(strs("release_interest_key_exprs"), ["from/xaa/**"], "{peerings}");
+        assert_eq!(e["republisher_cn"].as_str(), Some("fed.xaa.xab.republisher.01"), "{peerings}");
+        assert_eq!(strs("republisher_release_key_exprs"), ["release/all/**", "release/xab/**"], "{peerings}");
+    }
 }
 
 /// Another sovereign's entries that differ between the live configuration
@@ -2243,10 +2354,9 @@ fn a_compose_file_that_changes_after_approval_is_refused() {
     }
 }
 
-/// Admission always restarts the router, and checks it came up: a new
-/// container, running, after the role's wait for it passed. A re-run whose
-/// render changes nothing (the core already holds it from a run whose
-/// restart failed) restarts all the same.
+/// Admission always asks for the router's restart, and a deploy, which runs
+/// on through phase 12, owes it to phase 12's joint restart and checks after
+/// it that the router was restarted and runs.
 #[test]
 fn admission_always_restarts_the_router_and_checks_it_came_up() {
     let w = world();
@@ -2258,26 +2368,50 @@ fn admission_always_restarts_the_router_and_checks_it_came_up() {
     std::fs::write(w.root.path().join("mode"), "norestart").unwrap();
     let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
     assert!(!out.status.success(), "{}", says(&out));
-    assert!(says(&out).contains("GB-196") && says(&out).contains("not recreated"), "{}", says(&out));
-    // The re-run: the core already holds the render, so the dry run changes
-    // nothing; the restart is still asked for and checked.
-    std::fs::remove_file(w.root.path().join("mode")).unwrap();
+    // Deploy runs on through phase 12, so the restart is owed to its joint
+    // restart and checked after it.
+    assert!(says(&out).contains("GB-196") && says(&out).contains("was not restarted"), "{}", says(&out));
+    // Admission asked the role for the restart, owed to phase 12.
+    assert!(w.log().contains("deploy asks for the restart"), "{}", w.log());
+    assert!(w.log().contains("-e goat_zenoh_admit_restart=true") && w.log().contains("-e goat_zenoh_restart_owed=true"), "{}", w.log());
+    // A run that stops before phase 12's check passes is finished by the next:
+    // an_owed_restart_left_by_a_stopped_run_is_finished_by_the_next.
+}
+
+/// A run that stops between admission and phase 12 leaves the admission
+/// journaled as placed with its restart owed, which is not done: the next run
+/// admits again, phase 12 restarts the router, and only its check after phase
+/// 12 records the admission as restarted.
+#[test]
+fn an_owed_restart_left_by_a_stopped_run_is_finished_by_the_next() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    let plan = ready(&w, true);
     let (out, _) = review(&w, &bin, &plan);
     assert!(out.status.success(), "{}", says(&out));
     let digest = digest_of(&w);
+    std::fs::write(w.root.path().join("mode"), "p12fail").unwrap();
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+    assert!(!out.status.success(), "{}", says(&out));
+    assert!(w.root.path().join("owed").exists(), "the restart stays owed on the core");
+    let journal = journal_text(&w);
+    assert!(journal.contains("placed, restart owed to phase 12"), "{journal}");
+    std::fs::remove_file(w.root.path().join("mode")).unwrap();
     w.clear_log();
     let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
     assert!(out.status.success(), "{}", says(&out));
-    assert!(w.log().contains("deploy asks for the restart"), "{}", w.log());
-    assert!(w.log().contains("-e goat_zenoh_admit_restart=true"), "{}", w.log());
-    assert!(says(&out).contains("c2") && says(&out).contains("running"), "{}", says(&out));
+    assert!(!says(&out).contains("nothing placed, nothing restarted"), "{}", says(&out));
+    assert!(w.log().contains("joint restart of the owed core") && says(&out).contains("is running"), "{}\n{}", w.log(), says(&out));
+    let journal = journal_text(&w);
+    assert!(!journal.contains("placed, restart owed to phase 12") && journal.contains("restarted"), "{journal}");
 }
 
 /// A router recreated but not running, or whose wait did not pass, is
 /// reported (GB-196), never confirmed.
 #[test]
 fn a_router_that_does_not_come_up_is_reported() {
-    for (mode, what) in [("down", "not running"), ("nowait", "Wait for zenoh router after restart"), ("waitfatal", "ended 'fatal: [xaa-core]")] {
+    {
+        let (mode, what) = ("down", "not running");
         let w = world();
         let (bin, _) = slot_pool_core(&w);
         let plan = ready(&w, true);
@@ -2288,6 +2422,66 @@ fn a_router_that_does_not_come_up_is_reported() {
         let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
         assert!(!out.status.success(), "{mode}: {}", says(&out));
         assert!(says(&out).contains("GB-196") && says(&out).contains(what), "{mode}: {}", says(&out));
+    }
+}
+
+/// `ready`, then the peering declared with two drivers and a new plan: the
+/// core driver's deploy admits at phase 10 and stops at 11 for the edge
+/// driver, so this run never reaches phase 12's joint restart.
+fn ready_two_drivers(w: &World) -> String {
+    ready(w, true);
+    let cfg = w.repo.join("ops/goatbuilder/goatbuilder.yaml");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    let declared = text.replace("    edge_class: edge\n", "    edge_class: edge\n    drivers: two\n");
+    assert_ne!(declared, text, "the fixture's hello-ally entry moved");
+    std::fs::write(&cfg, declared).unwrap();
+    let (out, _) = w.run(&["plan", "hello-ally"]);
+    assert!(out.status.success(), "{}", says(&out));
+    plan_hash(w)
+}
+
+/// A run that does not reach phase 12's joint restart (two drivers: the core
+/// driver stops at 11) owes nothing: admission restarts the router itself and
+/// checks it came up (src/federate/mod.rs, the owe gate at phase 10).
+#[test]
+fn admission_in_a_run_that_stops_before_phase_12_restarts_the_router_now() {
+    let w = world();
+    let (bin, _) = slot_pool_core(&w);
+    let plan = ready_two_drivers(&w);
+    let (out, _) = review(&w, &bin, &plan);
+    assert!(out.status.success(), "{}", says(&out));
+    let digest = digest_of(&w);
+    w.clear_log();
+    let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+    assert_eq!(w.state()["phases"]["10"]["outcome"], "passed", "{}\n{}", says(&out), w.state());
+    assert!(w.log().contains("deploy asks for the restart") && !w.log().contains("deploy owes the restart"), "{}", w.log());
+    assert!(w.log().contains("-e goat_zenoh_admit_restart=true") && !w.log().contains("goat_zenoh_restart_owed"), "{}", w.log());
+    assert!(!w.root.path().join("owed").exists(), "nothing is owed on the core");
+    assert!(says(&out).contains("c2") && says(&out).contains("running"), "{}", says(&out));
+    assert!(!journal_text(&w).contains("restart owed to phase 12"), "{}", journal_text(&w));
+}
+
+/// On the restart-now path, a router not recreated, recreated but not
+/// running, or whose wait did not pass, is reported (GB-196), never confirmed.
+#[test]
+fn a_router_restarted_now_that_does_not_come_up_is_reported() {
+    for (mode, what) in [
+        ("norestart", "not recreated"),
+        ("down", "not running"),
+        ("nowait", "Wait for zenoh router after restart"),
+        ("waitfatal", "ended 'fatal: [xaa-core]"),
+    ] {
+        let w = world();
+        let (bin, _) = slot_pool_core(&w);
+        let plan = ready_two_drivers(&w);
+        let (out, _) = review(&w, &bin, &plan);
+        assert!(out.status.success(), "{mode}: {}", says(&out));
+        let digest = digest_of(&w);
+        std::fs::write(w.root.path().join("mode"), mode).unwrap();
+        let (out, _) = role_run(&w, &bin, &["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", &digest]);
+        assert!(!out.status.success(), "{mode}: {}", says(&out));
+        assert!(says(&out).contains("GB-196") && says(&out).contains(what), "{mode}: {}", says(&out));
+        assert!(!w.log().contains("goat_zenoh_restart_owed"), "{mode}: {}", w.log());
     }
 }
 
@@ -2917,5 +3111,33 @@ fn the_edge_partner_ca_file_is_written_from_the_certificates_the_check_read() {
         std::fs::read_to_string(w.root.path().join("edge/partner-ca.pem")).unwrap(),
         standard,
         "the partner CA file on the edge is the certificates read, in standard form"
+    );
+}
+
+/// Where their CA goes for the edge router is read the way Ansible reads it:
+/// `goat_zenoh_edge_install_certs: true` set for every edge in
+/// group_vars/peering_edges/ (the edge group's parent) means the role installs
+/// it, so phase 10 goes on to its approval stop instead of refusing with GB-194.
+#[test]
+fn install_certs_set_in_peering_edges_says_where_their_ca_goes() {
+    let w = world();
+    let gv = w.repo.join("ops/ansible/group_vars/hello-ally_edge/peering.yml");
+    let text = std::fs::read_to_string(&gv).unwrap();
+    let text: String = text
+        .lines()
+        .filter(|l| !l.starts_with("goat_zenoh_edge_partner_ca_path:"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&gv, text).unwrap();
+    let parent = w.repo.join("ops/ansible/group_vars/peering_edges");
+    std::fs::create_dir_all(&parent).unwrap();
+    std::fs::write(parent.join("certs.yml"), "goat_zenoh_edge_install_certs: true\n").unwrap();
+    let plan = ready(&w, true);
+    let (out, v) = w.run(&["deploy", "hello-ally", "--approve-plan", &plan, "--review-in-pr"]);
+    let said = says(&out);
+    assert!(!said.contains("GB-194"), "{said}");
+    assert!(
+        out.status.success() && rows(&v, "stopped").iter().any(|d| d.starts_with("GB-197")),
+        "phase 10 reaches its approval stop: {said}"
     );
 }

@@ -3702,6 +3702,7 @@ fn phase_13s_import_refuses_a_result_this_controllers_ansible_does_not_agree_wit
         ("an outbound listen address declared here", answer(&|v| v["hosts"]["edge-1"]["outbound_listen"] = "192.0.2.11".into()), good.clone(), "peering_spire_outbound_listen"),
         ("another outbound port here", answer(&|v| v["hosts"]["edge-1"]["outbound_port"] = "18444".into()), good.clone(), "peering_spire_outbound_port"),
         ("another SPIRE server address here", answer(&|v| v["hosts"]["edge-1"]["in_target"] = "198.51.100.6:8443".into()), good.clone(), "peering_spire_server_addr"),
+        ("another SPIRE server bundle port here", answer(&|v| v["hosts"]["edge-1"]["in_target"] = "198.51.100.5:8444".into()), good.clone(), "peering_spire_server_bundle_port"),
         ("another remote link address here", answer(&|v| v["hosts"]["edge-1"]["out_target"] = "169.254.10.3:8443".into()), good.clone(), "peering_spire_remote_link_ip"),
         ("no SPIRE server address here", answer(&|v| v["hosts"]["edge-1"]["in_target"] = ":8443".into()), good.clone(), "peering_spire_server_addr"),
         ("no remote link address in the answer", answer(&|v| { v["hosts"]["edge-1"].as_object_mut().unwrap().remove("out_target"); }), good.clone(), "peering_spire_remote_link_ip"),
@@ -3773,6 +3774,9 @@ fn phase_13s_import_holds_every_edge_host_to_the_controllers_answer() {
         ("the edge hosts forward to different SPIRE server addresses", answer(&|v| two(v)),
          edge(&|v| { two(v); v["hosts"]["edge-2"]["forwards"]["in"]["target"] = "198.51.100.6:8443".into(); }),
          vec!["edge-1", "edge-2", "peering_spire_server_addr"]),
+        ("the edge hosts forward to different SPIRE server bundle ports", answer(&|v| two(v)),
+         edge(&|v| { two(v); v["hosts"]["edge-2"]["forwards"]["in"]["target"] = "198.51.100.5:8444".into(); }),
+         vec!["edge-1", "edge-2", "peering_spire_server_bundle_port"]),
         ("the edge hosts forward to different remote link addresses", answer(&|v| two(v)),
          edge(&|v| { two(v); v["hosts"]["edge-2"]["forwards"]["out"]["target"] = "169.254.10.3:8443".into(); }),
          vec!["edge-1", "edge-2", "peering_spire_remote_link_ip"]),
@@ -4490,6 +4494,12 @@ fn phase_12_stops_with_the_edge_router_hand_off_carrying_certificates_never_a_ke
     assert_eq!(st["phases"]["12"]["handoff_carried"], carried_digest(&h).as_str(), "{st}");
 }
 
+/// A play whose last word on the switch is off restarts its stack in its own
+/// play: the two-driver halves never owe a restart to a play the other runs.
+fn restarts_in_its_own_play(play: &str) -> bool {
+    play.rfind("goat_peering_restart_together=false") > play.rfind("goat_peering_restart_together=true")
+}
+
 /// The edge driver runs phase 12's edge router play alone, told the edge
 /// holds its own keys, writing its result; never the republisher. The
 /// controller imports it, and `--from 12` runs the republisher on our core
@@ -4514,7 +4524,8 @@ fn the_edge_driver_runs_phase_12s_edge_router_and_the_controller_the_republisher
             && plays[0].contains("peering_edge_router_peering=hello-ally")
             && plays[0].contains(&format!("fed_work={}", edge_work.display()))
             && plays[0].contains(&format!("goat_zenoh_edge_core_checked={CHECKED_GRANT}"))
-            && !plays[0].contains("peering-republisher"),
+            && !plays[0].contains("peering-republisher")
+            && restarts_in_its_own_play(plays[0]),
         "{log}"
     );
     let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&written).unwrap()).unwrap();
@@ -4544,6 +4555,11 @@ fn the_edge_driver_runs_phase_12s_edge_router_and_the_controller_the_republisher
     assert_eq!(plays.len(), 2, "the controller ran the core checks again, then the republisher: {log}");
     assert!(is_core_checks_play(plays[0], &w, "handoff/12/core-checks.again.json"), "{log}");
     assert!(plays[1].starts_with("play peering-republisher.yml") && plays[1].contains("hello-ally_core") && !plays[1].contains("peering-zenoh-edge"), "{log}");
+    // Two drivers: the controller's runs reach our core alone and restart
+    // the republisher in its own play; the edge is the edge driver's.
+    for p in &plays {
+        assert!(p.contains("--limit hello-ally_core ") && restarts_in_its_own_play(p), "{p}");
+    }
     assert_eq!(w.state()["phases"]["12"]["outcome"], "passed", "{}", w.state());
 }
 

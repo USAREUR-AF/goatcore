@@ -69,19 +69,6 @@ SELECT slot_id, 0, '', 0,
  WHERE GREATEST(cert_minted_at, bundle_minted_at, collected_at, assigned_at, revoked_at) IS NOT NULL;
 `
 
-// TablesSince1 are the registry tables versions 2 to 4 added that have no
-// multi-writer class yet. store-migrate copies the version 1 set only
-// (TablesV1). They are in neither ReplicatedTables nor LocalTables, and no
-// replication set carries them; carriage_rules and carriage_opt_outs, classed
-// at version 16, slot_leaves, from firstSlotLeavesClassVersion, and
-// carriage_local_rules, classed at version 20, and carriage_pods, classed
-// at version 23, are in ReplicatedTables.
-var TablesSince1 = []string{
-	// migration 3, carriage.go (ADR 1251); carriage_pods is replicated from
-	// migration 23 (ReplicatedTables)
-	"carriage_keyless",
-}
-
 // firstSlotLeavesClassVersion is the registry version at which slot_leaves
 // replicates: a text id made at the writing site and a guard on its rows
 // (migrations/*_slot_leaves_class1.sql, design §5.3). It is read from the
@@ -359,13 +346,13 @@ func (r *Registry) SlotByID(ctx context.Context, slotID string) (*Slot, error) {
 // that generation and linked to that identity, and returns ErrStaleGeneration
 // otherwise. A hand-over landing between a mint and its stamps would otherwise
 // be undone by them, locking the new identity out (GHSA-rr3p review r6 F3).
-func (r *Registry) StampSlotCertAt(ctx context.Context, slotID, bundleToken, bundlePath string, gen int64, identityID string) error {
+func (r *Registry) StampSlotCertAt(ctx context.Context, slotID, bundlePath string, gen int64, identityID string) error {
 	now := time.Now().Unix()
 	res, err := r.db.ExecContext(ctx,
-		`UPDATE slots SET cert_minted_at = $1, bundle_token = $2, bundle_path = $3, bundle_minted_at = $1
-		  WHERE slot_id = $4 AND generation = $5 AND assigned_to IS NOT NULL
-		    AND lower(identity_id) IS NOT DISTINCT FROM lower($6::TEXT)`,
-		now, bundleToken, bundlePath, slotID, gen, nullIfEmpty(identityID))
+		`UPDATE slots SET cert_minted_at = $1, bundle_token = NULL, bundle_path = $2, bundle_minted_at = $1
+		  WHERE slot_id = $3 AND generation = $4 AND assigned_to IS NOT NULL
+		    AND lower(identity_id) IS NOT DISTINCT FROM lower($5::TEXT)`,
+		now, bundlePath, slotID, gen, nullIfEmpty(identityID))
 	if err != nil {
 		return fmt.Errorf("stamp slot cert: %w", err)
 	}

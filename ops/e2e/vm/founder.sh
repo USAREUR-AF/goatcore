@@ -7,7 +7,7 @@
 #              [--avenue cli|scripts] [--mode sequential|max-speed] [--acceptance] [--assay] [--keep]
 #              [--arch amd64|arm64] [--ubuntu 24.04]
 #   founder.sh ... --phase-11-stand-in --joiner-site NAME --write-classes N[,N...]
-#   founder.sh ... --phase-11-stand-in --joiner-site NAME --then network-tap|network-jump --node-address USER@ADDRESS
+#   founder.sh ... --phase-11-stand-in --joiner-site NAME --then network-tap|network-jump|breakglass|federation-boundary --node-address USER@ADDRESS
 #   founder.sh ... --phase-11-self --joiner-site NAME
 #   founder.sh ... --phase-11-stand-in --joiner-site NAME --class phone --node-image debian-13
 #
@@ -154,8 +154,8 @@
 # stored token, printing only how many files hold it, which must be none. The rest is
 # as --phase-11-stand-in.
 #
-# --node-address USER@ADDRESS (with --then network-tap or network-jump, gate rows J22 and
-# J16 on hardware): the --then machine is the real machine at ADDRESS, reached from this
+# --node-address USER@ADDRESS (with --then network-tap, network-jump, breakglass or
+# federation-boundary, gate rows J22, J16, J14 and J9 on hardware): the --then machine is the real machine at ADDRESS, reached from this
 # machine over SSH as USER, which is the lab's first-reach account, ubuntu (join-node
 # reaches every new machine as the project's deploy.ssh_user), with key login and
 # NOPASSWD sudo there; no VM is made for it. There is no
@@ -167,10 +167,16 @@
 # goat-lab-link runs the tap end, a tap device lan0, at every boot. The laptop's key is
 # added to USER's authorized keys there, and the machine is declared as USER, with the
 # small-computer family when its board is a Raspberry Pi and host-class otherwise; its
-# disk is left as it is, declared excluded (GB-481). LAB ONLY: frames cross the network between the two
+# disk is left as it is, declared excluded (GB-481), unless FOUNDER_NODE_DATA_DISK names its
+# data disk (/dev/nvme1n1): that disk is declared a LUKS volume join-node formats in phase 5
+# and the machine's TPM opens at boot, and at the run's end the machine is rebooted once and
+# the volume read open and mounted with no passphrase given (not for a tap). LAB ONLY: frames cross the network between the two
 # unencrypted. A real tap's declaration takes its ports from FOUNDER_TAP_PORTS (one or
 # two names, two inline), its mode from FOUNDER_TAP_MODE (listen, the default, or
-# inline) and a watchdog module from FOUNDER_TAP_WATCHDOG_MODULE (none by default); its
+# inline), a watchdog module from FOUNDER_TAP_WATCHDOG_MODULE (none by default) and its
+# management port from FOUNDER_TAP_MANAGEMENT: the port the machine's default route leaves
+# by, such as eth0 (default lan0, goat-lab-link's tap, which is right only for a machine
+# with no other route; doctor --target network-tap --live checks it); its
 # row checks on QEMU's far ends are not run: on hardware the link is fed and counted by
 # gate row J22's bench session (ops/e2e/bench/tap-run.sh), on the machine as the run left
 # it, so such a run is a --keep run. Without --keep, the run's end takes goat-lab-link,
@@ -227,7 +233,7 @@ while [ $# -gt 0 ]; do
     --preset) PRESET="${2:-}"; shift 2 ;;
     --arch) ARCH="${2:-}"; shift 2 ;;
     --ubuntu) UBUNTU="${2:-}"; shift 2 ;;
-    -h|--help) sed -n '2,203p' "$0"; exit 0 ;;
+    -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1' "$0"; exit 0 ;;
     *) echo "founder: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -369,11 +375,18 @@ case "$THEN" in
     HOSTS="2 3 $BT_N" ;;
   *) die "--then takes obs, breakglass, network-jump, simple-boundary, vendor-gateway, goat-processors, federation-boundary, overlay, network-tap or first-bite" ;;
 esac
-# --node-address: the --then machine is the real machine named, not a VM (gate rows J22
-# and J16 on hardware). Its user is the one the laptop reaches it as.
-TP_USER=ubuntu; NJ_USER=ubuntu; REAL_USER=""; REAL_ADDR=""; REAL_N=""
-TAP_MODE="${FOUNDER_TAP_MODE:-listen}"; TAP_PORTS="${FOUNDER_TAP_PORTS:-}"; TAP_WATCHDOG="${FOUNDER_TAP_WATCHDOG_MODULE:-}"
+# --node-address: the --then machine is the real machine named, not a VM (gate rows J22,
+# J16, J14 and J9 on hardware). Its user is the one the laptop reaches it as.
+TP_USER=ubuntu; NJ_USER=ubuntu; BG_USER=ubuntu; FB_USER=ubuntu; REAL_USER=""; REAL_ADDR=""; REAL_N=""
+# The break-glass machine's out-of-band interface: the VM's oob0, or the real machine's
+# second interface, which the person names (FOUNDER_OOB_INTERFACE).
+BG_OOB=oob0
+TAP_MODE="${FOUNDER_TAP_MODE:-listen}"; TAP_PORTS="${FOUNDER_TAP_PORTS:-}"; TAP_WATCHDOG="${FOUNDER_TAP_WATCHDOG_MODULE:-}"; TAP_MGMT="${FOUNDER_TAP_MANAGEMENT:-lan0}"
 LINK_PORT="${FOUNDER_NODE_LINK_PORT:-$((SEG + 200))}"
+# The real machine's data disk (FOUNDER_NODE_DATA_DISK): declared as join-node encrypts one
+# and opened at boot by its TPM; unset, the machine's disks are left as they are.
+REAL_DISK="${FOUNDER_NODE_DATA_DISK:-}"
+[ -z "$REAL_DISK" ] || [ -n "$REAL" ] || die "FOUNDER_NODE_DATA_DISK names a real machine's data disk: it needs --node-address"
 if [ -n "$REAL" ]; then
   REAL_USER="${REAL%%@*}"; REAL_ADDR="${REAL#*@}"
   { [ "$REAL_USER@$REAL_ADDR" = "$REAL" ] && printf '%s' "$REAL_USER" | grep -Eqx '[a-z_][a-z0-9_-]{0,31}' \
@@ -385,9 +398,19 @@ if [ -n "$REAL" ]; then
   case "$THEN" in
     network-tap) REAL_N=$TP_N; TP_USER=$REAL_USER ;;
     network-jump) REAL_N=$NJ_N; NJ_USER=$REAL_USER ;;
-    *) die "--node-address takes the machine of --then network-tap or network-jump: the real machine joins in place of its VM" ;;
+    breakglass)
+      REAL_N=$BG_N; BG_USER=$REAL_USER; BG_OOB="${FOUNDER_OOB_INTERFACE:-}"
+      printf '%s' "$BG_OOB" | grep -Eqx '[a-z][a-z0-9]{0,14}' \
+        || die "--node-address with --then breakglass needs FOUNDER_OOB_INTERFACE: the real machine's out-of-band interface, its second one, such as ens6" ;;
+    federation-boundary) REAL_N=$FB_N; FB_USER=$REAL_USER ;;
+    *) die "--node-address takes the machine of --then network-tap, network-jump, breakglass or federation-boundary: the real machine joins in place of its VM" ;;
   esac
   printf '%s' "$LINK_PORT" | grep -Eqx '[0-9]{4,5}' || die "FOUNDER_NODE_LINK_PORT is a UDP port: $LINK_PORT"
+  if [ -n "$REAL_DISK" ]; then
+    printf '%s' "$REAL_DISK" | grep -Eqx '/dev/[a-z][a-z0-9]{1,31}' \
+      || die "FOUNDER_NODE_DATA_DISK is a whole disk's device path on the real machine, such as /dev/nvme1n1, not $REAL_DISK"
+    [ "$THEN" != network-tap ] || die "FOUNDER_NODE_DATA_DISK is for the real machine of --then network-jump, breakglass or federation-boundary: a tap's declaration names no data disk"
+  fi
   if [ "$THEN" = network-tap ]; then
     printf '%s' "$TAP_PORTS" | grep -Eqx '[a-z][a-z0-9]{0,14}( [a-z][a-z0-9]{0,14})?' \
       || die "--node-address with --then network-tap needs FOUNDER_TAP_PORTS: the real tap's one or two port names, such as \"eth1 eth2\""
@@ -397,6 +420,8 @@ if [ -n "$REAL" ]; then
       *) die "FOUNDER_TAP_MODE is listen or inline" ;;
     esac
     [ -z "$TAP_WATCHDOG" ] || printf '%s' "$TAP_WATCHDOG" | grep -Eqx '[a-z0-9_]{1,32}' || die "FOUNDER_TAP_WATCHDOG_MODULE is a kernel module name"
+    printf '%s' "$TAP_MGMT" | grep -Eqx '[a-z][a-z0-9]{0,14}' || die "FOUNDER_TAP_MANAGEMENT is one interface name, such as eth0: $TAP_MGMT"
+    case " $TAP_PORTS " in *" $TAP_MGMT "*) die "FOUNDER_TAP_MANAGEMENT is not one of FOUNDER_TAP_PORTS: the tap's management port is never a port it records" ;; esac
   fi
 fi
 R="$WORK/founder"; rm -rf "$R"; mkdir -p "$R"
@@ -539,7 +564,20 @@ LIST
 LISTEN_RC=0; LISTENERS=$([ "$THEN" != network-jump ] || [ -z "$REAL" ] || real_node_listeners) || LISTEN_RC=$?
 [ "$LISTEN_RC" != 1 ] || die "the jump box $REAL already listens on TCP besides SSH, which phase 15's network-jump-accepts-only-ssh refuses at the run's end: $(printf '%s' "$LISTENERS" | paste -sd ';' -). Stop those services, or use a freshly installed machine, and run again; no VM was made"
 [ "$LISTEN_RC" = 0 ] || [ "$LISTEN_RC" = 1 ] || die "the jump box $REAL: its TCP listeners could not be read (sudo -n ss -Hltnp over SSH), so phase 15's network-jump-accepts-only-ssh cannot be checked before the run; no VM was made"
-REAL_FAMILY=host-class; TP_FAMILY=host-class; NJ_FAMILY=host-class
+# real_disk_blank: the real machine's FOUNDER_NODE_DATA_DISK is a whole disk (lsblk TYPE
+# disk: not a partition, an md array or a loop device), carries no signature (wipefs -n
+# lists, never erases: no filesystem, partition table or LUKS header from an earlier run),
+# and nothing is mounted from it. Phase 5 formats a disk that holds no LUKS header, so
+# only a blank disk is ever named. Prints what the machine said; 1 when it is not blank.
+real_disk_blank() {
+  local kind out
+  kind="$(on_real "lsblk -dno TYPE $REAL_DISK")" || { echo "lsblk could not read $REAL_DISK over SSH"; return 1; }
+  [ "$kind" = disk ] || { echo "$REAL_DISK is a $kind, not a whole disk"; return 1; }
+  out="$(on_real "sudo -n wipefs -n $REAL_DISK && lsblk -no MOUNTPOINT $REAL_DISK")" || { echo "wipefs or lsblk could not read $REAL_DISK over SSH"; return 1; }
+  echo "$out"; [ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ]
+}
+[ -z "$REAL_DISK" ] || DISK_SAYS="$(real_disk_blank)" || die "FOUNDER_NODE_DATA_DISK $REAL_DISK on $REAL is not a blank whole disk, so phase 5 would format a disk in use: $(printf '%s' "$DISK_SAYS" | paste -sd ';' -). Name a blank whole disk, or wipe this one, and run again; no VM was made"
+REAL_FAMILY=host-class; TP_FAMILY=host-class; NJ_FAMILY=host-class; BG_FAMILY=small-computer; FB_FAMILY=host-class
 qemu-img create -q -f qcow2 -F qcow2 -b "$WORK/laptop.qcow2" "$R/laptop.qcow2"
 qemu-img create -q -f qcow2 -F qcow2 -b "$IMAGE" "$R/box.qcow2" ${BOX_DISK:+"$BOX_DISK"}
 qemu-img create -q -f qcow2 -F qcow2 -b "$NODE_BASE" "$R/node.qcow2" 30G
@@ -553,7 +591,7 @@ if [ "$THEN" = network-jump ] && [ -z "$REAL" ]; then qemu-img create -q -f qcow
 if [ "$THEN" = simple-boundary ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/sb.qcow2" 30G; seed sb ubuntu "$SB_N"; fi
 if [ "$THEN" = vendor-gateway ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/vg.qcow2" 30G; seed vg ubuntu "$VG_N"; fi
 if [ "$THEN" = goat-processors ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/gp.qcow2" 30G; seed gp ubuntu "$OBS_N"; fi
-if [ "$THEN" = federation-boundary ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/fb.qcow2" 30G; seed "$FB" ubuntu "$FB_N"; fi
+if [ "$THEN" = federation-boundary ] && [ -z "$REAL" ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/fb.qcow2" 30G; seed "$FB" ubuntu "$FB_N"; fi
 if [ "$THEN" = overlay ]; then qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/ov.qcow2" 30G; seed ov ubuntu "$OBS_N"; fi
 TP_NET=()
 if [ "$THEN" = network-tap ] && [ -z "$REAL" ]; then
@@ -576,7 +614,7 @@ if [ "$THEN" = first-bite ]; then
   while IFS= read -r a; do BT_NET+=("$a"); done < <(VM_TAP_FAREND="" vm_tap_net 1)
   xorriso -as mkisofs -quiet -output "$R/$BT-seed.iso" -volid cidata -joliet -rock "$R/seed-$BT/user-data" "$R/seed-$BT/meta-data" "$R/seed-$BT/network-config" 2>/dev/null
 fi
-if [ "$THEN" = breakglass ]; then
+if [ "$THEN" = breakglass ] && [ -z "$REAL" ]; then
   # Its second interface is the out-of-band link, a bearer with its own way out: QEMU's
   # user network on 198.51.100.0/24, its default route above the LAN's (ADR 1114 §5).
   qemu-img create -q -f qcow2 -F qcow2 -b "$VM_IMAGE" "$R/bg.qcow2" 30G; seed bg ubuntu "$BG_N"
@@ -594,17 +632,17 @@ boot node "$R/node.qcow2" 3 "$NODE_MEM" 2 ""
 [ "$THEN" != obs ] || boot obs "$R/obs.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
 [ "$THEN" != goat-processors ] || boot gp "$R/gp.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
 [ "$THEN" != overlay ] || boot ov "$R/ov.qcow2" "$OBS_N" "$OBS_MEM" 2 ""
-[ "$THEN" != breakglass ] || boot bg "$R/bg.qcow2" "$BG_N" "$BG_MEM" 2 "net=198.51.100.0/24"
+[ "$THEN" != breakglass ] || [ -n "$REAL" ] || boot bg "$R/bg.qcow2" "$BG_N" "$BG_MEM" 2 "net=198.51.100.0/24"
 [ "$THEN" != network-jump ] || [ -n "$REAL" ] || boot nj "$R/nj.qcow2" "$NJ_N" "$NJ_MEM" 2 ""
 [ "$THEN" != simple-boundary ] || boot sb "$R/sb.qcow2" "$SB_N" "$SB_MEM" 2 ""
 [ "$THEN" != vendor-gateway ] || boot vg "$R/vg.qcow2" "$VG_N" "$VG_MEM" 2 ""
-[ "$THEN" != federation-boundary ] || boot "$FB" "$R/fb.qcow2" "$FB_N" "$FB_MEM" 2 ""
+[ "$THEN" != federation-boundary ] || [ -n "$REAL" ] || boot "$FB" "$R/fb.qcow2" "$FB_N" "$FB_MEM" 2 ""
 [ "$THEN" != network-tap ] || [ -n "$REAL" ] || boot tp "$R/tp.qcow2" "$TP_N" "$TP_MEM" 2 "" "${TP_NET[@]}"
 [ "$THEN" != first-bite ] || boot "$BT" "$R/bt.qcow2" "$BT_N" "$BT_MEM" 2 "" "${BT_NET[@]}"
 wait_for() { local _i; for _i in $(seq 1 120); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done; die "not after 10 minutes: $*"; }
 if [ -n "$REAL" ]; then
   real_node_link || die "the real machine $REAL on the lab's segment (node-link.py; its log: $RECORD/node-link-segment.log)"
-  TP_FAMILY=$REAL_FAMILY; NJ_FAMILY=$REAL_FAMILY
+  TP_FAMILY=$REAL_FAMILY; NJ_FAMILY=$REAL_FAMILY; BG_FAMILY=$REAL_FAMILY; FB_FAMILY=$REAL_FAMILY
 fi
 wait_for on_laptop true
 # The laptop's own resolver is the box, which serves no name yet, and phase 5 builds
@@ -682,13 +720,13 @@ gp_fabric_read() {
 # tap_decl: the network tap's host_vars. The VM's: listen from a bypass relay on its two
 # QEMU links, with QEMU's watchdog. A real tap's (--node-address): its ports, mode and
 # watchdog module from FOUNDER_TAP_PORTS, FOUNDER_TAP_MODE and FOUNDER_TAP_WATCHDOG_MODULE.
-# Management is lan0 either way: the VM's LAN, or goat-lab-link's tap on the real machine.
+# Management is the VM's LAN, lan0; on the real machine, FOUNDER_TAP_MANAGEMENT (default lan0).
 tap_decl() {
-  local mode=listen ports="tap0, tap1" wd=i6300esb
-  [ -z "$REAL" ] || { mode="$TAP_MODE"; ports="$(printf '%s' "$TAP_PORTS" | sed 's/ /, /')"; wd="$TAP_WATCHDOG"; }
+  local mode=listen ports="tap0, tap1" wd=i6300esb mgmt=lan0
+  [ -z "$REAL" ] || { mode="$TAP_MODE"; ports="$(printf '%s' "$TAP_PORTS" | sed 's/ /, /')"; wd="$TAP_WATCHDOG"; mgmt="${TAP_MGMT:-lan0}"; }
   printf 'tap:\n  mode: %s\n' "$mode"
   [ "$mode" != listen ] || printf '  source: bypass-relay\n'
-  printf '  ports: [%s]\n  management: lan0\ngoatrope_record:\n  ports: [%s]\n  filter: ""\n  file_mb: 5\n  files: 4\n' "$ports" "$ports"
+  printf '  ports: [%s]\n  management: %s\ngoatrope_record:\n  ports: [%s]\n  filter: ""\n  file_mb: 5\n  files: 4\n' "$ports" "$mgmt" "$ports"
   [ -z "$wd" ] || printf 'tap_watchdog_module: %s\n' "$wd"
 }
 # The network tap's checks (gate J21): on the tap, over the laptop; the far ends of its
@@ -805,6 +843,43 @@ real_disk_unmanaged() {
   on_laptop "cd ~/goatcore/ops/ansible && mkdir -p group_vars/$1 && printf '%s\n' '# The real machine'\''s disk is not managed by this run: join-node leaves it as it is (GB-481).' 'luks_volumes_mgmt_host: []' > group_vars/$1/zz-real-disk.yml" || return 1
   DECLS+=("group_vars/$1/zz-real-disk.yml: luks_volumes_mgmt_host: [], the real machine's disk ($REAL) left as it is: join-node is told not to manage it, whatever it holds; the run measures the machine's enrolment, not its encryption; its root device is in real-node.txt (GB-481)")
 }
+# real_disk_tpm2 <group>: the real machine's data disk (FOUNDER_NODE_DATA_DISK) declared as
+# join-node encrypts one: a LUKS volume that phase 5 formats when the disk holds no LUKS
+# header, opened at boot by the machine's TPM, its passphrase slot the break-glass. The
+# passphrase is made on the laptop for this run and stays in that group_vars file, the
+# laptop user's alone; neither the command text nor the record holds it. LAB ONLY: a
+# later run on the same disk needs that passphrase or a disk wiped again.
+real_disk_tpm2() {
+  on_laptop "cd ~/goatcore/ops/ansible && mkdir -p group_vars/$1 && (umask 077 && printf '%s\n' '# The real machine'\''s data disk: encrypted by join-node phase 5, opened at boot by its TPM.' 'luks_volumes_mgmt_host:' '  - name: goat-data' '    device: $REAL_DISK' '    mount_point: /opt/goat-data' '    filesystem: ext4' '    unlock_modes: [passphrase, tpm2]' '    format_if_unformatted: true' \"    passphrase: lab-\$(openssl rand -hex 24)\" > group_vars/$1/zz-real-disk.yml)"
+  DECLS+=("group_vars/$1/zz-real-disk.yml: luks_volumes_mgmt_host, one volume goat-data on the real machine's $REAL_DISK at /opt/goat-data (ext4), unlock modes passphrase and tpm2, formatted in phase 5 if it holds no LUKS header; its passphrase made on the laptop for this run (openssl rand) and kept out of the record")
+}
+# real_disk <group>: the real machine's disk, by the setting: its data disk encrypted and
+# opened by its TPM, or every disk left as it is.
+real_disk() {
+  if [ -n "$REAL_DISK" ]; then real_disk_tpm2 "$1"; else real_disk_unmanaged "$1"; fi
+}
+# real_disk_tpm2_check: the real machine rebooted once, then its data volume read open and
+# mounted with no passphrase given, its LUKS header holding a TPM2 token; the boot's
+# journal lines for the volume go to the record. The volume is read only once the
+# machine answers from a new boot (its boot id changed): phase 5 left it open with its
+# passphrase, so a reboot that never ran would leave every read passing.
+real_disk_tpm2_check() {
+  local i out before now=""
+  before="$(on_real 'cat /proc/sys/kernel/random/boot_id')" && [ -n "$before" ] || { echo "the real machine's boot id could not be read before its reboot"; return 1; }
+  on_real 'sudo -n systemctl reboot' || true
+  sleep "${FOUNDER_REBOOT_SETTLE:-30}"
+  for i in $(seq 1 30); do
+    now="$(on_real 'cat /proc/sys/kernel/random/boot_id' 2>/dev/null)" && [ -n "$now" ] && [ "$now" != "$before" ] && break
+    [ "$i" = 30 ] && { echo "the real machine did not answer from a new boot: boot id still $before"; return 1; }
+    sleep 10
+  done
+  echo "boot id $before -> $now"
+  out="$(on_real "sudo -n cryptsetup status goat-data | head -1; echo \"mount: \$(findmnt -no SOURCE /opt/goat-data)\"; echo \"tpm2 tokens: \$(sudo -n cryptsetup luksDump $REAL_DISK | grep -c systemd-tpm2)\"; sudo -n journalctl -b -o short-monotonic --no-pager | grep -iE 'goat-data|tpm2' | tail -12")" || true
+  printf '%s\n' "$out"
+  printf '%s\n' "$out" | grep -q '^/dev/mapper/goat-data is active' \
+    && printf '%s\n' "$out" | grep -qx 'mount: /dev/mapper/goat-data' \
+    && printf '%s\n' "$out" | grep -Eqx 'tpm2 tokens: [1-9][0-9]*'
+}
 # class_acl <SUFFIX> <what the class is>: a class the goatlite's ACL does not carry, added
 # as a person adds one: the group in the goatlite's taxonomy block, and in its rule
 # intents PLATFORM-ADMIN reaching it on tcp 22, one way, which join-node requires before
@@ -888,11 +963,25 @@ netbird_version: "$NB_VERSION"
 goat_lab_harness: vm-founder
 goat_lab_harness_zone: $zone
 EOF
-# A full founder declares its disk as the goatlite does (no time on disk encryption, the
-# operator 4 Dec 2026): the lab's cloud image is not encrypted (GB-481).
+# A full founder declares its disk as the goatlite does (no time on disk encryption,
+# decided 4 Dec 2026): the lab's cloud image is not encrypted (GB-481).
 if [ "$PRESET" = full ]; then
   on_laptop "cd ~/goatcore/ops/ansible && echo 'luks_volumes_mgmt_host: []' >> group_vars/${NET}_hosts/zz-vm-founder.yml"
   DECLS+=("group_vars/${NET}_hosts/zz-vm-founder.yml: luks_volumes_mgmt_host: [], the full founder's disk as $ORIGIN declares its own: not encrypted (GB-481)")
+fi
+# --write-classes: the goatnet is born on goat_admin (ADR 1296 D1). Its admin stores
+# are schemas of that one database from the founder's first deploy, and the joining
+# site's stores are too, so goat_admin is the database the two sites replicate (named
+# in spock_mesh_databases below; a goatnet on the stores' own databases does not
+# replicate them). Written before the standup: turning the flag on after a store has
+# rows in its own database is refused (GB-593). The joining site takes this file with
+# the founder's group_vars copy.
+if [ -n "$WRITE_CLASSES" ]; then
+  on_laptop "cat > ~/goatcore/ops/ansible/group_vars/${NET}_hosts/zz-vm-goat-admin.yml" <<'EOF'
+# Born on goat_admin: the admin stores are schemas of one database (ADR 1296 D1).
+admin_stores_shared_database: true
+EOF
+  DECLS+=("admin_stores_shared_database: true at $NET before its standup (group_vars/${NET}_hosts/zz-vm-goat-admin.yml), and at a joining site by the copy of the founder's group_vars: the goatnet is born on goat_admin, its admin stores schemas of that one database (ADR 1296 D1)")
 fi
 # With --then network-jump the jump box's SPIRE agent attests to the founder's SPIRE server
 # over the LAN they share (ADR 1164; join-node refuses otherwise, GB-490), so the server
@@ -996,6 +1085,17 @@ EOF
     # The router trust file and restart container that spire-trust-sync keeps current
     # follow the site's zenoh_stack, which its vars.yml takes from the founder's: they
     # are copied as they are, the names join-node requires for that stack (GB-465).
+    # With --write-classes both sites replicate goat_admin, where their admin stores
+    # are (zz-vm-goat-admin.yml above): the registry in its own set and the console's
+    # two stores in id_console, each table named with its store's schema, as
+    # spock-mesh-peering's spock_mesh_goat_admin_database lists them. The database and
+    # its sets are spelled out: the store roles read the names, and they have no
+    # spock-mesh-peering defaults to resolve that variable with.
+    GOAT_ADMIN_REPL=""
+    [ -z "$WRITE_CLASSES" ] || GOAT_ADMIN_REPL='
+  - name: goat_admin
+    replication_sets: [portal_registry, id_console]
+    repsets: "{{ spock_mesh_goat_admin_database.repsets }}"'
     on_laptop "cd ~/goatcore/ops/ansible/group_vars && mkdir -p $JG && for f in ${NET}_hosts/*.yml; do [ \"\${f##*/}\" = vars.yml ] || cp \"\$f\" $JG/; done && sed -i -e '/^spire_trust_domain:/d' -e 's/[A-Z0-9_]*_SPIRE_DB_PASS/${JUP}_SPIRE_DB_PASS/' $JG/*.yml && cat > /tmp/joiner.yml" <<EOF
 goatnet_founder: false
 join_founder_site: $NET
@@ -1037,7 +1137,7 @@ spock_mesh_databases:
     replication_sets: [netbird_mgmt]
     repset:
       name: netbird_mgmt
-      tables: "{{ spock_mesh_netbird_mgmt_tables }}"
+      tables: "{{ spock_mesh_netbird_mgmt_tables }}"${GOAT_ADMIN_REPL}
 # Its data router dials the founder router's mesh address, and the founder's dials it
 # back (below), as tutorial 2 has an operator declare both (join-node refuses a joiner
 # with none, GB-602).
@@ -1141,14 +1241,15 @@ EOF
     # other's server. Files of their own, after spire.yml, which sets federation off.
     on_laptop "cd ~/goatcore/ops/ansible/group_vars && printf 'spire_federation_enabled: true\nspire_federation_publish_bundle_endpoint: true\nspire_federation_bundle_host_bind: \"{{ mesh_ip_a }}\"\nspire_federates_with:\n  - trust_domain: $NET.$zone\n    endpoint_spiffe_id: \"spiffe://$NET.$zone/spire/server\"\n    bundle_endpoint_url: \"https://{{ hostvars[%s].mesh_ip_a }}:8444\"\n    bootstrap_from: mgmt-$NET-01\n' \"'mgmt-$NET-01'\" > $JG/zz-vm-spire-federation.yml && printf 'spire_federation_enabled: true\nspire_federation_publish_bundle_endpoint: true\nspire_federation_bundle_host_bind: \"{{ mesh_ip_a }}\"\nspire_federates_with:\n  - trust_domain: $JSITE.$zone\n    endpoint_spiffe_id: \"spiffe://$JSITE.$zone/spire/server\"\n    bundle_endpoint_url: \"https://{{ hostvars[%s].mesh_ip_a }}:8444\"\n    bootstrap_from: $NODE\n' \"'$NODE'\" > ${NET}_hosts/zz-vm-spire-federation.yml"
     DECLS+=("SPIRE federation between the two sites in each site's group_vars (ADR 1164 D2)")
-    on_laptop "cd ~/goatcore && cat >> ops/ansible/group_vars/${NET}_hosts/zz-vm-founder.yml" <<'EOF'
+    on_laptop "cd ~/goatcore && cat >> ops/ansible/group_vars/${NET}_hosts/zz-vm-founder.yml" <<EOF
 spock_mesh_databases:
   - name: netbird
     replication_sets: [netbird_mgmt]
     repset:
       name: netbird_mgmt
-      tables: "{{ spock_mesh_netbird_mgmt_tables }}"
+      tables: "{{ spock_mesh_netbird_mgmt_tables }}"${GOAT_ADMIN_REPL}
 EOF
+    [ -z "$WRITE_CLASSES" ] || DECLS+=("goat_admin replicates between $NET and $JSITE: spock_mesh_databases at both sites names it, the registry in set portal_registry and the console's two stores in set id_console (spock-mesh-peering's spock_mesh_goat_admin_database), so the hub's slot ranges reach $JSITE's registry and its portal starts")
     DECLS+=("the founder's replication with the joining site (goatlite-growth.md section 5): participates_in_spock, an explicit topology naming $JSITE, ory_spock_enabled, and the NetBird tables in the netbird_mgmt replication set (spock_mesh_databases, ADR 1084 D1), on both sites")
     DECLS+=("the joining site's Spock publisher host, its own address $NODE_ADDR (spock_mesh_publisher_host): its signal_uri names the founder")
     # The joining site's group is a member of the goatnet in the goatlite's pin
@@ -1288,6 +1389,23 @@ EOF
     NOT_RUN+=("join-node phase 2: preparing the phone's Linux VM over the debug bridge (Debian's kernel with its boot settings, the integrity checks) is the phone's own; gate rows H7 and H8 measure it on hardware")
     REACH="--via usb"
   fi
+  # --write-classes: the identity console at both sites, before the join, for the rows
+  # that measure it (I3, I4, I5). A goatlite leaves it off; admin-console-declare.py
+  # turns it on in a file of each site's own and lifts the goatlite's absent pin.
+  # `goatbuilder pins` renders its image and the goatnet's CA signs the intent again
+  # (GB-383); secrets init generates the values the declaration names; the founder's
+  # NetBird mints the enrollment watcher's identity, which the joining site shares.
+  # The console is deployed at the hub here; at the joining site join-node phase 13
+  # builds it, with its OAuth2 client (id-console-<site_id>) written at the hub.
+  if [ -z "$STOPPED" ] && [ -n "$WRITE_CLASSES" ] && [ -n "$JSITE" ]; then
+    on_laptop "cd ~/goatcore && python3 ops/e2e/vm/admin-console-declare.py $NET ${NET}_hosts $NET && python3 ops/e2e/vm/admin-console-declare.py $NET $JG $JSITE $NET" || STOPPED="declaring the identity console at $NET and $JSITE"
+    [ -n "$STOPPED" ] || sign_intent_script ac-sign-intent.py || STOPPED="the intent signer for $NET"
+    [ -n "$STOPPED" ] || step console-pins "goatbuilder -v --offline pins --yes && python3 ~/ac-sign-intent.py $NET && goatbuilder -v --offline pins --check && grep -q ^id_admin_console_image: ops/ansible/group_vars/${NET}_hosts/pins.yml" || STOPPED="the pins and the signed intent with the identity console"
+    [ -n "$STOPPED" ] || step console-secrets "goatbuilder -v --offline secrets init --env $NET && goatbuilder -v --offline secrets init --env $JSITE" || STOPPED="the identity console's secrets"
+    [ -n "$STOPPED" ] || step console-enrollwatch "python3 ops/scripts/netbird-service-identities.py $NET --group ${NET}_hosts --mint --only console-enrollwatch" || STOPPED="the console's NetBird service identity"
+    [ -n "$STOPPED" ] || step console-hub "goatbuilder -v --offline --yes deploy --env $NET --component id-admin-console --group ${NET}_hosts --ack vm-admin-console" || STOPPED="the identity console at $NET"
+    DECLS+=("the identity console at $NET and $JSITE (group_vars/<site>_hosts/zz-vm-console.yml, ops/e2e/vm/admin-console-declare.py): on, its sign-in proxy on, its store postgres, each secret read from the deployer's environment by the name secrets init generates; the goatlite's absent pin for it removed from lite-pins.yaml, the pins rendered and the intent signed again; the enrollment watcher's NetBird identity minted at $NET; deployed at $NET; at $JSITE, join-node phase 13 builds it with its client at the hub")
+  fi
   # The onboard runner bind-mounts its host's goat and requires one at least its
   # role's minimum there. A goatnet serves goat from goat-get or pins a release; the
   # harness runs offline and serves none, so the laptop installs its own (built from
@@ -1397,11 +1515,13 @@ EOF
   # BREAKGLASS tier the goatlite's ACL carries; join-node refuses it otherwise (GB-431).
   if [ -z "$STOPPED" ] && [ "$THEN" = breakglass ]; then
     BGG="$(printf '%s' "$NET" | tr '-' '_')_breakglass_hosts"
+    BG_OOB_SAYS="QEMU's user network on 198.51.100.0/24 standing in for a bearer with its own way out"
+    [ -z "$REAL" ] || BG_OOB_SAYS="the real machine's second interface, as the person named it in FOUNDER_OOB_INTERFACE"
     on_laptop "cd ~/goatcore && sed -i 's/^\(      - {name: $NET, role: founder, classes: {core: {}\)}}\$/\1, breakglass: {}}}/' ops/goatbuilder/goatbuilder.yaml && grep -q '^      - {name: $NET, role: founder, classes: {core: {}, breakglass: {}}}\$' ops/goatbuilder/goatbuilder.yaml" || STOPPED="declaring the breakglass class at $NET"
-    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '[$BGG]\n$BG ansible_host=$BG_ADDR ansible_user=ubuntu\n' > inventory/$NET-breakglass-nodes.ini && sed -i 's/^has_breakglass_node: false\$/has_breakglass_node: true/' group_vars/${NET}_hosts/vars.yml && grep -qx 'has_breakglass_node: true' group_vars/${NET}_hosts/vars.yml && mkdir -p group_vars/$BGG && printf 'site_id: $NET\nplatform_family: small-computer\nbreakglass_oob_interface: oob0\nnetbird_version: \"$NB_VERSION\"\n' > group_vars/$BGG/vars.yml" || STOPPED="declaring the break-glass machine"
-    DECLS+=("the break-glass machine $BG: the breakglass class at $NET in goatbuilder.yaml, has_breakglass_node: true for $NET in its vars.yml, where $ORIGIN declares false and where the acceptance values are read, its line in inventory/$NET-breakglass-nodes.ini under [$BGG], and group_vars/$BGG with its site (site_id, which mesh-enroll-host.yml reads to give the NetBird client the goatnet's root), the NetBird client the run pins ($NB_VERSION, which the host baseline installs only where the machine's group declares it), its out-of-band interface oob0 (QEMU's user network on 198.51.100.0/24 standing in for a bearer with its own way out) and the small-computer family")
-    STAND_INS+=("the break-glass machine's out-of-band bearer: QEMU's user network on its second interface, DHCP at route metric 2000; no separate overlay VPN rides it (ADR 1114 section 4's interim bad-day path is not installed in the lab)")
-    [ -n "$STOPPED" ] || lab_disk_unencrypted "$BGG" || STOPPED="declaring $BGG's disk as the lab's, not encrypted"
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore/ops/ansible && printf '[$BGG]\n$BG ansible_host=$BG_ADDR ansible_user=$BG_USER\n' > inventory/$NET-breakglass-nodes.ini && sed -i 's/^has_breakglass_node: false\$/has_breakglass_node: true/' group_vars/${NET}_hosts/vars.yml && grep -qx 'has_breakglass_node: true' group_vars/${NET}_hosts/vars.yml && mkdir -p group_vars/$BGG && printf 'site_id: $NET\nplatform_family: $BG_FAMILY\nbreakglass_oob_interface: $BG_OOB\nnetbird_version: \"$NB_VERSION\"\n' > group_vars/$BGG/vars.yml" || STOPPED="declaring the break-glass machine"
+    DECLS+=("the break-glass machine $BG: the breakglass class at $NET in goatbuilder.yaml, has_breakglass_node: true for $NET in its vars.yml, where $ORIGIN declares false and where the acceptance values are read, its line in inventory/$NET-breakglass-nodes.ini under [$BGG], and group_vars/$BGG with its site (site_id, which mesh-enroll-host.yml reads to give the NetBird client the goatnet's root), the NetBird client the run pins ($NB_VERSION, which the host baseline installs only where the machine's group declares it), its out-of-band interface $BG_OOB ($BG_OOB_SAYS) and the $BG_FAMILY family")
+    [ -n "$REAL" ] || STAND_INS+=("the break-glass machine's out-of-band bearer: QEMU's user network on its second interface, DHCP at route metric 2000; no separate overlay VPN rides it (ADR 1114 section 4's interim bad-day path is not installed in the lab)")
+    [ -n "$STOPPED" ] || if [ -n "$REAL" ]; then real_disk "$BGG"; else lab_disk_unencrypted "$BGG"; fi || STOPPED="declaring $BGG's disk"
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
       step "bg-join-$n" "env OWNER_EMAIL=admin@example.org goatbuilder -v --offline --yes join-node $NET$MODEARG --site $NET --node $BG --class breakglass --address $BG_ADDR --from $n --to $n" || { STOPPED="join-node --class breakglass phase $n"; break; }
     done
@@ -1409,7 +1529,9 @@ EOF
     # the lab's unencrypted VM it refuses on that one check (as types/breakglass.sh
     # expects); the step passes when that is the only check it refuses.
     [ -n "$STOPPED" ] || step bg-doctor-target "goatbuilder -v --offline doctor --target breakglass --site $NET --node $BG --all > /tmp/bg-doctor.txt 2>&1; cat /tmp/bg-doctor.txt; [ \"\$(grep -c ^FAIL /tmp/bg-doctor.txt)\" = 1 ] && grep -q \"^FAIL  *encryption  *UNKNOWN\" /tmp/bg-doctor.txt" || STOPPED="doctor --target breakglass"
-    [ -n "$STOPPED" ] || NOT_RUN+=("doctor --target breakglass's encryption check: the lab VM has no encrypted root, so it reads UNKNOWN and is the one check doctor refuses; a builder-made board is the check")
+    BG_ROOT_SAYS="the lab VM has no encrypted root"
+    [ -z "$REAL" ] || BG_ROOT_SAYS="the real machine's disk is left as it is and not measured (GB-481)"
+    [ -n "$STOPPED" ] || NOT_RUN+=("doctor --target breakglass's encryption check: $BG_ROOT_SAYS, so it reads UNKNOWN and is the one check doctor refuses; a builder-made board is the check")
   fi
   # --then network-jump: a network-gear jump box joins the founder's site, declared as a
   # person adds one (ADR 1183): the site says it has one, the class at the site, the
@@ -1445,7 +1567,7 @@ EOF
     [ -n "$STOPPED" ] || sign_intent_script nj-sign-intent.py || STOPPED="the intent signer for $NET"
     [ -n "$STOPPED" ] || step nj-pins "goatbuilder -v --offline pins --yes && python3 ~/nj-sign-intent.py $NET && goatbuilder -v --offline pins --check && grep -q ^spire_server_image: ops/ansible/group_vars/$NJG/pins.yml && grep -q ^spire_agent_image: ops/ansible/group_vars/$NJG/pins.yml && grep -q ^herd_connector_image: ops/ansible/group_vars/$NJG/pins.yml" || STOPPED="the pins and the signed intent with $NJG"
     DECLS+=("the network-jump machine's group $NJG a member of the goatnet $NET in lite-pins.yaml, the stand-in image as its deviation of herd-connector there, its pins.yml (spire_server_image, spire_agent_image, herd_connector_image) and the goatnet's intent rendered by goatbuilder pins, and the intent signed again with the goatnet's CA")
-    [ -n "$STOPPED" ] || if [ -n "$REAL" ]; then real_disk_unmanaged "$NJG"; else lab_disk_unencrypted "$NJG"; fi || STOPPED="declaring $NJG's disk"
+    [ -n "$STOPPED" ] || if [ -n "$REAL" ]; then real_disk "$NJG"; else lab_disk_unencrypted "$NJG"; fi || STOPPED="declaring $NJG's disk"
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
       if [ "$n" = 13 ]; then
         on_laptop "ssh -o BatchMode=yes $NJ_USER@$NJ_ADDR 'sudo sh -eu'" <<'SPIFFE' || { STOPPED="the SPIFFE stand-in on $NJ"; break; }
@@ -1583,7 +1705,7 @@ PY
     vg_running() {
       on_laptop "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$VG_ADDR 'set -e; readlink -f /opt/vendor-bridges/picogrid-ecn/current; cat \"\$(dirname \"\$(readlink -e /opt/goat/releases/vendor-bridge-picogrid-ecn/current)\")/.ref\"; echo; systemctl is-active vendor-bridges-picogrid-ecn.service'" > "$R/vg-running.txt" 2>&1
       cat "$R/vg-running.txt"
-      grep -qx '/opt/vendor-bridges/picogrid-ecn/0.1.0' "$R/vg-running.txt" && grep -q '^USAREUR-AF/vendor-bridges@picogrid-ecn-v0.1.0@sha256:' "$R/vg-running.txt" && grep -qx active "$R/vg-running.txt"
+      grep -qx '/opt/vendor-bridges/picogrid-ecn/0.1.1' "$R/vg-running.txt" && grep -q '^USAREUR-AF/vendor-bridges@picogrid-ecn-v0.1.1@sha256:' "$R/vg-running.txt" && grep -qx active "$R/vg-running.txt"
     }
     # One weather-station position record, published under the goatnet's own name (the
     # key expression its group declares) on the fabric by a client of the
@@ -1592,7 +1714,7 @@ PY
     vg_track() {
       on_laptop "ssh -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$VG_ADDR 'sudo -u vendor-bridges /usr/bin/python3 -I -B - /opt/vendor-bridges/picogrid-ecn/current/lib tcp/10.88.0.2:17447 6969 $NET'" <<'PY'
 import json, socket, sys, time
-sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, "%s/%d.%d" % (sys.argv[1], *sys.version_info[:2]))  # lib/<X.Y>, this Python's
 import zenoh
 listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 listener.bind(("127.0.0.1", int(sys.argv[3])))
@@ -1784,10 +1906,10 @@ PY
     [ -n "$STOPPED" ] || class_acl PEERING-EDGE "A federation edge router (ADR 1219): placed by the membership declaration; reached by the administrator on SSH only." || STOPPED="the PEERING-EDGE class in the goatlite's ACL"
     [ -n "$STOPPED" ] || step fb-acl "goatbuilder -v --offline standup $NET$SITEARG$MODEARG --from 12 --to 12 --ack vm-founder --yes" || STOPPED="the goatlite's ACL with the PEERING-EDGE class"
     DECLS+=("the PEERING-EDGE class in the goatlite's ACL: the group in its taxonomy (ops/ansible/netbird_acl_taxonomy.yml) and the rule PLATFORM-ADMIN to PEERING-EDGE on tcp 22, one way, in its rule intents, regenerated (ops/warrant/generate.py) and applied by standup phase 12 again")
-    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && printf '\n[$FBG]\n$FB ansible_host=$FB_ADDR ansible_user=ubuntu\n' >> ops/ansible/inventory/mgmt-hosts.ini && mkdir -p ops/ansible/group_vars/$FBG && printf 'site_id: $NET\nplatform_family: host-class\nnetbird_version: \"$NB_VERSION\"\n' > ops/ansible/group_vars/$FBG/vars.yml && mkdir -p $MEMB && printf 'version: 1\nscope: $NET\nconverge: enforce\n' > $MEMB/_scope.yaml && printf 'version: 1\nscope: $NET\ngenerated_from: \"\"\nidentity_hashes: {}\npeople: {}\n' > $MEMB/_baseline.generated.yaml && printf 'version: 1\nentries:\n  - peer: $FB\n    exact: [$UPN-PEERING-EDGE]\n    owner: admin@example.org\n    reason: the federation boundary of $NET, placed in PEERING-EDGE alone (ADR 1219)\n' > $MEMB/substrate.yaml" || STOPPED="declaring the federation boundary"
-    DECLS+=("the federation boundary $FB: the federation-boundary class at $NET in goatbuilder.yaml, its line under [$FBG] in inventory/mgmt-hosts.ini, group_vars/$FBG with its site (site_id), the NetBird client the run pins ($NB_VERSION) and the host-class family, and the site's membership declaration $MEMB (converge: enforce; no person baseline; one entry: $FB exact [$UPN-PEERING-EDGE])")
+    [ -n "$STOPPED" ] || on_laptop "cd ~/goatcore && printf '\n[$FBG]\n$FB ansible_host=$FB_ADDR ansible_user=$FB_USER\n' >> ops/ansible/inventory/mgmt-hosts.ini && mkdir -p ops/ansible/group_vars/$FBG && printf 'site_id: $NET\nplatform_family: $FB_FAMILY\nnetbird_version: \"$NB_VERSION\"\n' > ops/ansible/group_vars/$FBG/vars.yml && mkdir -p $MEMB && printf 'version: 1\nscope: $NET\nconverge: enforce\n' > $MEMB/_scope.yaml && printf 'version: 1\nscope: $NET\ngenerated_from: \"\"\nidentity_hashes: {}\npeople: {}\n' > $MEMB/_baseline.generated.yaml && printf 'version: 1\nentries:\n  - peer: $FB\n    exact: [$UPN-PEERING-EDGE]\n    owner: admin@example.org\n    reason: the federation boundary of $NET, placed in PEERING-EDGE alone (ADR 1219)\n' > $MEMB/substrate.yaml" || STOPPED="declaring the federation boundary"
+    DECLS+=("the federation boundary $FB: the federation-boundary class at $NET in goatbuilder.yaml, its line under [$FBG] in inventory/mgmt-hosts.ini, group_vars/$FBG with its site (site_id), the NetBird client the run pins ($NB_VERSION) and the $FB_FAMILY family, and the site's membership declaration $MEMB (converge: enforce; no person baseline; one entry: $FB exact [$UPN-PEERING-EDGE])")
     STAND_INS+=("the membership declaration's converger, which a governed goatnet runs on its management host on a timer (warrant-membership.yml): the laptop runs the same goat warrant apply --mode enforce --max-changes 1 every 15 s while join-node phase 10 runs, in a goat context $NET that names the goatnet's root as its CA (ca-roots.pem), and the stored token under the declared posture; its log is fb-converger.log")
-    [ -n "$STOPPED" ] || lab_disk_unencrypted "$FBG" || STOPPED="declaring $FBG's disk as the lab's, not encrypted"
+    [ -n "$STOPPED" ] || if [ -n "$REAL" ]; then real_disk "$FBG"; else lab_disk_unencrypted "$FBG"; fi || STOPPED="declaring $FBG's disk"
     [ -n "$STOPPED" ] || for n in $(seq 1 15); do
       if [ "$n" = 10 ]; then
         on_laptop "cd ~/goatcore && mkdir -p ~/.goat/contexts/$NET && cp ops/enrollment/ca/$NET/root-cert.pem ~/.goat/contexts/$NET/ca-roots.pem && rm -f /tmp/fb-converger.stop && : > /tmp/fb-converger.log && (nohup sh -c 'export PATH=\$HOME/.local/bin:\$PATH; while [ ! -e /tmp/fb-converger.stop ]; do python3 ops/secrets/posture.py exec -- env GOAT_CONTEXT=$NET goat warrant apply --membership --scope $NET --file $MEMB --acl-declaration ops/ansible --mode enforce --max-changes 1 --mgmt-url https://netbird.$zone --state-dir /tmp/fb-warrant-state >> /tmp/fb-converger.log 2>&1; echo \"-- \$(date -u +%H:%M:%SZ) exit \$?\" >> /tmp/fb-converger.log; sleep 15; done' > /dev/null 2>&1 &)" || { STOPPED="starting the membership converger"; break; }
@@ -1960,6 +2082,9 @@ EOF
     [ -n "$STOPPED" ] || step overlay-changed-copy-refused "bash /tmp/laptop-overlay.sh changed-copy $OV" || STOPPED="a changed kept copy refused"
   fi
 fi
+# FOUNDER_NODE_DATA_DISK: one reboot of the real machine, then its data volume read open
+# by its TPM, with no passphrase given.
+[ -n "$STOPPED" ] || [ -z "$REAL_DISK" ] || host_step real-disk-tpm-unlock real_disk_tpm2_check || STOPPED="the real machine's data volume opened by its TPM after a reboot"
 if [ -z "$STOPPED" ] && [ "$ANSWER11" = 0 ]; then
   NOT_RUN+=("join-node phase 13: a core machine at the founder's site runs the site's bootstrap again, which needs the administrator of standup phase 11")
   NOT_RUN+=("join-node phase 14: it reaches the node at its mesh address, and the mesh carries nothing before standup phase 12 applies the declared ACL")

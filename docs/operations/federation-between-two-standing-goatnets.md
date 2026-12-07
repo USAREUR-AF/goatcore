@@ -49,7 +49,9 @@ peering needs a second machine on the goatnet's mesh for the edge (the `federati
 target type). For a rehearsal with synthetic data only, the peering can name the one box as both
 edge and core (`edge_class: core`, and `hosts:` with the box for `edge` and `core`), as
 [tutorial 4](../tutorials/04-two-sovereigns.md)'s two-host run does. Phase 10 (admission) between
-two goatlites has not yet run to the end: treat it as a first run.
+two goatlites has not yet run to the end: treat it as a first run. In the acceptance session
+(step 6) your own probes run on the edge host, here the box: give it in `hosts:` by its IPv4
+address, or set `goat_federation_probe_rest_ip` to that address.
 
 ## Before the call (each side, alone)
 
@@ -119,6 +121,13 @@ two goatlites has not yet run to the end: treat it as a first run.
      `<state_dir>/<goatnet>-ca/ca.key.age`) is opened in phase 8 only with
      `goat_federation_ca_key_from_age: true` in the edge group's group_vars (or
      `FED_CA_KEY_FROM_AGE=1`); without it the run stops at phase 8, after phases 1 to 7;
+   - when `goatbuilder` runs on another machine than the edge host (a laptop or a workspace),
+     `goat_zenoh_edge_install_certs: true` in a hand-written file under
+     `ops/ansible/group_vars/<edge_group>/` (for example `certs.yml`), or under
+     `group_vars/peering_edges/` or `group_vars/all/` for every edge. Phase 8 places the leaves
+     and our CA on the machine that runs `goatbuilder`, and the role then copies them to the edge;
+     `goatbuilder` does not read the switch from a site group's group_vars. Without it, phase 12
+     refuses ([GB-275](../reference/errors/GB-275.md)). Set it before `allocate` (step 3);
    - `environments[].peering_directory` (the directory's `url`, and `ca_cert` if its
      certificate is not a public one);
    - the edge and core in your site inventory, if the peering does not name `hosts:`;
@@ -126,6 +135,17 @@ two goatlites has not yet run to the end: treat it as a first run.
      `zenoh_sovereign_peerings` entry's `sovereign` written as a literal id, not a template.
      Admission finds a partner's existing entry by that literal value; an entry whose
      `sovereign` is templated is not found, and a second entry for the same partner is added.
+   - for a WireGuard transport, the link's FIPS statement, in `ops/ansible/group_vars/all.yml`.
+     WireGuard's primitives are not FIPS-approved, so phase 11 refuses to open the link
+     (`goat-peering-wg refuses: peering_wg_fips_required is true ...`) until one of these is
+     set. `plan` does not check it, so it reports READY without it:
+
+     ```yaml
+     # the link proceeds under waiver DBB-WVR-001, with the reason recorded:
+     peering_wg_fips_waived_reason: "<why this link proceeds without a FIPS claim>"
+     # or: this edge is outside the FIPS claim
+     # peering_wg_fips_required: false
+     ```
    - `ops/federation/<env>/federation.toml`, the environment's own file that `allocate` copies
      into each peering's. Besides `sovereign_id`, `term_days` and `cut_contact`:
 
@@ -221,6 +241,30 @@ two goatlites has not yet run to the end: treat it as a first run.
    ```bash
    FED_ACCEPTANCE_SESSION=<work>/session.json goatbuilder federate test <partner> --env <env>
    ```
+
+   In a session, goatbuilder gives phase 14 your own probe launcher, `FED_PROBE_LAUNCHER_OURS`
+   (`ops/federation/standup/probe-identities.sh`): three probe sessions on your edge host, each
+   holding an identity from your CA (your agreed name, a name nobody agreed, the partner's core's
+   name), dial the partner's edge, and the partner judges them on its own edge's trace. Without
+   them the partner's refusal rows stay BLOCKED and `combine` exits 3. goatbuilder derives what
+   the launcher reads from your deployment:
+
+   | Value | From |
+   |---|---|
+   | the agreement, your outward leaf, the partner's CA certificate | `<work>/agreement.json`, `<work>/pki`, `<work>/theirs-ca.pem` |
+   | your edge host, reached over ssh with sudo (`FED_PL_SSH`) | `hosts.edge` and `hosts.user` of the peering, else the edge group's one inventory host |
+   | the address the probes' REST ports bind to (`FED_PL_REST_IP`) | that host, when it is an IPv4 address; else `goat_federation_probe_rest_ip` in the edge group's group_vars |
+   | the partner's link address (`FED_PL_FAR_IP`) | `goat_peering_remote_link_ip`, which phase 9 rendered |
+   | the probes' image (`FED_PL_IMAGE`) | your edge's `goat_zenoh_edge_image`, pinned by digest |
+   | your CA's issued-certificates record (`FED_PROBE_ISSUED_RECORD`) | `goat_federation_probe_issued_record`, else `issued-leaves.jsonl` beside your CA's state (`<state_dir>/<site>-ca/`) |
+   | the partner's core's name (`FED_PROBE_PARTNER_CORE_CN`) | `goat_federation_partner_core_cn` in the edge group's group_vars: never derived |
+
+   The partner's core's name crosses in neither the package nor the agreement. Each side reads
+   its own `FED_CORE_CN` in `goatbuilder federate <partner> --env <env> --dry-run` and gives it
+   to the other before the call. The REST ports are 8600 to 8602 on the edge host
+   (`FED_PL_PORT` moves them). A value set in the environment wins. A value nothing gives stops
+   phase 14 before anything starts, with GB-623 naming it and where it is read; set it, then run
+   the same command again.
 
    **This run, too, is reported as failed on both sides, even when everything works.** In a
    session, the checks of what your side sent (its delivery and persistence on the partner's
