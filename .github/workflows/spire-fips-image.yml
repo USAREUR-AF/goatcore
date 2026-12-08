@@ -14,9 +14,10 @@ name: spire-fips-image
 #         workload its SVID, on SecP256r1MLKEM768; an upstream agent still
 #         attests, on P-256).
 # images: the shared multi-arch build (_image-build.yml), one call per target.
-#         Pull requests build only; only a push to main publishes
-#         goat-spire-server-fips and goat-spire-agent-fips, so the workflow has
-#         no manual or tag trigger.
+#         Pull requests build only; a push to main, or a manual run (the
+#         weekly run of path-filtered workflows, ops/ci/weekly-path-filtered.py,
+#         starts one on main), publishes goat-spire-server-fips and
+#         goat-spire-agent-fips, as ory-fips-image.yml does.
 
 on:
   push:
@@ -28,6 +29,7 @@ on:
     paths:
       - 'ops/spire-fips/**'
       - '.github/workflows/spire-fips-image.yml'
+  workflow_dispatch:
 
 # Supersede in-flight runs for the same ref; never cancel on main.
 concurrency:
