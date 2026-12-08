@@ -46,6 +46,7 @@ pub enum PortalError {
         status: StatusCode,
         path: String,
         retry_after: Option<String>,
+        request_id: Option<String>,
     },
     /// HTTP 404 on a lookup whose 404 means "the vendor or topic is not
     /// registered". `path` as for `Http`.
@@ -85,10 +86,11 @@ pub enum PortalError {
     },
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct PortalErrorDetails {
     pub recovery: Option<PortalRecovery>,
     pub field_errors: Vec<PortalFieldError>,
+    request_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -118,6 +120,19 @@ fn retry_after_of(resp: &reqwest::Response) -> Option<String> {
     (!v.is_empty() && v.len() <= RETRY_AFTER_CAP).then(|| v.to_string())
 }
 
+fn request_id(value: &str) -> Option<String> {
+    (!value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+    .then(|| value.to_owned())
+}
+
+fn request_id_of(resp: &reqwest::Response) -> Option<String> {
+    request_id(resp.headers().get("x-request-id")?.to_str().ok()?)
+}
+
 impl PortalError {
     /// A non-2xx answer with no body worth salvaging, carrying the request
     /// path and any `Retry-After` so the CLI can say which call was refused
@@ -127,6 +142,7 @@ impl PortalError {
             status,
             path: resp.url().path().to_string(),
             retry_after: retry_after_of(resp),
+            request_id: request_id_of(resp),
         }
     }
 
@@ -144,6 +160,7 @@ impl PortalError {
             status,
             path: String::new(),
             retry_after: None,
+            request_id: None,
         }
     }
 
@@ -206,6 +223,14 @@ impl PortalError {
             _ => None,
         }
     }
+
+    /// The response's request identifier, for matching an error to portal logs.
+    pub fn request_id(&self) -> Option<&str> {
+        match self {
+            PortalError::Http { request_id, .. } => request_id.as_deref(),
+            _ => self.details()?.request_id.as_deref(),
+        }
+    }
 }
 
 /// Consume a non-2xx response, retaining any usable message or problem fields.
@@ -214,17 +239,25 @@ async fn non_2xx(resp: reqwest::Response) -> PortalError {
     let status = resp.status();
     let path = resp.url().path().to_string();
     let retry_after = retry_after_of(&resp);
+    let header_request_id = request_id_of(&resp);
     let body = read_capped(resp, ERROR_BODY_CAP).await;
     let text = body.as_deref().map(String::from_utf8_lossy);
     let json = text
         .as_deref()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
     let code = json.as_ref().and_then(salvage_code);
-    let details = json.as_ref().and_then(problem_details);
+    let mut details = json.as_ref().and_then(problem_details);
+    let request_id =
+        header_request_id.or_else(|| request_id(json.as_ref()?.get("instance")?.as_str()?));
     let message = text
         .as_deref()
         .and_then(|text| response_message(text, json.as_ref()));
     if code.is_some() || details.is_some() || message.is_some() {
+        if let Some(request_id) = request_id {
+            details
+                .get_or_insert_with(PortalErrorDetails::default)
+                .request_id = Some(request_id);
+        }
         PortalError::HttpWithBody {
             status,
             code,
@@ -238,6 +271,7 @@ async fn non_2xx(resp: reqwest::Response) -> PortalError {
             status,
             path,
             retry_after,
+            request_id,
         }
     }
 }
@@ -279,6 +313,7 @@ fn problem_details(body: &serde_json::Value) -> Option<PortalErrorDetails> {
     (recovery.is_some() || !field_errors.is_empty()).then_some(PortalErrorDetails {
         recovery,
         field_errors,
+        request_id: None,
     })
 }
 

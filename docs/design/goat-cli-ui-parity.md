@@ -243,10 +243,13 @@ error. [ADR 1184](../adr/1184-portal-rest-problem-details-and-api-version.md) de
 contract.
 
 **Built for topic creation.** `goat topic create` and the portal's Register topic form consume
-the same server code, recovery action, and ordered field errors. The create endpoint returns
-`400 validate` with every field-length violation and `409 exists` when the key is already in
-use. Both clients retain unknown codes, fall back on legacy responses, and surface
-`Retry-After` when the server sends it. The CLI emits the server code on its own `api-code:`
+the same server code, recovery action, and ordered field errors. A `400 validate` response
+identifies fields that exceed their limits or fail registry validation. For `409 exists`,
+both clients offer a way to open an active topic and explain that retired topics still
+reserve their keys. An org-scope refusal points operators to the right credentials or to
+the org's owner or custodian. Both clients retain unknown codes, fall back on legacy
+responses, and show a supplied request ID for portal-side faults and `Retry-After` for
+retry guidance. The CLI emits the server code on its own `api-code:`
 line and keeps the [CLI codes and exit statuses](goat-cli-error-codes.md) as a separate
 contract. Field names, field codes, and recovery action identifiers are locale-independent.
 

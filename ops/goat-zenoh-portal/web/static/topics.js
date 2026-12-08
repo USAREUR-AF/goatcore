@@ -170,7 +170,7 @@ function clearTopicFieldErrors(form) {
   }
 }
 
-function showTopicCreateError(form, out, error, format) {
+function showTopicCreateError(form, out, error, key, format) {
   const fields = new Map([
     ["key_pattern", "t-key"],
     ["format", format.startsWith("protobuf:") ? "t-format-msgname"
@@ -178,13 +178,19 @@ function showTopicCreateError(form, out, error, format) {
     ["schema_ref", "t-schema-ref"],
     ["description", "t-desc"],
   ]);
-  const lines = [`Error: ${error.message}`];
+  const legacyScope = error.status === 403 && error.message === "vendor scope mismatch";
+  const legacyScopeMessage = "Your current API key cannot register topics for the selected org.";
+  const summary = legacyScope ? legacyScopeMessage
+    : error.fieldErrors?.length ? "Topic registration failed." : error.message;
+  const lines = [`Error: ${summary}`];
   if (error.code) lines.push(`API code: ${error.code}`);
   if (error.recovery) {
     lines.push(error.recovery.message);
+  } else if (legacyScope) {
+    lines.push("Select the org your key belongs to, or ask the org's owner or custodian for help.");
   } else if (error.status === 409) {
     lines.push(error.code === "exists"
-      ? "Review the existing topic or choose a different key."
+      ? "An active or retired topic can reserve this key. Choose a different key."
       : "Check whether the topic key already exists before retrying.");
   } else if (error.status === 400 && error.code === "validate") {
     lines.push("Correct the topic fields and submit again.");
@@ -193,6 +199,10 @@ function showTopicCreateError(form, out, error, format) {
     const retryAfter = error.retryAfter.trim();
     if (/^\d+$/.test(retryAfter)) lines.push(`Retry after ${retryAfter} seconds.`);
     else if (Number.isFinite(Date.parse(retryAfter))) lines.push(`Retry after ${retryAfter}.`);
+  }
+  if (error.status >= 500 && error.requestId) {
+    lines.push(`Request ID: ${error.requestId}`);
+    lines.push("If the problem persists, share this request ID with a platform admin.");
   }
   let firstInvalid;
   for (const violation of error.fieldErrors || []) {
@@ -219,6 +229,12 @@ function showTopicCreateError(form, out, error, format) {
   }
   out.classList.add("error");
   out.textContent = lines.join("\n");
+  if (error.status === 409 && error.code === "exists" && error.recovery?.action === "inspect_existing_topic") {
+    const link = document.createElement("a");
+    link.href = `/inspector.html?key=${encodeURIComponent(key)}`;
+    link.textContent = "Open topic in Inspector";
+    out.append("\n", link);
+  }
   firstInvalid?.focus();
 }
 
@@ -229,6 +245,7 @@ async function createTopic(e) {
   if (submit.disabled) return;
   clearTopicFieldErrors(form);
   const v = document.getElementById("vendor-select").value;
+  const key = document.getElementById("t-key").value.trim();
   const out = document.getElementById("topic-create-result");
   out.classList.remove("hidden");
 
@@ -268,7 +285,7 @@ async function createTopic(e) {
     const resp = await api(`/api/orgs/${encodeURIComponent(v)}/topics`, {
       method: "POST",
       body: JSON.stringify({
-        key_pattern: document.getElementById("t-key").value.trim(),
+        key_pattern: key,
         format: format,
         schema_ref: document.getElementById("t-schema-ref").value.trim(),
         description: document.getElementById("t-desc").value.trim(),
@@ -278,7 +295,7 @@ async function createTopic(e) {
     out.textContent = JSON.stringify(resp, null, 2);
     await refreshTopics();
   } catch (err) {
-    showTopicCreateError(form, out, err, format);
+    showTopicCreateError(form, out, err, key, format);
   } finally {
     submit.disabled = false;
   }
