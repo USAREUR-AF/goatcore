@@ -1,0 +1,130 @@
+# ADR 1318 — Every binary and image goatcore publishes carries a signed SBOM and SLSA provenance, and goatbuilder checks both before use
+
+| Field | Value |
+|---|---|
+| Status | Proposed — designed, not built. Per-asset provenance is built for `wg-cp0`, `goat-pod-api` and the grant-crypto SDK (ADR 1246 decision 5); no workflow produces an SBOM; no image is attested |
+| Date | 2026-12-08 |
+| Deciders | maintainer |
+| Repo scope | goat core (`.github/workflows/`, goatbuilder `update`, `update verify-release`, `deploy`; the goat-get serving deploy) |
+| Amends | ADR 1246 (decision 5: adds the SBOM attestation, and extends signatures and provenance to `goat`, `goatbuilder` and every image goatcore builds) |
+| Supersedes | — |
+| Superseded by | — |
+| Related | [ADR 1246](1246-workflows-pin-actions-and-start-read-only-releases-carry-signatures-and-provenance.md) (release signatures and per-asset provenance, decision 5) · [ADR 0703](0703-pinned-digests-and-pin-regression-ci.md) (images pinned by digest) · ADR 1316 (reproducible builds, checked; proposed) · ADR 1317 (offline verification bundle; proposed) · [`../design/sbom-and-provenance.md`](../design/sbom-and-provenance.md) · [`../design/goatbuilder-v1-gate.md`](../design/goatbuilder-v1-gate.md) row E4 |
+
+## TL;DR (for a layperson)
+
+Every program file and container image goat publishes will come with two signed records: a list of the
+components it was built from (a software bill of materials, SBOM) and a record of which build made it,
+from which source commit (SLSA provenance). Both are signed by the same release workflow that signs the
+release today, with no key to keep. goatbuilder refuses to install an update, the release server refuses
+to serve a release, and a deploy refuses to run an image, when either record is missing, unsigned, signed
+by anyone else, or describes a different file. An operator can then answer "which machines run a
+component with this vulnerability" from the records, and know that what runs came from goat's own build.
+
+## Context
+
+ADR 1246 decision 5 gives each release asset a keyless Sigstore signature (`<asset>.sigstore.json`) and
+one SLSA provenance file (`<component>.intoto.jsonl`). It is built for `wg-cp0-release.yml`,
+`grant-crypto-sdk-release.yml` and `goat-pod-api-release.yml`. `_release-binary.yml`, which builds `goat`
+and `goatbuilder`, signs `SHA256SUMS` only. No workflow produces an SBOM: `postgres-spock.yml` builds with
+`--sbom=false`, and the other image builds leave BuildKit's default, an unsigned minimal provenance
+manifest inside the image index that nothing reads.
+
+goatbuilder already verifies GitHub artifact attestations (SLSA provenance v1, in-toto v1, DSSE, Sigstore
+bundle v0.3) for components it installs as `release` files (`update/attestation.rs`,
+`update/signature.rs`; `goatbuilder-build-targets.md` §3.9). `goatbuilder update`, `update verify-release`
+and the goat-get serving deploy (gate row E4) check the keyless signature over `SHA256SUMS` and nothing
+more. The images goatbuilder deploys are checked by digest only.
+
+A released goatbuilder binary carries no record of the crates linked into it: an SBOM scanner run on
+`goatbuilder-linux-amd64` v0.18.9 finds no packages. A scan of `crates/Cargo.lock` lists every crate of
+the workspace, 217, not the ones one binary links.
+
+## Decision
+
+1. **What carries them.** Every file a goatcore release workflow publishes as an asset, and every image a
+   goatcore workflow pushes to `ghcr.io`, carries a signed SLSA provenance v1 attestation and a signed
+   SBOM attestation whose subject is that artifact's SHA-256 digest. For an image the subject is the
+   multi-architecture index digest, the digest the pins name (ADR 0703). A documentation archive
+   (`*-docs.tar.gz`) carries provenance only. Images goatcore pins but does not build (upstream images)
+   are outside this decision.
+2. **SBOM format.** SPDX 2.3, JSON, predicate type `https://spdx.dev/Document/v2.3`. One format, so one
+   predicate type is checked.
+3. **An SBOM describes the artifact, not the source tree.** It is generated from the built bytes: a Rust
+   binary is built with `cargo auditable`, which records the binary's resolved crate graph, without
+   the proc-macro crates that run only at compile time, in the binary's `.dep-v0` section, and the SBOM
+   is read from the binary; a Go binary's SBOM is read from its embedded
+   build information; an image's SBOM is read from the pushed image by digest, every platform of the
+   index. A lockfile is never the source of an SBOM.
+4. **Signer.** The attestations are signed keyless by the workflow run that built the artifact, through
+   GitHub's attestation actions, in the Sigstore bundle format. Their certificate is held to the same
+   identity as the release's `SHA256SUMS` signature (gate row E4, check 6: issuer, repository, the
+   release tag as source ref, the release workflow as Build Config URI). The attestations add checks;
+   they never add a signer, and goatbuilder's own build provenance is never a signer (gate: "its own
+   build provenance is never a signer"). A signer added to `RELEASE_SIGNERS` later signs the
+   attestations too.
+5. **Where they are published.** A release attaches them beside its assets: one `<component>.intoto.jsonl`
+   (ADR 1246 decision 5) and one `<component>.spdx.intoto.jsonl` holding the SBOM attestation of every
+   asset. An image's attestations are pushed to the registry beside the image (OCI referrers) and are in
+   GitHub's attestation store, found by digest. The image digest does not change: BuildKit's in-index
+   attestations are turned off (`provenance: false`, `sbom: false`), so the index holds only the platform
+   images, and a second build compares equal (ADR 1316).
+6. **Checked before use.**
+   - `goatbuilder update` and `goatbuilder update verify-release` (and so the goat-get serving deploy,
+     which runs it, gate row E4) require, for each asset they install or serve, a provenance attestation
+     and an SBOM attestation that verify under decision 4 and name the asset's SHA-256. A release older
+     than the first one that carries them is verified as before, so every installed 1.x still updates.
+   - `goatbuilder deploy`, `preflight` and `verify` require both attestations for an image whose pin
+     names a goatcore image workflow (`image_workflow` in `ops/pins/fleet-pins.yaml`), by the pinned
+     digest, before any host is touched; a component whose pin names an image built from the first
+     attested build onward is refused without them.
+   - A missing, unsigned or mismatched attestation is a refusal with its own error code, naming the
+     artifact, the digest and which attestation failed.
+7. **A release workflow cannot publish without them.** The job that writes `SHA256SUMS` (or pushes the
+   image index) generates both attestations and verifies each against its artifact with
+   `gh attestation verify --signer-workflow` before the release or tag is published. A CI check refuses a
+   workflow that publishes a release asset or a `ghcr.io` image without the attestation steps.
+
+## Alternatives considered
+
+- **CycloneDX in place of SPDX.** CycloneDX 1.7 is as complete for this use and the attestation actions
+  accept it. SPDX is chosen because it is an ISO standard (ISO/IEC 5962:2021), and one format keeps the
+  verifier to one predicate type.
+- **An SBOM from the lockfile.** Fast and needs no build change, but `crates/Cargo.lock` covers `goat`,
+  `goatbuilder` and every other workspace member, so the SBOM would list crates a binary does not
+  contain. A reader asking "does this binary contain crate X" gets a wrong answer. `cargo-sbom`, which
+  narrows the lockfile to one package, still listed 301 packages for `goatbuilder`, 90 of them
+  dev-dependencies or other targets' crates; the binary's own record lists 197.
+- **BuildKit's own attestations (`--sbom=true --provenance=mode=max`).** They are written into the image
+  index, so the index digest changes with every attestation and the pins would name a digest that
+  includes unsigned metadata; they are not signed by a certificate goatbuilder already checks.
+- **Signing with a held key (`cosign sign --key`).** It adds a key to protect and rotate, and a second
+  signer kind to the verifier. The keyless identity is already the release's trust root.
+
+## Consequences
+
+**Positive.** Each artifact can be traced to its source commit and workflow run, and its components can
+be matched against an advisory without the source tree. The verifier code goatbuilder already has for
+`release` components extends to its own updates and to images. The SBOM of a binary lists every crate
+linked into it, so a scan that finds no affected crate means the binary does not contain it.
+
+**Negative.** Each release and image build runs an SBOM scan and two attestation steps (seconds each)
+and needs `id-token: write` and `attestations: write`. `cargo auditable` adds a 3.5 kB section to
+`goatbuilder` (197 crates), and the first release with it changes those binaries' digests. A
+deploy reads attestations from GitHub's attestation store or the registry, so a disconnected deploy
+needs them carried in (ADR 1317's bundle).
+
+## Assessor view (SCA-R)
+
+This implements NIST SP 800-53 SR-4 (provenance), SR-11 (component authenticity), CM-8 (component
+inventory, per artifact) and SI-7 (software integrity, checked before execution), and SP 800-218 PS.2,
+PS.3.1 and PS.3.2. Signatures are keyless Sigstore certificates bound to the release workflow's identity,
+logged in Rekor, and checked offline against the trust root goatbuilder compiles in. Residual risk: a
+compromised release workflow run signs what it builds; ADR 1316's second build and its digest compare is
+the compensating control.
+
+## Trigger conditions for revisit
+
+- GitHub's attestation actions stop writing Sigstore bundles that goatbuilder's verifier accepts.
+- A consumer of goat requires CycloneDX.
+- `RELEASE_SIGNERS` gains a signer that is not a keyless workflow identity.
