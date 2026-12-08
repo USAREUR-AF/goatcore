@@ -13,7 +13,7 @@
 ## TL;DR (for a layperson)
 
 When goatbuilder releases a component, it opens a pull request for the new version, waits for the
-automated checks to pass, merges it and checks that the person releasing is allowed to. Today every one
+automated checks, stops if one fails, merges it and checks that the person releasing is allowed to. Today every one
 of those steps talks to GitHub directly, from many places in the code. This record puts them behind
 one small interface with a fixed list of operations, and makes GitHub the first and only
 implementation of it. Nothing changes for anyone using goat today. A team on another code-hosting
@@ -37,7 +37,7 @@ GitHub is reached through the `gh` command at each place that needs it, on `main
 | The caller and the caller's role | `release.rs` preflight: `gh api user`, then `gh api repos/<slug>/collaborators/<login>/permission` (GB-011 unless `admin`) |
 | The nomination workflow is present | `release.rs` preflight: `gh api repos/<slug>/actions/workflows/rc-validate.yml` (GB-077) |
 | A tag's image digest | `fastlane.rs`: `gh api --paginate /orgs/<org>/packages/container/<image>/versions` (`release` resolves digests with `crane` instead, row 11) |
-| The tool is installed | `doctor.rs`: the `tool:gh` row |
+| The tool is installed | `doctor.rs`: the `tool:gh` row; `fastlane.rs`: `gh --version` before it reads a digest |
 
 The shell drivers `ops/scripts/rc.sh` and `ops/scripts/fastlane.sh` make the same calls; goatbuilder
 replaces them one verb at a time (`goatbuilder.md`).
@@ -54,7 +54,7 @@ Its operations are the ones the release path uses, and no others:
 | `caller()` | the login of the person the forge's credential belongs to |
 | `role(repo, login)` | that login's role on the repository, as the forge names it; the release path admits only `admin` (GB-011) |
 | `has_workflow(repo, name)` | whether the repository runs the named workflow |
-| `land(worktree, branch, title, body, paths)` | commits, pushes, finds or opens the pull request, waits on its checks, merges it, and returns the merge commit; a failing check stops it and names the check |
+| `land(worktree, branch, title, body, paths)` | the command that commits, pushes, finds or opens the pull request, waits on its checks, merges it and prints the merge commit; a failed check stops it and names the check. The verb starts the command through its own runner, so a dry run prints it whole |
 | `wait_run(repo, workflow, tag)` | the conclusion of the named workflow's run for a tag, once it finishes; no run within the wait is an error (GB-012, as today) |
 | `package_digest(namespace, image, tag)` | the digest the forge's registry holds for the tag, or that the tag is absent |
 
@@ -70,14 +70,23 @@ today (ADR 1307 decision 3). Any other value is refused before anything is chang
 
 The `github` value makes the calls listed above, with the same arguments, messages and codes. Its
 `land` runs `ops/scripts/pr-land.sh` unchanged. `doctor`'s `tool:gh` row becomes the forge's tool row,
-which for `github` checks `gh` in the same words.
+which for `github` checks `gh` in the same words, and `fastlane`'s check that the tool starts before it
+reads a digest checks the forge's tool, which for `github` is `gh --version` with the same message.
 
 ### 3. What every forge value must meet
 
 A forge value carries these properties with it, as ADR 1307 decision 2 requires of a provider:
 
-- **The pull request is the record.** Every version change lands as a pull request whose checks must
-  pass before it merges. A merge that skips a failing check is never made.
+- **The pull request is the record, and a failed check stops the merge.** Every version change lands as
+  a pull request. The value waits on the pull request's checks, and a check that failed stops it before
+  the merge. As built for `github`, `pr-land.sh` stops on a failed check only: a check still pending when
+  the wait ends, or a required check that never reported, does not stop it.
+- **A merge past branch protection uses the caller's own rights.** When the forge refuses the plain
+  merge (a required review, a branch behind its base, a required check not yet passed), the `github`
+  value merges again with the caller's administrator rights (`gh pr merge --admin` in `pr-land.sh`). A
+  caller without those rights cannot make that merge, and the land stops. Removing this fallback, and
+  stopping on any check that has not passed, is proposed in
+  [goatcore #2879](https://github.com/USAREUR-AF/goatcore/issues/2879).
 - **The nomination rule holds on the forge's side.** A release-candidate tag is refused, and deleted,
   unless its pusher is a repository admin and its commit is on `main`, as `rc-validate.yml` enforces on
   GitHub. A forge that cannot run that check when the tag is pushed cannot be a value.
@@ -100,6 +109,9 @@ outside the 1.0 gate.
   `check-ci-actually-ran.sh`, `ci-run-volume.sh`) is not on any goatnet's release path and stays as it is.
 - Registry login (`ansible-preflight.sh`, `gh auth token`) and digest resolution with `crane` belong to
   the registry (row 13), not the forge.
+- `doctor`'s secrets row prints a `gh api repos/<owner>/goat-credentials/contents/refs/goat.refs` step
+  for the person to run (`doctor.rs`, the 1Password references). It fetches secret references, not a
+  release step, and goatbuilder does not run it; it belongs to the secrets store (ADR 1204).
 
 ## Alternatives considered
 
@@ -124,12 +136,15 @@ retired.
 ## Assessor view (SCA-R)
 
 The decision keeps change control the same on every forge. A change reaches `main` only by a pull
-request whose checks passed (CM-3, CM-5, SA-10). A release candidate is admitted only from a
-repository admin, checked by the forge when the tag is pushed (AC-6, CM-5). Every commit is attributable
+request, and a failed check stops its merge (CM-3, CM-5, SA-10). As built, when the forge refuses
+the plain merge, the `github` value merges with the caller's own administrator rights, past the other
+branch-protection requirements, including a required check still pending; removing that is proposed in
+goatcore #2879.
+A release candidate is admitted only from a repository admin, checked by the forge when the tag is pushed (AC-6, CM-5). Every commit is attributable
 through a verified signature (AU-10, ADR 1226). These are stated as properties a forge value must meet,
 so adding a forge cannot drop one silently. The residual risk is a forge whose own enforcement is weaker
 than its configuration claims; the compensating control is that goatbuilder also checks the caller's
-role and the checks' result itself before it tags or merges.
+role and looks for a failed check itself before it tags or merges.
 
 ## Trigger conditions for revisit
 
@@ -138,3 +153,6 @@ role and the checks' result itself before it tags or merges.
 - The release path needs a forge operation not in the list.
 - goatbuilder retires `rc.sh` and `fastlane.sh`, removing the last direct `gh` calls on the release path.
 - ADR 1226 or `rc-validate.yml`'s nomination rule changes.
+- [goatcore #2879](https://github.com/USAREUR-AF/goatcore/issues/2879) is decided: `pr-land.sh` stops merging
+  with administrator rights, or stops on any check that has not passed. Decision 3 then states the
+  stricter rule.
