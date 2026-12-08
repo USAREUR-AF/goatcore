@@ -187,9 +187,10 @@ impl Entry {
         self.when.is_none_or(|w| w != When::Standby && (w == When::Joiner) == joiner)
     }
 
-    /// Whether the entry is for a joining site's standby core.
+    /// Whether the entry is for a joining site's standby core: only a
+    /// `standby` entry is, never one with no `when`, which builds a primary.
     pub(crate) fn applies_to_standby(&self) -> bool {
-        self.when.is_none_or(|w| w == When::Standby)
+        self.when == Some(When::Standby)
     }
 
     /// The label with its tag in front, as join-node prints it.
@@ -1592,6 +1593,20 @@ mod tests {
 
     fn code(e: &anyhow::Error) -> &str {
         e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()).unwrap_or("")
+    }
+
+    /// A joining site's standby core runs its type's `standby` entries alone:
+    /// an entry with no `when` builds a primary, at a founder or a joiner
+    /// (GBI-45); a `standby` entry runs at neither.
+    #[test]
+    fn a_standby_core_runs_only_its_standby_entries() {
+        let entry = |when: &str| serde_yaml::from_str::<Entry>(&format!("builtin: mesh-dns\n{when}")).unwrap();
+        let (any, founder, joiner, standby) = (entry(""), entry("when: founder"), entry("when: joiner"), entry("when: standby"));
+        assert!(standby.applies_to_standby() && !standby.applies(true) && !standby.applies(false));
+        for e in [&any, &founder, &joiner] {
+            assert!(!e.applies_to_standby(), "{:?}", e.when);
+        }
+        assert!(any.applies(true) && any.applies(false) && founder.applies(false) && joiner.applies(true));
     }
 
     /// A type that is valid as it stands; each refusal below changes one thing.

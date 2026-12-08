@@ -969,7 +969,7 @@ fn site_spire(ev: &mut Vec<Phase>, repo: &Path, site: &str, site_group: &str, fo
     if !other_a.is_empty() || mine.as_ref().is_some_and(|r| !r.eq_ignore_ascii_case("A")) {
         let listed = hosts.iter().map(|(h, r)| format!("{h} (router_role {})", r.as_deref().unwrap_or("unset"))).collect::<Vec<_>>().join(", ");
         let mine = mine.unwrap_or_else(|| "unset".to_string());
-        return Err(goat_errors::coded("GB-483", format!("{site}'s group {site_group} holds {listed} in inventory/mgmt-hosts.ini, and {node} (router_role {mine}) is not the site's one router_role A host. A site runs one SPIRE server, one CA in its trust domain (ADR 1164; a second server at a site is ADR 1236's, proposed and not built), on the host whose router_role is A: a second core node would start a second CA. Run join-node for the site's A host; set router_role on each host's line or in host_vars so exactly one host of {site_group} is A. A second core of the site is its streaming standby: give it router_role B, and join-node builds it as one (GB-440, GB-644)")).into());
+        return Err(goat_errors::coded("GB-483", format!("{site}'s group {site_group} holds {listed} in inventory/mgmt-hosts.ini, and {node} (router_role {mine}) is not the site's one router_role A host. A site runs one SPIRE server, one CA in its trust domain (ADR 1164; a second server at a site is ADR 1236's, proposed and not built), on the host whose router_role is A: a second core node would start a second CA. Run join-node for the site's A host; set router_role on each host's line or in host_vars so exactly one host of {site_group} is A. A second core of the site is its streaming standby: give it router_role B, and join-node builds it as one (GB-645, GB-644)")).into());
     }
     // The server's host port and the NetBird management container's are both
     // published on the core node: the same port fails phase 13 at docker's bind.
@@ -2782,7 +2782,7 @@ impl Converge<'_> {
     /// the primary side of the pair, and site-bootstrap on the node makes it a
     /// streaming copy of the A host (phase 6A), as at a founder's pair.
     ///
-    /// The site must declare the pair (GB-440) and its Spock node's name
+    /// The site must declare the pair (GB-645) and its Spock node's name
     /// (`spock_node_name`, GB-644): the roles name a pair's node `<site>_a`,
     /// so a site built with one core would see its live node renamed. A gate
     /// reads the A host's live node before anything changes.
@@ -2793,7 +2793,7 @@ impl Converge<'_> {
             return Err(goat_errors::coded("GB-483", format!("{node} is not the second core of {site}: its router_role is not B, or {site_group} has no single router_role A host beside it in inventory/mgmt-hosts.ini")).into());
         };
         if !gv_matches(gv, "intra_site_pair", "true") {
-            ev.push(p13("GATE", &format!("[core, joiner standby] refused: {node} is {site}'s streaming standby, which the site does not declare (GB-440)"), format!("echo {} >&2; exit 1", sh_quote(&standby_refusal(site, site_group, node, true)))));
+            ev.push(p13("GATE", &format!("[core, joiner standby] refused: {node} is {site}'s streaming standby, which the site does not declare (GB-645)"), format!("echo {} >&2; exit 1", sh_quote(&standby_refusal(site, site_group, node, true)))));
             return Ok(());
         }
         let declared = gv_first(gv, "spock_node_name");
@@ -3039,10 +3039,11 @@ fn taxonomy_prefix(repo: &Path, site: &str) -> Result<String, String> {
         .unwrap_or_else(|| site.to_uppercase()))
 }
 
-/// GB-440: a core joined to the founder's own site, which declares no standby.
+/// GB-440: a core joined to the founder's own site, which declares no standby;
+/// GB-645 (`joiner`): a joining site's B core beside its A host, likewise.
 fn standby_refusal(site: &str, site_group: &str, node: &str, joiner: bool) -> String {
     if joiner {
-        return format!("GB-440: {node} is the second core of {site}, a joining site, beside its router_role A host: the site's streaming standby, which its group_vars (group_vars/{site_group}) do not declare: intra_site_pair: true, with the values the postgres-streaming-replication role's README lists, and spock_node_name, the name of the Spock node the A host runs. Without it {node} would come up as a second primary with its own NetBird database. Declare the pair, or give {node} router_role A at a site of its own. Nothing was changed.");
+        return format!("GB-645: {node} is the second core of {site}, a joining site, beside its router_role A host: the site's streaming standby, which its group_vars (group_vars/{site_group}) do not declare: intra_site_pair: true, with the values the postgres-streaming-replication role's README lists, and spock_node_name, the name of the Spock node the A host runs. Without it {node} would come up as a second primary with its own NetBird database. Declare the pair, or give {node} router_role A at a site of its own. Nothing was changed.");
     }
     format!("GB-440: {site} is the founder's site, and its first core is standup's: a core joined to it is the site's streaming standby, which its group_vars (group_vars/{site_group}) do not declare: intra_site_pair: true, with the values the postgres-streaming-replication role's README lists. Without it {node} would come up as a second primary with its own NetBird database. Declare the pair, or join {node} as the first core of a new site, one that declares goatnet_founder: false. Nothing was changed.")
 }
@@ -3503,9 +3504,9 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     }
     // A core at the founder's site with no standby declared is refused at the
     // run's first phase too, so a run (or a resume) stops before the node changes.
-    if o.from <= 13 && o.to >= 13 && ev.iter().any(|ph| ph.n == 13 && ph.cmd.contains("GB-440: ")) {
+    if o.from <= 13 && o.to >= 13 && ev.iter().any(|ph| ph.n == 13 && (ph.cmd.contains("GB-440: ") || ph.cmd.contains("GB-645: "))) {
         let at = ev.iter().position(|ph| ph.n >= 1).unwrap_or(ev.len());
-        ev.insert(at, p(o.from.max(1), "GATE", &format!("a core joined to {site} is its streaming standby, which the site does not declare: refused before the node changes (GB-440)"), format!("echo {} >&2; exit 1", sh_quote(&standby_refusal(site, &site_group, node, joiner)))));
+        ev.insert(at, p(o.from.max(1), "GATE", &format!("a core joined to {site} is its streaming standby, which the site does not declare: refused before the node changes ({})", if joiner { "GB-645" } else { "GB-440" }), format!("echo {} >&2; exit 1", sh_quote(&standby_refusal(site, &site_group, node, joiner)))));
     }
     // The services its type lists, through deploy itself, on this machine alone.
     for c in &target.services {
@@ -6942,7 +6943,7 @@ mod tests {
     /// server, its router), but a gate on the A host's live Spock node name,
     /// a SPIRE agent attesting to the A host's server, the primary side of the
     /// pair on the A host, site-bootstrap on the node without Spock, and a
-    /// streaming check on the A host. The site must declare the pair (GB-440)
+    /// streaming check on the A host. The site must declare the pair (GB-645)
     /// and its Spock node's name (GB-644), which no derivation renames.
     #[test]
     fn a_joining_sites_second_core_is_built_as_its_streaming_standby() {
@@ -6955,7 +6956,7 @@ mod tests {
         let code = |r: Result<Vec<Phase>>| r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| (c.code.clone(), c.to_string())));
         // No pair declared: refused at phase 13 and at the run's first phase.
         let ph = plan(t.path(), &o).unwrap();
-        let refusal = |p: &Phase| p.kind == "GATE" && p.cmd.contains("GB-440: node-x is the second core of zagros-b, a joining site") && p.cmd.ends_with("exit 1");
+        let refusal = |p: &Phase| p.kind == "GATE" && p.cmd.contains("GB-645: node-x is the second core of zagros-b, a joining site") && p.cmd.ends_with("exit 1");
         assert!(ph.iter().any(|p| p.n == 13 && refusal(p)), "{ph:#?}");
         assert!(ph.iter().any(|p| p.n == 1 && refusal(p)), "{ph:#?}");
         assert!(!ph.iter().any(|p| p.cmd.contains("site-bootstrap") || p.cmd.contains("spire-deploy.yml")));
@@ -6980,13 +6981,14 @@ mod tests {
         assert!(p13[standby].cmd.contains("-e participates_in_spock=false"), "{}", p13[standby].cmd);
         // One replicator password on both sides, the founder's name first: the
         // A host's replicator role also serves every Spock peer.
+        let both = format!(r#"lookup("env", "{}") or lookup("env", "{}")"#, "ZAGROS_REPLICATOR_PASS", "ZAGROS_B_REPLICATOR_PASS");
         for i in [primary, standby] {
-            assert!(p13[i].cmd.contains(r#"lookup("env", "ZAGROS_REPLICATOR_PASS") or lookup("env", "ZAGROS_B_REPLICATOR_PASS")"#), "{}", p13[i].cmd);
+            assert!(p13[i].cmd.contains(&both), "{}", p13[i].cmd);
         }
         for primary_only in ["seed-from-peer", "spire-deploy.yml", "zenoh-deploy.yml", "spock-join-replication-declared.yml", "--skip-tags after-ory", "--skip-tags stack"] {
             assert!(!ph.iter().any(|p| p.cmd.contains(primary_only)), "a standby runs no {primary_only}");
         }
-        assert!(!ph.iter().any(|p| p.cmd.contains("GB-440")));
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-645")));
         // The A host itself still converges as the site's primary.
         let a_host = plan(t.path(), &Options { node: "node-y", ..opts("zagros-b", "core", "zagros") }).unwrap();
         assert!(a_host.iter().any(|p| p.cmd.contains("spire-deploy.yml")) && !a_host.iter().any(|p| p.cmd.contains("joiner-standby-pair.yml")));
