@@ -129,6 +129,16 @@ class PreFlight(unittest.TestCase):
         r = self.run_preflight(**{**AZURE, "relay_dns_name": "relay-1.zagros.example.net"})
         self.assertNotEqual(r.returncode, 0)
 
+    def test_a_managed_identity_needs_neither_tenant_nor_secret(self):
+        zone = {k: v for k, v in AZURE.items() if k not in (
+            "relay_dns01_azure_tenant_id", "relay_dns01_azure_client_id", "relay_dns01_azure_client_secret")}
+        r = self.run_preflight(**zone, relay_dns01_azure_auth="managed_identity")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        r = self.run_preflight(**zone, relay_dns01_azure_auth="user_assigned_identity")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("relay_dns01_azure_client_id", r.stdout)
+        self.assertNotEqual(self.run_preflight(**AZURE, relay_dns01_azure_auth="certificate").returncode, 0)
+
     def test_an_unknown_cloud_is_refused_and_usgovernment_passes(self):
         self.assertNotEqual(self.run_preflight(**AZURE, relay_dns01_azure_environment="mars").returncode, 0)
         r = self.run_preflight(**AZURE, relay_dns01_azure_environment="usgovernment")

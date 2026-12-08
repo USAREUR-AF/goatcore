@@ -168,9 +168,10 @@ same zone. Variables, in the relay group's vars:
 | Variable | Default | Meaning |
 |---|---|---|
 | `relay_dns01_provider` | `cloudflare` | `azure` selects Azure DNS |
-| `relay_dns01_azure_tenant_id` | required | Entra tenant of the service principal |
-| `relay_dns01_azure_client_id` | required | Application (client) ID |
-| `relay_dns01_azure_client_secret` | required | Secret: declare as `"{{ lookup('env', 'AZURE_DNS_CLIENT_SECRET_<SITE>') }}"` |
+| `relay_dns01_azure_auth` | `service_principal` | `managed_identity` or `user_assigned_identity` on an Azure relay VM |
+| `relay_dns01_azure_tenant_id` | service principal | Entra tenant of the service principal |
+| `relay_dns01_azure_client_id` | service principal, user-assigned identity | Application (client) ID |
+| `relay_dns01_azure_client_secret` | service principal | Secret: declare as `"{{ lookup('env', 'AZURE_DNS_CLIENT_SECRET_<SITE>') }}"` |
 | `relay_dns01_azure_subscription_id` | required | Subscription holding the zone |
 | `relay_dns01_azure_resource_group` | required | Resource group holding the zone |
 | `relay_dns01_azure_zone_name` | required | The zone; every `relay_dns_name` must sit in it |
@@ -189,6 +190,33 @@ The SSM connection plugin requires:
 - S3 bucket for file transfer (created by Terraform, name in inventory)
 - `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES` on macOS (set in `.envrc`)
 - `ansible_remote_tmp=/tmp/.ansible/tmp` for relay hosts (SSM runs as `ssm-user`)
+
+## Azure relays (Bastion instead of SSM)
+
+A relay tier built with `terraform/modules/goat-relay-azure` has no SSM. Its relays accept SSH only
+from the Azure Bastion subnet, and Ansible reaches them over plain SSH through Bastion tunnels:
+
+```
+ops/ansible/inventory/generate-relays-azure.sh <env> <terraform_dir>   # inventory, keys from Key Vault
+ops/scripts/relay-tunnels-azure.sh <env> up                            # one tunnel per relay on 127.0.0.1
+ops/scripts/relay-tunnels-azure.sh <env> pin                           # first time: record the relays' host keys
+ansible -i inventory/hosts-<env>.ini goat_relay_hosts -m ping
+ops/scripts/relay-tunnels-azure.sh <env> down
+```
+
+Needs `az login`, Bastion Standard with tunnelling, Reader on each VM, its NIC and the Bastion, and
+read access to the Key Vault secret holding the relay key. The inventory sets `relay_cloud=azure`
+and, for the le-dns01 posture, `relay_dns01_provider=azure`.
+
+Each relay's SSH host key is checked against `inventory/<env>-relay-known_hosts`, overriding
+`ansible.cfg`'s `host_key_checking = false`: every relay sits on 127.0.0.1, so without the check any
+local process holding a tunnel port could pose as a relay. `pin` records the keys through tunnels
+this script has just opened, which Bastion connects to the VM inside Azure, and refuses to replace
+a pinned key that has changed. Keep the file with the environment's other config.
+
+Status: the generator is built and tested hermetically
+(`ops/ansible/inventory/tests/generate-relays-azure-test.sh`); the tunnels are designed, not yet
+measured against a live Bastion. The relay playbooks read `relay_dns01_provider`; live Azure renewal remains unmeasured.
 
 ## File Layout
 

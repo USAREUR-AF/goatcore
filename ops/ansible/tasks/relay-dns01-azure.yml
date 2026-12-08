@@ -10,17 +10,19 @@
 # library only). certbot records the hooks in the renewal conf, so the timer
 # renews unattended, and the calling play's `certbot renew --dry-run` proves it.
 #
-# Auth: an Entra ID service principal (client id and secret), as the
-# management host's Azure DNS-01 uses, so the relay needs no managed identity
-# and may run on any cloud or on premises.
-# ADMIN STEP (once per zone): an Entra app registration with a client secret,
-# and DNS Zone Contributor for it scoped to the zone. Without it the `check`
-# task below fails and names the zone.
+# Auth (relay_dns01_azure_auth): an Entra ID service principal (client id and
+# secret, the default), as the management host's Azure DNS-01 uses, so the relay
+# may run on any cloud or on premises; or, on an Azure VM (relay_cloud=azure),
+# the VM's managed identity, with no stored credential.
+# ADMIN STEP (once per zone): DNS Zone Contributor scoped to the zone, for an
+# Entra app registration with a client secret or for the relay VM's identity.
+# Without it the `check` task below fails and names the zone.
 #
 # Variables, in the relay group's vars:
-#   relay_dns01_azure_tenant_id            REQUIRED  Entra tenant of the service principal
-#   relay_dns01_azure_client_id            REQUIRED  application (client) ID of the service principal
-#   relay_dns01_azure_client_secret        REQUIRED  SECRET: declare it as an env lookup, e.g.
+#   relay_dns01_azure_auth                 service_principal | managed_identity | user_assigned_identity
+#   relay_dns01_azure_tenant_id            service_principal: Entra tenant of the service principal
+#   relay_dns01_azure_client_id            service_principal, user_assigned_identity: client ID
+#   relay_dns01_azure_client_secret        service_principal: SECRET, declared as an env lookup, e.g.
 #                                                    "{{ lookup('env', 'AZURE_DNS_CLIENT_SECRET_<SITE>') }}"
 #   relay_dns01_azure_subscription_id      REQUIRED  subscription holding the DNS zone
 #   relay_dns01_azure_resource_group       REQUIRED  resource group holding the DNS zone
@@ -37,19 +39,24 @@
       - (relay_dns_name | lower) == (relay_dns01_azure_zone_name | lower)
         or (relay_dns_name | lower).endswith('.' ~ (relay_dns01_azure_zone_name | lower))
       - relay_dns01_azure_environment | default('public', true) in ['public', 'usgovernment', 'china']
+      - _azure_auth in ['service_principal', 'managed_identity', 'user_assigned_identity']
     fail_msg: >-
       relay_dns01_provider=azure needs relay_dns_name inside
       relay_dns01_azure_zone_name, relay_dns01_azure_environment of public,
-      usgovernment or china, and these set: {{ _azure_missing | join(', ') or 'all set' }}.
+      usgovernment or china, relay_dns01_azure_auth of service_principal,
+      managed_identity or user_assigned_identity, and these set:
+      {{ _azure_missing | join(', ') or 'all set' }}.
       Declare relay_dns01_azure_client_secret as
       "{{ '{{' }} lookup('env', 'AZURE_DNS_CLIENT_SECRET_<SITE>') {{ '}}' }}".
       See ops/ansible/tasks/relay-dns01-azure.yml.
     quiet: true
   vars:
+    _azure_auth: "{{ relay_dns01_azure_auth | default('service_principal', true) }}"
+    _azure_sp: "{{ _azure_auth == 'service_principal' }}"
     _azure_missing: >-
-      {{ ([] if (relay_dns01_azure_tenant_id | default('') | string | trim) else ['relay_dns01_azure_tenant_id'])
-       + ([] if (relay_dns01_azure_client_id | default('') | string | trim) else ['relay_dns01_azure_client_id'])
-       + ([] if (relay_dns01_azure_client_secret | default('') | string | trim) else ['relay_dns01_azure_client_secret'])
+      {{ ([] if (not (_azure_sp | bool) or (relay_dns01_azure_tenant_id | default('') | string | trim)) else ['relay_dns01_azure_tenant_id'])
+       + ([] if (_azure_auth == 'managed_identity' or (relay_dns01_azure_client_id | default('') | string | trim)) else ['relay_dns01_azure_client_id'])
+       + ([] if (not (_azure_sp | bool) or (relay_dns01_azure_client_secret | default('') | string | trim)) else ['relay_dns01_azure_client_secret'])
        + ([] if (relay_dns01_azure_subscription_id | default('') | string | trim) else ['relay_dns01_azure_subscription_id'])
        + ([] if (relay_dns01_azure_resource_group | default('') | string | trim) else ['relay_dns01_azure_resource_group'])
        + ([] if (relay_dns01_azure_zone_name | default('') | string | trim) else ['relay_dns01_azure_zone_name']) }}
@@ -63,9 +70,10 @@
     group: root
     mode: "0600"
     content: "{{ {
-      'tenant_id': relay_dns01_azure_tenant_id | string | trim,
-      'client_id': relay_dns01_azure_client_id | string | trim,
-      'client_secret': relay_dns01_azure_client_secret | string | trim,
+      'auth': relay_dns01_azure_auth | default('service_principal', true),
+      'tenant_id': relay_dns01_azure_tenant_id | default('') | string | trim,
+      'client_id': relay_dns01_azure_client_id | default('') | string | trim,
+      'client_secret': relay_dns01_azure_client_secret | default('') | string | trim,
       'subscription_id': relay_dns01_azure_subscription_id | string | trim,
       'resource_group': relay_dns01_azure_resource_group | string | trim,
       'zone_name': relay_dns01_azure_zone_name | string | trim,
@@ -84,7 +92,7 @@
     mode: "0755"
 
 # Fails here, with the admin step named, rather than inside certbot.
-- name: Azure DNS-01 — prove the service principal can reach the zone
+- name: Azure DNS-01 — prove the sign-in can reach the zone
   ansible.builtin.command: /usr/local/sbin/goat-certbot-azure-dns01 check
   changed_when: false
 

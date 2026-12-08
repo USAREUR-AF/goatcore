@@ -65,6 +65,15 @@
     # value is used (ansible_aws_ssm_bucket_name, written by the generators).
     ssm_bucket: "{{ lookup('env', 'SSM_BUCKET') or hostvars[groups['goat_relay_hosts'] | first]['ansible_aws_ssm_bucket_name'] }}"
   tasks:
+    # Azure relays have no SSM bucket and no S3 presign: the image comes from
+    # the registry (role default). The offline archive path is not built for
+    # Azure, so an all-Azure inventory ends this play here.
+    - name: Azure — skip the S3 archive transfer (no SSM bucket on Azure)
+      ansible.builtin.meta: end_play
+      when: >-
+        (groups['goat_relay_hosts'] | default([]) | map('extract', hostvars)
+         | map(attribute='relay_cloud', default='aws') | unique | list) == ['azure']
+
     # The archive's sha256, measured here before the upload: each relay checks
     # the bytes it downloads against it.
     - name: verify image archive exists locally

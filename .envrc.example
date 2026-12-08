@@ -3033,6 +3033,9 @@ export RELAY_AUTH=""
 # ops/relay/deploy-relay.sh, ops/smoke-test.sh
 export RELAY_AWS_PROFILE=""
 
+# ops/scripts/relay-tunnels-azure.sh
+export RELAY_CLOUD=""
+
 # ops/relay/setup-vps.sh
 export RELAY_DNS_NAME=""
 
@@ -3065,6 +3068,9 @@ export RELAY_IP=""
 
 # ops/relay/health/canary-publish.sh, ops/relay/update-stun-config.sh
 export RELAY_IPS=""
+
+# ops/scripts/relay-tunnels-azure.sh
+export RELAY_KNOWN_HOSTS=""
 
 # ops/compose/mgmt-host/docker-compose.relay-health.yml, ops/compose/relay-health-standalone/docker-compose.public.yml …
 export RELAY_METRICS_ALLOWED_NAMES=""
@@ -3152,6 +3158,9 @@ export RELAY_SITE_INVENTORY=""
 
 # ops/relay-probe/publish.go
 export RELAY_STATS_URL=""
+
+# ops/scripts/relay-tunnels-azure.sh
+export RELAY_TUNNEL_UP_TIMEOUT=""
 
 # ops/scripts/pr-readiness.sh
 export REMOTE=""
@@ -3824,6 +3833,9 @@ export WRG_RECOVER_SEGMENTS=""
 
 # ops/rpi-base-image/01-flash.sh
 export WRITE_STARTED=""
+
+# ops/scripts/relay-tunnels-azure.sh
+export XDG_STATE_HOME=""
 
 # ops/vm-image/zero-saas/laptop-provision.sh
 export YQ_VERSION=""
