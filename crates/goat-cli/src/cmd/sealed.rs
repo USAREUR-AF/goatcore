@@ -537,17 +537,20 @@ mod tests {
 
     #[test]
     fn the_seed_file_is_owner_only_and_exactly_a_seed() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("xwing.seed");
         // No file: no hybrid key, not an error.
         assert!(load_hybrid_seed(&path).unwrap().is_none());
         let h = HybridSecret::generate();
         std::fs::write(&path, h.seed()).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let err = load_hybrid_seed(&path).err().unwrap().to_string();
-        assert!(err.contains("chmod 600"), "{err}");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let err = load_hybrid_seed(&path).err().unwrap().to_string();
+            assert!(err.contains("chmod 600"), "{err}");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         assert_eq!(
             load_hybrid_seed(&path).unwrap().unwrap().public(),
             h.public()
