@@ -79,9 +79,11 @@ mod tests {
         use std::sync::Arc;
         let sk = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let ck = rcgen::generate_simple_self_signed(vec!["zenoh-ingress-gateway".into()]).unwrap();
-        let der = |c: &rcgen::CertifiedKey<rcgen::KeyPair>| CertificateDer::from(c.cert.der().to_vec());
-        let key =
-            |c: &rcgen::CertifiedKey<rcgen::KeyPair>| PrivateKeyDer::try_from(c.signing_key.serialize_der()).unwrap();
+        let der =
+            |c: &rcgen::CertifiedKey<rcgen::KeyPair>| CertificateDer::from(c.cert.der().to_vec());
+        let key = |c: &rcgen::CertifiedKey<rcgen::KeyPair>| {
+            PrivateKeyDer::try_from(c.signing_key.serialize_der()).unwrap()
+        };
         let mut server_roots = rustls::RootCertStore::empty();
         server_roots.add(der(&ck)).unwrap();
         let mut client_roots = rustls::RootCertStore::empty();
