@@ -305,6 +305,9 @@ export MINIO_PASS=""  # SECRET
 # ops/scripts/ansible-preflight.sh
 export MIRROR_GHCR_TOKEN=""  # SECRET
 
+# ops/goat-id-console/internal/config/config.go
+export MOVE_PLANNER_NB_TOKEN=""  # SECRET
+
 # ops/ansible/roles/mesh-health/templates/mesh-health-snapshot.sh.j2, ops/ci/check-membership-reconcile.py …
 export NB_API_TOKEN=""  # SECRET
 
@@ -2450,9 +2453,6 @@ export MODE=""
 
 # ops/goat-id-console/internal/config/config.go
 export MOVE_PLANNER_GOAT_BIN=""
-
-# ops/goat-id-console/internal/config/config.go
-export MOVE_PLANNER_NB_TOKEN=""
 
 # ops/goat-id-console/internal/config/config.go
 export MOVE_PLANNER_PROFILE_DIR=""
