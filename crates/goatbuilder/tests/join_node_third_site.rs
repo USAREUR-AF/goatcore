@@ -1792,7 +1792,7 @@ fn a_joiners_core_node_gets_its_front_door_with_signal_federation_off() {
     let door = plays
         .iter()
         .position(|l| {
-            l.contains("lan-traefik-routes.yml -e target=gamma_hosts -e site_id=gamma -e lan_routes_check_console_dns=false -l gamma-core-1")
+            l.contains("lan-traefik-routes.yml -e target=gamma_hosts -e site_id=gamma -l gamma-core-1")
         })
         .unwrap_or_else(|| panic!("gamma's front door did not run: {plays:#?}"));
     assert!(router < door, "the door after the router: {plays:#?}");

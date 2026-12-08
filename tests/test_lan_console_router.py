@@ -255,7 +255,7 @@ class PlayAsksTheSiteDnsForTheConsole(unittest.TestCase):
         task = play_tasks()["lan-routes | the site's LAN DNS answers the identity console's name"]
         self.assertEqual(task["when"], ["id_admin_console_enabled | default(false) | bool",
                                         "lan_coredns_enabled | default(false) | bool",
-                                        "lan_routes_check_console_dns | default(true) | bool"])
+                                        "lan_routes_check_console_dns | bool"])
         port, stop = dns_server(names)
         self.addCleanup(stop)
         cmd = jinja2.Template(task["ansible.builtin.command"]["cmd"]).render(
@@ -285,7 +285,7 @@ class PlaySaysWhenItCannotCheckDns(unittest.TestCase):
         self.assertEqual(note["when"], ["id_admin_console_enabled | default(false) | bool",
                                         "not (lan_coredns_enabled | default(false) | bool)"])
         msg = jinja2.Template(note["ansible.builtin.debug"]["msg"]).render(site_id=SITE, site_dns_zone=ZONE)
-        self.assertTrue(msg.startswith(f"NOT CHECKED: {CONSOLE} in DNS."), msg)
+        self.assertTrue(msg.startswith(f"goatbuilder-owed: NOT CHECKED: {CONSOLE} in DNS."), msg)
         self.assertIn("The site's own DNS must answer that name", msg)
         # Exactly one of the two notes and the DNS query runs for a console-enabled
         # site; the refusal runs exactly where the query does.
@@ -293,10 +293,8 @@ class PlaySaysWhenItCannotCheckDns(unittest.TestCase):
         later = tasks[LATER]
         refuse = tasks["lan-routes | refuse when the site's LAN DNS does not answer the identity console's name"]
         for coredns in (True, False):
-            for check in (True, False, None):
-                ctx = {"id_admin_console_enabled": True, "lan_coredns_enabled": coredns}
-                if check is not None:
-                    ctx["lan_routes_check_console_dns"] = check
+            for check in (True, False):
+                ctx = {"id_admin_console_enabled": True, "lan_coredns_enabled": coredns, "lan_routes_check_console_dns": check}
                 ran = [runs(t, ctx) for t in (note, later, query)]
                 self.assertEqual(sum(ran), 1, (coredns, check, ran))
                 self.assertEqual(runs(refuse, ctx, skip_result=True), ran[2], (coredns, check))
@@ -312,12 +310,69 @@ class PlaySaysWhenItCannotCheckDns(unittest.TestCase):
         self.assertFalse(runs(tasks["lan-routes | the site's LAN DNS answers the identity console's name"], ctx))
         self.assertFalse(runs(tasks["lan-routes | refuse when the site's LAN DNS does not answer the identity console's name"], ctx, skip_result=True))
         msg = jinja2.Template(later["ansible.builtin.debug"]["msg"]).render(site_id=SITE, site_dns_zone=ZONE, lan_bind_ip="192.0.2.50")
-        self.assertTrue(msg.startswith(f"NOT CHECKED in this run: {CONSOLE} in DNS."), msg)
+        self.assertTrue(msg.startswith(f"goatbuilder-warning: NOT CHECKED in this run: {CONSOLE} in DNS."), msg)
         self.assertIn("refuses with GB-641", msg)
-        # Unset, the check runs: only an explicit false turns it off.
-        ctx.pop("lan_routes_check_console_dns")
-        self.assertFalse(runs(later, ctx))
-        self.assertTrue(runs(tasks["lan-routes | the site's LAN DNS answers the identity console's name"], ctx))
+        # The play's own value is true: only a caller's -e turns it off.
+        self.assertIs(yaml.safe_load(PLAY.read_text())[0]["vars"]["lan_routes_check_console_dns"], True)
+
+
+GUARD = ["lan-routes | read whether the inventory sets lan_routes_check_console_dns",
+         "lan-routes | refuse lan_routes_check_console_dns from the inventory"]
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook not installed")
+class ASiteFileCannotTurnTheCheckOff(unittest.TestCase):
+    """The play's guard, run by ansible-playbook on a local inventory: a site's
+    group_vars or host_vars that set the switch are refused (GB-642), a caller's
+    -e turns it off, and with neither the check is on."""
+
+    def run_guard(self, site_file=None, host_file=None, extra=None):
+        play = yaml.safe_load(PLAY.read_text())[0]
+        tasks = [t for t in play["tasks"] if t["name"] in GUARD]
+        self.assertEqual([t["name"] for t in tasks], GUARD)
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        (d / "inventory").mkdir()
+        (d / "inventory/hosts.ini").write_text("[zagros_hosts]\nmgmt-zagros-01 ansible_connection=local\n")
+        if site_file is not None:
+            (d / "group_vars/zagros_hosts").mkdir(parents=True)
+            (d / "group_vars/zagros_hosts/lan.yml").write_text(f"lan_routes_check_console_dns: {site_file}\n")
+        if host_file is not None:
+            (d / "inventory/host_vars").mkdir()
+            (d / "inventory/host_vars/mgmt-zagros-01.yml").write_text(f"lan_routes_check_console_dns: {host_file}\n")
+        guard = [{"hosts": "zagros_hosts", "gather_facts": False,
+                  "vars": {"lan_routes_check_console_dns": play["vars"]["lan_routes_check_console_dns"], "site_id": SITE,
+                           "site_dns_zone": ZONE, "id_admin_console_enabled": True, "lan_coredns_enabled": True},
+                  "tasks": tasks + [{"name": "effective", "ansible.builtin.debug": {"msg": "effective={{ lan_routes_check_console_dns | bool }}"}}]}]
+        (d / "guard.yml").write_text(yaml.safe_dump(guard, sort_keys=False))
+        cmd = ["ansible-playbook", "-i", str(d / "inventory/hosts.ini"), str(d / "guard.yml")] + (["-e", f"lan_routes_check_console_dns={extra}"] if extra else [])
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=120, cwd=d)
+        return r.returncode, r.stdout + r.stderr
+
+    def test_a_site_file_that_sets_it_false_is_refused(self):
+        rc, out = self.run_guard(site_file="false")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("GB-642 mgmt-zagros-01's inventory sets lan_routes_check_console_dns", out)
+
+    def test_a_host_file_beside_the_inventory_is_refused_too(self):
+        rc, out = self.run_guard(host_file="false")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("GB-642", out)
+
+    def test_a_site_file_is_refused_even_beside_a_callers_extra_var(self):
+        rc, out = self.run_guard(site_file="false", extra="true")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("GB-642", out)
+
+    def test_a_callers_extra_var_turns_it_off(self):
+        rc, out = self.run_guard(extra="false")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("effective=False", out)
+
+    def test_with_neither_the_check_is_on(self):
+        rc, out = self.run_guard()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("effective=True", out)
 
 
 LATER = "lan-routes | the identity console's name is checked in DNS by a later run (its LAN DNS is not deployed yet)"
