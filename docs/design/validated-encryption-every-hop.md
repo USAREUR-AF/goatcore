@@ -29,7 +29,7 @@ The components are built smallest first. Each row is one pull request. A row's s
 Each pull request adds a probe under the component's `ops/` directory and runs it in that component's CI workflow. The probe has three parts, and all three must pass.
 
 1. **The module is in FIPS mode inside the running process.** For a Go program, the process reports `crypto/fips140.Enabled()` as true. For upstream programs goat does not patch (Kratos, Hydra, Traefik), the probe reads the build setting `GOFIPS140` with `go version -m` and runs the binary with `GODEBUG=fips140=only`, so a non-approved call fails loudly. For Rust, `aws_lc_rs::try_fips_mode()` succeeds and the process prints a startup marker, as the data router prints `goat FIPS: AWS-LC FIPS module active`. For OpenSSL, the FIPS provider is listed as active and `default_properties = fips=yes` is in effect.
-2. **The hop accepts an approved handshake.** A client offering TLS 1.3 with `TLS_AES_256_GCM_SHA384`, ECDHE P-256 and a valid SPIFFE client certificate connects, and the server certificate verifies against the goatnet's SPIRE bundle.
+2. **The hop accepts an approved handshake.** A client offering TLS 1.3 with `TLS_AES_256_GCM_SHA384`, ECDHE P-256 and a valid SPIFFE client certificate connects, and the server certificate verifies against the site's SPIRE bundle.
 3. **The hop refuses what it must refuse.** A client offering only `TLS_CHACHA20_POLY1305_SHA256` is refused, and on a mutual hop a client with no certificate is refused. For Postgres, a connection with `sslmode=disable` is refused, and `pg_stat_ssl` shows every connection with `ssl = t` and a client DN.
 
 [ADR 1305](../adr/1305-every-mutual-tls-hop-negotiates-a-post-quantum-key-exchange-inside-its-validated-module.md) decision 7 adds a fourth part: a handshake from a client in FIPS mode reports the hop's group, SecP256r1MLKEM768 or, where the module has no ML-KEM, ECDH on P-256; at the end state a client offering only X25519MLKEM768 or only classical groups is refused.
@@ -75,7 +75,7 @@ These hops are named so that no document counts them as validated encryption. Ea
 Building rows 1 to 11 starts now. None of them is a 1.0 gate row, none takes a 1.0 critical-path slot, and none blocks a 1.0 merge. Two rows head the fast-follow list in [`goatbuilder-v1-gate.md`](goatbuilder-v1-gate.md):
 
 - **Validation.** Every probe of §2 passes on the VM harness and on one standing goatnet.
-- **Deployment.** Every goatnet in the pin table runs the validated builds and the TLS hops. Every SPIRE server and agent of a goatnet move to the row 8 images in the same change (`spire` and `spire-agent` in `ops/pins/fleet-pins.yaml`), since an upstream agent against the new server falls back to P-256.
+- **Deployment.** Every goatnet in the pin table runs the validated builds and the TLS hops. Each site's SPIRE server and agents move to the row 8 images in the same change (`spire` and `spire-agent` in `ops/pins/fleet-pins.yaml`), since an upstream agent against the new server falls back to P-256.
 
 ### 6.1 What a deployed goatnet runs
 
