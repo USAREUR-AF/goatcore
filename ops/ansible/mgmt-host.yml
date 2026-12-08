@@ -89,8 +89,10 @@
     # rescue says so. ComposeWatchPaused alerts on a pause held over 30m.
     # Before anything on the host, the watcher pause included. Kratos and Hydra log in
     # with this password over SCRAM-SHA-256, which keys an HMAC with it; the Go FIPS
-    # module refuses an HMAC key under 112 bits, so Kratos (fips140=only) does not start
-    # on a shorter one. Prints the length, never the value.
+    # module refuses an HMAC key under 112 bits, so Kratos on its FIPS image
+    # (fips140=only) does not start on a shorter one. Only where that image is pinned:
+    # on the upstream image a short password still works, and rotating it is the
+    # wave-1 step of the move. Prints the length, never the value.
     - name: POSTGRES_SUPERUSER_PASSWORD is at least 14 bytes (a SCRAM password on the Go FIPS module)
       ansible.builtin.assert:
         that: postgres_superuser_password | default('') | length >= 14
@@ -100,6 +102,7 @@
           password of a component on the Go FIPS module is at least 14 bytes (112 bits). Rotate it to a
           longer value (goatbuilder secrets init generates 43 characters). Nothing on the host was changed.
         quiet: true
+      when: (ory_kratos_image | default('')) is search('/goat-ory-kratos-fips[:@]')
       tags: [always]
 
     - name: Deploy the stack with the watcher paused
