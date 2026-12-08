@@ -50,7 +50,7 @@ pub const CHECKS: &[(&str, &str, &str)] = &[
     ),
     (
         "spire-bundle",
-        "our SPIRE server publishes its bundle endpoint where phase 13 forwards to it",
+        "our SPIRE server publishes its bundle endpoint for phase 13",
         "GB-638",
     ),
     (

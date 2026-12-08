@@ -60,7 +60,7 @@ CHECKS = [
     ("edge-ports", "the tunnel and edge router ports are free on the edge", "GB-131"),
     ("core-ports", "the republisher metrics port is free on the core", "GB-132"),
     ("clock", "edge and core clocks are synchronized, within the budget", "GB-268"),
-    ("spire-bundle", "our SPIRE server publishes its bundle endpoint where phase 13 forwards to it", "GB-638"),
+    ("spire-bundle", "our SPIRE server publishes its bundle endpoint for phase 13", "GB-638"),
     ("slot-anchors", "the committed slot list equals the registry", "GB-134"),
     ("core-router", "the core router container is found", "GB-138"),
     ("ingress-stores", "the core's receive stores match what the edge grants", "GB-136"),
