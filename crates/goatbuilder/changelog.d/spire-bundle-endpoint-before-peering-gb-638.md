@@ -10,4 +10,4 @@ reads the SPIRE server host's published ports (check `spire-bundle`) and refuses
 with GB-638, naming the four lines of `group_vars/<site>_hosts/spire.yml` and
 `goatbuilder standup <env> --site <env> --from 9 --to 9`; phase 13 checks the
 same before it declares the relationship. The federation page's goatlite section
-gives the step. (#PR)
+gives the step. (#2749)
