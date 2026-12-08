@@ -250,6 +250,12 @@
             state: directory
             mode: "0755"
 
+        # signal-a publishes :10000 on named addresses only, never on 0.0.0.0.
+        - name: Resolve and check the addresses signal-a publishes :10000 on
+          ansible.builtin.include_tasks: tasks/signal-grpc-bind.yml
+          vars:
+            signal_grpc_bind_write_env: false  # this play's .env render writes them
+
         - name: Ensure secrets directory exists (LUKS + OP-TEE/TPM key custody protects it once FDE lands)
           ansible.builtin.file:
             path: "{{ secrets_dir }}"
@@ -631,6 +637,9 @@
               {# sites' signal-servers via wg-cp0 IPs. Empty string = standalone. #}
               {# Orphan-vars gap closeout 2026-05-06 (was: federation_peers_for_*    #}
               {# set in group_vars but never reached signal-a's --federation-peers). #}
+              {# signal-a's :10000 host binds (tasks/signal-grpc-bind.yml).       #}
+              SIGNAL_GRPC_BIND_MESH={{ _signal_bind_mesh or '127.0.0.1' }}
+              SIGNAL_GRPC_BIND_WG_CP0={{ _signal_bind_wg_cp0 or '127.0.0.1' }}
               FEDERATION_PEERS={{ (federation_peers_for_a if (router_role | default('A') | upper) == 'A' else federation_peers_for_b) | default('', true) }}
               {# mesh-control-path Phase 3 (ADR 1085 Amendment 1) — federation     #}
               {# transport security + dual-path proxy. All guarded so goatnets     #}

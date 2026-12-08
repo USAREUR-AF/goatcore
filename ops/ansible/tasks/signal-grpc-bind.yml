@@ -1,0 +1,71 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# signal-grpc-bind.yml — the host addresses signal-a publishes :10000 on.
+#
+# ops/compose/mgmt-host/docker-compose.yml publishes signal-a's gRPC port on
+# 127.0.0.1 and on SIGNAL_GRPC_BIND_MESH and SIGNAL_GRPC_BIND_WG_CP0 from
+# .env, never on 0.0.0.0. This file resolves both from group_vars, refuses a
+# host that has neither, and writes them to .env. An address the host does not
+# use is written as 127.0.0.1; Compose merges identical port entries into one.
+#
+#   SIGNAL_GRPC_BIND_MESH    mesh_ip_a (router_role A) or mesh_ip_b (B).
+#                            "TBD" on a host that is not a NetBird peer.
+#   SIGNAL_GRPC_BIND_WG_CP0  wg_cp0_client_address, when the host is on wg-cp0.
+#
+# Peers dial signal_uri before their mesh interface is up, so a signal_uri
+# that dials :10000 by IP must name one of these addresses; one on :443 goes
+# through Traefik over the compose network and is not checked here. Federation
+# peers dial this host's mesh IP or wg-cp0 address. net.ipv4.ip_nonlocal_bind=1
+# (mgmt-host-baseline.yml) lets docker bind an address before its interface is
+# up at boot.
+#
+# Every play that delivers the compose file to a host running signal-a
+# includes this file before any compose call (mgmt-host.yml,
+# signal-federation-transport.yml, traefik-acme.yml), so a .env that predates
+# the keys never recreates signal-a on loopback only. site-bootstrap.yml's
+# postgres-spock-only profile starts no signal-a and does not include it.
+#
+# mgmt-host.yml sets signal_grpc_bind_write_env: false and writes the two keys
+# in its own .env render, which honours its report-only mode.
+#
+# Requires: compose_dir, signal_uri when set, the vars above.
+- name: Signal gRPC bind | resolve this host's addresses
+  ansible.builtin.set_fact:
+    _signal_bind_mesh: >-
+      {%- set m = ((mesh_ip_a if (router_role | default('A') | upper) == 'A' else mesh_ip_b) | default('', true) | string | trim) -%}
+      {{ '' if m in ['TBD', ''] else m }}
+    _signal_bind_wg_cp0: "{{ wg_cp0_client_address | default('', true) | string | trim }}"
+    _signal_uri_str: "{{ signal_uri | default('', true) | string | trim }}"
+
+- name: Signal gRPC bind | refuse an address peers cannot reach
+  ansible.builtin.assert:
+    that:
+      - (_signal_bind_mesh | length > 0) or (_signal_bind_wg_cp0 | length > 0)
+      - _signal_bind_mesh == '' or _signal_bind_mesh is match('^([0-9]{1,3}[.]){3}[0-9]{1,3}$')
+      - _signal_bind_wg_cp0 == '' or _signal_bind_wg_cp0 is match('^([0-9]{1,3}[.]){3}[0-9]{1,3}$')
+      - _signal_bind_mesh != '0.0.0.0' and _signal_bind_wg_cp0 != '0.0.0.0'
+      - >-
+        not (_signal_uri_str is match('^([0-9]{1,3}[.]){3}[0-9]{1,3}:10000$'))
+        or _signal_uri_str.split(':')[0] in [_signal_bind_mesh, _signal_bind_wg_cp0, '127.0.0.1']
+    fail_msg: >-
+      {{ inventory_hostname }}: signal-a publishes :10000 on this host's mesh IP
+      ('{{ _signal_bind_mesh }}', from mesh_ip_{{ (router_role | default('A')) | lower }})
+      and its wg-cp0 address ('{{ _signal_bind_wg_cp0 }}', from wg_cp0_client_address),
+      never on 0.0.0.0. Set at least one, each an IPv4 address, and when
+      signal_uri ('{{ _signal_uri_str }}') dials :10000 by IP, make it one of them.
+    quiet: true
+
+- name: Signal gRPC bind | write both addresses to .env
+  diff: false
+  ansible.builtin.lineinfile:
+    path: "{{ compose_dir }}/.env"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value or '127.0.0.1' }}"
+    mode: "0600"
+  loop:
+    - {key: SIGNAL_GRPC_BIND_MESH, value: "{{ _signal_bind_mesh }}"}
+    - {key: SIGNAL_GRPC_BIND_WG_CP0, value: "{{ _signal_bind_wg_cp0 }}"}
+  loop_control:
+    label: "{{ item.key }}"
+  when: signal_grpc_bind_write_env | default(true) | bool

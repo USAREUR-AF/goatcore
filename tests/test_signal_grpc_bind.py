@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""signal-a publishes :10000 on loopback, this host's mesh IP and its wg-cp0
+address, never on every address (ops/compose/mgmt-host/docker-compose.yml,
+ops/ansible/tasks/signal-grpc-bind.yml).
+
+The compose half reads the file. The Ansible half runs the task file through a
+real ansible-playbook on localhost and reads the .env it writes; it skips
+without ansible-playbook unless GOAT_TEST_REQUIRE_ANSIBLE=1.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPOSE = ROOT / "ops/compose/mgmt-host/docker-compose.yml"
+TASKS = ROOT / "ops/ansible/tasks/signal-grpc-bind.yml"
+PLAYS = ("mgmt-host.yml", "signal-federation-transport.yml", "traefik-acme.yml")
+
+PLAY = """
+- hosts: all
+  gather_facts: false
+  tasks:
+    - ansible.builtin.include_tasks: "{{ tasks_file }}"
+"""
+
+
+def require(case):
+    if shutil.which("ansible-playbook"):
+        return
+    if os.environ.get("GOAT_TEST_REQUIRE_ANSIBLE") == "1":
+        case.fail("GOAT_TEST_REQUIRE_ANSIBLE=1 but ansible-playbook is missing")
+    case.skipTest("needs ansible-playbook")
+
+
+class Compose(unittest.TestCase):
+    def test_signal_ports_are_named_addresses(self):
+        ports = yaml.safe_load(COMPOSE.read_text())["services"]["signal-a"]["ports"]
+        grpc = [p for p in ports if str(p).endswith(":10000")]
+        self.assertEqual(grpc, [
+            "127.0.0.1:10000:10000",
+            "${SIGNAL_GRPC_BIND_MESH:-127.0.0.1}:10000:10000",
+            "${SIGNAL_GRPC_BIND_WG_CP0:-127.0.0.1}:10000:10000",
+        ])
+
+    def test_every_play_delivering_the_compose_file_to_signal_a_includes_the_bind(self):
+        for play in PLAYS:
+            text = (ROOT / "ops/ansible" / play).read_text()
+            self.assertIn("src: ../compose/mgmt-host/docker-compose.yml", text, play)
+            self.assertIn("tasks/signal-grpc-bind.yml", text, play)
+
+
+class Bind(unittest.TestCase):
+    def run_tasks(self, host_vars):
+        """(returncode, output, {key: value} from the written .env)."""
+        require(self)
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            (t / "play.yml").write_text(PLAY)
+            (t / ".env").write_text("OTHER=kept\nSIGNAL_GRPC_BIND_MESH=203.0.113.9\n")
+            inv = {"all": {"hosts": {"mgmt-zagros-01": dict(
+                {"ansible_connection": "local", "ansible_python_interpreter": "auto_silent"}, **host_vars)}}}
+            (t / "inv.yml").write_text(json.dumps(inv))
+            e = {k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")}
+            e.update({"ANSIBLE_CONFIG": str(t / "none.cfg"), "ANSIBLE_LOCAL_TEMP": str(t / "tmp"),
+                      "ANSIBLE_HOME": str(t / "home"), "ANSIBLE_NOCOLOR": "1"})
+            r = subprocess.run(["ansible-playbook", "-i", str(t / "inv.yml"), str(t / "play.yml"),
+                                "-e", f"tasks_file={TASKS}", "-e", f"compose_dir={t}"],
+                               capture_output=True, text=True, env=e, timeout=300)
+            vals = dict(line.split("=", 1) for line in (t / ".env").read_text().splitlines() if "=" in line)
+            return r.returncode, r.stdout + r.stderr, vals
+
+    def ok(self, host_vars):
+        rc, out, vals = self.run_tasks(host_vars)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(vals["OTHER"], "kept")
+        return vals
+
+    def refused(self, host_vars):
+        rc, out, _ = self.run_tasks(host_vars)
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("never on 0.0.0.0", out)
+
+    def test_mesh_and_wg_cp0(self):
+        vals = self.ok({"mesh_ip_a": "100.127.0.1", "wg_cp0_client_address": "198.18.0.1",
+                        "signal_uri": "198.18.0.1:10000"})
+        self.assertEqual(vals["SIGNAL_GRPC_BIND_MESH"], "100.127.0.1")
+        self.assertEqual(vals["SIGNAL_GRPC_BIND_WG_CP0"], "198.18.0.1")
+
+    def test_router_b_takes_mesh_ip_b(self):
+        vals = self.ok({"router_role": "B", "mesh_ip_a": "100.127.0.1", "mesh_ip_b": "100.127.0.2"})
+        self.assertEqual(vals["SIGNAL_GRPC_BIND_MESH"], "100.127.0.2")
+        self.assertEqual(vals["SIGNAL_GRPC_BIND_WG_CP0"], "127.0.0.1")
+
+    def test_host_not_on_netbird_binds_wg_cp0_only(self):
+        vals = self.ok({"mesh_ip_a": "TBD", "wg_cp0_client_address": "198.18.0.5"})
+        self.assertEqual(vals["SIGNAL_GRPC_BIND_MESH"], "127.0.0.1")
+        self.assertEqual(vals["SIGNAL_GRPC_BIND_WG_CP0"], "198.18.0.5")
+
+    def test_signal_uri_through_traefik_is_not_checked(self):
+        self.ok({"mesh_ip_a": "100.127.0.1", "signal_uri": "netbird.zagros.example:443"})
+
+    def test_refuses_neither_address(self):
+        self.refused({"mesh_ip_a": "TBD"})
+
+    def test_refuses_every_address(self):
+        self.refused({"mesh_ip_a": "0.0.0.0"})
+
+    def test_refuses_a_name(self):
+        self.refused({"mesh_ip_a": "mgmt-zagros-01.mesh.example"})
+
+    def test_refuses_signal_uri_on_an_unbound_address(self):
+        self.refused({"mesh_ip_a": "100.127.0.1", "signal_uri": "198.18.0.1:10000"})
+
+    def test_no_write_when_the_play_renders_env_itself(self):
+        rc, out, vals = self.run_tasks({"mesh_ip_a": "100.127.0.1", "signal_grpc_bind_write_env": False})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(vals["SIGNAL_GRPC_BIND_MESH"], "203.0.113.9")
+        self.assertNotIn("SIGNAL_GRPC_BIND_WG_CP0", vals)
+
+
+if __name__ == "__main__":
+    unittest.main()
