@@ -54,7 +54,9 @@ belongs to the hub (`ops/ansible/filter_plugins/kratos_owner.py`, ADR 1205 D5).
 | Last credential change | the latest `identity_credentials.updated_at` of the identity | present |
 | Passkeys, by reference | from each `identity_credentials` row of type `webauthn`, only each credential's `id` and `public_key` | present |
 
-### 2.2 Machines (NetBird `peers`, database `netbird`; portal `slots`, database `portal_registry`)
+### 2.2 Machines (NetBird `peers`, database `netbird`; the portal registry's `slots`)
+
+The portal registry is an admin store: the extract reads it wherever `admin_stores_shared_database` places it (ADR 1296).
 
 A machine has up to two records: its mesh peer and, if it publishes on the fabric, its portal slot.
 
