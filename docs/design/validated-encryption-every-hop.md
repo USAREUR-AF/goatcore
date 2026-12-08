@@ -93,12 +93,14 @@ A goatnet counts as deployed when every component of §1 runs its validated buil
 
 Postgres matches names, not SPIFFE IDs, so the database rows rest on two registration rules. libpq's `verify-full` compares the host in the connection string with the server certificate's DNS names and ignores its URI, so the Postgres server's SPIRE entry carries a DNS name for every name a client dials (`postgres-a` on the compose network, the server's mesh name for a replication peer). A SPIRE entry carries DNS names and no addresses, so every client, replication peers included, dials the server by name. `clientcert=verify-full` compares the client certificate's common name with the database role, and SPIRE writes an entry's first DNS name as the common name, so each client's entry carries a first DNS name that `pg_ident.conf` maps to that client's role and to no other. `spiffe-helper` writes the server's certificate, key and bundle and signals Postgres to reload them on each rotation; a client reads its files at each new connection.
 
+Every SCRAM password of a component on the Go module is at least 14 bytes. A Postgres login with SCRAM-SHA-256 derives its key with PBKDF2 over HMAC-SHA-256, keyed by the password, and the module refuses an HMAC key under 112 bits: under `GODEBUG=fips140=only` (Kratos) `crypto/hmac` panics and the program does not start; under `fips140=on` (Hydra, the SPIRE server) the login is a non-approved use of the module. The rule covers every role such a component logs in as, its migrations included.
+
 ### 6.2 Order
 
 A component deploys once its §1 row reads built, measured and its probe passes in CI. Components that reach that state together move as one wave. Within a goatnet, the order follows what each step depends on:
 
-1. **Sign-in (row 1).** Kratos and Hydra move to their validated images: the same versions, the same database and configuration, the module mode set by each image (`GODEBUG` in `ops/ory-fips/Dockerfile`).
-2. **SPIRE (rows 6 and 8).** Every SPIRE server and agent of the goatnet move to the row 8 images in one change, before any hop that takes a SPIFFE certificate from them (ADR 1302 decision 4). Like the sign-in images, they are the upstream version the goatnets run, on the same datastore.
+1. **Sign-in (row 1).** Kratos and Hydra move to their validated images: the same versions, the same database and configuration, the module mode set by each image (`GODEBUG` in `ops/ory-fips/Dockerfile`). Before they move, each of their database passwords is at least 14 bytes (§6.1); a shorter one keeps Kratos from starting under `fips140=only`.
+2. **SPIRE (rows 6 and 8).** Every SPIRE server and agent of the goatnet move to the row 8 images in one change, before any hop that takes a SPIFFE certificate from them (ADR 1302 decision 4). Like the sign-in images, they are the upstream version the goatnets run, on the same datastore, and the server's database password is at least 14 bytes (§6.1).
 3. **Databases (row 5).** The four steps of §6.3, one site at a time.
 4. **Hops behind the front door, the other Go components and goat's Rust programs (rows 7, 8, 9, 10).** Traefik, oauth2-proxy, NetBird signal and management, goat's own Go services, and goat's Rust programs on `aws-lc-rs` with `fips`, each with the hops it serves.
 5. **grant-crypto (row 3) and the boundary host (row 2).**
