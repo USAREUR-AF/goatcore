@@ -38,7 +38,7 @@ struct ShippedFamilies;
 /// The built-in steps a type file may name (joinnode.rs runs them). Each one
 /// but the last works on the site's core node, so only a type whose group is
 /// the site's core group may name it.
-pub(crate) const BUILTINS: [&str; 13] = ["seed-and-replicate", "signal-federation", "site-leaves", "site-spire", "site-spire-agent", "key-service", "front-door", "health-publishers", "mesh-dns", "single-host-obs", "read-only-dashboard", "founder-bootstrap", "utility-play-present"];
+pub(crate) const BUILTINS: [&str; 14] = ["seed-and-replicate", "signal-federation", "site-leaves", "site-spire", "site-spire-agent", "key-service", "front-door", "health-publishers", "mesh-dns", "single-host-obs", "read-only-dashboard", "founder-bootstrap", "joiner-standby", "utility-play-present"];
 
 const CORE_GROUP: &str = "{site_us}_hosts";
 
@@ -54,7 +54,12 @@ pub(crate) const STANDUP_SKIPS: [&str; 1] = ["site-spire-agent"];
 #[serde(rename_all = "lowercase")]
 pub(crate) enum When {
     Founder,
+    /// A joining site's machine, but not the standby of its core pair.
     Joiner,
+    /// The second core of a joining site, its streaming standby (router_role
+    /// B beside the site's A host): only join-node builds it, with these
+    /// entries alone.
+    Standby,
 }
 
 /// Where standup builds a site's machine of the type.
@@ -177,8 +182,14 @@ pub(crate) struct Entry {
 
 impl Entry {
     /// Whether the entry is for this kind of site.
+    /// A `standby` entry never applies here: see [`Entry::applies_to_standby`].
     pub(crate) fn applies(&self, joiner: bool) -> bool {
-        self.when.is_none_or(|w| (w == When::Joiner) == joiner)
+        self.when.is_none_or(|w| w != When::Standby && (w == When::Joiner) == joiner)
+    }
+
+    /// Whether the entry is for a joining site's standby core.
+    pub(crate) fn applies_to_standby(&self) -> bool {
+        self.when.is_none_or(|w| w == When::Standby)
     }
 
     /// The label with its tag in front, as join-node prints it.
@@ -958,6 +969,9 @@ fn shape_problem(t: &TargetType) -> Option<String> {
         }
         if e.builtin.is_none() && e.label.is_none() {
             return Some(format!("phase entry {n} has no label"));
+        }
+        if e.when == Some(When::Standby) && t.group_template() != CORE_GROUP {
+            return Some(format!("phase entry {n} is for a joining site's standby core (when: standby), and this type's group is {}, not the site's core group", t.group_template()));
         }
         if e.leg.is_some() && (e.plays.is_empty() || t.site.as_ref().map(|s| s.standup) != Some(Standup::ObsLegs)) {
             return Some(format!("phase entry {n} names a leg: only plays of a type standup builds in obs-legs have one"));
