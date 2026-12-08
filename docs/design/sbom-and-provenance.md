@@ -23,12 +23,15 @@ What each publishing workflow carries today, and the pull request that brings it
 | `wg-cp0` | `wg-cp0-release.yml` | built | built | not built | PR-B |
 | `goat-pod-api` | `goat-pod-api-release.yml` | built | built | not built | PR-B |
 | grant-crypto SDK | `grant-crypto-sdk-release.yml` | built | built | not built | PR-B |
-| 18 images built through `_image-build.yml` (`admit-audit`, `consistency-console`, `consistency-health`, `door-admit`, `e2e-canary`, `goat-fed-republisher`, `goat-id-console`, `goat-relay`, `goat-zenoh-portal`, `grant-keyd`, `netbird-mgmt-fips`, `oauth2-proxy-fips`, `onboard-runner`, `ory-fips` (2), `signal-federation-probe`, `spire-fips` (2), `traefik-fips`) | each `*-image.yml` caller | — | not built: BuildKit's default unsigned provenance manifest is in each index, and nothing reads it | not built | PR-C |
+| 19 images built through `_image-build.yml` by 17 caller workflows (`admit-audit`, `consistency-console`, `consistency-health`, `door-admit`, `e2e-canary`, `goat-fed-republisher`, `goat-id-console`, `goat-relay`, `goat-zenoh-portal`, `grant-keyd`, `netbird-mgmt-fips`, `oauth2-proxy-fips`, `onboard-runner`, `ory-fips` (2), `signal-federation-probe`, `spire-fips` (2), `traefik-fips`) | each `*-image.yml` caller | — | not built: BuildKit's default unsigned provenance manifest is in each index, and nothing reads it | not built | PR-C |
 | 7 images built by their own workflow (`mgmt-host-bootstrap`, `netbird-mgmt`, `ory-consent`, `postgres-spock`, `signal-server`, `zenoh-pqc`, `zenoh-pqc-fips`) | the workflow of the same name | — | not built | not built (`postgres-spock.yml` passes `--sbom=false --provenance=false`) | PR-C |
 
 Images goatcore pins but does not build (upstream Traefik, Kratos, Hydra, SPIRE, oauth2-proxy and the
 others in `ops/pins/fleet-pins.yaml` without an `image_workflow`) are outside this design; they stay
-pinned by digest (ADR 0703).
+pinned by digest (ADR 0703). So are the two CI fixture images, `peering-fixture-<name>`
+(`peering-fixtures.yml`) and `ansible-collections` (`ansible-collections.yml`): only this repository's
+CI jobs pull them, by the digest in `ops/ci/peering-fixtures/pin.txt` and
+`ops/ci/ansible-collections/pin.txt`, and no release ships them.
 
 ## 2. Release assets
 
@@ -132,7 +135,8 @@ bundle.
 `ops/ci/check-release-attestations.py` (designed) reads every workflow under `.github/workflows/` and
 refuses one that publishes a release asset (`gh release upload`, `softprops/action-gh-release`) or pushes
 a `ghcr.io` image without a provenance step and an SBOM step for that artifact, and an image build that
-leaves BuildKit's attestations on.
+leaves BuildKit's attestations on. `peering-fixtures.yml` and `ansible-collections.yml` are named in the
+check as outside ADR 1318 (section 1).
 
 ## 7. Order of work
 
@@ -140,7 +144,7 @@ leaves BuildKit's attestations on.
 |---|---|---|---|
 | PR-A | this design and ADR 1318 | `docs/design/sbom-and-provenance.md`, `docs/adr/1318-…`, `docs/adr/INDEX.md` | written |
 | PR-B | per-asset signature, provenance and SBOM in `_release-binary.yml`; the SBOM step in the three release workflows that have provenance; `cargo auditable` in the Rust builds | `_release-binary.yml`, `goat-release.yml`, `goatbuilder-release.yml`, `wg-cp0-release.yml`, `goat-pod-api-release.yml`, `grant-crypto-sdk-release.yml`, `.github/release-notes/` | designed |
-| PR-C | image attestations by digest; BuildKit attestations off | `_image-build.yml`, its 18 callers' permissions, the 7 workflows that build their own image | designed |
+| PR-C | image attestations by digest; BuildKit attestations off | `_image-build.yml`, its 17 callers' permissions, the 7 workflows that build their own image | designed |
 | PR-D | the verifier accepts the SBOM predicate; `update`, `verify-release`, E4 and `deploy` require both | `crates/goatbuilder/src/update/attestation.rs`, `update/signature.rs`, the deploy preflight, `ops/errors/catalog.d/` | designed |
 | PR-E | the CI check of section 6 | `ops/ci/check-release-attestations.py`, `.github/workflows/docs-guards.yml` or its own workflow | designed |
 

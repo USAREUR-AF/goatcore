@@ -46,8 +46,10 @@ the workspace, 217, not the ones one binary links.
    goatcore workflow pushes to `ghcr.io`, carries a signed SLSA provenance v1 attestation and a signed
    SBOM attestation whose subject is that artifact's SHA-256 digest. For an image the subject is the
    multi-architecture index digest, the digest the pins name (ADR 0703). A documentation archive
-   (`*-docs.tar.gz`) carries provenance only. Images goatcore pins but does not build (upstream images)
-   are outside this decision.
+   (`*-docs.tar.gz`) carries provenance only. Outside this decision: images goatcore pins but does not
+   build (upstream images), and the CI fixture images only this repository's own CI jobs pull
+   (`peering-fixtures.yml`, `ansible-collections.yml`, pinned in `ops/ci/*/pin.txt`), which no release
+   ships and no goatnet runs.
 2. **SBOM format.** SPDX 2.3, JSON, predicate type `https://spdx.dev/Document/v2.3`. One format, so one
    predicate type is checked.
 3. **An SBOM describes the artifact, not the source tree.** It is generated from the built bytes: a Rust
@@ -83,7 +85,8 @@ the workspace, 217, not the ones one binary links.
 7. **A release workflow cannot publish without them.** The job that writes `SHA256SUMS` (or pushes the
    image index) generates both attestations and verifies each against its artifact with
    `gh attestation verify --signer-workflow` before the release or tag is published. A CI check refuses a
-   workflow that publishes a release asset or a `ghcr.io` image without the attestation steps.
+   workflow that publishes a release asset or a `ghcr.io` image under this decision without the
+   attestation steps.
 
 ## Alternatives considered
 
