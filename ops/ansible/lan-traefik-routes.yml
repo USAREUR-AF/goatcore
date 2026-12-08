@@ -10,7 +10,9 @@
 #      gitignored operator state) to {{ traefik_tls_root }}/mgmt-identity/.
 #   2. Renders templates/lan-traefik/lan-mgmt-dynamic.yml.j2 →
 #      /etc/traefik/dynamic/lan-mgmt-<site_id>.yml (routers for the apex,
-#      signal gRPC mux, Ory, dashboard — TLS from the file cert).
+#      signal gRPC mux, Ory, dashboard, and the identity console at
+#      admin.auth.<site_id>.<zone> when id_admin_console_enabled — TLS from
+#      the file cert).
 #   3. Renders the docker-compose.lan-tls.yml override (mounts the cert tree
 #      into traefik; volumes merge additively) and re-ups traefik with it.
 #   4. Verifies: on-host TLS handshake against the apex SNI shows the

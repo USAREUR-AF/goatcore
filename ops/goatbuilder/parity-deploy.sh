@@ -10,7 +10,7 @@
 # not set here (role-default bindings included: A|B|C means any one of them),
 # for a release component what each side fetched and verified, or why it
 # refuses, per group the play that follows the component's own
-# (push::THEN_PLAY), and what each side says a real run would refuse before any host
+# (push::then_play), and what each side says a real run would refuse before any host
 # (fresh source, a pin with no digest, an intent that does not verify, a release
 # that does not verify, unset secrets). Any difference fails. No host is touched.
 #

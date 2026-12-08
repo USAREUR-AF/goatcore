@@ -467,15 +467,15 @@ if [ "$RELEASE" = 1 ] && [ -z "$RELEASE_MODE" ] && ! { [ "$DRY" = 1 ] && [ "$VER
 fi
 
 # --- the play after the component's own -----------------------------------------
-# id-admin-console's Traefik router is rendered only by traefik-acme.yml, from
-# id_admin_console_enabled, so the console's play is followed by it on the same
-# group and hosts (id-admin-console-deploy.yml, step 4 of its pre-flight). It is
-# a group's Traefik only where the group takes its certificate by ACME
-# (dashboard_cert_delivery_mode: acme); a LAN group's routes are
-# lan-traefik-routes.yml's. goatbuilder names the same pair (push::THEN_PLAY).
-THEN_PLAY=""; THEN_ON=""; THEN_OFF=""
+# id-admin-console's Traefik router is rendered only by the group's Traefik
+# play, from id_admin_console_enabled, so the console's play is followed by it on
+# the same group and hosts (id-admin-console-deploy.yml, step 4 of its
+# pre-flight): traefik-acme.yml where the group takes its certificate by ACME
+# (dashboard_cert_delivery_mode: acme), lan-traefik-routes.yml, the internal-CA
+# routes, elsewhere. goatbuilder names the same plays (push::then_play).
+THEN_ACME_PLAY="traefik-acme.yml"; THEN_LAN_PLAY="lan-traefik-routes.yml"
+THEN_ACME=""; THEN_LAN=""
 if [ "$COMP" = id-admin-console ] && [ "$VERIFY_ONLY" = 0 ]; then
-  THEN_PLAY="traefik-acme.yml"
   # shellcheck disable=SC2086 # one argument per member group
   _then="$("$PY" - "$REPO" $MEMBERS <<'PY'
 import glob, os, sys, yaml
@@ -500,9 +500,12 @@ print(" ".join(on))
 print(" ".join(off))
 PY
 )" || die "the member groups' dashboard_cert_delivery_mode could not be read from ops/ansible/group_vars"
-  THEN_ON="$(printf '%s\n' "$_then" | sed -n 1p)"; THEN_OFF="$(printf '%s\n' "$_then" | sed -n 2p)"
-  if [ -n "$THEN_ON" ] && [ ! -f "$REPO/ops/ansible/$THEN_PLAY" ]; then
-    die "$COMP's router is rendered by ops/ansible/$THEN_PLAY, which is not here"
+  THEN_ACME="$(printf '%s\n' "$_then" | sed -n 1p)"; THEN_LAN="$(printf '%s\n' "$_then" | sed -n 2p)"
+  if [ -n "$THEN_ACME" ] && [ ! -f "$REPO/ops/ansible/$THEN_ACME_PLAY" ]; then
+    die "$COMP's router is rendered by ops/ansible/$THEN_ACME_PLAY, which is not here"
+  fi
+  if [ -n "$THEN_LAN" ] && [ ! -f "$REPO/ops/ansible/$THEN_LAN_PLAY" ]; then
+    die "$COMP's router is rendered by ops/ansible/$THEN_LAN_PLAY, which is not here"
   fi
 fi
 
@@ -518,15 +521,18 @@ else SECRETS_REPORT="$(python3 "$HERE/deploy-secrets-needed.py" --repo "$REPO" -
 fi
 # The play after the component's own templates its own secrets, named here with
 # the component's, before any host.
-if [ -n "$THEN_ON" ] && [ "$SECRETS_RC" != 2 ]; then
-  # shellcheck disable=SC2086 # one argument per group
-  _then_report="$(python3 "$HERE/deploy-secrets-needed.py" --repo "$REPO" --component traefik --ledger traefik --play "$REPO/ops/ansible/$THEN_PLAY" $THEN_ON 2>&1)" && _then_rc=0 || _then_rc=$?
-  if [ "$_then_rc" = 2 ]; then SECRETS_REPORT="$_then_report"; SECRETS_RC=2
-  else
-    SECRETS_REPORT="$(printf '%s\n%s\n' "$SECRETS_REPORT" "$_then_report" | awk 'NF && !seen[$0]++')"
-    [ "$_then_rc" = 0 ] || SECRETS_RC=1
+for _then_pair in "$THEN_ACME_PLAY:$THEN_ACME" "$THEN_LAN_PLAY:$THEN_LAN"; do
+  _then_play="${_then_pair%%:*}"; _then_groups="${_then_pair#*:}"
+  if [ -n "$_then_groups" ] && [ "$SECRETS_RC" != 2 ]; then
+    # shellcheck disable=SC2086 # one argument per group
+    _then_report="$(python3 "$HERE/deploy-secrets-needed.py" --repo "$REPO" --component traefik --ledger traefik --play "$REPO/ops/ansible/$_then_play" $_then_groups 2>&1)" && _then_rc=0 || _then_rc=$?
+    if [ "$_then_rc" = 2 ]; then SECRETS_REPORT="$_then_report"; SECRETS_RC=2
+    else
+      SECRETS_REPORT="$(printf '%s\n%s\n' "$SECRETS_REPORT" "$_then_report" | awk 'NF && !seen[$0]++')"
+      [ "$_then_rc" = 0 ] || SECRETS_RC=1
+    fi
   fi
-fi
+done
 if [ "$SECRETS_RC" = 1 ]; then
   MISSING="$(printf '%s\n' "$SECRETS_REPORT" | awk '$3=="MISSING"{print $2}' | tr '\n' ' ')"
   note "secrets: $COMP on $NAME templates $(printf '%s\n' "$SECRETS_REPORT" | grep -c .) variable(s) from your environment; NOT SET: $MISSING"
@@ -645,10 +651,9 @@ if [ -n "$NO_PLAY" ]; then note "playbook none: $NO_PLAY; reading the ledgers ru
 else note "playbook $(basename "$PLAY") ${TARGET_FLAG}<group>; ledger component $LEDGER"
 fi
 # The plan's line for the play after the component's own (push::then_line).
-_then_not_on="[$THEN_OFF] declare no dashboard_cert_delivery_mode: acme, so $THEN_PLAY is not their Traefik"
-if [ -n "$THEN_ON" ] && [ -n "$THEN_OFF" ]; then note "then playbook $THEN_PLAY -e target=<group> after it on [$THEN_ON]: it renders $COMP's router; not on $_then_not_on"
-elif [ -n "$THEN_ON" ]; then note "then playbook $THEN_PLAY -e target=<group> after it on [$THEN_ON]: it renders $COMP's router"
-elif [ -n "$THEN_OFF" ]; then note "then playbook none: $_then_not_on"
+if [ -n "$THEN_ACME" ] && [ -n "$THEN_LAN" ]; then note "then playbook $THEN_ACME_PLAY -e target=<group> after it on [$THEN_ACME], $THEN_LAN_PLAY on [$THEN_LAN]: they render $COMP's router"
+elif [ -n "$THEN_ACME" ]; then note "then playbook $THEN_ACME_PLAY -e target=<group> after it on [$THEN_ACME]: it renders $COMP's router"
+elif [ -n "$THEN_LAN" ]; then note "then playbook $THEN_LAN_PLAY -e target=<group> after it on [$THEN_LAN]: it renders $COMP's router"
 fi
 
 # --- a release component: rollback.sh's three modes ------------------------------------
@@ -961,8 +966,11 @@ for G in $MEMBERS; do
     fi
     # The play after the component's own, on the same group and hosts, once
     # that play has landed.
-    case " $THEN_ON " in
-      *" $G "*)
+    THEN_PLAY=""
+    case " $THEN_ACME " in *" $G "*) THEN_PLAY="$THEN_ACME_PLAY" ;; esac
+    case " $THEN_LAN " in *" $G "*) THEN_PLAY="$THEN_LAN_PLAY" ;; esac
+    case "$THEN_PLAY" in
+      ?*)
         THEN_LOG="$LOGDIR/goat-deploy-$COMP-$G-$TS-then.log"
         if [ "$DRY" = 1 ]; then
           note "DRY: then $THEN_PLAY: (cd ops/ansible && ../scripts/with-aws $AWS_PROFILE_DEPLOY -- ../scripts/ansible-preflight.sh $INV $THEN_PLAY -e target=$G${LIMIT[*]:+ ${LIMIT[*]}}) > $THEN_LOG"

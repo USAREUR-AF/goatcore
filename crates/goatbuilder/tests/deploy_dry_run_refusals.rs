@@ -422,8 +422,9 @@ fn a_json_dry_run_prints_one_json_document_at_verbose_and_at_the_default_level()
 }
 
 /// The world's component renamed id-admin-console, whose Traefik router only
-/// traefik-acme.yml renders; the group's Traefik token is read from
-/// WIDGET_TOKEN, so the token the world passes is the Traefik play's secret.
+/// the group's Traefik play renders (traefik-acme.yml by ACME,
+/// lan-traefik-routes.yml otherwise); the group's Traefik token is read from
+/// WIDGET_TOKEN, so the token the world passes is the ACME play's secret.
 fn console_world(acme: bool) -> World {
     let w = World::new();
     let pins = w.read("ops/pins/fleet-pins.yaml").replace("  widget:\n    var: widget_image\n", "  id-admin-console:\n    var: id_admin_console_image\n").replace("deploy_playbook: widget-deploy.yml", "deploy_playbook: id-admin-console-deploy.yml");
@@ -431,6 +432,7 @@ fn console_world(acme: bool) -> World {
     std::fs::remove_file(w.repo.join("ops/ansible/widget-deploy.yml")).unwrap();
     w.write("ops/ansible/id-admin-console-deploy.yml", "- name: console\n  hosts: \"{{ target }}\"\n  tasks:\n    - ansible.builtin.debug:\n        msg: console\n");
     w.write("ops/ansible/traefik-acme.yml", "- name: traefik\n  hosts: \"{{ target | mandatory }}\"\n  vars:\n    cf_api_token: \"{{ cloudflare_api_token | default('', true) }}\"\n  tasks:\n    - ansible.builtin.debug:\n        msg: \"{{ cf_api_token | length }}\"\n");
+    w.write("ops/ansible/lan-traefik-routes.yml", "- name: lan routes\n  hosts: \"{{ target | mandatory }}\"\n  tasks:\n    - ansible.builtin.debug:\n        msg: lan\n");
     let mode = if acme { "dashboard_cert_delivery_mode: acme\n" } else { "dashboard_cert_delivery_mode: file\n" };
     w.write("ops/ansible/group_vars/test_hosts/vars.yml", &format!("{mode}cloudflare_api_token: \"{{{{ lookup('env', 'WIDGET_TOKEN') }}}}\"\n"));
     std::fs::remove_file(w.repo.join(PINS)).unwrap();
@@ -442,8 +444,8 @@ fn console_world(acme: bool) -> World {
 /// GBI-41: `deploy --component id-admin-console` on a group that takes its
 /// certificate by ACME runs traefik-acme.yml after the console's play, on the
 /// same group, on both avenues, and names the Traefik play's secrets before
-/// any host; a LAN group's routes are not traefik-acme.yml's, and it runs
-/// nothing after the console.
+/// any host; on a LAN group it runs lan-traefik-routes.yml after the console
+/// instead, and never traefik-acme.yml.
 #[test]
 fn the_consoles_deploy_is_followed_by_its_traefik_router_on_both_avenues() {
     let console = "id-admin-console";
@@ -468,8 +470,12 @@ fn the_consoles_deploy_is_followed_by_its_traefik_router_on_both_avenues() {
     for (side, o) in [("binary", lan.binary_for(console, Some("x"), &["--dry-run"])), ("script", lan.script_for(console, Some("x"), &["--dry-run"]))] {
         let t = text(&o);
         assert_eq!(o.status.code(), Some(0), "{side}:\n{t}");
-        assert!(t.contains("none: [test_hosts] declare no dashboard_cert_delivery_mode: acme, so traefik-acme.yml is not their Traefik"), "{side}:\n{t}");
-        assert!(!t.contains("DRY: then "), "{side} runs a play after the console on a LAN group:\n{t}");
+        assert!(t.contains("lan-traefik-routes.yml -e target=<group> after it on [test_hosts]: it renders id-admin-console's router"), "{side} does not plan the LAN Traefik play:\n{t}");
+        let play = t.find("id-admin-console-deploy.yml -e target=test_hosts").unwrap_or_else(|| panic!("{side} does not print the console's play:\n{t}"));
+        let then = t.find("DRY: then lan-traefik-routes.yml:").unwrap_or_else(|| panic!("{side} does not print the LAN Traefik play:\n{t}"));
+        assert!(play < then, "{side}: the LAN Traefik play comes after the console's:\n{t}");
+        assert!(t[then..].contains("lan-traefik-routes.yml -e target=test_hosts"), "{side}:\n{t}");
+        assert!(!t.contains("traefik-acme.yml -e target=test_hosts"), "{side} runs traefik-acme.yml on a LAN group:\n{t}");
     }
     let hosts: Vec<String> = w.calls().lines().chain(lan.calls().lines()).filter(|l| l.starts_with("with-aws") || l.starts_with("door-open")).map(String::from).collect();
     assert!(hosts.is_empty(), "a dry run started something that reaches a host: {hosts:?}");

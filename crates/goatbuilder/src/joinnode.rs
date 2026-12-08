@@ -2574,13 +2574,16 @@ impl Converge<'_> {
             }
             let signs_in = if client.is_empty() { "" } else { "; it signs in with the client the hub holds, and the play writes none" };
             ev.push(p13("A", &format!("[admin surfaces] {name} ({play}), limited to the node: the goatnet opens a write class, and {node} declares its site; away from the hub it refuses every write whose class is not open{signs_in}"), format!("cd '{}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}{client}{pg}", self.r)));
-            // The console's Traefik router is rendered only by traefik-acme.yml
-            // (push::THEN_PLAY), the door of an internet site: re-applied after
+            // The console's Traefik router is rendered only by the site's
+            // Traefik play (push::then_play): traefik-acme.yml at an internet
+            // site, lan-traefik-routes.yml at a LAN site. It is re-applied after
             // the console's play, as `goatbuilder deploy` does, or the console's
             // name is served Traefik's default certificate.
-            let (then_comp, then_play) = crate::push::THEN_PLAY;
-            if name == then_comp && gv_matches(gv, "dashboard_cert_delivery_mode", "acme") {
-                ev.push(p13("A", &format!("[admin surfaces] {name}'s Traefik router ({then_play}), limited to the node, after the console's play as id-admin-console-deploy.yml requires: the Traefik play renders the console's router (id_admin_console_enabled)"), format!("cd '{}/ops/ansible' && {pre} {inv} {then_play} -e target={site_group} -l {node}", self.r)));
+            if name == crate::push::THEN_COMPONENT {
+                let acme = gv_matches(gv, "dashboard_cert_delivery_mode", "acme");
+                let then_play = crate::push::then_play(acme);
+                let site_arg = if acme { String::new() } else { format!(" -e site_id={site}") };
+                ev.push(p13("A", &format!("[admin surfaces] {name}'s Traefik router ({then_play}), limited to the node, after the console's play as id-admin-console-deploy.yml requires: the Traefik play renders the console's router (id_admin_console_enabled)"), format!("cd '{}/ops/ansible' && {pre} {inv} {then_play} -e target={site_group}{site_arg} -l {node}", self.r)));
             }
         }
         if !seeded {
@@ -7623,12 +7626,12 @@ mod tests {
         assert!(e.to_string().contains("onboard-runner (ops/ansible/onboard-runner-deploy.yml)"), "{e}");
     }
 
-    /// GBI-41: the console's Traefik router is rendered only by
-    /// traefik-acme.yml, so at an internet site (dashboard_cert_delivery_mode:
-    /// acme) the console's play is followed at once by that play, limited to
-    /// the node. A LAN site's routes are lan-traefik-routes.yml's: no such step.
+    /// GBI-41: the console's Traefik router is rendered only by the site's
+    /// Traefik play, so the console's play is followed at once by it, limited
+    /// to the node: lan-traefik-routes.yml at a LAN site, traefik-acme.yml at
+    /// an internet site (dashboard_cert_delivery_mode: acme).
     #[test]
-    fn a_joiners_console_is_followed_by_its_traefik_router_at_an_internet_site() {
+    fn a_joiners_console_is_followed_by_its_sites_traefik_router() {
         let t = joiner_checkout();
         let a = t.path().join("ops/ansible");
         console_hub_at_founder(t.path());
@@ -7642,10 +7645,15 @@ mod tests {
         g3_record(t.path(), &["1"]);
         fake_model(t.path(), r#"{"portal": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "id-admin-console": {"present": true, "class": "mgmt", "hosts": ["node-x"]}, "onboard-runner": {"present": true, "class": "mgmt", "hosts": ["node-x"]}}"#);
         let console_at = |ph: &[Phase]| ph.iter().position(|p| p.n == 13 && p.cmd.contains(" id-admin-console-deploy.yml -e target=zagros_b_hosts -l node-x")).unwrap_or_else(|| panic!("the console's play is not run: {:#?}", ph.iter().map(|p| &p.cmd).collect::<Vec<_>>()));
-        // A LAN site: no Traefik step follows the console.
+        // A LAN site: lan-traefik-routes.yml, limited to the node, right after it.
+        std::fs::write(a.join("lan-traefik-routes.yml"), "---\n").unwrap();
         let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
         let console = console_at(&ph);
-        assert!(!ph[console + 1].cmd.contains("traefik-acme.yml"), "{}", ph[console + 1].cmd);
+        let next = ph.get(console + 1).unwrap_or_else(|| panic!("nothing after the console's play"));
+        assert_eq!((next.n, next.kind), (13, "A"));
+        assert!(next.cmd.ends_with(" lan-traefik-routes.yml -e target=zagros_b_hosts -e site_id=zagros-b -l node-x"), "{}", next.cmd);
+        assert!(next.label.starts_with("[admin surfaces] id-admin-console's Traefik router (lan-traefik-routes.yml), limited to the node"), "{}", next.label);
+        assert!(!ph.iter().any(|p| p.cmd.contains("traefik-acme.yml")), "a LAN site runs traefik-acme.yml");
         // An internet site: traefik-acme.yml, limited to the node, right after it.
         let vars = a.join("group_vars/zagros_b_hosts/vars.yml");
         let text = std::fs::read_to_string(&vars).unwrap();
