@@ -1,6 +1,6 @@
 //! The key-exchange groups the republisher offers on its links to the
-//! router: SecP256r1MLKEM768 first, then the aws-lc-rs provider's defaults
-//! (ADR 1305 decision 5 step 2). The vendored zenoh-link-tls installs the ring
+//! router: SecP256r1MLKEM768 first, X25519MLKEM768 second, then the aws-lc-rs
+//! provider's classical defaults (ADR 1305 decision 5 step 2). The vendored zenoh-link-tls installs the ring
 //! provider, which offers classical groups only, but ignores the error when a
 //! provider is already installed, and builds every client and server
 //! configuration from the installed one. So `main` installs this provider
@@ -9,12 +9,21 @@
 use anyhow::{bail, Result};
 use rustls::crypto::{aws_lc_rs, CryptoProvider};
 
-/// The provider the router links use: aws-lc-rs, SecP256r1MLKEM768 first.
+/// The provider the router links use: aws-lc-rs, SecP256r1MLKEM768 first,
+/// X25519MLKEM768 second, then the provider's classical groups. Both hybrids
+/// are placed explicitly: without rustls's `prefer-post-quantum` feature the
+/// default list puts X25519MLKEM768 last, and a TLS 1.3 server picks the
+/// first group in the client's order that it supports.
 pub fn router_link_provider() -> CryptoProvider {
-    let first = aws_lc_rs::kx_group::SECP256R1MLKEM768;
+    let hybrids = [
+        aws_lc_rs::kx_group::SECP256R1MLKEM768,
+        aws_lc_rs::kx_group::X25519MLKEM768,
+    ];
     let mut provider = aws_lc_rs::default_provider();
-    provider.kx_groups.retain(|g| g.name() != first.name());
-    provider.kx_groups.insert(0, first);
+    let classical = std::mem::take(&mut provider.kx_groups)
+        .into_iter()
+        .filter(|g| hybrids.iter().all(|h| h.name() != g.name()));
+    provider.kx_groups = hybrids.into_iter().chain(classical).collect();
     provider
 }
 
@@ -51,7 +60,7 @@ mod tests {
     #[test]
     fn the_router_links_offer_secp256r1mlkem768_first_and_keep_the_defaults() {
         let names = group_names(&router_link_provider());
-        assert_eq!(names.first().map(String::as_str), Some("secp256r1MLKEM768"));
+        assert_eq!(names[..2], ["secp256r1MLKEM768", "X25519MLKEM768"]);
         assert_eq!(
             names.iter().filter(|n| *n == "secp256r1MLKEM768").count(),
             1
@@ -70,7 +79,8 @@ mod tests {
         let sk = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let ck = rcgen::generate_simple_self_signed(vec!["republisher".into()]).unwrap();
         let der = |c: &rcgen::CertifiedKey| CertificateDer::from(c.cert.der().to_vec());
-        let key = |c: &rcgen::CertifiedKey| PrivateKeyDer::try_from(c.key_pair.serialize_der()).unwrap();
+        let key =
+            |c: &rcgen::CertifiedKey| PrivateKeyDer::try_from(c.key_pair.serialize_der()).unwrap();
         let mut server_roots = rustls::RootCertStore::empty();
         server_roots.add(der(&ck)).unwrap();
         let mut client_roots = rustls::RootCertStore::empty();
@@ -139,17 +149,36 @@ mod tests {
         // The FIPS router with GOAT_ZENOH_KX_PQ_ONLY (step 3): that group alone.
         let mut pq_only = aws_lc_rs::default_provider();
         pq_only.kx_groups = vec![kx_group::SECP256R1MLKEM768];
-        assert_eq!(handshake(ours(), pq_only), ("secp256r1MLKEM768".into(), false));
+        assert_eq!(
+            handshake(ours(), pq_only),
+            ("secp256r1MLKEM768".into(), false)
+        );
 
         // The non-FIPS router image: X25519MLKEM768 first, SecP256r1MLKEM768
-        // next. The server picks from the client's key share.
+        // next. The server takes the first group in the client's order that it
+        // supports.
         let mut non_fips = aws_lc_rs::default_provider();
-        non_fips.kx_groups.insert(1, kx_group::SECP256R1MLKEM768);
-        assert_eq!(handshake(ours(), non_fips), ("secp256r1MLKEM768".into(), false));
+        non_fips.kx_groups = vec![
+            kx_group::X25519MLKEM768,
+            kx_group::SECP256R1MLKEM768,
+            kx_group::X25519,
+            kx_group::SECP256R1,
+            kx_group::SECP384R1,
+        ];
+        assert_eq!(
+            handshake(ours(), non_fips),
+            ("secp256r1MLKEM768".into(), false)
+        );
 
         // A router image without SecP256r1MLKEM768: X25519MLKEM768 after one
         // HelloRetryRequest.
-        let before = aws_lc_rs::default_provider();
+        let mut before = aws_lc_rs::default_provider();
+        before.kx_groups = vec![
+            kx_group::X25519MLKEM768,
+            kx_group::X25519,
+            kx_group::SECP256R1,
+            kx_group::SECP384R1,
+        ];
         assert_eq!(handshake(ours(), before), ("X25519MLKEM768".into(), true));
 
         // A classical router (upstream zenoh on ring): X25519 after one
@@ -173,7 +202,7 @@ mod tests {
         assert!(rustls::crypto::ring::default_provider()
             .install_default()
             .is_err());
-        let names = group_names(&CryptoProvider::get_default().unwrap());
+        let names = group_names(CryptoProvider::get_default().unwrap());
         assert_eq!(names.first().map(String::as_str), Some("secp256r1MLKEM768"));
         install_router_link_provider().unwrap();
     }
@@ -181,12 +210,21 @@ mod tests {
     #[test]
     fn installed_first_the_provider_outlasts_zenohs_ring_install() {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tls::tests::installed_alone", "--ignored", "--nocapture"])
+            .args([
+                "--exact",
+                "tls::tests::installed_alone",
+                "--ignored",
+                "--nocapture",
+            ])
             .env("REPUBLISHER_TLS_INSTALL_CHILD", "1")
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert!(text.contains("1 passed"), "{text}");
     }
 
@@ -208,12 +246,21 @@ mod tests {
     #[test]
     fn installed_second_the_install_is_refused() {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tls::tests::ring_first", "--ignored", "--nocapture"])
+            .args([
+                "--exact",
+                "tls::tests::ring_first",
+                "--ignored",
+                "--nocapture",
+            ])
             .env("REPUBLISHER_TLS_INSTALL_CHILD", "1")
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(out.status.success(), "{text}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         assert!(text.contains("1 passed"), "{text}");
     }
 }
