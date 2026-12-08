@@ -79,6 +79,7 @@ try() {
     out=$(ssh -vv -p 2222 -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
           -i /root/.ssh/id_ecdsa "$@" root@127.0.0.1 \
           'echo "MAPPED $(grep -c fips.so /proc/$PPID/maps)"' 2>&1) || { echo refused; return; }
+    out=${out//$'\r'/}   # ssh writes its debug lines with CRLF
     local kex hk cipher mac mapped
     kex=$(echo "$out" | sed -n 's/.*kex: algorithm: //p' | head -1)
     hk=$(echo "$out" | sed -n 's/.*kex: host key algorithm: //p' | head -1)
