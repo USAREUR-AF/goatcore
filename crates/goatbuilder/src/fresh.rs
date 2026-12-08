@@ -109,18 +109,16 @@ pub fn on_top_of_release_tag(repo: &Path) -> Option<usize> {
     if !tag_read(repo, "--merged").is_some_and(tag_listed) {
         return None;
     }
-    let count = |extra: &[&str]| -> Option<usize> {
-        let range = format!("refs/tags/{}..HEAD", release_tag());
-        let o = std::process::Command::new("git").current_dir(repo).args(["rev-list", "--count", &range]).args(extra).output().ok()?;
-        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).flatten()
+    let git = |args: &[&str]| -> Option<String> {
+        let mut cmd = Cmd::new("git");
+        cmd.args(args.iter().map(|a| a.to_string())).current_dir(repo);
+        let o = cmd.output().ok()?;
+        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
     };
-    let all = count(&[])?;
-    let has_trunk = std::process::Command::new("git")
-        .current_dir(repo)
-        .args(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"])
-        .output()
-        .is_ok_and(|o| o.status.success());
-    let own = if has_trunk { count(&["^refs/remotes/origin/main"])? } else { all };
+    let range = format!("refs/tags/{}..HEAD", release_tag());
+    let all: usize = git(&["rev-list", "--count", &range])?.parse().ok()?;
+    let has_trunk = git(&["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]).is_some();
+    let own: usize = if has_trunk { git(&["rev-list", "--count", &range, "^refs/remotes/origin/main"])?.parse().ok()? } else { all };
     (all > 0 && own == all).then_some(all)
 }
 
