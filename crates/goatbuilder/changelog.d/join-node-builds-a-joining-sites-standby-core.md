@@ -12,4 +12,5 @@ name reads `spock_node_name` first, so declaring the pair renames no live node.
 Phase 13 checks the A host's live node name, adds a SPIRE agent on the standby
 attesting to the A host's server, runs the primary side of the pair on the A
 host (`joiner-standby-pair.yml`), runs site-bootstrap on the standby (phase 6A
-makes it a streaming copy) and checks that the A host sees it streaming.
+makes it a streaming copy) and checks that the A host sees it streaming
+(#2829).
