@@ -37,7 +37,7 @@ One pull request per step. Each step's record (pull request, measurement file) i
 | Peers | about 50 NetBird clients, one network namespace and one systemd unit each, kernel WireGuard, uplink shaped with `tc` (built: `ops/netbird-loadtest/peers/`) |
 | Churn | scripted: peers up and down, roaming between addresses, client restarts |
 | Metrics | Signal message size and rate; management and signal CPU and memory; time to first WireGuard handshake; rekey success; packet loss |
-| Runs | 1. pinned version, Rosenpass on (must show saturation); 2. v0.85.0, ML-KEM off; 3. v0.85.0, ML-KEM permissive; 4. v0.85.0, strict; 5. mixed v0.71.4 and v0.85.0 clients; then 24 hours on v0.85.0. v0.85.0 is the first stable release with #7098, so no canary run is needed |
+| Runs | 1. pinned version, Rosenpass on (must show saturation); 2. v0.85.0, ML-KEM off; 3. v0.85.0, ML-KEM permissive; 4. v0.85.0, strict; 5. mixed v0.71.4 and v0.85.0 clients; then a 12-hour soak on v0.85.0 with ML-KEM permissive, started as soon as runs 3 to 5 pass. v0.85.0 is the first stable release with #7098, so no canary run is needed |
 | Records | one file per run under `docs/measurements/`, with versions, peer count, churn script and the metrics above |
 | Logs | every process the environment starts logs to a size-capped journal or rotates at 10 MB × 5 |
 
