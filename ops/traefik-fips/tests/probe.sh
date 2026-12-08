@@ -36,7 +36,7 @@
 #      key share for it), and on P-256 when it offers P-256 only; on both names.
 #   5. ACME issuance under fips140=only. A second Traefik, with a certificate
 #      resolver shaped as traefik-acme/docker-compose.acme.yml.j2's `le`
-#      (DNS-01, the default account and certificate key type), obtains a
+#      (DNS-01, no keyType, so an RSA 4096 certificate key), obtains a
 #      certificate from a lab ACME server, Pebble, and serves it. lego's
 #      `httpreq` DNS provider stands in for `cloudflare`, an HTTP API client
 #      as `cloudflare` is: it posts the TXT record to tests/dnsadapter, which
@@ -326,28 +326,22 @@ while [ "$i" -lt 90 ]; do
     i=$((i + 1)); sleep 2
 done
 case "$issuer" in
-    *Pebble*) pass "traefik under fips140=only obtained and serves an ACME certificate for $ACME_NAME by DNS-01 ($issuer)" ;;
-    *)        fail "traefik under fips140=only did not obtain an ACME certificate for $ACME_NAME (served issuer: '${issuer}')" ;;
+    *Pebble*) pass "traefik obtained and serves an ACME certificate for $ACME_NAME by DNS-01 ($issuer)" ;;
+    *)        fail "traefik did not obtain an ACME certificate for $ACME_NAME (served issuer: '${issuer}')" ;;
 esac
 if docker exec "$TAG-acme" cat /proc/1/environ | tr '\0' '\n' | grep -qx "GODEBUG=fips140=only"; then
     pass "the ACME traefik runs with GODEBUG=fips140=only"
 else
     fail "the ACME traefik does not run with GODEBUG=fips140=only"
 fi
-keytype=""
-i=0
-while [ -z "$keytype" ] && [ "$i" -lt 10 ]; do
-    keytype="$(docker exec "$TAG-acme" cat /data/acme.json 2>/dev/null | tr -d '\n' \
-        | sed -n 's/.*"KeyType": *"\([^"]*\)".*/\1/p')"
-    i=$((i + 1)); [ -n "$keytype" ] || sleep 1
-done
-if [ -n "$keytype" ]; then
-    pass "the ACME account and certificate keys are $keytype, the resolver's default"
-else
-    fail "no key type recorded in acme.json"
-    echo "--- acme.json field names"
-    docker exec "$TAG-acme" cat /data/acme.json 2>&1 | grep -o '"[A-Za-z]*":' | sort -u | tr '\n' ' '; echo
-fi
+# The resolver sets no keyType, as the front door's does not, so the
+# certificate key is lego's default, RSA 4096.
+certkey="$(openssl s_client -connect "127.0.0.1:${ACME_PORT}" -servername "$ACME_NAME" </dev/null 2>/dev/null \
+    | openssl x509 -noout -text 2>/dev/null | grep -E 'Public Key Algorithm|Public-Key:' | tr -s ' ' | tr '\n' ' ')"
+case "$certkey" in
+    *rsaEncryption*"(4096 bit)"*) pass "the ACME certificate's key is RSA 4096, the resolver's default" ;;
+    *) fail "the ACME certificate's key is not RSA 4096 (${certkey})" ;;
+esac
 if docker logs "$TAG-acme" 2>&1 | grep -qiE 'fips|panic'; then
     fail "the ACME traefik logged a FIPS refusal or a panic"
     docker logs "$TAG-acme" 2>&1 | grep -iE 'fips|panic' | head -5
