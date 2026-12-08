@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed — designed, not built. `goatbuilder update verify-release` is built and checks a goatbuilder release's signature and digests with no network; the bundle, the `--offline` flag and the commit, provenance and SBOM checks are not built |
+| Status | Proposed — designed, not built. Built and reused: `goatbuilder update verify-release` checks a goatbuilder release's signature and digests with no network, and `signature::verify_attestation` checks a file's SLSA provenance attestation with no network (#1339). Not built: the bundle, the `--offline` flag, an SBOM predicate in the attestation check, the commit check, and goat releases in `verify-release` |
 | Date | 2026-12-08 |
 | Deciders | maintainer |
 | Repo scope | goat core (`goatbuilder update verify-release`, `.github/workflows/_release-binary.yml`) |
@@ -41,6 +41,18 @@ directory against `SHA256SUMS`. The deploy that serves goatbuilder on
 signer as a required `--signer` and knows only goatbuilder's tag
 (`goatbuilder/v<version>`) and workflow (`goatbuilder-release.yml`).
 
+goatbuilder also verifies a GitHub artifact attestation with no network
+(#1339). `signature::verify_attestation`
+(`crates/goatbuilder/src/update/signature.rs`) checks the DSSE envelope under
+the same embedded root and the signer's identity at the tag;
+`crates/goatbuilder/src/update/attestation.rs` checks that the statement is
+SLSA provenance v1, that one subject is the file's name and sha256, and that
+it names the workflow the certificate's Build Config URI names. It refuses
+every other predicate, so it reads no SBOM. Its caller today is
+`crates/goatbuilder/src/release_file.rs`, which verifies a pinned release
+component's file by its `<file>.attestations.json` when the pin says
+`bundle: attestation`. `verify-release` does not call it.
+
 The goat and goatbuilder releases are built by one reusable workflow,
 `.github/workflows/_release-binary.yml`, called by `goat-release.yml` (tags
 `goat-cli-v<version>`) and `goatbuilder-release.yml` (tags
@@ -48,9 +60,9 @@ The goat and goatbuilder releases are built by one reusable workflow,
 per binary, `SHA256SUMS`, `SHA256SUMS.cosign-bundle` and
 `SHA256SUMS.sigstore.json`. ADR 1246 decision 5 requires provenance per asset
 and is not built for these two releases. goatcore #107 adds SBOMs and
-provenance to every artifact; the release roadmap (goatcore #2936,
-`docs/design/release-roadmap.md`) places that in goatbuilder 1.2 and this
-bundle in 1.3 (row 1.3-b).
+provenance to every artifact. The release roadmap proposed in goatcore #2936
+(`docs/design/release-roadmap.md`, not yet on `main`) places that in
+goatbuilder 1.2 and this bundle in 1.3, row 1.3-b.
 
 Three facts about the source, read from `goatbuilder/v0.18.9` on 8 December
 2026, shape how a commit can be checked:
@@ -99,8 +111,8 @@ The certificate is checked under the root goatbuilder already holds.
    | Check | Passes when |
    |---|---|
    | Signature | `SHA256SUMS` verifies for a declared release signer at the release's tag, as `goatbuilder update` checks it today (ADR 1252's certificate fields) |
-   | Digests | every file in the operator's directory is listed in `SHA256SUMS` at the digest computed from its bytes; a file `SHA256SUMS` lists that the directory lacks is reported, not refused, since an operator may carry only the binaries they run |
-   | Provenance and SBOM | for every binary in the directory, one SLSA provenance v1 attestation and one SBOM attestation verify under the same root, for the same signer, workflow and tag, and each names that binary's name and sha256 as its subject; the SBOM's format is the one goatcore #107 chooses |
+   | Digests | every file in the operator's directory, except the bundle named by `--offline` when it sits there, is listed in `SHA256SUMS` at the digest computed from its bytes; a file `SHA256SUMS` lists that the directory lacks is reported, not refused, since an operator may carry only the binaries they run |
+   | Provenance and SBOM | for every binary in the directory, one SLSA provenance v1 attestation and one SBOM attestation verify under the same root, for the same signer, workflow and tag, and each names that binary's name and sha256 as its subject. The check is `signature::verify_attestation`, as built for provenance; what is new is calling it from `verify-release` and accepting the SBOM predicate goatcore #107 chooses, which `attestation.rs` refuses today |
    | Commit | the commit object hashes to the source repository digest in the certificate the Signature row verified, and every provenance attestation names the same commit; the tag object names that commit and the release's tag |
 
    The commit check proves which source commit the release workflow built,
@@ -124,9 +136,13 @@ The certificate is checked under the root goatbuilder already holds.
 5. **The release workflow builds the bundle and checks it before
    publishing.** The job in `_release-binary.yml` that signs `SHA256SUMS`
    assembles the bundle after the provenance and SBOM attestations exist,
-   runs the release's own goatbuilder `update verify-release --offline`
-   against it and the built binaries, and the release is published only when
-   that passes. A release cut before the first that carries a bundle has none,
+   runs `update verify-release --offline` against it and the built binaries,
+   and the release is published only when that passes. The goatbuilder that
+   runs it is built from the release's own commit in the same run: for a
+   goatbuilder release, the Linux amd64 binary just built; for a goat
+   release, which builds no goatbuilder, one built from that commit by an
+   added job. A bundle that only an older goatbuilder could verify is never
+   published. A release cut before the first that carries a bundle has none,
    and `verify-release` without `--offline` still checks it.
 
 Other release workflows (`goat-pod-api-release.yml`, `wg-cp0-release.yml`,
