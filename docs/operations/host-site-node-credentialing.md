@@ -132,7 +132,10 @@ must be on the leaf and in the site's DNS. A manifest and zone files rendered by
 `goatlite-render.py` name it; a leaf or zone file made before that does not, and
 nothing rewrites either (`mint-site-certs.sh` keeps a leaf that already exists).
 `lan-traefik-routes.yml` checks both and stops with GB-641 when either is
-missing. For such a site, from the checkout, with `<site>`, `<zone>` and the
+missing. It checks the name in DNS only where the site runs lan-coredns
+(`lan_coredns_enabled`); elsewhere it prints `NOT CHECKED: admin.auth.<site>.<zone>
+in DNS`, and the site's own DNS must answer the name with the host's LAN address
+(step 4 is then that DNS's equivalent). For such a site, from the checkout, with `<site>`, `<zone>` and the
 site's mgmt host filled in:
 
 1. Add the name to the leaf in `ops/enrollment/manifests/<site>-certs.yaml`,

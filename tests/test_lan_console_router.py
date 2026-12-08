@@ -277,6 +277,24 @@ class PlayAsksTheSiteDnsForTheConsole(unittest.TestCase):
             self.assertIn(want, msg)
 
 
+class PlaySaysWhenItCannotCheckDns(unittest.TestCase):
+    def test_a_site_without_lan_coredns_is_told_the_name_was_not_checked(self):
+        tasks = play_tasks()
+        note = tasks["lan-routes | the identity console's name was not checked in DNS (no lan-coredns at this site)"]
+        self.assertEqual(note["when"], ["id_admin_console_enabled | default(false) | bool",
+                                        "not (lan_coredns_enabled | default(false) | bool)"])
+        msg = jinja2.Template(note["ansible.builtin.debug"]["msg"]).render(site_id=SITE, site_dns_zone=ZONE)
+        self.assertTrue(msg.startswith(f"NOT CHECKED: {CONSOLE} in DNS."), msg)
+        self.assertIn("The site's own DNS must answer that name", msg)
+        # Exactly one of the note and the DNS query runs for a console-enabled site.
+        query = tasks["lan-routes | the site's LAN DNS answers the identity console's name"]
+        env = jinja2.Environment()
+        for coredns in (True, False):
+            ctx = {"id_admin_console_enabled": True, "lan_coredns_enabled": coredns}
+            runs = lambda t: all(env.compile_expression(w.replace("| bool", ""))(**ctx) for w in t["when"])
+            self.assertNotEqual(runs(note), runs(query), coredns)
+
+
 def eval_until(expr, stdout):
     """The task's until: expression, on this stdout."""
     m = __import__("re").fullmatch(r"'([^']+)' in lan_console_tls\.stdout", expr)

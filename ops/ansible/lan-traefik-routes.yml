@@ -253,6 +253,20 @@
       changed_when: false
       failed_when: false
 
+    # A site that does not run lan-coredns serves its names from DNS this play
+    # cannot read: say so, rather than skip in silence.
+    - name: lan-routes | the identity console's name was not checked in DNS (no lan-coredns at this site)
+      when:
+        - id_admin_console_enabled | default(false) | bool
+        - not (lan_coredns_enabled | default(false) | bool)
+      ansible.builtin.debug:
+        msg: >-
+          NOT CHECKED: admin.auth.{{ site_id }}.{{ site_dns_zone }} in DNS. This site
+          does not run lan-coredns (lan_coredns_enabled is not true), so this play
+          has no DNS of the site's to ask. The site's own DNS must answer that name
+          with the host's LAN address, or a person cannot reach the console by name
+          (docs/operations/host-site-node-credentialing.md).
+
     - name: lan-routes | refuse when the site's LAN DNS does not answer the identity console's name
       when:
         - id_admin_console_enabled | default(false) | bool
