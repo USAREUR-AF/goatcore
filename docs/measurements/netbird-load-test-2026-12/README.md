@@ -1,6 +1,6 @@
 # NetBird load test, December 2026
 
-Runs of `ops/netbird-loadtest/` for ADR 1303. Run 1 is step 2; run 2 is step 3.
+Runs of `ops/netbird-loadtest/` for ADR 1303. Run 1 is step 2; run 2 is step 3; runs 3 and 4 are step 4.
 
 ## Run 1: Rosenpass at 50 peers on the pinned version (2026-12-07)
 
@@ -137,3 +137,70 @@ Data is in `data/run2-v085-off/`. Rebuild the table, with run 1 beside it, with:
 - **goat's signal-server and the 0.85.0 management work with 0.85.0 clients
   unchanged.** The NetBird relay 0.85.0 (`relay.log`) accepted 132 client connections
   and refused none; 8 closed on a health-check timeout, 7 in churn and 1 22 s into quiet.
+
+## Runs 3 and 4: NetBird 0.85.0 with ML-KEM, permissive and strict (2026-12-08)
+
+**Question.** Step 4 of ADR 1303: at 50 peers with ML-KEM on, does the mesh form and
+hold as in run 2, is every connected pair quantum-resistant, and what does the larger
+key exchange cost Signal, management and the signal-server?
+
+**Method.** As run 2 (same hosts, stack images, phases, churn seed 1 and 2 Mbit/s
+uplinks), with these changes:
+- **Peers:** run 3 `--pq-mlkem on` (`--enable-pq-mlkem`, permissive); run 4
+  `--pq-mlkem strict` (adds `--pq-mlkem-strict`). Rosenpass off; the management
+  account's ML-KEM mode is off, so each peer's own flag decides.
+- **Message counts:** `signal-messages.tsv` counts the offers and answers each client
+  received (`received offer` / `received answer`, logged at info), per 10 s.
+- **Signal-server outcomes:** `report.py` prints each delivery outcome from
+  `signal-metrics-final.txt`: delivered, dropped because the target peer's outbound
+  buffer was full (`outbound_full`), and addressed to a peer not connected (`notfound`).
+
+Data is in `data/run3-v085-pq-on/` and `data/run4-v085-pq-strict/`. Rebuild the
+table, with run 2 beside it, with:
+
+    ops/netbird-loadtest/report.py \
+      v085-off=docs/measurements/netbird-load-test-2026-12/data/run2-v085-off,docs/measurements/netbird-load-test-2026-12/data/run2-v085-off \
+      pq-on=docs/measurements/netbird-load-test-2026-12/data/run3-v085-pq-on,docs/measurements/netbird-load-test-2026-12/data/run3-v085-pq-on \
+      pq-strict=docs/measurements/netbird-load-test-2026-12/data/run4-v085-pq-strict,docs/measurements/netbird-load-test-2026-12/data/run4-v085-pq-strict
+
+**Results.**
+
+| Metric | run 2 (ML-KEM off) | run 3 (permissive) | run 4 (strict) |
+|---|---|---|---|
+| warm: peers reaching the full mesh | 50 of 50 (median 137 s, p90 257 s) | 50 of 50 (median 140 s, p90 252 s) | 50 of 50 (median 138 s, p90 247 s) |
+| warm / churn / quiet: peer pairs connected, % | 100.0 / 97.4 / 100.0 | 99.9 / 97.6 / 100.0 | 99.9 / 97.6 / 100.0 |
+| warm / churn / quiet: connected pairs quantum-resistant, % | 0 / 0 / 0 | 99.8 / 99.9 / 100.0 | 99.7 / 100.0 / 100.0 |
+| warm / churn / quiet: connected pairs past a missed rekey, % | 0 / 0 / 0 | 0.1 / 0.0 / 0.1 | 0.0 / 0.0 / 0.1 |
+| warm / churn / quiet: overlay ping loss, % | 0.0 / 6.3 / 0.0 | 0.0 / 0.4 / 0.0 | 0.0 / 4.1 / 2.3 |
+| Messages the signal-server delivered, whole run | 39,487 | 42,012 | 41,419 |
+| Messages dropped, target's outbound buffer full | 6 | 5,887 | 4,703 |
+| Signal bytes in per delivered message, whole run | 801 | 2,152 | 2,174 |
+| Signal bytes in per offer or answer received, warm / churn / quiet | — | 3,095 / 3,688 / 3,092 | 3,075 / 3,670 / 2,932 |
+| warm / churn / quiet: Signal in, Mbit/s | 0.1 / 0.2 / 0.0 | 0.1 / 0.7 / 0.0 | 0.1 / 0.7 / 0.0 |
+| Signal CPU, peak % of its 1 CPU / memory peak, MiB of 512 | 5 / 12.4 | 7 / 12.2 | 7 / 12.0 |
+| Management CPU peak % / memory peak, MiB | 5 / 45.5 | 4 / 46.1 | 5 / 46.4 |
+| Client log lines `ResourceExhausted` / `failed to send` | 0 / 7 | 1,471 / 852 | 1,175 / 753 |
+| Client log lines `WARN … pqkem` / `rekey failed` | — | 263 / 0 | 157 / 0 |
+
+**What it shows.**
+- **ML-KEM forms and holds the mesh as run 2 did.** Every peer reaches the full mesh in
+  the same time, and connected pairs match in every phase.
+- **Every connected pair is quantum-resistant** once its exchange completes: 100 % in
+  quiet in both runs. The few pairs short of it in warm and churn had just connected.
+- **Signal carries about 2.7 times the bytes per message.** An offer or answer with
+  the ML-KEM key is about 3.1 KB in quiet, against 0.8 KB per message in run 2; Signal
+  in peaks at 3.3 Mbit/s in churn. The signal-server stays at 7 % of its CPU and 12 MiB,
+  and management is unchanged.
+- **goat's signal-server drops about 12 % of messages in these runs.** It holds 16
+  messages per connected peer (`signal-server/internal/server/registry.go`) and drops a
+  message when they are all still unsent. With ML-KEM, 5,887 and 4,703 messages were
+  dropped this way, against 6 in run 2. Clients log the drop as `ResourceExhausted:
+  peer outbound channel full` on an offer or on a KEM offer resent after both peers
+  offered at once, and retry. The mesh still forms. The `WARN … pqkem` lines are
+  `rekey attempt timed out, will retry next cycle`; no rekey failed.
+- **Strict mode lost pings in quiet.** 2 of 87 probes in quiet (peers 28 to 31 at
+  10 s and 37 to 47 at 289 s) lost all 3 pings, while every peer reported all 49 others
+  connected. Permissive lost none in quiet.
+- **Relay:** NetBird relay 0.85.0 accepted 132 and 133 client connections and refused
+  none; 5 and 4 closed on a health-check timeout (run 2: 8).
+

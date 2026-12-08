@@ -110,14 +110,19 @@ def summarise(stack_dir, peers_dir):
         r[f"{ph}: management memory peak, MiB"] = max(num(x["mgmt_mem_mib"]) for x in rows)
 
     # Messages the signal-server delivered, whole run, from its own counter.
-    delivered = 0.0
+    # outbound_full: the target peer's outbound buffer (16 messages) was full, so the message was dropped.
+    outcomes = {}
     final = os.path.join(stack_dir, "signal-metrics-final.txt")
     if os.path.exists(final):
         for line in open(final):
-            if line.startswith("signal_server_deliver_duration_seconds_count{") and 'outcome="delivered"' in line:
-                delivered += num(line.split()[-1])
+            if line.startswith("signal_server_deliver_duration_seconds_count{") and 'outcome="' in line:
+                o = line.split('outcome="', 1)[1].split('"', 1)[0]
+                outcomes[o] = outcomes.get(o, 0.0) + num(line.split()[-1])
+    delivered = outcomes.get("delivered", 0.0)
     if delivered:
         r["whole run: messages the signal-server delivered"] = f"{delivered:.0f}"
+        r["whole run: messages dropped, target's outbound buffer full"] = f"{outcomes.get('outbound_full', 0):.0f}"
+        r["whole run: messages for a peer not connected"] = f"{outcomes.get('notfound', 0):.0f}"
         if len(st) > 1:
             rx = num(st[-1]["sig_rx"]) - num(st[0]["sig_rx"])
             r["whole run: signal bytes in per delivered message"] = rx / delivered
