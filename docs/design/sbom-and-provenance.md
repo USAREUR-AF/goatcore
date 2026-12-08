@@ -42,8 +42,10 @@ For each asset `SHA256SUMS` names, that job:
    workflows; PR-B adds it to `_release-binary.yml`);
 2. writes SLSA provenance for every asset at once: `actions/attest-build-provenance` with
    `subject-checksums: SHA256SUMS`, kept as `<component>.intoto.jsonl`;
-3. writes the asset's SBOM (section 4) and attests it: `actions/attest-sbom` with the asset as subject and
-   the SBOM as `sbom-path`; every asset's SBOM attestation is collected into `<component>.spdx.intoto.jsonl`;
+3. collects the SBOM attestation of every binary into `<component>.spdx.intoto.jsonl`, one bundle per
+   line. One call of `actions/attest` attests one SBOM, so a job per binary (`sbom`, one per build leg,
+   before this job) reads the binary's SBOM (section 4) and attests it with `actions/attest`
+   (`subject-path` the binary, `sbom-path` its SBOM), and refuses an SBOM that lists no package;
 4. verifies each attestation against its asset:
    `gh attestation verify <asset> --bundle <file> --repo <repository> --signer-workflow <repository>/.github/workflows/<release workflow>`,
    and fails the job on any refusal.
@@ -68,7 +70,7 @@ An image's attestations are made in the job that pushes its multi-architecture i
 
 1. Read the index digest the push wrote; that is the digest the pins name.
 2. Write the SBOM from the pushed image by digest, every platform (section 4).
-3. `actions/attest-build-provenance` and `actions/attest-sbom` with `subject-name: ghcr.io/<owner>/<image>`,
+3. `actions/attest-build-provenance`, and `actions/attest` with `sbom-path`, each with `subject-name: ghcr.io/<owner>/<image>`,
    `subject-digest: sha256:<index digest>` and `push-to-registry: true`. The attestations are stored in
    GitHub's attestation store and pushed to the registry as OCI referrers of the index.
 4. `gh attestation verify oci://ghcr.io/<owner>/<image>@sha256:<digest> --signer-workflow …` for both
@@ -157,7 +159,7 @@ Measured on a lab host (relay jobs `hop-admin-sbom-probe-1`, `-probe-3` and `-au
 | `syft` on the released `goatbuilder-linux-amd64` v0.18.9 | no packages: the binary carries no dependency record |
 | `syft` on `crates/Cargo.lock` | 218 entries (217 locked packages): the whole workspace |
 | `syft` on `door-admit@sha256:3b8b4fef…` (index), linux/amd64 and linux/arm64 | 6 packages each in 2.5 s: three Wolfi packages, the Go standard library `go1.26.11`, the `door-admit` module |
-| `actions/attest-sbom` v4.1.0 | a wrapper of `actions/attest`; takes `subject-path`, `subject-digest`, `subject-name`, `subject-checksums`, `sbom-path`, `push-to-registry`; the SBOM is SPDX or CycloneDX JSON, at most 16 MB |
+| `actions/attest-sbom` v4.1.0 | deprecated; a wrapper of `actions/attest` v4.1.0, which is used instead and writes an SPDX 2.3 SBOM as predicate type `https://spdx.dev/Document/v2.3`; takes `subject-path`, `subject-digest`, `subject-name`, `subject-checksums`, `sbom-path`, `push-to-registry`; the SBOM is SPDX or CycloneDX JSON, at most 16 MB |
 | `cargo auditable zigbuild --release --locked -p goatbuilder`, linux/amd64, glibc 2.31 | builds in 53 s; `.dep-v0` section 3,526 bytes; binary 25,626,072 bytes; `syft` lists 197 crates. The zig linker needs a higher open-file limit than the lab host's default (about 1,500 objects at link) |
 | the same, `cargo auditable build` without zig | the same 197 crates and the same section size |
 | `goatbuilder`'s 197 crates against `cargo tree -p goatbuilder -e normal` (211) | 183 in both; 28 in `cargo tree` only, all proc-macro crates or crates only they use; 14 in the SBOM only, which `cargo tree -p goatbuilder` does not reach |
