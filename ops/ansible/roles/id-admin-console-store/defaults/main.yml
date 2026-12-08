@@ -109,11 +109,12 @@ id_admin_console_db_password_url: "{{ id_admin_console_db_password | urlencode |
 # docs/design/validated-encryption-every-hop.md §6.3 step 2). True: both DSNs
 # connect with sslmode=verify-full and present the console's SPIFFE certificate,
 # which the console role's spiffe-helper writes into /svid, and verify postgres-a
-# against the SPIRE trust bundle. The server maps the certificate's common name
-# (the console's SPIRE entry's first DNS name, goat-id-console) to
-# id_admin_console_db_user in pg_ident.conf, and holds a
-# `hostssl ... clientcert=verify-full` line for that role. False (the default):
-# the DSNs are unchanged.
+# against the SPIRE trust bundle. The server authenticates the console by that
+# certificate: a `hostssl <database> <role> <address> cert map=spiffe` line, and a
+# `spiffe` map in pg_ident.conf that gives the certificate's common name (the
+# console's SPIRE entry's first DNS name, goat-id-console) the role
+# id_admin_console_db_user. The password in the DSN is not asked for on that line.
+# False (the default): the DSNs are unchanged.
 id_admin_console_db_tls: false
 id_admin_console_db_tls_cert_file: /svid/goat-id-console-cert.pem
 id_admin_console_db_tls_key_file: /svid/goat-id-console-key.pem
