@@ -102,7 +102,7 @@ The columns it must never select, with the reason each would be dangerous:
 
 | Table | Columns never read | What they hold |
 |---|---|---|
-| Kratos `identity_credentials` | `config` of type `password`, `totp` or `lookup_secret` | a password hash, a TOTP shared secret, recovery codes |
+| Kratos `identity_credentials` | `config` of type `password`, `totp`, `lookup_secret` or `oidc` | a password hash, a TOTP shared secret, recovery codes, an upstream provider's access, refresh and ID tokens (OIDC is on where `icam_federation` lists providers, `ops/ansible/roles/ory/templates/ory/kratos.yaml.j2:221`) |
 | Hydra `hydra_client` | `client_secret` | the client secret's hash |
 | Hydra `hydra_jwk` | all | signing keys |
 | NetBird `setup_keys`, `personal_access_tokens` | `setup_keys.key`, `personal_access_tokens.hashed_token` | enrolment and API credentials |
