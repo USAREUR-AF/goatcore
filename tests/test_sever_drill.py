@@ -21,6 +21,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 DRILL = ROOT / "ops/e2e/sever-drill.py"
 HUB, SITE = "ops@192.0.2.10", "ops@192.0.2.20"
+PGOPTIONS = ("PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table "
+             "-c standard_conforming_strings=on -c role=none")
 
 FAKE_SSH = textwrap.dedent(r'''
     import json, os, sys, uuid
@@ -40,7 +42,7 @@ FAKE_SSH = textwrap.dedent(r'''
     elif "spock.subscription" in sql:
         for name, on, status in st["subs"]:
             print(f"{name}|{'t' if on else 'f'}|{status}")
-    elif "INSERT INTO goat_hub_directives" in sql and "'sever_site'" in sql:
+    elif "INSERT INTO public.goat_hub_directives" in sql and "'sever_site'" in sql:
         i, at = str(uuid.uuid4()), tick()
         st["hub_rows"].append(i)
         mode = st["flags"].get("applier", "applied")
@@ -52,17 +54,17 @@ FAKE_SSH = textwrap.dedent(r'''
         elif mode == "failed":
             st["applied"][i] = ["failed", "sub_disable refused"]
         print(f"{i}|{at}")
-    elif "INSERT INTO goat_hub_directives" in sql and "'restore_site'" in sql:
+    elif "INSERT INTO public.goat_hub_directives" in sql and "'restore_site'" in sql:
         i, at = str(uuid.uuid4()), tick()
         st["site_rows"].append([i, at])
         if (not st["severed"] and not st["flags"].get("site_cut_off")) or st["flags"].get("leak"):
             st["hub_rows"].append(i)
             st["hub_from_site"].append([i, at])
         print(f"{i}|{at}")
-    elif "count(*) FROM goat_hub_directives" in sql:
+    elif "count(*) FROM public.goat_hub_directives" in sql:
         i = sql.split("id = '")[1].split("'")[0]
         print(1 if i in st["hub_rows"] else 0)
-    elif "goat_hub_directive_applied" in sql:
+    elif "FROM public.goat_hub_directive_applied" in sql:
         i = sql.split("id = '")[1].split("'")[0]
         if i in st["applied"]:
             print("|".join(st["applied"][i]))
@@ -241,7 +243,7 @@ class SeverDrill(unittest.TestCase):
                           (drill_file(site={"host": SITE, "node": "alpha", "container": "postgres-a"}), "cannot sever itself"),
                           (drill_file(site={"host": SITE, "node": "beta; drop", "container": "postgres-a"}), "not a Spock node"),
                           (drill_file(hub={"host": HUB, "node": "alpha", "container": "pg a"}), "not a container name"),
-                          (drill_file(db="netbird'"), "not a database name"),
+                          (drill_file(db="kratos"), "netbird only"),
                           (drill_file(sever_list={"hub_group": "alpha_hosts"}), "sever_list.play")):
             with self.subTest(want=want):
                 c = self.case()
@@ -255,7 +257,7 @@ class SeverDrill(unittest.TestCase):
         c = self.case()
         c.run()
         cmds = {cmd for _, cmd in c.st()["calls"]}
-        self.assertEqual(cmds, {"sudo docker exec -i -u postgres postgres-a psql -U postgres -X -qAt -v ON_ERROR_STOP=1 -d netbird"})
+        self.assertEqual(cmds, {"sudo docker exec -i -e '" + PGOPTIONS + "' -u postgres postgres-a psql -U postgres -X -qAt -v ON_ERROR_STOP=1 -d netbird"})
 
 
 if __name__ == "__main__":

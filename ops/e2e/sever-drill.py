@@ -23,7 +23,6 @@ The drill file (--drill, YAML):
     ssh_timeout_s: 120              # optional: one command on a host, then it has failed
     timeout_s: 300                  # per wait: a marker's arrival, the hub's applier
     hold_s: 60                      # how long the after-sever marker must stay away
-    db: netbird                     # optional: the Spock database the drill reads and writes
     hub:  {host: ubuntu@10.88.0.2, node: alpha, container: postgres-a}
     site: {host: ubuntu@10.88.0.3, node: beta,  container: postgres-a}
     sever_list:                     # how ops/scripts/sever-list.py reaches the hub
@@ -31,10 +30,11 @@ The drill file (--drill, YAML):
       play: "<ansible-preflight prefix> <inventories>"
 
 host is the site's core node, reached from the drill's machine; its user may sudo
-docker. node is the site's Spock node name in db, container its Postgres container.
+docker. node is the site's Spock node name in netbird, the one database that holds
+goat_hub_directives; container is its Postgres container.
 
 The steps:
-  preflight     the drill file whole; on each host, the container's Spock node in db
+  preflight     the drill file whole; on each host, the container's Spock node in netbird
                 is the one the file names; at the hub, every subscription from the
                 site's node is enabled and replicating (a site already severed, or one
                 whose writes do not reach the hub, would pass the drill for nothing).
@@ -78,6 +78,7 @@ STEPS = ["preflight", "write-before", "sever", "severed", "write-after", "not-ar
 ACTOR = "sever-drill"
 NODE_RE = re.compile(r"[a-z][a-z0-9_]*")
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+DB = "netbird"
 # The row's time as ISO 8601 in UTC with its offset, which every Python's fromisoformat reads.
 ISO_AT = "to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"')"
 UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -101,7 +102,6 @@ def load_drill(path):
     missing += [f"sever_list.{k}" for k in ("hub_group", "play") if not (doc.get("sever_list") or {}).get(k)]
     if missing:
         raise DrillFileError(f"{path} lacks {', '.join(missing)}")
-    doc.setdefault("db", "netbird")
     doc.setdefault("ssh_timeout_s", 120)
     bad = []
     for k in ("timeout_s", "hold_s", "ssh_timeout_s"):
@@ -110,8 +110,8 @@ def load_drill(path):
             bad.append(f"{k} {v!r} is not a number of seconds")
     if not isinstance(doc["ssh"], list) or not all(isinstance(w, str) for w in doc["ssh"]):
         bad.append("ssh must be a list of words")
-    if not NODE_RE.fullmatch(str(doc["db"])):
-        bad.append(f"db {doc['db']!r} is not a database name (lower-case letters, digits, _)")
+    if "db" in doc:
+        bad.append(f"db {doc['db']!r}: the drill reads and writes {DB} only, the one database with goat_hub_directives")
     for side in ("hub", "site"):
         s = doc[side]
         if not re.fullmatch(r"[^@\s]+@[^@\s]+", str(s["host"])):
@@ -124,6 +124,7 @@ def load_drill(path):
         bad.append(f"hub.node and site.node are both {doc['hub']['node']}: the hub cannot sever itself")
     if bad:
         raise DrillFileError(f"{path}: " + "; ".join(bad))
+    doc["db"] = DB
     return doc
 
 
@@ -131,8 +132,11 @@ def sql(drill, side, text):
     """(rows, why): rows as lists of fields when psql answered, else None and why not.
     The SQL goes over stdin; every value in it was checked by load_drill or made here."""
     s, t = drill[side], drill["ssh_timeout_s"]
-    cmd = (f"sudo docker exec -i -u postgres {s['container']} "
-           f"psql -U postgres -X -qAt -v ON_ERROR_STOP=1 -d {drill['db']}")
+    # The options every psql as postgres carries (ops/ci/check-postgres-psql-search-path.py); the SQL here
+    # names each table by schema.
+    cmd = ("sudo docker exec -i -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp "
+           "-c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' "
+           "-u postgres %s psql -U postgres -X -qAt -v ON_ERROR_STOP=1 -d %s" % (s["container"], drill["db"]))
     try:
         p = subprocess.run(list(drill["ssh"]) + [s["host"], cmd], input=text, capture_output=True, text=True, timeout=t)
     except subprocess.TimeoutExpired:
@@ -197,7 +201,7 @@ def step_preflight(drill):
 def write_marker(drill, run, which):
     node = drill["site"]["node"]
     body = json.dumps({"sever_drill": run, "marker": which})
-    rows, why = sql(drill, "site", "INSERT INTO goat_hub_directives (kind, subject, body, actor) VALUES "
+    rows, why = sql(drill, "site", "INSERT INTO public.goat_hub_directives (kind, subject, body, actor) VALUES "
                                    f"('restore_site', {lit(node)}, {lit(body)}::jsonb, {lit(ACTOR)}) RETURNING id, " + ISO_AT + ";\n")
     if rows is None:
         return None, why
@@ -208,7 +212,7 @@ def write_marker(drill, run, which):
 
 def at_hub(drill, marker_id):
     """True / False when the hub answered, None and why when it did not."""
-    rows, why = sql(drill, "hub", f"SELECT count(*) FROM goat_hub_directives WHERE id = {lit(marker_id)};\n")
+    rows, why = sql(drill, "hub", f"SELECT count(*) FROM public.goat_hub_directives WHERE id = {lit(marker_id)};\n")
     if rows is None:
         return None, why
     if rows not in ([["0"]], [["1"]]):
@@ -235,7 +239,7 @@ def step_write_before(drill, run):
 
 def step_sever(drill, run):
     node = drill["site"]["node"]
-    rows, why = sql(drill, "hub", "INSERT INTO goat_hub_directives (kind, subject, body, actor) VALUES "
+    rows, why = sql(drill, "hub", "INSERT INTO public.goat_hub_directives (kind, subject, body, actor) VALUES "
                                   f"('sever_site', {lit(node)}, {lit(json.dumps({'sever_drill': run}))}::jsonb, "
                                   f"{lit(ACTOR)}) RETURNING id, " + ISO_AT + ";\n")
     if rows is None:
@@ -249,7 +253,7 @@ def step_severed(drill, directive):
     seen = {}
 
     def done():
-        rows, why = sql(drill, "hub", f"SELECT verdict, coalesce(detail, '') FROM goat_hub_directive_applied "
+        rows, why = sql(drill, "hub", f"SELECT verdict, coalesce(detail, '') FROM public.goat_hub_directive_applied "
                                       f"WHERE id = {lit(directive)};\n")
         if rows is None:
             seen["why"] = why
