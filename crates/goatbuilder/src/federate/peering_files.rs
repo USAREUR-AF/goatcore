@@ -645,7 +645,9 @@ fn runs_by_hand(repo: &Path, edge_group: &str) -> bool {
 /// the forwarder's carrier included. The optional site values a deployment half
 /// copies (`EDGE_OPTIONAL`) are not: they are the site's settings, not the
 /// peering's. A test renders every edge file and checks each key it sets is here
-/// or in `EDGE_OPTIONAL`.
+/// or in `EDGE_OPTIONAL`. Three values allocate never renders are here as well:
+/// the partner's CN and the ingress and egress key expressions, which only a
+/// peering that runs sets.
 const PEERING_EDGE_VARS: &[&str] = &[
     // peering-values.yml
     "peering_wg_enabled",
@@ -675,6 +677,12 @@ const PEERING_EDGE_VARS: &[&str] = &[
     "goat_zenoh_edge_our_ca_path",
     "goat_zenoh_edge_partner_ca_path",
     "goat_zenoh_edge_core_endpoints",
+    // Set by hand beside a peering that runs, never rendered: the partner's
+    // certificate name and what may cross. A live peering whose enabled and
+    // partner_id sit in host_vars keeps these in its group_vars.
+    "goat_zenoh_edge_partner_cn",
+    "goat_zenoh_edge_ingress_key_exprs",
+    "goat_zenoh_edge_egress_key_exprs",
 ];
 
 /// Whether a hand file's text shows a peering that runs: `goat federate apply`
@@ -2094,6 +2102,48 @@ mod tests {
         )
         .unwrap();
         refused("the opt-in beside another key");
+    }
+
+    /// A live peering whose `goat_zenoh_edge_enabled` and partner id sit in
+    /// host_vars keeps its partner CN and key expressions in group_vars. Those
+    /// are a running peering (GB-230), not switches set before allocate: each
+    /// alone, and the three together.
+    #[test]
+    fn a_peering_whose_enabled_and_partner_id_sit_in_host_vars_still_runs() {
+        let d = repo_with(json!([p("xab", false)]));
+        role_defaults(d.path());
+        let hv = d.path().join("ops/ansible/host_vars/xab-edge-1");
+        std::fs::create_dir_all(&hv).unwrap();
+        std::fs::write(
+            hv.join("edge.yml"),
+            "goat_zenoh_edge_enabled: true\ngoat_zenoh_edge_partner_id: xab\n",
+        )
+        .unwrap();
+        let g = d.path().join("ops/ansible/group_vars/xab_edge");
+        std::fs::create_dir_all(&g).unwrap();
+        let c = config::load(&d.path().join("ops/goatbuilder/goatbuilder.yaml")).unwrap();
+        let vs = alloc::allocate_all(&c, &AllocContext::default()).unwrap();
+        for body in [
+            "goat_zenoh_edge_partner_cn: edge.xab.example.org\n\
+             goat_zenoh_edge_ingress_key_exprs: [\"from/xab/**\"]\n\
+             goat_zenoh_edge_egress_key_exprs: [\"from/dev/**\"]\n",
+            "goat_zenoh_edge_partner_cn: edge.xab.example.org\n",
+            "goat_zenoh_edge_ingress_key_exprs: [\"from/xab/**\"]\n",
+            "goat_zenoh_edge_egress_key_exprs: [\"from/dev/**\"]\n",
+            "goat_zenoh_edge_install_certs: true\ngoat_zenoh_edge_partner_cn: edge.xab.example.org\n",
+        ] {
+            std::fs::write(g.join("federation.yml"), body).unwrap();
+            assert!(
+                hand_run_reason(d.path(), "xab_edge").is_some_and(|r| r.contains("federation.yml")),
+                "{body}"
+            );
+            let e = adoption_check(d.path(), &c, &vs, &AllocContext::default(), &[]).unwrap_err();
+            assert_eq!(
+                e.downcast_ref::<goat_errors::Coded>().unwrap().code,
+                "GB-230",
+                "{body}"
+            );
+        }
     }
 
     /// A repository with one peering still hand-written (xac) and one to adopt

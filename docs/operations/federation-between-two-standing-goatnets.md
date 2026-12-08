@@ -182,7 +182,8 @@ address, or set `goat_federation_probe_rest_ip` to that address.
    `goat_federation_ca_key_from_age`, `goat_zenoh_edge_install_certs`,
    `goat_federation_partner_core_cn` and the like) is not taken for a peering that already
    runs. One that sets a value of the peering itself (a tunnel port or interface, a certificate
-   path, your own core's address or `goat_zenoh_edge_core_cn`) is: `allocate` then refuses to move it
+   path, your own core's address or `goat_zenoh_edge_core_cn`, the partner's
+   `goat_zenoh_edge_partner_cn` or the ingress or egress key expressions) is: `allocate` then refuses to move it
    ([GB-230](../reference/errors/GB-230.md)), naming the file. Do not edit the files
    `allocate` generates (`peering-values.yml`, `peering-deployment.yml`); pin a value under the
    peering's `values:` in `goatbuilder.yaml` and run `allocate` again.
