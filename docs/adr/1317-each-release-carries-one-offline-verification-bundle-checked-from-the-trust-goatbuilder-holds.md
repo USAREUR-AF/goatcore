@@ -94,13 +94,17 @@ The certificate is checked under the root goatbuilder already holds.
 2. **Each release carries one bundle.** The goat and goatbuilder releases
    (`_release-binary.yml`) publish `<binary>-offline-bundle.tar`
    (`goatbuilder-offline-bundle.tar`, `goat-offline-bundle.tar`): an
-   uncompressed tar holding, under the names the release publishes them,
-   `SHA256SUMS`, its signature `SHA256SUMS.cosign-bundle`, each asset's
-   provenance attestation and SBOM attestation, and the release's source as
+   uncompressed tar holding a `layout` file naming its layout version
+   (decision 6), and, under the names the release publishes them,
+   `SHA256SUMS`, its signatures `SHA256SUMS.cosign-bundle` and
+   `SHA256SUMS.sigstore.json`, each asset's own signature, provenance
+   attestation and SBOM attestation (ADR 1246 decision 5, goatcore #107), and the release's source as
    two git objects, the tag (`git cat-file tag <tag>`) and the commit it
    points to (`git cat-file commit <sha>`). It does not carry the binaries,
    which the operator already holds, and it is not listed in `SHA256SUMS`,
-   which it contains. The bundle is not signed as a whole: every member is
+   which it contains. Every file the release publishes that `SHA256SUMS`
+   does not list, other than the bundle itself and each binary's `.sha256`,
+   is a member of the bundle. The bundle is not signed as a whole: every member is
    signed itself or is checked against signed content.
 
 3. **A disconnected verification checks four things, and refuses on any
@@ -111,7 +115,7 @@ The certificate is checked under the root goatbuilder already holds.
    | Check | Passes when |
    |---|---|
    | Signature | `SHA256SUMS` verifies for a declared release signer at the release's tag, as `goatbuilder update` checks it today (ADR 1252's certificate fields) |
-   | Digests | every file in the operator's directory, except the bundle named by `--offline` when it sits there, is listed in `SHA256SUMS` at the digest computed from its bytes; a file `SHA256SUMS` lists that the directory lacks is reported, not refused, since an operator may carry only the binaries they run |
+   | Digests | every file in the operator's directory is listed in `SHA256SUMS` at the digest computed from its bytes, or is an `<asset>.sha256` naming the digest `SHA256SUMS` lists for `<asset>`, as built, except `SHA256SUMS` itself, the bundle named by `--offline`, and a file the bundle also carries, which must be byte-identical to the bundle's copy; since decision 2 puts every unlisted published file in the bundle, a full download of the release verifies as it is. A file `SHA256SUMS` lists that the directory lacks is reported, not refused, since an operator may carry only the binaries they run |
    | Provenance and SBOM | for every binary in the directory, one SLSA provenance v1 attestation and one SBOM attestation verify under the same root, for the same signer, workflow and tag, and each names that binary's name and sha256 as its subject. The check is `signature::verify_attestation`, as built for provenance; what is new is calling it from `verify-release` and accepting the SBOM predicate goatcore #107 chooses, which `attestation.rs` refuses today |
    | Commit | the commit object hashes to the source repository digest in the certificate the Signature row verified, and every provenance attestation names the same commit; the tag object names that commit and the release's tag |
 
@@ -144,6 +148,19 @@ The certificate is checked under the root goatbuilder already holds.
    added job. A bundle that only an older goatbuilder could verify is never
    published. A release cut before the first that carries a bundle has none,
    and `verify-release` without `--offline` still checks it.
+
+6. **The layout changes only by a new version, with an overlap.** The
+   bundle's `layout` file names its layout version, starting at `1`. A
+   goatbuilder reads the layout versions it knows and refuses any other,
+   naming the version and saying a later goatbuilder reads it; within a
+   version, it refuses a member that version does not name. A new member or
+   a changed member is a new layout version, released in the order of ADR
+   1252's overlap rule: a release's goatbuilder first reads the old version
+   and the new one while that release's bundle stays in the old version;
+   only a later release publishes the new version. A goatbuilder one
+   release behind therefore always verifies the newest bundle, which a site
+   with no network needs, since it cannot fetch a newer goatbuilder before
+   it has verified one.
 
 Other release workflows (`goat-pod-api-release.yml`, `wg-cp0-release.yml`,
 `grant-crypto-sdk-release.yml`) and container images adopt the same bundle

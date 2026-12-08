@@ -50,12 +50,14 @@ Each goat and goatbuilder release carries one file, `<binary>-offline-bundle.tar
 The check is `goatbuilder update verify-release <DIR> --version <version> --offline <BUNDLE>`, where `<DIR>` holds the release files the operator downloaded.
 Its only trust is the verifying binary's own: the embedded Sigstore trusted root (plus `--trusted-root` or `GOATBUILDER_UPDATE_TRUSTED_ROOT`) and the declared release signers (`RELEASE_SIGNERS`, ADR 1252).
 
-The bundle is an uncompressed tar. It is not listed in `SHA256SUMS` and is not signed as a whole; each member is signed or is checked against signed content, and the verifier refuses a bundle holding a member it does not read.
+The bundle is an uncompressed tar holding every file the release publishes that `SHA256SUMS` does not list, other than itself and the `.sha256` files, plus the `layout` file and the two git objects. It is not listed in `SHA256SUMS` and is not signed as a whole; each member is signed or is checked against signed content, and the verifier refuses a bundle holding a member it does not read.
 
 | Member | What it is | Checked against |
 |---|---|---|
+| `layout` | the layout version, `1` | a version this goatbuilder reads (ADR 1317 decision 6) |
 | `SHA256SUMS` | the release's checksums, as published | its signature |
-| `SHA256SUMS.cosign-bundle` | the keyless signature over `SHA256SUMS`, with its Fulcio certificate, Rekor signed entry timestamp and SCT | the trusted root and a declared signer at the release's tag |
+| `SHA256SUMS.cosign-bundle`, `SHA256SUMS.sigstore.json` | the keyless signature over `SHA256SUMS`, with its Fulcio certificate, Rekor signed entry timestamp and SCT, in the two formats the release publishes | each: the trusted root and a declared signer at the release's tag |
+| each binary's signature | a keyless signature over the binary, under the name the release publishes it (ADR 1246 decision 5) | the trusted root and the same signer and tag |
 | each binary's provenance attestation | SLSA provenance v1 in a DSSE envelope, under the name the release publishes it (ADR 1246 decision 5) | the trusted root and the same signer, workflow and tag; its subject is the binary's name and sha256. Checked by `signature::verify_attestation` and `update/attestation.rs`, **built** for pinned release files (#1339, `release_file.rs`) |
 | each binary's SBOM attestation | the SBOM in a DSSE envelope, in the format goatcore #107 chooses | as the provenance; `attestation.rs` refuses every predicate but SLSA provenance today, so accepting the SBOM predicate is **not built** |
 | `git/tag` | the release tag object, `git cat-file tag <tag>` | names the commit below and the release's tag |
@@ -64,9 +66,11 @@ The bundle is an uncompressed tar. It is not listed in `SHA256SUMS` and is not s
 The verifier opens no network connection and judges every certificate at the time Rekor's signed entry timestamp records, not by the machine's clock. Its four checks, each refusing with a catalog code that names it:
 
 1. **Signature.** `SHA256SUMS` verifies for a declared signer at the release's tag, with ADR 1252's certificate fields, as `goatbuilder update` checks it.
-2. **Digests.** Every file in `<DIR>` is listed in `SHA256SUMS` at the sha256 of its bytes, except the bundle itself, which may sit in `<DIR>`. A file `SHA256SUMS` lists that `<DIR>` lacks is a report row, not a refusal: an operator may carry only the binaries they run.
+2. **Digests.** Every file in `<DIR>` is listed in `SHA256SUMS` at the sha256 of its bytes, or is an `<asset>.sha256` naming the digest `SHA256SUMS` lists for `<asset>` (built), except `SHA256SUMS`, the bundle itself, and any file the bundle also carries, which must be byte-identical to the bundle's copy. The bundle carries every file the release publishes that `SHA256SUMS` does not list, other than the `.sha256` files, so a full download of the release page therefore verifies as it is. (`verify-release` without `--offline` skips only `SHA256SUMS` and `SHA256SUMS.cosign-bundle`, `crates/goatbuilder/src/update.rs:388`.) A file `SHA256SUMS` lists that `<DIR>` lacks is a report row, not a refusal: an operator may carry only the binaries they run.
 3. **Provenance and SBOM.** Every binary in `<DIR>` has one provenance attestation and one SBOM attestation that verify as the table says. New here: `verify-release` calls `signature::verify_attestation`, and the SBOM predicate is accepted.
 4. **Commit.** The commit object hashes to the certificate's source repository digest, every provenance attestation names that commit, and the tag object names that commit and the release's tag. The tag's SSH signature and the commit's PGP signature travel in the objects and are not checked by goatbuilder: their keys are a maintainer's and GitHub's, outside the root, and `verified-commits` (ADR 1226) checks every commit before it merges.
+
+The layout changes only by a new version. A goatbuilder refuses a layout version it does not read, naming it, and refuses a member its version does not name. A new version ships in the order of ADR 1252's overlap rule: first a release whose goatbuilder reads both versions while its bundle stays in the old one, then a later release whose bundle uses the new one. A goatbuilder one release behind thus always verifies the newest bundle.
 
 Which release a bundle belongs to is read from its tag's prefix: `goatbuilder/v` is a goatbuilder release (`goatbuilder-release.yml`, named `goatbuilder-release`), `goat-cli-v` a goat release (`goat-release.yml`, named `goat-release`); both call `_release-binary.yml`, which signs. goatbuilder declares both workflows beside `RELEASE_SIGNERS`, and a change to either follows ADR 1252's overlap rule. Under `--offline` the signers are the declared ones and `--signer` is an addition; without `--offline` the verb is unchanged.
 
