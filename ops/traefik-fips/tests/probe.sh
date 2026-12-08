@@ -38,11 +38,12 @@
 #      resolver shaped as traefik-acme/docker-compose.acme.yml.j2's `le`
 #      (DNS-01, the default account and certificate key type), obtains a
 #      certificate from a lab ACME server, Pebble, and serves it. lego's
-#      `exec` DNS provider stands in for `cloudflare`: it posts the TXT record
-#      to pebble-challtestsrv, which answers Pebble's DNS-01 lookup. The
-#      account key, the signed ACME requests, the TLS client to the ACME
-#      server, the CSR and the stored certificate all run in the module in
-#      approved mode.
+#      `httpreq` DNS provider stands in for `cloudflare`, an HTTP API client
+#      as `cloudflare` is: it posts the TXT record to tests/dnsadapter, which
+#      sets it on pebble-challtestsrv, and that answers Pebble's DNS-01
+#      lookup. The account key, the signed ACME requests, the TLS client to
+#      the ACME server, the CSR and the stored certificate all run in the
+#      module in approved mode.
 #
 # Needs: docker, openssl, curl. Runs on bash 3.2.
 set -euo pipefail
@@ -73,12 +74,12 @@ die() { printf 'FATAL %s\n' "$*"; exit 1; }
 cleanup() {
     rc=$?
     if [ "$rc" -ne 0 ] || [ "$FAILS" -ne 0 ]; then
-        for c in "$TAG" "$TAG-acme" "$TAG-pebble"; do
+        for c in "$TAG" "$TAG-acme" "$TAG-pebble" "$TAG-dnsadapter"; do
             echo "--- last log lines: $c"
             docker logs --tail 40 "$c" 2>&1 || true
         done
     fi
-    docker rm -f "$TAG" "$TAG-acme" "$TAG-pebble" "$TAG-challtestsrv" >/dev/null 2>&1 || true
+    docker rm -f "$TAG" "$TAG-acme" "$TAG-pebble" "$TAG-challtestsrv" "$TAG-dnsadapter" >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
     rm -rf "$WORK"
 }
@@ -263,17 +264,6 @@ mkdir -p "$WORK/acme" "$WORK/acme-data"
 cid="$(docker create "$PEBBLE_IMAGE")"
 docker cp -q "$cid:/test/certs/pebble.minica.pem" "$WORK/acme/pebble.minica.pem"
 docker rm "$cid" >/dev/null
-# lego's `exec` DNS provider runs this as: <present|cleanup> <fqdn> <value>
-cat > "$WORK/acme/dns-exec.sh" <<'SH'
-#!/bin/sh
-set -e
-case "$1" in
-    present) body="{\"host\":\"$2\",\"value\":\"$3\"}"; path=set-txt ;;
-    cleanup) body="{\"host\":\"$2\"}"; path=clear-txt ;;
-    *) exit 0 ;;
-esac
-wget -q -O- --header 'Content-Type: application/json' --post-data "$body" "http://challtestsrv:8055/$path"
-SH
 cat > "$WORK/acme/traefik.yml" <<'YML'
 global:
   checkNewVersion: false
@@ -293,7 +283,7 @@ certificatesResolvers:
       storage: /data/acme.json
       caServer: https://pebble:14000/dir
       dnsChallenge:
-        provider: exec
+        provider: httpreq
         resolvers: ["challtestsrv:8053"]
         propagation:
           disableChecks: true
@@ -305,17 +295,24 @@ printf '%s\n' 'http:' '  routers:' '    acme:' \
     "      rule: \"Host(\`${ACME_NAME}\`)\"" \
     '      entryPoints: [websecure]' '      service: ping@internal' \
     '      tls:' '        certResolver: le' > "$WORK/acme/dynamic.yml"
-chmod 0755 "$WORK/acme/dns-exec.sh"
 chmod 0644 "$WORK/acme/traefik.yml" "$WORK/acme/dynamic.yml" "$WORK/acme/pebble.minica.pem"
 
 docker run -d --name "$TAG-challtestsrv" --network "$NET" --network-alias challtestsrv \
     "$CHALLTESTSRV_IMAGE" -management :8055 -dnsserver :8053 \
     -http01 "" -https01 "" -tlsalpn01 "" -doh "" >/dev/null
+docker run -d --name "$TAG-dnsadapter" --network "$NET" --network-alias dnsadapter \
+    -v "$HERE/dnsadapter:/src:ro" -e CHALLTESTSRV=http://challtestsrv:8055 \
+    -e GOTOOLCHAIN=local -e CGO_ENABLED=0 -e GOFLAGS=-trimpath \
+    "$GO_IMAGE" sh -c 'go build -o /tmp/dnsadapter /src/main.go && exec /tmp/dnsadapter' >/dev/null
+i=0
+until docker logs "$TAG-dnsadapter" 2>&1 | grep -q 'dnsadapter: listening'; do
+    i=$((i + 1)); [ "$i" -lt 120 ] || die "the lab DNS adapter did not start"; sleep 1
+done
 docker run -d --name "$TAG-pebble" --network "$NET" --network-alias pebble \
     -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 \
     "$PEBBLE_IMAGE" -config /test/config/pebble-config.json -dnsserver challtestsrv:8053 >/dev/null
 docker run -d --name "$TAG-acme" --network "$NET" \
-    -p "127.0.0.1:${ACME_PORT}:8443" -e EXEC_PATH=/etc/traefik/dns-exec.sh \
+    -p "127.0.0.1:${ACME_PORT}:8443" -e HTTPREQ_ENDPOINT=http://dnsadapter:8080 \
     -e LEGO_CA_CERTIFICATES=/etc/traefik/pebble.minica.pem \
     -v "$WORK/acme:/etc/traefik:ro" -v "$WORK/acme-data:/data" \
     "$IMAGE" --configFile=/etc/traefik/traefik.yml >/dev/null
@@ -337,9 +334,20 @@ if docker exec "$TAG-acme" cat /proc/1/environ | tr '\0' '\n' | grep -qx "GODEBU
 else
     fail "the ACME traefik does not run with GODEBUG=fips140=only"
 fi
-keytype="$(docker exec "$TAG-acme" cat /data/acme.json 2>/dev/null | sed -n 's/.*"KeyType": *"\([^"]*\)".*/\1/p' | head -1)"
-[ -n "$keytype" ] && pass "the ACME account and certificate keys are $keytype, the resolver's default" \
-    || fail "no key type recorded in acme.json"
+keytype=""
+i=0
+while [ -z "$keytype" ] && [ "$i" -lt 10 ]; do
+    keytype="$(docker exec "$TAG-acme" cat /data/acme.json 2>/dev/null | tr -d '\n' \
+        | sed -n 's/.*"KeyType": *"\([^"]*\)".*/\1/p')"
+    i=$((i + 1)); [ -n "$keytype" ] || sleep 1
+done
+if [ -n "$keytype" ]; then
+    pass "the ACME account and certificate keys are $keytype, the resolver's default"
+else
+    fail "no key type recorded in acme.json"
+    echo "--- acme.json field names"
+    docker exec "$TAG-acme" cat /data/acme.json 2>&1 | grep -o '"[A-Za-z]*":' | sort -u | tr '\n' ' '; echo
+fi
 if docker logs "$TAG-acme" 2>&1 | grep -qiE 'fips|panic'; then
     fail "the ACME traefik logged a FIPS refusal or a panic"
     docker logs "$TAG-acme" 2>&1 | grep -iE 'fips|panic' | head -5
