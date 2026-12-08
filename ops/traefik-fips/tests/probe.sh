@@ -74,7 +74,7 @@ die() { printf 'FATAL %s\n' "$*"; exit 1; }
 cleanup() {
     rc=$?
     if [ "$rc" -ne 0 ] || [ "$FAILS" -ne 0 ]; then
-        for c in "$TAG" "$TAG-acme" "$TAG-pebble" "$TAG-dnsadapter"; do
+        for c in "$TAG" "$TAG-acme" "$TAG-pebble" "$TAG-challtestsrv" "$TAG-dnsadapter"; do
             echo "--- last log lines: $c"
             docker logs --tail 40 "$c" 2>&1 || true
         done
