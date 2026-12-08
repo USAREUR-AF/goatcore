@@ -6,16 +6,20 @@
 # ops/compose/mgmt-host/docker-compose.yml publishes signal-a's gRPC port on
 # 127.0.0.1 and on SIGNAL_GRPC_BIND_MESH and SIGNAL_GRPC_BIND_WG_CP0 from
 # .env, never on 0.0.0.0. This file resolves both from group_vars, refuses a
-# host that has neither, and writes them to .env. An address the host does not
-# use is written as 127.0.0.1; Compose merges identical port entries into one.
+# host that has neither, and writes them to .env. Each of the three entries
+# gets a different address, so no Compose version sees a duplicate: an address
+# the host does not use (or one already taken by an earlier entry) is written
+# as a loopback address of its own, 127.0.0.2 for the mesh and 127.0.0.3 for
+# wg-cp0.
 #
 #   SIGNAL_GRPC_BIND_MESH    mesh_ip_a (router_role A) or mesh_ip_b (B).
 #                            "TBD" on a host that is not a NetBird peer.
 #   SIGNAL_GRPC_BIND_WG_CP0  wg_cp0_client_address, when the host is on wg-cp0.
 #
 # Peers dial signal_uri before their mesh interface is up, so a signal_uri
-# that dials :10000 by IP must name one of these addresses; one on :443 goes
-# through Traefik over the compose network and is not checked here. Federation
+# on :10000 must name one of these addresses by IP. A host name on :10000 is
+# refused: it resolves to an address signal-a does not publish on. One on :443
+# goes through Traefik over the compose network and is not checked here. Federation
 # peers dial this host's mesh IP or wg-cp0 address. net.ipv4.ip_nonlocal_bind=1
 # (mgmt-host-baseline.yml) lets docker bind an address before its interface is
 # up at boot.
@@ -38,6 +42,12 @@
     _signal_bind_wg_cp0: "{{ wg_cp0_client_address | default('', true) | string | trim }}"
     _signal_uri_str: "{{ signal_uri | default('', true) | string | trim }}"
 
+- name: Signal gRPC bind | one distinct address per published entry
+  ansible.builtin.set_fact:
+    _signal_env_mesh: "{{ _signal_bind_mesh if _signal_bind_mesh not in ['', '127.0.0.1'] else '127.0.0.2' }}"
+    _signal_env_wg_cp0: >-
+      {{ _signal_bind_wg_cp0 if _signal_bind_wg_cp0 not in ['', '127.0.0.1', _signal_bind_mesh] else '127.0.0.3' }}
+
 - name: Signal gRPC bind | refuse an address peers cannot reach
   ansible.builtin.assert:
     that:
@@ -46,14 +56,15 @@
       - _signal_bind_wg_cp0 == '' or _signal_bind_wg_cp0 is match('^([0-9]{1,3}[.]){3}[0-9]{1,3}$')
       - _signal_bind_mesh != '0.0.0.0' and _signal_bind_wg_cp0 != '0.0.0.0'
       - >-
-        not (_signal_uri_str is match('^([0-9]{1,3}[.]){3}[0-9]{1,3}:10000$'))
-        or _signal_uri_str.split(':')[0] in [_signal_bind_mesh, _signal_bind_wg_cp0, '127.0.0.1']
+        not (_signal_uri_str is match('^.*:10000$'))
+        or _signal_uri_str[:-6] in ([_signal_bind_mesh, _signal_bind_wg_cp0, '127.0.0.1'] | select | list)
     fail_msg: >-
       {{ inventory_hostname }}: signal-a publishes :10000 on this host's mesh IP
       ('{{ _signal_bind_mesh }}', from mesh_ip_{{ (router_role | default('A')) | lower }})
       and its wg-cp0 address ('{{ _signal_bind_wg_cp0 }}', from wg_cp0_client_address),
       never on 0.0.0.0. Set at least one, each an IPv4 address, and when
-      signal_uri ('{{ _signal_uri_str }}') dials :10000 by IP, make it one of them.
+      signal_uri ('{{ _signal_uri_str }}') dials :10000, make it one of them by IP
+      (a host name on :10000 is refused), or dial :443 through Traefik.
     quiet: true
 
 - name: Signal gRPC bind | write both addresses to .env
@@ -61,11 +72,11 @@
   ansible.builtin.lineinfile:
     path: "{{ compose_dir }}/.env"
     regexp: "^{{ item.key }}="
-    line: "{{ item.key }}={{ item.value or '127.0.0.1' }}"
+    line: "{{ item.key }}={{ item.value }}"
     mode: "0600"
   loop:
-    - {key: SIGNAL_GRPC_BIND_MESH, value: "{{ _signal_bind_mesh }}"}
-    - {key: SIGNAL_GRPC_BIND_WG_CP0, value: "{{ _signal_bind_wg_cp0 }}"}
+    - {key: SIGNAL_GRPC_BIND_MESH, value: "{{ _signal_env_mesh }}"}
+    - {key: SIGNAL_GRPC_BIND_WG_CP0, value: "{{ _signal_env_wg_cp0 }}"}
   loop_control:
     label: "{{ item.key }}"
   when: signal_grpc_bind_write_env | default(true) | bool

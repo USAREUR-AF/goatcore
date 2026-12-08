@@ -363,7 +363,7 @@ check_signal_federation_port() {
     fail "$name" "signal-a :10000 published on every address (got: ${port_bind})"
   elif ! grep -q '10000/tcp=127.0.0.1:10000' <<<"$port_bind"; then
     fail "$name" "signal-a :10000 not on loopback (got: ${port_bind})"
-  elif ! grep -Eq '10000/tcp=[0-9.]+:10000' <<<"$(grep -o '10000/tcp=[^;]*' <<<"$port_bind" | grep -v '=127\.0\.0\.1:')"; then
+  elif ! grep -Eq '10000/tcp=[0-9.]+:10000' <<<"$(grep -o '10000/tcp=[^;]*' <<<"$port_bind" | grep -v '=127\.')"; then
     fail "$name" "signal-a :10000 on loopback only; peers cannot reach it (got: ${port_bind})"
   else
     pass "$name"

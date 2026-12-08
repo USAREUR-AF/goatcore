@@ -30,6 +30,19 @@ PLAY = """
 """
 
 
+def published(env):
+    """The host addresses signal-a's three :10000 entries publish on with this .env."""
+    ports = yaml.safe_load(COMPOSE.read_text())["services"]["signal-a"]["ports"]
+    out = []
+    for p in (str(p) for p in ports if str(p).endswith(":10000")):
+        host = p.rsplit(":", 2)[0]
+        if host.startswith("${"):
+            name, default = host[2:-1].split(":-")
+            host = env.get(name) or default
+        out.append(host)
+    return out
+
+
 def require(case):
     if shutil.which("ansible-playbook"):
         return
@@ -44,8 +57,8 @@ class Compose(unittest.TestCase):
         grpc = [p for p in ports if str(p).endswith(":10000")]
         self.assertEqual(grpc, [
             "127.0.0.1:10000:10000",
-            "${SIGNAL_GRPC_BIND_MESH:-127.0.0.1}:10000:10000",
-            "${SIGNAL_GRPC_BIND_WG_CP0:-127.0.0.1}:10000:10000",
+            "${SIGNAL_GRPC_BIND_MESH:-127.0.0.2}:10000:10000",
+            "${SIGNAL_GRPC_BIND_WG_CP0:-127.0.0.3}:10000:10000",
         ])
 
     def test_every_play_delivering_the_compose_file_to_signal_a_includes_the_bind(self):
@@ -79,6 +92,7 @@ class Bind(unittest.TestCase):
         rc, out, vals = self.run_tasks(host_vars)
         self.assertEqual(rc, 0, out)
         self.assertEqual(vals["OTHER"], "kept")
+        self.assertEqual(len(set(published(vals))), 3, published(vals))
         return vals
 
     def refused(self, host_vars):
@@ -95,12 +109,20 @@ class Bind(unittest.TestCase):
     def test_router_b_takes_mesh_ip_b(self):
         vals = self.ok({"router_role": "B", "mesh_ip_a": "100.127.0.1", "mesh_ip_b": "100.127.0.2"})
         self.assertEqual(vals["SIGNAL_GRPC_BIND_MESH"], "100.127.0.2")
-        self.assertEqual(vals["SIGNAL_GRPC_BIND_WG_CP0"], "127.0.0.1")
+        self.assertEqual(vals["SIGNAL_GRPC_BIND_WG_CP0"], "127.0.0.3")
 
     def test_host_not_on_netbird_binds_wg_cp0_only(self):
         vals = self.ok({"mesh_ip_a": "TBD", "wg_cp0_client_address": "198.18.0.5"})
-        self.assertEqual(vals["SIGNAL_GRPC_BIND_MESH"], "127.0.0.1")
+        self.assertEqual(vals["SIGNAL_GRPC_BIND_MESH"], "127.0.0.2")
         self.assertEqual(vals["SIGNAL_GRPC_BIND_WG_CP0"], "198.18.0.5")
+
+    def test_host_without_wg_cp0_publishes_each_address_once(self):
+        vals = self.ok({"mesh_ip_a": "100.127.0.1"})
+        self.assertEqual(published(vals), ["127.0.0.1", "100.127.0.1", "127.0.0.3"])
+
+    def test_mesh_and_wg_cp0_on_one_address_publish_it_once(self):
+        vals = self.ok({"mesh_ip_a": "100.127.0.1", "wg_cp0_client_address": "100.127.0.1"})
+        self.assertEqual(published(vals), ["127.0.0.1", "100.127.0.1", "127.0.0.3"])
 
     def test_signal_uri_through_traefik_is_not_checked(self):
         self.ok({"mesh_ip_a": "100.127.0.1", "signal_uri": "netbird.zagros.example:443"})
@@ -116,6 +138,12 @@ class Bind(unittest.TestCase):
 
     def test_refuses_signal_uri_on_an_unbound_address(self):
         self.refused({"mesh_ip_a": "100.127.0.1", "signal_uri": "198.18.0.1:10000"})
+
+    def test_refuses_a_name_on_signal_uri_10000(self):
+        self.refused({"mesh_ip_a": "100.127.0.1", "signal_uri": "signal.zagros.example:10000"})
+
+    def test_signal_uri_on_loopback_10000(self):
+        self.ok({"mesh_ip_a": "100.127.0.1", "signal_uri": "127.0.0.1:10000"})
 
     def test_no_write_when_the_play_renders_env_itself(self):
         rc, out, vals = self.run_tasks({"mesh_ip_a": "100.127.0.1", "signal_grpc_bind_write_env": False})
