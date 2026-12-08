@@ -184,16 +184,20 @@ def types(s):
 def compare(old, new, oroot, nroot, path="#", out=None, stack=frozenset()):
     """Append to out each way new could refuse a document old accepted.
 
-    stack holds the pairs of `$ref` chains on the current recursion path. A
-    recursion repeats only when both sides follow a `$ref` back to a node
-    already on the path; a side without one is a finite tree and ends."""
+    stack holds the pairs of nodes on the current recursion path, each side
+    keyed by the `$ref`s it followed or, when it followed none, by its
+    canonical JSON. When either side followed a `$ref` and the pair is already
+    on the path, the comparison below it is the one in progress, so it stops:
+    a recursive schema meets either itself or the same release node (often
+    the `{}` that stands for an absent `additionalProperties` or `items`)."""
     out = [] if out is None else out
     old, ochain = deref(old, oroot)
     new, nchain = deref(new, nroot)
-    if ochain and nchain:
-        if (ochain, nchain) in stack:
+    if ochain or nchain:
+        key = (ochain or json.dumps(old, sort_keys=True), nchain or json.dumps(new, sort_keys=True))
+        if key in stack:
             return out
-        stack = stack | {(ochain, nchain)}
+        stack = stack | {key}
     if new is True or new == {}:
         return out
     if old is False:
@@ -478,6 +482,16 @@ PAIR_CASES = [
      {"type": "object", "properties": {"a": {"$ref": "#/definitions/X"}, "b": {"$ref": "#/definitions/X"}},
       "definitions": {"X": {"type": "string", "maxLength": 10}}},
      {"b": "x" * 50}),
+    ("a recursive property new to HEAD, the release side an open object",
+     {"type": "object", "properties": {}},
+     {"type": "object", "properties": {"c": {"$ref": "#/definitions/N"}},
+      "definitions": {"N": {"properties": {"c": {"$ref": "#/definitions/N"}}}}},
+     None),
+    ("recursive items new to HEAD, the release side an untyped array",
+     {"type": "array"},
+     {"type": "array", "items": {"$ref": "#/definitions/L"},
+      "definitions": {"L": {"items": {"$ref": "#/definitions/L"}}}},
+     None),
     ("a recursive schema compared with itself",
      {"type": "object", "properties": {"child": {"$ref": "#"}, "name": {"type": "string"}}},
      {"type": "object", "properties": {"child": {"$ref": "#"}, "name": {"type": "string"}}},
