@@ -61,9 +61,8 @@
   # Mirrors spock-mesh-peering's F-542 guard on the netbird leg. A peer host
   # still reading `TBD_..._MESH_IP` means the peer site's mesh_ip_a group_var was
   # not filled after enrolment; without this, sub_create dials the placeholder
-  # and dies "could not translate host name" DEEP inside the next task, which is
-  # no_log — so the operator sees a censored failure, not the cause. Fail closed
-  # here, at wiring time, with the fix named.
+  # and dies "could not translate host name" deep inside the next task's SQL,
+  # far from the cause. Fail closed here, at wiring time, with the fix named.
   ansible.builtin.assert:
     that:
       - "'TBD' not in ory_spock_sub_peer_pg_host"
@@ -84,7 +83,7 @@
         IF NOT EXISTS (SELECT 1 FROM spock.subscription WHERE sub_name = '{{ ory_spock_sub_name }}') THEN
           PERFORM spock.sub_create(
             subscription_name := '{{ ory_spock_sub_name }}',
-            provider_dsn := 'host={{ ory_spock_sub_peer_pg_host }} port=5432 dbname={{ ory_spock_sub_db }} user={{ ory_spock_replicator_user }} password={{ ory_spock_replicator_password }}',
+            provider_dsn := 'host={{ ory_spock_sub_peer_pg_host }} port=5432 dbname={{ ory_spock_sub_db }} user={{ ory_spock_replicator_user }} passfile={{ ory_spock_replicator_passfile }} require_auth=scram-sha-256',
             replication_sets := ARRAY['{{ ory_spock_repset_name }}'],
             synchronize_data := {{ ory_spock_synchronize_data | string | lower }},
             forward_origins := ARRAY[]::text[]
@@ -92,7 +91,6 @@
         END IF;
       END $$;
       SQL
-  no_log: true
   register: ory_spock_sub_create
   changed_when: false
   when: not (ory_spock_reconcile_only | default(false) | bool)

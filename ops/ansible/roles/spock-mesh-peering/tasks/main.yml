@@ -221,6 +221,28 @@
   loop_control:
     label: "replicator on {{ item.inventory_hostname }}"
 
+# The replicator signs in from a password file, never from a password in a DSN.
+# Written and proved on this host and on every peer (the peer side's
+# subscriptions run there) before any DSN is created or rewritten; a host whose
+# container cannot use the file stops the play here, with nothing changed.
+- name: "spock-mesh | the replicator's password file on this host and each peer"
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-replicator-passfile.yml"
+  vars:
+    srp_host: "{{ item.inventory_hostname }}"
+    srp_container: "{{ item.container }}"
+    srp_user: "{{ spock_mesh_replicator_user }}"
+    srp_password: "{{ spock_mesh_replicator_password }}"
+    srp_path: "{{ spock_mesh_replicator_passfile }}"
+  loop: >-
+    {%- set hosts = [{'inventory_hostname': inventory_hostname, 'container': spock_mesh_postgres_container}] -%}
+    {%- for p in spock_mesh_target_peers -%}
+    {%- set _ = hosts.append({'inventory_hostname': p.inventory_hostname,
+                              'container': hostvars[p.inventory_hostname].spock_mesh_postgres_container | default(spock_mesh_postgres_container)}) -%}
+    {%- endfor -%}
+    {{ hosts }}
+  loop_control:
+    label: "{{ item.inventory_hostname }}"
+
 # ----------------------------------------------------------------------
 # Per-database pass — grants + repset + node + subs + verify
 # (Block 64R, ADR 1084: loops spock_mesh_databases; the default single-

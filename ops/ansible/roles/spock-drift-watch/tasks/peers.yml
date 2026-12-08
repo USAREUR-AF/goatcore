@@ -2,7 +2,7 @@
 # The peers: spock_drift_watch_peers when it is set; otherwise, once the play
 # has run spock-mesh-peering's tasks/peer-sites.yml, this site and every peer
 # site it wires (spock_mesh_target_peers), each at its publisher host as the
-# replicator login. Before that (Phase 4B of a first standup) the list stays
+# replicator login, signing in from the replicator's password file. Before that (Phase 4B of a first standup) the list stays
 # empty and drift-watch only reports that it is dormant.
 - name: The peers drift-watch reads (this site and the sites its Spock node wires)
   ansible.builtin.set_fact:
@@ -13,7 +13,24 @@
       {%- set out = [] -%}
       {%- for p in [{'site_id': site_id, 'publisher_host': spock_mesh_local_publisher_host}] + spock_mesh_target_peers -%}
       {%- set _ = out.append({'name': p.site_id, 'host': p.publisher_host | trim, 'port': 5432, 'dbname': 'postgres',
-                              'user': spock_drift_watch_peer_user, 'password_env': spock_drift_watch_password_env | trim}) -%}
+                              'user': spock_drift_watch_peer_user, 'passfile': spock_drift_watch_replicator_passfile}) -%}
       {%- endfor -%}
       {{ out }}
       {%- endif -%}
+
+# Every peer, set or derived, signs in one way: exactly one of passfile and
+# password_env, and the replicator only from its password file.
+- name: Each peer signs in one way, the replicator from its password file
+  ansible.builtin.assert:
+    that:
+      - (item.passfile is defined) != (item.password_env is defined)
+      - item.user not in ['replicator', spock_drift_watch_peer_user] or item.passfile is defined
+    fail_msg: >-
+      drift-watch peer {{ item.name | default('?') }}: name exactly one of
+      passfile or password_env, and a peer that signs in as replicator names
+      passfile: {{ spock_drift_watch_replicator_passfile }} (the password file
+      the Spock roles write), never password_env.
+    quiet: true
+  loop: "{{ spock_drift_watch_peer_list }}"
+  loop_control:
+    label: "{{ item.name | default('?') }}"

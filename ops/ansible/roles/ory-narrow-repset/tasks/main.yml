@@ -140,6 +140,19 @@
   changed_when: false
   failed_when: ory_spock_db_objects.rc != 0 or (ory_spock_db_objects.stdout | trim | length > 0)
 
+# The replicator signs in from a password file, never from a password in a DSN.
+# This role creates subscriptions on this host only, so the file is written and
+# proved here, before any DSN is created or rewritten.
+- name: "ory-narrow-repset | the replicator's password file on this host"
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-replicator-passfile.yml"
+  vars:
+    srp_host: "{{ inventory_hostname }}"
+    srp_container: "{{ ory_spock_postgres_container }}"
+    srp_user: "{{ ory_spock_replicator_user }}"
+    srp_password: "{{ ory_spock_replicator_password }}"
+    srp_path: "{{ ory_spock_replicator_passfile }}"
+  when: ory_spock_databases | length > 0
+
 - name: "ory-narrow-repset | install + populate per database"
   ansible.builtin.include_tasks: per_db.yml
   loop: "{{ ory_spock_databases }}"

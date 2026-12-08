@@ -48,6 +48,15 @@ DB = "store_db"
 WANT_PATH = "pg_catalog,pg_temp"
 
 
+
+def own_address(container: str) -> str:
+    """The container's address on its network. drift-watch pins SCRAM, and the
+    image's pg_hba trusts loopback, so the drift-watch peers sign in here."""
+    r = subprocess.run(["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", container],
+                       capture_output=True, text=True, check=True)
+    return next(n["IPAddress"] for n in json.loads(r.stdout).values() if n.get("IPAddress"))
+
+
 def shown_path(r: subprocess.CompletedProcess) -> str:
     """The search_path a SHOW printed, spaces removed; the stderr when none."""
     for line in r.stdout.splitlines():
@@ -234,7 +243,7 @@ def main() -> int:
             # schema-floor.yml reads one store's schema_migrations, here in public
             "spock_floor": {"store": "a_store", "version": 1, "schema": "public"},
             "spock_mesh_replicator_user": "r", "spock_mesh_local_node_name": "n",
-            "spock_mesh_local_publisher_host": "h", "spock_mesh_replicator_password": "p",
+            "spock_mesh_local_publisher_host": "h", "spock_mesh_replicator_password": "p", "spock_mesh_replicator_passfile": "/f",
             "spock_mesh_synchronize_data": False, "spock_mesh_forward_origins": [],
             "spock_mesh_replicating_timeout_seconds": 1, "spock_mesh_replicating_poll_interval_seconds": 1}
 
@@ -397,7 +406,7 @@ def main() -> int:
         f'exec docker exec -i -e PGPASSWORD -e PGOPTIONS {CONTAINER} psql "$@"\n')
     os.chmod(stand_in, 0o755)
     textfile = os.path.join(tmp, "drift.prom")
-    peers = [{"name": n, "host": "127.0.0.1", "port": 5432, "dbname": DB, "user": "postgres", "password_env": "PW"}
+    peers = [{"name": n, "host": own_address(CONTAINER), "port": 5432, "dbname": DB, "user": "postgres", "password_env": "PW"}
              for n in ("one", "two")]
     env_drift = os.path.join(tmp, "drift.env")
     Path(env_drift).write_text(

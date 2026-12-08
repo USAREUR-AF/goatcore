@@ -76,6 +76,13 @@ spock_mesh_postgres_container: postgres-a
 # Phase 6A doesn't run there. See tasks/main.yml.
 spock_mesh_replicator_user: replicator
 
+# Where the replicator's libpq password file lives, on the host and, through the
+# read-only bind mount of /etc/goat/spock in ops/compose/mgmt-host/docker-compose.yml,
+# at the same path inside the Postgres container. Every DSN this role writes
+# names it (passfile=) with require_auth=scram-sha-256 and carries no password.
+# Written by ops/ansible/tasks/spock-replicator-passfile.yml.
+spock_mesh_replicator_passfile: /etc/goat/spock/replicator.pgpass
+
 # ----------------------------------------------------------------------
 # Block 64R (ADR 1084) — multi-database federation + curated repsets
 # ----------------------------------------------------------------------

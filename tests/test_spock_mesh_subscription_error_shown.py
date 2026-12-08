@@ -1,12 +1,13 @@
 """A local-side Spock subscription that cannot be created says why.
 
-The task that creates it carries the replicator's password in its argv, so it
-runs under no_log, and a failure printed only "censored due to no_log". A run
-then had to read the founder's Postgres log to learn that its publisher host
-did not resolve. The task now registers its result and does not fail itself; the
-task after it, which does not loop over those results (each holds the
-password), fails once, naming each subscription that was not created, its
-peer's publisher host and psql's own error, with the password masked.
+The task that creates it once ran under no_log, because its argv carried the
+replicator's password, and a failure printed only "censored due to no_log". A
+run then had to read the founder's Postgres log to learn that its publisher host
+did not resolve. The DSN now names the replicator's password file and holds no
+password, so the task does not hide its output. It registers its result and does
+not fail itself; the task after it, which does not loop over those results, fails
+once, naming each subscription that was not created, its peer's publisher host
+and psql's own error, with any password masked.
 """
 import pathlib
 import unittest
@@ -28,14 +29,16 @@ class SubscriptionErrorShown(unittest.TestCase):
 
     def test_the_create_task_registers_and_leaves_the_failure_to_the_next(self):
         t = self.tasks[self.i]
-        self.assertTrue(t.get("no_log"), "the argv carries the replicator password")
+        self.assertNotIn("no_log", t, "the DSN holds no password, so the output is shown")
+        argv = " ".join(t["ansible.builtin.command"]["argv"])
+        self.assertNotIn("password=", argv)
+        self.assertIn("passfile=", argv)
         self.assertEqual(t.get("register"), "spock_mesh_local_subs")
         self.assertIs(t.get("failed_when"), False)
 
     def test_the_next_task_does_not_loop_over_the_registered_results(self):
-        # Each registered item holds the whole result of the no_log task: its argv,
-        # cmd and stderr carry the DSN with the password. A loop over them prints
-        # a failed item in full, whatever its label says.
+        # A loop over the registered results prints a failed item in full, whatever
+        # its label says; one task names them all.
         t = self.tasks[self.i + 1]
         self.assertNotIn("no_log", t)
         for key in t:
