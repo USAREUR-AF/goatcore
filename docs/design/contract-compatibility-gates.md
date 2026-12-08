@@ -35,7 +35,7 @@ Each schema passes two checks, and a change must pass both.
 
 - a property added to `required`;
 - an enum value removed;
-- a `type` narrowed (an `integer` widened to `number` is allowed);
+- a `type` changed, a widening included ([ADR 0506](../adr/0506-fabric-schema-evolution.md): a type never changes in place, since a reader decodes the old type);
 - `additionalProperties` closed, or a property removed where `additionalProperties` is `false`;
 - a `const` or `pattern` changed, or a bound (`minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems`) tightened;
 - a branch removed from `anyOf` or `oneOf`, or a branch added to `oneOf` (a document could then match two branches) or to `allOf`;
