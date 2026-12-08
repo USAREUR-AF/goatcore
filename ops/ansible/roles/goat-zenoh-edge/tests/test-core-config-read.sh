@@ -15,7 +15,9 @@
 #   - the config under a bind-mounted directory: the host file under the mount's source;
 #   - no bind mount covers the path: read inside the container (docker exec ... cat);
 #   - the host file without the partner's store: the inspection still refuses;
-#   - the host file unreadable: the refusal names the host file and the read's error.
+#   - the host file unreadable: the refusal names the host file and the read's error;
+#   - the mounts cannot be read: both checks refuse, naming docker inspect's error, and
+#     never read the container's view (it can be stale, and here it holds the store).
 #
 # Usage:  ops/ansible/roles/goat-zenoh-edge/tests/test-core-config-read.sh
 # Exit:   0 = pass (or SKIP when ansible-playbook or python3 is missing); 1 = fail.
@@ -42,7 +44,9 @@ cat > "$T/bin/docker" <<'STUB'
 # ($DOCKER_MOUNTS); `exec <c> cat <path>` prints the running container's view.
 echo "docker $*" >> "$DOCKER_LOG"
 case "$1" in
-  inspect) case "$*" in *.Mounts*) cat "$DOCKER_MOUNTS" ;; *) cat "$DOCKER_ARGS" ;; esac ;;
+  inspect) case "$*" in
+      *.Mounts*) [ -z "${MOUNTS_FAIL:-}" ] || { echo "Error response from daemon: inspect refused" >&2; exit 1; }; cat "$DOCKER_MOUNTS" ;;
+      *) cat "$DOCKER_ARGS" ;; esac ;;
   exec) [ "$3" = cat ] && cat "$CONTAINER_VIEW" ;;
   *) exit 1 ;;
 esac
@@ -68,7 +72,7 @@ LOG="$T/play.log"
 play() { # <args json> <mounts json> [extra ansible-playbook arguments]
   printf '%s' "$1" > "$T/args"; printf '%s' "$2" > "$T/mounts"; shift 2
   : > "$T/docker.log"
-  PATH="$T/bin:$PATH" DOCKER_LOG="$T/docker.log" DOCKER_ARGS="$T/args" DOCKER_MOUNTS="$T/mounts" CONTAINER_VIEW="$OLD" \
+  MOUNTS_FAIL="${MOUNTS_FAIL:-}" PATH="$T/bin:$PATH" DOCKER_LOG="$T/docker.log" DOCKER_ARGS="$T/args" DOCKER_MOUNTS="$T/mounts" CONTAINER_VIEW="$OLD" \
   ANSIBLE_FILTER_PLUGINS="$HERE/../../../filter_plugins" \
   ANSIBLE_NOCOLOR=1 ANSIBLE_RETRY_FILES_ENABLED=0 ANSIBLE_LOCALHOST_WARNING=0 ANSIBLE_INVENTORY_UNPARSED_WARNING=0 \
     ansible-playbook -i localhost, "$HERE/core-config-read.yml" \
@@ -118,6 +122,24 @@ if ! play '["-c","/etc/zenoh/config.json5"]' "$FILE_MOUNT" \
 else
   fail "unreadable host file"; tail -25 "$LOG"
 fi
+
+# The mounts cannot be read: a bind mount may cover the path, so the container's view
+# may be stale. Here it holds the store the host file lacks; reading it would pass.
+config "$T/host/etc/zagros-zenoh/config.json5" "fabric/**" "keys/set1/**"
+config "$OLD" "fabric/**" "keys/set1/**" "from/xab/**"
+if ! MOUNTS_FAIL=1 play '["-c","/etc/zenoh/config.json5"]' "$FILE_MOUNT" && ! execd \
+   && grep -q 'could not read the mounts of xab-core on localhost: docker inspect exited 1 (Error response from daemon: inspect refused)' "$LOG"; then
+  pass "mounts unreadable: the check refuses, naming docker inspect's error, and reads no container view"
+else
+  fail "mounts unreadable: the check did not refuse, or read the container (docker: $(tr '\n' ';' < "$T/docker.log"))"; tail -25 "$LOG"
+fi
+if ! MOUNTS_FAIL=1 play '["-c","/etc/zenoh/config.json5"]' "$FILE_MOUNT" -e goat_zenoh_edge_ingress_scope_check=false && ! execd \
+   && grep -q 'could not read the mounts of xab-core' "$LOG" && grep -q 'SKIP, by decision: goat_zenoh_edge_ingress_scope_check is false' "$LOG"; then
+  pass "mounts unreadable: the key storage comparison refuses on its own too"
+else
+  fail "mounts unreadable, key check alone (docker: $(tr '\n' ';' < "$T/docker.log"))"; tail -25 "$LOG"
+fi
+config "$OLD" "fabric/**" "keys/set1/**"
 
 [ "$FAILS" = 0 ] || { echo "goat-zenoh-edge test-core-config-read: $FAILS failed"; exit 1; }
 echo "goat-zenoh-edge test-core-config-read: ok"

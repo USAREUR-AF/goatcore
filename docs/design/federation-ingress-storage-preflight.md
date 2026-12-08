@@ -40,7 +40,9 @@ when a bind mount covers the path (`docker inspect`, `.Mounts`: the deepest bind
 mount whose destination is the path or a directory above it), the role reads the
 host file at the mount's source on the core's host (`cat <host path>`); a path no
 bind mount covers is read from inside the container using an argument-vector
-command (`docker exec <core> cat <path>`). Test:
+command (`docker exec <core> cat <path>`). Mounts that cannot be read refuse the
+check, naming `docker inspect`'s error: the running container's copy can be stale,
+so it is never read in their place. Test:
 `roles/goat-zenoh-edge/tests/test-core-config-read.sh`. The path is
 the one the container was started with (`docker inspect`, `.Args`): `-c <path>`,
 `--config <path>`, `-c=<path>`, `-c<path>` (only when the path begins with `/` or `.`) or `--config=<path>`, never the value of another option (`-l`/`--listen`, `-e`/`--connect`, `-i`/`--id`, `--cfg`), so a core run by
