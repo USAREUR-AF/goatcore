@@ -226,6 +226,26 @@ class AdminWriteGuard(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(installed, ["za", "zb"])
 
+    def test_a_host_that_carries_the_classes_and_names_itself_hub_is_refused(self):
+        # zc carries zagros's classes but names its own site as hub: alone it would make
+        # a goatnet of one, a second hub that accepts every write.
+        hosts = dict(self.three_goatnets(),
+                     zc={"goatnet_hub_site": "zagros_c", "goatnet_site": "zagros_c", "island_write_classes": [1, 2, 4]})
+        rc, installed, out = run(hosts, extra=("-l", "zc"))
+        self.assertNotEqual(rc, 0, out)
+        self.assertEqual(installed, [])
+        self.assertIn("different hubs", out)
+        self.assertIn("zagros_a, zagros_c", out)
+
+    def test_two_goatnets_that_both_open_classes_in_one_inventory_are_refused(self):
+        hosts = self.three_goatnets()
+        for h in ("oa", "ob"):
+            hosts[h]["island_write_classes"] = [1]
+        hosts["oa"]["goatnet_site"] = "other_a"
+        rc, installed, out = run(hosts, extra=("-l", "za,zb"))
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("different hubs", out)
+
     def test_a_play_over_two_goatnets_with_a_class_open_refuses_their_two_hubs(self):
         rc, installed, out = run(self.three_goatnets(), extra=("-l", "za,zb,oa,ob"))
         self.assertNotEqual(rc, 0, out)
