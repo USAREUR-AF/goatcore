@@ -8298,6 +8298,47 @@ mod tests {
         assert!(steps(&plan(t.path(), &o).unwrap()).is_empty());
     }
 
+    /// GBI-26: a joining site's run that deploys its read-only NetBird
+    /// dashboard ends with the sign-in step: the dashboard's address, the
+    /// founder's login (no bootstrap password at a joiner), and the one
+    /// /etc/hosts line with the four names a sign-in resolves under
+    /// `<site_id>.<site_dns_zone>`, at the node's mesh address once phase 10
+    /// has recorded it. A run that deploys no dashboard prints no such step.
+    #[test]
+    fn a_read_only_joiners_run_ends_with_the_dashboard_sign_in() {
+        let t = joiner_checkout();
+        let gvd = t.path().join("ops/ansible/group_vars");
+        let gv = gvd.join("zagros_b_hosts/vars.yml");
+        let base = format!("{}site_id: zagros-b\nauth_audience: zagros-b-mgmt\ngoatnet_hub_site: zagros\n", std::fs::read_to_string(&gv).unwrap());
+        std::fs::write(gvd.join("zagros_hosts/vars.yml"), "site_id: zagros\n").unwrap();
+        std::fs::write(gvd.join("zagros_hosts/hub.yml"), "goatnet_hub_site: zagros\n").unwrap();
+        fake_model(t.path(), r#"{"netbird-dashboard": {"present": true, "class": "mgmt", "hosts": ["node-x"], "gap": null}}"#);
+        let o = opts("zagros-b", "core", "zagros");
+        let sign_in = |o: &Options| execute(t.path(), o).unwrap().checks.into_iter().filter(|c| c.name == "sign-in").map(|c| c.detail).collect::<Vec<_>>();
+        let names = "dashboard.zagros-b.zagros.example.org mgmt.zagros-b.zagros.example.org oauth2.zagros-b.zagros.example.org auth.zagros-b.zagros.example.org";
+
+        // No dashboard at the site: no sign-in step.
+        std::fs::write(&gv, &base).unwrap();
+        assert!(sign_in(&o).is_empty(), "{:?}", sign_in(&o));
+
+        // The read-only dashboard: before phase 10 records the node's mesh
+        // address, the line says where it comes from.
+        std::fs::write(&gv, format!("{base}netbird_dashboard_read_only: true\n")).unwrap();
+        let rows = sign_in(&o);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].contains("https://dashboard.zagros-b.zagros.example.org/ with the login you use at zagros"), "{}", rows[0]);
+        assert!(rows[0].contains("no bootstrap password") && !rows[0].contains(".bootstrap-passwords"), "{}", rows[0]);
+        assert!(rows[0].contains(&format!("'<node-x's mesh address, which phase 10 records in ops/ansible/inventory/mgmt-hosts-mesh.ini> {names}'")), "{}", rows[0]);
+
+        // Once the mesh inventory gives the node its address, the line carries it.
+        std::fs::write(t.path().join("ops/ansible/inventory/mgmt-hosts-mesh.ini"), "[zagros_b_hosts]\nnode-x ansible_host=100.64.0.7\n").unwrap();
+        let rows = sign_in(&o);
+        assert!(rows[0].ends_with(&format!("'100.64.0.7 {names}'")), "{}", rows[0]);
+
+        // A plan that stops before phase 13 deploys nothing, so says nothing.
+        assert!(sign_in(&Options { to: 12, ..opts("zagros-b", "core", "zagros") }).is_empty());
+    }
+
     /// The read-only dashboard's client takes its hub as the OIDC surfaces and
     /// Grafana do: every site group names the same hub, the joining site
     /// never names itself, and each run of the hub play is told that hub.
