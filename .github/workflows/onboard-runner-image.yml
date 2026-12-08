@@ -39,6 +39,28 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    name: go vet + go test, ADR 1305 group probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ops/onboard-runner
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ops/onboard-runner/go.mod
+          cache-dependency-path: ops/onboard-runner/go.sum
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - name: ADR 1305 group probe in FIPS mode (runner to console negotiates SecP256r1MLKEM768)
+        env:
+          GODEBUG: fips140=only
+        run: go test -v -count=1 -run '^TestMTLSClientNegotiatesSecP256r1MLKEM768$' .
+
   image:
     uses: ./.github/workflows/_image-build.yml
     permissions:
