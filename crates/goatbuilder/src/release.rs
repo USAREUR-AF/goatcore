@@ -2250,7 +2250,7 @@ mod tests {
     #[test]
     fn the_phase_catalog_describes_releases_steps() {
         let source = include_str!("release.rs");
-        let printed = regex::Regex::new(r#"run\.step\(\s*&?(?:format!\()?"([^"]+)""#).unwrap();
+        let printed = regex::Regex::new(r#"run\.step\(\s*&?(?:format!\(\s*)?"([^"]+)""#).unwrap();
         let found: std::collections::BTreeSet<String> = printed
             .captures_iter(source)
             .map(|c| c[1].to_string())
