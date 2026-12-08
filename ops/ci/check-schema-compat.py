@@ -161,13 +161,13 @@ def deref(node, root):
     chain = []
     while isinstance(node, dict) and "$ref" in node:
         ref = node["$ref"]
-        if not ref.startswith("#/"):
+        if ref != "#" and not ref.startswith("#/"):
             raise RepoError(f"$ref {ref!r} is not a local reference")
         if ref in chain:
             break
         chain.append(ref)
         target = root
-        for part in ref[2:].split("/"):
+        for part in ref[2:].split("/") if ref != "#" else []:
             target = target[part.replace("~1", "/").replace("~0", "~")]
         extra = {k: v for k, v in node.items() if k != "$ref"}
         node = {**target, **extra} if extra and isinstance(target, dict) else target
@@ -181,16 +181,19 @@ def types(s):
     return set(t) if isinstance(t, list) else {t}
 
 
-def compare(old, new, oroot, nroot, path="#", out=None, seen=None):
-    """Append to out each way new could refuse a document old accepted."""
+def compare(old, new, oroot, nroot, path="#", out=None, stack=frozenset()):
+    """Append to out each way new could refuse a document old accepted.
+
+    stack holds the pairs of `$ref` chains on the current recursion path. A
+    recursion repeats only when both sides follow a `$ref` back to a node
+    already on the path; a side without one is a finite tree and ends."""
     out = [] if out is None else out
-    seen = set() if seen is None else seen
     old, ochain = deref(old, oroot)
     new, nchain = deref(new, nroot)
-    key = (ochain, nchain, path.count("/"))
-    if (ochain or nchain) and key in seen:
-        return out
-    seen.add(key)
+    if ochain and nchain:
+        if (ochain, nchain) in stack:
+            return out
+        stack = stack | {(ochain, nchain)}
     if new is True or new == {}:
         return out
     if old is False:
@@ -244,12 +247,16 @@ def compare(old, new, oroot, nroot, path="#", out=None, seen=None):
     op, np_ = old.get("properties", {}), new.get("properties", {})
     oap, nap = old.get("additionalProperties", True), new.get("additionalProperties", True)
     for k in sorted(set(op) & set(np_)):
-        compare(op[k], np_[k], oroot, nroot, f"{path}/properties/{k}", out, seen)
+        compare(op[k], np_[k], oroot, nroot, f"{path}/properties/{k}", out, stack)
     for k in sorted(set(np_) - set(op)):
-        # A property new to HEAD was, at the release, governed by
-        # additionalProperties (nothing to compare when that was false).
-        if oap is not False and not any(re.search(p, k) for p in old.get("patternProperties", {})):
-            compare(oap if isinstance(oap, dict) else {}, np_[k], oroot, nroot, f"{path}/properties/{k}", out, seen)
+        # At the release, a property new to HEAD was governed by every
+        # patternProperties schema whose key matches its name, or, when none
+        # matches, by additionalProperties (nothing to compare when false).
+        governing = [v for pat, v in old.get("patternProperties", {}).items() if re.search(pat, k)]
+        if not governing and oap is not False:
+            governing = [oap if isinstance(oap, dict) else {}]
+        for g in governing:
+            compare(g, np_[k], oroot, nroot, f"{path}/properties/{k}", out, stack)
     if nap is False:
         if oap is not False:
             brk("additionalProperties closed")
@@ -258,13 +265,13 @@ def compare(old, new, oroot, nroot, path="#", out=None, seen=None):
             brk(f"properties removed while additionalProperties is false: {gone}")
     elif isinstance(nap, dict):
         if oap is not False:
-            compare(oap if isinstance(oap, dict) else {}, nap, oroot, nroot, f"{path}/additionalProperties", out, seen)
+            compare(oap if isinstance(oap, dict) else {}, nap, oroot, nroot, f"{path}/additionalProperties", out, stack)
         for k in sorted(set(op) - set(np_)):
-            compare(op[k], nap, oroot, nroot, f"{path}/properties/{k}", out, seen)
+            compare(op[k], nap, oroot, nroot, f"{path}/properties/{k}", out, stack)
     if old.get("patternProperties", {}) != new.get("patternProperties", {}):
         opp, npp = old.get("patternProperties", {}), new.get("patternProperties", {})
         for k in sorted(set(opp) & set(npp)):
-            compare(opp[k], npp[k], oroot, nroot, f"{path}/patternProperties/{k}", out, seen)
+            compare(opp[k], npp[k], oroot, nroot, f"{path}/patternProperties/{k}", out, stack)
         if set(opp) != set(npp):
             brk(f"patternProperties keys {sorted(opp)} -> {sorted(npp)}", "patternProperties", unproven=True)
 
@@ -274,14 +281,14 @@ def compare(old, new, oroot, nroot, path="#", out=None, seen=None):
             if oi != ni:
                 brk("items changed (tuple form)", "items", unproven=True)
         else:
-            compare(oi, ni, oroot, nroot, f"{path}/items", out, seen)
+            compare(oi, ni, oroot, nroot, f"{path}/items", out, stack)
     if "additionalItems" in new and old.get("additionalItems") != new["additionalItems"]:
         brk("additionalItems changed", "additionalItems", unproven=True)
     if "propertyNames" in new:
-        compare(old.get("propertyNames", {}), new["propertyNames"], oroot, nroot, f"{path}/propertyNames", out, seen)
+        compare(old.get("propertyNames", {}), new["propertyNames"], oroot, nroot, f"{path}/propertyNames", out, stack)
     for k in ("then", "else"):
         if k in new:
-            compare(old.get(k, {}), new[k], oroot, nroot, f"{path}/{k}", out, seen)
+            compare(old.get(k, {}), new[k], oroot, nroot, f"{path}/{k}", out, stack)
 
     for k in ("anyOf", "oneOf", "allOf"):
         ob, nb = old.get(k), new.get(k)
@@ -290,7 +297,7 @@ def compare(old, new, oroot, nroot, path="#", out=None, seen=None):
         if ob is None:
             # Added: the release's schema must fit one branch (anyOf, oneOf)
             # or every branch (allOf); the keywords beside it were compared above.
-            fits = [compare(old, b, oroot, nroot, f"{path}/{k}/{i}", None, set(seen)) for i, b in enumerate(nb)]
+            fits = [compare(old, b, oroot, nroot, f"{path}/{k}/{i}", None, stack) for i, b in enumerate(nb)]
             if k == "allOf":
                 for f in fits:
                     out.extend(f)
@@ -315,14 +322,14 @@ def compare(old, new, oroot, nroot, path="#", out=None, seen=None):
             # Removed: HEAD's schema must accept what each old branch accepted.
             if k != "allOf":
                 for i, b in enumerate(ob):
-                    compare(b, {kk: vv for kk, vv in new.items()}, oroot, nroot, f"{path}/{k}/{i}", out, seen)
+                    compare(b, {kk: vv for kk, vv in new.items()}, oroot, nroot, f"{path}/{k}/{i}", out, stack)
             continue
         if len(nb) < len(ob) and k != "allOf":
             brk(f"{k} branch removed ({len(ob)} -> {len(nb)})")
         if len(nb) > len(ob) and k != "anyOf":
             brk(f"{k} branch added ({len(ob)} -> {len(nb)})")
         for i, (a, b) in enumerate(zip(ob, nb)):
-            compare(a, b, oroot, nroot, f"{path}/{k}/{i}", out, seen)
+            compare(a, b, oroot, nroot, f"{path}/{k}/{i}", out, stack)
 
     for k in sorted((set(old) | set(new)) - JUDGED - ANNOTATIONS):
         if old.get(k) != new.get(k):
@@ -458,12 +465,38 @@ def write(path, text):
         f.write(text)
 
 
+# (label, release schema, HEAD schema, a document the release accepts and HEAD
+# refuses or None): cases a mutation of BASE does not reach.
+PAIR_CASES = [
+    ("a new property under an old patternProperties key",
+     {"type": "object", "patternProperties": {"^x-": {}}},
+     {"type": "object", "patternProperties": {"^x-": {}}, "properties": {"x-foo": {"type": "integer"}}},
+     {"x-foo": "bar"}),
+    ("two inline properties moved onto one shared $ref",
+     {"type": "object", "properties": {"a": {"type": "string", "maxLength": 3},
+                                       "b": {"type": "string", "maxLength": 100}}},
+     {"type": "object", "properties": {"a": {"$ref": "#/definitions/X"}, "b": {"$ref": "#/definitions/X"}},
+      "definitions": {"X": {"type": "string", "maxLength": 10}}},
+     {"b": "x" * 50}),
+    ("a recursive schema compared with itself",
+     {"type": "object", "properties": {"child": {"$ref": "#"}, "name": {"type": "string"}}},
+     {"type": "object", "properties": {"child": {"$ref": "#"}, "name": {"type": "string"}}},
+     None),
+]
+
+
 def self_test():
     failures = []
     for label, f, want in SELF_TEST_CASES:
         got = compare(BASE, mutate(f), BASE, mutate(f))
         if bool(got) != want:
             failures.append(f"{label}: expected {'a break' if want else 'no break'}, got {got or 'none'}")
+    for label, old, new, witness in PAIR_CASES:
+        if witness is not None and not (Draft7Validator(old).is_valid(witness) and not Draft7Validator(new).is_valid(witness)):
+            failures.append(f"{label}: the witness does not show a break")
+        got = compare(old, new, old, new)
+        if bool(got) != (witness is not None):
+            failures.append(f"{label}: expected {'a break' if witness is not None else 'no break'}, got {got or 'none'}")
     # The repository path: a tagged release, then a breaking and a widening change.
     with tempfile.TemporaryDirectory() as d:
         env = {**os.environ, "GIT_AUTHOR_NAME": "self-test", "GIT_AUTHOR_EMAIL": "self-test@example.org",
@@ -515,7 +548,7 @@ def self_test():
     for f in failures:
         print(f"self-test FAIL: {f}")
     if not failures:
-        print(f"self-test passed ({len(SELF_TEST_CASES)} rule cases, 7 repository cases)")
+        print(f"self-test passed ({len(SELF_TEST_CASES) + len(PAIR_CASES)} rule cases, 7 repository cases)")
     return 1 if failures else 0
 
 
