@@ -63,8 +63,8 @@ node_types:
 |---|---|
 | `group` (default `{site_us}_<type>_hosts`, so `<site>_phone_peer_hosts`) and `inventory` if declared | the node's machines, through `inventory_hosts`, as for the core and obs groups |
 | every `plays[].play` of every `phases` entry, after `when: founder`/`when: joiner` is applied for the site | the node's services: each play maps to the one `class: node` row whose `play` names it |
-| `mesh_groups` | the NetBird groups each machine must be in, exactly (`PHONE-PEER` once ADR 1310 is accepted) |
-| `services` (fleet-pins components) | each component's declared version, as `declared_want` reads it for the type's group |
+| `mesh_groups`, when the file declares it | the NetBird groups each machine must be in, exactly (`PHONE-PEER`, which the type declares once ADR 1310 is accepted). The model never assumes a group the file does not name |
+| `services` and `may_run` (fleet-pins components) | the local services the node may run beside its plays' services: each component's catalog row, and its declared version as `declared_want` reads it for the type's group |
 
 The model adds a `nodes` key beside `services`:
 
@@ -83,6 +83,10 @@ The model adds a `nodes` key beside `services`:
 
 A site with no phone peers gets an empty host list and no rows. `endstate.py check` refuses a type file play that no `class: node` row names, and a `class: node` row that no modelled type's plays reach, so the catalog and the type file cannot drift apart. A type file with no `mesh_groups` (phone-peer as #2873 adds it) reads as an UNDECLARED NetBird group, counted with the other declaration gaps in `baseline.txt`.
 
+**Placeholders are expanded with the node's own variables.** A phone peer takes none of the site's core group_vars (phone-peer-profile.md), so `{zenoh_stack}` in a `class: node` row is rendered from what Ansible gives the node's group: `group_vars/<site>_phone_peer_hosts/` and its parent groups, then the role default (`zenoh_stack: "{{ site_id }}-zenoh"` in `ops/ansible/roles/goat-zenoh/defaults/main.yml`). It is never taken from the site's core group, whose value can differ. A placeholder the node's variables cannot render makes that container name UNDECLARED, not a guess.
+
+**No row yet for the phone's health publishers.** They are designed, not built (phone-peer-profile.md), so the catalog gets no row for them until they are built.
+
 ## What is checked
 
 **Plain:** the site-side checks need nothing from the phone and always run. The phone-side checks run on a phone that answers.
@@ -95,7 +99,7 @@ A site with no phone peers gets an empty host list and no rows. `endstate.py che
 | Each of the node's services runs: its containers up | the phone, by `observe`'s remote script over Ansible | the five grades, as for a site service |
 | The node exporter listens on the mesh address only | the phone | FAIL if bound to any other address |
 | The phone's router has a session to the site's core router | the phone router's admin space (`@/router/local`) | PASS or FAIL |
-| Nothing in `never` runs, and no container runs that no node service declares | the phone | FAIL, and an orphan |
+| Nothing in `never` runs, and every running container belongs to one of the node's services: its plays' rows, or the catalog row of a component its type file names in `services` or `may_run` (a local service that keeps its own state on the node) | the phone | FAIL for a `never` service; an orphan for any other |
 | The phone answers | `observe` | `UNREACHABLE` with NetBird's last-seen time for the peer |
 
 `UNREACHABLE` is a new grade, used only for a node type marked `reachable: when-on`. It is counted and printed, as `GAP` is, and it does not by itself make the site red; the site-side rows still grade. `grade --strict` turns it into a FAIL, for a run that has just built the phone and expects it on.
