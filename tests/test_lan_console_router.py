@@ -10,12 +10,18 @@ a name no file certificate covers with its default certificate, so the leaf
 names admin.auth.<site>.<zone>, and a leaf minted from that manifest by the
 site's CA verifies for that name against the site's root.
 
+lan-traefik-routes.yml checks that the certificate Traefik answers with for that
+name names it, and stops with GB-641 and the re-mint steps when it does not: a
+site whose leaf predates the name would otherwise deploy green.
+
 Run: python3 -m pytest tests/test_lan_console_router.py
 """
 import importlib.util
 from pathlib import Path
 import shutil
+import socket
 import subprocess
+import time
 import sys
 import tempfile
 import unittest
@@ -130,6 +136,85 @@ class ConsoleCertificate(unittest.TestCase):
             r = subprocess.run(["openssl", "verify", "-CAfile", "root.pem", "-verify_hostname",
                                 f"nothere.{SITE}.{zone}", "leaf.pem"], cwd=d, capture_output=True, text=True)
             self.assertNotEqual(r.returncode, 0, r.stdout)
+
+
+PLAY = ROOT / "ops/ansible/lan-traefik-routes.yml"
+
+
+def play_tasks():
+    return {t["name"]: t for t in yaml.safe_load(PLAY.read_text())[0]["tasks"]}
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@unittest.skipUnless(shutil.which("openssl"), "openssl not installed")
+class PlayChecksTheConsoleName(unittest.TestCase):
+    """The play's own check, run against a TLS server holding a leaf with and
+    without the console's name."""
+
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+        self.p = Path(self.d.name)
+        self.ossl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                  "-keyout", "root.key", "-out", "root.pem", "-days", "2", "-subj", f"/CN={SITE} root",
+                  "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign")
+
+    def ossl(self, *args):
+        r = subprocess.run(["openssl", *args], cwd=self.d.name, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def leaf(self, name, sans):
+        self.ossl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                  "-keyout", f"{name}.key", "-out", f"{name}.csr", "-subj", f"/CN=netbird.{ZONE}")
+        (self.p / f"{name}.cnf").write_text("subjectAltName=" + ",".join(f"DNS:{s}" for s in sans) + "\n")
+        self.ossl("x509", "-req", "-in", f"{name}.csr", "-CA", "root.pem", "-CAkey", "root.key",
+                  "-CAcreateserial", "-out", f"{name}.pem", "-days", "1", "-extfile", f"{name}.cnf")
+
+    def check_against(self, name):
+        task = play_tasks()["lan-routes | verify the identity console's name is on the leaf Traefik serves for it"]
+        port = free_port()
+        server = subprocess.Popen(["openssl", "s_server", "-quiet", "-accept", str(port), "-cert", f"{name}.pem",
+                                   "-key", f"{name}.key"], cwd=self.d.name, stdin=subprocess.PIPE,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(server.wait)
+        self.addCleanup(server.kill)
+        for _ in range(50):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            time.sleep(0.1)
+        cmd = jinja2.Template(task["ansible.builtin.shell"]).render(lan_console_name=CONSOLE)
+        cmd = cmd.replace("127.0.0.1:443", f"127.0.0.1:{port}")
+        out = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True).stdout
+        return out, eval_until(task["until"], out)
+
+    def test_a_leaf_naming_the_console_passes(self):
+        self.leaf("new", [f"netbird.{ZONE}", f"auth.{SITE}.{ZONE}", CONSOLE])
+        out, ok = self.check_against("new")
+        self.assertTrue(ok, out)
+
+    def test_a_leaf_minted_before_the_console_was_named_is_refused_with_the_steps(self):
+        self.leaf("old", [f"netbird.{ZONE}", f"auth.{SITE}.{ZONE}"])
+        out, ok = self.check_against("old")
+        self.assertFalse(ok, out)
+        refuse = play_tasks()["lan-routes | refuse when the leaf does not name the identity console"]
+        self.assertIn("'does match certificate' not in lan_console_tls.stdout", refuse["when"])
+        msg = refuse["ansible.builtin.fail"]["msg"]
+        for want in ("GB-641", "--only mgmt-identity", "aside", "sans", "host-site-node-credentialing.md"):
+            self.assertIn(want, msg)
+        self.assertTrue((ROOT / "ops/errors/catalog.d/GB-641.yaml").is_file())
+
+
+def eval_until(expr, stdout):
+    """The task's until: expression, on this stdout."""
+    m = __import__("re").fullmatch(r"'([^']+)' in lan_console_tls\.stdout", expr)
+    assert m, expr
+    return m.group(1) in stdout
 
 
 if __name__ == "__main__":

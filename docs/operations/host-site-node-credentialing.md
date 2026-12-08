@@ -122,6 +122,64 @@ wrong: URI SANs are freeze-critical identity (Class A,
 Copying `zagros-prod-certs.yaml` mints certificates that claim to **be**
 zagros-prod. A cert is not re-labellable after issue.
 
+### Adding the identity console's name to an existing site's leaf
+
+At a LAN site (no `dashboard_cert_delivery_mode: acme`), Traefik serves every
+mgmt name from the internal-CA `mgmt-identity` leaf, and answers a name the leaf
+does not carry with its default certificate. The identity console is served at
+`admin.auth.<site>.<zone>`. A manifest rendered by `goatlite-render.py` names it;
+a leaf minted before that does not, and `mint-site-certs.sh` keeps a leaf that
+already exists. For such a site, from the checkout, with `<site>`, `<zone>` and
+the site's mgmt host filled in:
+
+1. Add the name to the leaf in `ops/enrollment/manifests/<site>-certs.yaml`,
+   under the `mgmt-identity` entry's `sans:`:
+
+   ```yaml
+       - admin.auth.<site>.<zone>
+   ```
+
+2. Move the old pair aside. Both files: `cert-sign` will not write over an
+   existing key, and a new certificate beside an old key does not match it. The
+   leaves are in the manifest's `out_dir`, else `<state dir>/<site>-leaves`,
+   where the state dir is `deploy.state_dir` in `ops/goatbuilder/goatbuilder.yaml`,
+   else `~/.goat/state`:
+
+   ```
+   mv <leaves>/mgmt-identity-cert.pem <leaves>/mgmt-identity-cert.pem.old
+   mv <leaves>/mgmt-identity-key.pem <leaves>/mgmt-identity-key.pem.old
+   ```
+
+3. Mint that leaf alone:
+
+   ```
+   ops/scripts/mint-site-certs.sh <site> --only mgmt-identity
+   ```
+
+4. Deliver it and render the console's router:
+
+   ```
+   cd ops/ansible
+   ../scripts/ansible-preflight.sh -i inventory/hosts.ini -i inventory/mgmt-hosts.ini lan-traefik-routes.yml -e target=<site>_hosts -e site_id=<site> -l <mgmt-host>
+   ```
+
+5. Check the name against the root that signs the site's leaves (a joining
+   site's leaves are signed by its founder's CA):
+
+   ```
+   openssl s_client -connect <mgmt-address>:443 -servername admin.auth.<site>.<zone> -verify_hostname admin.auth.<site>.<zone> -CAfile ops/enrollment/ca/<founder>/root-cert.pem </dev/null 2>/dev/null | grep 'Verify return code'
+   ```
+
+   `Verify return code: 0 (ok)` is the result. If it still shows the old leaf,
+   restart Traefik on the host (`docker restart traefik`) and check again. Then
+   delete the two `.old` files.
+
+At an internet site (`dashboard_cert_delivery_mode: acme`) nothing is minted:
+the ACME certificate names `admin.auth.<site>.<zone>` while
+`id_admin_console_enabled` is set, so step 4's equivalent is re-running
+`traefik-acme.yml -e target=<site>_hosts -l <mgmt-host>`, which `goatbuilder
+deploy --component id-admin-console` now does after the console's play.
+
 ---
 
 ## 4. Shell access is its own credential, and admin tier does not grant it

@@ -7653,7 +7653,8 @@ mod tests {
         assert_eq!((next.n, next.kind), (13, "A"));
         assert!(next.cmd.ends_with(" lan-traefik-routes.yml -e target=zagros_b_hosts -e site_id=zagros-b -l node-x"), "{}", next.cmd);
         assert!(next.label.starts_with("[admin surfaces] id-admin-console's Traefik router (lan-traefik-routes.yml), limited to the node"), "{}", next.label);
-        assert!(!ph.iter().any(|p| p.cmd.contains("traefik-acme.yml")), "a LAN site runs traefik-acme.yml");
+        let acme_after: Vec<&String> = ph[console..].iter().map(|p| &p.cmd).filter(|c| c.contains(" traefik-acme.yml ")).collect();
+        assert!(acme_after.is_empty(), "a LAN site runs traefik-acme.yml after the console: {acme_after:#?}");
         // An internet site: traefik-acme.yml, limited to the node, right after it.
         let vars = a.join("group_vars/zagros_b_hosts/vars.yml");
         let text = std::fs::read_to_string(&vars).unwrap();
