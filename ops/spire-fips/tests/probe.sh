@@ -20,14 +20,17 @@
 #      ECDHE-ECDSA-CHACHA20-POLY1305, and key exchange offering only X25519
 #      are each refused. A Go TLS server outside approved mode accepts all
 #      three, so the refusal is the module enforcing approved mode at runtime.
-#   4. The key-exchange group (ADR 1305 decision 7). A TLS client in FIPS mode
+#   4. The key-exchange group (ADR 1305 decision 7), on both of the
+#      server's TLS listeners: the agent API port and the federation bundle
+#      endpoint (https_spiffe profile). A TLS client in FIPS mode
 #      (tests/tlsgroup, built with GOFIPS140 and run with GODEBUG=fips140=only
-#      in the Dockerfile's Go image) connects three times: offering
+#      in the Dockerfile's Go image) connects four times to each: offering
 #      SecP256r1MLKEM768 first, it ends on SecP256r1MLKEM768 (decision 5,
 #      step 1); offering X25519MLKEM768 first and SecP256r1MLKEM768 second, it
-#      ends on SecP256r1MLKEM768, the server's choice (server-tls-groups.patch
-#      leaves X25519MLKEM768 out of the server's list); offering P-256 only,
-#      it ends on P-256.
+#      ends on SecP256r1MLKEM768, the server's choice; offering
+#      X25519MLKEM768 alone, it is refused (server-tls-groups.patch leaves
+#      X25519MLKEM768 out of both listeners' lists); offering P-256 only, it
+#      ends on P-256.
 #   5. SPIRE works end to end in that mode. An agent from the agent image
 #      attests with a join token, and then fetches an X.509-SVID for a
 #      registered workload over its Workload API, which the agent obtains
@@ -96,6 +99,12 @@ server {
   data_dir     = "/opt/spire/data/server"
   log_level    = "INFO"
   ca_key_type  = "ec-p256"
+  federation {
+    bundle_endpoint {
+      address = "0.0.0.0"
+      port    = 8443
+    }
+  }
 }
 plugins {
   DataStore "sql" {
@@ -210,8 +219,8 @@ got="$(tls -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups X25519)"
 [ -z "$got" ] && pass "agent API refuses X25519-only key exchange" \
     || fail "agent API accepted X25519-only key exchange ($got)"
 
-# --- 4. the key-exchange group ----------------------------------------------
-OFFERS="SecP256r1MLKEM768,CurveP256 X25519MLKEM768,SecP256r1MLKEM768,CurveP256 CurveP256"
+# --- 4. the key-exchange group, on both listeners ----------------------------
+OFFERS="SecP256r1MLKEM768,CurveP256 X25519MLKEM768,SecP256r1MLKEM768,CurveP256 X25519MLKEM768 CurveP256"
 GROUPS_OUT="$(docker run --rm --network "$NET" \
     -v "$HERE/tlsgroup:/src:ro" -v "$WORK/agent/bundle.pem:/bundle.pem:ro" \
     -e GOFIPS140="$MODULE" -e GOTOOLCHAIN=local -e CGO_ENABLED=0 -e OFFERS="$OFFERS" -e SERVER_ID="$SERVER_ID" \
@@ -220,23 +229,30 @@ GROUPS_OUT="$(docker run --rm --network "$NET" \
         go version -m /tmp/tlsgroup | grep -q "GOFIPS140=$GOFIPS140" || { echo "client lacks GOFIPS140"; exit 3; }
         for offer in $OFFERS; do
             GODEBUG=fips140=only /tmp/tlsgroup -bundle /bundle.pem -id "$SERVER_ID" -groups "$offer" \
-                agent-api=spire-server:8081 | sed "s/^/$offer /"
+                agent-api=spire-server:8081 bundle-endpoint=spire-server:8443 | sed "s/^/$offer /"
         done' 2>&1)" || true
-group_of() { # <offer>
-    printf '%s\n' "$GROUPS_OUT" | awk -v o="$1" '$1 == o && $2 == "agent-api" { $1 = ""; $2 = ""; sub(/^  /, ""); print; exit }'
+group_of() { # <offer> <listener>
+    printf '%s\n' "$GROUPS_OUT" | awk -v o="$1" -v l="$2" '$1 == o && $2 == l { $1 = ""; $2 = ""; sub(/^  /, ""); print; exit }'
 }
-got="$(group_of SecP256r1MLKEM768,CurveP256)"
-[ "$got" = "SecP256r1MLKEM768" ] \
-    && pass "agent API negotiates SecP256r1MLKEM768 with a FIPS client offering it first" \
-    || fail "agent API with a FIPS client offering SecP256r1MLKEM768 first ended on '${got}'"
-got="$(group_of X25519MLKEM768,SecP256r1MLKEM768,CurveP256)"
-[ "$got" = "SecP256r1MLKEM768" ] \
-    && pass "agent API picks SecP256r1MLKEM768 when a FIPS client offers X25519MLKEM768 first" \
-    || fail "agent API with a FIPS client offering X25519MLKEM768 then SecP256r1MLKEM768 ended on '${got}'"
-got="$(group_of CurveP256)"
-[ "$got" = "CurveP256" ] \
-    && pass "agent API still accepts a FIPS client offering P-256 only" \
-    || fail "agent API with a FIPS client offering P-256 only ended on '${got}'"
+for l in agent-api bundle-endpoint; do
+    got="$(group_of SecP256r1MLKEM768,CurveP256 "$l")"
+    [ "$got" = "SecP256r1MLKEM768" ] \
+        && pass "$l negotiates SecP256r1MLKEM768 with a FIPS client offering it first" \
+        || fail "$l with a FIPS client offering SecP256r1MLKEM768 first ended on '${got}'"
+    got="$(group_of X25519MLKEM768,SecP256r1MLKEM768,CurveP256 "$l")"
+    [ "$got" = "SecP256r1MLKEM768" ] \
+        && pass "$l picks SecP256r1MLKEM768 when a FIPS client offers X25519MLKEM768 first" \
+        || fail "$l with a FIPS client offering X25519MLKEM768 then SecP256r1MLKEM768 ended on '${got}'"
+    got="$(group_of X25519MLKEM768 "$l")"
+    case "$got" in
+        error*) pass "$l refuses a FIPS client offering X25519MLKEM768 alone" ;;
+        *) fail "$l with a FIPS client offering X25519MLKEM768 alone ended on '${got}'" ;;
+    esac
+    got="$(group_of CurveP256 "$l")"
+    [ "$got" = "CurveP256" ] \
+        && pass "$l still accepts a FIPS client offering P-256 only" \
+        || fail "$l with a FIPS client offering P-256 only ended on '${got}'"
+done
 if [ "$FAILS" -ne 0 ]; then
     echo "--- FIPS client output"
     printf '%s\n' "$GROUPS_OUT" | tail -20

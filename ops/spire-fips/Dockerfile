@@ -37,18 +37,23 @@
 # go 1.23.6 go.mod would otherwise default to (among them tlsmlkem=0), and
 # keeps tlssecpmlkem at its Go 1.26 default, on.
 #
-# Key exchange (ADR 1305 decision 5, step 1): SPIRE's server TLS
-# configuration (pkg/server/endpoints/endpoints.go, getTLSConfig) sets no group
-# list, nor does go-spiffe v2.5.0's tlsconfig, so a Go 1.26 build would accept
-# Go's whole list, X25519MLKEM768 included, which the upstream build never
-# accepted. server-tls-groups.patch sets the server's list to
+# Key exchange (ADR 1305 decision 5, step 1): SPIRE's server sets no group
+# list on either of its TLS listeners, the agent API port
+# (pkg/server/endpoints/endpoints.go, getTLSConfig) and the federation bundle
+# endpoint (pkg/server/endpoints/bundle/server.go), nor does go-spiffe
+# v2.5.0's tlsconfig, so a Go 1.26 build would accept Go's whole list,
+# X25519MLKEM768 included, which the upstream build never accepted.
+# server-tls-groups.patch sets the list on both listeners to
 # SecP256r1MLKEM768, P-256, P-384, P-521 and X25519 (X25519 drops out under
 # fips140). Go's server takes a post-quantum group first whenever the client
 # lists one, so a client that lists SecP256r1MLKEM768, as Go's default FIPS
 # list does, ends on it, and a classical-only client still connects. The
-# agent keeps Go's own list; leaving X25519MLKEM768 out of it is step 2. The
-# experimental `require_pq_kem` setting must stay off: it replaces both lists
-# with x25519Kyber768Draft00, a draft group Go 1.26 does not have.
+# agent keeps Go's own list; leaving X25519MLKEM768 out of it is step 2. An
+# agent from the upstream image has no hybrid group in common with this
+# server and ends on P-256, so server and agents move to these images
+# together. The experimental `require_pq_kem` setting must stay off: it
+# replaces the agent API list with x25519Kyber768Draft00, a draft group Go
+# 1.26 does not have.
 #
 # Layout, users and entrypoints are the upstream images' (/opt/spire/bin,
 # server as 1000:1000, agent as root), so the compose files and their
@@ -76,12 +81,13 @@ ARG SPIRE_TAG=v1.11.2
 ARG SPIRE_COMMIT=eaffdfae909c9508f77a54d42100c678140478fe
 WORKDIR /src
 COPY server-tls-groups.patch /tmp/server-tls-groups.patch
-# git apply stops the build when the patch does not apply cleanly; the grep
-# proves the group list is in the source that is built.
+# git apply stops the build when the patch does not apply cleanly; the greps
+# prove the group list is in both listeners' source that is built.
 RUN git clone --quiet --depth 1 --branch "${SPIRE_TAG}" https://github.com/spiffe/spire.git . \
  && test "$(git rev-parse 'HEAD^{commit}')" = "${SPIRE_COMMIT}" \
  && git apply /tmp/server-tls-groups.patch \
  && grep -q 'spiffeTLSConfig.CurvePreferences = \[\]tls.CurveID{' pkg/server/endpoints/endpoints.go \
+ && grep -q 'tlsConfig.CurvePreferences = \[\]tls.CurveID{' pkg/server/endpoints/bundle/server.go \
  && go mod edit -godebug default=go1.26
 RUN go build \
       -ldflags "-s -w -X github.com/spiffe/spire/pkg/common/version.gittag=${SPIRE_TAG#v} -X github.com/spiffe/spire/pkg/common/version.githash=${SPIRE_COMMIT}" \
