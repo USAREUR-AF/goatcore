@@ -41,3 +41,24 @@ pub mod recipient;
 pub mod resolver;
 pub mod signer;
 pub mod svid;
+
+/// The startup gate of a `fips` build: `Ok` with the line to log when the AWS-LC FIPS
+/// module reports FIPS mode, `Err` with the reason otherwise. A build without the
+/// `fips` feature has no gate and returns `Ok(None)`.
+pub fn fips_gate() -> Result<Option<String>, String> {
+    if !cfg!(feature = "fips") {
+        return Ok(None);
+    }
+    let s = grant_crypto::fips_status();
+    let module = s.module.unwrap_or_else(|| "AWS-LC FIPS module".to_string());
+    if s.active {
+        Ok(Some(format!(
+            "grant-keyd: cryptography runs in {module}, FIPS mode active"
+        )))
+    } else {
+        Err(format!(
+            "grant-keyd: built with fips but {module} is not in FIPS mode ({}); refusing to start",
+            s.reason.unwrap_or_default()
+        ))
+    }
+}
