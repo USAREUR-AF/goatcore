@@ -229,6 +229,22 @@ class Main(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("the play wrote nothing", err)
 
+    def test_a_node_no_database_knows_fails_without_a_record(self):
+        rc, out, err = self.run_main(facts(netbird=db("nonode\tnetbird\tsite_b\ndone\tnetbird\t12\n"), kratos=db(KRATOS_NONODE)))
+        self.assertEqual(rc, 1)
+        self.assertIn("no database on hub-core-a has a Spock node named site_b (kratos, netbird)", err)
+        self.assertEqual(out, "")
+        self.assertFalse(self.out.exists())
+        self.assertFalse(self.out.with_name("record.json.raw.json").exists())
+
+    def test_an_old_record_with_a_wider_mode_is_replaced_owner_only(self):
+        self.out.write_text("old")
+        self.out.chmod(0o644)
+        rc, _, err = self.run_main(facts(netbird=db(NETBIRD_OUT)))
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(oct(self.out.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(json.loads(self.out.read_text())["node"], "site_b")
+
     def test_a_node_name_that_is_not_spocks_is_refused(self):
         rc, _, err = self.run_main(None, ["--node", "site-b; drop"])
         self.assertEqual(rc, 2)

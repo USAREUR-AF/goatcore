@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -139,6 +140,14 @@ def run_play(play: str, group: str, node: str, since: dt.datetime, out: Path, db
     return {"_error": " / ".join(tail) or f"exit {p.returncode}"}
 
 
+def write_private(path: Path, text: str) -> None:
+    """Write the record readable by its owner only from the first byte."""
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="After a sever: what the severed site committed since a time (ADR 1205 D11; read-only)")
     ap.add_argument("--hub-group", required=True, help="the hub site's inventory group")
@@ -167,8 +176,12 @@ def main(argv: list[str] | None = None) -> int:
     if problem:
         print(f"sever-list: {problem}", file=sys.stderr)
         return 1
-    out.write_text(json.dumps(record(a.node, since, host, dbs, dt.datetime.now(dt.timezone.utc)), indent=2) + "\n")
-    out.chmod(0o600)
+    if all(d.read and d.nonode for d in dbs.values()):
+        print(f"sever-list: no database on {host} has a Spock node named {a.node} ({', '.join(sorted(dbs))}): "
+              "check --node against spock.node in netbird", file=sys.stderr)
+        raw.unlink(missing_ok=True)
+        return 1
+    write_private(out, json.dumps(record(a.node, since, host, dbs, dt.datetime.now(dt.timezone.utc)), indent=2) + "\n")
     raw.unlink(missing_ok=True)
     for line in report(a.node, since, dbs):
         print(line)
