@@ -132,7 +132,7 @@ pub fn evaluate(cat: &Catalog, cases: &[Case]) -> Evaluation;
 
 The miss rate is `missed` over the cases with a non-empty `expect`. `lexical` is counted apart: those texts were found, by the guess layer. `cargo run -q -p goat-errors --example evaluate -- ops/errors/corpus` prints the evaluation as JSON.
 
-**The record.** `ops/errors/corpus/evaluation.json` is the evaluation at the current catalog, committed, and a crate test fails when it differs from what `evaluate` returns. A pull request that adds a catalog entry or a case therefore shows, in its diff, which cases it moved. A case recorded `recognised` may not become anything else: a test refuses that change, as `check-error-codes-kept.py` refuses a code's title changing.
+**The record.** `ops/errors/corpus/evaluation.json` is the evaluation at the current catalog, committed, and a crate test fails when it differs from what `evaluate` returns. A pull request that adds a catalog entry or a case therefore shows, in its diff, which cases it moved. A case recorded `recognised` may not become anything else. The base it is compared with is `ops/errors/corpus/evaluation.json` at the commit where the branch leaves `main` (`git merge-base HEAD origin/main`), read with `git show`, as `check-error-codes-kept.py` reads the last release; `ops/ci/check-error-catalog.py` refuses a case that reads `recognised` there and anything else in the tree, so rewriting the committed file in the same pull request does not hide the change. A case new in the branch has no base and passes.
 
 **The seed.** The texts the crate's tests already prove (the passthrough deploy failure, the `op run` malformed reference, the SSH paraphrase, the nonsense text), each with the outcome those tests assert, and every `explain --report` file sent in from then on.
 
@@ -149,7 +149,7 @@ The miss rate is `missed` over the cases with a non-empty `expect`. `lexical` is
 | the passthrough failure, `expect: [X-SSH-001, X-ANSIBLE-001, GB-029]` | `Recognised` with the hits innermost first |
 | `evaluate` run twice on the same corpus | byte-identical JSON, cases sorted by id |
 | the committed `evaluation.json` against `evaluate` | equal, else the test names the cases that differ |
-| a case recorded `recognised` that a catalog change makes `missed` | refused |
+| a case `recognised` in `evaluation.json` at the merge base with `main` that the branch makes `missed`, with the committed file rewritten to match | refused by the gate, naming the case; a case added in the branch passes |
 | the gate on a case with an unknown code, a file not named for its id, two files with one id | each refused with the file named |
 | `crates/goat-errors/Cargo.toml` `[dependencies]` and the output of both binaries' golden tests | unchanged |
 
