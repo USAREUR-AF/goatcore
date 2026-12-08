@@ -540,7 +540,7 @@ jobs:
           DOCS_ASSET: ${{ inputs.docs_asset }}
         run: |
           set -euo pipefail
-          test -s "$BUNDLE"
+          test -s "$BUNDLE" || { echo "::error::actions/attest-build-provenance wrote no bundle"; exit 1; }
           jq -c . "$BUNDLE" > "$BIN.intoto.jsonl"
           : > "$BIN.spdx.intoto.jsonl"
           for f in sboms/*.spdx-attestation.json; do
@@ -567,7 +567,11 @@ jobs:
             fi
             echo "- \`$asset\`: $checked verified" >> "$GITHUB_STEP_SUMMARY"
           done 3< SHA256SUMS
-          test "$(wc -l < "$BIN.spdx.intoto.jsonl")" -eq "$sboms"
+          lines=$(wc -l < "$BIN.spdx.intoto.jsonl")
+          if [ "$lines" -ne "$sboms" ]; then
+            echo "::error::$BIN.spdx.intoto.jsonl holds $lines SBOM attestations; SHA256SUMS names $sboms binaries"
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.bin }}-checksums
