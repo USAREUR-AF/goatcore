@@ -8,7 +8,8 @@
 # §2 and the door-admit row; ADR 1302 decision 10, ADR 1305 decision 7):
 #   1. The module: the image carries GODEBUG=fips140=only, the binary carries the
 #      build setting GOFIPS140=v1.0.0-c2097c7c, and the running door-admit logs
-#      "goat FIPS" with fips140_enabled and fips140_enforced true.
+#      "goat FIPS" with fips140_enabled and fips140_enforced true; `door-admit health`
+#      answers "ok" on the loopback health listener.
 #   2. The listener, from a client in FIPS mode (tests/probeclient, built with
 #      GOFIPS140 and run under fips140=only): TLS 1.3 with a SPIFFE client
 #      certificate, the group negotiated (SecP256r1MLKEM768 when offered without
@@ -79,6 +80,9 @@ module_on() {
     fips_line | grep -q "\"gofips140\":\"$MODULE\""
 }
 check "the running process reports the module enabled and enforced" module_on
+
+health_ok() { [ "$(docker exec "$NAME" /usr/local/bin/door-admit health)" = "ok" ]; }
+check "door-admit health answers ok on the loopback health listener" health_ok
 
 # 2. The listener.
 set +e

@@ -21,6 +21,10 @@
 // SVID as the client certificate. --plain-listen serves the same check over plain
 // HTTP for the window while a door's oauth2-proxy moves to TLS; it is off unless set.
 //
+// --health-listen (127.0.0.1:8081 by default) answers only the health path, on the
+// container's own loopback, so a deploy can check the process without a client
+// certificate: `door-admit health` fetches it and exits 0 when it answers "ok".
+//
 // Every response that is not a forwarded one closes the connection, so a request
 // body is never parsed as a further request. A request with Transfer-Encoding is
 // refused (411), and Content-Length must be a whole number up to --max-body-bytes.
@@ -32,6 +36,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -53,12 +58,13 @@ func (l *listFlag) Set(v string) error {
 }
 
 type config struct {
-	listen, plainListen, upstream, rules string
-	upstreamServerName, upstreamID       string
-	id                                   svid
-	allowClients                         listFlag
-	timeout                              time.Duration
-	maxBody                              int64
+	listen, plainListen, healthListen string
+	upstream, rules                   string
+	upstreamServerName, upstreamID    string
+	id                                svid
+	allowClients                      listFlag
+	timeout                           time.Duration
+	maxBody                           int64
 }
 
 func parseFlags(args []string) (config, error) {
@@ -66,6 +72,7 @@ func parseFlags(args []string) (config, error) {
 	fs := flag.NewFlagSet("door-admit", flag.ContinueOnError)
 	fs.StringVar(&c.listen, "listen", "0.0.0.0:8443", "mutual-TLS listen address")
 	fs.StringVar(&c.plainListen, "plain-listen", "", "plain-HTTP listen address, only while the door's oauth2-proxy moves to TLS; empty: off")
+	fs.StringVar(&c.healthListen, "health-listen", defaultHealthListen, "loopback address that answers only the health path; empty: off")
 	fs.StringVar(&c.upstream, "upstream", "", "https://host:port (or http://host:port) of the service")
 	fs.StringVar(&c.upstreamServerName, "upstream-server-name", "", "DNS name in the upstream's SVID (https upstream)")
 	fs.StringVar(&c.upstreamID, "upstream-spiffe-id", "", "SPIFFE ID the upstream must present (https upstream)")
@@ -91,6 +98,40 @@ func parseFlags(args []string) (config, error) {
 		return c, fmt.Errorf("missing %s", strings.Join(missing, ", "))
 	}
 	return c, nil
+}
+
+const defaultHealthListen = "127.0.0.1:8081"
+
+// healthOnly answers the health path and nothing else.
+func healthOnly(d *door) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == healthPath {
+			d.plain(w, r, http.StatusOK, "ok\n")
+			return
+		}
+		d.plain(w, r, http.StatusNotFound, "not found\n")
+	})
+}
+
+// health is `door-admit health [address]`: exit 0 when the health listener answers "ok".
+func health(args []string) int {
+	addr := defaultHealthListen
+	if len(args) > 0 {
+		addr = args[0]
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get("http://" + addr + healthPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "door-admit health:", err)
+		return 1
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
+	fmt.Print(string(body))
+	if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != "ok" {
+		return 1
+	}
+	return 0
 }
 
 // build makes the check and its servers from the configuration.
@@ -136,6 +177,9 @@ func build(c config) (*door, *http.Server, *http.Server, error) {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "health" {
+		os.Exit(health(os.Args[2:]))
+	}
 	c, err := parseFlags(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "door-admit:", err)
@@ -150,11 +194,16 @@ func main() {
 	d.record(map[string]any{"event": "start", "service": d.rules.Service, "rule": d.rules.RuleText,
 		"admitted_orgs": len(d.rules.Admit.AffIDs), "admitted_groups": d.rules.Admit.Groups,
 		"allowlisted_emails": len(d.rules.Admit.Emails), "listen": c.listen, "plain_listen": c.plainListen,
+		"health_listen":   c.healthListen,
 		"allowed_clients": c.allowClients, "upstream_tls": d.upstream.Scheme == "https"})
-	errs := make(chan error, 2)
+	errs := make(chan error, 3)
 	go func() { errs <- srv.ListenAndServeTLS("", "") }()
 	if plain != nil {
 		go func() { errs <- plain.ListenAndServe() }()
+	}
+	if c.healthListen != "" {
+		hs := &http.Server{Addr: c.healthListen, Handler: healthOnly(d), ReadHeaderTimeout: 5 * time.Second}
+		go func() { errs <- hs.ListenAndServe() }()
 	}
 	fmt.Fprintln(os.Stderr, "door-admit:", <-errs)
 	os.Exit(1)
