@@ -46,7 +46,7 @@
   ansible.builtin.assert:
     that:
       - spire_entry_spiffe_id is defined
-      - spire_entry_spiffe_id | regex_search('^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$')
+      - spire_entry_spiffe_id is regex('^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$')
       - _spire_entry_state in ['present', 'absent']
       - _spire_entry_state == 'absent' or (spire_entry_selector | default('')) is regex('^[a-z0-9_]+:.+$')
       - _spire_entry_ttl | int > 0
