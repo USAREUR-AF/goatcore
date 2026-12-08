@@ -572,8 +572,8 @@ pub enum Cmd {
         /// The node's inventory name.
         #[arg(long)]
         node: String,
-        /// The machine class: core | obs | breakglass | network-jump | phone.
-        #[arg(long)]
+        // The machine class: its help names the type files this build carries.
+        #[arg(long, help = targets::class_help())]
         class: String,
         /// The node's LAN address (required to run; phase 1 says how to find it).
         /// Not taken with `--via usb`.
