@@ -294,6 +294,14 @@ pub(super) fn server_line(e: &PortalError) -> String {
         .unwrap_or_default()
 }
 
+pub(super) fn is_org_scope_refusal(e: &PortalError) -> bool {
+    e.details()
+        .and_then(|details| details.recovery.as_ref())
+        .is_some_and(|recovery| recovery.action == "use_authorized_org")
+        || e.server_message()
+            .is_some_and(|message| message.contains("scope mismatch"))
+}
+
 /// Map a panoscope_core PortalError to the goat-cli error namespace
 /// so the cargo-style render + stable exit code apply uniformly.
 pub(super) fn map_portal_err(e: PortalError) -> anyhow::Error {
@@ -357,7 +365,7 @@ pub(super) fn map_portal_err(e: PortalError) -> anyhow::Error {
             // An operator key is NOT the fix and must not be suggested: it is
             // whole-goatnet administration, and pointing participants at it is
             // how operator keys spread.
-            403 if e.server_message().is_some_and(|m| m.contains("scope mismatch")) => {
+            403 if is_org_scope_refusal(&e) => {
                 GoatError::SlotScope {
                     hint: format!(
                         "the portal refused this because the slot in the request is not this profile's slot (HTTP {status}). Nothing was changed.\n\
@@ -744,6 +752,7 @@ mod tests {
             status: reqwest::StatusCode::from_u16(status).unwrap(),
             path: "/api/orgs/acme/topics".into(),
             retry_after: retry_after.map(str::to_string),
+            request_id: None,
         };
         for (e, code, exit) in [
             (answer(404, None), "E_PORTAL_NOT_FOUND", 7),

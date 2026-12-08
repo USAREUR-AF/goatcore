@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -43,11 +44,27 @@ func capped(fields ...fieldCap) error {
 	return nil
 }
 
-func cappedFieldErrors(fields ...fieldCap) []fieldError {
+func topicLengthErrors(req createTopicRequest) []fieldError {
 	var violations []fieldError
-	for _, f := range fields {
+	for _, f := range []fieldCap{
+		{"key_pattern", req.KeyPattern, maxKeyPattern},
+		{"format", req.Format, maxFormat},
+		{"schema_ref", req.SchemaRef, maxSchemaRef},
+		{"description", req.Description, maxDescription},
+	} {
 		if err := capped(f); err != nil {
-			violations = append(violations, fieldError{Field: f.name, Code: "too_long", Message: err.Error()})
+			message := err.Error()
+			switch {
+			case f.name == "key_pattern":
+				message = fmt.Sprintf("Topic key must be at most %d characters.", f.max)
+			case f.name == "schema_ref":
+				message = fmt.Sprintf("Schema reference must be at most %d characters.", f.max)
+			case f.name == "format" && strings.HasPrefix(f.value, "protobuf:"):
+				message = fmt.Sprintf("The protobuf message name after protobuf: must be at most %d characters.", f.max-len("protobuf:"))
+			case f.name == "format" && strings.HasPrefix(f.value, "xml:"):
+				message = fmt.Sprintf("The XML root element name after xml: must be at most %d characters.", f.max-len("xml:"))
+			}
+			violations = append(violations, fieldError{Field: f.name, Code: "too_long", Message: message})
 		}
 	}
 	return violations

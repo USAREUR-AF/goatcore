@@ -173,6 +173,9 @@ struct TopicCreateFixture {
     cli_code: String,
     exit: i32,
     guidance: String,
+    input_key: Option<String>,
+    input_format: Option<String>,
+    request_id: Option<String>,
 }
 
 #[tokio::test]
@@ -192,7 +195,8 @@ async fn topic_create_renders_shared_error_fixtures() {
             .await;
 
         let fields = fixture.body["field_errors"].as_array();
-        if fields.is_some() {
+        let correct_and_retry = fields.is_some_and(|fields| fields.len() == 2);
+        if correct_and_retry {
             Mock::given(method("POST"))
                 .and(path(PATH))
                 .and(body_partial_json(
@@ -216,18 +220,21 @@ async fn topic_create_renders_shared_error_fixtures() {
             .and(path(PATH))
             .respond_with(response)
             .with_priority(2)
-            .expect(if fields.is_some() { 2 } else { 1 })
+            .expect(if correct_and_retry { 2 } else { 1 })
             .mount(&server)
             .await;
 
-        let long_format = format!("protobuf:{}", "a".repeat(33));
+        let long_format = format!("protobuf:{}", "a".repeat(24));
         let long_description = "a".repeat(2001);
-        let (format, description) = if fields.is_some() {
+        let (format, description) = if correct_and_retry {
             (long_format.as_str(), long_description.as_str())
         } else {
-            ("json", "Description")
+            (
+                fixture.input_format.as_deref().unwrap_or("json"),
+                "Description",
+            )
         };
-        let languages = if fields.is_some() {
+        let languages = if correct_and_retry {
             &["en", "es"][..]
         } else {
             &["en"]
@@ -244,7 +251,7 @@ async fn topic_create_renders_shared_error_fixtures() {
                     format,
                     "--description",
                     description,
-                    KEY,
+                    fixture.input_key.as_deref().unwrap_or(KEY),
                 ],
             )
             .await;
@@ -264,9 +271,20 @@ async fn topic_create_renders_shared_error_fixtures() {
                 "{stderr}"
             );
             assert!(!stderr.contains("operator-key collect"), "{stderr}");
+            if let Some(request_id) = fixture.request_id.as_deref() {
+                assert!(
+                    stderr.contains(&format!("request-id: {request_id}")),
+                    "{stderr}"
+                );
+            }
             if let Some(action) = fixture.body["recovery"]["action"].as_str() {
                 assert!(
                     stderr.contains(&format!("recovery-action: {action}")),
+                    "{stderr}"
+                );
+                assert_eq!(
+                    stderr.contains(&format!("goat topic show -- '{KEY}'")),
+                    action == "inspect_existing_topic",
                     "{stderr}"
                 );
             }
@@ -280,7 +298,7 @@ async fn topic_create_renders_shared_error_fixtures() {
                 assert!(stderr.contains(&expected), "{stderr}");
             }
         }
-        if fields.is_some() {
+        if correct_and_retry {
             let out = goat(
                 &server.uri(),
                 &[

@@ -41,6 +41,10 @@ function problemText(value) {
   return typeof value === "string" && value.trim() ? value : null;
 }
 
+function requestIdentifier(value) {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : null;
+}
+
 export async function request(path, opts = {}) {
   try { return await fetch(path, opts); }
   catch (e) {
@@ -64,6 +68,7 @@ export async function readResponse(res) {
     const recovery = body?.recovery;
     const problem = {
       code: problemIdentifier(body?.code) || problemIdentifier(body?.error?.code),
+      requestId: requestIdentifier(res.headers.get("X-Request-Id")) || requestIdentifier(body?.instance),
       recovery: problemIdentifier(recovery?.action) && problemText(recovery?.message)
         ? { action: recovery.action, message: recovery.message } : null,
       fieldErrors: Array.isArray(body?.field_errors)

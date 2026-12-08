@@ -2358,7 +2358,7 @@ paths:
             Api-Version:
               $ref: '#/components/headers/ApiVersion'
         "400":
-          description: Invalid topic request. Field-length violations include every offending field in validation order.
+          description: Invalid topic request. Length checks return all offending fields. Registry validation identifies the field and explains how to correct it.
           content:
             application/problem+json:
               schema:
@@ -2367,7 +2367,7 @@ paths:
                 type: urn:goat:portal:problem:validate
                 title: Bad Request
                 status: 400
-                detail: format must be at most 32 characters
+                detail: "The protobuf message name after protobuf: must be at most 23 characters."
                 code: validate
                 recovery:
                   action: correct_fields
@@ -2375,15 +2375,21 @@ paths:
                 field_errors:
                   - field: format
                     code: too_long
-                    message: format must be at most 32 characters
+                    message: "The protobuf message name after protobuf: must be at most 23 characters."
                   - field: description
                     code: too_long
                     message: description must be at most 2000 characters
                 error:
                   code: validate
-                  message: format must be at most 32 characters
+                  message: "The protobuf message name after protobuf: must be at most 23 characters."
+        "403":
+          description: The current API key lacks access to the org. The `use_authorized_org` recovery action explains where to get the right credentials.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
         "409":
-          description: Topic with this key_pattern already exists (a retired row still occupies the slot).
+          description: The topic key is reserved. The `inspect_existing_topic` action identifies an active topic. The `review_topic_key` action applies to retired topics or when the portal cannot confirm the state.
           content:
             application/problem+json:
               schema:
@@ -2392,14 +2398,14 @@ paths:
                 type: urn:goat:portal:problem:exists
                 title: Conflict
                 status: 409
-                detail: topic with this key_pattern already exists for this vendor
+                detail: A retired topic still reserves this key in this org.
                 code: exists
                 recovery:
                   action: review_topic_key
-                  message: Review the existing topic or choose a different key.
+                  message: Choose a different key.
                 error:
                   code: exists
-                  message: topic with this key_pattern already exists for this vendor
+                  message: A retired topic still reserves this key in this org.
         "429":
           $ref: "#/components/responses/RateLimited"
         default:
