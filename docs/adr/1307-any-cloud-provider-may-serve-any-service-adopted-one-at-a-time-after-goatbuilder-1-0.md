@@ -6,7 +6,7 @@
 | Date | 2026-12-08 |
 | Deciders | maintainer |
 | Repo scope | goat core |
-| Amends | [ADR 0202](0202-three-vps-relay-topology.md) (relays on AWS, managed through SSM, secrets in Secrets Manager), [ADR 0312](0312-dns-two-tier.md) (Cloudflare as the public DNS tier), [ADR 0814](0814-traefik-caddy-two-layer-proxy.md) (Let's Encrypt DNS-01 through the Cloudflare API), [ADR 1140](1140-tls-issuer-of-record-public-ca-vs-sovereign-ca.md) (the issuer table keyed to Cloudflare zones) |
+| Amends | [ADR 0202](0202-three-vps-relay-topology.md) (relays on AWS, managed through SSM, secrets in Secrets Manager), [ADR 0312](0312-dns-two-tier.md) (Cloudflare as the public DNS tier), [ADR 0814](0814-traefik-caddy-two-layer-proxy.md) (Let's Encrypt DNS-01 through the Cloudflare API), [ADR 1140](1140-tls-issuer-of-record-public-ca-vs-sovereign-ca.md) (the issuer table keyed to Cloudflare zones), [ADR 1001](1001-bootstrap-vs-refresh.md) (management-host bootstrap over AWS SSM), [ADR 1002](1002-two-phase-enrollment.md) (phase 1 is an EC2 instance reachable through SSM), [ADR 1029](1029-compliance-dashboard-mesh-fronting.md) (the compliance dashboard behind an AWS Function URL), [ADR 1117](1117-per-env-doors-cross-env-management.md) (the cloud door is an SSM port-forward), [ADR 1131](1131-network-jump-class-and-herd-gear-scope.md) (device credentials in Secrets Manager) |
 | Supersedes | — |
 | Superseded by | — |
 | Related | [ADR 0219](0219-multi-repo-iac-state-separation-coordinated-compliance.md) (the per-provider portability table), [ADR 0220](0220-multi-cloud-multi-substrate-posture.md) (multi-provider transit tier, Proposed), [ADR 1179](1179-cloud-infrastructure-discipline.md) (the bar for a cloud host, whatever its provider), [ADR 1204](1204-declared-secrets-posture-and-zero-saas-quickstart.md) (declared secrets posture), [`../design/pluggable-dependencies.md`](../design/pluggable-dependencies.md), [`../design/goatbuilder-v1-gate.md`](../design/goatbuilder-v1-gate.md) |
@@ -17,7 +17,7 @@ goat may use any cloud provider for any service it runs or depends on: public DN
 
 ## Context
 
-Four accepted decisions name one provider for a service:
+Nine accepted decisions name one provider for a service:
 
 | ADR | Service | Provider it names |
 |---|---|---|
@@ -25,16 +25,21 @@ Four accepted decisions name one provider for a service:
 | 0312 | the public DNS tier | Cloudflare, Terraform-managed, DNSSEC signed |
 | 0814 | the edge certificate | Let's Encrypt DNS-01 through the Cloudflare API |
 | 1140 | which hostnames take a Let's Encrypt certificate | those whose parent zone is a Cloudflare zone goat holds |
+| 1001 | management-host bootstrap, before the host is on the mesh | AWS SSM |
+| 1002 | phase 1 of a management host's enrollment | an EC2 instance, reached through SSM |
+| 1117 | the door from a laptop to a cloud goatnet's management host | an SSM port-forward through the goatnet's cloud mesh peer |
+| 1029 | the compliance dashboard | an AWS Function URL, reached through an `aws-sigv4-proxy` sidecar |
+| 1131 | a network device's local credentials | AWS Secrets Manager, one secret per device |
 
 Other records already treat the provider as replaceable. ADR 0219 maps every infrastructure-as-code invariant to AWS, GCP and Azure; ADR 1179 rejects "AWS only" for cloud hosts and states that the provider is no exemption from its bar; ADR 0220 (Proposed) asks for two independent providers in the transit tier. `docs/design/pluggable-dependencies.md` lists Cloudflare DNS-01 (row 15) and the AWS SSM doors (row 17) as external dependencies.
 
-An organisation whose cloud is mandated (Azure, for example) cannot use goat for those four services without departing from the records. Two carried contributions are drafts for that reason: an opt-in Azure relay tier (#2747) and Azure DNS for the management certificate's DNS-01 challenge (#2753).
+An organisation whose cloud is mandated (Azure, for example) cannot use goat for those services without departing from the records. Two carried contributions are drafts for that reason: an opt-in Azure relay tier (#2747) and Azure DNS for the management certificate's DNS-01 challenge (#2753).
 
 goatbuilder 1.0 (`docs/design/goatbuilder-v1-gate.md`) is the first release that carries a promise, decided by named tests. Every provider path added before it ships is more surface under that promise.
 
 ## Decision
 
-1. **Any provider for any service.** A service goat runs or depends on may use any cloud provider. The providers named in ADRs 0202, 0312, 0814 and 1140 are the defaults, not the only choices. Each of those decisions stands in every other respect: the two DNS tiers, the two-layer proxy, three relays behind round-robin enrollment, and an issuer of record decided by the zone. In ADR 1140's table, "a Cloudflare zone we hold" reads "a public zone we hold at a provider goat supports for DNS-01".
+1. **Any provider for any service.** A service goat runs or depends on may use any cloud provider. The providers named in ADRs 0202, 0312, 0814, 1001, 1002, 1029, 1117, 1131 and 1140 are the defaults, not the only choices. Each of those decisions stands in every other respect: the two DNS tiers, the two-layer proxy, three relays behind round-robin enrollment, bootstrap before the mesh and refresh over it, two-phase enrollment, a mesh-only compliance dashboard, per-environment doors, device credentials that never reach a database, and an issuer of record decided by the zone. In ADR 1140's table, "a Cloudflare zone we hold" reads "a public zone we hold at a provider goat supports for DNS-01".
 
 2. **A provider takes on the service's properties with it.** The properties the earlier records require stay requirements of whichever provider serves:
 
@@ -43,6 +48,9 @@ goatbuilder 1.0 (`docs/design/goatbuilder-v1-gate.md`) is the first release that
    | public DNS | DNSSEC signing; only enrollment names are public (ADR 0312) |
    | DNS-01 challenge | a credential scoped to the zone, held under the declared secrets posture (ADR 1204) |
    | relay hosts | no SSH from the internet; administration through the provider's brokered access; credentials per region in a provider secret store (ADR 0202) |
+| management host | no SSH from the internet; bootstrap and the laptop door through the provider's brokered access (its equivalent of AWS SSM) until the host is on the mesh, then over the mesh (ADRs 1001, 1002, 1117) |
+| compliance dashboard | reachable only through the mesh proxy; the provider's endpoint accepts only signed requests from it (ADR 1029) |
+| network device credentials | one secret per device in a provider secret store, never written to a database or displayed (ADR 1131) |
    | any host goatnet users depend on | the ten requirements of ADR 1179 |
 
 3. **The default does not move.** An alternative provider is opt-in, chosen by a declared variable (the drafts use `relay_cloud` and `traefik_acme_dns_provider`). A goatnet that declares nothing renders and runs the default path unchanged.
@@ -80,7 +88,7 @@ goatbuilder 1.0 (`docs/design/goatbuilder-v1-gate.md`) is the first release that
 
 ## Assessor view (SCA-R)
 
-Each adoption is a reviewed configuration change with its own tests (CM-3, CM-4), and each new provider is an external system service named in its design document and in the dependencies register (SA-9). The properties in decision 2 carry SC-20 and SC-21 (DNSSEC on the public tier), AC-17 (no internet SSH to relays; brokered administration) and IA-5 (scoped credentials under the declared secrets posture) to every provider. The default path is unchanged, so an existing authorization boundary is unchanged until a goatnet opts in. A goatnet that opts in records the new provider as an external service in its own package. Residual risk: a provider's brokered access or DNSSEC implementation differs in detail from the default's; the per-adoption tests and the measured-on-a-goatnet step are the compensating control.
+Each adoption is a reviewed configuration change with its own tests (CM-3, CM-4), and each new provider is an external system service named in its design document and in the dependencies register (SA-9). The properties in decision 2 carry SC-20 and SC-21 (DNSSEC on the public tier), AC-17 (no internet SSH to relays or management hosts; brokered administration) and IA-5 (scoped credentials under the declared secrets posture) to every provider. The default path is unchanged, so an existing authorization boundary is unchanged until a goatnet opts in. A goatnet that opts in records the new provider as an external service in its own package. Residual risk: a provider's brokered access or DNSSEC implementation differs in detail from the default's; the per-adoption tests and the measured-on-a-goatnet step are the compensating control.
 
 ## Trigger conditions for revisit
 
