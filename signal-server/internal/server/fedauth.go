@@ -14,9 +14,10 @@
 //
 // Token model: one shared secret per goatnet (SIGNAL_FEDERATION_TOKEN),
 // same value on every federating signal server — peers are mutually
-// trusted forwarders, not per-identity principals. Empty token = auth
-// off (standalone servers and pre-Phase-3 goatnets keep today's
-// behavior; main.go warns when peers are configured without a token).
+// trusted forwarders, not per-identity principals. With no token
+// configured the federation surface refuses every call: a server with no
+// token does not federate (a standalone server never receives federation
+// calls, so it is unaffected).
 //
 // Rotation without a flag day: the env value may be a comma-separated
 // accept-list — the server accepts ANY listed token, the client sends
@@ -46,8 +47,9 @@ import (
 const federationMethodPrefix = "/signalfederation.SignalFederation/"
 
 // federationAuth guards the federation service methods with a shared
-// bearer token. Construct with newFederationAuth; nil receiver = auth
-// disabled (interceptors pass through).
+// bearer token. Construct with newFederationAuth. With no token hashes
+// every federation call is refused; a nil receiver (servers built
+// without New, in tests) passes calls through.
 type federationAuth struct {
 	// tokenHashes are sha256 of each accepted token. Comparing digests
 	// keeps the comparison constant-time regardless of attacker-supplied
@@ -63,18 +65,15 @@ func firstToken(tokens string) string {
 	return strings.TrimSpace(first)
 }
 
-// newFederationAuth returns the auth guard, or nil when tokens is empty
-// (auth disabled — the pre-Phase-3 mesh-only posture). tokens may be a
-// comma-separated accept-list (rotation; see file header).
+// newFederationAuth returns the auth guard. tokens may be a
+// comma-separated accept-list (rotation; see file header); when it holds
+// no token the guard refuses every federation call.
 func newFederationAuth(reg prometheus.Registerer, node, tokens string) *federationAuth {
 	var hashes [][sha256.Size]byte
 	for _, t := range strings.Split(tokens, ",") {
 		if t = strings.TrimSpace(t); t != "" {
 			hashes = append(hashes, sha256.Sum256([]byte(t)))
 		}
-	}
-	if len(hashes) == 0 {
-		return nil
 	}
 	rejected := prometheus.NewCounter(prometheus.CounterOpts{
 		Name:        "signal_server_federation_auth_rejected_total",
@@ -112,11 +111,15 @@ func (fa *federationAuth) authorized(ctx context.Context) bool {
 }
 
 // check is the shared guard body for both interceptor shapes: nil error
-// = let the call through (non-federation method, auth disabled, or a
+// = let the call through (non-federation method, nil guard, or a
 // valid token).
 func (fa *federationAuth) check(ctx context.Context, fullMethod string) error {
 	if fa == nil || !strings.HasPrefix(fullMethod, federationMethodPrefix) {
 		return nil
+	}
+	if len(fa.tokenHashes) == 0 {
+		fa.rejected.Inc()
+		return status.Error(codes.Unauthenticated, "federation: refused, this server has no SIGNAL_FEDERATION_TOKEN")
 	}
 	if !fa.authorized(ctx) {
 		fa.rejected.Inc()

@@ -78,19 +78,15 @@ func main() {
 
 	// Phase 3 federation transport security (internal/server/fedauth.go).
 	// Shared per-goatnet secret; same value on every federating server
-	// (comma-separated accept-list during rotation). Empty = auth off —
-	// acceptable only while federation rides the mesh exclusively, hence
-	// the warning when peers are configured without it. The "enforced"
+	// (comma-separated accept-list during rotation). Empty = no
+	// federation: the server refuses federation calls and does not dial
+	// its peers (server.New logs that as an error). The "enforced"
 	// info line is load-bearing: deploy plays assert it to prove the
 	// running image actually implements fedauth (an older binary
 	// silently ignores the env var).
 	federationToken := strings.TrimSpace(os.Getenv("SIGNAL_FEDERATION_TOKEN"))
-	switch {
-	case federationToken != "":
+	if federationToken != "" {
 		logger.Info("federation auth enforced (bearer token, both transports)")
-	case len(peers) > 0:
-		logger.Warn("federation peers configured without SIGNAL_FEDERATION_TOKEN; " +
-			"federation surface is UNAUTHENTICATED (mesh-only posture, pre-Phase-3)")
 	}
 
 	// Dual-path tunables (Phase 3): authority override for the peer's

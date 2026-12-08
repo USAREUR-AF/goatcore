@@ -134,7 +134,7 @@ func TestSendForwardFailedIsDistinctFromNotFound(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	// One federation peer at a dead address: the Forward RPC fails, so the
 	// broadcast is incomplete (not delivered, not complete) — the F-265 case.
-	s, err := server.New("test-node", logger, reg, []string{"127.0.0.1:1"}, nil)
+	s, err := server.New("test-node", logger, reg, []string{"127.0.0.1:1"}, &server.Config{FederationToken: "test-token"})
 	if err != nil {
 		t.Fatalf("server.New: %v", err)
 	}
