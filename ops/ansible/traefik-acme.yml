@@ -531,6 +531,7 @@
     # by every mgmt-host overlay, and the overlay maps this one name into the
     # Traefik container only.
     - name: Inject TRAEFIK_ACME_AZURE_CLIENT_SECRET into /opt/mgmt-host/.env
+      diff: false
       ansible.builtin.lineinfile:
         path: "{{ compose_dir }}/.env"
         regexp: "^TRAEFIK_ACME_AZURE_CLIENT_SECRET="
