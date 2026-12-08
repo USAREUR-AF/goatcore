@@ -59,11 +59,13 @@ func TestServerConfigAcceptsSecP256r1MLKEM768(t *testing.T) {
 // client does not have to read.
 func handshakeStates(t *testing.T, srvCfg, cliCfg *tls.Config) (client, server tls.ConnectionState) {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ctx := context.Background()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	type result struct {
 		state tls.ConnectionState
 		err   error
@@ -75,16 +77,18 @@ func handshakeStates(t *testing.T, srvCfg, cliCfg *tls.Config) (client, server t
 			done <- result{err: err}
 			return
 		}
-		defer c.Close()
+		defer func() { _ = c.Close() }()
 		srv := tls.Server(c, srvCfg)
-		err = srv.HandshakeContext(context.Background())
+		err = srv.HandshakeContext(ctx)
 		done <- result{srv.ConnectionState(), err}
 	}()
-	cli, err := tls.Dial("tcp", ln.Addr().String(), cliCfg)
+	d := tls.Dialer{Config: cliCfg}
+	conn, err := d.DialContext(ctx, "tcp", ln.Addr().String())
 	if err != nil {
 		t.Fatalf("client handshake: %v", err)
 	}
-	defer cli.Close()
+	cli := conn.(*tls.Conn)
+	defer func() { _ = cli.Close() }()
 	r := <-done
 	if r.err != nil {
 		t.Fatalf("server handshake: %v", r.err)
