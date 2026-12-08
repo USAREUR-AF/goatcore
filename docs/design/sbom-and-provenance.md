@@ -51,9 +51,14 @@ For each asset `SHA256SUMS` names, that job:
 The job gains `attestations: write` (it already holds `id-token: write`). A documentation archive
 (`goatbuilder-docs.tar.gz`) gets the signature and provenance and no SBOM.
 
-`_release-binary.yml` is shared by `goat` and `goatbuilder`. Its `--signer-workflow` is the calling
-workflow (`goat-release.yml` or `goatbuilder-release.yml`), the same identity gate row E4 check 6 holds
-the `SHA256SUMS` signature to.
+`_release-binary.yml` is shared by `goat` and `goatbuilder` and called by `goat-release.yml` and
+`goatbuilder-release.yml`. A certificate made in a called workflow names that workflow,
+`_release-binary.yml`, as its signer (the subject alternative name, which `--signer-workflow` matches)
+and the calling workflow as its Build Config URI. So the job runs `gh attestation verify` with
+`--signer-workflow <repository>/.github/workflows/_release-binary.yml` and `--source-ref <tag>`, and
+then requires the Build Config URI in its JSON output to be the calling workflow at the tag: the
+identity gate row E4 check 6 holds the `SHA256SUMS` signature to, and the one goatbuilder's verifier
+reads (`crates/goatbuilder/src/update/signature.rs`, extension 1.3.6.1.4.1.57264.1.18).
 
 ## 3. Images
 
