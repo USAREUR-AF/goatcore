@@ -87,7 +87,7 @@ assert: it is standing by and forwards nothing.
 phase 13, after the founder-side mirror and the joiner's second Spock wiring.
 `goatbuilder standup` refuses a joining site (GB-611), so join-node is the one
 planner of these rows.
-The token is enforced before any public path reaches a node.
+The token is enforced before any public path reaches a node. A signal server with no `SIGNAL_FEDERATION_TOKEN` refuses every federation call and does not dial its peers, logging an error that names the variable; it still serves its own clients (built, unit-tested: `signal-server/internal/server/fedauth_test.go`).
 
 | # | Kind | Command (from `ops/ansible`) | Proves |
 |---|---|---|---|
