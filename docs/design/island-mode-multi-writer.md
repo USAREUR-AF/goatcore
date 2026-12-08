@@ -1082,7 +1082,7 @@ python3 ops/e2e/partition-drill.py preflight --vars <private>/ops/ansible/group_
 python3 ops/e2e/partition-drill.py run --vars <private>/ops/ansible/group_vars/<a>_hosts/vars.yml --drill <dir>/drill.yml --record <dir>/record
 ```
 
-Preflight exits 0 when the classes are open and have passed G3, and 3 otherwise, touching no host. `run` exits 0 when every step passed. `<dir>/record/drill.json` is the record: each step's result, the step that stopped the drill, and the two people and two machines the drill leaves on the goatnet (`left_on_goatnet`). The record goes to the goatnet's private records, and the gate document's "Fast follow after 1.0" row cites it.
+Preflight exits 0 when the classes are open and have passed G3, 3 when they are not, and 2 when the drill file is not usable, touching no host in each case. `run` exits 0 when every step passed. `<dir>/record/drill.json` is the record: each step's result, the step that stopped the drill, and the two people and two machines the drill leaves on the goatnet (`left_on_goatnet`). The record goes to the goatnet's private records, and the gate document's "Fast follow after 1.0" row cites it.
 
 ## 9. Turning on a write class (program step 6)
 
