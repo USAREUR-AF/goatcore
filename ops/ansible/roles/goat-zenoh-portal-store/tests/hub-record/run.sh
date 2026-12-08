@@ -7,7 +7,8 @@
 # enrolment writers' mark, which runs as a role that cannot log in, leaves the login that owns
 # the database unable to read or write the table, and fails where that login
 # made the schema first, resolves names only through pg_catalog, and fails
-# where the role it connects as is not the database's bootstrap role. Each
+# where the role it connects as is not the database's bootstrap role, and lets
+# the role that owns the tables call the four readers Spock's apply triggers read. Each
 # case's own result is checked.
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -20,7 +21,7 @@ trap '"$DOCKER" rm -f "$PG" "$PG-boot" >/dev/null 2>&1' EXIT
 "$DOCKER" run -d --name "$PG" -e POSTGRES_PASSWORD=hub-record-test "${HUB_RECORD_IMAGE:-postgres:16}" >/dev/null || exit 1
 for _ in $(seq 60); do "$DOCKER" exec "$PG" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1 && break; sleep 1; done
 sql() { "$DOCKER" exec -i "$PG" psql -U "${2:-postgres}" -d portal_registry -tAXq -c "$1" 2>&1; }
-"$DOCKER" exec "$PG" psql -U postgres -qc "CREATE ROLE portal LOGIN" -c "CREATE ROLE other LOGIN" \
+"$DOCKER" exec "$PG" psql -U postgres -qc "CREATE ROLE portal LOGIN" -c "CREATE ROLE other LOGIN" -c "CREATE ROLE portal_registry_owner NOLOGIN" \
   -c "CREATE DATABASE portal_registry OWNER portal" -c "CREATE DATABASE portal_early OWNER portal" >/dev/null || exit 1
 # The portal's login owns portal_registry. It points the database's
 # search_path at public first and puts a function there with the name of one
@@ -80,6 +81,16 @@ o="$(sql 'SELECT goat_installer.enrolment_mark()' other)"
 check "another login cannot take the mark" "denied" "$([[ "$o" == *"permission denied"* ]] && echo denied || echo "$o")"
 w="$(sql 'INSERT INTO goat_installer.enrolment_marks VALUES (pg_backend_pid(), pg_current_xact_id())' portal)"
 check "the database owner's login cannot write a mark itself" "denied" "$([[ "$w" == *"permission denied"* ]] && echo denied || echo "$w")"
+# Spock runs the registry's apply triggers as the tables' owner, which may call
+# the four readers they read and nothing else in the schema.
+ow="$(sql 'SET ROLE portal_registry_owner; SELECT goat_installer.sending_node() IS NULL, goat_installer.forwards_origins(), goat_installer.hub_site(), goat_installer.site_name()')"
+check "the tables' owner calls the readers apply reads" "t|f|site_a|site_b" "$ow"
+o="$(sql 'SET ROLE portal_registry_owner; SELECT goat_installer.hub_epoch()')"
+check "the tables' owner cannot call another reader" "denied" "$([[ "$o" == *"permission denied"* ]] && echo denied || echo "$o")"
+o="$(sql 'SET ROLE portal_registry_owner; SELECT goat_installer.enrolment_mark()')"
+check "the tables' owner cannot take the mark" "denied" "$([[ "$o" == *"permission denied"* ]] && echo denied || echo "$o")"
+o="$(sql 'SELECT goat_installer.sending_node()' portal)"
+check "the portal's login cannot call the apply readers" "denied" "$([[ "$o" == *"permission denied"* ]] && echo denied || echo "$o")"
 l="$(sql 'SELECT 1' goat_installer_mark)"
 check "the mark's role cannot log in" "no login" "$([[ "$l" == *"not permitted to log in"* ]] && echo 'no login' || echo "$l")"
 play

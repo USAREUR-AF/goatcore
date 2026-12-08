@@ -181,7 +181,11 @@ REVOKE ALL ON FUNCTION goat_installer.enrolment_mark(), goat_installer.enrolment
 -- The registry is in schema portal_registry where it shares goat_admin with the
 -- other admin stores (ADR 1296), otherwise in its own database's public schema.
 -- Anything else reads 'unknown'. Runs as the installer, which reads the spock
--- catalogs; no role but the installer may call it.
+-- catalogs. Besides the installer, only the role that owns the registry's
+-- tables may call it, with forwards_origins(), hub_site() and site_name()
+-- (goat-zenoh-portal-store tasks/hub-record.yml): Spock runs a table's apply
+-- triggers (schema version 22) as the table's owner, a role that cannot log in.
+-- The portal's login may not call it.
 CREATE OR REPLACE FUNCTION goat_installer.sending_node() RETURNS text
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE

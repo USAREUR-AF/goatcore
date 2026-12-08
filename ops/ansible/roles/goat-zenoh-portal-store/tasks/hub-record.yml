@@ -13,7 +13,12 @@
 # record (schema version 11), and its site from it where it names one (schema
 # version 13), never from a setting. Only portal_db_user may call the
 # readers and the enrolment writers' mark (enrolment_mark(), enrolment_unmark(),
-# enrolment_marked()); it can neither read nor write the tables. hub.sql
+# enrolment_marked()); it can neither read nor write the tables. The role that
+# owns the registry's tables (portal_db_owner, which cannot log in) may call the
+# four readers Spock's apply triggers read (schema version 22): sending_node(),
+# forwards_origins(), hub_site() and site_name(). Spock runs a table's triggers
+# as the table's owner, and without them every change that arrives at a
+# registry table with an apply trigger is dropped. hub.sql
 # refuses to install over objects another role made, and the task fails
 # unless the postgres role owns the schema, the tables and the readers, and
 # goat_installer_mark, a role without login, owns mark() and unmark(). Its
@@ -79,6 +84,10 @@
       - "site={{ gzps_site }}"
       - -v
       - "login={{ portal_db_user }}"
+      - -v
+      # The role Spock's apply runs the registry's triggers as: the tables' owner,
+      # portal_db_owner where the installer installs the schema, else the login.
+      - "owner={{ portal_db_owner if (portal_store_install_sql | default(false) | bool) else portal_db_user }}"
       - -qtA
     stdin: |
       SET search_path = pg_catalog, pg_temp;
@@ -114,7 +123,16 @@
       GRANT USAGE ON SCHEMA goat_installer TO :"login";
       GRANT EXECUTE ON FUNCTION goat_installer.hub_site(), goat_installer.hub_epoch(), goat_installer.site_name(),
         goat_installer.enrolment_mark(), goat_installer.enrolment_unmark(), goat_installer.enrolment_marked() TO :"login";
+      -- The readers Spock's apply triggers read, run as the tables' owner (schema version 22).
+      GRANT USAGE ON SCHEMA goat_installer TO :"owner";
+      GRANT EXECUTE ON FUNCTION goat_installer.sending_node(), goat_installer.forwards_origins(),
+        goat_installer.hub_site(), goat_installer.site_name() TO :"owner";
       COMMIT;
+      SELECT 'apply=' || (pg_catalog.has_schema_privilege(:'owner', 'goat_installer', 'USAGE')
+          AND pg_catalog.has_function_privilege(:'owner', 'goat_installer.sending_node()', 'EXECUTE')
+          AND pg_catalog.has_function_privilege(:'owner', 'goat_installer.forwards_origins()', 'EXECUTE')
+          AND pg_catalog.has_function_privilege(:'owner', 'goat_installer.hub_site()', 'EXECUTE')
+          AND pg_catalog.has_function_privilege(:'owner', 'goat_installer.site_name()', 'EXECUTE'))::text;
       SELECT 'state=' || coalesce((SELECT site || '|' || coalesce(epoch, '') FROM goat_installer.hub), '') || '|' ||
         pg_catalog.has_function_privilege(:'login', 'goat_installer.hub_site()', 'EXECUTE')::text;
       SELECT 'site=' || coalesce((SELECT name FROM goat_installer.site), '') || '|' ||
@@ -140,7 +158,7 @@
     (gzps_hub_record.stdout_lines | select('match', '^site=') | list | unique | length) > 1
   failed_when: >-
     gzps_hub_record.rc != 0 or 'not_installer_owned=0' not in gzps_hub_record.stdout_lines or
-    'mark=1' not in gzps_hub_record.stdout_lines
+    'mark=1' not in gzps_hub_record.stdout_lines or 'apply=true' not in gzps_hub_record.stdout_lines
 
 - name: goat-zenoh-portal-store | a recorded site name is left as it is
   ansible.builtin.debug:
