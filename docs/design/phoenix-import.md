@@ -62,8 +62,8 @@ new would collide with the held identity's email (ADR 1205 D7).
 ADR 1237 D4 says the import "creates the element only once the result is a pass" and that a failed element
 "returns by onboarding or enrolment as if new". Under the seed of D5, holding and releasing is how an element
 exists only on a pass, and a re-comb replaces new onboarding for a held person. The two readings differ in
-wording, not in what may act before it is checked; how ADR 1237 records the difference is decided before it
-is accepted (§10).
+wording, not in what may act before it is checked. ADR 1237 is not rewritten; this reading is stated to the
+maintainer with the decision to accept it.
 
 ## 3. The extract's signature
 
@@ -181,7 +181,6 @@ again, as ADR 1237 lets it. Each other site then joins and imports as in §2, wi
 | The hold group for peers held by the import, beside ADR 1089's probation group | designed here; uses `goat_netbird_hold` unchanged |
 | Creating a person with a given id and a passkey through the Kratos admin API (§9) | to be confirmed against the pinned Kratos release before the build |
 | The groups each machine class may hold, for the ceiling check of §5 | not recorded on main; until it is, the check is unrecorded, which fails a routine machine (§5) |
-| How ADR 1237 records the hold-and-release reading of D4 (§2) | to be decided before the ADR is accepted; ADRs are not rewritten once accepted |
 
 ## 11. Order of work
 
