@@ -69,6 +69,8 @@ cleanup() {
     rm -rf "$WORK"
     if [ "$FAILS" -eq 0 ] && [ "$rc" -eq 0 ]; then
         echo "$PROBE: every part passed"
+    elif [ "$FAILS" -eq 0 ]; then
+        echo "$PROBE: setup failed (exit $rc) before any part ran"
     else
         echo "$PROBE: $FAILS part(s) failed"
         [ "$rc" -eq 2 ] || rc=1
@@ -204,12 +206,14 @@ fetch() { # <uid> <out dir name>
 wait_for 60 fetch 65532 console || die "no SVID for the console"
 wait_for 30 fetch 0 traefik || die "no SVID for the Traefik identity"
 wait_for 30 fetch 4242 other || die "no SVID for the other identity"
-# spire-agent writes svid.0.pem, svid.0.key and bundle.0.pem; the console reads
-# the spiffe-helper's names.
+# spire-agent writes svid.0.pem, svid.0.key and bundle.0.pem, owned by the
+# fetching uid with the key at 0600; the console reads the spiffe-helper's
+# names, and openssl here reads the keys as the invoking user.
+docker run --rm --user 0 -v "$WORK:/w" --entrypoint sh "$PG_IMAGE" -c 'chmod 0644 /w/svid-*/*' \
+    || die "could not make the fetched SVIDs readable"
 cp "$WORK/svid-console/svid.0.pem" "$WORK/svid-console/goat-id-console-cert.pem"
 cp "$WORK/svid-console/svid.0.key" "$WORK/svid-console/goat-id-console-key.pem"
 cp "$WORK/svid-console/bundle.0.pem" "$WORK/svid-console/spire-bundle.pem"
-chmod 0644 "$WORK"/svid-*/*
 
 docker run -d --name "$TAG-console" --network "$NET" --network-alias goat-id-console -p 127.0.0.1::8443 \
     -v "$WORK/svid-console:/svid:ro" \
