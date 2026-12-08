@@ -27,6 +27,12 @@
   become: true
   gather_facts: false
 
+  vars:
+    # The one file this play checks and installs. Passed to the role as a
+    # parameter, which outranks inventory, so an inventory value of
+    # ory_spock_platform_admin_ceiling_sql cannot install other SQL.
+    hub_authority_sql: "{{ playbook_dir }}/../postgres/spock/hub-authority/kratos.sql"
+
   pre_tasks:
     - name: hub-authority | a parked host is never changed
       ansible.builtin.assert:
@@ -66,7 +72,7 @@
 
     - name: hub-authority | read the SQL's digest
       ansible.builtin.stat:
-        path: "{{ playbook_dir }}/../postgres/spock/hub-authority/kratos.sql"
+        path: "{{ hub_authority_sql }}"
         checksum_algorithm: sha256
       register: hub_authority_sql_stat
       delegate_to: localhost
@@ -108,3 +114,4 @@
         tasks_from: hub_authority.yml
       vars:
         ory_spock_db: kratos
+        ory_spock_platform_admin_ceiling_sql: "{{ hub_authority_sql }}"

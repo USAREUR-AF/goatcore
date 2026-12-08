@@ -83,6 +83,18 @@ class HubAuthorityDeploy(unittest.TestCase):
         self.assertEqual([r.get("ref") for r in rows], [PIN], out)
         self.assertEqual(rows[0].get("action"), "deploy", rows)
 
+    def test_an_inventory_path_for_the_sql_does_not_change_what_is_installed(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".sql", delete=False) as f:
+            f.write("SELECT 'not the pinned sql';\n")
+        try:
+            rc, log, rows, out = run(dict(SITE, ory_spock_platform_admin_ceiling_sql=f.name))
+        finally:
+            os.unlink(f.name)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("CREATE TRIGGER goat_platform_admin_ceiling", log)
+        self.assertNotIn("not the pinned sql", log)
+        self.assertEqual([r.get("ref") for r in rows], [PIN], out)
+
     def test_checks_ownership_of_kratos_only_before_installing(self):
         rc, log, _, out = run(SITE)
         self.assertEqual(rc, 0, out)
