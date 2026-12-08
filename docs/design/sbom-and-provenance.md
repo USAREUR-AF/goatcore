@@ -115,27 +115,51 @@ scan needs.
 |---|---|---|
 | `goatbuilder update`, `goatbuilder update verify-release` | for each asset it installs or verifies: a provenance attestation and an SBOM attestation, signed under the same identity checks as the `SHA256SUMS` signature (gate row E4 checks 1–6), whose subject is the asset's SHA-256 | designed (PR-D) |
 | goat-get serving deploy (gate row E4) | the same, by running `goatbuilder update verify-release` (`ops/ansible/roles/goat-get/tasks/goatbuilder.yml`) | designed (PR-D) |
-| `goatbuilder deploy`, `preflight`, `verify` | for a component whose pin names a goatcore `image_workflow`: both attestations for the pinned index digest, before any host is touched | designed (PR-D) |
+| `goatbuilder deploy`, `preflight`, `verify` | for every pin that names an `image_workflow`: both attestations for the pinned index digest, signed under the image identity below, before any host is touched | designed (PR-D) |
 
 The verifier is the attestation reader goatbuilder already uses for `release` components
 (`crates/goatbuilder/src/update/attestation.rs`, `update/signature.rs`; `goatbuilder-build-targets.md`
 §3.9). It accepts SLSA provenance only today; PR-D adds the predicate type
 `https://spdx.dev/Document/v2.3` and requires both kinds where this section says so. Attestations are
 read from GitHub's attestation API by digest, or from the release's `<component>.intoto.jsonl` and
-`<component>.spdx.intoto.jsonl` files. A release older than the first release carrying both is verified
-as it is today, so every installed 1.x still updates; an image pin from the first attested build of its
-workflow onward is refused without them. Each refusal has its own error code in
+`<component>.spdx.intoto.jsonl` files. Each refusal has its own error code in
 `ops/errors/catalog.d/`, naming the artifact, its digest and which attestation failed.
 
 Verification without network access to GitHub reads the same attestations from ADR 1317's offline
 bundle.
+
+**Which identity.** Every certificate names GitHub Actions as issuer and a repository in
+`RELEASE_SIGNERS` as source repository. A release asset's attestations must also name the release tag
+as source ref and the release workflow at that tag as Build Config URI, as gate row E4 check 6 requires
+of the `SHA256SUMS` signature. An image builds on `main` or on a component tag and signs as
+`_image-build.yml`, so its attestations are held to its pin instead:
+
+| Certificate field | Required value for an image |
+|---|---|
+| Build Config URI (1.3.6.1.4.1.57264.1.18) | `https://github.com/<repository>/<image_workflow>@<ref>`, with `image_workflow` from the pin and `<ref>` `refs/heads/main` or `refs/tags/…` |
+| Signer, the subject alternative name | `<image_workflow>` or `.github/workflows/_image-build.yml`, at the same `<ref>` |
+| Source repository digest (1.3.6.1.4.1.57264.1.13) | the pin's `source_commit` |
+| Subject | the pinned index digest |
+
+**What decides that attestations are required.** Never whether an attestation file is present: a
+missing file is a refusal, never a reason to verify the old way.
+
+- A release: its version, read from the source ref of its `SHA256SUMS` certificate
+  (`refs/tags/goatbuilder/v<version>`, already verified by check 6). PR-D compiles into goatbuilder the
+  first version that carries attestations; a release at or above it is refused without them, and a
+  release below it is verified as it is today, so every installed 1.x still updates.
+- An image: the pin's `image_workflow`, in the pins file of the goatcore commit the deployment runs.
+  Every pin that names one is checked; there is no cut-off by build date. PR-D's verifier ships only
+  after every such pin on `main` names an attested image (PR-C rebuilds and re-pins them), and the CI
+  check (section 6) refuses `image_workflow: null` on a pin whose image a goatcore workflow pushes.
 
 ## 6. The CI check
 
 `ops/ci/check-release-attestations.py` (designed) reads every workflow under `.github/workflows/` and
 refuses one that publishes a release asset (`gh release upload`, `softprops/action-gh-release`) or pushes
 a `ghcr.io` image without a provenance step and an SBOM step for that artifact, and an image build that
-leaves BuildKit's attestations on. `peering-fixtures.yml` and `ansible-collections.yml` are named in the
+leaves BuildKit's attestations on. It also refuses a row of `ops/pins/fleet-pins.yaml` with
+`image_workflow: null` whose image a goatcore workflow pushes. `peering-fixtures.yml` and `ansible-collections.yml` are named in the
 check as outside ADR 1318 (section 1).
 
 ## 7. Order of work

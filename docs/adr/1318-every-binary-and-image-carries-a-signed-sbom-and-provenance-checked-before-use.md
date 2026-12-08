@@ -59,12 +59,21 @@ the workspace, 217, not the ones one binary links.
    build information; an image's SBOM is read from the pushed image by digest, every platform of the
    index. A lockfile is never the source of an SBOM.
 4. **Signer.** The attestations are signed keyless by the workflow run that built the artifact, through
-   GitHub's attestation actions, in the Sigstore bundle format. Their certificate is held to the same
-   identity as the release's `SHA256SUMS` signature (gate row E4, check 6: issuer, repository, the
-   release tag as source ref, the release workflow as Build Config URI). The attestations add checks;
-   they never add a signer, and goatbuilder's own build provenance is never a signer (gate: "its own
-   build provenance is never a signer"). A signer added to `RELEASE_SIGNERS` later signs the
-   attestations too.
+   GitHub's attestation actions, in the Sigstore bundle format. Every certificate names GitHub Actions
+   as issuer (`https://token.actions.githubusercontent.com`) and a repository in `RELEASE_SIGNERS` as
+   source repository. Beyond that, the identity depends on the artifact:
+   - **A release asset:** the same identity as the release's `SHA256SUMS` signature (gate row E4,
+     check 6): the release tag as source ref and the release workflow at that tag as Build Config URI.
+   - **An image:** the Build Config URI is the workflow the image's pin names in `image_workflow`
+     (`ops/pins/fleet-pins.yaml`), at `refs/heads/main` or a tag, the refs image workflows publish
+     from; the signer (the certificate's subject alternative name) is that workflow or
+     `_image-build.yml` at the same ref; and the source repository digest (Fulcio extension
+     1.3.6.1.4.1.57264.1.13) is the pin's `source_commit`. A pull-request run publishes no image, so
+     no other ref is accepted.
+
+   The attestations add checks; they never add a signer, and goatbuilder's own build provenance is
+   never a signer (gate: "its own build provenance is never a signer"). A signer added to
+   `RELEASE_SIGNERS` later signs the attestations too.
 5. **Where they are published.** A release attaches them beside its assets: one `<component>.intoto.jsonl`
    (ADR 1246 decision 5) and one `<component>.spdx.intoto.jsonl` holding the SBOM attestation of every
    asset. An image's attestations are pushed to the registry beside the image (OCI referrers) and are in
@@ -74,12 +83,20 @@ the workspace, 217, not the ones one binary links.
 6. **Checked before use.**
    - `goatbuilder update` and `goatbuilder update verify-release` (and so the goat-get serving deploy,
      which runs it, gate row E4) require, for each asset they install or serve, a provenance attestation
-     and an SBOM attestation that verify under decision 4 and name the asset's SHA-256. A release older
-     than the first one that carries them is verified as before, so every installed 1.x still updates.
-   - `goatbuilder deploy`, `preflight` and `verify` require both attestations for an image whose pin
-     names a goatcore image workflow (`image_workflow` in `ops/pins/fleet-pins.yaml`), by the pinned
-     digest, before any host is touched; a component whose pin names an image built from the first
-     attested build onward is refused without them.
+     and an SBOM attestation that verify under decision 4 and name the asset's SHA-256. What decides
+     that a release must carry them is its version, read from the source ref of its `SHA256SUMS`
+     certificate (`refs/tags/goatbuilder/v<version>`, which check 6 already verifies): a release at or
+     above the first version that carries them, a constant compiled into goatbuilder, is refused
+     without them. A release below that version is verified as before, so every installed 1.x still
+     updates. Whether attestation files are present never lowers the check: a missing file is a
+     refusal, never a reason to verify as an older release.
+   - `goatbuilder deploy`, `preflight` and `verify` require both attestations for every image whose pin
+     names an `image_workflow`, by the pinned digest, before any host is touched. What decides it is
+     that pin field, in the pins file of the goatcore commit the deployment runs, and nothing else:
+     there is no first-attested-build cut-off for images. The verifier ships in a goatbuilder release
+     only after every such pin on `main` names an attested image (PR-C rebuilds them), and the CI
+     check of decision 7 refuses `image_workflow: null` on a pin whose image a goatcore workflow
+     pushes, so the field cannot be dropped to skip the check.
    - A missing, unsigned or mismatched attestation is a refusal with its own error code, naming the
      artifact, the digest and which attestation failed.
 7. **A release workflow cannot publish without them.** The job that writes `SHA256SUMS` (or pushes the
