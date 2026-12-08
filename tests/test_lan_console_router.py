@@ -254,7 +254,8 @@ class PlayAsksTheSiteDnsForTheConsole(unittest.TestCase):
     def run_check(self, names):
         task = play_tasks()["lan-routes | the site's LAN DNS answers the identity console's name"]
         self.assertEqual(task["when"], ["id_admin_console_enabled | default(false) | bool",
-                                        "lan_coredns_enabled | default(false) | bool"])
+                                        "lan_coredns_enabled | default(false) | bool",
+                                        "lan_routes_check_console_dns | default(true) | bool"])
         port, stop = dns_server(names)
         self.addCleanup(stop)
         cmd = jinja2.Template(task["ansible.builtin.command"]["cmd"]).render(
@@ -286,13 +287,49 @@ class PlaySaysWhenItCannotCheckDns(unittest.TestCase):
         msg = jinja2.Template(note["ansible.builtin.debug"]["msg"]).render(site_id=SITE, site_dns_zone=ZONE)
         self.assertTrue(msg.startswith(f"NOT CHECKED: {CONSOLE} in DNS."), msg)
         self.assertIn("The site's own DNS must answer that name", msg)
-        # Exactly one of the note and the DNS query runs for a console-enabled site.
+        # Exactly one of the two notes and the DNS query runs for a console-enabled
+        # site; the refusal runs exactly where the query does.
         query = tasks["lan-routes | the site's LAN DNS answers the identity console's name"]
-        env = jinja2.Environment()
+        later = tasks[LATER]
+        refuse = tasks["lan-routes | refuse when the site's LAN DNS does not answer the identity console's name"]
         for coredns in (True, False):
-            ctx = {"id_admin_console_enabled": True, "lan_coredns_enabled": coredns}
-            runs = lambda t: all(env.compile_expression(w.replace("| bool", ""))(**ctx) for w in t["when"])
-            self.assertNotEqual(runs(note), runs(query), coredns)
+            for check in (True, False, None):
+                ctx = {"id_admin_console_enabled": True, "lan_coredns_enabled": coredns}
+                if check is not None:
+                    ctx["lan_routes_check_console_dns"] = check
+                ran = [runs(t, ctx) for t in (note, later, query)]
+                self.assertEqual(sum(ran), 1, (coredns, check, ran))
+                self.assertEqual(runs(refuse, ctx, skip_result=True), ran[2], (coredns, check))
+
+    def test_the_front_door_run_says_a_later_run_checks_the_name(self):
+        """join-node's front door runs before lan-coredns is deployed and passes
+        lan_routes_check_console_dns=false: the play says the name is checked by
+        the run after the console's play, and neither queries nor refuses."""
+        tasks = play_tasks()
+        later = tasks[LATER]
+        ctx = {"id_admin_console_enabled": True, "lan_coredns_enabled": True, "lan_routes_check_console_dns": False}
+        self.assertTrue(runs(later, ctx))
+        self.assertFalse(runs(tasks["lan-routes | the site's LAN DNS answers the identity console's name"], ctx))
+        self.assertFalse(runs(tasks["lan-routes | refuse when the site's LAN DNS does not answer the identity console's name"], ctx, skip_result=True))
+        msg = jinja2.Template(later["ansible.builtin.debug"]["msg"]).render(site_id=SITE, site_dns_zone=ZONE, lan_bind_ip="192.0.2.50")
+        self.assertTrue(msg.startswith(f"NOT CHECKED in this run: {CONSOLE} in DNS."), msg)
+        self.assertIn("refuses with GB-641", msg)
+        # Unset, the check runs: only an explicit false turns it off.
+        ctx.pop("lan_routes_check_console_dns")
+        self.assertFalse(runs(later, ctx))
+        self.assertTrue(runs(tasks["lan-routes | the site's LAN DNS answers the identity console's name"], ctx))
+
+
+LATER = "lan-routes | the identity console's name is checked in DNS by a later run (its LAN DNS is not deployed yet)"
+
+
+def runs(task, ctx, skip_result=False):
+    """Whether a task's when: list holds for these variables (Ansible's default
+    filter and bool test as Jinja2 evaluates them). With skip_result, a condition
+    on the registered query result is taken as true."""
+    env = jinja2.Environment()
+    conds = [w for w in task["when"] if not (skip_result and "lan_console_dns." in w)]
+    return all(env.compile_expression(w.replace("| bool", ""))(**ctx) for w in conds)
 
 
 def eval_until(expr, stdout):

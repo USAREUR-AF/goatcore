@@ -238,10 +238,15 @@
     # (lan-coredns, on lan_bind_ip) for it, as the role's own smoke test asks for
     # the mgmt host. A zone file rendered before the console was named lacks it,
     # and nothing rewrites an existing zone.
+    #
+    # lan_routes_check_console_dns=false (join-node's front door only) leaves
+    # this query and its refusal out of one run: that run comes before the
+    # site's lan-coredns is deployed, and the run after the console's play asks.
     - name: lan-routes | the site's LAN DNS answers the identity console's name
       when:
         - id_admin_console_enabled | default(false) | bool
         - lan_coredns_enabled | default(false) | bool
+        - lan_routes_check_console_dns | default(true) | bool
       vars:
         lan_console_name: "admin.auth.{{ site_id }}.{{ site_dns_zone }}"
         lan_dns_server: "{{ lan_bind_ip | default(ansible_host | default(inventory_hostname)) }}"
@@ -267,10 +272,25 @@
           with the host's LAN address, or a person cannot reach the console by name
           (docs/operations/host-site-node-credentialing.md).
 
+    - name: lan-routes | the identity console's name is checked in DNS by a later run (its LAN DNS is not deployed yet)
+      when:
+        - id_admin_console_enabled | default(false) | bool
+        - lan_coredns_enabled | default(false) | bool
+        - not (lan_routes_check_console_dns | default(true) | bool)
+      ansible.builtin.debug:
+        msg: >-
+          NOT CHECKED in this run: admin.auth.{{ site_id }}.{{ site_dns_zone }} in DNS.
+          lan_routes_check_console_dns is false: this run comes before the site's
+          lan-coredns is deployed, so nothing answers on
+          {{ lan_bind_ip | default(ansible_host | default(inventory_hostname)) }}:{{ lan_coredns_port | default(53) }} yet.
+          The run of this play after the identity console's play asks lan-coredns
+          for the name and refuses with GB-641 when it has no answer.
+
     - name: lan-routes | refuse when the site's LAN DNS does not answer the identity console's name
       when:
         - id_admin_console_enabled | default(false) | bool
         - lan_coredns_enabled | default(false) | bool
+        - lan_routes_check_console_dns | default(true) | bool
         - lan_console_dns.rc != 0 or (lan_console_dns.stdout | trim) == ''
       ansible.builtin.fail:
         msg: >-

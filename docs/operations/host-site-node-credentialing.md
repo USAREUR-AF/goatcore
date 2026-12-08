@@ -135,7 +135,11 @@ nothing rewrites either (`mint-site-certs.sh` keeps a leaf that already exists).
 missing. It checks the name in DNS only where the site runs lan-coredns
 (`lan_coredns_enabled`); elsewhere it prints `NOT CHECKED: admin.auth.<site>.<zone>
 in DNS`, and the site's own DNS must answer the name with the host's LAN address
-(step 4 is then that DNS's equivalent). For such a site, from the checkout, with `<site>`, `<zone>` and the
+(step 4 is then that DNS's equivalent). `join-node`'s front door runs the play
+before the joining site's lan-coredns is deployed, with
+`-e lan_routes_check_console_dns=false`: that run prints `NOT CHECKED in this run`
+and the run after the console's play asks lan-coredns and stops with GB-641 when it
+has no answer. For such a site, from the checkout, with `<site>`, `<zone>` and the
 site's mgmt host filled in:
 
 1. Add the name to the leaf in `ops/enrollment/manifests/<site>-certs.yaml`,
