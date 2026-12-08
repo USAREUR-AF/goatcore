@@ -37,6 +37,9 @@ GO_IMAGE="${GO_IMAGE:-$(sed -n 's/^FROM \(golang:[^ ]*\) AS build$/\1/p' "$MODDI
 
 TD="zagros.example"
 CONSOLE_ID="spiffe://$TD/goat-id-console"
+# tests/tlsclient verifies the server certificate for this name; the probe's
+# certificate carries it beside the SPIFFE ID.
+CONSOLE_DNS="goat-id-console.probe.invalid"
 RUNNER_ID="spiffe://$TD/onboard-runner"
 OTHER_ID="spiffe://$TD/not-the-runner"
 
@@ -66,15 +69,15 @@ mkdir -p "$WORK/svid" "$WORK/client" "$WORK/bin"
 openssl ecparam -name prime256v1 -genkey -noout -out "$WORK/ca.key" 2>/dev/null
 openssl req -x509 -new -key "$WORK/ca.key" -sha256 -days 1 -subj "/CN=idc-fips-probe CA" \
     -out "$WORK/ca.pem" 2>/dev/null
-leaf() { # <spiffe id> <cert out> <key out>
+leaf() { # <spiffe id> <cert out> <key out> [extra subjectAltName entry]
     openssl ecparam -name prime256v1 -genkey -noout -out "$3" 2>/dev/null
     openssl req -new -key "$3" -subj "/O=SPIRE" -out "$WORK/leaf.csr" 2>/dev/null
-    printf 'subjectAltName=URI:%s\nextendedKeyUsage=serverAuth,clientAuth\nkeyUsage=critical,digitalSignature\n' "$1" \
-        > "$WORK/leaf.ext"
+    printf 'subjectAltName=URI:%s%s\nextendedKeyUsage=serverAuth,clientAuth\nkeyUsage=critical,digitalSignature\n' "$1" \
+        "${4:+,$4}" > "$WORK/leaf.ext"
     openssl x509 -req -in "$WORK/leaf.csr" -CA "$WORK/ca.pem" -CAkey "$WORK/ca.key" \
         -CAcreateserial -days 1 -sha256 -extfile "$WORK/leaf.ext" -out "$2" 2>/dev/null
 }
-leaf "$CONSOLE_ID" "$WORK/svid/goat-id-console-cert.pem" "$WORK/svid/goat-id-console-key.pem"
+leaf "$CONSOLE_ID" "$WORK/svid/goat-id-console-cert.pem" "$WORK/svid/goat-id-console-key.pem" "DNS:$CONSOLE_DNS"
 cp "$WORK/ca.pem" "$WORK/svid/spire-bundle.pem"
 leaf "$RUNNER_ID" "$WORK/client/runner.pem" "$WORK/client/runner.key"
 leaf "$OTHER_ID" "$WORK/client/other.pem" "$WORK/client/other.key"
@@ -180,7 +183,8 @@ docker run --rm -v "$HERE/tlsclient:/src:ro" -v "$WORK/bin:/out" \
 fipsclient() { # <tlsclient args...>; prints its one line
     docker run --rm --network "$NET" -v "$WORK/bin:/b:ro" -v "$WORK/client:/c:ro" \
         -e GODEBUG=fips140=only "$GO_IMAGE" \
-        /b/tlsclient -addr "$TAG-console:9443" -ca /c/ca.pem -server-id "$CONSOLE_ID" "$@" 2>&1
+        /b/tlsclient -addr "$TAG-console:9443" -ca /c/ca.pem -server-name "$CONSOLE_DNS" \
+        -server-id "$CONSOLE_ID" "$@" 2>&1
 }
 expect() { # <description> <wanted prefix> <tlsclient args...>
     desc="$1"; want="$2"; shift 2

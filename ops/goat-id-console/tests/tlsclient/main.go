@@ -4,13 +4,14 @@
 //
 // It connects, sends GET /healthz (a mutual listener reports a missing or
 // refused client certificate on the first read in TLS 1.3, not in the
-// handshake), verifies the server certificate against -ca and the server's
-// SPIFFE ID against -server-id, and prints one line:
+// handshake), verifies the server certificate against -ca for the name
+// -server-name and the server's SPIFFE ID against -server-id, and prints one
+// line:
 //
 //	ok group=<group> cipher=<suite> status=<http status>
 //	refused: <error>
 //
-// Usage: tlsclient -addr host:port -ca ca.pem -server-id spiffe://... \
+// Usage: tlsclient -addr host:port -ca ca.pem -server-name name -server-id spiffe://... \
 //
 //	[-cert c.pem -key k.pem] [-groups SecP256r1MLKEM768,P-256 | default]
 package main
@@ -40,13 +41,14 @@ var groupNames = map[string]tls.CurveID{
 func main() {
 	addr := flag.String("addr", "", "host:port")
 	caFile := flag.String("ca", "", "trust bundle PEM")
+	serverName := flag.String("server-name", "", "DNS name the server certificate carries")
 	serverID := flag.String("server-id", "", "expected server SPIFFE ID")
 	certFile := flag.String("cert", "", "client certificate PEM (none: no client certificate)")
 	keyFile := flag.String("key", "", "client key PEM")
 	groups := flag.String("groups", "default", "comma-separated groups to offer, or default (Go's own list)")
 	flag.Parse()
 
-	if err := run(*addr, *caFile, *serverID, *certFile, *keyFile, *groups); err != nil {
+	if err := run(*addr, *caFile, *serverName, *serverID, *certFile, *keyFile, *groups); err != nil {
 		var u usageError
 		if errors.As(err, &u) {
 			fmt.Fprintln(os.Stderr, "tlsclient:", err)
@@ -59,7 +61,7 @@ func main() {
 
 type usageError struct{ error }
 
-func run(addr, caFile, serverID, certFile, keyFile, groups string) error {
+func run(addr, caFile, serverName, serverID, certFile, keyFile, groups string) error {
 	caPEM, err := os.ReadFile(caFile)
 	if err != nil {
 		return usageError{err}
@@ -68,23 +70,18 @@ func run(addr, caFile, serverID, certFile, keyFile, groups string) error {
 	if !pool.AppendCertsFromPEM(caPEM) {
 		return usageError{fmt.Errorf("no certificate in %s", caFile)}
 	}
+	// The standard verification checks the chain against -ca and the name;
+	// VerifyConnection adds the SPIFFE ID. The probe's throwaway server
+	// certificate carries a DNS name beside its SPIFFE ID for this.
 	cfg := &tls.Config{
 		MinVersion: tls.VersionTLS13,
-		// A SPIFFE certificate names no host: the chain and the SPIFFE ID are
-		// checked in VerifyConnection instead of the stdlib name check.
-		InsecureSkipVerify: true, //nolint:gosec // replaced by VerifyConnection
+		RootCAs:    pool,
+		ServerName: serverName,
 		VerifyConnection: func(cs tls.ConnectionState) error {
 			if len(cs.PeerCertificates) == 0 {
 				return errors.New("server sent no certificate")
 			}
-			inter := x509.NewCertPool()
-			for _, c := range cs.PeerCertificates[1:] {
-				inter.AddCert(c)
-			}
 			leaf := cs.PeerCertificates[0]
-			if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, Intermediates: inter, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err != nil {
-				return fmt.Errorf("server certificate: %w", err)
-			}
 			for _, u := range leaf.URIs {
 				if u.String() == serverID {
 					return nil
