@@ -22,7 +22,12 @@ fn module_is_in_fips_mode() {
     aws_lc_rs::try_fips_mode().expect("AWS-LC FIPS module failed to enter FIPS mode");
     let s = fips_status();
     assert!(s.active, "fips_status: {s:?}");
-    assert_eq!(s.module.as_deref(), Some("AWS-LC FIPS 3.1.0"), "{s:?}");
+    assert_eq!(
+        s.module.as_deref(),
+        Some(grant_crypto::FIPS_MODULE_VERSION),
+        "{s:?}"
+    );
+    assert_eq!(grant_crypto::FIPS_MODULE_VERSION, "AWS-LC FIPS 3.1.0");
     assert_eq!(s.reason, None);
 }
 

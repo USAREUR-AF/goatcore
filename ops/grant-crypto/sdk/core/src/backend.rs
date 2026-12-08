@@ -401,6 +401,12 @@ mod imp {
     }
 }
 
+/// The version string the validated module must report at run time in a `fips`
+/// build: the module CMVP certificates 5298 and 5314 name, vendored by
+/// `aws-lc-fips-sys` 0.13.11. `ops/upstream/deps/aws-lc-fips.yaml` checks this
+/// string against its `module_version`, so a pin move changes it in the same change.
+pub const FIPS_MODULE_VERSION: &str = "AWS-LC FIPS 3.1.0";
+
 /// Whether grant-crypto's cryptography runs in a FIPS 140-3 validated module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FipsStatus {

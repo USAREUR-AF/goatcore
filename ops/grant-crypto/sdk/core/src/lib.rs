@@ -22,7 +22,7 @@ use zeroize::Zeroize;
 /// The cryptographic primitives behind one seam: RustCrypto by default, the AWS-LC
 /// FIPS 140-3 validated module with the `fips` feature.
 mod backend;
-pub use backend::{fips_status, FipsStatus};
+pub use backend::{fips_status, FipsStatus, FIPS_MODULE_VERSION};
 
 /// Producer + consumer data-path (Piece A): [`datapath::StreamKey`]/[`datapath::KeyStore`],
 /// the typed [`datapath::Context`], and the enforced seal cap — the SDK-surface ergonomic
