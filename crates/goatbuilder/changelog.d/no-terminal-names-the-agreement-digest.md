@@ -14,5 +14,6 @@ such as `DOCKER_HOST=ssh://user:password@host` is shown as
 `ssh://<redacted>@host`. The same holds for `federate --dry-run`'s list of
 inputs and phase commands (`-o json` and the tutor's log), and for
 scheme-less forms: `user:pass@host:path`, `token@host:path`, and a DSN such
-as `user:pass@tcp(host)/db` lose everything before the last `@`.
+as `user:pass@tcp(host)/db` lose everything before the last `@`. An image
+reference pinned by digest (`ghcr.io/o/i:v1@sha256:…`) is left whole.
 (#2769)
