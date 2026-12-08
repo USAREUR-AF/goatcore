@@ -128,11 +128,20 @@ jobs:
             ops/postgres/spock/ci-image.sh overlay-file "$RUNNER_TEMP/overlay.Dockerfile"
             file=(-f "$RUNNER_TEMP/overlay.Dockerfile")
           fi
+          # Side b cannot reach dnf.pgedge.com: a source build that takes its
+          # contrib from the cache (CONTRIB_FROM=cache) never needs that repo,
+          # and must give the same layers as side a.
+          offline=()
+          if [ "$OVERLAY_ONLY" != true ] && grep -qx 'ARG CONTRIB_FROM=cache' ops/postgres/spock/Dockerfile; then
+            offline=(--add-host dnf.pgedge.com:127.0.0.1)
+          fi
           for side in a b; do
+            extra=()
+            if [ "$side" = b ]; then extra=("${offline[@]}"); fi
             docker buildx build --builder repro --platform linux/amd64 --no-cache \
               --provenance=false --sbom=false --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
               --output "type=oci,dest=$RUNNER_TEMP/$side.tar,rewrite-timestamp=true" \
-              "${file[@]}" ops/postgres/spock
+              "${extra[@]}" "${file[@]}" ops/postgres/spock
           done
       # The push's source build did not finish and only conf/ or init/
       # changed: the published image by digest with this commit's conf/ and
