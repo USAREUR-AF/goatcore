@@ -1909,6 +1909,14 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                         break;
                     }
                 }
+            } else if ph.n == 6 {
+                // Not asked in this run (no terminal, no confirmation flag): the
+                // digest is named here, since phase 10 admits only an agreement
+                // whose digest was compared with the partner (GB-194).
+                if let Some(d) = confirm::agreement_unconfirmed(&r.paths, &r.state) {
+                    let cmd = confirm::agreement_command(o.with, o.env, &edge_group, &r.paths.work, &d, !prompt::Terminal::present());
+                    checks.push(row("note", format!("the agreement digest {d} is not compared with the partner yet, and phase 10 admits only after it is: read it to the partner, compare it with theirs, then run: {cmd}")));
+                }
             }
             if let Some((record, marker)) = &signed_record {
                 // The journal and the marker beside our CA's state both say a
