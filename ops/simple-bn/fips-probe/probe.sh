@@ -14,7 +14,7 @@
 #   4. strongSwan's charon, with the role's goat-fips.strongswan.conf and OpenSSL configuration,
 #      has fips.so mapped and takes every algorithm it registers (ciphers, hashers, PRFs, XOFs,
 #      DRBGs, the RNG) from the openssl plugin, the nonce generator aside; without the FIPS
-#      configuration its openssl plugin registers no AES-GCM.
+#      configuration charon refuses to start (exit 66).
 # Part 4 needs root and charon-systemd; SKIP_CHARON=1 leaves it out (reported, never a pass).
 # Prints one line per check, PASS or FAIL, and exits non-zero on any FAIL.
 #
@@ -149,7 +149,11 @@ else
         cpid=$!
         pids="$pids $cpid"
         i=0
-        while [ $i -lt 50 ] && ! swanctl --stats >/dev/null 2>&1; do sleep 0.2; i=$((i + 1)); done
+        while [ $i -lt 50 ] && ! swanctl --stats >/dev/null 2>&1; do
+            kill -0 "$cpid" 2>/dev/null || break
+            sleep 0.2
+            i=$((i + 1))
+        done
         swanctl --list-algs >"$work/algs.txt" 2>&1
     }
     run_charon "$FIPS_CNF"
@@ -163,10 +167,21 @@ else
     check "every algorithm charon registers, but the nonce generator, comes from the openssl plugin" \
         sh -c "grep -E '^  [A-Z0-9_]+\[' '$work/algs.txt' | grep -v -e '\[openssl\]' -e '^  NONCE_GEN\[nonce\]\$' | sed 's/^/    not openssl: /' | grep . && exit 1; grep -q '\[openssl\]' '$work/algs.txt'"
     run_charon ""
-    # Only a charon still running and answering counts: one that exited registers nothing either. The
-    # algorithms are listed here, from that charon, not taken from before it answered.
-    check "negative control: without the FIPS configuration charon runs and its openssl plugin registers no AES_GCM_16" \
-        sh -c "kill -0 $cpid && swanctl --list-algs >'$work/algs-nofips.txt' && ! grep -q 'AES_GCM_16\[openssl\]' '$work/algs-nofips.txt'"
+    # Negative control: with the role's strongSwan configuration (the openssl plugin in FIPS mode, the
+    # plugins that would supply algorithms outside it not loaded) and no FIPS configuration, charon
+    # refuses to start: it exits with 66, strongSwan's "initialization failed". A charon that runs
+    # here fails the check, whatever it registers.
+    nofips_refused() {
+        if kill -0 "$cpid" 2>/dev/null; then
+            echo "charon runs without the FIPS configuration"
+            swanctl --list-algs 2>&1 | grep '\[openssl\]' | head -3
+            return 1
+        fi
+        wait "$cpid"
+        st=$?
+        [ "$st" = 66 ] || { echo "charon exited with $st, not 66 (initialization failed)"; return 1; }
+    }
+    check "negative control: without the FIPS configuration charon refuses to start (exit 66, initialization failed)" nofips_refused
     pkill -x charon-systemd 2>/dev/null
     rm -f /etc/strongswan.d/goat-fips.conf
 fi
