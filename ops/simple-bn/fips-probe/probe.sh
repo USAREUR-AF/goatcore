@@ -9,7 +9,8 @@
 #   2. its TLS hop accepts TLS 1.3 with TLS_AES_256_GCM_SHA384 on P-256 and a client
 #      certificate from the CA, and the role's health check passes;
 #   3. it refuses a client offering only TLS_CHACHA20_POLY1305_SHA256 and a client with no
-#      certificate;
+#      certificate; a client offering X25519 then P-256 gets P-256, and one offering only X25519
+#      is refused (the role's OpenSSL configuration limits TLS to the NIST curves);
 #   4. strongSwan's charon, with the role's goat-fips.strongswan.conf and OpenSSL configuration,
 #      has fips.so mapped and takes every algorithm it registers (ciphers, hashers, PRFs, XOFs,
 #      DRBGs, the RNG) from the openssl plugin, the nonce generator aside; without the FIPS
