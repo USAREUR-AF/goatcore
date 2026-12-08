@@ -1036,7 +1036,9 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             continue;
         }
         checks.push(row("phase", format!("=== Phase {} [{}] {} ===", ph.n, ph.kind, ph.label)));
-        checks.push(row("cmd", ph.cmd.clone()));
+        // The row goes to -o json and the tutor's log: phase 3's DOCKER_HOST
+        // (FED_ROUTER_DOCKER_HOST) is shown without its userinfo there.
+        checks.push(row("cmd", crate::inputs::redact_userinfo(&ph.cmd)));
         if o.dry_run {
             continue;
         }
@@ -1060,10 +1062,16 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
         }
         // Phase 12 from a driver that is not the edge host: the files phase 8
         // wrote in <work>/pki here reach the edge only through the role's install
-        // (federate/edge_delivery.rs, GB-275).
+        // (federate/edge_delivery.rs, GB-275); with the install on, the generated
+        // files must not still name <work>/pki (GB-628).
         if ph.n == 12 && executes {
             if let Some(d) = edge_delivery::check(repo, &edge_group, &work) {
-                checks.push(Check { name: "failed".into(), ok: false, detail: d.clone(), fix: Some(format!("set goat_zenoh_edge_install_certs: true in ops/ansible/group_vars/{edge_group}/certs.yml (or under group_vars/peering_edges/ or group_vars/all/), run goatbuilder federate allocate when the deployment is rendered, then resume: {resume} --from 12")) });
+                let fix = if d.starts_with("GB-628") {
+                    format!("run goatbuilder federate allocate again, then goatbuilder federate plan, then resume: {resume} --from 12")
+                } else {
+                    format!("set goat_zenoh_edge_install_certs: true in ops/ansible/group_vars/{edge_group}/certs.yml (or under group_vars/peering_edges/ or group_vars/all/), run goatbuilder federate allocate when the deployment is rendered, then resume: {resume} --from 12")
+                };
+                checks.push(Check { name: "failed".into(), ok: false, detail: d.clone(), fix: Some(fix) });
                 if let Some(r) = run.as_mut() {
                     r.end(ph, state::Outcome::Failed, &d);
                 }
@@ -1902,6 +1910,21 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                         exit = EXIT_REFUSED;
                         break;
                     }
+                }
+            } else if ph.n == 6 {
+                // Not asked in this run (no terminal, no confirmation flag): the
+                // digest is named here, since phase 10 admits only an agreement
+                // whose digest was compared with the partner (GB-194).
+                if let Some(d) = confirm::agreement_unconfirmed(&r.paths, &r.state) {
+                    let cmd = confirm::agreement_command(
+                        o.with,
+                        o.env,
+                        &edge_group,
+                        &r.paths.work,
+                        &d,
+                        !prompt::Terminal::present(),
+                    );
+                    checks.push(row("note", format!("the agreement digest {d} is not compared with the partner yet, and phase 10 admits only after it is: read it to the partner, compare it with theirs, then run: {cmd}")));
                 }
             }
             if let Some((record, marker)) = &signed_record {

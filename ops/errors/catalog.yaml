@@ -2670,10 +2670,12 @@ entries:
   - code: GB-230
     tool: goatbuilder
     title: allocate would move a peering that already runs
-    what: "A peering the allocation record does not hold already runs from hand-written configuration (its edge group has hand group_vars, or the hand inventory names it), and the values allocation chose differ from the ones it runs on (its hand group_vars, else the role defaults). Rendering them would move its tunnel or ports on the next phase 2. Nothing was written."
+    what: "A peering the allocation record does not hold already runs from hand-written configuration (a hand group_vars file of its edge group holds one of the peering's own values, a variable allocate renders into peering-values.yml or peering-deployment.yml or the partner's CN or key expressions, or was written by goat federate apply; or the hand inventory names its edge group), and the values allocation chose differ from the ones it runs on (its hand group_vars, else the role defaults). Rendering them would move its tunnel or ports on the next phase 2. Nothing was written."
     causes:
       - "goatbuilder federate allocate run for the first time in a deployment with a peering set up by hand"
+      - "a hand-written file under ops/ansible/group_vars/<edge_group>/ sets a peering value (a port, an interface, a certificate path, the core's address or name, the partner's CN or key expressions) for a peering that does not run yet; the refusal names the file. A file holding only switches for the peering to come (goat_federation_no_directory, goat_federation_ca_key_from_age, goat_zenoh_edge_install_certs, goat_federation_partner_core_cn) is not counted"
     fixes:
+      - "if the peering does not run yet, remove the peering values from the file the refusal names (pin them under the peering's values: in goatbuilder.yaml instead) and keep only switches there"
       - "adopt it as it runs: pin the values the refusal names under the peering's values: in goatbuilder.yaml (a pin on 51820 needs that environment's peering_edge_reserved_udp to allow it)"
       - "move it on purpose: FED_ALLOCATE_MOVE=<with> goatbuilder federate allocate --yes"
     read: docs/design/goatbuilder.md
@@ -3302,7 +3304,7 @@ entries:
       - apply rendered the files again, or one was edited by hand
       - "the plan recorded a SKIP of a check deploy does not run again (host-allocation): the inventory names no host for this peering, or a value of another peering on a machine this peering shares does not resolve. The message says which, and what clears it"
       - "a SKIP the plan accepted (plan --accept) reads differently now: the message names what it reads now and what was accepted"
-      - "inputs: the command runs with another environment than the plan was made in (a variable such as DOCKER_HOST, FED_ROUTER_CONTAINER or a FED_* value set, unset or different) or a declaration changed; the message names each input, with what the plan read and what is read now"
+      - "inputs: the command runs with another environment than the plan was made in (a variable such as DOCKER_HOST, FED_ROUTER_CONTAINER or a FED_* value set, unset or different) or a declaration changed; the message names each input, with what the plan read and what is read now (a URL's userinfo shown as <redacted>)"
     fixes:
       - "for inputs, run deploy in the environment the plan was made in (set or unset the variable the message names), or make a new plan in this one"
       - "goatbuilder federate plan <partner>   (a new plan from what is there now; approve its hash)"
@@ -3431,7 +3433,7 @@ entries:
       - FED_CORE_ACL_SEED or FED_CORE_ACL_OUT is set for a goat-zenoh role core in per-uuid-slot-pool mode, which renders its whole configuration from the role
       - "on a slot-pool role core: a zenoh_sovereign_peerings entry has a sovereign id other than 2 to 16 of a-z, 0-9 and '-', a cn or republisher_cn with a character other than A-Z, a-z, 0-9, '.' and '-', a cn another entry also has, or a release_key_exprs, release_interest_key_exprs or republisher_release_key_exprs that is not a list of key expressions of printable ASCII without space, quote or backslash; or the role's dry run now shows other changes than the ones approved, which the approval digest covers with the partner's entries"
     fixes:
-      - "compare the digest with the partner: goatbuilder federate <partner> --from 6 --to 6 --agreement-digest <digest>"
+      - "compare the digest with the partner, then run the command the refusal names: goatbuilder federate <partner> --from 6 --to 6 --agreement-digest <digest> (with --yes without a terminal); without a terminal, deploy names this before the admission digest (GB-630)"
       - "read the summary again and approve the digest it shows now"
       - "set the FED_CORE_* settings in the deployment's environment, or run deploy with --no-confirm so phase 10 stops, admit by hand, and run --from 11"
       - "on a slot-pool role core, unset FED_CORE_ACL_SEED and FED_CORE_ACL_OUT"

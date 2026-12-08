@@ -160,7 +160,10 @@ address, or set `goat_federation_probe_rest_ip` to that address.
      `group_vars/peering_edges/` or `group_vars/all/` for every edge. Phase 8 places the leaves
      and our CA on the machine that runs `goatbuilder`, and the role then copies them to the edge;
      `goatbuilder` does not read the switch from a site group's group_vars. Without it, phase 12
-     refuses ([GB-275](../reference/errors/GB-275.md)). Set it before `allocate` (step 3);
+     refuses ([GB-275](../reference/errors/GB-275.md)). Set it before `allocate` (step 3): with
+     it on, `allocate` renders the paths the role installs to on the edge, not the
+     `<work>/pki` paths on this machine. Set later, run `allocate` again before phase 12, or
+     phase 12 refuses ([GB-628](../reference/errors/GB-628.md));
    - `environments[].peering_directory` (the directory's `url`, and `ca_cert` if its
      certificate is not a public one);
    - the edge and core in your site inventory, if the peering does not name `hosts:`;
@@ -209,6 +212,18 @@ address, or set `goat_federation_probe_rest_ip` to that address.
    goatbuilder federate allocate <partner>
    ```
 
+   `allocate` reads the switches of step 2 from your hand-written files under
+   `ops/ansible/group_vars/<edge_group>/` and leaves those files as they are. A hand-written
+   file there that sets only switches (`goat_federation_no_directory`,
+   `goat_federation_ca_key_from_age`, `goat_zenoh_edge_install_certs`,
+   `goat_federation_partner_core_cn` and the like) is not taken for a peering that already
+   runs. One that sets a value of the peering itself (a tunnel port or interface, a certificate
+   path, your own core's address or `goat_zenoh_edge_core_cn`, the partner's
+   `goat_zenoh_edge_partner_cn` or the ingress or egress key expressions) is: `allocate` then refuses to move it
+   ([GB-230](../reference/errors/GB-230.md)), naming the file. Do not edit the files
+   `allocate` generates (`peering-values.yml`, `peering-deployment.yml`); pin a value under the
+   peering's `values:` in `goatbuilder.yaml` and run `allocate` again.
+
 4. **The dry run**, to read every phase and command before anything changes:
 
    ```bash
@@ -250,7 +265,7 @@ address, or set `goat_federation_probe_rest_ip` to that address.
    | Phase | It asks | You check |
    |---|---|---|
    | 5 | type the verifying key the partner reads aloud; confirm they read their CA fingerprint | the key and fingerprint they read, not the ones the directory delivered. If their package is not in the directory yet, the run says so: run the same command again once they have run theirs |
-   | 6 | is the agreement digest the same on both sides | read yours aloud; theirs must match digit for digit |
+   | 6 | is the agreement digest the same on both sides | read yours aloud; theirs must match digit for digit. Without a terminal, pass it as `--agreement-digest <digest>`; a run without it names the digest at phase 6, and `deploy` refuses (GB-194) until it is compared, naming the command |
    | 10 | approve the plan's hash; then approve what your core admits | the plan's changes, and the access rules, certificates and files the summary lists. On a goatlite core (the goat-zenoh role in `per-uuid-slot-pool` mode) the rules are the role's dry run of your core's configuration with the partner's entry, and the agreed fragment follows as what was agreed. Typing `pr` writes the summary for review instead, and stops. Without a terminal, `deploy <partner> --yes --approve-plan <plan hash>` prints the summary and its digest and refuses (GB-630); the same command with `--approve-admission <digest>` carries on |
 
    After phase 10 the run carries on through phase 14 by itself. Phase 12 restarts your core
@@ -294,7 +309,7 @@ address, or set `goat_federation_probe_rest_ip` to that address.
    | your edge host, reached over ssh with sudo (`FED_PL_SSH`) | `hosts.edge` and `hosts.user` of the peering, else the edge group's one inventory host |
    | the address the probes' REST ports bind to (`FED_PL_REST_IP`) | that host, when it is an IPv4 address; else `goat_federation_probe_rest_ip` in the edge group's group_vars |
    | the partner's link address (`FED_PL_FAR_IP`) | `goat_peering_remote_link_ip`, which phase 9 rendered |
-   | the probes' image (`FED_PL_IMAGE`) | your edge's `goat_zenoh_edge_image`, pinned by digest |
+   | the probes' image (`FED_PL_IMAGE`) | your edge's `goat_zenoh_edge_image`, pinned by digest, its `{{ ghcr_org }}` filled as the edge play fills it: the edge group's own `ghcr_org`, else the one in `ops/ansible/group_vars/all.yml` (`GHCR_ORG`, else `usareur-af`); never `repo.image_namespace`. It is the image your edge runs |
    | your CA's issued-certificates record (`FED_PROBE_ISSUED_RECORD`) | `goat_federation_probe_issued_record`, else `issued-leaves.jsonl` beside your CA's state (`<state_dir>/<site>-ca/`) |
    | the partner's core's name (`FED_PROBE_PARTNER_CORE_CN`) | `goat_federation_partner_core_cn` in the edge group's group_vars: never derived |
 
