@@ -1747,6 +1747,43 @@ mod tests {
         }
     }
 
+    /// A rotation started in the same second as the one before it gets an id
+    /// of its own: the roles set a key aside once per id, so a repeated id
+    /// would rotate nothing.
+    #[test]
+    fn a_rotation_started_in_the_same_second_as_the_last_gets_a_new_id() {
+        let d = tempfile::tempdir().unwrap();
+        let w = Path::new("/nonexistent/w");
+        for name in ["carrier", "transport"] {
+            let first = if name == "carrier" { carrier_rotation(d.path()) } else { transport_rotation(d.path()) }.unwrap();
+            let mut s = Surface::default();
+            if name == "carrier" {
+                s.rotate_carrier = Some(first.clone());
+            } else {
+                s.rotate_transport = Some(first.clone());
+            }
+            after_phase(&mut s, 2, w);
+            let second = if name == "carrier" { carrier_rotation(d.path()) } else { transport_rotation(d.path()) }.unwrap();
+            assert_ne!(first.id, second.id, "{name}");
+        }
+        // IPsec: a whole rotation, retired, then the next one.
+        let d = ipsec_work("ipsec-fips");
+        let a = ipsec_rotation(d.path(), "xab", "ipsec-leaf", None, None, true).unwrap();
+        let (_, mut s) = ipsec_run(&opts(11), a.clone(), "again".into());
+        after_phase(&mut s, 11, d.path());
+        after_phase(&mut s, 14, d.path());
+        let r = ipsec_rotation(d.path(), "xab", "ipsec-leaf", None, Some(&a.id), true).unwrap();
+        let (_, mut s) = ipsec_run(&opts(11), r, "again".into());
+        after_phase(&mut s, 11, d.path());
+        let b = ipsec_rotation(d.path(), "xab", "ipsec-leaf", None, None, true).unwrap();
+        assert_ne!(a.id, b.id);
+        let (_, mut s) = ipsec_run(&opts(11), b.clone(), "again".into());
+        after_phase(&mut s, 11, d.path());
+        after_phase(&mut s, 14, d.path());
+        // The new rotation can itself be retired: the ledger finds its own row.
+        ipsec_rotation(d.path(), "xab", "ipsec-leaf", None, Some(&b.id), true).unwrap();
+    }
+
     /// Phase 2's every play gets the rotation's id and the peering's name,
     /// before its `-e fed_work=`; no other phase changes.
     #[test]
