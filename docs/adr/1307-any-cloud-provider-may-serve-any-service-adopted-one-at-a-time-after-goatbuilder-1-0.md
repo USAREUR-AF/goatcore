@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted — designed: no alternative provider is built; the defaults named below are what goat runs |
+| Status | Accepted — designed: no alternative provider is built; the defaults named below are what goat runs; decision 5 amended 2026-12-08: adoption opens when the 1.0 gate closes, Azure DNS-01 (#2753) first |
 | Date | 2026-12-08; decision 5 amended 2026-12-08 (below) |
 | Deciders | maintainer |
 | Repo scope | goat core |
