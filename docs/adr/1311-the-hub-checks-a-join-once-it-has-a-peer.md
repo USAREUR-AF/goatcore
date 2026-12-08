@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed (2026-12-08) |
+| Status | Accepted (2026-12-08) |
 | Date | 2026-12-08 |
 | Repo scope | goat core: role `spock-mesh-peering` (`tasks/join-check.yml`), role `ory-narrow-repset` (`tasks/main.yml`), `ops/scripts/join-readiness.py`, `goatbuilder join-node` phase 13 |
 | Amends | [ADR 1309](1309-a-join-is-checked-at-the-site-it-enters.md) Decision 4 (the hub is never exempt) |

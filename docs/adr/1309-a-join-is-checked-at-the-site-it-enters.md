@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-08). Built in `ops/postgres/spock/hub-authority/netbird.sql` (`admit_site`, `goat_hub_authorized`), the `spock-hub-directives` applier, both subscription tasks of `spock-mesh-peering`, the subscriptions of `ory-narrow-repset`, `join-node` phase 0 and `goatbuilder admit-site`. Decision 4 for the hub, amended by [ADR 1311](1311-the-hub-checks-a-join-once-it-has-a-peer.md) (Proposed) |
+| Status | Accepted (2026-12-08). Built in `ops/postgres/spock/hub-authority/netbird.sql` (`admit_site`, `goat_hub_authorized`), the `spock-hub-directives` applier, both subscription tasks of `spock-mesh-peering`, the subscriptions of `ory-narrow-repset`, `join-node` phase 0 and `goatbuilder admit-site`. Decision 4 for the hub, amended by [ADR 1311](1311-the-hub-checks-a-join-once-it-has-a-peer.md) (Accepted) |
 | Date | 2026-12-08 |
 | Repo scope | goat core: `ops/postgres/spock/hub-authority/netbird.sql`, roles `spock-hub-directives`, `spock-mesh-peering` and `ory-narrow-repset` |
 | Amends | [ADR 1205](1205-the-highest-echelon-site-overrides-and-can-sever-every-other-site.md) D9 (where the join check runs, what it exempts, and that `ory-narrow-repset` makes it too) |
