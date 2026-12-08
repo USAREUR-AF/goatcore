@@ -102,7 +102,7 @@ A site with no phone peers gets an empty host list and no rows. `endstate.py che
 | Nothing in `never` runs, and every running container belongs to one of the node's services: its plays' rows, or the catalog row of a component its type file names in `services` or `may_run` (a local service that keeps its own state on the node) | the phone | FAIL for a `never` service; an orphan for any other |
 | The phone answers | `observe` | `UNREACHABLE` with NetBird's last-seen time for the peer |
 
-`UNREACHABLE` is a new grade, used only for a node type marked `reachable: when-on`. It is counted and printed, as `GAP` is, and it does not by itself make the site red; the site-side rows still grade. `grade --strict` turns it into a FAIL, for a run that has just built the phone and expects it on.
+`UNREACHABLE` is a new grade, used only for a node type marked `reachable: when-on`. It is counted and printed, as `GAP` is, and it does not by itself make the site red; the site-side rows still grade. Today `grade` turns the site red for any host that does not answer (`not unreachable` in its green rule, `endstate.py` line 1220); that set leaves out the hosts of a `reachable: when-on` node type, which are counted as `UNREACHABLE` instead. `grade --strict` turns it into a FAIL, for a run that has just built the phone and expects it on.
 
 ## Alternatives not chosen
 
