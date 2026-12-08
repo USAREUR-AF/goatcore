@@ -75,7 +75,7 @@ These hops are named so that no document counts them as validated encryption. Ea
 Building rows 1 to 11 starts now. None of them is a 1.0 gate row, none takes a 1.0 critical-path slot, and none blocks a 1.0 merge. Two rows head the fast-follow list in [`goatbuilder-v1-gate.md`](goatbuilder-v1-gate.md):
 
 - **Validation.** Every probe of §2 passes on the VM harness and on one standing goatnet.
-- **Deployment.** Every goatnet in the pin table runs the validated builds and the TLS hops. Each site's SPIRE server and agents move to the row 8 images in the same change (`spire` and `spire-agent` in `ops/pins/fleet-pins.yaml`), since an upstream agent against the new server falls back to P-256.
+- **Deployment.** Every goatnet in the pin table runs the validated builds and the TLS hops. Every SPIRE server and agent the goatnet runs moves to the row 8 images in the same change, whichever row 6 option serves a joiner (`spire` and `spire-agent` in `ops/pins/fleet-pins.yaml`), since an upstream agent against the new server falls back to P-256.
 
 ### 6.1 What a deployed goatnet runs
 
@@ -116,7 +116,7 @@ The change runs in four steps so that no client loses its connection at any poin
 1. **The server offers TLS.** `postgres-a` loads the OpenSSL FIPS provider with `default_properties = fips=yes`, serves its SPIFFE certificate with `ssl = on`, and adds `hostssl ... clientcert=verify-full` lines above its existing lines. Check: a client with `sslmode=verify-full` and its certificate connects, and `pg_stat_ssl` shows it.
 2. **Each client moves.** One client at a time, its connection string takes `sslmode=verify-full`, `sslcert`, `sslkey` and `sslrootcert`, and it connects as its own role. Check: its rows in `pg_stat_ssl` show `ssl = t` and its own DN, and the client's own health check passes.
 3. **Each replication pair moves.** Streaming replication's `primary_conninfo` and each logical subscription's connection string take the same options, one pair and one direction at a time. Check: the pair's connection shows in `pg_stat_ssl` on the provider, and a row written on each side arrives on the other.
-4. **The server refuses the rest.** Once `pg_stat_ssl` shows every connection to the server with `ssl = t`, `pg_hba.conf` keeps only the `hostssl ... clientcert=verify-full` lines and the server reloads. Check: the §2 database probe, a connection with `sslmode=disable` and one with no client certificate both refused, and `pg_stat_ssl` showing every connection with `ssl = t`. A replication peer that the goatnet's deployment plan holds on its current build keeps its existing `pg_hba.conf` line, named there as an exception, and the server's connection string to that peer stays as it is; the check then covers every connection but that peer's.
+4. **The server refuses the rest.** Once `pg_stat_ssl` shows every connection to the server with `ssl = t`, `pg_hba.conf` keeps only the `hostssl ... clientcert=verify-full` lines and the server reloads. Check: the §2 database probe, a connection with `sslmode=disable` and one with no client certificate both refused, and `pg_stat_ssl` showing every connection with `ssl = t`. A replication peer that the goatnet's deployment plan holds on its current build keeps its existing `pg_hba.conf` line, named there as an exception, and the server's connection string to that peer stays as it is; the check then covers every connection but that peer's. Until that peer moves, the goatnet does not count as deployed under §6.1.
 
 ### 6.4 Rollback
 
