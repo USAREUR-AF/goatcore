@@ -77,7 +77,7 @@ def lsn(text: str) -> int:
 
 
 def size_bytes(setting: str) -> int | None:
-    """max_slot_wal_keep_size as Postgres shows it ('1GB', '6144MB'); None for -1, no cap."""
+    """The live slot cap as Postgres shows the setting (a number and a unit) in bytes; None for -1, no cap."""
     if setting.strip() == "-1":
         return None
     m = re.fullmatch(r"(\d+)\s*(B|kB|MB|GB|TB)?", setting.strip())
