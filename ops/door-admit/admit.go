@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"slices"
 	"strings"
@@ -132,8 +133,12 @@ main{max-width:620px;margin:64px auto;padding:0 16px}h1{font-size:20px}code{back
 <p>If you belong to an admitted organization, ask a goatnet administrator to record your organization on your account. %s</p>
 </main></body></html>`
 
-// esc escapes text for HTML, as Python's html.escape(quote=True) does.
-var esc = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#x27;").Replace
+// esc escapes text for the refusal page exactly as Python's html.escape does, so the
+// page matches door_admit.py's byte for byte: html.EscapeString, with its numeric
+// quote references written as html.escape writes them.
+func esc(s string) string { return pyQuotes.Replace(html.EscapeString(s)) }
+
+var pyQuotes = strings.NewReplacer("&#39;", "&#x27;", "&#34;", "&quot;")
 
 func refusal(rules Rules, who, reason string) []byte {
 	service, rule := rules.Service, rules.RuleText

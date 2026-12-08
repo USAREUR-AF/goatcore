@@ -65,6 +65,7 @@ CASES = [
     ("refuse: no token", req("GET", "/")),
     ("refuse: no token, the forwarded e-mail is shown", req("GET", "/", ["X-Forwarded-Email: who@example.org"])),
     ("refuse: the refusal page escapes the caller", req("GET", "/", ["X-Forwarded-Email: <script>alert(1)</script>"])),
+    ("refuse: the refusal page escapes quotes and ampersands", req("GET", "/", ["X-Forwarded-Email: a\"b'c&d&#39;e"])),
     ("refuse: Basic, not Bearer", req("GET", "/", ["Authorization: Basic eDp5"])),
     ("refuse: a token of two parts", req("GET", "/", ["Authorization: Bearer a.b"])),
     ("refuse: payload JSON null", req("GET", "/", ["Authorization: Bearer a.bnVsbA.c"])),

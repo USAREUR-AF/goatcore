@@ -76,6 +76,10 @@
   "raw": "GET / HTTP/1.1\r\nHost: door.zagros.example\r\nX-Forwarded-Email: <script>alert(1)</script>\r\nConnection: close\r\n\r\n"
  },
  {
+  "name": "refuse: the refusal page escapes quotes and ampersands",
+  "raw": "GET / HTTP/1.1\r\nHost: door.zagros.example\r\nX-Forwarded-Email: a\"b'c&d&#39;e\r\nConnection: close\r\n\r\n"
+ },
+ {
   "name": "refuse: Basic, not Bearer",
   "raw": "GET / HTTP/1.1\r\nHost: door.zagros.example\r\nAuthorization: Basic eDp5\r\nConnection: close\r\n\r\n"
  },
