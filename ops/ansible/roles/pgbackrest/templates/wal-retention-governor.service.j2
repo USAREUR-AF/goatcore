@@ -9,3 +9,12 @@ Type=oneshot
 EnvironmentFile=/etc/default/wal-retention-governor
 ExecStart=/usr/local/sbin/wal-retention-governor
 TimeoutStartSec=60
+# The script only talks to the docker socket and syslog: no file writes, no
+# new privileges. The docker socket stays root-equivalent; this narrows the rest.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes

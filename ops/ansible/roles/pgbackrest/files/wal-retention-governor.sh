@@ -64,9 +64,18 @@ if [[ "$recovery" == "t" ]]; then
   exit 0
 fi
 
-seconds() { q "SELECT extract(epoch FROM interval '$1')::int"; }
-connected_s=$(seconds "$CONNECTED") || fail "CONNECTED '$CONNECTED' is not an interval"
-degraded_s=$(seconds "$DEGRADED") || fail "DEGRADED '$DEGRADED' is not an interval"
+# The two settings were checked above against ^[0-9]+(s|min|h)$, so their
+# lengths in seconds are computed here, not read back from postgres.
+seconds() {
+  local n=${1%%[a-z]*}
+  case "${1#"$n"}" in
+    s) echo $((10#$n)) ;;
+    min) echo $((10#$n * 60)) ;;
+    h) echo $((10#$n * 3600)) ;;
+  esac
+}
+connected_s=$(seconds "$CONNECTED")
+degraded_s=$(seconds "$DEGRADED")
 
 behind=$(q "SELECT coalesce(max(ceil(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)
               / pg_size_bytes(current_setting('wal_segment_size'))::numeric)), 0)::int
@@ -75,8 +84,12 @@ behind=$(q "SELECT coalesce(max(ceil(pg_wal_lsn_diff(pg_current_wal_lsn(), resta
   || fail "cannot read pg_replication_slots"
 current_s=$(q "SELECT extract(epoch FROM current_setting('archive_timeout')::interval)::int") \
   || fail "cannot read archive_timeout"
-[[ "$behind" =~ ^[0-9]+$ && "$current_s" =~ ^[0-9]+$ ]] \
-  || fail "unexpected reading (behind='$behind' archive_timeout='$current_s')"
+# Every value below is used in (( )), which evaluates a variable's text as an
+# expression: each must be a plain whole number before any comparison.
+for v in "$behind" "$current_s" "$connected_s" "$degraded_s"; do
+  [[ "$v" =~ ^[0-9]+$ ]] \
+    || fail "unexpected reading (behind='$behind' archive_timeout='$current_s' connected='$connected_s' degraded='$degraded_s')"
+done
 
 want=""
 if (( behind > DEGRADE_SEGMENTS )); then
