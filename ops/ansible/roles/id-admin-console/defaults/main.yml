@@ -127,8 +127,10 @@ id_admin_console_repo_access_content: |
 # committed — set GITHUB_ONBOARD_TOKEN in the deploy environment.
 id_admin_console_github_onboard_token: "{{ lookup('env', 'GITHUB_ONBOARD_TOKEN') | default('', true) }}"
 
-# Per-IdP admin URLs (loopback on the mgmt-host since the console runs
-# on the same host as Kratos + Hydra).
+# Per-IdP admin URLs. The site's Kratos and Hydra admin APIs are reached on
+# the internal ory-admin network, which the console joins, by their aliases
+# there (kratos-admin, hydra-admin); the admin ports are refused on mgmt and
+# on every other bridge (ory-admin-guard role).
 #
 # Tenant IdP is always present (every site has at least one Kratos for
 # site services). Operator IdP per ADR 0842 only lives on Orin-C in the
@@ -139,7 +141,7 @@ id_admin_console_github_onboard_token: "{{ lookup('env', 'GITHUB_ONBOARD_TOKEN')
 # skips the operator IdP entirely (no entry in the dropdown, no 502 on
 # selection). To enable on a three-Orin site: override these to the
 # real URLs in group_vars/<site>_hosts/vars.yml.
-id_admin_console_idp_tenant_kratos_admin_url: "http://kratos:4434"
+id_admin_console_idp_tenant_kratos_admin_url: "http://kratos-admin:4434"
 id_admin_console_idp_tenant_hydra_admin_url: "http://hydra-admin:4445"
 id_admin_console_idp_tenant_label: "Site users"
 id_admin_console_idp_operator_kratos_admin_url: ""

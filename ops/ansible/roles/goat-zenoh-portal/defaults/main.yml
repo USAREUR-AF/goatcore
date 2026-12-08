@@ -345,10 +345,11 @@ portal_operator_approval_required: true
 # render the per-vendor identity roster on /admin/vendor-activity.html
 # (Block 83 / 83C.4). Optional: when empty, the admin page renders
 # activity counts without the identity-roster column and gap-notes the
-# absence inline. Kratos admin port has no bearer auth on the trial
-# fabric — network segmentation is the gate (the portal lives on the
-# same docker network as Kratos). Default empty so existing
-# sites stay unchanged on apply; opt in per-site via group_vars.
+# absence inline. The Kratos admin API has no authentication of its own:
+# set, the portal joins the internal ory-admin network and reaches it as
+# http://kratos-admin:4434 (the admin port is refused on every other
+# bridge). Default empty so existing sites stay unchanged on apply; opt in
+# per-site via group_vars.
 portal_kratos_admin_url: ""
 
 # Sunset banner shown in the UI. Empty = no banner. Format whatever you

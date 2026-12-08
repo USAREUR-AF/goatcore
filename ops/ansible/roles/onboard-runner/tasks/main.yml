@@ -438,6 +438,11 @@
 - name: Bring the runner up (only when the go-live gate is on)
   when: onboard_runner_enabled | bool
   block:
+    # The runner's native onboard reaches the Kratos admin API on the
+    # internal ory-admin network, which its compose file declares external.
+    - name: ory-admin network exists
+      ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/ory-admin-network.yml"
+
     - name: Pull the runner image
       community.docker.docker_compose_v2_pull:
         project_src: "{{ onboard_runner_dir }}"

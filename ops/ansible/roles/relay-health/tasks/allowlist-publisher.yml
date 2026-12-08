@@ -11,6 +11,12 @@
 #      standalone maintenance path" follow-up noted in
 #      relay-health-dashboard.md §"Mesh-dashboard sunset").
 
+# The publisher reads Kratos from a curl container on the internal ory-admin
+# network.
+- name: relay-health | ory-admin network exists (allowlist publisher)
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/ory-admin-network.yml"
+  when: relay_health_allowlist_publish_url | default('') | length > 0
+
 - name: relay-health | install allowlist auto-sync publisher (Thor)
   ansible.builtin.copy:
     src: "{{ relay_health_src_dir }}/relay-health-allowlist-publish.sh"

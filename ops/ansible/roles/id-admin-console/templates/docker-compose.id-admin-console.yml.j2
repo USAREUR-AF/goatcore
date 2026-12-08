@@ -101,8 +101,11 @@ services:
     # network by name (goat-id-console:9443) — no host publish needed.
     ports:
       - "127.0.0.1:${ID_ADMIN_CONSOLE_HOST_PORT:-8088}:8080"
+    # ory-admin: the Kratos and Hydra admin APIs (kratos-admin:4434,
+    # hydra-admin:4445), which are refused on mgmt.
     networks:
       - mgmt
+      - ory-admin
 {% if id_admin_console_notify_mgmt_url | default('') | length > 0 and id_admin_console_notify_mgmt_host_addr | default('') | length > 0 %}
     # NetBird management API name -> the host's traefik
     # (id_admin_console_notify_mgmt_host_addr in defaults/main.yml).
@@ -150,3 +153,7 @@ networks:
   mgmt:
     external: true
     name: mgmt
+  # Created by ops/ansible/tasks/ory-admin-network.yml (internal).
+  ory-admin:
+    external: true
+    name: ory-admin

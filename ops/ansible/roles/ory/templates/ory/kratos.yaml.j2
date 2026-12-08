@@ -45,7 +45,9 @@ serve:
         - Content-Type
         - Set-Cookie
   admin:
-    base_url: http://kratos:4434/
+    # The admin API's container name on the internal ory-admin network
+    # (docker-compose.ory.yml).
+    base_url: http://kratos-admin:4434/
 
 identity:
   default_schema_id: default
@@ -58,10 +60,11 @@ identity:
 # /login with `?login_challenge=...` and Kratos returns:
 #   "refusing to parse login_challenge query parameter because
 #    oauth2_provider.url is invalid or unset"
-# Hydra admin port (4445) is loopback-only inside the compose network;
-# Kratos reaches it via Docker DNS `hydra:4445`.
+# Hydra's admin API (4445) is on the internal ory-admin network, which Kratos
+# joins; Kratos reaches it there as `hydra-admin:4445`. On the host it is
+# published on 127.0.0.1:4445 only.
 oauth2_provider:
-  url: http://hydra:4445
+  url: http://hydra-admin:4445
 
 selfservice:
   default_browser_return_url: "https://auth.{{ site_id }}.{{ site_dns_zone }}/"

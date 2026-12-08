@@ -6462,10 +6462,11 @@ async fn reissue_device_key_native(
 }
 
 /// Per-goatnet Ory site-Kratos config the native OIDC leg (P2.4) needs: the
-/// Thor's mesh SSH endpoint (the Kratos admin API binds `127.0.0.1:4434`
-/// in-container and is deliberately NOT on the mesh/public — it creates any
-/// identity with no auth of its own, so it must be reached FROM the Thor), the
-/// in-container admin URL, and the public login URL for the bundle. Mirrored
+/// Thor's mesh SSH endpoint (the Kratos admin API is published on the Thor's
+/// `127.0.0.1:4434` and on the internal `ory-admin` Docker network only, never
+/// on the mesh or public — it creates any identity with no auth of its own, so
+/// it must be reached FROM the Thor), the Thor-local admin URL, and the public
+/// login URL for the bundle. Mirrored
 /// from `ory_site_kratos_admin_host_map` in `ops/ansible/operator-onboard.yml`
 /// (the SoT). Unknown env → None, and the Ory leg is skipped with a pointer to
 /// the Ansible path.

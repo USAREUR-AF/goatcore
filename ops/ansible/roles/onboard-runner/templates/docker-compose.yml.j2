@@ -72,7 +72,8 @@ services:
       # already carries; the SVID leg belongs to the runner's own client.
       GOAT_ONBOARD_ENDPOINT: "{{ onboard_runner_onboard_internal_url }}"
       # The native onboard's Ory leg runs `sh -c 'curl …'` IN-container against
-      # the sibling Kratos admin API (no SSH), reaching it by container name.
+      # the sibling Kratos admin API (no SSH), reaching it by its alias on the
+      # internal ory-admin network.
       GOAT_ONBOARD_KRATOS_LOCAL: "1"
       GOAT_ONBOARD_KRATOS_ADMIN_URL: "{{ onboard_runner_kratos_admin_url }}"
       # Stamped into the mint's audit event (runner-executed / operator-approved).
@@ -200,8 +201,11 @@ services:
 {% endif %}
     security_opt:
       - no-new-privileges:true
+    # ory-admin: the Kratos admin API (kratos-admin:4434), refused on
+    # {{ onboard_runner_network }}.
     networks:
       - "{{ onboard_runner_network }}"
+      - ory-admin
     labels:
       - "traefik.enable=false"
     logging:
@@ -250,3 +254,7 @@ services:
 networks:
   {{ onboard_runner_network }}:
     external: true
+  # Created by ops/ansible/tasks/ory-admin-network.yml (internal).
+  ory-admin:
+    external: true
+    name: ory-admin
