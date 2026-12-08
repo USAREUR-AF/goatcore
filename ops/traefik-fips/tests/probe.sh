@@ -31,8 +31,18 @@
 #   4. The key-exchange group (ADR 1305). A TLS client in FIPS mode
 #      (tests/tlsgroup, built with GOFIPS140 and run with GODEBUG=fips140=only
 #      in the Dockerfile's Go image) ends on SecP256r1MLKEM768 when it offers
-#      it first, on a hybrid post-quantum group when it offers X25519MLKEM768
-#      first, and on P-256 when it offers P-256 only; on both names.
+#      it first, on X25519MLKEM768 when it offers X25519MLKEM768 first (Go's
+#      server takes the client's first post-quantum group when it carries a
+#      key share for it), and on P-256 when it offers P-256 only; on both names.
+#   5. ACME issuance under fips140=only. A second Traefik, with a certificate
+#      resolver shaped as traefik-acme/docker-compose.acme.yml.j2's `le`
+#      (DNS-01, the default account and certificate key type), obtains a
+#      certificate from a lab ACME server, Pebble, and serves it. lego's
+#      `exec` DNS provider stands in for `cloudflare`: it posts the TXT record
+#      to pebble-challtestsrv, which answers Pebble's DNS-01 lookup. The
+#      account key, the signed ACME requests, the TLS client to the ACME
+#      server, the CSR and the stored certificate all run in the module in
+#      approved mode.
 #
 # Needs: docker, openssl, curl. Runs on bash 3.2.
 set -euo pipefail
@@ -45,6 +55,11 @@ MODULE="v1.0.0-c2097c7c"
 GO_IMAGE="${GO_IMAGE:-$(sed -n 's/^FROM \(golang:[^ ]*\) AS build$/\1/p' "$HERE/../Dockerfile")}"
 [ -n "$GO_IMAGE" ] || { echo "FATAL no build image in $HERE/../Dockerfile"; exit 1; }
 PORT="${TRAEFIK_PROBE_PORT:-24843}"
+ACME_PORT="${TRAEFIK_PROBE_ACME_PORT:-$((PORT + 1))}"
+# Pebble v2.10.3: the lab ACME server and its DNS test server.
+PEBBLE_IMAGE="${PEBBLE_IMAGE:-ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef}"
+CHALLTESTSRV_IMAGE="${CHALLTESTSRV_IMAGE:-ghcr.io/letsencrypt/pebble-challtestsrv:2.10.3@sha256:0152c8cb506e2ecba2900ed47d23932e27e3e6575a7d2c8ef93c7719ee3dea4c}"
+ACME_NAME="acme.zagros.example"
 
 TAG="traefik-fips-probe-$$"
 WORK="$(mktemp -d)"
@@ -58,10 +73,12 @@ die() { printf 'FATAL %s\n' "$*"; exit 1; }
 cleanup() {
     rc=$?
     if [ "$rc" -ne 0 ] || [ "$FAILS" -ne 0 ]; then
-        echo "--- last log lines: traefik"
-        docker logs --tail 40 "$TAG" 2>&1 || true
+        for c in "$TAG" "$TAG-acme" "$TAG-pebble"; do
+            echo "--- last log lines: $c"
+            docker logs --tail 40 "$c" 2>&1 || true
+        done
     fi
-    docker rm -f "$TAG" >/dev/null 2>&1 || true
+    docker rm -f "$TAG" "$TAG-acme" "$TAG-pebble" "$TAG-challtestsrv" >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
     rm -rf "$WORK"
 }
@@ -227,11 +244,9 @@ for name in front.probe mtls.probe; do
         || fail "$name with a FIPS client offering SecP256r1MLKEM768 first ended on '${got}'"
 
     got="$(group_of X25519MLKEM768,SecP256r1MLKEM768,CurveP256 "$name")"
-    case "$got" in
-        X25519MLKEM768|SecP256r1MLKEM768)
-            pass "$name negotiates a hybrid post-quantum group ($got) with a FIPS client offering X25519MLKEM768 first" ;;
-        *)  fail "$name with a FIPS client offering X25519MLKEM768 then SecP256r1MLKEM768 ended on '${got}'" ;;
-    esac
+    [ "$got" = "X25519MLKEM768" ] \
+        && pass "$name negotiates X25519MLKEM768 with a FIPS client offering it first" \
+        || fail "$name with a FIPS client offering X25519MLKEM768 then SecP256r1MLKEM768 ended on '${got}'"
 
     got="$(group_of CurveP256 "$name")"
     [ "$got" = "CurveP256" ] \
@@ -241,6 +256,95 @@ done
 if [ "$FAILS" -ne 0 ]; then
     echo "--- FIPS client output"
     printf '%s\n' "$GROUPS_OUT" | tail -40
+fi
+
+# --- 5. ACME issuance -------------------------------------------------------
+mkdir -p "$WORK/acme" "$WORK/acme-data"
+cid="$(docker create "$PEBBLE_IMAGE")"
+docker cp -q "$cid:/test/certs/pebble.minica.pem" "$WORK/acme/pebble.minica.pem"
+docker rm "$cid" >/dev/null
+# lego's `exec` DNS provider runs this as: <present|cleanup> <fqdn> <value>
+cat > "$WORK/acme/dns-exec.sh" <<'SH'
+#!/bin/sh
+set -e
+case "$1" in
+    present) body="{\"host\":\"$2\",\"value\":\"$3\"}"; path=set-txt ;;
+    cleanup) body="{\"host\":\"$2\"}"; path=clear-txt ;;
+    *) exit 0 ;;
+esac
+wget -q -O- --header 'Content-Type: application/json' --post-data "$body" "http://challtestsrv:8055/$path"
+SH
+cat > "$WORK/acme/traefik.yml" <<'YML'
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+entryPoints:
+  websecure:
+    address: ":8443"
+ping:
+  manualRouting: true
+providers:
+  file:
+    filename: /etc/traefik/dynamic.yml
+certificatesResolvers:
+  le:
+    acme:
+      email: probe@example.org
+      storage: /data/acme.json
+      caServer: https://pebble:14000/dir
+      dnsChallenge:
+        provider: exec
+        resolvers: ["challtestsrv:8053"]
+        propagation:
+          disableChecks: true
+          delayBeforeChecks: 1s
+log:
+  level: INFO
+YML
+printf '%s\n' 'http:' '  routers:' '    acme:' \
+    "      rule: \"Host(\`${ACME_NAME}\`)\"" \
+    '      entryPoints: [websecure]' '      service: ping@internal' \
+    '      tls:' '        certResolver: le' > "$WORK/acme/dynamic.yml"
+chmod 0755 "$WORK/acme/dns-exec.sh"
+chmod 0644 "$WORK/acme/traefik.yml" "$WORK/acme/dynamic.yml" "$WORK/acme/pebble.minica.pem"
+
+docker run -d --name "$TAG-challtestsrv" --network "$NET" --network-alias challtestsrv \
+    "$CHALLTESTSRV_IMAGE" -management :8055 -dnsserver :8053 \
+    -http01 "" -https01 "" -tlsalpn01 "" -doh "" >/dev/null
+docker run -d --name "$TAG-pebble" --network "$NET" --network-alias pebble \
+    -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 \
+    "$PEBBLE_IMAGE" -config /test/config/pebble-config.json -dnsserver challtestsrv:8053 >/dev/null
+docker run -d --name "$TAG-acme" --network "$NET" \
+    -p "127.0.0.1:${ACME_PORT}:8443" -e EXEC_PATH=/etc/traefik/dns-exec.sh \
+    -e LEGO_CA_CERTIFICATES=/etc/traefik/pebble.minica.pem \
+    -v "$WORK/acme:/etc/traefik:ro" -v "$WORK/acme-data:/data" \
+    "$IMAGE" --configFile=/etc/traefik/traefik.yml >/dev/null
+
+issuer=""
+i=0
+while [ "$i" -lt 90 ]; do
+    issuer="$(openssl s_client -connect "127.0.0.1:${ACME_PORT}" -servername "$ACME_NAME" </dev/null 2>/dev/null \
+        | openssl x509 -noout -issuer 2>/dev/null || true)"
+    case "$issuer" in *Pebble*) break ;; esac
+    i=$((i + 1)); sleep 2
+done
+case "$issuer" in
+    *Pebble*) pass "traefik under fips140=only obtained and serves an ACME certificate for $ACME_NAME by DNS-01 ($issuer)" ;;
+    *)        fail "traefik under fips140=only did not obtain an ACME certificate for $ACME_NAME (served issuer: '${issuer}')" ;;
+esac
+if docker exec "$TAG-acme" cat /proc/1/environ | tr '\0' '\n' | grep -qx "GODEBUG=fips140=only"; then
+    pass "the ACME traefik runs with GODEBUG=fips140=only"
+else
+    fail "the ACME traefik does not run with GODEBUG=fips140=only"
+fi
+keytype="$(docker exec "$TAG-acme" cat /data/acme.json 2>/dev/null | sed -n 's/.*"KeyType": *"\([^"]*\)".*/\1/p' | head -1)"
+[ -n "$keytype" ] && pass "the ACME account and certificate keys are $keytype, the resolver's default" \
+    || fail "no key type recorded in acme.json"
+if docker logs "$TAG-acme" 2>&1 | grep -qiE 'fips|panic'; then
+    fail "the ACME traefik logged a FIPS refusal or a panic"
+    docker logs "$TAG-acme" 2>&1 | grep -iE 'fips|panic' | head -5
+else
+    pass "the ACME traefik logged no FIPS refusal and no panic"
 fi
 
 # --- verdict ----------------------------------------------------------------
