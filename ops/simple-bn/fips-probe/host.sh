@@ -47,7 +47,10 @@ skip() { echo "SKIP  $1: $2"; case " $failed_parts " in *" $1 "*) ;; *) failed_p
 tls() { # endpoint, then s_client options
     local ep=$1
     shift
-    printf 'GET /healthz HTTP/1.0\r\n\r\n' | timeout 10 env -u OPENSSL_CONF openssl s_client -connect "$ep" \
+    # -brief: the protocol, ciphersuite, verification and group, and the server's reply after them
+    # (without it s_client's session dump comes instead of the reply). -ign_eof: wait for the reply
+    # after the request is sent.
+    printf 'GET /healthz HTTP/1.0\r\n\r\n' | timeout 10 env -u OPENSSL_CONF openssl s_client -brief -connect "$ep" \
         -CAfile "$CA" -verify_return_error -ign_eof "$@" >"$work/out" 2>&1
 }
 alert() { grep -o -E '(alert [a-z ]+|SSL alert number [0-9]+|no protocols available|no ciphers available)' "$work/out" | head -1; }
@@ -108,13 +111,12 @@ for e in $endpoints; do
     ok=no
     if tls "$ep" -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups P-256 -cert "$CERT" -key "$KEY" \
         && grep -q 'Ciphersuite: TLS_AES_256_GCM_SHA384\|Cipher is TLS_AES_256_GCM_SHA384' "$work/out" \
-        && grep -q 'Verify return code: 0 (ok)' "$work/out" && grep -q '^HTTP/' "$work/out"; then
+        && grep -q -E '^Verification: OK|Verify return code: 0 \(ok\)' "$work/out" && grep -q '^HTTP/' "$work/out"; then
         ok=yes
         pass approved "$unit $ep: TLS 1.3, TLS_AES_256_GCM_SHA384, P-256, client certificate, server certificate verified"
     else
         fail approved "$unit $ep: TLS 1.3, TLS_AES_256_GCM_SHA384, P-256, client certificate ($(alert))"
     fi
-    grp=$(grep -o -E '(Negotiated TLS1.3 group|Server Temp Key|Peer Temp Key): [^,]*(, [A-Za-z0-9_-]+)?' "$work/out" | head -1)
     # refused: the endpoint completed the approved handshake above, answered nothing here, and sent
     # a TLS alert, which is the evidence. Without the approved handshake a failed connection proves
     # nothing about what the endpoint refuses.
@@ -134,12 +136,26 @@ for e in $endpoints; do
     refused "a client offering only X25519"
     tls "$ep" -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384
     refused "a client with no certificate"
-    # group (ADR 1305 decision 4: the module has no ML-KEM, so the hop's group is P-256)
-    case "$grp" in
-    *prime256v1* | *P-256* | *secp256r1*)
-        pass group "$unit $ep: OpenSSL FIPS Provider ${v:-3.1.2} has no ML-KEM: P-256 ($grp)" ;;
-    *) fail group "$unit $ep: the negotiated group is P-256 (${grp:-not reported})" ;;
-    esac
+    # group (ADR 1305 decision 4: the module has no ML-KEM, so the hop's group is P-256). The client
+    # offers X25519 first and P-256 second, as a default client does, so a server that took a group
+    # outside the module would be seen taking X25519; then only groups outside the module, refused.
+    tls "$ep" -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups X25519:P-256 -cert "$CERT" -key "$KEY"
+    grp=$(grep -o -E '(Negotiated TLS1.3 group|Server Temp Key|Peer Temp Key): [^,]*(, [A-Za-z0-9_-]+)?' "$work/out" | head -1)
+    if ! grep -q '^HTTP/' "$work/out"; then
+        fail group "$unit $ep: a client offering X25519 then P-256 is answered ($(alert))"
+    else
+        case "$grp" in
+        *prime256v1* | *P-256* | *secp256r1*)
+            pass group "$unit $ep: offered X25519 then P-256, P-256 negotiated: OpenSSL FIPS Provider ${v:-3.1.2} has no ML-KEM ($grp)" ;;
+        *) fail group "$unit $ep: offered X25519 then P-256, P-256 negotiated (${grp:-not reported})" ;;
+        esac
+    fi
+    tls "$ep" -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups X25519:X448 -cert "$CERT" -key "$KEY"
+    why=$(alert)
+    if [ "$ok" != yes ]; then fail group "$unit $ep: offered only X25519 and X448, refused (the approved handshake did not complete, so a refusal shows nothing)"
+    elif grep -q '^HTTP/' "$work/out"; then fail group "$unit $ep: offered only X25519 and X448, and was answered"
+    elif [ -z "$why" ]; then fail group "$unit $ep: offered only X25519 and X448, refused (no TLS alert in the client's output)"
+    else pass group "$unit $ep: offered only X25519 and X448, refused ($why)"; fi
 done
 
 n=$(echo "$failed_parts" | wc -w | tr -d ' ')
