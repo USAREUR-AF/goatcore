@@ -108,6 +108,18 @@
               Pass -e postgres_superuser_password=... (or source from env var).
               Do NOT hardcode or check in.
 
+        # Kratos and Hydra log in with this password over SCRAM-SHA-256, which keys an
+        # HMAC with it; the Go FIPS module refuses an HMAC key under 112 bits, so Kratos
+        # (fips140=only) does not start on a shorter one. Prints the length, never the value.
+        - name: POSTGRES_SUPERUSER_PASSWORD is at least 14 bytes (a SCRAM password on the Go FIPS module)
+          ansible.builtin.assert:
+            that: postgres_superuser_password | length >= 14
+            fail_msg: >-
+              postgres_superuser_password is {{ postgres_superuser_password | length }} characters; a SCRAM
+              password of a component on the Go FIPS module is at least 14 bytes (112 bits). Rotate it
+              to a longer value (goatbuilder secrets init generates 43 characters) before this deploy.
+            quiet: true
+
         - name: Require signal_uri (peer-reachable URL daemons dial during enrollment)
           ansible.builtin.assert:
             that: signal_uri is defined and signal_uri | length > 0
