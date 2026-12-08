@@ -2644,7 +2644,6 @@ mod deprecation_tests {
     }
 }
 
-
 #[cfg(test)]
 mod join_node_help_tests {
     use super::Cli;
@@ -2663,7 +2662,8 @@ mod join_node_help_tests {
             .spawn(|| {
                 let cmd = Cli::command();
                 let join = cmd.find_subcommand("join-node").unwrap();
-                join.get_arguments().find(|a| a.get_id() == "class").and_then(|a| a.get_help()).map(|h| h.to_string()).unwrap_or_default()
+                let help = join.get_arguments().find(|a| a.get_id() == "class").and_then(|a| a.get_help()).map(|h| h.to_string()).unwrap_or_default();
+                help
             })
             .unwrap()
             .join()
