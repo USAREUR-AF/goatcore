@@ -39,7 +39,7 @@ Built: `ops/ci/check-schema-compat.py`, run by `.github/workflows/contract-gates
 - `additionalProperties` closed, or a property removed where `additionalProperties` is `false`;
 - a `const` changed, a `pattern` added, or a bound (`minimum`, `maximum`, `minLength`, `maxLength`, `minItems`, `maxItems`, `minProperties`, `maxProperties`) tightened;
 - a branch removed from `anyOf` or `oneOf`, or a branch added to `oneOf` (a document could then match two branches) or to `allOf`;
-- an `anyOf` or `oneOf` added where none of its branches accepts everything the release's schema accepted, so a property that becomes "the old form or a new one" passes;
+- an `anyOf` or `oneOf` added where none of its branches accepts everything the release's schema accepted, so a property that becomes "the old form or a new one" passes. For a `oneOf`, every other branch must also declare only types the release's schema did not, since a document matching two branches is refused; when that cannot be shown, the change is undecided (below);
 - an `if`, a `not`, a `multipleOf`, a `dependencies` or a `contains` added, or `uniqueItems` set.
 
 Branches of `anyOf`, `oneOf` and `allOf` are compared in order. `then`, `else`, `items`, `propertyNames` and `additionalProperties` are compared like any other subschema, with the same rules. Adding a branch to `anyOf` is allowed. Removing a property from a closed object is refused; for the contracts goatbuilder reads, a removal lands only in a major version (ADR 1228), as a new schema file.
@@ -50,7 +50,7 @@ Branches of `anyOf`, `oneOf` and `allOf` are compared in order. `then`, `else`, 
 
 The rule check catches a break that no fixture exercises. The replay catches what the rule check cannot follow, such as a document matching two `oneOf` branches.
 
-**Measured.** At HEAD against `goatbuilder/v0.18.9`, all four contracts pass, replaying 3, 181, 4 and 15 documents. Run over every pair of consecutive goatbuilder releases, the rules refuse one change: `goatbuilder/v0.11.1` turned `os.golden_image.file` in the platform family schema from a string into an object. They report the two `pattern` changes in the target type schema at `goatbuilder/v0.9.0` as undecided, which a record accepts. They pass the platform family's `models` at `goatbuilder/v0.9.0`, which became a `oneOf` of the old array form and a new map form. The self-test (`--self-test`) holds 21 rule cases and 7 repository cases.
+**Measured.** At HEAD against `goatbuilder/v0.18.9`, all four contracts pass, replaying 3, 181, 4 and 15 documents. Run over every pair of consecutive goatbuilder releases, the rules refuse one change: `goatbuilder/v0.11.1` turned `os.golden_image.file` in the platform family schema from a string into an object. They report the two `pattern` changes in the target type schema at `goatbuilder/v0.9.0` as undecided, which a record accepts. They pass the platform family's `models` at `goatbuilder/v0.9.0`, which became a `oneOf` of the old array form and a new map form. The self-test (`--self-test`) holds 22 rule cases and 7 repository cases.
 
 ### 3.2 Pin table (gate 3)
 
@@ -90,4 +90,4 @@ A field or a whole contract is removed only after it is deprecated. `ops/contrac
 
 ## 5. Where the gates run
 
-Each gate is a script under `ops/ci/` that runs locally with the same result. CI runs it on every pull request that changes the contract, one of its fixtures or one of its readers, as a required status. A tag push runs all five before the release is published.
+Each gate is a script under `ops/ci/` that runs locally with the same result. CI runs it on every pull request that changes the contract, one of its fixtures or one of its readers, and a tag push runs all five before the release is published. The `contract-gates` checks become a required status once all five gates run on main and have stayed green across several merges.

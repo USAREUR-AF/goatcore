@@ -296,6 +296,20 @@ def compare(old, new, oroot, nroot, path="#", out=None, seen=None):
                     out.extend(f)
             elif not any(f == [] for f in fits):
                 brk(f"{k} added and no branch accepts everything the release accepted")
+            elif k == "oneOf":
+                # A document the release accepted matches the branch that fits;
+                # it must match no other, or oneOf refuses it. Proven when every
+                # other branch declares only types the release's schema did not.
+                fit = next(i for i, f in enumerate(fits) if f == [])
+                ot = types(old)
+                def numeric(t):
+                    return t | {"integer"} if "number" in t else t
+                for i, b in enumerate(nb):
+                    if i == fit:
+                        continue
+                    bt = types(deref(b, nroot)[0])
+                    if ot is None or bt is None or numeric(ot) & numeric(bt):
+                        brk(f"oneOf added; branch {i} may also match a document the release accepted", "oneOf", unproven=True)
             continue
         if nb is None:
             # Removed: HEAD's schema must accept what each old branch accepted.
@@ -432,6 +446,7 @@ SELF_TEST_CASES = [
     ("oneOf branch added", lambda s: s["properties"]["pick"]["oneOf"].append({"type": "null"}), True),
     ("anyOf branch removed", lambda s: s["properties"]["any"]["anyOf"].pop(), True),
     ("oneOf added around the old form", lambda s: s["properties"].update(tags={"oneOf": [s["properties"]["tags"], {"type": "string"}]}), False),
+    ("oneOf added around the old form, other branch overlapping", lambda s: s["properties"].update(tags={"oneOf": [s["properties"]["tags"], {"type": "array"}]}), True),
     ("oneOf added without the old form", lambda s: s["properties"].update(tags={"oneOf": [{"type": "string"}, {"type": "integer"}]}), True),
     ("unjudged keyword added", lambda s: s["properties"]["tags"].update(unevaluatedItems=False), True),
     ("not added", lambda s: s["properties"]["kind"].update({"not": {"const": "image"}}), True),
