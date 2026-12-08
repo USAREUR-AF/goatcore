@@ -75,6 +75,69 @@ Building rows 1 to 11 starts now. None of them is a 1.0 gate row, none takes a 1
 - **Validation.** Every probe of §2 passes on the VM harness and on one standing goatnet.
 - **Deployment.** Every goatnet in the pin table runs the validated builds and the TLS hops. Each site's SPIRE server and agents move to the row 8 images in the same change (`spire` and `spire-agent` in `ops/pins/fleet-pins.yaml`), since an upstream agent against the new server falls back to P-256.
 
+### 6.1 What a deployed goatnet runs
+
+A goatnet counts as deployed when every component of §1 runs its validated build from the pin table and every hop carries the TLS that ADR 1302 decision 1 sets. Each validated build is a component row of `ops/pins/fleet-pins.yaml`, so a goatnet takes it through the same pin move and `ops/scripts/deploy-component.sh` run as any other image. Every connection class has the same target and the same test of done:
+
+| Connection class | Target | Done when |
+|---|---|---|
+| Service to service, on one machine or across machines: front door to backend, sidecar to upstream, application services, monitoring | mutual TLS, SPIFFE certificates from the site's SPIRE (ec-p256), both ends on a validated build | the component's §2 probe passes against the running goatnet |
+| Service to database | `sslmode=verify-full`; the client's SPIFFE certificate and key as `sslcert` and `sslkey`; the trust bundle of the server's SPIRE as `sslrootcert`; the client's own least-privileged role. The server on the OpenSSL FIPS provider, `pg_hba.conf` holding only `hostssl ... clientcert=verify-full` lines | `pg_stat_ssl` shows every connection with `ssl = t` and a client DN; a connection with `sslmode=disable` is refused |
+| Database replication, streaming and logical | as service to database, in each direction of each pair of servers | as service to database, on each server of the pair |
+| SPIRE agent to server; a federated server fetching the bundle | the row 8 images on the server and on every agent of the site | `ops/spire-fips/tests/probe.sh`'s module and group checks pass against the site's server |
+| Program to data router, router to router | each program's end and each router on the AWS-LC module | fips-probe's checks pass from each program's host |
+| Boundary host | `simple_bn_monitor_tls` and `simple_bn_fips` on | `ops/simple-bn/fips-probe/probe.sh` passes on the host |
+
+Postgres matches names, not SPIFFE IDs, so the database rows rest on two registration rules. libpq's `verify-full` compares the host in the connection string with the server certificate's DNS names and ignores its URI, so the Postgres server's SPIRE entry carries a DNS name for every name a client dials (`postgres-a` on the compose network, the server's mesh name for a replication peer). A SPIRE entry carries DNS names and no addresses, so every client, replication peers included, dials the server by name. `clientcert=verify-full` compares the client certificate's common name with the database role, and SPIRE writes an entry's first DNS name as the common name, so each client's entry carries a first DNS name that `pg_ident.conf` maps to that client's role and to no other. `spiffe-helper` writes the server's certificate, key and bundle and signals Postgres to reload them on each rotation; a client reads its files at each new connection.
+
+### 6.2 Order
+
+A component deploys once its §1 row reads built, measured and its probe passes in CI. Components that reach that state together move as one wave. Within a goatnet, the order follows what each step depends on:
+
+1. **Sign-in (row 1).** Kratos and Hydra move to their validated images: the same versions, the same database and configuration, the module mode set by each image (`GODEBUG` in `ops/ory-fips/Dockerfile`).
+2. **SPIRE (rows 6 and 8).** The site's server and every agent move to the row 8 images in one change, before any hop that takes a SPIFFE certificate from them (ADR 1302 decision 4). Like the sign-in images, they are the upstream version the goatnets run, on the same datastore.
+3. **Databases (row 5).** The four steps of §6.3, one site at a time.
+4. **Hops behind the front door and the other Go components (rows 7, 8, 9, 10).** Traefik, oauth2-proxy, NetBird signal and management, and goat's own services, each with the hops it serves.
+5. **grant-crypto (row 3) and the boundary host (row 2).**
+6. **Defense in depth (row 11)** last, because it changes the networks every earlier hop runs on.
+
+Across goatnets, each wave climbs the release ladder: the rehearsal of §6.5, then the dev tier, the preproduction tier and the production tier, then every other goatnet in the pin table. A wave moves to the next tier only when every probe of the wave passes on the tier below.
+
+### 6.3 Moving a database to `sslmode=verify-full`
+
+The change runs in four steps so that no client loses its connection at any point: the server first offers TLS while still accepting what it accepted before, the clients move one at a time, and the server refuses everything else only when every connection already uses TLS.
+
+1. **The server offers TLS.** `postgres-a` loads the OpenSSL FIPS provider with `default_properties = fips=yes`, serves its SPIFFE certificate with `ssl = on`, and adds `hostssl ... clientcert=verify-full` lines above its existing lines. Check: a client with `sslmode=verify-full` and its certificate connects, and `pg_stat_ssl` shows it.
+2. **Each client moves.** One client at a time, its connection string takes `sslmode=verify-full`, `sslcert`, `sslkey` and `sslrootcert`, and it connects as its own role. Check: its rows in `pg_stat_ssl` show `ssl = t` and its own DN, and the client's own health check passes.
+3. **Each replication pair moves.** Streaming replication's `primary_conninfo` and each logical subscription's connection string take the same options, one pair and one direction at a time. Check: the pair's connection shows in `pg_stat_ssl` on the provider, and a row written on each side arrives on the other.
+4. **The server refuses the rest.** Once `pg_stat_ssl` shows every connection to the server with `ssl = t`, `pg_hba.conf` keeps only the `hostssl ... clientcert=verify-full` lines and the server reloads. Check: the §2 database probe, a connection with `sslmode=disable` and one with no client certificate both refused, and `pg_stat_ssl` showing every connection with `ssl = t`.
+
+### 6.4 Rollback
+
+No step of the deployment changes stored data, so every rollback is a revert of an image or a configuration through the same play, and none needs a restore from backup. A revert runs the steps of a wave in reverse order.
+
+| Step | Rollback | Verified by |
+|---|---|---|
+| A validated image (sign-in, Traefik, oauth2-proxy, NetBird, goat's services) | the previous pin, through `deploy-component.sh` and the component's deploy play; the deploy ledger records the previous digest | the ledger's newest row names the previous digest; the component's health checks pass |
+| SPIRE | the server and every agent back to the previous pins in one change | an agent attests and a workload receives its SVID; the trust bundle is unchanged |
+| §6.3 step 4 | the previous `pg_hba.conf`, then a reload | a client on its previous connection string connects |
+| §6.3 steps 2 and 3 | the client's or the pair's previous connection string | the client's health check; rows flow both ways across the pair |
+| §6.3 step 1 | `ssl = off` and the previous `pg_hba.conf`, once no client uses `sslmode=verify-full` | every client connects on its previous connection string |
+
+The `spire` and `spire-agent` rows of the pin table read `rollback: none`. Each becomes `rollback: pin-revert` in the pull request that records a rehearsal of §6.5 in which the server and agents moved to the row 8 images, back, and forward again, with SVIDs issued at each stage and the trust bundle unchanged.
+
+### 6.5 Rehearsal on a lab goatnet
+
+Before a wave reaches the dev tier, it runs on a lab goatnet: a founder site and a joiner site at the full preset, built on relay hosts at the goatcore commit the dev tier will run, with a pin-table row of its own. The rehearsal runs the commands the tiers will run, unchanged:
+
+1. Stand the lab goatnet up and run each probe of the wave. Each fails on the checks the upstream build fails (§1).
+2. Apply the wave: the pin moves and the deploy plays, in the order of §6.2, the database steps of §6.3 on both sites.
+3. Run each probe of the wave, which must pass, and the data-path checks: sign-in end to end, a workload's SVID issued, rows written at each site arriving at the other, and the deploy ledgers matching the pins.
+4. Roll back by §6.4. The probes fail as in step 1, and the data-path checks still pass.
+5. Apply the wave again, and run step 3 again.
+
+The record names the goatcore commit, the pin-table change, each command and its result. A tier runs a wave only with a rehearsal record of that wave at a commit the tier's run matches.
+
 ## 7. Post-quantum key exchange on each hop
 
 goat's position: every layer of goat moves to post-quantum cryptography, and goat keeps pace with industry by adopting open-source post-quantum capabilities as they ship. [ADR 1305](../adr/1305-every-mutual-tls-hop-negotiates-a-post-quantum-key-exchange-inside-its-validated-module.md) (Accepted) sets the rule for mutual-TLS hops: SecP256r1MLKEM768 negotiated inside the validated module, ML-KEM-1024 where CNSA 2.0 applies, X25519MLKEM768 only on a hop that makes no FIPS claim, and ECDH on P-256 inside the module, listed as not post-quantum, where the module has no ML-KEM.
