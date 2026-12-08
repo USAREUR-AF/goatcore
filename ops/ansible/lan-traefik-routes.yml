@@ -232,3 +232,40 @@
           mgmt-identity-cert.pem and mgmt-identity-key.pem aside, run
           ops/scripts/mint-site-certs.sh {{ site_id }} --only mgmt-identity, and
           re-run this play (docs/operations/host-site-node-credentialing.md).
+
+    # The check above dials 127.0.0.1 with the name as SNI, so it passes without
+    # DNS. A person reaches the console by its name: ask the site's LAN DNS
+    # (lan-coredns, on lan_bind_ip) for it, as the role's own smoke test asks for
+    # the mgmt host. A zone file rendered before the console was named lacks it,
+    # and nothing rewrites an existing zone.
+    - name: lan-routes | the site's LAN DNS answers the identity console's name
+      when:
+        - id_admin_console_enabled | default(false) | bool
+        - lan_coredns_enabled | default(false) | bool
+      vars:
+        lan_console_name: "admin.auth.{{ site_id }}.{{ site_dns_zone }}"
+        lan_dns_server: "{{ lan_bind_ip | default(ansible_host | default(inventory_hostname)) }}"
+      ansible.builtin.command:
+        cmd: >-
+          dig @{{ lan_dns_server }} -p {{ lan_coredns_port | default(53) }}
+          {{ lan_console_name }} A +short +time=2 +tries=2
+      register: lan_console_dns
+      changed_when: false
+      failed_when: false
+
+    - name: lan-routes | refuse when the site's LAN DNS does not answer the identity console's name
+      when:
+        - id_admin_console_enabled | default(false) | bool
+        - lan_coredns_enabled | default(false) | bool
+        - lan_console_dns.rc != 0 or (lan_console_dns.stdout | trim) == ''
+      ansible.builtin.fail:
+        msg: >-
+          GB-641 admin.auth.{{ site_id }}.{{ site_dns_zone }} has no answer from the
+          site's LAN DNS ({{ lan_bind_ip | default(ansible_host | default(inventory_hostname)) }}:{{ lan_coredns_port | default(53) }}:
+          {{ (lan_console_dns.stdout ~ ' ' ~ lan_console_dns.stderr) | trim | default('empty answer', true) }}).
+          The zone file predates the console's name. Add the line
+          "<the host's LAN address> admin.auth.{{ site_id }}.{{ site_dns_zone }}" to
+          ops/dns/{{ site_id }}/{{ lan_dns_zone | default(site_id ~ '.lan') }}.hosts (the address
+          of its auth.{{ site_id }}.{{ site_dns_zone }} line), re-run
+          lan-coredns-deploy.yml -e target={{ target }}, then this play
+          (docs/operations/host-site-node-credentialing.md).

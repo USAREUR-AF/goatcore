@@ -12,7 +12,9 @@ site's CA verifies for that name against the site's root.
 
 lan-traefik-routes.yml checks that the certificate Traefik answers with for that
 name names it, and stops with GB-641 and the re-mint steps when it does not: a
-site whose leaf predates the name would otherwise deploy green.
+site whose leaf predates the name would otherwise deploy green. That check
+dials 127.0.0.1 with the name as SNI, so where the site runs its LAN DNS the play
+also asks that DNS for the name, and stops with GB-641 when it has no answer.
 
 Run: python3 -m pytest tests/test_lan_console_router.py
 """
@@ -20,7 +22,9 @@ import importlib.util
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
+import threading
 import time
 import sys
 import tempfile
@@ -208,6 +212,69 @@ class PlayChecksTheConsoleName(unittest.TestCase):
         for want in ("GB-641", "--only mgmt-identity", "aside", "sans", "host-site-node-credentialing.md"):
             self.assertIn(want, msg)
         self.assertTrue((ROOT / "ops/errors/catalog.d/GB-641.yaml").is_file())
+
+
+def dns_server(names):
+    """A UDP DNS responder on 127.0.0.1: an A answer for each of `names`,
+    NXDOMAIN otherwise. Returns (port, stop)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.settimeout(0.2)
+    stop = threading.Event()
+
+    def serve():
+        while not stop.is_set():
+            try:
+                q, addr = sock.recvfrom(512)
+            except socket.timeout:
+                continue
+            i, labels = 12, []
+            while q[i]:
+                labels.append(q[i + 1:i + 1 + q[i]].decode())
+                i += 1 + q[i]
+            question = q[12:i + 5]
+            name = ".".join(labels).lower()
+            if name in names:
+                head = q[:2] + b"\x81\x80" + struct.pack(">HHHH", 1, 1, 0, 0)
+                answer = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + socket.inet_aton(names[name])
+                sock.sendto(head + question + answer, addr)
+            else:
+                sock.sendto(q[:2] + b"\x81\x83" + struct.pack(">HHHH", 1, 0, 0, 0) + question, addr)
+        sock.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return sock.getsockname()[1], stop.set
+
+
+@unittest.skipUnless(shutil.which("dig"), "dig not installed")
+class PlayAsksTheSiteDnsForTheConsole(unittest.TestCase):
+    """The play's DNS query, run against a responder whose zone has, and lacks,
+    the console's name."""
+
+    def run_check(self, names):
+        task = play_tasks()["lan-routes | the site's LAN DNS answers the identity console's name"]
+        self.assertEqual(task["when"], ["id_admin_console_enabled | default(false) | bool",
+                                        "lan_coredns_enabled | default(false) | bool"])
+        port, stop = dns_server(names)
+        self.addCleanup(stop)
+        cmd = jinja2.Template(task["ansible.builtin.command"]["cmd"]).render(
+            lan_console_name=CONSOLE, lan_dns_server="127.0.0.1", lan_coredns_port=port)
+        r = subprocess.run(cmd.split(), capture_output=True, text=True, timeout=20)
+        refuse = play_tasks()["lan-routes | refuse when the site's LAN DNS does not answer the identity console's name"]
+        self.assertIn("lan_console_dns.rc != 0 or (lan_console_dns.stdout | trim) == ''", refuse["when"])
+        return r, r.returncode != 0 or r.stdout.strip() == ""
+
+    def test_a_zone_with_the_console_answers(self):
+        r, refused = self.run_check({CONSOLE: "192.0.2.50", f"auth.{SITE}.{ZONE}": "192.0.2.50"})
+        self.assertFalse(refused, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip(), "192.0.2.50")
+
+    def test_a_zone_rendered_before_the_console_was_named_is_refused_with_the_steps(self):
+        r, refused = self.run_check({f"auth.{SITE}.{ZONE}": "192.0.2.50"})
+        self.assertTrue(refused, r.stdout)
+        msg = play_tasks()["lan-routes | refuse when the site's LAN DNS does not answer the identity console's name"]["ansible.builtin.fail"]["msg"]
+        for want in ("GB-641", ".hosts", "lan-coredns-deploy.yml", "host-site-node-credentialing.md"):
+            self.assertIn(want, msg)
 
 
 def eval_until(expr, stdout):

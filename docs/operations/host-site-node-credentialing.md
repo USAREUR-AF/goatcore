@@ -122,15 +122,18 @@ wrong: URI SANs are freeze-critical identity (Class A,
 Copying `zagros-prod-certs.yaml` mints certificates that claim to **be**
 zagros-prod. A cert is not re-labellable after issue.
 
-### Adding the identity console's name to an existing site's leaf
+### Adding the identity console's name to an existing site's leaf and zone
 
 At a LAN site (no `dashboard_cert_delivery_mode: acme`), Traefik serves every
 mgmt name from the internal-CA `mgmt-identity` leaf, and answers a name the leaf
 does not carry with its default certificate. The identity console is served at
-`admin.auth.<site>.<zone>`. A manifest rendered by `goatlite-render.py` names it;
-a leaf minted before that does not, and `mint-site-certs.sh` keeps a leaf that
-already exists. For such a site, from the checkout, with `<site>`, `<zone>` and
-the site's mgmt host filled in:
+`admin.auth.<site>.<zone>`, and a person reaches it by that name, so the name
+must be on the leaf and in the site's DNS. A manifest and zone files rendered by
+`goatlite-render.py` name it; a leaf or zone file made before that does not, and
+nothing rewrites either (`mint-site-certs.sh` keeps a leaf that already exists).
+`lan-traefik-routes.yml` checks both and stops with GB-641 when either is
+missing. For such a site, from the checkout, with `<site>`, `<zone>` and the
+site's mgmt host filled in:
 
 1. Add the name to the leaf in `ops/enrollment/manifests/<site>-certs.yaml`,
    under the `mgmt-identity` entry's `sans:`:
@@ -156,15 +159,31 @@ the site's mgmt host filled in:
    ops/scripts/mint-site-certs.sh <site> --only mgmt-identity
    ```
 
-4. Deliver it and render the console's router:
+4. Add the name to the site's LAN zone, `ops/dns/<site>/<zone>.hosts`, at the
+   address of its `auth.<site>.<zone>` line, and re-serve the zone:
+
+   ```
+   <the host's LAN address>    admin.auth.<site>.<zone>
+   ```
+
+   ```
+   cd ops/ansible
+   ../scripts/ansible-preflight.sh -i inventory/hosts.ini -i inventory/mgmt-hosts.ini lan-coredns-deploy.yml -e target=<site>_hosts
+   ```
+
+5. Deliver the leaf and render the console's router:
 
    ```
    cd ops/ansible
    ../scripts/ansible-preflight.sh -i inventory/hosts.ini -i inventory/mgmt-hosts.ini lan-traefik-routes.yml -e target=<site>_hosts -e site_id=<site> -l <mgmt-host>
    ```
 
-5. Check the name against the root that signs the site's leaves (a joining
-   site's leaves are signed by its founder's CA):
+6. Check the name in the site's DNS, then against the root that signs the
+   site's leaves (a joining site's leaves are signed by its founder's CA):
+
+   ```
+   dig @<the host's LAN address> admin.auth.<site>.<zone> +short
+   ```
 
    ```
    openssl s_client -connect <mgmt-address>:443 -servername admin.auth.<site>.<zone> -verify_hostname admin.auth.<site>.<zone> -CAfile ops/enrollment/ca/<founder>/root-cert.pem </dev/null 2>/dev/null | grep 'Verify return code'
@@ -176,9 +195,11 @@ the site's mgmt host filled in:
 
 At an internet site (`dashboard_cert_delivery_mode: acme`) nothing is minted:
 the ACME certificate names `admin.auth.<site>.<zone>` while
-`id_admin_console_enabled` is set, so step 4's equivalent is re-running
+`id_admin_console_enabled` is set, so step 5's equivalent is re-running
 `traefik-acme.yml -e target=<site>_hosts -l <mgmt-host>`, which `goatbuilder
-deploy --component id-admin-console` now does after the console's play.
+deploy --component id-admin-console` now does after the console's play. Its
+mesh zone needs the name too: add `<mesh address> admin.auth.<site>.<zone>` to
+`ops/dns/<site>/mesh-hosts` and re-run `goat-coredns.yml -l <mgmt-host>`.
 
 ---
 
