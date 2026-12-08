@@ -824,7 +824,8 @@ mod catalog_tests {
     #[test]
     fn the_phase_catalog_describes_fastlanes_steps() {
         let source = include_str!("fastlane.rs");
-        let printed = regex::Regex::new(r#"step\(checks,\s*&?(?:format!\()?"([^"]+)""#).unwrap();
+        let printed =
+            regex::Regex::new(r#"step\(\s*checks,\s*&?(?:format!\(\s*)?"([^"]+)""#).unwrap();
         let found: std::collections::BTreeSet<String> = printed
             .captures_iter(source)
             .map(|c| c[1].to_string())
