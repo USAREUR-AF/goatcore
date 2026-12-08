@@ -181,6 +181,19 @@ q a e "SELECT spock.sub_create(subscription_name := 'sub_b_a', provider_dsn := '
 wait_replicating a e; expect_rows a e 2
 echo "  a new subscription with initial data sync works from the file"
 
+echo "== 5. the live check (ops/scripts/spock-dsn-verify.sh) passes here, and fails on a password in a DSN =="
+for s in a b; do
+  SPOCK_PASSFILE="$PASSFILE" "$ROOT/ops/scripts/spock-dsn-verify.sh" "$PFX-$s" >"$WORK/verify.out" 2>&1 \
+    || { cat "$WORK/verify.out"; fail "spock-dsn-verify.sh failed on $PFX-$s"; }
+done
+q a d "UPDATE spock.node_interface SET if_dsn = if_dsn || ' password=x' WHERE if_id = (SELECT min(if_id) FROM spock.node_interface);"
+if SPOCK_PASSFILE="$PASSFILE" "$ROOT/ops/scripts/spock-dsn-verify.sh" "$PFX-a" >"$WORK/verify.out" 2>&1; then
+  fail "spock-dsn-verify.sh passed with a password in a DSN"
+fi
+grep -q 'd: DSNs with a password: 1' "$WORK/verify.out" || { cat "$WORK/verify.out"; fail "the check failed for another reason"; }
+q a d "UPDATE spock.node_interface SET if_dsn = regexp_replace(if_dsn, ' password=x$', '');"
+echo "  passes on both sites; fails when a DSN carries a password"
+
 echo "== 3. a provider that asks for a cleartext password is refused =="
 start "$PFX-decoy"; wait_ready "$PFX-decoy"
 q decoy postgres "SET password_encryption = 'md5'; CREATE ROLE replicator LOGIN SUPERUSER PASSWORD 'decoy';"
