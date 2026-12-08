@@ -12,13 +12,13 @@
 # PEERS_ADDR:8099/<run id>/state says done, which ends the stack side.
 #
 # Usage: run.sh --stack-addr <ip> --peers-addr <ip> --out <dir>
-#          [--peers 50] [--rosenpass off|on|permissive] [--uplink 2mbit]
+#          [--peers 50] [--rosenpass off|on|permissive] [--pq-mlkem off|on|strict] [--uplink 2mbit]
 #          [--warm-s 300] [--churn-s 900] [--quiet-s 300] [--churn-every-s 10]
 #          [--seed 1] [--sample-s 30] [--client-version X.Y.Z] [--run-id run]
 # Exit:  0 run completed (whatever the metrics show) · 1 harness failure · 2 usage
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-STACK_ADDR="" PEERS_ADDR="" OUT="" N=50 RP=off UPLINK=2mbit WARM_S=300 CHURN_S=900 QUIET_S=300
+STACK_ADDR="" PEERS_ADDR="" OUT="" N=50 RP=off PQ=off UPLINK=2mbit WARM_S=300 CHURN_S=900 QUIET_S=300
 CHURN_EVERY_S=10 SEED=1 SAMPLE_S=30 VER="" KEY_PORT=8099 RUN_ID=run
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -27,6 +27,7 @@ while [ $# -gt 0 ]; do
     --out) OUT="$2"; shift 2 ;;
     --peers) N="$2"; shift 2 ;;
     --rosenpass) RP="$2"; shift 2 ;;
+    --pq-mlkem) PQ="$2"; shift 2 ;;
     --uplink) UPLINK="$2"; shift 2 ;;
     --warm-s) WARM_S="$2"; shift 2 ;;
     --churn-s) CHURN_S="$2"; shift 2 ;;
@@ -41,9 +42,16 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$STACK_ADDR" ] && [ -n "$PEERS_ADDR" ] && [ -n "$OUT" ] || { echo "run.sh: --stack-addr, --peers-addr and --out are required" >&2; exit 2; }
 case "$RP" in off|on|permissive) ;; *) echo "run.sh: --rosenpass off|on|permissive" >&2; exit 2 ;; esac
+case "$PQ" in off|on|strict) ;; *) echo "run.sh: --pq-mlkem off|on|strict" >&2; exit 2 ;; esac
+# ML-KEM turns Rosenpass off in the client, so a run asking for both measures neither.
+[ "$PQ" = off ] || [ "$RP" = off ] || { echo "run.sh: --pq-mlkem and --rosenpass cannot both be on" >&2; exit 2; }
 # shellcheck source=../pins.sh
 . "$here/../pins.sh"
 [ -n "$VER" ] || VER="$NB_CLIENT_VERSION"
+# NetBird 0.85.0 is the first release with the ML-KEM flags.
+if [ "$PQ" != off ] && [ "$(printf '%s\n%s\n' 0.85.0 "$VER" | sort -V | head -1)" != 0.85.0 ]; then
+  echo "run.sh: --pq-mlkem needs a client from 0.85.0, not $VER" >&2; exit 2
+fi
 mkdir -p "$OUT"
 NB="/opt/nb/$VER/netbird"
 SRV=/srv/pqc RUNS=/run/pqc
@@ -117,6 +125,7 @@ done
 
 up_flags=(--disable-dns)
 case "$RP" in on) up_flags+=(--enable-rosenpass) ;; permissive) up_flags+=(--enable-rosenpass --rosenpass-permissive) ;; esac
+case "$PQ" in on) up_flags+=(--enable-pq-mlkem) ;; strict) up_flags+=(--enable-pq-mlkem --pq-mlkem-strict) ;; esac
 nb_up() {  # <peer>
   sudo -n timeout 180 "$NB" up --daemon-addr "unix://$RUNS/nb$1.sock" -m "http://$STACK_ADDR:8080" \
     --setup-key-file "$RUNS/setup-key" -n "pqc-peer-$1" "${up_flags[@]}" > /dev/null 2>&1
@@ -133,6 +142,7 @@ start_daemon() {  # <peer>
   echo "client_version	$VER"
   echo "peers	$N"
   echo "rosenpass	$RP"
+  echo "pq_mlkem	$PQ"
   echo "uplink	$UPLINK"
   echo "phases_s	warm=$WARM_S churn=$CHURN_S quiet=$QUIET_S"
   echo "churn_every_s	$CHURN_EVERY_S"
@@ -187,15 +197,18 @@ step "journal summary"
 since="@$t0"
 # shellcheck disable=SC2024  # the record is ours; only journalctl needs root
 sudo -n journalctl --since "$since" -u 'pqc-nb-*' -o short-unix --no-pager 2>/dev/null > "$serve/j.txt" || true
-# Signal messages the clients sent, per 10 s: the signal-server has no message
-# counter, so the report divides its bytes by these.
-awk 'BEGIN{OFS="\t"; print "t","offers","answers"}
+# Signal offers and answers per 10 s, as the clients sent them and as they
+# received them. Clients log sends at info before 0.85 and at debug from it;
+# they log receipts at info in both, so the received columns cover every version.
+awk 'BEGIN{OFS="\t"; print "t","offers","answers","received_offers","received_answers"}
      /sending offer with serial/{o[int($1/10)*10]++; k[int($1/10)*10]=1}
      /sending answer with serial/{a[int($1/10)*10]++; k[int($1/10)*10]=1}
-     END{for (t in k) print t, o[t]+0, a[t]+0}' "$serve/j.txt" | sort -n > "$OUT/signal-messages.tsv"
+     /received offer, running version/{ro[int($1/10)*10]++; k[int($1/10)*10]=1}
+     /received answer, running version/{ra[int($1/10)*10]++; k[int($1/10)*10]=1}
+     END{for (t in k) print t, o[t]+0, a[t]+0, ro[t]+0, ra[t]+0}' "$serve/j.txt" | sort -n > "$OUT/signal-messages.tsv"
 {
   echo -e "pattern\tlines"
-  for p in rosenpass "sending offer" "sending answer" "OnRemoteOffer" "context deadline exceeded" "ICE" "connection timeout" "failed to send" "ResourceExhausted" "message larger than max"; do
+  for p in rosenpass "pqkem" "rekey failed" "sending offer" "sending answer" "received offer" "received answer" "OnRemoteOffer" "context deadline exceeded" "ICE" "connection timeout" "failed to send" "ResourceExhausted" "message larger than max"; do
     echo -e "$p\t$(grep -ci -- "$p" "$serve/j.txt" || true)"
   done
   echo -e "all\t$(wc -l < "$serve/j.txt")"

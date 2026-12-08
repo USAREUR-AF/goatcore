@@ -69,6 +69,7 @@ def summarise(stack_dir, peers_dir):
     te = num(first_line(os.path.join(peers_dir, "t_end")))
     phases = {"warm": (t0, tc), "churn": (tc, tq), "quiet": (tq, te)}
     r = {"client": cfg.get("client_version"), "peers": str(n), "rosenpass": cfg.get("rosenpass"),
+         "pq-mlkem": cfg.get("pq_mlkem", "off"),
          "uplink": cfg.get("uplink"), "mgmt": (ver.get("netbird_mgmt_image") or "").split("@")[0].split("/")[-1]}
 
     st = tsv(os.path.join(stack_dir, "stack.tsv"))
@@ -76,6 +77,8 @@ def summarise(stack_dir, peers_dir):
     # Clients from 0.85 log "sending offer/answer" at debug, so their journals
     # hold no send lines: no count, rather than a count of zero.
     sent_logged = any(num(m["offers"]) + num(m["answers"]) for m in sm)
+    # Receipts are logged at info by every version; records before this column show none.
+    recv_logged = any("received_offers" in m for m in sm)
     for ph, (a, b) in phases.items():
         rows = [x for x in st if a <= num(x["t"]) <= b]
         if len(rows) < 2:
@@ -88,6 +91,9 @@ def summarise(stack_dir, peers_dir):
         msgs = sum(num(m["offers"]) + num(m["answers"]) for m in sm if a <= num(m["t"]) < b)
         r[f"{ph}: offers and answers sent per s"] = msgs / max(b - a, 1) if sent_logged else None
         r[f"{ph}: signal bytes in per offer or answer"] = (rx / msgs) if msgs > 0 else None
+        got = sum(num(m.get("received_offers")) + num(m.get("received_answers")) for m in sm if a <= num(m["t"]) < b)
+        r[f"{ph}: offers and answers received per s"] = got / max(b - a, 1) if recv_logged else None
+        r[f"{ph}: signal bytes in per offer or answer received"] = (rx / got) if recv_logged and got > 0 else None
         peak = 0.0
         for p, q in zip(rows, rows[1:]):
             d = num(q["t"]) - num(p["t"]) or 1
@@ -163,7 +169,8 @@ def summarise(stack_dir, peers_dir):
         if s:
             r[f"{ph}: overlay ping loss, %"] = 100 * (1 - sum(num(x["received"]) for x in rows) / s)
     jc = kv(os.path.join(peers_dir, "journal-counts.tsv"))
-    for k in ("context deadline exceeded", "failed to send", "ResourceExhausted", "message larger than max"):
+    for k in ("context deadline exceeded", "failed to send", "ResourceExhausted", "message larger than max",
+              "pqkem", "rekey failed"):
         if k in jc:
             r[f"client log lines: {k}"] = jc[k]
     return r
