@@ -105,17 +105,26 @@ for e in $endpoints; do
     unit=${e%%=*}
     ep=${e#*=}
     # approved
+    ok=no
     if tls "$ep" -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups P-256 -cert "$CERT" -key "$KEY" \
         && grep -q 'Ciphersuite: TLS_AES_256_GCM_SHA384\|Cipher is TLS_AES_256_GCM_SHA384' "$work/out" \
         && grep -q 'Verify return code: 0 (ok)' "$work/out" && grep -q '^HTTP/' "$work/out"; then
+        ok=yes
         pass approved "$unit $ep: TLS 1.3, TLS_AES_256_GCM_SHA384, P-256, client certificate, server certificate verified"
     else
         fail approved "$unit $ep: TLS 1.3, TLS_AES_256_GCM_SHA384, P-256, client certificate ($(alert))"
     fi
     grp=$(grep -o -E '(Negotiated TLS1.3 group|Server Temp Key|Peer Temp Key): [^,]*(, [A-Za-z0-9_-]+)?' "$work/out" | head -1)
-    # refused: the monitor answered nothing (no HTTP response), and the alert it sent is the evidence
+    # refused: the endpoint completed the approved handshake above, answered nothing here, and sent
+    # a TLS alert, which is the evidence. Without the approved handshake a failed connection proves
+    # nothing about what the endpoint refuses.
     refused() { # what
-        if grep -q '^HTTP/' "$work/out"; then fail refused "$unit $ep: $1 was answered"; else pass refused "$unit $ep: $1 ($(alert))"; fi
+        local why
+        why=$(alert)
+        if [ "$ok" != yes ]; then fail refused "$unit $ep: $1 (the approved handshake did not complete, so a refusal shows nothing)"
+        elif grep -q '^HTTP/' "$work/out"; then fail refused "$unit $ep: $1 was answered"
+        elif [ -z "$why" ]; then fail refused "$unit $ep: $1 (no TLS alert in the client's output)"
+        else pass refused "$unit $ep: $1 ($why)"; fi
     }
     tls "$ep" -tls1_3 -ciphersuites TLS_CHACHA20_POLY1305_SHA256 -cert "$CERT" -key "$KEY"
     refused "TLS 1.3 offering only TLS_CHACHA20_POLY1305_SHA256"
