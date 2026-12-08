@@ -2574,6 +2574,14 @@ impl Converge<'_> {
             }
             let signs_in = if client.is_empty() { "" } else { "; it signs in with the client the hub holds, and the play writes none" };
             ev.push(p13("A", &format!("[admin surfaces] {name} ({play}), limited to the node: the goatnet opens a write class, and {node} declares its site; away from the hub it refuses every write whose class is not open{signs_in}"), format!("cd '{}/ops/ansible' && {pre} {inv} {play} -e target={site_group} -l {node}{client}{pg}", self.r)));
+            // The console's Traefik router is rendered only by traefik-acme.yml
+            // (push::THEN_PLAY), the door of an internet site: re-applied after
+            // the console's play, as `goatbuilder deploy` does, or the console's
+            // name is served Traefik's default certificate.
+            let (then_comp, then_play) = crate::push::THEN_PLAY;
+            if name == then_comp && gv_matches(gv, "dashboard_cert_delivery_mode", "acme") {
+                ev.push(p13("A", &format!("[admin surfaces] {name}'s Traefik router ({then_play}), limited to the node, after the console's play as id-admin-console-deploy.yml requires: the Traefik play renders the console's router (id_admin_console_enabled)"), format!("cd '{}/ops/ansible' && {pre} {inv} {then_play} -e target={site_group} -l {node}", self.r)));
+            }
         }
         if !seeded {
             self.seed_and_wire_admin_database(ev, deferred.as_deref().unwrap_or_default(), false, &pg_env);

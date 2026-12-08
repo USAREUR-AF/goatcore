@@ -68,6 +68,11 @@ pub struct Plan {
     pub available: std::collections::HashSet<String>,
     pub transport: Transport,
     pub wants: BTreeMap<String, String>,
+    /// The member groups where [`THEN_PLAY`] runs after the component's play,
+    /// and the ones where it does not ([`then_groups`]); both empty for a
+    /// component with no play after its own, and for a run that plays nothing.
+    pub then_on: Vec<String>,
+    pub then_off: Vec<String>,
 }
 
 pub struct Options<'a> {
@@ -124,6 +129,44 @@ pub fn find_play(ansible: &Path, declared: &str, ledger: &str, component: &str) 
         .map(|n| ansible.join(n))
         .find(|p| p.is_file())
         .map_or(Play::NotNamed, Play::Found)
+}
+
+/// The play a component's deploy runs after its own, on the same group and
+/// hosts. id-admin-console's Traefik router is rendered only by
+/// traefik-acme.yml, from `id_admin_console_enabled`, so the console's play
+/// is followed by it (id-admin-console-deploy.yml, step 4 of its pre-flight);
+/// without it the console's name is served Traefik's default certificate.
+/// ops/scripts/deploy-component.sh names the same pair.
+pub const THEN_PLAY: (&str, &str) = ("id-admin-console", "traefik-acme.yml");
+
+/// The member groups where `component`'s deploy runs [`THEN_PLAY`] after its
+/// own play, and the ones where it does not. traefik-acme.yml is a group's
+/// Traefik only where the group takes its certificate by ACME
+/// (`dashboard_cert_delivery_mode: acme`); a LAN group's routes are
+/// lan-traefik-routes.yml's. Refused when the play is not in the checkout.
+pub fn then_groups(repo: &Path, component: &str, members: &[String]) -> Result<(Vec<String>, Vec<String>)> {
+    let (comp, play) = THEN_PLAY;
+    if component != comp {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let (on, off): (Vec<String>, Vec<String>) = members.iter().cloned().partition(|g| crate::federate::preflight::group_var(repo, g, "dashboard_cert_delivery_mode").as_deref() == Some("acme"));
+    if !on.is_empty() && !repo.join("ops/ansible").join(play).is_file() {
+        return Err(goat_errors::coded("GB-005", format!("{comp}'s router is rendered by ops/ansible/{play}, which is not here")).into());
+    }
+    Ok((on, off))
+}
+
+/// The plan's line for [`THEN_PLAY`], in both avenues' words; none when the
+/// component has no play after its own.
+pub fn then_line(on: &[String], off: &[String]) -> Option<String> {
+    let (comp, play) = THEN_PLAY;
+    let not_on = |off: &[String]| format!("[{}] declare no dashboard_cert_delivery_mode: acme, so {play} is not their Traefik", off.join(" "));
+    match (on.is_empty(), off.is_empty()) {
+        (true, true) => None,
+        (true, false) => Some(format!("none: {}", not_on(off))),
+        (false, true) => Some(format!("{play} -e target=<group> after it on [{}]: it renders {comp}'s router", on.join(" "))),
+        (false, false) => Some(format!("{play} -e target=<group> after it on [{}]: it renders {comp}'s router; not on {}", on.join(" "), not_on(off))),
+    }
 }
 
 /// Step 1: the pins. Same refusals, same words, as the script's inline Python.
@@ -508,7 +551,14 @@ pub fn plan(repo: &Path, o: &Options) -> Result<Plan> {
     let (resolved, no_play) = if o.verify_only { resolve_to_read(repo, o.component, o.goatnet, o.only_group)? } else { (resolve(repo, o.component, o.goatnet, o.only_group)?, None) };
     let name = o.goatnet.replace('_', "-");
     // With no play there is nothing to template, so no secret is asked for.
-    let secrets = if no_play.is_some() { BTreeMap::new() } else { secrets_needed(repo, &resolved.members, o.component, &resolved.ledger, &resolved.hosts_play) };
+    let mut secrets = if no_play.is_some() { BTreeMap::new() } else { secrets_needed(repo, &resolved.members, o.component, &resolved.ledger, &resolved.hosts_play) };
+    // The play after the component's own templates its own secrets, named here
+    // with the component's, before any host.
+    let (then_on, then_off) = if o.verify_only { (Vec::new(), Vec::new()) } else { then_groups(repo, o.component, &resolved.members)? };
+    if !then_on.is_empty() {
+        let then_play = repo.join("ops/ansible").join(THEN_PLAY.1);
+        secrets.extend(secrets_needed(repo, &then_on, "traefik", "traefik", &then_play));
+    }
     // Presence is the declared posture's (ADR 1204): under a value store the
     // values are in its file, not yet in this shell.
     let have = crate::secrets::available(repo, &secret_names(&secrets));
@@ -522,7 +572,7 @@ pub fn plan(repo: &Path, o: &Options) -> Result<Plan> {
             wants.insert(g.clone(), w);
         }
     }
-    Ok(Plan { component: o.component.into(), goatnet: o.goatnet.into(), name, resolved, no_play, secrets, secrets_missing, available: have, transport, wants })
+    Ok(Plan { component: o.component.into(), goatnet: o.goatnet.into(), name, resolved, no_play, secrets, secrets_missing, available: have, transport, wants, then_on, then_off })
 }
 
 /// The variables a plan's play templates from the environment, each once, in
@@ -1013,6 +1063,9 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
             format!("{} {}<group>; ledger component {}", r.play.file_name().unwrap_or_default().to_string_lossy(), r.target_flag, r.ledger),
         )),
     }
+    if let Some(line) = then_line(&p.then_on, &p.then_off) {
+        checks.push(ok(&format!("{}/then-playbook", p.name), line));
+    }
     // The probes this dry run started itself, in plan(): the secrets posture
     // (secrets::available) and the mesh status (transport); their answers are
     // in the rows above.
@@ -1101,6 +1154,43 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
                 }
                 for l in recap {
                     checks.push(ok(&format!("{}/{g}/recap", p.name), l.trim().to_string()));
+                }
+            }
+            // The play after the component's own (THEN_PLAY), on the same group
+            // and hosts, once that play has landed.
+            if p.then_on.contains(g) {
+                let then_play = repo.join("ops/ansible").join(THEN_PLAY.1);
+                let mut args = deploy_args(repo, &inv, &then_play, "-e target=", g, None, &[]);
+                if let Some(n) = o.node {
+                    args.extend(["-l".to_string(), n.to_string()]);
+                }
+                let then_log = format!("{logdir}/goat-deploy-{}-{g}-{ts}-then.log", p.component);
+                if o.dry_run {
+                    checks.push(ok(&format!("{}/{g}/then", p.name), format!("DRY: then {}: {} > {then_log}", THEN_PLAY.1, ansible_cmd(repo, "preflight", &args).line_from(repo))));
+                } else {
+                    checks.push(ok(&format!("{}/{g}/then", p.name), format!("then {}, for {}'s router", THEN_PLAY.1, p.component)));
+                    let mut cmd = ansible_cmd(repo, "preflight", &args);
+                    if !trunk.is_empty() {
+                        cmd.env(crate::fresh::TRUNK_ENV, &trunk);
+                    }
+                    if ladder_judged {
+                        cmd.env(crate::ladder::CHECKED_ENV, "1");
+                    }
+                    let out = cmd.output().map_err(|e| goat_errors::coded("GB-320", format!("could not start ansible-preflight.sh: {e}")))?;
+                    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+                    let _ = std::fs::write(&then_log, &text);
+                    let recap: Vec<&str> = text.lines().skip_while(|l| !l.contains("PLAY RECAP")).skip(1).take(8).filter(|l| l.contains("ok=")).collect();
+                    let bad = !out.status.success() || recap.is_empty() || recap.iter().any(|l| recap_count(l, "unreachable") > 0 || recap_count(l, "failed") > 0);
+                    if bad {
+                        let fatal: Vec<String> = text.lines().filter(|l| l.contains("fatal:") || l.contains("REFUSE")).take(3).map(|l| l.chars().take(200).collect()).collect();
+                        checks.push(not_done(&format!("{}/{g}/then", p.name), format!("{} FAILED — log {then_log}; {}", THEN_PLAY.1, fatal.join(" | "))));
+                        // The component's ledger is still read below; the group is not converged.
+                        rc_not_converged = true;
+                    } else {
+                        for l in recap {
+                            checks.push(ok(&format!("{}/{g}/then-recap", p.name), l.trim().to_string()));
+                        }
+                    }
                 }
             }
         }

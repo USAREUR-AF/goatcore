@@ -466,6 +466,46 @@ if [ "$RELEASE" = 1 ] && [ -z "$RELEASE_MODE" ] && ! { [ "$DRY" = 1 ] && [ "$VER
   [ "$_release_refused" = 0 ] || dry_refuse release
 fi
 
+# --- the play after the component's own -----------------------------------------
+# id-admin-console's Traefik router is rendered only by traefik-acme.yml, from
+# id_admin_console_enabled, so the console's play is followed by it on the same
+# group and hosts (id-admin-console-deploy.yml, step 4 of its pre-flight). It is
+# a group's Traefik only where the group takes its certificate by ACME
+# (dashboard_cert_delivery_mode: acme); a LAN group's routes are
+# lan-traefik-routes.yml's. goatbuilder names the same pair (push::THEN_PLAY).
+THEN_PLAY=""; THEN_ON=""; THEN_OFF=""
+if [ "$COMP" = id-admin-console ] && [ "$VERIFY_ONLY" = 0 ]; then
+  THEN_PLAY="traefik-acme.yml"
+  # shellcheck disable=SC2086 # one argument per member group
+  _then="$("$PY" - "$REPO" $MEMBERS <<'PY'
+import glob, os, sys, yaml
+repo, members = sys.argv[1], sys.argv[2:]
+gv = os.path.join(repo, "ops/ansible/group_vars")
+on, off = [], []
+for g in members:
+    files = [os.path.join(gv, g + ".yml"), os.path.join(gv, g + ".yaml")]
+    files += sorted(f for f in glob.glob(os.path.join(gv, g, "*")) if f.endswith((".yml", ".yaml")))
+    found = None
+    for f in files:
+        try:
+            with open(f) as fh:
+                doc = yaml.safe_load(fh)
+        except (OSError, yaml.YAMLError):
+            continue
+        v = doc.get("dashboard_cert_delivery_mode") if isinstance(doc, dict) else None
+        if isinstance(v, str) and "{{" not in v:
+            found = v
+    (on if found == "acme" else off).append(g)
+print(" ".join(on))
+print(" ".join(off))
+PY
+)" || die "the member groups' dashboard_cert_delivery_mode could not be read from ops/ansible/group_vars"
+  THEN_ON="$(printf '%s\n' "$_then" | sed -n 1p)"; THEN_OFF="$(printf '%s\n' "$_then" | sed -n 2p)"
+  if [ -n "$THEN_ON" ] && [ ! -f "$REPO/ops/ansible/$THEN_PLAY" ]; then
+    die "$COMP's router is rendered by ops/ansible/$THEN_PLAY, which is not here"
+  fi
+fi
+
 # --- secrets --------------------------------------------------------------------
 # The play templates this component's secrets out of the deployer's environment
 # (group_vars binds `<component>_…: lookup('env', NAME)`). A fresh clone has none,
@@ -475,6 +515,17 @@ fi
 # A component read with no play templates nothing, so it needs no secret.
 if [ -n "$NO_PLAY" ]; then SECRETS_REPORT=""; SECRETS_RC=0
 else SECRETS_REPORT="$(python3 "$HERE/deploy-secrets-needed.py" --repo "$REPO" --component "$COMP" --ledger "$LEDGER" --play "$HOSTS_PLAY" $MEMBERS 2>&1)" && SECRETS_RC=0 || SECRETS_RC=$?
+fi
+# The play after the component's own templates its own secrets, named here with
+# the component's, before any host.
+if [ -n "$THEN_ON" ] && [ "$SECRETS_RC" != 2 ]; then
+  # shellcheck disable=SC2086 # one argument per group
+  _then_report="$(python3 "$HERE/deploy-secrets-needed.py" --repo "$REPO" --component traefik --ledger traefik --play "$REPO/ops/ansible/$THEN_PLAY" $THEN_ON 2>&1)" && _then_rc=0 || _then_rc=$?
+  if [ "$_then_rc" = 2 ]; then SECRETS_REPORT="$_then_report"; SECRETS_RC=2
+  else
+    SECRETS_REPORT="$(printf '%s\n%s\n' "$SECRETS_REPORT" "$_then_report" | awk 'NF && !seen[$0]++')"
+    [ "$_then_rc" = 0 ] || SECRETS_RC=1
+  fi
 fi
 if [ "$SECRETS_RC" = 1 ]; then
   MISSING="$(printf '%s\n' "$SECRETS_REPORT" | awk '$3=="MISSING"{print $2}' | tr '\n' ' ')"
@@ -592,6 +643,12 @@ note "source tree $(python3 "$HERE/lib/source_of_record.py" kind --repo "$REPO" 
 note "goatnet $GOATNET ($NAME): groups [$MEMBERS] via $TRANSPORT"
 if [ -n "$NO_PLAY" ]; then note "playbook none: $NO_PLAY; reading the ledgers runs no play; ledger component $LEDGER"
 else note "playbook $(basename "$PLAY") ${TARGET_FLAG}<group>; ledger component $LEDGER"
+fi
+# The plan's line for the play after the component's own (push::then_line).
+_then_not_on="[$THEN_OFF] declare no dashboard_cert_delivery_mode: acme, so $THEN_PLAY is not their Traefik"
+if [ -n "$THEN_ON" ] && [ -n "$THEN_OFF" ]; then note "then playbook $THEN_PLAY -e target=<group> after it on [$THEN_ON]: it renders $COMP's router; not on $_then_not_on"
+elif [ -n "$THEN_ON" ]; then note "then playbook $THEN_PLAY -e target=<group> after it on [$THEN_ON]: it renders $COMP's router"
+elif [ -n "$THEN_OFF" ]; then note "then playbook none: $_then_not_on"
 fi
 
 # --- a release component: rollback.sh's three modes ------------------------------------
@@ -902,6 +959,26 @@ for G in $MEMBERS; do
         note "$G: deploy FAILED — log $LOG"; grep -n -E 'fatal:|REFUSE' "$LOG" | head -3 | sed 's/^/      /'; RC=1; continue
       fi
     fi
+    # The play after the component's own, on the same group and hosts, once
+    # that play has landed.
+    case " $THEN_ON " in
+      *" $G "*)
+        THEN_LOG="$LOGDIR/goat-deploy-$COMP-$G-$TS-then.log"
+        if [ "$DRY" = 1 ]; then
+          note "DRY: then $THEN_PLAY: (cd ops/ansible && ../scripts/with-aws $AWS_PROFILE_DEPLOY -- ../scripts/ansible-preflight.sh $INV $THEN_PLAY -e target=$G${LIMIT[*]:+ ${LIMIT[*]}}) > $THEN_LOG"
+        else
+          note "$G: then $THEN_PLAY, for $COMP's router"
+          # shellcheck disable=SC2086 # INV is words; the names in it hold no space
+          ( cd "$REPO/ops/ansible" && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws "$AWS_PROFILE_DEPLOY" -- \
+              ../scripts/ansible-preflight.sh $INV "$THEN_PLAY" -e "target=$G" ${LIMIT[@]+"${LIMIT[@]}"} ) > "$THEN_LOG" 2>&1 && THEN_RC=0 || THEN_RC=$?
+          THEN_RECAP="$(grep -A8 'PLAY RECAP' "$THEN_LOG" | grep -E 'ok=' || true)"
+          printf '%s\n' "$THEN_RECAP" | sed 's/^/      /'
+          if [ "$THEN_RC" != 0 ] || [ -z "$THEN_RECAP" ] || printf '%s' "$THEN_RECAP" | grep -qE 'unreachable=[1-9]|failed=[1-9]'; then
+            # The component's ledger is still read below; the run is not converged.
+            note "$G: $THEN_PLAY FAILED — log $THEN_LOG"; grep -n -E 'fatal:|REFUSE' "$THEN_LOG" | head -3 | sed 's/^/      /'; RC=1
+          fi
+        fi ;;
+    esac
   fi
   # verify: the newest ledger row on every host of the group names the digest the pin carries
   # served-payloads.py imports PyYAML: the interpreter chosen once above (#2120).
