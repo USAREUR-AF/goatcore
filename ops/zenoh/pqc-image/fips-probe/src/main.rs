@@ -460,8 +460,8 @@ fn connect(addr: &str, sni: &str, ca: &str, client_pem: &str, client_key: &str) 
 /// outbound `connect` endpoint here: the router must present
 /// `expect_client_pem` (its `connect_certificate`, chaining to `ca`) and
 /// offer SecP256r1MLKEM768 first, with no HelloRetryRequest.
-fn serve(port: &str, cert_pem: &str, key_pem: &str, ca: &str, expect_client_pem: &str) -> ! {
-    let certs = certs_from_pem(cert_pem);
+fn serve(port: &str, chain_path: &str, key_pem: &str, ca: &str, expect_client_pem: &str) -> ! {
+    let certs = certs_from_pem(chain_path);
     let key = PrivateKeyDer::from_pem_file(key_pem).expect("read key pem");
     let expected = certs_from_pem(expect_client_pem);
     let provider = Arc::new(accept_all_fips_provider());
