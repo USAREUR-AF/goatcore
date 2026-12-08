@@ -113,6 +113,20 @@ chacha() {
         | grep -q 'Ciphersuite: TLS_CHACHA20_POLY1305_SHA256'
 }
 check "refuses a client offering only TLS_CHACHA20_POLY1305_SHA256" chacha
+# The group: a client offering X25519 first, as a default client does, gets P-256 (the configuration
+# limits TLS to the NIST curves; the FIPS provider also supplies X25519), and one offering only X25519
+# is refused.
+x25519_first() {
+    echo | env -u OPENSSL_CONF openssl s_client -connect "127.0.0.1:$PORT" -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 \
+        -groups X25519:P-256 -CAfile "$cred/monitor-ca.crt" -cert "$work/client.crt" -key "$work/client.key" -verify_return_error \
+        -brief 2>&1 | tee "$work/group.log" | grep -q -E 'Temp Key: ECDH, prime256v1|Negotiated TLS1.3 group: (prime256v1|P-256|secp256r1)'
+}
+check "a client offering X25519 then P-256 gets P-256" x25519_first
+x25519_only() {
+    ! echo | env -u OPENSSL_CONF openssl s_client -connect "127.0.0.1:$PORT" -tls1_3 -groups X25519 \
+        -cert "$work/client.crt" -key "$work/client.key" -brief 2>&1 | grep -q 'CONNECTION ESTABLISHED'
+}
+check "refuses a client offering only X25519" x25519_only
 check "refuses a client with no certificate (the role's health check without one)" \
     sh -c "env -u OPENSSL_CONF python3 '$sbn/bn_monitor_check.py' 127.0.0.1 $PORT '$cred/monitor-ca.crt' | grep -qx 'ok: refused without a client certificate'"
 

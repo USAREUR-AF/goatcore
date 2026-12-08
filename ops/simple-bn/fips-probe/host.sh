@@ -49,9 +49,10 @@ tls() { # endpoint, then s_client options
     shift
     # -brief: the protocol, ciphersuite, verification and group, and the server's reply after them
     # (without it s_client's session dump comes instead of the reply). -ign_eof: wait for the reply
-    # after the request is sent.
+    # after the request is sent. Judged by the output only: s_client exits 1 after a full answer,
+    # since the monitor's HTTP/1.0 server closes without a TLS close_notify.
     printf 'GET /healthz HTTP/1.0\r\n\r\n' | timeout 10 env -u OPENSSL_CONF openssl s_client -brief -connect "$ep" \
-        -CAfile "$CA" -verify_return_error -ign_eof "$@" >"$work/out" 2>&1
+        -CAfile "$CA" -verify_return_error -ign_eof "$@" >"$work/out" 2>&1 || true
 }
 alert() { grep -o -E '(alert [a-z ]+|SSL alert number [0-9]+|no protocols available|no ciphers available)' "$work/out" | head -1; }
 
@@ -109,8 +110,8 @@ for e in $endpoints; do
     ep=${e#*=}
     # approved
     ok=no
-    if tls "$ep" -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups P-256 -cert "$CERT" -key "$KEY" \
-        && grep -q 'Ciphersuite: TLS_AES_256_GCM_SHA384\|Cipher is TLS_AES_256_GCM_SHA384' "$work/out" \
+    tls "$ep" -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups P-256 -cert "$CERT" -key "$KEY"
+    if grep -q 'Ciphersuite: TLS_AES_256_GCM_SHA384\|Cipher is TLS_AES_256_GCM_SHA384' "$work/out" \
         && grep -q -E '^Verification: OK|Verify return code: 0 \(ok\)' "$work/out" && grep -q '^HTTP/' "$work/out"; then
         ok=yes
         pass approved "$unit $ep: TLS 1.3, TLS_AES_256_GCM_SHA384, P-256, client certificate, server certificate verified"
