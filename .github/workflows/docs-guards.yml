@@ -17,6 +17,7 @@ on:
       - 'crates/goat-cli/**'
       - 'crates/panoscope-core/src/**'
       - 'ops/ansible/group_vars/*/pins.yml'
+      - 'ops/pins/fleet-pins.yaml'
       - 'ops/ansible/roles/**'
       - 'ops/ci/**'
       - 'ops/release/adr_index.py'
@@ -104,6 +105,10 @@ jobs:
         run: python3 ops/ci/check-doc-links.py
       - name: every `path:line` citation is within its file
         run: ./ops/ci/check-doc-code-citations.sh
+      - name: every pinned component and hop group has a threat-model row, and every threat cites its control and test (ADR 1312)
+        run: |
+          python3 ops/ci/check-threat-model.py --self-test
+          python3 ops/ci/check-threat-model.py
       # Gate G3 per write class: .github/workflows/island-g3-record.yml.
 
       # The by-hand signature check in the documents: its cosign identity is the
