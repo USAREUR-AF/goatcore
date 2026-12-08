@@ -1,13 +1,14 @@
 ---
 # Rendered by the door-admit role (ADR 1254). Do not edit on the host.
 {% set td = spire_trust_domain if spire_trust_domain is defined else (site_id ~ '.' ~ site_dns_zone) %}
+{% set plain = not (door_admit_mtls | bool) or (door_admit_plain_fallback | bool) %}
 services:
   door-admit-{{ door_admit_name }}:
     image: "{{ door_admit_image }}"
     container_name: "door-admit-{{ door_admit_name }}"
     command:
       - "--listen=0.0.0.0:8443"
-{% if door_admit_plain_fallback | bool %}
+{% if plain %}
       - "--plain-listen=0.0.0.0:8080"
 {% endif %}
       - "--upstream={{ door_admit_upstream }}"
@@ -33,7 +34,7 @@ services:
       - "{{ door_admit_network }}"
     expose:
       - "8443"
-{% if door_admit_plain_fallback | bool %}
+{% if plain %}
       - "8080"
 {% endif %}
     volumes:

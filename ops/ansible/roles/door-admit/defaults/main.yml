@@ -26,10 +26,13 @@ door_admit_rules: {}           # the expanded rule document (service, rule_text,
 door_admit_state: present      # present | absent
 # The door-admit image published by .github/workflows/door-admit-image.yml, by digest.
 door_admit_image: "DOOR_ADMIT_IMAGE_DIGEST"
-# Plain HTTP on :8080 beside the mutual-TLS listener, for the window while this
-# goatnet's oauth2-proxy-ext doors move to an https upstream. Off by default; a
-# goatnet sets it true in its group_vars for that window only. The plain-off step
-# removes it.
+# The goatnet's switch for both ends of the hop (the oauth2-proxy-surface role reads
+# the same variable): true, the door's oauth2-proxy-ext reaches door-admit over mutual
+# TLS on :8443; false, over plain HTTP on :8080. door-admit serves :8443 either way.
+door_admit_mtls: false
+# Plain HTTP on :8080 also while door_admit_mtls is true: set it for the one run that
+# turns door_admit_mtls on, so the sign-in still reaches :8080 while it restarts, then
+# unset it. The plain-off step removes it.
 door_admit_plain_fallback: false
 door_admit_root: "/opt/mgmt-host"
 door_admit_network: "mgmt"

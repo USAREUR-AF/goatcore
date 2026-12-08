@@ -33,8 +33,14 @@ def compose(**over):
 
 
 class ComposeTest(unittest.TestCase):
-    def test_mutual_tls_only_by_default(self):
+    def test_plain_beside_mutual_tls_by_default(self):
         s = compose()["door-admit-wiki"]
+        self.assertIn("--listen=0.0.0.0:8443", s["command"])
+        self.assertIn("--plain-listen=0.0.0.0:8080", s["command"])
+        self.assertEqual(s["expose"], ["8443", "8080"])
+
+    def test_mutual_tls_only_when_switched_on(self):
+        s = compose(door_admit_mtls=True)["door-admit-wiki"]
         self.assertEqual(s["image"], IMAGE)
         self.assertIn("--listen=0.0.0.0:8443", s["command"])
         self.assertFalse(any(a.startswith("--plain-listen") for a in s["command"]))
@@ -43,8 +49,8 @@ class ComposeTest(unittest.TestCase):
         self.assertIn("--upstream=http://100.64.0.9:8080", s["command"])
         self.assertFalse(any(a.startswith("--upstream-spiffe-id") for a in s["command"]))
 
-    def test_plain_fallback_adds_the_plain_listener(self):
-        s = compose(door_admit_plain_fallback=True)["door-admit-wiki"]
+    def test_plain_fallback_keeps_the_plain_listener_with_mutual_tls(self):
+        s = compose(door_admit_mtls=True, door_admit_plain_fallback=True)["door-admit-wiki"]
         self.assertIn("--plain-listen=0.0.0.0:8080", s["command"])
         self.assertEqual(s["expose"], ["8443", "8080"])
 
