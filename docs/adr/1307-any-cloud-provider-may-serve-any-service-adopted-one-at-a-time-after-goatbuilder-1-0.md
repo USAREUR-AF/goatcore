@@ -6,7 +6,7 @@
 | Date | 2026-12-08 |
 | Deciders | maintainer |
 | Repo scope | goat core |
-| Amends | [ADR 0202](0202-three-vps-relay-topology.md) (relays on AWS, managed through SSM, secrets in Secrets Manager), [ADR 0312](0312-dns-two-tier.md) (Cloudflare as the public DNS tier), [ADR 0814](0814-traefik-caddy-two-layer-proxy.md) (Let's Encrypt DNS-01 through the Cloudflare API), [ADR 1140](1140-tls-issuer-of-record-public-ca-vs-sovereign-ca.md) (the issuer table keyed to Cloudflare zones), [ADR 1001](1001-bootstrap-vs-refresh.md) (management-host bootstrap over AWS SSM), [ADR 1002](1002-two-phase-enrollment.md) (phase 1 is an EC2 instance reachable through SSM), [ADR 1029](1029-compliance-dashboard-mesh-fronting.md) (the compliance dashboard behind an AWS Function URL), [ADR 1117](1117-per-env-doors-cross-env-management.md) (the cloud door is an SSM port-forward), [ADR 1131](1131-network-jump-class-and-herd-gear-scope.md) (device credentials in Secrets Manager) |
+| Amends | [ADR 0202](0202-three-vps-relay-topology.md) (relays on AWS, managed through SSM, secrets in Secrets Manager), [ADR 0312](0312-dns-two-tier.md) (Cloudflare as the public DNS tier), [ADR 0814](0814-traefik-caddy-two-layer-proxy.md) (Let's Encrypt DNS-01 through the Cloudflare API), [ADR 1140](1140-tls-issuer-of-record-public-ca-vs-sovereign-ca.md) (the issuer table keyed to Cloudflare zones), [ADR 1001](1001-bootstrap-vs-refresh.md) (management-host bootstrap over AWS SSM), [ADR 1002](1002-two-phase-enrollment.md) (phase 1 is an EC2 instance reachable through SSM), [ADR 1029](1029-compliance-dashboard-mesh-fronting.md) (the compliance dashboard behind an AWS Function URL), [ADR 1117](1117-per-env-doors-cross-env-management.md) (the cloud door is an SSM port-forward), [ADR 1131](1131-network-jump-class-and-herd-gear-scope.md) (device credentials in Secrets Manager), [ADR 0203](0203-bridge-vpses-separate-from-relays.md) (an AWS Elastic IP per bridge), [ADR 1192](1192-wg-cp0-paused-public-dns-entry-point.md) (a goatnet zone signed through a `cloudflare_zone_dnssec` resource) |
 | Supersedes | — |
 | Superseded by | — |
 | Related | [ADR 0219](0219-multi-repo-iac-state-separation-coordinated-compliance.md) (the per-provider portability table), [ADR 0220](0220-multi-cloud-multi-substrate-posture.md) (multi-provider transit tier, Proposed), [ADR 1179](1179-cloud-infrastructure-discipline.md) (the bar for a cloud host, whatever its provider), [ADR 1204](1204-declared-secrets-posture-and-zero-saas-quickstart.md) (declared secrets posture), [`../design/pluggable-dependencies.md`](../design/pluggable-dependencies.md), [`../design/goatbuilder-v1-gate.md`](../design/goatbuilder-v1-gate.md) |
@@ -17,7 +17,7 @@ goat may use any cloud provider for any service it runs or depends on: public DN
 
 ## Context
 
-Nine accepted decisions name one provider for a service:
+Eleven accepted decisions name one provider for a service:
 
 | ADR | Service | Provider it names |
 |---|---|---|
@@ -30,6 +30,8 @@ Nine accepted decisions name one provider for a service:
 | 1117 | the door from a laptop to a cloud goatnet's management host | an SSM port-forward through the goatnet's cloud mesh peer |
 | 1029 | the compliance dashboard | an AWS Function URL, reached through an `aws-sigv4-proxy` sidecar |
 | 1131 | a network device's local credentials | AWS Secrets Manager, one secret per device |
+| 0203 | the stable public address partners allowlist for each bridge | an AWS Elastic IP |
+| 1192 | DNSSEC signing of a goatnet's zone | a `cloudflare_zone_dnssec` resource in the goatnet's Terraform tree |
 
 Other records already treat the provider as replaceable. ADR 0219 maps every infrastructure-as-code invariant to AWS, GCP and Azure; ADR 1179 rejects "AWS only" for cloud hosts and states that the provider is no exemption from its bar; ADR 0220 (Proposed) asks for two independent providers in the transit tier. `docs/design/pluggable-dependencies.md` lists Cloudflare DNS-01 (row 15) and the AWS SSM doors (row 17) as external dependencies.
 
@@ -39,15 +41,16 @@ goatbuilder 1.0 (`docs/design/goatbuilder-v1-gate.md`) is the first release that
 
 ## Decision
 
-1. **Any provider for any service.** A service goat runs or depends on may use any cloud provider. The providers named in ADRs 0202, 0312, 0814, 1001, 1002, 1029, 1117, 1131 and 1140 are the defaults, not the only choices. Each of those decisions stands in every other respect: the two DNS tiers, the two-layer proxy, three relays behind round-robin enrollment, bootstrap before the mesh and refresh over it, two-phase enrollment, a mesh-only compliance dashboard, per-environment doors, device credentials that never reach a database, and an issuer of record decided by the zone. In ADR 1140's table, "a Cloudflare zone we hold" reads "a public zone we hold at a provider goat supports for DNS-01".
+1. **Any provider for any service.** A service goat runs or depends on may use any cloud provider. The providers named in ADRs 0202, 0203, 0312, 0814, 1001, 1002, 1029, 1117, 1131, 1140 and 1192 are the defaults, not the only choices. Each of those decisions stands in every other respect: the two DNS tiers, the two-layer proxy, three relays behind round-robin enrollment, bridges separate from relays, a public entry-point name answered by every relay, bootstrap before the mesh and refresh over it, two-phase enrollment, a mesh-only compliance dashboard, per-environment doors, device credentials that never reach a database, and an issuer of record decided by the zone. In ADR 1140's table, "a Cloudflare zone we hold" reads "a public zone we hold at a provider goat supports for DNS-01".
 
 2. **A provider takes on the service's properties with it.** The properties the earlier records require stay requirements of whichever provider serves:
 
    | Service | Property every provider must meet |
    |---|---|
-   | public DNS | DNSSEC signing; only enrollment names are public (ADR 0312) |
+   | public DNS | DNSSEC signing, declared in the goatnet's Terraform tree with its DS record registered at the registrar; only enrollment names are public (ADRs 0312, 1192) |
    | DNS-01 challenge | a credential scoped to the zone, held under the declared secrets posture (ADR 1204) |
-   | relay hosts | no SSH from the internet; administration through the provider's brokered access; credentials per region in a provider secret store (ADR 0202) |
+   | bridge hosts | one stable public address per bridge for partner allowlists; default-deny firewall rules, with each partner's addresses added per peering; SSH over the mesh only (ADR 0203) |
+| relay hosts | no SSH from the internet; administration through the provider's brokered access; credentials per region in a provider secret store (ADR 0202) |
 | management host | no SSH from the internet; bootstrap and the laptop door through the provider's brokered access (its equivalent of AWS SSM) until the host is on the mesh, then over the mesh (ADRs 1001, 1002, 1117) |
 | compliance dashboard | reachable only through the mesh proxy; the provider's endpoint accepts only signed requests from it (ADR 1029) |
 | network device credentials | one secret per device in a provider secret store, never written to a database or displayed (ADR 1131) |
