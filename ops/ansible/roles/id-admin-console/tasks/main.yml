@@ -49,7 +49,7 @@
           deploying shell. Export it and re-run; never deploy an empty key.
 
 - name: Validate the Move Group planner configuration
-  when: id_admin_console_move_planner_host_bin != "" or id_admin_console_move_planner_host_profile_dir != ""
+  when: id_admin_console_move_planner_enabled | bool
   block:
     - name: Require a read-only NetBird route and absolute planner paths
       ansible.builtin.assert:
@@ -83,6 +83,19 @@
           - not (id_admin_console_move_planner_bin_stat.stat.woth | default(true))
           - id_admin_console_move_planner_profile_stat.stat.isdir | default(false)
         fail_msg: Install the verified planner binary with root ownership and no group or world write access, and install a dedicated readable profile.
+
+- name: id-admin-console | require the NetBird service identity (console-move-planner)
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/require-netbird-service-identity.yml"
+  vars:
+    nsi_identity: console-move-planner
+    nsi_token: "{{ id_admin_console_move_planner_nb_token }}"
+    nsi_enabled: "{{ id_admin_console_move_planner_enabled | bool }}"
+
+- name: Require independent planner and enrollment watcher credentials
+  ansible.builtin.assert:
+    that: id_admin_console_move_planner_nb_token | trim != id_admin_console_enroll_watch_nb_token | trim
+    fail_msg: Supply separate NetBird credentials for Move Group and the enrollment watcher.
+  when: id_admin_console_move_planner_enabled | bool
 
 - name: id-admin-console | require the NetBird service identity (console-enrollwatch)
   ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/require-netbird-service-identity.yml"

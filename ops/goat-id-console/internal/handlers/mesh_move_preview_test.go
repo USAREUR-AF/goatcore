@@ -27,6 +27,7 @@ func TestMeshMovePreview(t *testing.T) {
 	s := newAccessTestServer(t, email, "Preview Target", nil)
 	s.Cfg.MembershipAuthority = "ungoverned"
 	s.Cfg.EnrollWatchToken = token
+	s.Cfg.MovePlannerToken = "fixture-planner-token"
 	if err := s.Onboard.CreateProposal(ctx, &onboardstore.Proposal{
 		Sponsor: "sponsor-1", Env: "zagros", Handle: "preview-target", Email: email,
 		Status: onboardstore.ProposalOnboarded, ManifestJSON: "{}", Tier: "developer",
@@ -149,7 +150,7 @@ func TestMeshMovePreview(t *testing.T) {
 			script := "#!/bin/sh\n" +
 				"printf '%s\\n' \"$@\" > args\n" +
 				"printf '%s' \"$GOAT_NB_MGMT_URL\" > mgmt\n" +
-				"[ \"$GOAT_NB_API_TOKEN\" = fixture-netbird-token ] || exit 2\n" + tc.planner + "\n"
+				"[ \"$GOAT_NB_API_TOKEN\" = fixture-planner-token ] || exit 2\n" + tc.planner + "\n"
 			if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -525,6 +526,20 @@ func TestSavedMeshMoveSuccessCanBeReplayedWithoutYAML(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Header().Get("X-Move-Operation-ID") != "move-fixture" ||
 		result.Declaration != nil || result.State != "saved_review" || result.Notice != meshMoveLifecycleRefusal {
 		t.Fatalf("unexpected historical replay: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMeshMovePlannerRequiresSeparateToken(t *testing.T) {
+	dir := t.TempDir()
+	s := &Server{Cfg: &config.Config{
+		MovePlannerBin: filepath.Join(dir, "goat"), MovePlannerProfile: dir,
+		MovePlannerReadURL: "https://mgmt-read.example.test", EnrollWatchToken: "fixture-watcher",
+	}}
+	for _, token := range []string{"", " fixture-watcher ", "fixture-planner"} {
+		s.Cfg.MovePlannerToken = token
+		if got, want := s.movePlannerAvailable(), token == "fixture-planner"; got != want {
+			t.Fatalf("planner availability = %t, want %t", got, want)
+		}
 	}
 }
 

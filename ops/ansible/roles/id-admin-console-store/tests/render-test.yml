@@ -68,6 +68,22 @@
       vars:
         netbird_dashboard_mgmt_read_url: https://mgmt-read.override.example.test
 
+    - name: Configure separate planner and watcher fixtures
+      ansible.builtin.set_fact:
+        id_admin_console_move_planner_enabled: true
+        id_admin_console_move_planner_host_bin: /usr/local/bin/goat
+        id_admin_console_move_planner_host_profile_dir: /etc/goat-fixture
+        id_admin_console_move_planner_nb_token: fixture-planner-token
+        id_admin_console_enroll_watch_nb_token: fixture-watcher-token
+
+    - name: Render independent planner and watcher credentials
+      ansible.builtin.assert:
+        that:
+          - "'MOVE_PLANNER_NB_TOKEN=fixture-planner-token' in idrt_planner_env.splitlines()"
+          - "'ENROLL_WATCH_NB_TOKEN=fixture-watcher-token' in idrt_planner_env.splitlines()"
+      vars:
+        idrt_planner_env: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/../../id-admin-console/templates/id-admin-console.env.j2') }}"
+
     - name: admin_stores_shared_database false renders byte-identical to the default
       ansible.builtin.assert:
         that:

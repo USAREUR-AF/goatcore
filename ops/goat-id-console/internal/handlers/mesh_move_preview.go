@@ -117,8 +117,9 @@ func (s *Server) movePlannerReadURL() string {
 }
 
 func (s *Server) movePlannerAvailable() bool {
+	token := strings.TrimSpace(s.Cfg.MovePlannerToken)
 	return filepath.IsAbs(s.Cfg.MovePlannerBin) && filepath.IsAbs(s.Cfg.MovePlannerProfile) &&
-		s.movePlannerReadURL() != "" && strings.TrimSpace(s.Cfg.EnrollWatchToken) != ""
+		s.movePlannerReadURL() != "" && token != "" && token != strings.TrimSpace(s.Cfg.EnrollWatchToken)
 }
 
 func (s *Server) handleMeshMovePreview(w http.ResponseWriter, r *http.Request) {
@@ -413,7 +414,7 @@ func (s *Server) planMeshMove(ctx context.Context, site, peerID, from, to string
 	defer cancel()
 
 	profile := s.Cfg.MovePlannerProfile
-	token := strings.TrimSpace(s.Cfg.EnrollWatchToken)
+	token := strings.TrimSpace(s.Cfg.MovePlannerToken)
 	// Equals-form arguments keep group names and peer IDs in value positions.
 	// The invocation performs the CLI's default dry run and uses the console's
 	// current scope and read credential.

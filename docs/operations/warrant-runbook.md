@@ -352,16 +352,17 @@ For each enforcing scope, upgrade the warrant converger before enabling the
 console planner. Console proposals include `peer_id`, which older convergers
 reject when loading the scope.
 
-1. Leave Move Group disabled by keeping
-   `id_admin_console_move_planner_host_bin` and
-   `id_admin_console_move_planner_host_profile_dir` empty.
+1. Leave Move Group disabled with `id_admin_console_move_planner_enabled: false`.
 2. Upgrade the management host's `goat` binary used by the
    `warrant-membership` service. Use that same binary to run
    `goat warrant apply --membership --scope <scope> --file <test-scope-dir> --mode report`
    against a test copy of the scope containing a valid `peer_id` entry.
    Check that the report accepts the entry and resolves it to the expected
    device. Report mode leaves live membership unchanged.
-3. Enable and verify the console planner using the
+3. Set `id_admin_console_move_planner_enabled: true` in the deployment
+   overlay. Provision the registered `console-move-planner` identity using
+   [the service-identity workflow](../design/netbird-service-identities.md#3-the-script),
+   then verify the console planner using the
    [console configuration instructions](../../ops/goat-id-console/README.md#configure-the-planner).
    Then begin merging and deploying declarations that include `peer_id`.
 

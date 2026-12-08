@@ -451,8 +451,10 @@ isolated peer, or add or remove P2P through the effective warrant plan.
 Move Group also excludes `PLATFORM-ADMIN`, `BREAKGLASS`, and `EXTERNAL-INFRA`
 transitions in both the selection and the effective warrant plan. Those
 changes go through their dedicated workflows.
-The planner uses the HTTPS read-only management route for these previews. The
-governed operator CLI creates the hold via `--strip-others`.
+The planner uses its own `MOVE_PLANNER_NB_TOKEN` on the HTTPS read-only
+management route. A missing token or reuse of the enrollment watcher’s token
+disables the planner. The governed operator CLI creates the hold via
+`--strip-others`.
 
 Quarantine is a `hold: quarantine` entry; release is reverting the commit that
 added it. A peer has one entry, so a hold replaces any `grant`/`absent`/`exact`

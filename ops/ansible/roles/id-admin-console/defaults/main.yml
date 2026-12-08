@@ -224,6 +224,8 @@ id_admin_console_notify_mgmt_url: ""
 id_admin_console_move_planner_host_bin: ""
 id_admin_console_move_planner_host_profile_dir: ""
 id_admin_console_move_planner_sha256: ""
+id_admin_console_move_planner_enabled: false
+id_admin_console_move_planner_nb_token: "{{ lookup('env', ((join_founder_site | default(site_id, true)) | upper | replace('-', '_')) ~ '_MOVE_PLANNER_NB_TOKEN') }}"  # when: id_admin_console_move_planner_enabled=true
 id_admin_console_move_planner_read_url: "{{ netbird_dashboard_mgmt_read_url | default('https://mgmt-read.' ~ site_id ~ '.' ~ site_dns_zone) }}"
 # Where the NetBird management hostname in id_admin_console_notify_mgmt_url points INSIDE the container.
 # On a mgmt host `mesh-coredns` pins that name to 127.0.0.1 in /etc/hosts, and

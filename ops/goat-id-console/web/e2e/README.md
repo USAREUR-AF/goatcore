@@ -85,7 +85,9 @@ MOVE_PLANNER_PROFILE_DIR="$planner_profile" \
 npx playwright test tests/move-group.spec.ts
 ```
 
-The browser specs cover permission and tooltip behavior, preview refusals and
+The harness configures distinct synthetic credentials for the Move Group
+planner and enrollment watcher. The browser specs cover permission and tooltip
+behavior, preview refusals and
 retries, stale plan reconfirmation, and the saved declaration after reload.
 The real planner test also checks a baseline group missing from live membership
 and a declaration refused at preview. The governed fixture verifies that the declaration files

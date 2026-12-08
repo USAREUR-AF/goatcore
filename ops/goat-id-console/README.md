@@ -77,6 +77,10 @@ and Zenoh audit fan-out are TODO behind interfaces.
    changes. If any reviewed part changed
    or the five-minute confirmation window expired, review a fresh preview
    before confirming.
+   Confirmation uses the console admin and target-tier checks without
+   step-up because it prepares a handoff without changing NetBird membership.
+   The separate hold-release workflow retains its step-up requirement.
+   See [ADR 0860](../../docs/adr/0860-id-admin-console-separate-tenant.md).
 4. For a warrant-governed scope, **Declaration ready for review** shows the
    target file and copyable YAML. The proposal binds the peer name to the
    reviewed NetBird ID. Warrant blocks the move if the mapping is ambiguous
@@ -130,20 +134,34 @@ long as their receipts.
 - Set `MOVE_PLANNER_GOAT_BIN` to the absolute path to a compatible `goat`
   executable and `MOVE_PLANNER_PROFILE_DIR` to its absolute console-owned
   profile directory. Supply both paths inside the container for container
-  deployments. With Ansible, supply `id_admin_console_move_planner_host_bin`
+  deployments. With Ansible, set `id_admin_console_move_planner_enabled: true`
+  and supply `id_admin_console_move_planner_host_bin`
   and `id_admin_console_move_planner_host_profile_dir` to mount the compatible
   binary and dedicated profile read-only. Set
   `id_admin_console_move_planner_sha256` to the digest from the verified
   release. Install the binary in a root-controlled path, owned by root, with
-  group and world write access disabled. Leave both paths empty to disable the
+  group and world write access disabled. Leave the Ansible flag off to disable the
   planner. The standard console image ships without the executable.
-- Set `NOTIFY_GOATNET` and `ENROLL_WATCH_NB_TOKEN` for the target NetBird
-  instance. The planner requires `MOVE_PLANNER_READ_URL` to point at the HTTPS
+- Set `NOTIFY_GOATNET` for the target NetBird instance and
+  `MOVE_PLANNER_NB_TOKEN` to a dedicated planner credential from the deployment
+  secret store. Keep operator-side references and resolve them at deploy
+  time as described in [ADR 1186](../../docs/adr/1186-credentials-at-rest-are-references-only.md).
+  Ansible reads `<SITE>_MOVE_PLANNER_NB_TOKEN` through the
+  registered `console-move-planner` service identity when the planner is
+  enabled. A joining site reads its founder’s token for the shared NetBird
+  account. The console keeps Move Group disabled if the token is
+  absent or matches `ENROLL_WATCH_NB_TOKEN`. The planner requires
+  `MOVE_PLANNER_READ_URL` to point at the HTTPS
   `mgmt-read` route. The Ansible console role derives this from the site
   configuration and requires the split management route when the planner
-  is configured. That route enforces read methods even for
-  the watcher’s admin-scoped PAT. The planner reads peers, groups, policies,
-  and, on enforcing scopes, activity events and setup keys. The CLI planner
+  is configured. That route enforces read methods. Before enabling the
+  planner, verify that its dedicated NetBird credential can read peers,
+  groups, policies, and, on enforcing scopes, activity events and setup
+  keys. The current service-identity minting tool issues admin-scoped tokens.
+  The read endpoint enforces write restrictions for that credential. Rotate
+  the planner credential independently of the watcher under the 90-day
+  service-token cadence in [ADR 0817](../../docs/adr/0817-credential-hygiene.md).
+  The CLI planner
   refuses redirects and does not use HTTP proxies. The console limits planner
   concurrency and captured output. The watcher and
   existing console functions continue to use `NOTIFY_MGMT_URL`.

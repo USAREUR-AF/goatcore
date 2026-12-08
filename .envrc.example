@@ -2452,6 +2452,9 @@ export MODE=""
 export MOVE_PLANNER_GOAT_BIN=""
 
 # ops/goat-id-console/internal/config/config.go
+export MOVE_PLANNER_NB_TOKEN=""
+
+# ops/goat-id-console/internal/config/config.go
 export MOVE_PLANNER_PROFILE_DIR=""
 
 # ops/goat-id-console/internal/config/config.go

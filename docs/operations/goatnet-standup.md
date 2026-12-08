@@ -652,11 +652,13 @@ authenticated as that user:
 | `netbird-infra` | `svc-<site>-netbird-infra` | `<SITE>_NB_API_TOKEN` | always (minted in phase 11) |
 | `portal-mint` | `goat-portal-mint` | `<SITE>_PORTAL_NB_SVC_TOKEN` | `portal_mesh_key_mint_enabled` |
 | `console-enrollwatch` | `svc-console-enrollwatch` | `<SITE>_ENROLLWATCH_NB_TOKEN` | `id_admin_console_enabled` |
+| `console-move-planner` | `svc-console-move-planner` | `<SITE>_MOVE_PLANNER_NB_TOKEN` | `id_admin_console_move_planner_enabled` (default false) |
 | `provenance-guard` | `svc-<site>-provenance-guard` | `<SITE>_PROVENANCE_GUARD_NB_TOKEN` | `machine_provenance_guard_enabled` (default true) |
 | `membership-reconcile` | `svc-<site>-membership-reconcile` | `<SITE>_NB_RECONCILE_TOKEN` | `mesh_membership_reconcile_enabled` (default true) |
+| `warrant-membership` | `svc-<site>-warrant` | `<SITE>_WARRANT_NB_API_TOKEN` | `warrant_membership_enabled` |
 
-The registry is the source of truth; this table is a reading of it on
-2026-09-16. Every role that reads one of these tokens also refuses to deploy
+The [registry](../../ops/netbird/service-identities.yaml) defines the identities
+and their requirements. A role that requires a token refuses to deploy
 while its token is empty, so skipping phase 12 stops the next deploy instead of
 shipping a service without its capability. Design:
 [`netbird-service-identities.md`](../design/netbird-service-identities.md).

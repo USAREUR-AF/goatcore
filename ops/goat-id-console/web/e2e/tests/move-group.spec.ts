@@ -191,7 +191,7 @@ test("the configured CLI previews a move and explains a refused destination", as
     "--profile-dir=" + profile, "--context=zagros", "admin", "members", "move",
     "--env=zagros", "--planes=mesh", "--json", "--mgmt-url=" + IDENTITY_URL + "/zagros",
     "--peer-id=" + PEERS[0].id, "--from=ZAGROS-DEVELOPER", "--to=ZAGROS-OBSERVER",
-  ], { cwd: profile, env: { GOAT_NB_API_TOKEN: "e2e-netbird-token", NO_COLOR: "1" }, encoding: "utf8" }));
+  ], { cwd: profile, env: { GOAT_NB_API_TOKEN: "e2e-planner-token", NO_COLOR: "1" }, encoding: "utf8" }));
   const consolePlan = await consoleResponse.json();
   expect(consolePlan).toMatchObject({
     from_group: cliPlan.from_group,
