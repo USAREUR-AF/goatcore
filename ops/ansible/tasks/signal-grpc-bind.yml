@@ -63,12 +63,16 @@
       {{ ((federation_peers_for_a if (router_role | default('A') | upper) == 'A' else federation_peers_for_b) | default('', true) | string | trim | length > 0)
          or (signal_federation_proxy_enabled | default(false) | bool)
          or (signal_federation_ingress_enabled | default(false) | bool) }}
-    # Every host:port another inventory host's federation dials.
+    # Every host:port another inventory host's federation dials, as that host
+    # renders it. A value its own host cannot render (ansible-core before 2.19
+    # hands it back as a raw template) is dropped, so it never renders later
+    # with this host's vars.
     _signal_dialled_by_others: >-
       {%- set out = [] -%}
       {%- for h in groups['all'] if h != inventory_hostname -%}
       {%- for k in ['federation_peer_mesh_addr', 'federation_peers_for_a', 'federation_peers_for_b'] -%}
-      {%- for a in (hostvars[h][k] | default('', true) | string).split(',') if a | trim | length > 0 -%}
+      {%- for a in (hostvars[h][k] | default('', true) | string).split(',')
+            if a | trim | length > 0 and '{' ~ '{' not in a and '{' ~ '%' not in a -%}
       {%- set _ = out.append(a | trim) -%}
       {%- endfor -%}
       {%- endfor -%}
