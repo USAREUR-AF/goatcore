@@ -523,7 +523,7 @@ fn serve(port: &str, cert_pem: &str, key_pem: &str, ca: &str, expect_client_pem:
         .map(<[_]>::to_vec)
         .unwrap_or_default();
     r.check(
-        presented.first() == expected.first() && presented.first().is_some(),
+        !presented.is_empty() && presented.first() == expected.first(),
         "approved",
         "the dialling router presents its connect_certificate, verified against the CA",
         &format!(
