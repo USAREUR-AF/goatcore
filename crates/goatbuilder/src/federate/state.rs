@@ -407,7 +407,8 @@ impl State {
         let tmp = work.join(temp_name(std::process::id()));
         let mut f = File::create(&tmp)
             .map_err(|e| io(format!("cannot write the run journal {}", tmp.display()), e))?;
-        let mut text = serde_json::to_string_pretty(self).map_err(|e| goat_errors::coded("GB-322", format!("could not serialize: {e}")))?;
+        let mut text = serde_json::to_string_pretty(self)
+            .map_err(|e| goat_errors::coded("GB-322", format!("could not serialize: {e}")))?;
         text.push('\n');
         f.write_all(text.as_bytes())
             .map_err(|e| io(format!("cannot write the run journal {}", tmp.display()), e))?;
@@ -852,7 +853,14 @@ mod tests {
         std::fs::write(d.path().join(FILE), LATER).unwrap();
         let mut s = State::load(d.path(), "xab").unwrap();
         let run = s.open_run("federate", 13, 13, false, "");
-        s.record(&run, 13, Outcome::Passed, "sha256:i13".into(), "".into(), "");
+        s.record(
+            &run,
+            13,
+            Outcome::Passed,
+            "sha256:i13".into(),
+            "".into(),
+            "",
+        );
         s.close_run(&run, "passed");
         s.save(d.path()).unwrap();
         let before: serde_json::Value = serde_json::from_str(LATER).unwrap();
@@ -868,9 +876,18 @@ mod tests {
         // written_by keeps the latest goatbuilder that wrote the file.
         assert_eq!(after["written_by"], "goatbuilder 99.0.0");
         assert_eq!(latest_writer("", "0.6.0"), "goatbuilder 0.6.0");
-        assert_eq!(latest_writer("goatbuilder 0.5.1", "0.6.0"), "goatbuilder 0.6.0");
-        assert_eq!(latest_writer("goatbuilder 9.9.0", "0.6.0"), "goatbuilder 9.9.0");
-        assert_eq!(latest_writer("goatbuilder 0.10.0-rc.1", "0.6.0"), "goatbuilder 0.10.0-rc.1");
+        assert_eq!(
+            latest_writer("goatbuilder 0.5.1", "0.6.0"),
+            "goatbuilder 0.6.0"
+        );
+        assert_eq!(
+            latest_writer("goatbuilder 9.9.0", "0.6.0"),
+            "goatbuilder 9.9.0"
+        );
+        assert_eq!(
+            latest_writer("goatbuilder 0.10.0-rc.1", "0.6.0"),
+            "goatbuilder 0.10.0-rc.1"
+        );
     }
 
     #[test]

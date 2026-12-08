@@ -19,8 +19,10 @@ use jsonschema::{Draft, JSONSchema};
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 
-const TYPE_SCHEMA: &str = include_str!("../../../ops/goatbuilder/schema/target-type-v1.schema.json");
-const FAMILY_SCHEMA: &str = include_str!("../../../ops/goatbuilder/schema/platform-family-v1.schema.json");
+const TYPE_SCHEMA: &str =
+    include_str!("../../../ops/goatbuilder/schema/target-type-v1.schema.json");
+const FAMILY_SCHEMA: &str =
+    include_str!("../../../ops/goatbuilder/schema/platform-family-v1.schema.json");
 
 const TYPES_DIR: &str = "ops/goatbuilder/targets";
 const FAMILIES_DIR: &str = "ops/goatbuilder/families";
@@ -38,7 +40,21 @@ struct ShippedFamilies;
 /// The built-in steps a type file may name (joinnode.rs runs them). Each one
 /// but the last works on the site's core node, so only a type whose group is
 /// the site's core group may name it.
-pub(crate) const BUILTINS: [&str; 13] = ["seed-and-replicate", "signal-federation", "site-leaves", "site-spire", "site-spire-agent", "key-service", "front-door", "health-publishers", "mesh-dns", "single-host-obs", "read-only-dashboard", "founder-bootstrap", "utility-play-present"];
+pub(crate) const BUILTINS: [&str; 13] = [
+    "seed-and-replicate",
+    "signal-federation",
+    "site-leaves",
+    "site-spire",
+    "site-spire-agent",
+    "key-service",
+    "front-door",
+    "health-publishers",
+    "mesh-dns",
+    "single-host-obs",
+    "read-only-dashboard",
+    "founder-bootstrap",
+    "utility-play-present",
+];
 
 const CORE_GROUP: &str = "{site_us}_hosts";
 
@@ -115,7 +131,11 @@ impl TypeSource {
     /// The mapping it was read from.
     pub(crate) fn as_json(&self) -> serde_json::Value {
         let mut m = serde_json::json!({"repository": self.repository});
-        for (k, v) in [("commit", &self.commit), ("tag", &self.tag), ("signer", &self.signer)] {
+        for (k, v) in [
+            ("commit", &self.commit),
+            ("tag", &self.tag),
+            ("signer", &self.signer),
+        ] {
             if let Some(v) = v {
                 m[k] = serde_json::json!(v);
             }
@@ -132,7 +152,11 @@ impl TypeSource {
     /// phase's check holds the type file to when its plan could not name a commit.
     pub(crate) fn pin_digest(&self) -> String {
         use sha2::Digest;
-        sha2::Sha256::digest(self.as_json().to_string()).iter().take(8).map(|b| format!("{b:02x}")).collect()
+        sha2::Sha256::digest(self.as_json().to_string())
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect()
     }
 
     /// How a person reads what pins it.
@@ -183,7 +207,11 @@ impl Entry {
 
     /// The label with its tag in front, as join-node prints it.
     pub(crate) fn tagged(&self, type_name: &str, v: &Values) -> String {
-        format!("[{}] {}", self.tag.as_deref().unwrap_or(type_name), self.text(v))
+        format!(
+            "[{}] {}",
+            self.tag.as_deref().unwrap_or(type_name),
+            self.text(v)
+        )
     }
 
     /// The label alone, as standup prints it.
@@ -268,12 +296,16 @@ pub(crate) struct TargetType {
 
 impl TargetType {
     pub(crate) fn group_template(&self) -> String {
-        self.group.clone().unwrap_or_else(|| format!("{{site_us}}_{}_hosts", self.name_us()))
+        self.group
+            .clone()
+            .unwrap_or_else(|| format!("{{site_us}}_{}_hosts", self.name_us()))
     }
 
     /// The inventory group a machine of the type sits in at a site.
     pub(crate) fn group(&self, site: &str) -> String {
-        self.group_template().replace("{site_us}", &site.replace('-', "_")).replace("{site}", site)
+        self.group_template()
+            .replace("{site_us}", &site.replace('-', "_"))
+            .replace("{site}", site)
     }
 
     pub(crate) fn name_us(&self) -> String {
@@ -292,7 +324,10 @@ impl TargetType {
 
     /// The type's own inventory at a site, relative to ops/ansible.
     pub(crate) fn inventory(&self, site: &str) -> Option<String> {
-        self.inventory.as_ref().map(|i| i.replace("{site_us}", &site.replace('-', "_")).replace("{site}", site))
+        self.inventory.as_ref().map(|i| {
+            i.replace("{site_us}", &site.replace('-', "_"))
+                .replace("{site}", site)
+        })
     }
 
     /// The address the site declares for `node` in the type's own inventory:
@@ -300,23 +335,45 @@ impl TargetType {
     /// the type has no inventory, the checkout has no such file, or the file
     /// gives the node no address there.
     pub(crate) fn declared_address(&self, repo: &Path, site: &str, node: &str) -> Option<String> {
-        ini_address(&repo.join("ops/ansible").join(self.inventory(site)?), &self.group(site), node)
+        ini_address(
+            &repo.join("ops/ansible").join(self.inventory(site)?),
+            &self.group(site),
+            node,
+        )
     }
 
     /// ` -i <the type's inventory>` when the checkout has that file, else empty.
     pub(crate) fn inventory_arg(&self, repo: &Path, site: &str) -> String {
-        self.inventory(site).filter(|i| repo.join("ops/ansible").join(i).is_file()).map(|i| format!(" -i {i}")).unwrap_or_default()
+        self.inventory(site)
+            .filter(|i| repo.join("ops/ansible").join(i).is_file())
+            .map(|i| format!(" -i {i}"))
+            .unwrap_or_default()
     }
 
     /// Its plays from its source repository, as paths inside it.
     pub(crate) fn source_plays(&self) -> Vec<&str> {
-        let v: std::collections::BTreeSet<&str> = self.phases.iter().flat_map(|e| &e.plays).filter(|p| p.is_from_source()).map(|p| p.play.as_str()).collect();
+        let v: std::collections::BTreeSet<&str> = self
+            .phases
+            .iter()
+            .flat_map(|e| &e.plays)
+            .filter(|p| p.is_from_source())
+            .map(|p| p.play.as_str())
+            .collect();
         v.into_iter().collect()
     }
 
     fn texts(&self) -> Vec<&str> {
-        let own = [&self.group, &self.preflight, &self.inventory].into_iter().flatten().map(String::as_str);
-        let entries = self.phases.iter().flat_map(|e| [&e.label, &e.skip].into_iter().flatten().map(String::as_str).chain(e.plays.iter().map(|p| p.args.as_str())));
+        let own = [&self.group, &self.preflight, &self.inventory]
+            .into_iter()
+            .flatten()
+            .map(String::as_str);
+        let entries = self.phases.iter().flat_map(|e| {
+            [&e.label, &e.skip]
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .chain(e.plays.iter().map(|p| p.args.as_str()))
+        });
         own.chain(entries).collect()
     }
 }
@@ -346,14 +403,28 @@ impl Values {
     const NAMES: [&'static str; 5] = ["site", "site_us", "site_group", "group", "founder"];
 
     pub(crate) fn new(t: &TargetType, site: &str, founder_site: &str) -> Self {
-        let founder = if founder_site.is_empty() { "the founder".to_string() } else { format!("the founder {founder_site}") };
-        Values { site: site.to_string(), group: t.group(site), founder, kept: None }
+        let founder = if founder_site.is_empty() {
+            "the founder".to_string()
+        } else {
+            format!("the founder {founder_site}")
+        };
+        Values {
+            site: site.to_string(),
+            group: t.group(site),
+            founder,
+            kept: None,
+        }
     }
 
     /// The values, with the type's plays `from: source` run from where a run
     /// keeps its source for this checkout. A type with no source is as before.
     pub(crate) fn sourced(mut self, repo: &Path, t: &TargetType) -> Self {
-        self.kept = t.source.as_ref().map(|s| Kept { pin: s.pin_digest(), at: crate::source::type_kept(repo, &t.name, &s.reference()), repo: crate::source::absolute(repo), type_name: t.name.clone() });
+        self.kept = t.source.as_ref().map(|s| Kept {
+            pin: s.pin_digest(),
+            at: crate::source::type_kept(repo, &t.name, &s.reference()),
+            repo: crate::source::absolute(repo),
+            type_name: t.name.clone(),
+        });
         self
     }
 
@@ -365,7 +436,9 @@ impl Values {
             if rest[at..].starts_with('}') {
                 return Some("}".into());
             }
-            let Some(end) = rest[at..].find('}') else { return Some(rest[at..].to_string()) };
+            let Some(end) = rest[at..].find('}') else {
+                return Some(rest[at..].to_string());
+            };
             let name = &rest[at + 1..at + end];
             if !allowed.contains(&name) {
                 return Some(format!("{{{name}}}"));
@@ -381,7 +454,9 @@ impl Values {
         let mut out = String::new();
         let mut rest = text;
         while let Some(at) = rest.find('{') {
-            let Some(end) = rest[at..].find('}') else { break };
+            let Some(end) = rest[at..].find('}') else {
+                break;
+            };
             out.push_str(&rest[..at]);
             match &rest[at + 1..at + end] {
                 "site" => out.push_str(&self.site),
@@ -400,7 +475,14 @@ impl Values {
 
     /// The plays' command, from ops/ansible: each play with the same driver and
     /// inventories, `limit` after each one's own words.
-    pub(crate) fn command(&self, plays: &[Play], r: &str, pre: &str, inv: &str, limit: &str) -> String {
+    pub(crate) fn command(
+        &self,
+        plays: &[Play],
+        r: &str,
+        pre: &str,
+        inv: &str,
+        limit: &str,
+    ) -> String {
         let runs: Vec<String> = plays
             .iter()
             .map(|p| match (&self.kept, p.is_from_source()) {
@@ -513,7 +595,11 @@ impl Models {
         match self {
             Models::Listed(_) => false,
             Models::Described(entries) => {
-                !entries.is_empty() && entries.values().all(|m| matches!(m.encryption.scope.as_str(), "root" | "data") && !m.encryption.unlock.iter().any(|u| u == "cloud-kms"))
+                !entries.is_empty()
+                    && entries.values().all(|m| {
+                        matches!(m.encryption.scope.as_str(), "root" | "data")
+                            && !m.encryption.unlock.iter().any(|u| u == "cloud-kms")
+                    })
             }
         }
     }
@@ -522,8 +608,14 @@ impl Models {
     /// only listed.
     pub(crate) fn scopes(&self) -> Vec<(String, String)> {
         match self {
-            Models::Listed(names) => names.iter().map(|n| (n.clone(), "unknown".to_string())).collect(),
-            Models::Described(entries) => entries.iter().map(|(n, m)| (n.clone(), m.encryption.scope.clone())).collect(),
+            Models::Listed(names) => names
+                .iter()
+                .map(|n| (n.clone(), "unknown".to_string()))
+                .collect(),
+            Models::Described(entries) => entries
+                .iter()
+                .map(|(n, m)| (n.clone(), m.encryption.scope.clone()))
+                .collect(),
         }
     }
 }
@@ -603,14 +695,26 @@ fn encryption_problem(t: &TargetType, models: &BTreeMap<String, Models>) -> Opti
         if scopes.iter().any(|(_, s)| s == scope) {
             continue;
         }
-        let what = if scopes.is_empty() { "it has no model".to_string() } else { scopes.iter().map(|(m, s)| format!("{m}: {s}")).collect::<Vec<_>>().join(", ") };
+        let what = if scopes.is_empty() {
+            "it has no model".to_string()
+        } else {
+            scopes
+                .iter()
+                .map(|(m, s)| format!("{m}: {s}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         return Some(format!("requires an encrypted {scope}, and no model of the platform family '{f}' delivers it ({what}). Accept only families a model of which delivers it, or correct the model's entry in the family's file"));
     }
     None
 }
 
 fn invalid(file: &str, why: impl std::fmt::Display) -> anyhow::Error {
-    goat_errors::coded("GB-374", format!("the target file {file} is not valid: {why}")).into()
+    goat_errors::coded(
+        "GB-374",
+        format!("the target file {file} is not valid: {why}"),
+    )
+    .into()
 }
 
 /// Every `.yaml` file of a directory, by name; a directory that is not there
@@ -623,12 +727,21 @@ fn files(dir: &Path) -> Result<Vec<(String, String)>> {
     let shown = |p: &Path| p.display().to_string();
     for e in std::fs::read_dir(dir).map_err(|e| invalid(&shown(dir), e))? {
         let p = e.map_err(|e| invalid(&shown(dir), e))?.path();
-        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         if name.ends_with(".yml") {
-            return Err(invalid(&shown(&p), "its name ends in .yml; type and family files end in .yaml"));
+            return Err(invalid(
+                &shown(&p),
+                "its name ends in .yml; type and family files end in .yaml",
+            ));
         }
         if name.ends_with(".yaml") {
-            out.push((name, std::fs::read_to_string(&p).map_err(|e| invalid(&shown(&p), e))?));
+            out.push((
+                name,
+                std::fs::read_to_string(&p).map_err(|e| invalid(&shown(&p), e))?,
+            ));
         }
     }
     out.sort();
@@ -636,14 +749,28 @@ fn files(dir: &Path) -> Result<Vec<(String, String)>> {
 }
 
 fn shipped<E: RustEmbed>() -> Vec<(String, String)> {
-    E::iter().filter(|n| n.ends_with(".yaml")).filter_map(|n| Some((n.to_string(), String::from_utf8_lossy(&E::get(&n)?.data).into_owned()))).collect()
+    E::iter()
+        .filter(|n| n.ends_with(".yaml"))
+        .filter_map(|n| {
+            Some((
+                n.to_string(),
+                String::from_utf8_lossy(&E::get(&n)?.data).into_owned(),
+            ))
+        })
+        .collect()
 }
 
 /// The files of one kind, by name, as (where it is, text): the tree's own when
 /// its directory has any, else this build's; then the overlay's, whose names
 /// are new. A tree's files are read as a whole set, so a type its goatcore
 /// removed stays removed whatever goatbuilder reads it.
-fn collect(repo: &Path, from: &Provenance, ships: Vec<(String, String)>, dir: &str, overlay: &str) -> Result<BTreeMap<String, (String, String)>> {
+fn collect(
+    repo: &Path,
+    from: &Provenance,
+    ships: Vec<(String, String)>,
+    dir: &str,
+    overlay: &str,
+) -> Result<BTreeMap<String, (String, String)>> {
     let mut all: BTreeMap<String, (String, String)> = BTreeMap::new();
     // A name this build ships is goatcore's even where the tree lacks its file:
     // an overlay never takes it (the obs type's INFRA group is granted by name).
@@ -655,12 +782,19 @@ fn collect(repo: &Path, from: &Provenance, ships: Vec<(String, String)>, dir: &s
             all.insert(n.clone(), (format!("{dir}/{n}"), t));
         }
     } else {
-        all.extend(ships.into_iter().map(|(n, t)| (n.clone(), (format!("{dir}/{n} (this build's)"), t))));
+        all.extend(
+            ships
+                .into_iter()
+                .map(|(n, t)| (n.clone(), (format!("{dir}/{n} (this build's)"), t))),
+        );
     }
     for (n, t) in files(&repo.join(overlay))? {
         let at = format!("{overlay}/{n}");
         if all.contains_key(&n) {
-            return Err(invalid(&at, format!("{dir}/{n} already has that name; an overlay adds names and replaces none")));
+            return Err(invalid(
+                &at,
+                format!("{dir}/{n} already has that name; an overlay adds names and replaces none"),
+            ));
         }
         if shipped.contains(&n) {
             return Err(invalid(&at, format!("{n} is a name this build of goatbuilder ships ({dir}/{n}), which this tree does not have; an overlay adds names and takes none of goatcore's")));
@@ -683,7 +817,10 @@ enum Provenance {
     /// Assembled from local directories (`goatcore_ref=local`): no commit to
     /// compare with. It plans; [`unverified_refusal`] refuses a run.
     Local,
-    Assembled { commit: String, patched: Vec<String> },
+    Assembled {
+        commit: String,
+        patched: Vec<String>,
+    },
 }
 
 fn overlaid(what: String) -> anyhow::Error {
@@ -700,15 +837,30 @@ impl Provenance {
         }
         // A full commit id, as source_of_record.py requires: a name such as HEAD
         // would hold the files to whatever the tree's own git last committed.
-        if m.goatcore_ref.len() != 40 || !m.goatcore_ref.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        if m.goatcore_ref.len() != 40
+            || !m
+                .goatcore_ref
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
             return Err(overlaid(format!("{} names goatcore_ref={}, which is not a commit id of 40 hexadecimal characters, so its type and family files cannot be told from an overlay's. Re-assemble the tree from the overlay", crate::fresh::MARKER, m.goatcore_ref)));
         }
-        let readable = git(repo).args(["cat-file", "-e", &format!("{}^{{commit}}", m.goatcore_ref)]).output().is_ok_and(|o| o.status.success());
+        let readable = git(repo)
+            .args(["cat-file", "-e", &format!("{}^{{commit}}", m.goatcore_ref)])
+            .output()
+            .is_ok_and(|o| o.status.success());
         if !readable {
             return Err(overlaid(format!("{} names goatcore {}, which this tree's git does not have, so its type and family files cannot be told from an overlay's. Re-assemble the tree from the overlay", crate::fresh::MARKER, m.goatcore_ref)));
         }
-        let patched = if m.embargo.is_empty() { Vec::new() } else { patched_paths(repo) };
-        Ok(Provenance::Assembled { commit: m.goatcore_ref, patched })
+        let patched = if m.embargo.is_empty() {
+            Vec::new()
+        } else {
+            patched_paths(repo)
+        };
+        Ok(Provenance::Assembled {
+            commit: m.goatcore_ref,
+            patched,
+        })
     }
 
     /// GB-378 for a file that is not goatcore's.
@@ -723,7 +875,11 @@ impl Provenance {
         if blob.status.success() && blob.stdout == bytes {
             return Ok(());
         }
-        let how = if blob.status.success() { "differs from" } else { "is not in" };
+        let how = if blob.status.success() {
+            "differs from"
+        } else {
+            "is not in"
+        };
         Err(overlaid(format!("{rel} {how} goatcore {commit}, which this tree was assembled from: an overlay adds types and families, and replaces none. Put the overlay's own in ops/goatbuilder/overlay/, under a name of its own, and re-assemble")))
     }
 }
@@ -739,9 +895,16 @@ fn git(repo: &Path) -> crate::runner::Cmd {
 /// held in the tree exactly as they make it: source_of_record.py's own answer.
 /// A tree whose script cannot say has none.
 fn patched_paths(repo: &Path) -> Vec<String> {
-    let out = crate::runner::Cmd::new("python3").arg(repo.join("ops/scripts/lib/source_of_record.py")).args(["patched-paths", "--repo"]).arg(repo).output();
+    let out = crate::runner::Cmd::new("python3")
+        .arg(repo.join("ops/scripts/lib/source_of_record.py"))
+        .args(["patched-paths", "--repo"])
+        .arg(repo)
+        .output();
     match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect(),
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(String::from)
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -759,7 +922,18 @@ fn read<T: serde::de::DeserializeOwned>(schema: &JSONSchema, file: &str, text: &
     let v: serde_json::Value = serde_yaml::from_str(text).map_err(|e| invalid(file, e))?;
     let problems: Vec<String> = match schema.validate(&v) {
         Ok(()) => Vec::new(),
-        Err(errors) => errors.map(|e| format!("{}: {e}", if e.instance_path.to_string().is_empty() { "(root)".to_string() } else { e.instance_path.to_string() })).collect(),
+        Err(errors) => errors
+            .map(|e| {
+                format!(
+                    "{}: {e}",
+                    if e.instance_path.to_string().is_empty() {
+                        "(root)".to_string()
+                    } else {
+                        e.instance_path.to_string()
+                    }
+                )
+            })
+            .collect(),
     };
     if !problems.is_empty() {
         return Err(invalid(file, problems.join("; ")));
@@ -768,8 +942,15 @@ fn read<T: serde::de::DeserializeOwned>(schema: &JSONSchema, file: &str, text: &
 }
 
 fn schema(text: &str) -> Result<JSONSchema> {
-    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| goat_errors::coded("GB-025", format!("embedded schema does not compile: {e}")))?;
-    JSONSchema::options().with_draft(Draft::Draft7).compile(&v).map_err(|e| goat_errors::coded("GB-025", format!("embedded schema does not compile: {e}")).into())
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| {
+        goat_errors::coded("GB-025", format!("embedded schema does not compile: {e}"))
+    })?;
+    JSONSchema::options()
+        .with_draft(Draft::Draft7)
+        .compile(&v)
+        .map_err(|e| {
+            goat_errors::coded("GB-025", format!("embedded schema does not compile: {e}")).into()
+        })
 }
 
 /// Every type and family of the checkout, each one checked.
@@ -784,24 +965,34 @@ pub(crate) fn ini_address(path: &Path, group: &str, node: &str) -> Option<String
 /// missing or the value is empty.
 pub(crate) fn ini_host_var(path: &Path, group: &str, node: &str, key: &str) -> Option<String> {
     let prefix = format!("{key}=");
-    ini_lines(path, group).into_iter().find_map(|t| {
-        let mut words = t.split_whitespace();
-        (words.next() == Some(node)).then(|| words.find_map(|w| w.strip_prefix(prefix.as_str()).map(unquote))).flatten()
-    }).filter(|v| !v.is_empty())
+    ini_lines(path, group)
+        .into_iter()
+        .find_map(|t| {
+            let mut words = t.split_whitespace();
+            (words.next() == Some(node))
+                .then(|| words.find_map(|w| w.strip_prefix(prefix.as_str()).map(unquote)))
+                .flatten()
+        })
+        .filter(|v| !v.is_empty())
 }
 
 /// The `<key>=` value under `[group:vars]` in an Ansible INI inventory, as
 /// [`ini_host_var`] reads a host's.
 pub(crate) fn ini_group_var(path: &Path, group: &str, key: &str) -> Option<String> {
-    ini_lines(path, &format!("{group}:vars")).into_iter().find_map(|t| {
-        let (k, v) = t.split_once('=')?;
-        (k.trim() == key).then(|| unquote(v.trim()))
-    }).filter(|v| !v.is_empty())
+    ini_lines(path, &format!("{group}:vars"))
+        .into_iter()
+        .find_map(|t| {
+            let (k, v) = t.split_once('=')?;
+            (k.trim() == key).then(|| unquote(v.trim()))
+        })
+        .filter(|v| !v.is_empty())
 }
 
 /// The lines of one section of an INI inventory, trimmed, without blanks and comments.
 fn ini_lines(path: &Path, section: &str) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
     let mut inside = false;
     let mut out = Vec::new();
     for line in text.lines() {
@@ -830,7 +1021,14 @@ fn unquote(v: &str) -> String {
 pub(crate) fn placement(repo: &Path) -> Result<crate::pins::Placement> {
     let t = load(repo)?;
     Ok(crate::pins::Placement::new(t.types.values().map(|ty| {
-        let comps = ty.services.iter().chain(&ty.may_run).chain(&ty.carries).cloned().chain(ty.phases.iter().filter_map(|e| e.component.clone())).collect();
+        let comps = ty
+            .services
+            .iter()
+            .chain(&ty.may_run)
+            .chain(&ty.carries)
+            .cloned()
+            .chain(ty.phases.iter().filter_map(|e| e.component.clone()))
+            .collect();
         (ty.group_template(), comps)
     })))
 }
@@ -840,24 +1038,55 @@ pub(crate) fn load(repo: &Path) -> Result<Targets> {
     let from = Provenance::of(repo)?;
     let mut families = Vec::new();
     let mut models = BTreeMap::new();
-    for (name, (at, text)) in collect(repo, &from, shipped::<ShippedFamilies>(), FAMILIES_DIR, OVERLAY_FAMILIES_DIR)? {
+    for (name, (at, text)) in collect(
+        repo,
+        &from,
+        shipped::<ShippedFamilies>(),
+        FAMILIES_DIR,
+        OVERLAY_FAMILIES_DIR,
+    )? {
         let f: Family = read(&families_schema, &at, &text)?;
         if format!("{}.yaml", f.family) != name {
-            return Err(invalid(&at, format!("it names the family '{}'; the file's name is the family's", f.family)));
+            return Err(invalid(
+                &at,
+                format!(
+                    "it names the family '{}'; the file's name is the family's",
+                    f.family
+                ),
+            ));
         }
         models.insert(f.family.clone(), f.models);
         families.push(f.family);
     }
     let mut types = BTreeMap::new();
     let mut places = BTreeMap::new();
-    for (name, (at, text)) in collect(repo, &from, shipped::<ShippedTypes>(), TYPES_DIR, OVERLAY_TYPES_DIR)? {
+    for (name, (at, text)) in collect(
+        repo,
+        &from,
+        shipped::<ShippedTypes>(),
+        TYPES_DIR,
+        OVERLAY_TYPES_DIR,
+    )? {
         let mut t: TargetType = read(&types_schema, &at, &text)?;
         t.overlay = at.starts_with(OVERLAY_TYPES_DIR);
         if format!("{}.yaml", t.name) != name {
-            return Err(invalid(&at, format!("it names the type '{}'; the file's name is the type's", t.name)));
+            return Err(invalid(
+                &at,
+                format!(
+                    "it names the type '{}'; the file's name is the type's",
+                    t.name
+                ),
+            ));
         }
         if let Some(f) = t.families.iter().find(|f| !families.contains(f)) {
-            return Err(goat_errors::coded("GB-375", format!("{at} accepts the platform family '{f}', which has no file; known: {}", families.join(", "))).into());
+            return Err(goat_errors::coded(
+                "GB-375",
+                format!(
+                    "{at} accepts the platform family '{f}', which has no file; known: {}",
+                    families.join(", ")
+                ),
+            )
+            .into());
         }
         if let Some(why) = shape_problem(&t) {
             return Err(invalid(&at, why));
@@ -869,7 +1098,9 @@ pub(crate) fn load(repo: &Path) -> Result<Targets> {
         types.insert(t.name.clone(), t);
     }
     for t in types.values() {
-        let Some(other) = &t.converges_as else { continue };
+        let Some(other) = &t.converges_as else {
+            continue;
+        };
         let why = match types.get(other) {
             None => format!("converges_as names '{other}', which has no type file"),
             Some(o) if o.converges_as.is_some() => format!("converges_as names '{other}', which itself converges as another type"),
@@ -878,7 +1109,11 @@ pub(crate) fn load(repo: &Path) -> Result<Targets> {
         };
         return Err(invalid(&places[&t.name], why));
     }
-    Ok(Targets { types, families, models })
+    Ok(Targets {
+        types,
+        families,
+        models,
+    })
 }
 
 /// Why a play's words do not limit it to the type's group, if they do not.
@@ -919,7 +1154,14 @@ fn target_problem(t: &TargetType, args: &str) -> Option<String> {
 fn shape_problem(t: &TargetType) -> Option<String> {
     for text in t.texts() {
         if let Some(name) = Values::unknown_name(text, &Values::NAMES) {
-            return Some(format!("\"{text}\" names a value it may not ({name}); known: {}", Values::NAMES.iter().map(|n| format!("{{{n}}}")).collect::<Vec<_>>().join(", ")));
+            return Some(format!(
+                "\"{text}\" names a value it may not ({name}); known: {}",
+                Values::NAMES
+                    .iter()
+                    .map(|n| format!("{{{n}}}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
     }
     // These say where the machine is, so they take the site's name alone.
@@ -930,7 +1172,11 @@ fn shape_problem(t: &TargetType) -> Option<String> {
     }
     // A command's words: {founder} is several words of text, so only a label
     // or a skip reason names it.
-    let commands = t.preflight.iter().map(String::as_str).chain(t.phases.iter().flat_map(|e| e.plays.iter().map(|p| p.args.as_str())));
+    let commands = t.preflight.iter().map(String::as_str).chain(
+        t.phases
+            .iter()
+            .flat_map(|e| e.plays.iter().map(|p| p.args.as_str())),
+    );
     for text in commands {
         if Values::unknown_name(text, &["site", "site_us", "site_group", "group"]).is_some() {
             return Some(format!("\"{text}\" is part of a command, which may not name {{founder}}: it is text of several words. A label or a skip reason may"));
@@ -941,9 +1187,18 @@ fn shape_problem(t: &TargetType) -> Option<String> {
     }
     for (i, e) in t.phases.iter().enumerate() {
         let n = i + 1;
-        let kinds = [!e.plays.is_empty(), e.builtin.is_some(), e.component.is_some() || e.skip.is_some()].iter().filter(|k| **k).count();
+        let kinds = [
+            !e.plays.is_empty(),
+            e.builtin.is_some(),
+            e.component.is_some() || e.skip.is_some(),
+        ]
+        .iter()
+        .filter(|k| **k)
+        .count();
         if kinds != 1 {
-            return Some(format!("phase entry {n} has exactly one of plays, builtin, component and skip"));
+            return Some(format!(
+                "phase entry {n} has exactly one of plays, builtin, component and skip"
+            ));
         }
         if e.component.is_some() && e.skip.is_none() {
             return Some(format!("phase entry {n} names a component and no skip: the reason when no pin for it exists"));
@@ -952,14 +1207,23 @@ fn shape_problem(t: &TargetType) -> Option<String> {
             if e.component.is_none() || !t.declares.iter().any(|d| d == crate::sensors::DECLARES) {
                 return Some(format!("phase entry {n} names the sensor kid {k}: only a component entry of a type that declares sensors has one"));
             }
-            if t.phases.iter().filter(|x| x.sensor_kid.as_deref() == Some(k.as_str())).count() > 1 {
-                return Some(format!("the sensor kid {k} is installed by more than one phase entry"));
+            if t.phases
+                .iter()
+                .filter(|x| x.sensor_kid.as_deref() == Some(k.as_str()))
+                .count()
+                > 1
+            {
+                return Some(format!(
+                    "the sensor kid {k} is installed by more than one phase entry"
+                ));
             }
         }
         if e.builtin.is_none() && e.label.is_none() {
             return Some(format!("phase entry {n} has no label"));
         }
-        if e.leg.is_some() && (e.plays.is_empty() || t.site.as_ref().map(|s| s.standup) != Some(Standup::ObsLegs)) {
+        if e.leg.is_some()
+            && (e.plays.is_empty() || t.site.as_ref().map(|s| s.standup) != Some(Standup::ObsLegs))
+        {
             return Some(format!("phase entry {n} names a leg: only plays of a type standup builds in obs-legs have one"));
         }
         if let Some(b) = &e.builtin {
@@ -967,7 +1231,9 @@ fn shape_problem(t: &TargetType) -> Option<String> {
                 return Some(format!("phase entry {n} names the built-in step '{b}', which this goatbuilder does not have; known: {}", BUILTINS.join(", ")));
             }
             if e.label.is_some() || e.tag.is_some() {
-                return Some(format!("phase entry {n} is a built-in step, which has its own label"));
+                return Some(format!(
+                    "phase entry {n} is a built-in step, which has its own label"
+                ));
             }
             // These work on the machine itself; the others on the site's core node.
             if !MACHINE_BUILTINS.contains(&b.as_str()) && t.group_template() != CORE_GROUP {
@@ -983,8 +1249,14 @@ fn shape_problem(t: &TargetType) -> Option<String> {
     if let Some(why) = source_problem(t) {
         return Some(why);
     }
-    if !t.services.is_empty() && t.site.as_ref().is_some_and(|s| s.standup == Standup::ObsLegs) {
-        return Some("it lists services and standup builds it in obs-legs, which deploys none".into());
+    if !t.services.is_empty()
+        && t.site
+            .as_ref()
+            .is_some_and(|s| s.standup == Standup::ObsLegs)
+    {
+        return Some(
+            "it lists services and standup builds it in obs-legs, which deploys none".into(),
+        );
     }
     match t.site.as_ref().map(|s| s.standup) {
         Some(Standup::Phase14) if t.phases.is_empty() || t.phases.iter().any(|e| e.builtin.as_deref().is_some_and(|b| !STANDUP_SKIPS.contains(&b)) || e.component.is_some()) => Some("standup builds it in phase 14, which runs plays and declared skips only".into()),
@@ -998,7 +1270,10 @@ fn shape_problem(t: &TargetType) -> Option<String> {
 fn source_problem(t: &TargetType) -> Option<String> {
     if let Some(s) = &t.source {
         if !crate::source::repository_ok(&s.repository) {
-            return Some("`source.repository:` is a git URL (https, ssh or file) with no credential in it".into());
+            return Some(
+                "`source.repository:` is a git URL (https, ssh or file) with no credential in it"
+                    .into(),
+            );
         }
         if let Some(why) = crate::source::ref_problem(&s.as_json()) {
             return Some(why);
@@ -1007,14 +1282,22 @@ fn source_problem(t: &TargetType) -> Option<String> {
     for (i, e) in t.phases.iter().enumerate() {
         for p in &e.plays {
             if p.is_from_source() && t.source.is_none() {
-                return Some(format!("phase entry {} runs {} from: source, and the type declares no source:", i + 1, p.play));
+                return Some(format!(
+                    "phase entry {} runs {} from: source, and the type declares no source:",
+                    i + 1,
+                    p.play
+                ));
             }
             if !p.is_from_source() && p.play.contains('/') {
                 return Some(format!("phase entry {} runs {}: a play of this tree is a file of ops/ansible, named alone; only a play from: source has a path inside its repository", i + 1, p.play));
             }
         }
     }
-    if t.site.as_ref().is_some_and(|s| s.standup == Standup::ObsLegs) && !t.source_plays().is_empty() {
+    if t.site
+        .as_ref()
+        .is_some_and(|s| s.standup == Standup::ObsLegs)
+        && !t.source_plays().is_empty()
+    {
         return Some("standup builds it in obs-legs, whose plays are this tree's: no play of it is from: source".into());
     }
     if t.source.is_some() && t.source_plays().is_empty() {
@@ -1044,7 +1327,16 @@ impl Targets {
 
     /// The type, or GB-247 naming every type there is.
     pub(crate) fn require(&self, name: &str) -> Result<&TargetType> {
-        self.get(name).ok_or_else(|| goat_errors::coded("GB-247", format!("class '{name}' is not one this verb converges; known: {}", self.names().join(", "))).into())
+        self.get(name).ok_or_else(|| {
+            goat_errors::coded(
+                "GB-247",
+                format!(
+                    "class '{name}' is not one this verb converges; known: {}",
+                    self.names().join(", ")
+                ),
+            )
+            .into()
+        })
     }
 
     /// The type whose phases a machine of this type runs.
@@ -1054,16 +1346,36 @@ impl Targets {
 
     /// The types standup builds in phase 14, in the order it builds them.
     pub(crate) fn phase_14(&self) -> impl Iterator<Item = (&TargetType, &SiteKeys)> {
-        self.types.values().filter_map(|t| t.site.as_ref().filter(|s| s.standup == Standup::Phase14).map(|s| (t, s)))
+        self.types.values().filter_map(|t| {
+            t.site
+                .as_ref()
+                .filter(|s| s.standup == Standup::Phase14)
+                .map(|s| (t, s))
+        })
     }
 
     /// The plays of one of the obs type's legs.
     pub(crate) fn obs_leg(&self, leg: &str) -> Result<&Entry> {
-        self.require("obs")?.phases.iter().find(|e| e.leg.as_deref() == Some(leg)).ok_or_else(|| invalid(&format!("{TYPES_DIR}/obs.yaml"), format!("no entry is standup's {leg} leg")))
+        self.require("obs")?
+            .phases
+            .iter()
+            .find(|e| e.leg.as_deref() == Some(leg))
+            .ok_or_else(|| {
+                invalid(
+                    &format!("{TYPES_DIR}/obs.yaml"),
+                    format!("no entry is standup's {leg} leg"),
+                )
+            })
     }
 
     /// The family the machine declares, and the file or line it is in.
-    pub(crate) fn declared_family(&self, repo: &Path, t: &TargetType, site: &str, node: &str) -> Result<Option<(String, String)>> {
+    pub(crate) fn declared_family(
+        &self,
+        repo: &Path,
+        t: &TargetType,
+        site: &str,
+        node: &str,
+    ) -> Result<Option<(String, String)>> {
         declared_family(repo, t, site, node)
     }
 
@@ -1071,11 +1383,21 @@ impl Targets {
     /// that `declares: [tap]`, the tap's line (GB-380 when it has none or it
     /// is not valid); for one that declares decode-and-send, its roles line
     /// (GB-605). Empty for any other type.
-    pub(crate) fn declarations(&self, repo: &Path, t: &TargetType, site: &str, node: &str) -> Result<Vec<(String, String)>> {
+    pub(crate) fn declarations(
+        &self,
+        repo: &Path,
+        t: &TargetType,
+        site: &str,
+        node: &str,
+    ) -> Result<Vec<(String, String)>> {
         let mut out = Vec::new();
         if t.declares.iter().any(|d| d == crate::sensors::DECLARES) {
             let (sensors, at) = crate::sensors::declared(repo, node)?;
-            let kids: Vec<&str> = t.phases.iter().filter_map(|e| e.sensor_kid.as_deref()).collect();
+            let kids: Vec<&str> = t
+                .phases
+                .iter()
+                .filter_map(|e| e.sensor_kid.as_deref())
+                .collect();
             if let Some(s) = sensors.iter().find(|s| !kids.contains(&s.kid.as_str())) {
                 return Err(goat_errors::coded("GB-471", format!("{node} declares a sensor for the kid {} ({at}), and the type {} installs no such kid (it installs: {}). Nothing on the machine was changed", s.kid, t.name, if kids.is_empty() { "none".to_string() } else { kids.join(", ") })).into());
             }
@@ -1085,7 +1407,10 @@ impl Targets {
             let (tap, at) = crate::tap::required(repo, &t.name, node)?;
             out.push((tap.line(), at));
         }
-        if t.declares.iter().any(|d| d == crate::goatrope_roles::DECLARES) {
+        if t.declares
+            .iter()
+            .any(|d| d == crate::goatrope_roles::DECLARES)
+        {
             out.push(crate::goatrope_roles::required(repo, &t.name, node)?);
         }
         for i in &t.inputs {
@@ -1096,7 +1421,13 @@ impl Targets {
 
     /// GB-376 when the machine declares a family its type does not accept. One
     /// that declares none is not checked.
-    pub(crate) fn check_family(&self, repo: &Path, t: &TargetType, site: &str, node: &str) -> Result<()> {
+    pub(crate) fn check_family(
+        &self,
+        repo: &Path,
+        t: &TargetType,
+        site: &str,
+        node: &str,
+    ) -> Result<()> {
         self.check_family_of(repo, t, site, node, false)
     }
 
@@ -1106,18 +1437,38 @@ impl Targets {
     /// one of them accepts its family. Which of them the machine is, only
     /// join-node's --class says. A founder has no such machine (a phone joins),
     /// so there the type alone is asked.
-    pub(crate) fn check_family_in_group(&self, repo: &Path, t: &TargetType, site: &str, node: &str, joiner: bool) -> Result<()> {
+    pub(crate) fn check_family_in_group(
+        &self,
+        repo: &Path,
+        t: &TargetType,
+        site: &str,
+        node: &str,
+        joiner: bool,
+    ) -> Result<()> {
         self.check_family_of(repo, t, site, node, joiner)
     }
 
-    fn check_family_of(&self, repo: &Path, t: &TargetType, site: &str, node: &str, shared: bool) -> Result<()> {
+    fn check_family_of(
+        &self,
+        repo: &Path,
+        t: &TargetType,
+        site: &str,
+        node: &str,
+        shared: bool,
+    ) -> Result<()> {
         let Some((family, at)) = declared_family(repo, t, site, node)? else {
             return Ok(());
         };
         if !self.families.contains(&family) {
             return Err(goat_errors::coded("GB-375", format!("{node} declares the platform family '{family}' ({at}), which has no file; known: {}", self.families.join(", "))).into());
         }
-        if shared && self.types.values().any(|o| o.converges_as() == t.name && o.group_template() == t.group_template() && o.families.contains(&family)) {
+        if shared
+            && self.types.values().any(|o| {
+                o.converges_as() == t.name
+                    && o.group_template() == t.group_template()
+                    && o.families.contains(&family)
+            })
+        {
             return Ok(());
         }
         if !t.families.contains(&family) {
@@ -1132,9 +1483,28 @@ const FAMILY_KEY: &str = "platform_family";
 
 /// GB-414 when a machine of the type lacks one of its inputs, or has the
 /// role's placeholder there; else the line the run record keeps, and where.
-pub(crate) fn input(repo: &Path, t: &TargetType, site: &str, node: &str, i: &Input) -> Result<(String, String)> {
-    let a = if t.name.starts_with(['a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
-    let refused = |what: String| -> anyhow::Error { goat_errors::coded("GB-414", format!("{node}, {a} {} machine, needs {}: {what}. {}. Nothing on the machine was changed", t.name, i.var, i.why)).into() };
+pub(crate) fn input(
+    repo: &Path,
+    t: &TargetType,
+    site: &str,
+    node: &str,
+    i: &Input,
+) -> Result<(String, String)> {
+    let a = if t.name.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    let refused = |what: String| -> anyhow::Error {
+        goat_errors::coded(
+            "GB-414",
+            format!(
+                "{node}, {a} {} machine, needs {}: {what}. {}. Nothing on the machine was changed",
+                t.name, i.var, i.why
+            ),
+        )
+        .into()
+    };
     let list = i.kind == InputKind::List;
     let mapping = i.kind == InputKind::Mapping;
     match declared(repo, t, site, node, &i.var, true, if list || mapping { Shape::List } else { Shape::Text })? {
@@ -1168,11 +1538,17 @@ enum Found {
 pub(crate) fn any_family_declared(repo: &Path) -> bool {
     fn holds(p: &Path) -> bool {
         if p.is_dir() {
-            return std::fs::read_dir(p).map(|d| d.flatten().any(|e| holds(&e.path()))).unwrap_or(false);
+            return std::fs::read_dir(p)
+                .map(|d| d.flatten().any(|e| holds(&e.path())))
+                .unwrap_or(false);
         }
-        std::fs::read(p).map(|b| String::from_utf8_lossy(&b).contains(FAMILY_KEY)).unwrap_or(false)
+        std::fs::read(p)
+            .map(|b| String::from_utf8_lossy(&b).contains(FAMILY_KEY))
+            .unwrap_or(false)
     }
-    ["host_vars", "group_vars", "inventory"].iter().any(|d| holds(&repo.join("ops/ansible").join(d)))
+    ["host_vars", "group_vars", "inventory"]
+        .iter()
+        .any(|d| holds(&repo.join("ops/ansible").join(d)))
 }
 
 /// The family a machine declares, and where, in Ansible's order, highest
@@ -1182,54 +1558,106 @@ pub(crate) fn any_family_declared(repo: &Path) -> bool {
 /// group_vars/all; its group's `[group:vars]` in those inventories, then
 /// `[all:vars]`. In a vars directory the last file wins. A parent group's
 /// variables are not read, and a templated value is not a family to check.
-fn declared_family(repo: &Path, t: &TargetType, site: &str, node: &str) -> Result<Option<(String, String)>> {
+fn declared_family(
+    repo: &Path,
+    t: &TargetType,
+    site: &str,
+    node: &str,
+) -> Result<Option<(String, String)>> {
     declared_var(repo, t, site, node, FAMILY_KEY, false)
 }
 
 /// The value `key` resolves to for the machine, read as [`resolves`] reads it,
 /// when it is a plain value (not templated, not empty).
-pub(crate) fn value_of(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<String>> {
-    Ok(declared_var(repo, t, site, node, key, false)?.map(|(v, _)| v.trim().to_string()).filter(|v| !v.is_empty()))
+pub(crate) fn value_of(
+    repo: &Path,
+    t: &TargetType,
+    site: &str,
+    node: &str,
+    key: &str,
+) -> Result<Option<String>> {
+    Ok(declared_var(repo, t, site, node, key, false)?
+        .map(|(v, _)| v.trim().to_string())
+        .filter(|v| !v.is_empty()))
 }
 
 /// The text `key` is set to for the machine, templated or not, and where; `None`
 /// when it is unset, empty, or a YAML list or mapping.
-pub(crate) fn text_of(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<(String, String)>> {
-    Ok(declared_var(repo, t, site, node, key, true)?.map(|(v, at)| (v.trim().to_string(), at)).filter(|(v, _)| !v.is_empty()))
+pub(crate) fn text_of(
+    repo: &Path,
+    t: &TargetType,
+    site: &str,
+    node: &str,
+    key: &str,
+) -> Result<Option<(String, String)>> {
+    Ok(declared_var(repo, t, site, node, key, true)?
+        .map(|(v, at)| (v.trim().to_string(), at))
+        .filter(|(v, _)| !v.is_empty()))
 }
 
 /// [`text_of`], where a YAML boolean or number also counts, as its text.
-pub(crate) fn scalar_of(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<String>> {
-    Ok(declared(repo, t, site, node, key, true, Shape::Scalar)?.and_then(|(v, _)| match v {
-        Found::Text(v) => Some(v.trim().to_string()).filter(|v| !v.is_empty()),
-        Found::Entries(_) | Found::Keys(_) => None,
-    }))
+pub(crate) fn scalar_of(
+    repo: &Path,
+    t: &TargetType,
+    site: &str,
+    node: &str,
+    key: &str,
+) -> Result<Option<String>> {
+    Ok(
+        declared(repo, t, site, node, key, true, Shape::Scalar)?.and_then(|(v, _)| match v {
+            Found::Text(v) => Some(v.trim().to_string()).filter(|v| !v.is_empty()),
+            Found::Entries(_) | Found::Keys(_) => None,
+        }),
+    )
 }
 
 /// Whether a machine resolves `key` where Ansible reads it for that machine
 /// (its host_vars, its inventory lines, its group's vars, then all), a
 /// templated value counting as set. Unset, or set to an empty string, is not.
-pub(crate) fn resolves(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<bool> {
+pub(crate) fn resolves(
+    repo: &Path,
+    t: &TargetType,
+    site: &str,
+    node: &str,
+    key: &str,
+) -> Result<bool> {
     Ok(declared_var(repo, t, site, node, key, true)?.is_some_and(|(v, _)| !v.trim().is_empty()))
 }
 
 /// How many entries the list `key` holds for the machine, and where it is
 /// declared, read as [`resolves`] reads a value: `None` when it is not declared
 /// or is not a list.
-pub(crate) fn list_entries(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str) -> Result<Option<(usize, String)>> {
-    Ok(declared(repo, t, site, node, key, false, Shape::List)?.and_then(|(v, at)| match v {
-        Found::Entries(n) => Some((n, at)),
-        Found::Text(_) | Found::Keys(_) => None,
-    }))
+pub(crate) fn list_entries(
+    repo: &Path,
+    t: &TargetType,
+    site: &str,
+    node: &str,
+    key: &str,
+) -> Result<Option<(usize, String)>> {
+    Ok(
+        declared(repo, t, site, node, key, false, Shape::List)?.and_then(|(v, at)| match v {
+            Found::Entries(n) => Some((n, at)),
+            Found::Text(_) | Found::Keys(_) => None,
+        }),
+    )
 }
 
 /// [`declared_family`]'s reading for any variable. `templated` keeps a
 /// templated value (as set); otherwise it is not a value to check.
-fn declared_var(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, templated: bool) -> Result<Option<(String, String)>> {
-    Ok(declared(repo, t, site, node, key, templated, Shape::Text)?.and_then(|(v, at)| match v {
-        Found::Text(v) => Some((v, at)),
-        Found::Entries(_) | Found::Keys(_) => None,
-    }))
+fn declared_var(
+    repo: &Path,
+    t: &TargetType,
+    site: &str,
+    node: &str,
+    key: &str,
+    templated: bool,
+) -> Result<Option<(String, String)>> {
+    Ok(
+        declared(repo, t, site, node, key, templated, Shape::Text)?.and_then(|(v, at)| match v {
+            Found::Text(v) => Some((v, at)),
+            Found::Entries(_) | Found::Keys(_) => None,
+        }),
+    )
 }
 
 /// [`declared_var`], where [`Shape::List`] also takes a YAML list in host_vars or
@@ -1237,25 +1665,51 @@ fn declared_var(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, 
 /// `[group:vars]` section is read as text.
 /// [`Shape::Scalar`] also takes a YAML boolean or number in host_vars or
 /// group_vars, as its text (`true`, `8081`), the way Ansible reads it.
-fn declared(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, templated: bool, shape: Shape) -> Result<Option<(Found, String)>> {
+fn declared(
+    repo: &Path,
+    t: &TargetType,
+    site: &str,
+    node: &str,
+    key: &str,
+    templated: bool,
+    shape: Shape,
+) -> Result<Option<(Found, String)>> {
     let ansible = repo.join("ops/ansible");
-    let found = |hit: Option<(Found, String)>| hit.filter(|(v, _)| templated || !matches!(v, Found::Text(v) if v.contains("{{")));
+    let found = |hit: Option<(Found, String)>| {
+        hit.filter(|(v, _)| templated || !matches!(v, Found::Text(v) if v.contains("{{")))
+    };
     if let Some(hit) = in_vars(&ansible, "host_vars", node, key, shape)? {
         return Ok(found(Some(hit)));
     }
     let inventories = inventories(t, site);
-    let texts: Vec<(String, String)> = inventories.iter().map(|i| (i.clone(), std::fs::read_to_string(ansible.join(i)).unwrap_or_default())).collect();
+    let texts: Vec<(String, String)> = inventories
+        .iter()
+        .map(|i| {
+            (
+                i.clone(),
+                std::fs::read_to_string(ansible.join(i)).unwrap_or_default(),
+            )
+        })
+        .collect();
     for (i, text) in &texts {
         // A host listed twice in one inventory: its later line wins.
-        let last = text.lines().filter_map(|line| {
-            let mut words = line.split_whitespace();
-            if words.next() != Some(node) {
-                return None;
-            }
-            words.take_while(|w| !w.starts_with(['#', ';'])).find_map(|w| w.strip_prefix(key)?.strip_prefix('='))
-        }).next_back();
+        let last = text
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                if words.next() != Some(node) {
+                    return None;
+                }
+                words
+                    .take_while(|w| !w.starts_with(['#', ';']))
+                    .find_map(|w| w.strip_prefix(key)?.strip_prefix('='))
+            })
+            .next_back();
         if let Some(v) = last {
-            return Ok(found(Some((Found::Text(v.trim_matches(['"', '\'']).to_string()), format!("ops/ansible/{i}")))));
+            return Ok(found(Some((
+                Found::Text(v.trim_matches(['"', '\'']).to_string()),
+                format!("ops/ansible/{i}"),
+            ))));
         }
     }
     let group = t.group(site);
@@ -1267,7 +1721,10 @@ fn declared(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, temp
     for g in [group.as_str(), "all"] {
         for (i, text) in &texts {
             if let Some(v) = in_ini_vars(text, g, key) {
-                return Ok(found(Some((Found::Text(v), format!("ops/ansible/{i} [{g}:vars]")))));
+                return Ok(found(Some((
+                    Found::Text(v),
+                    format!("ops/ansible/{i} [{g}:vars]"),
+                ))));
             }
         }
     }
@@ -1276,7 +1733,10 @@ fn declared(repo: &Path, t: &TargetType, site: &str, node: &str, key: &str, temp
 
 /// The inventory files a machine's variables are read from, in that order.
 fn inventories(t: &TargetType, site: &str) -> Vec<String> {
-    std::iter::once("inventory/mgmt-hosts-mesh.ini".to_string()).chain(t.inventory(site)).chain(["inventory/mgmt-hosts.ini".to_string()]).collect()
+    std::iter::once("inventory/mgmt-hosts-mesh.ini".to_string())
+        .chain(t.inventory(site))
+        .chain(["inventory/mgmt-hosts.ini".to_string()])
+        .collect()
 }
 
 /// The text of each inventory file of `files` (relative to ops/ansible, or
@@ -1304,13 +1764,18 @@ fn ini_section(line: &str) -> Option<(String, String)> {
 
 /// Every `[<group>:vars]` section of the inventory `texts` that sets `key`,
 /// as (group, value as written, file); a templated value is kept as written.
-pub(crate) fn ini_group_values(texts: &[(String, String)], key: &str) -> Vec<(String, String, String)> {
+pub(crate) fn ini_group_values(
+    texts: &[(String, String)],
+    key: &str,
+) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
     for (i, text) in texts {
         let mut group: Option<String> = None;
         for line in text.lines().map(str::trim) {
             if line.starts_with('[') {
-                group = ini_section(line).filter(|(_, k)| k == "vars").map(|(g, _)| g);
+                group = ini_section(line)
+                    .filter(|(_, k)| k == "vars")
+                    .map(|(g, _)| g);
                 continue;
             }
             let Some(g) = &group else { continue };
@@ -1337,7 +1802,13 @@ pub(crate) fn ini_groups(texts: &[(String, String)]) -> std::collections::BTreeS
                 out.insert(g);
                 continue;
             }
-            let word = line.split(['#', ';']).next().unwrap_or_default().split_whitespace().next().unwrap_or_default();
+            let word = line
+                .split(['#', ';'])
+                .next()
+                .unwrap_or_default()
+                .split_whitespace()
+                .next()
+                .unwrap_or_default();
             if children && !word.is_empty() {
                 out.insert(word.to_string());
             }
@@ -1352,31 +1823,46 @@ pub(crate) fn ini_groups(texts: &[(String, String)]) -> std::collections::BTreeS
 pub(crate) fn host_pattern_covers(pattern: &str, node: &str) -> bool {
     let close = pattern.rfind(']').map_or(0, |c| c + 1);
     let name = match pattern[close..].rfind(':') {
-        Some(c) if !pattern[close + c + 1..].is_empty() && pattern[close + c + 1..].bytes().all(|b| b.is_ascii_digit()) => &pattern[..close + c],
+        Some(c)
+            if !pattern[close + c + 1..].is_empty()
+                && pattern[close + c + 1..].bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            &pattern[..close + c]
+        }
         _ => pattern,
     };
     covers(name, node)
 }
 
 fn covers(pat: &str, node: &str) -> bool {
-    let Some(open) = pat.find('[') else { return pat == node };
-    let Some(close) = pat[open..].find(']').map(|c| open + c) else { return pat == node };
+    let Some(open) = pat.find('[') else {
+        return pat == node;
+    };
+    let Some(close) = pat[open..].find(']').map(|c| open + c) else {
+        return pat == node;
+    };
     let (prefix, inner, tail) = (&pat[..open], &pat[open + 1..close], &pat[close + 1..]);
-    let Some(rest) = node.strip_prefix(prefix) else { return false };
+    let Some(rest) = node.strip_prefix(prefix) else {
+        return false;
+    };
     let parts: Vec<&str> = inner.split(':').collect();
     if !(2..=3).contains(&parts.len()) {
         return pat == node;
     }
     // An empty start is 0, as Ansible reads `[:5]`.
     let (b, e) = (if parts[0].is_empty() { "0" } else { parts[0] }, parts[1]);
-    let Ok(step) = parts.get(2).map_or(Ok(1), |s| s.parse::<u64>()) else { return false };
+    let Ok(step) = parts.get(2).map_or(Ok(1), |s| s.parse::<u64>()) else {
+        return false;
+    };
     if step == 0 {
         return false;
     }
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
     if digits(b) && digits(e) {
         let width = (b.len() > 1 && b.starts_with('0')).then_some(b.len());
-        let (Ok(lo), Ok(hi)) = (b.parse::<u64>(), e.parse::<u64>()) else { return false };
+        let (Ok(lo), Ok(hi)) = (b.parse::<u64>(), e.parse::<u64>()) else {
+            return false;
+        };
         let run = rest.bytes().take_while(u8::is_ascii_digit).count();
         return (1..=run).any(|k| {
             let cand = &rest[..k];
@@ -1384,19 +1870,34 @@ fn covers(pat: &str, node: &str) -> bool {
                 Some(w) => cand.len() == w,
                 None => cand == "0" || !cand.starts_with('0'),
             };
-            shaped && cand.parse::<u64>().is_ok_and(|v| v >= lo && v <= hi && (v - lo).is_multiple_of(step)) && covers(tail, &rest[k..])
+            shaped
+                && cand
+                    .parse::<u64>()
+                    .is_ok_and(|v| v >= lo && v <= hi && (v - lo).is_multiple_of(step))
+                && covers(tail, &rest[k..])
         });
     }
     const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    let (Some(lo), Some(hi)) = (LETTERS.find(b).filter(|_| b.len() == 1), LETTERS.find(e).filter(|_| e.len() == 1)) else { return pat == node };
-    let Some(c) = rest.chars().next().filter(char::is_ascii_alphabetic) else { return false };
+    let (Some(lo), Some(hi)) = (
+        LETTERS.find(b).filter(|_| b.len() == 1),
+        LETTERS.find(e).filter(|_| e.len() == 1),
+    ) else {
+        return pat == node;
+    };
+    let Some(c) = rest.chars().next().filter(char::is_ascii_alphabetic) else {
+        return false;
+    };
     let at = LETTERS.find(c).unwrap_or(usize::MAX);
     at >= lo && at <= hi && ((at - lo) as u64).is_multiple_of(step) && covers(tail, &rest[1..])
 }
 
 /// `key` on each host line whose pattern names `node` in the inventory
 /// `texts`, as (value as written, file).
-pub(crate) fn ini_host_values(texts: &[(String, String)], node: &str, key: &str) -> Vec<(String, String)> {
+pub(crate) fn ini_host_values(
+    texts: &[(String, String)],
+    node: &str,
+    key: &str,
+) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (i, text) in texts {
         let mut hosts = true;
@@ -1410,7 +1911,10 @@ pub(crate) fn ini_host_values(texts: &[(String, String)], node: &str, key: &str)
             if !hosts || !words.next().is_some_and(|p| host_pattern_covers(p, node)) {
                 continue;
             }
-            if let Some(v) = words.take_while(|w| !w.starts_with(['#', ';'])).find_map(|w| w.strip_prefix(key)?.strip_prefix('=')) {
+            if let Some(v) = words
+                .take_while(|w| !w.starts_with(['#', ';']))
+                .find_map(|w| w.strip_prefix(key)?.strip_prefix('='))
+            {
                 out.push((v.trim_matches(['"', '\'']).to_string(), i.clone()));
             }
         }
@@ -1434,7 +1938,10 @@ fn in_ini_vars(text: &str, group: &str, key: &str) -> Option<String> {
         }
         if let Some((k, v)) = line.split_once('=') {
             if k.trim() == key {
-                let v = v.split([' ', '\t']).find(|w| !w.is_empty()).unwrap_or_default();
+                let v = v
+                    .split([' ', '\t'])
+                    .find(|w| !w.is_empty())
+                    .unwrap_or_default();
                 value = Some(v.trim_matches(['"', '\'']).to_string());
             }
         }
@@ -1455,10 +1962,26 @@ enum Shape {
 
 /// `key` in `<kind>/<name>.yml|.yaml` or the files of `<kind>/<name>/`,
 /// read in Ansible's order: the last that sets it wins.
-fn in_vars(ansible: &Path, kind: &str, name: &str, key: &str, shape: Shape) -> Result<Option<(Found, String)>> {
+fn in_vars(
+    ansible: &Path,
+    kind: &str,
+    name: &str,
+    key: &str,
+    shape: Shape,
+) -> Result<Option<(Found, String)>> {
     let (list, scalars) = (shape == Shape::List, shape == Shape::Scalar);
-    let mut paths: Vec<std::path::PathBuf> = ["yml", "yaml"].iter().map(|x| ansible.join(kind).join(format!("{name}.{x}"))).collect();
-    let mut inside: Vec<std::path::PathBuf> = std::fs::read_dir(ansible.join(kind).join(name)).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml")).collect()).unwrap_or_default();
+    let mut paths: Vec<std::path::PathBuf> = ["yml", "yaml"]
+        .iter()
+        .map(|x| ansible.join(kind).join(format!("{name}.{x}")))
+        .collect();
+    let mut inside: Vec<std::path::PathBuf> = std::fs::read_dir(ansible.join(kind).join(name))
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "yml" || x == "yaml"))
+                .collect()
+        })
+        .unwrap_or_default();
     inside.sort();
     paths.extend(inside);
     let mut hit = None;
@@ -1467,16 +1990,38 @@ fn in_vars(ansible: &Path, kind: &str, name: &str, key: &str, shape: Shape) -> R
         if !text.contains(key) {
             continue;
         }
-        let at = format!("ops/ansible/{}", p.strip_prefix(ansible).unwrap_or(p).display());
-        let unreadable = |why: String| -> anyhow::Error { goat_errors::coded("GB-374", format!("{at}, where a machine's {key} is read from, is not valid: {why}")).into() };
-        let doc: serde_yaml::Value = serde_yaml::from_str(&text).map_err(|e| unreadable(format!("it is not readable YAML: {e}")))?;
+        let at = format!(
+            "ops/ansible/{}",
+            p.strip_prefix(ansible).unwrap_or(p).display()
+        );
+        let unreadable = |why: String| -> anyhow::Error {
+            goat_errors::coded(
+                "GB-374",
+                format!("{at}, where a machine's {key} is read from, is not valid: {why}"),
+            )
+            .into()
+        };
+        let doc: serde_yaml::Value = serde_yaml::from_str(&text)
+            .map_err(|e| unreadable(format!("it is not readable YAML: {e}")))?;
         match doc.get(key) {
             Some(serde_yaml::Value::String(v)) => hit = Some((Found::Text(v.clone()), at)),
-            Some(serde_yaml::Value::Bool(b)) if scalars => hit = Some((Found::Text(b.to_string()), at)),
-            Some(serde_yaml::Value::Number(n)) if scalars => hit = Some((Found::Text(n.to_string()), at)),
-            Some(serde_yaml::Value::Sequence(entries)) if list => hit = Some((Found::Entries(entries.len()), at)),
-            Some(serde_yaml::Value::Mapping(keys)) if list => hit = Some((Found::Keys(keys.len()), at)),
-            Some(_) if key == FAMILY_KEY => return Err(unreadable(format!("{FAMILY_KEY} is one word, the name of a platform family"))),
+            Some(serde_yaml::Value::Bool(b)) if scalars => {
+                hit = Some((Found::Text(b.to_string()), at))
+            }
+            Some(serde_yaml::Value::Number(n)) if scalars => {
+                hit = Some((Found::Text(n.to_string()), at))
+            }
+            Some(serde_yaml::Value::Sequence(entries)) if list => {
+                hit = Some((Found::Entries(entries.len()), at))
+            }
+            Some(serde_yaml::Value::Mapping(keys)) if list => {
+                hit = Some((Found::Keys(keys.len()), at))
+            }
+            Some(_) if key == FAMILY_KEY => {
+                return Err(unreadable(format!(
+                    "{FAMILY_KEY} is one word, the name of a platform family"
+                )))
+            }
             Some(_) if list => return Err(unreadable(format!("{key} is a list"))),
             Some(_) => return Err(unreadable(format!("{key} is a string"))),
             None => {}
@@ -1487,8 +2032,16 @@ fn in_vars(ansible: &Path, kind: &str, name: &str, key: &str, shape: Shape) -> R
 
 /// GB-377 for the first of these plays the checkout does not have. Only a run
 /// asks: a plan and the loader never require a play.
-pub(crate) fn missing_play_refusal<'a>(repo: &Path, type_name: &str, plays: impl IntoIterator<Item = &'a Play>, skip_hint: &str) -> Option<anyhow::Error> {
-    let p = plays.into_iter().filter(|p| !p.is_from_source()).find(|p| !repo.join("ops/ansible").join(&p.play).is_file())?;
+pub(crate) fn missing_play_refusal<'a>(
+    repo: &Path,
+    type_name: &str,
+    plays: impl IntoIterator<Item = &'a Play>,
+    skip_hint: &str,
+) -> Option<anyhow::Error> {
+    let p = plays
+        .into_iter()
+        .filter(|p| !p.is_from_source())
+        .find(|p| !repo.join("ops/ansible").join(&p.play).is_file())?;
     let fix = match p.from.as_deref() {
         Some("overlay") => "It comes from a private overlay: run from a tree assembled with the overlay that has it".to_string(),
         Some(source) => format!("It comes from {source}: run from a tree assembled with that repository"),
@@ -1500,30 +2053,63 @@ pub(crate) fn missing_play_refusal<'a>(repo: &Path, type_name: &str, plays: impl
 /// GB-420 when a run cannot take the type's plays `from: source` from its
 /// source repository at its commit: fetched with this person's own access, or
 /// the kept copy shown to be exactly that commit. Only a run asks.
-pub(crate) fn source_refusal<'a>(repo: &Path, t: &TargetType, plays: impl IntoIterator<Item = &'a Play>) -> Option<anyhow::Error> {
+pub(crate) fn source_refusal<'a>(
+    repo: &Path,
+    t: &TargetType,
+    plays: impl IntoIterator<Item = &'a Play>,
+) -> Option<anyhow::Error> {
     // Only a run asks, and it goes on to run the plays.
     crate::source::record_tags();
     source_refused(repo, t, plays, "any phase")
 }
 
-fn source_refused<'a>(repo: &Path, t: &TargetType, plays: impl IntoIterator<Item = &'a Play>, before: &str) -> Option<anyhow::Error> {
+fn source_refused<'a>(
+    repo: &Path,
+    t: &TargetType,
+    plays: impl IntoIterator<Item = &'a Play>,
+    before: &str,
+) -> Option<anyhow::Error> {
     source_taken(repo, t, plays, before).err()
 }
 
 /// The kept copy `plays` are taken from, checked; none when none of them is
 /// from the type's source.
-fn source_taken<'a>(repo: &Path, t: &TargetType, plays: impl IntoIterator<Item = &'a Play>, before: &str) -> Result<Option<std::path::PathBuf>> {
-    let Some(s) = t.source.as_ref() else { return Ok(None) };
-    let plays: std::collections::BTreeSet<&str> = plays.into_iter().filter(|p| p.is_from_source()).map(|p| p.play.as_str()).collect();
+fn source_taken<'a>(
+    repo: &Path,
+    t: &TargetType,
+    plays: impl IntoIterator<Item = &'a Play>,
+    before: &str,
+) -> Result<Option<std::path::PathBuf>> {
+    let Some(s) = t.source.as_ref() else {
+        return Ok(None);
+    };
+    let plays: std::collections::BTreeSet<&str> = plays
+        .into_iter()
+        .filter(|p| p.is_from_source())
+        .map(|p| p.play.as_str())
+        .collect();
     if plays.is_empty() {
         return Ok(None);
     }
-    crate::source::fetch_type(repo, &t.name, &s.as_json(), &plays.into_iter().collect::<Vec<_>>(), before).map(Some)
+    crate::source::fetch_type(
+        repo,
+        &t.name,
+        &s.as_json(),
+        &plays.into_iter().collect::<Vec<_>>(),
+        before,
+    )
+    .map(Some)
 }
 
 /// The hidden `type-source` verb a phase runs just before a play from its
 /// type's source: the kept copy held to the commit again, and the play in it.
-pub fn source_check(repo: &Path, type_name: &str, play: &str, planned: Option<&str>, pin: Option<&str>) -> i32 {
+pub fn source_check(
+    repo: &Path,
+    type_name: &str,
+    play: &str,
+    planned: Option<&str>,
+    pin: Option<&str>,
+) -> i32 {
     // A phase's check is the run's own, just before its play.
     crate::source::record_tags();
     let checked = load(repo).and_then(|t| {
@@ -1555,7 +2141,10 @@ pub fn source_check(repo: &Path, type_name: &str, play: &str, planned: Option<&s
             0
         }
         Err(e) => {
-            let code = e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone()).unwrap_or_default();
+            let code = e
+                .downcast_ref::<goat_errors::Coded>()
+                .map(|c| c.code.clone())
+                .unwrap_or_default();
             crate::progress::human(&format!("goatbuilder: {code} {e:#}"));
             1
         }
@@ -1577,7 +2166,9 @@ mod tests {
     }
 
     fn code(e: &anyhow::Error) -> &str {
-        e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()).unwrap_or("")
+        e.downcast_ref::<goat_errors::Coded>()
+            .map(|c| c.code.as_str())
+            .unwrap_or("")
     }
 
     /// A type that is valid as it stands; each refusal below changes one thing.
@@ -1597,20 +2188,48 @@ mod tests {
     fn a_directory_with_no_type_file_reads_the_binarys() {
         let t = tempfile::tempdir().unwrap();
         put(t.path(), "ops/goatbuilder/targets/README.md", "notes\n");
-        assert_eq!(load(t.path()).unwrap().names(), load(&repo()).unwrap().names());
+        assert_eq!(
+            load(t.path()).unwrap().names(),
+            load(&repo()).unwrap().names()
+        );
     }
 
     #[test]
     fn the_shipped_types_load_with_and_without_a_checkout_that_has_them() {
-        let want = ["billie", "breakglass", "core", "federation-boundary", "first-bite", "goat-processors", "goatrope", "network-jump", "network-tap", "obs", "octo-pod", "phone", "scapegoat", "simple-boundary", "vendor-gateway"];
+        let want = [
+            "billie",
+            "breakglass",
+            "core",
+            "federation-boundary",
+            "first-bite",
+            "goat-processors",
+            "goatrope",
+            "network-jump",
+            "network-tap",
+            "obs",
+            "octo-pod",
+            "phone",
+            "scapegoat",
+            "simple-boundary",
+            "vendor-gateway",
+        ];
         assert_eq!(load(&repo()).unwrap().names(), want);
         let empty = tempfile::tempdir().unwrap();
         let t = load(empty.path()).unwrap();
         assert_eq!(t.names(), want);
-        assert_eq!(t.require("core").unwrap().group("zagros-b"), "zagros_b_hosts");
+        assert_eq!(
+            t.require("core").unwrap().group("zagros-b"),
+            "zagros_b_hosts"
+        );
         assert_eq!(t.require("phone").unwrap().converges_as(), "core");
-        assert_eq!(t.require("obs").unwrap().group("zagros-b"), "zagros_b_obs_hosts");
-        assert_eq!(t.require("network-jump").unwrap().group("zagros-prod"), "zagros_prod_network_jump_hosts");
+        assert_eq!(
+            t.require("obs").unwrap().group("zagros-b"),
+            "zagros_b_obs_hosts"
+        );
+        assert_eq!(
+            t.require("network-jump").unwrap().group("zagros-prod"),
+            "zagros_prod_network_jump_hosts"
+        );
         assert_eq!(code(&t.require("toaster").unwrap_err()), "GB-247");
     }
 
@@ -1618,17 +2237,34 @@ mod tests {
     #[test]
     fn the_built_in_steps_are_the_ones_the_types_name() {
         let t = load(&repo()).unwrap();
-        let named: std::collections::BTreeSet<&str> = t.types.values().flat_map(|t| t.phases.iter()).filter_map(|e| e.builtin.as_deref()).collect();
+        let named: std::collections::BTreeSet<&str> = t
+            .types
+            .values()
+            .flat_map(|t| t.phases.iter())
+            .filter_map(|e| e.builtin.as_deref())
+            .collect();
         assert_eq!(named, BUILTINS.into_iter().collect());
     }
 
     /// Each platform of hardware-classes.yaml is a model of exactly one family.
     #[test]
     fn every_platform_is_in_one_family() {
-        let v: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(repo().join("ops/bootstrap/hardware-classes.yaml")).unwrap()).unwrap();
-        let mut platforms: Vec<String> = v["platforms"].as_mapping().unwrap().keys().map(|k| k.as_str().unwrap().to_string()).collect();
+        let v: serde_yaml::Value = serde_yaml::from_str(
+            &std::fs::read_to_string(repo().join("ops/bootstrap/hardware-classes.yaml")).unwrap(),
+        )
+        .unwrap();
+        let mut platforms: Vec<String> = v["platforms"]
+            .as_mapping()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str().unwrap().to_string())
+            .collect();
         let s = schema(FAMILY_SCHEMA).unwrap();
-        let mut models: Vec<String> = files(&repo().join(FAMILIES_DIR)).unwrap().iter().flat_map(|(n, t)| read::<Family>(&s, n, t).unwrap().models.names()).collect();
+        let mut models: Vec<String> = files(&repo().join(FAMILIES_DIR))
+            .unwrap()
+            .iter()
+            .flat_map(|(n, t)| read::<Family>(&s, n, t).unwrap().models.names())
+            .collect();
         platforms.sort();
         models.sort();
         assert_eq!(models, platforms);
@@ -1639,7 +2275,9 @@ mod tests {
     #[test]
     fn every_shipped_model_has_an_entry_whose_paths_exist() {
         let s = schema(FAMILY_SCHEMA).unwrap();
-        let design = std::fs::read_to_string(repo().join("docs/design/goatbuilder-build-targets.md")).unwrap();
+        let design =
+            std::fs::read_to_string(repo().join("docs/design/goatbuilder-build-targets.md"))
+                .unwrap();
         for (n, t) in files(&repo().join(FAMILIES_DIR)).unwrap() {
             let f: Family = read(&s, &n, &t).unwrap();
             let entries = match f.models {
@@ -1648,12 +2286,25 @@ mod tests {
                 Models::Listed(_) => panic!("{n} lists its models with no entry for each"),
             };
             for (key, m) in entries {
-                for path in [Some(&m.builder), m.directions.as_ref()].into_iter().flatten().filter(|p| !p.starts_with("none: ")) {
-                    assert!(repo().join(path).exists(), "{n}: {key}'s {path} is not in the tree");
+                for path in [Some(&m.builder), m.directions.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| !p.starts_with("none: "))
+                {
+                    assert!(
+                        repo().join(path).exists(),
+                        "{n}: {key}'s {path} is not in the tree"
+                    );
                 }
-                assert!(design.contains(&format!("`{key}`")), "the design's family table does not name {key} ({n})");
+                assert!(
+                    design.contains(&format!("`{key}`")),
+                    "the design's family table does not name {key} ({n})"
+                );
                 for release in ["24.04", "26.04"] {
-                    assert!(m.os.ubuntu.contains_key(release), "{n}: {key} states nothing for Ubuntu {release}");
+                    assert!(
+                        m.os.ubuntu.contains_key(release),
+                        "{n}: {key} states nothing for Ubuntu {release}"
+                    );
                 }
             }
         }
@@ -1664,8 +2315,12 @@ mod tests {
     /// delivers nothing that is known.
     #[test]
     fn a_type_accepts_only_families_whose_models_deliver_its_encryption() {
-        let rack = |scope: &str| format!("schema: goatbuilder-family/v1\nfamily: rack\ntitle: A rack server\nmodels:\n  rack-1:\n    name: Rack 1\n    arch: amd64\n    firmware: unknown\n    boot_media: unknown\n    os: {{image: unknown, ubuntu: {{\"24.04\": unknown, \"26.04\": unknown}}}}\n    encryption: {{scope: {scope}, unlock: [unknown], recovery: []}}\n    extras: []\n    builder: \"none: directions only\"\n");
-        let typed = ACME.replace("[host-class]", "[rack]").replace("phases:", "encryption: root\nphases:");
+        let rack = |scope: &str| {
+            format!("schema: goatbuilder-family/v1\nfamily: rack\ntitle: A rack server\nmodels:\n  rack-1:\n    name: Rack 1\n    arch: amd64\n    firmware: unknown\n    boot_media: unknown\n    os: {{image: unknown, ubuntu: {{\"24.04\": unknown, \"26.04\": unknown}}}}\n    encryption: {{scope: {scope}, unlock: [unknown], recovery: []}}\n    extras: []\n    builder: \"none: directions only\"\n")
+        };
+        let typed = ACME
+            .replace("[host-class]", "[rack]")
+            .replace("phases:", "encryption: root\nphases:");
         for (family, refused) in [(rack("data"), true), (rack("unknown"), true), ("schema: goatbuilder-family/v1\nfamily: rack\ntitle: A rack server\nmodels: [rack-1]\n".to_string(), true), (rack("root"), false)] {
             let t = tempfile::tempdir().unwrap();
             put(t.path(), "ops/goatbuilder/overlay/families/rack.yaml", &family);
@@ -1678,8 +2333,15 @@ mod tests {
         // A family whose models differ passes on the one that delivers it.
         let t = load(&repo()).unwrap();
         let host: Vec<(String, String)> = t.models("host-class").unwrap().scopes();
-        assert!(host.contains(&("karbon-801".into(), "root".into())) && host.contains(&("thor".into(), "data".into())), "{host:?}");
-        assert_eq!(t.require("network-tap").unwrap().encryption.as_deref(), Some("root"));
+        assert!(
+            host.contains(&("karbon-801".into(), "root".into()))
+                && host.contains(&("thor".into(), "data".into())),
+            "{host:?}"
+        );
+        assert_eq!(
+            t.require("network-tap").unwrap().encryption.as_deref(),
+            Some("root")
+        );
     }
 
     /// A model's entry is refused when a field is missing or unknown.
@@ -1688,7 +2350,12 @@ mod tests {
         let s = schema(FAMILY_SCHEMA).unwrap();
         let good = std::fs::read_to_string(repo().join(FAMILIES_DIR).join("cloud.yaml")).unwrap();
         assert!(read::<Family>(&s, "cloud.yaml", &good).is_ok());
-        for bad in [good.replace("    builder: ops/bootstrap/build-image-ec2.sh\n", ""), good.replace("\"26.04\": not built", "\"26.04\": maybe"), good.replace("extras: []", "extras: []\n    colour: grey"), good.replace("scope: root", "scope: most")] {
+        for bad in [
+            good.replace("    builder: ops/bootstrap/build-image-ec2.sh\n", ""),
+            good.replace("\"26.04\": not built", "\"26.04\": maybe"),
+            good.replace("extras: []", "extras: []\n    colour: grey"),
+            good.replace("scope: root", "scope: most"),
+        ] {
             let e = read::<Family>(&s, "cloud.yaml", &bad).expect_err(&bad);
             assert_eq!(code(&e), "GB-374", "{e}");
         }
@@ -1699,17 +2366,33 @@ mod tests {
     #[test]
     fn an_overlay_adds_a_type_and_a_family() {
         let t = tempfile::tempdir().unwrap();
-        put(t.path(), "ops/goatbuilder/overlay/families/rack.yaml", "schema: goatbuilder-family/v1\nfamily: rack\ntitle: A rack server\nmodels: [rack-1]\n");
-        put(t.path(), "ops/goatbuilder/overlay/targets/acme.yaml", &ACME.replace("[host-class]", "[rack]"));
+        put(
+            t.path(),
+            "ops/goatbuilder/overlay/families/rack.yaml",
+            "schema: goatbuilder-family/v1\nfamily: rack\ntitle: A rack server\nmodels: [rack-1]\n",
+        );
+        put(
+            t.path(),
+            "ops/goatbuilder/overlay/targets/acme.yaml",
+            &ACME.replace("[host-class]", "[rack]"),
+        );
         let targets = load(t.path()).unwrap();
         let acme = targets.require("acme").unwrap();
         assert_eq!(acme.group("zagros-b"), "zagros_b_acme_hosts");
         let v = Values::new(acme, "zagros-b", "");
         let e = &acme.phases[0];
         assert_eq!(e.tagged("acme", &v), "[acme] an appliance at zagros-b");
-        assert_eq!(v.command(&e.plays, "/r", "PRE", "INV", " -l n"), "cd '/r/ops/ansible' && PRE INV acme-deploy.yml -e target=zagros_b_acme_hosts -l n");
+        assert_eq!(
+            v.command(&e.plays, "/r", "PRE", "INV", " -l n"),
+            "cd '/r/ops/ansible' && PRE INV acme-deploy.yml -e target=zagros_b_acme_hosts -l n"
+        );
         let e = missing_play_refusal(t.path(), "acme", &e.plays, "").expect("the play is nowhere");
-        assert!(code(&e) == "GB-377" && e.to_string().contains("ops/ansible/acme-deploy.yml") && e.to_string().contains("overlay"), "{e}");
+        assert!(
+            code(&e) == "GB-377"
+                && e.to_string().contains("ops/ansible/acme-deploy.yml")
+                && e.to_string().contains("overlay"),
+            "{e}"
+        );
         put(t.path(), "ops/ansible/acme-deploy.yml", "---\n");
         assert!(missing_play_refusal(t.path(), "acme", &acme.phases[0].plays, "").is_none());
     }
@@ -1719,19 +2402,52 @@ mod tests {
     #[test]
     fn a_checkout_replaces_a_shipped_type_and_an_overlay_may_not() {
         let t = tempfile::tempdir().unwrap();
-        let text = std::fs::read_to_string(repo().join("ops/goatbuilder/targets/breakglass.yaml")).unwrap();
-        put(t.path(), "ops/goatbuilder/targets/breakglass.yaml", &text.replace("[small-computer, host-class]", "[cloud]"));
+        let text = std::fs::read_to_string(repo().join("ops/goatbuilder/targets/breakglass.yaml"))
+            .unwrap();
+        put(
+            t.path(),
+            "ops/goatbuilder/targets/breakglass.yaml",
+            &text.replace("[small-computer, host-class]", "[cloud]"),
+        );
         let loaded = load(t.path()).unwrap();
-        assert_eq!(loaded.names(), ["breakglass"], "the tree's files are read as a whole set");
+        assert_eq!(
+            loaded.names(),
+            ["breakglass"],
+            "the tree's files are read as a whole set"
+        );
         assert_eq!(loaded.require("breakglass").unwrap().families, ["cloud"]);
-        put(t.path(), "ops/goatbuilder/overlay/targets/breakglass.yaml", &text);
+        put(
+            t.path(),
+            "ops/goatbuilder/overlay/targets/breakglass.yaml",
+            &text,
+        );
         let e = load(t.path()).unwrap_err();
-        assert!(code(&e) == "GB-374" && e.to_string().contains("overlay adds names"), "{e}");
+        assert!(
+            code(&e) == "GB-374" && e.to_string().contains("overlay adds names"),
+            "{e}"
+        );
     }
 
     fn sh(dir: &Path, args: &[&str]) -> String {
-        let o = std::process::Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
-        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     }
 
@@ -1747,7 +2463,11 @@ mod tests {
         sh(t.path(), &["add", "-A"]);
         sh(t.path(), &["commit", "-q", "-m", "goatcore"]);
         let head = sh(t.path(), &["rev-parse", "HEAD"]);
-        put(t.path(), ".goat-assembled", &format!("goatcore_ref={head}\noverlay_commit={}\n", "b".repeat(40)));
+        put(
+            t.path(),
+            ".goat-assembled",
+            &format!("goatcore_ref={head}\noverlay_commit={}\n", "b".repeat(40)),
+        );
         (t, head)
     }
 
@@ -1763,30 +2483,58 @@ mod tests {
         load(t.path()).expect("goatcore's own file");
         put(t.path(), BG, &changed);
         let e = load(t.path()).unwrap_err();
-        assert!(code(&e) == "GB-378" && e.to_string().contains("differs from goatcore"), "{e}");
+        assert!(
+            code(&e) == "GB-378" && e.to_string().contains("differs from goatcore"),
+            "{e}"
+        );
         // A new name in goatcore's directory: an older goatcore without the
         // file, or a name no goatcore has. Both belong in overlay/.
         let (t, _) = assembled(&[]);
         put(t.path(), BG, &text);
         let e = load(t.path()).unwrap_err();
-        assert!(code(&e) == "GB-378" && e.to_string().contains("is not in goatcore"), "{e}");
+        assert!(
+            code(&e) == "GB-378" && e.to_string().contains("is not in goatcore"),
+            "{e}"
+        );
         let (t, _) = assembled(&[]);
         put(t.path(), "ops/goatbuilder/targets/acme.yaml", ACME);
         assert_eq!(code(&load(t.path()).unwrap_err()), "GB-378");
         let (t, _) = assembled(&[]);
-        put(t.path(), "ops/goatbuilder/families/cloud.yaml", "schema: goatbuilder-family/v1\nfamily: cloud\ntitle: Any\nmodels: []\n");
+        put(
+            t.path(),
+            "ops/goatbuilder/families/cloud.yaml",
+            "schema: goatbuilder-family/v1\nfamily: cloud\ntitle: Any\nmodels: []\n",
+        );
         assert_eq!(code(&load(t.path()).unwrap_err()), "GB-378");
         // Where the overlay's own files go.
         let (t, _) = assembled(&[(BG, &text)]);
         put(t.path(), "ops/goatbuilder/overlay/targets/acme.yaml", ACME);
-        load(t.path()).unwrap().require("acme").expect("an overlay adds a type");
-        put(t.path(), "ops/goatbuilder/overlay/targets/breakglass.yaml", &text);
+        load(t.path())
+            .unwrap()
+            .require("acme")
+            .expect("an overlay adds a type");
+        put(
+            t.path(),
+            "ops/goatbuilder/overlay/targets/breakglass.yaml",
+            &text,
+        );
         assert_eq!(code(&load(t.path()).unwrap_err()), "GB-374");
         // No marker: the same change is a person at work on goatcore.
-        std::fs::remove_file(t.path().join("ops/goatbuilder/overlay/targets/breakglass.yaml")).unwrap();
+        std::fs::remove_file(
+            t.path()
+                .join("ops/goatbuilder/overlay/targets/breakglass.yaml"),
+        )
+        .unwrap();
         std::fs::remove_file(t.path().join(".goat-assembled")).unwrap();
         put(t.path(), BG, &changed);
-        assert_eq!(load(t.path()).unwrap().require("breakglass").unwrap().families, ["cloud"]);
+        assert_eq!(
+            load(t.path())
+                .unwrap()
+                .require("breakglass")
+                .unwrap()
+                .families,
+            ["cloud"]
+        );
     }
 
     /// The tree's own goatcore commit is what its files are held to, never the
@@ -1794,13 +2542,18 @@ mod tests {
     /// reads a goatcore whose files differ from its own, or that has none.
     #[test]
     fn a_binary_of_another_release_reads_an_assembled_tree() {
-        let other = std::fs::read_to_string(repo().join(BG)).unwrap().replace("[small-computer, host-class]", "[cloud]");
+        let other = std::fs::read_to_string(repo().join(BG))
+            .unwrap()
+            .replace("[small-computer, host-class]", "[cloud]");
         let (newer, _) = assembled(&[(BG, &other), ("ops/goatbuilder/targets/acme.yaml", ACME)]);
         let t = load(newer.path()).unwrap();
         assert_eq!(t.require("breakglass").unwrap().families, ["cloud"]);
         t.require("acme").expect("a type this binary does not ship");
         let (older, _) = assembled(&[]);
-        assert_eq!(load(older.path()).unwrap().names(), load(&repo()).unwrap().names());
+        assert_eq!(
+            load(older.path()).unwrap().names(),
+            load(&repo()).unwrap().names()
+        );
     }
 
     /// A marker whose commit is not in the tree's git proves nothing; one of
@@ -1808,15 +2561,33 @@ mod tests {
     #[test]
     fn a_tree_that_cannot_be_judged_does_not_run() {
         let (t, _) = assembled(&[]);
-        put(t.path(), ".goat-assembled", &format!("goatcore_ref={}\noverlay_commit=x\n", "a".repeat(40)));
+        put(
+            t.path(),
+            ".goat-assembled",
+            &format!("goatcore_ref={}\noverlay_commit=x\n", "a".repeat(40)),
+        );
         let e = load(t.path()).unwrap_err();
-        assert!(code(&e) == "GB-378" && e.to_string().contains("does not have"), "{e}");
+        assert!(
+            code(&e) == "GB-378" && e.to_string().contains("does not have"),
+            "{e}"
+        );
         // A name of a commit is not a commit: HEAD would hold the files to the
         // tree's own last commit, an edited type file among them.
-        put(t.path(), ".goat-assembled", "goatcore_ref=HEAD\noverlay_commit=x\n");
+        put(
+            t.path(),
+            ".goat-assembled",
+            "goatcore_ref=HEAD\noverlay_commit=x\n",
+        );
         let e = load(t.path()).unwrap_err();
-        assert!(code(&e) == "GB-378" && e.to_string().contains("40 hexadecimal"), "{e}");
-        put(t.path(), ".goat-assembled", "goatcore_ref=local\noverlay_commit=x\n");
+        assert!(
+            code(&e) == "GB-378" && e.to_string().contains("40 hexadecimal"),
+            "{e}"
+        );
+        put(
+            t.path(),
+            ".goat-assembled",
+            "goatcore_ref=local\noverlay_commit=x\n",
+        );
         load(t.path()).expect("it plans");
         assert_eq!(code(&unverified_refusal(t.path()).unwrap_err()), "GB-378");
         std::fs::remove_file(t.path().join(".goat-assembled")).unwrap();
@@ -1828,52 +2599,226 @@ mod tests {
     #[test]
     fn a_recorded_pre_disclosure_patch_is_goatcores() {
         let text = std::fs::read_to_string(repo().join(BG)).unwrap();
-        let script = std::fs::read_to_string(repo().join("ops/scripts/lib/source_of_record.py")).unwrap();
-        let (t, head) = assembled(&[(BG, &text), ("ops/scripts/lib/source_of_record.py", &script)]);
-        put(t.path(), BG, &text.replace("[small-computer, host-class]", "[cloud]"));
-        let patch = std::process::Command::new("git").arg("-C").arg(t.path()).args(["diff", "--", BG]).output().unwrap().stdout;
-        put(t.path(), "embargo/one/core.patch", &String::from_utf8(patch.clone()).unwrap());
+        let script =
+            std::fs::read_to_string(repo().join("ops/scripts/lib/source_of_record.py")).unwrap();
+        let (t, head) = assembled(&[
+            (BG, &text),
+            ("ops/scripts/lib/source_of_record.py", &script),
+        ]);
+        put(
+            t.path(),
+            BG,
+            &text.replace("[small-computer, host-class]", "[cloud]"),
+        );
+        let patch = std::process::Command::new("git")
+            .arg("-C")
+            .arg(t.path())
+            .args(["diff", "--", BG])
+            .output()
+            .unwrap()
+            .stdout;
+        put(
+            t.path(),
+            "embargo/one/core.patch",
+            &String::from_utf8(patch.clone()).unwrap(),
+        );
         use sha2::Digest;
-        let digest: String = sha2::Sha256::digest(&patch).iter().map(|b| format!("{b:02x}")).collect();
-        put(t.path(), ".goat-assembled", &format!("goatcore_ref={head}\noverlay_commit={}\nembargo=one/core.patch:{digest}\n", "b".repeat(40)));
-        assert_eq!(load(t.path()).unwrap().require("breakglass").unwrap().families, ["cloud"]);
-        put(t.path(), BG, &text.replace("[small-computer, host-class]", "[phone]"));
+        let digest: String = sha2::Sha256::digest(&patch)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        put(
+            t.path(),
+            ".goat-assembled",
+            &format!(
+                "goatcore_ref={head}\noverlay_commit={}\nembargo=one/core.patch:{digest}\n",
+                "b".repeat(40)
+            ),
+        );
+        assert_eq!(
+            load(t.path())
+                .unwrap()
+                .require("breakglass")
+                .unwrap()
+                .families,
+            ["cloud"]
+        );
+        put(
+            t.path(),
+            BG,
+            &text.replace("[small-computer, host-class]", "[phone]"),
+        );
         assert_eq!(code(&load(t.path()).unwrap_err()), "GB-378");
     }
 
     #[test]
     fn a_file_that_says_something_unknown_is_refused() {
         for (from, to, want, says) in [
-            ("families:", "colour: red\nfamilies:", "GB-374", "'colour' was unexpected"),
-            ("label:", "shape: round\n    label:", "GB-374", "'shape' was unexpected"),
-            ("from: overlay", "repo: overlay", "GB-374", "'repo' was unexpected"),
+            (
+                "families:",
+                "colour: red\nfamilies:",
+                "GB-374",
+                "'colour' was unexpected",
+            ),
+            (
+                "label:",
+                "shape: round\n    label:",
+                "GB-374",
+                "'shape' was unexpected",
+            ),
+            (
+                "from: overlay",
+                "repo: overlay",
+                "GB-374",
+                "'repo' was unexpected",
+            ),
             ("target/v1", "target/v2", "GB-374", "goatbuilder-target/v1"),
-            ("type: acme", "type: other", "GB-374", "the file's name is the type's"),
+            (
+                "type: acme",
+                "type: other",
+                "GB-374",
+                "the file's name is the type's",
+            ),
             ("host-class", "mainframe", "GB-375", "'mainframe'"),
             ("{site}", "{region}", "GB-374", "{region}"),
-            ("target={group}", "target=all", "GB-374", "the one word that sets target"),
-            ("-e target={group}", "-e site_id={site}", "GB-374", "without -e target="),
-            ("-e target={group}", "-e target={group} -e target=all", "GB-374", "more than once"),
-            ("-e target={group}", "-e target={group},all", "GB-374", "the one word that sets target"),
-            ("-e target={group}", "-e target={group} -l all", "GB-374", "-e key=value pairs and nothing else"),
-            ("-e target={group}", "-e target={group} --limit=all", "GB-374", "-e key=value pairs and nothing else"),
-            ("-e target={group}", "-e target={group} -e @more.yml", "GB-374", "-e key=value pairs and nothing else"),
-            ("-e target={group}", "-e target={group} --extra=@more.yml", "GB-374", "-e key=value pairs and nothing else"),
-            ("-e target={group}", "-e target={group} -vlnothing", "GB-374", "-e key=value pairs and nothing else"),
-            ("-e target={group}", "-e target={group} -i inventory/other.ini", "GB-374", "-e key=value pairs and nothing else"),
-            ("-e target={group}", "-e target={group} -e", "GB-374", "-e key=value pairs and nothing else"),
-            ("-e target={group}", "-e target={group} -e note=@x", "GB-374", "-e key=value pairs and nothing else"),
-            ("-e target={group}", "-e target={site_group}", "GB-374", "would match no host"),
-            ("-e target={group}", "-e target={group} -e peer={founder}", "GB-374", "may not name {founder}"),
-            ("an appliance at {site}", "an appliance at {gr{site}oup}", "GB-374", "({gr{site})"),
-            ("an appliance at {site}", "an appliance at site}", "GB-374", "names a value it may not"),
-            ("an appliance at {site}", "an appliance for {founder}", "", ""),
-            ("-e target={group}", "-e target={group}; reboot", "GB-374", "does not match"),
-            ("acme-deploy.yml", "../acme-deploy.yml", "GB-374", "does not match"),
-            ("families: [host-class]", "families: [host-class]\nconverges_as: core", "GB-374", "either phases or converges_as"),
-            ("phases:", "site: {declared_by: has_acme, standup: obs-legs}\nphases:", "GB-374", "and no other"),
-            ("    plays:", "    skip: not here\n    plays:", "GB-374", "exactly one of"),
-            ("    plays:", "    leg: stack\n    plays:", "GB-374", "names a leg"),
+            (
+                "target={group}",
+                "target=all",
+                "GB-374",
+                "the one word that sets target",
+            ),
+            (
+                "-e target={group}",
+                "-e site_id={site}",
+                "GB-374",
+                "without -e target=",
+            ),
+            (
+                "-e target={group}",
+                "-e target={group} -e target=all",
+                "GB-374",
+                "more than once",
+            ),
+            (
+                "-e target={group}",
+                "-e target={group},all",
+                "GB-374",
+                "the one word that sets target",
+            ),
+            (
+                "-e target={group}",
+                "-e target={group} -l all",
+                "GB-374",
+                "-e key=value pairs and nothing else",
+            ),
+            (
+                "-e target={group}",
+                "-e target={group} --limit=all",
+                "GB-374",
+                "-e key=value pairs and nothing else",
+            ),
+            (
+                "-e target={group}",
+                "-e target={group} -e @more.yml",
+                "GB-374",
+                "-e key=value pairs and nothing else",
+            ),
+            (
+                "-e target={group}",
+                "-e target={group} --extra=@more.yml",
+                "GB-374",
+                "-e key=value pairs and nothing else",
+            ),
+            (
+                "-e target={group}",
+                "-e target={group} -vlnothing",
+                "GB-374",
+                "-e key=value pairs and nothing else",
+            ),
+            (
+                "-e target={group}",
+                "-e target={group} -i inventory/other.ini",
+                "GB-374",
+                "-e key=value pairs and nothing else",
+            ),
+            (
+                "-e target={group}",
+                "-e target={group} -e",
+                "GB-374",
+                "-e key=value pairs and nothing else",
+            ),
+            (
+                "-e target={group}",
+                "-e target={group} -e note=@x",
+                "GB-374",
+                "-e key=value pairs and nothing else",
+            ),
+            (
+                "-e target={group}",
+                "-e target={site_group}",
+                "GB-374",
+                "would match no host",
+            ),
+            (
+                "-e target={group}",
+                "-e target={group} -e peer={founder}",
+                "GB-374",
+                "may not name {founder}",
+            ),
+            (
+                "an appliance at {site}",
+                "an appliance at {gr{site}oup}",
+                "GB-374",
+                "({gr{site})",
+            ),
+            (
+                "an appliance at {site}",
+                "an appliance at site}",
+                "GB-374",
+                "names a value it may not",
+            ),
+            (
+                "an appliance at {site}",
+                "an appliance for {founder}",
+                "",
+                "",
+            ),
+            (
+                "-e target={group}",
+                "-e target={group}; reboot",
+                "GB-374",
+                "does not match",
+            ),
+            (
+                "acme-deploy.yml",
+                "../acme-deploy.yml",
+                "GB-374",
+                "does not match",
+            ),
+            (
+                "families: [host-class]",
+                "families: [host-class]\nconverges_as: core",
+                "GB-374",
+                "either phases or converges_as",
+            ),
+            (
+                "phases:",
+                "site: {declared_by: has_acme, standup: obs-legs}\nphases:",
+                "GB-374",
+                "and no other",
+            ),
+            (
+                "    plays:",
+                "    skip: not here\n    plays:",
+                "GB-374",
+                "exactly one of",
+            ),
+            (
+                "    plays:",
+                "    leg: stack\n    plays:",
+                "GB-374",
+                "names a leg",
+            ),
         ] {
             let text = ACME.replace(from, to);
             assert_ne!(text, ACME, "{from}");
@@ -1909,20 +2854,53 @@ mod tests {
         let check = || targets.check_family(t.path(), core, "zagros", "node-x");
         assert!(!any_family_declared(t.path()));
         check().expect("a machine that declares none is not checked");
-        put(t.path(), "ops/ansible/group_vars/zagros_hosts/vars.yml", "platform_family: phone\n");
+        put(
+            t.path(),
+            "ops/ansible/group_vars/zagros_hosts/vars.yml",
+            "platform_family: phone\n",
+        );
         assert!(any_family_declared(t.path()));
         let e = check().unwrap_err();
-        assert!(code(&e) == "GB-376" && e.to_string().contains("group_vars/zagros_hosts/vars.yml"), "{e}");
-        put(t.path(), "ops/ansible/inventory/mgmt-hosts.ini", "[zagros_hosts]\nnode-x ansible_host=192.0.2.1 platform_family=small-computer # a Pi\n");
+        assert!(
+            code(&e) == "GB-376" && e.to_string().contains("group_vars/zagros_hosts/vars.yml"),
+            "{e}"
+        );
+        put(
+            t.path(),
+            "ops/ansible/inventory/mgmt-hosts.ini",
+            "[zagros_hosts]\nnode-x ansible_host=192.0.2.1 platform_family=small-computer # a Pi\n",
+        );
         let e = check().unwrap_err();
-        assert!(code(&e) == "GB-376" && e.to_string().contains("small-computer") && e.to_string().contains("mgmt-hosts.ini"), "{e}");
-        put(t.path(), "ops/ansible/host_vars/node-x.yml", "platform_family: host-class\n");
+        assert!(
+            code(&e) == "GB-376"
+                && e.to_string().contains("small-computer")
+                && e.to_string().contains("mgmt-hosts.ini"),
+            "{e}"
+        );
+        put(
+            t.path(),
+            "ops/ansible/host_vars/node-x.yml",
+            "platform_family: host-class\n",
+        );
         check().expect("host_vars come first");
-        put(t.path(), "ops/ansible/host_vars/node-x.yml", "platform_family: mainframe\n");
+        put(
+            t.path(),
+            "ops/ansible/host_vars/node-x.yml",
+            "platform_family: mainframe\n",
+        );
         assert_eq!(code(&check().unwrap_err()), "GB-375");
-        put(t.path(), "ops/ansible/host_vars/node-x.yml", "platform_family: [a\n");
+        put(
+            t.path(),
+            "ops/ansible/host_vars/node-x.yml",
+            "platform_family: [a\n",
+        );
         let e = check().unwrap_err();
-        assert!(code(&e) == "GB-374" && e.to_string().contains("where a machine's platform_family is read from"), "{e}");
+        assert!(
+            code(&e) == "GB-374"
+                && e.to_string()
+                    .contains("where a machine's platform_family is read from"),
+            "{e}"
+        );
     }
 
     /// The family is read as Ansible resolves the variable: the last file of a
@@ -1936,26 +2914,93 @@ mod tests {
         let bg = targets.require("breakglass").unwrap();
         let core = targets.require("core").unwrap();
         let found = |ty: &TargetType| declared_family(t.path(), ty, "zagros", "node-x").unwrap();
-        put(t.path(), "ops/ansible/inventory/mgmt-hosts.ini", "[all:vars]\nplatform_family=cloud\n[zagros_hosts]\nnode-x\n");
+        put(
+            t.path(),
+            "ops/ansible/inventory/mgmt-hosts.ini",
+            "[all:vars]\nplatform_family=cloud\n[zagros_hosts]\nnode-x\n",
+        );
         assert_eq!(found(core).unwrap().0, "cloud", "[all:vars]");
         put(t.path(), "ops/ansible/inventory/mgmt-hosts.ini", "[zagros_hosts:vars] # the site\nplatform_family=host-class\n[all:vars]\nplatform_family=cloud\n[zagros_hosts]\nnode-x\n");
-        assert_eq!(found(core).unwrap().0, "host-class", "a group's own vars over all's, its header with a comment");
-        put(t.path(), "ops/ansible/inventory/mgmt-hosts-mesh.ini", "[zagros_hosts]\nnode-x platform_family=host-class\nnode-x platform_family=phone\n");
-        assert_eq!(found(core).unwrap().0, "phone", "a host's later line in one inventory wins");
+        assert_eq!(
+            found(core).unwrap().0,
+            "host-class",
+            "a group's own vars over all's, its header with a comment"
+        );
+        put(
+            t.path(),
+            "ops/ansible/inventory/mgmt-hosts-mesh.ini",
+            "[zagros_hosts]\nnode-x platform_family=host-class\nnode-x platform_family=phone\n",
+        );
+        assert_eq!(
+            found(core).unwrap().0,
+            "phone",
+            "a host's later line in one inventory wins"
+        );
         std::fs::remove_file(t.path().join("ops/ansible/inventory/mgmt-hosts-mesh.ini")).unwrap();
-        put(t.path(), "ops/ansible/group_vars/all.yml", "platform_family: phone\n");
-        assert_eq!(found(core).unwrap(), ("phone".to_string(), "ops/ansible/group_vars/all.yml".to_string()), "group_vars/all over the inventory's group vars");
-        put(t.path(), "ops/ansible/group_vars/zagros_hosts/00-defaults.yml", "platform_family: phone\n");
-        put(t.path(), "ops/ansible/group_vars/zagros_hosts/zz-site.yml", "platform_family: host-class\n");
-        assert_eq!(found(core).unwrap().1, "ops/ansible/group_vars/zagros_hosts/zz-site.yml", "the last file of a directory wins");
-        put(t.path(), "ops/ansible/inventory/mgmt-hosts.ini", "[zagros_breakglass_hosts]\nnode-x platform_family=host-class\n");
-        put(t.path(), "ops/ansible/inventory/zagros-breakglass-nodes.ini", "[zagros_breakglass_hosts]\nnode-x platform_family=small-computer\n");
-        assert_eq!(found(bg).unwrap().0, "small-computer", "the type's own inventory is passed after the base, so it wins over it");
-        put(t.path(), "ops/ansible/inventory/mgmt-hosts-mesh.ini", "[zagros_breakglass_hosts]\nnode-x platform_family=host-class\n");
-        assert_eq!(found(bg).unwrap().0, "host-class", "the transport's override is passed last, so it wins over the type's own");
+        put(
+            t.path(),
+            "ops/ansible/group_vars/all.yml",
+            "platform_family: phone\n",
+        );
+        assert_eq!(
+            found(core).unwrap(),
+            (
+                "phone".to_string(),
+                "ops/ansible/group_vars/all.yml".to_string()
+            ),
+            "group_vars/all over the inventory's group vars"
+        );
+        put(
+            t.path(),
+            "ops/ansible/group_vars/zagros_hosts/00-defaults.yml",
+            "platform_family: phone\n",
+        );
+        put(
+            t.path(),
+            "ops/ansible/group_vars/zagros_hosts/zz-site.yml",
+            "platform_family: host-class\n",
+        );
+        assert_eq!(
+            found(core).unwrap().1,
+            "ops/ansible/group_vars/zagros_hosts/zz-site.yml",
+            "the last file of a directory wins"
+        );
+        put(
+            t.path(),
+            "ops/ansible/inventory/mgmt-hosts.ini",
+            "[zagros_breakglass_hosts]\nnode-x platform_family=host-class\n",
+        );
+        put(
+            t.path(),
+            "ops/ansible/inventory/zagros-breakglass-nodes.ini",
+            "[zagros_breakglass_hosts]\nnode-x platform_family=small-computer\n",
+        );
+        assert_eq!(
+            found(bg).unwrap().0,
+            "small-computer",
+            "the type's own inventory is passed after the base, so it wins over it"
+        );
+        put(
+            t.path(),
+            "ops/ansible/inventory/mgmt-hosts-mesh.ini",
+            "[zagros_breakglass_hosts]\nnode-x platform_family=host-class\n",
+        );
+        assert_eq!(
+            found(bg).unwrap().0,
+            "host-class",
+            "the transport's override is passed last, so it wins over the type's own"
+        );
         std::fs::remove_file(t.path().join("ops/ansible/inventory/mgmt-hosts-mesh.ini")).unwrap();
-        put(t.path(), "ops/ansible/host_vars/node-x.yml", "platform_family: \"{{ hw }}\"\n");
-        assert_eq!(found(bg), None, "a templated value is not a family to check");
+        put(
+            t.path(),
+            "ops/ansible/host_vars/node-x.yml",
+            "platform_family: \"{{ hw }}\"\n",
+        );
+        assert_eq!(
+            found(bg),
+            None,
+            "a templated value is not a family to check"
+        );
     }
 
     /// standup finds a phone in the core's group: it passes as a phone there,
@@ -1965,17 +3010,56 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let targets = load(t.path()).unwrap();
         let core = targets.require("core").unwrap();
-        put(t.path(), "ops/ansible/host_vars/phone-1.yml", "platform_family: phone\n");
-        targets.check_family_in_group(t.path(), core, "zagros", "phone-1", true).expect("a phone in a joining site's core group");
-        assert_eq!(code(&targets.check_family_in_group(t.path(), core, "zagros", "phone-1", false).unwrap_err()), "GB-376", "a founder has no phone");
-        assert_eq!(code(&targets.check_family(t.path(), core, "zagros", "phone-1").unwrap_err()), "GB-376");
-        put(t.path(), "ops/ansible/host_vars/pi-1.yml", "platform_family: small-computer\n");
-        assert_eq!(code(&targets.check_family_in_group(t.path(), core, "zagros", "pi-1", true).unwrap_err()), "GB-376");
+        put(
+            t.path(),
+            "ops/ansible/host_vars/phone-1.yml",
+            "platform_family: phone\n",
+        );
+        targets
+            .check_family_in_group(t.path(), core, "zagros", "phone-1", true)
+            .expect("a phone in a joining site's core group");
+        assert_eq!(
+            code(
+                &targets
+                    .check_family_in_group(t.path(), core, "zagros", "phone-1", false)
+                    .unwrap_err()
+            ),
+            "GB-376",
+            "a founder has no phone"
+        );
+        assert_eq!(
+            code(
+                &targets
+                    .check_family(t.path(), core, "zagros", "phone-1")
+                    .unwrap_err()
+            ),
+            "GB-376"
+        );
+        put(
+            t.path(),
+            "ops/ansible/host_vars/pi-1.yml",
+            "platform_family: small-computer\n",
+        );
+        assert_eq!(
+            code(
+                &targets
+                    .check_family_in_group(t.path(), core, "zagros", "pi-1", true)
+                    .unwrap_err()
+            ),
+            "GB-376"
+        );
         // A type that sits in the core's group but does not converge as core
         // is no reason to pass a machine as core.
         put(t.path(), "ops/goatbuilder/overlay/targets/kiosk.yaml", "schema: goatbuilder-target/v1\ntype: kiosk\nfamilies: [small-computer]\ngroup: \"{site_us}_hosts\"\nphases:\n  - label: a kiosk\n    plays:\n      - {play: kiosk.yml, args: \"-e target={group}\", from: overlay}\n");
         let targets = load(t.path()).unwrap();
         let core = targets.require("core").unwrap();
-        assert_eq!(code(&targets.check_family_in_group(t.path(), core, "zagros", "pi-1", true).unwrap_err()), "GB-376");
+        assert_eq!(
+            code(
+                &targets
+                    .check_family_in_group(t.path(), core, "zagros", "pi-1", true)
+                    .unwrap_err()
+            ),
+            "GB-376"
+        );
     }
 }

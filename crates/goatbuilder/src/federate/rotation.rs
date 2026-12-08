@@ -71,8 +71,8 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use super::run::Surface;
 pub use super::ca_stages::CaArgs;
+use super::run::Surface;
 
 /// The stage word: `goatbuilder federate rotate <partner> <key>`. A peering
 /// can never be named this (config.rs RESERVED_PEERING_NAMES).
@@ -240,7 +240,12 @@ pub fn transport_rotation(work: &Path) -> Result<Pending> {
     let record = work.join(RECORD_FILE);
     let want = format!("{{\"key\":\"transport\",\"nonce\":\"{}\"}}\n", t.id);
     if std::fs::read_to_string(&record).ok().as_deref() != Some(want.as_str()) {
-        std::fs::write(&record, want).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(&record)).display())))?;
+        std::fs::write(&record, want).map_err(|e| {
+            goat_errors::coded(
+                "GB-254",
+                format!("{}: {e}", std::path::Path::new(&(&record)).display()),
+            )
+        })?;
     }
     Ok(t)
 }
@@ -256,8 +261,18 @@ fn pending(work: &Path, name: &str, prefix: &str) -> Result<Pending> {
         Some(id) => id,
         None => {
             let id = format!("{prefix}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
-            std::fs::create_dir_all(work).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(work)).display())))?;
-            std::fs::write(&file, format!("{id}\n")).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(&file)).display())))?;
+            std::fs::create_dir_all(work).map_err(|e| {
+                goat_errors::coded(
+                    "GB-254",
+                    format!("{}: {e}", std::path::Path::new(&(work)).display()),
+                )
+            })?;
+            std::fs::write(&file, format!("{id}\n")).map_err(|e| {
+                goat_errors::coded(
+                    "GB-254",
+                    format!("{}: {e}", std::path::Path::new(&(&file)).display()),
+                )
+            })?;
             id
         }
     };
@@ -434,7 +449,8 @@ fn ledger_write(work: &Path, rows: &[serde_json::Value]) -> Result<()> {
         format!("{}\n", serde_json::json!({ "rotations": rows })),
     )
     .map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", tmp.display())))?;
-    std::fs::rename(&tmp, &f).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", f.display())))?;
+    std::fs::rename(&tmp, &f)
+        .map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", f.display())))?;
     Ok(())
 }
 
@@ -651,8 +667,10 @@ pub fn ipsec_rotation(
     if let Some(r) = &readback {
         rec["readback"] = serde_json::json!(r);
     }
-    std::fs::create_dir_all(work).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", work.display())))?;
-    std::fs::write(&file, format!("{rec}\n")).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", file.display())))?;
+    std::fs::create_dir_all(work)
+        .map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", work.display())))?;
+    std::fs::write(&file, format!("{rec}\n"))
+        .map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", file.display())))?;
     let mut rows = ledger;
     let mut row = serde_json::json!({
         "id": id,
@@ -747,21 +765,32 @@ pub struct Signing {
 /// holds it.
 pub fn seed_bytes(path: &Path) -> std::result::Result<[u8; 32], String> {
     use base64::Engine as _;
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
     let t = text.trim();
     let bytes: Option<Vec<u8>> = if t.len() == 64 && t.bytes().all(|c| c.is_ascii_hexdigit()) {
-        (0..32).map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok()).collect()
+        (0..32)
+            .map(|i| u8::from_str_radix(&t[2 * i..2 * i + 2], 16).ok())
+            .collect()
     } else {
         base64::engine::general_purpose::STANDARD.decode(t).ok()
     };
     bytes
         .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
-        .ok_or_else(|| format!("{} is not an Ed25519 seed (64 hex characters or 32 bytes base64)", path.display()))
+        .ok_or_else(|| {
+            format!(
+                "{} is not an Ed25519 seed (64 hex characters or 32 bytes base64)",
+                path.display()
+            )
+        })
 }
 
 /// The copy of the previous seed, beside the seed itself.
 fn previous_of(seed: &Path, id: &str) -> std::path::PathBuf {
-    let name = seed.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = seed
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     seed.with_file_name(format!("{name}.previous-{id}"))
 }
 
@@ -769,7 +798,11 @@ fn previous_of(seed: &Path, id: &str) -> std::path::PathBuf {
 fn write_new_0600(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(to)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(to)?;
     f.write_all(bytes)?;
     f.sync_all()
 }
@@ -777,11 +810,15 @@ fn write_new_0600(to: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// The new seed's file written over the seed: a temporary file beside it
 /// (0600) renamed into place, so the seed holds the old bytes or the new ones.
 fn replace_seed(seed: &Path, new_seed: &Path, id: &str) -> Result<()> {
-    let g254 = |e: std::io::Error, p: &Path| -> anyhow::Error { goat_errors::coded("GB-254", format!("{}: {e}", p.display())).into() };
+    let g254 = |e: std::io::Error, p: &Path| -> anyhow::Error {
+        goat_errors::coded("GB-254", format!("{}: {e}", p.display())).into()
+    };
     let text = std::fs::read_to_string(new_seed).map_err(|e| g254(e, new_seed))?;
     let tmp = seed.with_file_name(format!(
         "{}.new-{id}",
-        seed.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        seed.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
     ));
     let _ = std::fs::remove_file(&tmp);
     write_new_0600(&tmp, format!("{}\n", text.trim()).as_bytes()).map_err(|e| g254(e, &tmp))?;
@@ -808,8 +845,15 @@ pub fn signing_plan(work: &Path, seed: &Path, new_seed: Option<&Path>) -> Result
     signing_stage(work, seed, new_seed, false)
 }
 
-fn signing_stage(work: &Path, seed: &Path, new_seed: Option<&Path>, write: bool) -> Result<Signing> {
-    let g496 = |m: String| -> anyhow::Error { goat_errors::coded("GB-496", format!("`rotate signing`: {m}; nothing changed")).into() };
+fn signing_stage(
+    work: &Path,
+    seed: &Path,
+    new_seed: Option<&Path>,
+    write: bool,
+) -> Result<Signing> {
+    let g496 = |m: String| -> anyhow::Error {
+        goat_errors::coded("GB-496", format!("`rotate signing`: {m}; nothing changed")).into()
+    };
     let current = seed_bytes(seed).map_err(|e| g496(format!("the current seed {e}")))?;
     let new = match new_seed {
         Some(p) => Some(seed_bytes(p).map_err(|e| g496(format!("--new-seed {e}")))?),
@@ -824,7 +868,8 @@ fn signing_stage(work: &Path, seed: &Path, new_seed: Option<&Path>, write: bool)
         .filter(|id| rotation_id_ok(id) && previous_of(seed, id).is_file());
     if let Some(id) = under_way {
         let previous = previous_of(seed, &id);
-        let prev = seed_bytes(&previous).map_err(|e| g496(format!("the previous seed kept for rotation {id}: {e}")))?;
+        let prev = seed_bytes(&previous)
+            .map_err(|e| g496(format!("the previous seed kept for rotation {id}: {e}")))?;
         if current != prev {
             if new.is_some_and(|n| n != current) {
                 return Err(g496(format!(
@@ -832,7 +877,11 @@ fn signing_stage(work: &Path, seed: &Path, new_seed: Option<&Path>, write: bool)
                     seed.display()
                 )));
             }
-            return Ok(Signing { id, seed: seed.to_path_buf(), previous });
+            return Ok(Signing {
+                id,
+                seed: seed.to_path_buf(),
+                previous,
+            });
         }
         let (Some(n), Some(p)) = (new, new_seed) else {
             return Err(g496(format!(
@@ -840,12 +889,19 @@ fn signing_stage(work: &Path, seed: &Path, new_seed: Option<&Path>, write: bool)
             )));
         };
         if n == current {
-            return Err(g496(format!("--new-seed {} is the current seed", p.display())));
+            return Err(g496(format!(
+                "--new-seed {} is the current seed",
+                p.display()
+            )));
         }
         if write {
             replace_seed(seed, p, &id)?;
         }
-        return Ok(Signing { id, seed: seed.to_path_buf(), previous });
+        return Ok(Signing {
+            id,
+            seed: seed.to_path_buf(),
+            previous,
+        });
     }
     let (Some(n), Some(p)) = (new, new_seed) else {
         return Err(g496(
@@ -853,20 +909,37 @@ fn signing_stage(work: &Path, seed: &Path, new_seed: Option<&Path>, write: bool)
         ));
     };
     if n == current {
-        return Err(g496(format!("--new-seed {} is the current seed", p.display())));
+        return Err(g496(format!(
+            "--new-seed {} is the current seed",
+            p.display()
+        )));
     }
     let id = format!("signing-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
     let previous = previous_of(seed, &id);
     if !write {
-        return Ok(Signing { id, seed: seed.to_path_buf(), previous });
+        return Ok(Signing {
+            id,
+            seed: seed.to_path_buf(),
+            previous,
+        });
     }
-    let g254 = |e: std::io::Error, p: &Path| -> anyhow::Error { goat_errors::coded("GB-254", format!("{}: {e}", p.display())).into() };
+    let g254 = |e: std::io::Error, p: &Path| -> anyhow::Error {
+        goat_errors::coded("GB-254", format!("{}: {e}", p.display())).into()
+    };
     let old = std::fs::read(seed).map_err(|e| g254(e, seed))?;
     write_new_0600(&previous, &old).map_err(|e| g254(e, &previous))?;
     std::fs::create_dir_all(work).map_err(|e| g254(e, work))?;
-    std::fs::write(&record, format!("{{\"key\":\"signing\",\"nonce\":\"{id}\"}}\n")).map_err(|e| g254(e, &record))?;
+    std::fs::write(
+        &record,
+        format!("{{\"key\":\"signing\",\"nonce\":\"{id}\"}}\n"),
+    )
+    .map_err(|e| g254(e, &record))?;
     replace_seed(seed, p, &id)?;
-    Ok(Signing { id, seed: seed.to_path_buf(), previous })
+    Ok(Signing {
+        id,
+        seed: seed.to_path_buf(),
+        previous,
+    })
 }
 
 /// Another peering's seed, read to compare with ours. One that cannot be
@@ -885,7 +958,11 @@ fn other_seed(partner: &str, name: &str, path: &Path) -> Result<(String, [u8; 32
 /// One rotation, one peering's seed (ADR 1289 decision 4): refused with
 /// GB-495, naming them, when another peering signs with the same seed.
 pub fn shared_seed(partner: &str, ours: [u8; 32], others: &[(String, [u8; 32])]) -> Result<()> {
-    let same: Vec<&str> = others.iter().filter(|(_, k)| *k == ours).map(|(n, _)| n.as_str()).collect();
+    let same: Vec<&str> = others
+        .iter()
+        .filter(|(_, k)| *k == ours)
+        .map(|(n, _)| n.as_str())
+        .collect();
     if same.is_empty() {
         return Ok(());
     }
@@ -913,7 +990,14 @@ pub fn signing_run<'a>(o: &Options<'a>, r: &Signing) -> (Options<'a>, Surface) {
         resume: false,
         ..Default::default()
     };
-    (Options { from, to: if from <= 5 { 5 } else { 14 }, ..*o }, s)
+    (
+        Options {
+            from,
+            to: if from <= 5 { 5 } else { 14 },
+            ..*o
+        },
+        s,
+    )
 }
 
 /// The run that rotates the leaves: phases 8 to 14, nothing skipped, recorded
@@ -958,8 +1042,17 @@ pub fn rotate(
         "ca" => super::ca_stages::run(repo, o, ca),
         "signing" => {
             let work = super::work_dir(o);
-            let SigningSeeds { seed, no_directory, others } = signing_seeds(repo, o, &work)?;
-            let ours = seed_bytes(&seed).map_err(|e| goat_errors::coded("GB-496", format!("`rotate signing`: the current seed {e}; nothing changed")))?;
+            let SigningSeeds {
+                seed,
+                no_directory,
+                others,
+            } = signing_seeds(repo, o, &work)?;
+            let ours = seed_bytes(&seed).map_err(|e| {
+                goat_errors::coded(
+                    "GB-496",
+                    format!("`rotate signing`: the current seed {e}; nothing changed"),
+                )
+            })?;
             shared_seed(o.with, ours, &others)?;
             // --dry-run and --mock run nothing on a host: they change no file.
             let write = !o.dry_run && o.mock.is_none();
@@ -1054,12 +1147,24 @@ fn signing_seeds(repo: &Path, o: &Options, work: &str) -> Result<SigningSeeds> {
         .and_then(|p| resolved(p, &edge, "FED_SIGNING_KEY"))
         .or_else(|| super::runenv::var("FED_SIGNING_KEY").ok().filter(|v| !v.is_empty()))
         .ok_or_else(|| goat_errors::coded("GB-496", format!("`rotate {} signing`: no seed is set for this peering: set goat_federation_signing_key in its edge group, or secrets.federation.signing_key; nothing changed", o.with)))?;
-    let no_directory = ours.and_then(|p| resolved(p, &edge, "FED_NO_DIRECTORY")).as_deref() == Some("1")
+    let no_directory = ours
+        .and_then(|p| resolved(p, &edge, "FED_NO_DIRECTORY"))
+        .as_deref()
+        == Some("1")
         || super::runenv::var("FED_NO_DIRECTORY").is_ok_and(|v| v == "1");
     let mut others = Vec::new();
-    for p in cfg.peerings.iter().filter(|p| ours.is_none_or(|q| !std::ptr::eq(*p, q))) {
-        let name = if p.environment.is_empty() { p.with.clone() } else { format!("{} ({})", p.with, p.environment) };
-        let theirs = resolved(p, &format!("{}_edge", p.with), "FED_SIGNING_KEY").unwrap_or_else(|| seed.clone());
+    for p in cfg
+        .peerings
+        .iter()
+        .filter(|p| ours.is_none_or(|q| !std::ptr::eq(*p, q)))
+    {
+        let name = if p.environment.is_empty() {
+            p.with.clone()
+        } else {
+            format!("{} ({})", p.with, p.environment)
+        };
+        let theirs = resolved(p, &format!("{}_edge", p.with), "FED_SIGNING_KEY")
+            .unwrap_or_else(|| seed.clone());
         if theirs == seed {
             // The same file is the same seed; ours is read, and refused when
             // unreadable, before the comparison.
@@ -1070,7 +1175,11 @@ fn signing_seeds(repo: &Path, o: &Options, work: &str) -> Result<SigningSeeds> {
             others.push(other_seed(o.with, &name, Path::new(&theirs))?);
         }
     }
-    Ok(SigningSeeds { seed: std::path::PathBuf::from(seed), no_directory, others })
+    Ok(SigningSeeds {
+        seed: std::path::PathBuf::from(seed),
+        no_directory,
+        others,
+    })
 }
 
 /// The carrier is the forwarder's (docs/design/peering-forwarder.md §2): a
@@ -1279,8 +1388,16 @@ mod tests {
         assert_eq!(code(&e), "GB-496", "{e}");
         assert!(e.to_string().contains("the current"), "{e}");
         assert_eq!(std::fs::read_to_string(&seed).unwrap().trim(), OLD_HEX);
-        assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "nothing written in the working folder");
-        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 4, "no copy beside the seed");
+        assert_eq!(
+            std::fs::read_dir(&work).unwrap().count(),
+            0,
+            "nothing written in the working folder"
+        );
+        assert_eq!(
+            std::fs::read_dir(d.path()).unwrap().count(),
+            4,
+            "no copy beside the seed"
+        );
     }
 
     /// The stage keeps the current seed beside itself (0600), writes the new
@@ -1292,8 +1409,14 @@ mod tests {
         std::fs::write(&new, format!("{NEW_HEX}\n")).unwrap();
         let r = signing_rotation(&work, &seed, Some(&new)).unwrap();
         assert!(r.id.starts_with("signing-"), "{}", r.id);
-        assert_eq!(r.previous, d.path().join(format!("signing.key.previous-{}", r.id)));
-        assert_eq!(std::fs::read_to_string(&r.previous).unwrap().trim(), OLD_HEX);
+        assert_eq!(
+            r.previous,
+            d.path().join(format!("signing.key.previous-{}", r.id))
+        );
+        assert_eq!(
+            std::fs::read_to_string(&r.previous).unwrap().trim(),
+            OLD_HEX
+        );
         assert_eq!(mode(&r.previous), 0o600);
         assert_eq!(std::fs::read_to_string(&seed).unwrap().trim(), NEW_HEX);
         assert_eq!(mode(&seed), 0o600);
@@ -1310,7 +1433,11 @@ mod tests {
         let e = signing_rotation(&work, &seed, Some(&other)).unwrap_err();
         assert_eq!(code(&e), "GB-496", "{e}");
         assert!(e.to_string().contains(&r.id), "{e}");
-        assert_eq!(signing_rotation(&work, &seed, Some(&new)).unwrap(), r, "the same new seed again is the resume");
+        assert_eq!(
+            signing_rotation(&work, &seed, Some(&new)).unwrap(),
+            r,
+            "the same new seed again is the resume"
+        );
     }
 
     /// `--dry-run` and `--mock` run nothing on a host, so they change no file:
@@ -1321,16 +1448,31 @@ mod tests {
         let (d, work, seed) = signing_work(OLD_HEX);
         let new = d.path().join("new.seed");
         std::fs::write(&new, format!("{NEW_HEX}\n")).unwrap();
-        let before: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let before: Vec<_> = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         let r = signing_plan(&work, &seed, Some(&new)).unwrap();
         assert!(r.id.starts_with("signing-"), "{}", r.id);
         assert_eq!(std::fs::read_to_string(&seed).unwrap().trim(), OLD_HEX);
         assert!(!r.previous.exists(), "the copy aside was written");
-        assert!(!work.join(RECORD_FILE).exists(), "rotation.json was written");
-        let after: Vec<_> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert!(
+            !work.join(RECORD_FILE).exists(),
+            "rotation.json was written"
+        );
+        let after: Vec<_> = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(before, after);
-        assert_eq!(code(&signing_plan(&work, &seed, None).unwrap_err()), "GB-496");
-        assert_eq!(code(&signing_plan(&work, &seed, Some(&seed)).unwrap_err()), "GB-496");
+        assert_eq!(
+            code(&signing_plan(&work, &seed, None).unwrap_err()),
+            "GB-496"
+        );
+        assert_eq!(
+            code(&signing_plan(&work, &seed, Some(&seed)).unwrap_err()),
+            "GB-496"
+        );
         // A rotation under way is planned under its id, still writing nothing.
         let started = signing_rotation(&work, &seed, Some(&new)).unwrap();
         assert_eq!(signing_plan(&work, &seed, None).unwrap(), started);
@@ -1346,9 +1488,15 @@ mod tests {
         let e = other_seed("xab", "xac", &missing).unwrap_err();
         assert_eq!(code(&e), "GB-495", "{e}");
         let m = e.to_string();
-        assert!(m.contains("xac") && m.contains(&missing.display().to_string()), "{m}");
+        assert!(
+            m.contains("xac") && m.contains(&missing.display().to_string()),
+            "{m}"
+        );
         std::fs::write(&missing, "not a seed\n").unwrap();
-        assert_eq!(code(&other_seed("xab", "xac", &missing).unwrap_err()), "GB-495");
+        assert_eq!(
+            code(&other_seed("xab", "xac", &missing).unwrap_err()),
+            "GB-495"
+        );
         std::fs::write(&missing, format!("{NEW_HEX}\n")).unwrap();
         let (n, k) = other_seed("xab", "xac", &missing).unwrap();
         assert_eq!((n.as_str(), k), ("xac", seed_bytes(&missing).unwrap()));
@@ -1360,9 +1508,20 @@ mod tests {
     fn a_rotation_stopped_before_the_new_seed_was_written_takes_it_under_the_same_id() {
         let (d, work, seed) = signing_work(OLD_HEX);
         let id = "signing-20261204T170000Z";
-        std::fs::write(work.join(RECORD_FILE), format!("{{\"key\":\"signing\",\"nonce\":\"{id}\"}}\n")).unwrap();
-        std::fs::write(d.path().join(format!("signing.key.previous-{id}")), format!("{OLD_HEX}\n")).unwrap();
-        assert_eq!(code(&signing_rotation(&work, &seed, None).unwrap_err()), "GB-496");
+        std::fs::write(
+            work.join(RECORD_FILE),
+            format!("{{\"key\":\"signing\",\"nonce\":\"{id}\"}}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            d.path().join(format!("signing.key.previous-{id}")),
+            format!("{OLD_HEX}\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            code(&signing_rotation(&work, &seed, None).unwrap_err()),
+            "GB-496"
+        );
         let new = d.path().join("new.seed");
         std::fs::write(&new, format!("{NEW_HEX}\n")).unwrap();
         let r = signing_rotation(&work, &seed, Some(&new)).unwrap();
@@ -1376,10 +1535,22 @@ mod tests {
     fn a_seed_another_peering_signs_with_is_refused_gb_495_naming_it() {
         let ours = [1u8; 32];
         assert!(shared_seed("xab", ours, &[("xac".into(), [2u8; 32])]).is_ok());
-        let e = shared_seed("xab", ours, &[("xac".into(), [2u8; 32]), ("xad".into(), ours), ("xae".into(), ours)]).unwrap_err();
+        let e = shared_seed(
+            "xab",
+            ours,
+            &[
+                ("xac".into(), [2u8; 32]),
+                ("xad".into(), ours),
+                ("xae".into(), ours),
+            ],
+        )
+        .unwrap_err();
         assert_eq!(code(&e), "GB-495", "{e}");
         let m = e.to_string();
-        assert!(m.contains("xad") && m.contains("xae") && !m.contains("xac"), "{m}");
+        assert!(
+            m.contains("xad") && m.contains("xae") && !m.contains("xac"),
+            "{m}"
+        );
         assert!(m.contains("directory"), "{m}");
     }
 
@@ -1388,12 +1559,22 @@ mod tests {
     /// and stops for confirmation 1.
     #[test]
     fn the_signing_run_is_phases_3_to_5_with_the_previous_seed_for_the_hand_over() {
-        let r = Signing { id: "signing-x".into(), seed: "/s/k".into(), previous: "/s/k.previous-signing-x".into() };
+        let r = Signing {
+            id: "signing-x".into(),
+            seed: "/s/k".into(),
+            previous: "/s/k.previous-signing-x".into(),
+        };
         let (o, s) = signing_run(&opts(1), &r);
         assert_eq!((o.from, o.to), (3, 5));
         assert_eq!(s.stage, "rotate");
-        assert_eq!(s.previous_signing_key.as_deref(), Some(Path::new("/s/k.previous-signing-x")));
-        assert_eq!(s.again.as_deref(), Some("goatbuilder federate rotate xab signing"));
+        assert_eq!(
+            s.previous_signing_key.as_deref(),
+            Some(Path::new("/s/k.previous-signing-x"))
+        );
+        assert_eq!(
+            s.again.as_deref(),
+            Some("goatbuilder federate rotate xab signing")
+        );
         let (o, _) = signing_run(&opts(6), &r);
         assert!(o.from >= 6, "a later start is kept");
     }
@@ -1401,7 +1582,16 @@ mod tests {
     /// --new-seed belongs to `signing` alone.
     #[test]
     fn a_new_seed_given_to_another_key_is_refused() {
-        let e = rotate(Path::new("/nonexistent"), &opts(1), "leaves", None, None, Some(Path::new("/s")), &CaArgs::default()).unwrap_err();
+        let e = rotate(
+            Path::new("/nonexistent"),
+            &opts(1),
+            "leaves",
+            None,
+            None,
+            Some(Path::new("/s")),
+            &CaArgs::default(),
+        )
+        .unwrap_err();
         assert_eq!(code(&e), "GB-189");
         assert!(e.to_string().contains("--new-seed"), "{e}");
     }
@@ -1425,7 +1615,14 @@ mod tests {
                 .filter(|(_, g)| *g == Gate::Built)
                 .map(|(k, _)| *k)
                 .collect::<Vec<_>>(),
-            ["leaves", "carrier", "ipsec-leaf", "ipsec-ca", "transport", "signing"]
+            [
+                "leaves",
+                "carrier",
+                "ipsec-leaf",
+                "ipsec-ca",
+                "transport",
+                "signing"
+            ]
         );
         assert!(refused("xab", "leaves").is_ok());
         assert!(refused("xab", "carrier").is_ok());
@@ -1909,12 +2106,24 @@ mod tests {
     #[test]
     fn every_key_rotates_and_an_unknown_one_is_refused() {
         let o = opts(1);
-        let ca = CaArgs { stage: Some("annouce".into()), ..Default::default() };
+        let ca = CaArgs {
+            stage: Some("annouce".into()),
+            ..Default::default()
+        };
         assert_eq!(
             code(&rotate(Path::new("/nonexistent"), &o, "ca", None, None, None, &ca).unwrap_err()),
             "GB-282"
         );
-        let e = rotate(Path::new("/nonexistent"), &o, "everything", None, None, None, &CaArgs::default()).unwrap_err();
+        let e = rotate(
+            Path::new("/nonexistent"),
+            &o,
+            "everything",
+            None,
+            None,
+            None,
+            &CaArgs::default(),
+        )
+        .unwrap_err();
         assert_eq!(code(&e), "GB-189");
         assert!(
             e.to_string()
