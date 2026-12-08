@@ -51,18 +51,27 @@ q_unlogged() {
     "SET log_min_error_statement = 'panic';" "$3" |
     docker exec -i "$PFX-$1" psql -U postgres -d "$2" -v ON_ERROR_STOP=1 -tAXq -f -
 }
-# password_lines <container>: each line of the container's whole log that holds
-# the password, the password shown as <password>. The log is read to a file
-# first: a pipe into grep -q can close before docker logs ends, and under
-# pipefail that hides the match.
+# password_lines <container>: writes to $WORK/<container>.hits each line of the
+# container's whole log that holds the password, plain or conninfo-quoted, shown
+# as <password> and <password-quoted>; returns 1 if the log cannot be read. The
+# log is read to a file first (a pipe into grep -q can close before docker logs
+# ends, and under pipefail that hides the match) and deleted once searched.
 password_lines() {
-  local l
-  docker logs "$1" > "$WORK/$1.log" 2>&1 || fail "could not read $1's log"
-  while IFS= read -r l; do echo "$1: ${l//"$PW"/<password>}"; done < <(grep -F -- "$PW" "$WORK/$1.log" || true)
+  local log="$WORK/$1.log" hits="$WORK/$1.hits" rc=0 l
+  : >"$hits"
+  docker logs "$1" >"$log" 2>&1 || { rm -f "$log"; return 1; }
+  grep -F -e "$PW" -e "$CQ" -- "$log" >"$log.m" || rc=$?
+  rm -f "$log"
+  (( rc <= 1 )) || { rm -f "$log.m"; return 1; }
+  while IFS= read -r l; do
+    l="${l//"$CQ"/<password-quoted>}"
+    printf '%s: %s\n' "$1" "${l//"$PW"/<password>}"
+  done <"$log.m" >"$hits"
+  rm -f "$log.m"
 }
 fail() { echo "::error::$*"; exit 1; }
 cleanup() {
-  [[ "${KEEP:-}" == 1 ]] && { echo "KEEP=1: containers $PFX-*, folder $DIR"; return; }
+  [[ "${KEEP:-}" == 1 ]] && { echo "KEEP=1: containers $PFX-*, folders $DIR and $WORK (no log copies)"; return; }
   docker rm -fv "$PFX-a" "$PFX-b" "$PFX-decoy" "$PFX-nomount" >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   sudo rm -rf "$DIR"; rm -rf "$WORK"
@@ -161,13 +170,18 @@ echo "  stopped at the check; DSNs unchanged; password not in the output"
 
 echo "== 4b. a container without the mount stops the play =="
 start "$PFX-nomount"; wait_ready "$PFX-nomount"
-# Made with q, so the image logs the statement: this container's log is the
-# control for the step 3 check below.
+# Made with q, so the image logs both statements (DDL): this container's log is
+# the control for the step 3 check below, once with the password as written and
+# once conninfo-quoted, as a DSN carries it.
 q nomount postgres "CREATE ROLE replicator WITH LOGIN PASSWORD \$pw\$${PW}\$pw\$;"
+q nomount postgres "COMMENT ON ROLE replicator IS 'host=$PFX-nomount user=replicator password=$CQ';"
 if play "$(passfile_tasks "$PFX-nomount")"; then fail "the play went on in a container without the mount"; fi
 grep -q 'predates the' "$WORK/play.out" || fail "the refusal does not name the missing mount: $(tail -20 "$WORK/play.out")"
-[[ -n "$(password_lines "$PFX-nomount")" ]] \
+password_lines "$PFX-nomount" || fail "control: could not read $PFX-nomount's log"
+grep -qF '<password>' "$WORK/$PFX-nomount.hits" \
   || fail "control: the password the image logged is not found in $PFX-nomount's log, so the log check sees nothing"
+grep -qF '<password-quoted>' "$WORK/$PFX-nomount.hits" \
+  || fail "control: the conninfo-quoted password the image logged is not found in $PFX-nomount's log"
 docker rm -fv "$PFX-nomount" >/dev/null
 echo "  stopped, naming the mount"
 
@@ -233,8 +247,8 @@ fi
 grep -q 'authentication method requirement "scram-sha-256" failed' <<<"$out" || fail "refused for another reason: $out"
 leaks=""
 for c in a b decoy; do
-  lines="$(password_lines "$PFX-$c")"
-  [[ -z "$lines" ]] || leaks+="$lines"$'\n'
+  password_lines "$PFX-$c" || fail "could not read $PFX-$c's log"
+  [[ ! -s "$WORK/$PFX-$c.hits" ]] || leaks+="$(cat "$WORK/$PFX-$c.hits")"$'\n'
 done
 [[ -z "$leaks" ]] || { printf '%s' "$leaks"; fail "the password is in a container log (lines above)"; }
 echo "  refused by require_auth; the password is in no log"
