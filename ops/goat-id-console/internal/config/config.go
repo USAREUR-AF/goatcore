@@ -246,6 +246,10 @@ type Config struct {
 	// letting an approval look successful.
 	OperatorKeyDir      string
 	EnrollWatchToken    string
+	MovePlannerBin      string
+	MovePlannerProfile  string
+	MovePlannerReadURL  string
+	MovePlannerToken    string
 	EnrollWatchInterval time.Duration
 	// InviteArchiveAfter is how long an invite stays on the working list after
 	// it dies (revoked, or past its TTL) before the sweep files it into the
@@ -264,8 +268,8 @@ type Config struct {
 	// (ONBOARD_CLAIM_SWEEP_EVERY). A minute unless set: the requeue window is
 	// minutes, not seconds. A blank or unusable value keeps the minute.
 	ClaimSweepEvery time.Duration
-	NotifyGetURL      string // mesh download surface, e.g. https://get.site.netbird.example.net
-	NotifyPortalURL   string // mesh portal, e.g. https://portal.site.netbird.example.net
+	NotifyGetURL    string // mesh download surface, e.g. https://get.site.netbird.example.net
+	NotifyPortalURL string // mesh portal, e.g. https://portal.site.netbird.example.net
 	// GuideRepoBaseURL is the org base the onboarding guide composes worked-example
 	// links from, e.g. "https://github.com/usareur-af". Repositories get renamed and
 	// move between organizations, so the guide stores SLUGS and composes links here;
@@ -530,6 +534,10 @@ func Load() (*Config, error) {
 	c.SSHKeyTTLDays = envIntOr("SSH_KEY_TTL_DAYS", 90)
 	c.OperatorKeyDir = os.Getenv("OPERATOR_KEY_DIR")
 	c.EnrollWatchToken = envOr("ENROLL_WATCH_NB_TOKEN", "")
+	c.MovePlannerBin = strings.TrimSpace(os.Getenv("MOVE_PLANNER_GOAT_BIN"))
+	c.MovePlannerProfile = strings.TrimSpace(os.Getenv("MOVE_PLANNER_PROFILE_DIR"))
+	c.MovePlannerReadURL = strings.TrimSpace(os.Getenv("MOVE_PLANNER_READ_URL"))
+	c.MovePlannerToken = strings.TrimSpace(os.Getenv("MOVE_PLANNER_NB_TOKEN"))
 	c.EnrollWatchInterval = envDurationOr("ENROLL_WATCH_INTERVAL", 5*time.Minute)
 	// Default ON at seven days. This only moves a DEAD link between two lists
 	// in the console's own UI — it revokes nothing, sends nothing and changes

@@ -205,6 +205,15 @@ def load_scan():
 
 
 class SecretsScan(unittest.TestCase):
+    def test_move_planner_needs_the_founders_dedicated_token_only_when_enabled(self):
+        scan = load_scan()
+        var = "id_admin_console_move_planner_nb_token"
+        site_vars = {"site_id": "beta", "join_founder_site": "zagros"}
+        self.assertNotIn(var, scan.role_default_bindings(str(ROOT), ["id-admin-console"], set(), site_vars, set()))
+        site_vars["id_admin_console_move_planner_enabled"] = "true"
+        needed = scan.role_default_bindings(str(ROOT), ["id-admin-console"], set(), site_vars, set())
+        self.assertEqual(needed[var], ["ZAGROS_MOVE_PLANNER_NB_TOKEN"])
+
     def needed(self, group_vars):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)

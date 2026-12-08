@@ -34,6 +34,10 @@ The seven cluster names are the ones [host-site-node-credentialing.md](../operat
 
 The NetBird API token is not in either class: a joining site has no NetBird API token of its own, because it replicates the founder's NetBird. A role that calls the NetBird API reads the founder's `<FOUNDER>_NB_API_TOKEN`, naming the variable founder-first, `((join_founder_site | default(site_id, true)) | upper ...) + '_NB_API_TOKEN'`. The onboard runner does this (`roles/onboard-runner`: the token, the name its goat profile reads, and its env file), and so do the portal's token variable (`portal_netbird_api_token_envvar`) and mesh-health's token (`mesh_health_registry_token`). The service-identity gate (`ops/ansible/tasks/require-netbird-service-identity.yml`) takes the goatnet the same way, so at a joining site it expects the founder's token variable and service user. The secrets scan that `join-node` and `goatbuilder doctor` require by name (`ops/scripts/deploy-secrets-needed.py`, mirrored in `crates/goatbuilder/src/doctor.rs`) resolves that form to the founder's name at a joining site and to the site's own elsewhere. **Built**, tested on the roles' defaults, on the gate and on both scans (`tests/test_onboard_runner_joiner_token.py`, `doctor.rs` `a_joining_site_needs_its_founders_name_where_a_role_names_the_founder_first`).
 
+An enabled Move Group planner also reads the founder's dedicated
+`<FOUNDER>_MOVE_PLANNER_NB_TOKEN` for that shared NetBird account. The planner
+uses the management read endpoint. See the [service-identity registry](netbird-service-identities.md#2-the-registry).
+
 ## 3. The step
 
 A new step in `join-node`'s phase 3 for a joining site's core node (`goatnet_founder: false`, `--class core`). It runs on the operator's machine. It changes the operator's secret store and reference files only, never the node. Phase 3 holds the checks that run before the node changes (the config preflight and the clock); before it, phase 2 only seeds the SSH key. So a missing founder value stops the run before phase 4 changes the node.

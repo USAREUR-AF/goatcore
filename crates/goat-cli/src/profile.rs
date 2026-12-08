@@ -423,8 +423,12 @@ impl Profile {
             ),
         };
         let roots = self.netbird_tls_roots().map_err(bad_roots)?;
-        panoscope_core::netbird::NetbirdClient::with_roots(mgmt_url, token, &roots)
-            .map_err(bad_roots)
+        if std::env::var("GOAT_NB_READ_ONLY").as_deref() == Ok("1") {
+            panoscope_core::netbird::NetbirdClient::without_redirects(mgmt_url, token, &roots)
+        } else {
+            panoscope_core::netbird::NetbirdClient::with_roots(mgmt_url, token, &roots)
+        }
+        .map_err(bad_roots)
     }
 
     /// The CA certificates this context names (its `ca-roots.pem`), which a

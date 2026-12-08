@@ -218,6 +218,16 @@ onboard-runner executes (§5).
 | C36 | `org_registry.go:198`, `org_match_review.go:502` → `RecordNegativePair` `match.go:212` | `org_match_overrides` (PK `(name_norm, org_id)`) | `ON CONFLICT DO NOTHING` | **1** | — | `console-c1-negative-pair-both-sides` |
 | C37 | Boot, `orgstore.Open` `store.go:169` (`backfillNationAlpha3` `:276`, `backfillSectorFromKind` `:325`) | `orgs` | Every start. While `orgs` is in a Spock replication set, `Open` rewrites only the orgs this site owns (`owner_site`), and at the hub those with no owner too; another site's orgs reach it by replication. Where the table does not replicate, every site rewrites every org, as single-site | **5** | None: each org is backfilled at its owner site (`pgstore.Replicated`, the store's owner filter), not by a versioned migration | `console-c5-boot-backfill-once`, `console-c5-boot-backfill-owner-edit` |
 
+### Console move review writes
+
+The move-review and audit tables are local to the console database at each
+site and are outside the replicated write set. Preview only reads membership.
+Confirmation leaves the live change to Warrant and saves its result and audit
+event in one transaction at the confirming site. Retrying there returns the
+first committed result for the operation ID. The expiry worker deletes that
+site's expired handoffs and retains their audit records. Recovery from a
+different site is not built.
+
 ### 4.3 Admin invite store (`internal/onboardstore/admin_invites.go`)
 
 The console's admin invites were a process map (`internal/store/invites.go`, `Memory`, kept for handler tests). They are rows of `admin_invites` in the onboarding store, with each site's accept a row of `admin_invite_uses`, which every `Open` of the store makes, with a site or without one, and which replicates with the store's other tables (`onboardstore.ReplicatedTables`). Only the SHA-256 of an accept token is stored; an invite is named by its id (`ainv-<hex>`).

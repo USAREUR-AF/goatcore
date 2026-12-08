@@ -42,9 +42,11 @@ Each identity declares:
 | `external_consumers` | services that read the token but whose roles live in another repository (goatstuff); where the role is present, as in an assembled tree, the check refuses it unless it includes the require task, and refuses a role listed under both `consumers` and `external_consumers` |
 | `bootstrap` | exactly one identity (`netbird-infra`) is minted by hand; it mints the rest |
 
-Six identities are declared: `netbird-infra`, `portal-mint`,
-`console-enrollwatch`, `provenance-guard`, `membership-reconcile`,
-`warrant-membership`.
+The registry declares `netbird-infra`, `portal-mint`, `console-enrollwatch`,
+`console-move-planner`, `provenance-guard`, `membership-reconcile`, and
+`warrant-membership`. The two console jobs have separate service users and
+tokens. The optional Move Group planner uses its token through the management
+read endpoint. See the [planner configuration](../../ops/goat-id-console/README.md#configure-the-planner).
 
 **Adding a consumer or an identity is one registry edit plus one include in the
 role.** CI refuses the role until both exist.
