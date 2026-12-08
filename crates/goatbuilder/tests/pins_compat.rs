@@ -23,15 +23,32 @@ fn repo() -> PathBuf {
 }
 
 fn git(args: &[&str]) -> Vec<u8> {
-    let o = Command::new("git").arg("-C").arg(repo()).args(args).output().expect("git runs");
-    assert!(o.status.success(), "git {}: {}", args.join(" "), String::from_utf8_lossy(&o.stderr));
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(repo())
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        o.status.success(),
+        "git {}: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&o.stderr)
+    );
     o.stdout
 }
 
 /// The newest `goatbuilder/v<x.y.z>` tag reachable from HEAD; a `-rc.N` tag is
 /// not a release.
 fn last_release() -> String {
-    let out = String::from_utf8(git(&["tag", "--merged", "HEAD", "--list", "goatbuilder/v*"])).unwrap();
+    let out = String::from_utf8(git(&[
+        "tag",
+        "--merged",
+        "HEAD",
+        "--list",
+        "goatbuilder/v*",
+    ]))
+    .unwrap();
     out.lines()
         .filter_map(|t| {
             let v: Vec<u64> = t.strip_prefix("goatbuilder/v")?.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
@@ -55,7 +72,12 @@ fn tree(root: &Path, tag: &str) {
         let wanted = f.starts_with("ops/goatbuilder/targets/")
             || f.starts_with("ops/goatbuilder/families/")
             || f.starts_with("ops/consistency/python/")
-            || ["ops/pins/parity-capabilities.yaml", "ops/pins/unmigrated-pins.txt", "ops/pins/generate-pins.py"].contains(&f);
+            || [
+                "ops/pins/parity-capabilities.yaml",
+                "ops/pins/unmigrated-pins.txt",
+                "ops/pins/generate-pins.py",
+            ]
+            .contains(&f);
         if wanted {
             write(root, f, &git(&["show", &format!("{tag}:{f}")]));
         }
@@ -65,15 +87,30 @@ fn tree(root: &Path, tag: &str) {
     std::fs::create_dir_all(root.join("ops/ansible/group_vars").join(GROUP)).unwrap();
 
     let mut table: serde_yaml::Value =
-        serde_yaml::from_slice(&git(&["show", &format!("{tag}:ops/pins/fleet-pins.yaml")])).unwrap();
+        serde_yaml::from_slice(&git(&["show", &format!("{tag}:ops/pins/fleet-pins.yaml")]))
+            .unwrap();
     table["goatnets"] = serde_yaml::from_str(&format!("zagros:\n  members: [{GROUP}]\n")).unwrap();
-    for (_, c) in table["components"].as_mapping_mut().expect("the table has components").iter_mut() {
+    for (_, c) in table["components"]
+        .as_mapping_mut()
+        .expect("the table has components")
+        .iter_mut()
+    {
         if c["fleet"].is_null() {
-            c["deviations"] = serde_yaml::from_str(&format!("{GROUP}: {{absent: true, reason: not run here}}")).unwrap();
+            c["deviations"] =
+                serde_yaml::from_str(&format!("{GROUP}: {{absent: true, reason: not run here}}"))
+                    .unwrap();
         }
     }
-    write(root, "ops/pins/fleet-pins.yaml", serde_yaml::to_string(&table).unwrap().as_bytes());
-    write(root, "ops/pins/lite-pins.yaml", b"---\ngoatnets: {}\ncomponents: {}\n");
+    write(
+        root,
+        "ops/pins/fleet-pins.yaml",
+        serde_yaml::to_string(&table).unwrap().as_bytes(),
+    );
+    write(
+        root,
+        "ops/pins/lite-pins.yaml",
+        b"---\ngoatnets: {}\ncomponents: {}\n",
+    );
 }
 
 #[test]
@@ -96,6 +133,15 @@ fn this_build_accepts_the_pin_table_of_the_last_release() {
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     );
-    let rendered = std::fs::read_to_string(dir.path().join("ops/ansible/group_vars").join(GROUP).join("pins.yml")).unwrap_or_default();
-    assert!(!rendered.is_empty(), "this build accepted the pin table of {tag} but rendered no pins.yml for {GROUP}");
+    let rendered = std::fs::read_to_string(
+        dir.path()
+            .join("ops/ansible/group_vars")
+            .join(GROUP)
+            .join("pins.yml"),
+    )
+    .unwrap_or_default();
+    assert!(
+        !rendered.is_empty(),
+        "this build accepted the pin table of {tag} but rendered no pins.yml for {GROUP}"
+    );
 }
