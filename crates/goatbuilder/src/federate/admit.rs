@@ -1765,7 +1765,14 @@ pub fn admit(
     };
     // Confirmation 1 has to be done for the agreement in place: the command
     // that does it, with this run's scope and the digest itself.
-    let phase6_cmd = super::confirm::agreement_command(with, Some(env_name), edge_group, &paths.work, &agreement_digest, !terminal);
+    let phase6_cmd = super::confirm::agreement_command(
+        with,
+        Some(env_name),
+        edge_group,
+        &paths.work,
+        &agreement_digest,
+        !terminal,
+    );
     let unconfirmed = || {
         fail(
             "GB-194",

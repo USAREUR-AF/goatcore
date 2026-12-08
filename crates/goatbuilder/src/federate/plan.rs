@@ -2295,11 +2295,18 @@ mod tests {
 
         // A URL's userinfo is not printed: neither the password nor the user.
         let mut f = a.clone();
-        let docker = f.inputs.iter_mut().find(|i| i.name == "DOCKER_HOST").unwrap();
+        let docker = f
+            .inputs
+            .iter_mut()
+            .find(|i| i.name == "DOCKER_HOST")
+            .unwrap();
         docker.value = Some("ssh://u:secret@192.0.2.20".into());
         let said = changed_sections(&a, &f).join("; ");
         assert!(!said.contains("secret") && !said.contains("u:"), "{said}");
-        assert!(said.contains("'ssh://<redacted>@192.0.2.20' from $DOCKER_HOST"), "{said}");
+        assert!(
+            said.contains("'ssh://<redacted>@192.0.2.20' from $DOCKER_HOST"),
+            "{said}"
+        );
     }
 
     /// The digest is the one compose prints: sha256 over the canonical bytes.

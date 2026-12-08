@@ -1396,7 +1396,14 @@ pub fn compose_verb_guard(packages: &[&Path]) -> anyhow::Result<()> {
 /// The command that compares the agreement digest (phase 6 alone), with the
 /// run's scope: `--env`, and `--edge-group` and `--work` when not the
 /// defaults; `--yes` when there is no terminal (GB-008).
-pub fn agreement_command(with: &str, env: Option<&str>, edge_group: &str, work: &Path, digest: &str, yes: bool) -> String {
+pub fn agreement_command(
+    with: &str,
+    env: Option<&str>,
+    edge_group: &str,
+    work: &Path,
+    digest: &str,
+    yes: bool,
+) -> String {
     let mut c = format!("goatbuilder federate {with}");
     if let Some(e) = env.filter(|e| !e.is_empty()) {
         c.push_str(&format!(" --env {e}"));

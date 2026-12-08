@@ -1914,7 +1914,14 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
                 // digest is named here, since phase 10 admits only an agreement
                 // whose digest was compared with the partner (GB-194).
                 if let Some(d) = confirm::agreement_unconfirmed(&r.paths, &r.state) {
-                    let cmd = confirm::agreement_command(o.with, o.env, &edge_group, &r.paths.work, &d, !prompt::Terminal::present());
+                    let cmd = confirm::agreement_command(
+                        o.with,
+                        o.env,
+                        &edge_group,
+                        &r.paths.work,
+                        &d,
+                        !prompt::Terminal::present(),
+                    );
                     checks.push(row("note", format!("the agreement digest {d} is not compared with the partner yet, and phase 10 admits only after it is: read it to the partner, compare it with theirs, then run: {cmd}")));
                 }
             }
