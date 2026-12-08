@@ -204,3 +204,67 @@ table, with run 2 beside it, with:
 - **Relay:** NetBird relay 0.85.0 accepted 132 and 133 client connections and refused
   none; 5 and 4 closed on a health-check timeout (run 2: 8).
 
+
+## Run 5 and the 12-hour soak: mixed client versions, then ML-KEM under slow churn (2026-12-08)
+
+**Question.** Run 5: with half the peers on 0.71.4 and half on 0.85.0 with ML-KEM on,
+does the mesh still form, and which pairs are quantum-resistant? Soak: with every peer
+on 0.85.0 and ML-KEM on, does the mesh hold for 12 hours of churn, and do the
+signal-server and management stay flat?
+
+**Method.** As runs 3 and 4 (same hosts, stack images, 2 Mbit/s uplinks, churn seed 1,
+harness at `0a49263ad`), with these changes:
+- **Run 5:** `--pq-mlkem on --mixed-client-version 0.71.4`: even-numbered peers run
+  0.71.4, odd-numbered peers 0.85.0 with `--enable-pq-mlkem`. Phases as run 3 (warm
+  300 s, churn 900 s with an event every 10 s, quiet 300 s).
+- **Soak:** every peer 0.85.0 with `--pq-mlkem on`; warm 300 s, churn 42,000 s
+  (11 h 40 min) with an event every 60 s, quiet 900 s.
+- **Soak journal:** the peer host's journal is capped at 1 GiB and rotated out the soak's
+  first hours before the end-of-run summary, so `signal-messages.tsv` and
+  `journal-counts.tsv` for the soak are rebuilt, with the same `awk` and `grep` as
+  `peers/run.sh`, from the journal exported from a cursor every 30 minutes during the run
+  (20 contiguous chunks, first line at `t0`; 1,696,974 lines against 1,563,462 in the
+  end-of-run summary).
+
+Data is in `data/run5-v085-mixed/` and `data/soak-v085-pq-12h/`. Rebuild run 5's table with:
+
+    ops/netbird-loadtest/report.py \
+      mixed=docs/measurements/netbird-load-test-2026-12/data/run5-v085-mixed,docs/measurements/netbird-load-test-2026-12/data/run5-v085-mixed
+
+The soak's per-peer samples (`peers.tsv`, 60,450 rows) and stack samples (`stack.tsv`,
+6,309 rows) are not in this tree; `data/soak-v085-pq-12h/report.md` is the `report.py`
+table built from the full record, and the other files of the record are here as for the
+other runs.
+
+**Results.**
+
+| Metric | run 5 (0.71.4 + 0.85.0, ML-KEM on) | soak (0.85.0, ML-KEM on, 12 h) |
+|---|---|---|
+| warm: peers reaching the full mesh | 50 of 50 (median 137 s, p90 246 s) | 50 of 50 (median 137 s, p90 253 s) |
+| warm / churn / quiet: peer pairs connected, % | 100.0 / 98.3 / 100.0 | 100.0 / 99.6 / 100.0 |
+| warm / churn / quiet: connected pairs quantum-resistant, % | 24.5 / 24.5 / 24.5 | 99.8 / 100.0 / 100.0 |
+| warm / churn / quiet: overlay ping loss, % | 1.2 / 3.4 / 0.0 | 0.0 / 0.7 / 0.0 |
+| Messages the signal-server delivered, whole run | 41,055 | 328,044 |
+| Messages dropped, target's outbound buffer full | 544 (1.3 %) | 27,124 (7.6 %) |
+| Signal bytes in per offer or answer received, warm / churn | 2,195 / 1,827 | 3,100 / 3,631 |
+| Signal CPU peak % / memory peak, MiB | 6 / 12.2 | 22 / 12.8 |
+| Management CPU peak % / memory peak, MiB | 4 / 47.2 | 5 / 46.4 |
+| Client log lines `ResourceExhausted` / `failed to send` | 136 / 60 | 6,778 / 5,807 |
+| Client log lines `rekey attempt timed out` / `rekey failed` | 31 / 0 | 1,463 / 0 |
+| Daemons found exited at a restart / `panic:` / `Main process exited` | 0 / 0 / 0 | 0 / 0 / 0 |
+
+**What it shows.**
+- **Mixed versions form the full mesh, and only 0.85.0 pairs are quantum-resistant.**
+  24.5 % is 300 of the 1,225 pairs: exactly the pairs with both ends on 0.85.0. A pair
+  with a 0.71.4 end falls back to X25519 without an error, as permissive mode is designed
+  to.
+- **The mesh held for 12 hours.** Connected pairs averaged 99.6 % through 692 churn
+  events (227 down-up, 222 restart, 243 roam), every connected pair was quantum-resistant, no rekey failed, and no daemon
+  exited or panicked.
+- **Signal-server and management memory are flat.** In 2-hour windows the signal-server
+  averaged 10.6 to 11.4 MiB and management 37.3 to 35.8 MiB from the first window to the
+  last.
+- **goat's signal-server still drops messages for full outbound buffers** (16 messages
+  per peer, `signal-server/internal/server/registry.go`): 7.6 % of messages in the soak,
+  against 12 % in runs 3 and 4 with six times the churn rate. Clients retry and the mesh
+  forms; the buffer change is its own pull request with its own 50-peer run.
