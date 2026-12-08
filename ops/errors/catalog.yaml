@@ -1724,7 +1724,7 @@ entries:
     fixes:
       - "on main: git pull --ff-only <trunk remote> main"
       - "on a branch: git fetch <trunk remote> main && git rebase <trunk remote>/main"
-      - "or run from a checkout exactly at the release tag of this goatbuilder (goatbuilder/v<its version>): goatbuilder judges that checkout against the tag, not main"
+      - "or run from a checkout at or on top of the release tag of this goatbuilder (goatbuilder/v<its version>), with only your own commits on top: goatbuilder judges that checkout against the tag, not main"
     read: docs/design/goatbuilder-conformance.md
     matches:
       - "is behind .* in what a deploy reads"

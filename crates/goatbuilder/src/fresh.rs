@@ -53,8 +53,9 @@ pub fn command(repo: &Path) -> Cmd {
     command_naming_tag(repo).0
 }
 
-/// Whether HEAD was read to be at this build's release tag, and whether the
-/// command names it (HEAD at the tag and the script takes the option).
+/// Whether HEAD was read to be at or on top of this build's release tag, and
+/// whether the command names it (the tag in HEAD's history and the script
+/// takes the option).
 struct TagState {
     at_tag: bool,
     named: bool,
@@ -65,13 +66,15 @@ struct TagState {
 /// the script avenue stay judged against main; the pinned trunk carries the
 /// verdict to the plays), and only to a plain checkout (no assembled marker:
 /// an assembled tree is judged by its marker's commits) whose own script lists
-/// the option, with HEAD exactly at the tag. Every other checkout gets main's
+/// the option, with the tag at HEAD or an ancestor of it (the operator's own
+/// commits on top: the script decides whether they are its own or main's).
+/// Every other checkout gets main's
 /// command line: a script from before the option (the goatbuilder/v0.10.0 tag
 /// is one) refuses an option it does not know.
 fn command_naming_tag(repo: &Path) -> (Cmd, TagState) {
     let mut cmd = Cmd::new(repo.join("ops/scripts/fresh-source.sh"));
     cmd.args(["--repo".as_ref(), repo.as_os_str()]);
-    let at_tag = release_tag_probe(repo).is_some_and(tag_at_head);
+    let at_tag = release_tag_probe(repo).is_some_and(tag_listed);
     let named = at_tag && script_takes_release_tag(repo);
     if named {
         cmd.args(["--release-tag".to_string(), release_tag()]);
@@ -94,10 +97,34 @@ pub fn script_takes_release_tag(repo: &Path) -> bool {
 /// asks the trunk remote (or, offline, the tag and the version it carries)
 /// whether it is the release.
 pub fn at_release_tag(repo: &Path) -> bool {
-    tag_read(repo).is_some_and(tag_at_head)
+    tag_read(repo, "--points-at").is_some_and(tag_listed)
 }
 
-fn tag_at_head(mut cmd: Cmd) -> bool {
+/// The number of commits HEAD carries on top of the local tag of this build's
+/// release, when the tag is in HEAD's history and none of those commits is on
+/// the cached `origin/main` (they are the operator's own, not main's): doctor's
+/// checkout row for a detached HEAD past the tag. `None` otherwise, and for
+/// HEAD exactly at the tag ([`at_release_tag`]).
+pub fn on_top_of_release_tag(repo: &Path) -> Option<usize> {
+    if !tag_read(repo, "--merged").is_some_and(tag_listed) {
+        return None;
+    }
+    let count = |extra: &[&str]| -> Option<usize> {
+        let range = format!("refs/tags/{}..HEAD", release_tag());
+        let o = std::process::Command::new("git").current_dir(repo).args(["rev-list", "--count", &range]).args(extra).output().ok()?;
+        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().parse().ok()).flatten()
+    };
+    let all = count(&[])?;
+    let has_trunk = std::process::Command::new("git")
+        .current_dir(repo)
+        .args(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"])
+        .output()
+        .is_ok_and(|o| o.status.success());
+    let own = if has_trunk { count(&["^refs/remotes/origin/main"])? } else { all };
+    (all > 0 && own == all).then_some(all)
+}
+
+fn tag_listed(mut cmd: Cmd) -> bool {
     let want = format!("refs/tags/{}", release_tag());
     match cmd.output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().any(|l| l.split_whitespace().last() == Some(want.as_str())),
@@ -105,32 +132,34 @@ fn tag_at_head(mut cmd: Cmd) -> bool {
     }
 }
 
-/// The local release tag, listed only when it (peeled) is HEAD's commit, and
-/// nothing otherwise; it exits 0 either way. None for a directory that is no
-/// git checkout, where there is no tag to ask about.
-fn tag_read(repo: &Path) -> Option<Cmd> {
+/// The local release tag, listed only when it (peeled) is HEAD's commit
+/// (`--points-at`) or in HEAD's history (`--merged`), and nothing otherwise;
+/// it exits 0 either way. None for a directory that is no git checkout, where
+/// there is no tag to ask about.
+fn tag_read(repo: &Path, how: &str) -> Option<Cmd> {
     if !repo.join(".git").exists() {
         return None;
     }
     let mut cmd = Cmd::new("git");
-    cmd.args(["for-each-ref".to_string(), "--points-at".to_string(), "HEAD".to_string(), format!("refs/tags/{}", release_tag())]).current_dir(repo);
+    cmd.args(["for-each-ref".to_string(), how.to_string(), "HEAD".to_string(), format!("refs/tags/{}", release_tag())]).current_dir(repo);
     Some(cmd)
 }
 
 /// The read a run makes before its fresh-source command, which it decides:
-/// [`tag_read`], only for a plain checkout (None for an assembled tree, whose
+/// whether the local release tag is in HEAD's history ([`tag_read`] with
+/// `--merged`), only for a plain checkout (None for an assembled tree, whose
 /// command is main's). A dry run prints it before the fresh-source line.
 pub fn release_tag_probe(repo: &Path) -> Option<Cmd> {
     if !matches!(marker(repo), Ok(None)) {
         return None;
     }
-    tag_read(repo)
+    tag_read(repo, "--merged")
 }
 
 /// The line a refusal adds when the binary did not name its release tag to
-/// the script. HEAD not at the tag: the two checkouts a run may go from. HEAD
-/// at the tag (its script predates the option): why it was judged against
-/// the trunk.
+/// the script. The tag not in HEAD's history: the two checkouts a run may go
+/// from. HEAD at or on top of the tag (its script predates the option): why it
+/// was judged against the trunk.
 fn rule_line(detail: &str, at_tag: bool) -> Option<String> {
     let trunk = detail
         .split_once("is behind ")
@@ -140,9 +169,9 @@ fn rule_line(detail: &str, at_tag: bool) -> Option<String> {
         .or_else(|| detail.split_once("fetched ").and_then(|(_, r)| r.split([',', ' ']).next()).map(|r| format!("{r}/main")))?;
     let tag = release_tag();
     Some(if at_tag {
-        format!("  HEAD is at {tag}, the release of this goatbuilder, but this checkout's ops/scripts/fresh-source.sh predates the release-tag option, so it was judged against {trunk}.")
+        format!("  HEAD is at or on top of {tag}, the release of this goatbuilder, but this checkout's ops/scripts/fresh-source.sh predates the release-tag option, so it was judged against {trunk}.")
     } else {
-        format!("  A run goes from a checkout exactly at {tag} (the release of this goatbuilder) or from one current with {trunk}; this checkout was judged against {trunk}.")
+        format!("  A run goes from a checkout at or on top of {tag} (the release of this goatbuilder), with only its own commits on top, or from one current with {trunk}; this checkout was judged against {trunk}.")
     })
 }
 
@@ -240,9 +269,10 @@ fn trunk_of(f: Result<Fresh>) -> Option<String> {
     }
 }
 
-/// The release tag of this build: `goatbuilder/v<its version>`. A checkout
-/// exactly at it is the release this goatbuilder is, so it is judged against
-/// the tag in place of the trunk's main (doctor's checkout row and C3 alike).
+/// The release tag of this build: `goatbuilder/v<its version>`. A checkout at
+/// it, or on top of it with only its own commits, is the release this
+/// goatbuilder is, so it is judged against the tag in place of the trunk's main
+/// (doctor's checkout row and C3 alike).
 pub fn release_tag() -> String {
     format!("goatbuilder/v{}", env!("CARGO_PKG_VERSION"))
 }
@@ -472,6 +502,86 @@ mod tests {
         drop(root);
     }
 
+    /// A checkout of this build's release tag with the operator's own commit
+    /// on top (a site's spire.yml, as the federation page's step 3 has the
+    /// reader commit) is judged against the tag, not main: the binary names
+    /// the tag, the script accepts HEAD on top of it, warns naming the commit,
+    /// and hands the tag's commit to the plays, whose pinned check then sees
+    /// nothing missing. Offline the same. A checkout whose history does not
+    /// hold the tag is still refused when behind, and so is one that went past
+    /// the tag along main (its commits on top are main's, not its own).
+    #[test]
+    fn a_checkout_on_top_of_this_builds_release_tag_runs_against_the_tag() {
+        let (root, a, _b) = pair("reltag-ontop");
+        let tag = release_commit(&a);
+        git(&a, &["push", "-q", "origin", "main", &format!("refs/tags/{tag}")]);
+        fs::write(a.join("ops/ansible/x"), "2").unwrap();
+        git(&a, &["commit", "-qam", "role change after the release"]);
+        git(&a, &["push", "-q", "origin", "main"]);
+        let bare = root.join("o.git");
+
+        let full = root.join("full");
+        git(&root, &["clone", "-q", bare.to_str().unwrap(), "full"]);
+        git(&full, &["checkout", "-q", "--detach", &tag]);
+        let tag_sha = head(&full);
+        commit_file(&full, "ops/ansible/group_vars/alder_hosts/spire.yml", "spire_federation_enabled: true\n", "alder: publish the SPIRE bundle endpoint");
+        assert!(command(&full).line().contains("--release-tag"), "{}", command(&full).line());
+        let f = run(&full);
+        assert!(!f.refused(), "{}", f.check.detail);
+        assert_eq!(f.trunk, tag_sha, "the tag's commit is the commit the plays are judged against");
+        assert!(f.check.detail.contains(&format!("on top of the release tag {tag}")), "{}", f.check.detail);
+        assert!(f.check.detail.contains("WARN") && f.check.detail.contains("alder: publish the SPIRE bundle endpoint"), "{}", f.check.detail);
+        assert_eq!(trunk_of(Ok(run(&full))).as_deref(), Some(tag_sha.as_str()));
+        // A play's own check, under the pinned trunk: nothing missing.
+        let o = Command::new(full.join("ops/scripts/fresh-source.sh"))
+            .args(["--repo", full.to_str().unwrap(), "--quiet"])
+            .env("GOAT_ANSIBLE_TRUNK_REMOTE", "origin")
+            .env(TRUNK_ENV, &tag_sha)
+            .env_remove("GOAT_DEPLOY_OFFLINE")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+
+        let f = check_with(&full, &[("GOAT_ANSIBLE_TRUNK_REMOTE", "origin"), ("GOAT_DEPLOY_OFFLINE", "1")], &[TRUNK_ENV]).unwrap();
+        assert!(!f.refused(), "offline: {}", f.check.detail);
+        assert_eq!(f.trunk, tag_sha);
+
+        // From a shallow clone of the tag, the same.
+        let url = format!("file://{}", bare.display());
+        git(&root, &["clone", "-q", "--depth", "1", "--branch", &tag, &url, "shallow"]);
+        let shallow = root.join("shallow");
+        commit_file(&shallow, "ops/ansible/group_vars/alder_hosts/spire.yml", "spire_federation_enabled: true\n", "alder: publish the SPIRE bundle endpoint");
+        let f = run(&shallow);
+        assert!(!f.refused(), "shallow: {}", f.check.detail);
+        assert_eq!(f.trunk, tag_sha);
+
+        // Past the tag along main, behind origin/main: judged against main.
+        let along = root.join("along");
+        git(&root, &["clone", "-q", bare.to_str().unwrap(), "along"]);
+        fs::write(a.join("docs/n"), "n").unwrap();
+        git(&a, &["add", "-A"]);
+        git(&a, &["commit", "-qm", "docs after the role change"]);
+        git(&a, &["push", "-q", "origin", "main"]);
+        fs::write(a.join("ops/ansible/x"), "3").unwrap();
+        git(&a, &["commit", "-qam", "second role change"]);
+        git(&a, &["push", "-q", "origin", "main"]);
+        git(&along, &["fetch", "-q", "origin"]);
+        git(&along, &["checkout", "-q", "--detach", "origin/main~1"]);
+        let f = run(&along);
+        assert!(f.refused() && f.check.detail.contains("GB-064") && f.check.detail.contains("second role change"), "{}", f.check.detail);
+
+        // A checkout whose history does not hold the tag, behind: refused.
+        let beside = root.join("beside");
+        git(&root, &["clone", "-q", bare.to_str().unwrap(), "beside"]);
+        git(&beside, &["checkout", "-q", "--detach", &format!("{tag}~1")]);
+        commit_file(&beside, "ops/ansible/group_vars/alder_hosts/spire.yml", "x\n", "beside the release");
+        assert!(!command(&beside).line().contains("--release-tag"), "{}", command(&beside).line());
+        let f = run(&beside);
+        assert!(f.refused() && f.check.detail.contains("GB-064"), "{}", f.check.detail);
+        assert!(f.check.detail.contains("at or on top of"), "{}", f.check.detail);
+        drop(root);
+    }
+
     /// A checkout behind main hands the plays nothing: each play's own check
     /// refuses it, with the rule, as before.
     #[test]
@@ -567,13 +677,16 @@ mod tests {
         let tag = release_commit(&a);
         let f = run(&a);
         assert!(f.refused() && f.check.detail.contains("GB-064"), "{}", f.check.detail);
-        assert!(f.check.detail.contains(&format!("HEAD is at {tag}")) && f.check.detail.contains("predates the release-tag option"), "{}", f.check.detail);
-        assert!(!f.check.detail.contains("A run goes from a checkout exactly at"), "{}", f.check.detail);
+        assert!(f.check.detail.contains(&format!("HEAD is at or on top of {tag}")) && f.check.detail.contains("predates the release-tag option"), "{}", f.check.detail);
+        assert!(!f.check.detail.contains("A run goes from a checkout at or on top of"), "{}", f.check.detail);
 
+        // A checkout whose history does not hold the tag: the rule.
+        git(&a, &["checkout", "-q", "--detach", "HEAD~1"]);
+        crate::test_support::executable(&a.join("ops/scripts/fresh-source.sh"), OLDER_REFUSING);
         fs::write(a.join("ops/ansible/x"), "3").unwrap();
-        git(&a, &["commit", "-qam", "after the release"]);
+        git(&a, &["commit", "-qam", "beside the release"]);
         let f = run(&a);
-        assert!(f.refused() && f.check.detail.contains("A run goes from a checkout exactly at"), "{}", f.check.detail);
+        assert!(f.refused() && f.check.detail.contains("A run goes from a checkout at or on top of"), "{}", f.check.detail);
         assert!(!f.check.detail.contains("predates the release-tag option"), "{}", f.check.detail);
         drop(root);
     }

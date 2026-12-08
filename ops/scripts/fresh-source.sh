@@ -34,13 +34,18 @@
 #
 # A release checkout: when --release-tag names a tag (goatbuilder passes
 # goatbuilder/v<its own version>; no environment variable can, so the script
-# avenue and the plays a run starts stay judged against main) and HEAD is exactly
-# that tag's commit, the checkout is the release that binary is, and it is judged
-# against the tag in place of <remote>/main. Online, the tag on <remote> must be
+# avenue and the plays a run starts stay judged against main) and HEAD is at or
+# on top of that tag's commit, the checkout is the release that binary is, and it
+# is judged against the tag in place of <remote>/main. On top: the tag's commit
+# is an ancestor of HEAD and none of the commits between them is on the cached
+# <remote>/main, so they are the operator's own (a site's group_vars, say); they
+# are named in a warning unless --quiet. A checkout that reached past the tag
+# along main is judged against main as below. Online, the tag on <remote> must be
 # that commit. Offline, the local tag must be an annotated tag at that commit,
 # on the cached <remote>/main when one exists, and that commit's
-# crates/goatbuilder/Cargo.toml must carry the version the tag names. Any other
-# checkout is judged as below, and a refusal names both.
+# crates/goatbuilder/Cargo.toml must carry the version the tag names. The tag's
+# commit is what it prints, so a pinned trunk judges HEAD..tag, which is empty.
+# Any other checkout is judged as below, and a refusal names both.
 #
 # The trunk remote: --remote, else $GOAT_ANSIBLE_TRUNK_REMOTE, else the remote
 # whose URL is the source repository the checkout declares (repo.source in
@@ -71,7 +76,7 @@ while [ $# -gt 0 ]; do
     # goatbuilder passes --release-tag only to a script with this arm as
     # written (a line starting "--release-tag)"): keep its form.
     --release-tag) TAG="$2"; shift 2 ;;
-    -h|--help) sed -n '2,55p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,60p' "$0"; exit 0 ;;
     *) echo "fresh-source: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -107,12 +112,12 @@ else
   FIX="git -C $REPO fetch $REMOTE main && git -C $REPO rebase $TRUNK"
 fi
 
-# --- a release checkout: HEAD exactly at the binary's own release tag -----------
+# --- a release checkout: HEAD at or on top of the binary's own release tag ------
 RULE=""; UNCHECKED=""
 if [ -n "$TAG" ]; then
-  RULE_HEAD="  A run goes from a checkout exactly at $TAG (the release of this goatbuilder) or from one current with $TRUNK"
+  RULE_HEAD="  A run goes from a checkout at or on top of $TAG (the release of this goatbuilder), with only its own commits on top, or from one current with $TRUNK"
   RULE="$RULE_HEAD; HEAD $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo '?') is neither."
-  UNCHECKED="$RULE_HEAD; $REMOTE did not answer, so whether HEAD is $TAG could not be checked either."
+  UNCHECKED="$RULE_HEAD; $REMOTE did not answer, so whether HEAD is on $TAG could not be checked either."
 fi
 if [ -n "$TAG" ] && [ -z "${GOAT_FRESH_SOURCE_TRUNK:-}" ]; then
   HEAD_SHA="$(git -C "$REPO" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || echo "")"
@@ -142,15 +147,37 @@ if [ -n "$TAG" ] && [ -z "${GOAT_FRESH_SOURCE_TRUNK:-}" ]; then
       git -C "$REPO" ls-remote "$REMOTE" "refs/tags/$TAG" "refs/tags/$TAG^{}" 2>/dev/null \
       | awk -v t="refs/tags/$TAG" '{ c[$2] = $1 } END { if ((t "^{}") in c) print c[t "^{}"]; else print c[t] }' || echo "")"
   fi
-  if [ -n "$HEAD_SHA" ] && [ "$HEAD_SHA" = "$TAG_SHA" ]; then
+  # On top: the tag's commit is an ancestor of HEAD, and no commit between them
+  # is on the cached trunk (the operator's own commits, not main's).
+  ON_TOP=""
+  if [ -n "$HEAD_SHA" ] && [ -n "$TAG_SHA" ] && [ "$HEAD_SHA" != "$TAG_SHA" ] \
+     && git -C "$REPO" merge-base --is-ancestor "$TAG_SHA" "$HEAD_SHA" 2>/dev/null; then
+    ALL="$(git -C "$REPO" rev-list --count "$TAG_SHA..$HEAD_SHA" 2>/dev/null || echo 0)"
+    OWN="$ALL"
+    CACHED_TRUNK="$(git -C "$REPO" rev-parse --verify --quiet "$TRUNK^{commit}" 2>/dev/null || echo "")"
+    if [ -n "$CACHED_TRUNK" ]; then
+      OWN="$(git -C "$REPO" rev-list --count "$TAG_SHA..$HEAD_SHA" "^$CACHED_TRUNK" 2>/dev/null || echo -1)"
+    fi
+    if [ "$ALL" -gt 0 ] && [ "$OWN" = "$ALL" ]; then
+      ON_TOP="$(git -C "$REPO" log --format='%h %s' "$TAG_SHA..$HEAD_SHA" 2>/dev/null || true)"
+    fi
+  fi
+  if [ -n "$HEAD_SHA" ] && { [ "$HEAD_SHA" = "$TAG_SHA" ] || [ -n "$ON_TOP" ]; }; then
     if [ "$QUIET" = 0 ]; then
+      if [ -n "$ON_TOP" ]; then WHERE="on top of the release tag $TAG"; else WHERE="the release tag $TAG"; fi
       if [ "$OFFLINE" = 1 ]; then
-        echo "fresh-source: OFFLINE — HEAD is the release tag $TAG (the local tag; $REMOTE not asked), the release of this goatbuilder; judged against the tag, not $TRUNK. The run is recorded as offline." >&2
+        echo "fresh-source: OFFLINE — HEAD is $WHERE (the local tag; $REMOTE not asked), the release of this goatbuilder; judged against the tag, not $TRUNK. The run is recorded as offline." >&2
       else
-        echo "fresh-source: HEAD is the release tag $TAG on $REMOTE, the release of this goatbuilder; judged against the tag, not $TRUNK." >&2
+        echo "fresh-source: HEAD is $WHERE on $REMOTE, the release of this goatbuilder; judged against the tag, not $TRUNK." >&2
+      fi
+      if [ -n "$ON_TOP" ]; then
+        N="$(printf '%s\n' "$ON_TOP" | grep -c .)"
+        echo "fresh-source: WARN — this checkout carries $N commit(s) of its own on top of $TAG; they are deployed with this run:" >&2
+        printf '%s\n' "$ON_TOP" | sed -n '1,5s/^/    /p' >&2
+        if [ "$N" -gt 5 ]; then echo "    … and $((N - 5)) more" >&2; fi
       fi
     fi
-    echo "$HEAD_SHA"
+    echo "$TAG_SHA"
     exit 0
   fi
 fi
