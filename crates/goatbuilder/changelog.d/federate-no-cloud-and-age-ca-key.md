@@ -16,4 +16,4 @@ read as the age-encrypted key, which phase 8 opens with
 `goat_federation_ca_key_from_age: true`, instead of a plain key that phase 1
 refused (GB-141). An age-encrypted key named through `FED_CA_KEY` or
 `goat_federation_ca_key` is refused with the names to use instead.
-(#PR)
+(#2744)
