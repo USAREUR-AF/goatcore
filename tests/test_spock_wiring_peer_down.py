@@ -31,18 +31,22 @@ DOWN = f"ansible_host=192.0.2.10 {SSH}"
 UP = "ansible_connection=local"
 
 
+# zagros-c comes before zagros-b, so the peer that does not answer is asked
+# first. ansible-core 2.22 reuses a delegated loop's local connection for the
+# items after it, so a local peer asked before an SSH one would make the SSH one
+# answer. A deployment's peers are all reached over SSH, which it does not reuse.
 def inventory(b=UP, c=DOWN, founder=False):
     return f"""
 [zagros_a_hosts]
 here ansible_connection=local site_id=zagros-a goatnet_founder={str(founder).lower()} join_founder_site=zagros-b inter_site_spock_peers='["zagros-b","zagros-c"]'
-[zagros_b_hosts]
-peer_b {b} site_id=zagros-b inter_site_spock_peers='["zagros-a","zagros-c"]'
 [zagros_c_hosts]
 peer_c {c} site_id=zagros-c inter_site_spock_peers='["zagros-a","zagros-b"]'
+[zagros_b_hosts]
+peer_b {b} site_id=zagros-b inter_site_spock_peers='["zagros-a","zagros-c"]'
 [mgmt_hosts:children]
 zagros_a_hosts
-zagros_b_hosts
 zagros_c_hosts
+zagros_b_hosts
 [mgmt_hosts:vars]
 participates_in_spock=true
 inter_site_spock_topology=explicit
@@ -137,7 +141,7 @@ class WiringWithAPeerDown(unittest.TestCase):
     def test_every_peer_answering_changes_nothing(self):
         rc, out = self.mesh_wire(c=UP)
         self.assertEqual(rc, 0, out[-3000:])
-        self.assertEqual(shown(out, "WIRE"), "zagros-b,zagros-c")
+        self.assertEqual(sorted(shown(out, "WIRE").split(",")), ["zagros-b", "zagros-c"])
         self.assertEqual(shown(out, "TOPO"), "unset")
         self.assertNotIn("goatbuilder-owed:", out)
 
