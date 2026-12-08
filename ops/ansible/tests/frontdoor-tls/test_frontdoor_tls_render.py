@@ -10,6 +10,7 @@ ChaCha20 suite.
 
 Run: python3 ops/ansible/tests/frontdoor-tls/test_frontdoor_tls_render.py
 """
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -66,10 +67,13 @@ class StaticTemplates(unittest.TestCase):
                 self.assertEqual(problems(options), [])
 
 
-@unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is not on PATH")
 class FrontDoor(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if not shutil.which("ansible-playbook"):
+            if os.environ.get("GOAT_TEST_REQUIRE_ANSIBLE") == "1":
+                raise AssertionError("GOAT_TEST_REQUIRE_ANSIBLE=1 but ansible-playbook is not on PATH")
+            raise unittest.SkipTest("ansible-playbook is not on PATH")
         cls.doc = render.dynamic()
 
     def test_every_rendered_option_set_is_tls13_without_chacha(self):
