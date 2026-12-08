@@ -503,7 +503,7 @@ class MintHostTest(unittest.TestCase):
         import yaml
         play = yaml.safe_load((HERE.parent / "ansible/join-mint-host-answers.yml").read_text())
         self.assertEqual(len(play), 1)
-        self.assertEqual(play[0]["hosts"], "{{ mint_group | mandatory }}[0]")
+        self.assertEqual(play[0]["hosts"], "{{ mint_group | default('__no_mint_group__') }}[0]")
         self.assertFalse(play[0]["gather_facts"])
         self.assertEqual([list(t)[1] for t in play[0]["tasks"]], ["ansible.builtin.ping"])
 
