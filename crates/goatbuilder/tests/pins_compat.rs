@@ -38,12 +38,15 @@ fn git(args: &[&str]) -> Vec<u8> {
     o.stdout
 }
 
-/// The newest `goatbuilder/v<x.y.z>` tag reachable from HEAD; a `-rc.N` tag is
-/// not a release.
+/// The newest `goatbuilder/v<x.y.z>` tag reachable from HEAD and not on HEAD
+/// itself, so a tag push compares the new release with the one before it; a
+/// `-rc.N` tag is not a release.
 fn last_release() -> String {
     let out = String::from_utf8(git(&[
         "tag",
         "--merged",
+        "HEAD",
+        "--no-contains",
         "HEAD",
         "--list",
         "goatbuilder/v*",
@@ -89,6 +92,11 @@ fn tree(root: &Path, tag: &str) {
     let mut table: serde_yaml::Value =
         serde_yaml::from_slice(&git(&["show", &format!("{tag}:ops/pins/fleet-pins.yaml")]))
             .unwrap();
+    assert_eq!(
+        table["goatnets"],
+        serde_yaml::from_str::<serde_yaml::Value>("{}").unwrap(),
+        "the public table of {tag} declares no goatnet"
+    );
     table["goatnets"] = serde_yaml::from_str(&format!("zagros:\n  members: [{GROUP}]\n")).unwrap();
     for (_, c) in table["components"]
         .as_mapping_mut()
@@ -128,7 +136,7 @@ fn this_build_accepts_the_pin_table_of_the_last_release() {
         o.status.success(),
         "this build refuses the pin table of {tag} (exit {:?}). A pin table field or rule that \
          refuses a table the release accepted lands only in a major version \
-         (docs/design/contract-compatibility-gates.md section 4).\n{}{}",
+         (the contract compatibility gates design, section 4).\n{}{}",
         o.status.code(),
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)

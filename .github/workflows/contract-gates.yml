@@ -19,6 +19,11 @@ on:
       - 'ops/ci/check-schema-compat.py'
       - 'ops/pins/**'
       - 'crates/goatbuilder/src/**'
+      - 'crates/goatbuilder/Cargo.toml'
+      - 'crates/goat-errors/**'        # goatbuilder's path dependencies
+      - 'crates/goat-federation/**'
+      - 'crates/goat-selfupdate/**'
+      - 'crates/goat-fun/**'
       - 'crates/goatbuilder/tests/pins_compat.rs'
       - 'crates/Cargo.lock'
       - '.github/workflows/contract-gates.yml'
