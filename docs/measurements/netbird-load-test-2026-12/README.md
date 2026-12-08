@@ -191,7 +191,7 @@ table, with run 2 beside it, with:
   the ML-KEM key is about 3.1 KB in quiet, against 0.8 KB per message in run 2; Signal
   in peaks at 3.3 Mbit/s in churn. The signal-server stays at 7 % of its CPU and 12 MiB,
   and management is unchanged.
-- **goat's signal-server drops about 12 % of messages in these runs.** It holds 16
+- **goat's signal-server drops 12.3 % and 10.2 % of messages in runs 3 and 4.** It holds 16
   messages per connected peer (`signal-server/internal/server/registry.go`) and drops a
   message when they are all still unsent. With ML-KEM, 5,887 and 4,703 messages were
   dropped this way, against 6 in run 2. Clients log the drop as `ResourceExhausted:
@@ -263,8 +263,8 @@ other runs.
   exited or panicked.
 - **Signal-server and management memory are flat.** In 2-hour windows the signal-server
   averaged 10.6 to 11.4 MiB and management 37.3 to 35.8 MiB from the first window to the
-  last.
+  last; the last window holds only the run's final 8.6 minutes.
 - **goat's signal-server still drops messages for full outbound buffers** (16 messages
   per peer, `signal-server/internal/server/registry.go`): 7.6 % of messages in the soak,
-  against 12 % in runs 3 and 4 with six times the churn rate. Clients retry and the mesh
+  against 12.3 % and 10.2 % in runs 3 and 4 with six times the churn rate. Clients retry and the mesh
   forms; the buffer change is its own pull request with its own 50-peer run.
