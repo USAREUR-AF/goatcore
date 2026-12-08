@@ -53,6 +53,12 @@ func TestListenerFlags(t *testing.T) {
 		{"no listener at all", []string{"--listen", "", "--upstream", "http://192.0.2.1:80"}, "no listener"},
 		{"plain only, https upstream needs the SVID", []string{"--listen", "", "--plain-listen", ":8080", "--upstream", "https://192.0.2.1:443"}, "--tls-cert"},
 		{"mutual TLS needs the SVID", []string{"--upstream", "http://192.0.2.1:80"}, "--tls-bundle, --tls-cert, --tls-key"},
+		{"plain only refuses a client ID it cannot check", []string{"--listen", "", "--plain-listen", ":8080", "--upstream", "http://192.0.2.1:80",
+			"--allow-client-id", "spiffe://example.org/oauth2-proxy-ext-a"}, "--allow-client-id needs the mutual-TLS listener"},
+		{"plain only, http upstream refuses the SVID flags", []string{"--listen", "", "--plain-listen", ":8080", "--upstream", "http://192.0.2.1:80",
+			"--tls-cert", "c.pem", "--tls-key", "k.pem", "--tls-bundle", "b.pem"}, "need the mutual-TLS listener or an https upstream"},
+		{"plain only, https upstream takes the SVID flags", []string{"--listen", "", "--plain-listen", ":8080", "--upstream", "https://192.0.2.1:443",
+			"--tls-cert", "c.pem", "--tls-key", "k.pem", "--tls-bundle", "b.pem"}, ""},
 	} {
 		_, err := parseFlags(append(c.args, "--rules", rules))
 		switch {

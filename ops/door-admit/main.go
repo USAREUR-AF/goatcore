@@ -93,9 +93,19 @@ func parseFlags(args []string) (config, error) {
 	if c.listen == "" && c.plainListen == "" {
 		return c, errors.New("no listener: set --listen, --plain-listen or both")
 	}
+	httpsUp := strings.HasPrefix(c.upstream, "https://")
+	if c.listen == "" {
+		// Without the mutual-TLS listener these flags would be accepted and ignored.
+		if len(c.allowClients) > 0 {
+			return c, errors.New("--allow-client-id needs the mutual-TLS listener: --listen is empty")
+		}
+		if !httpsUp && (c.id.cert != "" || c.id.key != "" || c.id.bundle != "") {
+			return c, errors.New("--tls-cert, --tls-key and --tls-bundle need the mutual-TLS listener or an https upstream: --listen is empty and the upstream is not https")
+		}
+	}
 	required := map[string]string{"--upstream": c.upstream, "--rules": c.rules}
 	// The SVID is needed by the mutual-TLS listener and by an https upstream.
-	if c.listen != "" || strings.HasPrefix(c.upstream, "https://") {
+	if c.listen != "" || httpsUp {
 		required["--tls-cert"], required["--tls-key"], required["--tls-bundle"] = c.id.cert, c.id.key, c.id.bundle
 	}
 	var missing []string
