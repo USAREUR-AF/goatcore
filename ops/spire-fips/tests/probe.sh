@@ -25,15 +25,19 @@
 #      in the Dockerfile's Go image) connects three times: offering
 #      SecP256r1MLKEM768 first, it ends on SecP256r1MLKEM768 (decision 5,
 #      step 1); offering X25519MLKEM768 first and SecP256r1MLKEM768 second, it
-#      ends on X25519MLKEM768, the server's choice, which is why the agent
-#      must leave X25519MLKEM768 out (step 2, designed); offering P-256 only,
+#      ends on SecP256r1MLKEM768, the server's choice (server-tls-groups.patch
+#      leaves X25519MLKEM768 out of the server's list); offering P-256 only,
 #      it ends on P-256.
 #   5. SPIRE works end to end in that mode. An agent from the agent image
 #      attests with a join token, and then fetches an X.509-SVID for a
 #      registered workload over its Workload API, which the agent obtains
 #      from the server over mutual TLS with its own SVID. An agent from the
 #      upstream image the goatnets run today (UPSTREAM_AGENT_IMAGE; empty
-#      skips it) still attests to this server.
+#      skips it) still attests to this server. Each agent reaches the server
+#      through tests/tlsrelay, which copies the bytes untouched and reads the
+#      group from the server's ServerHello: the agent from the agent image,
+#      with Go's default FIPS list, ends on SecP256r1MLKEM768; the upstream
+#      agent ends on P-256.
 #
 # Needs: docker, openssl. Runs on bash 3.2.
 set -euo pipefail
@@ -67,13 +71,13 @@ die() { printf 'FATAL %s\n' "$*"; exit 1; }
 cleanup() {
     rc=$?
     if [ "$rc" -ne 0 ] || [ "$FAILS" -ne 0 ]; then
-        for c in server agent upstream-agent; do
+        for c in server relay agent upstream-agent; do
             docker inspect "$TAG-$c" >/dev/null 2>&1 || continue
             echo "--- last log lines: $c"
             docker logs --tail 40 "$TAG-$c" 2>&1 || true
         done
     fi
-    docker rm -f "$TAG-upstream-agent" "$TAG-agent" "$TAG-server" "$TAG-pg" >/dev/null 2>&1 || true
+    docker rm -f "$TAG-upstream-agent" "$TAG-agent" "$TAG-relay" "$TAG-server" "$TAG-pg" >/dev/null 2>&1 || true
     docker network rm "$NET" >/dev/null 2>&1 || true
     rm -rf "$WORK"
 }
@@ -226,8 +230,8 @@ got="$(group_of SecP256r1MLKEM768,CurveP256)"
     && pass "agent API negotiates SecP256r1MLKEM768 with a FIPS client offering it first" \
     || fail "agent API with a FIPS client offering SecP256r1MLKEM768 first ended on '${got}'"
 got="$(group_of X25519MLKEM768,SecP256r1MLKEM768,CurveP256)"
-[ "$got" = "X25519MLKEM768" ] \
-    && pass "agent API picks X25519MLKEM768 when a FIPS client offers it beside SecP256r1MLKEM768 (step 2 leaves it out)" \
+[ "$got" = "SecP256r1MLKEM768" ] \
+    && pass "agent API picks SecP256r1MLKEM768 when a FIPS client offers X25519MLKEM768 first" \
     || fail "agent API with a FIPS client offering X25519MLKEM768 then SecP256r1MLKEM768 ended on '${got}'"
 got="$(group_of CurveP256)"
 [ "$got" = "CurveP256" ] \
@@ -243,21 +247,33 @@ token() { srv token generate -spiffeID "$1" | sed -n 's/^Token: //p'; }
 attested() { # <token>; true once the server lists the agent that used it
     srv agent list 2>/dev/null | grep -q -F "spiffe://$TD/spire/agent/join_token/$1"
 }
-agent_run() { # <name> <image> <token>
+agent_run() { # <name> <image> <token> <server port>
     docker run -d --name "$TAG-$1" --network "container:$TAG-server" \
         -v "$WORK/agent:/run/spire/config:ro" --tmpfs /opt/spire/data/agent \
-        "$2" -config /run/spire/config/agent.conf -joinToken "$3" >/dev/null
+        "$2" -config /run/spire/config/agent.conf -joinToken "$3" -serverPort "$4" >/dev/null
 }
 wait_for() { # <seconds> <command...>
     n="$1"; shift; i=0
     until "$@"; do i=$((i + 1)); [ "$i" -lt "$n" ] || return 1; sleep 1; done
 }
 
+# The relay shares the server's network namespace, as the agents do: agent
+# from the agent image on 8082, upstream agent on 8083, both to 8081.
+docker run -d --name "$TAG-relay" --network "container:$TAG-server" \
+    -v "$HERE/tlsrelay:/src:ro" -e GOTOOLCHAIN=local -e CGO_ENABLED=0 "$GO_IMAGE" sh -c '
+        go build -trimpath -o /tmp/tlsrelay /src/main.go &&
+        exec /tmp/tlsrelay agent=127.0.0.1:8082=127.0.0.1:8081 upstream-agent=127.0.0.1:8083=127.0.0.1:8081' >/dev/null
+relay_up() { [ "$(docker logs "$TAG-relay" 2>/dev/null | grep -c '^listening ')" -eq 2 ]; }
+wait_for 120 relay_up || die "tlsrelay did not start"
+relay_groups() { # <name>; the distinct groups of that name's connections
+    docker logs "$TAG-relay" 2>/dev/null | awk -v n="$1" '$1 == n { $1 = ""; sub(/^ /, ""); print }' | sort -u | tr '\n' ' ' | sed 's/ $//'
+}
+
 TOKEN="$(token "spiffe://$TD/node/probe")"
 [ -n "$TOKEN" ] || die "spire-server token generate returned no token"
 srv entry create -parentID "spiffe://$TD/node/probe" -spiffeID "spiffe://$TD/workload/probe" \
     -selector unix:uid:0 >/dev/null || die "spire-server entry create failed"
-agent_run agent "$AGENT_IMAGE" "$TOKEN"
+agent_run agent "$AGENT_IMAGE" "$TOKEN" 8082
 if wait_for 60 attested "$TOKEN"; then
     pass "agent from the agent image attests with a join token"
 else
@@ -274,15 +290,23 @@ if wait_for 60 fetch_svid; then
 else
     fail "agent did not issue the registered workload an X.509-SVID"
 fi
+got="$(relay_groups agent)"
+[ "$got" = "SecP256r1MLKEM768" ] \
+    && pass "agent from the agent image (Go's default FIPS list) ends on SecP256r1MLKEM768 on every connection" \
+    || fail "agent from the agent image ended on '${got}'"
 
 if [ -n "$UPSTREAM_AGENT_IMAGE" ]; then
     TOKEN2="$(token "spiffe://$TD/node/probe-upstream")"
-    agent_run upstream-agent "$UPSTREAM_AGENT_IMAGE" "$TOKEN2"
+    agent_run upstream-agent "$UPSTREAM_AGENT_IMAGE" "$TOKEN2" 8083
     if wait_for 60 attested "$TOKEN2"; then
         pass "agent from the upstream image ($UPSTREAM_AGENT_IMAGE) attests to this server"
     else
         fail "agent from the upstream image ($UPSTREAM_AGENT_IMAGE) did not attest to this server"
     fi
+    got="$(relay_groups upstream-agent)"
+    [ "$got" = "CurveP256" ] \
+        && pass "agent from the upstream image ends on CurveP256 (no hybrid group in common)" \
+        || fail "agent from the upstream image ended on '${got}'"
 fi
 
 if [ "$FAILS" -ne 0 ]; then

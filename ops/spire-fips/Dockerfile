@@ -26,9 +26,9 @@
 #                              The probe (tests/probe.sh) proves each at runtime,
 #                              through node attestation and SVID issuance.
 #
-# Source is the upstream release tag v1.11.2, checked against its commit: the
-# version ops/pins/fleet-pins.yaml runs. Upstream builds v1.11.2 with Go 1.23.6;
-# this builds it with Go 1.26.11, the first Go whose crypto/tls has
+# Source is the upstream release tag v1.11.2, checked against its commit, the
+# version ops/pins/fleet-pins.yaml runs, with one patch (server-tls-groups.patch).
+# Upstream builds v1.11.2 with Go 1.23.6; this builds it with Go 1.26.11, the first Go whose crypto/tls has
 # SecP256r1MLKEM768. Upstream links with cgo only for the sqlite datastore
 # (github.com/mattn/go-sqlite3). goat runs SPIRE on Postgres, so this builds
 # without cgo: the whole binary is the one Go toolchain build, and the sqlite
@@ -37,14 +37,18 @@
 # go 1.23.6 go.mod would otherwise default to (among them tlsmlkem=0), and
 # keeps tlssecpmlkem at its Go 1.26 default, on.
 #
-# Key exchange (ADR 1305 decision 5, step 1): neither SPIRE's server TLS
-# configuration (pkg/server/endpoints/endpoints.go, getTLSConfig) nor go-spiffe
-# v2.5.0's tlsconfig sets a group list, so the server takes Go's own list. In
-# FIPS mode that is X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024,
-# P-256, P-384 and P-521: SecP256r1MLKEM768 is accepted with no change to
-# SPIRE. The agent also keeps Go's list; leaving X25519MLKEM768 out of it is
-# step 2. The experimental `require_pq_kem` setting must stay off: it limits
-# both ends to x25519Kyber768Draft00, a draft group Go 1.26 does not have.
+# Key exchange (ADR 1305 decision 5, step 1): SPIRE's server TLS
+# configuration (pkg/server/endpoints/endpoints.go, getTLSConfig) sets no group
+# list, nor does go-spiffe v2.5.0's tlsconfig, so a Go 1.26 build would accept
+# Go's whole list, X25519MLKEM768 included, which the upstream build never
+# accepted. server-tls-groups.patch sets the server's list to
+# SecP256r1MLKEM768, P-256, P-384, P-521 and X25519 (X25519 drops out under
+# fips140). Go's server takes a post-quantum group first whenever the client
+# lists one, so a client that lists SecP256r1MLKEM768, as Go's default FIPS
+# list does, ends on it, and a classical-only client still connects. The
+# agent keeps Go's own list; leaving X25519MLKEM768 out of it is step 2. The
+# experimental `require_pq_kem` setting must stay off: it replaces both lists
+# with x25519Kyber768Draft00, a draft group Go 1.26 does not have.
 #
 # Layout, users and entrypoints are the upstream images' (/opt/spire/bin,
 # server as 1000:1000, agent as root), so the compose files and their
@@ -71,8 +75,13 @@ FROM gobuild AS spire-build
 ARG SPIRE_TAG=v1.11.2
 ARG SPIRE_COMMIT=eaffdfae909c9508f77a54d42100c678140478fe
 WORKDIR /src
+COPY server-tls-groups.patch /tmp/server-tls-groups.patch
+# git apply stops the build when the patch does not apply cleanly; the grep
+# proves the group list is in the source that is built.
 RUN git clone --quiet --depth 1 --branch "${SPIRE_TAG}" https://github.com/spiffe/spire.git . \
  && test "$(git rev-parse 'HEAD^{commit}')" = "${SPIRE_COMMIT}" \
+ && git apply /tmp/server-tls-groups.patch \
+ && grep -q 'spiffeTLSConfig.CurvePreferences = \[\]tls.CurveID{' pkg/server/endpoints/endpoints.go \
  && go mod edit -godebug default=go1.26
 RUN go build \
       -ldflags "-s -w -X github.com/spiffe/spire/pkg/common/version.gittag=${SPIRE_TAG#v} -X github.com/spiffe/spire/pkg/common/version.githash=${SPIRE_COMMIT}" \
