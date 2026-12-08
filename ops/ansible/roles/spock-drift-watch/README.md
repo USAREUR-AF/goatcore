@@ -13,6 +13,25 @@ Interim L2a drift detection per [ADR 1010 §D5](../../../../docs/adr/1010-ory-on
 
 If `spock_drift_watch_peers` has fewer than 2 entries, the script writes a heartbeat and exits cleanly with a "no-peers" gauge — no drift checks run, no alerts fire.
 
+## How it signs in to a peer
+
+Every connection pins the sign-in method to SCRAM (`require_auth=scram-sha-256`):
+the client refuses a server, or anything answering in a peer's place, that asks
+for the password in clear text or skips authentication. The keyword needs libpq
+16 or later on the host (Ubuntu 24.04's `postgresql-client`; on 22.04, the
+PGDG `postgresql-client-16`); with an older libpq the script stops before it
+connects to any peer.
+
+A peer signs in one of two ways, named in its entry:
+
+- `passfile`: a libpq password file. A peer that signs in as the Spock
+  replicator names `passfile: /etc/goat/spock/replicator.pgpass`
+  (`spock_drift_watch_replicator_passfile`), the file the Spock roles write on
+  every Spock host (`ops/ansible/tasks/spock-replicator-passfile.yml`). The play
+  refuses a replicator peer that names `password_env`.
+- `password_env`: the name of an env var holding the password, rendered into
+  `/etc/spock-drift-watch.env` (root, 0640).
+
 ## Watched tables (default)
 
 Matches the [`daily-state-reconciliation.md` §5 reconcile-list](../../../../docs/design/daily-state-reconciliation.md):

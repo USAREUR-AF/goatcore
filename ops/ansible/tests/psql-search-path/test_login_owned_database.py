@@ -154,6 +154,14 @@ def tasks_of(doc):
                 yield from tasks_of(t.get(k))
 
 
+
+def own_address(container: str) -> str:
+    """The container's address on its network. drift-watch pins SCRAM, and the
+    image's pg_hba trusts loopback, so the drift-watch peers sign in here."""
+    r = subprocess.run(["docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", container],
+                       capture_output=True, text=True, check=True)
+    return next(n["IPAddress"] for n in json.loads(r.stdout).values() if n.get("IPAddress"))
+
 ENV = jinja2.Environment(undefined=jinja2.StrictUndefined)
 ENV.filters["quote"] = shlex.quote
 ENV.filters["bool"] = lambda v: str(v).lower() in ("1", "true", "yes", "on")
@@ -294,7 +302,7 @@ def g_scripts():
     os.mkdir(f"{tmp}/bin")
     Path(f"{tmp}/bin/psql").write_text(f'#!/usr/bin/env bash\nexec docker exec -i -e PGPASSWORD -e PGOPTIONS {PG} psql "$@"\n')
     os.chmod(f"{tmp}/bin/psql", 0o755)
-    peers = [{"name": n, "host": "127.0.0.1", "port": 5432, "dbname": db, "user": "postgres", "password_env": "PW"}
+    peers = [{"name": n, "host": own_address(PG), "port": 5432, "dbname": db, "user": "postgres", "password_env": "PW"}
              for n in ("one", "two")]
     Path(f"{tmp}/env").write_text(
         f"SPOCK_DRIFT_SITE=t\nSPOCK_DRIFT_TEXTFILE={tmp}/out.prom\nSPOCK_DRIFT_PEERS={shlex.quote(json.dumps(peers))}\n"
@@ -337,7 +345,7 @@ def g_spock():
              and t["ansible.builtin.command"]["argv"][t["ansible.builtin.command"]["argv"].index("-d") + 1] != "postgres"]
     ctx = {"hostvars": {"h": {}}, "item": "items", "spock_mesh_postgres_container": SP,
            "spock_db": {"name": db, "repset": {"name": "login_set"}, "replication_sets": ["login_set"]},
-           "spock_mesh_replicator_user": "replicator", "spock_mesh_replicator_password": PW,
+           "spock_mesh_replicator_user": "replicator", "spock_mesh_replicator_password": PW, "spock_mesh_replicator_passfile": "/etc/goat/spock/replicator.pgpass",
            "spock_mesh_local_node_name": "n_here", "spock_mesh_local_publisher_host": "127.0.0.1",
            "spock_mesh_synchronize_data": False, "spock_mesh_forward_origins": []}
     rcs = {}
@@ -989,7 +997,7 @@ def g_row_text():
         f'#!/usr/bin/env bash\ndocker exec -i -e PGPASSWORD -e PGOPTIONS {PG} psql "$@" | tee -a {tmp}/psql.out\n'
         'exit "${PIPESTATUS[0]}"\n')
     os.chmod(f"{tmp}/bin/psql", 0o755)
-    peers = [{"name": n, "host": "127.0.0.1", "port": 5432, "dbname": db, "user": "postgres", "password_env": "PW"}
+    peers = [{"name": n, "host": own_address(PG), "port": 5432, "dbname": db, "user": "postgres", "password_env": "PW"}
              for n in ("one", "two")]
     Path(f"{tmp}/env").write_text(
         f"SPOCK_DRIFT_SITE=t\nSPOCK_DRIFT_TEXTFILE={tmp}/out.prom\nSPOCK_DRIFT_PEERS={shlex.quote(json.dumps(peers))}\n"
@@ -1115,7 +1123,7 @@ def g_view_swap():
     os.mkdir(f"{tmp}/bin")
     Path(f"{tmp}/bin/psql").write_text(f'#!/usr/bin/env bash\nexec docker exec -i -e PGPASSWORD -e PGOPTIONS {PG} psql "$@"\n')
     os.chmod(f"{tmp}/bin/psql", 0o755)
-    peers = [{"name": n, "host": "127.0.0.1", "port": 5432, "dbname": db, "user": "postgres", "password_env": "PW"}
+    peers = [{"name": n, "host": own_address(PG), "port": 5432, "dbname": db, "user": "postgres", "password_env": "PW"}
              for n in ("one", "two")]
     Path(f"{tmp}/env").write_text(
         f"SPOCK_DRIFT_SITE=t\nSPOCK_DRIFT_TEXTFILE={tmp}/out.prom\nSPOCK_DRIFT_PEERS={shlex.quote(json.dumps(peers))}\n"
@@ -1278,7 +1286,7 @@ def g_login_objects_spock():
     path = "ops/ansible/roles/spock-mesh-peering/tasks/per-database.yml"
     ctx = {"hostvars": {"h": {}}, "item": "items", "spock_mesh_postgres_container": SP,
            "spock_db": {"name": db, "repset": {"name": "login_set"}, "replication_sets": ["login_set"]},
-           "spock_mesh_replicator_user": "replicator", "spock_mesh_replicator_password": PW,
+           "spock_mesh_replicator_user": "replicator", "spock_mesh_replicator_password": PW, "spock_mesh_replicator_passfile": "/etc/goat/spock/replicator.pgpass",
            "spock_mesh_local_node_name": "n_here", "spock_mesh_local_publisher_host": "127.0.0.1",
            "spock_mesh_synchronize_data": False, "spock_mesh_forward_origins": []}
     doc = yaml.load((CO / path).read_text(), Loader=loader())
@@ -1623,7 +1631,7 @@ CREATE TRIGGER rt_trg BEFORE INSERT ON public.rt FOR EACH ROW EXECUTE FUNCTION p
             results.append(("reconcile.yml fetch: rows per table", "PASS" if ok else "FAIL", f"{got}"))
             print(f"  {'ok  ' if ok else 'FAIL'} reconcile.yml fetch: rows {got} rc {r.returncode} {r.stderr.strip()[-160:]!r}")
         # spock-drift-watch.sh peer_query, peer user postgres
-        peers = [{"name": n, "host": "127.0.0.1", "port": 5432, "dbname": db, "user": "postgres", "password_env": "PW"}
+        peers = [{"name": n, "host": own_address(c), "port": 5432, "dbname": db, "user": "postgres", "password_env": "PW"}
                  for n in ("one", "two")]
         Path(f"{tmp}/env").write_text(
             f"SPOCK_DRIFT_SITE=t\nSPOCK_DRIFT_TEXTFILE={tmp}/out.prom\nSPOCK_DRIFT_PEERS={shlex.quote(json.dumps(peers))}\n"
@@ -1698,7 +1706,7 @@ CREATE INDEX goat_utf8_probe_ix ON public.goat_utf8_probe (node) WHERE public.lo
     # GB-544 and its readable metric 0, and the run still ends 0
     psql(c, f"CREATE ROLE check_admin LOGIN SUPERUSER PASSWORD '{PW}'")
     for user, refused in (("check_admin", True), ("postgres", True), (login, False)):
-        peers = [{"name": n, "host": "127.0.0.1", "port": 5432, "dbname": "owned_db", "user": user, "password_env": "PW"}
+        peers = [{"name": n, "host": own_address(c), "port": 5432, "dbname": "owned_db", "user": user, "password_env": "PW"}
                  for n in ("one", "two")]
         Path(f"{tmp}/out.prom").unlink(missing_ok=True)
         Path(f"{tmp}/env").write_text(
@@ -1742,7 +1750,7 @@ GRANT SELECT ON public.wt TO member_user; GRANT SELECT, UPDATE ON public."AuditL
 """, db="member_db", user=login)
     for what, entry in (("a where entry", {"db": "member_db", "table": "wt", "where": "id > 0"}),
                         ("a whole-table entry", {"db": "member_db", "table": "wt"})):
-        peers = [{"name": n, "host": "127.0.0.1", "port": 5432, "dbname": "member_db", "user": "member_user",
+        peers = [{"name": n, "host": own_address(c), "port": 5432, "dbname": "member_db", "user": "member_user",
                   "password_env": "PW"} for n in ("one", "two")]
         Path(f"{tmp}/out.prom").unlink(missing_ok=True)
         Path(f"{tmp}/env").write_text(

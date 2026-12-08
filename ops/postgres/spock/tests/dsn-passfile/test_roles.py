@@ -9,6 +9,9 @@ compose file:
     create or rewrite DSNs, and includes the shared heal for every database
   - postgres-a mounts the password file's directory read-only at the same path
     both roles name
+  - spock-drift-watch connects to a peer only with require_auth=scram-sha-256
+    in the connection string, and its play refuses a replicator peer without
+    the same password file
 
 The Spock behaviour itself is measured by run.sh in this directory.
 """
@@ -70,6 +73,25 @@ class SpockDsnPasswordFile(unittest.TestCase):
         directory = str(Path(paths.pop()).parent)
         compose = yaml.safe_load((ROOT / "ops/compose/mgmt-host/docker-compose.yml").read_text())
         self.assertIn(f"{directory}:{directory}:ro", compose["services"]["postgres-a"]["volumes"])
+
+    def test_drift_watch_pins_scram_and_the_replicator_uses_the_file(self):
+        role = ROLES / "spock-drift-watch"
+        script = (role / "files/spock-drift-watch.sh").read_text()
+        body = script[script.index("\npeer_sql() {"):]
+        body = body[:body.index("\n}\n")]
+        calls = re.findall(r"psql \\\n\s*(.*)", body)
+        self.assertEqual(len(calls), 4, "peer_sql runs psql on four paths")
+        for c in calls:
+            self.assertTrue(c.startswith('-w -d "$conninfo"'), c)
+        self.assertRegex(body, r'\n  conninfo="\S.*require_auth=scram-sha-256"\n')
+        self.assertEqual(body.count("conninfo="), 1, "the connection string is set once")
+        self.assertIn("does not know require_auth", script)
+        defaults = yaml.safe_load((role / "defaults/main.yml").read_text())
+        self.assertEqual(defaults["spock_drift_watch_replicator_passfile"],
+                         yaml.safe_load((ROLES / "spock-mesh-peering/defaults/main.yml").read_text())[ROLE_VARS["spock-mesh-peering"]])
+        check = next(t for t in yaml.safe_load((role / "tasks/main.yml").read_text())
+                     if "ansible.builtin.assert" in t)
+        self.assertIn("item.user != 'replicator' or item.passfile is defined", check["ansible.builtin.assert"]["that"])
 
 
 if __name__ == "__main__":

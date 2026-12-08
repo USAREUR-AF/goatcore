@@ -17,6 +17,9 @@
 #      password reaches neither site's log nor the decoy's
 #   4. the passfile tasks stop the play, before any DSN changes, when the file's
 #      password does not sign in and when the container lacks the mount
+#   6. spock-drift-watch signs in to both sites from the same file, SCRAM only:
+#      the compare runs; the decoy is refused before any password is sent; a
+#      libpq that does not know require_auth stops the script before it connects
 #
 #   IMAGE   postgres-spock image built from ops/postgres/spock (required)
 #   KEEP=1  leave the containers up
@@ -211,5 +214,51 @@ for c in a b decoy; do
   if docker logs "$PFX-$c" 2>&1 | grep -qF "$PW"; then fail "the password is in $PFX-$c's log"; fi
 done
 echo "  refused by require_auth; the password is in no log"
+
+echo "== 6. spock-drift-watch signs in from the same file, SCRAM only =="
+# drift-watch runs psql on the host, as root; here a stand-in runs site a's
+# psql (libpq 16), where the file sits at the same path, and the script runs
+# under sudo so it can read the file as root does on a site.
+DW="$ROOT/ops/ansible/roles/spock-drift-watch/files/spock-drift-watch.sh"
+mkdir -p "$WORK/bin"
+printf '#!/usr/bin/env bash\nexec docker exec -i -e PGPASSWORD -e PGOPTIONS %s psql "$@"\n' "$PFX-a" >"$WORK/bin/psql"
+chmod 0755 "$WORK/bin/psql"
+drift_env() { # drift_env <peer> <peer>  -> env file comparing d.public.t on the two
+  local peers="[" n
+  for n in "$@"; do
+    peers+="{\"name\":\"$n\",\"host\":\"$PFX-$n\",\"port\":5432,\"dbname\":\"d\",\"user\":\"replicator\",\"passfile\":\"$PASSFILE\"},"
+  done
+  printf 'SPOCK_DRIFT_SITE=t\nSPOCK_DRIFT_TEXTFILE=%q\nSPOCK_DRIFT_PEERS=%q\nSPOCK_DRIFT_TABLES=%q\n' \
+    "$WORK/drift.prom" "${peers%,}]" '[{"db":"d","table":"t"}]' >"$WORK/drift.env"
+}
+run_drift() { # run_drift [PATH dir]  -> status of the script
+  # shellcheck disable=SC2024 # the output file belongs to the runner, not root
+  sudo env PATH="${1:-$WORK/bin}:$PATH" SPOCK_DRIFT_ENV_FILE="$WORK/drift.env" bash "$DW" >"$WORK/drift.out" 2>&1
+}
+drift_env a b
+sudo rm -f "$WORK/drift.prom"
+run_drift || { cat "$WORK/drift.out"; fail "drift-watch did not complete against a and b"; }
+grep -q 'table_pair="a-vs-b/t"[^ ]* 0$' "$WORK/drift.prom" \
+  || { cat "$WORK/drift.prom"; fail "drift-watch made no clean compare of a and b"; }
+echo "  compares a and b, signed in from the file"
+
+refused_before=$(docker logs "$PFX-decoy" 2>&1 | grep -c 'password authentication failed for user "replicator"' || true)
+drift_env a decoy
+run_drift && fail "drift-watch completed against the cleartext decoy"
+refused_after=$(docker logs "$PFX-decoy" 2>&1 | grep -c 'password authentication failed for user "replicator"' || true)
+[[ "$refused_after" == "$refused_before" ]] || fail "drift-watch sent a password to the cleartext decoy"
+# The same sign-in without require_auth does send it: the check above can see it.
+docker exec "$PFX-a" psql -X -w -d "host=$PFX-decoy dbname=d user=replicator passfile=$PASSFILE" -c '' >/dev/null 2>&1 || true
+[[ "$(docker logs "$PFX-decoy" 2>&1 | grep -c 'password authentication failed for user "replicator"' || true)" -gt "$refused_after" ]] \
+  || fail "control: a sign-in without require_auth left no trace at the decoy, so the check above proves nothing"
+echo "  refuses the decoy before sending the password (a sign-in without require_auth sends it)"
+
+mkdir -p "$WORK/oldbin"
+printf '#!/usr/bin/env bash\necho %q >&2\nexit 1\n' 'psql: error: invalid connection option "require_auth"' >"$WORK/oldbin/psql"
+chmod 0755 "$WORK/oldbin/psql"
+drift_env a b
+run_drift "$WORK/oldbin" && fail "drift-watch ran with a libpq that does not know require_auth"
+grep -q 'does not know require_auth' "$WORK/drift.out" || { cat "$WORK/drift.out"; fail "drift-watch stopped for another reason"; }
+echo "  stops on a libpq without require_auth"
 
 echo "PASS: dsn-passfile"

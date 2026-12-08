@@ -23,7 +23,7 @@ if ! docker inspect "$C" >/dev/null 2>&1; then
 fi
 q() { # q <db> <sql>
   docker exec -u postgres \
-    -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp' \
+    -e 'PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' \
     "$C" psql -X -U postgres -d "$1" -v ON_ERROR_STOP=1 -tAq -c "$2"
 }
 if [ "$(q postgres "SELECT pg_is_in_recovery()")" = t ]; then

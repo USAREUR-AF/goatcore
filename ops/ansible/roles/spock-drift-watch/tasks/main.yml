@@ -3,6 +3,21 @@
 # Block 52A.3 — install the interim L2a drift-watch cron + alert
 # textfile pipeline. Idempotent.
 
+- name: Each peer signs in one way, the replicator from its password file
+  ansible.builtin.assert:
+    that:
+      - (item.passfile is defined) != (item.password_env is defined)
+      - item.user != 'replicator' or item.passfile is defined
+    fail_msg: >-
+      drift-watch peer {{ item.name | default('?') }}: name exactly one of
+      passfile or password_env, and a peer that signs in as replicator names
+      passfile: {{ spock_drift_watch_replicator_passfile }} (the password file
+      the Spock roles write), never password_env.
+    quiet: true
+  loop: "{{ spock_drift_watch_peers }}"
+  loop_control:
+    label: "{{ item.name | default('?') }}"
+
 - name: Ensure psql client + jq are present
   ansible.builtin.apt:
     name: "{{ spock_drift_watch_packages }}"

@@ -24,15 +24,23 @@ spock_drift_watch_textfile_dir: /var/lib/node_exporter/textfile
 
 # Peers. A first site has a single postgres-a entry; phase2 gains
 # postgres-b; a multi-site deployment adds peer-site entries.
-# Each peer needs `name`, `host`, `port`, `dbname`, `user`,
-# `password_env` (env var name holding the password). Credentials
-# live in /etc/spock-drift-watch.env and are referenced by env-var
-# name; the script reads them at run time. A table entry with `where`
+# Each peer needs `name`, `host`, `port`, `dbname`, `user`, and exactly one
+# of `passfile` or `password_env`. A peer that signs in as the Spock
+# replicator names `passfile: "{{ spock_drift_watch_replicator_passfile }}"`,
+# the password file the Spock roles write on every Spock host
+# (tasks/spock-replicator-passfile.yml); the play refuses a replicator peer
+# with `password_env`. `password_env` names an env var holding the password:
+# it is rendered into /etc/spock-drift-watch.env and read at run time. Every
+# connection pins the sign-in method to SCRAM (require_auth=scram-sha-256),
+# which needs libpq 16 or later on this host. A table entry with `where`
 # (hydra.networks below) is read only as a peer user that is not a
 # superuser: with postgres or another superuser it is skipped with GB-544.
 # A peer user that is a member of a superuser role has every entry of its
 # database skipped with GB-544.
 spock_drift_watch_peers: []
+
+# The Spock replicator's password file on this host, read by the service (root).
+spock_drift_watch_replicator_passfile: /etc/goat/spock/replicator.pgpass
 
 # Watched tables. Default reconcile-list matches §5 of
 # docs/design/daily-state-reconciliation.md.
