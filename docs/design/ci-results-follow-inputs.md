@@ -170,7 +170,7 @@ queue they run for every entry that changes more than documents, as `go` does.
 
 | Job | Runs on a pull request that changes |
 |---|---|
-| `federation-standup-python` (three shards) | `ops/federation/`, `ops/fabric/`, `ops/goatbuilder/goatbuilder.yaml`, `ops/goatbuilder/endstate/`, `ops/errors/`, the four scripts its tests call (`with-aws`, `sync-slot-anchors.py`, `create-founder-identity.sh`, `join-node-clock-check.py`), the roles `goat-zenoh*`, `goat-peering-*`, `goat-fed-*` and `rollback-ledger`, the `peering-*.yml` and `federation-*.yml` plays, `crates/goatbuilder/src/federate/` |
+| `federation-standup-python` (three shards) | `ops/federation/`, `ops/fabric/`, `ops/goatbuilder/goatbuilder.yaml`, `ops/goatbuilder/endstate/`, `ops/errors/`, the four scripts its tests call (`with-aws`, `sync-slot-anchors.py`, `create-founder-identity.sh`, `join-node-clock-check.py`), the roles `goat-zenoh*`, `goat-peering-*`, `goat-fed-*` and `rollback-ledger`, the `peering-*.yml` and `federation-*.yml` plays, `crates/goatbuilder/src/federate/`, `crates/goat-federation/`, `crates/goat-federation/` |
 | `peering-forwarder` | the `goat-peering-*` and `rollback-ledger` roles, the `peering-*.yml` plays, `ops/ci/peering-fixtures*`, the peering and partner-file tests in `ops/ci/`, `ops/ci/fixtures/peering-forwarder*`, `ops/ci/docker-build-mirror-fallback.sh`, `ops/federation/validate-partners.py`, `crates/goatbuilder/src/federate/` |
 | `peering-host-firewall` | `ops/ansible/roles/goat-host-firewall/`, `ops/ci/test-host-firewall-role.sh`, `ops/ci/peering-fixtures*`, `ops/ci/docker-build-mirror-fallback.sh` |
 

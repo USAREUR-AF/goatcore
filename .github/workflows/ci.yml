@@ -155,12 +155,12 @@ jobs:
                   # federation-standup-python: ops/federation/standup's tests read the
                   # federation tree, the fabric's acceptance files, the peering, Zenoh
                   # and republisher roles and plays, goatbuilder.yaml, its end-state
-                  # model, the error catalog, four scripts and goatbuilder's peering files.
+                  # model, the error catalog, four scripts, goatbuilder's peering files and the goat-federation crate.
                   case "$f" in
                     ops/federation/*|ops/fabric/*|ops/goatbuilder/goatbuilder.yaml|ops/goatbuilder/endstate/*|ops/errors/*|\
                     ops/scripts/with-aws|ops/scripts/sync-slot-anchors.py|ops/scripts/create-founder-identity.sh|ops/scripts/join-node-clock-check.py|\
                     ops/ansible/roles/goat-zenoh*|ops/ansible/roles/goat-peering-*|ops/ansible/roles/goat-fed-*|ops/ansible/roles/rollback-ledger/*|\
-                    ops/ansible/peering-*.yml|ops/ansible/federation-*.yml|crates/goatbuilder/src/federate/*|.github/workflows/ci.yml) federation=true ;;
+                    ops/ansible/peering-*.yml|ops/ansible/federation-*.yml|crates/goatbuilder/src/federate/*|crates/goat-federation/*|.github/workflows/ci.yml) federation=true ;;
                   esac
                   # peering-forwarder: the peering roles and plays (with rollback-ledger,
                   # a meta dependency), their fixture images and tests, the partner-file
