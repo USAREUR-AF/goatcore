@@ -11,7 +11,10 @@ Fails, naming the row and the rule, when:
   4. a threat row has a Control or Test cell that is blank, or that neither
      starts with `designed` / `not built` nor cites a repository path that
      exists; or any backticked path in the cell does not exist;
-  5. a threat ID appears twice, or does not match its section's key.
+  5. a threat ID appears twice, or does not match its section's key; or a
+     section other than Coverage has no `Key:` line, so its threats could not
+     be checked. A table in a section whose header starts `ID` but is not
+     ID | Threat | Control | Test fails rule 4.
 
 Reads files only. `--self-test` runs the rules against planted documents.
 """
@@ -147,6 +150,7 @@ def check(root: Path) -> tuple[list[str], int]:
             continue
         key = next((KEY_LINE.match(lines[j]).group(1) for j in range(i + 1, end) if KEY_LINE.match(lines[j])), None)
         if key is None:
+            errors.append(f"rule 5: {DOC}:{i + 1}: section '{lines[i][3:].strip()}' has no Key: line, so its threats cannot be checked")
             continue
         if key in sections:
             errors.append(f"rule 3: section key `{key}` is declared twice (line {i + 1})")
@@ -158,6 +162,8 @@ def check(root: Path) -> tuple[list[str], int]:
     for key, (start, end) in sections.items():
         for _, header, rows in tables(lines[start:end]):
             if header != THREAT_HEADER:
+                if header[:1] == ["ID"]:
+                    errors.append(f"rule 4: {DOC}: a threats table in section `{key}` has the header {' | '.join(header)}, not {' | '.join(THREAT_HEADER)}")
                 continue
             for lineno, row in rows:
                 lineno += start
@@ -300,6 +306,8 @@ def self_test() -> int:
         ("a prose-only cell fails rule 4", {"doc": DOC_OK.replace("| designed |", "| checked by hand |")}, "cites no existing path"),
         ("a duplicate ID fails rule 5", {"doc": DOC_OK.replace("| TM-edge-2 |", "| TM-edge-1 |")}, "already used"),
         ("an ID with the wrong key fails rule 5", {"doc": DOC_OK.replace("| TM-edge-2 |", "| TM-state-2 |")}, "is not TM-edge-<n>"),
+        ("a section with no Key: line fails", {"doc": DOC_OK.replace("## Coverage", "## Unkeyed boundary\n\n| ID | Threat | Control | Test |\n|---|---|---|---|\n| bogus | x |  |  |\n\n## Coverage")}, "has no Key: line"),
+        ("a threats table with another header fails rule 4", {"doc": DOC_OK.replace("Key: `state`\n\n| ID | Threat | Control | Test |", "Key: `state`\n\n| ID | Threat | Control | Tests |")}, "not ID | Threat | Control | Test"),
     ]
     failed = 0
     for name, kwargs, expect in cases:
