@@ -15,3 +15,4 @@ checkout runs, on `main` as on a detached HEAD, and an edited role on it is
 refused with GB-064. Any other checkout on `main` ahead of the trunk is still
 refused, and the refusal and X-ANSIBLE-005 now give the fix for that case:
 move the commits to a branch of their own and put `main` back on the trunk.
+(#2824)
