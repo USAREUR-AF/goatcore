@@ -15,7 +15,7 @@ Several parts of goat read data that someone outside the goatnet can send: a rel
 
 ## Context
 
-Only `goat-relay-protocol` has property tests (`proptest`, in `src/messages/peer_state.rs`), and no Rust code has a fuzz target. `signal-server/internal/server/fuzz_test.go` holds two Go fuzz targets, which `go test` runs on their seed inputs only; nothing runs them for longer. The parsers that read input an outside actor controls are therefore exercised only by hand-written cases.
+Only `goat-relay-protocol` has property tests: `src/messages/peer_state.rs`, and `tests/fuzz_parse.rs`, which feeds 1024 random byte strings of up to 4096 bytes to each wire parser on every pull request and checks that none panics. Random bytes rarely get past a parser's header checks, and no Rust code has a coverage-guided fuzz target, which keeps the inputs that reach new code and builds on them. `signal-server/internal/server/fuzz_test.go` holds two Go fuzz targets, which `go test` runs on their seed inputs only; nothing runs them for longer. The parsers that read input an outside actor controls are therefore exercised only by hand-written cases.
 
 A fuzzer run in public CI publishes what it finds: a public repository's workflow logs and artifacts can be read by anyone, so a crash input in them discloses the defect before a fix exists. `SECURITY.md` requires a confirmed defect to be fixed and tested privately before anything about it is pushed.
 
