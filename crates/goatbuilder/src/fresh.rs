@@ -580,6 +580,139 @@ mod tests {
         drop(root);
     }
 
+    /// A release checkout of this build's tag carrying one role, with main one
+    /// role change past the tag: (root, the checkout, the tag, the tag's commit).
+    fn release_checkout_with_a_role(name: &str) -> (crate::testdir::Held<PathBuf>, PathBuf, String, String) {
+        let (root, a, _b) = pair(name);
+        fs::create_dir_all(a.join("ops/ansible/roles/spire/tasks")).unwrap();
+        fs::write(a.join("ops/ansible/roles/spire/tasks/main.yml"), "- name: as released\n").unwrap();
+        fs::create_dir_all(a.join("ops/ansible/group_vars")).unwrap();
+        fs::write(a.join("ops/ansible/group_vars/all.yml"), "island_write_classes: []\n").unwrap();
+        let tag = release_commit(&a);
+        git(&a, &["push", "-q", "origin", "main", &format!("refs/tags/{tag}")]);
+        fs::write(a.join("ops/ansible/x"), "2").unwrap();
+        git(&a, &["commit", "-qam", "role change after the release"]);
+        git(&a, &["push", "-q", "origin", "main"]);
+        let full = root.join("full");
+        git(&root, &["clone", "-q", root.join("o.git").to_str().unwrap(), "full"]);
+        git(&full, &["checkout", "-q", "--detach", &tag]);
+        let tag_sha = head(&full);
+        (root, full, tag, tag_sha)
+    }
+
+    /// A release checkout with its own config, as a goatlite and its federation
+    /// write it (every kind of file the round 4 checkouts carried past the tag
+    /// under ops/ansible and ops/pins), committed, modified or untracked, runs
+    /// against the tag.
+    #[test]
+    fn on_the_release_tag_the_sites_own_config_runs_against_the_tag() {
+        let (root, full, _tag, tag_sha) = release_checkout_with_a_role("reltag-site");
+        let site = [
+            "ops/ansible/group_vars/.groupvars-parity.yaml",
+            "ops/ansible/group_vars/alder_hosts/spire.yml",
+            "ops/ansible/group_vars/alder_hosts/vars.yml",
+            "ops/ansible/group_vars/alder_hosts/pins.yml",
+            "ops/ansible/inventory/doors-groupvars.ini",
+            "ops/ansible/inventory/doors.ini",
+            "ops/ansible/inventory/doors.yaml",
+            "ops/ansible/inventory/mgmt-hosts.ini",
+            "ops/ansible/netbird_acl_matrix.yml",
+            "ops/ansible/netbird_acl_taxonomy.yml",
+            "ops/pins/lite-pins.yaml",
+        ];
+        for f in site {
+            fs::create_dir_all(full.join(f).parent().unwrap()).unwrap();
+            fs::write(full.join(f), "site\n").unwrap();
+        }
+        git(&full, &["add", "-A"]);
+        git(&full, &["commit", "-qm", "alder: the goatlite render and the bundle endpoint"]);
+        fs::write(full.join("ops/ansible/group_vars/all.yml"), "island_write_classes: []\npeering_wg_fips_waived_reason: \"rehearsal\"\n").unwrap();
+        for f in [
+            "ops/ansible/group_vars/alder_hosts/peerings.yml",
+            "ops/ansible/group_vars/birch_core/peering-values.yml",
+            "ops/ansible/group_vars/birch_edge/switches.yml",
+            "ops/ansible/inventory/peering-edges.ini",
+        ] {
+            fs::create_dir_all(full.join(f).parent().unwrap()).unwrap();
+            fs::write(full.join(f), "allocated\n").unwrap();
+        }
+        let f = run(&full);
+        assert!(!f.refused(), "the site's own config: {}", f.check.detail);
+        assert_eq!(f.trunk, tag_sha);
+        drop(root);
+    }
+
+    /// On the release tag, a role edited by hand, uncommitted or committed, or a
+    /// file the tag does not have beside the roles, is refused with GB-064,
+    /// naming it, with the fix of putting it back as the tag has it, never a
+    /// rebase onto main. Put back, the checkout runs.
+    #[test]
+    fn on_the_release_tag_an_upstream_file_that_differs_is_refused() {
+        let (root, full, tag, _tag_sha) = release_checkout_with_a_role("reltag-upstream");
+        commit_file(&full, "ops/ansible/group_vars/alder_hosts/spire.yml", "spire_federation_enabled: true\n", "alder: publish the SPIRE bundle endpoint");
+        let role = "ops/ansible/roles/spire/tasks/main.yml";
+        fs::write(full.join(role), "- name: changed by hand\n").unwrap();
+        let f = run(&full);
+        assert!(f.refused() && f.check.detail.contains("GB-064") && f.check.detail.contains(role), "uncommitted: {}", f.check.detail);
+        assert!(f.check.detail.contains("differ from the release tag"), "{}", f.check.detail);
+        let fix = f.check.fix.clone().unwrap();
+        assert!(fix.contains(&format!("checkout {tag} -- {role}")) && !fix.contains("rebase"), "{fix}");
+
+        git(&full, &["commit", "-qam", "alder: a role changed on the release checkout"]);
+        let f = run(&full);
+        assert!(f.refused() && f.check.detail.contains("GB-064") && f.check.detail.contains(role), "committed: {}", f.check.detail);
+        let fix = f.check.fix.clone().unwrap();
+        assert!(fix.contains(&format!("checkout {tag} -- {role}")) && !fix.contains("rebase"), "{fix}");
+
+        git(&full, &["checkout", &tag, "--", role]);
+        let f = run(&full);
+        assert!(!f.refused(), "put back: {}", f.check.detail);
+
+        let extra = "ops/ansible/roles/spire/tasks/extra.yml";
+        fs::write(full.join(extra), "- name: new\n").unwrap();
+        let f = run(&full);
+        assert!(f.refused() && f.check.detail.contains(extra), "untracked: {}", f.check.detail);
+        assert!(f.check.fix.as_deref().unwrap().contains(&format!("remove what {tag} does not have: {extra}")), "{:?}", f.check.fix);
+        drop(root);
+    }
+
+    /// ops/pins/fleet-pins.yaml is the site's only in part: tutorial 01 adds the
+    /// goatnet's row under `goatnets:` and its `deviations:` under a component.
+    /// Those changes run against the tag; a component's image changed is
+    /// refused, naming the file, and the fix keeps the site's keys. Compared as
+    /// YAML where PyYAML is installed (else byte for byte, which refuses both).
+    #[test]
+    fn on_the_release_tag_fleet_pins_differs_only_in_the_sites_keys() {
+        let (root, a, _b) = pair("reltag-fleetpins");
+        let pins = "ops/pins/fleet-pins.yaml";
+        fs::create_dir_all(a.join("ops/pins")).unwrap();
+        fs::write(a.join(pins), "goatnets: {}\ncomponents:\n  spire:\n    var: spire_image\n    image: spire@sha256:aa\n").unwrap();
+        let tag = release_commit(&a);
+        git(&a, &["push", "-q", "origin", "main", &format!("refs/tags/{tag}")]);
+        fs::write(a.join("ops/ansible/x"), "2").unwrap();
+        git(&a, &["commit", "-qam", "role change after the release"]);
+        git(&a, &["push", "-q", "origin", "main"]);
+        let full = root.join("full");
+        git(&root, &["clone", "-q", root.join("o.git").to_str().unwrap(), "full"]);
+        git(&full, &["checkout", "-q", "--detach", &tag]);
+
+        fs::write(full.join(pins), "goatnets:\n  alder:\n    members: [alder_hosts]\ncomponents:\n  spire:\n    var: spire_image\n    image: spire@sha256:aa\n    deviations:\n      alder: {absent: true, reason: not run here}\n").unwrap();
+        let yaml = Command::new("python3").args(["-c", "import yaml"]).status().is_ok_and(|s| s.success());
+        let f = run(&full);
+        if yaml {
+            assert!(!f.refused(), "the goatnet's row and deviations: {}", f.check.detail);
+        } else {
+            assert!(f.refused() && f.check.detail.contains(pins), "without PyYAML, byte for byte: {}", f.check.detail);
+        }
+
+        fs::write(full.join(pins), "goatnets:\n  alder:\n    members: [alder_hosts]\ncomponents:\n  spire:\n    var: spire_image\n    image: spire@sha256:bb\n").unwrap();
+        let f = run(&full);
+        assert!(f.refused() && f.check.detail.contains("GB-064") && f.check.detail.contains(pins), "an image changed: {}", f.check.detail);
+        let fix = f.check.fix.clone().unwrap();
+        assert!(fix.contains("keep only the goatnets: rows") && !fix.contains(&format!("checkout {tag} --")) && !fix.contains("rebase"), "{fix}");
+        drop(root);
+    }
+
     /// A checkout behind main hands the plays nothing: each play's own check
     /// refuses it, with the rule, as before.
     #[test]
