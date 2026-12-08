@@ -6539,6 +6539,37 @@ mod tests {
         assert!(plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap().iter().all(|p| !p.cmd.contains("join-site-secrets.py")), "a founder's come from standup");
     }
 
+    /// GBI-16: site-bootstrap.yml asserts the site's required_env_vars (else its
+    /// profile's list) before any task, and phase 13 runs it. join-node checks
+    /// the same list in phase 3, with the code standup's phase 1 uses, after the
+    /// joiner's secrets step and before phase 4, so an unset name stops the run
+    /// before the node changes. A founder site's standby is checked the same way;
+    /// a site that declares neither key has no list.
+    #[test]
+    fn site_bootstraps_required_env_vars_are_checked_in_phase_3() {
+        let t = joiner_checkout();
+        let gate = |ph: &[Phase]| ph.iter().position(|p| p.kind == "GATE" && p.cmd.contains("/ops/scripts/standup-required-inputs.py' "));
+        assert!(gate(&plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap()).is_none(), "no required_env_vars, no profile: no list");
+        let vars = t.path().join("ops/ansible/group_vars/zagros_b_hosts/vars.yml");
+        let joiner = std::fs::read_to_string(&vars).unwrap();
+        std::fs::write(&vars, format!("{joiner}mgmt_stack_profile: full\n")).unwrap();
+        let ph = plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap();
+        let at = gate(&ph).expect("phase 3 checks site-bootstrap's required env vars");
+        assert_eq!(ph[at].n, 3);
+        assert!(ph[at].cmd.ends_with("/ops/scripts/standup-required-inputs.py' zagros-b --env-gate") && ph[at].cmd.contains("/ops/scripts/with-secrets' python3 "), "{}", ph[at].cmd);
+        let secrets = ph.iter().position(|p| p.cmd.contains("join-site-secrets.py")).expect("a secrets step");
+        assert!(secrets < at && at < ph.iter().position(|p| p.n == 4).unwrap(), "after the secrets step, before phase 4");
+        assert!(ph.iter().any(|p| p.n == 13 && p.cmd.contains("--skip-tags after-ory")), "phase 13 still runs site-bootstrap");
+        std::fs::write(&vars, format!("{joiner}required_env_vars:\n  - ZAGROS_B_PG_PASS\n")).unwrap();
+        assert!(gate(&plan(t.path(), &opts("zagros-b", "core", "zagros")).unwrap()).is_some(), "an explicit list alone is checked");
+        let gvf = t.path().join("ops/ansible/group_vars/zagros_hosts");
+        std::fs::create_dir_all(&gvf).unwrap();
+        std::fs::write(gvf.join("vars.yml"), "goatnet_founder: true\nintra_site_pair: true\nmgmt_stack_profile: full\n").unwrap();
+        let ph = plan(t.path(), &opts("zagros", "core", "zagros")).unwrap();
+        let at = gate(&ph).expect("a founder site's standby is checked too");
+        assert!(ph[at].n == 3 && ph[at].cmd.ends_with("' zagros --env-gate"), "{}", ph[at].cmd);
+    }
+
     /// `goatnet_founder` is read as site-bootstrap reads it
     /// (`goatnet_founder | default(true) | bool`): only the top-level key, and
     /// Ansible's booleans, so `False`, `"false"`, `no` and `off` declare a
