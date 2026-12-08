@@ -89,6 +89,9 @@ ARG PGBACKREST_RHEL_SUFFIX=rhel9.9
 # From 2.60 PGDG builds pgBackRest against its own libssh2 (pgdg-libssh2),
 # published next to it in the same directory and not in any enabled repo,
 # so it is installed from the same directory in the same transaction.
+# The base image enables pgEdge's repos (pgedge, pgedge-noarch); this step
+# installs nothing from them, so its dnf runs with them disabled and the
+# dependencies resolve from Rocky and EPEL.
 ARG PGDG_LIBSSH2_VERSION=1.11.1
 # Both RPMs are fetched, then checked before dnf sees them, and a mismatch
 # fails the build:
@@ -129,7 +132,8 @@ RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-t
  && rpm --dbpath /tmp/pgdg/db --checksig "$ssh_rpm" "$br_rpm" \
  && cd / \
  && mark=$(python3 /tmp/pin-install-time.py mark) \
- && dnf install -y --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0 "/tmp/pgdg/$ssh_rpm" "/tmp/pgdg/$br_rpm" \
+ && dnf install -y --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0 --disablerepo='pgedge*' \
+      "/tmp/pgdg/$ssh_rpm" "/tmp/pgdg/$br_rpm" \
  && rm -rf /tmp/pgdg \
  && mkdir -p /etc/pgbackrest /var/log/pgbackrest /var/spool/pgbackrest \
  && chown -R postgres:postgres /var/log/pgbackrest /var/spool/pgbackrest /etc/pgbackrest \
