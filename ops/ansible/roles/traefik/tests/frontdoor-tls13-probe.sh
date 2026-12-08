@@ -264,15 +264,18 @@ fi
 docker run -d --name "$ID-client" --network "$NET" -v "$WORK/certs:/certs:ro" \
   -v "$WORK/client.json5:/conf/client.json5:ro" \
   --entrypoint /zenohd "$ZENOH_IMAGE" -c /conf/client.json5 >/dev/null
-alive=1
-for _ in $(seq 1 16); do
-  sleep 0.5
+# A zenohd in client mode that cannot connect exits; one that connects stays up
+# and the router logs the certificate name of the session it admits.
+alive=1 named=0
+for _ in $(seq 1 40); do
   [ "$(docker inspect -f '{{.State.Status}}' "$ID-client" 2>/dev/null || echo gone)" = "exited" ] && { alive=0; break; }
+  docker logs "$ID-router" 2>&1 | grep -q 'CertCommonName(console-probe)' && { named=1; break; }
+  sleep 1
 done
-if [ "$alive" = 1 ] && docker logs "$ID-router" 2>&1 | grep -q 'CertCommonName(console-probe)'; then
+if [ "$alive" = 1 ] && [ "$named" = 1 ]; then
   ok "door-6 a zenoh session opened through the door sidecar and the front door (router names CertCommonName(console-probe))"
 else
-  bad "door-6 no zenoh session through the door (client alive=$alive)"
+  bad "door-6 no zenoh session through the door within 40 s (client alive=$alive)"
   docker logs "$ID-client" 2>&1 | tail -5 | sed 's/^/    client: /'
   docker logs "$ID-door" 2>&1 | tail -5 | sed 's/^/    door: /'
 fi
