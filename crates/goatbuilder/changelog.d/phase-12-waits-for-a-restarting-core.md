@@ -13,4 +13,4 @@ handshake on its port, then gives the edge 8 s to dial it. It counts only a
 connection the edge opened, and a core that never answered is refused as such,
 apart from the F-474 refusal. `goatbuilder federate allocate` renders the core
 endpoint with no `#root_ca_certificate_file=` override when the group_vars set
-`goat_zenoh_edge_trust_mode: bundle`. (#PR)
+`goat_zenoh_edge_trust_mode: bundle`. (#2740)
