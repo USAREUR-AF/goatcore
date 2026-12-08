@@ -40,9 +40,19 @@ only its owner is recorded, and the owner can move.
 **Detail.**
 
 - **Where:** `metadata_admin.created_site` on the Kratos identity, beside `owner_site`.
-- **Writer:** `goat_owner_stamp`, the `BEFORE INSERT` trigger on `public.identities`
+- **Writer, first insert only:** `goat_owner_stamp`, the `BEFORE INSERT` trigger on `public.identities`
   (`hub-authority/kratos.sql:396`), sets it to `goat_this_site()`, whatever the insert named, in the same
-  statement that sets `owner_site`.
+  statement that sets `owner_site`. The stamp is not `ENABLE ALWAYS`, so it fires only for an insert made in
+  the default replication role, which is how Kratos creates an identity. Every re-insert of an existing
+  identity runs with `session_replication_role = replica`: `goat_identity_reissue` sets it
+  (`revocation-guard/kratos.sql:607`) before it deletes and re-inserts the row (`:619-620`), and both
+  re-issue paths go through it, the owner's resave (`:596`) and the owner's re-assert after heal
+  (`hub-authority/kratos.sql:1157`). A re-issue at a new owner therefore carries `created_site` in the
+  copied row and the stamp does not run. Any later path that re-inserts an identity must run the same way;
+  the build adds the tests below.
+- **One-site goatnet:** `goat_owner_stamp` returns at once when `goat_local_node()` is NULL
+  (`hub-authority/kratos.sql:399`), so no `created_site` is written where there is one site and no
+  provenance question.
 - **Kept:** `goat_owner_only`, the `BEFORE UPDATE` trigger (`hub-authority/kratos.sql:410`), puts the old
   value back on any update that changes or drops it, at every site. Today it already keeps `owner_site`
   when an update drops it, such as a Kratos `PUT` without `metadata_admin`; for `created_site` it keeps
@@ -52,6 +62,9 @@ only its owner is recorded, and the owner can move.
   the `identities` row, which is already replicated.
 - **Class:** part of the insert, which is class 4 today (unique by email, rows K1 and K9 of the write
   inventory). No new write path.
+- **Tests in the build:** an identity re-issued at a site that is not its creator, after
+  `goat_transfer_owner` moved it there, keeps `created_site` at every site; the same for a resave; and a
+  create that names another site in `created_site` gets the creating site's.
 - **Identities created before this change:** no value, and none is guessed. `owner_site` cannot stand
   in for it, because ownership may have moved through `goat_transfer_owner`, whose record
   (`goat_owner_txn`) stays at each site. The extract shows such an identity's `created_site` as
@@ -116,7 +129,11 @@ most, the date of each person's latest login there, and that small row is replic
   ```
 
 - **Writer:** an `AFTER INSERT` trigger on `public.sessions` upserts `(NEW.identity_id, goat_this_site(),
-  NEW.issued_at::date)`, and updates only when the new date is later. A person who logs in many times a
+  NEW.issued_at::date)`, and updates only when the new date is later. It returns without writing when
+  `goat_local_node()` is NULL, as `goat_owner_stamp` does: on a one-site goatnet `goat_this_site()` is NULL
+  (`hub-authority/kratos.sql:348`), and a NULL `site` would fail the insert and with it the login. There
+  the reader takes the site's own `sessions`, which hold every login. The build's test logs in on a
+  goatnet of one site and of two. A person who logs in many times a
   day causes one replicated write per day per site. `public.sessions` already carries a goat trigger,
   `goat_capture_sessions` (`ops/postgres/spock/revocation-guard/kratos.sql:527`). The new trigger goes in
   `hub-authority/kratos.sql`, which `ory-narrow-repset` installs.
