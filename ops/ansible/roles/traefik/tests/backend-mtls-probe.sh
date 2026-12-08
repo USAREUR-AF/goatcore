@@ -250,15 +250,20 @@ fi
 
 # --- approved and refused, with openssl as the client ----------------------
 tls() { # <cert dir or none> <openssl s_client args...>: "ok <cipher> <group>" or "refused <alert>"
+    # In TLS 1.3 the server checks the client certificate after the client
+    # has finished its handshake, so a refusal of the certificate arrives only
+    # as an alert in place of the first reply: a connection counts as accepted
+    # only when an HTTP status line comes back.
     dir="$1"; shift
     if [ "$dir" = none ]; then cert=""; else cert="-cert $WORK/$dir/svid.0.pem -key $WORK/$dir/svid.0.key"; fi
     # shellcheck disable=SC2086
-    out="$(openssl s_client -connect "127.0.0.1:$CP" -CAfile "$WORK/bundle.pem" -verify_return_error \
-        $cert "$@" </dev/null 2>&1 || true)"
+    out="$(printf 'GET /healthz HTTP/1.0\r\nHost: goat-id-console\r\n\r\n' \
+        | openssl s_client -connect "127.0.0.1:$CP" -CAfile "$WORK/bundle.pem" -verify_return_error -ign_eof \
+        $cert "$@" 2>&1 || true)"
     if printf '%s\n' "$out" | grep -q 'Verify return code: 0 (ok)' \
-        && ! printf '%s\n' "$out" | grep -q -i 'alert'; then
+        && printf '%s\n' "$out" | grep -q -E 'HTTP/1\.[01] [0-9]{3}'; then
         printf 'ok %s %s\n' "$(printf '%s\n' "$out" | sed -n 's/.*Cipher is \([A-Z0-9_-]*\).*/\1/p' | grep -v '^0000$' | head -1)" \
-            "$(printf '%s\n' "$out" | sed -n 's/^Negotiated TLS1.3 group: \(.*\)$/\1/p;s/^Server Temp Key: \([^,]*\).*/\1/p' | head -1)"
+            "$(printf '%s\n' "$out" | sed -n 's/^Negotiated TLS1.3 group: \(.*\)$/\1/p;s/^Server Temp Key: \(.*\)$/\1/p;s/^Peer Temp Key: \(.*\)$/\1/p' | head -1)"
     else
         printf 'refused %s\n' "$(printf '%s\n' "$out" | grep -o -E 'alert [a-z ]+|alert number [0-9]+' | tr '\n' ' ' | sed 's/ $//')"
     fi
