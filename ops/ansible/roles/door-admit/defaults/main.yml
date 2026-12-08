@@ -28,7 +28,7 @@ door_admit_state: present      # present | absent
 door_admit_image: "ghcr.io/{{ ghcr_org }}/door-admit:sha-fe585c7@sha256:3b8b4fef73c7a64db9935240d7f8457fdd7a61a86d7fccf56e5a5ae841feecdb"
 # The goatnet's switch for both ends of the hop (the oauth2-proxy-surface role reads
 # the same variable): true, the door's oauth2-proxy-ext reaches door-admit over mutual
-# TLS on :8443; false, over plain HTTP on :8080. door-admit serves :8443 either way.
+# TLS on :8443; false, over plain HTTP on :8080, and door-admit has no :8443 listener.
 door_admit_mtls: false
 # Plain HTTP on :8080 also while door_admit_mtls is true: set it for the one run that
 # turns door_admit_mtls on, so the sign-in still reaches :8080 while it restarts, then

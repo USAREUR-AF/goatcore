@@ -24,7 +24,7 @@
 
 # door_admit_mtls needs SPIRE on this host: the agent's Workload API socket for the
 # spiffe-helper, and the server for the registration entry. Without door_admit_mtls
-# nothing here touches SPIRE.
+# the role only removes the entry an earlier run made, where a SPIRE server answers.
 - name: door-admit | SPIRE agent socket (door_admit_mtls)
   ansible.builtin.stat:
     path: "{{ door_admit_spire_socket_dir }}/agent.sock"
@@ -32,14 +32,13 @@
   become: true
   when: door_admit_state == 'present' and door_admit_mtls | bool
 
-- name: door-admit | SPIRE server answers (door_admit_mtls)
+- name: door-admit | SPIRE server answers
   ansible.builtin.command:
     argv: [docker, exec, spire-server, "{{ spire_bin_dir | default('/opt/spire/bin') }}/spire-server", healthcheck]
   register: door_admit_spire_server
   changed_when: false
   failed_when: false
   become: true
-  when: door_admit_state == 'present' and door_admit_mtls | bool
 
 - name: door-admit | refuse door_admit_mtls without SPIRE
   ansible.builtin.assert:
@@ -57,14 +56,18 @@
 
 # door-admit's SVID: spiffe://<trust domain>/door-admit-<name>, issued to the
 # spiffe-helper sidecar by its compose label; the first DNS name is the Subject CN.
-- name: door-admit | SPIRE registration entry (door_admit_mtls)
+- name: door-admit | SPIRE registration entry
   ansible.builtin.include_tasks: "{{ playbook_dir }}/roles/spire/tasks/entry.yml"
   vars:
     spire_entry_spiffe_id: "door-admit-{{ door_admit_name }}"
     spire_entry_selector: "docker:label:com.docker.compose.service:door-admit-{{ door_admit_name }}-spiffe-helper"
     spire_entry_dns_name: "door-admit-{{ door_admit_name }}"
-    spire_entry_state: "{{ door_admit_state }}"
-  when: door_admit_mtls | bool
+    spire_entry_state: "{{ 'present' if (door_admit_state == 'present' and door_admit_mtls | bool) else 'absent' }}"
+  # Present with door_admit_mtls; removed when it goes back to false or the door is
+  # removed, if this host's SPIRE server answers (a goatnet without SPIRE has no entry).
+  when: >-
+    (door_admit_state == 'present' and door_admit_mtls | bool)
+    or (door_admit_spire_server.rc | default(1)) == 0
 
 - name: door-admit | compose directory
   ansible.builtin.file:
