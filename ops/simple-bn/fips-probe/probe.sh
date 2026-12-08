@@ -16,7 +16,13 @@
 #      configuration its openssl plugin registers no AES-GCM.
 # Part 4 needs root and charon-systemd; SKIP_CHARON=1 leaves it out (reported, never a pass).
 # Prints one line per check, PASS or FAIL, and exits non-zero on any FAIL.
+#
+# probe.sh --host ... reads a boundary host the role has applied instead, starting nothing (host.sh).
 set -u
+
+if [ "${1:-}" = --host ]; then
+    exec bash "$(cd "$(dirname "$0")" && pwd)/host.sh" "$@"
+fi
 
 here=$(cd "$(dirname "$0")" && pwd)
 sbn=$(cd "$here/.." && pwd)
