@@ -1,0 +1,210 @@
+name: quality-rust
+
+# Mutation testing (cargo-mutants) and CRAP (complexity and coverage) for the
+# Rust tools workspace, crates/. The scripts, the scopes and the measured
+# baseline are in ops/quality/rust/. Not a required check.
+#
+# Pull request: mutants in the changed lines only, in four shards, against the
+# floor in baseline.json; and the CRAP of every new or changed function.
+# Weekly: every scope baseline.json names, each split into its shards, against
+# its recorded score; and the CRAP of every function baseline.json lists.
+
+on:
+  pull_request:
+    paths:
+      - 'crates/**/*.rs'
+      - 'ops/quality/rust/**'
+      - '.github/workflows/quality-rust.yml'
+  schedule:
+    - cron: '41 2 * * 6'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tools: ${{ steps.p.outputs.tools }}
+      rust: ${{ steps.p.outputs.rust }}
+      mutants: ${{ steps.p.outputs.mutants }}
+      llvmcov: ${{ steps.p.outputs.llvmcov }}
+      rca: ${{ steps.p.outputs.rca }}
+      shards: ${{ steps.p.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: crap.py proves its parsing on fixtures
+        run: python3 ops/quality/rust/crap.py --self-test
+      - id: p
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json
+          b = json.load(open("ops/quality/rust/baseline.json"))
+          t = b["tools"]
+          print("tools=" + "-".join(f"{k}{v}" for k, v in sorted(t.items())))
+          print("rust=" + t["rust"])
+          print("mutants=" + t["cargo-mutants"])
+          print("llvmcov=" + t["cargo-llvm-cov"])
+          print("rca=" + t["rust-code-analysis-cli"])
+          rows = [{"scope": n, "shard": k, "of": s["shards"]}
+                  for n, s in b["mutants"]["scopes"].items() for k in range(s["shards"])]
+          print("shards=" + json.dumps({"include": rows}))
+          EOF
+
+  crap:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+        with:
+          components: llvm-tools-preview
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/rust-code-analysis-cli
+          key: quality-rust-rca-${{ needs.plan.outputs.rca }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-llvm-cov
+          key: quality-rust-llvmcov-${{ needs.plan.outputs.llvmcov }}
+      - name: tools
+        run: |
+          command -v rust-code-analysis-cli || cargo install --locked "rust-code-analysis-cli@${{ needs.plan.outputs.rca }}"
+          command -v cargo-llvm-cov || cargo install --locked "cargo-llvm-cov@${{ needs.plan.outputs.llvmcov }}"
+      - name: coverage files stay out of the tests' git checkouts
+        # Tests that clear a child's environment drop LLVM_PROFILE_FILE, so the
+        # instrumented goatbuilder writes default_*.profraw in its working
+        # directory; a test checkout holding one is not clean (GB-266, GB-278).
+        run: |
+          printf '*.profraw\n' | sudo tee /etc/gitignore-coverage >/dev/null
+          sudo git config --system core.excludesFile /etc/gitignore-coverage
+      - name: coverage of the workspace's tests
+        working-directory: crates
+        run: cargo llvm-cov --workspace --locked --ignore-run-fail --lcov --output-path lcov.info
+      - name: CRAP of new and changed functions, and of every function the baseline lists
+        env:
+          BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'HEAD' }}
+        run: |
+          python3 ops/quality/rust/crap.py report --lcov crates/lcov.info --top 40 --json crap.json
+          python3 ops/quality/rust/crap.py check --lcov crates/lcov.info --base "$BASE_REF"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: crap
+          path: crap.json
+          if-no-files-found: ignore
+
+  mutants-diff:
+    if: github.event_name == 'pull_request'
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: quality-rust-mutants-${{ needs.plan.outputs.mutants }}
+      - name: tools
+        run: command -v cargo-mutants || cargo install --locked "cargo-mutants@${{ needs.plan.outputs.mutants }}"
+      - name: mutants in the changed lines, shard ${{ matrix.shard }} of 4
+        env:
+          MUTANTS_SHARD: ${{ matrix.shard }}/4
+          MUTANTS_JOBS: '2'
+        run: python3 ops/quality/rust/mutants.py diff --base "origin/${{ github.base_ref }}" --out mutants-out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants-diff-${{ matrix.shard }}
+          path: |
+            mutants-out/**/outcomes.json
+            mutants-out/**/*.txt
+          if-no-files-found: ignore
+
+  mutants-diff-score:
+    if: github.event_name == 'pull_request'
+    needs: mutants-diff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutants-diff-*
+          path: shards
+      - name: score against the floor
+        run: |
+          shopt -s nullglob
+          outs=(shards/*)
+          [ ${#outs[@]} -gt 0 ] || { echo "no mutants in the changed lines"; exit 0; }
+          python3 ops/quality/rust/mutants.py check --diff "${outs[@]}"
+
+  mutants-scope:
+    if: github.event_name != 'pull_request'
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: quality-rust-mutants-${{ needs.plan.outputs.mutants }}
+      - name: tools
+        run: command -v cargo-mutants || cargo install --locked "cargo-mutants@${{ needs.plan.outputs.mutants }}"
+      - name: scope ${{ matrix.scope }}, shard ${{ matrix.shard }} of ${{ matrix.of }}
+        env:
+          MUTANTS_SHARD: ${{ matrix.shard }}/${{ matrix.of }}
+          MUTANTS_JOBS: '2'
+        run: python3 ops/quality/rust/mutants.py scope "${{ matrix.scope }}" --out mutants-out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants-${{ matrix.scope }}-${{ matrix.shard }}
+          path: |
+            mutants-out/**/outcomes.json
+            mutants-out/**/*.txt
+          if-no-files-found: ignore
+
+  mutants-scope-score:
+    if: github.event_name != 'pull_request'
+    needs: mutants-scope
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutants-*
+          path: shards
+      - name: each scope against its recorded score
+        run: |
+          rc=0
+          for scope in $(python3 ops/quality/rust/mutants.py scopes | awk '{print $1}'); do
+            echo "== $scope"
+            python3 ops/quality/rust/mutants.py check --scope "$scope" shards/mutants-"$scope"-[0-9]* || rc=1
+          done
+          exit $rc
