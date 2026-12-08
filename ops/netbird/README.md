@@ -73,7 +73,21 @@ that build moves.
 
 - [`Dockerfile`](Dockerfile) — multi-stage build: fetches upstream Netbird at
   the pinned `NETBIRD_REF`, applies the three patches in sequence, builds the
-  binary, copies it into a minimal runtime image with our entrypoint.
+  binary, copies it into a minimal runtime image with our entrypoint. The final
+  stage is the fleet image (`netbird-mgmt.yml`). The `fips` target builds the
+  same tree with `GOFIPS140=v1.0.0-c2097c7c` (the Go Cryptographic Module, CMVP
+  certificate 5247) plus `patches/fips-tls-groups.patch`, runs with
+  `GODEBUG=fips140=on`, and is published as `netbird-mgmt-fips` by
+  `netbird-mgmt-fips-image.yml`
+  ([`validated-encryption-every-hop.md`](../../docs/design/validated-encryption-every-hop.md) row 8).
+- [`patches/fips-tls-groups.patch`](patches/fips-tls-groups.patch) — `fips`
+  target only: sets the TLS group list of the listener management serves from
+  `HttpConfig.CertFile` and `CertKey` to SecP256r1MLKEM768, P-256, P-384 and
+  P-521 ([ADR 1305](../../docs/adr/1305-every-mutual-tls-hop-negotiates-a-post-quantum-key-exchange-inside-its-validated-module.md)
+  decision 1).
+- [`tests/fips-probe.sh`](tests/fips-probe.sh) — the `fips` image's probe: the
+  module in the process, the TLS listener's accepted and refused handshakes,
+  and the key-exchange group a FIPS client ends on.
 - [`patches/skip-migrations.patch`](patches/skip-migrations.patch) — unified
   diff against upstream. Defaults preserve upstream behavior (env var unset =
   AutoMigrate runs).
