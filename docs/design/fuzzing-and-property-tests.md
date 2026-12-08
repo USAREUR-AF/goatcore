@@ -54,7 +54,7 @@ The engine for the shell, SQL and Python ones is chosen by the pull request that
 
 ## The nightly run
 
-A scheduled job in private CI runs each target for a fixed time, starting from the repository's corpus: cargo-fuzz with `-max_total_time`, Go with `-fuzztime`. It writes nothing public. A crash input goes to a private advisory (ADR 1314 decision 5); new corpus inputs are minimized (`cargo fuzz cmin`, or Go's cache trimmed to the inputs that add coverage) and proposed as a corpus-only pull request. Status: designed, not built.
+A scheduled job in the private overlay's CI, on throwaway runners, runs each target for a fixed time, starting from the repository's corpus: cargo-fuzz with `-max_total_time`, Go with `-fuzztime`. It writes nothing public. A crash input goes to a private advisory (ADR 1314 decision 5); new corpus inputs are minimized (`cargo fuzz cmin`, or Go's cache trimmed to the inputs that add coverage) and proposed as a corpus-only pull request. Status: designed, not built.
 
 ## Property tests for the state machines
 
