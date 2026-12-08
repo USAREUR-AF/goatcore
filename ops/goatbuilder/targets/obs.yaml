@@ -2,7 +2,11 @@
 # (`leg:` names which entry each leg runs); join-node runs the entries in order.
 schema: goatbuilder-target/v1
 type: obs
-families: [host-class, cloud]
+# A small computer runs the stack too: its images are built for arm64, and the
+# Raspberry Pi builder delivers the encrypted root (the rpi5 model's unlock in
+# small-computer.yaml), so the group declares no data volume of its own
+# (luks_volumes_mgmt_host: [], GB-481) and docker_engine_data_root stays on it.
+families: [host-class, cloud, small-computer]
 preflight: "{site_group} --obs {group}"
 site:
   declared_by: has_obs_host
