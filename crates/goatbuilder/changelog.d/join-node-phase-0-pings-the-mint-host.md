@@ -10,4 +10,4 @@ nine phases and stopped at phase 10. Phase 0 now pings that host over the
 run's own inventories and transport (`ops/ansible/join-mint-host-answers.yml`)
 for every class, whenever the run reaches phase 10, and stops with GB-518
 before the node changes. `--via door` reaches it through the door, as phase
-10 does. (GBI-48)
+10 does. (#2828)
