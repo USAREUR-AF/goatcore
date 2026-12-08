@@ -6128,6 +6128,26 @@ mod tests {
         assert!(!format!("{e:#}").contains(" can, "), "no other interpreter is named when none was found");
     }
 
+    /// GBI-5: when the interpreter GB-610 found sits in a virtual environment
+    /// (an `activate` script beside it), the refusal names the line that
+    /// activates it; an interpreter with no `activate` beside it gets the
+    /// general advice.
+    #[test]
+    fn gb610_names_the_line_that_activates_the_environment_it_found() {
+        let t = tempfile::tempdir().unwrap();
+        let bin = t.path().join("venvs/goat/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("activate"), "").unwrap();
+        let py = bin.join("python3").display().to_string();
+        let phases = vec![Phase { n: 3, kind: "GATE", label: "phase 3".into(), cmd: "python3 '/r/x.py'".into(), writes: vec![] }];
+        let text = format!("{:#}", python_refusal(&phases, 0, 15, false, Some(&py)).expect("refused"));
+        let line = format!(". {}", sh_word(&bin.join("activate").display().to_string()));
+        assert!(text.contains(&format!("`{line}`")) && text.contains("pip install pyyaml"), "{text}");
+        let bare = t.path().join("opt/bin/python3").display().to_string();
+        let text = format!("{:#}", python_refusal(&phases, 0, 15, false, Some(&bare)).expect("refused"));
+        assert!(!text.contains("activate`") && text.contains("Activate the Python environment that carries PyYAML"), "{text}");
+    }
+
     /// A machine installed with its own login account is reached as that
     /// account by every direct SSH step (phases 1, 2, 3 and 14), not as the
     /// checkout's one `deploy.ssh_user`: the node's `ansible_user` on its
