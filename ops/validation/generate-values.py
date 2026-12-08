@@ -478,11 +478,17 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
 
     # public login/consent surfaces the Safe Browsing gate row checks: the
     # enrollment apex plus every declared service reachable off-mesh
-    # (access: public). A fresh one of these is what Google flags.
-    pub = _public_auth_fqdns(text, values.get("site_id"),
-                             values.get("site_dns_zone"), values.get("public_mgmt_fqdn"))
+    # (access: public). A fresh one of these is what Google flags. A joiner's
+    # public_mgmt_fqdn is its founder's enrollment apex, which the founder's own
+    # gate checks; a joiner lists only the public names it serves, and a joiner
+    # that serves none leaves the row N/A.
+    joiner = not _bool(values.get("goatnet_founder", "true"))
+    pub = _public_auth_fqdns(text, values.get("site_id"), values.get("site_dns_zone"),
+                             None if joiner else values.get("public_mgmt_fqdn"))
     if pub:
         values["public_auth_fqdns"] = pub
+    # A founder is always checked (an empty list there reads UNKNOWN, never N/A).
+    values["checks_public_auth_fqdns"] = bool(pub) or not joiner
 
     # HOW A CURL ON THE HOST TRUSTS THIS GOATNET'S OWN EDGE. A site on its own
     # CA (file-delivered certs) carries its root at the portal role's bundle
