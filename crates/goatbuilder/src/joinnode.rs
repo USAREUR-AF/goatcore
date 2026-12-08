@@ -2169,6 +2169,7 @@ impl Converge<'_> {
         // site_id reaches the joiner's passes as a PLAY variable, never as
         // `-e site_id`: an extra var sets every host's site_id to this site,
         // and the Spock roles' inventory walk then finds no peer.
+        self.require_bootstrap_env(ev);
         let bs = crate::standup::bootstrap_play(repo, site);
         let p1 = if intra_pair { format!("{ev_secrets} -e participates_in_spock=false") } else { format!("{ev_secrets} -e participates_in_spock=false -e has_durable_independent_state=true") };
         // Pass 1 runs site-bootstrap's `stack` plays only, as standup's
@@ -2722,6 +2723,22 @@ impl Converge<'_> {
         Ok(())
     }
 
+    /// site-bootstrap.yml asserts every name in the site's `required_env_vars`,
+    /// else its `mgmt_stack_profile`'s list, before any task; no task looks those
+    /// names up, so no credential gate above finds them. Checked in phase 3,
+    /// after the joiner's secrets step and before phase 4 changes the node, by
+    /// the code standup's phase 1 reads the same list with
+    /// (standup-required-inputs.py --env-gate). A site that declares neither
+    /// key has no list to check.
+    fn require_bootstrap_env(&self, ev: &mut Vec<Phase>) {
+        let Converge { r, gv, site_group, .. } = *self;
+        if !gv_matches(gv, "required_env_vars", "") && !gv_matches(gv, "mgmt_stack_profile", "") {
+            return;
+        }
+        let at = ev.iter().position(|x| x.n > 3).unwrap_or(ev.len());
+        ev.insert(at, Phase { n: 3, kind: "GATE", label: format!("[site-bootstrap] every name its required env vars gate asserts (group_vars/{site_group} required_env_vars, else the profile's list) resolves under the secrets posture, before the node changes; phase 13 runs the play"), cmd: format!("'{r}/ops/scripts/with-secrets' python3 '{r}/ops/scripts/standup-required-inputs.py' {} --env-gate", sh_word(self.o.site)), writes: Vec::new() });
+    }
+
     /// The founder site's core node. Standup builds the founder's first core,
     /// so a core joined here is a second one at the same site, and the only
     /// second core a site runs is its streaming standby (`intra_site_pair`).
@@ -2744,6 +2761,7 @@ impl Converge<'_> {
         // unattended joiner run has no OWNER_EMAIL to set.
         let ev_secrets = self.ev_secrets();
         let ev_bootstrap = format!("-e site_id={site} -e bootstrap_owner_email=\"$OWNER_EMAIL\" {ev_secrets}");
+        self.require_bootstrap_env(ev);
         ev.push(p13("A", "[core, founder site] site-bootstrap on the node (intra_site_pair: the A→B streaming standby is phase 6A of the play)", format!("cd '{r}/ops/ansible' && {pre} {inv} -l {node} site-bootstrap.yml {ev_bootstrap}")));
     }
 }
