@@ -68,7 +68,7 @@ A machine has up to two records: its mesh peer and, if it publishes on the fabri
 | Created at | `slots.assigned_at`; `peers.created_at` | present |
 | Last seen | `peers.peer_status_last_seen`, `peers.last_login` | present |
 | Mesh public key, by reference | `peers.key` (the WireGuard public key) | present |
-| Fabric certificate, by reference | serial and SHA-256 fingerprint | **unrecorded** (§5): `slots` keeps only `cert_minted_at` (`schema.sql:305`) |
+| Fabric certificate, by reference | the slot's current `slot_leaves` row (`superseded_at` empty): `serial`, `generation`, `not_after` (`ops/goat-zenoh-portal/internal/registry/leaves.go:46`), written at each mint by `mintSlotLeaf`. A serial is unique under the issuing CA, so no fingerprint is needed to name the certificate | present |
 | Platform workloads | `slots.workloads` (`schema.sql:321`), from which `ops/identity/gen-platform-spire-entries.py` derives the SPIRE entries | present |
 
 How to choose a site's peers is an open gap: no table on `main` says which site a mesh peer belongs to.
@@ -138,7 +138,7 @@ same bytes and the signature covers exactly what a reader sees.
 ## 5. Provenance gaps on main
 
 **Plain.** ADR 1237's checks need to know where each identity was created, who sponsored it and when it
-was last used. Four of those facts are not recorded at the hub today. Recording them is the second
+was last used. Three of those facts are not recorded at the hub today. Recording them is the second
 design slice; until then the extract marks them unrecorded.
 
 | Gap | Why it matters (ADR 1237 D4 indicator) | Where it would be recorded (designed in slice 2) |
@@ -146,7 +146,6 @@ design slice; until then the extract marks them unrecorded.
 | The site that created a person, machine or process (`created_site`) | "Created at a severed site, or at a site that is not its owner" | a goat-owned column or side table written at creation, replicated with its store |
 | The site a mesh peer belongs to | the extract cannot select a site's peers at all (§2.2) | a replicated goat-owned side table in the `netbird` database, beside `goat_setup_key_used`, written at enrolment |
 | A person's last activity at another site | "Unused for longer than its class's dormancy threshold" | a per-identity last-seen value replicated to the hub; `sessions` stays local |
-| A fabric certificate's serial and fingerprint | the import compares a machine's key with the hub's record (ADR 1237 consequences) | two columns on `slots`, written when the certificate is minted |
 
 ## 6. The signature
 
@@ -171,7 +170,7 @@ extract to name who took it.
 | Slice | Content | Kind | State |
 |---|---|---|---|
 | 1 | This document: the extract's fields, sources, exclusions, file and signature | design | written |
-| 2 | Provenance: the four records of §5, each with its writer and its replication | design | not written |
+| 2 | Provenance: the three records of §5, each with its writer and its replication | design | not written |
 | 3 | `goatbuilder import`: the per-element checks, the validation record, approvals | design | not written |
 | 4 | The drill of ADR 1237 D7 on gate row I5's two-site goatnet, step by step with its pass condition | design | not written |
 | 5 | `goatbuilder extract`, then the provenance records, then `goatbuilder import` | code | waits for ADR 1237 to be accepted |
