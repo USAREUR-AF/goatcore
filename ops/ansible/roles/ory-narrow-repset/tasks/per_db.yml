@@ -48,14 +48,22 @@
         IF NOT EXISTS (SELECT 1 FROM spock.node WHERE node_name = '{{ ory_spock_node_name }}') THEN
           PERFORM spock.node_create(
             node_name := '{{ ory_spock_node_name }}',
-            dsn := 'host={{ ory_spock_postgres_container }} port=5432 dbname={{ ory_spock_db }} user={{ ory_spock_replicator_user }} password={{ ory_spock_replicator_password }}'
+            dsn := 'host={{ ory_spock_postgres_container }} port=5432 dbname={{ ory_spock_db }} user={{ ory_spock_replicator_user }} passfile={{ ory_spock_replicator_passfile }} require_auth=scram-sha-256'
           );
         END IF;
       END $$;
       SQL
-  no_log: true  # DSN contains the replicator password
   register: ory_spock_node_create
   changed_when: false
+
+# Every DSN already stored here (this node's and each provider's, written by an
+# earlier pass with the password in it) is rewritten to name the password file.
+- name: "ory-narrow-repset[{{ ory_spock_db }}] | stored DSNs authenticate from the replicator's password file"
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-dsn-passfile-heal.yml"
+  vars:
+    sdh_container: "{{ ory_spock_postgres_container }}"
+    sdh_database: "{{ ory_spock_db }}"
+    sdh_passfile: "{{ ory_spock_replicator_passfile }}"
 
 - name: "ory-narrow-repset[{{ ory_spock_db }}] | grant spock-schema permissions to replicator"
   # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)

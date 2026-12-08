@@ -74,6 +74,26 @@ fires while the subscription still reads `replicating`.
 
 Each peer subscribes to a site at that site's publisher host: `spock_mesh_publisher_host`, or the host of its `signal_uri` when that is unset. A joining site whose `signal_uri` names its founder's enrolment name, and which sets no `spock_mesh_publisher_host`, advertised the founder's own host. The founder's subscription to it then pointed at the founder itself and failed, censored, after the joiner's own subscription was already made (measured in a VM founder run, join-node phase 13). `spock-mesh-peering` now refuses, with GB-441 and before it wires anything, a local publisher host that is also a peer's. The fix is to set `spock_mesh_publisher_host` to the address the other sites reach the site's Postgres at.
 
+## How the replicator signs in to a peer
+
+Every Spock DSN that `spock-mesh-peering` and `ory-narrow-repset` write has this form, with no password in it:
+
+```
+host=<peer> port=5432 dbname=<db> user=replicator passfile=/etc/goat/spock/replicator.pgpass require_auth=scram-sha-256
+```
+
+libpq runs inside the subscriber's Postgres container (the apply and sync workers, and `pg_dump` during an initial data sync) and reads the password from the file named by `passfile=`. `require_auth=scram-sha-256` makes it refuse a server that asks for a cleartext or MD5 password, so a listener that stands in for a peer never receives the password. Spock stores each DSN in `spock.node_interface` and prints it in its `dsn was:` log line when a connection fails. With no password in the DSN, the password is in neither place.
+
+| Part | What |
+|---|---|
+| The file | host path `/etc/goat/spock/replicator.pgpass`, one line `*:*:*:replicator:<password>`, owned by the container's `postgres` uid, mode 0600. Written by [`ops/ansible/tasks/spock-replicator-passfile.yml`](../../ops/ansible/tasks/spock-replicator-passfile.yml) on this site and, for `spock-mesh-peering`, on every peer it creates subscriptions on |
+| The mount | `/etc/goat/spock` is bind-mounted read-only into `postgres-a` at the same path ([`docker-compose.yml`](../../ops/compose/mgmt-host/docker-compose.yml)). It survives a container recreate and is outside PGDATA, so it is not in pgBackRest backups. A `postgres-a` created before the mount must be recreated once from the current compose file |
+| Proof before change | the same task file signs in as `replicator` from the file over TCP with `require_auth=scram-sha-256`. When that fails (file missing, mount absent, password wrong), the play stops before any DSN is created or rewritten |
+| DSNs already stored | [`ops/ansible/tasks/spock-dsn-passfile-heal.yml`](../../ops/ansible/tasks/spock-dsn-passfile-heal.yml) runs [`spock-dsn-passfile-heal.sql`](../../ops/ansible/files/spock-dsn-passfile-heal.sql) in each database: every `spock.node_interface` row loses `password=` and gains `passfile=` and `require_auth=`. When it changed a row, it disables and re-enables that database's subscriptions once, so the role's wait for `replicating` proves the file. Each site rewrites its own rows when the role runs there |
+| Changing the password | the role writes the new value to the file on its next run; DSNs do not change |
+
+Not covered by this, each not built: one replicator login per site instead of one per goatnet; `pg_hba.conf` lines for the replicator limited to peer addresses; TLS with `sslmode=verify-full` and client certificates on Spock connections.
+
 ## Status
 
 | Part | Status |
@@ -85,6 +105,7 @@ Each peer subscribes to a site at that site's publisher host: `spock_mesh_publis
 | `SpockSubscriptionForwardOriginsSet` | built; measured by promtool |
 | The timer running on a deployed mgmt host | built, not measured on a deployment |
 | Refusal of a local publisher host that is also a peer's (GB-441) | built; tested by [`test_spock_mesh_publisher_host_not_shared.py`](../../tests/test_spock_mesh_publisher_host_not_shared.py), which runs the role's own tasks with `ansible-playbook`; not measured on a deployment |
+| Spock DSNs with no password: `passfile=` and `require_auth=scram-sha-256` in every DSN both roles write; the password file written and proved before any DSN changes; stored DSNs rewritten and subscriptions restarted once | built; measured on two postgres-spock sites by [`dsn-passfile/run.sh`](../../ops/postgres/spock/tests/dsn-passfile/run.sh), which runs the shared tasks with `ansible-playbook` (stored DSNs rewritten, rows flow both ways after the restart, a new subscription with initial data sync works from the file, a cleartext-password provider is refused, the password is in no log, the play stops before any change when the file does not sign in or the mount is absent); the roles' DSNs by [`test_roles.py`](../../ops/postgres/spock/tests/dsn-passfile/test_roles.py); not measured on a deployment |
 | An alert on the loop's apply rate, as a second signal | not built |
 | Demonstrating the loop itself in CI | not built: the test writes no rows, so no loop runs in CI |
 | `spock_mesh_expected_subscriptions{datname}` written to node-exporter's textfile directory by this role and `ory-narrow-repset`, one per declared peer site for each database each wires; `SpockMeshSubscriptionsMissing` fires when fewer replicate, including a subscription that never started | built; measured on a five-site Docker mesh and by promtool; the files by `roles/spock-mesh-peering/tests/test-expected-metrics.sh` |
