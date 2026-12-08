@@ -124,7 +124,9 @@ def summarise(stack_dir, peers_dir):
 
     pr = tsv(os.path.join(peers_dir, "peers.tsv"))
     ups = {}
-    for e in tsv(os.path.join(peers_dir, "events.tsv")):
+    evs = tsv(os.path.join(peers_dir, "events.tsv"))
+    r["churn: daemons found exited at a restart event"] = str(sum(e["event"] == "daemon-gone" for e in evs))
+    for e in evs:
         if e["event"] == "up":
             ups.setdefault(e["peer"], num(e["t"]))
     first_hs, full = [], []
@@ -173,7 +175,8 @@ def summarise(stack_dir, peers_dir):
             r[f"{ph}: overlay ping loss, %"] = 100 * (1 - sum(num(x["received"]) for x in rows) / s)
     jc = kv(os.path.join(peers_dir, "journal-counts.tsv"))
     for k in ("context deadline exceeded", "failed to send", "ResourceExhausted", "message larger than max",
-              "WARN.*pqkem", "rekey failed"):
+              "WARN.*pqkem", "rekey failed", "peer outbound channel full", "rekey attempt timed out", "panic:",
+              "Main process exited"):
         if k in jc:
             r[f"client log lines: {k}"] = jc[k]
     return r

@@ -66,6 +66,7 @@ setstate() { echo "$1" > "$serve/$RUN_ID/state"; }
 ns_addr() { echo "10.200.$(( $1 / 200 + ${2:-0} )).$(( $1 % 200 + 10 ))"; }  # <peer> [roam generation]
 
 teardown() {
+  torn=1
   step "teardown"
   [ -n "${sampler_pid:-}" ] && kill "$sampler_pid" 2>/dev/null || true
   for i in $(seq 1 "$N"); do sudo -n systemctl stop "pqc-nb-$i" 2>/dev/null || true; done
@@ -78,6 +79,13 @@ teardown() {
 }
 fail() { step "FAILED: $*"; setstate "failed: $*"; teardown; exit 1; }
 trap 'fail "interrupted"' INT TERM
+# Any other exit before the end (a failed command under set -e) still removes
+# what this run started on the host.
+on_exit() {
+  local rc=$?
+  [ "$rc" -eq 0 ] || [ -n "${torn:-}" ] || { step "FAILED: exit $rc"; setstate "failed: exit $rc"; teardown; }
+}
+trap on_exit EXIT
 
 setstate "starting"
 python3 -m http.server "$KEY_PORT" --bind "$PEERS_ADDR" --directory "$serve" > /dev/null 2>&1 &
@@ -197,7 +205,14 @@ while [ "$(date +%s)" -lt "$end" ]; do
        sudo -n ip -n "pqc$i" addr add "$(ns_addr "$i" $(( g % 20 * 3 )))/16" dev "pqcp$i"
        sudo -n ip -n "pqc$i" route replace default via 10.200.0.1 ;;
     2) echo -e "$(date +%s)\t$i\trestart" >> "$OUT/events.tsv"
-       sudo -n systemctl restart "pqc-nb-$i" ;;
+       # A daemon that exited on its own leaves no unit (--collect): record it
+       # and start it again, so one exit does not end the run.
+       if ! sudo -n systemctl restart "pqc-nb-$i" 2>/dev/null; then
+         echo -e "$(date +%s)\t$i\tdaemon-gone" >> "$OUT/events.tsv"
+         start_daemon "$i"
+         for _ in $(seq 1 50); do [ -S "$RUNS/nb$i.sock" ] && break; sleep 0.1; done
+         nb_up "$i" &
+       fi ;;
   esac
   sleep "$CHURN_EVERY_S"
 done
@@ -222,7 +237,7 @@ awk 'BEGIN{OFS="\t"; print "t","offers","answers","received_offers","received_an
      END{for (t in k) print t, o[t]+0, a[t]+0, ro[t]+0, ra[t]+0}' "$serve/j.txt" | sort -n > "$OUT/signal-messages.tsv"
 {
   echo -e "pattern\tlines"
-  for p in rosenpass "WARN.*pqkem" "rekey failed" "sending offer" "sending answer" "received offer" "received answer" "OnRemoteOffer" "context deadline exceeded" "ICE" "connection timeout" "failed to send" "ResourceExhausted" "message larger than max"; do
+  for p in rosenpass "WARN.*pqkem" "rekey failed" "sending offer" "sending answer" "received offer" "received answer" "OnRemoteOffer" "context deadline exceeded" "ICE" "connection timeout" "failed to send" "ResourceExhausted" "peer outbound channel full" "message larger than max" "rekey attempt timed out" "panic:" "Main process exited"; do
     echo -e "$p\t$(grep -ci -- "$p" "$serve/j.txt" || true)"
   done
   echo -e "all\t$(wc -l < "$serve/j.txt")"
