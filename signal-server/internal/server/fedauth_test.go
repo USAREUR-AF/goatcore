@@ -267,6 +267,7 @@ func TestNegcacheSkipsRecordOnIncompleteBroadcast(t *testing.T) {
 	srv, err := New("negfed-test", slog.New(slog.NewTextHandler(io.Discard, nil)),
 		prometheus.NewRegistry(), []string{"127.0.0.1:1"}, &Config{
 			NegativeCacheTTL: time.Minute,
+			FederationToken:  "test-token",
 		})
 	if err != nil {
 		t.Fatalf("New: %v", err)
