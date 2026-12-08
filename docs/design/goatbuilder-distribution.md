@@ -50,7 +50,7 @@ Each goat and goatbuilder release carries one file, `<binary>-offline-bundle.tar
 The check is `goatbuilder update verify-release <DIR> --version <version> --offline <BUNDLE>`, where `<DIR>` holds the release files the operator downloaded.
 Its only trust is the verifying binary's own: the embedded Sigstore trusted root (plus `--trusted-root` or `GOATBUILDER_UPDATE_TRUSTED_ROOT`) and the declared release signers (`RELEASE_SIGNERS`, ADR 1252).
 
-The bundle is an uncompressed tar holding every file the release publishes that `SHA256SUMS` does not list, other than itself and the `.sha256` files, plus the `layout` file and the two git objects. It is not listed in `SHA256SUMS` and is not signed as a whole; each member is signed or is checked against signed content, and the verifier refuses a bundle holding a member it does not read.
+The bundle is an uncompressed tar holding every file the release publishes that `SHA256SUMS` does not list, other than itself and the `.sha256` files, plus the `layout` file and the two git objects. It is not listed in `SHA256SUMS` and is not signed as a whole; each member is signed or is checked against signed content, and the verifier refuses a bundle holding a member its layout version does not name.
 
 | Member | What it is | Checked against |
 |---|---|---|

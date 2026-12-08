@@ -87,7 +87,7 @@ The certificate is checked under the root goatbuilder already holds.
    ones, as they do today, so an islanded site takes a Sigstore key rotation
    without a new binary. A trusted root, key, signer list or certificate
    authority carried inside a bundle is never trusted: the verifier refuses a
-   bundle that holds a member it does not read. The binary itself was checked
+   bundle that holds a member its layout version does not name. The binary itself was checked
    when it was installed, by `goatbuilder update` or by the verified reinstall
    line on `get.<site>`.
 
