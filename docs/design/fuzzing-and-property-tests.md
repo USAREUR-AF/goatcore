@@ -17,15 +17,31 @@
 | relay handshake | `handshake::HandshakeRequest::parse` | any relay client | cargo-fuzz | not built |
 | relay auth and hello | `messages::auth::{Auth, AuthResponse, Hello, HelloResponse}::parse` | any relay client | cargo-fuzz | not built |
 | relay payload and peer list | `messages::payload::Transport::parse`, `messages::peer_state::parse_peer_list`, `messages::close::{parse_close, parse_health_check}` | any relay client | cargo-fuzz | not built |
-| signal federation | `Server.Forward` and `Server.PresenceUpdate` (`signal-server/internal/server/federation.go`), from the protobuf bytes of `EncryptedMessage` and `PresenceDelta` | a federated signal server | Go fuzzing | not built. `FuzzProtoUnmarshalEncryptedMessage` and `FuzzRegistryRegisterDeliverUnregister` (`fuzz_test.go`) are built and run on their seeds in `go test` |
+| signal federation | `Server.Forward` and `Server.PresenceUpdate` (`signal-server/internal/server/federation.go`), from the protobuf bytes of `EncryptedMessage` and `PresenceDelta` | a federated signal server | Go fuzzing | not built. `FuzzProtoUnmarshalEncryptedMessage` and `FuzzRegistryRegisterDeliverUnregister` (`fuzz_test.go`) are built and run on their seeds in `go test`. `fuzz_test.go`'s header says a scheduled long-fuzz job exists; none does, and the first signal-server fuzz pull request corrects the header |
 | enrolment bundle | `bundle.Unmarshal`, then `Verify`, `CheckExpiry`, `CheckActivationDeadline` and `CheckCPDeviceKeypair` (`ops/enrollment/bundle/bundle.go`) | whoever hands a machine a bundle | Go fuzzing | not built |
 | signed intent | `verify_intent` and `verify_detached` (`ops/consistency/rust/goat-consistency/src/verify.rs`) | whoever can write the intent or its signature file | cargo-fuzz | not built |
+| goatbuilder self-update bundle | `crates/goatbuilder/src/update/sigstore_bundle.rs` (`read` and `read_dsse`, from the Sigstore bundle JSON) | whoever serves the release download; parsed before any signature is checked | cargo-fuzz | not built |
+| goatbuilder self-update attestation | `crates/goatbuilder/src/update/attestation.rs` (`check_statement`, the in-toto statement) | whoever serves the release download; parsed before it is trusted | cargo-fuzz | not built |
 | fleet pins reader | `crates/goatbuilder/src/pins.rs` (`read_yaml`, `load_table`) | the operator's repository (robustness) | cargo-fuzz | not built |
 | target type reader | `crates/goatbuilder/src/targets.rs` | the operator's repository and its overlay (robustness) | cargo-fuzz | not built |
+| release file pin reader | `crates/goatbuilder/src/release_file.rs` (`Pin::parse`) | the operator's repository (robustness) | cargo-fuzz | not built |
 | federation run journal | `crates/goatbuilder/src/federate/state.rs` (`<work>/state.json`) | state machine | proptest, model-based | not built |
 | federation key rotations | `crates/goatbuilder/src/federate/rotation.rs`, `ca_rotation.rs` | state machine | proptest, model-based | not built |
 
-`goatbuilder` is a binary crate with no library target, so a fuzz crate cannot link its readers. The pins and type-file targets each move the text-in part of the reader into a function with no dependence on the rest of the binary, and expose it through a library target; that pull request settles the layout.
+`goatbuilder` is a binary crate with no library target, so a fuzz crate cannot link its readers. The self-update, release-file, pins and type-file targets each move the text-in part of the reader into a function with no dependence on the rest of the binary, and expose it through a library target; that pull request settles the layout.
+
+`goat-relay-protocol/tests/fuzz_parse.rs` stays: its proptest checks that no wire parser panics on 1024 random byte strings, on the stable toolchain in every pull request, beside the corpus replay. The replay covers the inputs the fuzzer found reach deeper code; the proptest check covers new random input each run.
+
+Other state machines hold invariants and get the same model-based test when their code is built or next changed. Each is designed, not built, as a test:
+
+| State machine | Code | Code status |
+|---|---|---|
+| change journal | `ops/postgres/change-journal/` ([ADR 1290](../adr/1290-a-site-catches-up-after-a-long-outage-from-a-compacted-change-journal.md)) | built as a prototype |
+| WAL retention governor ledger | `ops/ansible/roles/pgbackrest/files/wal-retention-governor.sh` | built |
+| pull converger's acceptance rule | [ADR 1109](../adr/1109-fleet-management-dimension-and-pull-convergence.md) D6-D9 | designed, not built |
+| one-holder lock record | `ops/scripts/goatnet-lock.py`, `goatbuilder lock` ([ADR 1294](../adr/1294-one-holder-changes-a-goatnet-at-a-time.md)) | built |
+
+The engine for the shell, SQL and Python ones is chosen by the pull request that adds the test.
 
 ## Where the inputs live
 
