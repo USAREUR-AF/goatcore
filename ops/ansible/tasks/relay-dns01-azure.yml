@@ -93,11 +93,34 @@
     path: "/etc/letsencrypt/live/{{ relay_dns_name }}/fullchain.pem"
   register: relay_dns01_azure_cert
 
-- name: Azure DNS-01 — obtain cert via certbot (manual mode, Azure DNS hook)
+# A relay switched from Cloudflare keeps a certificate whose renewal conf names
+# the dns-cloudflare plugin, so the timer would renew through Cloudflare. When
+# the conf does not name this hook, the certificate is issued again here, once,
+# which rewrites the conf onto the hook.
+- name: Azure DNS-01 — does the renewal conf name this hook?
   ansible.builtin.command:
     argv:
+      - grep
+      - -qxF
+      - manual_auth_hook = /usr/local/sbin/goat-certbot-azure-dns01 auth
+      - "/etc/letsencrypt/renewal/{{ relay_dns_name }}.conf"
+  register: relay_dns01_azure_renewal
+  changed_when: false
+  failed_when: relay_dns01_azure_renewal.rc > 1
+  when: relay_dns01_azure_cert.stat.exists
+
+- name: Azure DNS-01 — obtain cert via certbot (manual mode, Azure DNS hook)
+  ansible.builtin.command:
+    argv: "{{ _certbot_argv + (['--force-renewal'] if relay_dns01_azure_cert.stat.exists else []) }}"
+  when: >-
+    not relay_dns01_azure_cert.stat.exists
+    or relay_dns01_azure_renewal.rc != 0
+  vars:
+    _certbot_argv:
       - certbot
       - certonly
+      - --cert-name
+      - "{{ relay_dns_name }}"
       - --manual
       - --preferred-challenges
       - dns
@@ -111,4 +134,3 @@
       - "{{ relay_certbot_email | mandatory('set relay_certbot_email: the contact address certbot registers with the certificate authority') }}"
       - --agree-tos
       - --non-interactive
-  when: not relay_dns01_azure_cert.stat.exists

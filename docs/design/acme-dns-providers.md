@@ -38,6 +38,8 @@ A relay serves its own Let's Encrypt certificate, issued by certbot on the relay
 
 certbot has no first-party Azure DNS plugin and Ubuntu packages none, so the hook does the DNS work with the Python standard library: it signs in with client credentials, writes the `_acme-challenge` TXT value into the zone guarded by the record set's ETag (so two relays renewing at once keep each other's value), and removes only its own value afterwards. certbot records the hooks in the renewal configuration, so the systemd timer renews through the same code, and each play's `certbot renew --dry-run` proves renewal for this path as for Cloudflare's. The service principal may be the management host's, when the relay names sit in the same zone. The relay runs on any cloud or on premises: it needs no managed identity.
 
+Switching a relay from Cloudflare to Azure: the certificate Cloudflare issued has a renewal configuration that names the `dns-cloudflare` plugin. When that configuration does not name the Azure hook, `tasks/relay-dns01-azure.yml` issues the certificate again, once, with `--force-renewal`, which rewrites the configuration onto the hook; the play's renewal dry-run then proves the Azure path. Switching back to Cloudflare: the Cloudflare tasks issue only where no certificate exists, so `certbot delete --cert-name <relay_dns_name>` on the relay comes first.
+
 Unset, both plays run every Cloudflare task as before and no Azure task (`tests/test_relay_dns01_provider.py`).
 
 ## Checks

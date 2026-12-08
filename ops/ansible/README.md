@@ -178,7 +178,9 @@ same zone. Variables, in the relay group's vars:
 
 The pre-flight names any empty value and refuses before certbot runs; on the relay,
 `goat-certbot-azure-dns01 check` proves the service principal can read the zone. The admin
-step is the one above. **Status:** pre-flight and hook tested offline; not yet run against a
+step is the one above. A relay switched from Cloudflare is issued again once, onto the Azure
+hook; to switch back, `certbot delete --cert-name <relay_dns_name>` on the relay first.
+**Status:** pre-flight and hook tested offline; not yet run against a
 real Azure DNS zone.
 
 ## SSM Prerequisites

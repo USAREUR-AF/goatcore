@@ -135,5 +135,53 @@ class PreFlight(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+@unittest.skipUnless(shutil.which("ansible-playbook"), "needs ansible-playbook")
+class Switch(unittest.TestCase):
+    """A relay whose certificate Cloudflare issued moves onto the Azure hook once."""
+
+    def run_issue(self, renewal_conf):
+        with tempfile.TemporaryDirectory() as tmp:
+            le = Path(tmp) / "letsencrypt"
+            tasks = yaml.safe_load(TASKS.read_text().replace("/etc/letsencrypt", str(le)))
+            names = ("Azure DNS-01 — check for an existing cert", "Azure DNS-01 — does the renewal conf name this hook?",
+                     "Azure DNS-01 — obtain cert via certbot (manual mode, Azure DNS hook)")
+            picked = [t for t in tasks if t["name"] in names]
+            self.assertEqual(len(picked), 3)
+            picked[2]["vars"]["_certbot_argv"][0] = "echo"
+            picked[2]["register"] = "issued"
+            picked.append({"name": "report", "ansible.builtin.debug": {
+                "msg": "ISSUED={{ issued.skipped | default(false) | ternary('no', issued.stdout | default('')) }}"}})
+            if renewal_conf is not None:
+                (le / "live" / AZURE["relay_dns_name"]).mkdir(parents=True)
+                (le / "live" / AZURE["relay_dns_name"] / "fullchain.pem").write_text("cert\n")
+                (le / "renewal").mkdir()
+                (le / "renewal" / (AZURE["relay_dns_name"] + ".conf")).write_text(renewal_conf)
+            pb = Path(tmp) / "pb.yml"
+            pb.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "tasks": picked}]))
+            ev = Path(tmp) / "ev.json"
+            ev.write_text(json.dumps({**AZURE, "relay_certbot_email": "ops@example.org"}))
+            env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="False",
+                       ANSIBLE_INVENTORY_UNPARSED_WARNING="False")
+            r = subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(pb), "-e", f"@{ev}"],
+                               cwd=tmp, env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return r.stdout.split("ISSUED=", 1)[1].split('"', 1)[0]
+
+    def test_no_certificate_issues_without_forcing(self):
+        out = self.run_issue(None)
+        self.assertIn("certonly --cert-name relay-1.zagros.example.org --manual", out)
+        self.assertNotIn("--force-renewal", out)
+
+    def test_a_cloudflare_certificate_is_issued_again_onto_the_hook(self):
+        out = self.run_issue("[renewalparams]\nauthenticator = dns-cloudflare\n"
+                             "dns_cloudflare_credentials = /etc/letsencrypt/cloudflare.ini\n")
+        self.assertIn("--force-renewal", out)
+
+    def test_a_certificate_already_on_the_hook_is_left_alone(self):
+        out = self.run_issue("[renewalparams]\nauthenticator = manual\n"
+                             "manual_auth_hook = /usr/local/sbin/goat-certbot-azure-dns01 auth\n")
+        self.assertEqual(out, "no")
+
+
 if __name__ == "__main__":
     unittest.main()
