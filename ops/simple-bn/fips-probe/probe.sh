@@ -163,9 +163,10 @@ else
     check "every algorithm charon registers, but the nonce generator, comes from the openssl plugin" \
         sh -c "grep -E '^  [A-Z0-9_]+\[' '$work/algs.txt' | grep -v -e '\[openssl\]' -e '^  NONCE_GEN\[nonce\]\$' | sed 's/^/    not openssl: /' | grep . && exit 1; grep -q '\[openssl\]' '$work/algs.txt'"
     run_charon ""
-    # Only a charon still running and answering counts: one that exited registers nothing either.
+    # Only a charon still running and answering counts: one that exited registers nothing either. The
+    # algorithms are listed here, from that charon, not taken from before it answered.
     check "negative control: without the FIPS configuration charon runs and its openssl plugin registers no AES_GCM_16" \
-        sh -c "kill -0 $cpid && swanctl --stats >/dev/null && ! grep -q 'AES_GCM_16\[openssl\]' '$work/algs.txt'"
+        sh -c "kill -0 $cpid && swanctl --list-algs >'$work/algs-nofips.txt' && ! grep -q 'AES_GCM_16\[openssl\]' '$work/algs-nofips.txt'"
     pkill -x charon-systemd 2>/dev/null
     rm -f /etc/strongswan.d/goat-fips.conf
 fi
