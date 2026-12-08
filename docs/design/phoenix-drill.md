@@ -33,6 +33,7 @@ record shows each outcome happening and not only the easy one.
 | P2, a person in `IAM-ADMIN` | admitted through `beta`'s console at tier `iam-admin` | stays held until an approver signs; an approval signed by the extract's signer is refused |
 | P3, a person no sponsor explains | created through `beta`'s Kratos admin API with no proposal behind it | stays held; indicator "no declaration or sponsor explains it" |
 | P4, a revoked person | admitted at `beta`, then revoked (`goat_revoke_identity`) | stays held; indicator "revoked" |
+| P6, a routine person offboarded during the hold | admitted through `beta`'s console; offboarded at `zagros` (`goat_revoke_identity`) after step 6's hold and before the comb | stays inactive after the comb: the offboard wrote its own `kratos.identity` row, which the release of the import's `kratos.identity.rebuild_hold` leaves standing (`phoenix-import.md` §2) |
 | M1, a routine machine | enrolled through `beta`'s portal (the partition drill's enrol step) | released: its peer back in its groups, a new fabric leaf at the new generation |
 | P5, a person made after the sever | created at `beta` after the sever has taken effect | in no extract the hub takes; listed from `beta`'s own extract (`--at-site`) as in the site's copy and not the hub's; exists at no site after the rebuild |
 
@@ -44,16 +45,16 @@ run and is named, as in the partition drill.
 | # | Step | Passes when |
 |---|---|---|
 | 1 | Preflight: the goatnet is two sites, `zagros` is the hub (`goat_hub_site`), `goatnet_rebuild_approvers` names two approvers with keys the drill holds, and the stores replicate | every condition holds; touches no host |
-| 2 | Plant P1 to P4 and M1 at `beta` (§2) | each is read at `zagros` |
+| 2 | Plant P1 to P4, P6 and M1 at `beta` (§2) | each is read at `zagros` |
 | 3 | Sever: insert a `sever_site` directive naming `beta` at `zagros` (`goat_hub_directives`, `ops/postgres/spock/hub-authority/netbird.sql:27`) | `goat_hub_directive_applied` at `zagros` reads `applied`; `beta`'s subscriptions from `zagros` are disabled |
 | 4 | Plant P5 at `beta`; take `beta`'s own extract (`goatbuilder extract beta --at-site`) | P5 is not read at `zagros` after 60 s (the site's later writes reach no one, ADR 1205 D4) |
-| 5 | Extract at the hub: `goatbuilder extract beta`, signed by approver A | the extract verifies; it holds P1 to P4 and M1, not P5 |
-| 6 | Hold: `goatbuilder import beta --extract <file> --hold` | at `zagros`, P1 to P4 are inactive and M1's peer is in the hold group alone, and P1 cannot sign in |
+| 5 | Extract at the hub: `goatbuilder extract beta`, signed by approver A | the extract verifies; it holds P1 to P4, P6 and M1, not P5 |
+| 6 | Hold: `goatbuilder import beta --extract <file> --hold`; then offboard P6 at `zagros` | at `zagros`, P1 to P4 and P6 are inactive, M1's peer is in the hold group alone, and P1 cannot sign in; P6's offboard wrote a `kratos.identity` row whose actor is not the import's |
 | 7 | Burn down: `goatbuilder teardown zagros --site beta`, then the harness deletes `beta`'s VMs and their disks | no VM or disk of the old `beta` exists |
-| 8 | Join again: fresh VMs, `goatbuilder join-node` for `beta` | the join finishes; the seed shows P1 to P4 inactive and M1 held at the new `beta` |
-| 9 | Comb: `goatbuilder import beta --extract <file> --evidence <beta's own extract>`; approver A's approval of P2 is attempted, then approver B's | P1 and M1 released; A's approval refused (signer of the extract); B's accepted and P2 released; P3 and P4 held with their indicators; P5 listed from the evidence |
+| 8 | Join again: fresh VMs, `goatbuilder join-node` for `beta` | the join finishes; the seed shows P1 to P4 and P6 inactive and M1 held at the new `beta` |
+| 9 | Comb: `goatbuilder import beta --extract <file> --evidence <beta's own extract>`; approver A's approval of P2 is attempted, then approver B's | P1 and M1 released; A's approval refused (signer of the extract); B's accepted and P2 released; P3 not released, with "no declaration or sponsor explains it"; P4 and P6 not released, with "revoked"; P5 listed from the evidence |
 | 10 | Restore: insert a `restore_site` directive naming `beta` | `goat_hub_directive_applied` reads `applied` at both sites |
-| 11 | Agree | both sites read P1, P2 active, P3, P4 inactive, P5 absent, M1 in its groups; the validation record verifies; every reinstate row's `actor` names the record's SHA-256 |
+| 11 | Agree | both sites read P1, P2 active, P3, P4, P6 inactive, P5 absent, M1 in its groups; P6's `kratos.identity` revoke stands; the validation record verifies; every reinstate row's `actor` names the record's SHA-256 |
 | 12 | Teardown of the drill's own material (its approver keys, its synthetic administrator), in a `finally` | always runs |
 
 The record keeps the extract, `beta`'s own extract, the validation record and each step's readings, so a
