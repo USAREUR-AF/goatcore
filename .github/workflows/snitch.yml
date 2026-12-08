@@ -283,7 +283,7 @@ jobs:
           cp artifacts/snitch-checksums/SHA256SUMS release-assets/SHA256SUMS
           ls -la release-assets/
       - name: Create or update Release
-        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: release-assets/*
           generate_release_notes: true
