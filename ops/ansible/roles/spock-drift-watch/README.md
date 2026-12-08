@@ -119,7 +119,7 @@ Before counting it runs `goat_ceiling_refused_stamp()`, which fills in
 `committed_at` from each refused grant's commit timestamp, when the user has
 `UPDATE` on the table and `EXECUTE` on the function; otherwise it counts
 without it and says so on stderr. `SpockCeilingRefused`
-(`ops/compose/goat-obs/prometheus/rules/spock-ceiling.yml`, critical, installed by the mgmt-host stack and a site's obs machine) alerts on an
+(`ops/compose/mgmt-host/monitoring/rules/spock.yml`, critical) alerts on an
 increase of `spock_ceiling_refused_rows` over 2h.
 
 ## Portal registry changes not applied
