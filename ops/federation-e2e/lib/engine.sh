@@ -73,8 +73,8 @@ export SRC A B C D PARTIES HP NP NB LAB FE2E_CORE FE2E_CORE_IDENTITY FE2E_DRIVER
 # (a public one declares no goatnet there, but keeps every component). Both pull
 # anonymously.
 ZENOH_IMAGE="ghcr.io/usareur-af/zenoh-pqc@sha256:2331b1489a8e3503184267399b6765ece02e7b4fcefcaaff722bf2edc3ba0af0"
-SPIRE_IMAGE="$(python3 -c 'import sys, yaml; print(((yaml.safe_load(open(sys.argv[1])).get("components") or {}).get("spire") or {}).get("fleet") or "")' "$SRC/ops/pins/fleet-pins.yaml" 2>/dev/null || true)"
-[[ "$SPIRE_IMAGE" =~ ^ghcr\.io/spiffe/spire-server:[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "run.sh: ops/pins/fleet-pins.yaml declares no digest-pinned SPIRE image (components.spire.fleet)" >&2; exit 2; }
+SPIRE_IMAGE="$(python3 -c 'import sys, yaml; print(str(((yaml.safe_load(open(sys.argv[1])).get("components") or {}).get("spire") or {}).get("fleet") or "").replace("{{ ghcr_org }}", "usareur-af"))' "$SRC/ops/pins/fleet-pins.yaml" 2>/dev/null || true)"
+[[ "$SPIRE_IMAGE" =~ ^ghcr\.io/(spiffe/spire-server|usareur-af/goat-spire-server-fips):[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || { echo "run.sh: ops/pins/fleet-pins.yaml declares no digest-pinned SPIRE image (components.spire.fleet)" >&2; exit 2; }
 HOST_IMAGE="${FE2E_HOST_IMAGE:-fed-e2e-host}"
 # The peering directory both edges reach, and the TLS front that issues its certificate
 # from a local CA: saltlick refuses a pointer whose package_url is not https. The pinned
