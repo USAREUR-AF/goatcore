@@ -78,10 +78,14 @@ At a first join the hub cannot pass that check:
   `restore_site` after a sever, and the hub applies a `sever_site` like every other site.
 - A hub whose subscriptions in a database were all dropped counts as having none for its next
   run, as any other site does (ADR 1309 Consequences).
+- A goatnet that names no hub (`goatnet_hub_site` empty) makes no join check (ADR 1205 D1), in
+  `spock-mesh-peering`, `ory-narrow-repset` and `join-readiness` alike, so its joins keep the path
+  they had before ADR 1309.
 - A CI scenario on real Spock (`ops/postgres/spock/tests/hub-authority/join-order.sh`, in the
   partition harness) runs the join check, `admit-site.yml` and the hub's applier: the hub's first
   join passes unchecked, a second site joins only once the hub applied its `admit_site`, a site
-  never admitted is refused, and the hub applies a `sever_site` and a `restore_site`.
+  never admitted is refused, the same join in a goatnet that names no hub passes, and the hub
+  applies a `sever_site` and a `restore_site`.
 
 ## Assessor view (SCA-R)
 

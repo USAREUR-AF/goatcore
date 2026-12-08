@@ -692,7 +692,7 @@ class HubAdmitTest(unittest.TestCase):
         import yaml
         play = yaml.safe_load((HERE.parent / "ansible/join-readiness.yml").read_text())
         task = next(t for p in play for t in p.get("tasks", []) if "read slots" in t.get("name", ""))
-        env = jinja2.Environment()
+        env = jinja2.Environment(autoescape=jinja2.select_autoescape(enabled_extensions=("html",), default_for_string=False))
         env.filters["quote"] = __import__("shlex").quote
         d = Path(tempfile.mkdtemp())
         try:

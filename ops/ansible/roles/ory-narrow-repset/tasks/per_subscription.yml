@@ -97,6 +97,7 @@
     - not (ory_spock_reconcile_only | default(false) | bool)
     - ory_spock_sub_name not in (ory_spock_join_existing_subs | default([]))
     - ory_spock_sub_db not in (ory_spock_join_exempt_dbs | default([]))
+    - (goatnet_hub_site | default('')) | length > 0
     - ory_spock_sub_peer_site_node != (goatnet_hub_site | default(''))
 
 - name: "ory-narrow-repset[sub:{{ ory_spock_sub_db }}/{{ ory_spock_sub_peer_site }}] | join check: refuse a node the hub has not authorized here"

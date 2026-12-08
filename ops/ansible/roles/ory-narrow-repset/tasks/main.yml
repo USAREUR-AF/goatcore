@@ -197,7 +197,9 @@
 # run creates any subscription: each database's subscriptions now. A site with
 # none in a database (a joining or re-seeded site, or the hub before its first
 # peer) does not check its own subscriptions there this run; per_subscription.yml checks the
-# rest at this site's netbird database before it creates one.
+# rest at this site's netbird database before it creates one. A goatnet that
+# names no hub (goatnet_hub_site empty) has nothing to admit with (ADR 1205 D1):
+# no check is made there.
 - name: "ory-narrow-repset | join check: this site's subscriptions in each database"
   # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)
   ansible.builtin.command:
@@ -211,6 +213,7 @@
   when:
     - ory_spock_peer_sites | length > 0
     - ory_spock_wire_subscriptions | bool
+    - (goatnet_hub_site | default('')) | length > 0
 
 - name: "ory-narrow-repset | join check: the databases this run need not check, and the subscriptions that exist"
   ansible.builtin.set_fact:

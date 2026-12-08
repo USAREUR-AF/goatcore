@@ -71,4 +71,10 @@ case_ both-sides-exist            0       site_hub  none \
 # The hub's own subscriptions out to a site it has authorized pass.
 case_ hub-to-admitted-member      0       site_here "pg-here site_peer" \
   FAKE_SUBS_pg_here='2|site_peer' FAKE_SUBS_pg_peer='2|t' FAKE_AUTH_pg_here=site_peer
+# A goatnet that names no hub has nothing to admit with (ADR 1205 D1): no
+# check is made, by a member or at a peer with subscriptions.
+case_ no-hub-second-join          0       ""        none \
+  FAKE_SUBS_pg_here='0|site_peer' FAKE_SUBS_pg_peer='1|f'
+case_ no-hub-member-adds-peer     0       ""        none \
+  FAKE_SUBS_pg_here='1|site_peer' FAKE_SUBS_pg_peer='0|f'
 exit "$fail"

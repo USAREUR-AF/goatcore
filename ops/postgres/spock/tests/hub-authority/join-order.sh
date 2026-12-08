@@ -12,7 +12,8 @@
 #      admit-site.yml writes its admit_site at the hub and the hub's applier
 #      records it applied; then it passes.
 #   3. site_four, never admitted, is refused; site_three's admit_site does not
-#      admit it.
+#      admit it. In a goatnet that names no hub (goatnet_hub_site empty), the
+#      same join makes no check and passes (ADR 1205 D1).
 #   4. sever_site of site_three at the hub: the applier disables the hub's
 #      subscription from site_three and the hub no longer authorizes it;
 #      restore_site enables it again and authorizes it.
@@ -124,11 +125,12 @@ cat > "$WORK/join-check.yml" <<'EOF'
         name: spock-mesh-peering
         tasks_from: join-check.yml
 EOF
+HUB_SITE=site_hub   # goatnet_hub_site for the plays; empty is a goatnet that names no hub
 play() { # play <log> <playbook> [ansible-playbook args...]
   local log="$1" pb="$2"; shift 2
   (cd "$WORK" && env ANSIBLE_CONFIG="$WORK/ansible.cfg" ANSIBLE_ROLES_PATH="$REPO/ops/ansible/roles" \
      ANSIBLE_LOCALHOST_WARNING=False ANSIBLE_NOCOLOR=1 \
-     ansible-playbook -i inventory.ini "$pb" -e goatnet_hub_site=site_hub -e ansible_become=false "$@") > "$log" 2>&1
+     ansible-playbook -i inventory.ini "$pb" -e "goatnet_hub_site=$HUB_SITE" -e ansible_become=false "$@") > "$log" 2>&1
 }
 
 fails=0
@@ -190,6 +192,9 @@ subscribe three
 echo "3. a site never admitted"
 expect_eq "the hub authorizes site_four" "$(authorized site_four)" f
 join four refused "site_four, not admitted (site_three's admit_site is not its)"
+HUB_SITE=""
+join four pass "site_four, not admitted, in a goatnet that names no hub"
+HUB_SITE=site_hub
 
 echo "4. sever and restore at the hub"
 q hub "INSERT INTO goat_hub_directives (kind, subject, body, actor) VALUES ('sever_site', 'site_three', '{}', 'join-order');" >/dev/null

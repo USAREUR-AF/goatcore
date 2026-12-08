@@ -67,6 +67,9 @@ fn check_values(o: &Options, now: chrono::DateTime<chrono::Utc>) -> Result<()> {
     if o.ack.trim().is_empty() {
         return Err(bad("admit-site needs --ack NAME: who issues the directive, recorded as its actor (C4)".into()));
     }
+    if ["{{", "{%", "{#"].iter().any(|t| o.ack.contains(t)) {
+        return Err(bad("--ack may not hold {{, {% or {#: the play would read it as a template".into()));
+    }
     Ok(())
 }
 
@@ -202,6 +205,9 @@ mod tests {
             ("r", "2026-12-01T00:00:00Z", "ops"),
             ("{{ lookup('env', 'X') }}", "2026-12-15T00:00:00Z", "ops"),
             ("r", "2026-12-15T00:00:00Z", " "),
+            ("r", "2026-12-15T00:00:00Z", "{{ lookup('env', 'X') }}"),
+            ("r", "2026-12-15T00:00:00Z", "ops {% raw %}"),
+            ("r", "2026-12-15T00:00:00Z", "ops {# x #}"),
         ] {
             assert_eq!(code(plan(t.path(), &opts("zagros-b", reason, expires, ack), now())), "GB-018", "{reason:?} {expires:?} {ack:?}");
         }
