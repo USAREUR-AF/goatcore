@@ -31,21 +31,41 @@ when it passes.
 (`ops/ansible/site-seed-from-peer.yml`, pass 2 of the three-pass join), and ADR 1237 D5 keeps that seed.
 The identity and mesh tables replicate to every site, so a severed site's people and peers are present at
 the hub and at every other site before the import runs. Inserting an element on a pass would collide with
-those rows. The import therefore uses the revocation ledger (ADR 1193), which any site, the hub included,
-may write for any identity (ADR 1205 D6):
+those rows. The import therefore holds each element through the revocation ledger (ADR 1193), which any
+site, the hub included, may write for any identity (ADR 1205 D6), under **kinds of its own**:
 
-| Element | Held by | Released by | Defined at |
+| Element | Held by (designed) | Released by (designed) | Built today, which the hold copies |
 |---|---|---|---|
-| Person | `goat_revoke_identity(id, actor)`: Kratos `identities.state` set `inactive`, kind `kratos.identity` | `goat_reinstate_identity(id, actor)` | `ops/postgres/spock/revocation-guard/kratos.sql:707`, `:632` |
-| Mesh peer | `goat_netbird_hold(peer, groups, hold group, actor)`: the peer is taken out of every group into a hold group, kind `netbird.hold` | `goat_netbird_hold_release(peer, actor)`, then the peer is put back in the groups it returns | `ops/postgres/spock/revocation-guard/netbird.sql:621`, `:661` |
-| Portal slot | the slot's generation is advanced, as every revoke advances it, so the router stops admitting the CN of every leaf issued before (zenoh matches a leaf only by its CN, `<anchor>.g<N>`) | a new leaf at the new generation, by `mintSlotLeaf` | `ops/goat-zenoh-portal/internal/registry/leaves.go:18`, `:46` |
+| Person | a `revoke` of kind `kratos.identity.rebuild_hold`, subject the identity id: the identity is set `inactive` and its sessions end, as for `kratos.identity` | a `reinstate` of that kind whose `cancels` names only the hold's own events | `goat_revoke_identity`, `goat_reinstate_identity` (`ops/postgres/spock/revocation-guard/kratos.sql:707`, `:632`) |
+| Mesh peer | a `revoke` of kind `netbird.rebuild_hold`, subject `<peer>/<group>` per group and `<peer>/+<hold group>`: the peer is taken out of every group into the import's own hold group | a `reinstate` of that kind naming only its own events; the peer goes back only into groups that no other standing hold keeps it out of | `goat_netbird_hold`, `goat_netbird_hold_release` (`ops/postgres/spock/revocation-guard/netbird.sql:621`, `:661`) |
+| Portal slot | the slot's generation is advanced and no leaf is minted, so the router stops admitting the CN of every leaf issued before (zenoh matches a leaf only by its CN, `<anchor>.g<N>`). A registry step that advances the generation without minting is designed here, not built | a new leaf at the new generation, by `mintSlotLeaf` | `ops/goat-zenoh-portal/internal/registry/leaves.go:19-25`; `mintSlotLeaf`, `ops/goat-zenoh-portal/internal/api/slot_leaf.go:30` |
 | Process | nothing to hold: every declared process is created again by the deploy (slice 1 §2.3). An undeclared one is listed and never created | — | — |
+
+**Why kinds of its own.** The built functions act on every event of their kind for the subject.
+`goat_reinstate` cancels every standing revoke of the kind and subject visible at the site
+(`revocation-guard/kratos.sql:223-231`), and `goat_netbird_hold_release` reinstates every hold of the peer,
+the ADR 1089 probation hold included (`netbird.sql:659-668`). `goat_revoke_identity` writes no row for an
+identity whose `kratos.identity` revoke already stands (`kratos.sql:715-717`). Had the import held people
+with `kratos.identity`, an offboard made while a person was held would leave no row of its own, and the
+release would undo it. With the import's own kinds:
+
+- an offboard made during the hold finds no standing `kratos.identity` revoke, writes its own row, and that
+  row stands after the release;
+- an ADR 1089 probation hold, or any other hold or revoke the import did not make, is of another kind and
+  is untouched by the release;
+- the guards treat an element as revoked while **any** of its kinds stands, so the release turns an element
+  back on only when nothing else holds it.
+
+Every hold row's `actor` is `phoenix-import-hold:<extract SHA-256>`, and every release row's is
+`phoenix-import:<validation record SHA-256>` (§8). The two kinds are added expand-only, staged until every
+peer's copy of the ledger accepts them, by the rollout the ledger already uses for a new kind
+(`goat_revocation_kinds_reconcile`, `netbird.sql:93-98`).
 
 The order, for one site:
 
 1. The hub takes the site's extract (`goatbuilder extract <site>`, slice 1).
 2. `goatbuilder import <site> --extract <file> --hold` writes a hold for every person and peer in the
-   extract. The ledger rows replicate to every running site at once, so the site's people and machines are
+   extract and advances every slot's generation. The ledger rows replicate to every running site at once, so the site's people and machines are
    shut off everywhere, not only on the rebuilt site.
 3. The site is burnt down and joined again (`goatbuilder teardown`, `goatbuilder join-node`). The seed
    carries the held rows and the ledger that holds them.
@@ -107,7 +127,7 @@ privileged element that passes them still waits for its approval (§7).
 |---|---|---|
 | Declared or sponsored | a person's sponsor is a person who is present and not held, or the person is named in the goatnet's configuration (the bootstrap admin, a cohort manifest); a machine's `slots.enrolled_by` or `peers.user_id` names such a person | slice 1 §2.1 and §2.2 fields; the goatnet's configuration |
 | Still enrolled at the hub | the hub's copy holds the element with the same id and, for a machine, the same mesh public key and fabric certificate serial as the extract | Kratos `identities`, NetBird `peers.key`, `slot_leaves` |
-| Not revoked | no standing revoke for the element in the ledger, other than the hold of §2 | `goat_revoked(kind, subject)` (`revocation-guard/kratos.sql:191`, `netbird.sql:273`) |
+| Not revoked | no standing revoke or hold of the element in the ledger of any kind other than the import's own (`kratos.identity.rebuild_hold`, `netbird.rebuild_hold`), whatever its actor; an offboard or probation hold made during the hold window counts | `goat_revoked(kind, subject)` (`revocation-guard/kratos.sql:191`, `netbird.sql:273`) |
 | Credentials unexpired | a machine's current fabric certificate's `not_after` is in the future | `slot_leaves.not_after` |
 | Seen within the dormancy threshold | last active (person) or last seen (machine) within the goatnet's ADR 1089 threshold, default 14 days | slice 2 §4 (`goat_identity_seen`); `peers.peer_status_last_seen` |
 | Within the class's ceiling | a person's tier is no higher than their sponsor's cap; a machine's mesh groups are within its class's ceiling | the tier ranks of §4 and `vendors.sponsor_max_tier`. No table on main lists the groups a machine class may hold (§10) |
@@ -178,7 +198,8 @@ again, as ADR 1237 lets it. Each other site then joins and imports as in §2, wi
 |---|---|
 | `goatbuilder import` with `--hold`, `--element`, `--approve`, `--evidence`, `--offline` | designed here; code waits for ADR 1237 |
 | `goatnet_rebuild_approvers` in each goatnet's configuration | designed (slice 1 §6, here §3); not in any goatnet |
-| The hold group for peers held by the import, beside ADR 1089's probation group | designed here; uses `goat_netbird_hold` unchanged |
+| The ledger kinds `kratos.identity.rebuild_hold` and `netbird.rebuild_hold`, their guards and re-apply, and the import's hold group beside ADR 1089's probation group | designed here (§2); not built |
+| A registry step that advances a slot's generation without minting a leaf | designed here (§2); not built |
 | Creating a person with a given id and a passkey through the Kratos admin API (§9) | to be confirmed against the pinned Kratos release before the build |
 | The groups each machine class may hold, for the ceiling check of §5 | not recorded on main; until it is, the check is unrecorded, which fails a routine machine (§5) |
 
