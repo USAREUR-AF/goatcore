@@ -72,9 +72,12 @@ class Bind(unittest.TestCase):
     # A federating host: its addresses are dialled by its peers.
     BASE = {"federation_peers_for_a": "100.127.0.9:10000", "federation_peers_for_b": "100.127.0.9:10000"}
 
-    def run_tasks(self, host_vars):
+    def run_tasks(self, host_vars, others=None):
+        """(returncode, output, {key: value} from the written .env).
+
+        others: {host: vars} for further inventory hosts; the play runs on
+        mgmt-zagros-01 only and reads their vars through hostvars."""
         host_vars = dict(self.BASE, **host_vars)
-        """(returncode, output, {key: value} from the written .env)."""
         require(self)
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)
@@ -82,18 +85,20 @@ class Bind(unittest.TestCase):
             (t / ".env").write_text("OTHER=kept\nSIGNAL_GRPC_BIND_MESH=203.0.113.9\n")
             inv = {"all": {"hosts": {"mgmt-zagros-01": dict(
                 {"ansible_connection": "local", "ansible_python_interpreter": "auto_silent"}, **host_vars)}}}
+            inv["all"]["hosts"].update(others or {})
             (t / "inv.yml").write_text(json.dumps(inv))
             e = {k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")}
             e.update({"ANSIBLE_CONFIG": str(t / "none.cfg"), "ANSIBLE_LOCAL_TEMP": str(t / "tmp"),
                       "ANSIBLE_HOME": str(t / "home"), "ANSIBLE_NOCOLOR": "1"})
             r = subprocess.run(["ansible-playbook", "-i", str(t / "inv.yml"), str(t / "play.yml"),
+                                "--limit", "mgmt-zagros-01",
                                 "-e", f"tasks_file={TASKS}", "-e", f"compose_dir={t}"],
                                capture_output=True, text=True, env=e, timeout=300)
             vals = dict(line.split("=", 1) for line in (t / ".env").read_text().splitlines() if "=" in line)
             return r.returncode, r.stdout + r.stderr, vals
 
-    def ok(self, host_vars):
-        rc, out, vals = self.run_tasks(host_vars)
+    def ok(self, host_vars, others=None):
+        rc, out, vals = self.run_tasks(host_vars, others)
         self.assertEqual(rc, 0, out)
         self.assertEqual(vals["OTHER"], "kept")
         self.assertEqual(len(set(published(vals))), 3, published(vals))
@@ -131,8 +136,19 @@ class Bind(unittest.TestCase):
     def test_signal_uri_through_traefik_is_not_checked(self):
         self.ok({"mesh_ip_a": "100.127.0.1", "signal_uri": "netbird.zagros.example:443"})
 
-    def test_refuses_neither_address(self):
-        self.refused({"mesh_ip_a": "TBD"})
+    def test_federating_host_with_tbd_is_loopback_only(self):
+        vals = self.ok({"mesh_ip_a": "TBD"})
+        self.assertEqual(published(vals), ["127.0.0.1", "127.0.0.2", "127.0.0.3"])
+
+    def test_refuses_neither_address_without_a_placeholder(self):
+        self.refused({})
+
+    def test_refuses_an_empty_address_without_a_placeholder(self):
+        self.refused({"mesh_ip_a": "", "wg_cp0_client_address": ""})
+
+    def test_federating_host_with_a_tbd_placeholder_is_loopback_only(self):
+        vals = self.ok({"mesh_ip_a": "TBD_MESH_IP_A", "wg_cp0_client_address": "TBD_WG"})
+        self.assertEqual(published(vals), ["127.0.0.1", "127.0.0.2", "127.0.0.3"])
 
     def test_refuses_every_address(self):
         self.refused({"mesh_ip_a": "0.0.0.0"})
@@ -195,10 +211,35 @@ class BindNotFederating(Bind):
                         "signal_federation_proxy_enabled": True})
         self.assertEqual(published(vals), ["127.0.0.1", "100.127.0.1", "198.18.0.1"])
 
+    def test_another_hosts_proxy_dialling_the_mesh_publishes_the_mesh_only(self):
+        vals = self.ok({"mesh_ip_a": "100.127.0.1", "wg_cp0_client_address": "198.18.0.1",
+                        "signal_uri": "netbird.zagros.example:443"},
+                       {"mgmt-zagros-02": {"signal_federation_proxy_enabled": True,
+                                           "federation_peer_mesh_addr": "100.127.0.1:10000"}})
+        self.assertEqual(published(vals), ["127.0.0.1", "100.127.0.1", "127.0.0.3"])
+
+    def test_another_hosts_peer_list_dialling_wg_cp0_publishes_wg_cp0_only(self):
+        vals = self.ok({"mesh_ip_a": "100.127.0.1", "wg_cp0_client_address": "198.18.0.1"},
+                       {"mgmt-zagros-02": {"federation_peers_for_a": "100.127.0.7:10000, 198.18.0.1:10000"}})
+        self.assertEqual(published(vals), ["127.0.0.1", "127.0.0.2", "198.18.0.1"])
+
+    def test_another_host_dialling_someone_else_keeps_loopback_only(self):
+        vals = self.ok({"mesh_ip_a": "100.127.0.1", "wg_cp0_client_address": "198.18.0.1"},
+                       {"mgmt-zagros-02": {"federation_peer_mesh_addr": "100.127.0.9:10000",
+                                           "federation_peers_for_a": "federation-proxy:10001",
+                                           "federation_peers_for_b": "{{ mesh_ip_a }}:10000"}})
+        self.assertEqual(published(vals), ["127.0.0.1", "127.0.0.2", "127.0.0.3"])
+
+    def test_tbd_placeholder_counts_as_unset(self):
+        vals = self.ok({"mesh_ip_a": "TBD_MESH_IP_A", "wg_cp0_client_address": "TBD_WG"})
+        self.assertEqual(published(vals), ["127.0.0.1", "127.0.0.2", "127.0.0.3"])
+
     # Inherited federating-host cases do not apply without peers.
     test_mesh_and_wg_cp0 = test_router_b_takes_mesh_ip_b = None
     test_host_not_on_netbird_binds_wg_cp0_only = test_host_without_wg_cp0_publishes_each_address_once = None
-    test_mesh_and_wg_cp0_on_one_address_publish_it_once = test_refuses_neither_address = None
+    test_mesh_and_wg_cp0_on_one_address_publish_it_once = None
+    test_refuses_neither_address_without_a_placeholder = None
+    test_refuses_an_empty_address_without_a_placeholder = None
 
 
 if __name__ == "__main__":
