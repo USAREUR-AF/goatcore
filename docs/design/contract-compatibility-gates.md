@@ -1,6 +1,6 @@
 # Contract compatibility gates
 
-**Status:** designed, being built. Five gates, one pull request each, for goatcore 1.2. Gate 2, the JSON Schema gate, is built and measured; gates 3 to 6 are designed, not built. The decision is [ADR 1315](../adr/1315-every-contract-is-checked-against-the-last-release-and-a-break-ships-only-as-a-new-major-version.md).
+**Status:** designed, being built. Five gates, one pull request each, for goatcore 1.2. Gates 2 (JSON Schema) and 3 (pin table) are built and measured; gates 4 to 6 are designed, not built. The decision is [ADR 1315](../adr/1315-every-contract-is-checked-against-the-last-release-and-a-break-ships-only-as-a-new-major-version.md).
 
 A contract here is a format that one released binary writes and another, released separately, reads. CI compares each contract with its version in the last release and fails a pull request whose change would stop a reader at HEAD from reading what the release wrote. For the formats exchanged between machines that upgrade separately (the enrollment bundle, the event protobufs and the signal RPCs), it also fails one that would stop the released reader from reading what HEAD writes. The rules are [ADR 0506](../adr/0506-fabric-schema-evolution.md)'s: a new reader reads old data, an old reader ignores new fields, new fields are optional, a field is deprecated before it is removed, and a type never changes in place.
 
@@ -12,7 +12,7 @@ goatbuilder's own configuration, commands, output documents and error codes are 
 |---|---|---|---|---|
 | 1 | This document and ADR 1315 | all below | — | written |
 | 2 | JSON Schema | IntentV1; goatbuilder configuration, platform families, target types | `goatbuilder/v<x.y.z>` | built, measured |
-| 3 | Pin table | `ops/pins/fleet-pins.yaml`, `ops/pins/parity-capabilities.yaml` | `goatbuilder/v<x.y.z>` | designed |
+| 3 | Pin table | `ops/pins/fleet-pins.yaml`, `ops/pins/parity-capabilities.yaml` | `goatbuilder/v<x.y.z>` | built, measured |
 | 4 | Enrollment bundle | `EnrollmentBundle` in `ops/enrollment/bundle/bundle.go` | `goatcore/v<x.y.z>` | designed |
 | 5 | Event protobufs | `EnvHealthV1`, `FabricHealthV1`, `OperatorActionV1`, `CryptoPostureV1` | `goat-cli-v<x.y.z>` | designed |
 | 6 | Signal RPC protobufs | `signal-server/proto/federation.proto`, `signalexchange.proto` | `goatcore/v<x.y.z>` | designed |
@@ -54,9 +54,15 @@ The rule check catches a break that no fixture exercises. The replay catches wha
 
 ### 3.2 Pin table (gate 3)
 
-The pin table has no schema file. Its rules are code in `crates/goatbuilder/src/pins.rs`, so the gate runs the reader itself: the HEAD goatbuilder validates the pin files from the release, written by `git show` into a scratch tree beside the HEAD tree's other inputs.
+Built: `crates/goatbuilder/tests/pins_compat.rs`, run by the `pin-table` job of `.github/workflows/contract-gates.yml` on every pull request that changes the pin files, goatbuilder's source or the test.
 
-The fixture pin tables under `ops/goatbuilder/fixtures/*/ops/pins/` run the same way. The gate builds goatbuilder, so CI runs it on the cargo runners of `goatbuilder-pr.yml`.
+The pin table has no schema file. Its rules are code in `crates/goatbuilder/src/pins.rs`, so the gate runs the reader itself. The test builds a scratch tree from the release: its `ops/pins/fleet-pins.yaml`, `parity-capabilities.yaml` and `unmigrated-pins.txt`, read with `git show`, and its target types and platform families, since the table places components by them. The intent schema is this build's, because the intent the build renders is this build's output and a newer build is not held to an older reader of it. The public table declares no goatnet, so the test adds a synthetic one, `zagros`, and declares each row with no public image absent on it, the way `crates/goatbuilder/tests/first_bite_public_pins.rs` does. This build's `goatbuilder pins` must then render the tree. A refusal with an error code (exit 2) fails the gate.
+
+The pin tables under `ops/goatbuilder/fixtures/` are partial tables made for other tests: `goatbuilder` 0.18.8 refuses each of them in the 0.18.8 tree. They are not replayed.
+
+The test runs in its own job because it needs the release tags (`fetch-depth: 0`), which `goatbuilder-pr.yml`'s checkout does not fetch.
+
+**Measured.** On cloud-horse at commit `73044973`, the test passes against `goatbuilder/v0.18.9`. Against a throwaway local tag on `goatbuilder/v0.18.0`'s commit it passes. Against one on `goatbuilder/v0.15.0`'s commit it fails: this build refuses that table because component `audit-subscriber` declares no `cutover:`, a declaration later builds require.
 
 ### 3.3 Enrollment bundle (gate 4)
 
@@ -90,4 +96,4 @@ A field or a whole contract is removed only after it is deprecated. `ops/contrac
 
 ## 5. Where the gates run
 
-Each gate is a script under `ops/ci/` that runs locally with the same result. CI runs it on every pull request that changes the contract, one of its fixtures or one of its readers, and a tag push runs all five before the release is published. The `contract-gates` checks become a required status once all five gates run on main and have stayed green across several merges.
+Each gate runs locally with the same result: a script under `ops/ci/` or a test in the crate or module that reads the contract. CI runs it on every pull request that changes the contract, one of its fixtures or one of its readers, and a tag push runs all five before the release is published. The `contract-gates` checks become a required status once all five gates run on main and have stayed green across several merges.
