@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built** (Cloudflare, the default; Azure DNS, opt-in): rendered and pre-flight tested offline. Azure DNS issuance and renewal against a real zone: **not measured**. |
-| Decision | Cloudflare is the public DNS tier of [ADR 0312](../adr/0312-dns-two-tier.md). A second provider for the public tier needs its own ADR; none is written yet. |
+| Status | **Built** (Cloudflare, the default; Azure DNS, opt-in): rendered and pre-flight tested offline at the CI tier. Azure DNS issuance and renewal against a real zone are built; they count as measured once a goatnet runs them (ADR 1307 decision 4). |
+| Decision | [ADR 1307](../adr/1307-any-cloud-provider-may-serve-any-service-adopted-one-at-a-time-after-goatbuilder-1-0.md) (Accepted; decision 5 amended 2026-12-08): any provider may answer the DNS-01 challenge, opt-in, and Cloudflare stays the default, the public DNS tier of [ADR 0312](../adr/0312-dns-two-tier.md), which ADR 1307 amends. Azure DNS for this challenge is the first adoption ADR 1307 names. It changes only which provider answers the challenge, so under decision 6 it needs no further ADR. |
 | Related | `ops/ansible/traefik-acme.yml`, `ops/ansible/templates/traefik-acme/docker-compose.acme.yml.j2`, `ops/ansible/mgmt-host.yml` (the `.env` writer), [pluggable-dependencies.md](pluggable-dependencies.md) row 15 |
 
 ## What it does
