@@ -49,13 +49,13 @@ FAILS=0
 
 pass() { printf 'PASS  %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*"; FAILS=$((FAILS + 1)); }
-die() { printf 'FATAL %s\n' "$*"; exit 1; }
+die() { printf 'FATAL %s\n' "$*" >&2; exit 1; }
 
 container_of() { # <service>; the one running container of that compose service
     svc="$1"
     ids="$(docker ps -q --filter "label=com.docker.compose.service=$svc" --filter status=running)"
     n="$(printf '%s' "$ids" | grep -c . || true)"
-    [ "$n" -eq 1 ] || die "expected one running '$svc' container, found $n (set ${svc}_CONTAINER)"
+    [ "$n" -eq 1 ] || die "expected one running '$svc' container, found $n (set $(printf %s "$svc" | tr '[:lower:]' '[:upper:]')_CONTAINER)"
     printf '%s\n' "$ids"
 }
 
