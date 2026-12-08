@@ -623,7 +623,7 @@ tests:
     requires: [mesh-coredns, isitup]   # isitup's service list: N/A where isitup is declared absent
     caught_would_have: "row 30 — whole tiers declared in isitup_services, silently never deployed. EXACT: each declared service's own container name (isitup_containers) must be running, or this row hard-FAILs — a goatnet cannot pass the gate with a declared service missing."
   - id: public-auth-fqdns-not-flagged
-    applies_when: {goatlite: false, checks_public_auth_fqdns: true}   # a goatlite's names live under its LAN zone; none is public. A joiner that serves no public name of its own has none to check (the founder's gate checks the enrollment apex)
+    applies_when: {goatlite: false, joiner_without_public_auth_fqdns: false}   # a goatlite's names live under its LAN zone; none is public. A joiner that serves no public name of its own has none to check (the founder's gate checks the enrollment apex)
     aspect: enrollment/safe-browsing
     probe: safe-browsing
     params: {names_from: public_auth_fqdns}

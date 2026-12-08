@@ -487,8 +487,10 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
                              None if joiner else values.get("public_mgmt_fqdn"))
     if pub:
         values["public_auth_fqdns"] = pub
-    # A founder is always checked (an empty list there reads UNKNOWN, never N/A).
-    values["checks_public_auth_fqdns"] = bool(pub) or not joiner
+    # Only a joiner with no public name of its own leaves the row N/A. A values
+    # file without this key (a founder fixture) keeps the row, and an empty list
+    # at a founder reads UNKNOWN, never N/A.
+    values["joiner_without_public_auth_fqdns"] = joiner and not pub
 
     # HOW A CURL ON THE HOST TRUSTS THIS GOATNET'S OWN EDGE. A site on its own
     # CA (file-delivered certs) carries its root at the portal role's bundle

@@ -12,6 +12,7 @@ Safe Browsing list there still reads UNKNOWN, never N/A. (GBI-50)
 Run: python3 -m pytest tests/test_acceptance_joiner_founder_rows.py -v
 """
 import importlib.util
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -90,6 +91,26 @@ class AtAFounder(unittest.TestCase):
         v = values("site_id: beta\nmesh_ip_a: 100.127.0.20\n")
         self.assertNotIn("public_auth_fqdns", v)
         self.assertTrue(applies(SAFE_BROWSING, v))
+
+
+class AFounderFixture(unittest.TestCase):
+    """A values file written without generate-values (the founder fixture
+    docs/tutorials/01-new-goatnet.md plans) carries no joiner flag: both rows
+    stay applicable, and the runner's plan lists them under prove."""
+    FIXTURE = ROOT / "ops/goatbuilder/fixtures/goatnet-from-scratch/01-founder/assay-values.yaml"
+
+    def test_a_missing_flag_keeps_both_rows(self):
+        v = yaml.safe_load(self.FIXTURE.read_text())
+        self.assertNotIn("joiner_without_public_auth_fqdns", v)
+        self.assertTrue(applies(ENTRYPOINT, v))
+        self.assertTrue(applies(SAFE_BROWSING, v))
+
+    def test_the_plan_proves_both_rows(self):
+        out = subprocess.run([sys.executable, str(ROOT / "ops/validation/run-acceptance.py"), "--env", "zagros",
+                              "--values", str(self.FIXTURE), "--plan"], capture_output=True, text=True, cwd=ROOT).stdout
+        proved = {l.split()[1] for l in out.splitlines() if l.strip().startswith("prove ")}
+        self.assertIn(ENTRYPOINT, proved)
+        self.assertIn(SAFE_BROWSING, proved)
 
 
 class AtAGoatlite(unittest.TestCase):
