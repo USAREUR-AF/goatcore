@@ -117,7 +117,7 @@ pub fn run(repo: &Path, only_env: Option<&str>, only_site: Option<&str>, frozen:
         Err(e) => {
             match no_release {
                 Some(skip) => checks.push(release_row_skipped("forge", skip, "a repo.forge it knows")),
-                None => checks.push(refused("forge", format!("{e:#}"), &format!("set repo.forge in ops/goatbuilder/goatbuilder.yaml to one of: {} (or remove it for github)", crate::forge::KNOWN.join(", ")))),
+                None => checks.push(refused("forge", format!("{e:#}"), &format!("set repo.forge in ops/goatbuilder/project.yml to one of: {} (or remove it for github), then run python3 ops/goatbuilder/gen-config.py", crate::forge::KNOWN.join(", ")))),
             }
             None
         }
