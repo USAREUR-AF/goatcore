@@ -98,7 +98,7 @@ default=$(try)
 echo "default client: $default"
 approved=$(try -o KexAlgorithms=ecdh-sha2-nistp256 -o Ciphers=aes256-gcm@openssh.com -o HostKeyAlgorithms=ecdsa-sha2-nistp256)
 expect "approved-only offer accepted" '^accepted ecdh-sha2-nistp256 ecdsa-sha2-nistp256 aes256-gcm@openssh.com ' "$approved"
-expect "Ed25519 host key accepted (OpenSSH's own code)" '^accepted [^ ]+ ssh-ed25519 ' "$(try -o HostKeyAlgorithms=ssh-ed25519)"
+expect "Ed25519 host key accepted" '^accepted [^ ]+ ssh-ed25519 ' "$(try -o HostKeyAlgorithms=ssh-ed25519)"
 
 if [ "$MODE" = stock ]; then
     expect "the FIPS module is not in the session process" ' 0$' "$default"
