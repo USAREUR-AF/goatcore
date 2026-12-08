@@ -501,6 +501,45 @@ Rollback is the pin's: the role switches back to the archive before and its `ins
 | build path | `scapegoat-deploy.yml`, the opt-in pins row, GB-604, the doctor row, `crates/goatbuilder/tests/scapegoat_build.rs` and `scapegoat_public_pins.rs` |
 | VM scenario | `ops/e2e/vm/types/scapegoat.sh` with `scapegoat_toml` declared in the VM's host_vars and, as the far end, a sensor that speaks scapegoat's toy protocol and sends nothing until spoken to (`ops/e2e/vm/tap-farend.py sensor`, on the QEMU hub's far end), `tests/test_vm_type_scapegoat.py`, the vm-types amd64 and arm64 jobs |
 
+### 3.13 Small computers on Ubuntu 26.04: which initramfs opens the disk
+
+A small computer's root is encrypted, so the disk is opened in the initramfs, before the system starts. Ubuntu 26.04's Raspberry Pi image builds its initramfs with dracut, while the Pi steps that are measured (`ops/rpi-base-image/` 03, 03b, 04, `helper-scripts/encrypt-rootfs.sh`, and the VM type `ops/e2e/vm/types/small-computer.sh`) are written for initramfs-tools, which 24.04 uses. **Proposed (not decided):** on Ubuntu 26.04 the steps install initramfs-tools, which replaces dracut, and then run as they do on 24.04.
+
+**What each unlock needs.** The family declares five ways to open the disk and one way to encrypt it in place (`ops/goatbuilder/families/small-computer.yaml`, `unlock: [yubikey-hmac, tang, usb-key, console-passphrase, ssh-passphrase]`). In the initramfs-tools column each entry is the 24.04 step, used unchanged. In the dracut column, not built means goatcore would have to write it.
+
+| Need | initramfs-tools on 26.04 | dracut on 26.04 |
+|---|---|---|
+| Encrypt in place | `encrypt-rootfs.sh` in the initramfs shell, as on 24.04; it writes `cryptdevice=` | not built: an initramfs shell carrying `cryptsetup`, `e2fsck` and `resize2fs`, and `encrypt-rootfs.sh` writing `rd.luks.name=` (`ops/rpi-base-image/dracut/04-bind-tang.sh` expects it; today the script writes only `cryptdevice=`) |
+| `console-passphrase` | cryptroot's prompt | systemd-cryptsetup's prompt |
+| `ssh-passphrase` | step 03b with `dropbear-initramfs` 2025.89, including 03b's check that the initramfs the firmware loads carries dropbear, the key, the network driver and `cryptsetup` | not built: dracut 110 has an SSH client module (`74ssh-client`) and no server, and 26.04 packages none (no `dracut-sshd`, no `tinyssh`). goatcore would write and keep a dracut module that runs dropbear and answers systemd's password prompt |
+| `yubikey-hmac` | step 04's keyscript with `ykchalresp` (`yubikey-personalization` 1.20.0) | not available: systemd-cryptsetup has no HMAC-SHA1 challenge-response. It opens FIDO2 tokens (`73fido2`, `systemd-cryptenroll`), which would be a new unlock value in `platform-family-v1.schema.json`, a new `doctor --target` unlock row and a new enrolment of every key |
+| `usb-key` | the key file on the USB drive, as on 24.04 | not built: `rd.luks.key=` for systemd-cryptsetup |
+| `tang` | 24.04's `04-bind-tang.sh` with `clevis-initramfs` 20 | built: `dracut/04-bind-tang.sh`, whose initramfs CI builds (`ops/ci/test-rpi-dracut-tang-linux.sh`) |
+
+**The archive.** Both generators are in Ubuntu 26.04's main component: `initramfs-tools` 0.151ubuntu1 and `dracut` 110-11ubuntu0.1. The two packages conflict (each provides `linux-initramfs-tool`), so installing initramfs-tools removes dracut. On arm64, `flash-kernel` 3.110ubuntu2.3 depends on `initramfs-tools | dracut`, and the Pi kernel `linux-image-7.0.0-1024-raspi` recommends `dracut | linux-initramfs-tool`, so the Pi's boot path accepts either. `cryptsetup-initramfs` is in main; `dropbear-initramfs`, `clevis-initramfs` and `yubikey-personalization` are in universe, as they are on 24.04.
+
+**Measured (8 Dec 2026, an `ubuntu:26.04` container, Ubuntu 26.04.1, amd64).** `initramfs-tools`, `cryptsetup-initramfs`, `dropbear-initramfs`, `clevis-initramfs` and `yubikey-personalization` install together with `linux-image-generic` (kernel 7.0.0-48-generic), leaving dracut out. With step 03's `CRYPTSETUP=y`, an authorized key for dropbear and step 04's hook, `mkinitramfs` builds one image, and `lsinitramfs` shows `cryptsetup`, the cryptroot script, `dropbear` with the key, `cryptroot-unlock`, `clevis-decrypt-tang` with Clevis's hook, and `ykchalresp`. Not measured: a boot from that image, the Pi kernel on arm64, and `flash-kernel` writing it on a Pi 5.
+
+**The two options.**
+
+| | initramfs-tools on 26.04 (recommended) | dracut on 26.04 |
+|---|---|---|
+| Steps | one set for 24.04 and 26.04; on 26.04, step 03 first installs initramfs-tools | a second set chosen by the Ubuntu version: Tang built, the rest written for dracut |
+| New code in goatcore | the switch of generator and its check | the in-place encryption shell, an SSH unlock module, `rd.luks.key=` support, and the FIDO2 path or a challenge-response module of our own |
+| Unlock values | as the family declares them | `yubikey-hmac` replaced by a FIDO2 value on 26.04 |
+| Headless unlock | dropbear-initramfs, packaged and measured on 24.04 | a dropbear module that only goatcore maintains |
+| Image default | departs from it: dracut is removed | the image as Ubuntu ships it |
+| VM type | `small-computer.sh` runs unchanged | rewritten for dracut |
+
+**Recommendation: initramfs-tools.** On a headless machine the SSH unlock is what keeps a reboot from leaving the machine unreachable. On initramfs-tools it is packaged by Ubuntu and measured in goatcore. On dracut, goatcore would be the only maintainer of that module. initramfs-tools also keeps `yubikey-hmac` as the family declares it, and one set of steps serves both releases. The cost is a departure from the image's default. `dracut/04-bind-tang.sh` and its CI test stay in the repository as the starting point if small computers move to dracut; the 26.04 steps do not run it. The decision also changes the gate doc's J12 item in "Fast follow after 1.0", which describes the 26.04 steps as a second set chosen by the Ubuntu version. The choice is revisited when an Ubuntu release drops initramfs-tools from main, or when the family takes FIDO2 in place of `yubikey-hmac`.
+
+**Work once decided**, each slice measured before the next:
+
+1. Step 03 on 26.04 installs initramfs-tools before it writes its hooks, and refuses to go on while dracut is still the generator. The container check above becomes a CI test beside `ops/ci/test-rpi-dracut-tang-linux.sh`.
+2. Step 03b's check of the initramfs the firmware loads reads `/boot/firmware/new/`, where `flash-kernel` writes on the 26.04 Pi 5 (`ops/rpi-base-image/dracut/lib/boot-files.sh` already handles that layout).
+3. `small-computer.sh` with `--ubuntu 26.04`. When it passes, the `small-computer` 26.04 exclude leaves `.github/workflows/vm-types.yml`, and the family's 26.04 entry moves from `not built` to `built`.
+4. One Pi 5 on 26.04 through `goatbuilder image rpi5`: the hardware tier, the J12 item in the gate doc's "Fast follow after 1.0".
+
 ## 4. The order of work
 
 One revertible pull request per step, on the program's normal path. No dates. **One foundation first, then five lanes that run in parallel.** The only dependencies are real ones: nothing moves onto type files before the files and their reader exist, and nothing on a small computer is built or proven before the small-computer builder exists.
@@ -601,3 +640,4 @@ A Fieldkit tool is a single-file page a host serves over its own API ([fieldkit-
 4. **The Pi's OS baseline.** Decided 23 Nov: "support both", Ubuntu Server 24.04 and 26.04. What each Billie part supports today is in section 3.4; the public platform is 24.04 only.
 5. **The tap's repository.** Decided 23 Nov: a public repository of its own, usable without goat, since the tap is not part of goat's core. Named `goatrope` (decided 23 Nov). It also covers decode-and-send and a relay role, which transmits on the link (section 3.8). Open: its owner, set by that repository's own ADR.
 6. **The fail-open part.** Decided 23 Nov: not standardized now; the Raspberry Pi setup is supported as it is, and the tap's hardware is improved later. Candidates: a passive copper tap (100 Mb/s), a powered tap device that closes the link when its power fails, a mirror port on the site's switch. Gate J22 measures a listen-mode source.
+7. **The initramfs on Ubuntu 26.04 small computers.** Proposed: initramfs-tools, replacing the image's dracut, so the 24.04 steps run unchanged (section 3.13). The other option is a second set of steps for dracut.
