@@ -346,16 +346,27 @@ fn python_refusal(phases: &[Phase], from: u32, to: u32, python3_has_yaml: bool, 
     let runs_python3 = |cmd: &str| cmd.split_whitespace().any(|w| w.rsplit(['$', '(', '{', '=']).next() == Some("python3"));
     let ph = phases.iter().find(|p| p.n >= from && p.n <= to && p.kind != "MANUAL" && runs_python3(&p.cmd))?;
     let found = other.map(|o| format!(" {o} can, but the phases run python3 from PATH.")).unwrap_or_default();
+    let fix = match other.and_then(activation_line) {
+        Some(line) => format!("Activate its environment in this terminal with `{line}`, or install PyYAML for this python3 (pip install pyyaml), then re-run"),
+        None => "Activate the Python environment that carries PyYAML in this terminal, or install it for this python3 (pip install pyyaml), then re-run".to_string(),
+    };
     Some(
         goat_errors::coded(
             "GB-610",
             format!(
-                "phase {} (\"{}\") runs a script with python3, and the python3 on this PATH cannot import yaml (PyYAML), so the run would stop there partway through the node; no phase has run.{found} Activate the Python environment that carries PyYAML in this terminal, or install it for this python3 (pip install pyyaml), then re-run",
+                "phase {} (\"{}\") runs a script with python3, and the python3 on this PATH cannot import yaml (PyYAML), so the run would stop there partway through the node; no phase has run.{found} {fix}",
                 ph.n, ph.label,
             ),
         )
         .into(),
     )
+}
+
+/// The line that activates the virtual environment `python` belongs to: the
+/// `activate` script beside it, when there is one.
+fn activation_line(python: &str) -> Option<String> {
+    let activate = Path::new(python).parent()?.join("activate");
+    activate.is_file().then(|| format!(". {}", sh_word(&activate.display().to_string())))
 }
 
 /// What a plan prints where `--address` is left out and nothing declares the node's address.
