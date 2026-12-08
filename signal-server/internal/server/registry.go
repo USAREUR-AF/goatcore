@@ -16,8 +16,10 @@ import (
 var errUnknownPeer = errors.New("peer not registered here")
 
 // errOutboundFull is returned when a peer's outbound queue is at either of its
-// limits (messages or bytes). Upstream Netbird signal drops in this case; we
-// match that behavior rather than blocking inbound traffic from other peers.
+// limits (messages or bytes): the message is dropped rather than blocking
+// inbound traffic from other peers. Upstream NetBird signal (v0.85.0) has no
+// queue: it sends to the target stream under a per-peer mutex and cancels the
+// target peer after a send timeout.
 var errOutboundFull = errors.New("peer outbound channel full")
 
 // peerStream is one half of a duplex stream.
