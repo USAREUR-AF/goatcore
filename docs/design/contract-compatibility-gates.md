@@ -43,7 +43,7 @@ Each schema passes two checks, and a change must pass both.
 
 Branches of `anyOf`, `oneOf` and `allOf` are compared in order, and `then`, `else` and `propertyNames` are compared like any other subschema, with the same rules. Adding a branch to `anyOf` is allowed.
 
-**Replay.** Every committed document of the contract is validated twice: the documents present at the release against the HEAD schema (the new reader reads old data), and the documents present at HEAD against the release schema (the old reader reads new data). The documents are the fixtures that already exist for these readers: `ops/consistency/testdata/generations/*.intent.json`, `ops/goatbuilder/compat/documents/fixtures/`, `crates/goatbuilder/tests/compat/` and `ops/goatbuilder/fixtures/`.
+**Replay.** Every committed document of the contract is validated twice: the documents present at the release against the HEAD schema (the new reader reads old data), and the documents present at HEAD against the release schema (the old reader reads new data). The documents are the fixtures that already exist for these readers, mapped to a schema by path: `ops/consistency/testdata/generations/*.intent.json` (IntentV1); every `goatbuilder.yaml` under `ops/goatbuilder/compat/documents/fixtures/` and `ops/goatbuilder/fixtures/`, and the files `crates/goatbuilder/tests/compat/configs/manifest.yaml` marks `expect: valid` (the goatbuilder configuration); `ops/goatbuilder/families/*.yaml` (platform families); `ops/goatbuilder/targets/*.yaml` (target types). A document the manifest marks `refused` or `error` is not replayed.
 
 The rule check catches a break that no fixture exercises. The replay catches what the rule check cannot follow through `$ref`, `oneOf` and `if`/`then`/`else`.
 
