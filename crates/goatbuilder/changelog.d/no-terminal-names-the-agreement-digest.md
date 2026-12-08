@@ -9,4 +9,7 @@ GB-194 without naming the command. Phase 6 now names the digest and the
 command that compares it (`goatbuilder federate <partner> --from 6 --to 6
 --agreement-digest <digest> --yes`), and `deploy` without a terminal refuses
 with GB-194 naming both, before it asks for the admission digest (GB-630).
+GB-188's list of changed inputs no longer prints a URL's userinfo: a value
+such as `DOCKER_HOST=ssh://user:password@host` is shown as
+`ssh://<redacted>@host`.
 (#2769)

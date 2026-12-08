@@ -3282,3 +3282,27 @@ fn install_certs_set_in_peering_edges_says_where_their_ca_goes() {
         "phase 10 reaches its approval stop: {said}"
     );
 }
+
+/// GB-188 names a changed input with what the plan read and what is read now,
+/// and a URL's userinfo is never printed: here DOCKER_HOST carries a password
+/// (a lead review nit on #2767). Neither the refusal nor the printed plan
+/// holds it.
+#[test]
+fn a_changed_input_with_a_password_is_named_without_it() {
+    let w = world();
+    let plan = ready(&w, true);
+    let with_secret = |args: &[&str]| {
+        let out = w
+            .command(args)
+            .env("DOCKER_HOST", "ssh://u:secret@192.0.2.20")
+            .output()
+            .unwrap();
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    };
+    let said = with_secret(&["deploy", "hello-ally", "--approve-plan", &plan, "--approve-admission", "sha256:00"]);
+    assert!(said.contains("GB-188") && said.contains("DOCKER_HOST: unset from $DOCKER_HOST in the plan"), "{said}");
+    assert!(said.contains("ssh://<redacted>@192.0.2.20"), "{said}");
+    assert!(!said.contains("secret"), "{said}");
+    let printed = with_secret(&["plan", "hello-ally"]);
+    assert!(!printed.contains("secret"), "{printed}");
+}
