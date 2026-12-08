@@ -13,9 +13,11 @@ inventory's per-host `goat_relay_public_ip` (set by `inventory/generate.sh`).
 ## STUN-first / TURN-deferred (default)
 
 `coturn_turn_enabled: false` (default). coturn answers STUN Binding (no auth,
-that's the point); TURN allocations can't relay media because the goat-relay
-Security Group does not open the relay port range and no TURN creds are
-advertised. The netbird `rels://` relay already covers relay-fallback, so TURN's
+that's the point) and its config carries `stun-only` and `no-tcp-relay`, so it
+grants no TURN allocation, UDP or TCP, whatever the network in front of it
+opens. The config file is root-owned, group `turnserver`, mode 0640, so the
+daemon (which runs as `turnserver`) reads it; the role fails if the running
+daemon cannot read it or logged that it found no config. The netbird `rels://` relay already covers relay-fallback, so TURN's
 marginal value is low. To enable TURN later: flip `coturn_turn_enabled`,
 set the terraform `coturn_turn_enabled` var (opens UDP 49152-65535), and set
 `turn_hosts` in group_vars so `management.json` advertises the TURN servers.

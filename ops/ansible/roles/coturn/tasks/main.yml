@@ -36,7 +36,12 @@
   ansible.builtin.template:
     src: turnserver.conf.j2
     dest: /etc/turnserver.conf
-    mode: "0600"
+    # coturn runs as the package's turnserver user: it must be able to read
+    # this file, or it starts on built-in defaults with no auth and no
+    # denied-peer-ip. Root owns it; the turnserver group reads it.
+    owner: root
+    group: turnserver
+    mode: "0640"
   notify: Restart coturn
 
 - name: coturn — enable daemon in /etc/default/coturn
@@ -54,3 +59,22 @@
     enabled: true
     state: started
     daemon_reload: true
+
+- name: coturn — restart now if the config changed
+  ansible.builtin.meta: flush_handlers
+
+- name: coturn — the running daemon reads /etc/turnserver.conf
+  ansible.builtin.shell: |
+    set -o pipefail
+    user=$(systemctl show coturn -p User --value)
+    if [ -n "$user" ] && ! runuser -u "$user" -- test -r /etc/turnserver.conf; then
+      echo "coturn runs as $user, which cannot read /etc/turnserver.conf"; exit 1
+    fi
+    inv=$(systemctl show coturn -p InvocationID --value)
+    if journalctl -u coturn "_SYSTEMD_INVOCATION_ID=$inv" --no-pager -q | grep -qi 'cannot find config file'; then
+      echo "the running coturn did not find its config file"; exit 1
+    fi
+  args:
+    executable: /bin/bash
+  register: coturn_config_read
+  changed_when: false

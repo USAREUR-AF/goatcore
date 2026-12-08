@@ -224,6 +224,19 @@ check_stun() {
     else
       record "$category" "stun-binding:$name" "FAIL" "no response" "$ms"
     fi
+
+    # TURN Allocate with no credentials (RFC 5766, REQUESTED-TRANSPORT UDP).
+    # A configured coturn refuses it (error response, 401) or, STUN-only,
+    # ignores it; a success response means it relays for anyone.
+    local alloc_response
+    alloc_response=$(echo -ne '\x00\x03\x00\x08\x21\x12\xa4\x42\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x00\x19\x00\x04\x11\x00\x00\x00' \
+      | nc -u -w 2 "$ip" 3478 2>/dev/null | xxd -p | head -1)
+    case "$alloc_response" in
+      0103*) record "$category" "turn-no-auth:$name" "FAIL" "allocation granted without credentials" "0" ;;
+      0113*) record "$category" "turn-no-auth:$name" "PASS" "allocation refused" "0" ;;
+      "") record "$category" "turn-no-auth:$name" "PASS" "allocation ignored (STUN-only)" "0" ;;
+      *) record "$category" "turn-no-auth:$name" "WARN" "unexpected response" "0" ;;
+    esac
   done
 }
 

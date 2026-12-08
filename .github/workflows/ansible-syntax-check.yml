@@ -167,6 +167,10 @@ jobs:
       - name: node-exporter's textfile directory has one owner, group and mode
         run: python3 ops/ansible/tests/textfile-dir/test_textfile_dir_owner.py
 
+      - name: coturn reads each writer's config and refuses a TURN allocation without credentials (throwaway container)
+        timeout-minutes: 10
+        run: bash ops/ansible/roles/coturn/tests/config-read.sh
+
       - name: Standby database, DNS and management guards (local fixtures only)
         run: |
           bash ops/ansible/roles/admit-audit/tests/pg-role-standby.sh

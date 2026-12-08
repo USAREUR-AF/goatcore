@@ -115,7 +115,10 @@
       ansible.builtin.template:
         src: templates/turnserver.conf.j2
         dest: /etc/turnserver.conf
-        mode: "0600"
+        # Readable by coturn's turnserver user (see roles/coturn).
+        owner: root
+        group: turnserver
+        mode: "0640"
       notify: Restart coturn
 
     - name: Enable TURNSERVER_ENABLED
