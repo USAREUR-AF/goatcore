@@ -68,7 +68,10 @@ def summarise(stack_dir, peers_dir):
     tq = num(first_line(os.path.join(peers_dir, "t_quiet")))
     te = num(first_line(os.path.join(peers_dir, "t_end")))
     phases = {"warm": (t0, tc), "churn": (tc, tq), "quiet": (tq, te)}
-    r = {"client": cfg.get("client_version"), "peers": str(n), "rosenpass": cfg.get("rosenpass"),
+    client = cfg.get("client_version") or ""
+    if cfg.get("mixed_client_version"):
+        client += " + " + cfg["mixed_client_version"]
+    r = {"client": client, "peers": str(n), "rosenpass": cfg.get("rosenpass"),
          "pq-mlkem": cfg.get("pq_mlkem", "off"),
          "uplink": cfg.get("uplink"), "mgmt": (ver.get("netbird_mgmt_image") or "").split("@")[0].split("/")[-1]}
 
@@ -170,7 +173,7 @@ def summarise(stack_dir, peers_dir):
             r[f"{ph}: overlay ping loss, %"] = 100 * (1 - sum(num(x["received"]) for x in rows) / s)
     jc = kv(os.path.join(peers_dir, "journal-counts.tsv"))
     for k in ("context deadline exceeded", "failed to send", "ResourceExhausted", "message larger than max",
-              "pqkem", "rekey failed"):
+              "WARN.*pqkem", "rekey failed"):
         if k in jc:
             r[f"client log lines: {k}"] = jc[k]
     return r

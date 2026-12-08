@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # ops/netbird-loadtest/peers/sample.sh <out> <n> <interval_s> <netbird> <socket dir>
+# <netbird> is the client binary; a {} in it is replaced by the peer number, so each
+# peer can be queried with its own client version.
 # Sample every peer until killed: one peers.tsv row per peer per interval, and
 # one ping.tsv row per probed pair (10 random pairs per interval, 3 pings each
 # over the overlay). Bounded: 50 peers at 30 s for 30 min is 3000 rows.
@@ -17,7 +19,7 @@ echo -e "t\tsrc\tdst\tsent\treceived" > "$out/ping.tsv"
 declare -a ip
 sample_one() {  # <peer>: one peers.tsv row without the time column
   local i="$1" js tc row
-  js="$(sudo -n timeout 10 "$nb" status --json --daemon-addr "unix://$runs/nb$i.sock" 2>/dev/null || true)"
+  js="$(sudo -n timeout 10 "${nb//\{\}/$i}" status --json --daemon-addr "unix://$runs/nb$i.sock" 2>/dev/null || true)"
   tc="$(sudo -n ip netns exec "pqc$i" tc -s qdisc show dev "pqcp$i" 2>/dev/null | awk '/Sent/{print $2"\t"$7; exit}' | tr -d ',')"
   row="$(printf '%s' "$js" | python3 -c '
 import sys, json, datetime

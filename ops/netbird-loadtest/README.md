@@ -37,7 +37,7 @@ synthetic and generated per run. Both sides remove what they started.
 | `ping.tsv` | peers | 10 random overlay pairs per sample, 3 pings each |
 | `events.tsv` | peers | every up and churn event |
 | `signal-messages.tsv` | peers | offers and answers per 10 s, as the clients sent them (`sending offer` / `sending answer`, logged at debug from 0.85, so empty for those clients) and as they received them (`received offer` / `received answer`, logged at info by every version). The signal-server counts only messages it delivered (`signal_server_deliver_duration_seconds_count` in `signal-metrics-final.txt`) |
-| `journal-counts.tsv` | peers | client log lines matching failure and message patterns, `pqkem` (ML-KEM warnings) and `rekey failed` included |
+| `journal-counts.tsv` | peers | client log lines matching failure and message patterns, `WARN.*pqkem` (ML-KEM warnings) and `rekey failed` included |
 
 `report.py label=<stack dir>,<peers dir> ...` prints one Markdown table, a
 column per run, per phase: signal Mbit/s in and out, messages per
@@ -61,6 +61,7 @@ on GitHub; each job checks out only `ops/netbird-loadtest`, `ops/pins` and
 | Rosenpass | `--peers 50 --rosenpass on` |
 | ML-KEM, permissive | `--peers 50 --client-version 0.85.0 --pq-mlkem on` (`--enable-pq-mlkem`: ML-KEM with peers that run it, classical with the rest) |
 | ML-KEM, strict | `--peers 50 --client-version 0.85.0 --pq-mlkem strict` (adds `--pq-mlkem-strict`: no traffic to a peer until the ML-KEM key with it exists) |
+| mixed client versions | `--peers 50 --client-version 0.85.0 --pq-mlkem on --mixed-client-version 0.71.4` (even-numbered peers run 0.71.4 without the ML-KEM flags; ML-KEM pairs and classical pairs in one mesh) |
 | a candidate client | add `--client-version X.Y.Z` and its tarball line in `client-sha256.txt` (copied from the release's checksums file; `peers/run.sh` runs `sha256sum -c` before extracting and refuses a version with no line); candidate images are exported at the top of the job script (`NETBIRD_MGMT_IMAGE` and the other variables `pins.sh` sets), each as `name@sha256:<digest>`, and `pins.sh` refuses any other reference |
 
 Status: built. Recorded runs: `docs/measurements/netbird-load-test-2026-12/`.
