@@ -155,22 +155,18 @@ RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-t
 # provides postgresql16-contrib) in the pgedge repo the base already enables.
 # It is named by exact version-release so the layer does not depend on what
 # the repo serves that day; its dependencies (perl and friends from Rocky
-# appstream/baseos) resolve from the repos as they stand. Resolution order:
-#   1. dnf install pgedge-postgresql16-contrib-<version>-<release>
-#   2. fall back to PGDG community RPM if that pgEdge package is missing
+# appstream/baseos) resolve from the repos as they stand. There is no other
+# source: PGDG's postgresql16-contrib requires PGDG's own server packages,
+# which the base does not carry, so when the pgedge repo does not answer this
+# step fails with dnf's error.
 # Bump both ARGs with the base (see header): the contrib must match the
 # server's minor.
 ARG POSTGRES_CONTRIB_VERSION=16.15
 ARG PGEDGE_CONTRIB_RELEASE=1.el9
 RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-time.py \
     set -eu \
- && case "${TARGETARCH:-amd64}" in \
-      amd64) RPM_ARCH=x86_64 ;; \
-      arm64) RPM_ARCH=aarch64 ;; \
-    esac \
  && mark=$(python3 /tmp/pin-install-time.py mark) \
- && (dnf install -y --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0 "pgedge-postgresql16-contrib-${POSTGRES_CONTRIB_VERSION}-${PGEDGE_CONTRIB_RELEASE}" 2>/dev/null \
-     || dnf install -y --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0 "https://download.postgresql.org/pub/repos/yum/common/redhat/rhel-9-${RPM_ARCH}/postgresql16-contrib-${POSTGRES_CONTRIB_VERSION}-2PGDG.rhel9.${RPM_ARCH}.rpm") \
+ && dnf install -y --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0 "pgedge-postgresql16-contrib-${POSTGRES_CONTRIB_VERSION}-${PGEDGE_CONTRIB_RELEASE}" \
  && dnf clean all --setopt=logdir=/tmp/dnf-log \
  && rm -rf /var/cache/dnf /tmp/dnf-log /var/cache/ldconfig/aux-cache \
  && python3 /tmp/pin-install-time.py pin "$mark" \
