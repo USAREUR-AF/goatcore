@@ -245,8 +245,23 @@ pub fn transport_rotation(work: &Path) -> Result<Pending> {
     Ok(t)
 }
 
-/// The id kept in `<work>/<name>`, or a new `<prefix>-<UTC time>` written
-/// there.
+/// A new rotation id: `<prefix>-<UTC time to the nanosecond>`, such as
+/// `carrier-20261208T234343123456789Z`. The roles set a key aside once per id
+/// (`.previous-<id>/`), so an id names one rotation: a second rotation that
+/// took the id of the one before it would find that directory, move nothing
+/// and make no new key. `taken` says whether an id is in use already.
+fn new_rotation_id(prefix: &str, taken: &dyn Fn(&str) -> bool) -> String {
+    let base = format!("{prefix}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%S%9fZ"));
+    let mut id = base.clone();
+    let mut k = 1;
+    while taken(&id) {
+        k += 1;
+        id = format!("{base}-{k}");
+    }
+    id
+}
+
+/// The id kept in `<work>/<name>`, or a new one written there.
 fn pending(work: &Path, name: &str, prefix: &str) -> Result<Pending> {
     let file = work.join(name);
     let kept = std::fs::read_to_string(&file)
@@ -255,7 +270,7 @@ fn pending(work: &Path, name: &str, prefix: &str) -> Result<Pending> {
     let id = match kept.filter(|s| !s.is_empty()) {
         Some(id) => id,
         None => {
-            let id = format!("{prefix}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+            let id = new_rotation_id(prefix, &|_| false);
             std::fs::create_dir_all(work).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(work)).display())))?;
             std::fs::write(&file, format!("{id}\n")).map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", std::path::Path::new(&(&file)).display())))?;
             id
@@ -636,7 +651,7 @@ pub fn ipsec_rotation(
         )
         .into());
     }
-    let id = format!("ipsec-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+    let id = new_rotation_id("ipsec", &|id| ledger.iter().any(|r| r["id"].as_str() == Some(id)));
     // A run that leaves phase 11 out rotates nothing, so it records nothing.
     if !phase_11_in_run {
         return Ok(Ipsec {
@@ -855,7 +870,7 @@ fn signing_stage(work: &Path, seed: &Path, new_seed: Option<&Path>, write: bool)
     if n == current {
         return Err(g496(format!("--new-seed {} is the current seed", p.display())));
     }
-    let id = format!("signing-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"));
+    let id = new_rotation_id("signing", &|id| previous_of(seed, id).exists());
     let previous = previous_of(seed, &id);
     if !write {
         return Ok(Signing { id, seed: seed.to_path_buf(), previous });
@@ -1782,6 +1797,18 @@ mod tests {
         after_phase(&mut s, 14, d.path());
         // The new rotation can itself be retired: the ledger finds its own row.
         ipsec_rotation(d.path(), "xab", "ipsec-leaf", None, Some(&b.id), true).unwrap();
+    }
+
+    /// An id already in use takes the next free suffix, and the id stays a
+    /// word the roles accept.
+    #[test]
+    fn a_taken_rotation_id_takes_the_next_suffix() {
+        let id = new_rotation_id("ipsec", &|id| !id.ends_with("-3"));
+        assert!(id.ends_with("-3"), "{id}");
+        let plain = new_rotation_id("carrier", &|_| false);
+        let stamp = plain.strip_prefix("carrier-").unwrap();
+        assert!(stamp.len() == 25 && stamp.ends_with('Z') && stamp.as_bytes()[8] == b'T', "{plain}");
+        assert!(stamp[..8].bytes().chain(stamp[9..24].bytes()).all(|b| b.is_ascii_digit()), "{plain}");
     }
 
     /// Phase 2's every play gets the rotation's id and the peering's name,
