@@ -16,4 +16,4 @@ first with GB-623 naming it.
 
 `acceptance.sh` printed the last line of a launcher's output for a probe that did not
 start, which is its cleanup report (`KEY_DELETED_DRIVER=verified`). It now prints the line
-that names the error, such as the docker or registry error, and the launcher's exit code.
+that names the error, such as the docker or registry error, and the launcher's exit code. (#2776)
