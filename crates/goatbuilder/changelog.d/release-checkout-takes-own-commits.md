@@ -14,4 +14,4 @@ top is now judged against the tag: `standup`, `join-node`, `deploy`,
 tag's commit for every play; doctor's checkout row passes the same detached
 HEAD. A checkout whose commits past the tag are on `origin/main`, or whose
 history does not hold the tag, is judged against `origin/main` as before.
-(#PR)
+(#2800)
