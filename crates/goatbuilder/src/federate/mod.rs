@@ -1036,7 +1036,9 @@ pub fn federate_with(repo: &Path, o: &Options, s: &mut Surface) -> Result<Report
             continue;
         }
         checks.push(row("phase", format!("=== Phase {} [{}] {} ===", ph.n, ph.kind, ph.label)));
-        checks.push(row("cmd", ph.cmd.clone()));
+        // The row goes to -o json and the tutor's log: phase 3's DOCKER_HOST
+        // (FED_ROUTER_DOCKER_HOST) is shown without its userinfo there.
+        checks.push(row("cmd", crate::inputs::redact_userinfo(&ph.cmd)));
         if o.dry_run {
             continue;
         }

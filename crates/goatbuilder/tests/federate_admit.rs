@@ -3371,3 +3371,35 @@ fn a_changed_input_with_a_password_is_named_without_it() {
     let printed = with_secret(&["plan", "hello-ally"]);
     assert!(!printed.contains("secret"), "{printed}");
 }
+
+/// The dry run lists every phase-1 input with its value, and each phase's
+/// command, in -o json and in the tutor's log; a URL's userinfo in an input is
+/// never printed there.
+#[test]
+fn the_dry_run_lists_inputs_without_their_passwords() {
+    let w = world();
+    let ws = w.root.path().join("tutor");
+    std::fs::create_dir_all(&ws).unwrap();
+    std::fs::write(ws.join(".goatbuilder-tutor"), "").unwrap();
+    let out = w
+        .command(&["hello-ally", "--dry-run"])
+        .env("GOATBUILDER_TUTOR", &ws)
+        .env("FED_DIRECTORY_URL", "https://u:hunter2@dir.example/d")
+        .env("FED_PACKAGE_URL", "https://ghp_hunter2@pkg.example/p")
+        .env("FED_ROUTER_DOCKER_HOST", "ssh://u:ab/hunter2@192.0.2.20")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", says(&out));
+    let json = String::from_utf8_lossy(&out.stdout).to_string();
+    let log = std::fs::read_to_string(ws.join("log.jsonl")).unwrap();
+    for (what, text) in [("-o json", &json), ("tutor log", &log)] {
+        for row in [
+            "FED_DIRECTORY_URL=https://<redacted>@dir.example/d",
+            "FED_PACKAGE_URL=https://<redacted>@pkg.example/p",
+            "FED_ROUTER_DOCKER_HOST=ssh://<redacted>@192.0.2.20",
+        ] {
+            assert!(text.contains(row), "{what} lacks {row}: {text}");
+        }
+        assert!(!text.contains("hunter2"), "{what}: {text}");
+    }
+}
