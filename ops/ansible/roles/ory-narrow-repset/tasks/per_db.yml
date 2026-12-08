@@ -5,7 +5,8 @@
 # Loop variable: ory_spock_db (e.g., "kratos", "hydra")
 #
 # Steps:
-#   1. CREATE EXTENSION spock (idempotent — IF NOT EXISTS)
+#   1. CREATE EXTENSION spock (idempotent — IF NOT EXISTS), and PUBLIC's
+#      EXECUTE on its functions revoked (the replicator gets its own grant)
 #   2. spock.node_create() if no row in spock.node (catalog check)
 #   3. spock.repset_create('ory_narrow') if not in spock.replication_set
 #   4. spock.replication_set_add_table() for each inclusion-list table
@@ -29,7 +30,11 @@
       - -v
       - "ON_ERROR_STOP=1"
       - -c
-      - "CREATE EXTENSION IF NOT EXISTS spock;"
+      - >-
+        CREATE EXTENSION IF NOT EXISTS spock;
+        REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA spock FROM PUBLIC;
+  # PUBLIC holds no EXECUTE on Spock's functions, as in spock-mesh-peering; the
+  # revoke runs on every pass, so functions a Spock upgrade adds lose it too.
   changed_when: false  # extension presence already reported via CREATE log; not noisy to flag
 
 - name: "ory-narrow-repset[{{ ory_spock_db }}] | derive Spock node name"

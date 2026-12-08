@@ -49,6 +49,11 @@
       {{ out }}
 
 - name: "spock-mesh | [{{ spock_db.name }}] install the spock extension"
+  # PUBLIC holds no EXECUTE on Spock's functions or procedures: only the replicator calls
+  # them, through its own grant below, besides the superuser. The revoke runs
+  # on every pass, so functions a Spock upgrade adds lose PUBLIC's grant at the
+  # next converge (PostgreSQL gives PUBLIC EXECUTE on every new function, and a
+  # per-schema default cannot take that away).
   ansible.builtin.command:
     argv:
       - docker
@@ -69,6 +74,7 @@
       - >-
         SELECT count(*) FROM pg_catalog.pg_extension WHERE extname = 'spock';
         CREATE EXTENSION IF NOT EXISTS spock;
+        REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA spock FROM PUBLIC;
   register: spock_mesh_extension
   changed_when: (spock_mesh_extension.stdout_lines | first | default('1') | trim) == '0'
 
@@ -383,7 +389,8 @@
 # [default] always exists, a named 64R repset does not).
 - name: "spock-mesh | [{{ spock_db.name }}] remote-side: install the spock extension on each peer"
   # Cold-start precondition, as the grants below: the peer's database may not
-  # have had its own role pass yet.
+  # have had its own role pass yet. PUBLIC's EXECUTE is revoked here too, as
+  # at the local install.
   ansible.builtin.command:
     argv:
       - docker
@@ -404,6 +411,7 @@
       - >-
         SELECT count(*) FROM pg_catalog.pg_extension WHERE extname = 'spock';
         CREATE EXTENSION IF NOT EXISTS spock;
+        REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA spock FROM PUBLIC;
   register: spock_mesh_peer_extension
   changed_when: (spock_mesh_peer_extension.stdout_lines | first | default('1') | trim) == '0'
   delegate_to: "{{ item.inventory_hostname }}"

@@ -161,13 +161,16 @@
   loop: "{{ ([pg_monitoring_db] + pg_monitoring_spock_databases) | unique }}"
   changed_when: false
 
-# Spock views live in the spock schema of each replicated DB. pg_monitor
-# membership isn't enough — spock schema USAGE + SELECT on its views are
-# separate grants. Use `IF EXISTS` so this no-ops cleanly if the role is
-# run before spock is installed (greenfield day-0 ordering). The list of
-# databases is configuration, so the session starts with search_path
-# pg_catalog, pg_temp: names resolve only from pg_catalog.
-- name: Grant USAGE + SELECT on spock schema to 'monitoring' (best-effort)
+# Spock's tables live in the spock schema of each replicated DB. pg_monitor
+# membership isn't enough — spock schema USAGE + SELECT on a table are
+# separate grants. The login reads exactly the tables its queries read
+# (monitoring/postgres-exporter-queries.yml, header) and holds no EXECUTE on
+# Spock's functions; every other grant to it in the schema, and any default
+# grant on the schema's future tables, is taken back on every pass. `IF EXISTS` keeps this a no-op if the role runs before spock is
+# installed (greenfield day-0 ordering). The list of databases is
+# configuration, so the session starts with search_path pg_catalog, pg_temp:
+# names resolve only from pg_catalog.
+- name: Grant USAGE on the spock schema and SELECT on the tables the exporter reads to 'monitoring' (best-effort)
   ansible.builtin.command:
     argv:
       - docker
@@ -187,11 +190,18 @@
       - -c
       - |
         DO $$
+        DECLARE t text;
         BEGIN
           IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'spock') THEN
+            EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA spock REVOKE SELECT ON TABLES FROM {{ pg_monitoring_role }}';
+            EXECUTE 'REVOKE ALL ON ALL TABLES IN SCHEMA spock FROM {{ pg_monitoring_role }}';
+            EXECUTE 'REVOKE ALL ON ALL ROUTINES IN SCHEMA spock FROM {{ pg_monitoring_role }}';
             EXECUTE 'GRANT USAGE ON SCHEMA spock TO {{ pg_monitoring_role }}';
-            EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA spock TO {{ pg_monitoring_role }}';
-            EXECUTE 'ALTER DEFAULT PRIVILEGES IN SCHEMA spock GRANT SELECT ON TABLES TO {{ pg_monitoring_role }}';
+            FOREACH t IN ARRAY ARRAY['subscription', 'local_node', 'local_sync_status', 'resolutions', 'exception_log'] LOOP
+              IF to_regclass('spock.' || t) IS NOT NULL THEN
+                EXECUTE format('GRANT SELECT ON spock.%I TO {{ pg_monitoring_role }}', t);
+              END IF;
+            END LOOP;
           END IF;
         END
         $$;

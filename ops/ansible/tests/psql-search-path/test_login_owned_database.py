@@ -269,7 +269,7 @@ def g_argv():
          {"id_admin_console_db_container": PG, "id_admin_console_db_user": login,
           "item": {"db": db, "table": "vendors"}}),
         ("observability spock grants", "ops/ansible/roles/observability/tasks/main.yml",
-         "Grant USAGE + SELECT on spock schema to 'monitoring' (best-effort)",
+         "Grant USAGE on the spock schema and SELECT on the tables the exporter reads to 'monitoring' (best-effort)",
          {"postgres_superuser_password": PW, "item": db, "pg_monitoring_role": "monitoring"}),
     ]
     for group, path, name, ctx in cases:

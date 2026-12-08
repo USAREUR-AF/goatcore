@@ -20,7 +20,12 @@
 # exporter to report no failed scrape (pg_exporter_last_scrape_error 0), which
 # the PostgresExporterScrapeFailing alert reads.
 #
-# The monitoring role gets the grants the observability role gives it.
+# The monitoring role gets the grants the observability role gives it, and
+# Spock's extension is made as goat makes it: PUBLIC holds no EXECUTE on its
+# functions, and the replicator, no superuser, holds the grants
+# spock-mesh-peering gives it. The test requires that replication and every
+# metric work that way, and that a login other than the replicator holds no
+# EXECUTE on Spock's functions and reads no spock table not granted to it.
 #
 # Substrate: Linux Docker only (CI). Two bidirectional Spock nodes on macOS
 # Docker Desktop wedge the daemon.
@@ -52,10 +57,17 @@ cleanup() {
 trap cleanup EXIT
 cleanup
 
-echo "== bring up two sites"
+echo "== bring up two sites; the extension as goat makes it, the replicator as spock-mesh-peering grants it"
 ts_up
 for s in a b; do
-  for db in netbird kratos; do q "$s" "$db" "CREATE EXTENSION IF NOT EXISTS spock;"; done
+  q "$s" postgres "ALTER ROLE replicator NOSUPERUSER REPLICATION;"
+  for db in netbird kratos; do
+    q "$s" "$db" "CREATE EXTENSION IF NOT EXISTS spock;
+      REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA spock FROM PUBLIC;
+      GRANT USAGE ON SCHEMA spock TO replicator;
+      GRANT SELECT ON ALL TABLES IN SCHEMA spock TO replicator;
+      GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA spock TO replicator;" >/dev/null
+  done
 done
 
 echo "== one replicated table in each database"
@@ -99,11 +111,40 @@ echo "== the monitoring role, with the observability role's grants"
 q "$site" postgres "CREATE ROLE monitoring LOGIN PASSWORD '$MON_PW'; GRANT pg_monitor TO monitoring;"
 for db in netbird kratos; do
   q "$site" postgres "GRANT CONNECT ON DATABASE $db TO monitoring;"
-  q "$site" "$db" "GRANT USAGE ON SCHEMA spock TO monitoring; GRANT SELECT ON ALL TABLES IN SCHEMA spock TO monitoring;"
+  q "$site" "$db" "GRANT USAGE ON SCHEMA spock TO monitoring;
+    GRANT SELECT ON spock.subscription, spock.local_node, spock.local_sync_status, spock.resolutions, spock.exception_log TO monitoring;"
 done
 docker exec --user root "$PFX-$site" bash -c \
   "echo 'host all monitoring 0.0.0.0/0 scram-sha-256' >> /etc/postgresql/pg_hba.conf"
 q "$site" postgres "SELECT pg_reload_conf();" >/dev/null
+
+fail=0
+echo "== a login other than the replicator: no EXECUTE on Spock's functions, no spock table not granted to it"
+q "$site" postgres "CREATE ROLE spock_usage_only LOGIN PASSWORD '$MON_PW';"
+q "$site" kratos "GRANT USAGE ON SCHEMA spock TO spock_usage_only;"
+as_login() { # as_login <login> <db> <sql> -> its output, or "refused: <first line of the error>"
+  local out
+  if out="$(docker exec -e PGPASSWORD="$MON_PW" "$PFX-$site" psql -h 127.0.0.1 -U "$1" -d "$2" -tAX -v ON_ERROR_STOP=1 -c "$3" 2>&1)"; then
+    echo "$out"
+  else
+    echo "refused: $(echo "$out" | head -1)"
+  fi
+}
+for login in monitoring spock_usage_only; do
+  for call in "SELECT count(*) FROM spock.sub_show_status()" "SELECT spock.repair_mode(true)" \
+              "SELECT spock.sub_disable('sub_a_to_b')" "SELECT spock.repset_create('x')" \
+              "SELECT count(*) FROM spock.node_interface"; do
+    got="$(as_login "$login" kratos "$call")"
+    if [[ "$got" == refused:*"permission denied"* ]]; then
+      echo "  ok    $login refused: $call"
+    else
+      echo "::error::$login was not refused '$call': $got"
+      fail=1
+    fi
+  done
+done
+got="$(as_login monitoring kratos "SELECT count(*) FROM spock.subscription")"
+[[ "$got" == 2 || "$got" == 1 ]] || { echo "::error::monitoring cannot read spock.subscription: $got"; fail=1; }
 # The compose file reaches the database as postgres-a.
 docker network disconnect "$NET" "$PFX-$site"
 docker network connect --alias postgres-a "$NET" "$PFX-$site"
@@ -145,7 +186,6 @@ done
 grep -q '^pg_up 1' <<<"$metrics" || { echo "::error::the exporter never answered with pg_up 1"; docker logs "$EXPORTER" 2>&1 | tail -20; exit 1; }
 echo "$metrics" | grep -E '^spock_resolutions_total' | sed 's/^/  /' || true
 
-fail=0
 line="$(grep -E '^spock_resolutions_total\{[^}]*datname="kratos"' <<<"$metrics" || true)"
 if [[ -z "$line" ]]; then
   echo "::error::no spock_resolutions_total series for kratos: the exporter does not read kratos's spock.resolutions, so SpockConflictLogged cannot see its conflicts"
@@ -205,5 +245,5 @@ got="$(replicating "$metrics" netbird)"
 [[ "$got" == "1 " ]] || { echo "::error::with kratos disabled, netbird's spock_subscription_lag_replicating is '$got', want 1"; fail=1; }
 ts_heal kratos
 
-[[ "$fail" == 0 ]] && echo "PASS: the exporter counts kratos's conflict ($want), reads netbird too, reports every database's subscription status, and has no failed scrape"
+[[ "$fail" == 0 ]] && echo "PASS: with PUBLIC holding no EXECUTE on Spock's functions and a replicator that is no superuser, replication works, the exporter counts kratos's conflict ($want), reads netbird too, reports every database's subscription status, and has no failed scrape; logins other than the replicator hold no EXECUTE on Spock's functions and read only the spock tables granted to them"
 exit "$fail"

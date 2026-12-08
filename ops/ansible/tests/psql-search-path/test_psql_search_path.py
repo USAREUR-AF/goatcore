@@ -267,7 +267,7 @@ def main() -> int:
          "id-admin-console-store | postgres — neither database carries the spock extension",
          {"idac_pg_env": {"path": env_file}, "id_admin_console_db_container": CONTAINER, "item": DB}),
         ("ops/ansible/roles/observability/tasks/main.yml",
-         "Grant USAGE + SELECT on spock schema to 'monitoring' (best-effort)",
+         "Grant USAGE on the spock schema and SELECT on the tables the exporter reads to 'monitoring' (best-effort)",
          {"postgres_superuser_password": PASSWORD, "item": DB, "pg_monitoring_role": "monitoring"}),
         ("ops/ansible/roles/admit-audit/tasks/pg-role.yml",
          "Grant SELECT on public.peers to 'admit_audit' (best-effort)",

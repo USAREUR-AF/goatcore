@@ -71,7 +71,9 @@ expect_refused() { # expect_refused <label> <got> [<reason the refusal must name
 if [[ "$(docker exec "$NAME" psql -U postgres -tAXc "SELECT 1 FROM pg_database WHERE datname = 'kratos';")" != 1 ]]; then
   docker exec "$NAME" psql -U postgres -qc 'CREATE DATABASE kratos;'
 fi
-q "CREATE EXTENSION IF NOT EXISTS spock;"
+# As goat creates the extension: PUBLIC holds no EXECUTE on its functions, so
+# the revoke below reaches spock.repair_mode only through the owner's grant.
+q "CREATE EXTENSION IF NOT EXISTS spock; REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA spock FROM PUBLIC;"
 q "CREATE TABLE identities (id uuid PRIMARY KEY, nid uuid, schema_id text, traits jsonb NOT NULL DEFAULT '{}',
                             metadata_public jsonb, state text NOT NULL DEFAULT 'active', state_changed_at timestamptz,
                             updated_at timestamptz NOT NULL DEFAULT now());
@@ -104,6 +106,8 @@ expect_refused "an actor with a line break" "$(as_revoker "SELECT goat_revoke_id
 
 echo "== what goat_identity_revoker cannot do"
 expect_refused "SELECT identities" "$(as_revoker "SELECT count(*) FROM identities;")"
+expect_refused "spock.repair_mode" "$(as_revoker "SELECT spock.repair_mode(true);")"
+expect_refused "spock.sub_show_status" "$(as_revoker "SELECT count(*) FROM spock.sub_show_status();")"
 expect_refused "UPDATE identities" "$(as_revoker "UPDATE identities SET state = 'active';")"
 expect_refused "SELECT identity_credentials" "$(as_revoker "SELECT count(*) FROM identity_credentials;")"
 expect_refused "SELECT goat_revocations" "$(as_revoker "SELECT count(*) FROM goat_revocations;")"
