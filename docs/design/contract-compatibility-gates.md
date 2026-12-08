@@ -2,7 +2,7 @@
 
 **Status:** designed, not built. Five gates, one pull request each, for goatcore 1.2. The decision is [ADR 1315](../adr/1315-every-contract-is-checked-against-the-last-release-and-a-break-ships-only-as-a-new-major-version.md).
 
-A contract here is a format that one released binary writes and another, released separately, reads. CI compares each contract with its version in the last release and fails a pull request whose change would break either the released reader or the new one. The rules are [ADR 0506](../adr/0506-fabric-schema-evolution.md)'s: a new reader reads old data, an old reader ignores new fields, new fields are optional, a field is deprecated before it is removed, and a type never changes in place.
+A contract here is a format that one released binary writes and another, released separately, reads. CI compares each contract with its version in the last release and fails a pull request whose change would stop a reader at HEAD from reading what the release wrote. For the formats exchanged between machines that upgrade separately (the enrollment bundle, the event protobufs and the signal RPCs), it also fails one that would stop the released reader from reading what HEAD writes. The rules are [ADR 0506](../adr/0506-fabric-schema-evolution.md)'s: a new reader reads old data, an old reader ignores new fields, new fields are optional, a field is deprecated before it is removed, and a type never changes in place.
 
 goatbuilder's own configuration, commands, output documents and error codes are already held to its last release by [ops/goatbuilder/compat](../../ops/goatbuilder/compat/README.md). These gates cover the contracts that had no such check.
 
@@ -43,7 +43,7 @@ Each schema passes two checks, and a change must pass both.
 
 Branches of `anyOf`, `oneOf` and `allOf` are compared in order, and `then`, `else` and `propertyNames` are compared like any other subschema, with the same rules. Adding a branch to `anyOf` is allowed.
 
-**Replay.** Every committed document of the contract is validated twice: the documents present at the release against the HEAD schema (the new reader reads old data), and the documents present at HEAD against the release schema (the old reader reads new data). The documents are the fixtures that already exist for these readers, mapped to a schema by path: `ops/consistency/testdata/generations/*.intent.json` (IntentV1); every `goatbuilder.yaml` under `ops/goatbuilder/compat/documents/fixtures/` and `ops/goatbuilder/fixtures/`, and the files `crates/goatbuilder/tests/compat/configs/manifest.yaml` marks `expect: valid` (the goatbuilder configuration); `ops/goatbuilder/families/*.yaml` (platform families); `ops/goatbuilder/targets/*.yaml` (target types). A document the manifest marks `refused` or `error` is not replayed.
+**Replay.** Every committed document of the contract present at the release is validated against the HEAD schema. The documents present at HEAD are not validated against the release schema: every object in these four schemas sets `additionalProperties: false`, goatbuilder compiles three of them into its binary, and goatbuilder promises a newer build reads an older file, not the reverse ([goatbuilder-v1-gate.md](goatbuilder-v1-gate.md), "What 1.0 promises"). The documents are the fixtures that already exist for these readers, mapped to a schema by path: `ops/consistency/testdata/generations/*.intent.json` (IntentV1); every `goatbuilder.yaml` under `ops/goatbuilder/compat/documents/fixtures/` and `ops/goatbuilder/fixtures/`, and the files `crates/goatbuilder/tests/compat/configs/manifest.yaml` marks `expect: valid` (the goatbuilder configuration); `ops/goatbuilder/families/*.yaml` (platform families); `ops/goatbuilder/targets/*.yaml` (target types). A document the manifest marks `refused` or `error` is not replayed.
 
 The rule check catches a break that no fixture exercises. The replay catches what the rule check cannot follow through `$ref`, `oneOf` and `if`/`then`/`else`.
 
@@ -51,10 +51,7 @@ The script is `ops/ci/check-schema-compat.py`, in Python like the other gates. C
 
 ### 3.2 Pin table (gate 3)
 
-The pin table has no schema file. Its rules are code in `crates/goatbuilder/src/pins.rs`, so the gate runs the readers themselves:
-
-- the HEAD goatbuilder validates the pin files from the release (`git show` into a scratch tree beside the HEAD tree's other inputs);
-- the released goatbuilder validates the HEAD pin files. Its binary is the one pinned in `crates/goatbuilder/tests/upgrade/releases.sha256` and fetched by `crates/goatbuilder/tests/upgrade/fetch.sh`, which the upgrade tests already use.
+The pin table has no schema file. Its rules are code in `crates/goatbuilder/src/pins.rs`, so the gate runs the reader itself: the HEAD goatbuilder validates the pin files from the release, written by `git show` into a scratch tree beside the HEAD tree's other inputs.
 
 The fixture pin tables under `ops/goatbuilder/fixtures/*/ops/pins/` run the same way. The gate builds goatbuilder, so CI runs it on the cargo runners of `goatbuilder-pr.yml`.
 
@@ -86,7 +83,7 @@ buf is pinned by version and checksum in the workflow, like every other tool CI 
 
 A change a gate refuses lands as a new major version beside the old contract: `intent-v2.schema.json` beside `intent-v1.schema.json`, `EnvHealthV2` beside `EnvHealthV1`, bundle `Version = 2` with the version 1 decoder kept. The gate checks the old contract against the release until the old contract is removed.
 
-A field or a whole contract is removed only after it is deprecated. `ops/contracts/deprecations.yaml` records each deprecation: the contract, the field (or none, for the whole contract) and the release that deprecated it. A gate allows the removal once two minor releases of the reading binary have been published since then (ADR 0506's deprecate-then-remove).
+A field or a whole contract is removed only after it is deprecated. `ops/contracts/deprecations.yaml` records each deprecation: the contract, the field (or none, for the whole contract) and the release that deprecated it. A gate allows the removal once the reading binary's deprecation period has passed: for the contracts goatbuilder reads, two minor releases and at least 90 days, with removal only in a major release ([ADR 1228](../adr/1228-goatbuilder-keeps-its-four-surfaces-and-removes-only-in-a-major-release.md)); for the others, two minor releases (ADR 0506).
 
 ## 5. Where the gates run
 
