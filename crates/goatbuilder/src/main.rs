@@ -2644,3 +2644,34 @@ mod deprecation_tests {
     }
 }
 
+
+#[cfg(test)]
+mod join_node_help_tests {
+    use super::Cli;
+    use clap::CommandFactory;
+
+    /// `join-node --help` names, under `--class`, exactly the types whose files
+    /// are in ops/goatbuilder/targets/: the classes join-node accepts.
+    #[test]
+    fn join_node_help_lists_every_type_file() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ops/goatbuilder/targets");
+        let mut files: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().filter_map(|e| e.file_name().to_str()?.strip_suffix(".yaml").map(String::from)).collect();
+        files.sort();
+        // The whole command tree needs the main thread's stack in a debug build.
+        let help = std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(|| {
+                let cmd = Cli::command();
+                let join = cmd.find_subcommand("join-node").unwrap();
+                join.get_arguments().find(|a| a.get_id() == "class").and_then(|a| a.get_help()).map(|h| h.to_string()).unwrap_or_default()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        // The names are listed after the help's first colon, up to its first full stop.
+        let list = help.split_once(": ").map(|(_, r)| r.split('.').next().unwrap_or(r)).unwrap_or("");
+        let mut listed: Vec<String> = list.split([',', '|']).map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect();
+        listed.sort();
+        assert_eq!(listed, files, "join-node --help lists {} classes; {} has {} type files. The help: {help}", listed.len(), dir.display(), files.len());
+    }
+}
