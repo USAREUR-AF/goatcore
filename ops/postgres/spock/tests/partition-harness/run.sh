@@ -113,7 +113,9 @@ fi
 IMAGE="${IMAGE:?set IMAGE to a postgres-spock image}"
 PFX="${HARNESS_PFX:-ph}"
 NET="${HARNESS_NET:-partition-harness-net}"
-PW="partition"
+# Kratos on the FIPS image runs fips140=only: Go refuses an HMAC key under 112 bits, and the
+# Postgres SCRAM login uses this password as one, so it must be at least 14 bytes.
+PW="partition-harness-not-secret"
 TS_PORT_a="${HARNESS_PORT_PG_A:-25432}"
 TS_PORT_b="${HARNESS_PORT_PG_B:-25433}"
 # shellcheck source=../lib/two-site.sh
