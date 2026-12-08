@@ -11,7 +11,7 @@
 #
 # Vars (set by join-readiness.py):
 #   mint_group  the group whose first host phase 10 mints on
-- name: "join-mint-host-answers: the host phase 10 mints the setup key on answers (read-only)"
+- name: "join-mint-host-answers: the host that mints a joining node's setup key answers (read-only)"
   hosts: "{{ mint_group | default('__no_mint_group__') }}[0]"
   gather_facts: false
   become: true
