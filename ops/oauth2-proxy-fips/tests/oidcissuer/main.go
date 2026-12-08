@@ -229,7 +229,7 @@ func main() {
 	}
 	s := &issuer{
 		url: strings.TrimSuffix(*issuerURL, "/"), clientID: *clientID,
-		clientSecret: strings.TrimSpace(string(secret)), email: *email,
+		clientSecret: string(secret), email: *email,
 		key: key, kid: randomString()[:8],
 		codes: map[string]grant{}, tokens: map[string]bool{},
 	}

@@ -34,10 +34,13 @@
 #      authenticates /oauth2/auth and /oauth2/userinfo for that identity. A
 #      request without the cookie is refused.
 #   6. Why the image runs under `on`: the same image started with
-#      GODEBUG=fips140=only fails sign-in at /oauth2/start, and its log names
-#      the refusal of AES in CFB mode, the cookie cipher. When a later
-#      oauth2-proxy stops using CFB this check fails, and the image moves to
-#      `only`.
+#      GODEBUG=fips140=only stops before it serves, and its log names the
+#      refusal of SHA-1 in the Redis client library (go-redis computes each
+#      Lua script's SHA-1, the identifier Redis's EVALSHA takes, at package
+#      initialisation). Past that, sign-in would stop on the cookie cipher,
+#      AES in CFB mode (see the Dockerfile). When this check fails, find what
+#      stops the process under `only` now, and whether the image can move
+#      to `only`.
 #
 # oauth2-proxy v7.6.0 cannot require a client certificate on its listener;
 # the mutual half of the hop into it, and its hop to the upstream, are row 7.
@@ -97,7 +100,8 @@ leaf() { # <name> <subjectAltName>
 }
 leaf oauth2-proxy "DNS:oauth2-proxy,IP:127.0.0.1"
 leaf issuer "DNS:issuer"
-openssl rand -hex 24 > etc/client-secret
+# oauth2-proxy sends the file's bytes as they are, a trailing newline included.
+openssl rand -hex 24 | tr -d '\n' > etc/client-secret
 # The images run as non-root users; the files are throwaway.
 chmod 0644 etc/*
 
@@ -260,18 +264,20 @@ email="$("${C[@]}" -b "$JAR" "$O/oauth2/userinfo" | python3 -I -c 'import json,s
 
 # --- 6. why `on`: the same image under `only` -------------------------------
 o2p_run "$TAG-only" oauth2-proxy-only "$OP_ONLY" -e GODEBUG=fips140=only
-# A process that stops at start under `only` is reported by the check below
-# through its log, so the wait gives up without failing.
+# Wait until the process has stopped or serves.
 i=0
-until ready "https://oauth2-proxy:${OP_ONLY}/ping"; do
+while [ "$(docker inspect -f '{{.State.Running}}' "$TAG-only" 2>/dev/null)" = "true" ] \
+    && ! ready "https://oauth2-proxy:${OP_ONLY}/ping"; do
     i=$((i + 1)); [ "$i" -lt 30 ] || break; sleep 1
 done
-to_issuer="$("${C[@]}" -o /dev/null -D - "https://oauth2-proxy:${OP_ONLY}/oauth2/start?rd=%2F" 2>/dev/null | location)" || true
-if [ -z "$to_issuer" ] && docker logs "$TAG-only" 2>&1 | grep -q 'use of CFB is not allowed in FIPS 140-only mode'; then
-    pass "under fips140=only sign-in stops at /oauth2/start on the CFB refusal (the reason the image runs with fips140=on)"
+only_log="$(docker logs "$TAG-only" 2>&1 || true)"
+if [ "$(docker inspect -f '{{.State.Running}}' "$TAG-only" 2>/dev/null)" != "true" ] \
+    && printf '%s\n' "$only_log" | grep -q 'use of SHA-1 is not allowed in FIPS 140-only mode' \
+    && printf '%s\n' "$only_log" | grep -q 'go-redis'; then
+    pass "under fips140=only the process stops at start on go-redis's SHA-1 script identifier (the reason the image runs with fips140=on)"
 else
-    fail "under fips140=only /oauth2/start redirected to '${to_issuer}' or logged no CFB refusal: check whether the image can move to fips140=only"
-    docker logs --tail 20 "$TAG-only" 2>&1 || true
+    fail "under fips140=only the process did not stop on go-redis's SHA-1 script identifier: find what stops it now, and whether the image can move to fips140=only"
+    printf '%s\n' "$only_log" | tail -20
 fi
 
 if [ "$FAILS" -ne 0 ]; then

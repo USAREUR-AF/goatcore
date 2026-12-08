@@ -11,14 +11,18 @@
 #                              toolchain's own crypto tree.
 #   GODEBUG=fips140=on         runs the module in approved mode; TLS negotiates
 #                              only approved versions, suites and key exchanges.
-#                              oauth2-proxy cannot run under `only`: it encrypts
-#                              the CSRF cookie and the session cookie with AES in
-#                              CFB mode (pkg/encryption/cipher.go, NewCFBCipher),
-#                              and `only` refuses CFB, so every sign-in stops at
-#                              its first step. The probe (tests/probe.sh) shows
-#                              both: sign-in end to end under `on`, and the CFB
-#                              refusal under `only`. The design document's
-#                              section 5 records this.
+#                              oauth2-proxy cannot run under `only`. It stops at
+#                              start: go-redis v9.4.0 computes the SHA-1 of each
+#                              Lua script at package initialisation (script.go,
+#                              NewScript, called by bsm/redislock), the
+#                              identifier Redis's EVALSHA takes, and `only`
+#                              refuses SHA-1. Past that, it encrypts the CSRF
+#                              cookie and the session cookie with AES in CFB
+#                              mode (pkg/encryption/cipher.go, NewCFBCipher),
+#                              which `only` refuses too. The probe
+#                              (tests/probe.sh) shows sign-in end to end under
+#                              `on`, and the stop at start under `only`. The
+#                              design document's section 5 records this.
 #
 # Source is the upstream release tag v7.6.0, checked against its commit, the
 # version every goatnet runs (ops/pins/fleet-pins.yaml), with one patch
