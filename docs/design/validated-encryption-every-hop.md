@@ -108,7 +108,7 @@ ADR 1305 decision 5's three steps fall into this order hop by hop. Step 1, the s
 
 The data router image that offers SecP256r1MLKEM768 first (§7) moves in the first wave, beside sign-in and SPIRE, as a step of its own with its own rollback and its own probe record. It keeps every group it accepts now (ADR 1305 step 1), so its rehearsal (§6.5) runs the router's probe before and after the move and checks that a client offering only X25519MLKEM768 still connects. A failed check stops the router step: the router stays on its previous pin, because the failure means the image dropped a group that step 1 keeps.
 
-Across goatnets, each wave climbs the release ladder: the rehearsal of §6.5, then the dev tier, the preproduction tier and the production tier, then every other goatnet in the pin table. A wave moves to the next tier only when every probe of the wave passes on the tier below.
+Across goatnets, each wave climbs the release ladder (`ops/release/ladder.yaml`, `docs/design/release-graduation.md`): the rehearsal of §6.5, then the dev tier, the preproduction tier and the production tier, then every other goatnet in the pin table. Each new image enters the pin table as a candidate: `graduate.py open` writes its record, and a dev-tier deviation carries it, with `fleet` unchanged. It moves to the preproduction tier's deviation once the dev tier's probes pass. It becomes `fleet` when the operator graduates it after the preproduction tier (ADR 1177); a lane never runs `graduate` or `abandon`. A pin table with no rungs, such as this repository's, takes the images as `fleet` directly. A wave moves to the next tier only when every probe of the wave passes on the tier below.
 
 ### 6.3 Moving a database to `sslmode=verify-full`
 
