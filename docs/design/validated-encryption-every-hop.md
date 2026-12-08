@@ -101,6 +101,8 @@ A component deploys once its §1 row reads built, measured and its probe passes 
 5. **grant-crypto (row 3) and the boundary host (row 2).**
 6. **Defense in depth (row 11)** last, because it changes the networks every earlier hop runs on.
 
+The data router image that offers SecP256r1MLKEM768 first (§7) moves in the first wave, beside sign-in and SPIRE, as a step of its own with its own rollback and its own probe record. It still accepts every FIPS group (ADR 1305 step 1), so its rehearsal (§6.5) runs the router's probe before and after the move and checks that a client offering only X25519MLKEM768 still connects. If that client fails, the router moves with item 4 instead.
+
 Across goatnets, each wave climbs the release ladder: the rehearsal of §6.5, then the dev tier, the preproduction tier and the production tier, then every other goatnet in the pin table. A wave moves to the next tier only when every probe of the wave passes on the tier below.
 
 ### 6.3 Moving a database to `sslmode=verify-full`
