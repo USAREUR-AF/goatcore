@@ -41,8 +41,11 @@ pub fn payload(data: &[u8]) {
     let _ = parse_health_check(data);
 }
 
+/// A fuzz target: one input, every parser it covers run on it.
+pub type Target = fn(&[u8]);
+
 /// Every target by its name: the fuzz binary's name and its corpus directory.
-pub const TARGETS: &[(&str, fn(&[u8]))] = &[
+pub const TARGETS: &[(&str, Target)] = &[
     ("frame", frame),
     ("handshake", handshake),
     ("auth", auth),
