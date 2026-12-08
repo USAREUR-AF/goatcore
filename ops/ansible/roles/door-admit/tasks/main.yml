@@ -5,28 +5,66 @@
       - door_admit_name is match('^[a-z0-9][a-z0-9-]{0,62}$')
       - door_admit_state in ['present', 'absent']
       - door_admit_state == 'absent' or (door_admit_upstream is match('^https?://'))
+      # An https upstream is dialled with door-admit's SVID, which only the mutual-TLS mode has.
       - >-
         door_admit_state == 'absent' or door_admit_upstream is not match('^https://')
-        or (door_admit_upstream_server_name | length > 0 and door_admit_upstream_spiffe_id is match('^spiffe://'))
+        or (door_admit_mtls | bool and door_admit_upstream_server_name | length > 0
+            and door_admit_upstream_spiffe_id is match('^spiffe://'))
       - door_admit_state == 'absent' or (door_admit_rules.admit is defined)
       - door_admit_state == 'absent' or door_admit_image is search('@sha256:[0-9a-f]{64}$')
-      - door_admit_state == 'absent' or (door_admit_spiffe_helper_image | default(fabric_health_spiffe_helper_image | default(''))) is search('@sha256:')
+      - >-
+        door_admit_state == 'absent' or not (door_admit_mtls | bool)
+        or (door_admit_spiffe_helper_image | default(fabric_health_spiffe_helper_image | default(''))) is search('@sha256:')
     fail_msg: >-
-      door-admit needs a name, an http:// or https:// upstream (https with
-      door_admit_upstream_server_name and door_admit_upstream_spiffe_id), an expanded rule
-      document, and both images pinned by digest: door_admit_image and the spiffe-helper image
-      (fabric_health_spiffe_helper_image from the SPIRE group_vars, or
-      door_admit_spiffe_helper_image) (state={{ door_admit_state }}).
+      door-admit needs a name, an http:// or https:// upstream (https only with
+      door_admit_mtls, door_admit_upstream_server_name and door_admit_upstream_spiffe_id),
+      an expanded rule document, door_admit_image pinned by digest and, with door_admit_mtls,
+      the spiffe-helper image pinned by digest (fabric_health_spiffe_helper_image from the
+      SPIRE group_vars, or door_admit_spiffe_helper_image) (state={{ door_admit_state }}).
+
+# door_admit_mtls needs SPIRE on this host: the agent's Workload API socket for the
+# spiffe-helper, and the server for the registration entry. Without door_admit_mtls
+# nothing here touches SPIRE.
+- name: door-admit | SPIRE agent socket (door_admit_mtls)
+  ansible.builtin.stat:
+    path: "{{ door_admit_spire_socket_dir }}/agent.sock"
+  register: door_admit_agent_sock
+  become: true
+  when: door_admit_state == 'present' and door_admit_mtls | bool
+
+- name: door-admit | SPIRE server answers (door_admit_mtls)
+  ansible.builtin.command:
+    argv: [docker, exec, spire-server, "{{ spire_bin_dir | default('/opt/spire/bin') }}/spire-server", healthcheck]
+  register: door_admit_spire_server
+  changed_when: false
+  failed_when: false
+  become: true
+  when: door_admit_state == 'present' and door_admit_mtls | bool
+
+- name: door-admit | refuse door_admit_mtls without SPIRE
+  ansible.builtin.assert:
+    that:
+      - door_admit_agent_sock.stat.exists | default(false) and door_admit_agent_sock.stat.issock | default(false)
+      - door_admit_spire_server.rc | default(1) == 0
+    fail_msg: >-
+      door-admit-{{ door_admit_name }}: door_admit_mtls is true, but SPIRE is not running here
+      (agent socket {{ door_admit_spire_socket_dir }}/agent.sock:
+      {{ 'present' if (door_admit_agent_sock.stat.issock | default(false)) else 'missing' }};
+      spire-server healthcheck: {{ 'ok' if (door_admit_spire_server.rc | default(1)) == 0 else 'failed' }}).
+      Deploy SPIRE on this host first, or leave door_admit_mtls false.
+    quiet: true
+  when: door_admit_state == 'present' and door_admit_mtls | bool
 
 # door-admit's SVID: spiffe://<trust domain>/door-admit-<name>, issued to the
 # spiffe-helper sidecar by its compose label; the first DNS name is the Subject CN.
-- name: door-admit | SPIRE registration entry
+- name: door-admit | SPIRE registration entry (door_admit_mtls)
   ansible.builtin.include_tasks: "{{ playbook_dir }}/roles/spire/tasks/entry.yml"
   vars:
     spire_entry_spiffe_id: "door-admit-{{ door_admit_name }}"
     spire_entry_selector: "docker:label:com.docker.compose.service:door-admit-{{ door_admit_name }}-spiffe-helper"
     spire_entry_dns_name: "door-admit-{{ door_admit_name }}"
     spire_entry_state: "{{ door_admit_state }}"
+  when: door_admit_mtls | bool
 
 - name: door-admit | compose directory
   ansible.builtin.file:
@@ -48,7 +86,7 @@
     group: "{{ door_admit_spire_uid }}"
     mode: "0700"
   become: true
-  when: door_admit_state == 'present'
+  when: door_admit_state == 'present' and door_admit_mtls | bool
 
 - name: door-admit | spiffe-helper configuration
   ansible.builtin.template:
@@ -59,7 +97,7 @@
     mode: "0644"
   become: true
   notify: "restart door-admit"
-  when: door_admit_state == 'present'
+  when: door_admit_state == 'present' and door_admit_mtls | bool
 
 # The Python program this image replaces was copied here by earlier versions of the role.
 - name: door-admit | remove the old script
@@ -98,6 +136,7 @@
     project_src: "{{ door_admit_root }}/door-admit-{{ door_admit_name }}"
     state: present
     pull: missing
+    remove_orphans: true   # the spiffe-helper, when door_admit_mtls goes back to false
   become: true
   when: door_admit_state == 'present'
 
@@ -105,7 +144,7 @@
   ansible.builtin.meta: flush_handlers
 
 # `door-admit health` asks the loopback health listener inside the container: it
-# answers once door-admit has loaded its SVID, rules and listeners.
+# answers once door-admit has loaded its rules, its SVID (door_admit_mtls) and its listeners.
 - name: door-admit | the container is running and answers its health path
   ansible.builtin.command:
     cmd: docker exec door-admit-{{ door_admit_name }} /usr/local/bin/door-admit health

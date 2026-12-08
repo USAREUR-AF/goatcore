@@ -33,11 +33,15 @@ def compose(**over):
 
 
 class ComposeTest(unittest.TestCase):
-    def test_plain_beside_mutual_tls_by_default(self):
-        s = compose()["door-admit-wiki"]
-        self.assertIn("--listen=0.0.0.0:8443", s["command"])
+    def test_plain_only_by_default_needs_no_spire(self):
+        services = compose()
+        s = services["door-admit-wiki"]
+        self.assertIn("--listen=", s["command"])
         self.assertIn("--plain-listen=0.0.0.0:8080", s["command"])
-        self.assertEqual(s["expose"], ["8443", "8080"])
+        self.assertEqual(s["expose"], ["8080"])
+        self.assertFalse(any(a.startswith(("--tls-", "--allow-client-id")) for a in s["command"]))
+        self.assertNotIn("./svid:/svid:ro", s["volumes"])
+        self.assertEqual(list(services), ["door-admit-wiki"])
 
     def test_mutual_tls_only_when_switched_on(self):
         s = compose(door_admit_mtls=True)["door-admit-wiki"]
@@ -55,17 +59,17 @@ class ComposeTest(unittest.TestCase):
         self.assertEqual(s["expose"], ["8443", "8080"])
 
     def test_trust_domain_override(self):
-        s = compose(spire_trust_domain="td.example")["door-admit-wiki"]
+        s = compose(door_admit_mtls=True, spire_trust_domain="td.example")["door-admit-wiki"]
         self.assertIn("--allow-client-id=spiffe://td.example/oauth2-proxy-ext-wiki", s["command"])
 
     def test_https_upstream_names_its_identity(self):
-        s = compose(door_admit_upstream="https://wiki.example.org:8443", door_admit_upstream_server_name="wiki",
+        s = compose(door_admit_mtls=True, door_admit_upstream="https://wiki.example.org:8443", door_admit_upstream_server_name="wiki",
                     door_admit_upstream_spiffe_id="spiffe://zagros.example.org/wiki")["door-admit-wiki"]
         self.assertIn("--upstream-server-name=wiki", s["command"])
         self.assertIn("--upstream-spiffe-id=spiffe://zagros.example.org/wiki", s["command"])
 
     def test_helper_writes_the_files_door_admit_reads(self):
-        services = compose()
+        services = compose(door_admit_mtls=True)
         helper = services["door-admit-wiki-spiffe-helper"]
         self.assertEqual(helper["image"], HELPER)
         self.assertEqual(helper["user"], services["door-admit-wiki"]["user"])
@@ -80,7 +84,7 @@ class ComposeTest(unittest.TestCase):
 
     def test_helper_image_override(self):
         other = "registry.example/spiffe-helper@sha256:" + "c" * 64
-        helper = compose(door_admit_spiffe_helper_image=other)["door-admit-wiki-spiffe-helper"]
+        helper = compose(door_admit_mtls=True, door_admit_spiffe_helper_image=other)["door-admit-wiki-spiffe-helper"]
         self.assertEqual(helper["image"], other)
 
 

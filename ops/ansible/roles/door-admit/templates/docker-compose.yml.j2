@@ -1,13 +1,14 @@
 ---
 # Rendered by the door-admit role (ADR 1254). Do not edit on the host.
 {% set td = spire_trust_domain if spire_trust_domain is defined else (site_id ~ '.' ~ site_dns_zone) %}
-{% set plain = not (door_admit_mtls | bool) or (door_admit_plain_fallback | bool) %}
+{% set mtls = door_admit_mtls | bool %}
+{% set plain = not mtls or (door_admit_plain_fallback | bool) %}
 services:
   door-admit-{{ door_admit_name }}:
     image: "{{ door_admit_image }}"
     container_name: "door-admit-{{ door_admit_name }}"
     command:
-      - "--listen=0.0.0.0:8443"
+      - "--listen={{ '0.0.0.0:8443' if mtls else '' }}"
 {% if plain %}
       - "--plain-listen=0.0.0.0:8080"
 {% endif %}
@@ -17,10 +18,12 @@ services:
       - "--upstream-spiffe-id={{ door_admit_upstream_spiffe_id }}"
 {% endif %}
       - "--rules=/app/rules.json"
+{% if mtls %}
       - "--tls-cert=/svid/door-admit-cert.pem"
       - "--tls-key=/svid/door-admit-key.pem"
       - "--tls-bundle=/svid/spire-bundle.pem"
       - "--allow-client-id=spiffe://{{ td }}/oauth2-proxy-ext-{{ door_admit_name }}"
+{% endif %}
     read_only: true
     user: "{{ door_admit_spire_uid }}:{{ door_admit_spire_uid }}"
     cap_drop: [ALL]
@@ -33,15 +36,20 @@ services:
     networks:
       - "{{ door_admit_network }}"
     expose:
+{% if mtls %}
       - "8443"
+{% endif %}
 {% if plain %}
       - "8080"
 {% endif %}
     volumes:
       - "./rules.json:/app/rules.json:ro"
+{% if mtls %}
       - "./svid:/svid:ro"
+{% endif %}
     labels:
       - "traefik.enable=false"
+{% if mtls %}
 
   # Fetches and rotates door-admit's SVID (spiffe://{{ td }}/door-admit-{{ door_admit_name }})
   # from the SPIRE agent's Workload API into ./svid. The registration entry's
@@ -65,6 +73,7 @@ services:
       - "./svid:/svid"
     labels:
       - "traefik.enable=false"
+{% endif %}
 
 networks:
   "{{ door_admit_network }}":
