@@ -78,15 +78,7 @@
     # .env template below guards each with `is defined` so sites with no pin
     # still render cleanly.
 
-  tasks:
-    # The stack's watcher (mgmt-host-compose-watch) revives any exited service of
-    # /opt/mgmt-host from the compose files on disk. While this play rewrites
-    # those files, stops or recreates services, it must not act: it would start a
-    # container from the old file. So the deploy runs as one block that pauses
-    # the watcher first and clears its own pause last, and the watcher role runs
-    # in post_tasks, after the stack is up. A deploy that fails in between leaves
-    # the pause on purpose (reviving into a half-changed stack is worse), and the
-    # rescue says so. ComposeWatchPaused alerts on a pause held over 30m.
+  pre_tasks:
     # The Kratos image this run leaves running: ory_kratos_image when the group_vars pin
     # it (the .env render writes it), else the ORY_KRATOS_IMAGE the ory role wrote into
     # .env, which the merge keeps. Reads that one key only, and changes nothing.
@@ -99,7 +91,7 @@
       check_mode: false
       tags: [always]
 
-    # Before anything on the host changes, the watcher pause included. Kratos and Hydra
+    # In pre_tasks: before the roles and the watcher pause change anything. Kratos and Hydra
     # log in with this password over SCRAM-SHA-256, which keys an HMAC with it; the Go
     # FIPS module refuses an HMAC key under 112 bits, so Kratos on its FIPS image
     # (fips140=only) does not start on a shorter one. Only where that image runs: on the
@@ -119,6 +111,15 @@
         is search('/goat-ory-kratos-fips[:@]')
       tags: [always]
 
+  tasks:
+    # The stack's watcher (mgmt-host-compose-watch) revives any exited service of
+    # /opt/mgmt-host from the compose files on disk. While this play rewrites
+    # those files, stops or recreates services, it must not act: it would start a
+    # container from the old file. So the deploy runs as one block that pauses
+    # the watcher first and clears its own pause last, and the watcher role runs
+    # in post_tasks, after the stack is up. A deploy that fails in between leaves
+    # the pause on purpose (reviving into a half-changed stack is worse), and the
+    # rescue says so. ComposeWatchPaused alerts on a pause held over 30m.
     - name: Deploy the stack with the watcher paused
       block:
         - name: Pause mgmt-host-compose-watch for the deploy (unless another pause is set)
