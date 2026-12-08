@@ -54,7 +54,14 @@ tls() { # endpoint, then s_client options
     printf 'GET /healthz HTTP/1.0\r\n\r\n' | timeout 10 env -u OPENSSL_CONF openssl s_client -brief -connect "$ep" \
         -CAfile "$CA" -verify_return_error -ign_eof "$@" >"$work/out" 2>&1 || true
 }
-alert() { grep -o -E '(alert [a-z ]+|SSL alert number [0-9]+|no protocols available|no ciphers available)' "$work/out" | head -1; }
+alert() { # the alert the server sent, with its number (e.g. "alert handshake failure, 40")
+    local a n
+    a=$(grep -o -E 'alert [a-z ]+[a-z]' "$work/out" | head -1)
+    n=$(grep -o -E 'SSL alert number [0-9]+' "$work/out" | head -1 | grep -o -E '[0-9]+$')
+    if [ -n "$a" ]; then printf '%s%s\n' "$a" "${n:+, $n}"
+    elif [ -n "$n" ]; then printf 'alert %s\n' "$n"
+    else grep -o -E 'no protocols available|no ciphers available' "$work/out" | head -1; fi
+}
 
 # module
 if OPENSSL_CONF="$CNF" openssl list -providers >"$work/prov" 2>&1 \
