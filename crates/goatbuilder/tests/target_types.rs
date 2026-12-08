@@ -207,8 +207,8 @@ fn a_machine_of_the_wrong_family_is_refused() {
 
 /// An obs machine may be a small computer (GBI-51): the stack's images run on
 /// arm64, and the Raspberry Pi builder encrypts the root, so the group declares
-/// no data volume of its own. join-node and standup both plan it; a core
-/// machine on one is still refused.
+/// no data volume of its own and keeps Docker's data on that root. join-node and
+/// standup both plan it; a core machine on one is still refused.
 #[test]
 fn an_obs_machine_on_a_small_computer_is_planned() {
     let t = checkout();
@@ -217,7 +217,7 @@ fn an_obs_machine_on_a_small_computer_is_planned() {
     write(
         t.path(),
         "ops/ansible/group_vars/zagros_obs_hosts/vars.yml",
-        "obs_scrape_targets:\n  - {name: core-a-node, addr: \"192.0.2.10:9100\", job: node_exporter}\nluks_volumes_mgmt_host: []\n",
+        "obs_scrape_targets:\n  - {name: core-a-node, addr: \"192.0.2.10:9100\", job: node_exporter}\nluks_volumes_mgmt_host: []\ndocker_engine_data_root: /opt/docker-data/docker\n",
     );
     write(t.path(), "ops/ansible/host_vars/obs-1.yml", "platform_family: small-computer\n");
     let (rc, out) = run(t.path(), &join("obs", "obs-1", &["--dry-run"]));
