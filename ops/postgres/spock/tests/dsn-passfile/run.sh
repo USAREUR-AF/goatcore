@@ -14,7 +14,10 @@
 #   2. both subscriptions replicate again on the new DSN, rows flow both ways,
 #      and a new subscription with initial data sync works from the file
 #   3. a provider that asks for a cleartext password is refused, and the
-#      password reaches neither site's log nor the decoy's
+#      password is in neither site's log nor the decoy's, over each container's
+#      whole life: the fixture writes it without logging (q_unlogged), the
+#      check reads each log to a file, prints any line that holds it and fails,
+#      and a control container whose log does hold it proves the check sees it
 #   4. the passfile tasks stop the play, before any DSN changes, when the file's
 #      password does not sign in and when the container lacks the mount
 #   6. spock-drift-watch signs in to both sites from the same file, SCRAM only:
@@ -39,6 +42,24 @@ SPOCK_DIR="$DIR/spock"; PASSFILE="$SPOCK_DIR/replicator.pgpass"
 WORK="$(mktemp -d)"
 
 q() { docker exec "$PFX-$1" psql -U postgres -d "$2" -v ON_ERROR_STOP=1 -tAXq -c "$3"; }
+# q_unlogged <site> <db> <sql>: as q, in a session that logs no statement. The
+# image logs DDL and any statement over a second (conf/postgresql.conf), so a
+# fixture statement that holds the password goes through here. psql sends each
+# line of its input as its own statement, so the SETs act before the last one.
+q_unlogged() {
+  printf '%s\n' "SET log_statement = 'none';" "SET log_min_duration_statement = -1;" \
+    "SET log_min_error_statement = 'panic';" "$3" |
+    docker exec -i "$PFX-$1" psql -U postgres -d "$2" -v ON_ERROR_STOP=1 -tAXq -f -
+}
+# password_lines <container>: each line of the container's whole log that holds
+# the password, the password shown as <password>. The log is read to a file
+# first: a pipe into grep -q can close before docker logs ends, and under
+# pipefail that hides the match.
+password_lines() {
+  local l
+  docker logs "$1" > "$WORK/$1.log" 2>&1 || fail "could not read $1's log"
+  while IFS= read -r l; do echo "$1: ${l//"$PW"/<password>}"; done < <(grep -F -- "$PW" "$WORK/$1.log" || true)
+}
 fail() { echo "::error::$*"; exit 1; }
 cleanup() {
   [[ "${KEEP:-}" == 1 ]] && { echo "KEEP=1: containers $PFX-*, folder $DIR"; return; }
@@ -105,7 +126,7 @@ mkdir -p "$SPOCK_DIR"
 for s in a b; do start "$PFX-$s" -v "$SPOCK_DIR:$SPOCK_DIR:ro"; done
 for s in a b; do wait_ready "$PFX-$s"; done
 for s in a b; do
-  q "$s" postgres "CREATE ROLE replicator WITH LOGIN REPLICATION SUPERUSER PASSWORD \$pw\$${PW}\$pw\$;"
+  q_unlogged "$s" postgres "CREATE ROLE replicator WITH LOGIN REPLICATION SUPERUSER PASSWORD \$pw\$${PW}\$pw\$;"
   for db in d e; do
     q "$s" postgres "CREATE DATABASE $db;"
     q "$s" "$db" "CREATE EXTENSION IF NOT EXISTS spock; CREATE TABLE public.t (id int PRIMARY KEY);"
@@ -114,16 +135,12 @@ done
 
 echo "== DSNs written the old way, password= in each =="
 for s in a b; do
-  q "$s" d "SELECT spock.node_create('n_$s', 'host=$PFX-$s port=5432 dbname=d user=replicator password=''$CQ''');" >/dev/null
+  q_unlogged "$s" d "SELECT spock.node_create('n_$s', 'host=$PFX-$s port=5432 dbname=d user=replicator password=''$CQ''');" >/dev/null
   q "$s" d "SELECT spock.repset_add_table('default', 'public.t');" >/dev/null
 done
 for pair in "a b" "b a"; do
   read -r sub prov <<<"$pair"
-  q "$sub" d "SELECT spock.sub_create(subscription_name := 'sub_${prov}_${sub}',
-      provider_dsn := 'host=$PFX-$prov port=5432
-                       dbname=d user=replicator password=''$CQ''',
-      replication_sets := ARRAY['default'], synchronize_structure := false,
-      synchronize_data := false, forward_origins := ARRAY[]::text[]);" >/dev/null
+  q_unlogged "$sub" d "SELECT spock.sub_create(subscription_name := 'sub_${prov}_${sub}', provider_dsn := 'host=$PFX-$prov port=5432 dbname=d user=replicator password=''$CQ''', replication_sets := ARRAY['default'], synchronize_structure := false, synchronize_data := false, forward_origins := ARRAY[]::text[]);" >/dev/null
 done
 wait_replicating a d; wait_replicating b d
 q a d "INSERT INTO public.t VALUES (1);"; expect_rows b d 1
@@ -144,9 +161,13 @@ echo "  stopped at the check; DSNs unchanged; password not in the output"
 
 echo "== 4b. a container without the mount stops the play =="
 start "$PFX-nomount"; wait_ready "$PFX-nomount"
+# Made with q, so the image logs the statement: this container's log is the
+# control for the step 3 check below.
 q nomount postgres "CREATE ROLE replicator WITH LOGIN PASSWORD \$pw\$${PW}\$pw\$;"
 if play "$(passfile_tasks "$PFX-nomount")"; then fail "the play went on in a container without the mount"; fi
 grep -q 'predates the' "$WORK/play.out" || fail "the refusal does not name the missing mount: $(tail -20 "$WORK/play.out")"
+[[ -n "$(password_lines "$PFX-nomount")" ]] \
+  || fail "control: the password the image logged is not found in $PFX-nomount's log, so the log check sees nothing"
 docker rm -fv "$PFX-nomount" >/dev/null
 echo "  stopped, naming the mount"
 
@@ -210,9 +231,12 @@ if out="$(q a d "SELECT spock.sub_create(subscription_name := 'sub_decoy_a', pro
   fail "a subscription to a cleartext-password provider was created"
 fi
 grep -q 'authentication method requirement "scram-sha-256" failed' <<<"$out" || fail "refused for another reason: $out"
+leaks=""
 for c in a b decoy; do
-  if docker logs "$PFX-$c" 2>&1 | grep -qF "$PW"; then fail "the password is in $PFX-$c's log"; fi
+  lines="$(password_lines "$PFX-$c")"
+  [[ -z "$lines" ]] || leaks+="$lines"$'\n'
 done
+[[ -z "$leaks" ]] || { printf '%s' "$leaks"; fail "the password is in a container log (lines above)"; }
 echo "  refused by require_auth; the password is in no log"
 
 echo "== 6. spock-drift-watch signs in from the same file, SCRAM only =="
