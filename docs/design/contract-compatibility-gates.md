@@ -21,7 +21,7 @@ A row's state changes only in the pull request that makes its gate run in CI.
 
 ## 2. The last release
 
-The last release of a contract is the newest tag of the binary that reads it, reachable from HEAD, with no pre-release suffix (a `-rc.N` tag is not a release). The gate reads the contract at that tag with `git show`. It keeps no copy in the tree and uses no network, the way `ops/ci/check-error-codes-kept.py` reads the error catalog. Each job that runs a gate checks out with `fetch-depth: 0` so the tags are present.
+The last release of a contract is the newest tag of the binary that reads it, reachable from HEAD and not on HEAD itself, with no pre-release suffix (a `-rc.N` tag is not a release). On a tag push HEAD carries the new release's tag, so the gate compares the new release with the one before it. The gate reads the contract at that tag with `git show`. It keeps no copy in the tree and uses no network, the way `ops/ci/check-error-codes-kept.py` reads the error catalog. Each job that runs a gate checks out with `fetch-depth: 0` so the tags are present.
 
 A contract that did not exist at the last release is new: the gate records that and passes.
 
@@ -50,13 +50,13 @@ Branches of `anyOf`, `oneOf` and `allOf` are compared in order. `then`, `else`, 
 
 The rule check catches a break that no fixture exercises. The replay catches what the rule check cannot follow, such as a document matching two `oneOf` branches.
 
-**Measured.** At HEAD against `goatbuilder/v0.18.9`, all four contracts pass, replaying 3, 181, 4 and 15 documents. Run over every pair of consecutive goatbuilder releases, the rules refuse one change: `goatbuilder/v0.11.1` turned `os.golden_image.file` in the platform family schema from a string into an object. They report the two `pattern` changes in the target type schema at `goatbuilder/v0.9.0` as undecided, which a record accepts. They pass the platform family's `models` at `goatbuilder/v0.9.0`, which became a `oneOf` of the old array form and a new map form. The self-test (`--self-test`) holds 27 rule cases and 7 repository cases.
+**Measured.** At HEAD against `goatbuilder/v0.18.9`, all four contracts pass, replaying 3, 181, 4 and 15 documents. Run over every pair of consecutive goatbuilder releases, the rules refuse one change: `goatbuilder/v0.11.1` turned `os.golden_image.file` in the platform family schema from a string into an object. They report the two `pattern` changes in the target type schema at `goatbuilder/v0.9.0` as undecided, which a record accepts. They pass the platform family's `models` at `goatbuilder/v0.9.0`, which became a `oneOf` of the old array form and a new map form. The self-test (`--self-test`) holds 27 rule cases and 8 repository cases.
 
 ### 3.2 Pin table (gate 3)
 
 Built: `crates/goatbuilder/tests/pins_compat.rs`, run by the `pin-table` job of `.github/workflows/contract-gates.yml` on every pull request that changes the pin files, goatbuilder's source or the test.
 
-The pin table has no schema file. Its rules are code in `crates/goatbuilder/src/pins.rs`, so the gate runs the reader itself. The test builds a scratch tree from the release: its `ops/pins/fleet-pins.yaml`, `parity-capabilities.yaml` and `unmigrated-pins.txt`, read with `git show`, and its target types and platform families, since the table places components by them. The intent schema is this build's, because the intent the build renders is this build's output and a newer build is not held to an older reader of it. The public table declares no goatnet, so the test adds a synthetic one, `zagros`, and declares each row with no public image absent on it, the way `crates/goatbuilder/tests/first_bite_public_pins.rs` does. This build's `goatbuilder pins` must then render the tree. A refusal with an error code (exit 2) fails the gate.
+The pin table has no schema file. Its rules are code in `crates/goatbuilder/src/pins.rs`, so the gate runs the reader itself. The test builds a scratch tree from the release: its `ops/pins/fleet-pins.yaml`, `parity-capabilities.yaml` and `unmigrated-pins.txt`, read with `git show`, and its target types and platform families, since the table places components by them. The intent schema is this build's, because the intent the build renders is this build's output and a newer build is not held to an older reader of it. The public table declares no goatnet, so the test adds a synthetic one, `zagros`, and declares each row with no public image absent on it, the way `crates/goatbuilder/tests/first_bite_public_pins.rs` does. This build's `goatbuilder pins` must then render the tree; any nonzero exit fails the gate.
 
 The pin tables under `ops/goatbuilder/fixtures/` are partial tables made for other tests: `goatbuilder` 0.18.8 refuses each of them in the 0.18.8 tree. They are not replayed.
 
