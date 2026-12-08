@@ -10,9 +10,9 @@ name: netbird-mgmt-fips-image
 #         management process, TLS on its listener accepting an approved
 #         handshake and refusing ChaCha20 and X25519 (and the same image with
 #         fips140=off accepting them), and the key-exchange group a FIPS-mode
-#         client ends on (SecP256r1MLKEM768 whenever it offers it, also after
-#         X25519MLKEM768; refused with X25519MLKEM768 alone; P-256 when it
-#         offers only P-256).
+#         client ends on (SecP256r1MLKEM768 when it offers it first;
+#         X25519MLKEM768 when it offers X25519MLKEM768 first or alone; P-256
+#         when it offers only P-256).
 # end-to-end: on amd64, the mgmt-host-bootstrap integration test that
 #         netbird-mgmt.yml runs against the fleet image, here against the
 #         fips image: Postgres, signal, management, an account, the bootstrap

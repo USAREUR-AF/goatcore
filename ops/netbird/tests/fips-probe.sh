@@ -23,9 +23,12 @@
 #   4. The key-exchange group a TLS client in FIPS mode (tests/tlsgroup, built
 #      with GOFIPS140, run with GODEBUG=fips140=only) ends on: offering
 #      SecP256r1MLKEM768 first, SecP256r1MLKEM768 (ADR 1305 decision 5,
-#      step 1); offering X25519MLKEM768 first and SecP256r1MLKEM768 second,
-#      SecP256r1MLKEM768 (X25519MLKEM768 is not approved under fips140);
-#      offering X25519MLKEM768 alone, refused; offering P-256 only, P-256.
+#      step 1: the server accepts it); offering X25519MLKEM768 first and
+#      SecP256r1MLKEM768 second, X25519MLKEM768 (a Go 1.26 server holding both
+#      picks X25519MLKEM768); offering X25519MLKEM768 alone, X25519MLKEM768
+#      (management sets no group list, so it keeps the groups it accepted
+#      before until step 3 of the same decision drops X25519MLKEM768);
+#      offering P-256 only, P-256.
 # Management end to end on this image (Postgres, signal, an account, the
 # bootstrap service user and the REST API) is the mgmt-host-bootstrap
 # integration test, which netbird-mgmt-fips-image.yml runs against it.
@@ -205,12 +208,12 @@ got="$(group_of SecP256r1MLKEM768,CurveP256)"
     && pass "negotiates SecP256r1MLKEM768 with a FIPS client offering it first" \
     || fail "with a FIPS client offering SecP256r1MLKEM768 first ended on '${got}'"
 got="$(group_of X25519MLKEM768,SecP256r1MLKEM768,CurveP256)"
-[ "$got" = "SecP256r1MLKEM768" ] \
-    && pass "picks SecP256r1MLKEM768 when a FIPS client offers X25519MLKEM768 first" \
+[ "$got" = "X25519MLKEM768" ] \
+    && pass "picks X25519MLKEM768 when a FIPS client offers it ahead of SecP256r1MLKEM768" \
     || fail "with a FIPS client offering X25519MLKEM768 then SecP256r1MLKEM768 ended on '${got}'"
 got="$(group_of X25519MLKEM768)"
-[ "$got" = "error" ] \
-    && pass "refuses a FIPS client offering X25519MLKEM768 alone" \
+[ "$got" = "X25519MLKEM768" ] \
+    && pass "still accepts a FIPS client offering X25519MLKEM768 alone" \
     || fail "with a FIPS client offering X25519MLKEM768 alone ended on '${got}'"
 got="$(group_of CurveP256)"
 [ "$got" = "CurveP256" ] \

@@ -76,15 +76,12 @@ FROM source AS builder-fips
 ENV GOFIPS140=v1.0.0-c2097c7c \
     GOTOOLCHAIN=local
 RUN test "$(cat "$(go env GOROOT)/lib/fips140/certified.txt")" = "v1.0.0-c2097c7c"
-# Key exchange (ADR 1305 decisions 1 and 5, step 1): management sets no group
-# list on the TLS listener it serves from HttpConfig.CertFile and CertKey
-# (loadTLSConfig, management/internals/server/boot.go, used for gRPC and
-# HTTP), so Go 1.26 would accept X25519MLKEM768, which a FIPS-claiming hop does
-# not offer. The patch sets SecP256r1MLKEM768, P-256, P-384, P-521 and X25519
-# (X25519 drops out under fips140); the grep proves it is in the built source.
-COPY patches/fips-tls-groups.patch /build/patches/fips-tls-groups.patch
-RUN git apply --verbose /build/patches/fips-tls-groups.patch \
- && grep -q 'tls.SecP256r1MLKEM768, tls.CurveP256' management/internals/server/boot.go
+# Key exchange (ADR 1305 decision 5, step 1): management sets no group list on
+# the TLS listener it serves from HttpConfig.CertFile and CertKey
+# (loadTLSConfig, management/internals/server/boot.go, used for gRPC and HTTP),
+# so under fips140 Go 1.26 accepts SecP256r1MLKEM768 beside the groups it
+# accepted before, X25519MLKEM768 among them, with no patch. X25519MLKEM768
+# stays until step 3 drops it; tests/fips-probe.sh checks each group.
 RUN CGO_ENABLED=1 go test -count=1 -run '^TestServiceUser' ./management/cmd/
 RUN CGO_ENABLED=1 GOOS=linux \
     go build -trimpath -ldflags "-s -w" -o /build/netbird-mgmt ./management \
