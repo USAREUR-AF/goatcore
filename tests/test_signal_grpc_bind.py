@@ -69,7 +69,11 @@ class Compose(unittest.TestCase):
 
 
 class Bind(unittest.TestCase):
+    # A federating host: its addresses are dialled by its peers.
+    BASE = {"federation_peers_for_a": "100.127.0.9:10000", "federation_peers_for_b": "100.127.0.9:10000"}
+
     def run_tasks(self, host_vars):
+        host_vars = dict(self.BASE, **host_vars)
         """(returncode, output, {key: value} from the written .env)."""
         require(self)
         with tempfile.TemporaryDirectory() as t:
@@ -150,6 +154,51 @@ class Bind(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(vals["SIGNAL_GRPC_BIND_MESH"], "203.0.113.9")
         self.assertNotIn("SIGNAL_GRPC_BIND_WG_CP0", vals)
+
+
+
+class BindNotFederating(Bind):
+    """Federation off: :10000 stays on loopback unless signal_uri dials an address on it."""
+    BASE = {}
+
+    def test_federation_off_signal_uri_through_traefik_is_loopback_only(self):
+        vals = self.ok({"mesh_ip_a": "100.127.0.1", "wg_cp0_client_address": "198.18.0.1",
+                        "signal_uri": "netbird.zagros.example:443"})
+        self.assertEqual(published(vals), ["127.0.0.1", "127.0.0.2", "127.0.0.3"])
+
+    def test_federation_off_router_b_is_loopback_only(self):
+        vals = self.ok({"router_role": "B", "mesh_ip_a": "100.127.0.1", "mesh_ip_b": "100.127.0.2",
+                        "signal_uri": "netbird.zagros.example:443"})
+        self.assertEqual(published(vals), ["127.0.0.1", "127.0.0.2", "127.0.0.3"])
+
+    def test_federation_off_neither_address_is_accepted(self):
+        vals = self.ok({"mesh_ip_a": "TBD"})
+        self.assertEqual(published(vals), ["127.0.0.1", "127.0.0.2", "127.0.0.3"])
+
+    def test_federation_off_signal_uri_on_the_mesh_publishes_the_mesh_only(self):
+        vals = self.ok({"mesh_ip_a": "100.127.0.1", "wg_cp0_client_address": "198.18.0.1",
+                        "signal_uri": "100.127.0.1:10000"})
+        self.assertEqual(published(vals), ["127.0.0.1", "100.127.0.1", "127.0.0.3"])
+
+    def test_federation_off_signal_uri_on_wg_cp0_publishes_wg_cp0_only(self):
+        vals = self.ok({"mesh_ip_a": "100.127.0.1", "wg_cp0_client_address": "198.18.0.1",
+                        "signal_uri": "198.18.0.1:10000"})
+        self.assertEqual(published(vals), ["127.0.0.1", "127.0.0.2", "198.18.0.1"])
+
+    def test_federation_ingress_publishes_both(self):
+        vals = self.ok({"mesh_ip_a": "100.127.0.1", "wg_cp0_client_address": "198.18.0.1",
+                        "signal_federation_ingress_enabled": True})
+        self.assertEqual(published(vals), ["127.0.0.1", "100.127.0.1", "198.18.0.1"])
+
+    def test_federation_proxy_publishes_both(self):
+        vals = self.ok({"mesh_ip_a": "100.127.0.1", "wg_cp0_client_address": "198.18.0.1",
+                        "signal_federation_proxy_enabled": True})
+        self.assertEqual(published(vals), ["127.0.0.1", "100.127.0.1", "198.18.0.1"])
+
+    # Inherited federating-host cases do not apply without peers.
+    test_mesh_and_wg_cp0 = test_router_b_takes_mesh_ip_b = None
+    test_host_not_on_netbird_binds_wg_cp0_only = test_host_without_wg_cp0_publishes_each_address_once = None
+    test_mesh_and_wg_cp0_on_one_address_publish_it_once = test_refuses_neither_address = None
 
 
 if __name__ == "__main__":

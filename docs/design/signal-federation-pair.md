@@ -88,7 +88,7 @@ phase 13, after the founder-side mirror and the joiner's second Spock wiring.
 `goatbuilder standup` refuses a joining site (GB-611), so join-node is the one
 planner of these rows.
 The token is enforced before any public path reaches a node.
-signal-a publishes its gRPC port on loopback, the node's mesh IP and its wg-cp0 address, never on every address; a node with neither address is refused (`ops/ansible/tasks/signal-grpc-bind.yml`, built, tested: `tests/test_signal_grpc_bind.py`).
+signal-a publishes its gRPC port on loopback, and on the node's mesh IP and wg-cp0 address only when the node federates (peers, federation-proxy or federation ingress on) or its `signal_uri` dials that address on :10000; never on every address. A federating node with neither address is refused (`ops/ansible/tasks/signal-grpc-bind.yml`, built, tested: `tests/test_signal_grpc_bind.py`).
 
 | # | Kind | Command (from `ops/ansible`) | Proves |
 |---|---|---|---|

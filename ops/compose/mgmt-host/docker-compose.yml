@@ -218,13 +218,12 @@ services:
     ports:
       # gRPC — peer signal + federation. Published on named addresses only,
       # never 0.0.0.0: loopback for the host-local canary and verify play
-      # (localhost:10000), this host's mesh IP, and its wg-cp0 address.
-      # Ansible (mgmt-host.yml) writes both variables from mesh_ip_a/b and
-      # wg_cp0_client_address and refuses a host with neither; an address
-      # the host does not use is written as a loopback address of its own
-      # (127.0.0.2, 127.0.0.3), so the three entries never repeat one.
-      # Peers reach signal_uri and federation peers reach this server on
-      # one of these addresses.
+      # (localhost:10000), and this host's mesh IP and wg-cp0 address when
+      # something dials them: the host federates, or signal_uri names one on
+      # :10000 (tasks/signal-grpc-bind.yml writes both variables and refuses
+      # a federating host with neither). An address not published is
+      # written as a loopback address of its own (127.0.0.2, 127.0.0.3), so
+      # the three entries never repeat one.
       - "127.0.0.1:10000:10000"
       - "${SIGNAL_GRPC_BIND_MESH:-127.0.0.2}:10000:10000"
       - "${SIGNAL_GRPC_BIND_WG_CP0:-127.0.0.3}:10000:10000"
