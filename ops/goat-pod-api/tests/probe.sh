@@ -31,9 +31,11 @@
 #   group     ADR 1305 decision 5, step 1: a FIPS client offering
 #             SecP256r1MLKEM768 first ends on it; the groups accepted before
 #             (X25519MLKEM768, P-256) are still accepted; SecP384r1MLKEM1024 is
-#             not added. Client hop: the agent ends on X25519MLKEM768 with a
-#             portal holding Go's default groups, and on SecP256r1MLKEM768 with
-#             a portal accepting only that group.
+#             not added. Client hop, step 1 (clients unchanged): the agent
+#             ends on X25519MLKEM768 against a Go-default portal, and on
+#             SecP256r1MLKEM768 with a portal accepting only that group. Client
+#             hop, step 2: the agent offers SecP256r1MLKEM768 first; until it
+#             does, that line is N/A (designed: ADR 1305 step 2).
 #
 # PROBE_KEEP=1 keeps the work directory (logs, openssl output) for a reader.
 #
@@ -373,9 +375,19 @@ group "SecP384r1MLKEM1024 alone is refused: step 1 adds only SecP256r1MLKEM768" 
 
 HS="$(grep -m1 '^handshake ' "$S/portal")"
 if [ "$HS" = "handshake TLS 1.3 TLS_AES_128_GCM_SHA256 X25519MLKEM768" ] || [ "$HS" = "handshake TLS 1.3 TLS_AES_256_GCM_SHA384 X25519MLKEM768" ]; then
-    pass "group: client hop: the agent ends on X25519MLKEM768 with a portal holding Go's default groups (${HS#handshake })"
+    pass "group: agent ends on X25519MLKEM768 against a Go-default portal (step 1: clients unchanged) (${HS#handshake })"
 else
-    fail "group: client hop: the agent ends on X25519MLKEM768 with a portal holding Go's default groups (${HS:-no handshake})"
+    fail "group: agent ends on X25519MLKEM768 against a Go-default portal (step 1: clients unchanged) (${HS:-no handshake})"
+fi
+OFFERED="$(grep -m1 '^offered ' "$S/portal")"
+FIRST="${OFFERED#offered }"
+FIRST="${FIRST%%,*}"
+if [ -z "$FIRST" ]; then
+    fail "group: client hop: agent offers SecP256r1MLKEM768 first (the stand-in portal recorded no offered groups)"
+elif [ "$FIRST" = SecP256r1MLKEM768 ]; then
+    pass "group: client hop: agent offers SecP256r1MLKEM768 first (${OFFERED})"
+else
+    na "group: client hop: agent offers SecP256r1MLKEM768 first (designed: ADR 1305 step 2)"
 fi
 clientrun pq go -cert "$W/portal.crt" -key "$W/portal.key" -groups SecP256r1MLKEM768
 HS="$(grep -m1 '^handshake ' "$W/c-pq/portal")"

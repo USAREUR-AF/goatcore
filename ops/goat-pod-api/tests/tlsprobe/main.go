@@ -11,8 +11,9 @@
 //	    key share for the first, so -groups chooses which groups are offered and which leads.
 //	tlsprobe portal -cert <pem> -key <pem> -addr-file <file> [-groups <g1,...>]
 //	    Listens on 127.0.0.1, writes its address to -addr-file, and prints one line per
-//	    connection: "handshake <version> <cipher> <group>", then "request <method> <path>"
-//	    for each HTTP request (answered 404), or "error <reason>" for a failed handshake.
+//	    connection: "offered <g1,g2,...>" (the client's groups, in the order it sent them),
+//	    "handshake <version> <cipher> <group>", then "request <method> <path>" for each HTTP
+//	    request (answered 404), or "error <reason>" for a failed handshake.
 //	tlsprobe freeport
 //	    Prints a free TCP port on 127.0.0.1.
 package main
@@ -175,6 +176,14 @@ func portal(args []string) error {
 		ReadHeaderTimeout: 10 * time.Second,
 		TLSConfig: &tls.Config{
 			Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12, CurvePreferences: prefs,
+			GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+				names := make([]string, 0, len(hello.SupportedCurves))
+				for _, id := range hello.SupportedCurves {
+					names = append(names, groupName(id))
+				}
+				fmt.Printf("offered %s\n", strings.Join(names, ","))
+				return nil, nil
+			},
 			VerifyConnection: func(cs tls.ConnectionState) error {
 				fmt.Printf("handshake %s %s %s\n", tls.VersionName(cs.Version), tls.CipherSuiteName(cs.CipherSuite), groupName(cs.CurveID))
 				return nil
