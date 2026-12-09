@@ -1,0 +1,16 @@
+# OpenSSL config for relay-metrics-ingest's front-door listener (OPENSSL_CONF).
+# Python's ssl module takes no TLS 1.3 suite list, so the suites and the key
+# exchange group come from here: AES-GCM only, P-256 (ADR 1302 decision 1).
+# The ingest refuses to start its front door if TLS 1.3 allows anything else.
+openssl_conf = openssl_init
+
+[openssl_init]
+ssl_conf = ssl_sect
+
+[ssl_sect]
+system_default = system_default_sect
+
+[system_default_sect]
+MinProtocol = TLSv1.3
+Ciphersuites = TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256
+Groups = P-256
