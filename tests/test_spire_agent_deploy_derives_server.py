@@ -19,13 +19,18 @@ ROOT = Path(__file__).resolve().parents[1]
 PLAY = ROOT / "ops/ansible/spire-agent-deploy.yml"
 
 LOCAL = {"ansible_connection": "local", "ansible_python_interpreter": "auto_silent"}
-SERVER = {"site_id": "zagros", "spire_enabled": True, "spire_server_bind_address": "192.0.2.10",
+# The server as the overlays write it (goatlite-render.py, ops/bootstrap/examples): a host of
+# <site>_hosts with router_role A, and no spire_enabled anywhere in the inventory.
+SERVER = {"site_id": "zagros", "router_role": "A", "spire_server_bind_address": "192.0.2.10",
           "spire_server_host_port": "8083"}
 
 
-def inventory(**hosts):
-    return {"all": {"hosts": {name: {**LOCAL, **v} for name, v in hosts.items()},
-                    "children": {"zagros_network_jump_hosts": {"hosts": {"nj-1": None}}}}}
+def inventory(site_groups, **hosts):
+    """hosts by name; site_groups maps <site>_hosts to its member names."""
+    children = {"zagros_network_jump_hosts": {"hosts": {"nj-1": None}}}
+    for g, members in site_groups.items():
+        children[g] = {"hosts": {m: None for m in members}}
+    return {"all": {"hosts": {name: {**LOCAL, **v} for name, v in hosts.items()}, "children": children}}
 
 
 class SpireAgentDeployDerivesTheServer(unittest.TestCase):
@@ -59,34 +64,48 @@ class SpireAgentDeployDerivesTheServer(unittest.TestCase):
             got = json.loads(out.read_text()) if out.exists() else {}
             return r.returncode, got, r.stdout + r.stderr
 
-    def test_the_sites_one_server_its_address_and_host_port(self):
-        rc, got, log = self.run_play(inventory(**{"nj-1": {"site_id": "zagros"}, "core-a": SERVER,
-                                                  "core-b": {**SERVER, "site_id": "beta", "spire_server_bind_address": "192.0.2.20"}}))
+    def test_the_sites_router_role_a_host_its_address_and_host_port(self):
+        rc, got, log = self.run_play(inventory(
+            {"zagros_hosts": ["core-a", "core-b"], "beta_hosts": ["core-c"]},
+            **{"nj-1": {"site_id": "zagros"}, "core-a": SERVER,
+               "core-b": {**SERVER, "router_role": "B", "spire_server_bind_address": "192.0.2.11"},
+               "core-c": {**SERVER, "site_id": "beta", "spire_server_bind_address": "192.0.2.20"}}))
         self.assertEqual(rc, 0, log)
         self.assertEqual(got, {"holder": "core-a", "address": "192.0.2.10", "port": "8083"})
 
+    def test_a_site_of_one_host_with_no_router_role_is_its_server(self):
+        one = {k: v for k, v in SERVER.items() if k != "router_role"}
+        rc, got, log = self.run_play(inventory({"zagros_hosts": ["core-a"]}, **{"nj-1": {"site_id": "zagros"}, "core-a": one}))
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(got["holder"], "core-a")
+
     def test_the_callers_values_are_kept(self):
-        rc, got, log = self.run_play(inventory(**{"nj-1": {"site_id": "zagros"}, "core-a": SERVER}),
+        rc, got, log = self.run_play(inventory({"zagros_hosts": ["core-a"]}, **{"nj-1": {"site_id": "zagros"}, "core-a": SERVER}),
                                      ["spire_agent_ca_holder=core-a", "spire_agent_server_address=198.51.100.7",
                                       "spire_agent_server_port=9081"])
         self.assertEqual(rc, 0, log)
         self.assertEqual(got, {"holder": "core-a", "address": "198.51.100.7", "port": "9081"})
 
-    def test_two_servers_in_the_site_is_refused(self):
-        rc, _, log = self.run_play(inventory(**{"nj-1": {"site_id": "zagros"}, "core-a": SERVER, "core-c": SERVER}))
+    def test_two_router_role_a_hosts_are_refused(self):
+        rc, _, log = self.run_play(inventory({"zagros_hosts": ["core-a", "core-c"]},
+                                             **{"nj-1": {"site_id": "zagros"}, "core-a": SERVER, "core-c": SERVER}))
         self.assertNotEqual(rc, 0)
-        self.assertIn("has 2 inventory host(s) with spire_enabled true", log)
+        self.assertIn("GB-483", log)
+        self.assertIn("core-a (router_role A), core-c (router_role A)", log)
 
-    def test_no_server_in_the_site_is_refused(self):
-        rc, _, log = self.run_play(inventory(**{"nj-1": {"site_id": "zagros"}, "core-b": {**SERVER, "site_id": "beta"}}))
+    def test_a_site_with_no_host_is_refused(self):
+        rc, _, log = self.run_play(inventory({"beta_hosts": ["core-b"]},
+                                             **{"nj-1": {"site_id": "zagros"}, "core-b": {**SERVER, "site_id": "beta"}}))
         self.assertNotEqual(rc, 0)
-        self.assertIn("has 0 inventory host(s) with spire_enabled true", log)
+        self.assertIn("zagros_hosts holds no host", log)
 
-    def test_a_loopback_server_address_is_refused(self):
-        rc, _, log = self.run_play(inventory(**{"nj-1": {"site_id": "zagros"},
-                                                  "core-a": {**SERVER, "spire_server_bind_address": "127.0.0.1"}}))
-        self.assertNotEqual(rc, 0)
-        self.assertIn("GB-490", log)
+    def test_an_address_server_bind_refuses_is_refused(self):
+        for bind in ("127.0.0.1", "0.0.0.0", "::1", "[::1]", "::", "localhost", "core-a.example.org", ""):
+            with self.subTest(bind=bind):
+                rc, _, log = self.run_play(inventory({"zagros_hosts": ["core-a"]}, **{
+                    "nj-1": {"site_id": "zagros"}, "core-a": {**SERVER, "spire_server_bind_address": bind}}))
+                self.assertNotEqual(rc, 0, log)
+                self.assertIn("GB-490", log)
 
 
 if __name__ == "__main__":
