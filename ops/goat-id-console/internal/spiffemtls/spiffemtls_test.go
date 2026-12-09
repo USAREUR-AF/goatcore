@@ -291,11 +291,11 @@ func TestServerConfigReloadsRotatedSVID(t *testing.T) {
 	}
 }
 
-// TestKeyExchangeGroups pins the group lists (ADR 1305 decision 5): the
+// TestKeyExchangeGroups pins the group lists (ADR 1305 decisions 1 and 5): the
 // package's own client ends on SecP256r1MLKEM768; a Go client with no group
-// list still ends on X25519MLKEM768, which the server keeps accepting until
-// step 3; a client that offers only P-256 still connects; X25519 alone is
-// refused.
+// list ends on SecP256r1MLKEM768 after a HelloRetryRequest; a client that
+// offers only P-256 or only P-384 still connects; X25519MLKEM768 alone and
+// X25519 alone are refused.
 func TestKeyExchangeGroups(t *testing.T) {
 	ca := newCA(t)
 	const (
@@ -324,8 +324,10 @@ func TestKeyExchangeGroups(t *testing.T) {
 		want  tls.CurveID // 0: refused
 	}{
 		{"package client", func(*tls.Config) {}, tls.SecP256r1MLKEM768},
-		{"Go defaults", func(c *tls.Config) { c.CurvePreferences = nil }, tls.X25519MLKEM768},
+		{"Go defaults", func(c *tls.Config) { c.CurvePreferences = nil }, tls.SecP256r1MLKEM768},
 		{"P-256 only", func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.CurveP256} }, tls.CurveP256},
+		{"P-384 only", func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.CurveP384} }, tls.CurveP384},
+		{"X25519MLKEM768 only", func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768} }, 0},
 		{"X25519 only", func(c *tls.Config) { c.CurvePreferences = []tls.CurveID{tls.X25519} }, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
