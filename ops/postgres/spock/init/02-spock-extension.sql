@@ -3,11 +3,17 @@
 -- Node registration (spock.node_create) and subscriptions (spock.sub_create)
 -- are driven by Ansible per-site, not here — the extension install is the
 -- only thing that's universal across every node.
+--
+-- PUBLIC holds no EXECUTE on Spock's functions: wherever goat creates the
+-- extension it revokes that grant, and the replicator holds its own
+-- (spock-mesh-peering, ory-narrow-repset).
 \c netbird
 CREATE EXTENSION IF NOT EXISTS spock;
+REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA spock FROM PUBLIC;
 
 \c netbird_idp
 CREATE EXTENSION IF NOT EXISTS spock;
+REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA spock FROM PUBLIC;
 
 -- netbird_events: per-site, not replicated. No Spock here.
 

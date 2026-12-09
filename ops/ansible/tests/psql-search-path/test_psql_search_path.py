@@ -179,6 +179,12 @@ ENV.filters["quote"] = shlex.quote
 ENV.filters["bool"] = lambda v: str(v).lower() in ("1", "true", "yes", "on")
 
 
+def spock_mesh_defaults() -> dict:
+    import yaml  # ansible-core's own dependency; this test runs with ansible-playbook on PATH
+
+    return yaml.safe_load((REPO / "ops/ansible/roles/spock-mesh-peering/defaults/main.yml").read_text())
+
+
 def render(value, ctx: dict):
     if isinstance(value, str):
         return ENV.from_string(value).render(**ctx)
@@ -245,7 +251,8 @@ def main() -> int:
             "spock_mesh_replicator_user": "r", "spock_mesh_local_node_name": "n",
             "spock_mesh_local_publisher_host": "h", "spock_mesh_replicator_password": "p", "spock_mesh_replicator_passfile": "/f",
             "spock_mesh_synchronize_data": False, "spock_mesh_forward_origins": [],
-            "spock_mesh_replicating_timeout_seconds": 1, "spock_mesh_replicating_poll_interval_seconds": 1}
+            "spock_mesh_replicating_timeout_seconds": 1, "spock_mesh_replicating_poll_interval_seconds": 1,
+            "spock_mesh_replicator_routines": spock_mesh_defaults()["spock_mesh_replicator_routines"]}
 
     print("SHOW search_path through each command's real argv, in a database its login owns")
     show = []
@@ -276,7 +283,7 @@ def main() -> int:
          "id-admin-console-store | postgres — neither database carries the spock extension",
          {"idac_pg_env": {"path": env_file}, "id_admin_console_db_container": CONTAINER, "item": DB}),
         ("ops/ansible/roles/observability/tasks/main.yml",
-         "Grant USAGE + SELECT on spock schema to 'monitoring' (best-effort)",
+         "Grant USAGE on the spock schema and SELECT on the tables the exporter reads to 'monitoring' (best-effort)",
          {"postgres_superuser_password": PASSWORD, "item": DB, "pg_monitoring_role": "monitoring"}),
         ("ops/ansible/roles/admit-audit/tasks/pg-role.yml",
          "Grant SELECT on public.peers to 'admit_audit' (best-effort)",

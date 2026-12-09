@@ -697,9 +697,13 @@ BEGIN
   IF to_regclass('public.goat_revocation_kinds_live') IS NOT NULL THEN
     GRANT SELECT ON public.goat_revocation_kinds_live TO goat_identity_revoke_owner;
   END IF;
-  -- The ledger's insert trigger puts the local apply in repair mode.
+  -- The ledger's insert trigger puts the local apply in repair mode. PUBLIC
+  -- holds no EXECUTE on Spock's functions, so the owner gets that one.
   IF to_regnamespace('spock') IS NOT NULL THEN
     GRANT USAGE ON SCHEMA spock TO goat_identity_revoke_owner;
+  END IF;
+  IF to_regprocedure('spock.repair_mode(boolean)') IS NOT NULL THEN
+    GRANT EXECUTE ON FUNCTION spock.repair_mode(boolean) TO goat_identity_revoke_owner;
   END IF;
 END $$;
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_replication_origin_session_is_setup() TO goat_identity_revoke_owner;

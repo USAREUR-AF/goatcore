@@ -50,6 +50,8 @@ import jinja2
 import yaml
 
 CO = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[4]
+# The Spock routines the replicator may call, as spock-mesh-peering grants them.
+SPOCK_MESH_ROUTINES = yaml.safe_load((CO / "ops/ansible/roles/spock-mesh-peering/defaults/main.yml").read_text())["spock_mesh_replicator_routines"]
 SPOCK_IMAGE = os.environ.get("PSQL_SEARCH_PATH_SPOCK_IMAGE", "")
 SPOCK = bool(SPOCK_IMAGE)
 TAG = f"login-owned-db-{os.getpid()}"
@@ -277,7 +279,7 @@ def g_argv():
          {"id_admin_console_db_container": PG, "id_admin_console_db_user": login,
           "item": {"db": db, "table": "vendors"}}),
         ("observability spock grants", "ops/ansible/roles/observability/tasks/main.yml",
-         "Grant USAGE + SELECT on spock schema to 'monitoring' (best-effort)",
+         "Grant USAGE on the spock schema and SELECT on the tables the exporter reads to 'monitoring' (best-effort)",
          {"postgres_superuser_password": PW, "item": db, "pg_monitoring_role": "monitoring"}),
     ]
     for group, path, name, ctx in cases:
@@ -350,7 +352,8 @@ def g_spock():
            "spock_repset_table": [{"name": "login_set", "tables": ["public.items"]}, "public.items"],
            "spock_mesh_replicator_user": "replicator", "spock_mesh_replicator_password": PW, "spock_mesh_replicator_passfile": "/etc/goat/spock/replicator.pgpass",
            "spock_mesh_local_node_name": "n_here", "spock_mesh_local_publisher_host": "127.0.0.1",
-           "spock_mesh_synchronize_data": False, "spock_mesh_forward_origins": []}
+           "spock_mesh_synchronize_data": False, "spock_mesh_forward_origins": [],
+           "spock_mesh_replicator_routines": SPOCK_MESH_ROUTINES}
     rcs = {}
     for n in names:
         local = "remote-side" not in n and "subscription" not in n and "wait for" not in n
@@ -1283,7 +1286,8 @@ def g_login_objects_spock():
            "spock_repset_table": [{"name": "login_set", "tables": ["public.items"]}, "public.items"],
            "spock_mesh_replicator_user": "replicator", "spock_mesh_replicator_password": PW, "spock_mesh_replicator_passfile": "/etc/goat/spock/replicator.pgpass",
            "spock_mesh_local_node_name": "n_here", "spock_mesh_local_publisher_host": "127.0.0.1",
-           "spock_mesh_synchronize_data": False, "spock_mesh_forward_origins": []}
+           "spock_mesh_synchronize_data": False, "spock_mesh_forward_origins": [],
+           "spock_mesh_replicator_routines": SPOCK_MESH_ROUTINES}
     doc = yaml.load((CO / path).read_text(), Loader=loader())
     names = [t["name"] for t in tasks_of(doc) if "ansible.builtin.command" in t
              and isinstance(t["ansible.builtin.command"].get("argv"), list)

@@ -79,7 +79,7 @@ ts_up
 got="$(q a postgres "SHOW track_commit_timestamp;")"
 [[ "$got" == on ]] || fail "track_commit_timestamp is '$got' at site a; the list reads commit origins"
 for s in a b; do
-  for db in netbird kratos; do q "$s" "$db" "CREATE EXTENSION IF NOT EXISTS spock;"; done
+  for db in netbird kratos; do q "$s" "$db" "CREATE EXTENSION IF NOT EXISTS spock; REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA spock FROM PUBLIC"; done
   q "$s" netbird "CREATE TABLE peers (id text PRIMARY KEY, v text);"
   q "$s" netbird "CREATE TABLE events (v text);"
   q "$s" kratos "CREATE TABLE identities (id int PRIMARY KEY, v text);"
