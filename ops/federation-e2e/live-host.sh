@@ -331,7 +331,10 @@ reset)
   # every one is matched, loaded or with its unit file already gone.
   systemctl stop fed-live-responder fed-live-core-addr.service 'goat-peering-bundle-*' \
     'goat-peering-wg@wg-fed0.service' >/dev/null 2>&1 || true # oss-allow: systemd unit instance, not a mailbox
-  systemctl disable fed-live-core-addr.service 'goat-peering-bundle-*' 'goat-peering-wg@wg-fed0.service' >/dev/null 2>&1 || true # oss-allow: systemd unit instance, not a mailbox
+  # disable takes no glob: the bundle units are disabled by the names systemd lists,
+  # and the .wants links of any whose unit file is already gone are removed below.
+  bundles="$(systemctl list-unit-files --no-legend 'goat-peering-bundle-*' 2>/dev/null | awk '{print $1}')"
+  systemctl disable fed-live-core-addr.service $bundles 'goat-peering-wg@wg-fed0.service' >/dev/null 2>&1 || true # oss-allow: systemd unit instance, not a mailbox
   ids="$( { docker ps -aq --filter name=goat-zenoh --filter name=spire-server --filter name=spire-db --filter name=fed-probe- --filter name=goat-fed-republisher; docker ps -aq --filter label=org.goat.component=zenoh-core; } 2>/dev/null | sort -u || true)"
   [ -z "$ids" ] || docker rm -f $ids >/dev/null
   for c in /opt/goat-zenoh-edge-*; do [ -d "$c" ] && (cd "$c" && docker compose down -v >/dev/null 2>&1 || true); done
@@ -340,7 +343,8 @@ reset)
   for t in $(nft list tables 2>/dev/null | awk '/goat_peering/{print $3}'); do nft delete table inet "$t"; done
   rm -rf /var/lib/goat-federation /etc/goat-core /opt/spire /etc/goat-zenoh-edge-* /opt/goat-zenoh-edge-* \
     /etc/goat-peering-wg /etc/fed-probe-* /root/.goat /opt/goat /srv/goat.git "$K" \
-    /etc/systemd/system/goat-peering-bundle-* /var/log/goat-peering-wg-* /etc/systemd/system/fed-live-core-addr.service
+    /etc/systemd/system/goat-peering-bundle-* /etc/systemd/system/*.wants/goat-peering-bundle-* \
+    /var/log/goat-peering-wg-* /etc/systemd/system/fed-live-core-addr.service
   systemctl daemon-reload; systemctl reset-failed >/dev/null 2>&1 || true
   echo "reset ok"
   ;;

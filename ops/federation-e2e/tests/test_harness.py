@@ -1539,6 +1539,13 @@ def live_reset_and_docker_ce_checks():
                        ("/etc/systemd/system/fed-live-core-addr.service", "the core address unit file")):
         check(want in reset, f"live reset: does not take off {what} ({want})")
     check("goat-peering-bundle-in.socket" not in reset, "live reset: still names the bundle units without the partner")
+    disable = [l for l in reset.splitlines() if l.strip().startswith("systemctl disable")]
+    check(len(disable) == 1 and "*" not in disable[0],
+          f"live reset: systemctl disable takes no glob, so it must name the bundle units: {disable}")
+    check("list-unit-files --no-legend 'goat-peering-bundle-*'" in reset and "$bundles" in disable[0] if disable else False,
+          "live reset: the bundle units are not disabled by the names systemd lists")
+    check("/etc/systemd/system/*.wants/goat-peering-bundle-*" in reset,
+          "live reset: the .wants links of bundle units whose file is gone survive the reset")
     prereqs = src.split("\nprereqs)\n", 1)[1].split("\n  ;;\n", 1)[0] if "\nprereqs)\n" in src else ""
     role = read_text(os.path.join(os.path.dirname(ROOT), "ansible/roles/docker-engine/defaults/main.yml"))
     key = re.search(r'docker_engine_apt_key_sha256: "([0-9a-f]{64})"', role).group(1)
