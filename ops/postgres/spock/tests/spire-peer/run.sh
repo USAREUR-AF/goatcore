@@ -30,11 +30,11 @@ check "postgres keeps its own group" \
 docker run -d --name "$name" -e POSTGRES_PASSWORD=spire-peer -v "$dir:/probe:ro" "$image" \
   postgres -c config_file=/etc/postgresql/postgresql.conf \
   -c hba_file=/probe/pg_hba.conf -c ident_file=/probe/pg_ident.conf >/dev/null
-for _ in $(seq 1 60); do
-  docker exec -u postgres "$name" pg_isready -q -h /var/run/postgresql 2>/dev/null && break
+for _ in $(seq 1 90); do
+  docker exec -u postgres "$name" pg_isready -q -h 127.0.0.1 -p 5432 2>/dev/null && break
   sleep 1
 done
-docker exec -u postgres "$name" pg_isready -q -h /var/run/postgresql \
+docker exec -u postgres "$name" pg_isready -q -h 127.0.0.1 -p 5432 \
   || { docker logs "$name" 2>&1 | tail -n 20; echo "spire-peer: the server did not start"; exit 1; }
 docker exec -u postgres "$name" psql -h /var/run/postgresql -AtqXc 'CREATE ROLE spire LOGIN' >/dev/null
 
