@@ -27,8 +27,8 @@ callers:
     count: 2
     check: "a group PATCH: its edits of traits, metadata and groups are refused at a non-owner by the store (goat_owner_only in ops/postgres/spock/hub-authority/kratos.sql); removing a group, deactivating and deleting are revocations, which any site makes"
   - path: ops/ansible/roles/netbird-admin-reconcile/files/netbird-admin-reconcile.sh
-    count: 1
-    check: "reads only"
+    count: 2
+    check: "reads only: the identity list, and each identity's sessions before its NetBird row is promoted"
   - path: ops/ansible/roles/ory/tasks/bootstrap-admin.yml
     count: 2
     check: "reads, and a create: the store stamps the creating site as the new identity's owner (goat_owner_stamp)"

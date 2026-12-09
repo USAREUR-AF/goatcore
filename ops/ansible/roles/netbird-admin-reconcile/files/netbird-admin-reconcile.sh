@@ -51,9 +51,24 @@
 # gap VISIBLE: every human NetBird admin whose active Kratos identity does not
 # map to admin is logged as STRAY and counted in
 # netbird_admin_reconcile_stray_admins.
+#
+# TWO CHECKS BEFORE A PROMOTION. NetBird keys a user row by the token's
+# subject. A person's subject is their Kratos identity id; an OAuth2 client's
+# own token carries its client id instead. So, at the tick, before promoting:
+#   - no Hydra OAuth2 client may have the identity's id (a row with that id may
+#     be the client's), refused and alerted while one does; and
+#   - the identity must have a Kratos session on record, active or expired
+#     (the person signed in), or the row waits for their sign-in.
+# Either check that cannot be made (Hydra or Kratos not answering) promotes
+# nobody that tick. Every human NetBird admin is checked against Hydra's
+# clients too, and a match is logged as COLLISION and counted. The checks see
+# the state at the tick: a client removed before it, whose identity has a
+# session on record, passes both. Refusing a client's token at NetBird itself
+# is separate work.
 set -euo pipefail
 
 KRATOS_ADMIN="${KRATOS_ADMIN_URL:-http://127.0.0.1:4434}"
+HYDRA_ADMIN="${HYDRA_ADMIN_URL:-http://127.0.0.1:4445}"
 ADMIN_GROUPS="${NETBIRD_MGMT_ADMIN_GROUPS:-PLATFORM-ADMIN}"
 ROLE_MAP="${NETBIRD_MGMT_ROLE_MAP:-}"
 TEXTFILE_DIR="${TEXTFILE_DIR:-/var/lib/node_exporter/textfile}"
@@ -78,6 +93,45 @@ rank() {
     auditor) echo 2 ;;
     admin) echo 3 ;;
     *) echo 0 ;;
+  esac
+}
+
+# admin_get <url>: GET from an admin API; prints the HTTP status, then the
+# body on the following lines. Status 000 when the API did not answer.
+admin_get() {
+  local out
+  out=$(curl -sS -m 10 -w '\n%{http_code}' "$1" 2>/dev/null) || { echo 000; return 0; }
+  printf '%s\n' "${out##*$'\n'}"
+  printf '%s\n' "${out%$'\n'*}"
+}
+
+# hydra_client <id>: "client" when a Hydra OAuth2 client has this id, "none"
+# when none does, "unknown" when Hydra did not answer.
+hydra_client() {
+  case "$(admin_get "${HYDRA_ADMIN}/admin/clients/$1" | head -1)" in
+    200) echo client ;;
+    404) echo none ;;
+    *) echo unknown ;;
+  esac
+}
+
+# kratos_session <id>: "session" when the identity has a Kratos session on
+# record (active or expired), "none" when it has none, "unknown" when Kratos
+# did not answer or answered something that is not a session list.
+kratos_session() {
+  local reply
+  reply=$(admin_get "${KRATOS_ADMIN}/admin/identities/$1/sessions")
+  case "$(head -1 <<<"$reply")" in
+    200) tail -n +2 <<<"$reply" | python3 -c '
+import json, sys
+try:
+    sessions = json.loads(sys.stdin.read())
+except Exception:
+    print("unknown"); sys.exit(0)
+print(("session" if sessions else "none") if isinstance(sessions, list) else "unknown")
+' ;;
+    404) echo none ;;
+    *) echo unknown ;;
   esac
 }
 
@@ -157,7 +211,17 @@ mapfile -t nb_admins < <(
     | tr -d '[:blank:]' | grep -v '^$' || true
 )
 stray=0
+collisions=0
 for id in "${nb_admins[@]}"; do
+  case "$(hydra_client "$id")" in
+    client)
+      collisions=$((collisions + 1))
+      log "COLLISION netbird admin ${id}: a Hydra OAuth2 client has this id, so this admin row may be the client's and not a person's — check the client and the row, and demote with goat admin platform-admin revoke or netbird-role-realign.yml if it is not the person's"
+      ;;
+    unknown)
+      log "could not check netbird admin ${id} against Hydra's clients at ${HYDRA_ADMIN} this tick"
+      ;;
+  esac
   entitled=0
   for row in "${want[@]}"; do
     [ "${row%%$'\t'*}" = "$id" ] && [ "${row##*$'\t'}" = "admin" ] && { entitled=1; break; }
@@ -185,6 +249,33 @@ fi
 promoted=0
 pending=0
 held=0
+awaiting=0
+
+# person_row <id> <name>: 0 when the NetBird row with this id passes both
+# checks now (no Hydra client has the id, and Kratos has a session for it);
+# otherwise logs why not, counts it, and returns 1.
+person_row() {
+  case "$(hydra_client "$1")" in
+    none) ;;
+    client)
+      collisions=$((collisions + 1))
+      log "REFUSED ${2}: a Hydra OAuth2 client has the id ${1}, so the NetBird row with that id may be the client's — never promoted while the client exists; remove the client, then the person signs in again"
+      return 1 ;;
+    *)
+      log "could not check ${2} against Hydra's clients at ${HYDRA_ADMIN} — not promoted this tick"
+      return 1 ;;
+  esac
+  case "$(kratos_session "$1")" in
+    session) return 0 ;;
+    none)
+      awaiting=$((awaiting + 1))
+      log "AWAITING sign-in: ${2} has a NetBird row but no Kratos session on record — promoted after the person signs in"
+      return 1 ;;
+    *)
+      log "could not read ${2}'s Kratos sessions at ${KRATOS_ADMIN} — not promoted this tick"
+      return 1 ;;
+  esac
+}
 # Rule X6: with the revocation guard installed, a user whose role a cap holds
 # below the entitled role is left unwritten. A write would be lowered anyway,
 # and it would replicate on every tick.
@@ -225,6 +316,8 @@ for row in "${want[@]}"; do
       elif [ "$capped" = t ]; then
         held=$((held + 1))
         log "HELD ${email:-$sub} at ${current} by a revocation cap (entitled to ${target}); only an explicit reinstatement re-grants: goat-reinstate-netbird-role --user ${sub} --actor <you> --reason <why> on a NetBird site host"
+      elif ! person_row "$sub" "${email:-$sub}"; then
+        : # person_row logged why
       else
         # The WHERE re-states the ladder so a row that changed under us (to
         # owner, say) is never overwritten.
@@ -263,7 +356,7 @@ for row in "${want[@]}"; do
   esac
 done
 
-log "reconcile complete: ${promoted} promoted, ${held} held by a revocation cap, ${pending} awaiting first login, ${n_admin} entitled to admin, ${n_auditor} entitled to auditor, ${stray} stray"
+log "reconcile complete: ${promoted} promoted, ${held} held by a revocation cap, ${pending} awaiting first login, ${awaiting} awaiting a Kratos sign-in, ${collisions} client id collision(s), ${n_admin} entitled to admin, ${n_auditor} entitled to auditor, ${stray} stray"
 
 # --- 3. publish the pending count so "awaiting first login" is not log-only --
 #
@@ -296,6 +389,12 @@ if [ -d "$TEXTFILE_DIR" ]; then
     echo "# HELP netbird_admin_reconcile_stray_admins Human netbird admins whose active Kratos identity does not map to admin. This timer never demotes; netbird-role-realign.yml or goat admin platform-admin revoke does."
     echo "# TYPE netbird_admin_reconcile_stray_admins gauge"
     echo "netbird_admin_reconcile_stray_admins ${stray}"
+    echo "# HELP netbird_admin_reconcile_client_id_collisions NetBird human admins, and rows due a promotion, whose id is also a Hydra OAuth2 client id. Such a row may be the client's; it is never promoted."
+    echo "# TYPE netbird_admin_reconcile_client_id_collisions gauge"
+    echo "netbird_admin_reconcile_client_id_collisions ${collisions}"
+    echo "# HELP netbird_admin_reconcile_awaiting_session Entitled people with a NetBird row and no Kratos session on record; promoted after they sign in."
+    echo "# TYPE netbird_admin_reconcile_awaiting_session gauge"
+    echo "netbird_admin_reconcile_awaiting_session ${awaiting}"
     echo "# HELP netbird_admin_reconcile_last_success_seconds Unix time of the last completed reconcile."
     echo "# TYPE netbird_admin_reconcile_last_success_seconds gauge"
     echo "netbird_admin_reconcile_last_success_seconds $(date +%s)"

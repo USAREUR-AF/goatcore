@@ -10,6 +10,19 @@
   vars:
     ory_hub_only_tool: oauth2-proxy-dashboard-oidc-client
 
+# A client id shaped like a UUID could equal a person's Kratos identity id, and
+# NetBird would take the client's token as that person
+# (filter_plugins/hydra_client_id.py).
+- name: oauth2-proxy-dashboard-oidc-client | the OAuth2 client id is not shaped like a UUID
+  ansible.builtin.assert:
+    that:
+      - not (oauth2_proxy_dashboard_oidc_client_id | hydra_client_id_uuid_shaped)
+    fail_msg: >-
+      The OAuth2 client id {{ oauth2_proxy_dashboard_oidc_client_id }}
+      is shaped like a UUID, which a person's identity id is. Name the client
+      for what it serves. Nothing was written.
+    quiet: true
+
 - name: Require oauth2-proxy-dashboard OIDC client secret
   ansible.builtin.assert:
     that:

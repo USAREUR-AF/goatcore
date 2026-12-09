@@ -169,11 +169,13 @@
     that:
       - site_oidc_client_id == site_oidc_surface ~ '-' ~ _site_oidc_site
       - site_oidc_client_id is match('[a-z0-9-]+\\Z')
+      - not (site_oidc_client_id | hydra_client_id_uuid_shaped)
       - site_oidc_client_id not in ['isitup', 'consistency-console', 'oauth2-proxy-relay-health', 'oauth2-proxy-compliance', 'oauth2-proxy-id-console', 'grafana']
     fail_msg: >-
       The client id {{ site_oidc_client_id }} is not
-      {{ site_oidc_surface }}-{{ _site_oidc_site }}, or is a surface's own
-      default id. Nothing was written.
+      {{ site_oidc_surface }}-{{ _site_oidc_site }}, is a surface's own
+      default id, or is shaped like a UUID (a person's identity id). Nothing
+      was written.
     quiet: true
 
 # The secret the surface's own play reads at the joining site: its variable

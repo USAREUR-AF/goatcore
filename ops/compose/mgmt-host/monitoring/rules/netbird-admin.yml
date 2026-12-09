@@ -20,3 +20,18 @@ groups:
           summary: "{{ $value | printf \"%.0f\" }} NetBird admin(s) at {{ with $labels.site }}{{ . }}{{ else }}{{ $externalLabels.site }}{{ end }} that no Kratos identity there entitles"
           description: "The NetBird admin reconciler found human NetBird admins whose active Kratos identity does not hold PLATFORM-ADMIN (the STRAY lines in its journal name them). A NetBird admin that no site's Kratos entitles may have been written into users.role directly, possibly at another site and replicated here (ADR 1205 D10). If the person should not be an admin, run goat admin platform-admin revoke for them, or ops/ansible/netbird-role-realign.yml; if they should, grant PLATFORM-ADMIN at the hub."
           runbook_url: "https://github.com/usareur-af/goatcore/blob/main/docs/design/platform-admin-lifecycle.md"
+
+      # netbird_admin_reconcile_client_id_collisions counts human NetBird admins,
+      # and rows due a promotion, whose id is also a Hydra OAuth2 client id. A
+      # NetBird row is keyed by the token's subject, and a client's own token
+      # carries its client id, so such a row may be the client's. The reconciler
+      # never promotes one; an existing admin row is reported, not demoted.
+      - alert: NetBirdClientIdCollision
+        expr: netbird_admin_reconcile_client_id_collisions > 0
+        labels:
+          severity: critical
+          component: netbird
+        annotations:
+          summary: "{{ $value | printf \"%.0f\" }} NetBird row(s) at {{ with $labels.site }}{{ . }}{{ else }}{{ $externalLabels.site }}{{ end }} whose id is also a Hydra OAuth2 client id"
+          description: "The NetBird admin reconciler found a NetBird admin, or a row due a promotion, whose id is also the id of a Hydra OAuth2 client (the COLLISION and REFUSED lines in its journal name them). That row may belong to the client and not to the person. Check who created the client, delete it if it is not a known service client, and demote the NetBird row with goat admin platform-admin revoke or ops/ansible/netbird-role-realign.yml if it is not the person's."
+          runbook_url: "https://github.com/usareur-af/goatcore/blob/main/docs/design/platform-admin-lifecycle.md"

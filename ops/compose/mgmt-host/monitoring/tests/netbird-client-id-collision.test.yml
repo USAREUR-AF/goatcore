@@ -1,0 +1,37 @@
+# promtool unit test for NetBirdClientIdCollision (rules/netbird-admin.yml).
+#
+# Run by .github/workflows/goat-obs-checks.yml; locally with
+#   promtool test rules ops/compose/mgmt-host/monitoring/tests/netbird-client-id-collision.test.yml
+#
+# netbird_admin_reconcile_client_id_collisions is a gauge the reconciler
+# rewrites on every tick (5 minutes). Any collision fires at once; zero does not.
+rule_files:
+  - ../rules/netbird-admin.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 5m
+    external_labels:
+      site: zagros-a
+    input_series:
+      - series: 'netbird_admin_reconcile_client_id_collisions{instance="mgmt-a"}'
+        values: '0 0 1 1 0'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: NetBirdClientIdCollision
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: NetBirdClientIdCollision
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: netbird
+              instance: mgmt-a
+            exp_annotations:
+              summary: "1 NetBird row(s) at zagros-a whose id is also a Hydra OAuth2 client id"
+              description: "The NetBird admin reconciler found a NetBird admin, or a row due a promotion, whose id is also the id of a Hydra OAuth2 client (the COLLISION and REFUSED lines in its journal name them). That row may belong to the client and not to the person. Check who created the client, delete it if it is not a known service client, and demote the NetBird row with goat admin platform-admin revoke or ops/ansible/netbird-role-realign.yml if it is not the person's."
+              runbook_url: "https://github.com/usareur-af/goatcore/blob/main/docs/design/platform-admin-lifecycle.md"
+      - eval_time: 20m
+        alertname: NetBirdClientIdCollision
+        exp_alerts: []

@@ -1,4 +1,36 @@
 #!/usr/bin/env bash
-# Test shim: the Kratos admin API. Prints the fixture identities.
-[ -n "${FIXTURE_KRATOS_DOWN:-}" ] && exit 7
-cat "$FIXTURE_IDENTITIES"
+# Test shim: the Kratos and Hydra admin APIs.
+#   .../admin/identities?...             the fixture identities ($FIXTURE_IDENTITIES)
+#   .../admin/identities/<id>/sessions   one session when <id> is a line of
+#                                        $FIXTURE_SESSIONS (every id when unset), else []
+#   .../admin/clients/<id>               200 when <id> is a line of
+#                                        $FIXTURE_HYDRA_CLIENTS, else 404
+# Honours -w '...%{http_code}' by printing the status after the body.
+url="" fmt=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -w) fmt="$2"; shift ;;
+    -m|-o) shift ;;
+    http*) url="$1" ;;
+  esac
+  shift
+done
+listed() { [ -n "${2:-}" ] && grep -qxF "$1" "$2"; }
+code=200
+case "$url" in
+  */admin/clients/*)
+    [ -n "${FIXTURE_HYDRA_DOWN:-}" ] && exit 7
+    id="${url##*/admin/clients/}"
+    if listed "$id" "${FIXTURE_HYDRA_CLIENTS:-}"; then body="{\"client_id\": \"$id\"}"; else code=404 body='{"error": "Not Found"}'; fi ;;
+  */admin/identities/*/sessions)
+    [ -n "${FIXTURE_KRATOS_DOWN:-}${FIXTURE_SESSIONS_DOWN:-}" ] && exit 7
+    id="${url#*/admin/identities/}"; id="${id%/sessions}"
+    if [ -z "${FIXTURE_SESSIONS+x}" ] || listed "$id" "$FIXTURE_SESSIONS"; then body='[{"id": "s1", "active": false}]'; else body='[]'; fi ;;
+  */admin/identities*)
+    [ -n "${FIXTURE_KRATOS_DOWN:-}" ] && exit 7
+    body=$(cat "$FIXTURE_IDENTITIES") ;;
+  *) exit 6 ;;
+esac
+printf '%s' "$body"
+[ -n "$fmt" ] && printf '%b' "${fmt//%\{http_code\}/$code}"
+exit 0

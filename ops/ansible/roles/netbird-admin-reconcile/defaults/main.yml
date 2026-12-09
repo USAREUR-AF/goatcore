@@ -31,13 +31,17 @@ netbird_mgmt_role_map: "{{ dict(netbird_mgmt_admin_groups | zip_longest([], fill
 
 # How often the reconcile runs. A newly-signed-in admin waits at most this long
 # for their rights. Cheap: one Kratos GET + one indexed SELECT per entitled
-# person.
+# person, and a Hydra and a Kratos GET per row due a promotion and per human
+# NetBird admin.
 netbird_admin_reconcile_interval: "5min"
 
 # Master gate. Off leaves no unit installed at all.
 netbird_admin_reconcile_enabled: true
 
+# The admin APIs on this host. Hydra's is asked whether an OAuth2 client has a
+# person's id before that person's NetBird row is promoted.
 kratos_admin_host_port: 4434
+hydra_admin_host_port: 4445
 
 # node_exporter textfile-collector drop directory. The reconcile publishes
 # `netbird_admin_reconcile_pending_first_login` here so the one state nobody can

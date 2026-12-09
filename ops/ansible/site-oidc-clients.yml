@@ -82,6 +82,21 @@
       # Loop over identifiers only, so no item or message carries a value.
       loop: "{{ _all_client_secrets.keys() | list }}"
 
+    # A client id shaped like a UUID could equal a person's Kratos identity id,
+    # and NetBird would take the client's token as that person
+    # (filter_plugins/hydra_client_id.py).
+    - name: Assert no client id is shaped like a UUID
+      ansible.builtin.assert:
+        that:
+          - not (item | hydra_client_id_uuid_shaped)
+        fail_msg: >-
+          Client id {{ item }} is shaped like a UUID, which a person's identity
+          id is. Name the client for what it serves. Nothing was registered.
+        quiet: true
+      loop: >-
+        {{ (_extra_clients | map(attribute='client_id') | list)
+           + ([netbird_pkce_client_id] if netbird_pkce_client_id | default('') | length > 0 else []) }}
+
     - name: Wait for the Hydra admin API
       ansible.builtin.uri:
         url: "{{ hydra_admin }}/health/ready"

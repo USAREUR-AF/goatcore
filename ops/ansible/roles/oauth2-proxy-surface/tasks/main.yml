@@ -75,6 +75,19 @@
     _oauth2_proxy_surface_trust_domain: "{{ spire_trust_domain if spire_trust_domain is defined else (site_id | mandatory) ~ '.' ~ (site_dns_zone | mandatory) }}"
   when: oauth2_proxy_surface_upstream_mtls | bool
 
+# A client id shaped like a UUID could equal a person's Kratos identity id, and
+# NetBird would take the client's token as that person
+# (filter_plugins/hydra_client_id.py).
+- name: oauth2-proxy-surface | the OAuth2 client id is not shaped like a UUID
+  ansible.builtin.assert:
+    that:
+      - not (oauth2_proxy_surface_oidc_client_id | hydra_client_id_uuid_shaped)
+    fail_msg: >-
+      The OAuth2 client id {{ oauth2_proxy_surface_oidc_client_id }} for
+      {{ oauth2_proxy_surface_name }} is shaped like a UUID, which a person's
+      identity id is. Name the door for what it serves. Nothing was written.
+    quiet: true
+
 - name: oauth2-proxy-surface | compose directory
   ansible.builtin.file:
     path: "{{ oauth2_proxy_surface_compose_root }}/oauth2-proxy-{{ oauth2_proxy_surface_name }}"

@@ -8,7 +8,9 @@
 # properties held here are the ones the script's SAFETY header promises:
 # promote only up user < auditor < admin, never touch owner or service users,
 # report strays instead of demoting, and an unset map behaves exactly as the
-# old admin-groups list did (docs/design/mesh-change-control.md §2).
+# old admin-groups list did (docs/design/mesh-change-control.md §2), and a row
+# is promoted only when it is the person's: no Hydra OAuth2 client has the id,
+# and Kratos has a session for it.
 
 ROLE_DIR="$BATS_TEST_DIRNAME/../ops/ansible/roles/netbird-admin-reconcile"
 SCRIPT="$ROLE_DIR/files/netbird-admin-reconcile.sh"
@@ -22,7 +24,8 @@ setup() {
   export FIXTURE_IDENTITIES="$ROLE_DIR/tests/fixture-identities.json"
   export TEXTFILE_DIR="$WORK/textfile"
   export PATH="$ROLE_DIR/tests/shims:$PATH"
-  unset NETBIRD_MGMT_ROLE_MAP NETBIRD_MGMT_ADMIN_GROUPS FIXTURE_KRATOS_DOWN
+  unset NETBIRD_MGMT_ROLE_MAP NETBIRD_MGMT_ADMIN_GROUPS FIXTURE_KRATOS_DOWN \
+    FIXTURE_SESSIONS FIXTURE_SESSIONS_DOWN FIXTURE_HYDRA_CLIENTS FIXTURE_HYDRA_DOWN
 }
 
 teardown() {
@@ -170,4 +173,56 @@ JSON
   run "${HOST_BASH_UNDER_TEST:-bash}" "$SCRIPT"
   [ "$status" -eq 0 ]
   [ ! -s "$WORK/updates.txt" ]
+}
+
+@test "a Hydra client with an entitled person's id: the row is REFUSED, never promoted, and counted" {
+  export NETBIRD_MGMT_ROLE_MAP="NETBIRD-ADMIN=admin"
+  printf 'id-auditor-up\n' > "$WORK/clients.txt"
+  export FIXTURE_HYDRA_CLIENTS="$WORK/clients.txt"
+  run "${HOST_BASH_UNDER_TEST:-bash}" "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(role_of id-auditor-up)" = auditor ]
+  [ "$(role_of id-nbadmin)" = admin ]      # others still promote
+  [[ "$output" == *"REFUSED promote-me@example.test: a Hydra OAuth2 client has the id id-auditor-up"* ]]
+  [ "$(metric netbird_admin_reconcile_client_id_collisions)" = 1 ]
+  ! grep -q '^id-auditor-up ' "$WORK/updates.txt"
+}
+
+@test "a human NetBird admin whose id is a Hydra client id is logged COLLISION and counted" {
+  export NETBIRD_MGMT_ROLE_MAP="NETBIRD-ADMIN=admin,PLATFORM-ADMIN=auditor"
+  printf 'id-oldadmin\n' > "$WORK/clients.txt"
+  export FIXTURE_HYDRA_CLIENTS="$WORK/clients.txt"
+  run "${HOST_BASH_UNDER_TEST:-bash}" "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"COLLISION netbird admin id-oldadmin"* ]]
+  [ "$(metric netbird_admin_reconcile_client_id_collisions)" = 1 ]
+  [ "$(role_of id-oldadmin)" = admin ]     # reported, never demoted here
+}
+
+@test "no Kratos session on record: the row waits (AWAITING), never promoted" {
+  export NETBIRD_MGMT_ROLE_MAP="NETBIRD-ADMIN=admin"
+  printf 'id-nbadmin\n' > "$WORK/sessions.txt"
+  export FIXTURE_SESSIONS="$WORK/sessions.txt"
+  run "${HOST_BASH_UNDER_TEST:-bash}" "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(role_of id-nbadmin)" = admin ]
+  [ "$(role_of id-auditor-up)" = auditor ]
+  [[ "$output" == *"AWAITING sign-in: promote-me@example.test"* ]]
+  [ "$(metric netbird_admin_reconcile_awaiting_session)" = 1 ]
+  [ "$(grep -c . "$WORK/updates.txt")" = 1 ]
+}
+
+@test "Hydra or Kratos sessions not answering: nobody is promoted that tick" {
+  export NETBIRD_MGMT_ROLE_MAP="NETBIRD-ADMIN=admin,PLATFORM-ADMIN=auditor"
+  export FIXTURE_HYDRA_DOWN=1
+  run "${HOST_BASH_UNDER_TEST:-bash}" "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -s "$WORK/updates.txt" ]
+  [[ "$output" == *"could not check writer@example.test against Hydra's clients"* ]]
+  unset FIXTURE_HYDRA_DOWN
+  export FIXTURE_SESSIONS_DOWN=1
+  run "${HOST_BASH_UNDER_TEST:-bash}" "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -s "$WORK/updates.txt" ]
+  [[ "$output" == *"could not read writer@example.test's Kratos sessions"* ]]
 }

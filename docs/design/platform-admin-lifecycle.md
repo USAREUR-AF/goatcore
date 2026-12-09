@@ -94,6 +94,26 @@ without an entitling, active Kratos identity as `STRAY` and publishes the count 
 (`ops/compose/mgmt-host/monitoring/rules/netbird-admin.yml`; ADR 1205 D10). Built. The fix for a stray
 is `revoke`.
 
+NetBird keys a row by the token's subject, and an OAuth2 client's own token carries its client
+id, so a client whose id is a person's identity id can stand in for that person's row. At each
+tick, before promoting a row, the reconciler makes two checks on the row's id. It asks Hydra
+admin for an OAuth2 client with that id: a 404 passes, a client found refuses the promotion
+(`REFUSED`), and any other answer or none leaves the row unpromoted that tick. It asks Kratos
+admin for that identity's sessions: at least one session on record, active or expired, passes;
+none leaves the row waiting for the person's sign-in (`AWAITING`,
+`netbird_admin_reconcile_awaiting_session`); any other answer or none leaves the row unpromoted
+that tick. A human NetBird admin whose id is a client id is logged as `COLLISION`. `REFUSED` and
+`COLLISION` both count in `netbird_admin_reconcile_client_id_collisions` and raise
+`NetBirdClientIdCollision` at once. Built.
+
+Both checks read Hydra and Kratos as they stand at the tick. A client removed before the tick,
+whose id is an identity with a session on record, passes both, and its row is promoted. Plays
+refuse a client id shaped like a UUID before writing a client
+(`ops/ansible/filter_plugins/hydra_client_id.py`, required by
+`ops/ci/check-hydra-client-writers.py`). A check at the NetBird boundary that accepts a token only
+when it carries a claim that only the login-consent flow sets is separate work, not built, and
+recorded as remaining.
+
 **A revoke caps the role at every site.** On a NetBird database under the revocation guard, a
 demotion records a role cap (rule X6, [`island-mode-write-inventory.md`](island-mode-write-inventory.md)),
 and the guard lowers any later write above the cap while NetBird still answers it with success.

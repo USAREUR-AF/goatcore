@@ -67,6 +67,7 @@
     cmd: /usr/local/sbin/netbird-admin-reconcile.sh
   environment:
     KRATOS_ADMIN_URL: "http://127.0.0.1:{{ kratos_admin_host_port | default(4434) }}"
+    HYDRA_ADMIN_URL: "http://127.0.0.1:{{ hydra_admin_host_port | default(4445) }}"
     NETBIRD_MGMT_ADMIN_GROUPS: "{{ netbird_mgmt_admin_groups | join(',') }}"
     NETBIRD_MGMT_ROLE_MAP: "{{ netbird_mgmt_role_map_env }}"
     TEXTFILE_DIR: "{{ netbird_admin_reconcile_textfile_dir }}"

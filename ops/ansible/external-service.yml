@@ -176,6 +176,7 @@
           - ext.door is defined and (ext.door in door_values)
           - ext.owner is defined and (ext.owner | string | length > 0)
           - (ext.client is not defined) or (ext.client.id is defined and ext.client.secret_env is defined)
+          - (ext.client is not defined) or not (ext.client.id | hydra_client_id_uuid_shaped)
           - (ext.retire_after is not defined) or (ext.retire_after | string is match('^\d{4}-\d{2}-\d{2}$'))
         fail_msg: >-
           {{ external_service_var }}: `name` is one lowercase DNS label; every
@@ -192,7 +193,8 @@
           {{ site_dns_zone }}; edge services name none); `mesh_peer`, when set, is
           a NetBird peer name; `door` is one of {{ door_values }};
           `owner` names who to call; a `client:` block needs `id` and
-          `secret_env`; `retire_after` is YYYY-MM-DD; `host_class` is
+          `secret_env`, and its `id` is not shaped like a UUID (a person's
+          identity id); `retire_after` is YYYY-MM-DD; `host_class` is
           EXTERNAL-INFRA or INFRA, and INFRA needs `host_class_reason`;
           `door: admit` is edge-only, carries no `client:` block, names
           `door_secrets: {client_secret_env, cookie_secret_env}` and an `admit:`
@@ -733,6 +735,19 @@
       ansible.builtin.include_tasks: roles/ory/tasks/hub-only.yml
       vars:
         ory_hub_only_tool: external-service admit door
+      when: admit_door_on and external_service_state == 'absent'
+
+    # A client id shaped like a UUID could equal a person's Kratos identity id,
+    # and NetBird would take the client's token as that person
+    # (filter_plugins/hydra_client_id.py).
+    - name: "external-service admit door | the OAuth2 client id is not shaped like a UUID"
+      ansible.builtin.assert:
+        that:
+          - not (('ext-' ~ ext.name) | hydra_client_id_uuid_shaped)
+        fail_msg: >-
+          The OAuth2 client id ext-{{ ext.name }} is shaped like a UUID, which
+          a person's identity id is. Nothing was written.
+        quiet: true
       when: admit_door_on and external_service_state == 'absent'
 
     - name: Delete the door's Hydra client (absent)
