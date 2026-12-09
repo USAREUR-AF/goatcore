@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -97,7 +98,7 @@ func TestFromEnv(t *testing.T) {
 	writeFile(t, empty, nil, time.Now())
 	id := "spiffe://example.org/traefik"
 
-	if a, err := goatClientAuthFromEnv("", ""); a != nil || err != nil {
+	if a, err := goatClientAuthFromEnv("", "", nil); a != nil || err != nil {
 		t.Fatalf("neither set: got %v, %v; want off", a, err)
 	}
 	for _, c := range []struct{ file, ids, want string }{
@@ -117,19 +118,66 @@ func TestFromEnv(t *testing.T) {
 		{good, "spiffe://example.org/traefik#x", "query or fragment"},
 		{good, id + ",", "empty entry"},
 	} {
-		if _, err := goatClientAuthFromEnv(c.file, c.ids); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := goatClientAuthFromEnv(c.file, c.ids, nil); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("FromEnv(%s, %q) = %v; want an error containing %q", filepath.Base(c.file), c.ids, err, c.want)
 		}
 	}
-	a, err := goatClientAuthFromEnv(good, id+", spiffe://example.org/ui")
+	a, err := goatClientAuthFromEnv(good, id+", spiffe://example.org/ui", nil)
 	if err != nil || !a.ids[id] || !a.ids["spiffe://example.org/ui"] || len(a.ids) != 2 {
 		t.Fatalf("FromEnv(good, two ids) = %v, %v", a, err)
+	}
+
+	// Port lists.
+	for _, c := range []struct {
+		file, ids string
+		env       []string
+		want      string
+	}{
+		{"", "", []string{"GOAT_TLS_CLIENT_SPIFFE_IDS_4445=" + id}, "without"},
+		{good, "", []string{"GOAT_TLS_CLIENT_SPIFFE_IDS_4445=" + id}, "set together"},
+		{good, id, []string{"GOAT_TLS_CLIENT_SPIFFE_IDS_0=" + id}, "not a port"},
+		{good, id, []string{"GOAT_TLS_CLIENT_SPIFFE_IDS_65536=" + id}, "not a port"},
+		{good, id, []string{"GOAT_TLS_CLIENT_SPIFFE_IDS_04445=" + id}, "not a port"},
+		{good, id, []string{"GOAT_TLS_CLIENT_SPIFFE_IDS_+4445=" + id}, "not a port"},
+		{good, id, []string{"GOAT_TLS_CLIENT_SPIFFE_IDS_admin=" + id}, "not a port"},
+		{good, id, []string{"GOAT_TLS_CLIENT_SPIFFE_IDS_=" + id}, "not a port"},
+		{good, id, []string{"GOAT_TLS_CLIENT_SPIFFE_IDS_4445="}, "empty entry"},
+		{good, id, []string{"GOAT_TLS_CLIENT_SPIFFE_IDS_4445=https://example.org/x"}, "GOAT_TLS_CLIENT_SPIFFE_IDS_4445"},
+	} {
+		if _, err := goatClientAuthFromEnv(c.file, c.ids, c.env); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("FromEnv(%s, %q, %q) = %v; want an error containing %q", filepath.Base(c.file), c.ids, c.env, err, c.want)
+		}
+	}
+	a, err = goatClientAuthFromEnv(good, id, []string{
+		"PATH=/usr/bin",
+		"GOAT_TLS_CLIENT_SPIFFE_IDS_4445=spiffe://example.org/console, spiffe://example.org/ui",
+		"GOAT_TLS_CLIENT_SPIFFE_IDS_4434=spiffe://example.org/console",
+	})
+	if err != nil || len(a.portIDs) != 2 || len(a.portIDs[4445]) != 2 || !a.portIDs[4434]["spiffe://example.org/console"] || a.portIDs[4434][id] {
+		t.Fatalf("FromEnv(good, id, two port lists) = %+v, %v", a, err)
 	}
 }
 
 // server starts an HTTPS server built the way Kratos and Hydra build theirs
 // (a GetCertificate configuration), with apply run on it, and returns its address.
 func server(t *testing.T, a *goatClientAuth, serverCert tls.Certificate) string {
+	t.Helper()
+	return serverOn(t, listen(t), a, serverCert, nil)
+}
+
+func listen(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ln
+}
+
+// serverOn is server on a listener opened before the settings were read, so
+// that a port list can name its port, and with ticketKey, if given, as its
+// session ticket key, so that two servers resume each other's sessions.
+func serverOn(t *testing.T, ln net.Listener, a *goatClientAuth, serverCert tls.Certificate, ticketKey *[32]byte) string {
 	t.Helper()
 	srv := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "ok") }),
@@ -139,11 +187,10 @@ func server(t *testing.T, a *goatClientAuth, serverCert tls.Certificate) string 
 		},
 		ErrorLog: nil,
 	}
-	a.apply(srv)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	if ticketKey != nil {
+		srv.TLSConfig.SetSessionTicketKeys([][32]byte{*ticketKey})
 	}
+	a.apply(srv)
 	go func() { _ = srv.ServeTLS(ln, "", "") }()
 	t.Cleanup(func() { _ = srv.Close() })
 	return ln.Addr().String()
@@ -186,7 +233,7 @@ func handshakes(t *testing.T, version uint16) {
 	t0 := time.Now().Add(-time.Minute)
 	writeFile(t, bundle, clientCA.pem, t0)
 	id := "spiffe://example.org/traefik"
-	a, err := goatClientAuthFromEnv(bundle, id)
+	a, err := goatClientAuthFromEnv(bundle, id, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +296,7 @@ func TestTwoListeners(t *testing.T) {
 	clientCA, serverCA := newCA(t, "client ca"), newCA(t, "server ca")
 	writeFile(t, bundle, clientCA.pem, time.Now().Add(-time.Minute))
 	id := "spiffe://example.org/traefik"
-	a, err := goatClientAuthFromEnv(bundle, id)
+	a, err := goatClientAuthFromEnv(bundle, id, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,6 +326,79 @@ func TestTwoListeners(t *testing.T) {
 	}
 }
 
+// TestPortLists: two servers of one process, one on a port with a list of
+// its own. Each takes its own list, the configuration built for the first
+// handshake keeps it, and a session resumed on the other port is held to
+// that port's list. The two servers share a session ticket key, so a session
+// does resume across them: an ID on both lists shows it.
+func TestPortLists(t *testing.T) {
+	for _, v := range []uint16{tls.VersionTLS13, tls.VersionTLS12} {
+		t.Run(tls.VersionName(v), func(t *testing.T) { portLists(t, v) })
+	}
+}
+
+func portLists(t *testing.T, version uint16) {
+	dir := t.TempDir()
+	bundle := filepath.Join(dir, "bundle.pem")
+	clientCA, serverCA := newCA(t, "client ca"), newCA(t, "server ca")
+	writeFile(t, bundle, clientCA.pem, time.Now().Add(-time.Minute))
+	front, console, both := "spiffe://example.org/traefik", "spiffe://example.org/console", "spiffe://example.org/both"
+	mainLn, ownLn := listen(t), listen(t)
+	ownPort := ownLn.Addr().(*net.TCPAddr).Port
+	a, err := goatClientAuthFromEnv(bundle, front+","+both, []string{fmt.Sprintf("GOAT_TLS_CLIENT_SPIFFE_IDS_%d=%s,%s", ownPort, console, both)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One server certificate for both, as one cache entry, so the client
+	// offers the session from one port to the other.
+	cert := serverCA.leaf(t, nil, "backend.example.org", x509.ExtKeyUsageServerAuth)
+	var key [32]byte
+	_, _ = rand.Read(key[:])
+	mainAddr, ownAddr := serverOn(t, mainLn, a, cert, &key), serverOn(t, ownLn, a, cert, &key)
+	roots := x509.NewCertPool()
+	roots.AddCert(serverCA.cert)
+	frontCert := clientCA.leaf(t, []string{front}, "", x509.ExtKeyUsageClientAuth)
+	consoleCert := clientCA.leaf(t, []string{console}, "", x509.ExtKeyUsageClientAuth)
+	bothCert := clientCA.leaf(t, []string{both}, "", x509.ExtKeyUsageClientAuth)
+
+	for range 2 { // the second round uses the configurations built by the first
+		for _, c := range []struct {
+			addr, name string
+			cert       *tls.Certificate
+			ok         bool
+		}{
+			{mainAddr, "main port, listed ID", &frontCert, true},
+			{mainAddr, "main port, the other port's ID", &consoleCert, false},
+			{ownAddr, "own port, its ID", &consoleCert, true},
+			{ownAddr, "own port, the main list's ID", &frontCert, false},
+			{ownAddr, "own port, no certificate", nil, false},
+		} {
+			if err := get(c.addr, roots, c.cert, nil, version); (err == nil) != c.ok {
+				t.Errorf("%s: error %v; want connected %v", c.name, err, c.ok)
+			}
+		}
+	}
+
+	shared := tls.NewLRUClientSessionCache(4)
+	if err := get(mainAddr, roots, &bothCert, shared, version); err != nil {
+		t.Fatalf("ID on both lists, main port: %v", err)
+	}
+	if resumed, err := getResumed(ownAddr, roots, &bothCert, shared, version); err != nil || !resumed {
+		t.Fatalf("ID on both lists, main port's session on the own port: resumed %v, %v; want a resumed session", resumed, err)
+	}
+
+	cache := tls.NewLRUClientSessionCache(4)
+	if err := get(mainAddr, roots, &frontCert, cache, version); err != nil {
+		t.Fatalf("first connection for resumption: %v", err)
+	}
+	if resumed, err := getResumed(mainAddr, roots, &frontCert, cache, version); err != nil || !resumed {
+		t.Fatalf("main port again: resumed %v, %v; want a resumed session", resumed, err)
+	}
+	if err := get(ownAddr, roots, &frontCert, cache, version); err == nil {
+		t.Errorf("main port's session offered to the own port: connected; want refused")
+	}
+}
+
 // TestHTTP2: a listener with client auth still offers h2, and a request runs
 // over HTTP/2.
 func TestHTTP2(t *testing.T) {
@@ -287,7 +407,7 @@ func TestHTTP2(t *testing.T) {
 	clientCA, serverCA := newCA(t, "client ca"), newCA(t, "server ca")
 	writeFile(t, bundle, clientCA.pem, time.Now().Add(-time.Minute))
 	id := "spiffe://example.org/traefik"
-	a, err := goatClientAuthFromEnv(bundle, id)
+	a, err := goatClientAuthFromEnv(bundle, id, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +437,7 @@ func TestApplyWhileReloading(t *testing.T) {
 	ca := newCA(t, "client ca")
 	t0 := time.Now().Add(-time.Hour)
 	writeFile(t, bundle, ca.pem, t0)
-	a, err := goatClientAuthFromEnv(bundle, "spiffe://example.org/traefik")
+	a, err := goatClientAuthFromEnv(bundle, "spiffe://example.org/traefik", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

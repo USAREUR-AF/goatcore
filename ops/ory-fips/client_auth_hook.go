@@ -14,7 +14,7 @@ import (
 )
 
 func init() {
-	a, err := goatClientAuthFromEnv(os.Getenv(goatClientCAFileEnv), os.Getenv(goatClientIDsEnv))
+	a, err := goatClientAuthFromEnv(os.Getenv(goatClientCAFileEnv), os.Getenv(goatClientIDsEnv), os.Environ())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "goat TLS client auth: refusing to start: %v\n", err)
 		os.Exit(2)

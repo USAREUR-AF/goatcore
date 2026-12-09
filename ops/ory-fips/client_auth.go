@@ -11,6 +11,17 @@
 //	GOAT_TLS_CLIENT_SPIFFE_IDS  comma-separated SPIFFE IDs a client may present,
 //	                            for example spiffe://example.org/traefik
 //
+// With both set, a listener can be given its own list, keyed by the port it
+// listens on:
+//
+//	GOAT_TLS_CLIENT_SPIFFE_IDS_<port>  the IDs a client may present to the
+//	                                   listener on <port>, in place of the list above
+//
+// A handshake takes the list of the port the connection arrived on; a port
+// with no list of its own takes GOAT_TLS_CLIENT_SPIFFE_IDS. A port list set
+// without the two above, a port that is not a decimal number from 1 to 65535
+// with no leading zero, or an empty port list: the program refuses to start.
+//
 // Neither set: nothing changes. Both set: every TLS listener of the program
 // requires and verifies a client certificate (tls.RequireAndVerifyClientCert)
 // against the bundle, and accepts it only when it carries exactly one URI SAN
@@ -54,10 +65,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -66,11 +79,13 @@ import (
 const (
 	goatClientCAFileEnv = "GOAT_TLS_CLIENT_CA_FILE"
 	goatClientIDsEnv    = "GOAT_TLS_CLIENT_SPIFFE_IDS"
+	goatClientIDsPort   = goatClientIDsEnv + "_" // + <port>
 )
 
 type goatClientAuth struct {
-	caFile string
-	ids    map[string]bool
+	caFile  string
+	ids     map[string]bool
+	portIDs map[int]map[string]bool // lists of their own, by listening port
 
 	mu       sync.Mutex
 	pool     *x509.CertPool
@@ -87,34 +102,64 @@ type goatListener struct {
 
 	mu      sync.Mutex
 	base    *tls.Config
-	cfgPool *x509.CertPool // the pool cfg was built with
-	cfg     *tls.Config
+	cfgPool *x509.CertPool      // the pool the configurations in cfgs were built with
+	cfgs    map[int]*tls.Config // by port with a list of its own; 0 for the rest
 }
 
-// goatClientAuthFromEnv returns nil and no error when neither setting is
-// given, and an error when the settings cannot be used.
-func goatClientAuthFromEnv(caFile, idList string) (*goatClientAuth, error) {
+// goatClientAuthFromEnv returns nil and no error when no setting is given,
+// and an error when the settings cannot be used. environ is the process
+// environment, as os.Environ gives it, for the port lists.
+func goatClientAuthFromEnv(caFile, idList string, environ []string) (*goatClientAuth, error) {
+	portLists := map[string]string{}
+	for _, kv := range environ {
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, goatClientIDsPort) {
+			portLists[k] = v
+		}
+	}
 	if caFile == "" && idList == "" {
+		if len(portLists) > 0 {
+			return nil, fmt.Errorf("%s<port> is set without %s and %s", goatClientIDsPort, goatClientCAFileEnv, goatClientIDsEnv)
+		}
 		return nil, nil
 	}
 	if caFile == "" || idList == "" {
 		return nil, fmt.Errorf("%s and %s are set together or not at all", goatClientCAFileEnv, goatClientIDsEnv)
 	}
-	ids := map[string]bool{}
-	for _, s := range strings.Split(idList, ",") {
-		s = strings.TrimSpace(s)
-		if err := goatCheckSPIFFEID(s); err != nil {
-			return nil, fmt.Errorf("%s: %q: %v", goatClientIDsEnv, s, err)
-		}
-		ids[s] = true
+	ids, err := goatParseIDList(goatClientIDsEnv, idList)
+	if err != nil {
+		return nil, err
 	}
-	a := &goatClientAuth{caFile: caFile, ids: ids}
+	a := &goatClientAuth{caFile: caFile, ids: ids, portIDs: map[int]map[string]bool{}}
+	for k, v := range portLists {
+		p := strings.TrimPrefix(k, goatClientIDsPort)
+		port, err := strconv.Atoi(p)
+		if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != p {
+			return nil, fmt.Errorf("%s: %q is not a port from 1 to 65535", k, p)
+		}
+		if a.portIDs[port], err = goatParseIDList(k, v); err != nil {
+			return nil, err
+		}
+	}
 	pool, mod, size, err := goatReadCABundle(caFile)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %v", goatClientCAFileEnv, err)
 	}
 	a.pool, a.modTime, a.size = pool, mod, size
 	return a, nil
+}
+
+// goatParseIDList reads a comma-separated list of SPIFFE IDs; name is the
+// setting it came from, for the error.
+func goatParseIDList(name, list string) (map[string]bool, error) {
+	ids := map[string]bool{}
+	for _, s := range strings.Split(list, ",") {
+		s = strings.TrimSpace(s)
+		if err := goatCheckSPIFFEID(s); err != nil {
+			return nil, fmt.Errorf("%s: %q: %v", name, s, err)
+		}
+		ids[s] = true
+	}
+	return ids, nil
 }
 
 // goatCheckSPIFFEID accepts spiffe://<trust domain>/<path> with nothing else.
@@ -197,43 +242,68 @@ func (a *goatClientAuth) currentPool() *x509.CertPool {
 	return a.pool
 }
 
-// configFor returns the listener's configuration with the pool in use, built
-// once per pool.
-func (l *goatListener) configFor(*tls.ClientHelloInfo) (*tls.Config, error) {
+// goatLocalPort is the port the connection arrived on, or 0 when it is not
+// a TCP connection.
+func goatLocalPort(hello *tls.ClientHelloInfo) int {
+	if hello == nil || hello.Conn == nil {
+		return 0
+	}
+	if addr, ok := hello.Conn.LocalAddr().(*net.TCPAddr); ok {
+		return addr.Port
+	}
+	return 0
+}
+
+// configFor returns the listener's configuration with the pool in use and
+// the ID list of the connection's port, built once per pool and port.
+func (l *goatListener) configFor(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 	pool := l.a.currentPool()
+	port, ids := goatLocalPort(hello), l.a.ids
+	if p, ok := l.a.portIDs[port]; ok {
+		ids = p
+	} else {
+		port = 0
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.cfg == nil || l.cfgPool != pool {
+	if l.cfgs == nil || l.cfgPool != pool {
+		l.cfgs, l.cfgPool = map[int]*tls.Config{}, pool
+	}
+	if l.cfgs[port] == nil {
 		c := l.base.Clone()
 		c.GetConfigForClient = nil
 		c.ClientCAs = pool
+		c.VerifyConnection = l.a.verifier(ids)
 		// With HTTP/2 on, net/http has added h2 and http/1.1 to the server's
 		// configuration, which this is cloned from. With HTTP/2 off it adds
 		// http/1.1 only to its own copy, so it is added here.
 		if !slices.Contains(c.NextProtos, "http/1.1") {
 			c.NextProtos = append(c.NextProtos, "http/1.1")
 		}
-		l.cfg, l.cfgPool = c, pool
+		l.cfgs[port] = c
 	}
-	return l.cfg, nil
+	return l.cfgs[port], nil
 }
 
-// verify accepts a connection whose client certificate carries exactly one
-// URI SAN that is a listed SPIFFE ID. The chain is verified by crypto/tls
-// against ClientCAs, the bundle in use, on every handshake and again on a
-// resumed session.
-func (a *goatClientAuth) verify(cs tls.ConnectionState) error {
-	if len(cs.PeerCertificates) == 0 {
-		return errors.New("goat TLS client auth: no client certificate")
+// verifier accepts a connection whose client certificate carries exactly one
+// URI SAN that is in ids. The chain is verified by crypto/tls against
+// ClientCAs, the bundle in use, on every handshake and again on a resumed
+// session, and this check runs on a resumed session too, so a session
+// resumed on another port is held to that port's list.
+func (a *goatClientAuth) verifier(ids map[string]bool) func(tls.ConnectionState) error {
+	return func(cs tls.ConnectionState) error {
+		if len(cs.PeerCertificates) == 0 {
+			return errors.New("goat TLS client auth: no client certificate")
+		}
+		leaf := cs.PeerCertificates[0]
+		if len(leaf.URIs) != 1 {
+			return fmt.Errorf("goat TLS client auth: client certificate has %d URI SANs, not exactly one", len(leaf.URIs))
+		}
+		if id := leaf.URIs[0].String(); !ids[id] {
+			return fmt.Errorf("goat TLS client auth: client SPIFFE ID %q is not allowed", id)
+		}
+		return nil
 	}
-	leaf := cs.PeerCertificates[0]
-	if len(leaf.URIs) != 1 {
-		return fmt.Errorf("goat TLS client auth: client certificate has %d URI SANs, not exactly one", len(leaf.URIs))
-	}
-	if id := leaf.URIs[0].String(); !a.ids[id] {
-		return fmt.Errorf("goat TLS client auth: client SPIFFE ID %q is not allowed", id)
-	}
-	return nil
 }
 
 // apply makes srv's TLS listener require a client certificate. It runs after
@@ -247,7 +317,7 @@ func (a *goatClientAuth) apply(srv *http.Server) {
 	a.mu.Lock()
 	c.ClientCAs = a.pool // currentPool may be replacing it for a server already serving
 	a.mu.Unlock()
-	c.VerifyConnection = a.verify
+	c.VerifyConnection = a.verifier(a.ids)
 	l := &goatListener{a: a, base: c}
 	c.GetConfigForClient = l.configFor
 }
