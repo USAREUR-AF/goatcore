@@ -116,7 +116,8 @@ pub fn pins_yaml(data: &[u8]) {
 }
 
 /// Equality for the JSON round trip. Strings, keys, order, integers and
-/// structure must match exactly. A float may differ in its last bits:
+/// structure must match exactly, and an integer must come back an integer. A
+/// float that comes back a float may differ in its last bits:
 /// serde_json's default parser (without its `float_roundtrip` feature, as
 /// goatbuilder builds it) reads a shortest-form float up to a few ULP off, so
 /// floats are equal within a relative 1e-15 (regression input
@@ -124,7 +125,7 @@ pub fn pins_yaml(data: &[u8]) {
 fn same_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     use serde_json::Value::{Array, Number, Object};
     match (a, b) {
-        (Number(x), Number(y)) if x.is_f64() || y.is_f64() => match (x.as_f64(), y.as_f64()) {
+        (Number(x), Number(y)) if x.is_f64() && y.is_f64() => match (x.as_f64(), y.as_f64()) {
             (Some(x), Some(y)) => x == y || (x - y).abs() <= 1e-15 * x.abs().max(y.abs()),
             _ => false,
         },
