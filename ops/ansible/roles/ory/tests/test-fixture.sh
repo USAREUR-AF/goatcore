@@ -18,7 +18,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../../../../.." && pwd)"
 WORK="$(mktemp -d -t ory-role-fixture-XXXXXX)"
-trap 'docker compose -f "$WORK/docker-compose.yml" -f "$WORK/docker-compose.ory.yml" down -v >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+ORY_ADMIN_NET_CREATED=0
+trap 'docker compose -f "$WORK/docker-compose.yml" -f "$WORK/docker-compose.ory.yml" down -v >/dev/null 2>&1 || true; rm -rf "$WORK"; if [ "$ORY_ADMIN_NET_CREATED" = 1 ]; then docker network rm ory-admin >/dev/null 2>&1 || true; fi' EXIT
 
 # 32+ char fixed secrets — fine for test fixture only.
 export POSTGRES_SUPERUSER_PASSWORD="orytest-pg-password-fixed-aaaa"
@@ -152,6 +153,14 @@ oidc:
 oauth2:
   expose_internal_errors: true
 EOF
+
+# docker-compose.ory.yml joins the external network ory-admin, which a host gets
+# from ops/ansible/tasks/ory-admin-network.yml. Created here when absent, and
+# removed at exit only then.
+if ! docker network inspect ory-admin >/dev/null 2>&1; then
+  docker network create --internal -o com.docker.network.bridge.name=br-ory-admin ory-admin >/dev/null
+  ORY_ADMIN_NET_CREATED=1
+fi
 
 cd "$WORK"
 

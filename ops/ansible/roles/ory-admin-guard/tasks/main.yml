@@ -1,0 +1,146 @@
+---
+# Host rules for the Kratos and Hydra admin APIs; defaults/main.yml and
+# templates/ory-admin-guard.nft.j2 say what they refuse. Runs from
+# ory-deploy.yml before the Ory containers come up.
+
+- name: ory-admin-guard | guard is in place
+  when: ory_admin_guard_enabled | bool
+  block:
+    - name: ory-admin-guard | nftables is present
+      ansible.builtin.apt:
+        name: "{{ ory_admin_guard_packages }}"
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: ory-admin-guard | ruleset directory
+      ansible.builtin.file:
+        path: "{{ ory_admin_guard_nft_path | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    # The bridge rule needs the nft bridge family and meta ibrname. Without
+    # them nothing refuses the admin ports on the mgmt bridge, so the deploy
+    # stops here. nft -c only checks; it changes nothing.
+    - name: ory-admin-guard | the kernel has the nft bridge family (check only)
+      ansible.builtin.command:
+        argv: [/usr/sbin/nft, -c, -f, "-"]
+        stdin: |
+          table bridge ory_admin_guard_bridge_check {
+          	chain c {
+          		type filter hook forward priority -10; policy accept;
+          		meta ibrname != "br-ory-admin" tcp dport 4434 drop
+          	}
+          }
+      register: _ory_admin_guard_bridge_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: ory-admin-guard | the bridge rule can load
+      ansible.builtin.assert:
+        that:
+          - _ory_admin_guard_bridge_check.rc == 0
+        fail_msg: >-
+          nft cannot load a bridge-family table with meta ibrname on {{ inventory_hostname }}
+          ({{ _ory_admin_guard_bridge_check.stderr | default('') | trim }}). The kernel needs
+          nf_tables_bridge and nft_meta_bridge. Without the bridge rule a container on the mgmt
+          network reaches the Kratos and Hydra admin APIs. Set ory_admin_guard_enabled: false
+          for this host only to deploy without the guard.
+        quiet: true
+
+    # Some kernels are built without nft conntrack (the Jetson Tegra kernel:
+    # CONFIG_NFT_CT is not set), and a rule with a ct expression fails to load.
+    - name: ory-admin-guard | the kernel has nft conntrack (check only)
+      ansible.builtin.command:
+        argv: [/usr/sbin/nft, -c, -f, "-"]
+        stdin: |
+          table inet ory_admin_guard_ct_check {
+          	chain c {
+          		ct original ip daddr 127.0.0.1 accept
+          	}
+          }
+      register: _ory_admin_guard_ct_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: ory_admin_guard_ct | string == 'auto'
+
+    - name: ory-admin-guard | host rule uses conntrack where the kernel has it
+      ansible.builtin.set_fact:
+        _ory_admin_guard_ct: >-
+          {{ (_ory_admin_guard_ct_check.rc | default(1) == 0)
+             if (ory_admin_guard_ct | string == 'auto')
+             else (ory_admin_guard_ct | bool) }}
+
+    - name: ory-admin-guard | ruleset
+      ansible.builtin.template:
+        src: ory-admin-guard.nft.j2
+        dest: "{{ ory_admin_guard_nft_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+        validate: /usr/sbin/nft -c -f %s
+      register: _ory_admin_guard_rules
+
+    - name: ory-admin-guard | unit
+      ansible.builtin.template:
+        src: ory-admin-guard.service.j2
+        dest: /etc/systemd/system/ory-admin-guard.service
+        owner: root
+        group: root
+        mode: "0644"
+      register: _ory_admin_guard_unit
+
+    - name: ory-admin-guard | enabled and loaded
+      ansible.builtin.systemd:
+        name: ory-admin-guard.service
+        enabled: true
+        state: started
+        daemon_reload: "{{ _ory_admin_guard_unit is changed }}"
+
+    # started does nothing to a oneshot that already ran; reload re-reads the
+    # file, which replaces both tables atomically.
+    - name: ory-admin-guard | reloaded with the new ruleset
+      ansible.builtin.systemd:
+        name: ory-admin-guard.service
+        state: reloaded
+      when: _ory_admin_guard_rules is changed or _ory_admin_guard_unit is changed
+
+    - name: ory-admin-guard | both tables are loaded
+      ansible.builtin.command:
+        argv: [/usr/sbin/nft, list, table, "{{ item }}", ory_admin_guard]
+      loop: [bridge, inet]
+      register: _ory_admin_guard_list
+      changed_when: false
+      check_mode: false
+      failed_when: >-
+        _ory_admin_guard_list.rc != 0
+        or (ory_admin_guard_ports | map('string') | first) not in _ory_admin_guard_list.stdout
+      when: not ansible_check_mode
+
+- name: ory-admin-guard | guard removed (ory_admin_guard_enabled is false)
+  when: not (ory_admin_guard_enabled | bool)
+  block:
+    - name: ory-admin-guard | stopped and disabled
+      ansible.builtin.systemd:
+        name: ory-admin-guard.service
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: ory-admin-guard | files removed
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/ory-admin-guard.service
+        - "{{ ory_admin_guard_nft_path }}"
+      register: _ory_admin_guard_removed
+
+    - name: ory-admin-guard | systemd forgets the removed unit
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: _ory_admin_guard_removed is changed

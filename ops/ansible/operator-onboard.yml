@@ -145,14 +145,16 @@
     netbird_setup_key_usage_limit_default: 5
 
     # Ory site-Kratos per-site config. Phase 2 reaches each site's Kratos
-    # admin API (bound to localhost on the mgmt-host) via SSH delegate_to.
+    # admin API (published on the mgmt-host's 127.0.0.1:4434) via SSH delegate_to.
     # ory_site_kratos_admin_host_map names the inventory host. The host's
     # connection params are injected via add_host at Phase 2.0 so this
     # playbook stays runnable with `-i localhost,`.
     #
     # One entry per site: delegate_host_name, ssh_host, ssh_user,
-    # kratos_admin_url (the admin API binds 127.0.0.1:4434 in-container, so it
-    # is reached by SSH delegate to the management host) and auth_url. The
+    # kratos_admin_url (the admin API is published on the management host's
+    # 127.0.0.1:4434, and otherwise only containers on the internal ory-admin
+    # network reach it, so it is reached by SSH delegate to the management
+    # host) and auth_url. The
     # onboarding host must be able to SSH ssh_host, or use the door override
     # below. A site without an entry is refused with a "site not mapped"
     # message.

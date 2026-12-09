@@ -830,7 +830,7 @@ portal_publish_cloudflare_dns: false
 portal_lex_product_name: "{n}"
 portal_lex_product_title: "{n} Portal"
 portal_lex_org: "slot"
-portal_kratos_admin_url: "http://kratos:4434"
+portal_kratos_admin_url: "http://kratos-admin:4434"
 portal_ca_bundle_dir: "/etc/{n}-ca"
 portal_age_identity_path: "/etc/{n}-age/keys.txt"
 portal_ca_root_cert: "/etc/{n}-ca/root-cert.pem"

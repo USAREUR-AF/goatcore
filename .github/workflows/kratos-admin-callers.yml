@@ -3,7 +3,9 @@
 # new caller cannot skip the check silently. The list is
 # ops/ci/kratos-admin-callers.yaml; the check is
 # ops/ci/check-kratos-admin-callers.py. It runs on every pull request, because
-# a new caller can appear in any file.
+# a new caller can appear in any file. The same job runs
+# ops/ci/check-ory-admin-callers.py: a container caller of the Kratos or Hydra
+# admin API joins the internal ory-admin network.
 #
 # Rollback: rm this file, the check, its test and the list.
 
@@ -39,3 +41,9 @@ jobs:
         run: python3 -m pytest -q ops/ci/test_check_kratos_admin_callers.py
       - name: operator-onboard.yml mints a recovery link only at the owner
         run: python3 tests/ansible_filter_plugins/test_kratos_owner.py
+      # Containers reach the Kratos and Hydra admin APIs only on the internal
+      # ory-admin network, by their aliases there.
+      - name: Every container caller of an Ory admin API joins ory-admin
+        run: python3 ops/ci/check-ory-admin-callers.py
+      - name: The ory-admin check refuses a caller off the network, and the Ory overlay is on it
+        run: python3 -m pytest -q ops/ci/test_check_ory_admin_callers.py tests/test_ory_admin_network.py
