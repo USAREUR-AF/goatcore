@@ -205,7 +205,12 @@ jobs:
           META_JSON: ${{ steps.meta.outputs.json }}
         run: |
           set -euo pipefail
-          tag=$(jq -r '.tags[0]' <<< "$META_JSON")
+          # The sha- tag names this commit alone; latest or a version tag can move to another run's index.
+          tag=$(jq -r '[.tags[] | select(test(":sha-[0-9a-f]+$"))] | if length == 1 then .[0] else empty end' <<< "$META_JSON")
+          if [ -z "$tag" ]; then
+            echo "::error::no single sha- tag in the metadata tags"
+            exit 1
+          fi
           docker buildx imagetools inspect "$tag" --format '{{json .Manifest}}' > index.json
           digest=$(jq -r .digest index.json)
           platforms=$(jq -r '[.manifests[] | "\(.platform.os)/\(.platform.architecture)"] | sort | join(" ")' index.json)
