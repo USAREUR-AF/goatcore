@@ -129,8 +129,8 @@ EMPTY = {"pagerduty_integration_key": "", "slack_webhook_url": "", "smtp_smartho
 SET = dict(EMPTY, pagerduty_integration_key="pd-fixture-key", slack_webhook_url="https://hooks.example.test/x",
            smtp_smarthost="smtp.example.test:587", smtp_auth_username="u", smtp_auth_password="p",
            email_digest_recipients="ops@example.test")
-NTFY = dict(SET, ntfy_alertmanager_webhook_url="https://ntfy.example.test/goat-critical?template=alertmanager",
-            ntfy_alertmanager_webhook_url_warning="https://ntfy.example.test/goat-warning?template=alertmanager",
+NTFY = dict(SET, ntfy_alertmanager_webhook_url="https://ntfy.example.test/goat-critical?template=goat-alertmanager",
+            ntfy_alertmanager_webhook_url_warning="https://ntfy.example.test/goat-warning?template=goat-alertmanager",
             ntfy_alertmanager_user="alertmanager", ntfy_alertmanager_password="fixture")
 
 
