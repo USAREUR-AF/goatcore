@@ -2178,7 +2178,8 @@ mod tests {
     ///   distrust keeps the stage;
     /// - our CAs retired stay retired: the list only grows, and a CA in it
     ///   never becomes our next CA or our current CA again;
-    /// - compromised, once set, is never cleared; the partner's distrusted
+    /// - compromised, once set, is never cleared, and gap sets it exactly
+    ///   when given --compromised; the partner's distrusted
     ///   CAs and replaced sets only grow;
     /// - a resumed stage keeps its record and id; a new stage takes an id
     ///   other than the one before it;
@@ -2473,7 +2474,11 @@ mod tests {
                                     prop_assert!(!r.is_retired(&r.current), "retire retired the CA it made current: {:?} -> {:?}", p, r);
                                     prop_assert!(change == Change::Retire || i.phase_6, "a retire that runs no phase ran without phase 6 since the switch --and-retire: {:?}", p);
                                 }
-                                Change::Gap => prop_assert_eq!(r.next.as_deref(), Some(to.as_str())),
+                                Change::Gap => {
+                                    prop_assert_eq!(r.next.as_deref(), Some(to.as_str()));
+                                    let was = prev.as_ref().is_some_and(|p| p.compromised);
+                                    prop_assert_eq!(r.compromised, was || i.compromised, "gap sets compromised exactly when --compromised is given or it was set");
+                                }
                                 Change::SwitchAndRetire => prop_assert!(r.retire),
                                 Change::Back => prop_assert!(!r.retire, "switch --back kept retire: {:?}", r),
                                 _ => {}
