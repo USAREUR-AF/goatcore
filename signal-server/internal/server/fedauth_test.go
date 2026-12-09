@@ -167,12 +167,42 @@ func TestFederationAuthRejectsBeforeConcurrencySlot(t *testing.T) {
 	}
 }
 
-// TestFederationAuthDisabled: empty token = pre-Phase-3 posture, Forward
-// works unauthenticated (standalone and mesh-only goatnets unchanged).
-func TestFederationAuthDisabled(t *testing.T) {
+// TestFederationRefusedWithoutToken: a server with no token configured
+// refuses every federation call, with or without a bearer token, and still
+// serves SignalExchange.
+func TestFederationRefusedWithoutToken(t *testing.T) {
 	dial := startAuthedServer(t, "")
-	if err := forwardOnce(t, dial()); err != nil {
-		t.Errorf("Forward with auth disabled: got err %v, want nil", err)
+	if err := forwardOnce(t, dial()); status.Code(err) != codes.Unauthenticated {
+		t.Errorf("tokenless Forward to a server with no token: got err %v, want Unauthenticated", err)
+	}
+	withToken := dial(grpc.WithUnaryInterceptor(federationTokenUnaryClientInterceptor("any-token")))
+	if err := forwardOnce(t, withToken); status.Code(err) != codes.Unauthenticated {
+		t.Errorf("Forward with a token to a server with no token: got err %v, want Unauthenticated", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := signalpb.NewSignalExchangeClient(dial()).Send(ctx, &signalpb.EncryptedMessage{
+		Key:       "sender",
+		RemoteKey: "nobody",
+		Body:      []byte("p"),
+	})
+	if err != nil {
+		t.Errorf("Send to a server with no token: got err %v, want nil", err)
+	}
+}
+
+// TestNoFederationClientWithoutToken: peers configured with no token give
+// no federation client, so the server dials nobody.
+func TestNoFederationClientWithoutToken(t *testing.T) {
+	srv, err := New("no-token", slog.New(slog.NewTextHandler(io.Discard, nil)),
+		prometheus.NewRegistry(), []string{"127.0.0.1:1"}, &Config{})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close() })
+	if srv.federation != nil {
+		t.Errorf("federation client built with peers and no token; want none")
 	}
 }
 
@@ -237,6 +267,7 @@ func TestNegcacheSkipsRecordOnIncompleteBroadcast(t *testing.T) {
 	srv, err := New("negfed-test", slog.New(slog.NewTextHandler(io.Discard, nil)),
 		prometheus.NewRegistry(), []string{"127.0.0.1:1"}, &Config{
 			NegativeCacheTTL: time.Minute,
+			FederationToken:  "test-token",
 		})
 	if err != nil {
 		t.Fatalf("New: %v", err)

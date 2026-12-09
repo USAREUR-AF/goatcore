@@ -145,6 +145,14 @@ func New(node string, logger *slog.Logger, reg prometheus.Registerer, federation
 		FederationAuthority:        cfg.FederationAuthority,
 		ForwardTimeout:             cfg.FederationForwardTimeout,
 	}
+	// Federation needs the shared token on both ends: a server without
+	// one refuses federation calls (fedauth.go), so it does not dial its
+	// peers either.
+	if len(federationPeers) > 0 && firstToken(cfg.FederationToken) == "" {
+		logger.Error("federation off: peers are configured but SIGNAL_FEDERATION_TOKEN is empty; set it on every federating server",
+			"peers", len(federationPeers))
+		federationPeers = nil
+	}
 	fc, err := newFederationClient(federationPeers, m, reg, node, fcCfg)
 	if err != nil {
 		return nil, err
