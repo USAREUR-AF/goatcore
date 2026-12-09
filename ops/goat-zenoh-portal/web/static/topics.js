@@ -1,4 +1,4 @@
-import { readResponse, request, showRequestError } from "/app.js";
+import { portalErrorLines, readResponse, request, showRequestError } from "/app.js";
 // goat-zenoh-portal — vendor topics screen.
 import { api, escapeHTML, hasAuth, lexicon } from "/app.js";
 
@@ -119,7 +119,7 @@ async function refreshTopics() {
           await api(`/api/orgs/${encodeURIComponent(v)}/topics/${id}`, { method: "DELETE" });
           await refreshTopics();
         } catch (err) {
-          alert("retire failed: " + err.message);
+          alert("Retire failed: " + portalErrorLines(err).join("\n"));
         }
       });
     }
@@ -132,7 +132,7 @@ async function refreshTopics() {
           await api(`/api/orgs/${encodeURIComponent(v)}/topics/${id}?purge=true`, { method: "DELETE" });
           await refreshTopics();
         } catch (err) {
-          alert("delete failed: " + err.message);
+          alert("Delete failed: " + portalErrorLines(err).join("\n"));
         }
       });
     }
@@ -161,8 +161,8 @@ async function refreshTopics() {
   }
 }
 
-function clearTopicFieldErrors(form) {
-  for (const message of form.querySelectorAll(".topic-field-error")) {
+function clearPortalFieldErrors(form) {
+  for (const message of form.querySelectorAll(".portal-field-error")) {
     const input = document.getElementById(message.dataset.control);
     input.removeAttribute("aria-invalid");
     input.removeAttribute("aria-describedby");
@@ -182,28 +182,28 @@ function showTopicCreateError(form, out, error, key, format) {
   const legacyScopeMessage = "Your current API key cannot register topics for the selected org.";
   const summary = legacyScope ? legacyScopeMessage
     : error.fieldErrors?.length ? "Topic registration failed." : error.message;
-  const lines = [`Error: ${summary}`];
-  if (error.code) lines.push(`API code: ${error.code}`);
-  if (error.recovery) {
-    lines.push(error.recovery.message);
-  } else if (legacyScope) {
-    lines.push("Select the org your key belongs to, or ask the org's owner or custodian for help.");
+  let fallbackRecovery;
+  if (legacyScope) {
+    fallbackRecovery = "Select the org your key belongs to, or ask the org's owner or custodian for help.";
   } else if (error.status === 409) {
-    lines.push(error.code === "exists"
+    fallbackRecovery = error.code === "exists"
       ? "An active or retired topic can reserve this key. Choose a different key."
-      : "Check whether the topic key already exists before retrying.");
+      : "Check whether the topic key already exists before retrying.";
   } else if (error.status === 400 && error.code === "validate") {
-    lines.push("Correct the topic fields and submit again.");
+    fallbackRecovery = "Correct the topic fields and submit again.";
   }
-  if (error.retryAfter) {
-    const retryAfter = error.retryAfter.trim();
-    if (/^\d+$/.test(retryAfter)) lines.push(`Retry after ${retryAfter} seconds.`);
-    else if (Number.isFinite(Date.parse(retryAfter))) lines.push(`Retry after ${retryAfter}.`);
+  showPortalFormError(form, out, error, fields, fallbackRecovery, summary);
+  if (error.status === 409 && error.code === "exists" && error.recovery?.action === "inspect_existing_topic") {
+    const link = document.createElement("a");
+    link.href = `/inspector.html?key=${encodeURIComponent(key)}`;
+    link.textContent = "Open topic in Inspector";
+    out.append("\n", link);
   }
-  if (error.status >= 500 && error.requestId) {
-    lines.push(`Request ID: ${error.requestId}`);
-    lines.push("If the problem persists, share this request ID with a platform admin.");
-  }
+}
+
+function showPortalFormError(form, out, error, fields, fallbackRecovery, summary = error.message) {
+  const lines = portalErrorLines(error, { includeFields: false, fallbackRecovery });
+  lines[0] = "Error: " + summary;
   let firstInvalid;
   for (const violation of error.fieldErrors || []) {
     const controlId = fields.get(violation.field);
@@ -220,7 +220,7 @@ function showTopicCreateError(form, out, error, key, format) {
     const message = document.createElement("span");
     message.id = `${input.id}-error`;
     message.dataset.control = input.id;
-    message.className = "error topic-field-error";
+    message.className = "error portal-field-error";
     message.textContent = violation.message;
     input.closest("label").after(message);
     input.setAttribute("aria-invalid", "true");
@@ -229,12 +229,6 @@ function showTopicCreateError(form, out, error, key, format) {
   }
   out.classList.add("error");
   out.textContent = lines.join("\n");
-  if (error.status === 409 && error.code === "exists" && error.recovery?.action === "inspect_existing_topic") {
-    const link = document.createElement("a");
-    link.href = `/inspector.html?key=${encodeURIComponent(key)}`;
-    link.textContent = "Open topic in Inspector";
-    out.append("\n", link);
-  }
   firstInvalid?.focus();
 }
 
@@ -243,7 +237,7 @@ async function createTopic(e) {
   const form = e.currentTarget;
   const submit = form.querySelector('button[type="submit"]');
   if (submit.disabled) return;
-  clearTopicFieldErrors(form);
+  clearPortalFieldErrors(form);
   const v = document.getElementById("vendor-select").value;
   const key = document.getElementById("t-key").value.trim();
   const out = document.getElementById("topic-create-result");
@@ -336,6 +330,7 @@ function openSchemaUploadDialog(topicID, keyPattern) {
   document.getElementById("schema-upload-key").textContent = keyPattern;
   dlg.dataset.topicId = topicID;
   dlg.dataset.keyPattern = keyPattern;
+  clearPortalFieldErrors(dlg.querySelector("form"));
   document.getElementById("schema-version").value = "";
   document.getElementById("schema-compatibility").value = "none";
   document.getElementById("schema-file").value = "";
@@ -347,6 +342,10 @@ function openSchemaUploadDialog(topicID, keyPattern) {
 
 async function uploadSchema(e) {
   e.preventDefault();
+  const form = e.currentTarget;
+  const submit = document.getElementById("schema-upload-submit");
+  if (submit.disabled) return;
+  clearPortalFieldErrors(form);
   const dlg = document.getElementById("schema-upload-dialog");
   const topicID = dlg.dataset.topicId;
   const vendor = document.getElementById("vendor-select").value;
@@ -354,7 +353,7 @@ async function uploadSchema(e) {
   const compatibility = document.getElementById("schema-compatibility").value;
   const fileInput = document.getElementById("schema-file");
   const out = document.getElementById("schema-upload-result");
-  out.classList.remove("hidden");
+  out.classList.remove("hidden", "error");
 
   if (!fileInput.files || fileInput.files.length === 0) {
     out.textContent = "Pick a .proto, .fds, or .xsd file first.";
@@ -382,6 +381,7 @@ async function uploadSchema(e) {
   fd.append("format", format);
 
   out.textContent = "Uploading…";
+  submit.disabled = true;
   try {
     const res = await request(
       `/api/orgs/${encodeURIComponent(vendor)}/topics/${encodeURIComponent(topicID)}/schemas`,
@@ -391,17 +391,28 @@ async function uploadSchema(e) {
         body: fd,
       });
     const body = await readResponse(res);
-    if (!res.ok) {
-      out.textContent = "Error: " + (body?.error?.message || `HTTP ${res.status}`);
-      return;
-    }
     out.textContent = JSON.stringify(body, null, 2);
     // Refresh the table so the new schema_ref + download link render.
     await refreshTopics();
     // Auto-close after a short pause so the operator sees the success.
     setTimeout(() => dlg.close(), 800);
   } catch (err) {
-    out.textContent = "Error: " + err.message;
+    const fields = new Map([
+      ["version", "schema-version"],
+      ["compatibility", "schema-compatibility"],
+      ["format", "schema-file"],
+      ["file", "schema-file"],
+    ]);
+    const fallback = {
+      format_mismatch: "Upload a schema that defines the expected name. If the topic format is wrong, update it before retrying.",
+      compile: "Fix the reported error, then upload the corrected file.",
+      fds_decode: "Fix the reported error, then upload the corrected file.",
+      xsd_decode: "Fix the reported error, then upload the corrected file.",
+      exists: "View the existing version, or choose a new version number for this file.",
+    };
+    showPortalFormError(form, out, err, fields, Object.hasOwn(fallback, err.code) ? fallback[err.code] : undefined);
+  } finally {
+    submit.disabled = false;
   }
 }
 
@@ -427,7 +438,7 @@ function downloadSchema(keyPattern, version) {
       a.click();
       setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);
     })
-    .catch((err) => alert("download failed: " + err.message));
+    .catch((err) => alert("Download failed: " + portalErrorLines(err).join("\n")));
 }
 
 // --- bulk export -----------------------------------------------------
@@ -454,7 +465,7 @@ function exportTopics(format) {
       a.click();
       setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 0);
     })
-    .catch((e) => alert("export failed: " + e.message));
+    .catch((e) => alert("Export failed: " + portalErrorLines(e).join("\n")));
 }
 
 // --- bulk import -----------------------------------------------------
@@ -464,7 +475,7 @@ async function bulkImport(dryRun) {
   const fileInput = document.getElementById("bulk-file");
   const mode = document.getElementById("bulk-mode").value;
   const out = document.getElementById("bulk-result");
-  out.classList.remove("hidden");
+  out.classList.remove("hidden", "error");
 
   if (!fileInput.files || fileInput.files.length === 0) {
     out.textContent = "Pick a YAML or JSON file first.";
@@ -489,14 +500,11 @@ async function bulkImport(dryRun) {
         body: text,
       });
     const data = await readResponse(res);
-    if (!res.ok) {
-      out.textContent = "Error: " + (data?.error?.message || `HTTP ${res.status}`);
-      return;
-    }
     out.textContent = renderDiff(data);
     if (!dryRun) await refreshTopics();
   } catch (e) {
-    out.textContent = "Error: " + e.message;
+    out.classList.add("error");
+    out.textContent = "Error: " + portalErrorLines(e, { includeFieldPaths: false }).join("\n");
   }
 }
 
