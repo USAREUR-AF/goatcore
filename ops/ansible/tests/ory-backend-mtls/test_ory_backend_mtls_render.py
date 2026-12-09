@@ -149,8 +149,11 @@ class Overlay(unittest.TestCase):
         self.assertIn("/etc/goat-svid", targets)
         ui = env("selfservice-ui")
         self.assertEqual(ui["KRATOS_PUBLIC_URL"], "https://kratos:4433")
-        self.assertEqual(ui["KRATOS_ADMIN_URL"], "http://kratos:4434")
-        self.assertEqual(ui["HYDRA_ADMIN_URL"], "http://hydra:4445")
+        # The admin URLs stay as the ory file sets them.
+        base = yaml.safe_load((COMPOSE_DIR / "docker-compose.ory.yml").read_text())
+        base_ui = base["services"]["selfservice-ui"]["environment"]
+        for v in ("KRATOS_ADMIN_URL", "HYDRA_ADMIN_URL"):
+            self.assertEqual(ui[v], base_ui[v])
 
 
 ADMIN = {"ory_backend_mtls": True, "ory_admin_mtls": True,
