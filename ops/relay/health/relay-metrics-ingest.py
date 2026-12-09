@@ -27,9 +27,10 @@ plain one, for the site Traefik that presents its SPIFFE SVID:
   RELAY_METRICS_FRONTDOOR_TLS_BUNDLE      SPIRE trust bundle (default /svid/bundle.pem)
   RELAY_METRICS_FRONTDOOR_TLS_ALLOWED_CLIENT_IDS  comma-separated SPIFFE IDs admitted
 TLS 1.3 only, a client certificate from the bundle required, exactly one URI SAN
-equal to an allowed ID, key exchange on P-256. The TLS 1.3 suite list comes
-from the OpenSSL config (OPENSSL_CONF, relay-metrics-ingest-openssl.cnf): the
-listener refuses to start if it allows anything but AES-GCM.
+equal to an allowed ID. The TLS 1.3 suites and key exchange groups come from the
+OpenSSL config (OPENSSL_CONF, relay-metrics-ingest-openssl.cnf: AES-GCM;
+SecP256r1MLKEM768, X25519MLKEM768, P-256): the listener refuses to start if it
+allows a suite other than AES-GCM.
 """
 import json
 import os
@@ -935,7 +936,6 @@ class FrontdoorTLS:
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         ctx.maximum_version = ssl.TLSVersion.TLSv1_3
         ctx.verify_mode = ssl.CERT_REQUIRED
-        ctx.set_ecdh_curve("prime256v1")
         ctx.load_cert_chain(cert, key)
         ctx.load_verify_locations(cafile=bundle)
         extra = {c["name"] for c in ctx.get_ciphers() if c["protocol"] == "TLSv1.3"} - FRONTDOOR_SUITES

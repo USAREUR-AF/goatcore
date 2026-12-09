@@ -4,8 +4,13 @@
 Runs relay-metrics-ingest.py as its own process (the OpenSSL config it reads
 through OPENSSL_CONF applies only at process start) with certificates made by
 the openssl CLI: a trust bundle, the ingest's SVID, Traefik's SVID, and the
-certificates it must refuse."""
+certificates it must refuse.
+
+The hybrid groups in the OpenSSL config need OpenSSL 3.5 (the ingest image has
+it). Under an older OpenSSL the tests run the same config with Groups = P-256
+and skip the hybrid-group check."""
 import os
+import re
 import socket
 import ssl
 import subprocess
@@ -17,7 +22,19 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "relay-metrics-ingest.py"
-OPENSSL_CNF = HERE / "relay-metrics-ingest-openssl.cnf"
+SHIPPED_CNF = HERE / "relay-metrics-ingest-openssl.cnf"
+HYBRID_GROUPS = "Groups = SecP256r1MLKEM768:X25519MLKEM768:P-256"
+
+
+def cli_openssl_at_least(major, minor):
+    out = subprocess.run(["openssl", "version"], capture_output=True, text=True).stdout.split()
+    m = re.match(r"(\d+)\.(\d+)", out[1]) if len(out) > 1 and out[0] == "OpenSSL" else None
+    return bool(m) and (int(m.group(1)), int(m.group(2))) >= (major, minor)
+
+
+# The server's groups need it in Python's OpenSSL; the hybrid check also in the CLI.
+HYBRID = ssl.OPENSSL_VERSION_INFO >= (3, 5)
+HYBRID_CLI = HYBRID and cli_openssl_at_least(3, 5)
 TD = "spiffe://site.example.test"
 TRAEFIK = f"{TD}/traefik"
 
@@ -60,6 +77,12 @@ class FrontdoorTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         root = Path(cls.tmp.name)
+        cls.cnf = SHIPPED_CNF
+        if not HYBRID:
+            text = SHIPPED_CNF.read_text()
+            assert HYBRID_GROUPS in text
+            cls.cnf = root / "openssl-p256.cnf"
+            cls.cnf.write_text(text.replace(HYBRID_GROUPS, "Groups = P-256"))
         certs = Certs(root)
         cls.ca = certs.ca("bundle")
         cls.other_ca = certs.ca("other")
@@ -89,9 +112,9 @@ class FrontdoorTests(unittest.TestCase):
             tmp.write_bytes(src.read_bytes())
             os.replace(tmp, self.svid / name)
 
-    def start(self, openssl_conf=OPENSSL_CNF, **extra):
+    def start(self, **extra):
         self.tls_port, self.plain_port = free_port(), free_port()
-        env = {"PATH": os.environ.get("PATH", ""), "OPENSSL_CONF": str(openssl_conf),
+        env = {"PATH": os.environ.get("PATH", ""), "OPENSSL_CONF": str(self.cnf),
                "RELAY_METRICS_BEARER_TOKEN": "synthetic-local-fixture-token",
                "RELAY_METRICS_ALLOWED_NAMES": "relay-a",
                "RELAY_METRICS_INGEST_DIR": str(self.dir / "ingest"),
@@ -147,11 +170,13 @@ class FrontdoorTests(unittest.TestCase):
         return int(head.split()[1]) if head.startswith(b"HTTP/1.1 ") else None
 
     def s_client(self, *args):
+        """openssl s_client's exit code and output, with Traefik's SVID."""
         r = subprocess.run(["openssl", "s_client", "-connect", f"127.0.0.1:{self.tls_port}",
                             "-cert", str(self.traefik[0]), "-key", str(self.traefik[1]),
                             "-CAfile", str(self.ca[0]), *args],
                            input="", capture_output=True, text=True, timeout=10,
                            env={**os.environ, "OPENSSL_CONF": "/dev/null"})
+        self.s_client_out = r.stdout + r.stderr
         return r.returncode
 
     def test_traefik_svid_admitted_tls13_aes_gcm(self):
@@ -188,6 +213,14 @@ class FrontdoorTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertNotEqual(self.s_client(*args), 0)
 
+    @unittest.skipUnless(HYBRID_CLI, "OpenSSL below 3.5 has no SecP256r1MLKEM768")
+    def test_hybrid_groups_served(self):
+        self.start()
+        for group in ("SecP256r1MLKEM768", "X25519MLKEM768"):
+            with self.subTest(group):
+                self.assertEqual(self.s_client("-tls1_3", "-groups", group), 0)
+                self.assertRegex(self.s_client_out, r"Negotiated TLS1\.3 group: %s" % group)
+
     def test_svid_rotation_served_without_restart(self):
         self.start()
         self.assertEqual(self.get(self.client(self.traefik)), 200)
@@ -199,7 +232,7 @@ class FrontdoorTests(unittest.TestCase):
 
     def assert_refuses_to_start(self, **env):
         self.tls_port, self.plain_port = free_port(), free_port()
-        base = {"PATH": os.environ.get("PATH", ""), "OPENSSL_CONF": str(OPENSSL_CNF),
+        base = {"PATH": os.environ.get("PATH", ""), "OPENSSL_CONF": str(self.cnf),
                 "RELAY_METRICS_BEARER_TOKEN": "synthetic-local-fixture-token",
                 "RELAY_METRICS_ALLOWED_NAMES": "relay-a",
                 "RELAY_METRICS_INGEST_DIR": str(self.dir / "ingest"),
