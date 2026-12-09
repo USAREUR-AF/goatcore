@@ -6,7 +6,7 @@ set -euo pipefail
 image="${1:?usage: run.sh <image>}"
 name="spire-peer-$$"
 dir="$(mktemp -d)"
-trap 'docker rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
+trap 'docker rm -fv "$name" >/dev/null 2>&1 || true; rm -rf "$dir"' EXIT
 
 printf 'local all postgres peer\nlocal all spire peer map=spire\n' > "$dir/pg_hba.conf"
 printf 'spire spire-server spire\n' > "$dir/pg_ident.conf"

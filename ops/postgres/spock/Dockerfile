@@ -337,3 +337,13 @@ RUN set -eu \
  && chmod 0700 /var/lib/pgsql/16/data
 
 USER postgres
+
+# --- The Unix socket's map ------------------------------------------------
+# pg_hba.conf signs local connections in by peer through the postgres-a-local
+# map. goat-pg-local-ident keeps that map's lines for postgres and root in
+# $PGDATA/pg_ident.conf, on a new data directory before the init files run and
+# on every later start, then hands over to the base image's entrypoint.
+# Setting ENTRYPOINT clears the base image's CMD; it is set again to the same.
+COPY --chmod=0755 build/goat-pg-local-ident /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/goat-pg-local-ident"]
+CMD ["postgres"]
