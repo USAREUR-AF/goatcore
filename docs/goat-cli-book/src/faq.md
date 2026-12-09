@@ -188,7 +188,7 @@ Seeing a topic does not mean you may publish to it: reading and publishing are s
 
 ### The exercise says "subscribe." In everyday terms, am I watching something or sending something?
 
-Watching. `goat sub <topic>` shows messages on a topic as they arrive; `goat pub <topic> <payload>` sends one. See [Publish and subscribe](everyday.md#publish-and-subscribe).
+Watching. `goat sub <topic>` shows messages on a topic as they arrive; `goat pub <topic> --payload <payload>` sends one (or pipe the payload on stdin). See [Publish and subscribe](everyday.md#publish-and-subscribe).
 
 ### I'm watching a practice topic and nothing appears. How do I tell whether it's waiting for a message or I picked the wrong topic?
 
@@ -328,4 +328,4 @@ Every certificate the rotating side's hosts present for this peering must be iss
 
 ### Someone reports that the CA's private key might have been exposed. Who handles that incident on each side, and why is an ordinary scheduled renewal the wrong procedure?
 
-Each side's platform operator, each on their own systems. A CA that may be compromised is never kept in an overlap, because staying trusted is what an attacker holding its key wants. If it is the partner's CA, your operator cuts the partner from the tunnel at once, then runs `goatbuilder federate rotate <partner> ca distrust --fingerprint <sha256>`, or backs the peering out with `goatbuilder federate backout <partner>`. If it is your own CA, your CA operator replaces it at once with `rotate <partner> ca gap --compromised --next-ca <pem>`, and data stops until the partner takes the new package. Federation has no certificate revocation list: cutting the tunnel is the control that works. See [Step 9](https://github.com/USAREUR-AF/goatcore/blob/main/docs/operations/sovereign-federation-runbook.md#step-9--ending-it).
+Each side's platform operator, each on their own systems. A CA that may be compromised is never kept in an overlap, because staying trusted is what an attacker holding its key wants. If it is the partner's CA, your operator cuts the partner from the tunnel at once, then runs `goatbuilder federate rotate <partner> ca distrust --fingerprint <sha256>`; when that CA is the only one of the partner's the peering trusts, the command also needs `--data-from-partner-stops`, and data from the partner stops until a package naming another CA is confirmed. Or your operator backs the peering out with `goatbuilder federate backout <partner>`. If it is your own CA, your CA operator replaces it at once with `rotate <partner> ca gap --compromised --next-ca <pem>`, and data stops until the partner takes the new package. Federation has no certificate revocation list: cutting the tunnel is the control that works. See [Step 9](https://github.com/USAREUR-AF/goatcore/blob/main/docs/operations/sovereign-federation-runbook.md#step-9--ending-it).
