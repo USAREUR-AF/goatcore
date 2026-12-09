@@ -86,7 +86,7 @@ status/<env>/<machine>.jsonl     each machine's status lines
 |---|---|
 | `machines` | The machines `pull.yaml` lists for the environment |
 | `publish` | Writes nothing. Runs the acceptance rule on the published intent for every member group of the environment, as its machines would, and refuses (GB-383) an intent they would refuse. Refuses (GB-046) a component no member group runs, or a member group that runs another ref than the declared one. Refuses (GB-383) a serial lower than one it published before. Returns the intent's serial |
-| `observe_on` | One read of each machine's newest line; no play runs. Converged: `applied`, naming the declared ref, at the published serial or later. Pending: no line yet, an older serial, another ref, or a `refused` or `failed` line. Unknown: the file cannot be read |
+| `observe_on` | One read of the newest line of each machine whose member group runs the component in the published intent; a machine of another group is not observed; no play runs. Converged: `applied`, naming the declared ref, at the published serial or later. Pending: no line yet, an older serial, another ref, or a `refused` or `failed` line. Unknown: the file cannot be read |
 | `read_record` | The newest `applied` line that names the component, as a `Record` |
 
 `converger::select` does not choose `Pull`, and `refuse_pull_agent` still refuses
@@ -106,8 +106,8 @@ key pair with openssl and signs a canonical IntentV1 as `intent-sign` does.
 | `a_status_line_round_trips_and_a_foreign_line_is_unreadable` | The status line's format |
 | `publish_returns_the_signed_serial_and_refuses_what_the_intent_does_not_declare` | GB-046 for another ref or an unrun component; GB-383 for an intent its machines would refuse |
 | `publish_refuses_a_serial_lower_than_one_it_published` | `publish` never goes back a serial |
-| `observe_reads_each_machine_s_status_line` | Converged, pending (older serial, no line, a refusal) and unknown; the record stays the last applied line |
-| `deploy_status_and_verify_run_through_the_pull_converger` | The verbs' default steps through `Target::Converger` with `Pull`: deploy's rows, exit 3 while a machine is pending, and `status` and `verify` grading each machine |
+| `observe_reads_each_machine_s_status_line` | Converged, pending (older serial, no line, a refusal) and unknown; a machine whose group does not run the component is not observed; the record stays the last applied line |
+| `deploy_status_and_verify_run_through_the_pull_converger` | The verbs' default steps through `Target::Converger` with `Pull`: deploy's rows, exit 3 while a machine is pending, `status` and `verify` grading each machine, and a second deploy reaching exit 0 with no row for a machine whose group does not run the component |
 
 ## Stage 2: the agent, on one machine (designed)
 

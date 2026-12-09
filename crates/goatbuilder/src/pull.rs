@@ -20,7 +20,7 @@
 //! and a real-host verb still refuses `converger: pull-agent` with GB-307; the
 //! on-host agent, the registry chain and the selection are later stages.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -320,6 +320,9 @@ pub struct Pull {
     /// The serial `publish` accepted, per environment; `observe_on` is done for
     /// a machine only at that serial or later.
     published: BTreeMap<String, u64>,
+    /// Per environment and component, the member groups the published intent
+    /// runs it on; `observe_on` grades only their machines.
+    runs: BTreeMap<(String, String), BTreeSet<String>>,
 }
 
 impl Pull {
@@ -334,6 +337,7 @@ impl Pull {
             root: root.to_path_buf(),
             layout,
             published: BTreeMap::new(),
+            runs: BTreeMap::new(),
         })
     }
 
@@ -392,19 +396,21 @@ impl Converger for Pull {
         let mut members: Vec<&str> = e.machines.values().map(|m| m.member.as_str()).collect();
         members.sort_unstable();
         members.dedup();
-        let (mut serial, mut runs) = (0, false);
+        let (mut serial, mut runs) = (0, BTreeSet::new());
         for member in members {
             let a = accept(&raw, &sig, &pem, None, member).map_err(|r| goat_errors::coded("GB-383", format!("environment {env}, member group {member}: the published intent would be refused by its machines: {r}")))?;
             serial = a.accepted().serial;
             match a.accepted().components.get(component) {
-                Some(r) if r == reference => runs = true,
+                Some(r) if r == reference => {
+                    runs.insert(member.to_string());
+                }
                 Some(r) => {
                     return Err(goat_errors::coded("GB-046", format!("{component} on {env}: the published intent gives member group {member} {r}, not {reference}; a pull deploy publishes only what the signed intent declares")).into());
                 }
                 None => {}
             }
         }
-        if !runs {
+        if runs.is_empty() {
             return Err(goat_errors::coded(
                 "GB-046",
                 format!("{component} on {env}: no member group runs it in the published intent"),
@@ -417,13 +423,17 @@ impl Converger for Pull {
             }
         }
         self.published.insert(env.to_string(), serial);
+        self.runs.insert((env.to_string(), component.to_string()), runs);
         Ok(serial)
     }
 
     /// One read of each machine's newest status line; no play runs. Converged
     /// when it applied `reference` at the published serial or later; pending
     /// when it has not reported, or reports an older serial, another ref, or a
-    /// refusal or failure; unknown when its status file cannot be read.
+    /// refusal or failure; unknown when its status file cannot be read. Only
+    /// machines of the member groups that `publish` found running the component
+    /// are graded; a machine whose group does not run it is not observed.
+    /// Before any `publish` of the component, every machine is graded.
     fn observe_on(
         &mut self,
         env: &str,
@@ -432,11 +442,16 @@ impl Converger for Pull {
         only: Option<&[String]>,
     ) -> Result<BTreeMap<String, Outcome>> {
         let at = self.published.get(env).copied().unwrap_or(0);
+        let runs = self.runs.get(&(env.to_string(), component.to_string()));
+        let e = self.env(env)?;
         let mut out = BTreeMap::new();
-        for machine in self
-            .machines(env)
-            .into_iter()
+        for machine in e
+            .machines
+            .iter()
+            .filter(|(_, m)| runs.map(|r| r.contains(&m.member)).unwrap_or(true))
+            .map(|(name, _)| name.clone())
             .filter(|m| only.map(|o| o.contains(m)).unwrap_or(true))
+            .collect::<Vec<_>>()
         {
             let outcome = match self.newest(env, &machine) {
                 Err(_) => Outcome::Unknown,
@@ -771,13 +786,16 @@ mod tests {
         let mut p = Pull::open(t.path()).unwrap();
         p.publish("dev", "portal", NEW, "tester").unwrap();
         // core1 applied serial 7; core2 still reports serial 6 at the old ref;
-        // obs1 has not reported. Then core2's file is corrupted.
+        // obs1's group (dev_obs) does not run portal, so it is not observed.
+        // Then core2's file is corrupted.
+        let o = p.observe("dev", "portal", NEW).unwrap();
+        assert_eq!(o["core1"], Outcome::Pending, "no line yet: {o:?}");
         report(t.path(), "core1", &applied(7, "dev_core", Some(NEW)));
         report(t.path(), "core2", &applied(6, "dev_core", Some(OLD)));
         let o = p.observe("dev", "portal", NEW).unwrap();
         assert_eq!(o["core1"], Outcome::Converged);
         assert_eq!(o["core2"], Outcome::Pending);
-        assert_eq!(o["obs1"], Outcome::Pending);
+        assert!(!o.contains_key("obs1"), "{o:?}");
         // A refusal after an applied line is pending, and the record stays the applied one.
         let refused = StatusLine {
             action: "refused".into(),
@@ -869,8 +887,7 @@ mod tests {
             [
                 ("dev/portal/publish", true),
                 ("dev/core1/portal", true),
-                ("dev/core2/portal", false),
-                ("dev/obs1/portal", false)
+                ("dev/core2/portal", false)
             ]
         );
         assert!(
@@ -900,5 +917,19 @@ mod tests {
         report(t.path(), "core2", &applied(7, "dev_core", Some(NEW)));
         let s = target.status("dev", None).unwrap();
         assert!(s.machines.unwrap().iter().all(|m| m.state == "converged"));
+
+        // Deploy again: core1 and core2 have applied, obs1 does not run portal,
+        // so the deploy converges and agrees with status.
+        let d = target.deploy(&req).unwrap();
+        let rows: Vec<(&str, bool)> = d.checks.iter().map(|c| (c.name.as_str(), c.ok)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("dev/portal/publish", true),
+                ("dev/core1/portal", true),
+                ("dev/core2/portal", true)
+            ]
+        );
+        assert_eq!(d.exit, crate::EXIT_OK, "{:?}", d.checks);
     }
 }
