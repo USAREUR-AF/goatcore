@@ -642,9 +642,9 @@ jobs:
       - name: The tests wrote nothing into the real state directory
         working-directory: ${{ github.workspace }}
         run: bash ops/ci/check-goatbuilder-tests-leave-home.sh --after "$RUNNER_TEMP/goatbuilder-tests-start"
-      # Only off pull requests: the nightly run on main, or one by hand.
+      # On main only: the nightly run, or one by hand.
       - name: Save the cargo registry + git deps
-        if: github.event_name != 'pull_request' && steps.cargo-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -653,13 +653,13 @@ jobs:
             ~/.cargo/git/db
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - name: Save the cargo build target
-        if: github.event_name != 'pull_request' && steps.target-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.target-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/target
           key: ${{ steps.target-cache.outputs.cache-primary-key }}
       - name: Save the released goatbuilder binaries
-        if: github.event_name != 'pull_request' && steps.upgrade-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.upgrade-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/goatbuilder-upgrade
@@ -722,9 +722,9 @@ jobs:
       - name: The tests wrote nothing into the real state directory
         working-directory: ${{ github.workspace }}
         run: bash ops/ci/check-goatbuilder-tests-leave-home.sh --after "$RUNNER_TEMP/goatbuilder-tests-start"
-      # Only off pull requests: the nightly run on main, or one by hand.
+      # On main only: the nightly run, or one by hand.
       - name: Save the cargo registry + git deps
-        if: github.event_name != 'pull_request' && steps.cargo-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -733,13 +733,13 @@ jobs:
             ~/.cargo/git/db
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - name: Save the cargo build target
-        if: github.event_name != 'pull_request' && steps.target-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.target-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: crates/target
           key: ${{ steps.target-cache.outputs.cache-primary-key }}
       - name: Save the released goatbuilder binaries
-        if: github.event_name != 'pull_request' && steps.upgrade-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.upgrade-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/goatbuilder-upgrade

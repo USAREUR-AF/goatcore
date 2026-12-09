@@ -134,7 +134,7 @@ If we end up with > 10 image workflows, factor `detect-relevant-changes` into a 
 
 The workflow also runs nightly on `main` (`schedule`, 03:17 UTC) and by `workflow_dispatch`. Those runs set the scope to `full` without a diff and run `macos` and `linux-arm64`; `check + clippy + test` runs on pull requests only, because rows A1 and the parity gates read `github.base_ref`. `weekly-path-filtered.yml` now dispatches it on Mondays as well, and opens an issue when it is red.
 
-The `macos` and `linux-arm64` jobs restore their cargo registry, build-target and released-binary caches on every run and save them only when the run is not a pull request, so a pull request no longer writes a cache only it can read; the nightly run on `main` writes the caches every pull request restores.
+The `macos` and `linux-arm64` jobs restore their cargo registry, build-target and released-binary caches on every run and save them only on `main`, so a pull request no longer writes a cache only it can read; the nightly run on `main` writes the caches every pull request restores.
 
 A pull request that changes Linux-side inputs only (`ops/`, the documents, the pins) still runs every Linux gate in `check + clippy + test`; a change that breaks only darwin is found by the next nightly run.
 
