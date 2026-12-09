@@ -578,6 +578,9 @@
         create: true
       register: _env_compose_file
 
+    - name: Write signal-a's :10000 bind addresses to .env (never 0.0.0.0)
+      ansible.builtin.include_tasks: tasks/signal-grpc-bind.yml
+
     # 4.2. Container ceilings for traefik / management-a / signal-a, from the
     #      same group_vars mgmt-host.yml renders. The compose file copied above
     #      falls back to 0.5 / 1.0 / 1.0 without them, so this runs before
