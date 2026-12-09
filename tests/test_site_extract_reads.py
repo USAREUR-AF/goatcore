@@ -203,6 +203,22 @@ class SiteExtractReads(unittest.TestCase):
             self.assertIsNone(json.loads((Path(d) / "portal.json").read_text()))
             self.assertIsNone(json.loads((Path(d) / "console.json").read_text()))
 
+    def test_a_group_with_no_router_role_a_host_is_refused(self):
+        if not shutil.which("ansible-playbook"):
+            if os.environ.get("GOAT_TEST_REQUIRE_ANSIBLE") == "1":
+                self.fail("ansible-playbook is required")
+            self.skipTest("ansible-playbook is required")
+        with tempfile.TemporaryDirectory() as d:
+            ev = {"site_extract_group": "localhost", "site_extract_site": "zagros_b", "site_extract_hub": "zagros",
+                  "site_extract_suffix": "-zagros-b", "site_extract_dest": d, "spock_mesh_postgres_container": NAME,
+                  "router_role": "B", "ansible_connection": "local", "ansible_become": False,
+                  "ansible_python_interpreter": shutil.which("python3")}
+            r = subprocess.run(["ansible-playbook", "-i", "localhost,", "site-extract.yml", "-e", json.dumps(ev)],
+                               cwd=ROOT / "ops/ansible", capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("GB-652: no host of localhost has router_role A", r.stdout)
+            self.assertEqual(list(Path(d).iterdir()), [])
+
     def test_a_peer_is_counted(self):
         psql("netbird", f"INSERT INTO public.peers VALUES ('p-{uuid.uuid4()}', '{MARK}-wg', '{MARK}-peer-setup');")
         raw, r = self.read()

@@ -443,6 +443,7 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
         Ok(s) => s,
         Err(e) => {
             let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_file(format!("{}.sig", file.display()));
             return Err(e);
         }
     };

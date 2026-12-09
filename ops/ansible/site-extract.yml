@@ -55,6 +55,13 @@
           - site_extract_dest | default('') is match('^/')
         fail_msg: "GB-652: site-extract.yml is run by goatbuilder extract, which sets site_extract_site, _hub, _suffix and _dest"
 
+    - name: "site-extract | one host of the group is the one the stores are read at (router_role A)"
+      run_once: true
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | map('extract', hostvars) | map(attribute='router_role', default='A') | map('upper') | select('equalto', 'A') | list | length > 0
+        fail_msg: "GB-652: no host of {{ site_extract_group }} has router_role A (or none), so nothing would be read. Give the group's database host router_role A, then run again"
+
     - name: "site-extract | people (kratos)"
       when: _se_primary
       ansible.builtin.command:
