@@ -109,7 +109,34 @@ pub fn pins_yaml(data: &[u8]) {
     assert!(v.is_object(), "parse_yaml returned a non-mapping");
     let json = serde_json::to_string(&v).expect("a parsed pins file serialises as JSON");
     let back: serde_json::Value = serde_json::from_str(&json).expect("its JSON parses");
-    assert_eq!(back, v, "a parsed pins file changes in a JSON round trip");
+    assert!(
+        same_json(&back, &v),
+        "a parsed pins file changes in a JSON round trip: {back} vs {v}"
+    );
+}
+
+/// Equality for the JSON round trip. Strings, keys, order, integers and
+/// structure must match exactly. A float may differ in its last bits:
+/// serde_json's default parser (without its `float_roundtrip` feature, as
+/// goatbuilder builds it) reads a shortest-form float up to a few ULP off, so
+/// floats are equal within a relative 1e-15 (regression input
+/// `float-parse-ulp`).
+fn same_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    use serde_json::Value::{Array, Number, Object};
+    match (a, b) {
+        (Number(x), Number(y)) if x.is_f64() || y.is_f64() => match (x.as_f64(), y.as_f64()) {
+            (Some(x), Some(y)) => x == y || (x - y).abs() <= 1e-15 * x.abs().max(y.abs()),
+            _ => false,
+        },
+        (Array(x), Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_json(x, y)),
+        (Object(x), Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y)
+                    .all(|((kx, vx), (ky, vy))| kx == ky && same_json(vx, vy))
+        }
+        _ => a == b,
+    }
 }
 
 /// The pin table load (`table_from_values`): the input is fleet-pins.yaml's

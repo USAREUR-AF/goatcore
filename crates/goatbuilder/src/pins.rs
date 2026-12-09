@@ -39,7 +39,7 @@ use crate::{Check, Report, EXIT_REFUSED};
 
 // The pin table's text-in part lives in the library target, so the fuzz crate
 // links it (src/pins_table.rs).
-pub use goatbuilder::pins_table::{apply_opt_in, opted_out, py_str, yaml_to_json, Placement, Table, LITE_BASENAME, OPTED_KEY, SCHEMA_REFUSED};
+pub use goatbuilder::pins_table::{apply_opt_in, opted_out, py_str, yaml_to_json, Placement, Table, LITE_BASENAME};
 use goatbuilder::pins_table::{die, get, members_of, obj, parse_yaml, table_from_values};
 
 // The release pin and signer checks, text in, live in the library target, so
