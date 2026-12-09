@@ -152,6 +152,7 @@ class FrontdoorTests(unittest.TestCase):
 
     def client(self, leaf=None, ca=None):
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         ctx.load_verify_locations(cafile=str((ca or self.ca)[0]))
         if leaf:
             ctx.load_cert_chain(str(leaf[0]), str(leaf[1]))
