@@ -5,11 +5,14 @@
 # management or signal, no Kratos or Hydra, no admission audit. Reaching it
 # over USB (--via usb) and preparing its Linux VM (phase 2) are goatbuilder's
 # own steps, as for `phone`, which stays the full member.
-# Its NetBird group is not declared yet: until the type declares its own
-# (mesh_groups), join-node refuses its enrolment (GB-430) at the first phase.
+# Its NetBird group (ADR 1310): PHONE-PEER, never delegable. Its router
+# reaches the core router's fabric port and the mesh nameserver, the obs
+# machine reads its node exporter, and PLATFORM-ADMIN reaches it on tcp 22;
+# each deployment's rule intents carry those rules (GB-431 without them).
 schema: goatbuilder-target/v1
 type: phone-peer
 families: [phone]
+mesh_groups: [PHONE-PEER]
 phases:
   - tag: data router
     label: "the phone's own Zenoh router (zenoh-deploy.yml), limited to the node: it carries fabric data with no local database, and again when the phone returns"

@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built in part, not measured.** The type file `ops/goatbuilder/targets/phone-peer.yaml` and its `join-node` plan are built and covered by unit tests; its NetBird group, its health publishers and every H row run for it are designed, not built. Decided 2026-11-15 (gate group D, D2): goatbuilder 1.0 keeps a phone a full `core` joiner, and the peer is among the first work after 1.0 |
+| Status | **Built in part, not measured.** The type file `ops/goatbuilder/targets/phone-peer.yaml` and its `join-node` plan are built and covered by unit tests, and its node joins its own NetBird group, `PHONE-PEER` (ADR 1310); its health publishers and every H row run for it are designed, not built. Decided 2026-11-15 (gate group D, D2): goatbuilder 1.0 keeps a phone a full `core` joiner, and the peer is among the first work after 1.0 |
 | Design | [phone-node.md](phone-node.md) · [goatbuilder-hardware-measurement.md](goatbuilder-hardware-measurement.md), "How long a phone may be off" · [node-topologies-and-replication-mechanisms.md](node-topologies-and-replication-mechanisms.md) · [island-mode-multi-writer.md](island-mode-multi-writer.md) · [ADR 1257](../adr/1257-every-machine-kind-is-a-goatbuilder-build-target-type-declared-as-data.md) · [ADR 1275](../adr/1275-a-machine-join-node-adds-joins-the-netbird-group-its-type-declares.md) |
 | Audience | whoever decides what a phone node carries, and whoever builds the peer type |
 
@@ -46,7 +46,7 @@ phone class's declarations, which are the full member's.
 
 | Phase | Full member (`--class phone`) | Phone peer (`--class phone-peer`) |
 |---|---|---|
-| 1 | the phone answers over USB | the same. Also refused here while the type declares no NetBird group (GB-430, below) |
+| 1 | the phone answers over USB | the same. Also refused here where the site's taxonomy or rule intents lack `PHONE-PEER` (GB-431, below) |
 | 2 | prepare the phone's Linux VM, then its integrity checks | the same |
 | 3 to 12 | the core joiner's preparation, enrolment and mesh record, with its site secrets and Spock checks | the node's own preparation, enrolment and mesh record; no site secrets, no Spock peer check |
 | 13 | the core joiner set | its own Zenoh router (`zenoh-deploy.yml`) and node exporter bound to its mesh address (`node-exporter-deploy.yml -e node_exporter_listen_on_mesh=true`), both limited to `<site>_phone_peer_hosts` |
@@ -54,15 +54,15 @@ phone class's declarations, which are the full member's.
 
 Status: built, as a plan. `crates/goatbuilder/src/joinnode.rs` tests
 `a_phone_peer_is_prepared_over_usb_and_converges_no_replication_member` and
-`a_phone_peer_is_refused_without_usb_or_with_an_address_and_not_at_a_founder`,
-and `crates/goatbuilder/tests/target_type_plans_unchanged.rs` records its
+`a_phone_peer_is_refused_without_usb_or_with_an_address_and_not_at_a_founder`
+and `a_phone_peer_joins_phone_peer_alone`, and `crates/goatbuilder/tests/target_type_plans_unchanged.rs` records its
 plans at a founder and a joining site. No run on a phone.
 
 ## What it runs, and what it does not
 
 | Service | Full member (today) | Phone peer | Status for the peer |
 |---|---|---|---|
-| NetBird client (the node's mesh address) | yes | yes | designed: enrolment is refused until its group is declared |
+| NetBird client (the node's mesh address) | yes | yes | built in the plan: phase 10 enrols it into `PHONE-PEER` alone; not measured |
 | Zenoh router | yes | yes: the fabric needs no local database, and data crosses sites by Zenoh | built in the plan, not measured |
 | Node exporter, on the mesh address | yes | yes | built in the plan, not measured |
 | Node-scoped health publishers | yes | yes | designed. join-node's `health-publishers` step runs against the site's core group and reads the site's services, so it is not reused |
@@ -78,17 +78,22 @@ plans at a founder and a joining site. No run on a phone.
 A phone peer runs no management service, so it does not take the groups of
 the founder's own peer (INFRA and the management hosts' tier), as `core` and
 `phone` do. It gets its own node-class group, `PHONE-PEER`, declared in its
-type file (`mesh_groups: [PHONE-PEER]`, ADR 1275), with the least reach it
-needs:
+type file (`mesh_groups: [PHONE-PEER]`, [ADR 1310](../adr/1310-a-phone-peer-joins-phone-peer-alone-a-class-never-delegable.md)),
+never delegable, with the least reach it needs, all one way:
 
-- its Zenoh router to the site's routers;
-- its node exporter, scraped from the site's obs machine;
-- SSH from PLATFORM-ADMIN.
+| From | To | Port | Why |
+|---|---|---|---|
+| `PHONE-PEER` | `FABRIC-CORE` | tcp 7447 | its Zenoh router to the site's core router |
+| `PHONE-PEER` | `INFRA` | udp 5353 | the mesh nameserver |
+| `INFRA` | `PHONE-PEER` | tcp 9100 | the obs machine reads its node exporter |
+| `PLATFORM-ADMIN` | `PHONE-PEER` | tcp 22 | `join-node` phases 11 to 14 |
 
-Status: designed. A new node-class group is a decision of its own, proposed
-as an ADR, as ADR 1275, ADR 1284 and ADR 1300 were for theirs. Until that ADR
-is accepted and the type file declares the group, `join-node` refuses the
-peer's enrolment (GB-430) at the run's first phase, before the node changes.
+Status: built. Only the phone-peer type may declare the group, and no
+overlay's type may (`DECLARABLE_GROUPS` and `RESERVED_GROUPS` in
+`crates/goatbuilder/src/joinnode.rs`). The rules are each deployment's own
+intents: the public `zagros` taxonomy lists the class with no rules, so a site
+whose intents lack them refuses the run at its first phase (GB-431), before
+the node changes. Not measured: a join on a phone.
 
 ## What it costs, and what it rules out
 
@@ -101,8 +106,7 @@ peer's enrolment (GB-430) at the run's first phase, before the node changes.
 
 ## Not built
 
-- The `PHONE-PEER` group: its ADR, its taxonomy entry and rule intents, and
-  `mesh_groups` in the type file.
+- The `PHONE-PEER` rules in a deployment's intents (each deployment's own).
 - The peer's node-scoped health publishers in phase 13.
 - The end-state catalog (`ops/goatbuilder/endstate/catalog.yaml`) knows a
   site's `mgmt` and `obs` machines only; it has no row for a phone peer.
