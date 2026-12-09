@@ -116,6 +116,15 @@
     "AuthIssuer": "{{ auth_issuer | default('') }}",
     "OIDCConfigEndpoint": "{{ auth_oidc_config_endpoint | default('') }}",
     "IdpSignKeyRefreshEnabled": {{ (auth_idp_sign_key_refresh | default(false)) | to_json }}
+{%- if netbird_require_goat_login_claim | default(false) | bool %},
+    {# goat-login-claim.patch: refuse a JWT without goat_login, the claim the #}
+    {# consent app sets on a sign-in (ops/ory-consent patch 0006). Turn on   #}
+    {# per goatnet only after that consent image is deployed and tokens      #}
+    {# issued before it (access and refresh lifespans) have expired, or     #}
+    {# every signed-in user is refused. Off: the key is not written.        #}
+    "GoatRequireLoginClaim": true
+{%- endif %}
+
   },
 {% if netbird_pkce_client_id is defined and netbird_pkce_client_id %}
   {# Interactive operator SSO for the CLI (`netbird login`, `netbird ssh`).  #}

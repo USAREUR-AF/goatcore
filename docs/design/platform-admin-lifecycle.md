@@ -110,9 +110,20 @@ Both checks read Hydra and Kratos as they stand at the tick. A client removed be
 whose id is an identity with a session on record, passes both, and its row is promoted. Plays
 refuse a client id shaped like a UUID before writing a client
 (`ops/ansible/filter_plugins/hydra_client_id.py`, required by
-`ops/ci/check-hydra-client-writers.py`). A check at the NetBird boundary that accepts a token only
-when it carries a claim that only the login-consent flow sets is separate work, not built, and
-recorded as remaining.
+`ops/ci/check-hydra-client-writers.py`).
+
+**NetBird accepts only sign-in tokens, behind a switch.** The consent app sets `goat_login: true`
+on the access token and the ID token of every session it accepts
+(`ops/ory-consent/patches/0006-mark-every-accepted-session-as-a-sign-in.patch`). A grant that never
+reaches consent, such as an OAuth2 client's own `client_credentials` token, cannot carry it. With
+`netbird_require_goat_login_claim: true` the management config sets
+`HttpConfig.GoatRequireLoginClaim`, and management refuses a JWT without the claim
+(`ops/netbird/patches/goat-login-claim.patch`); the HTTP API and the gRPC peer `Login` both
+validate through the one auth manager it wraps. Personal access tokens do not pass through it.
+Built; off by default. Per goatnet the order is: deploy the consent image; wait until every
+token issued before it has expired (the dashboard's access-token lifespan, and the refresh-token
+lifespan for `offline_access` sessions, since a refresh keeps the original consent session), or
+have users sign in again; then turn the switch on. A peer joined by setup key is not affected.
 
 **A revoke caps the role at every site.** On a NetBird database under the revocation guard, a
 demotion records a role cap (rule X6, [`island-mode-write-inventory.md`](island-mode-write-inventory.md)),

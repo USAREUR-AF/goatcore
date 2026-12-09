@@ -47,6 +47,7 @@ Note that this patch DOES NOT require running an additional flow for already-aff
 | `patches/0001-forward-traits-groups-to-id-token.patch` | Reference patch 1 in standard git-am format. Documents intent; not applied directly by the build (the build uses `apply-patch.sh` against the compiled JS) |
 | `patches/0002-fallback-audience-to-client-audience.patch` | Reference patch 2 in standard git-am format. Documents the audience-fallback transform. Same shape — not applied directly; `apply-patch.sh` performs the equivalent in-place rewrite |
 | `patches/0003-fallback-scope-to-client-scope.patch` | Reference patch 3 in standard git-am format. Documents the scope-fallback transform. Same shape as patch 2; not applied directly |
+| `patches/0006-mark-every-accepted-session-as-a-sign-in.patch` | Reference patch 6. `apply-patch.sh` inserts `goat_login: true` on `session.access_token` and `session.id_token` before the first scope check in `extractSession`, so every accepted session carries it. NetBird management refuses a JWT without it when `HttpConfig.GoatRequireLoginClaim` is on (`ops/netbird/patches/goat-login-claim.patch`). Not applied directly |
 | `tests/verify-patched.sh` | Spawns the built image and greps for all three marker comments in `/usr/src/app/lib/routes/consent.js`. Used by CI smoke test |
 
 ## Build (CI)

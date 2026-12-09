@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: goat-maintainer <person-30@example.org>
+Date: Wed, 9 Dec 2026 08:00:00 +0000
+Subject: [PATCH] consent: mark every accepted session as a sign-in (goat_login)
+
+NetBird management keys a user by the token's subject. An OAuth2 client's own
+token (client_credentials) carries the client id as its subject, so a JWT
+access token for a client whose id equals a person's identity id is accepted
+as that person. Nothing in such a token says whether a person signed in.
+
+This patch sets goat_login: true on session.access_token and session.id_token
+in extractSession, after its no-identity return and before any scope check,
+so every session the consent app accepts carries it whatever scopes were
+granted. Hydra copies the access_token session into a JWT access token under
+"ext" (top level when listed in oauth2.allowed_top_level_claims). A grant that
+never reaches the consent app (client_credentials, jwt-bearer) cannot carry
+it. NetBird management refuses a JWT without it when
+HttpConfig.GoatRequireLoginClaim is on (ops/netbird/patches/goat-login-claim.patch).
+
+Additive: no relying party reads the claim until that switch is on.
+
+Applied at build time by apply-patch.sh (awk text transform, idempotency
+marker goat-maintainer-login-claim-patch, anchor the first
+`if (grantScope.includes("email"))`, which must occur once) and gate-checked
+by tests/verify-patched.sh.
+---
+ src/routes/consent.ts | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/routes/consent.ts b/src/routes/consent.ts
+index 0000002..0000003 100644
+--- a/src/routes/consent.ts
++++ b/src/routes/consent.ts
+@@ -27,6 +27,10 @@
+   if (!identity) {
+     return session
+   }
+ 
++  // goat-maintainer-login-claim-patch — every session accepted here is a sign-in.
++  session.access_token.goat_login = true
++  session.id_token.goat_login = true
++
+   if (grantScope.includes("email")) {
+     const addresses = identity.verifiable_addresses || []
+     if (addresses.length > 0) {
+--
+2.39.0

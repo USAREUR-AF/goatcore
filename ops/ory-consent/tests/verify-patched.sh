@@ -10,6 +10,8 @@
 #      when grantScope is empty on acceptOAuth2ConsentRequest (F-161 —
 #      the empty-granted_scope-strips-userinfo-claims gap that blocked
 #      Grafana login under skip_consent: true clients).
+#   6. goat-maintainer-login-claim-patch — goat_login: true on the access token
+#      and id_token of every session the consent app accepts
 #
 # Used by the ory-consent-image.yml workflow as a post-build gate so a
 # silently-broken patch can't ship.
@@ -199,5 +201,30 @@ case "$out5" in
     ;;
 esac
 echo "verify-patched.sh: double-submit guard present (deferred disable, once per document)"
+
+# Patch 6: login claim. Set once, on both token sessions, before any scope
+# check; NetBird management refuses a JWT without it when
+# HttpConfig.GoatRequireLoginClaim is on.
+out6=$(in_image '
+  grep -A 2 "goat-maintainer-login-claim-patch" "$APP/lib/routes/consent.js"
+' 2>&1) || {
+  echo "verify-patched.sh: FAIL — login-claim marker not found in built image" >&2
+  echo "$out6" >&2
+  exit 1
+}
+case "$out6" in
+  *'session.access_token.goat_login = true;'*'session.id_token.goat_login = true;'*) ;;
+  *)
+    echo "verify-patched.sh: FAIL — login-claim marker present but goat_login is not set on both sessions" >&2
+    echo "$out6" >&2
+    exit 1
+    ;;
+esac
+count6=$(printf '%s\n' "$out6" | grep -c 'goat-maintainer-login-claim-patch' || true)
+if [ "$count6" -ne 1 ]; then
+  echo "verify-patched.sh: FAIL — expected the login-claim marker once (got $count6)" >&2
+  exit 1
+fi
+echo "verify-patched.sh: login-claim patch present"
 
 echo "verify-patched.sh: PASS"

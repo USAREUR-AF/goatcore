@@ -1,5 +1,5 @@
 #!/bin/sh
-# apply-patch.sh — idempotently inject FOUR patches into kratos-selfservice-ui-node's
+# apply-patch.sh — idempotently inject FIVE patches into kratos-selfservice-ui-node's
 # compiled consent handler:
 #
 #   1. goat-maintainer-groups-forwarding-patch (documented in patches/0001-...):
@@ -36,6 +36,11 @@
 #      consumer sees an empty userinfo and rejects the login. See
 #      F-161 for the full root-cause trace (Grafana "user not a
 #      member of one of the required groups" symptom).
+#
+#   6. goat-maintainer-login-claim-patch (documented in patches/0006-...):
+#      set goat_login: true on session.access_token and session.id_token
+#      for every session accepted here, so NetBird management can tell a
+#      sign-in token from one minted by a grant that skips consent.
 #
 # All three patches are unified-diff documented in patches/ for human
 # review, but applied here via awk text transforms so we don't need a
@@ -244,4 +249,52 @@ else
 
   mv "$TMP" "$TARGET"
   echo "apply-patch.sh: applied scope-fallback patch to $TARGET ($expected occurrences)"
+fi
+
+# ---------------------------------------------------------------------------
+# Patch 6: login claim (documented in patches/0006-...). Insert before the
+# first scope check in extractSession, after its no-identity early return, so
+# every session this app accepts carries goat_login: true in the access token
+# and the id_token whatever scopes were granted. NetBird management refuses a
+# JWT without it when HttpConfig.GoatRequireLoginClaim is on
+# (ops/netbird/patches/goat-login-claim.patch). A token from a grant that
+# never reaches consent (client_credentials, jwt-bearer) does not carry it.
+# ---------------------------------------------------------------------------
+
+MARKER6='goat-maintainer-login-claim-patch'
+ANCHOR6='if (grantScope.includes("email"))'
+
+if grep -q "$MARKER6" "$TARGET"; then
+  echo "apply-patch.sh: login-claim marker already present; skipping patch 6"
+else
+  n6=$(grep -cF "$ANCHOR6" "$TARGET" || true)
+  if [ "$n6" -ne 1 ]; then
+    echo "apply-patch.sh: anchor '$ANCHOR6' found $n6 times in $TARGET (want 1) — upstream layout changed; re-author patch 0006" >&2
+    exit 1
+  fi
+
+  TMP="${TARGET}.patched6.$$"
+  awk -v anchor="$ANCHOR6" -v marker="$MARKER6" '
+  BEGIN { inserted = 0 }
+  {
+    if (!inserted && index($0, anchor) > 0) {
+      indent = $0
+      sub(/[^[:space:]].*/, "", indent)
+      print indent "// " marker " — every session accepted here is a sign-in."
+      print indent "session.access_token.goat_login = true;"
+      print indent "session.id_token.goat_login = true;"
+      print ""
+      inserted = 1
+    }
+    print
+  }
+  END {
+    if (!inserted) {
+      print "apply-patch.sh: login-claim anchor not matched during awk pass" > "/dev/stderr"
+      exit 1
+    }
+  }
+  ' "$TARGET" > "$TMP"
+  mv "$TMP" "$TARGET"
+  echo "apply-patch.sh: applied login-claim patch to $TARGET"
 fi

@@ -1,6 +1,6 @@
-# Netbird build artifacts (multi-master HA + AutoPeerName + offline service-user token)
+# Netbird build artifacts (multi-master HA + AutoPeerName + offline service-user token + sign-in token gate)
 
-Patched build of the Netbird management server, from upstream v0.85.0. Three
+Patched build of the Netbird management server, from upstream v0.85.0. Four
 **management-server** deltas vs upstream, applied in this order by the
 [`Dockerfile`](Dockerfile):
 
@@ -32,6 +32,16 @@ Patched build of the Netbird management server, from upstream v0.85.0. Three
    login, and the token is switched on only with the caller's stored, read-back
    copy. Its `--datadir` flag binds upstream's admin-command variable
    (`adminDatadir`).
+
+4. **`patches/goat-login-claim.patch`** — with `HttpConfig.GoatRequireLoginClaim`
+   true, the auth manager refuses a JWT that does not carry `goat_login: true`
+   (top level or under `ext`), the claim goatcore's consent app sets on every
+   sign-in (`ops/ory-consent/patches/0006-…`). The HTTP API and the gRPC peer
+   `Login` both validate through that manager, so both refuse a token from a
+   grant that skips consent, such as an OAuth2 client's own `client_credentials`
+   token whose subject is its client id. Personal access tokens do not pass
+   through it. Default false; turn it on only after the consent patch is
+   deployed and tokens issued before it have expired.
 
 **Not carried since v0.85.0:**
 
@@ -91,6 +101,12 @@ that build moves.
   (`Name = peer.Meta.Hostname`); non-empty triggers the combined naming.
 - [`patches/service-user-token-bootstrap.patch`](patches/service-user-token-bootstrap.patch)
   — unified diff against upstream; adds the `service-user` command tree.
+- [`patches/goat-login-claim.patch`](patches/goat-login-claim.patch)
+  — unified diff against upstream. `HttpConfig.GoatRequireLoginClaim` unset/false
+  preserves upstream behavior; true wraps the auth manager so a JWT without
+  `goat_login: true` is refused. Adds `management/server/auth/goat_login_claim.go`
+  and its test, which the Dockerfile runs; `tests/goat-login-claim-test.sh` runs
+  that test without building the image.
 - [`client-patches/client-signal-backoff-jitter.patch`](client-patches/client-signal-backoff-jitter.patch)
   and [`client-patches/client-offer-circuit-breaker.patch`](client-patches/client-offer-circuit-breaker.patch)
   — client-scoped (agent build), against the v0.71.4 client source; not applied

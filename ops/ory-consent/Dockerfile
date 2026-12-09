@@ -37,6 +37,12 @@
 #      patch targets a VIEW (views/partials/scripts.hbs), so it is applied by a
 #      separate script.
 #
+#   6. patches/0006-mark-every-accepted-session-as-a-sign-in.patch
+#      Sets goat_login: true on the access token and id_token of every
+#      session the consent app accepts. A token from a grant that never
+#      reaches consent (client_credentials) lacks it, and NetBird management
+#      refuses such a token when HttpConfig.GoatRequireLoginClaim is on.
+#
 # Strategy: overlay-only. FROM the published upstream image at a pinned
 # tag (sha-digest baked into mgmt-host compose default), apply all three
 # patches to /usr/src/app/lib/routes/consent.js in-place. No npm rebuild,

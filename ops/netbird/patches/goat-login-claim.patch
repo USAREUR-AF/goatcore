@@ -1,0 +1,237 @@
+diff --git a/management/internals/server/config/config.go b/management/internals/server/config/config.go
+index 41f0ed8..ef3607f 100644
+--- a/management/internals/server/config/config.go
++++ b/management/internals/server/config/config.go
+@@ -127,6 +127,12 @@ type HttpServerConfig struct {
+ 	ExtraAuthAudience string
+ 	// AuthCallbackDomain contains the callback domain
+ 	AuthCallbackURL string
++	// GoatRequireLoginClaim refuses a JWT that does not carry goat_login =
++	// true, the claim goatcore's login-consent app sets on a sign-in.
++	// Default false. Turn it on only after the consent patch that sets the
++	// claim is deployed and tokens issued before it have expired, or every
++	// signed-in user is refused.
++	GoatRequireLoginClaim bool
+ }
+ 
+ // Host represents a Netbird host (e.g. STUN, TURN, Signal)
+diff --git a/management/internals/server/controllers.go b/management/internals/server/controllers.go
+index 794c3eb..644822c 100644
+--- a/management/internals/server/controllers.go
++++ b/management/internals/server/controllers.go
+@@ -99,7 +99,7 @@ func (s *BaseServer) AuthManager() auth.Manager {
+ 	}
+ 
+ 	return Create(s, func() auth.Manager {
+-		return auth.NewManager(s.Store(),
++		m := auth.NewManager(s.Store(),
+ 			issuer,
+ 			audience,
+ 			keysLocation,
+@@ -107,6 +107,11 @@ func (s *BaseServer) AuthManager() auth.Manager {
+ 			audiences,
+ 			signingKeyRefreshEnabled,
+ 			keyFetcher)
++		if s.Config.HttpConfig.GoatRequireLoginClaim {
++			log.Infof("auth: refusing JWTs without the %s claim (HttpConfig.GoatRequireLoginClaim)", auth.GoatLoginClaim)
++			return auth.RequireGoatLoginClaim(m)
++		}
++		return m
+ 	})
+ }
+ 
+diff --git a/management/server/auth/goat_login_claim.go b/management/server/auth/goat_login_claim.go
+new file mode 100644
+index 0000000..a5d2d9b
+--- /dev/null
++++ b/management/server/auth/goat_login_claim.go
+@@ -0,0 +1,68 @@
++package auth
++
++import (
++	"context"
++	"errors"
++
++	"github.com/golang-jwt/jwt/v5"
++	log "github.com/sirupsen/logrus"
++
++	"github.com/netbirdio/netbird/shared/auth"
++)
++
++// GoatLoginClaim is the claim goatcore's login-consent app sets on every
++// session it accepts (ops/ory-consent patch 0006). Hydra copies the consent
++// session's access_token claims into a JWT access token under "ext", or at
++// the top level when listed in oauth2.allowed_top_level_claims. A token from
++// a grant that never reaches consent (client_credentials, jwt-bearer) does
++// not carry it.
++const GoatLoginClaim = "goat_login"
++
++// ErrNoGoatLoginClaim is returned for a valid token that did not come from a
++// sign-in.
++var ErrNoGoatLoginClaim = errors.New("token not issued through sign-in: no goat_login claim")
++
++type goatLoginClaimManager struct {
++	Manager
++}
++
++// RequireGoatLoginClaim wraps m so that ValidateAndParseToken also refuses a
++// token without goat_login set to true. Every caller of the auth manager (the
++// HTTP API, the gRPC peer Login) goes through it. Personal access tokens do
++// not pass through ValidateAndParseToken and are not affected.
++func RequireGoatLoginClaim(m Manager) Manager {
++	return &goatLoginClaimManager{Manager: m}
++}
++
++func (g *goatLoginClaimManager) ValidateAndParseToken(ctx context.Context, value string) (auth.UserAuth, *jwt.Token, error) {
++	userAuth, token, err := g.Manager.ValidateAndParseToken(ctx, value)
++	if err != nil {
++		return userAuth, token, err
++	}
++	if !HasGoatLoginClaim(token) {
++		log.WithContext(ctx).Warnf("refused a token for user %q: no %s claim", userAuth.UserId, GoatLoginClaim)
++		return auth.UserAuth{}, nil, ErrNoGoatLoginClaim
++	}
++	return userAuth, token, nil
++}
++
++// HasGoatLoginClaim reports whether the token carries goat_login = true (the
++// JSON boolean), at the top level or under "ext".
++func HasGoatLoginClaim(token *jwt.Token) bool {
++	if token == nil {
++		return false
++	}
++	claims, ok := token.Claims.(jwt.MapClaims)
++	if !ok {
++		return false
++	}
++	if v, ok := claims[GoatLoginClaim].(bool); ok && v {
++		return true
++	}
++	if ext, ok := claims["ext"].(map[string]interface{}); ok {
++		if v, ok := ext[GoatLoginClaim].(bool); ok && v {
++			return true
++		}
++	}
++	return false
++}
+diff --git a/management/server/auth/goat_login_claim_test.go b/management/server/auth/goat_login_claim_test.go
+new file mode 100644
+index 0000000..989fc81
+--- /dev/null
++++ b/management/server/auth/goat_login_claim_test.go
+@@ -0,0 +1,115 @@
++package auth_test
++
++import (
++	"context"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"testing"
++	"time"
++
++	"github.com/golang-jwt/jwt/v5"
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++
++	"github.com/netbirdio/netbird/management/server/auth"
++)
++
++// Tokens are signed with test_data/sample_key and checked by the real
++// validator against test_data/jwks.json, so the claim check runs on what the
++// validator parses.
++func TestRequireGoatLoginClaim(t *testing.T) {
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Add("Cache-Control", "max-age=30")
++		http.ServeFile(w, r, "test_data/jwks.json")
++	}))
++	defer server.Close()
++
++	issuer := "http://issuer.local"
++	audience := "netbird-dashboard"
++	keyData, err := os.ReadFile("test_data/sample_key")
++	require.NoError(t, err)
++	key, err := jwt.ParseRSAPrivateKeyFromPEM(keyData)
++	require.NoError(t, err)
++
++	plain := auth.NewManager(nil, issuer, audience, server.URL, "", []string{audience}, false, nil)
++	gated := auth.RequireGoatLoginClaim(plain)
++
++	identityID := "6f1c2b9e-3d4a-4e5f-8a7b-0c1d2e3f4a5b"
++	sign := func(extra jwt.MapClaims) string {
++		claims := jwt.MapClaims{
++			"iss": issuer,
++			"aud": []string{audience},
++			"iat": time.Now().Unix(),
++			"exp": time.Now().Add(time.Hour).Unix(),
++			"sub": identityID,
++		}
++		for k, v := range extra {
++			claims[k] = v
++		}
++		token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
++		token.Header["kid"] = "test-key"
++		s, err := token.SignedString(key)
++		require.NoError(t, err)
++		return s
++	}
++
++	tests := []struct {
++		name   string
++		claims jwt.MapClaims
++		accept bool
++	}{
++		{"sign-in token, claim under ext", jwt.MapClaims{"client_id": "netbird-dashboard", "ext": map[string]interface{}{"goat_login": true}}, true},
++		{"sign-in token, claim at top level", jwt.MapClaims{"client_id": "netbird-dashboard", "goat_login": true}, true},
++		{"client_credentials token, client id equal to an identity id", jwt.MapClaims{"client_id": identityID, "ext": map[string]interface{}{}}, false},
++		{"no claim at all", nil, false},
++		{"claim false", jwt.MapClaims{"ext": map[string]interface{}{"goat_login": false}}, false},
++		{"claim a string", jwt.MapClaims{"ext": map[string]interface{}{"goat_login": "true"}}, false},
++		{"claim a number", jwt.MapClaims{"goat_login": 1}, false},
++		{"ext not an object", jwt.MapClaims{"ext": "goat_login"}, false},
++		{"claim false at top level, true under ext", jwt.MapClaims{"goat_login": false, "ext": map[string]interface{}{"goat_login": true}}, true},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			tok := sign(tc.claims)
++
++			// Without the gate every one of these is a valid token.
++			ua, _, err := plain.ValidateAndParseToken(context.Background(), tok)
++			require.NoError(t, err)
++			assert.Equal(t, identityID, ua.UserId)
++
++			ua, parsed, err := gated.ValidateAndParseToken(context.Background(), tok)
++			if tc.accept {
++				require.NoError(t, err)
++				assert.Equal(t, identityID, ua.UserId)
++				assert.NotNil(t, parsed)
++				return
++			}
++			assert.True(t, errors.Is(err, auth.ErrNoGoatLoginClaim), "got %v", err)
++			assert.Empty(t, ua.UserId)
++			assert.Nil(t, parsed)
++		})
++	}
++
++	t.Run("an invalid token keeps the validator's error", func(t *testing.T) {
++		expired := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
++			"iss": issuer, "aud": []string{audience}, "sub": identityID,
++			"iat": time.Now().Add(-2 * time.Hour).Unix(), "exp": time.Now().Add(-time.Hour).Unix(),
++			"goat_login": true,
++		})
++		expired.Header["kid"] = "test-key"
++		s, err := expired.SignedString(key)
++		require.NoError(t, err)
++		_, _, err = gated.ValidateAndParseToken(context.Background(), s)
++		require.Error(t, err)
++		assert.False(t, errors.Is(err, auth.ErrNoGoatLoginClaim))
++	})
++}
++
++func TestHasGoatLoginClaim(t *testing.T) {
++	assert.False(t, auth.HasGoatLoginClaim(nil))
++	assert.False(t, auth.HasGoatLoginClaim(&jwt.Token{Claims: &jwt.RegisteredClaims{Subject: "x"}}))
++	assert.True(t, auth.HasGoatLoginClaim(&jwt.Token{Claims: jwt.MapClaims{"ext": map[string]interface{}{"goat_login": true}}}))
++}

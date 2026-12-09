@@ -50,7 +50,8 @@ COPY patches/ /build/patches/
 # build compiles ./management, which contains no client code.
 RUN git apply --verbose /build/patches/skip-migrations.patch \
     && git apply --verbose /build/patches/auto-peer-name.patch \
-    && git apply --verbose /build/patches/service-user-token-bootstrap.patch
+    && git apply --verbose /build/patches/service-user-token-bootstrap.patch \
+    && git apply --verbose /build/patches/goat-login-claim.patch
 
 # Resolve module dependencies (including the netbirdio/dex replace
 # directive) before compilation. Upstream's Dockerfile.multistage does the
@@ -61,6 +62,11 @@ FROM source AS builder
 # The service-user command's own tests (goat ADR 1274), on this patched tree:
 # an image whose bootstrap command breaks its rules is never built.
 RUN CGO_ENABLED=1 go test -count=1 -run '^TestServiceUser' ./management/cmd/
+
+# The goat_login claim gate's tests (goat-login-claim.patch), signed tokens
+# through the real validator: an image that accepts a token without the claim
+# while the gate is on is never built.
+RUN CGO_ENABLED=1 go test -count=1 -run '^(TestRequireGoatLoginClaim|TestHasGoatLoginClaim)$' ./management/server/auth/
 
 # CGO=1 is mandatory — see header comment.
 RUN CGO_ENABLED=1 GOOS=linux \
@@ -83,6 +89,7 @@ RUN test "$(cat "$(go env GOROOT)/lib/fips140/certified.txt")" = "v1.0.0-c2097c7
 # accepted before, X25519MLKEM768 among them, with no patch. X25519MLKEM768
 # stays until step 3 drops it; tests/fips-probe.sh checks each group.
 RUN CGO_ENABLED=1 go test -count=1 -run '^TestServiceUser' ./management/cmd/
+RUN CGO_ENABLED=1 go test -count=1 -run '^(TestRequireGoatLoginClaim|TestHasGoatLoginClaim)$' ./management/server/auth/
 RUN CGO_ENABLED=1 GOOS=linux \
     go build -trimpath -ldflags "-s -w" -o /build/netbird-mgmt ./management \
  && go version -m /build/netbird-mgmt | grep -qx '	build	GOFIPS140=v1.0.0-c2097c7c'
