@@ -6,9 +6,9 @@ through OPENSSL_CONF applies only at process start) with certificates made by
 the openssl CLI: a trust bundle, the ingest's SVID, Traefik's SVID, and the
 certificates it must refuse.
 
-The hybrid groups in the OpenSSL config need OpenSSL 3.5 (the ingest image has
-it). Under an older OpenSSL the tests run the same config with Groups = P-256
-and skip the hybrid-group check."""
+SecP256r1MLKEM768 in the OpenSSL config needs OpenSSL 3.5 (the ingest image has
+it). Under an older OpenSSL the tests run the same config with Groups =
+P-256:P-384 and skip the hybrid-group checks."""
 import os
 import re
 import socket
@@ -23,7 +23,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "relay-metrics-ingest.py"
 SHIPPED_CNF = HERE / "relay-metrics-ingest-openssl.cnf"
-HYBRID_GROUPS = "Groups = SecP256r1MLKEM768:X25519MLKEM768:P-256"
+HYBRID_GROUPS = "Groups = SecP256r1MLKEM768:P-256:P-384"
 
 
 def cli_openssl_at_least(major, minor):
@@ -82,7 +82,7 @@ class FrontdoorTests(unittest.TestCase):
             text = SHIPPED_CNF.read_text()
             assert HYBRID_GROUPS in text
             cls.cnf = root / "openssl-p256.cnf"
-            cls.cnf.write_text(text.replace(HYBRID_GROUPS, "Groups = P-256"))
+            cls.cnf.write_text(text.replace(HYBRID_GROUPS, "Groups = P-256:P-384"))
         certs = Certs(root)
         cls.ca = certs.ca("bundle")
         cls.other_ca = certs.ca("other")
@@ -214,12 +214,14 @@ class FrontdoorTests(unittest.TestCase):
                 self.assertNotEqual(self.s_client(*args), 0)
 
     @unittest.skipUnless(HYBRID_CLI, "OpenSSL below 3.5 has no SecP256r1MLKEM768")
-    def test_hybrid_groups_served(self):
+    def test_hybrid_groups(self):
         self.start()
-        for group in ("SecP256r1MLKEM768", "X25519MLKEM768"):
-            with self.subTest(group):
-                self.assertEqual(self.s_client("-tls1_3", "-groups", group), 0)
-                self.assertRegex(self.s_client_out, r"Negotiated TLS1\.3 group: %s" % group)
+        self.assertEqual(self.s_client("-tls1_3", "-groups", "SecP256r1MLKEM768"), 0)
+        self.assertRegex(self.s_client_out, r"Negotiated TLS1\.3 group: SecP256r1MLKEM768")
+        # Go's default order: X25519MLKEM768 first, then a HelloRetryRequest.
+        self.assertEqual(self.s_client("-tls1_3", "-groups", "X25519MLKEM768:SecP256r1MLKEM768:P-256"), 0)
+        self.assertRegex(self.s_client_out, r"Negotiated TLS1\.3 group: SecP256r1MLKEM768")
+        self.assertNotEqual(self.s_client("-tls1_3", "-groups", "X25519MLKEM768"), 0)
 
     def test_svid_rotation_served_without_restart(self):
         self.start()

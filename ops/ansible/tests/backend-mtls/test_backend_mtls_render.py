@@ -262,7 +262,8 @@ class IngestOverlay(unittest.TestCase):
         self.assertIn("/opt/relay-health/relay-metrics-ingest-openssl.cnf:%s:ro" % target, ingest["volumes"])
         cnf = INGEST_OPENSSL_CNF.read_text()
         self.assertIn("Ciphersuites = TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256", cnf)
-        self.assertIn("Groups = SecP256r1MLKEM768:X25519MLKEM768:P-256", cnf)
+        self.assertIn("Groups = SecP256r1MLKEM768:P-256:P-384", cnf)
+        self.assertNotIn("X25519", cnf.split("Groups = ")[1].splitlines()[0])
         self.assertNotIn("CHACHA", cnf)
 
 

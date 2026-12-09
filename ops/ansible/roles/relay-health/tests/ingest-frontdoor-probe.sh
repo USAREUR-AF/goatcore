@@ -21,15 +21,19 @@
 #             module for it is designed (row 8)
 #   approved  TLS 1.3 AES-256-GCM over P-256 with Traefik's SVID; each publisher's post
 #             reaching the ingest through Traefik's SPIFFE transport and stored
-#   refused   TLS 1.3 ChaCha20 only; TLS 1.2 ChaCha20 only; X25519 only; no
-#             client certificate; a valid SVID that is not Traefik's
-#   group     a FIPS Go client offering SecP256r1MLKEM768 first ends on it; the
-#             group of Traefik's own handshakes with the ingest, as recorded
+#   refused   TLS 1.3 ChaCha20 only; TLS 1.2 ChaCha20 only; X25519 only;
+#             X25519MLKEM768 only (ADR 1305 decision 1); no client certificate;
+#             a valid SVID that is not Traefik's
+#   group     a FIPS Go client offering SecP256r1MLKEM768 first ends on it;
+#             Traefik's own handshakes with the ingest end on SecP256r1MLKEM768
+#             after one HelloRetryRequest each (Traefik offers X25519MLKEM768
+#             first and its SPIFFE transport takes no group list)
 #
 # Usage: ingest-frontdoor-probe.sh [--control] TRAEFIK_IMAGE SPIRE_SERVER_IMAGE SPIRE_AGENT_IMAGE
-#   --control  the ingest also admits a second SPIFFE ID and offers X25519: the
-#              refusals "X25519 only" and "a valid SVID that is not Traefik's"
-#              must fail, and nothing else.
+#   --control  the ingest also admits a second SPIFFE ID and accepts
+#              X25519MLKEM768 and X25519: the refusals "X25519 only",
+#              "X25519MLKEM768 only" and "a valid SVID that is not Traefik's" and
+#              the group of Traefik's handshakes must fail, and nothing else.
 # Needs: docker, openssl 3 on the host. Bash 3.2. Exit 0 when every part
 # passes, 1 on a failed part, 2 on bad arguments.
 set -euo pipefail
@@ -108,6 +112,12 @@ wait_for() { # <seconds> <command...>
 # --- configuration ----------------------------------------------------------
 mkdir -p "$WORK/server" "$WORK/agent" "$WORK/sock" "$WORK/svid-ingest" "$WORK/svid-traefik" \
     "$WORK/svid-other" "$WORK/traefik" "$WORK/ingest" "$WORK/conf"
+# zenoh-health-probe.sh reads the router through the docker CLI; the shim
+# answers as docker does for an absent container, the state the script reports
+# when the router is down.
+mkdir -p "$WORK/shim"
+printf '#!/bin/sh\necho "Error: No such object: $2" >&2\nexit 1\n' > "$WORK/shim/docker"
+chmod 0755 "$WORK/shim" "$WORK/shim/docker"
 cat > "$WORK/server/server.conf" <<EOF
 server {
   bind_address = "0.0.0.0"
@@ -192,7 +202,7 @@ if [ -n "$CONTROL" ]; then
     ALLOWED="$TRAEFIK_ID,$OTHER_ID"
     sed 's/^Groups = .*/Groups = SecP256r1MLKEM768:X25519MLKEM768:X25519:P-256/' \
         "$HEALTH/relay-metrics-ingest-openssl.cnf" > "$WORK/conf/openssl.cnf"
-    grep -q '^Groups = .*:X25519:' "$WORK/conf/openssl.cnf" || die "control: could not add X25519 to the OpenSSL config"
+    grep -q '^Groups = .*:X25519MLKEM768:X25519:' "$WORK/conf/openssl.cnf" || die "control: could not add X25519MLKEM768 and X25519 to the OpenSSL config"
 fi
 chmod 0755 "$WORK" "$WORK"/server "$WORK"/agent "$WORK"/traefik "$WORK"/sock "$WORK"/conf
 chmod 0644 "$WORK"/server/server.conf "$WORK"/agent/agent.conf "$WORK"/traefik/dynamic.yml "$WORK"/conf/openssl.cnf
@@ -322,7 +332,7 @@ publish() { # <script under ops/relay> <env...>: the script's "http=NNN"
     envs=""
     for kv in "$@"; do envs="$envs -e $kv"; done
     # shellcheck disable=SC2086
-    docker run --rm --network "container:$TAG-traefik" -v "$REPO/ops/relay:/relay:ro" \
+    docker run --rm --network "container:$TAG-traefik" -v "$REPO/ops/relay:/relay:ro" -v "$WORK/shim:/shim:ro" \
         -e RELAY_METRICS_BEARER_TOKEN="$INGEST_TOKEN" -e STATE_DIR=/tmp/state $envs \
         --entrypoint bash "$GO_IMAGE" "/relay/$script" 2>&1 | sed -n 's/.* http=\([0-9]*\).*/\1/p' | head -1
 }
@@ -346,8 +356,8 @@ published "metrics-publish.sh (a relay)" relay-a.json metrics-publish.sh RELAY_N
     RELAY_METRICS_INGEST_HOST=mgmt.zagros.example RELAY_METRICS_INGEST_URL=http://mgmt.zagros.example:443/relay-metrics-ingest
 published "host-net-publish.sh (a site host)" host-host-a.json health/host-net-publish.sh HOSTNET_NAME=host-a \
     HOSTNET_GOATNET=zagros HOSTNET_INGEST_URLS=http://127.0.0.1:443/host-net-ingest
-published "zenoh-health-probe.sh (the site's router)" zenoh-router-a.json health/zenoh-health-probe.sh \
-    ZENOH_ROUTER_NAME=router-a ZENOH_ROUTER_CONTAINER=zenoh-router ZENOH_GOATNET=zagros \
+published "zenoh-health-probe.sh (the site's router, its container absent)" zenoh-router-a.json health/zenoh-health-probe.sh \
+    PATH=/shim:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin ZENOH_ROUTER_NAME=router-a ZENOH_ROUTER_CONTAINER=zenoh-router ZENOH_GOATNET=zagros \
     ZENOH_INGEST_URLS=http://127.0.0.1:443/zenoh-health-ingest WEDGE_WATCH_LOG=/tmp/wedge-watch.log
 
 refused() { # <description> <cert dir> <openssl args...>
@@ -358,21 +368,30 @@ refused() { # <description> <cert dir> <openssl args...>
         *) fail "refused: $what was accepted ($got)" ;;
     esac
 }
-refused "TLS 1.3 ChaCha20-Poly1305 only" svid-traefik -tls1_3 -ciphersuites TLS_CHACHA20_POLY1305_SHA256 -groups P-256
-refused "TLS 1.2 ChaCha20-Poly1305 only" svid-traefik -tls1_2 -cipher ECDHE-ECDSA-CHACHA20-POLY1305
-refused "X25519 only" svid-traefik -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups X25519
-refused "no client certificate" none -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups P-256
-refused "a valid SVID that is not Traefik's ($OTHER_ID)" svid-other -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups P-256
-
-# --- group ------------------------------------------------------------------
+# A FIPS Go client (the validated module, as Traefik's validated build runs it)
+# offers SecP256r1MLKEM768 first, then X25519MLKEM768 alone.
 GROUPS_OUT="$(docker run --rm --network "$NET" -v "$TLSGROUP:/src:ro" \
     -v "$WORK/svid-traefik:/svid:ro" -e GOFIPS140="$MODULE" -e GOTOOLCHAIN=local -e CGO_ENABLED=0 \
     -e INGEST_ID="$INGEST_ID" "$GO_IMAGE" sh -c '
         cd /tmp && go build -trimpath -o /tmp/tlsgroup /src/main.go || exit 3
         go version -m /tmp/tlsgroup | grep -q "GOFIPS140=$GOFIPS140" || { echo "client lacks GOFIPS140"; exit 3; }
-        printf "SecP256r1MLKEM768,CurveP256 "
-        GODEBUG=fips140=only /tmp/tlsgroup -bundle /svid/bundle.0.pem -id "$INGEST_ID" \
-            -cert /svid/svid.0.pem -key /svid/svid.0.key -groups SecP256r1MLKEM768,CurveP256 ingest:8443' 2>&1)" || true
+        for g in SecP256r1MLKEM768,CurveP256 X25519MLKEM768; do
+            printf "%s " "$g"
+            GODEBUG=fips140=only /tmp/tlsgroup -bundle /svid/bundle.0.pem -id "$INGEST_ID" \
+                -cert /svid/svid.0.pem -key /svid/svid.0.key -groups "$g" ingest:8443
+        done' 2>&1)" || true
+refused "TLS 1.3 ChaCha20-Poly1305 only" svid-traefik -tls1_3 -ciphersuites TLS_CHACHA20_POLY1305_SHA256 -groups P-256
+refused "TLS 1.2 ChaCha20-Poly1305 only" svid-traefik -tls1_2 -cipher ECDHE-ECDSA-CHACHA20-POLY1305
+refused "X25519 only" svid-traefik -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups X25519
+got="$(printf '%s\n' "$GROUPS_OUT" | awk '$1 == "X25519MLKEM768" { $1 = ""; sub(/^ /, ""); print; exit }')"
+case "$got" in
+    error*) pass "refused: X25519MLKEM768 only, from the FIPS Go client (${got#error })" ;;
+    *) fail "refused: X25519MLKEM768 only was accepted (${got:-no answer})"; printf '%s\n' "$GROUPS_OUT" | tail -5 ;;
+esac
+refused "no client certificate" none -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups P-256
+refused "a valid SVID that is not Traefik's ($OTHER_ID)" svid-other -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups P-256
+
+# --- group ------------------------------------------------------------------
 got="$(printf '%s\n' "$GROUPS_OUT" | awk '$1 == "SecP256r1MLKEM768,CurveP256" { print $2; exit }')"
 [ "$got" = SecP256r1MLKEM768 ] \
     && pass "group: a FIPS Go client offering SecP256r1MLKEM768 first ends on it" \
@@ -380,12 +399,17 @@ got="$(printf '%s\n' "$GROUPS_OUT" | awk '$1 == "SecP256r1MLKEM768,CurveP256" { 
 
 hellos="$(docker logs "$TAG-hello" 2>&1 | grep '^hello ' || true)"
 final="$(printf '%s\n' "$hellos" | grep 'hrr=False' | sort | uniq -c | sed 's/^ *//' | tr '\n' ';' | sed 's/;$//')"
+nfinal="$(printf '%s\n' "$hellos" | grep -c 'hrr=False' || true)"
+nhrr="$(printf '%s\n' "$hellos" | grep -c 'hrr=True' || true)"
 if [ -z "$hellos" ]; then
     fail "group: no handshake of Traefik's with the ingest was recorded"
 elif printf '%s\n' "$hellos" | grep -v -q -E 'cipher=TLS_AES_(128|256)_GCM_SHA(256|384) '; then
     fail "group: a handshake of Traefik's with the ingest used a cipher other than AES-GCM ($final)"
+elif printf '%s\n' "$hellos" | grep 'hrr=False' | grep -v -q ' group=SecP256r1MLKEM768 '; then
+    fail "group: a handshake of Traefik's with the ingest ended on a group other than SecP256r1MLKEM768 ($final; $nhrr HelloRetryRequest)"
+elif [ "$nhrr" != "$nfinal" ]; then
+    fail "group: Traefik's handshakes with the ingest did not each take one HelloRetryRequest ($final; $nhrr HelloRetryRequest)"
 else
-    hrr="$(printf '%s\n' "$hellos" | grep -c 'hrr=True' || true)"
-    pass "group: Traefik's handshakes with the ingest, as recorded ($final; $hrr HelloRetryRequest)"
+    pass "group: Traefik's handshakes with the ingest end on SecP256r1MLKEM768 after one HelloRetryRequest each ($final; $nhrr HelloRetryRequest)"
 fi
 [ "$FAILS" -eq 0 ] || exit 1

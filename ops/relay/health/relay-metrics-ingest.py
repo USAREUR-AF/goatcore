@@ -29,7 +29,7 @@ plain one, for the site Traefik that presents its SPIFFE SVID:
 TLS 1.3 only, a client certificate from the bundle required, exactly one URI SAN
 equal to an allowed ID. The TLS 1.3 suites and key exchange groups come from the
 OpenSSL config (OPENSSL_CONF, relay-metrics-ingest-openssl.cnf: AES-GCM;
-SecP256r1MLKEM768, X25519MLKEM768, P-256): the listener refuses to start if it
+SecP256r1MLKEM768, P-256, P-384): the listener refuses to start if it
 allows a suite other than AES-GCM.
 """
 import json
