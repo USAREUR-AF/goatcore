@@ -57,6 +57,12 @@ ory_spock_postgres_container: postgres-a
 # as spock-mesh-peering).
 ory_spock_replicator_user: replicator
 
+# The replicator's libpq password file, the same file and path as
+# spock-mesh-peering's spock_mesh_replicator_passfile (host /etc/goat/spock,
+# bind-mounted read-only into postgres-a). Every DSN this role writes names it
+# with require_auth=scram-sha-256 and carries no password.
+ory_spock_replicator_passfile: /etc/goat/spock/replicator.pgpass
+
 # Replicating-timeout (seconds) for sub_show_status() polling after
 # fresh sub_create. Matches spock-mesh-peering default.
 ory_spock_replicating_timeout_seconds: 60
