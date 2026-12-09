@@ -1,24 +1,26 @@
 #!/usr/bin/env python3
-"""Keep goat's own lines in postgres-a's pg_hba.conf and pg_ident.conf.
+"""Keep goat's marked blocks in postgres-a's pg_hba.conf and pg_ident.conf.
 
 usage: postgres-a-hba.py CONTAINER SPEC
 
 SPEC is base64 of JSON:
-  {"hba_blocks": [{"name": NAME, "anchor": REGEX, "types": [TYPE, ...],
-                   "lines": [LINE, ...]}, ...],
-   "ident_lines": [LINE, ...]}
+  {"blocks": [{"name": NAME, "anchor": REGEX, "types": [TYPE, ...],
+               "lines": [LINE, ...], "ident_lines": [LINE, ...]}, ...]}
 
-pg_hba.conf is the server's hba_file (SHOW hba_file), edited in place. Each
-hba block is kept between two marker
-lines, `# --- BEGIN goat <NAME> ---` and `# --- END goat <NAME> ---`, directly
-above the first line that matches its anchor, so its rules match before that
-line's. Each run takes out every block it finds and writes the blocks again
-from SPEC, so a rerun does not add a second copy, and every line outside the
-blocks, lines other tasks add included, stays as it is. A block with no
-lines is taken out.
+pg_hba.conf is the server's hba_file (SHOW hba_file) and pg_ident.conf the
+server's ident_file (SHOW ident_file), both edited in place. A block is kept
+between two marker lines, `# --- BEGIN goat <NAME> ---` and
+`# --- END goat <NAME> ---`. Its hba lines sit in pg_hba.conf above the first
+line outside every block that matches its anchor, so its rules match before
+that line's; its ident lines sit in a block of the same name in pg_ident.conf.
 
-pg_ident.conf is the server's ident_file (SHOW ident_file). The ident lines
-are one block, `ident`, at the end of the file.
+A run touches only the blocks SPEC names. A named block already in a file is
+replaced between its markers where it stands (in pg_hba.conf, while it is
+still above its anchor; otherwise it moves there); a new one is added above
+its anchor, or at the end of pg_ident.conf. A block named with no lines is
+taken out of that file. Every other line, every marked block SPEC does not
+name and lines other tasks add included, stays as it is, so several callers
+each keep their own blocks and a rerun adds nothing.
 
 Each line is refused, before anything is written, when it is not one of the
 block's types, names `trust`, or is a `local` line for database `all` and user
@@ -27,15 +29,16 @@ docker exec psql).
 An ident line is MAP SYSTEM-USER PG-USER.
 
 A file is written only when its content changes, in place, so its owner and
-mode stay, and Postgres then reloads. When there is something to keep or
-take out, the checks follow: no row of pg_hba_file_rules or
-pg_ident_file_mappings has an error, and each line of each hba block is a
-rule, before the rule its block's anchor matches. With no lines and no block
-in either file, nothing is written and nothing is checked.
+mode stay, and Postgres then reloads. When a named block has lines or was in
+a file, the checks follow: no row of pg_hba_file_rules or
+pg_ident_file_mappings has an error, and each line of each named hba block is
+a rule, before the rule its block's anchor matches. When a check fails after a
+write, the previous content of each file written goes back and Postgres
+reloads again, so a file the server rejects is never left for its next start.
 
 Prints {"hba_changed": BOOL, "ident_changed": BOOL} as one JSON line. Exits 1
-with a message when a line is refused, an anchor is not found or a check
-fails; 2 on a usage error.
+with a message when a line is refused, an anchor is not found, a file's
+markers do not pair up or a check fails; 2 on a usage error.
 """
 import base64
 import json
@@ -43,7 +46,7 @@ import re
 import subprocess
 import sys
 
-IDENT_BLOCK = "ident"
+MARKER = re.compile(r"# --- (BEGIN|END) goat ([a-z0-9-]+) ---")
 
 
 class Refused(Exception):
@@ -75,89 +78,113 @@ def check_hba_line(block, line):
         raise Refused(f"hba block {block['name']}: {line!r} is a local line for database all and user all")
 
 
-def check_ident_line(line):
+def check_ident_line(block, line):
     if len(line.split()) != 3:
-        raise Refused(f"ident line {line!r} is not MAP SYSTEM-USER PG-USER")
+        raise Refused(f"ident block {block['name']}: {line!r} is not MAP SYSTEM-USER PG-USER")
 
 
-def check_spec(spec):
-    names = [b["name"] for b in spec.get("hba_blocks", [])]
-    if len(set(names)) != len(names) or IDENT_BLOCK in names:
-        raise Refused(f"hba block names must be distinct and not {IDENT_BLOCK!r}: {names}")
-    for block in spec.get("hba_blocks", []):
+def normalise(spec):
+    """SPEC's blocks with lines and ident_lines always present."""
+    return [dict(b, lines=list(b.get("lines") or []), ident_lines=list(b.get("ident_lines") or []))
+            for b in spec.get("blocks", [])]
+
+
+def check_spec(blocks):
+    names = [b["name"] for b in blocks]
+    if len(set(names)) != len(names):
+        raise Refused(f"block names must be distinct: {names}")
+    for block in blocks:
         if not re.fullmatch(r"[a-z0-9-]+", block["name"]):
-            raise Refused(f"hba block name {block['name']!r}: lower-case letters, digits and - only")
+            raise Refused(f"block name {block['name']!r}: lower-case letters, digits and - only")
+        if block["lines"] and not (block.get("anchor") and block.get("types")):
+            raise Refused(f"hba block {block['name']}: lines need an anchor and types")
         for line in block["lines"]:
             check_hba_line(block, line)
-    for line in spec.get("ident_lines", []):
-        check_ident_line(line)
+        for line in block["ident_lines"]:
+            check_ident_line(block, line)
 
 
-def strip_blocks(lines, names):
-    """The lines outside every named block; refuses an unclosed or nested block."""
-    out, inside = [], None
-    begins = {begin(n): n for n in names}
-    for line in lines:
-        s = line.strip()
-        if inside is None:
-            if s in begins:
-                inside = begins[s]
-            else:
-                out.append(line)
-        elif s == end(inside):
+def spans(lines):
+    """{name: (begin index, end index)} of every marked block; refuses markers that do not pair up."""
+    out, inside = {}, None
+    for i, line in enumerate(lines):
+        m = MARKER.fullmatch(line.strip())
+        if not m:
+            continue
+        kind, name = m.groups()
+        if kind == "BEGIN":
+            if inside is not None:
+                raise Refused(f"block {name} begins inside block {inside[0]}")
+            if name in out:
+                raise Refused(f"block {name} appears twice")
+            inside = (name, i)
+        elif inside is None or inside[0] != name:
+            raise Refused(f"block {name} ends where it did not begin")
+        else:
+            out[name] = (inside[1], i)
             inside = None
-        elif s in begins:
-            raise Refused(f"block {begins[s]} begins inside block {inside}")
     if inside is not None:
-        raise Refused(f"block {inside} has no END line")
+        raise Refused(f"block {inside[0]} has no END line")
     return out
 
 
-def known_names(lines, extra):
-    """Every block name the file carries, so a block dropped from SPEC is taken out too."""
-    names = set(extra)
-    for line in lines:
-        m = re.fullmatch(r"# --- BEGIN goat ([a-z0-9-]+) ---", line.strip())
-        if m:
-            names.add(m.group(1))
-    return names
+def find_anchor(lines, block, after=0):
+    """Index of the first line at or after `after`, outside every block, that matches the block's anchor."""
+    inside = {i for b, e in spans(lines).values() for i in range(b, e + 1)}
+    anchor = re.compile(block["anchor"])
+    return next((i for i in range(after, len(lines)) if i not in inside and anchor.search(lines[i])), None)
 
 
 def render_hba(text, blocks):
-    """pg_hba.conf with each block above its anchor; returns (text, {name: (first, last, anchor) line numbers})."""
+    """pg_hba.conf with each named block in place; returns (text, {name: (first, last, anchor) line numbers})."""
     lines = text.splitlines()
-    lines = strip_blocks(lines, known_names(lines, [b["name"] for b in blocks]))
+    spans(lines)
+    for block in blocks:
+        name, wanted = block["name"], block["lines"]
+        new = [begin(name)] + wanted + [end(name)] if wanted else []
+        at = None
+        if wanted:
+            at = find_anchor(lines, block)
+            if at is None:
+                raise Refused(f"hba block {name}: no line matches {block['anchor']!r} to put it above")
+        here = spans(lines).get(name)
+        if here and (not wanted or here[1] < at):
+            lines[here[0]:here[1] + 1] = new
+            continue
+        if here:
+            del lines[here[0]:here[1] + 1]
+            at = find_anchor(lines, block)
+        if wanted:
+            lines[at:at] = new
+    where, found = {}, spans(lines)
     for block in blocks:
         if not block["lines"]:
             continue
-        anchor = re.compile(block["anchor"])
-        at = next((i for i, l in enumerate(lines) if anchor.search(l)), None)
-        if at is None:
-            raise Refused(f"hba block {block['name']}: no line matches {block['anchor']!r} to put it above")
-        lines[at:at] = [begin(block["name"])] + list(block["lines"]) + [end(block["name"])]
-    where = {}
-    for block in blocks:
-        if not block["lines"]:
-            continue
-        first = lines.index(begin(block["name"])) + 2
-        last = lines.index(end(block["name"]))
-        anchor = re.compile(block["anchor"])
-        anchor_at = next(i for i in range(last, len(lines)) if anchor.search(lines[i])) + 1
-        where[block["name"]] = (first, last, anchor_at)
+        b, e = found[block["name"]]
+        where[block["name"]] = (b + 2, e, find_anchor(lines, block, e + 1) + 1)
     return ("\n".join(lines) + "\n") if lines else "", where
 
 
-def render_ident(text, ident_lines):
-    lines = strip_blocks(text.splitlines(), [IDENT_BLOCK])
+def render_ident(text, blocks):
+    """pg_ident.conf with each named block's ident lines in place, or added at the end."""
+    lines = text.splitlines()
+    spans(lines)
+    for block in blocks:
+        name, wanted = block["name"], block["ident_lines"]
+        new = [begin(name)] + wanted + [end(name)] if wanted else []
+        here = spans(lines).get(name)
+        if here:
+            b, e = here
+            lines[b:e + 1] = new
+            if not new and b > 0 and not lines[b - 1].strip() and (b == len(lines) or not lines[b].strip()):
+                del lines[b - 1]
+        elif new:
+            while lines and not lines[-1].strip():
+                lines.pop()
+            lines += ([""] if lines else []) + new
     while lines and not lines[-1].strip():
         lines.pop()
-    if ident_lines:
-        lines += ["", begin(IDENT_BLOCK)] + list(ident_lines) + [end(IDENT_BLOCK)]
     return ("\n".join(lines) + "\n") if lines else ""
-
-
-def has_blocks(text):
-    return any(re.fullmatch(r"# --- BEGIN goat [a-z0-9-]+ ---", l.strip()) for l in text.splitlines())
 
 
 def check_loaded(rules, ident_errors, where, hba_lines_by_block):
@@ -199,42 +226,61 @@ def write_file(container, path, text):
     docker("exec", "-i", "-u", "0", container, "sh", "-c", 'cat > "$1"', "sh", path, stdin=text)
 
 
+def loaded_problems(container, blocks, where):
+    rules = []
+    for row in psql(container, "SELECT line_number, coalesce(error, '') FROM pg_hba_file_rules "
+                               "WHERE file_name = current_setting('hba_file')").splitlines():
+        n, _, e = row.partition("\t")
+        rules.append((int(n), e))
+    ident_errors = [e for e in psql(container, "SELECT error FROM pg_ident_file_mappings "
+                                               "WHERE error IS NOT NULL").splitlines() if e]
+    return check_loaded(rules, ident_errors, where, {b["name"]: b["lines"] for b in blocks})
+
+
+def restore(container, written):
+    """Write back each (path, old text), then reload: a file the server
+    rejects would stop postgres-a from starting at its next restart."""
+    for path, old in written:
+        write_file(container, path, old)
+    psql(container, "SELECT pg_reload_conf()")
+
+
 def main(argv):
     if len(argv) != 3:
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
     container = argv[1]
     try:
-        spec = json.loads(base64.b64decode(argv[2]))
-        blocks = spec.get("hba_blocks", [])
-        ident_lines = spec.get("ident_lines", [])
-        check_spec(spec)
+        blocks = normalise(json.loads(base64.b64decode(argv[2])))
+        check_spec(blocks)
         hba_path = psql(container, "SHOW hba_file").strip()
         ident_path = psql(container, "SHOW ident_file").strip()
         hba_old, ident_old = read_file(container, hba_path), read_file(container, ident_path)
-        wanted = any(b["lines"] for b in blocks) or bool(ident_lines)
-        if not wanted and not has_blocks(hba_old) and not has_blocks(ident_old):
+        names = {b["name"] for b in blocks}
+        present = names & (set(spans(hba_old.splitlines())) | set(spans(ident_old.splitlines())))
+        if not present and not any(b["lines"] or b["ident_lines"] for b in blocks):
             print(json.dumps({"hba_changed": False, "ident_changed": False}))
             return 0
         hba_new, where = render_hba(hba_old, blocks)
-        ident_new = render_ident(ident_old, ident_lines)
+        ident_new = render_ident(ident_old, blocks)
         hba_changed, ident_changed = hba_new != hba_old, ident_new != ident_old
-        if hba_changed:
-            write_file(container, hba_path, hba_new)
-        if ident_changed:
-            write_file(container, ident_path, ident_new)
-        if hba_changed or ident_changed:
-            psql(container, "SELECT pg_reload_conf()")
-        rules = []
-        for row in psql(container, "SELECT line_number, coalesce(error, '') FROM pg_hba_file_rules "
-                                   "WHERE file_name = current_setting('hba_file')").splitlines():
-            n, _, e = row.partition("\t")
-            rules.append((int(n), e))
-        ident_errors = [e for e in psql(container, "SELECT error FROM pg_ident_file_mappings "
-                                                   "WHERE error IS NOT NULL").splitlines() if e]
-        problems = check_loaded(rules, ident_errors, where, {b["name"]: b["lines"] for b in blocks})
-        if problems:
-            raise Refused("; ".join(problems))
+        written = []
+        try:
+            for changed, path, old, new in ((hba_changed, hba_path, hba_old, hba_new),
+                                            (ident_changed, ident_path, ident_old, ident_new)):
+                if changed:
+                    written.append((path, old))
+                    write_file(container, path, new)
+            if written:
+                psql(container, "SELECT pg_reload_conf()")
+            problems = loaded_problems(container, blocks, where)
+            if problems:
+                raise Refused("; ".join(problems))
+        except Refused as e:
+            if not written:
+                raise
+            restore(container, written)
+            raise Refused(f"{e}; the previous files are written back") from e
     except Refused as e:
         print(f"postgres-a-hba: {container}: {e}", file=sys.stderr)
         return 1
