@@ -39,8 +39,8 @@ edition = "2021"
 [workspace]
 
 [dependencies]
-rustls = { version = "=0.23.43", default-features = false, features = ["std", "fips", "prefer-post-quantum", "ring", "logging", "tls12"] }
-aws-lc-rs = { version = "=1.17.1", features = ["fips"] }
+rustls = { version = "=0.23.47", default-features = false, features = ["std", "fips", "prefer-post-quantum", "ring", "logging", "tls12"] }
+aws-lc-rs = { version = "=1.19.0", features = ["fips"] }
 aws-lc-fips-sys = "=0.13.11"
 rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
 rustls-pki-types = "1"
