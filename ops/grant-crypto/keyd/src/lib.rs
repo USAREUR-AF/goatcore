@@ -56,6 +56,37 @@ pub fn fips_gate() -> Result<Option<String>, String> {
     .map(Some)
 }
 
+/// A `fips` build's TLS for zenoh (ADR 1305, row 10 of
+/// docs/design/validated-encryption-every-hop.md): installs, as the process-wide rustls
+/// provider, the AWS-LC FIPS provider with SecP256r1MLKEM768 as its only key exchange
+/// group. zenoh's TLS and QUIC links install ring only when no provider is set and
+/// build every config from the process default, so this must run before the zenoh
+/// session opens. `Ok` with the line to log; `Err` when a provider is already
+/// installed or a group is not FIPS-approved. A build without `fips` installs
+/// nothing and returns `Ok(None)`.
+#[cfg(feature = "fips")]
+pub fn install_fips_tls_provider() -> Result<Option<String>, String> {
+    let mut provider = rustls::crypto::default_fips_provider();
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::SECP256R1MLKEM768];
+    if !provider.fips() {
+        return Err("grant-keyd: the TLS provider is not FIPS-approved; refusing to start".into());
+    }
+    provider.install_default().map_err(|_| {
+        "grant-keyd: a TLS provider was installed before the FIPS one; refusing to start"
+            .to_string()
+    })?;
+    Ok(Some(
+        "grant-keyd: TLS runs in the AWS-LC FIPS module, key exchange SecP256r1MLKEM768 only"
+            .into(),
+    ))
+}
+
+/// A build without `fips` installs no TLS provider: zenoh keeps its ring default.
+#[cfg(not(feature = "fips"))]
+pub fn install_fips_tls_provider() -> Result<Option<String>, String> {
+    Ok(None)
+}
+
 /// The gate's decision for one reported status: the module must be in FIPS mode
 /// and report exactly `expected` as its version string.
 pub fn fips_gate_for(s: &grant_crypto::FipsStatus, expected: &str) -> Result<String, String> {

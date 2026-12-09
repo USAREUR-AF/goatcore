@@ -65,6 +65,15 @@ fn main() -> Result<(), BoxErr> {
             std::process::exit(1);
         }
     }
+    // Before anything opens a zenoh session: zenoh's links take the process default.
+    match grant_keyd::install_fips_tls_provider() {
+        Ok(Some(line)) => eprintln!("{line}"),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
     if args.first().map(String::as_str) == Some("keypackage") {
         return keypackage(&args[1..]);
     }
