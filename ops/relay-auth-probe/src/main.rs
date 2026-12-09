@@ -28,7 +28,12 @@ fn peer_id(byte: u8) -> [u8; PEER_ID_SIZE] {
 /// Build a relay auth token. algo 1 = unbound HMAC(secret, payload);
 /// algo 2 = peer-bound HMAC(secret, peer_id || payload). Mirrors
 /// goat-relay's generate_test_token / generate_test_token_bound.
-fn make_token(secret: &[u8], algo: u8, bind_peer: Option<&[u8; PEER_ID_SIZE]>, expiry: i64) -> Vec<u8> {
+fn make_token(
+    secret: &[u8],
+    algo: u8,
+    bind_peer: Option<&[u8; PEER_ID_SIZE]>,
+    expiry: i64,
+) -> Vec<u8> {
     use ring::{digest, hmac};
     let hashed = digest::digest(&digest::SHA256, secret);
     let key = hmac::Key::new(hmac::HMAC_SHA256, hashed.as_ref());
@@ -131,7 +136,11 @@ async fn main() {
         std::process::exit(2);
     }
 
-    let expiry = (SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64) + 3600;
+    let expiry = (SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64)
+        + 3600;
     let peer_a = peer_id(0xAA);
     let peer_b = peer_id(0xBB);
 
@@ -139,27 +148,57 @@ async fn main() {
     let cases: Vec<(&str, Vec<u8>, bool)> = vec![
         (
             "valid algo-1 (unbound)            -> ACCEPT",
-            Auth::new(PeerId(peer_a), Bytes::from(make_token(secret, 1, None, expiry))).unwrap().marshal(),
+            Auth::new(
+                PeerId(peer_a),
+                Bytes::from(make_token(secret, 1, None, expiry)),
+            )
+            .unwrap()
+            .marshal(),
             true,
         ),
         (
             "valid algo-2 bound to self        -> ACCEPT",
-            Auth::new(PeerId(peer_a), Bytes::from(make_token(secret, 2, Some(&peer_a), expiry))).unwrap().marshal(),
+            Auth::new(
+                PeerId(peer_a),
+                Bytes::from(make_token(secret, 2, Some(&peer_a), expiry)),
+            )
+            .unwrap()
+            .marshal(),
             true,
         ),
         (
             "algo-2 bound to A, claims B (imp.)-> REJECT",
-            Auth::new(PeerId(peer_b), Bytes::from(make_token(secret, 2, Some(&peer_a), expiry))).unwrap().marshal(),
+            Auth::new(
+                PeerId(peer_b),
+                Bytes::from(make_token(secret, 2, Some(&peer_a), expiry)),
+            )
+            .unwrap()
+            .marshal(),
             false,
         ),
         (
             "algo-2 wrong secret               -> REJECT",
-            Auth::new(PeerId(peer_a), Bytes::from(make_token(b"wrong-secret-not-this-relay", 2, Some(&peer_a), expiry))).unwrap().marshal(),
+            Auth::new(
+                PeerId(peer_a),
+                Bytes::from(make_token(
+                    b"wrong-secret-not-this-relay",
+                    2,
+                    Some(&peer_a),
+                    expiry,
+                )),
+            )
+            .unwrap()
+            .marshal(),
             false,
         ),
         (
             "garbage token                     -> REJECT",
-            Auth::new(PeerId(peer_a), Bytes::from(vec![2u8, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9])).unwrap().marshal(),
+            Auth::new(
+                PeerId(peer_a),
+                Bytes::from(vec![2u8, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 9, 9, 9]),
+            )
+            .unwrap()
+            .marshal(),
             false,
         ),
     ];
@@ -174,7 +213,9 @@ async fn main() {
                 Err(e) => (false, format!(" (probe error: {e})")),
             };
             let pass = accepted == *expect_accept;
-            if !pass { all_pass = false; }
+            if !pass {
+                all_pass = false;
+            }
             println!(
                 "  [{}] {label}  (got {}){note}",
                 if pass { "PASS" } else { "FAIL" },
@@ -183,5 +224,7 @@ async fn main() {
         }
     }
     println!("\n{}", if all_pass { "ALL PASS" } else { "SOME FAILED" });
-    if !all_pass { std::process::exit(1); }
+    if !all_pass {
+        std::process::exit(1);
+    }
 }
