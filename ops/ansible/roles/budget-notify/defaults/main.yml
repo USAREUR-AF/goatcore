@@ -57,6 +57,10 @@ budget_notify_warn_fraction: "0.3"
 # (unique match required; ambiguity = honest skip). "docker:<container>:<port>"
 # resolves the container IP at each run (Kratos' compose IP is not stable).
 # Empty disables the tier (the pre-tier behavior, byte-identical).
+# Use http://127.0.0.1:4434, the Kratos admin API's loopback publish. A
+# "docker:" URL dials the container's address from the host, which the
+# ory-admin-guard role refuses to every non-root process; it works only while
+# budget-notify.service runs as root (its unit sets no User=).
 budget_notify_kratos_admin_url: ""
 
 # Cadence: the crawler cycles at 60 s; notifications are one-time per

@@ -129,8 +129,9 @@ services:
       # Block 83 / 83C.4 — site-Kratos admin endpoint the portal queries
       # to render the per-vendor identity roster on
       # /admin/vendor-activity.html. Empty disables (page hides the
-      # identity column + gap-notes inline). Kratos admin port has no
-      # bearer auth — network segmentation is the gate.
+      # identity column + gap-notes inline). The Kratos admin API has no
+      # authentication of its own; the portal reaches it as kratos-admin:4434
+      # on the internal ory-admin network, joined below only when this is set.
       - --kratos-admin-url={{ portal_kratos_admin_url }}
 {% endif %}
     volumes:
@@ -185,6 +186,9 @@ services:
       - {{ portal_traefik_network }}
 {% if portal_zenoh_network | length > 0 %}
       - {{ portal_zenoh_network }}
+{% endif %}
+{% if portal_kratos_admin_url %}
+      - ory-admin
 {% endif %}
 {% if portal_healthcheck_enabled | default(false) %}
     # Container healthcheck.
@@ -304,4 +308,10 @@ networks:
 {% if portal_zenoh_network | length > 0 %}
   {{ portal_zenoh_network }}:
     external: true
+{% endif %}
+{% if portal_kratos_admin_url %}
+  # Created by ops/ansible/tasks/ory-admin-network.yml (internal).
+  ory-admin:
+    external: true
+    name: ory-admin
 {% endif %}

@@ -35,7 +35,9 @@ onboard_runner_portal_internal_url: "http://goat-zenoh-portal:8090"
 # goat-id-console (docs/design/onboarding-extraction-plan.md). Distinct from the
 # cert-mint leg above (portal). Same mgmt docker network, by container name.
 onboard_runner_onboard_internal_url: "http://goat-id-console:8080"
-onboard_runner_kratos_admin_url: "http://mgmt-host-kratos-1:4434"
+# The Kratos admin API is not on the network above: the runner also joins the
+# internal ory-admin network and reaches it by its alias there.
+onboard_runner_kratos_admin_url: "http://kratos-admin:4434"
 
 # --- the site `goat` binary the runner shells out to (native onboard). It is
 #     bind-mounted from the host (role-managed, one version source), NOT baked
