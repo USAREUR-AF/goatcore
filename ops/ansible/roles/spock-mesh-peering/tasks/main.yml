@@ -387,6 +387,16 @@
   ansible.builtin.include_tasks: pg-hba.yml
   when: spock_dsn_tls | bool
 
+- name: "spock-mesh | with spock_dsn_tls off, no spock-replicator block"
+  # The rollback: the block is taken out and the image's lines apply again. A
+  # postgres-a that never had the block is not written.
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-a-hba.yml"
+  vars:
+    postgres_a_container: "{{ spock_mesh_postgres_container }}"
+    postgres_a_hba_blocks:
+      - {name: spock-replicator, anchor: "{{ spock_mesh_hba_anchor }}", types: [hostssl], lines: [], ident_lines: []}
+  when: not (spock_dsn_tls | bool)
+
 # ----------------------------------------------------------------------
 # Per-database pass — grants + repset + node + subs + verify
 # (Block 64R, ADR 1084: loops spock_mesh_databases; the default single-

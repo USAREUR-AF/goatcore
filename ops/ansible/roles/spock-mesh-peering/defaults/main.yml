@@ -116,10 +116,6 @@ spock_mesh_peer_bundle_dir: /etc/goat/spock/bundles
 # on that site's spire_enabled host.
 spock_mesh_spire_server_container: spire-server
 spock_mesh_spire_bin_dir: "{{ spire_bin_dir | default('/opt/spire/bin') }}"
-
-# pg_hba.conf and pg_ident.conf written by this role when spock_dsn_tls is on
-# (tasks/pg-hba.yml), under the read-only mount postgres-a already has.
-spock_mesh_hba_dir: /etc/goat/spock/pg
 spock_mesh_compose_dir: "{{ mgmt_compose_dir | default('/opt/mgmt-host') }}"
 
 # The replicator's SPIRE certificate, key and this site's bundle, written by the
@@ -137,25 +133,25 @@ spock_mesh_compose_network: mgmt
 # the spiffe map admits as the replicator. Required when spock_dsn_tls is on.
 spock_replicator_spiffe_cn: ""
 
-# More hostssl ... scram-sha-256 lines, written exactly as Postgres prints them
-# (single spaces): drift-watch's line from its own host. They keep no
-# clientcert at step 4.
+# More hostssl ... scram-sha-256 lines for the spock-replicator block:
+# drift-watch's line from its own host.
 spock_mesh_hba_scram_lines: []
 
-# Lines kept exactly as written, ahead of the step 4 reject line, and only
-# there: a baseline line that is the same line is not written again.
-spock_mesh_hba_held_lines: []
+# The line the spock-replicator block goes above: the first wide replicator
+# line of the image's pg_hba.conf.
+spock_mesh_hba_anchor: '^\s*host\s+(all|replication)\s+replicator\s+0\.0\.0\.0/0(\s|$)'
 
 # Inventory groups this role never changes. A run refuses, before it changes
 # anything, when a member of one is a target of the play or a peer the role
 # would reach with delegate_to. The check runs once on the control node and
-# never connects to those hosts. Pair it with spock_mesh_hba_held_lines for a
-# peer that keeps its present sign-in, and leave that peer out of this run's
-# peer list (inter_site_spock_peers).
+# never connects to those hosts. Leave such a peer out of this run's peer list
+# (inter_site_spock_peers); its present sign-in stays, as the role changes no
+# line outside its own block.
 spock_mesh_held_groups: []
 
-# The step 4 form of pg_hba.conf, for a postgres-a with a SCRAM or held line,
-# which stays on GOAT_PG_TLS=on.
+# Step 4 (no TCP without TLS, a client certificate on every same-site line).
+# Refused by tasks/main.yml until postgres-a keeps its pg_hba lines across a
+# container recreate.
 spock_pg_hba_step4: false
 
 # The Spock routines the replicator may call, and no others. These are the

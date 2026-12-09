@@ -18,8 +18,10 @@
 #     sslrootcert=, and either channel_binding=require (the cross-site SCRAM
 #     form) or sslcert= (the same-site certificate form)
 #   - every replicator session on the server over TCP is on TLS (pg_stat_ssl)
-#   - the server reads its pg_hba.conf and pg_ident.conf from /etc/goat/spock/pg
-#     (spock-mesh-peering's files) and neither has a line in error
+#   - spock-mesh-peering's spock-replicator block is live: the server's
+#     pg_hba_file_rules hold a hostssl rule for the replicator ahead of the
+#     first 0.0.0.0/0 replicator rule, pg_ident_file_mappings map a CN to the
+#     replicator in map spiffe, and neither file has a line in error
 #   - each streaming standby (every physical replication session, and each
 #     address in SPOCK_STANDBY_ADDRS) has a live hostssl ... cert map=spiffe
 #     replication rule for its /32 in the server's pg_hba_file_rules, ahead of
@@ -36,7 +38,6 @@ set -euo pipefail
 TLS=0
 if [ "${1:-}" = --tls ]; then TLS=1; shift; fi
 C="${1:-postgres-a}"
-HBA_DIR="${SPOCK_HBA_DIR:-/etc/goat/spock/pg}"
 # SQL array literals of the held names and addresses; each must be a plain
 # identifier or address, so nothing in them is quoted.
 sql_list() {
@@ -101,11 +102,17 @@ if [ "$TLS" = 1 ]; then
   notls="$(q postgres "SELECT count(*) FROM pg_stat_activity a JOIN pg_stat_ssl s USING (pid)
                        WHERE a.usename = 'replicator' AND a.client_addr IS NOT NULL AND NOT s.ssl
                          AND host(a.client_addr) <> ALL ($HELD_ADDRS)")"
-  files="$(q postgres "SELECT current_setting('hba_file') || ' ' || current_setting('ident_file')")"
+  block="$(q postgres "SELECT (SELECT count(*) FROM pg_hba_file_rules r
+                                WHERE r.error IS NULL AND r.type = 'hostssl' AND 'replicator' = ANY (r.user_name)
+                                  AND r.line_number < COALESCE((SELECT min(w.line_number) FROM pg_hba_file_rules w
+                                                                WHERE w.error IS NULL AND 'replicator' = ANY (w.user_name)
+                                                                  AND w.netmask = '0.0.0.0' AND w.address = '0.0.0.0'), 2147483647))
+                           || ' ' || (SELECT count(*) FROM pg_ident_file_mappings
+                                      WHERE error IS NULL AND map_name = 'spiffe' AND pg_username = 'replicator')")"
   errs="$(q postgres "SELECT (SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL)
                            + (SELECT count(*) FROM pg_ident_file_mappings WHERE error IS NOT NULL)")"
-  echo "$H: replicator TCP sessions without TLS: $notls; hba/ident files: $files; lines in error: $errs"
-  [ "$notls" = 0 ] && [ "$errs" = 0 ] && [ "$files" = "$HBA_DIR/pg_hba.conf $HBA_DIR/pg_ident.conf" ] || bad=1
+  echo "$H: replicator TCP sessions without TLS: $notls; replicator hostssl rules ahead of the wide line, spiffe maps: $block; lines in error: $errs"
+  [ "$notls" = 0 ] && [ "$errs" = 0 ] && [ "${block%% *}" -gt 0 ] && [ "${block##* }" -gt 0 ] || bad=1
   # A physical walsender connects to no database; logical ones (Spock) do.
   standbys="$(q postgres "SELECT string_agg(a, ' ' ORDER BY a) FROM (
                             SELECT host(client_addr) AS a FROM pg_stat_activity

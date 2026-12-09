@@ -182,10 +182,13 @@ postgres_primary_port: 5432
 postgres_streaming_tls: "{{ spock_dsn_tls | default(false) }}"
 postgres_streaming_tls_cert_only: "{{ spock_dsn_tls_cert_only | default(false) }}"
 
-# Where spock-mesh-peering writes postgres-a's pg_hba.conf with spock_dsn_tls
-# on (its spock_mesh_hba_dir). When the primary reads its pg_hba.conf from
-# here, that role owns the standby's line and this role only checks it.
-postgres_streaming_role_hba_dir: "{{ spock_mesh_hba_dir | default('/etc/goat/spock/pg') }}"
+# The standby's line on A is this role's own marked block (streaming-standby,
+# ops/ansible/tasks/postgres-a-hba.yml), above A's first wide replicator line:
+# host replication <replicator> <standby>/32 scram-sha-256 with
+# postgres_streaming_tls off, hostssl ... cert map=spiffe with it on, the map
+# line naming the replicator's certificate CN (spock_replicator_spiffe_cn).
+postgres_streaming_hba_anchor: '^\s*host\s+(all|replication)\s+replicator\s+0\.0\.0\.0/0(\s|$)'
+postgres_streaming_spiffe_cn: "{{ spock_replicator_spiffe_cn | default('') }}"
 
 # A DNS name in A's postgres-a SPIRE entry. Required when postgres_streaming_tls
 # is on; there is no fallback to the address. By default the postgres_tls_name

@@ -92,25 +92,41 @@
 # (spock_dsn_tls on, tasks/pg-hba.yml), the role writes it whole with
 # `hostssl replication replicator <postgres_standby_lan_ip>/32 cert map=spiffe`
 # ahead of the wide replication line, and this task leaves it alone.
+- name: "Primary | refuse the certificate line without the replicator's CN"
+  when:
+    - (router_role | upper) == 'A'
+    - postgres_streaming_tls | bool
+  ansible.builtin.assert:
+    that:
+      - postgres_streaming_spiffe_cn | length > 0
+    fail_msg: >-
+      postgres_streaming_tls is on, so the standby signs in to A by the
+      replicator's certificate, mapped by its CN. Set spock_replicator_spiffe_cn
+      (spock-mesh-peering's). Nothing was changed.
+    quiet: true
+  tags: [streaming-repl, primary, pg-hba]
+
 - name: "Primary | admit the standby for replication in pg_hba"
+  # The streaming-standby block, above the first wide replicator line, so the
+  # standby is admitted by its own line. The writer edits the file the server
+  # reads (SHOW hba_file), never one under $PGDATA.
   when: (router_role | upper) == 'A'
-  ansible.builtin.shell: |
-    set -euo pipefail
-    C={{ postgres_streaming_container | quote }}
-    HBA=$(docker exec -u postgres "$C" psql -X -U postgres -tAc 'SHOW hba_file')
-    case "$HBA" in
-      {{ postgres_streaming_role_hba_dir }}/*) echo "role-written $HBA"; exit 0 ;;
-    esac
-    LINE={{ ('host replication ' ~ (postgres_replicator_user | default('replicator')) ~ ' ' ~ postgres_standby_lan_ip ~ '/32 scram-sha-256') | quote }}
-    if ! docker exec "$C" grep -qxF "$LINE" "$HBA"; then
-      docker exec -u 0 "$C" sh -c 'printf "%s\n" "$1" >> "$2"' sh "$LINE" "$HBA"
-      docker exec -u postgres "$C" psql -X -U postgres -tAc 'SELECT pg_reload_conf()' >/dev/null
-      echo "hba changed $HBA"
-    fi
-  args:
-    executable: /bin/bash
-  register: postgres_streaming_hba_write
-  changed_when: "'hba changed' in postgres_streaming_hba_write.stdout"
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-a-hba.yml"
+  vars:
+    postgres_a_container: "{{ postgres_streaming_container }}"
+    postgres_a_hba_blocks:
+      - name: streaming-standby
+        anchor: "{{ postgres_streaming_hba_anchor }}"
+        types: [host, hostssl]
+        lines: >-
+          {{ ['hostssl replication ' ~ (postgres_replicator_user | default('replicator')) ~ ' '
+              ~ postgres_standby_lan_ip ~ '/32 cert map=spiffe']
+             if postgres_streaming_tls | bool else
+             ['host replication ' ~ (postgres_replicator_user | default('replicator')) ~ ' '
+              ~ postgres_standby_lan_ip ~ '/32 scram-sha-256'] }}
+        ident_lines: >-
+          {{ ['spiffe ' ~ postgres_streaming_spiffe_cn ~ ' ' ~ (postgres_replicator_user | default('replicator'))]
+             if postgres_streaming_tls | bool else [] }}
   tags: [streaming-repl, primary, pg-hba]
 
 - name: "Primary | the standby's line is live in the server's pg_hba_file_rules"
@@ -120,15 +136,10 @@
     pshl_container: "{{ postgres_streaming_container }}"
     pshl_standby_ip: "{{ postgres_standby_lan_ip }}"
     pshl_user: "{{ postgres_replicator_user | default('replicator') }}"
-    # The certificate line when spock-mesh-peering writes the file, and when
-    # the standby signs in by certificate alone (no password to fall back on).
-    pshl_form: >-
-      {{ 'cert' if ((postgres_streaming_hba_write.stdout | default('')) is match('role-written ')
-                    or postgres_streaming_tls_cert_only | bool) else 'any' }}
+    # The certificate line when the standby signs in by certificate.
+    pshl_form: "{{ 'cert' if postgres_streaming_tls | bool else 'any' }}"
     pshl_why: >-
-      pg_basebackup and the standby's streaming connection need it; with
-      postgres_streaming_tls_cert_only, run spock-mesh-peering with
-      spock_dsn_tls on first.
+      pg_basebackup and the standby's streaming connection need it.
   tags: [streaming-repl, primary, pg-hba]
 
 # WAL retention caps. Runs unconditionally on the primary (NOT gated on

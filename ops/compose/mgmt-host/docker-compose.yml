@@ -72,10 +72,7 @@ services:
     # Ansible renders it from mgmt_postgres_shared_buffers and
     # mgmt_postgres_max_connections. A command-line setting wins over ALTER
     # SYSTEM, so a goatnet sets each value in one place only.
-    # POSTGRES_A_HBA_ARGS names the pg_hba.conf and pg_ident.conf that
-    # spock-mesh-peering writes under /etc/goat/spock/pg when the replicator's
-    # connections are on TLS; unset, the image's files apply.
-    command: postgres -c config_file=/etc/postgresql/postgresql.conf ${POSTGRES_A_HBA_ARGS:-} ${POSTGRES_A_MEMORY_ARGS:-}
+    command: postgres -c config_file=/etc/postgresql/postgresql.conf ${POSTGRES_A_MEMORY_ARGS:-}
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set POSTGRES_SUPERUSER_PASSWORD in .env}
       # Cluster encoding. Default UTF8, NOT the pgedge base image's SQL_ASCII

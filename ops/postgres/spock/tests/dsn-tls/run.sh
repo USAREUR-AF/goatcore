@@ -3,8 +3,10 @@
 # on the replicator's connections"), on real Postgres and Spock.
 #
 # Two sites, each with its own CA standing in for its SPIRE bundle, wired with
-# what spock-mesh-peering renders (render.py: the same templates and facts the
-# unit tests in test_roles.py check): pg_hba.conf, pg_ident.conf and the DSNs.
+# what the roles render (render.py: the same tasks and facts the unit tests in
+# test_roles.py check): the spock-replicator and streaming-standby blocks, put
+# into each server's own pg_hba.conf and pg_ident.conf by the shared writer
+# (ops/ansible/files/postgres-a-hba.py), and the DSNs.
 # Site a's postgres-a sits on a "mesh" network with site b and on a "compose"
 # network with its own clients (a streaming standby stand-in, c). Checks:
 #   1. a subscription each way on the cross-site form (verify-full against the
@@ -16,9 +18,11 @@
 #      on a replication connection from the standby address); refused with no
 #      client certificate, with another workload's certificate from the same
 #      CA, and with the mapped CN from the other site's CA
-#   4. step 4 form (hostnossl reject first, clientcert on every hostssl line
-#      but the SCRAM ones): a connection without TLS is refused; the cross-site
-#      subscriptions reconnect and replicate; the certificate sign-in holds
+#   4. the writer's blocks: a rerun changes nothing; with the image's
+#      pg_hba.conf put back (as a container recreate does) spock-dsn-verify
+#      --tls fails, the cross-site subscriptions still replicate on TLS, and
+#      the certificate-only sign-in is refused; the next writer run brings the
+#      blocks back; switching off takes them out and leaves the image's file
 #   5. spock-dsn-verify.sh --tls passes at both sites (with the standby address
 #      checked live) and fails on a stored DSN without sslmode=verify-full
 #   6. spock-peer-tls-watch reports both peers verified, and 0 for a peer
@@ -87,7 +91,7 @@ leaf ca-b "$CN" repl-b
 # its own path, where drift-watch on the host names it.
 site_dir() { # site_dir <site> <server stem> <own ca> <peer site> <peer ca>
   local d="$DIR/$1/spock"
-  mkdir -p "$d/bundles" "$d/pg" "$d/tls"
+  mkdir -p "$d/bundles" "$d/tls"
   cp "$DIR/pki/$2.pem" "$d/tls/server.pem"; cp "$DIR/pki/$2.key" "$d/tls/server.key"
   cp "$DIR/pki/$3.pem" "$d/tls/ca.pem"
   cp "$DIR/pki/$3.pem" "$d/bundles/zagros-$1.pem"
@@ -97,9 +101,12 @@ site_dir() { # site_dir <site> <server stem> <own ca> <peer site> <peer ca>
 site_dir a server-a ca-a b ca-b
 site_dir b server-b ca-b a ca-a
 site_dir rogue server-rogue ca-x "" ""
-python3 "$HERE/render.py" hba "$DIR/a/spock/pg" "$B_MESH" "$C_COMPOSE" "$COMPOSE_NET.0/24" 0
-python3 "$HERE/render.py" hba "$DIR/b/spock/pg" "$A_MESH" "" "$MESH_NET.250/32" 0
-cp "$ROOT/ops/postgres/spock/conf/pg_hba.conf" "$DIR/rogue/spock/pg/pg_hba.conf"; : >"$DIR/rogue/spock/pg/pg_ident.conf"
+# a: peer b, the standby stand-in c, its compose network, and drift-watch's
+# own-site SCRAM line (spock_mesh_hba_scram_lines). b: peer a, no standby.
+SPEC_A="$(python3 "$HERE/render.py" spec "$B_MESH" "$C_COMPOSE" "$COMPOSE_NET.0/24" "hostssl all replicator $A_MESH/32 scram-sha-256")"
+SPEC_B="$(python3 "$HERE/render.py" spec "$A_MESH" "" "$MESH_NET.250/32")"
+SPEC_OFF="$(python3 "$HERE/render.py" off)"
+writer() { python3 "$ROOT/ops/ansible/files/postgres-a-hba.py" "$PFX-$1" "$2"; }
 mkdir -p "$DIR/c"
 for f in repl-a other-a repl-b; do cp "$DIR/pki/$f.pem" "$DIR/pki/$f.key" "$DIR/c/"; done
 cp "$DIR/pki/ca-a.pem" "$DIR/c/"
@@ -115,8 +122,7 @@ start() { # start <site> <mesh ip>
   docker run -d --name "$PFX-$1" --network "$MESH" --ip "$2" -e POSTGRES_PASSWORD="$PW" \
     -v "$DIR/$1/spock:$SPOCK:ro" -v "$DIR/$1/spock:$DIR/$1/spock:ro" "$IMAGE" \
     postgres -c config_file=/etc/postgresql/postgresql.conf -c ssl=on \
-    -c ssl_cert_file=$SPOCK/tls/server.pem -c ssl_key_file=$SPOCK/tls/server.key -c ssl_ca_file=$SPOCK/tls/ca.pem \
-    -c hba_file=$SPOCK/pg/pg_hba.conf -c ident_file=$SPOCK/pg/pg_ident.conf >/dev/null
+    -c ssl_cert_file=$SPOCK/tls/server.pem -c ssl_key_file=$SPOCK/tls/server.key -c ssl_ca_file=$SPOCK/tls/ca.pem >/dev/null
 }
 wait_ready() {
   for _ in $(seq 1 90); do
@@ -131,6 +137,9 @@ docker network connect --ip "$A_COMPOSE" "$COMPOSE" "$PFX-a"
 docker run -d --name "$PFX-c" --network "$COMPOSE" --ip "$C_COMPOSE" --user "$PGUID" --entrypoint sleep \
   -v "$DIR/c:/certs:ro" "$IMAGE" infinity >/dev/null
 for s in a b rogue; do wait_ready "$PFX-$s"; done
+docker exec -u 0 "$PFX-a" cp /etc/postgresql/pg_hba.conf /tmp/pg_hba.image
+writer a "$SPEC_A" >/dev/null || fail "the writer refused a's blocks"
+writer b "$SPEC_B" >/dev/null || fail "the writer refused b's blocks"
 for s in a b; do
   [[ "$(q "$s" postgres "SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL;")" == 0 ]] \
     || fail "$s: pg_hba.conf has a line in error: $(q "$s" postgres 'SELECT line_number, error FROM pg_hba_file_rules WHERE error IS NOT NULL;')"
@@ -209,26 +218,33 @@ if same_site repl-b; then fail "the mapped CN from site b's CA signed in at a"; 
 grep -q 'unknown ca' <<<"$out" || fail "other-CA certificate refused for another reason: $out"
 echo "  mapped CN signs in (also replication from the standby address); no certificate, other CN, other CA refused"
 
-echo "== 4. step 4 form =="
-# drift-watch's own-site sign-in needs its SCRAM line here (spock_mesh_hba_scram_lines).
-mkdir -p "$DIR/scratch-step4"
-python3 "$HERE/render.py" hba "$DIR/scratch-step4" "$B_MESH" "$C_COMPOSE" "$COMPOSE_NET.0/24" 1 \
-  "hostssl all replicator $A_MESH/32 scram-sha-256"
-sudo install -o "$PGUID" -m 0644 "$DIR/scratch-step4/pg_hba.conf" "$DIR/a/spock/pg/pg_hba.conf"
+echo "== 4. the writer's blocks: rerun, recreate, switch off =="
+out="$(writer a "$SPEC_A")"
+[[ "$out" == '{"hba_changed": false, "ident_changed": false}' ]] || fail "a writer rerun changed a's files: $out"
+# A recreate puts back the image's pg_hba.conf; pg_ident.conf is in PGDATA and stays.
+docker exec -u 0 "$PFX-a" cp /tmp/pg_hba.image /etc/postgresql/pg_hba.conf
 q a postgres "SELECT pg_reload_conf();" >/dev/null; sleep 1
-[[ "$(q a postgres "SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL;")" == 0 ]] || fail "a: step 4 pg_hba.conf has a line in error"
-[[ "$(q a postgres "SELECT count(*) FROM pg_hba_file_rules WHERE type = 'hostnossl' AND auth_method = 'reject' AND rule_number < (SELECT min(rule_number) FROM pg_hba_file_rules WHERE type = 'hostssl');")" == 1 ]] \
-  || fail "a: the server does not read the step 4 file: $(q a postgres 'SELECT rule_number, type, database, user_name, auth_method FROM pg_hba_file_rules ORDER BY rule_number LIMIT 4;')"
-[[ "$(q a postgres "SELECT count(*) FROM pg_hba_file_rules WHERE type = 'host';")" == 0 ]] || fail "a: a host line is left under step 4"
-out="$(docker exec -e PGPASSWORD="$PW" "$PFX-c" psql -X -d "host=$A_COMPOSE dbname=$DB user=replicator sslmode=disable" -tAc 'SELECT 1' 2>&1)" \
-  && fail "a connection without TLS signed in under step 4"
-grep -q 'no encryption' <<<"$out" || fail "plain connection refused for another reason: $out"
+if SPOCK_STANDBY_ADDRS="$C_COMPOSE" "$ROOT/ops/scripts/spock-dsn-verify.sh" --tls "$PFX-a" >"$DIR/verify.out" 2>&1; then
+  fail "spock-dsn-verify --tls passed with a's spock-replicator block gone"
+fi
+grep -q 'replicator hostssl rules ahead of the wide line, spiffe maps: 0 ' "$DIR/verify.out" \
+  || { cat "$DIR/verify.out"; fail "spock-dsn-verify --tls failed for another reason with the block gone"; }
 q b "$DB" "SELECT spock.sub_disable('sub_zagros_a_zagros_b', true);" >/dev/null
 q b "$DB" "SELECT spock.sub_enable('sub_zagros_a_zagros_b', true);" >/dev/null
 wait_replicating b
 q a "$DB" "INSERT INTO public.t VALUES (3);"; expect_rows b 3
-same_site repl-a || fail "the mapped CN did not sign in under step 4: $out"
-echo "  no-TLS refused; b's subscription reconnected and replicates; certificate sign-in holds"
+got="$(q a postgres "SELECT count(*) FROM pg_stat_activity a JOIN pg_stat_ssl s USING (pid) WHERE a.usename = 'replicator' AND a.client_addr IS NOT NULL AND NOT s.ssl;")"
+[[ "$got" == 0 ]] || fail "a: $got replicator sessions without TLS with the block gone"
+if same_site repl-a; then fail "the certificate-only sign-in was admitted with the block gone"; fi
+out="$(writer a "$SPEC_A")"
+[[ "$out" == '{"hba_changed": true, "ident_changed": false}' ]] || fail "the writer did not put a's blocks back: $out"
+same_site repl-a || fail "the mapped CN did not sign in after the writer ran again: $out"
+writer a "$SPEC_OFF" >/dev/null || fail "the writer refused to take a's blocks out"
+cmp -s <(docker exec "$PFX-a" cat /etc/postgresql/pg_hba.conf) <(docker exec "$PFX-a" cat /tmp/pg_hba.image) \
+  || fail "switch off left a's pg_hba.conf other than the image's"
+[[ "$(q a postgres "SELECT count(*) FROM pg_ident_file_mappings WHERE map_name = 'spiffe';")" == 0 ]] || fail "switch off left a spiffe map"
+writer a "$SPEC_A" >/dev/null || fail "the writer refused a's blocks the second time"
+echo "  rerun changes nothing; block gone: verify fails, subscriptions stay on TLS, certificate-only refused; writer restores; off leaves the image's file"
 
 echo "== 5. spock-dsn-verify.sh --tls =="
 SPOCK_STANDBY_ADDRS="$C_COMPOSE" "$ROOT/ops/scripts/spock-dsn-verify.sh" --tls "$PFX-a" >"$DIR/verify.out" 2>&1 \

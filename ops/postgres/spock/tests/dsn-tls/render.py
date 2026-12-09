@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Render, for run.sh, what spock-mesh-peering writes at one site: its
-pg_hba.conf and pg_ident.conf (templates/pg_hba.conf.j2, pg_ident.conf.j2 with
-tasks/pg-hba.yml's facts) or one Spock DSN (tasks/main.yml's address and TLS
-parts with tasks/per-database.yml's DSN of each node). The contexts come from
-test_roles.py, so the harness runs on the same rendering the unit tests check.
+"""Render, for run.sh, what one site's roles hand postgres-a's pg_hba writer
+(ops/ansible/tasks/postgres-a-hba.yml): spock-mesh-peering's spock-replicator
+block and postgres-streaming-replication's streaming-standby block, as the
+writer's SPEC (base64 JSON); or one Spock DSN (tasks/main.yml's address and
+TLS parts with tasks/per-database.yml's DSN of each node). The contexts come
+from test_roles.py, so the harness runs on the same rendering the unit tests
+check.
 
-  render.py hba <out dir> <peer ip> <standby ip or ""> <compose cidr> <step4 0|1> [<SCRAM line>...]
+  render.py spec <peer ip> <standby ip or ""> <compose cidr> [<SCRAM line>...]
+  render.py off
   render.py dsn <site_id> <publisher name> <publisher ip> <db>
 """
+import base64
+import json
 import sys
 from pathlib import Path
 
@@ -15,12 +20,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_roles as t  # noqa: E402
 
 
-def hba(out, peer, standby, cidr, step4, *scram):
-    ctx = t.hba_ctx(step4=step4 == "1", standby=standby, peers=(peer,), subnet=cidr, scram_extra=scram)
-    out = Path(out)
-    for name in ("pg_hba.conf", "pg_ident.conf"):
-        text = t.TPL.from_string((t.ROLE / "templates" / (name + ".j2")).read_text()).render(**ctx)
-        (out / name).write_text(text)
+def emit(blocks):
+    print(base64.b64encode(json.dumps({"blocks": blocks}).encode()).decode())
+
+
+def spec(peer, standby, cidr, *scram):
+    blocks = [t.hba_block(t.hba_ctx(peers=(peer,), subnet=cidr, scram_extra=scram))]
+    if standby:
+        blocks.append(t.streaming_block(True, standby))
+    emit(blocks)
+
+
+def off():
+    emit([{"name": "spock-replicator", "lines": [], "ident_lines": []},
+          {"name": "streaming-standby", "lines": [], "ident_lines": []}])
 
 
 def dsn(site, name, ip, db):
@@ -39,4 +52,4 @@ def dsn(site, name, ip, db):
 
 
 if __name__ == "__main__":
-    {"hba": hba, "dsn": dsn}[sys.argv[1]](*sys.argv[2:])
+    {"spec": spec, "off": off, "dsn": dsn}[sys.argv[1]](*sys.argv[2:])

@@ -23,19 +23,25 @@ postgres-streaming-replication's primary_conninfo, off, on and cert only:
   - on: verify-full as the primary's name, this site's bundle, the
     replicator's certificate; cert only drops the password
   - the TLS checks run before the rebuild wipes anything
-spock-mesh-peering's pg_hba.conf and pg_ident.conf (tasks/pg-hba.yml), on the
-image's own pg_hba.conf:
-  - every new replicator line sits above the first wide replicator line
-  - step 4 is goat-pg-hba-tls's rules, except that the SCRAM lines keep no
-    clientcert; held lines come first, ahead of the reject line
+  - the standby's line on the primary is the streaming-standby block, SCRAM
+    with the switch off and cert map=spiffe with it on, checked live after
+spock-mesh-peering's spock-replicator block (tasks/pg-hba.yml), through the
+shared writer's own rendering (ops/ansible/files/postgres-a-hba.py) on the
+image's pg_hba.conf:
+  - every replicator line sits above the first wide replicator line, nothing
+    else in the file moves, a rerun changes nothing, and switch off takes the
+    block out
+  - the block's ident line maps the one CN; the standby's line is
+    postgres-streaming-replication's own block (streaming-standby)
   - the CN is refused unless exactly one SPIRE entry carries it, pinned to this
     site's postgres-a or to none, and it may not take a per-service prefix;
-    GOAT_PG_TLS=required is refused while any SCRAM or held line exists
+    GOAT_PG_TLS=required is refused while any SCRAM line exists
 Step 4 (spock_pg_hba_step4 and every cert-only switch) is refused before any change
 in spock-mesh-peering, ory-narrow-repset and postgres-streaming-replication.
 The Spock behaviour itself is measured by the lab harness in run.sh.
 """
 import ast
+import importlib.util
 import re
 from pathlib import Path
 import unittest
@@ -412,15 +418,28 @@ class StreamingConninfoTls(unittest.TestCase):
         self.assertLess(names.index("Standby | refuse a TLS primary_conninfo without the primary's name or the replicator's SPIRE files"),
                         names.index("Standby | rebuild via pg_basebackup"))
 
-    def test_primary_writes_the_standby_line_where_the_server_reads(self):
-        t = task(STREAM / "tasks/main.yml", "Primary | admit the standby for replication in pg_hba")
-        sh = t["ansible.builtin.shell"]
-        self.assertIn("SHOW hba_file", sh)
-        self.assertNotIn("PGDATA", sh)
-        self.assertIn("postgres_standby_lan_ip", sh)
-        self.assertIn("{{ postgres_streaming_role_hba_dir }}/*) echo \"role-written $HBA\"; exit 0", sh)
-        d = yaml.safe_load((STREAM / "defaults/main.yml").read_text())
-        self.assertEqual(d["postgres_streaming_role_hba_dir"], "{{ spock_mesh_hba_dir | default('/etc/goat/spock/pg') }}")
+    def stream_block(self, tls):
+        return streaming_block(tls)
+
+    def test_primary_keeps_the_standby_line_in_its_own_block(self):
+        off, on = self.stream_block(False), self.stream_block(True)
+        self.assertEqual(off["name"], "streaming-standby")
+        self.assertEqual(off["lines"], ["host replication replicator 192.0.2.11/32 scram-sha-256"])
+        self.assertEqual(off["ident_lines"], [])
+        self.assertEqual(on["lines"], ["hostssl replication replicator 192.0.2.11/32 cert map=spiffe"])
+        self.assertEqual(on["ident_lines"], ["spiffe pg-replicator.zagros-a.example.org replicator"])
+        for b in (off, on):
+            WRITER.check_spec(WRITER.normalise({"blocks": [b]}))
+            text, where = WRITER.render_hba(HBA.read_text(), [b])
+            lines = text.splitlines()
+            wide = next(i for i, l in enumerate(lines) if WIDE.match(l + " ") and not l.startswith("#"))
+            self.assertLess(lines.index(b["lines"][0]), wide)
+
+    def test_primary_refuses_the_cert_line_without_a_cn(self):
+        t = task(STREAM / "tasks/main.yml", "Primary | refuse the certificate line without the replicator's CN")
+        that = t["ansible.builtin.assert"]["that"]
+        self.assertFalse(render("{{ (" + that[0] + ") | bool }}", {"postgres_streaming_spiffe_cn": ""}))
+        self.assertIn("postgres_streaming_tls | bool", t["when"])
 
     def test_primary_checks_the_live_rule(self):
         tasks = yaml.safe_load((STREAM / "tasks/main.yml").read_text())
@@ -430,13 +449,8 @@ class StreamingConninfoTls(unittest.TestCase):
         self.assertEqual(live, write + 1)
         t = tasks[live]
         self.assertEqual(t["ansible.builtin.include_tasks"], "{{ role_path }}/../../tasks/postgres-standby-hba-live.yml")
-        form = t["vars"]["pshl_form"]
-        for out, cert_only, want in [("hba changed /etc/postgresql/pg_hba.conf", False, "any"),
-                                     ("", False, "any"),
-                                     ("role-written /etc/goat/spock/pg/pg_hba.conf", False, "cert"),
-                                     ("", True, "cert")]:
-            ctx = {"postgres_streaming_hba_write": {"stdout": out}, "postgres_streaming_tls_cert_only": cert_only}
-            self.assertEqual(render(form, ctx), want, (out, cert_only))
+        for tls, want in ((False, "any"), (True, "cert")):
+            self.assertEqual(render(t["vars"]["pshl_form"], {"postgres_streaming_tls": tls}), want)
 
     def test_streaming_off_by_default(self):
         d = yaml.safe_load((STREAM / "defaults/main.yml").read_text())
@@ -473,7 +487,7 @@ def named(ctx, host, name):
     return ctx
 
 
-def hba_ctx(step4=False, held=(), scram_extra=(), cn="pg-replicator.zagros-a.example.org",
+def hba_ctx(scram_extra=(), cn="pg-replicator.zagros-a.example.org",
             rows=None, tls="on", standby="192.0.2.11", platform=None, standby_pair=True,
             peers=("100.127.0.20 ", "100.127.0.30"), subnet="172.30.0.0/16 "):
     """Site zagros-a: a1 router A, SPIRE server, Spock; a2 router B, the
@@ -495,12 +509,11 @@ def hba_ctx(step4=False, held=(), scram_extra=(), cn="pg-replicator.zagros-a.exa
         "site_id": "zagros-a", "groups": {"mgmt_hosts": ["a1", "a2", "b1"]}, "hostvars": hostvars,
         "spock_mesh_spire_hosts": {"zagros-a": "a1"}, "spock_dsn_tls": True, "lookup": lookup,
         "role_path": str(ROLE),
-        "spock_mesh_hba_running": {"stdout_lines": HBA.read_text().splitlines()},
         "spock_mesh_compose_subnet": {"stdout": subnet},
         "postgres_standby_lan_ip": standby,
         "spock_mesh_target_peers": [{"publisher_host": h} for h in peers],
-        "spock_mesh_hba_scram_lines": list(scram_extra), "spock_mesh_hba_held_lines": list(held),
-        "spock_pg_hba_step4": step4, "spock_replicator_spiffe_cn": cn, "goat_pg_tls": tls,
+        "spock_mesh_hba_scram_lines": list(scram_extra),
+        "spock_replicator_spiffe_cn": cn, "goat_pg_tls": tls,
         "spock_mesh_replicator_user": "replicator",
     }
     facts = task(ROLE / "tasks/pg-hba.yml", "the replicator's lines")["ansible.builtin.set_fact"]
@@ -511,9 +524,37 @@ def hba_ctx(step4=False, held=(), scram_extra=(), cn="pg-replicator.zagros-a.exa
     return ctx
 
 
-def hba_lines(ctx, name="pg_hba.conf.j2"):
-    text = TPL.from_string((ROLE / "templates" / name).read_text()).render(**ctx)
-    return [l for l in text.splitlines() if l.split("#", 1)[0].strip()]
+def hba_block(ctx):
+    """The spock-replicator block tasks/pg-hba.yml hands the writer, rendered."""
+    t = task(ROLE / "tasks/pg-hba.yml", "the spock-replicator block")
+    assert t["ansible.builtin.include_tasks"] == "{{ role_path }}/../../tasks/postgres-a-hba.yml"
+    c = dict(ctx, spock_mesh_hba_anchor=yaml.safe_load((ROLE / "defaults/main.yml").read_text())["spock_mesh_hba_anchor"])
+    (b,) = t["vars"]["postgres_a_hba_blocks"]
+    return {k: render(v, c) if isinstance(v, str) else [render(x, c) for x in v] if k == "ident_lines" else v
+            for k, v in b.items()}
+
+
+def streaming_block(tls, standby="192.0.2.11", cn="pg-replicator.zagros-a.example.org"):
+    """The streaming-standby block postgres-streaming-replication hands the writer, rendered."""
+    stream = ROOT / "ops/ansible/roles/postgres-streaming-replication"
+    t = task(stream / "tasks/main.yml", "Primary | admit the standby for replication in pg_hba")
+    assert t["ansible.builtin.include_tasks"] == "{{ role_path }}/../../tasks/postgres-a-hba.yml"
+    assert t["vars"]["postgres_a_container"] == "{{ postgres_streaming_container }}"
+    d = yaml.safe_load((stream / "defaults/main.yml").read_text())
+    ctx = {"postgres_streaming_tls": tls, "postgres_standby_lan_ip": standby, "postgres_streaming_spiffe_cn": cn,
+           "postgres_streaming_hba_anchor": d["postgres_streaming_hba_anchor"]}
+    (b,) = t["vars"]["postgres_a_hba_blocks"]
+    return {k: render(v, ctx) if isinstance(v, str) else v for k, v in b.items()}
+
+
+def _load_writer():
+    spec = importlib.util.spec_from_file_location("postgres_a_hba", ROOT / "ops/ansible/files/postgres-a-hba.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+WRITER = _load_writer()
 
 
 def hba_assert(ctx):
@@ -533,81 +574,46 @@ def norm(l):
 
 
 class PgHbaTls(unittest.TestCase):
-    CERT = ["hostssl replication replicator 192.0.2.11/32 cert map=spiffe",
-            "hostssl all replicator 172.30.0.0/16 cert map=spiffe"]
+    CERT = ["hostssl all replicator 172.30.0.0/16 cert map=spiffe"]
     SCRAM = ["hostssl all replicator 100.127.0.20/32 scram-sha-256",
              "hostssl all replicator 100.127.0.30/32 scram-sha-256",
              "hostssl replication replicator 100.127.0.20/32 scram-sha-256",
              "hostssl replication replicator 100.127.0.30/32 scram-sha-256"]
     DRIFT = "hostssl all replicator 100.127.0.11/32 scram-sha-256"
 
-    def test_new_lines_above_the_first_wide_line(self):
-        lines = [norm(l) for l in hba_lines(hba_ctx(scram_extra=[self.DRIFT]))]
-        wide = next(i for i, l in enumerate(lines) if WIDE.match(l + " "))
-        for want in self.CERT + self.SCRAM + [self.DRIFT]:
-            self.assertIn(want, lines)
+    def test_block_holds_the_replicator_lines_and_the_map(self):
+        b = hba_block(hba_ctx(scram_extra=[self.DRIFT]))
+        self.assertEqual(b["name"], "spock-replicator")
+        self.assertEqual(b["types"], ["hostssl"])
+        self.assertEqual(b["lines"], self.CERT + self.SCRAM + [self.DRIFT])
+        self.assertEqual(b["ident_lines"], ["spiffe pg-replicator.zagros-a.example.org replicator"])
+        WRITER.check_spec(WRITER.normalise({"blocks": [b]}))
+
+    def test_block_goes_above_the_first_wide_line_and_nothing_else_moves(self):
+        b = hba_block(hba_ctx(scram_extra=[self.DRIFT]))
+        base = HBA.read_text()
+        text, where = WRITER.render_hba(base, [b])
+        lines = text.splitlines()
+        wide = next(i for i, l in enumerate(lines) if WIDE.match(l + " ") and not l.startswith("#"))
+        for want in b["lines"]:
             self.assertLess(lines.index(want), wide, want)
-        base = [norm(l) for l in HBA.read_text().splitlines() if l.split("#", 1)[0].strip()]
-        self.assertEqual([l for l in lines if l not in self.CERT + self.SCRAM + [self.DRIFT]], base)
-        self.assertNotIn("hostnossl all all all reject", lines)
+        self.assertEqual([l for l in lines if l not in b["lines"] and "goat spock-replicator" not in l],
+                         base.splitlines())
+        # A rerun replaces the block in place.
+        self.assertEqual(WRITER.render_hba(text, [b])[0], text)
 
-    def test_no_standby_no_standby_line(self):
-        lines = [norm(l) for l in hba_lines(hba_ctx(standby=""))]
-        self.assertNotIn(self.CERT[0], lines)
-        self.assertIn(self.CERT[1], lines)
+    def test_the_standby_line_is_not_in_this_block(self):
+        self.assertFalse([l for l in hba_block(hba_ctx())["lines"] if "192.0.2.11" in l])
 
-    def test_step4_is_the_converter_form_minus_clientcert_on_scram_lines(self):
-        held = "host all replicator 100.127.0.99/32 scram-sha-256"
-        lines = [norm(l) for l in hba_lines(hba_ctx(step4=True, held=[held], scram_extra=[self.DRIFT]))]
-        self.assertEqual(lines[:2], [held, "hostnossl all all all reject"])
-        rest = lines[2:]
-        for l in rest:
-            f = l.split()
-            if f[0] == "local":
-                continue
-            self.assertEqual(f[0], "hostssl", l)
-            if l in self.SCRAM + [self.DRIFT]:
-                self.assertNotIn("clientcert", l)
-            else:
-                self.assertTrue(l.endswith(" clientcert=verify-full"), l)
-                self.assertEqual(l.count("clientcert="), 1, l)
-        for want in self.SCRAM + [self.DRIFT]:
-            self.assertIn(want, rest)
-        for want in self.CERT:
-            self.assertIn(want + " clientcert=verify-full", rest)
-        self.assertIn("hostssl all replicator 0.0.0.0/0 scram-sha-256 clientcert=verify-full", rest)
-
-    def held_assert(self, ctx):
-        t = task(ROLE / "tasks/pg-hba.yml", "each held line is in the new file once")
-        c = dict(ctx)
-        c["spock_mesh_hba_rendered"] = [l for l in TPL.from_string((ROLE / "templates/pg_hba.conf.j2").read_text())
-                                        .render(**ctx).splitlines() if not re.match(r"^\s*(#|$)", l)]
-        return [render("{{ (" + cond + ") | bool }}", c) for cond in t["ansible.builtin.assert"]["that"]]
-
-    def test_held_line_written_once_ahead_of_everything(self):
-        held = ["host all replicator 100.127.0.99/32 scram-sha-256",
-                "host replication replicator 100.127.0.99/32 scram-sha-256"]
-        for step4 in (False, True):
-            with self.subTest(step4=step4):
-                ctx = hba_ctx(step4=step4, held=held)
-                ctx["spock_mesh_hba_baseline"] = ctx["spock_mesh_hba_baseline"] + ["host   all  replicator  100.127.0.99/32   scram-sha-256"]
-                lines = [norm(l) for l in hba_lines(ctx)]
-                self.assertEqual(lines[:2], held)
-                self.assertEqual(sum(1 for l in lines if "100.127.0.99/32" in l), 2)
-                self.assertEqual(self.held_assert(ctx), [True, True])
-
-    def test_held_line_assert_catches_a_changed_line(self):
-        ctx = hba_ctx(held=["host all replicator 100.127.0.99/32 scram-sha-256"])
-        ctx["spock_mesh_hba_held_lines"] = ["host all replicator 100.127.0.99/32 scram-sha-256",
-                                            "host all replicator 100.127.0.98/32 scram-sha-256"]
-        ok = self.held_assert(ctx)
-        self.assertEqual(ok, [True, True])
-        # A line above the held lines (the template changed) is refused.
-        t = task(ROLE / "tasks/pg-hba.yml", "each held line is in the new file once")
-        c = dict(ctx, spock_mesh_hba_rendered=["local all all trust"] + ctx["spock_mesh_hba_held_lines"])
-        self.assertFalse(render("{{ (" + t["ansible.builtin.assert"]["that"][0] + ") | bool }}", c))
-        c = dict(ctx, spock_mesh_hba_rendered=ctx["spock_mesh_hba_held_lines"] + [ctx["spock_mesh_hba_held_lines"][0]])
-        self.assertFalse(render("{{ (" + t["ansible.builtin.assert"]["that"][1] + ") | bool }}", c))
+    def test_off_takes_the_block_out(self):
+        t = task(ROLE / "tasks/main.yml", "with spock_dsn_tls off, no spock-replicator block")
+        self.assertEqual(t["when"], "not (spock_dsn_tls | bool)")
+        self.assertEqual(t["ansible.builtin.include_tasks"], "{{ role_path }}/../../tasks/postgres-a-hba.yml")
+        (b,) = t["vars"]["postgres_a_hba_blocks"]
+        self.assertEqual((b["name"], b["lines"], b["ident_lines"]), ("spock-replicator", [], []))
+        on = hba_block(hba_ctx())
+        text, _ = WRITER.render_hba(HBA.read_text(), [on])
+        self.assertEqual(WRITER.render_hba(text, [dict(on, lines=[])])[0], HBA.read_text())
 
     def held_groups(self, name, ctx):
         t = task(ROLE / "tasks/main.yml", name)
@@ -633,10 +639,6 @@ class PgHbaTls(unittest.TestCase):
         self.assertLess(names.index("spock-mesh | " + targets), first_change)
         self.assertLess(names.index("spock-mesh | " + peers), first_delegate)
         self.assertGreater(names.index("spock-mesh | " + peers), names.index("spock-mesh | the peer sites (tasks/peer-sites.yml)"))
-
-    def test_ident_maps_the_one_cn(self):
-        self.assertEqual([norm(l) for l in hba_lines(hba_ctx(), "pg_ident.conf.j2")],
-                         ["spiffe pg-replicator.zagros-a.example.org replicator"])
 
     def test_replicator_entries_one_per_postgres_host(self):
         ctx = hba_ctx()
@@ -701,18 +703,6 @@ class PgHbaTls(unittest.TestCase):
         self.assertFalse(ok(hba_ctx(cn="postgres-a")))
         self.assertFalse(ok(named(hba_ctx(), "b1", cn)))
         self.assertFalse(ok(hba_ctx(cn="door-admit-x")))
-
-    def test_step4_waits_for_the_standby_cert_line(self):
-        tasks = yaml.safe_load((ROLE / "tasks/pg-hba.yml").read_text())
-        names = [t.get("name", "") for t in tasks]
-        gate = next(i for i, n in enumerate(names) if "step 4 waits for the streaming standby" in n)
-        self.assertLess(gate, names.index("spock-mesh | pg_hba | write pg_hba.conf"))
-        t = tasks[gate]
-        self.assertEqual(t["ansible.builtin.include_tasks"], "{{ role_path }}/../../tasks/postgres-standby-hba-live.yml")
-        self.assertEqual(t["vars"]["pshl_form"], "cert")
-        self.assertEqual(t["vars"]["pshl_standby_ip"], "{{ postgres_standby_lan_ip }}")
-        self.assertEqual(t["when"], ["spock_pg_hba_step4 | bool", "intra_site_pair | default(false) | bool",
-                                     "postgres_standby_lan_ip | default('') | length > 0"])
 
     def test_standby_check_sql(self):
         tasks = yaml.safe_load((SHARED / "tasks/postgres-standby-hba-live.yml").read_text())

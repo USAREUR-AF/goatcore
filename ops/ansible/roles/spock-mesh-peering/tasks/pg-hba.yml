@@ -1,28 +1,21 @@
 ---
-# pg_hba.conf and pg_ident.conf for postgres-a with spock_dsn_tls on, written
-# whole by this role (templates/pg_hba.conf.j2, templates/pg_ident.conf.j2).
+# The replicator's lines in postgres-a's pg_hba.conf and pg_ident.conf, with
+# spock_dsn_tls on, kept as one marked block (spock-replicator) by the shared
+# writer (ops/ansible/tasks/postgres-a-hba.yml). The block goes above the
+# first wide replicator line (host all|replication replicator 0.0.0.0/0), so
+# its rules match first: per peer site, hostssl ... scram-sha-256 (that site's
+# certificates do not chain to this server's ssl_ca_file), drift-watch's own
+# SCRAM line, and within this site hostssl all replicator <compose network>
+# cert map=spiffe for ory-narrow-repset's own-node DSN. Its ident line maps
+# the replicator's certificate CN to the replicator. The streaming standby's
+# line is postgres-streaming-replication's own block (streaming-standby).
 #
-# The baseline is the running container's /etc/postgresql/pg_hba.conf: the
-# image's lines and any a role appended. Above its first wide replicator line go
-# the replicator's lines: per peer site, hostssl ... scram-sha-256 (that site's
-# certificates do not chain to this server's ssl_ca_file); within this site,
-# hostssl ... cert map=spiffe for the streaming standby and for postgres-a's own
-# compose network (ory-narrow-repset's own-node DSN). The files sit under
-# /etc/goat/spock/pg, inside the read-only mount postgres-a already has, and
-# postgres-a starts with -c hba_file= and -c ident_file= naming them
-# (POSTGRES_A_HBA_ARGS in .env), so a container recreate keeps every line.
-#
-# spock_pg_hba_step4 writes the step 4 form: goat-pg-hba-tls's rules, with
-# clientcert left off the SCRAM lines only. A postgres-a with a SCRAM line or a
-# held line never takes GOAT_PG_TLS=required, which would add clientcert to
-# them; the refusal below stops that.
-
-- name: "spock-mesh | pg_hba | the running pg_hba.conf"
-  ansible.builtin.command:
-    argv: [docker, exec, "{{ spock_mesh_postgres_container }}", cat, /etc/postgresql/pg_hba.conf]
-  register: spock_mesh_hba_running
-  changed_when: false
-  check_mode: false
+# Lines outside the block, the image's and those other roles add, stay as
+# they are. A postgres-a recreate drops the block until this role or the
+# writer's next run in mgmt-host.yml; with step 4 refused (tasks/main.yml),
+# the image's wide pair then still admits the replicator, and every DSN still
+# verifies the server. With spock_dsn_tls off the block is taken out
+# (tasks/main.yml), which is the rollback.
 
 - name: "spock-mesh | pg_hba | the compose network's subnet"
   ansible.builtin.command:
@@ -33,13 +26,10 @@
 
 - name: "spock-mesh | pg_hba | the replicator's lines"
   ansible.builtin.set_fact:
-    spock_mesh_hba_baseline: "{{ spock_mesh_hba_running.stdout_lines }}"
     spock_mesh_hba_cert: >-
-      {{ ((['hostssl replication replicator ' ~ postgres_standby_lan_ip ~ '/32 cert map=spiffe'])
-          if postgres_standby_lan_ip | default('') | length > 0 else [])
-         + (spock_mesh_compose_subnet.stdout.split()
-            | map('regex_replace', '^', 'hostssl all replicator ')
-            | map('regex_replace', '$', ' cert map=spiffe') | list) }}
+      {{ spock_mesh_compose_subnet.stdout.split()
+         | map('regex_replace', '^', 'hostssl all replicator ')
+         | map('regex_replace', '$', ' cert map=spiffe') | list }}
     spock_mesh_hba_scram: >-
       {{ (spock_mesh_target_peers | map(attribute='publisher_host') | map('trim')
           | map('regex_replace', '^', 'hostssl all replicator ') | map('regex_replace', '$', '/32 scram-sha-256') | list)
@@ -78,7 +68,7 @@
       - spock_mesh_hba_cn_platform | length == 0
       - not (spock_replicator_spiffe_cn is match('^(door-admit-|oauth2-proxy-)'))
       - spock_replicator_spiffe_cn not in ['postgres-a'] + spock_mesh_hba_server_names
-      - (spock_mesh_hba_scram + spock_mesh_hba_held_lines) | length == 0 or (goat_pg_tls | default('off')) != 'required'
+      - spock_mesh_hba_scram | length == 0 or (goat_pg_tls | default('off')) != 'required'
     fail_msg: >-
       spock_replicator_spiffe_cn="{{ spock_replicator_spiffe_cn }}" is the first
       DNS name of {{ spock_mesh_hba_cn_rows | length }} registration entries
@@ -89,9 +79,9 @@
       may not begin with door-admit- or oauth2-proxy-, and may not be a
       server certificate's name (postgres-a, or a postgres_tls_name:
       {{ spock_mesh_hba_server_names }}). GOAT_PG_TLS is
-      "{{ goat_pg_tls | default('off') }}"; with SCRAM or held lines
-      ({{ (spock_mesh_hba_scram + spock_mesh_hba_held_lines) | length }}) it
-      must stay "on": set spock_pg_hba_step4 for step 4. Nothing was changed.
+      "{{ goat_pg_tls | default('off') }}"; with SCRAM lines
+      ({{ spock_mesh_hba_scram | length }}) it
+      must stay "on". Nothing was changed.
     quiet: true
   vars:
     spock_mesh_hba_cn_rows: >-
@@ -110,140 +100,16 @@
          | selectattr('cn_dns_name', 'defined')
          | selectattr('cn_dns_name', 'equalto', spock_replicator_spiffe_cn) | list }}
 
-- name: "spock-mesh | pg_hba | refuse a baseline the step 4 form cannot keep"
-  # Each line from the baseline has a place: the new lines above the first wide
-  # replicator line, and at step 4 every line on TLS. A non-TLS host type or an
-  # include would admit, or bring in, a line that is not on TLS.
-  ansible.builtin.assert:
-    that:
-      - spock_mesh_hba_baseline | map('regex_replace', '#.*$', '') | map('trim')
-        | select('match', '^(hostnossl|hostgssenc|hostnogssenc|include)') | list | length == 0
-      - spock_mesh_hba_baseline | map('regex_replace', '#.*$', '') | map('split') | map('join', ' ')
-        | select('match', '^host (all|replication) replicator 0[.]0[.]0[.]0/0 ') | list | length > 0
-    fail_msg: >-
-      {{ spock_mesh_postgres_container }}'s /etc/postgresql/pg_hba.conf has no
-      wide replicator line to put the new lines above, or has a hostnossl,
-      hostgssenc, hostnogssenc or include line. Nothing was changed.
-    quiet: true
 
-- name: "spock-mesh | pg_hba | /etc/goat/spock/pg exists"
-  ansible.builtin.file:
-    path: "{{ spock_mesh_hba_dir }}"
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
-- name: "spock-mesh | pg_hba | each held line is in the new file once, as written, ahead of the rest"
-  # Rendered on the control node before anything is written: a held line keeps
-  # its peer's present sign-in, so any change to it, or a line above it, is
-  # refused.
-  ansible.builtin.assert:
-    that:
-      - spock_mesh_hba_rendered[:spock_mesh_hba_held_lines | length] == spock_mesh_hba_held_lines
-      - spock_mesh_hba_held_lines | reject('in', spock_mesh_hba_rendered[spock_mesh_hba_held_lines | length:]) | list
-        | length == spock_mesh_hba_held_lines | length
-    fail_msg: >-
-      The pg_hba.conf this run would write does not open with
-      spock_mesh_hba_held_lines exactly as written, once each. Nothing was
-      changed.
-    quiet: true
+- name: "spock-mesh | pg_hba | the spock-replicator block"
+  # The writer refuses a line that is not hostssl, or names trust, and checks
+  # after the reload that each line is a loaded rule above the wide line.
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-a-hba.yml"
   vars:
-    spock_mesh_hba_rendered: >-
-      {{ lookup('ansible.builtin.template', 'pg_hba.conf.j2').splitlines()
-         | reject('match', '^\\s*(#|$)') | list }}
-  when: spock_mesh_hba_held_lines | length > 0
-
-- name: "spock-mesh | pg_hba | step 4 waits for the streaming standby's certificate line"
-  # The step 4 form puts clientcert=verify-full on the wide replication line,
-  # whose CN check the replicator's certificate does not pass, so the standby
-  # keeps replicating only through its own cert map=spiffe line. That line
-  # must already be live in the running server, written by an earlier run
-  # without step 4.
-  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-standby-hba-live.yml"
-  vars:
-    pshl_container: "{{ spock_mesh_postgres_container }}"
-    pshl_standby_ip: "{{ postgres_standby_lan_ip }}"
-    pshl_user: "{{ spock_mesh_replicator_user }}"
-    pshl_form: cert
-    pshl_why: >-
-      spock_pg_hba_step4 would take the wide replication line from the
-      streaming standby. Run this role once with spock_pg_hba_step4 false
-      (it writes the line), then with it true. Nothing was changed.
-  when:
-    - spock_pg_hba_step4 | bool
-    - intra_site_pair | default(false) | bool
-    - postgres_standby_lan_ip | default('') | length > 0
-
-- name: "spock-mesh | pg_hba | write pg_hba.conf"
-  ansible.builtin.template:
-    src: pg_hba.conf.j2
-    dest: "{{ spock_mesh_hba_dir }}/pg_hba.conf"
-    owner: root
-    group: root
-    mode: "0644"
-  register: spock_mesh_hba_file
-
-- name: "spock-mesh | pg_hba | write pg_ident.conf"
-  ansible.builtin.template:
-    src: pg_ident.conf.j2
-    dest: "{{ spock_mesh_hba_dir }}/pg_ident.conf"
-    owner: root
-    group: root
-    mode: "0644"
-  register: spock_mesh_ident_file
-
-- name: "spock-mesh | pg_hba | postgres-a starts with the role's files"
-  ansible.builtin.lineinfile:
-    path: "{{ spock_mesh_compose_dir }}/.env"
-    regexp: "^POSTGRES_A_HBA_ARGS="
-    line: "POSTGRES_A_HBA_ARGS=-c hba_file={{ spock_mesh_hba_dir }}/pg_hba.conf -c ident_file={{ spock_mesh_hba_dir }}/pg_ident.conf"
-    owner: root
-    group: root
-    mode: "0600"
-    create: true
-  register: spock_mesh_hba_env
-
-- name: "spock-mesh | pg_hba | recreate postgres-a on the new command line"
-  # hba_file and ident_file are read at server start only. Runs once, when the
-  # arguments first appear; a changed file afterwards needs only a reload.
-  ansible.builtin.command:
-    argv: [docker, compose, up, -d, --wait, "{{ spock_mesh_postgres_container }}"]
-    chdir: "{{ spock_mesh_compose_dir }}"
-  when: spock_mesh_hba_env is changed
-  changed_when: true
-
-- name: "spock-mesh | pg_hba | reload on a changed file"
-  ansible.builtin.command:
-    argv: [docker, exec, -u, postgres, "{{ spock_mesh_postgres_container }}", psql, -X, -U, postgres, -tAc, SELECT pg_reload_conf()]
-  when:
-    - spock_mesh_hba_env is not changed
-    - spock_mesh_hba_file is changed or spock_mesh_ident_file is changed
-  changed_when: true
-
-- name: "spock-mesh | pg_hba | the server reads the role's files, with no line refused"
-  # A reload keeps the previous rules when a file has an error, so the file on
-  # disk is checked through the server's own parse.
-  ansible.builtin.command:
-    argv:
-      - docker
-      - exec
-      - -u
-      - postgres
-      - "{{ spock_mesh_postgres_container }}"
-      - psql
-      - -X
-      - -U
-      - postgres
-      - -tA
-      - -c
-      - SELECT current_setting('hba_file') || '|' || current_setting('ident_file')
-      - -c
-      - SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL
-      - -c
-      - SELECT count(*) FROM pg_ident_file_mappings WHERE error IS NOT NULL
-  register: spock_mesh_hba_check
-  changed_when: false
-  failed_when: >-
-    spock_mesh_hba_check.rc != 0 or spock_mesh_hba_check.stdout_lines !=
-    [spock_mesh_hba_dir ~ '/pg_hba.conf|' ~ spock_mesh_hba_dir ~ '/pg_ident.conf', '0', '0']
+    postgres_a_container: "{{ spock_mesh_postgres_container }}"
+    postgres_a_hba_blocks:
+      - name: spock-replicator
+        anchor: "{{ spock_mesh_hba_anchor }}"
+        types: [hostssl]
+        lines: "{{ spock_mesh_hba_cert + spock_mesh_hba_scram }}"
+        ident_lines: ["spiffe {{ spock_replicator_spiffe_cn }} {{ spock_mesh_replicator_user }}"]
