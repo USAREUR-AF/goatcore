@@ -74,7 +74,10 @@ is unreadable, and its machine is unknown (C7).
 ### `converger::Pull`
 
 `pull::Pull` implements the `Converger` trait over a directory, so the verbs' default steps
-(`deploy`, `deploy --dry-run`, `status`, `verify`) run through it unchanged:
+(`deploy`, `deploy --dry-run`, `status`, `verify`) run through it unchanged. The trait gains
+one method with a default, `machines_for(env, component)`: the machines a declaration of
+that component must reach, every machine of the environment for the other convergers.
+`deploy --dry-run` and `status` (when the declarations give no scope) take their machines from it.
 
 ```text
 pull.yaml                        environments: <env>: {ca_key, machines: {<machine>: {member}}}
@@ -85,6 +88,7 @@ status/<env>/<machine>.jsonl     each machine's status lines
 | Call | What `Pull` does |
 |---|---|
 | `machines` | The machines `pull.yaml` lists for the environment |
+| `machines_for` | The machines of the member groups the published intent runs the component on; `deploy --dry-run` and `status` count and grade these. Every machine when the intent cannot be read or verified (`publish` reports it with GB-383) |
 | `publish` | Writes nothing. Runs the acceptance rule on the published intent for every member group of the environment, as its machines would, and refuses (GB-383) an intent they would refuse. Refuses (GB-046) a component no member group runs, or a member group that runs another ref than the declared one. Refuses (GB-383) a serial lower than one it published before. Returns the intent's serial |
 | `observe_on` | One read of the newest line of each machine whose member group runs the component in the published intent; a machine of another group is not observed; no play runs. Converged: `applied`, naming the declared ref, at the published serial or later. Pending: no line yet, an older serial, another ref, or a `refused` or `failed` line. Unknown: the file cannot be read |
 | `read_record` | The newest `applied` line that names the component, as a `Record` |
@@ -106,8 +110,8 @@ key pair with openssl and signs a canonical IntentV1 as `intent-sign` does.
 | `a_status_line_round_trips_and_a_foreign_line_is_unreadable` | The status line's format |
 | `publish_returns_the_signed_serial_and_refuses_what_the_intent_does_not_declare` | GB-046 for another ref or an unrun component; GB-383 for an intent its machines would refuse |
 | `publish_refuses_a_serial_lower_than_one_it_published` | `publish` never goes back a serial |
-| `observe_reads_each_machine_s_status_line` | Converged, pending (older serial, no line, a refusal) and unknown; a machine whose group does not run the component is not observed; the record stays the last applied line |
-| `deploy_status_and_verify_run_through_the_pull_converger` | The verbs' default steps through `Target::Converger` with `Pull`: deploy's rows, exit 3 while a machine is pending, `status` and `verify` grading each machine, and a second deploy reaching exit 0 with no row for a machine whose group does not run the component |
+| `observe_reads_each_machine_s_status_line` | Converged, pending (older serial, no line, a refusal) and unknown; a machine whose group does not run the component is not observed, before or after `publish`; the record stays the last applied line |
+| `deploy_status_and_verify_run_through_the_pull_converger` | The verbs' default steps through `Target::Converger` with `Pull`: the dry-run plan naming core1 and core2 only, deploy's rows, exit 3 while a machine is pending, `status` and `verify` grading core1 and core2 with no scope given, and a second deploy reaching exit 0 with no row for a machine whose group does not run the component |
 
 ## Stage 2: the agent, on one machine (designed)
 

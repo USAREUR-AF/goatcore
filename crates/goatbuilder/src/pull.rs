@@ -366,22 +366,11 @@ impl Pull {
         }
         Ok(read_status(&path)?.pop())
     }
-}
 
-impl Converger for Pull {
-    fn machines(&self, env: &str) -> Vec<String> {
-        self.env(env)
-            .map(|e| e.machines.keys().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    fn publish(
-        &mut self,
-        env: &str,
-        component: &str,
-        reference: &str,
-        _actor: &str,
-    ) -> Result<u64> {
+    /// The published intent as each member group of the environment accepts
+    /// it, checked as its machines would ([`accept`]); GB-383 when a machine
+    /// could not verify it or would refuse it.
+    fn per_group(&self, env: &str) -> Result<Vec<(String, Accepted)>> {
         let e = self.env(env)?;
         let dir = self.root.join("index").join(env);
         let (intent, sig) = (dir.join("intent.json"), dir.join("intent.json.sig"));
@@ -396,13 +385,66 @@ impl Converger for Pull {
         let mut members: Vec<&str> = e.machines.values().map(|m| m.member.as_str()).collect();
         members.sort_unstable();
         members.dedup();
+        members
+            .into_iter()
+            .map(|member| {
+                let a = accept(&raw, &sig, &pem, None, member).map_err(|r| goat_errors::coded("GB-383", format!("environment {env}, member group {member}: the published intent would be refused by its machines: {r}")))?;
+                Ok((member.to_string(), a.accepted().clone()))
+            })
+            .collect()
+    }
+
+    /// The machines of the member groups in `runs`, in name order.
+    fn machines_of(&self, env: &str, runs: &BTreeSet<String>) -> Vec<String> {
+        self.env(env)
+            .map(|e| {
+                e.machines
+                    .iter()
+                    .filter(|(_, m)| runs.contains(&m.member))
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+impl Converger for Pull {
+    fn machines(&self, env: &str) -> Vec<String> {
+        self.env(env)
+            .map(|e| e.machines.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// The machines of the member groups the published intent runs the
+    /// component on. When the intent cannot be read or verified, every machine:
+    /// `publish` reports that intent with GB-383.
+    fn machines_for(&self, env: &str, component: &str) -> Vec<String> {
+        match self.per_group(env) {
+            Ok(groups) => self.machines_of(
+                env,
+                &groups
+                    .into_iter()
+                    .filter(|(_, a)| a.components.contains_key(component))
+                    .map(|(member, _)| member)
+                    .collect(),
+            ),
+            Err(_) => self.machines(env),
+        }
+    }
+
+    fn publish(
+        &mut self,
+        env: &str,
+        component: &str,
+        reference: &str,
+        _actor: &str,
+    ) -> Result<u64> {
         let (mut serial, mut runs) = (0, BTreeSet::new());
-        for member in members {
-            let a = accept(&raw, &sig, &pem, None, member).map_err(|r| goat_errors::coded("GB-383", format!("environment {env}, member group {member}: the published intent would be refused by its machines: {r}")))?;
-            serial = a.accepted().serial;
-            match a.accepted().components.get(component) {
+        for (member, a) in self.per_group(env)? {
+            serial = a.serial;
+            match a.components.get(component) {
                 Some(r) if r == reference => {
-                    runs.insert(member.to_string());
+                    runs.insert(member);
                 }
                 Some(r) => {
                     return Err(goat_errors::coded("GB-046", format!("{component} on {env}: the published intent gives member group {member} {r}, not {reference}; a pull deploy publishes only what the signed intent declares")).into());
@@ -431,9 +473,9 @@ impl Converger for Pull {
     /// when it applied `reference` at the published serial or later; pending
     /// when it has not reported, or reports an older serial, another ref, or a
     /// refusal or failure; unknown when its status file cannot be read. Only
-    /// machines of the member groups that `publish` found running the component
-    /// are graded; a machine whose group does not run it is not observed.
-    /// Before any `publish` of the component, every machine is graded.
+    /// machines of the member groups that run the component are graded (those
+    /// `publish` found, or before a `publish`, [`Converger::machines_for`]); a
+    /// machine whose group does not run it is not observed.
     fn observe_on(
         &mut self,
         env: &str,
@@ -442,16 +484,15 @@ impl Converger for Pull {
         only: Option<&[String]>,
     ) -> Result<BTreeMap<String, Outcome>> {
         let at = self.published.get(env).copied().unwrap_or(0);
-        let runs = self.runs.get(&(env.to_string(), component.to_string()));
-        let e = self.env(env)?;
+        self.env(env)?;
+        let machines = match self.runs.get(&(env.to_string(), component.to_string())) {
+            Some(runs) => self.machines_of(env, runs),
+            None => self.machines_for(env, component),
+        };
         let mut out = BTreeMap::new();
-        for machine in e
-            .machines
-            .iter()
-            .filter(|(_, m)| runs.map(|r| r.contains(&m.member)).unwrap_or(true))
-            .map(|(name, _)| name.clone())
+        for machine in machines
+            .into_iter()
             .filter(|m| only.map(|o| o.contains(m)).unwrap_or(true))
-            .collect::<Vec<_>>()
         {
             let outcome = match self.newest(env, &machine) {
                 Err(_) => Outcome::Unknown,
@@ -784,6 +825,9 @@ mod tests {
         let ca = Ca::new();
         let t = world(&ca);
         let mut p = Pull::open(t.path()).unwrap();
+        // Before any publish, the published intent says who runs portal.
+        assert_eq!(p.machines_for("dev", "portal"), ["core1", "core2"]);
+        assert!(!p.observe("dev", "portal", NEW).unwrap().contains_key("obs1"));
         p.publish("dev", "portal", NEW, "tester").unwrap();
         // core1 applied serial 7; core2 still reports serial 6 at the old ref;
         // obs1's group (dev_obs) does not run portal, so it is not observed.
@@ -839,13 +883,15 @@ mod tests {
             Ok(NEW.into())
         }
         fn scope(&self, _component: &str) -> Option<Vec<String>> {
-            Some(vec!["core1".into(), "core2".into()])
+            None
         }
     }
 
     /// The verbs' default steps drive the pull converger unchanged: deploy
     /// publishes, observes and reads every record back; status and verify grade
-    /// each machine from its status line.
+    /// each machine from its status line. The declarations give no scope, so
+    /// plan, status and verify take the machines from `machines_for`: obs1's
+    /// group does not run portal and no verb grades it.
     #[test]
     fn deploy_status_and_verify_run_through_the_pull_converger() {
         let ca = Ca::new();
@@ -875,7 +921,7 @@ mod tests {
             })
             .unwrap();
         assert!(
-            plan.ok && plan.checks[0].detail.contains("3 machine(s)"),
+            plan.ok && plan.checks[0].detail.contains("2 machine(s): core1 core2"),
             "{:?}",
             plan.checks
         );
