@@ -52,8 +52,6 @@ pub struct Options<'a> {
 pub struct Plan {
     /// The extracted site's Spock node name.
     pub node: String,
-    /// The goatnet's hub, a Spock node name.
-    pub hub: String,
     /// The inventory group read at: the hub's, or with --at-site the site's.
     pub read_group: String,
     /// The site id of the site read at.
@@ -175,7 +173,7 @@ pub fn plan(repo: &Path, o: &Options) -> Result<Plan> {
         sh_word(&read_group),
         sh_quote(&vars_json.to_string()),
     );
-    Ok(Plan { node, hub, read_group, read_at, signer_key: given, allowed_signers, cmd })
+    Ok(Plan { node, read_group, read_at, signer_key: given, allowed_signers, cmd })
 }
 
 /// The rows site-extract.yml wrote, one value per store; null for a store the
@@ -488,7 +486,8 @@ mod tests {
         let t = tree();
         let key = t.path().join("keys/ana.pub");
         let p = plan(t.path(), &opts("zagros-b", "ana", &key)).unwrap();
-        assert_eq!((p.node.as_str(), p.hub.as_str(), p.read_group.as_str(), p.read_at.as_str()), ("zagros_b", "zagros", "zagros_hosts", "zagros"));
+        assert_eq!((p.node.as_str(), p.read_group.as_str(), p.read_at.as_str()), ("zagros_b", "zagros_hosts", "zagros"));
+        assert!(p.cmd.contains(r#""site_extract_hub":"zagros""#), "{}", p.cmd);
         assert!(p.cmd.contains("site-extract.yml --limit zagros_hosts -e '{"), "{}", p.cmd);
         assert!(p.cmd.contains(r#""site_extract_suffix":"-zagros-b""#) && p.cmd.contains(r#""site_extract_site":"zagros_b""#), "{}", p.cmd);
         assert!(p.allowed_signers.contains(&format!("ana namespaces=\"goat-site-extract\" {SK}\n")), "{}", p.allowed_signers);
