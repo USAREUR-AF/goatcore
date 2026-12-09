@@ -6,12 +6,35 @@ Interim L2a drift detection per [ADR 1010 §D5](../../../../docs/adr/1010-ory-on
 
 ## Scope
 
-- **Per-site**, with N≥2 Spock peers reachable from the running host. Peer list is config (`spock_drift_watch_peers`); one entry per postgres instance. Left empty (the default), it is derived (built): this site and every peer site its Spock node wires, `spock_mesh_target_peers` from spock-mesh-peering's own inventory walk (`roles/spock-mesh-peering/tasks/peer-sites.yml`), each at its publisher host, port 5432, as the replicator login (`spock_drift_watch_peer_user`), with the cluster-wide password read under the founder's name (`spock_drift_watch_password_env`). The derived list exists once the play has run the walk: `ops/ansible/spock-drift-watch.yml`, which `goatbuilder join-node` (phase 13) and a joiner's `goatbuilder standup` (phase 6) run at the founder, each mirrored peer and the joining site once they replicate, and site-bootstrap after Phase 7B. At each site `tasks/peer-grants.yml` gives that login `SELECT` on each watched table there and on `goat_ceiling_refused` in `kratos`, nothing to write.
+- **Per-site**, with N≥2 Spock peers reachable from the running host. Peer list is config (`spock_drift_watch_peers`); one entry per postgres instance. Left empty (the default), it is derived (built): this site and every peer site its Spock node wires, `spock_mesh_target_peers` from spock-mesh-peering's own inventory walk (`roles/spock-mesh-peering/tasks/peer-sites.yml`), each at its publisher host, port 5432, as the replicator login (`spock_drift_watch_peer_user`), signing in from the replicator's password file (`spock_drift_watch_replicator_passfile`). The derived list exists once the play has run the walk: `ops/ansible/spock-drift-watch.yml`, which `goatbuilder join-node` (phase 13) and a joiner's `goatbuilder standup` (phase 6) run at the founder, each mirrored peer and the joining site once they replicate, and site-bootstrap after Phase 7B. At each site `tasks/peer-grants.yml` gives that login `SELECT` on each watched table there and on `goat_ceiling_refused` in `kratos`, nothing to write.
 - **Pair-wise comparison**: every unordered pair of peers compared on every cycle.
 - **Per-table hash + count diff**: caught by `spock_ace_drift_rows{db,table_pair,site_pair}` > 0 → alert.
 - **Heartbeat**: `spock_ace_drift_watch_last_run_seconds{site}` updated on every successful run; staleness alert fires at 2× cadence.
 
 If `spock_drift_watch_peers` has fewer than 2 entries, the script writes a heartbeat and exits cleanly with a "no-peers" gauge — no drift checks run, no alerts fire.
+
+## How it signs in to a peer
+
+Every connection pins the sign-in method to SCRAM (`require_auth=scram-sha-256`):
+the client refuses a server, or anything answering in a peer's place, that asks
+for the password in clear text or skips authentication. The keyword needs libpq
+16 or later. Ubuntu 24.04's `postgresql-client` has it. On a host with an older
+libpq (Ubuntu 22.04 and Tegra 22.04 carry libpq 14) the script runs psql in this
+site's Postgres container (`spock_drift_watch_postgres_container`, rendered as
+`SPOCK_DRIFT_PSQL_CONTAINER`; the image carries libpq 16) as the container's
+`postgres` user, which reads the replicator's password file at the same path.
+With neither, the script stops before it connects to any peer.
+
+A peer signs in one of two ways, named in its entry:
+
+- `passfile`: a libpq password file. A peer that signs in as the Spock
+  replicator names `passfile: /etc/goat/spock/replicator.pgpass`
+  (`spock_drift_watch_replicator_passfile`), the file the Spock roles write on
+  every Spock host (`ops/ansible/tasks/spock-replicator-passfile.yml`). The
+  derived peers sign in this way. The play refuses any peer, set or derived,
+  that signs in as the replicator and names `password_env` (`tasks/peers.yml`).
+- `password_env`: the name of an env var holding the password, rendered into
+  `/etc/spock-drift-watch.env` (root, 0640).
 
 ## Watched tables (default)
 
