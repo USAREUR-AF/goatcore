@@ -1546,6 +1546,16 @@ def live_reset_and_docker_ce_checks():
           "live reset: the bundle units are not disabled by the names systemd lists")
     check("/etc/systemd/system/*.wants/goat-peering-bundle-*" in reset,
           "live reset: the .wants links of bundle units whose file is gone survive the reset")
+    # The script runs under set -euo pipefail, and list-unit-files exits 1 when no unit
+    # matches: on a clean host the listing line must leave bundles empty, not end the reset.
+    listing = [l.strip() for l in reset.splitlines() if l.strip().startswith("bundles=")]
+    with tempfile.TemporaryDirectory() as d:
+        write_text(os.path.join(d, "systemctl"), "#!/usr/bin/env bash\necho '0 unit files listed.' >&2\nexit 1\n")
+        os.chmod(os.path.join(d, "systemctl"), 0o755)
+        r = subprocess.run(["bash", "-c", "set -euo pipefail\n" + (listing[0] if listing else "false") + "\necho \"[$bundles]\""],
+                           env=dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"]), capture_output=True, text=True)
+    check(r.returncode == 0 and r.stdout.strip() == "[]",
+          f"live reset: with no bundle unit, the listing line ends the reset under set -euo pipefail: rc={r.returncode} {r.stdout!r}")
     prereqs = src.split("\nprereqs)\n", 1)[1].split("\n  ;;\n", 1)[0] if "\nprereqs)\n" in src else ""
     role = read_text(os.path.join(os.path.dirname(ROOT), "ansible/roles/docker-engine/defaults/main.yml"))
     key = re.search(r'docker_engine_apt_key_sha256: "([0-9a-f]{64})"', role).group(1)
