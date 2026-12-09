@@ -24,6 +24,7 @@
 #   ENROLL_HOST            enrollment front-door host (see default below)
 #   RELAY_IPS              comma public relay IPs for the :443 front-door probe;
 #                          empty -> resolve ENROLL_HOST A records
+#   FRONT_DOOR_PORT        the relays' front-door port (default 443)
 #   MESH_NAME              a mesh hostname to resolve (default isitup.<gn>.netbird.<ENROLL_HOST>)
 #   MESH_SERVICE_URL       a mesh service to round-trip (default https://<MESH_NAME>/)
 #   INGEST_URLS            comma off-mesh ingest URLs (…/canary-ingest/<NAME>)   [req]
@@ -40,6 +41,7 @@ MESH_SERVICE_URL="${MESH_SERVICE_URL:-https://${MESH_NAME}/}"
 INGEST_URLS="${INGEST_URLS:?INGEST_URLS required}"
 TOKEN="${CANARY_TOKEN:?CANARY_TOKEN required}"
 STATE_DIR="${STATE_DIR:-/var/lib/goat-canary}"
+FD_PORT="${FRONT_DOOR_PORT:-443}"
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 now=$(date +%s)
 
@@ -57,9 +59,11 @@ IFS=',' read -ra IPS <<< "$fd_ips"
 for ip in "${IPS[@]}"; do
   ip=$(printf '%s' "$ip" | tr -d ' '); [ -z "$ip" ] && continue
   fd_total=$((fd_total+1))
-  # -m timeout; SNI = ENROLL_HOST; success on a completed TLS handshake
-  if curl -ksS -m 8 --resolve "${ENROLL_HOST}:443:${ip}" -o /dev/null "https://${ENROLL_HOST}/" 2>/dev/null \
-     || echo | openssl s_client -connect "${ip}:443" -servername "$ENROLL_HOST" -verify_return_error 2>/dev/null | grep -q 'Verify return code: 0'; then
+  # -m timeout; SNI = ENROLL_HOST; success on a completed TLS handshake whose
+  # certificate verifies for ENROLL_HOST (curl, else openssl with the name check)
+  if curl -sS --proto =https -m 8 --resolve "${ENROLL_HOST}:${FD_PORT}:${ip}" -o /dev/null "https://${ENROLL_HOST}:${FD_PORT}/" 2>/dev/null \
+     || { o=$(echo | openssl s_client -connect "${ip}:${FD_PORT}" -servername "$ENROLL_HOST" -verify_hostname "$ENROLL_HOST" -verify_return_error 2>&1); \
+          grep -q '^Verification: OK' <<<"$o" && grep -q '^Verified peername: ' <<<"$o"; }; then
     fd_ok=$((fd_ok+1))
   fi
 done
@@ -90,7 +94,9 @@ if [ -n "$resolved" ]; then name_st="green"; name_d="→ ${resolved}"; else name
 
 # data plane: a real service round-trip (WG up + HTTP reachable)
 dp_st="grey"; dp_d="—"
-dp_code=$(curl -ksS -m 10 -o /dev/null -w '%{http_code}' "$MESH_SERVICE_URL" 2>/dev/null || echo 000)
+# -w prints 000 when nothing answers or the certificate does not verify
+dp_code=$(curl -sS --proto =https -m 10 -o /dev/null -w '%{http_code}' "$MESH_SERVICE_URL" 2>/dev/null)
+[ -n "$dp_code" ] || dp_code=000
 case "$dp_code" in
   2*|3*) dp_st="green"; dp_d="${dp_code}";;
   000)   dp_st="red";   dp_d="no route";;
@@ -125,7 +131,7 @@ landed=1
 IFS=',' read -ra URLS <<< "$INGEST_URLS"
 for u in "${URLS[@]}"; do
   u=$(printf '%s' "$u" | tr -d ' '); [ -z "$u" ] && continue
-  code=$(curl -ksS -m 10 -o /dev/null -w '%{http_code}' \
+  code=$(curl -sS --proto =https -m 10 -o /dev/null -w '%{http_code}' \
     -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" \
     -X POST --data-binary "$payload" "$u" 2>/dev/null || echo 000)
   [ "$code" = "200" ] && landed=0

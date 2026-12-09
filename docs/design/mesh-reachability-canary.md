@@ -102,9 +102,22 @@ ingest**, reusing the existing pattern verbatim:
   (EVIDENCE: `relay-metrics-ingest.py`; doc §"Site network hosts"). **Add a
   mirror `/canary-ingest/<name>` route + a `CANARY_ALLOWED_NAMES` allowlist** —
   same trust domain, same token, ~30 lines.
+- Every publisher that sends the bearer token (`canary-publish.sh`,
+  `host-net-publish.sh`, `zenoh-health-probe.sh`, `goatnet-summary-publish.sh`)
+  sends it over https only, to an ingest whose certificate verifies against the
+  host's trust store (the ingest's certificate comes from Let's Encrypt through
+  the relay-health Traefik): built, tested by
+  `tests/test_relay_health_publishers_verify_ingest_tls.py`.
 - Target the **cloud box** ingest (off-mesh), not the Thor ingest — both the
   canaries and the cloud box are off-mesh and talk over the public internet, so
   the whole loop survives a site/mesh outage.
+- The front-door and data-plane checks in `canary-publish.sh`, the `:443`
+  enrollment probe in `relay-health-probe.sh` and its Go port
+  (`ops/relay-probe`, `enrollTLS`) count an answer only when the certificate
+  verifies for the name probed against the host's trust store (the enrollment
+  entrypoint and isitup both serve Let's Encrypt certificates): built, tested
+  by `tests/test_relay_probes_verify_enrollment_tls.py` and
+  `ops/relay-probe/probe_net_test.go`.
 - The public page renders: **"N/N canaries enrolled & moving · last checked Xs
   ago"** → *it's the mesh, not you* is FALSE (mesh up); **"canaries DOWN"** →
   *it's the mesh (or front door), not your laptop*. Staleness-graded: past 3×
