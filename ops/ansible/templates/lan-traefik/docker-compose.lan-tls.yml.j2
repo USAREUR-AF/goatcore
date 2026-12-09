@@ -6,9 +6,10 @@
 # /opt/mgmt-host/docker-compose.lan-tls.yml. Applied as:
 #   docker compose -f docker-compose.yml -f docker-compose.lan-tls.yml up -d traefik
 #
-# Unlike the ACME override this does NOT touch `command:` — compose
-# merges `volumes:` lists additively, so the base traefik service is
-# otherwise unchanged (no ACME flags, no /letsencrypt).
+# Compose merges `volumes:` lists additively, so the mounts below add to
+# the base traefik service (no ACME flags, no /letsencrypt). It sets
+# `command:` only with traefik_backend_mtls on and no ACME overlay on the
+# host: the base command plus --spiffe.workloadAPIAddr (see below).
 {% set _sock = traefik_spire_socket_dir | default('/run/spire/sockets') %}
 {% set _acme_overlay = lan_acme_overlay.stat.exists | default(false) | bool %}
 services:

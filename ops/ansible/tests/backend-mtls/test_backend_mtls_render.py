@@ -12,6 +12,7 @@ off it stays plain.
 
 Run: python3 ops/ansible/tests/backend-mtls/test_backend_mtls_render.py
 """
+import base64
 import json
 import os
 from pathlib import Path
@@ -361,6 +362,33 @@ class LanOverlay(unittest.TestCase):
         self.assertLess(stat, render_index)
         up = tasks[names.index("lan-routes | re-up traefik + management-a with the lan-tls override")]
         self.assertIn("-f docker-compose.acme.yml' if lan_acme_overlay.stat.exists", up["ansible.builtin.command"]["cmd"])
+
+    def acme_overlay_tasks(self):
+        tasks = yaml.safe_load(LAN_PLAY.read_text())[0]["tasks"]
+        names = [t.get("name", "") for t in tasks]
+        read = names.index("lan-routes | read the ACME overlay's Traefik command")
+        check = names.index("lan-routes | the ACME overlay gives Traefik its SVID")
+        stat = names.index("lan-routes | stat the ACME overlay for the COMPOSE_FILE pin")
+        render_index = names.index("lan-routes | render docker-compose.lan-tls.yml override")
+        self.assertLess(stat, read)
+        self.assertLess(read, check)
+        self.assertLess(check, render_index)
+        return tasks[read], tasks[check]
+
+    def test_the_play_refuses_an_acme_overlay_without_the_flag(self):
+        read, check = self.acme_overlay_tasks()
+        for task in (read, check):
+            self.assertEqual(task["when"], ["traefik_backend_mtls | default(false) | bool",
+                                            "lan_acme_overlay.stat.exists"])
+        (that,) = check["ansible.builtin.assert"]["that"]
+        overlays = {"acme overlay with the flag": ([self.FLAG.replace("--", "      - --", 1)], "True"),
+                    "acme overlay from a run with the switch off": ([], "False")}
+        for name, (extra_lines, want) in overlays.items():
+            with self.subTest(name):
+                text = "services:\n  traefik:\n    command:\n      - --providers.docker=true\n"
+                text += "".join(line + "\n" for line in extra_lines)
+                content = base64.b64encode(text.encode()).decode()
+                self.assertEqual(render_expr(that, {"lan_acme_overlay_text": {"content": content}}), want)
 
 
 def render_expr(expr, extra, vars_files=()):
