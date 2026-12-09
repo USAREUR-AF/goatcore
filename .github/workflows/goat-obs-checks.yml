@@ -83,6 +83,9 @@ on:
       - 'ops/compose/mgmt-host/monitoring/alertmanager.yml'
       - 'ops/ci/test_zenoh_admission_routing.py'
       - 'ops/ci/test_spock_ceiling_refused_routing.py'
+      # The mgmt host's node-exporter reads the textfile directory spock-drift-watch writes.
+      - 'ops/compose/mgmt-host/docker-compose.obs.yml'
+      - 'ops/ansible/roles/spock-drift-watch/defaults/main.yml'
       - 'ops/ci/check-alert-severity-deliverable.py'
       - 'ops/ci/check-obs-rules-have-scrapers.sh'
       - 'ops/ci/test_obs_rule_sources.py'

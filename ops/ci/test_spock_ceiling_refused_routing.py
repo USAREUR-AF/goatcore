@@ -92,5 +92,24 @@ class SpockCeilingRefusedRoutingTests(unittest.TestCase):
                                  [(["alertname = \"PostgresDown\""], ["site"])])
 
 
+class DriftWatchTextfileIsReadTests(unittest.TestCase):
+    """The mgmt host's own node-exporter reads the directory drift-watch writes.
+
+    spock-drift-watch writes spock_ceiling_refused_rows, the alert's series, to
+    node-exporter's textfile directory. A mgmt host whose observability runs on
+    the host itself (the observability role, docker-compose.obs.yml) serves
+    only what that service's node-exporter reads.
+    """
+
+    def test_the_mgmt_obs_node_exporter_reads_drift_watch_textfile_dir(self):
+        defaults = yaml.safe_load((ROOT / "ops/ansible/roles/spock-drift-watch/defaults/main.yml").read_text())
+        host_dir = defaults["spock_drift_watch_textfile_dir"]
+        svc = yaml.safe_load((ROOT / "ops/compose/mgmt-host/docker-compose.obs.yml").read_text())["services"]["node-exporter"]
+        mounts = {v.split(":")[0]: v.split(":")[1] for v in svc.get("volumes", [])}
+        self.assertIn(host_dir, mounts, "node-exporter does not mount drift-watch's textfile directory")
+        flags = [c for c in svc.get("command", []) if c.startswith("--collector.textfile.directory=")]
+        self.assertEqual(flags, ["--collector.textfile.directory=" + mounts[host_dir]])
+
+
 if __name__ == "__main__":
     unittest.main()
