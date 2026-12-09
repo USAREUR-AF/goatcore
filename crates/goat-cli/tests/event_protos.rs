@@ -31,8 +31,11 @@ const PROTOS: &[&str] = &[
 /// messages, with the messages it must declare a struct for by that name: the
 /// ones published on a topic, from which the check follows every field and
 /// arm. A root renamed or removed fails the check, so a renamed struct cannot
-/// drop out of it. The other readers use these crates' structs. A new source
-/// must be added here; `every_prost_source_is_listed` refuses one that is not.
+/// drop out of it. Beyond the list, every prost struct in a listed source must
+/// be compared with some message, by its name or through a field or arm, so a
+/// published struct missing from the list fails too. The other readers use
+/// these crates' structs. A new source must be added here;
+/// `every_prost_source_is_listed` refuses one that is not.
 const SOURCES: &[(&str, &[&str])] = &[
     (
         "crates/goat-cli/src/health_wire.rs",
@@ -46,7 +49,7 @@ const SOURCES: &[(&str, &[&str])] = &[
     ("crates/goat-cli/src/cmd/audit.rs", &["OperatorActionV1"]),
     (
         "ops/consistency/rust/goat-consistency-wire/src/lib.rs",
-        &["EnvHealthV1"],
+        &["EnvHealthV1", "ConsistencyReportV1"],
     ),
 ];
 
@@ -737,6 +740,23 @@ fn check(
             c.struct_vs_message(src, fields, name, name);
         }
     }
+    let compared: BTreeSet<(&str, &str)> = c
+        .seen
+        .iter()
+        .map(|(s, r, _)| (s.as_str(), r.as_str()))
+        .collect();
+    let mut stray = Vec::new();
+    for (name, defs) in &rust.structs {
+        for (src, _) in defs {
+            if !compared.contains(&(src.as_str(), name.as_str())) {
+                stray.push(format!(
+                    "{src}: prost struct {name} is compared with no message in proto/events: \
+                     name it after its message, or reach it from one"
+                ));
+            }
+        }
+    }
+    c.errors.extend(stray);
     (c.errors, roots)
 }
 
@@ -908,6 +928,15 @@ fn the_comparer_refuses_each_difference() {
             r#"pub a: String }"#,
             r#"pub a: String, #[prost(int64, tag = "2")] pub b: i64 }"#,
             "Singular here, Optional",
+        ),
+        (
+            // A second published struct, renamed off its message and listed
+            // nowhere: nothing compares it.
+            r#"pub enum KindV1 { KindUnspecified = 0, ClockAhead = 1 }"#,
+            r#"pub enum KindV1 { KindUnspecified = 0, ClockAhead = 1 }
+            #[derive(Clone, PartialEq, prost::Message)]
+            pub struct Report { #[prost(uint32, tag = "1")] pub a: u32 }"#,
+            "prost struct Report is compared with no message",
         ),
     ];
     for (from, to, expect) in cases {
