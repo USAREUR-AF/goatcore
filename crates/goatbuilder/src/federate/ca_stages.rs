@@ -1056,14 +1056,9 @@ fn record_rotation(work: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The retire run (design §2.2), once every leaf our hosts present was read
-/// back under our next CA and the profile derives it: the record first (stage
-/// retired, the next CA current, no next, the old CA retired for good, a new
-/// id and time), the rotation recorded for phase 3, then phases 3 to 14. Our
-/// package names one CA, phase 5 confirms it and phase 6 composes the
-/// agreement naming it alone, so admission and the edge drop the old CA. A run
-/// stopped after the record carries on with the plain run.
-fn retire(repo: &Path, o: &super::Options, f: &Facts, place: &Path, work: &Path) -> Result<crate::Report> {
+/// The record retire writes: stage retired, the next CA current, no next, the
+/// old CA retired for good, a new id and time.
+fn retire_record(f: &Facts) -> Record {
     let mut r = f.record.clone().expect("retire's preconditions require a record");
     let next = r.next.take().expect("retire's preconditions require a next CA");
     // Our current CA as our package names it (the record's, if there is none).
@@ -1076,6 +1071,18 @@ fn retire(repo: &Path, o: &super::Options, f: &Facts, place: &Path, work: &Path)
     r.stage = "retired".into();
     r.id = stage_id("ca-retire", &r);
     r.since = super::state::now();
+    r
+}
+
+/// The retire run (design §2.2), once every leaf our hosts present was read
+/// back under our next CA and the profile derives it: the record first (stage
+/// retired, the next CA current, no next, the old CA retired for good, a new
+/// id and time), the rotation recorded for phase 3, then phases 3 to 14. Our
+/// package names one CA, phase 5 confirms it and phase 6 composes the
+/// agreement naming it alone, so admission and the edge drop the old CA. A run
+/// stopped after the record carries on with the plain run.
+fn retire(repo: &Path, o: &super::Options, f: &Facts, place: &Path, work: &Path) -> Result<crate::Report> {
+    let r = retire_record(f);
     ca_rotation::write(place, &r)?;
     record_rotation(work, &r.id)?;
     let from = o.from.max(3);
@@ -1236,6 +1243,14 @@ fn complete_retire(o: &super::Options, f: &Facts, place: &Path, work: &Path) -> 
     Ok(crate::Report::new("federate-rotate", checks, crate::EXIT_OK))
 }
 
+/// The record `switch --back` writes: stage switched-back, a new id and time.
+fn back_record(mut r: Record) -> Record {
+    r.stage = "switched-back".into();
+    r.id = stage_id("ca-back", &r);
+    r.since = super::state::now();
+    r
+}
+
 /// `switch --back`: before phase 14 has passed after a switch, put back the
 /// pairs it replaced, by rename from `<work>/pki/.switch-previous`; the record
 /// first (stage switched-back), then the pairs, then phases 8 to 14, whose
@@ -1243,7 +1258,7 @@ fn complete_retire(o: &super::Options, f: &Facts, place: &Path, work: &Path) -> 
 /// FED_CA_SIGNING). They still verify: the partner holds both of our CAs.
 fn switch_back(repo: &Path, o: &super::Options, f: &Facts, place: &Path, work: &Path) -> Result<crate::Report> {
     let p = &f.partner;
-    let Some(mut r) = f.record.clone() else {
+    let Some(r) = f.record.clone() else {
         ca_rotation::require(place, "switch")?;
         unreachable!("switch never runs without a record");
     };
@@ -1270,9 +1285,7 @@ fn switch_back(repo: &Path, o: &super::Options, f: &Facts, place: &Path, work: &
             o.from.max(8)
         )));
     }
-    r.stage = "switched-back".into();
-    r.id = stage_id("ca-back", &r);
-    r.since = super::state::now();
+    let r = back_record(r);
     ca_rotation::write(place, &r)?;
     for f in &files {
         let name = f.file_name().expect("a file in the kept pairs");
@@ -1566,6 +1579,52 @@ mod tests {
     }
 
     // --- retire -------------------------------------------------------------------
+
+    const NEXT: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
+
+    /// retire moves the next CA to current and retires the CA it replaces,
+    /// whichever CA our package names: the next CA is never retired, and our
+    /// current CA is never one the record lists as retired.
+    #[test]
+    fn retire_retires_the_replaced_ca_and_never_the_next_one() {
+        for package_names in [OURS, NEXT, ""] {
+            let mut f = facts(true, Some(record("switched", Some(NEXT))));
+            f.current = package_names.into();
+            let r = retire_record(&f);
+            assert_eq!(r.current, NEXT, "package names {package_names:?}");
+            assert_eq!(r.retired, vec![OURS.to_string()], "package names {package_names:?}");
+            assert!(!r.is_retired(&r.current), "package names {package_names:?}");
+        }
+    }
+
+    /// `switch --back` undoes the whole switch, retire included: a later
+    /// plain switch runs the plain retire, which runs phases 3 to 14.
+    #[test]
+    fn switch_back_clears_the_retire_of_a_switch_and_retire() {
+        let mut r = record("switched", Some(NEXT));
+        r.retire = true;
+        let r = back_record(r);
+        assert_eq!(r.stage, "switched-back");
+        assert!(!r.retire);
+    }
+
+    /// retire after a switch --and-retire runs no phase, so it needs that
+    /// switch's phase 6 (the agreement naming the next CA alone) passed since
+    /// its record, as well as its phase 14.
+    #[test]
+    fn retire_after_a_switch_and_retire_needs_its_phase_6_passed_since_the_record() {
+        let mut r = record("switched", Some(NEXT));
+        r.retire = true;
+        let mut f = facts(true, Some(r));
+        f.profile_ca = Ok(NEXT.into());
+        f.phase_14_since_stage = true;
+        f.leaves = Some(vec![("edge outward".into(), NEXT.into()), ("core republisher".into(), NEXT.into())]);
+        let e = check(Stage::Retire, &f).unwrap_err();
+        assert_eq!(code(&e), "GB-318");
+        assert!(e.to_string().contains("phase 6") && e.to_string().contains("Nothing ran"), "{e}");
+        f.phase_6_since_stage = true;
+        assert_eq!(check(Stage::Retire, &f).unwrap(), Some(NEXT.to_string()));
+    }
 
     #[test]
     fn retire_needs_every_leaf_read_back_under_the_next_ca() {
