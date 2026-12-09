@@ -445,26 +445,46 @@ func (s *Server) apiOffboardProposal(w http.ResponseWriter, r *http.Request) {
 	onboardJSON(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "status": status})
 }
 
-// writeDecideError maps a decideError's status onto the portal-shaped error body.
-func (s *Server) writeDecideError(w http.ResponseWriter, err error) {
+// decisionRefusal supplies the same safe message to the console and API.
+func decisionRefusal(err error) (int, onboardAPIError, onboardRecovery) {
 	var de *decideError
-	if errors.As(err, &de) {
-		code := "decide_error"
-		switch de.status {
-		case http.StatusNotFound:
-			code = "not_found"
-		case http.StatusConflict:
-			code = "not_pending"
-		case http.StatusBadRequest:
-			code = "bad_request"
-		}
-		if de.code == codeNotOwner {
-			code = codeNotOwner
-		}
-		onboardError(w, de.status, code, de.msg)
-		return
+	if !errors.As(err, &de) {
+		de = &decideError{status: http.StatusInternalServerError}
 	}
-	onboardError(w, http.StatusInternalServerError, "decide_error", err.Error())
+	code := "decide_error"
+	message := de.msg
+	recovery := onboardRecovery{Action: "review_queue", Message: "Refresh the onboarding queue and review the current request."}
+	switch de.status {
+	case http.StatusNotFound:
+		code = "not_found"
+		message = "This onboarding request could not be found."
+	case http.StatusConflict:
+		code = "not_pending"
+	case http.StatusBadRequest:
+		code = "bad_request"
+		recovery = onboardRecovery{Action: "review_request", Message: "Open the request and correct the reported problem before trying again."}
+	case http.StatusForbidden:
+		recovery = onboardRecovery{Action: "ask_queue_admin", Message: "Ask an onboarding administrator to review this request."}
+	}
+	if de.code == codeNotOwner {
+		code = codeNotOwner
+		recovery = onboardRecovery{Action: "use_owning_site", Message: "Open the request at the owning site and record the decision there."}
+	}
+	if de.recovery != nil {
+		recovery = *de.recovery
+	}
+	if de.status >= 500 || message == "" || strings.Contains(message, "://") {
+		message = "The console could not complete this decision."
+	}
+	return de.status, onboardAPIError{Code: code, Message: message}, recovery
+}
+
+func (s *Server) writeDecideError(w http.ResponseWriter, err error) {
+	status, problem, recovery := decisionRefusal(err)
+	onboardJSON(w, status, struct {
+		Error    onboardAPIError `json:"error"`
+		Recovery onboardRecovery `json:"recovery"`
+	}{problem, recovery})
 }
 
 // --- proposals: onboarded / claim / result (runner contract) ---------
