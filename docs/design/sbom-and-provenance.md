@@ -3,9 +3,9 @@
 **Status:** partly built. Per-asset signatures, SLSA provenance and SBOMs are built for `goat` and
 `goatbuilder` (`_release-binary.yml`) and are in no release yet; per-asset signatures and provenance are
 built for three more release workflows (`wg-cp0`, `goat-pod-api`, the grant-crypto SDK), without SBOMs.
-Provenance and one SBOM per platform are built for the 19 images `_image-build.yml` builds, from each
-image's next build on `main` or a tag. The 7 images built by their own workflow are not attested, and
-nothing checks either before use. Decision: [ADR 1318](../adr/1318-every-binary-and-image-carries-a-signed-sbom-and-provenance-checked-before-use.md),
+Provenance and one SBOM per platform are built for the 19 images `_image-build.yml` builds and the 7
+images built by their own workflow, from each image's next build on `main` or a tag. Nothing checks
+either before use. Decision: [ADR 1318](../adr/1318-every-binary-and-image-carries-a-signed-sbom-and-provenance-checked-before-use.md),
 which amends [ADR 1246](../adr/1246-workflows-pin-actions-and-start-read-only-releases-carry-signatures-and-provenance.md) decision 5.
 Release 1.2.
 
