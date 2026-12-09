@@ -402,16 +402,23 @@ echo "  portal registry: hub site_a and each site's name recorded at both sites"
 
 # Every site's slots have confirmed the other's current WAL, twice: once for
 # the writes, once for what the guard's re-apply triggers wrote on arrival.
+# A failed wait prints sync_diag and returns 1. With --all (the cleanup after a
+# failed scenario) every wait still runs, sync_diag prints at the first failure
+# only, and the status is 1 if any wait failed.
 sync_all() {
-  local db s
+  local db s keep_going="" failed=0
+  [[ "${1:-}" == --all ]] && keep_going=1
   for _ in 1 2; do
     for db in "${DBS[@]}"; do
       for s in a b; do
-        q "$s" "$db" "SET statement_timeout = '90s'; SELECT spock.wait_slot_confirm_lsn(NULL, NULL);" >/dev/null \
-          || { sync_diag "$s" "$db"; return 1; }
+        q "$s" "$db" "SET statement_timeout = '90s'; SELECT spock.wait_slot_confirm_lsn(NULL, NULL);" >/dev/null && continue
+        [[ "$failed" == 1 ]] || sync_diag "$s" "$db"
+        failed=1
+        [[ -n "$keep_going" ]] || return 1
       done
     done
   done
+  return "$failed"
 }
 
 # sync_diag <site> <db>: when a sync_all wait fails, prints each node's slots,
@@ -758,7 +765,7 @@ run_scenario() { # run_scenario <file>
     if [[ "$MODE" == delay ]]; then rd_clear "${DBS[@]}" 2>/dev/null || true; fi
     ts_heal "${DBS[@]}" 2>/dev/null || true
     ts_wait_replicating "${DBS[@]}" || true
-    sync_all || true
+    sync_all --all || true
     [[ -f "$LOGDUMP" ]] || dump_logs "$LOGDUMP"
   fi
   drift_check "$name"
