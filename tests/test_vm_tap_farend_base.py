@@ -85,6 +85,16 @@ class FarEndBase(unittest.TestCase):
         self.assertEqual(lock.stat().st_mode & 0o666, 0o666)
         self.assertEqual(lock.parent.stat().st_mode & 0o1777, 0o1777)
 
+    def test_every_far_end_port_is_below_the_ephemeral_range(self):
+        # The kernel hands out ports in this range to sockets bound to port 0, such as
+        # QEMU's user network forwarding a guest's UDP: a far end there can be taken mid-run.
+        try:
+            low = int(Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()[0])
+        except OSError:
+            low = 32768
+        base = pick()
+        self.assertLess(base + 99, low, base)
+
     def test_the_network_tap_type_takes_its_base_from_vm_sh(self):
         src = (ROOT / "ops" / "e2e" / "vm" / "types" / "network-tap.sh").read_text()
         self.assertIn("vm_tap_farend_base", src)
