@@ -106,9 +106,12 @@ fn main() {
         };
         tcp.set_nodelay(true).ok();
         tcp.set_read_timeout(Some(Duration::from_secs(30))).ok();
-        let mut stream = CountingStream { inner: tcp, tx: 0, rx: 0 };
-        let mut conn =
-            ClientConnection::new(config.clone(), server_name.clone()).expect("conn");
+        let mut stream = CountingStream {
+            inner: tcp,
+            tx: 0,
+            rx: 0,
+        };
+        let mut conn = ClientConnection::new(config.clone(), server_name.clone()).expect("conn");
         let start = Instant::now();
         let mut ok = true;
         while conn.is_handshaking() {
