@@ -452,9 +452,11 @@ LIS_FLAGS=(--provider=oidc --oidc-issuer-url="https://issuer:${IP}" --provider-c
            --redirect-url="https://oauth2-proxy-listener/oauth2/callback" --email-domain='*' --upstream=static://200
            --https-address=0.0.0.0:8443 --tls-cert-file=/run/spiffe/listener.pem
            --tls-key-file=/run/spiffe/listener_key.pem --tls-client-ca-file=/run/spiffe/bundle.pem)
-lis_run() { # <container> <alias> <plain host port> <--http-address value>
+lis_run() { # <container> <alias> <plain host port> <--http-address value> [<TLS host port>]
+    tls_port=()
+    [ -n "${5:-}" ] && tls_port=(-p "127.0.0.1:${5}:8443")
     docker run -d --name "$1" --network "$NET" --network-alias "$2" \
-        -p "127.0.0.1:${3}:4180" -v "$WORK/etc:/etc/probe:ro" -v "$WORK/svid:/run/spiffe:ro" \
+        -p "127.0.0.1:${3}:4180" ${tls_port[@]+"${tls_port[@]}"} -v "$WORK/etc:/etc/probe:ro" -v "$WORK/svid:/run/spiffe:ro" \
         -e OAUTH2_PROXY_COOKIE_SECRET -e OAUTH2_PROXY_TLS_CLIENT_SPIFFE_IDS="$FRONT_ID,$FRONT_ID_B" \
         "$IMAGE" --http-address="$4" "${LIS_FLAGS[@]}" >/dev/null
 }
@@ -466,7 +468,7 @@ front() { # <alias> <groups> [<listenerclient flags>...]; prints the client's on
 }
 FRONT_CERT=(-cert /w/etc/front.pem -key /w/etc/front_key.pem)
 TRAEFIK_OFFER="X25519MLKEM768,SecP256r1MLKEM768,X25519,CurveP256"
-lis_run "$TAG-listener" oauth2-proxy-listener "$OP_LIS_PLAIN" 0.0.0.0:4180
+lis_run "$TAG-listener" oauth2-proxy-listener "$OP_LIS_PLAIN" 0.0.0.0:4180 "$OP_LIS"
 lis_up=0
 i=0
 while [ "$i" -lt 30 ]; do
@@ -502,10 +504,13 @@ if [ "$lis_up" = 1 ]; then
     refused_tls() { # <what> <openssl args...>
         what="$1"; shift
         out="$(ltls "${FRONT_PEM[@]}" "$@")"
-        if printf '%s\n' "$out" | grep -q 'Cipher is TLS_\|Cipher is ECDHE' && ! printf '%s\n' "$out" | grep -q 'alert'; then
-            fail "refused: $what was accepted"
+        alert="$(printf '%s\n' "$out" | alert_of)"
+        # A refusal is a TLS alert on a connection that was made; a refused
+        # or failed connect is a failure of the probe, not a refusal.
+        if printf '%s\n' "$out" | grep -q '^CONNECTED(' && [ -n "$alert" ]; then
+            pass "refused: $what (alert $alert)"
         else
-            pass "refused: $what (alert $(printf '%s\n' "$out" | alert_of))"
+            fail "refused: $what was not refused with a TLS alert ($(printf '%s' "$out" | grep -E 'Cipher is|error' | head -2 | tr '\n' ' '))"
         fi
     }
     refused_tls "TLS 1.3 ChaCha20-Poly1305 only" -tls1_3 -ciphersuites TLS_CHACHA20_POLY1305_SHA256 -groups P-256
