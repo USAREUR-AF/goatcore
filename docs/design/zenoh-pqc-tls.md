@@ -216,6 +216,20 @@ authoritative and shows the certificates issued**:
   the same tag/toolchain; baked into the image, NOT bind-mounted — see the
   Dockerfile.fips header for the role change adoption requires). The probe is
   a fail-closed gate at image build AND a live `--connect` assert in CI smoke.
+- **rustls on the hold carries two backported fixes.** The FIPS image and
+  fips-probe build rustls 0.23.43, the newest release that builds against
+  aws-lc-rs 1.17.1 (`rustls_fips_hold` in
+  `ops/upstream/deps/aws-lc-fips.yaml`). Both take it from the patched copy
+  at `vendor/rustls`: 0.23.43 with upstream f9d4ee92 (RUSTSEC-2026-0285,
+  released in 0.23.45) and f04804fa (RUSTSEC-2026-0349, released in 0.23.46).
+  rustls is outside the module boundary, so the certificate is unchanged.
+  fips-probe takes the copy through `[patch.crates-io]`; the image build
+  adds the same entry to zenoh's workspace and fails unless the lock holds
+  one rustls, at the hold, from the copy. `upstream-pins.yml` (rule kind
+  `vendored`) fails a second copy, a copy at another version, a
+  `[patch.crates-io]` entry that points elsewhere, and a fips-probe lock that
+  takes rustls from crates.io. The copy goes when the hold moves to a
+  certified module that builds with aws-lc-rs 1.18 or later.
 - **SecP256r1MLKEM768 first** ([ADR 1305](../adr/1305-every-mutual-tls-hop-negotiates-a-post-quantum-key-exchange-inside-its-validated-module.md)
   decision 5 steps 1 and 2): built. The FIPS image's `main()` puts rustls's
   `SECP256R1MLKEM768` (ECDH P-256 + ML-KEM-768, both approved, `fips=true`)

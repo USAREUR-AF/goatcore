@@ -30,7 +30,8 @@ edition = "2021"
 # The probe links the module zenohd links: aws-lc-fips-sys =0.13.11 (AWS-LC
 # FIPS 3.1.0, CMVP certificates 5298 dynamic / 5314 static, ML-KEM-512/768/1024
 # inside the boundary), aws-lc-rs =1.17.1 and rustls =0.23.43, the set the
-# image's Dockerfile.fips pins. The version of record is
+# image's Dockerfile.fips pins; rustls is the patched copy at vendor/rustls
+# (the [patch.crates-io] entry at the end). The version of record is
 # ops/upstream/deps/aws-lc-fips.yaml; upstream-pins.yml fails a second version
 # here or anywhere else. Build with --locked so the lock file cannot drift.
 
@@ -44,3 +45,8 @@ aws-lc-rs = { version = "=1.17.1", features = ["fips"] }
 aws-lc-fips-sys = "=0.13.11"
 rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
 rustls-pki-types = "1"
+
+# rustls 0.23.43 with the upstream fixes for RUSTSEC-2026-0285 and
+# RUSTSEC-2026-0349 backported; see vendor/rustls/README.md.
+[patch.crates-io]
+rustls = { path = "../../../../vendor/rustls" }
