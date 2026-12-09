@@ -334,7 +334,7 @@ pub fn document(h: &Head, rows: &Rows) -> Result<Value> {
 pub fn canonical(v: &Value) -> Result<String> {
     fn go(v: &Value, out: &mut String) -> Result<()> {
         match v {
-            Value::Null | Value::Bool(_) | Value::String(_) => out.push_str(&serde_json::to_string(v)?),
+            Value::Null | Value::Bool(_) | Value::String(_) => out.push_str(&serde_json::to_string(v).map_err(|e| coded("GB-652", format!("could not write a value of the extract as JSON: {e}")))?),
             Value::Number(n) if n.is_i64() || n.is_u64() => out.push_str(&n.to_string()),
             Value::Number(n) => return Err(coded("GB-652", format!("the extract holds the number {n}, which is not an integer; its canonical form is not defined here"))),
             Value::Array(a) => {
@@ -355,7 +355,7 @@ pub fn canonical(v: &Value) -> Result<String> {
                     if i > 0 {
                         out.push(',');
                     }
-                    out.push_str(&serde_json::to_string(k)?);
+                    out.push_str(&serde_json::to_string(k).map_err(|e| coded("GB-652", format!("could not write a key of the extract as JSON: {e}")))?);
                     out.push(':');
                     go(&m[k], out)?;
                 }
@@ -400,7 +400,7 @@ fn sign(file: &Path, key: &Path, signer: &str, allowed: &str) -> Result<PathBuf>
         return Err(coded("GB-652", format!("ssh-keygen -Y sign exited {} for {}: touch the hardware key when it asks, then run again", st.code().unwrap_or(1), file.display())));
     }
     let allowed_file = PathBuf::from(format!("{}.allowed_signers", sig.display()));
-    std::fs::write(&allowed_file, allowed)?;
+    std::fs::write(&allowed_file, allowed).map_err(|e| coded("GB-652", format!("could not write {}: {e}", allowed_file.display())))?;
     let out = crate::runner::Cmd::new("sh")
         .arg("-c")
         .arg("ssh-keygen -Y verify -f \"$1\" -I \"$2\" -n \"$3\" -s \"$4\" < \"$5\"")
