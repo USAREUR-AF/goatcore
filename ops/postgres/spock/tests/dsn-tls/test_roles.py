@@ -324,7 +324,7 @@ class OryDsnTls(unittest.TestCase):
         self.assertTrue(ok(sites, dict(ctx, ory_spock_peer_sites=[])))
         self.assertTrue(ok(sites, dict(ctx, ory_spock_held_groups=[])))
         names = [t.get("name", "") for t in yaml.safe_load((ORY / "tasks/main.yml").read_text())]
-        self.assertLess(names.index("ory-narrow-repset | " + targets), names.index("ory-narrow-repset | each database is owned by postgres"))
+        self.assertLess(names.index("ory-narrow-repset | " + targets), names.index("ory-narrow-repset | each database and everything in it belongs to postgres"))
         self.assertGreater(names.index("ory-narrow-repset | " + sites), names.index("ory-narrow-repset | compute peer site_ids for subscription mesh"))
         self.assertLess(names.index("ory-narrow-repset | " + sites), names.index("ory-narrow-repset | each peer site's SPIRE bundle on this host"))
         d = yaml.safe_load((ORY / "defaults/main.yml").read_text())
