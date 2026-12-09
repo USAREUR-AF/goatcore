@@ -132,13 +132,13 @@ establish a passing hosted recheck of an existing PR after merge.
 
 `ops/ci/check-ci-scripts-wired.py` refuses an `ops/ci/check-*`, `ops/ci/test-*` or `ops/ci/test_*` program that nothing invokes. Built. An invocation is one of:
 
-- a step's `run:` script, or a `with:` value handed to a reusable workflow, in `.github/workflows/*.yml`;
+- a step's `run:` script, or a `with:` value handed to a reusable workflow (job level) or to a local composite action (step level), in `.github/workflows/*.yml`; another action's `with:` (a path to upload, a file to lint) runs nothing;
 - the `run:` steps of a local composite action a workflow `uses:`;
 - a suite under `tests/` (run by `ci.yml` through `bats tests/` and pytest);
 - a `Makefile` target that one of these runs with `make <target>`;
 - a program under `ops/` that is itself invoked, followed transitively, so a wired script that calls a sibling wires the sibling.
 
-Only code counts. Comments, Python docstrings, Markdown and text files, data files, and workflow keys other than `run:` and `with:` (a `paths:` filter, a step name) are dropped before names are searched, so a gate that is only mentioned is reported as unwired. `--report` prints each script with the caller that first invokes it; `--self-test` proves each kind of invocation and each kind of mere mention on fixtures.
+Only code counts. Comments, Python docstrings, Markdown and text files, data files (under `tests/` too: a YAML or JSON fixture is not a test program), and workflow keys other than `run:` and `with:` (a `paths:` filter, a step name) are dropped before names are searched, so a gate that is only mentioned is reported as unwired. `--report` prints each script with the caller that first invokes it; `--self-test` proves each kind of invocation and each kind of mere mention on fixtures.
 
 `ops/ci/ci-scripts-wired-allowlist.txt` lists the files that cannot run in this repository's CI today, grouped by reason, one line of reason per file where its section does not say enough:
 

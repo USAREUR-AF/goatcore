@@ -10,10 +10,12 @@ search and runs nothing.
 WHAT IT CHECKS. Every `ops/ci/check-*`, `ops/ci/test-*` and `ops/ci/test_*`
 file must be invoked by something that runs:
 
-  - a workflow's code: a step's `run:` script or a `with:` value (a script a
-    reusable workflow is handed), in .github/workflows/*.yml;
+  - a workflow's code: a step's `run:` script, or a `with:` value handed to a
+    reusable workflow (job level) or to a local composite action (step level),
+    in .github/workflows/*.yml; another action's `with:` runs nothing;
   - a local composite action a workflow `uses:` (its `runs.steps[].run`);
-  - a suite under tests/ (ci.yml runs `bats tests/` and pytest over tests/);
+  - a test program under tests/ (ci.yml runs `bats tests/` and pytest over
+    tests/); a data file there, such as a YAML or JSON fixture, runs nothing;
   - a Makefile target that one of the above runs with `make <target>`;
   - another file under ops/ that is itself invoked, followed transitively
     (a wired script that calls a sibling wires the sibling).
@@ -164,9 +166,11 @@ def steps_code(root: str, steps, seen: set[str]) -> list[str]:
             continue
         if isinstance(st.get("run"), str):
             out.append(strip_hash_comments(st["run"]))
-        out += _strings(st.get("with"))
         uses = st.get("uses")
         if isinstance(uses, str) and uses.startswith("./") and "/.github/workflows/" not in "/" + uses[2:]:
+            # A local composite action's inputs reach its own run steps; another
+            # action's `with:` (a path to upload, a file to lint) runs nothing.
+            out += _strings(st.get("with"))
             out += action_code(root, uses, seen)
     return out
 
@@ -191,10 +195,13 @@ def workflow_code(root: str) -> str:
 
 
 def tests_code(root: str) -> str:
+    """The test programs under tests/; data files there (YAML, JSON fixtures) run nothing."""
     out = []
     for dirpath, _, files in os.walk(os.path.join(root, TESTS)):
         for f in files:
-            out.append(code_of(os.path.join(dirpath, f)))
+            p = os.path.join(dirpath, f)
+            if os.path.splitext(f)[1] in PROGRAM_EXT or _has_shebang(p):
+                out.append(code_of(p))
     return "\n".join(out)
 
 
@@ -341,6 +348,14 @@ def self_test() -> int:
         ("a mention in a README only", {"ops/ci/README.md": "Run ops/ci/check-x.sh before a push.\n", ".github/workflows/x.yml": "jobs:\n  a:\n    steps:\n      - run: cat ops/ci/README.md\n"}, False),
         ("a tests/ suite calls it", {"tests/x.bats": 'run "$REPO/ops/ci/check-x.sh"\n'}, True),
         ("a tests/ suite mentions it in a comment only", {"tests/x.bats": "# see ops/ci/check-x.sh\n"}, False),
+        ("a YAML fixture under tests/ names it", {"tests/fixtures/zz/data.yaml": "script: ops/ci/check-x.sh\n"}, False),
+        ("another action's with: names it", {".github/workflows/x.yml": "jobs:\n  a:\n    steps:\n      - uses: actions/upload-artifact@v4\n        with:\n          path: ops/ci/check-x.sh\n"}, False),
+        ("a reusable workflow gets it as a job-level with:", {
+            ".github/workflows/r.yml": "on:\n  workflow_call:\n    inputs:\n      script: {type: string}\njobs:\n  a:\n    steps:\n      - run: bash ${{ inputs.script }}\n",
+            ".github/workflows/x.yml": "jobs:\n  a:\n    uses: ./.github/workflows/r.yml\n    with:\n      script: ops/ci/check-x.sh\n"}, True),
+        ("a local composite action gets it as a step with:", {
+            ".github/actions/a/action.yml": "inputs:\n  script: {}\nruns:\n  using: composite\n  steps:\n    - run: bash ${{ inputs.script }}\n      shell: bash\n",
+            ".github/workflows/x.yml": "jobs:\n  a:\n    steps:\n      - uses: ./.github/actions/a\n        with:\n          script: ops/ci/check-x.sh\n"}, True),
         ("a composite action a workflow uses runs it", {
             ".github/actions/a/action.yml": "runs:\n  using: composite\n  steps:\n    - run: bash ops/ci/check-x.sh\n      shell: bash\n",
             ".github/workflows/x.yml": "jobs:\n  a:\n    steps:\n      - uses: ./.github/actions/a\n"}, True),
