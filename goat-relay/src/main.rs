@@ -55,10 +55,10 @@ use goat_relay_protocol::VERSION as PROTOCOL_VERSION;
 
 use goat_relay::auth::TimedHmacValidator;
 use goat_relay::listener::quic::{serve as serve_quic, QuicListenerConfig};
-use goat_relay::listener::ws::{serve as serve_ws, WsListenerConfig};
-use goat_relay::listener::ws_ktls;
 #[cfg(target_os = "linux")]
 use goat_relay::listener::ws::serve_uring as serve_ws_uring;
+use goat_relay::listener::ws::{serve as serve_ws, WsListenerConfig};
+use goat_relay::listener::ws_ktls;
 use goat_relay::routing::RoutingTable;
 use goat_relay::shard::Shard;
 
@@ -160,14 +160,16 @@ impl Cli {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--tls-cert" => {
-                    tls_cert = Some(PathBuf::from(args.next().ok_or_else(|| {
-                        "--tls-cert requires a path argument".to_string()
-                    })?));
+                    tls_cert =
+                        Some(PathBuf::from(args.next().ok_or_else(|| {
+                            "--tls-cert requires a path argument".to_string()
+                        })?));
                 }
                 "--tls-key" => {
-                    tls_key = Some(PathBuf::from(args.next().ok_or_else(|| {
-                        "--tls-key requires a path argument".to_string()
-                    })?));
+                    tls_key =
+                        Some(PathBuf::from(args.next().ok_or_else(|| {
+                            "--tls-key requires a path argument".to_string()
+                        })?));
                 }
                 "--bind" => {
                     bind_addr_str = Some(args.next().ok_or_else(|| {
@@ -211,7 +213,8 @@ impl Cli {
                     // ADR 1055 white-box stats endpoint. Value-bearing;
                     // default off. Recommended a localhost bind.
                     stats_addr_str = Some(args.next().ok_or_else(|| {
-                        "--stats-addr requires an address argument (e.g., 127.0.0.1:9098)".to_string()
+                        "--stats-addr requires an address argument (e.g., 127.0.0.1:9098)"
+                            .to_string()
                     })?);
                 }
                 "--help" | "-h" => {
@@ -480,7 +483,9 @@ fn main() -> ExitCode {
                     prev.as_bytes(),
                     !require_peer_bound,
                 ),
-                None => TimedHmacValidator::with_policy(auth_secret.as_bytes(), !require_peer_bound),
+                None => {
+                    TimedHmacValidator::with_policy(auth_secret.as_bytes(), !require_peer_bound)
+                }
             });
             let mode = if require_peer_bound {
                 "peer-bound-only (ADR 1021 Phase C)"
@@ -515,7 +520,12 @@ fn main() -> ExitCode {
     };
 
     let mut shards: Vec<Shard> = Vec::with_capacity(n_shards);
-    for (shard_idx, core) in cores.iter().take(n_shards).enumerate().map(|(i, c)| (i, *c)) {
+    for (shard_idx, core) in cores
+        .iter()
+        .take(n_shards)
+        .enumerate()
+        .map(|(i, c)| (i, *c))
+    {
         let setup_clone = listener_setup.clone();
         let routing_clone = routing_table.clone();
 
@@ -537,17 +547,16 @@ fn main() -> ExitCode {
                         let _ = signal_tx.send(true);
                     });
 
-                    let make_cancel =
-                        |mut rx: tokio::sync::watch::Receiver<bool>| async move {
-                            loop {
-                                if *rx.borrow() {
-                                    return;
-                                }
-                                if rx.changed().await.is_err() {
-                                    return;
-                                }
+                    let make_cancel = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
+                        loop {
+                            if *rx.borrow() {
+                                return;
                             }
-                        };
+                            if rx.changed().await.is_err() {
+                                return;
+                            }
+                        }
+                    };
 
                     let ws_cfg = WsListenerConfig {
                         bind_addr: setup.bind_addr,
@@ -607,9 +616,9 @@ fn main() -> ExitCode {
                             Ok(()) => {
                                 eprintln!("shard {shard_idx}: ws listener exited cleanly")
                             }
-                            Err(e) => eprintln!(
-                                "shard {shard_idx}: ws listener exited with error: {e}"
-                            ),
+                            Err(e) => {
+                                eprintln!("shard {shard_idx}: ws listener exited with error: {e}")
+                            }
                         }
                     });
                     let quic_task = tokio::task::spawn_local(async move {
@@ -617,9 +626,9 @@ fn main() -> ExitCode {
                             Ok(()) => {
                                 eprintln!("shard {shard_idx}: quic listener exited cleanly")
                             }
-                            Err(e) => eprintln!(
-                                "shard {shard_idx}: quic listener exited with error: {e}"
-                            ),
+                            Err(e) => {
+                                eprintln!("shard {shard_idx}: quic listener exited with error: {e}")
+                            }
                         }
                     });
 
@@ -632,8 +641,12 @@ fn main() -> ExitCode {
                         (0, Some(saddr)) => {
                             let stats_cancel = make_cancel(stats_signal_rx);
                             Some(tokio::task::spawn_local(async move {
-                                goat_relay::stats::serve_stats(saddr, routing_for_stats, stats_cancel)
-                                    .await;
+                                goat_relay::stats::serve_stats(
+                                    saddr,
+                                    routing_for_stats,
+                                    stats_cancel,
+                                )
+                                .await;
                             }))
                         }
                         _ => {
@@ -660,7 +673,10 @@ fn main() -> ExitCode {
         match shard_result {
             Ok(s) => shards.push(s),
             Err(e) => {
-                eprintln!("error: Shard::spawn (idx {shard_idx}, core {}) failed: {e}", core.id);
+                eprintln!(
+                    "error: Shard::spawn (idx {shard_idx}, core {}) failed: {e}",
+                    core.id
+                );
                 // Best-effort shutdown of any already-spawned shards.
                 for s in shards {
                     s.shutdown();
@@ -784,8 +800,7 @@ fn build_server_config(
 
 /// Read all PEM-encoded CERTIFICATE blocks from `path`.
 fn load_certs(path: &std::path::Path) -> Result<Vec<CertificateDer<'static>>, String> {
-    let file = File::open(path)
-        .map_err(|e| format!("open cert file '{}': {e}", path.display()))?;
+    let file = File::open(path).map_err(|e| format!("open cert file '{}': {e}", path.display()))?;
     let mut reader = BufReader::new(file);
     rustls_pemfile::certs(&mut reader)
         .collect::<Result<Vec<_>, _>>()
@@ -795,8 +810,7 @@ fn load_certs(path: &std::path::Path) -> Result<Vec<CertificateDer<'static>>, St
 /// Read the first PEM-encoded private key block from `path`. Accepts
 /// PKCS#8, RSA-only, or SEC1 EC key formats (rustls-pemfile coverage).
 fn load_key(path: &std::path::Path) -> Result<PrivateKeyDer<'static>, String> {
-    let file = File::open(path)
-        .map_err(|e| format!("open key file '{}': {e}", path.display()))?;
+    let file = File::open(path).map_err(|e| format!("open key file '{}': {e}", path.display()))?;
     let mut reader = BufReader::new(file);
     rustls_pemfile::private_key(&mut reader)
         .map_err(|e| format!("parse key PEM '{}': {e}", path.display()))?

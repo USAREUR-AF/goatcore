@@ -35,11 +35,17 @@ use crate::routing::RoutingTable;
 /// handled inline under a hard timeout; stats requests are tiny and
 /// infrequent (a local poller every ~15 s), so a slow client cannot wedge
 /// the accept loop for longer than the cap.
-pub async fn serve_stats(addr: SocketAddr, routing: RoutingTable, cancel: impl Future<Output = ()>) {
+pub async fn serve_stats(
+    addr: SocketAddr,
+    routing: RoutingTable,
+    cancel: impl Future<Output = ()>,
+) {
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("stats: bind {addr} failed: {e}; stats endpoint disabled (data plane unaffected)");
+            eprintln!(
+                "stats: bind {addr} failed: {e}; stats endpoint disabled (data plane unaffected)"
+            );
             return;
         }
     };
@@ -139,15 +145,26 @@ mod tests {
         let (tx_d, mut rx_d) = mpsc::channel::<Frame>(crate::routing::WRITER_QUEUE_CAPACITY);
         table.insert(src, tx_s);
         table.insert(dst, tx_d);
-        table.forward_data(&src, &dst, Bytes::from_static(b"abcd")).unwrap(); // 4 bytes
+        table
+            .forward_data(&src, &dst, Bytes::from_static(b"abcd"))
+            .unwrap(); // 4 bytes
         let _ = rx_d.try_recv();
 
         let json = render_json(&table);
         assert!(json.contains("\"connections\":2"), "{json}");
         assert!(json.contains("\"peer_not_found\":0"), "{json}");
-        assert!(json.contains(&"ab".repeat(PEER_ID_SIZE)), "source peer hex present: {json}");
-        assert!(json.contains("\"fwd_bytes\":4"), "source charged ingress: {json}");
-        assert!(json.contains("\"rcv_bytes\":4"), "dest charged egress: {json}");
+        assert!(
+            json.contains(&"ab".repeat(PEER_ID_SIZE)),
+            "source peer hex present: {json}"
+        );
+        assert!(
+            json.contains("\"fwd_bytes\":4"),
+            "source charged ingress: {json}"
+        );
+        assert!(
+            json.contains("\"rcv_bytes\":4"),
+            "dest charged egress: {json}"
+        );
     }
 
     #[test]

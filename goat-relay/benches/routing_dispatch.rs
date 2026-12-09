@@ -61,8 +61,7 @@ fn bench_parse_rewrite_forward(c: &mut Criterion) {
         let routing = RoutingTable::new();
         let dest_id = peer(0xBB);
         let source_id = peer(0xAA);
-        let (tx, mut rx) =
-            mpsc::channel::<Bytes>(goat_relay::routing::WRITER_QUEUE_CAPACITY);
+        let (tx, mut rx) = mpsc::channel::<Bytes>(goat_relay::routing::WRITER_QUEUE_CAPACITY);
         routing.insert(dest_id, tx);
 
         // Pre-build the inbound frame template once per payload size.

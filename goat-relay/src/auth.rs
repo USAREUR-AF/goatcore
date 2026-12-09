@@ -129,7 +129,11 @@ impl TimedHmacValidator {
     /// previous once the fleet has re-minted on the current. `accept_unbound`
     /// carries the same dual-accept/bound-only policy as [`Self::with_policy`].
     #[must_use]
-    pub fn with_rotation(current_secret: &[u8], previous_secret: &[u8], accept_unbound: bool) -> Self {
+    pub fn with_rotation(
+        current_secret: &[u8],
+        previous_secret: &[u8],
+        accept_unbound: bool,
+    ) -> Self {
         Self {
             keys: vec![
                 Self::derive_key(current_secret),
@@ -153,8 +157,7 @@ impl TimedHmacValidator {
             .duration_since(UNIX_EPOCH)
             .map_err(|_| ProtocolError::Parse("system clock before unix epoch".into()))?
             .as_secs();
-        i64::try_from(secs)
-            .map_err(|_| ProtocolError::Parse("unix timestamp overflows i64".into()))
+        i64::try_from(secs).map_err(|_| ProtocolError::Parse("unix timestamp overflows i64".into()))
     }
 
     /// Constant-time MAC verification over `mac_msg` against `signature`,
@@ -360,11 +363,8 @@ mod tests {
     fn rejects_expired_peer_bound_token() {
         let v = TimedHmacValidator::from_secret(SECRET);
         let peer = test_peer(0xAA);
-        let token = generate_test_token_bound(
-            SECRET,
-            &peer,
-            TimedHmacValidator::now_unix().unwrap() - 100,
-        );
+        let token =
+            generate_test_token_bound(SECRET, &peer, TimedHmacValidator::now_unix().unwrap() - 100);
         let err = v.validate(&peer, &token).unwrap_err();
         assert!(format!("{err}").contains("expired"));
     }
@@ -376,8 +376,7 @@ mod tests {
         // Token expired 30s ago; with a 60s skew grace it is still accepted
         // (simulates the relay clock running ahead of the minter).
         let v = TimedHmacValidator::from_secret(SECRET);
-        let token =
-            generate_test_token(SECRET, TimedHmacValidator::now_unix().unwrap() - 30);
+        let token = generate_test_token(SECRET, TimedHmacValidator::now_unix().unwrap() - 30);
         assert!(
             v.validate(&test_peer(0x11), &token).is_ok(),
             "token within the {CLOCK_SKEW_GRACE_SECS}s skew grace must be accepted"
@@ -409,9 +408,18 @@ mod tests {
         let tok_previous = generate_test_token_bound(previous, &peer, far_future());
         let tok_other = generate_test_token_bound(b"unrelated", &peer, far_future());
 
-        assert!(v.validate(&peer, &tok_current).is_ok(), "current secret accepted");
-        assert!(v.validate(&peer, &tok_previous).is_ok(), "previous secret accepted in window");
-        assert!(v.validate(&peer, &tok_other).is_err(), "unrelated secret rejected");
+        assert!(
+            v.validate(&peer, &tok_current).is_ok(),
+            "current secret accepted"
+        );
+        assert!(
+            v.validate(&peer, &tok_previous).is_ok(),
+            "previous secret accepted in window"
+        );
+        assert!(
+            v.validate(&peer, &tok_other).is_err(),
+            "unrelated secret rejected"
+        );
     }
 
     // --- shared structural / tamper cases ----------------------------------

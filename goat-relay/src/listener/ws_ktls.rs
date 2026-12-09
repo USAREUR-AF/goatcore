@@ -148,10 +148,7 @@ pub fn probe_at_boot() -> KtlsBootVerdict {
 /// kTLS path — an `io::Error` wrapping the `ktls::Error` if the kTLS
 /// hand-off fails after the runtime probe said it should be available
 /// (e.g., cipher suite incompatibility).
-pub async fn accept_tls(
-    acceptor: TlsAcceptor,
-    tcp: TcpStream,
-) -> std::io::Result<AcceptedStream> {
+pub async fn accept_tls(acceptor: TlsAcceptor, tcp: TcpStream) -> std::io::Result<AcceptedStream> {
     #[cfg(target_os = "linux")]
     {
         if ktls_available() {

@@ -280,16 +280,15 @@ where
     // `src_ip % N` to steer same-source-IP traffic to the same shard
     // (eliminating cross-shard MPSC sync). Group-wide effect; only one
     // shard's listener should pass `Some(N)`.
-    let listener = match bind_listener_reuseport_with_cbpf(
-        config.bind_addr,
-        config.cbpf_steering_num_sockets,
-    ) {
-        Ok(l) => l,
-        Err(e) => {
-            let _ = bound_addr_tx.send(None);
-            return Err(e);
-        }
-    };
+    let listener =
+        match bind_listener_reuseport_with_cbpf(config.bind_addr, config.cbpf_steering_num_sockets)
+        {
+            Ok(l) => l,
+            Err(e) => {
+                let _ = bound_addr_tx.send(None);
+                return Err(e);
+            }
+        };
     let local_addr = listener.local_addr()?;
     let _ = bound_addr_tx.send(Some(local_addr));
     let acceptor = TlsAcceptor::from(config.tls_config);
@@ -408,24 +407,32 @@ async fn handle_connection(
     // gates step 8 (bench-env smoke).
     // F-222: bound the TLS accept so a peer that completes the TCP
     // handshake but stalls the TLS handshake cannot hold this task forever.
-    let tls_stream = match tokio::time::timeout(
-        PREAUTH_TIMEOUT,
-        ws_ktls::accept_tls(acceptor, stream),
-    )
-    .await
-    {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => {
-            eprintln!("ws: TLS handshake / kTLS hand-off failed for {peer}: {e}");
-            return;
-        }
-        Err(_) => {
-            eprintln!("ws: TLS handshake timed out for {peer} (>{}s)", PREAUTH_TIMEOUT.as_secs());
-            return;
-        }
-    };
+    let tls_stream =
+        match tokio::time::timeout(PREAUTH_TIMEOUT, ws_ktls::accept_tls(acceptor, stream)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                eprintln!("ws: TLS handshake / kTLS hand-off failed for {peer}: {e}");
+                return;
+            }
+            Err(_) => {
+                eprintln!(
+                    "ws: TLS handshake timed out for {peer} (>{}s)",
+                    PREAUTH_TIMEOUT.as_secs()
+                );
+                return;
+            }
+        };
 
-    handle_post_tls(tls_stream, peer, advertised_addr, routing_table, validator, shutdown_rx, active).await;
+    handle_post_tls(
+        tls_stream,
+        peer,
+        advertised_addr,
+        routing_table,
+        validator,
+        shutdown_rx,
+        active,
+    )
+    .await;
 }
 
 /// Post-TLS body shared between the kTLS path ([`handle_connection`])
@@ -480,7 +487,10 @@ async fn handle_post_tls<S>(
             return;
         }
         Err(_) => {
-            eprintln!("ws: WS upgrade timed out for {peer} (>{}s)", PREAUTH_TIMEOUT.as_secs());
+            eprintln!(
+                "ws: WS upgrade timed out for {peer} (>{}s)",
+                PREAUTH_TIMEOUT.as_secs()
+            );
             return;
         }
     };
@@ -522,9 +532,7 @@ async fn handle_post_tls<S>(
     // connection's, never a peer that reconnected meanwhile.
     let tx_for_dereg = tx.clone();
     if let Some(prior) = routing_table.insert(auth_peer_id, tx) {
-        eprintln!(
-            "ws: peer {auth_peer_id:?} reconnected; closing prior connection's writer"
-        );
+        eprintln!("ws: peer {auth_peer_id:?} reconnected; closing prior connection's writer");
         drop(prior);
     }
     // Tag this peer's transport for the stats surface (track netbird-wedge-rca):
@@ -584,9 +592,7 @@ async fn handle_post_tls<S>(
     drop(tx_for_dereg);
     let _ = writer_task.await;
 
-    eprintln!(
-        "ws: connection from {peer} (peer_id={auth_peer_id:?}) closed: {reader_outcome:?}"
-    );
+    eprintln!("ws: connection from {peer} (peer_id={auth_peer_id:?}) closed: {reader_outcome:?}");
 }
 
 // ============================================================================
@@ -619,9 +625,7 @@ async fn handle_post_tls<S>(
 /// per-shard ordering. The tokio path is known-good (M-014 → M-018
 /// production verdicts), so reusing it eliminates that variable.
 #[cfg(target_os = "linux")]
-fn bind_uring_listener_reuseport(
-    addr: SocketAddr,
-) -> io::Result<tokio_uring::net::TcpListener> {
+fn bind_uring_listener_reuseport(addr: SocketAddr) -> io::Result<tokio_uring::net::TcpListener> {
     let tokio_listener = bind_listener_reuseport(addr)?;
     // into_std() removes the fd from tokio's mio reactor. tokio_uring's
     // from_std then registers it with the io_uring driver. Both are
@@ -746,7 +750,16 @@ async fn handle_connection_uring(
             return;
         }
     };
-    handle_post_tls(tls_stream, peer, advertised_addr, routing_table, validator, shutdown_rx, active).await;
+    handle_post_tls(
+        tls_stream,
+        peer,
+        advertised_addr,
+        routing_table,
+        validator,
+        shutdown_rx,
+        active,
+    )
+    .await;
 }
 
 /// Read first frame, parse as [`HandshakeRequest`], validate, send
@@ -917,9 +930,7 @@ where
                 }
             }
             other => {
-                eprintln!(
-                    "ws: peer_id={auth_peer_id:?} sent {other:?} (mid-conn); ignoring"
-                );
+                eprintln!("ws: peer_id={auth_peer_id:?} sent {other:?} (mid-conn); ignoring");
             }
         }
     }
@@ -971,8 +982,7 @@ fn dispatch_transport(
         ));
     }
     let mut dest_id_bytes = [0u8; PEER_ID_SIZE];
-    dest_id_bytes
-        .copy_from_slice(&buf[TRANSPORT_PEER_ID_OFFSET..TRANSPORT_PAYLOAD_OFFSET]);
+    dest_id_bytes.copy_from_slice(&buf[TRANSPORT_PEER_ID_OFFSET..TRANSPORT_PAYLOAD_OFFSET]);
     let dest_id = PeerId::from_bytes(dest_id_bytes);
 
     // Zero-copy mutate path: convert Bytes → BytesMut without alloc when
@@ -986,8 +996,7 @@ fn dispatch_transport(
 
     // In-place rewrite: destination peer-id field → source peer-id.
     // After this the buffer is wire-correct for the s→c direction.
-    rewrite_peer_id(&mut buf_mut, &source_peer_id)
-        .map_err(|e| format!("rewrite_peer_id: {e}"))?;
+    rewrite_peer_id(&mut buf_mut, &source_peer_id).map_err(|e| format!("rewrite_peer_id: {e}"))?;
 
     let frame = buf_mut.freeze();
     // `forward_data` attributes the bytes to the source + destination
@@ -1000,7 +1009,10 @@ fn dispatch_transport(
         // slow peer can flood this path, and a per-frame `eprintln` on the
         // hot path is itself a log-flood DoS. The counters are the
         // observable; a stats/health surface reads `RoutingTable::drop_stats`.
-        Ok(()) | Err(ForwardError::PeerNotFound | ForwardError::WriterClosed | ForwardError::WriterFull) => Ok(()),
+        Ok(())
+        | Err(ForwardError::PeerNotFound | ForwardError::WriterClosed | ForwardError::WriterFull) => {
+            Ok(())
+        }
     }
 }
 
@@ -1031,10 +1043,7 @@ fn dispatch_transport(
 const WRITE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 async fn run_writer<S>(
-    mut ws_writer: futures_util::stream::SplitSink<
-        tokio_tungstenite::WebSocketStream<S>,
-        Message,
-    >,
+    mut ws_writer: futures_util::stream::SplitSink<tokio_tungstenite::WebSocketStream<S>, Message>,
     mut rx: mpsc::Receiver<Bytes>,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -1202,9 +1211,7 @@ mod tests {
             + 3600;
         let peer = peer_id(peer_id_byte);
         let token = crate::auth::generate_test_token_bound(TEST_AUTH_SECRET, &peer, expiry);
-        Auth::new(peer, Bytes::from(token))
-            .expect("auth")
-            .marshal()
+        Auth::new(peer, Bytes::from(token)).expect("auth").marshal()
     }
 
     /// Connect a TLS+WS client, perform the auth handshake, return the
@@ -1215,9 +1222,8 @@ mod tests {
         client_config: Arc<rustls::ClientConfig>,
         peer_byte: u8,
         expected_advertised: &str,
-    ) -> tokio_tungstenite::WebSocketStream<
-        tokio_rustls::client::TlsStream<tokio::net::TcpStream>,
-    > {
+    ) -> tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>
+    {
         let tcp = tokio::net::TcpStream::connect(bound)
             .await
             .expect("tcp connect");
@@ -1333,8 +1339,7 @@ mod tests {
                     Message::Binary(b) => b,
                     other => panic!("expected binary, got {other:?}"),
                 };
-                let parsed =
-                    Transport::parse(&received_bytes).expect("parse forwarded Transport");
+                let parsed = Transport::parse(&received_bytes).expect("parse forwarded Transport");
                 assert_eq!(parsed.peer_id, peer_a_id, "peer_id rewritten to source");
                 assert_eq!(parsed.payload, payload, "payload preserved");
 
@@ -1410,10 +1415,10 @@ mod tests {
                     .marshal();
                 let truncated_transport = Bytes::copy_from_slice(&good[..HEADER_SIZE + 4]);
                 let junk: Vec<Bytes> = vec![
-                    Bytes::from_static(b"x"),                        // 1 byte (< HEADER_SIZE)
+                    Bytes::from_static(b"x"), // 1 byte (< HEADER_SIZE)
                     Bytes::from_static(&[0xFF, MsgType::Transport as u8]), // bad version
-                    Bytes::from_static(&[PROTOCOL_VERSION, 0x7E]),   // unknown msg_type
-                    truncated_transport,                             // valid header, too-short body
+                    Bytes::from_static(&[PROTOCOL_VERSION, 0x7E]), // unknown msg_type
+                    truncated_transport,      // valid header, too-short body
                 ];
                 for frame in junk {
                     ws_a.send(Message::Binary(frame)).await.expect("send junk");
@@ -1425,14 +1430,12 @@ mod tests {
                     .await
                     .expect("A → B valid send");
 
-                let received_frame = tokio::time::timeout(
-                    std::time::Duration::from_secs(5),
-                    ws_b.next(),
-                )
-                .await
-                .expect("B must still receive after the malformed barrage")
-                .expect("B receives")
-                .expect("ok");
+                let received_frame =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), ws_b.next())
+                        .await
+                        .expect("B must still receive after the malformed barrage")
+                        .expect("B receives")
+                        .expect("ok");
                 let received_bytes = match received_frame {
                     Message::Binary(b) => b,
                     other => panic!("expected binary, got {other:?}"),
@@ -1521,13 +1524,19 @@ mod tests {
                                 break;
                             }
                             Ok(_) => continue, // ignore any stray frame
-                            Err(_) => break,    // abrupt drop = no graceful close
+                            Err(_) => break,   // abrupt drop = no graceful close
                         }
                     }
                 })
                 .await;
-                assert!(read.is_ok(), "drain must complete within the grace window (C7)");
-                assert!(got_close, "peer must receive a graceful WS Close frame on shutdown (C7)");
+                assert!(
+                    read.is_ok(),
+                    "drain must complete within the grace window (C7)"
+                );
+                assert!(
+                    got_close,
+                    "peer must receive a graceful WS Close frame on shutdown (C7)"
+                );
 
                 // serve() returns within the bound (cannot hang).
                 let server_result =
@@ -1652,8 +1661,10 @@ mod tests {
             let b_byte = 0x80u8 | i as u8;
             a_ids.push(peer_id(a_byte));
             b_ids.push(peer_id(b_byte));
-            a_streams.push(connect_and_auth(bound, client_config.clone(), a_byte, advertised).await);
-            b_streams.push(connect_and_auth(bound, client_config.clone(), b_byte, advertised).await);
+            a_streams
+                .push(connect_and_auth(bound, client_config.clone(), a_byte, advertised).await);
+            b_streams
+                .push(connect_and_auth(bound, client_config.clone(), b_byte, advertised).await);
         }
 
         // Wait for the routing table to register all 2*pair_count
@@ -1702,8 +1713,7 @@ mod tests {
                     parsed.peer_id, a_ids[i],
                     "B[{i}] frame {f}: peer_id rewritten to source"
                 );
-                let expected =
-                    format!("a={i:02x}-frame={f:04x}-pair-{pair_count}");
+                let expected = format!("a={i:02x}-frame={f:04x}-pair-{pair_count}");
                 assert_eq!(
                     &parsed.payload[..],
                     expected.as_bytes(),

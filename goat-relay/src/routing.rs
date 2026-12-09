@@ -39,7 +39,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
 
 use bytes::Bytes;
@@ -785,7 +785,10 @@ impl RoutingTable {
             .get(dest)
             .cloned();
         let Some(entry) = entry else {
-            self.inner.drops.peer_not_found.fetch_add(1, Ordering::Relaxed);
+            self.inner
+                .drops
+                .peer_not_found
+                .fetch_add(1, Ordering::Relaxed);
             return Err(ForwardError::PeerNotFound);
         };
         match entry.handle.try_send(frame) {
@@ -795,7 +798,10 @@ impl RoutingTable {
                 Err(ForwardError::WriterFull)
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
-                self.inner.drops.writer_closed.fetch_add(1, Ordering::Relaxed);
+                self.inner
+                    .drops
+                    .writer_closed
+                    .fetch_add(1, Ordering::Relaxed);
                 // Writer task receiver dropped. Auto-deregister so future
                 // forwards short-circuit to PeerNotFound — but only if the
                 // currently-stored handle is still the one we just found
@@ -956,11 +962,7 @@ impl RoutingTable {
             writer_full: self.inner.drops.writer_full.load(Ordering::Relaxed),
             writer_closed: self.inner.drops.writer_closed.load(Ordering::Relaxed),
             peer_not_found: self.inner.drops.peer_not_found.load(Ordering::Relaxed),
-            datagram_too_large: self
-                .inner
-                .drops
-                .datagram_too_large
-                .load(Ordering::Relaxed),
+            datagram_too_large: self.inner.drops.datagram_too_large.load(Ordering::Relaxed),
         }
     }
 
@@ -1049,7 +1051,11 @@ mod tests {
         assert_eq!(rx_d.try_recv().expect("delivered"), frame);
 
         let s = stats_of(&table, &src).expect("src row");
-        assert_eq!((s.fwd_bytes, s.fwd_frames), (12, 1), "source charged ingress");
+        assert_eq!(
+            (s.fwd_bytes, s.fwd_frames),
+            (12, 1),
+            "source charged ingress"
+        );
         assert_eq!((s.rcv_bytes, s.rcv_frames), (0, 0), "source not a receiver");
         let d = stats_of(&table, &dst).expect("dst row");
         assert_eq!((d.rcv_bytes, d.rcv_frames), (12, 1), "dest charged egress");
@@ -1071,8 +1077,15 @@ mod tests {
         assert_eq!(err, ForwardError::PeerNotFound);
 
         let s = stats_of(&table, &src).expect("src row");
-        assert_eq!((s.fwd_bytes, s.fwd_frames), (5, 1), "source ingress charged");
-        assert!(stats_of(&table, &gone).is_none(), "no row for unregistered dest");
+        assert_eq!(
+            (s.fwd_bytes, s.fwd_frames),
+            (5, 1),
+            "source ingress charged"
+        );
+        assert!(
+            stats_of(&table, &gone).is_none(),
+            "no row for unregistered dest"
+        );
     }
 
     #[test]
@@ -1187,7 +1200,10 @@ mod tests {
         let tx_dereg = tx.clone();
         table.insert(p, tx);
         table.remove_self(&p, &tx_dereg);
-        assert!(table.is_empty(), "own connection's teardown removes the entry");
+        assert!(
+            table.is_empty(),
+            "own connection's teardown removes the entry"
+        );
     }
 
     #[test]
@@ -1242,8 +1258,7 @@ mod tests {
     ) {
         use goat_relay_protocol::messages::peer_state::parse_peer_list;
         let frame = rx.try_recv().expect("expected frame in writer queue");
-        let (kind, subjects) =
-            parse_peer_list(&frame).expect("frame parses as peer-list");
+        let (kind, subjects) = parse_peer_list(&frame).expect("frame parses as peer-list");
         assert_eq!(kind, expected_kind, "wrong peer-list kind");
         let want: HashSet<&PeerId> = expected_subjects.iter().collect();
         let got: HashSet<&PeerId> = subjects.iter().collect();
@@ -1255,8 +1270,7 @@ mod tests {
         let table = RoutingTable::new();
         let subscriber = peer(0x01);
         let subject = peer(0x02);
-        let (sub_tx, mut sub_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (sub_tx, mut sub_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
         table.insert(subscriber, sub_tx);
 
         // Subscribe — subject not yet online; no immediate emit
@@ -1267,8 +1281,7 @@ mod tests {
         );
 
         // Subject arrives — subscriber gets PeersOnline([subject])
-        let (subj_tx, _subj_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (subj_tx, _subj_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
         table.insert(subject, subj_tx);
         expect_peer_list_frame(&mut sub_rx, PeerListKind::Online, &[subject]);
     }
@@ -1278,10 +1291,8 @@ mod tests {
         let table = RoutingTable::new();
         let subscriber = peer(0x01);
         let subject = peer(0x02);
-        let (sub_tx, mut sub_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
-        let (subj_tx, _subj_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (sub_tx, mut sub_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (subj_tx, _subj_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
 
         // Subject arrives BEFORE subscriber subscribes
         table.insert(subscriber, sub_tx);
@@ -1299,10 +1310,8 @@ mod tests {
         let table = RoutingTable::new();
         let subscriber = peer(0x01);
         let subject = peer(0x02);
-        let (sub_tx, mut sub_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
-        let (subj_tx, _subj_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (sub_tx, mut sub_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (subj_tx, _subj_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
 
         table.insert(subscriber, sub_tx);
         table.insert(subject, subj_tx);
@@ -1320,10 +1329,8 @@ mod tests {
         let table = RoutingTable::new();
         let subscriber = peer(0x01);
         let subject = peer(0x02);
-        let (sub_tx, mut sub_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
-        let (subj_tx, _subj_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (sub_tx, mut sub_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (subj_tx, _subj_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
 
         table.insert(subscriber, sub_tx);
         table.insert(subject, subj_tx);
@@ -1343,10 +1350,8 @@ mod tests {
         let table = RoutingTable::new();
         let subscriber = peer(0x01);
         let subject = peer(0x02);
-        let (sub_tx, _sub_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
-        let (subj_tx, _subj_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (sub_tx, _sub_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (subj_tx, _subj_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
 
         table.insert(subscriber, sub_tx);
         table.insert(subject, subj_tx);
@@ -1358,11 +1363,7 @@ mod tests {
         // Verify subscriber's subscription was cleaned (subject's subscriber
         // set is now empty → entry removed). Reaching into the registry to
         // assert this; a public API for this is dead-code today.
-        let subs = table
-            .inner
-            .subscribers
-            .read()
-            .expect("rwlock not poisoned");
+        let subs = table.inner.subscribers.read().expect("rwlock not poisoned");
         assert!(
             !subs.by_subject.contains_key(&subject),
             "subscriber's subscription must drop on its disconnect"
@@ -1480,8 +1481,7 @@ mod tests {
         let subject = peer(0x03);
         let (a_tx, mut a_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
         let (b_tx, mut b_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
-        let (subj_tx, _subj_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (subj_tx, _subj_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
 
         table.insert(sub_a, a_tx);
         table.insert(sub_b, b_tx);
@@ -1501,8 +1501,7 @@ mod tests {
         let subj_x = peer(0x02);
         let subj_y = peer(0x03);
         let subj_z_offline = peer(0x04); // not registered
-        let (sub_tx, mut sub_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (sub_tx, mut sub_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
         let (x_tx, _x_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
         let (y_tx, _y_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
 
@@ -1513,11 +1512,7 @@ mod tests {
         // Subscribe to all three — only x + y are online; emit one frame
         // containing [x, y] (z is silently in the watchlist, no emit).
         table.subscribe(subscriber, &[subj_x, subj_y, subj_z_offline]);
-        expect_peer_list_frame(
-            &mut sub_rx,
-            PeerListKind::Online,
-            &[subj_x, subj_y],
-        );
+        expect_peer_list_frame(&mut sub_rx, PeerListKind::Online, &[subj_x, subj_y]);
     }
 
     /// L8 invariant — `RoutingTable` must be `Send + Sync` so it can be
@@ -1675,8 +1670,7 @@ mod tests {
         use goat_relay_protocol::messages::peer_state::parse_peer_list;
         let table = RoutingTable::new();
         let subscriber = peer(0xF0);
-        let (sub_tx, mut sub_rx) =
-            mpsc::channel::<Frame>(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (sub_tx, mut sub_rx) = mpsc::channel::<Frame>(crate::routing::WRITER_QUEUE_CAPACITY);
         table.insert(subscriber, sub_tx);
 
         let subjects: Vec<PeerId> = (1..=70u8).map(peer).collect();
@@ -1705,8 +1699,7 @@ mod tests {
     }
 
     /// 2-byte header + 30 × 36-byte peer-ids = the datagram-safe frame bound.
-    const HEADER_SIZE_PLUS_CHUNK: usize =
-        2 + DATAGRAM_SAFE_PEERS_PER_MESSAGE * PEER_ID_SIZE;
+    const HEADER_SIZE_PLUS_CHUNK: usize = 2 + DATAGRAM_SAFE_PEERS_PER_MESSAGE * PEER_ID_SIZE;
 
     #[test]
     fn datagram_too_large_counted_in_drop_stats() {
@@ -1727,10 +1720,8 @@ mod tests {
         let table = RoutingTable::new();
         let subscriber = peer(0x01);
         let subject = peer(0x02);
-        let (sub_tx, mut sub_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
-        let (subj_tx, _subj_rx) =
-            mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (sub_tx, mut sub_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
+        let (subj_tx, _subj_rx) = mpsc::channel(crate::routing::WRITER_QUEUE_CAPACITY);
         table.insert(subscriber, sub_tx);
         table.insert(subject, subj_tx);
         table.subscribe(subscriber, &[subject]);
