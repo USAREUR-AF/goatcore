@@ -25,18 +25,19 @@ import offboard_subject
 PLANES = (
     "host-ssh-keys", "operator-keys", "netbird-devices", "netbird-setup-keys",
     "netbird-user", "fabric-slot", "sponsorship", "ory", "collab-kanidm",
-    "public-door-kanidm", "onepassword",
+    "public-door-kanidm", "onepassword", "github",
 )
 # The team credential store (ADR 1212) is a plane only where this host is
 # pointed at one (BAO_ADDR) or the operator names the person's store login.
 STORE_PLANES = PLANES[:11] + ("openbao",) + PLANES[11:]
 CHECKED, NOT_RUN, CHECK_FAILED = "removed-and-checked", "not-run", "check-failed"
+UNBOUND = "removed-login-unbound"
 # An account managed as code (ADR 1272 section 3): the removal is proposed as a
 # change to that code and stays open until it is applied and read back.
 PENDING = "change-proposed"
 NOT_APPLICABLE = "not-applicable-no-keys"
 # Planes that are one fact for the whole team, recorded under every goatnet.
-TEAM, TEAM_PLANES = "team", ("onepassword", "openbao")
+TEAM, TEAM_PLANES = "team", ("onepassword", "openbao", "github")
 # External accounts a deployment declares (ADR 1272 section 3).
 ACCOUNT = "account"
 BY_HAND = "not automated: do by hand"
@@ -221,6 +222,25 @@ def ssh_revoke_evidence(proc: subprocess.CompletedProcess[str]) -> dict | None:
         return (ssh[0] if len(ssh) == 1
                 and ssh[0].get("outcome") in ("done", "no-change") else None)
     return None
+
+
+def ssh_binding_errors(evidence: dict | None, login: str | None) -> list[str]:
+    if evidence is None:
+        return ["structured SSH revoke evidence is missing"]
+    errors = []
+    reported = evidence.get("github_login")
+    if login is None:
+        if (reported not in (None, "") or evidence.get("github_login_source") != "none"
+                or evidence.get("github_keys_read_ok") is not False):
+            return ["SSH revoke did not confirm GitHub key lookup was disabled"]
+        return []
+    if not isinstance(reported, str) or reported.casefold() != login.casefold():
+        errors.append(f"github_login did not match resolved login {login}")
+    if evidence.get("github_login_source") != "flag":
+        errors.append("github_login_source was not flag")
+    if evidence.get("github_keys_read_ok") is not True:
+        errors.append("GitHub key read was not successful")
+    return errors
 
 
 def ory_access(value: object) -> str:
@@ -439,6 +459,8 @@ class Driver:
         self.receipt = {
             "schema": "goat.offboard.receipt.v1", "subject": args.subject,
             "started_at": utcnow(), "finished_at": None, "outcome": "running",
+            "github": {"login": args.github_login or None,
+                       "source": args.github_source},
             "shared_credentials": [],
             "goatnets": {g: {plane: outcome() for plane in self.planes} for g in args.goatnets},
             "accounts": {a["id"]: outcome() for a in offboard_accounts.automated(args.accounts)},
@@ -469,16 +491,22 @@ class Driver:
             "onepassword": "op group user revoke plus group-member readback",
             "openbao": ("ops/secrets/openbao/revoke-person ends every token of the "
                         "person's store identity, then a dry run reads back zero"),
+            "github": ("GitHub enterprise-team membership, org membership, outside-collaborator, "
+                       "and pending invitation DELETE plus list readback"),
         }
         service = {
             "collab-kanidm": "collab Kanidm idm_admin",
             "public-door-kanidm": "public-door Kanidm idm_admin",
             "onepassword": "1Password CLI account",
             "openbao": "OpenBao token of the operator (goat-people-admin)",
+            "github": "GitHub CLI account",
         }.get(plane, f"goat-cli context {goatnet}-op")
         value.update({"how": how[plane], "operator": self.args.operator,
                       "service_identity": service,
                       "verified": value["status"] in VERIFIED_STATUSES})
+        if plane == "github":
+            value.update({"login": self.args.github_login or None,
+                          "login_source": self.args.github_source})
         self.receipt["goatnets"][goatnet][plane] = value
         self.save()
 
@@ -489,6 +517,9 @@ class Driver:
                 "--action", f"offboard.{plane}", "--target", self.email,
                 "--env", goatnet, "--outcome", "ok" if result else "failed",
                 "--args-digest", f"subject={self.email} plane={plane}"]
+        if plane == "github":
+            argv[-1] += (f" github_login={self.args.github_login or '-'}"
+                         f" github_source={self.args.github_source}")
         if not result:
             argv += ["--error", value["detail"]]
         proc = run(argv)
@@ -506,9 +537,19 @@ class Driver:
         return value
 
     def preflight(self) -> bool:
-        missing = [name for name in ("goat", "op") if shutil.which(name) is None]
+        missing = [name for name in ("goat", "gh", "op") if shutil.which(name) is None]
         if missing:
             self.fail("preflight: missing command(s): " + ", ".join(missing))
+        if shutil.which("gh") and run(["gh", "auth", "status"]).returncode:
+            self.fail("preflight: GitHub CLI is not authenticated")
+        elif shutil.which("gh") and self.args.github_login:
+            exists = run(["gh", "api", f"users/{self.args.github_login}"])
+            if exists.returncode:
+                detail = f"GitHub login {self.args.github_login} does not exist"
+                self.fail(f"preflight: {detail}")
+                for goatnet in self.args.goatnets:
+                    self.record(goatnet, "github",
+                                outcome(CHECK_FAILED, "unknown", "unknown", detail))
         if shutil.which("op") and run(["op", "whoami"]).returncode:
             self.fail("preflight: 1Password CLI is not signed in")
         for name in ("COLLAB_KANIDM_URL", "PUBLIC_DOOR_KANIDM_URL",
@@ -547,6 +588,11 @@ class Driver:
             self.op_before = self.read_onepassword_groups()
         except RuntimeError as exc:
             self.fail(f"preflight: onepassword: {exc}")
+        try:
+            self.github_before = self.read_github_orgs()
+            self.github_teams_before = self.read_github_enterprise_teams() if self.args.github_login else {}
+        except RuntimeError as exc:
+            self.fail(f"preflight: github: {exc}")
         if self.args.openbao:
             try:
                 self.bao_before = self.openbao_sessions()
@@ -561,7 +607,7 @@ class Driver:
                     raise RuntimeError(reason)
                 who = offboard_accounts.identities(
                     account, self.args.repo, self.subjects, self.email,
-                    self.args.account_handles)
+                    self.args.github_login, self.args.account_handles)
                 self.account_who[identifier] = who
                 self.account_before[identifier] = (
                     offboard_accounts.call(self.args.repo, account, "check", who)
@@ -636,9 +682,11 @@ class Driver:
         ctx = f"{goatnet}-op"
         status_args = self.status_args(goatnet, email)
         before = self.before_status[goatnet]
+        github_args = (["--github", self.args.github_login] if self.args.github_login
+                       else ["--no-github-keys"])
         platform = run(["goat", "--context", ctx, "admin", "platform-admin", "revoke",
                         email, "--env", goatnet, "--full", "--no-ory", "--no-1password", "--apply",
-                        "--json", "--no-github-keys", *self.args.pubkey_args])
+                        "--json", *github_args, *self.args.pubkey_args])
         ssh_evidence = ssh_revoke_evidence(platform)
         host_ssh_verified = (ssh_evidence is not None
                              and ssh_evidence.get("host_readback") is True)
@@ -674,7 +722,7 @@ class Driver:
             ok = command_ok[plane] and state_ok
             status = CHECKED if ok else CHECK_FAILED
             if plane == "host-ssh-keys" and platform.returncode == 0:
-                binding_errors = [] if ssh_evidence is not None else ["structured SSH revoke evidence is missing"]
+                binding_errors = ssh_binding_errors(ssh_evidence, self.args.github_login)
                 after_ssh = after.get("ssh_status") if isinstance(after, dict) else None
                 after_console_clear = (isinstance(after_ssh, dict)
                                        and after_ssh.get("read_ok") is True
@@ -714,8 +762,15 @@ class Driver:
                         detail = "; ".join(no_key_errors)
                         ok = False
                         status = CHECK_FAILED
+                    elif self.args.github_source == "operator-unverified":
+                        detail = ("GitHub login is not bound to the person's manifest; add "
+                                  "identity.github to the manifest and run again")
+                        ok = False
+                        status = UNBOUND
                     else:
-                        detail = "no attributable keys: zero console rows and zero --pubkey-file keys"
+                        github_detail = (f"zero keys for GitHub login {self.args.github_login}"
+                                         if self.args.github_login else "manifest declares no GitHub account")
+                        detail = f"no attributable keys: zero console rows, zero --pubkey-file keys, {github_detail}"
                         ok = True
                         status = NOT_APPLICABLE
                 elif not binding_errors and not count_errors:
@@ -724,11 +779,16 @@ class Driver:
                         status = CHECK_FAILED
                         detail = ("host authorized_keys readback did not pass or console SSH "
                                   "state remains")
+                    elif self.args.github_source == "operator-unverified":
+                        status = UNBOUND
+                        detail = ("GitHub login is not bound to the person's manifest; add "
+                                  "identity.github to the manifest and run again")
+                        ok = False
                     else:
                         status = CHECKED
                         detail = ("host authorized_keys readback passed and no active console "
                                   "keys remain")
-            after_value = "absent" if ok else "present-or-unknown"
+            after_value = "absent" if ok or status == UNBOUND else "present-or-unknown"
             if (plane == "fabric-slot" and ok and self.teammates[goatnet] > 0
                     and self.structured_presence(after, "fabric_status") == "present"):
                 after_value = "retained-for-teammates"
@@ -736,6 +796,9 @@ class Driver:
                             after_value, detail)
             if plane == "host-ssh-keys" and ssh_evidence is not None:
                 value.update({
+                    "github_login": ssh_evidence.get("github_login"),
+                    "github_login_source": ssh_evidence.get("github_login_source"),
+                    "github_keys_read_ok": ssh_evidence.get("github_keys_read_ok"),
                     "keys_checked": ssh_evidence.get("keys_checked"),
                     "console_rows_any_status": ssh_evidence.get("console_rows_any_status"),
                     "pubkey_files": ssh_evidence.get("pubkey_files"),
@@ -777,6 +840,7 @@ class Driver:
             "present" if self.onepassword_present(self.op_before) else "absent")
         if self.args.openbao:
             found[(TEAM, "openbao")] = "present" if self.bao_before else "absent"
+        found[(TEAM, "github")] = "present" if self.github_present() else "absent"
         for identifier, before in self.account_before.items():
             found[(ACCOUNT, identifier)] = "present" if before["held"] else "absent"
         return found
@@ -838,6 +902,8 @@ class Driver:
                 result = ("removed" if before == "present" else "none held") + ", audit not recorded"
             elif value.get("after") == "retained-for-teammates":
                 result = "kept for teammates"
+            elif status == UNBOUND:
+                result = "removed, login unbound"
             elif status == PENDING:
                 result = "change proposed"
             elif status in VERIFIED_STATUSES:
@@ -993,6 +1059,186 @@ class Driver:
                        f"no live store session for {self.args.openbao_user}; next sign-in "
                        "is stopped by plane 10 (Kanidm group membership)")
 
+    def github_list(self, org: str, kind: str) -> set[str]:
+        proc = run(["gh", "api", "--paginate", f"orgs/{org}/{kind}?per_page=100", "--jq", ".[].login"])
+        if proc.returncode:
+            raise RuntimeError(f"cannot read GitHub {org} {kind}")
+        return {line.strip().casefold() for line in proc.stdout.splitlines() if line.strip()}
+
+    @staticmethod
+    def github_rows(endpoint: str, label: str) -> list[dict]:
+        proc = run(["gh", "api", "--paginate", endpoint, "--jq", ".[] | @json"])
+        if proc.returncode:
+            raise RuntimeError(f"cannot read GitHub {label}")
+        rows = []
+        for line in proc.stdout.splitlines():
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(f"cannot read GitHub {label}: malformed response") from exc
+            if not isinstance(row, dict):
+                raise RuntimeError(f"cannot read GitHub {label}: malformed row")
+            rows.append(row)
+        return rows
+
+    def github_invitations(self, org: str) -> tuple[list[dict], dict[str, list[dict]]]:
+        org_rows = self.github_rows(
+            f"orgs/{org}/invitations?per_page=100", f"{org} organisation invitations")
+        if not self.args.github_login:
+            return org_rows, {}
+        repos = self.github_rows(f"orgs/{org}/repos?per_page=100", f"{org} repositories")
+        repo_rows = {}
+        for row in repos:
+            repo = row.get("name")
+            if not isinstance(repo, str) or not repo:
+                raise RuntimeError(f"cannot read GitHub {org} repositories: malformed row")
+            repo_rows[repo] = self.github_rows(
+                f"repos/{org}/{repo}/invitations?per_page=100",
+                f"{org}/{repo} repository invitations")
+        return org_rows, repo_rows
+
+    def github_invitation_matches(self, row: dict, repository: bool = False) -> bool:
+        person = row.get("invitee") if repository else row
+        login = person.get("login") if isinstance(person, dict) else None
+        email = row.get("email")
+        return ((self.args.github_login and isinstance(login, str)
+                 and login.casefold() == self.args.github_login.casefold())
+                or (not repository and isinstance(email, str)
+                    and email.casefold() == self.email.casefold()))
+
+    def matching_github_invitations(
+            self, invitations: tuple[list[dict], dict[str, list[dict]]]
+    ) -> list[tuple[str | None, object]]:
+        matches = []
+        org_rows, repositories = invitations
+        for location, rows in [(None, org_rows), *repositories.items()]:
+            for row in rows:
+                if self.github_invitation_matches(row, location is not None):
+                    identifier = row.get("id")
+                    if not isinstance(identifier, (str, int)) or isinstance(identifier, bool):
+                        raise RuntimeError(
+                            f"GitHub invitation in {location or 'organisation'} has no valid id")
+                    matches.append((location, identifier))
+        return matches
+
+    def github_orgs(self) -> list[str]:
+        # The organisations to remove the person from: GOAT_OFFBOARD_GITHUB_ORGS,
+        # else what the checkout declares as goat_offboard_github_orgs. With
+        # neither, the plane names no target and fails the run.
+        return list(dict.fromkeys(self.configured_list(
+            "GOAT_OFFBOARD_GITHUB_ORGS", declared_value(self.args.repo, "goat_offboard_github_orgs"))))
+
+    def read_github_orgs(self) -> dict[
+            str, tuple[set[str], set[str], tuple[list[dict], dict[str, list[dict]]]]
+    ]:
+        return {org: (self.github_list(org, "members") if self.args.github_login else set(),
+                      self.github_list(org, "outside_collaborators") if self.args.github_login else set(),
+                      self.github_invitations(org))
+                for org in self.github_orgs()}
+
+    def github_enterprises(self) -> list[str]:
+        # The enterprises whose teams can grant organisation membership:
+        # GOAT_OFFBOARD_GITHUB_ENTERPRISES, else the checkout's declared
+        # goat_offboard_github_enterprises. None declared is allowed: such a
+        # membership then makes the organisation removal fail, and the error
+        # names this setting.
+        value = (os.getenv("GOAT_OFFBOARD_GITHUB_ENTERPRISES", "").strip()
+                 or declared_value(self.args.repo, "goat_offboard_github_enterprises") or "")
+        return list(dict.fromkeys(item.strip() for item in value.split(",") if item.strip()))
+
+    def github_team_members(self, enterprise: str, team: str) -> set[str]:
+        rows = self.github_rows(f"enterprises/{enterprise}/teams/{team}/memberships?per_page=100",
+                                f"enterprise {enterprise} team {team} members")
+        return {row["login"].casefold() for row in rows if isinstance(row.get("login"), str)}
+
+    def read_github_enterprise_teams(self) -> dict[str, dict[str, set[str]]]:
+        teams: dict[str, dict[str, set[str]]] = {}
+        for enterprise in self.github_enterprises():
+            try:
+                rows = self.github_rows(f"enterprises/{enterprise}/teams?per_page=100",
+                                        f"enterprise {enterprise} teams")
+            except RuntimeError as exc:
+                raise RuntimeError(
+                    f"{exc}: the signed-in GitHub account must be an owner of enterprise "
+                    f"{enterprise}, and its token must hold admin:enterprise "
+                    "(gh auth refresh -s admin:enterprise)") from exc
+            teams[enterprise] = {}
+            for row in rows:
+                slug = row.get("slug")
+                if not isinstance(slug, str) or not slug:
+                    raise RuntimeError(f"cannot read GitHub enterprise {enterprise} teams: malformed row")
+                teams[enterprise][slug] = self.github_team_members(enterprise, slug)
+        return teams
+
+    def github_enterprise_holdings(self, teams: dict[str, dict[str, set[str]]]) -> list[tuple[str, str]]:
+        login = (self.args.github_login or "").casefold()
+        return [(enterprise, team) for enterprise, rows in teams.items()
+                for team, members in rows.items() if login in members]
+
+    def github(self) -> dict:
+        login = (self.args.github_login or "").casefold()
+        orgs = self.github_orgs()
+        held_teams = self.github_enterprise_holdings(self.github_teams_before)
+        before_any = bool(held_teams)
+        # Enterprise teams first: while one grants organisation membership,
+        # an organisation owner cannot remove it (GitHub answers 403).
+        for enterprise, team in held_teams:
+            endpoint = f"enterprises/{enterprise}/teams/{team}/memberships/{self.args.github_login}"
+            if run(["gh", "api", "-X", "DELETE", endpoint]).returncode:
+                raise RuntimeError(f"cannot remove {self.args.github_login} from enterprise "
+                                   f"{enterprise} team {team}")
+        if held_teams:
+            run(["sleep", "3"])
+        for enterprise, team in held_teams:
+            if login in self.github_team_members(enterprise, team):
+                raise RuntimeError(f"GitHub enterprise {enterprise} team {team} membership remains")
+        for org in orgs:
+            members, outsiders, invitations = self.github_before[org]
+            matches = self.matching_github_invitations(invitations)
+            before_any |= login in members or login in outsiders or bool(matches)
+            if login in members:
+                if run(["gh", "api", "-X", "DELETE", f"orgs/{org}/memberships/{self.args.github_login}"]).returncode:
+                    raise RuntimeError(
+                        f"cannot remove GitHub membership from {org}; if an enterprise team "
+                        "grants it, declare goat_offboard_github_enterprises and run again")
+                run(["sleep", "3"])
+            if login and login in self.github_list(org, "outside_collaborators"):
+                if run(["gh", "api", "-X", "DELETE", f"orgs/{org}/outside_collaborators/{self.args.github_login}"]).returncode:
+                    raise RuntimeError(f"cannot remove GitHub repository grants from {org}")
+                run(["sleep", "3"])
+            for location, identifier in matches:
+                endpoint = (f"orgs/{org}/invitations/{identifier}" if location is None
+                            else f"repos/{org}/{location}/invitations/{identifier}")
+                if run(["gh", "api", "-X", "DELETE", endpoint]).returncode:
+                    target = org if location is None else f"{org}/{location}"
+                    raise RuntimeError(f"cannot remove GitHub invitation from {target}")
+            if login and login in self.github_list(org, "members"):
+                raise RuntimeError(f"GitHub membership remains in {org}")
+            if login and login in self.github_list(org, "outside_collaborators"):
+                raise RuntimeError(f"GitHub repository grants remain in {org}")
+            remaining = self.matching_github_invitations(self.github_invitations(org))
+            if remaining:
+                locations = ", ".join(org if location is None else f"{org}/{location}"
+                                      for location, _ in remaining)
+                raise RuntimeError(f"GitHub invitation remains in {locations}")
+        if self.args.github_source == "manifest-none":
+            return outcome(CHECKED, "present" if before_any else "absent", "absent",
+                           "manifest declares no GitHub account; no pending organisation invitations for the login email")
+        status = UNBOUND if self.args.github_source == "operator-unverified" else CHECKED
+        detail = ("absent from organisations, direct repository grants, and pending invitations"
+                  + (", and from enterprise teams" if self.github_enterprises() else ""))
+        if status == UNBOUND:
+            detail += ("; GitHub login is not bound to the person's manifest; add "
+                       "identity.github to the manifest and run again")
+        return outcome(status, "present" if before_any else "absent", "absent", detail)
+
+    def github_present(self) -> bool:
+        login = (self.args.github_login or "").casefold()
+        return bool(self.github_enterprise_holdings(self.github_teams_before)) or any(
+            login in members or login in outsiders
+            or bool(self.matching_github_invitations(invitations))
+            for members, outsiders, invitations in self.github_before.values())
+
     def execute(self, subjects: list[tuple[str, str, str, str | None]]) -> int:
         self.subjects = subjects
         self.email = subjects[0][2]
@@ -1035,7 +1281,7 @@ class Driver:
             self.goatnet(goatnet, handle, email)
             self.kanidm(goatnet, "collab-kanidm")
             self.kanidm(goatnet, "public-door-kanidm")
-        team_wide = [("onepassword", self.onepassword)]
+        team_wide = [("onepassword", self.onepassword), ("github", self.github)]
         if self.args.openbao:
             team_wide.insert(1, ("openbao", self.openbao))
         for plane, action in team_wide:
@@ -1045,6 +1291,7 @@ class Driver:
                 before_present = {
                     "onepassword": lambda: self.onepassword_present(self.op_before),
                     "openbao": lambda: bool(getattr(self, "bao_before", 0)),
+                    "github": self.github_present,
                 }[plane]()
                 value = outcome(CHECK_FAILED, "present" if before_present else "absent",
                                 "unknown", str(exc))
@@ -1067,7 +1314,7 @@ class Driver:
                     for value in rows.values()]
         if code == 0 and all(status in VERIFIED_STATUSES for status in statuses):
             self.receipt["outcome"] = "success"
-        elif PENDING in statuses and not any(
+        elif (UNBOUND in statuses or PENDING in statuses) and not any(
                 status in (CHECK_FAILED, NOT_RUN) for status in statuses):
             self.receipt["outcome"] = "incomplete"
         else:
@@ -1232,6 +1479,8 @@ def main() -> int:
   ops/scripts/offboard.sh <email-or-handle> --goatnet <name>
   ops/scripts/offboard.sh <email-or-handle> --all-goatnets --apply \\
     --reason left-service --confirmed-by <handle>
+  ops/scripts/offboard.sh <email-or-handle> --goatnet <name> --apply \\
+    --github-user <login> --github-user-unverified
 
 ordered planes:
   1. host-ssh-keys          7. sponsorship
@@ -1240,11 +1489,16 @@ ordered planes:
   4. netbird-setup-keys    10. public-door-kanidm
   5. netbird-user          11. onepassword
   6. fabric-slot           12. openbao (only with BAO_ADDR or --openbao-user)
+                           13. github
 
 apply credentials and environment:
-  goat contexts <goatnet>-op; signed-in op; COLLAB_KANIDM_URL;
+  goat contexts <goatnet>-op; signed-in gh and op; COLLAB_KANIDM_URL;
   COLLAB_KANIDM_IDM_ADMIN_PW; PUBLIC_DOOR_KANIDM_URL;
-  GOAT_IDM_ADMIN_PW (or public_door_idm_admin_pw_env);
+  GOAT_IDM_ADMIN_PW (or the variable the checkout names as
+  public_door_idm_admin_pw_env); GOAT_OFFBOARD_GITHUB_ORGS (or the
+  checkout's goat_offboard_github_orgs); GOAT_OFFBOARD_GITHUB_ENTERPRISES
+  (or goat_offboard_github_enterprises; gh signed in as an enterprise
+  owner with admin:enterprise);
   BAO_ADDR plus a store token and --openbao-user for the openbao plane;
   GOAT_OPERATOR_HANDLE; GOAT_PROFILE_DIR.
 
@@ -1305,6 +1559,12 @@ what it does NOT do (ADR 1187 section 7):
                         help=("the person's handle in a declared external account that "
                               "matches by declared handle; ID=- states they hold none; "
                               "repeatable"))
+    parser.add_argument("--github-user", default="",
+                        help=("cross-check the manifest's GitHub login, or supply it when "
+                              "used with --github-user-unverified"))
+    parser.add_argument("--github-user-unverified", action="store_true",
+                        help=("acknowledge that --github-user is operator-supplied because "
+                              "no selected manifest names identity.github"))
     parser.add_argument("--openbao-user", default="",
                         help=("the person's sign-in name in the team credential store "
                               "(ADR 1212); required when BAO_ADDR is set"))
@@ -1335,7 +1595,9 @@ what it does NOT do (ADR 1187 section 7):
     args.receipt = args.receipt or profile_dir / "offboard" / f"{safe}-{stamp}.json"
     args.repo = repo
     args.pubkey_args = [part for path in args.pubkey_file for part in ("--pubkey-file", path)]
+    args.github_login = args.github_user
     args.openbao = bool(os.getenv("BAO_ADDR") or args.openbao_user)
+    args.github_source = "unresolved"
     args.departure_dir = args.departure_dir or repo / offboard_departure.DIRECTORY
     try:
         if args.finish:
@@ -1367,6 +1629,18 @@ what it does NOT do (ADR 1187 section 7):
         driver = Driver(args)
         driver.fail(f"subject resolution: {exc}")
         return driver.finish(1)
+    try:
+        args.github_login, args.github_source = offboard_subject.resolve_github(
+            subjects, args.github_user, args.github_user_unverified, repo / "ops/operators")
+    except offboard_subject.Refusal as exc:
+        args.github_login = exc.github_login or ""
+        args.github_source = exc.github_source
+        if not args.apply:
+            print(f"offboard: REFUSE — {exc}", file=sys.stderr)
+            return 1
+        driver = Driver(args)
+        driver.fail(f"GitHub login resolution: {exc}")
+        return driver.finish(1)
     if not args.apply:
         print(f"\n==> offboard {args.subject} — goatnets:{' '.join(args.goatnets)} — PLAN ONLY")
         print(f"    receipt: {args.receipt} (not created in plan mode)")
@@ -1382,6 +1656,10 @@ what it does NOT do (ADR 1187 section 7):
             goatnet: active_tag_teammates(repo, goatnet, handle, org_prefixes[goatnet])
             for goatnet, handle, _, _ in subjects
         }
+        print(f"    GitHub login: {args.github_login or 'none'} ({args.github_source})")
+        if args.github_source == "operator-unverified":
+            print("    INCOMPLETE: this unverified login cannot produce a successful offboarding; "
+                  "add identity.github to the manifest and run again")
         for goatnet, handle, email, _ in subjects:
             print(f"    {goatnet}: {handle} <{email}>")
             print(f"    planes on {goatnet}:")

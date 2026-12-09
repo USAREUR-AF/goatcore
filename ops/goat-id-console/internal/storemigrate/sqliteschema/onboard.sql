@@ -118,11 +118,6 @@ CREATE TABLE IF NOT EXISTS onboard_proposals (
     offboard_finished_by TEXT NOT NULL DEFAULT '',
     offboard_finish_outcome TEXT NOT NULL DEFAULT '',
     offboard_finish_summary TEXT NOT NULL DEFAULT '',
-    offboard_github_status TEXT NOT NULL DEFAULT '',
-    offboard_github_note TEXT NOT NULL DEFAULT '',
-    offboard_github_id INTEGER NOT NULL DEFAULT 0,
-    offboard_github_org TEXT NOT NULL DEFAULT '',
-    offboard_github_checked_at INTEGER NOT NULL DEFAULT 0,
     -- When a runner claimed this row (onboarding/offboarding); the requeue
     -- sweep's anchor for a claim a dead runner abandoned (goat#977). 0 when
     -- unclaimed or requeued.

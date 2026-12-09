@@ -12,14 +12,12 @@ var ErrSecurityAdvanceQueued = errors.New("the person or invitation changed; rel
 
 // ApproveReviewedProposal binds an optional invitation to the same write
 // that admits the proposal to the runner. A failed approval leaves no intent.
-func (s *Store) ApproveReviewedProposal(ctx context.Context, p *Proposal, actor, note, intent, org string) error {
+func (s *Store) ApproveReviewedProposal(ctx context.Context, p *Proposal, actor, note, intent string) error {
 	owned, args := s.ownerFilter("owner_site", []any{ProposalApproved, actor, time.Now().Unix(), note, intent,
-		p.ID, ProposalSponsorApproved, p.Email, p.Handle, p.ManifestJSON, org})
+		p.ID, ProposalSponsorApproved, p.Email, p.Handle, p.ManifestJSON})
 	res, err := s.execAdmitted7788(ctx, p.ID, ProposalApproved,
-		`UPDATE onboard_proposals SET status=$1, decided_by=$2, decided_at=$3, note=$4, security_advance_pending=$5,
-		  offboard_github_org=COALESCE(NULLIF(offboard_github_org,''),$11)
-		  WHERE id=$6 AND status=$7 AND email=$8 AND handle=$9 AND manifest_json=$10
-		  AND ($11='' OR lower(offboard_github_org) IN ('',lower($11)))`+owned, args...)
+		`UPDATE onboard_proposals SET status=$1, decided_by=$2, decided_at=$3, note=$4, security_advance_pending=$5
+		  WHERE id=$6 AND status=$7 AND email=$8 AND handle=$9 AND manifest_json=$10`+owned, args...)
 	if err != nil {
 		return err
 	}
@@ -32,13 +30,12 @@ func (s *Store) ApproveReviewedProposal(ctx context.Context, p *Proposal, actor,
 
 // QueueSecurityAdvance records the verified binding before any call to GitHub.
 // The same record is available for cleanup if delivery is interrupted.
-func (s *Store) QueueSecurityAdvance(ctx context.Context, p *Proposal, intent, org string) error {
-	owned, args := s.ownerFilter("owner_site", []any{intent, org, p.ID, p.Email, p.Handle, p.ManifestJSON, ProposalOnboarded, ProposalEnrolled, p.RepoGrantsJSON})
+func (s *Store) QueueSecurityAdvance(ctx context.Context, p *Proposal, intent string) error {
+	owned, args := s.ownerFilter("owner_site", []any{intent, p.ID, p.Email, p.Handle, p.ManifestJSON, ProposalOnboarded, ProposalEnrolled, p.RepoGrantsJSON})
 	res, err := s.db.ExecContext(ctx, `UPDATE onboard_proposals
-		SET security_advance_pending=$1, offboard_github_org=COALESCE(NULLIF(offboard_github_org,''),$2)
-		WHERE id=$3 AND email=$4 AND handle=$5 AND manifest_json=$6 AND status IN ($7,$8)
-		  AND security_advance_pending='' AND repo_grants=COALESCE(NULLIF($9,''),'[]')
-		  AND lower(offboard_github_org) IN ('',lower($2))`+owned, args...)
+		SET security_advance_pending=$1
+		WHERE id=$2 AND email=$3 AND handle=$4 AND manifest_json=$5 AND status IN ($6,$7)
+		  AND security_advance_pending='' AND repo_grants=COALESCE(NULLIF($8,''),'[]')`+owned, args...)
 	if err != nil {
 		return err
 	}
@@ -73,9 +70,6 @@ func (s *Store) ProcessSecurityAdvance(ctx context.Context, id string, apply fun
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
-	}
-	if err := lockGitHubAccess(ctx, tx); err != nil {
 		return nil, err
 	}
 	current.SecurityAdvancePending = p.SecurityAdvancePending

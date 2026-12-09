@@ -1,6 +1,6 @@
 # shellcheck shell=bash disable=SC2034  # sourced by ../run.sh, which reads EXPECT
-# C6 and C10. A invites for a hub-owned record and B queues a separate
-# departure. A cannot see B's cleanup until replication has caught up.
+# The hub sends one invitation for its own record. The spoke cannot send
+# invitations, and healing replicates the outcome without a duplicate send.
 EXPECT=""
 
 github_lifecycle() {
@@ -10,7 +10,6 @@ github_lifecycle() {
     -e TEST_GITHUB_PARTITION_PHASE="$phase" -e TEST_GITHUB_PARTITION_SITE="site_$site" \
     -e TEST_GITHUB_PARTITION_DSN="host=$PFX-$site user=postgres password=$PW dbname=id_console_onboard sslmode=disable" \
     -e TEST_GITHUB_PARTITION_ID="$(cat "$SCRATCH/invite-id")" \
-    -e TEST_GITHUB_PARTITION_DEPARTURE="$(cat "$SCRATCH/departure-id")" \
     --entrypoint /usr/local/bin/github-lifecycle.test "$IMAGE" -test.run '^TestGitHubLifecyclePartition$'
 }
 
@@ -21,32 +20,26 @@ seed() {
     -v "$console:/src:ro" -v "$WORK:/out" -w /src "$go_image" \
     go test -c -o /out/github-lifecycle.test ./internal/handlers
   con_admit a "c6-invite-$RUN" "c6-invite-$RUN@example.org" > "$SCRATCH/invite-id"
-  con_admit b "c10-cleanup-$RUN" "c10-cleanup-$RUN@example.org" > "$SCRATCH/departure-id"
   runner_cycle a
-  runner_cycle b
 }
 
 write_a() { github_lifecycle a grant; }
 
 write_b() {
-  github_lifecycle b queue-cleanup
-  github_lifecycle a check
+  github_lifecycle b check
 }
 
 after_heal() {
   github_lifecycle b check
-  github_lifecycle a cleanup
+  github_lifecycle a check
 }
 
 check() {
-  local site invitation departure
+  local site invitation
   invitation="$(cat "$SCRATCH/invite-id")"
-  departure="$(cat "$SCRATCH/departure-id")"
   for site in a b; do
     expect_eq "$site: one invitation and no queued delivery" "$(cdb "$site" "
       SELECT jsonb_array_length(repo_grants::jsonb) || ':' || (repo_grants::jsonb->0->>'state') || ':' || security_advance_pending
       FROM onboard_proposals WHERE id='$invitation';")" "1:invited:"
-    expect_eq "$site: the spoke's cleanup verified by the hub" "$(cdb "$site" "
-      SELECT offboard_github_status FROM onboard_proposals WHERE id='$departure';")" verified
   done
 }

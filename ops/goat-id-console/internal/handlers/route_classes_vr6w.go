@@ -77,8 +77,6 @@ func withListedActions(pattern string, h http.Handler) http.Handler {
 // needs no target-identity check. targetGate passes an admin route listed
 // here and refuses an admin route listed nowhere.
 var routeNotTargetVr6w = map[string]string{ //nolint:gosec // behavior kept as reviewed for disclosure; lint cleanup goatcore#1028
-	"GET /departures/{id}/github":            "admin-only repository cleanup view; checks the proposal tier inside the handler",
-	"POST /departures/{id}/github":           "admin-only cleanup retry; checks the proposal tier and offboard step-up inside the handler",
 	"GET /onboarding/{id}/security-advance":  "admin-only profile preview; changes no identity or repository",
 	"POST /onboarding/{id}/security-advance": "admin-only explicit read access to one configured notice repository; does not change goatnet identity privileges",
 	"POST /onboarding":                       "admin-only profile preview for a pending approval; changes no identity or repository",

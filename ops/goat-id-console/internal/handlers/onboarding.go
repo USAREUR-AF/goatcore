@@ -1854,7 +1854,7 @@ func (s *Server) decideProposal(r *http.Request, id, action, decidedBy, note, re
 		if p.Status == onboardstore.ProposalOffboardRequested && strings.TrimSpace(note) == "" {
 			return "", &decideError{status: http.StatusBadRequest, msg: settleNoteRequiredMsg, code: flashSettleNoteRequired}
 		}
-		ok, err := s.Onboard.MarkOffboardedFrom(r.Context(), id, decidedBy, note, s.githubCleanupOrg())
+		ok, err := s.Onboard.MarkOffboardedFrom(r.Context(), id, decidedBy, note)
 		if err != nil {
 			return "", &decideError{status: http.StatusInternalServerError, msg: "could not record offboard", code: flashOffboardFailed}
 		}
@@ -1999,7 +1999,7 @@ func (s *Server) decideProposal(r *http.Request, id, action, decidedBy, note, re
 		if r.PostForm.Get("advance_invite") == "yes" {
 			approveErr = s.approveSecurityAdvance(r, p, decidedBy, note)
 		} else {
-			approveErr = s.Onboard.ApproveReviewedProposal(r.Context(), p, decidedBy, note, "", "")
+			approveErr = s.Onboard.ApproveReviewedProposal(r.Context(), p, decidedBy, note, "")
 		}
 		if err := approveErr; err != nil {
 			var de *decideError

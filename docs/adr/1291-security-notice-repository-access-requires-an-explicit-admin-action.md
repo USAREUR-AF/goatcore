@@ -7,7 +7,7 @@
 | Repo scope | goat core |
 | Supersedes | — |
 | Superseded by | — |
-| Amends | ADR-1187, ADR-1272 |
+| Amends | ADR-1187, ADR-1272 (§7) |
 | Related | ADR-1031, ADR-1182; [issue 1680](https://github.com/USAREUR-AF/goatcore/issues/1680) |
 
 ## TL;DR (for a layperson)
@@ -55,14 +55,14 @@ and later on an existing person's record.
   intact. Audit the selected person, approving admin, GitHub account id,
   repository, read permission and result. History stays outside general proposal
   JSON; the dedicated admin page presents its relevant result.
-- Track private repository cleanup on the console departure. Cancel invitations
-  and remove direct grants from the verified account across the configured
-  organization. Verify effective access afterward. Inherited access goes to an
-  organization owner. Cleanup failure keeps the step open and retryable.
-- Use a separate cleanup token with coverage of the organization's full private
-  inventory. The console verifies inventory coverage before removing access.
-  The workstation driver disables GitHub SSH-key lookup and retains its other
-  access cuts and readback.
+- Provision the grant credential on the hub or single-site console only.
+- Follow ADR 1272 §6 for revocation. An administrator runs
+  `offboard.sh --finish` under their own GitHub login to cancel outstanding
+  invitations, remove access in the declared organizations, and verify removal.
+  The sweep includes the notice repository. Its outcome is recorded on the
+  departure. Record a verified GitHub login in the operator manifest before
+  the finish, or explicitly declare `identity.github: "-"` for a person with
+  no account. The intake hint has no authority for revocation.
 
 ## Alternatives considered
 
@@ -89,8 +89,6 @@ broad onboarding token should be replaced and revoked. An `IAM-ADMIN` or
 rules. The console sends it using the organization owner's configured grant
 token. A deployment that uses 1Password stores the token there and resolves its
 reference during deployment ([ADR 1186](1186-credentials-at-rest-are-references-only.md)).
-The separate cleanup token needs repository Administration write and must be
-able to read the organization-owned private repository count.
 
 A remote GitHub write and a local database commit are not atomic. If recording
 fails after a write, the portal tells the admin to inspect GitHub and the audit
@@ -102,8 +100,8 @@ This replaces a broad implicit grant with a deliberately selected, least-privile
 recipient grant. The deployment credential is restricted to the single private
 distribution repository; the browser chooses neither its target nor its role.
 Admin authorization, CSRF, account-id checks, lifecycle-state checks and audit
-attribution are covered by regression tests. No deployment verification or live
-GitHub access change is inferred from local tests.
+attribution are covered by regression tests. The [threat model](../security/threat-model.md#front-door-sign-in-and-admin-consoles)
+records the grant credential boundary. Live verification is a separate rollout step.
 
 ## Trigger conditions for revisit
 

@@ -14,7 +14,6 @@ import (
 
 // departureRow is one line of the register.
 type departureRow struct {
-	ID          string
 	Handle      string
 	Env         string
 	Status      string // offboard-requested | offboarding | offboarded | offboard-failed
@@ -49,7 +48,6 @@ func departureRows(ps []onboardstore.Proposal) ([]departureRow, int) {
 	rows, open := make([]departureRow, 0, len(ps)), 0
 	for _, p := range ps {
 		row := departureRow{
-			ID:     p.ID,
 			Handle: p.Handle, Env: p.Env, Status: p.Status,
 			ReasonClass: p.OffboardReasonClass, ReasonText: p.OffboardReasonText,
 			Effective: p.OffboardEffective, RequestedBy: p.OffboardRequestedBy,
@@ -63,10 +61,9 @@ func departureRows(ps []onboardstore.Proposal) ([]departureRow, int) {
 		case "failed", "incomplete":
 			row.FinishState = p.OffboardFinishOutcome
 		}
-		// A departure closes after the runner's cut, finish step, and any
-		// queued GitHub cleanup have all succeeded.
-		githubDone := p.OffboardGitHubStatus == "" || p.OffboardGitHubStatus == onboardstore.GitHubOffboardVerified
-		if p.Status == onboardstore.ProposalOffboarded && row.FinishState == "done" && githubDone {
+		// A departure is closed only when the runner's cut landed AND the
+		// finish step reported success: until then it counts as open.
+		if p.Status == onboardstore.ProposalOffboarded && row.FinishState == "done" {
 			row.State = "cut"
 		} else {
 			open++

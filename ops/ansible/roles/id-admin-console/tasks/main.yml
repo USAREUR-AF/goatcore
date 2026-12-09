@@ -38,36 +38,13 @@
       turn off id_admin_console_frontdoor_tls_enabled.
     quiet: true
 
-- name: Validate optional security-notice access configuration
+- name: Validate optional security-notice access configuration on the hub
   ansible.builtin.assert:
     that:
-      - (id_admin_console_security_advance_repo | default('') | length > 0) == (id_admin_console_security_advance_token | default('') | length > 0)
-      - not id_admin_console_security_advance_repo or (id_admin_console_security_advance_repo.split('/')[0] | lower) == (id_admin_console_github_offboard_org | lower)
-      - not id_admin_console_security_advance_repo or (id_admin_console_github_offboard_token | trim | length) > 0
-    fail_msg: "X-ADVANCE-001: when security notices are enabled, configure the grant token and a separate cleanup token for the organization that owns the repository"
+      - (id_admin_console_security_advance_repo | trim | length > 0) == (id_admin_console_security_advance_token | trim | length > 0)
+    fail_msg: "X-ADVANCE-001: set both SECURITY_ADVANCE_REPO and GITHUB_SECURITY_ADVANCE_TOKEN on the hub, or leave both empty"
   no_log: true
-
-- name: Check for an existing GitHub cleanup configuration
-  ansible.builtin.shell:
-    cmd: |
-      if [ -f {{ id_admin_console_envfile | quote }} ]; then
-        grep -q '^GITHUB_OFFBOARD_ORG=.' {{ id_admin_console_envfile | quote }}
-      else
-        exit 1
-      fi
-  register: idac_existing_github_cleanup
-  changed_when: false
-  failed_when: idac_existing_github_cleanup.rc not in [0, 1]
-  check_mode: false
-  when:
-    - (id_admin_console_github_offboard_org | trim | length) == 0
-    - not (id_admin_console_allow_github_offboard_clear | bool)
-
-- name: Refuse to silently disable GitHub cleanup on redeploy
-  ansible.builtin.assert:
-    that: idac_existing_github_cleanup.rc == 1
-    fail_msg: "X-ADVANCE-001: restore the configured cleanup organization or explicitly set id_admin_console_allow_github_offboard_clear"
-  when: idac_existing_github_cleanup is not skipped
+  when: id_admin_console_is_hub_or_single_site | bool
 
 - name: Require id-admin-console inputs
   ansible.builtin.assert:

@@ -177,9 +177,6 @@ export GHCR_TOKEN=""  # SECRET
 export GH_TOKEN=""  # SECRET
 
 # ops/ansible/roles/id-admin-console/defaults/main.yml, ops/goat-id-console/internal/config/config.go
-export GITHUB_OFFBOARD_TOKEN=""  # SECRET
-
-# ops/ansible/roles/id-admin-console/defaults/main.yml, ops/goat-id-console/internal/config/config.go
 export GITHUB_SECURITY_ADVANCE_TOKEN=""  # SECRET
 
 # ops/enrollment/cmd/wg-cp0/bundle_create_invoke.go
@@ -1596,13 +1593,13 @@ export FIXTURE_CLIENT=""
 # ops/scripts/test_offboard_subject.py
 export FIXTURE_LOG=""
 
-# ops/scripts/test_offboard_driver.py
+# ops/scripts/test_offboard_driver.py, ops/scripts/test_offboard_transition.py
 export FIXTURE_MODE=""
 
 # ops/scripts/test_offboard_driver.py, ops/scripts/test_offboard_subject.py
 export FIXTURE_ROOT=""
 
-# ops/offboard/test_plugins.py, ops/scripts/test_offboard_driver.py
+# ops/offboard/test_plugins.py, ops/scripts/test_offboard_driver.py …
 export FIXTURE_STATE=""
 
 # ops/bootstrap/build-image-orin.sh
@@ -1751,9 +1748,6 @@ export GITHUB_BASE_REF=""
 
 # ops/ci/check-cross-pr-id-uniqueness.py
 export GITHUB_GRAPHQL_URL=""
-
-# ops/goat-id-console/internal/config/config.go
-export GITHUB_OFFBOARD_ORG=""
 
 # .github/actions/apt-failover/action.yml
 export GITHUB_REPOSITORY_OWNER=""
@@ -1937,6 +1931,12 @@ export GOAT_MESH_PROBE=""
 
 # ops/scripts/lib/keep-awake.sh
 export GOAT_NO_CAFFEINATE=""
+
+# ops/scripts/offboard_driver.py
+export GOAT_OFFBOARD_GITHUB_ENTERPRISES=""
+
+# ops/scripts/offboard_transition.py
+export GOAT_OFFBOARD_GITHUB_ORGS=""
 
 # ops/scripts/ansible-preflight.sh, ops/scripts/lib/one_role.py
 export GOAT_ONE_ROLE_COPY=""
@@ -3791,24 +3791,6 @@ export TD_KILL_WAIT=""
 
 # ops/federation-e2e/units/twodrivers.sh
 export TD_PHASE_14_ONLY=""
-
-# ops/goat-id-console/internal/handlers/github_partition_test.go
-export TEST_GITHUB_PARTITION_DEPARTURE=""
-
-# ops/goat-id-console/internal/handlers/github_partition_test.go
-export TEST_GITHUB_PARTITION_DSN=""
-
-# ops/goat-id-console/internal/handlers/github_partition_test.go
-export TEST_GITHUB_PARTITION_ID=""
-
-# ops/goat-id-console/internal/handlers/github_partition_test.go
-export TEST_GITHUB_PARTITION_PHASE=""
-
-# ops/goat-id-console/internal/handlers/github_partition_test.go
-export TEST_GITHUB_PARTITION_SITE=""
-
-# ops/goat-id-console/internal/handlers/github_partition_test.go
-export TEST_GITHUB_PARTITION_DEPARTURE=""
 
 # ops/goat-id-console/internal/handlers/github_partition_test.go
 export TEST_GITHUB_PARTITION_DSN=""

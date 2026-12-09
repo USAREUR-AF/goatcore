@@ -9,7 +9,7 @@ A deployment declares its accounts in ops/offboard/accounts.yaml:
     accounts:
       - id: paging                 # the row's name in the table and the record
         type: pagerduty            # the plug-in: ops/offboard/plugins/<type>
-        match: email               # email | declared
+        match: email               # email | github | declared
         credential_env: [PAGING_API_TOKEN]   # NAMES of variables, never values
         options: {}                # passed to the plug-in unchanged
       - id: site-router-logins
@@ -46,7 +46,7 @@ DECLARATION = "ops/offboard/accounts.yaml"
 PLUGINS = "ops/offboard/plugins"
 IDENT = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-MATCHES = ("email", "declared")
+MATCHES = ("email", "github", "declared")
 NONE_HELD = "-"
 TIMEOUT = 120
 
@@ -139,16 +139,19 @@ def declared_handles(repo: Path, subjects, account_id: str) -> list[str] | None:
     return list(dict.fromkeys(found)) if said else None
 
 
-def identities(account: dict, repo: Path, subjects, email: str,
+def identities(account: dict, repo: Path, subjects, email: str, github_login: str | None,
                supplied: dict[str, list[str]]) -> list[str]:
     """Who the person is in this account. Never a name pattern: the login
-    email, or handles declared for this
+    email, the manifest-bound GitHub login, or handles declared for this
     account in the manifest or with --account-handle."""
     identifier = account["id"]
     declared = declared_handles(repo, subjects, identifier)
     extra = supplied.get(identifier)
     if account["match"] == "email":
         return list(dict.fromkeys([email, *(declared or []), *(extra or [])]))
+    if account["match"] == "github":
+        base = [github_login] if github_login else []
+        return list(dict.fromkeys([*base, *(declared or []), *(extra or [])]))
     if declared is None and extra is None:
         raise Refusal(
             f"account {identifier} matches by declared handle and none is declared: add "

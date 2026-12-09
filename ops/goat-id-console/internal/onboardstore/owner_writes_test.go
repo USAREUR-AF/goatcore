@@ -296,7 +296,7 @@ func TestRevocationsAreNotOwnerFiltered(t *testing.T) {
 		t.Fatalf("offboard result at site_a: %v", err)
 	}
 	p2 := newProposalIn(t, b, ProposalOnboarded)
-	if ok, err := a.MarkOffboardedFrom(ctx, p2.ID, "admin@example.org", "left", ""); err != nil || !ok {
+	if ok, err := a.MarkOffboardedFrom(ctx, p2.ID, "admin@example.org", "left"); err != nil || !ok {
 		t.Fatalf("offboard mark at site_a of a site_b proposal: %v, %v", ok, err)
 	}
 	p3 := newProposalIn(t, b, ProposalOffboarding)
@@ -373,12 +373,12 @@ func init() {
 		ownedWrite{"ApproveReviewedProposal", func(t *testing.T, by *Store) func(*Store) error {
 			p := newProposalIn(t, by, ProposalSponsorApproved)
 			return func(at *Store) error {
-				return at.ApproveReviewedProposal(t.Context(), p, "admin", "", "{}", "example-org")
+				return at.ApproveReviewedProposal(t.Context(), p, "admin", "", "{}")
 			}
 		}},
 		ownedWrite{"QueueSecurityAdvance", func(t *testing.T, by *Store) func(*Store) error {
 			p := newProposalIn(t, by, ProposalOnboarded)
-			return func(at *Store) error { return at.QueueSecurityAdvance(t.Context(), p, "{}", "example-org") }
+			return func(at *Store) error { return at.QueueSecurityAdvance(t.Context(), p, "{}") }
 		}},
 		ownedWrite{"ArchiveProposal", func(t *testing.T, by *Store) func(*Store) error {
 			p := newProposalIn(t, by, ProposalOnboarded)

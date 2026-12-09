@@ -62,7 +62,6 @@ import (
 // Hydra clients, the invite store, and the audit emitter.
 type Server struct {
 	SecurityAdvance    *securityadvance.Client
-	GitHubOffboard     *securityadvance.Offboarder
 	securityAdvanceKey string
 	// trustedProxies caches the resolved oauth2-proxy sidecar addresses (GHSA-6x9h).
 	trustedProxies trustedProxySet
@@ -161,23 +160,15 @@ func NewServer(
 		return nil, err
 	}
 	nonce := mintNonce()
-	if cfg.GitHubOffboardToken != "" && cfg.GitHubOffboardOrg == "" {
-		return nil, errors.New("X-ADVANCE-001: set GITHUB_OFFBOARD_ORG for the cleanup token")
-	}
+	isHubOrSingle := cfg.Site.SingleSite() || cfg.Site.IsHub()
 	var advance *securityadvance.Client
-	if cfg.SecurityAdvanceRepo != "" || cfg.SecurityAdvanceToken != "" {
+	if !isHubOrSingle && cfg.SecurityAdvanceToken != "" {
+		return nil, errors.New("X-ADVANCE-001: GITHUB_SECURITY_ADVANCE_TOKEN is restricted to the hub")
+	}
+	if isHubOrSingle && (cfg.SecurityAdvanceRepo != "" || cfg.SecurityAdvanceToken != "") {
 		advance, err = securityadvance.New(cfg.SecurityAdvanceRepo, cfg.SecurityAdvanceToken, nil)
 		if err != nil {
 			return nil, fmt.Errorf("X-ADVANCE-001: %w", err)
-		}
-		owner, _, _ := strings.Cut(advance.Repo(), "/")
-		if !strings.EqualFold(owner, cfg.GitHubOffboardOrg) {
-			return nil, errors.New("X-ADVANCE-001: SECURITY_ADVANCE_REPO must belong to GITHUB_OFFBOARD_ORG")
-		}
-		if cfg.GitHubOffboardToken == "" || (!cfg.Site.SingleSite() && !cfg.Site.IsHub()) {
-			// GitHub writes share one database authority with cleanup.
-			// Pause invitations if there is no configured removal credential.
-			advance = nil
 		}
 	}
 	// The framework registry is a DISPLAY input, so a load failure must not
@@ -211,9 +202,6 @@ func NewServer(
 		SES:                sesapi.New(cfg.SESAPIRegion, cfg.SESAPIAccessKeyID, cfg.SESAPISecretAccessKey),
 		CollabDoor:         kanidmdoor.New(cfg.CollabDoorURL, cfg.CollabDoorAdminPW),
 		PublicDoor:         kanidmdoor.New(cfg.PublicDoorURL, cfg.PublicDoorAdminPW),
-	}
-	if cfg.GitHubOffboardOrg != "" || cfg.GitHubOffboardToken != "" {
-		s.GitHubOffboard = securityadvance.NewOffboarder(cfg.GitHubOffboardOrg, cfg.GitHubOffboardToken, nil)
 	}
 	if len(cfg.TrustedProxyHosts) > 0 && !cfg.TrustNoProxy && !cfg.DevBypassAuth {
 		// Read this container's networks now, at startup (GHSA-6x9h): a
@@ -562,8 +550,6 @@ func (s *Server) Routes() http.Handler {
 	// plane, the same altitude as the portal's operator-only roster.
 	mux.HandleFunc("GET /offboard-verify", admin(s.handleOffboardVerify))
 	mux.HandleFunc("GET /departures", admin(s.handleDepartures))
-	mux.HandleFunc("GET /departures/{id}/github", s.adminGate(s.handleGitHubOffboard))
-	mux.HandleFunc("POST /departures/{id}/github", s.adminGate(s.handleGitHubOffboardRetry))
 	mux.HandleFunc("GET /access-review", admin(s.handleAccessReview))
 
 	mux.HandleFunc("GET /permissions", admin(s.handlePermissions))

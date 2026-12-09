@@ -42,7 +42,7 @@
         },
         "github": {
           "type": "string",
-          "description": "Legacy optional GitHub login retained for compatibility with existing manifests. Not collected by intake or used to manage GitHub access."
+          "description": "Operator-verified GitHub login for workstation offboarding. Set to \"-\" when the person holds no GitHub account. Intake leaves this field unset."
         },
         "github_username_hint": {
           "type": "string",
