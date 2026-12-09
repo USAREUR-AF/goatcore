@@ -142,11 +142,22 @@ id_admin_console_github_onboard_token: "{{ lookup('env', 'GITHUB_ONBOARD_TOKEN')
 # selection). To enable on a three-Orin site: override these to the
 # real URLs in group_vars/<site>_hosts/vars.yml.
 id_admin_console_idp_tenant_kratos_admin_url: "http://kratos-admin:4434"
-id_admin_console_idp_tenant_hydra_admin_url: "http://hydra-admin:4445"
+# With ory_admin_mtls (roles/ory) Hydra's admin listener serves TLS and admits
+# the console's SVID, so the URL is https.
+id_admin_console_idp_tenant_hydra_admin_url: "{{ 'https' if (ory_admin_mtls | default(false) | bool) else 'http' }}://hydra-admin:4445"
 id_admin_console_idp_tenant_label: "Site users"
 id_admin_console_idp_operator_kratos_admin_url: ""
 id_admin_console_idp_operator_hydra_admin_url: ""
 id_admin_console_idp_operator_label: "Operators"
+# The SPIFFE ID each IdP's admin listener must present. Set, the console's
+# admin client for that listener calls it over mutual TLS with the console's
+# SVID (the files the spiffe-helper below writes) and accepts only that ID;
+# the URL above must then be https. Empty, the client is unchanged. The tenant
+# Hydra ID follows ory_admin_mtls (roles/ory), on the same trust domain.
+id_admin_console_idp_tenant_kratos_admin_spiffe_id: ""
+id_admin_console_idp_tenant_hydra_admin_spiffe_id: "{{ ('spiffe://' ~ (spire_trust_domain if spire_trust_domain is defined else (site_id | mandatory) ~ '.' ~ (site_dns_zone | mandatory)) ~ '/hydra') if (ory_admin_mtls | default(false) | bool) else '' }}"
+id_admin_console_idp_operator_kratos_admin_spiffe_id: ""
+id_admin_console_idp_operator_hydra_admin_spiffe_id: ""
 
 # Onboarding engine (ADR 1062/1071 — the console OWNS the engine now, extracted
 # from the data-fabric portal per docs/design/onboarding-extraction-plan.md).
@@ -308,10 +319,10 @@ id_admin_console_mtls_onboard_enabled: false
 id_admin_console_frontdoor_tls_enabled: false
 id_admin_console_frontdoor_tls_addr: ":8443"
 # The spiffe-helper sidecar and the /svid mount run when any leg uses the
-# console's SVID: the mTLS onboarding listener, the front-door listener, or the
+# console's SVID: the mTLS onboarding listener, the front-door listener, the
 # database connection with sslmode=verify-full (id_admin_console_db_tls,
-# id-admin-console-store).
-id_admin_console_svid_enabled: "{{ (id_admin_console_mtls_onboard_enabled | default(false) | bool) or (id_admin_console_frontdoor_tls_enabled | default(false) | bool) or (id_admin_console_db_tls | default(false) | bool) }}"
+# id-admin-console-store), or an IdP admin client with a SPIFFE ID above.
+id_admin_console_svid_enabled: "{{ (id_admin_console_mtls_onboard_enabled | default(false) | bool) or (id_admin_console_frontdoor_tls_enabled | default(false) | bool) or (id_admin_console_db_tls | default(false) | bool) or ((id_admin_console_idp_tenant_kratos_admin_spiffe_id ~ id_admin_console_idp_tenant_hydra_admin_spiffe_id ~ id_admin_console_idp_operator_kratos_admin_spiffe_id ~ id_admin_console_idp_operator_hydra_admin_spiffe_id) | length > 0) }}"
 # spiffe-helper sidecar wiring (mirrors the fabric-health role). The helper runs
 # as the console's UID so the 0600 SVID key it writes is readable by the console.
 # The sidecar image is the digest-pinned fabric_health_spiffe_helper_image from

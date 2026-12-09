@@ -38,6 +38,23 @@
       turn off id_admin_console_frontdoor_tls_enabled.
     quiet: true
 
+- name: Require https for each IdP admin URL whose SPIFFE ID is set
+  ansible.builtin.assert:
+    that:
+      - item.id | length == 0 or (item.url | default('', true)).startswith('https://')
+    fail_msg: >-
+      {{ item.name }} is {{ item.id }} on {{ inventory_hostname }} but its admin URL is
+      "{{ item.url }}": a listener called with the console's SVID is https. Set the URL
+      to https://, or empty the SPIFFE ID.
+    quiet: true
+  loop:
+    - { name: id_admin_console_idp_tenant_kratos_admin_spiffe_id, id: "{{ id_admin_console_idp_tenant_kratos_admin_spiffe_id }}", url: "{{ id_admin_console_idp_tenant_kratos_admin_url }}" }
+    - { name: id_admin_console_idp_tenant_hydra_admin_spiffe_id, id: "{{ id_admin_console_idp_tenant_hydra_admin_spiffe_id }}", url: "{{ id_admin_console_idp_tenant_hydra_admin_url }}" }
+    - { name: id_admin_console_idp_operator_kratos_admin_spiffe_id, id: "{{ id_admin_console_idp_operator_kratos_admin_spiffe_id }}", url: "{{ id_admin_console_idp_operator_kratos_admin_url }}" }
+    - { name: id_admin_console_idp_operator_hydra_admin_spiffe_id, id: "{{ id_admin_console_idp_operator_hydra_admin_spiffe_id }}", url: "{{ id_admin_console_idp_operator_hydra_admin_url }}" }
+  loop_control:
+    label: "{{ item.name }}"
+
 - name: Require id-admin-console inputs
   ansible.builtin.assert:
     that:
