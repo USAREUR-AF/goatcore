@@ -2828,7 +2828,10 @@ mod tests {
             rows.iter().any(|x| x.check == "host-firewall"
                 && x.outcome == "BLOCKED"
                 && x.code.as_deref() == Some("GB-279")),
-            "{rows:?}"
+            "{:?}",
+            rows.iter()
+                .map(|x| (&x.check, &x.outcome, &x.code))
+                .collect::<Vec<_>>()
         );
         let gv = r.path().join("ops/ansible/group_vars/peering_edges");
         std::fs::create_dir_all(&gv).unwrap();
@@ -2838,7 +2841,10 @@ mod tests {
         assert!(
             rows.iter()
                 .any(|x| x.check == "host-firewall" && x.outcome == "BLOCKED"),
-            "{rows:?}"
+            "{:?}",
+            rows.iter()
+                .map(|x| (&x.check, &x.outcome, &x.code))
+                .collect::<Vec<_>>()
         );
     }
 
