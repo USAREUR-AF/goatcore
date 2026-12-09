@@ -1103,14 +1103,27 @@
     - reload relay-health compose
     - restart relay-metrics-ingest
 
+# Without the switch the role only removes the entry an earlier run made, where
+# this host's SPIRE server answers (a goatnet without SPIRE has no entry).
+- name: relay-health | SPIRE server answers (ingest front door entry)
+  ansible.builtin.command:
+    argv: [docker, exec, spire-server, "{{ spire_bin_dir | default('/opt/spire/bin') }}/spire-server", healthcheck]
+  register: relay_metrics_ingest_spire_server
+  changed_when: false
+  failed_when: false
+  become: true
+  when: not (relay_metrics_ingest_frontdoor_tls_enabled | bool)
+
 - name: relay-health | SPIRE entry for the ingest's spiffe-helper
   ansible.builtin.include_tasks: "{{ role_path }}/../spire/tasks/entry.yml"
   vars:
     spire_entry_spiffe_id: relay-metrics-ingest
     spire_entry_selector: "docker:label:com.docker.compose.service:relay-metrics-ingest-spiffe-helper"
     spire_entry_dns_name: relay-metrics-ingest
-    spire_entry_state: present
-  when: relay_metrics_ingest_frontdoor_tls_enabled | bool
+    spire_entry_state: "{{ 'present' if (relay_metrics_ingest_frontdoor_tls_enabled | bool) else 'absent' }}"
+  when: >-
+    (relay_metrics_ingest_frontdoor_tls_enabled | bool)
+    or (relay_metrics_ingest_spire_server.rc | default(1)) == 0
 
 - name: relay-health | render the ingest front-door compose overlay
   ansible.builtin.template:

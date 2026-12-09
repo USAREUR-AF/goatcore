@@ -282,6 +282,22 @@ class IngestDeclarations(unittest.TestCase):
                          "docker:label:com.docker.compose.service:relay-metrics-ingest-spiffe-helper")
         self.assertIn("relay-metrics-ingest-spiffe-helper:", RELAY_MTLS_OVERLAY.read_text())
 
+    def test_switch_off_removes_the_entry_where_spire_answers(self):
+        from jinja2 import Environment
+        tasks = yaml.safe_load(RELAY_TASKS.read_text())
+        entry = [t for t in tasks if "spire/tasks/entry.yml" in str(t.get("ansible.builtin.include_tasks", ""))][0]
+        env = Environment()
+        env.filters["bool"] = bool
+        state = env.from_string(entry["vars"]["spire_entry_state"])
+        when = env.compile_expression(entry["when"].strip())
+        for on, rc, runs, want in ((True, None, True, "present"), (False, 0, True, "absent"), (False, 1, False, None)):
+            with self.subTest(on=on, rc=rc):
+                ctx = {"relay_metrics_ingest_frontdoor_tls_enabled": on,
+                       "relay_metrics_ingest_spire_server": {} if rc is None else {"rc": rc}}
+                self.assertEqual(bool(when(**ctx)), runs)
+                if runs:
+                    self.assertEqual(state.render(**ctx), want)
+
 
 if __name__ == "__main__":
     unittest.main()
