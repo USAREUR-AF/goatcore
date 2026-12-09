@@ -727,6 +727,13 @@
 - name: Carriage | signer key and certificate
   ansible.builtin.include_tasks: carriage-signer.yml
 
+# With a Kratos admin URL set, the portal joins the internal ory-admin network
+# (the Kratos admin API's only container path), which its compose file then
+# declares external.
+- name: ory-admin network exists (portal reads the Kratos admin API)
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/ory-admin-network.yml"
+  when: portal_kratos_admin_url | length > 0
+
 - name: Render docker-compose for portal
   ansible.builtin.template:
     src: docker-compose.yml.j2

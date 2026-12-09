@@ -124,7 +124,11 @@ services:
     ports:
       # Public flows (browser) — Traefik fronts these as auth.<site>.netbird.legacy.example
       - "127.0.0.1:${KRATOS_PUBLIC_HOST_PORT:-4433}:4433"
-      # Admin API — kept loopback-only; ops use docker exec or compose run.
+      # Admin API, no authentication of its own. Published on 127.0.0.1 for
+      # host jobs (ansible uri tasks, netbird-admin-reconcile, identity-reconcile,
+      # goat over ssh). Containers reach it as kratos-admin:4434 on the internal
+      # ory-admin network; the ory-admin-guard role refuses it to non-root host
+      # processes dialing a container address and to every other bridge.
       - "127.0.0.1:${KRATOS_ADMIN_HOST_PORT:-4434}:4434"
     command: ["serve", "-c", "/etc/config/kratos.yaml", "--watch-courier"]
     volumes:
@@ -134,8 +138,13 @@ services:
       # The `ory` role always creates this dir; it is EMPTY + unreferenced unless
       # icam_federation.enabled, so default-off is a zero-behavior mount.
       - ./ory/claim-maps:/etc/config/claim-maps:ro
+    # mgmt: Traefik (public 4433), postgres-a. ory-admin: the admin API's only
+    # container path, under the alias kratos-admin (scoped to that network, so
+    # the name does not resolve from mgmt).
     networks:
-      - mgmt
+      mgmt:
+      ory-admin:
+        aliases: [kratos-admin]
     # A GET, never --spider: /health/ready answers GET only (ory/x healthx), and
     # GNU wget, the FIPS images' wget, sends HEAD for --spider. Busybox wget
     # (the upstream images) takes the same flags. ops/ory-fips/tests/compose-healthcheck.sh
@@ -191,13 +200,19 @@ services:
     ports:
       # Public OAuth2/OIDC endpoints — Traefik fronts as oauth2.<site>.netbird.legacy.example
       - "127.0.0.1:${HYDRA_PUBLIC_HOST_PORT:-4444}:4444"
-      # Admin API — kept loopback-only.
+      # Admin API, no authentication of its own: published on 127.0.0.1 for
+      # host jobs; containers reach it as hydra-admin:4445 on ory-admin. Same
+      # placement and guard as Kratos's admin API above.
       - "127.0.0.1:${HYDRA_ADMIN_HOST_PORT:-4445}:4445"
     command: ["serve", "-c", "/etc/config/hydra.yaml", "all"]
     volumes:
       - ./ory/hydra.yaml:/etc/config/hydra.yaml:ro
+    # mgmt: Traefik (public 4444), postgres-a. ory-admin: the admin API's only
+    # container path, under the alias hydra-admin.
     networks:
-      - mgmt
+      mgmt:
+      ory-admin:
+        aliases: [hydra-admin]
     # A GET, never --spider: see the kratos healthcheck.
     healthcheck:
       test: ["CMD-SHELL", "wget --quiet --tries=1 -O /dev/null http://localhost:4445/health/ready || exit 1"]
@@ -239,8 +254,8 @@ services:
       NPM_CONFIG_UPDATE_NOTIFIER: "false"
       KRATOS_PUBLIC_URL: "http://kratos:4433"
       KRATOS_BROWSER_URL: "${SITE_FQDN_FOR_AUTH:?set SITE_FQDN_FOR_AUTH (https://auth.<site>.<zone>)}"
-      KRATOS_ADMIN_URL: "http://kratos:4434"
-      HYDRA_ADMIN_URL: "http://hydra:4445"
+      KRATOS_ADMIN_URL: "http://kratos-admin:4434"
+      HYDRA_ADMIN_URL: "http://hydra-admin:4445"
       BASE_URL: "/"
       COOKIE_SECRET: "${UI_COOKIE_SECRET:?set UI_COOKIE_SECRET (32+ char random)}"
       CSRF_COOKIE_NAME: "ui_csrf"
@@ -257,8 +272,20 @@ services:
     ports:
       # Loopback-only — only Traefik routes traffic to this container.
       - "127.0.0.1:${SELFSERVICE_UI_HOST_PORT:-3001}:3000"
+    # mgmt for Traefik and Kratos's public API; ory-admin for the two admin APIs.
     networks:
       - mgmt
+      - ory-admin
     restart: unless-stopped
     labels:
       - "block=21D.1.b"
+
+networks:
+  # Internal network for the Kratos and Hydra admin APIs. Created before this
+  # overlay comes up by ops/ansible/tasks/ory-admin-network.yml (internal,
+  # bridge device br-ory-admin), which ory-deploy.yml includes; external here
+  # so every compose file that joins it, this one included, declares it the
+  # same way.
+  ory-admin:
+    external: true
+    name: ory-admin

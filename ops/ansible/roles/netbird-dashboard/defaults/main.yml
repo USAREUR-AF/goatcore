@@ -113,7 +113,8 @@ netbird_dashboard_oidc_redirect_uris:
   - "{{ netbird_dashboard_self_url }}/silent-auth"
 
 # -- Hydra admin API endpoint (loopback on mgmt-host) -----------------------
-# docker-compose.ory.yml binds Hydra admin at 127.0.0.1:4445 by default.
+# docker-compose.ory.yml publishes Hydra admin on the host's 127.0.0.1:4445
+# by default (containers reach it only on the internal ory-admin network).
 # Same port assumption as ory role's first-admin import task.
 netbird_dashboard_hydra_admin_url: "http://127.0.0.1:4445"
 # The same Hydra's public endpoint: a confidential client's secret is checked

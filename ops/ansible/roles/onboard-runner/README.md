@@ -83,8 +83,9 @@ neither is rendered and the runner works single-site. A site without a hub fails
 - **NetBird** (`<SITE>_NB_API_TOKEN`) — the native setup-key mint, over the public
   mgmt API (internet-reachable, no mesh).
 - **Ory** — `GOAT_ONBOARD_KRATOS_LOCAL=1` + `GOAT_ONBOARD_KRATOS_ADMIN_URL=`
-  `http://mgmt-host-kratos-1:4434`, so the Ory leg runs `curl` in-container against
-  the sibling Kratos admin API by name: **no SSH key needed**.
+  `http://kratos-admin:4434`, so the Ory leg runs `curl` in-container against
+  the sibling Kratos admin API by its alias on the internal `ory-admin` network,
+  which the runner joins: **no SSH key needed**.
 
 ## Deploy
 

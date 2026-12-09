@@ -130,7 +130,17 @@
         mode: '0644'
       when: _ory_is_primary | bool
 
+    # The internal network the admin APIs are reached on from containers
+    # (docker-compose.ory.yml declares it external). On the standby too, so a
+    # failover's compose up finds it.
+    - name: ory-admin network exists
+      ansible.builtin.import_tasks: tasks/ory-admin-network.yml
+
   roles:
+    # Host rules for the admin APIs, loaded before Kratos and Hydra start. On
+    # the standby too: its Ory containers start at failover, with the guard
+    # already in place.
+    - role: ory-admin-guard
     - role: ory
       when: _ory_is_primary | bool
     # mgmt-host-compose-watch role re-applies its drop-in to pick up

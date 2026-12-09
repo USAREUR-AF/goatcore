@@ -1,0 +1,8 @@
+---
+# Parse-only fixture for the ory-admin-guard role.
+
+- name: ory-admin-guard | parse-only fixture
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: ../..

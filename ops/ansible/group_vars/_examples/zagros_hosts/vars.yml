@@ -312,7 +312,7 @@ portal_publish_cloudflare_dns: false
 portal_lex_product_name: "zagros"
 portal_lex_product_title: "zagros Portal"
 portal_lex_org: "slot"
-portal_kratos_admin_url: "http://kratos:4434"
+portal_kratos_admin_url: "http://kratos-admin:4434"
 portal_ca_bundle_dir: "/etc/zagros-ca"
 portal_age_identity_path: "/etc/zagros-age/keys.txt"
 portal_ca_root_cert: "/etc/zagros-ca/root-cert.pem"

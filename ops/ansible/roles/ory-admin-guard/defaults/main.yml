@@ -1,0 +1,32 @@
+---
+# ory-admin-guard — host nftables rules that keep the Kratos and Hydra admin
+# APIs (no authentication of their own) to the paths they are meant for:
+#
+#   - Containers reach them only across br-ory-admin, the bridge of the
+#     internal ory-admin network (ops/ansible/tasks/ory-admin-network.yml).
+#     Kratos and Hydra are also on the shared mgmt network, for Traefik and
+#     postgres-a; the bridge rule refuses the admin ports there and on every
+#     other bridge.
+#   - Host processes reach them on the 127.0.0.1 publishes
+#     (docker-compose.ory.yml). A non-root host process dialing a container
+#     address directly is refused; root is not.
+
+# On by default wherever ory-deploy.yml runs. false removes the guard.
+ory_admin_guard_enabled: true
+
+# The admin API ports inside the containers: Kratos 4434, Hydra 4445.
+ory_admin_guard_ports:
+  - 4434
+  - 4445
+
+ory_admin_guard_nft_path: /etc/goat/ory-admin-guard.nft
+
+# Keep the loopback publish through Docker's DNAT with nft conntrack: auto =
+# when the kernel has it (checked with nft -c at deploy). Without it the host
+# rule runs before the DNAT rewrite instead, where a loopback publish still
+# goes to lo. true / false to force.
+ory_admin_guard_ct: auto
+
+# The packages this role installs (docs/design/site-bundle.md section 4).
+ory_admin_guard_packages:
+  - nftables
