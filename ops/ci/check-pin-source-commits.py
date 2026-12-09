@@ -21,6 +21,8 @@ decision 7). This check refuses:
     names, without a source_commit (ADR 1318 decision 7);
   - a row built here whose image_workflow is not a file of its
     source_commit: the image was not built by the workflow the pin names;
+  - a row whose image tag is sha-<short> when source_commit does not start
+    with <short>: the tag names the commit the image was built from;
   - a source_commit or need commit that is not 40 hex characters, or that
     this repository does not have when it must (a need commit, and the
     source_commit of a row built here), a need on a component with no
@@ -48,6 +50,7 @@ ROLES = "ops/ansible/roles"
 NEEDS = "meta/image-needs.yml"
 NEED_KEYS = {"component", "commit", "needed_by", "what"}
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
+SHA_TAG = re.compile(r":sha-([0-9a-f]{7,40})(?:@|$)")
 OWNER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+$")
 THIS_REPOSITORY = "USAREUR-AF/goatcore"
 
@@ -126,6 +129,10 @@ def problems(pins, needs, git, role_has_file, repo_has_file=lambda path: False):
                            f"that image was built from: add source_commit (the full commit of the build run)")
             continue
         src = str(row["source_commit"])
+        tag = SHA_TAG.search(str(row.get("fleet") or ""))
+        if tag and HEX40.match(src) and not src.startswith(tag.group(1)):
+            out.append(f"{PINS} {name}: the pinned image's tag sha-{tag.group(1)} names commit {tag.group(1)}, "
+                       f"but source_commit is {src[:12]}: name the commit the image was built from")
         p = commit_problem(src, f"{PINS} {name}.source_commit", here=built_here(row))
         if p:
             out.append(p)

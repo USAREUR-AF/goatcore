@@ -125,6 +125,21 @@ class Rules(unittest.TestCase):
         self.assertEqual(len(out), 1, out)
         self.assertIn(".github/workflows/renamed.yml", out[0])
 
+    def test_a_sha_tag_that_names_the_source_commit_passes(self):
+        c = self.c["new"]
+        r = row(c, fleet=f"ghcr.io/o/portal:sha-{c[:7]}@sha256:" + "a" * 64)
+        self.assertEqual(self.problems({"portal": r}, []), [])
+
+    def test_a_sha_tag_that_names_another_commit_is_refused(self):
+        r = row(self.c["new"], fleet=f"ghcr.io/o/portal:sha-{self.c['old'][:7]}@sha256:" + "a" * 64)
+        out = self.problems({"portal": r}, [])
+        self.assertEqual(len(out), 1, out)
+        self.assertIn(f"sha-{self.c['old'][:7]}", out[0])
+
+    def test_a_pin_with_no_sha_tag_is_not_tied_to_a_tag(self):
+        r = row(self.c["new"], fleet="ghcr.io/o/portal:v1.2.3@sha256:" + "a" * 64)
+        self.assertEqual(self.problems({"portal": r}, []), [])
+
     def test_a_pin_built_in_another_repository_names_a_commit_of_that_repository(self):
         r = row("d" * 40)
         r["image_repository"] = "USAREUR-AF/goatstuff"
