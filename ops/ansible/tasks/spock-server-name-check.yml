@@ -11,7 +11,11 @@
 # entry (door-admit-, oauth2-proxy-) or the replicator's own entry
 # (spock_replicator_spiffe_cn). The entries are read where roles/spire reads
 # them: the site's SPIRE server host's spire_registration_entries, else
-# roles/spire's defaults file, and its spire_platform_workload_entries.
+# roles/spire's defaults file, and its spire_platform_workload_entries. A site
+# has one SPIRE server host; if more than one of its mgmt hosts sets
+# spire_enabled, the entries are read from the first in mgmt_hosts.
+# The site's postgres-a hosts are its mgmt hosts with router_role A (the
+# primary) or B (the streaming standby); an obs host (router_role C) is not one.
 # A static postgres-a entry passes only with no parent_node (the SPIRE server
 # host) or a parent_node among that site's postgres-a hosts.
 #
@@ -39,13 +43,15 @@
       {%-   set site_hosts = groups.get('mgmt_hosts', []) | map('extract', hostvars)
                              | selectattr('site_id', 'defined') | selectattr('site_id', 'equalto', n.site)
                              | map(attribute='inventory_hostname') | list -%}
+      {%-   set pg_hosts = site_hosts | map('extract', hostvars) | selectattr('router_role', 'defined')
+                           | selectattr('router_role', 'in', ['A', 'B']) | map(attribute='inventory_hostname') | list -%}
       {%-   set spire = groups.get('mgmt_hosts', []) | map('extract', hostvars)
                         | selectattr('site_id', 'defined') | selectattr('site_id', 'equalto', n.site)
                         | selectattr('spire_enabled', 'defined') | selectattr('spire_enabled')
                         | map(attribute='inventory_hostname') | list -%}
       {%-   set hv = hostvars[spire[0]] if spire | length > 0 else {} -%}
       {%-   set rows = hv.spire_registration_entries | default(defaults_rows) -%}
-      {%-   set own = ['postgres-a'] + (site_hosts | map('extract', hostvars)
+      {%-   set own = ['postgres-a'] + (pg_hosts | map('extract', hostvars)
                                         | map(attribute='postgres_tls_name', default='') | reject('equalto', '') | list) -%}
       {%-   if name | length == 0 -%}
       {%-     set _ = why.append('empty') -%}
@@ -57,7 +63,7 @@
       {%-   endif -%}
       {%-   for r in rows -%}
       {%-     if name in ([r.cn_dns_name | default('')] + (r.extra_dns_names | default([])))
-                and not (r.spiffe_id | default('') == 'postgres-a' and r.parent_node | default('') in [''] + site_hosts) -%}
+                and not (r.spiffe_id | default('') == 'postgres-a' and r.parent_node | default('') in [''] + pg_hosts) -%}
       {%-       set _ = why.append('also a DNS name of registration entry ' ~ (r.spiffe_id | default(r.cn_dns_name | default('?')))) -%}
       {%-     endif -%}
       {%-   endfor -%}

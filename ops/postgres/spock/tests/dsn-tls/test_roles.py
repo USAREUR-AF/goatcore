@@ -493,10 +493,11 @@ def named(ctx, host, name):
 
 def hba_ctx(scram_extra=(), cn="pg-replicator.zagros-a.example.org",
             rows=None, tls="on", standby="192.0.2.11", platform=None, standby_pair=True,
-            peers=("100.127.0.20 ", "100.127.0.30"), subnet="172.30.0.0/16 "):
+            peers=("100.127.0.20 ", "100.127.0.30"), subnet="172.30.0.0/16 ", obs=False):
     """Site zagros-a: a1 router A, SPIRE server, Spock; a2 router B, the
     streaming standby (agent-only); b1 on another site. rows, when given, is
-    the SPIRE host's own spire_registration_entries (else the defaults file)."""
+    the SPIRE host's own spire_registration_entries (else the defaults file).
+    obs adds c1, an obs host of zagros-a (router_role C), to the mgmt hosts."""
     hostvars = {
         "a1": {"inventory_hostname": "a1", "site_id": "zagros-a", "participates_in_spock": True,
                "router_role": "A", "intra_site_pair": True, "spire_enabled": True},
@@ -509,8 +510,11 @@ def hba_ctx(scram_extra=(), cn="pg-replicator.zagros-a.example.org",
         {"cn_dns_name": "door-admit-x", "parent_node": "a1"}]
     if rows is not None:
         hostvars["a1"]["spire_registration_entries"] = rows
+    if obs:
+        hostvars["c1"] = {"inventory_hostname": "c1", "site_id": "zagros-a", "participates_in_spock": False,
+                          "router_role": "C"}
     ctx = {
-        "site_id": "zagros-a", "groups": {"mgmt_hosts": ["a1", "a2", "b1"]}, "hostvars": hostvars,
+        "site_id": "zagros-a", "groups": {"mgmt_hosts": ["a1", "a2", "b1"] + (["c1"] if obs else [])}, "hostvars": hostvars,
         "spock_mesh_spire_hosts": {"zagros-a": "a1"}, "spock_dsn_tls": True, "lookup": lookup,
         "role_path": str(ROLE),
         "spock_mesh_compose_subnet": {"stdout": subnet},
@@ -671,6 +675,7 @@ class PgHbaTls(unittest.TestCase):
             "a second row on the standby": (hba_ctx(rows=[{"cn_dns_name": cn, "parent_node": "a2"}]), 2),
             "pinned to another site": (hba_ctx(rows=[{"cn_dns_name": cn, "parent_node": "b1"}]), 3),
             "pinned to a host outside the inventory": (hba_ctx(rows=[{"cn_dns_name": cn, "parent_node": "x9"}]), 3),
+            "pinned to the site's obs host": (hba_ctx(rows=[{"cn_dns_name": cn, "parent_node": "c1"}], obs=True), 3),
             "also a platform entry": (hba_ctx(platform=[{"cn_dns_name": cn}]), 4),
             "per-service prefix": (hba_ctx(cn="oauth2-proxy-x"), 5),
             "the server entry's CN": (hba_ctx(cn="postgres-a"), 6),
@@ -872,6 +877,10 @@ class ServerNameCheck(unittest.TestCase):
             "a platform entry carries the name": (self.ctx(platform=[{"spiffe_id": "x/y", "cn_dns_name": n}]), None),
             "a postgres-a entry pinned to another site": (
                 self.ctx(rows=[{"spiffe_id": "postgres-a", "cn_dns_name": n, "parent_node": "b1"}]), None),
+            "a postgres-a entry pinned to the site's obs host": (
+                self.ctx(rows=[{"spiffe_id": "postgres-a", "cn_dns_name": n, "parent_node": "c1"}], obs=True), None),
+            "the obs host's postgres_tls_name": (named(self.ctx(obs=True), "c1", "pg-obs.zagros-a.example.org"),
+                                                 "pg-obs.zagros-a.example.org"),
             "a name no postgres-a entry of the site carries": (self.ctx(), "pg.other.example.org"),
             "another site's server name": (named(self.ctx(), "b1", "pg.zagros-b.example.org"), "pg.zagros-b.example.org"),
             "a per-service name": (self.ctx(), "door-admit-x"),

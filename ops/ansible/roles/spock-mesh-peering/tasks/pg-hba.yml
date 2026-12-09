@@ -36,11 +36,13 @@
          + (spock_mesh_target_peers | map(attribute='publisher_host') | map('trim')
           | map('regex_replace', '^', 'hostssl replication replicator ') | map('regex_replace', '$', '/32 scram-sha-256') | list)
          + spock_mesh_hba_scram_lines }}
-    # The hosts of this site that run postgres-a: every mgmt host of the site,
-    # the streaming standby included.
+    # The hosts of this site that run postgres-a: its mgmt hosts with
+    # router_role A (the primary) or B (the streaming standby). An obs host
+    # (router_role C) is not one.
     spock_mesh_site_postgres_hosts: >-
       {{ groups['mgmt_hosts'] | map('extract', hostvars)
          | selectattr('site_id', 'defined') | selectattr('site_id', 'equalto', site_id)
+         | selectattr('router_role', 'defined') | selectattr('router_role', 'in', ['A', 'B'])
          | map(attribute='inventory_hostname') | list }}
 
 - name: "spock-mesh | pg_hba | the replicator's SPIRE entries, as roles/spire folds them"
