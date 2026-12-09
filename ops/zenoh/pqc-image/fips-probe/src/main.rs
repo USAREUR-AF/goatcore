@@ -428,7 +428,8 @@ fn key_share_groups(record: &[u8]) -> Result<Vec<u16>, String> {
 fn read_record(sock: &mut TcpStream) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let mut rec = vec![0u8; 5];
-    sock.read_exact(&mut rec).map_err(|e| format!("read: {e}"))?;
+    sock.read_exact(&mut rec)
+        .map_err(|e| format!("read: {e}"))?;
     let len = u16::from_be_bytes([rec[3], rec[4]]) as usize;
     rec.resize(5 + len, 0);
     sock.read_exact(&mut rec[5..])
@@ -904,7 +905,12 @@ fn serve_after_classical(
                 group_names(&groups)
             ),
         ),
-        Err(e) => r.check(false, "hint", "dial 2: read the router's next ClientHello", &e),
+        Err(e) => r.check(
+            false,
+            "hint",
+            "dial 2: read the router's next ClientHello",
+            &e,
+        ),
     }
     r.finish("fips-probe --serve-after-classical")
 }
@@ -1026,7 +1032,10 @@ fn loopback_suite() {
     // router's outbound client offers SecP256r1MLKEM768 first, with its
     // P-256 component beside it.
     let fresh = next_key_shares(&client_config(router_provider(), roots.clone()));
-    println!("router client first ClientHello key shares: {:?}", group_names(&fresh));
+    println!(
+        "router client first ClientHello key shares: {:?}",
+        group_names(&fresh)
+    );
     assert_eq!(fresh.first(), Some(&P256_MLKEM_CODE));
     // Control, what --serve-after-classical detects: a client that keeps
     // ONE ClientConfig (one session store) across dials remembers P-256 from
@@ -1035,7 +1044,10 @@ fn loopback_suite() {
     // classical server is enough (RUSTSEC-2026-0349 is the case where it
     // was recorded before authentication).
     let shared = client_config(router_provider(), roots.clone());
-    let n = loopback(server_config(p256_only_provider(), &cert, &key), shared.clone());
+    let n = loopback(
+        server_config(p256_only_provider(), &cert, &key),
+        shared.clone(),
+    );
     assert_eq!(n.group, "secp256r1", "a P-256-only server ends on P-256");
     let reused = next_key_shares(&shared);
     println!(
