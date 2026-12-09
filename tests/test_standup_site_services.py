@@ -4,7 +4,7 @@
 site-services.yml imports isitup-deploy.yml and id-admin-console-deploy.yml, but the
 driver runs it only on the LAN profile and only for its lan-dns, traefik and stun tags,
 so no phase deployed either service. Phase 12 now runs each play when the site's
-vars.yml sets its flag true, on the founder mgmt host, and a failed play fails the step.
+group_vars (any file, any spelling Ansible reads as true) sets its flag, on the founder mgmt host, and a failed play fails the step.
 
 The plan is read from this tree; each step's command is run against a fixture tree
 with ansible stubbed. No host, no AWS.
@@ -66,6 +66,7 @@ class Fixture:
         gv = self.repo / "ops/ansible/group_vars" / GROUP
         gv.mkdir(parents=True)
         (gv / "vars.yml").write_text(vars_text)
+        self.gv = gv
         self.calls = self.repo / "calls"
         (scripts / "inventory-hosts.py").write_text("import sys\nsys.exit(0)\n")
         (scripts / "with-aws").write_text('#!/usr/bin/env bash\nshift 2\nexec "$@"\n')
@@ -143,6 +144,26 @@ class Gate(unittest.TestCase):
                 self.assertEqual(called, [], (text, label))
                 self.assertIn("skipping", r.stdout)
 
+    def test_every_spelling_ansible_reads_as_true_runs_the_play(self):
+        for value in ("true", "True", "TRUE", "yes", "Yes", "on", "1", '"true"', "true  # set by the site"):
+            for label, flag, play in ((CONSOLE, "id_admin_console_enabled", "id-admin-console-deploy.yml"),
+                                      (ISITUP, "isitup_enabled", "isitup-deploy.yml")):
+                r, called = self.step(f"site_id: x\n{flag}: {value}\n", label)
+                self.assertEqual(r.returncode, 0, (value, r.stderr))
+                self.assertEqual(len(called), 1, (value, label, r.stdout))
+                self.assertIn(play, called[0])
+
+    def test_the_flag_in_another_group_vars_file_runs_the_play(self):
+        for label, flag, play in ((CONSOLE, "id_admin_console_enabled", "id-admin-console-deploy.yml"),
+                                  (ISITUP, "isitup_enabled", "isitup-deploy.yml")):
+            fx = Fixture("site_id: x\n")
+            self.addCleanup(fx.close)
+            (fx.gv / "site-services.yml").write_text(f"{flag}: yes\n")
+            r, called = fx.run(command(plan("internet"), label))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(len(called), 1, (label, r.stdout))
+            self.assertIn(play, called[0])
+
     def test_a_failed_play_fails_the_step(self):
         for label, flag in ((CONSOLE, "id_admin_console_enabled"), (ISITUP, "isitup_enabled")):
             r, _ = self.step(f"{flag}: true\n", label, rc=7)
@@ -170,6 +191,19 @@ class RequiredInputs(unittest.TestCase):
         self.assertEqual(self.plays("site_id: x\nisitup_enabled: true\n", ISITUP), ["isitup-deploy.yml"])
         self.assertEqual(self.plays("# id_admin_console_enabled: true\n", CONSOLE), [])
         self.assertEqual(self.plays("isitup_enabled: false\n", ISITUP), [])
+        self.assertEqual(self.plays("isitup_enabled: Yes\n", ISITUP), ["isitup-deploy.yml"])
+
+    def test_the_guard_reads_every_group_vars_file(self):
+        fx = Fixture("site_id: x\n")
+        self.addCleanup(fx.close)
+        (fx.gv / "site-services.yml").write_text("id_admin_console_enabled: true\n")
+        spec = importlib.util.spec_from_file_location("sri", ROOT / "ops/scripts/standup-required-inputs.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.ANS = fx.repo / "ops/ansible"
+        (mod.ANS / "id-admin-console-deploy.yml").write_text("---\n")
+        got = [p for p, *_ in mod.plays_in(command(plan("internet"), CONSOLE), GROUP)]
+        self.assertEqual(got, ["id-admin-console-deploy.yml"])
 
 
 if __name__ == "__main__":
