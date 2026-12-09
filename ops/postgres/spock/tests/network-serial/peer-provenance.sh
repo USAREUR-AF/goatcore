@@ -6,7 +6,7 @@
 # ops/ansible/roles/spock-mesh-peering/tasks/peer-provenance-backfill.yml, read
 # from the role file so the shipped text is what runs.
 #
-# Usage (Linux Docker, CI):  IMAGE=postgres-spock:smoke ./peer-provenance.sh
+# Usage (Linux Docker, CI):  IMAGE=postgres-spock:smoke bash peer-provenance.sh
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/../../../../.." && pwd)"

@@ -150,7 +150,7 @@ jobs:
         if: matrix.shard == 0
         env:
           IMAGE: postgres-spock:harness
-        run: ops/postgres/spock/tests/network-serial/peer-provenance.sh
+        run: bash ops/postgres/spock/tests/network-serial/peer-provenance.sh
       - name: Join authorization unit cases (ADR 1205 D9, ADR 1309)
         if: matrix.shard == 0
         env:
