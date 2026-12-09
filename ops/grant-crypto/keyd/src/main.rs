@@ -164,7 +164,9 @@ fn main() -> Result<(), BoxErr> {
     let mut looked_up: std::collections::BTreeSet<String> = Default::default();
     let mut resign = false;
 
-    if let Err(e) = grant_keyd::require_fips_tls_default() {
+    if let Err(e) = grant_keyd::require_fips_tls_default()
+        .and_then(|()| grant_keyd::require_fips_endpoints(&cfg.zenoh_connect))
+    {
         eprintln!("{e}");
         std::process::exit(1);
     }
