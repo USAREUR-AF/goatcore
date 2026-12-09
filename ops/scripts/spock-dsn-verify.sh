@@ -105,8 +105,8 @@ if [ "$TLS" = 1 ]; then
   block="$(q postgres "SELECT (SELECT count(*) FROM pg_hba_file_rules r
                                 WHERE r.error IS NULL AND r.type = 'hostssl' AND 'replicator' = ANY (r.user_name)
                                   AND r.line_number < COALESCE((SELECT min(w.line_number) FROM pg_hba_file_rules w
-                                                                WHERE w.error IS NULL AND 'replicator' = ANY (w.user_name)
-                                                                  AND w.netmask = '0.0.0.0' AND w.address = '0.0.0.0'), 2147483647))
+                                                                WHERE w.error IS NULL AND w.user_name && ARRAY['replicator', 'all']
+                                                                  AND ((w.address = '0.0.0.0' AND w.netmask = '0.0.0.0') OR (w.address = '::' AND w.netmask = '::') OR w.address IN ('all', 'samenet'))), 2147483647))
                            || ' ' || (SELECT count(*) FROM pg_ident_file_mappings
                                       WHERE error IS NULL AND map_name = 'spiffe' AND pg_username = 'replicator')")"
   errs="$(q postgres "SELECT (SELECT count(*) FROM pg_hba_file_rules WHERE error IS NOT NULL)
@@ -130,7 +130,7 @@ if [ "$TLS" = 1 ]; then
                             AND r.address = s.a AND r.netmask = '255.255.255.255'
                             AND r.line_number < COALESCE((SELECT min(w.line_number) FROM pg_hba_file_rules w
                                                           WHERE w.error IS NULL AND w.database @> ARRAY['replication']
-                                                            AND w.address = '0.0.0.0' AND w.netmask = '0.0.0.0'), 2147483647))")"
+                                                            AND ((w.address = '0.0.0.0' AND w.netmask = '0.0.0.0') OR (w.address = '::' AND w.netmask = '::') OR w.address IN ('all', 'samenet'))), 2147483647))")"
   echo "$H: streaming standbys: ${standbys:-none}; without a live certificate line: ${nocert:-none}"
   [ -z "$nocert" ] || bad=1
 fi

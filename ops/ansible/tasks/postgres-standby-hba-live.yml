@@ -11,7 +11,7 @@
 #   pshl_form        any:  a replication rule for <standby>/32, any type and
 #                          method
 #                    cert: hostssl ... cert map=spiffe for <standby>/32, ahead
-#                          of the first wide (0.0.0.0/0) replication rule, the
+#                          of the first wide replication rule (0.0.0.0/0, ::/0, all or samenet), the
 #                          line that still admits the standby once the wide
 #                          replication rule stops admitting it
 #   pshl_why         what waits on this line, for the failure message
@@ -48,7 +48,7 @@
           AND r.line_number < COALESCE((SELECT min(w.line_number) FROM pg_hba_file_rules w
                                         WHERE w.error IS NULL
                                           AND w.database @> ARRAY['replication']
-                                          AND w.address = '0.0.0.0' AND w.netmask = '0.0.0.0'), 2147483647)
+                                          AND ((w.address = '0.0.0.0' AND w.netmask = '0.0.0.0') OR (w.address = '::' AND w.netmask = '::') OR w.address IN ('all', 'samenet'))), 2147483647)
         {% endif %}
   register: pshl_rules
   changed_when: false
