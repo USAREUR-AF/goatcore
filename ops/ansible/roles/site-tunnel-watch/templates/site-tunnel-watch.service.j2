@@ -1,0 +1,12 @@
+[Unit]
+Description=site-tunnel-watch — does the founder have a tunnel to every declared host-site machine
+Documentation=file:///usr/local/bin/site-tunnel-watch.sh
+After=netbird.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/goat/site-tunnel-watch.env
+ExecStart=/usr/local/bin/site-tunnel-watch.sh
+# Exit 1 is the finding (a peer without a tunnel), not a crash.
+SuccessExitStatus=0 1
+Nice=10
