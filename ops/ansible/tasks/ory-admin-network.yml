@@ -1,0 +1,55 @@
+---
+# ory-admin-network.yml — the Docker network the Kratos and Hydra admin APIs
+# are reached on from other containers: `ory-admin`, internal (no route off the
+# host), on the bridge device br-ory-admin, which the ory-admin-guard role's
+# bridge rule admits and every other bridge does not.
+#
+# Every compose file that joins it declares it `external: true`, the Ory
+# overlay (ops/compose/mgmt-host/docker-compose.ory.yml) included, so this task
+# is the one place it is created and its settings are stated once. Included,
+# before their compose up, by ory-deploy.yml and by each role whose container
+# calls an admin API: id-admin-console, onboard-runner, goat-zenoh-portal (when
+# portal_kratos_admin_url is set) and relay-health (allowlist publisher).
+#
+# A network of that name with other settings is refused, not recreated:
+# recreating it detaches running containers.
+
+- name: ory-admin network | read its settings
+  ansible.builtin.command:
+    argv:
+      - docker
+      - network
+      - inspect
+      - --format
+      - '{{ "{{" }}.Internal{{ "}}" }} {{ "{{" }}index .Options "com.docker.network.bridge.name"{{ "}}" }}'
+      - ory-admin
+  register: _ory_admin_net
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: ory-admin network | create it (internal, bridge br-ory-admin)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - network
+      - create
+      - --driver
+      - bridge
+      - --internal
+      - --opt
+      - com.docker.network.bridge.name=br-ory-admin
+      - ory-admin
+  when: _ory_admin_net.rc != 0
+  changed_when: true
+
+- name: ory-admin network | an existing one is internal on br-ory-admin
+  ansible.builtin.assert:
+    that:
+      - (_ory_admin_net.stdout | trim) == 'true br-ory-admin'
+    fail_msg: >-
+      Docker network ory-admin exists with settings '{{ _ory_admin_net.stdout | trim }}'
+      (Internal, bridge name); it must be 'true br-ory-admin'. Stop the containers on it,
+      remove it (docker network rm ory-admin) and re-run: this task creates it.
+    quiet: true
+  when: _ory_admin_net.rc == 0

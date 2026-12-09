@@ -1,0 +1,25 @@
+# {{ ansible_managed }}
+# Keeps the Kratos and Hydra admin APIs to br-ory-admin and the 127.0.0.1
+# publishes. See {{ ory_admin_guard_nft_path }}.
+[Unit]
+Description=Ory admin API guard (admin ports only across br-ory-admin and loopback)
+# In place before any container starts.
+Before=docker.service
+# nftables.service loads /etc/nftables.conf, which usually begins with
+# `flush ruleset`: load after it, and again whenever it is restarted.
+After=nftables.service
+PartOf=nftables.service
+ConditionPathExists={{ ory_admin_guard_nft_path }}
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f {{ ory_admin_guard_nft_path }}
+# The file replaces both tables atomically, so a reload never opens a gap.
+ExecReload=/usr/sbin/nft -f {{ ory_admin_guard_nft_path }}
+ExecStop=-/usr/sbin/nft delete table bridge ory_admin_guard
+ExecStop=-/usr/sbin/nft delete table inet ory_admin_guard
+
+[Install]
+WantedBy=multi-user.target
+WantedBy=nftables.service

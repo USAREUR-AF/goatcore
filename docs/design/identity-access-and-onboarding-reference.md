@@ -216,6 +216,40 @@ power, and re-cutting it does not add operator power (§7). Operator power is a
   + the `admin.revoke-native` audit event; omitting the flag for someone who has collab
   records `collab=undecided` rather than silently resolving to "keep".
 
+### 2.10 Where the Kratos and Hydra admin APIs are reachable
+The Kratos admin API (container port 4434) and the Hydra admin API (4445) authenticate no
+caller: whoever reaches them can create identities, mint recovery links and create OAuth2
+clients. They are reachable on two paths only, both on the management host that runs Ory.
+
+| Path | Who uses it | Where it is set |
+|---|---|---|
+| Internal Docker network `ory-admin` (bridge `br-ory-admin`, no route off the host), as `kratos-admin:4434` and `hydra-admin:4445` | Kratos itself (its `oauth2_provider` call to Hydra), `selfservice-ui`, `goat-id-console`, `onboard-runner`, the portal when `portal_kratos_admin_url` is set, the relay-health allowlist publisher's curl container | `ops/compose/mgmt-host/docker-compose.ory.yml`; created by `ops/ansible/tasks/ory-admin-network.yml`, which each caller's role includes before its compose up |
+| Host loopback publishes `127.0.0.1:4434` and `127.0.0.1:4445` | Host jobs: ansible `uri` tasks, `netbird-admin-reconcile`, `spock-hub-directives`, `identity-reconcile`, the dormancy report, `goat` over SSH | `ports:` in `docker-compose.ory.yml` |
+
+Kratos and Hydra also sit on the shared `mgmt` network, for Traefik (public ports 4433 and 4444)
+and `postgres-a`. The `ory-admin-guard` role (`ops/ansible/roles/ory-admin-guard`, run by
+`ory-deploy.yml` before the Ory containers start, on by default) loads two nftables tables of
+its own that close the other paths to ports 4434 and 4445:
+
+- `bridge ory_admin_guard` drops a frame to those ports bridged between containers on any
+  bridge other than `br-ory-admin`, so a container on `mgmt` or any other network is refused.
+- `inet ory_admin_guard` drops a connection from a non-root host process to those ports that
+  leaves through anything but `lo`, so dialing a container address directly is refused while
+  the loopback publishes keep working. Root is not refused.
+
+The loopback publishes are not limited by user: every user on the host, root or not, reaches
+both admin APIs on `127.0.0.1:4434` and `127.0.0.1:4445`. They stay open to all users because
+host callers that run as non-root users use them (`goat` over SSH, ansible `uri` tasks without
+`become`). Limiting them to root and a named group (nftables `meta skuid`/`meta skgid`) is
+designed, not built.
+
+`ops/ansible/roles/ory-admin-guard/files/ory-admin-guard-check.sh`, run as root on the host,
+checks both paths answer and both refusals hold.
+
+A new container caller joins `ory-admin` as an external network and uses the alias names;
+`ops/ci/check-ory-admin-callers.py` fails a compose file that names an admin API without
+joining it.
+
 ---
 
 ## 3. Onboarding — the three-stage candidate flow
