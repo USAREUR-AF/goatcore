@@ -31,6 +31,8 @@ image's own pg_hba.conf:
   - the CN is refused unless exactly one SPIRE entry carries it, pinned to this
     site's postgres-a or to none, and it may not take a per-service prefix;
     GOAT_PG_TLS=required is refused while any SCRAM or held line exists
+Step 4 (spock_pg_hba_step4 and every cert-only switch) is refused before any change
+in spock-mesh-peering, ory-narrow-repset and postgres-streaming-replication.
 The Spock behaviour itself is measured by the lab harness in run.sh.
 """
 import ast
@@ -825,6 +827,42 @@ class DriftWatchPeersTls(unittest.TestCase):
     def test_tls_asserts_read_the_derived_list(self):
         for name in ("With TLS on, each peer", "With TLS off, no peer"):
             self.assertEqual(task(DRIFT / "tasks/peers.yml", name)["loop"], "{{ spock_drift_watch_peer_list }}")
+
+
+class Step4Refused(unittest.TestCase):
+    """Step 4 is refused in every role that has a step 4 switch, before any change."""
+    CASES = (
+        (ROLE / "tasks/main.yml", "spock-mesh | ", ("spock_pg_hba_step4", "spock_dsn_tls_cert_only"),
+         "spock-mesh | resolve cluster-shared replicator password from env"),
+        (ORY / "tasks/main.yml", "ory-narrow-repset | ", ("ory_spock_dsn_tls_cert_only",),
+         "ory-narrow-repset | resolve cluster-shared replicator password from env"),
+        (ROOT / "ops/ansible/roles/postgres-streaming-replication/tasks/main.yml", "Streaming | ",
+         ("postgres_streaming_tls_cert_only",), "Primary | ensure replicator role exists with provided password"),
+    )
+    NAME = "refuse step 4 until postgres-a keeps its pg_hba lines across a recreate"
+
+    def test_refused_when_any_switch_is_on(self):
+        for path, prefix, switches, _ in self.CASES:
+            t = task(path, self.NAME)
+            that = t["ansible.builtin.assert"]["that"]
+            off = {s: False for s in switches}
+            with self.subTest(path.parent.parent.name, all_off=True):
+                self.assertTrue(all(render("{{ (" + c + ") | bool }}", off) for c in that))
+            for s in switches:
+                with self.subTest(path.parent.parent.name, on=s):
+                    ctx = dict(off, **{s: True})
+                    self.assertFalse(all(render("{{ (" + c + ") | bool }}", ctx) for c in that))
+            msg = t["ansible.builtin.assert"]["fail_msg"]
+            self.assertIn("entrypoint", msg)
+            self.assertIn("at every start", msg)
+            self.assertIn("Nothing was changed.", msg)
+            self.assertNotIn("run_once", t)
+
+    def test_refused_before_any_change(self):
+        for path, prefix, _, first_change in self.CASES:
+            names = [x.get("name", "") for x in yaml.safe_load(path.read_text())]
+            with self.subTest(path.parent.parent.name):
+                self.assertLess(names.index(prefix + self.NAME), names.index(first_change))
 
 
 if __name__ == "__main__":

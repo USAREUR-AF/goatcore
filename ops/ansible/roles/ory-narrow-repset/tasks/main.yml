@@ -55,6 +55,22 @@
 # Pre-flight — replicator password + role health
 # ----------------------------------------------------------------------
 
+- name: "ory-narrow-repset | refuse step 4 until postgres-a keeps its pg_hba lines across a recreate"
+  # Before any change. Step 4 drops the password from the replicator's
+  # DSNs and, on the server, refuses connections without TLS.
+  ansible.builtin.assert:
+    that:
+      - not (ory_spock_dsn_tls_cert_only | bool)
+    fail_msg: >-
+      ory_spock_dsn_tls_cert_only is true.
+      Step 4 is refused until postgres-a keeps its pg_hba lines across a
+      container recreate: today a recreate puts back the image's own
+      pg_hba.conf, which accepts connections without TLS, until this role
+      runs again. Step 4 unlocks when the postgres-spock image's entrypoint
+      writes the mounted pg_hba block into pg_hba.conf at every start and
+      refuses to start without it. Set it false. Nothing was changed.
+    quiet: true
+
 - name: "ory-narrow-repset | resolve cluster-shared replicator password from env"
   # Founder's name first, the site's own second (see spock-mesh-peering).
   ansible.builtin.set_fact:

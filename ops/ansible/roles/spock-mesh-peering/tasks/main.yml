@@ -59,6 +59,24 @@
   delegate_to: localhost
   delegate_facts: false
 
+- name: "spock-mesh | refuse step 4 until postgres-a keeps its pg_hba lines across a recreate"
+  # Before any change. Step 4 drops the password from the replicator's
+  # DSNs and, on the server, refuses connections without TLS.
+  ansible.builtin.assert:
+    that:
+      - not (spock_pg_hba_step4 | bool)
+      - not (spock_dsn_tls_cert_only | default(false) | bool)
+    fail_msg: >-
+      spock_pg_hba_step4 is {{ spock_pg_hba_step4 }} and spock_dsn_tls_cert_only
+      is {{ spock_dsn_tls_cert_only | default(false) }}; both must be false.
+      Step 4 is refused until postgres-a keeps its pg_hba lines across a
+      container recreate: today a recreate puts back the image's own
+      pg_hba.conf, which accepts connections without TLS, until this role
+      runs again. Step 4 unlocks when the postgres-spock image's entrypoint
+      writes the mounted pg_hba block into pg_hba.conf at every start and
+      refuses to start without it. Nothing was changed.
+    quiet: true
+
 # ----------------------------------------------------------------------
 # Pre-flight — secrets + role
 # ----------------------------------------------------------------------
