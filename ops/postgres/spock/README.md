@@ -239,7 +239,7 @@ lines in its own marked blocks, which the entrypoint leaves as they are. A uid
 with no name in the image's `/etc/passwd` is refused; uid 1000 is named
 `spire-server` for that reason. A file with a `BEGIN` marker and no `END`
 marker, or the reverse, stops the start with exit 65.
-`tests/local-ident/run.sh <image>` checks all of this on a built image.
+`bash tests/local-ident/run.sh <image>` checks all of this on a built image.
 
 ## Operational notes
 
