@@ -66,7 +66,7 @@ PY
 IFS=',' read -ra urls <<< "$TARGETS"
 for u in "${urls[@]}"; do
   u="$(echo "$u" | xargs)"; [ -n "$u" ] || continue
-  code=$(curl -ksS -m 10 -o /dev/null -w '%{http_code}' \
+  code=$(curl -sS --proto =https -m 10 -o /dev/null -w '%{http_code}' \
     -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" \
     -X POST --data-binary "$payload" "${u}/${GOATNET}" 2>/dev/null)
   echo "goatnet-summary: ${GOATNET} -> ${u} http=${code}" >&2

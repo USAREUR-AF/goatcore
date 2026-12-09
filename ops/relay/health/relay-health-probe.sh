@@ -482,7 +482,7 @@ while read -r name ip region inst goatnet rest; do
   # :443 enrollment TLS — N tries; ok-ratio + min TCP-connect latency (ms)
   ok443=0; code=""; tls=""; lat=-1
   for _ in $(seq 1 "$TLS_TRIES"); do
-    r=$(curl -ksS -m 5 -o /dev/null -w '%{http_code}|%{time_appconnect}|%{time_connect}' \
+    r=$(curl -sS --proto =https -m 5 -o /dev/null -w '%{http_code}|%{time_appconnect}|%{time_connect}' \
         --resolve "${enroll_fqdn}:443:${ip}" "https://${enroll_fqdn}/" 2>/dev/null)
     c="${r%%|*}"; rest="${r#*|}"; t="${rest%%|*}"; tc="${rest##*|}"
     [ "$c" != "000" ] && [ -n "$c" ] && { ok443=$((ok443+1)); code="$c"; tls="$t"; }

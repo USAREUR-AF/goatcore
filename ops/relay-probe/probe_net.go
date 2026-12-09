@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"net"
 	"net/http"
@@ -14,7 +15,8 @@ import (
 // probe_net.go — the raw blackbox network probes the `probe` subcommand runs
 // against a relay's PUBLIC IP. Direct ports of the inline python3 in
 // relay-health-probe.sh (tcp_ok / stun_ok / quic_ok / tcp_rtt / the :443 curl).
-// Stdlib only; no crypto handshake — these are liveness signals, not sessions.
+// Stdlib only. The :443 probe completes a verified TLS handshake; the others
+// are liveness signals, not sessions.
 
 // tcpOK reports whether a TCP connect to host:port succeeds within timeout.
 // Port of the bash `tcp_ok` (exec 3<>/dev/tcp/…). timeout ~3s like the bash.
@@ -136,13 +138,21 @@ type enrollResult struct {
 
 // enrollTLS runs ONE :443 enrollment probe against a relay, forcing the SNI
 // host to resolve to the relay's IP (the Go equivalent of curl --resolve host:
-// 443:ip -k). It mirrors the bash's curl -w '%{http_code}|%{time_appconnect}|
+// 443:ip). It mirrors the bash's curl -w '%{http_code}|%{time_appconnect}|
 // %{time_connect}': ok when a real HTTP status comes back (not connection-
 // refused/timeout), plus the TLS app-connect time and the TCP-connect latency.
 //
-// InsecureSkipVerify: the relay serves the goatnet's own enrollment cert for
-// netbird.<goatnet>-backbone.net; we're checking tunnel liveness, not trust.
+// The relay's :443 is a TCP tunnel to the enrollment entrypoint, which serves
+// a publicly trusted certificate for the enrollment name, so the handshake is
+// verified against the system roots: a certificate that does not verify for
+// sniHost is a failed try, the same as no answer.
 func enrollTLS(ip, sniHost string, timeout time.Duration) enrollResult {
+	return enrollTLSAt(joinHostPort(ip, 443), sniHost, timeout, nil)
+}
+
+// enrollTLSAt is enrollTLS against addr, verifying the server certificate for
+// sniHost against roots (nil = the system roots).
+func enrollTLSAt(addr, sniHost string, timeout time.Duration, roots *x509.CertPool) enrollResult {
 	res := enrollResult{latMs: -1}
 
 	// Force every dial onto the relay's IP:443 (like curl --resolve), timing the
@@ -152,15 +162,16 @@ func enrollTLS(ip, sniHost string, timeout time.Duration) enrollResult {
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			t0 := time.Now()
-			c, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", joinHostPort(ip, 443))
+			c, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addr)
 			if err == nil {
 				connectMs = time.Since(t0).Milliseconds()
 			}
 			return c, err
 		},
 		TLSClientConfig: &tls.Config{
-			ServerName:         sniHost,
-			InsecureSkipVerify: true, //nolint:gosec // liveness probe, not a trust check
+			ServerName: sniHost,
+			RootCAs:    roots,
+			MinVersion: tls.VersionTLS12,
 		},
 		DisableKeepAlives: true,
 	}
