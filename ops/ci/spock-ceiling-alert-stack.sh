@@ -231,7 +231,8 @@ for c in svc["command"]:
 EOF
   ne_image="$(awk '$1=="IMAGE"{print $2}' "$WORK/ne.args")"
   ne_textfile="$(awk '$1=="TEXTFILE"{print $2}' "$WORK/ne.args")"
-  mapfile -t ne_args < <(awk '$1=="ARG"{sub(/^ARG /,""); print}' "$WORK/ne.args")
+  ne_args=()
+  while IFS= read -r a; do ne_args+=("$a"); done < <(awk '$1=="ARG"{sub(/^ARG /,""); print}' "$WORK/ne.args")
   mount=()
   [[ -n "$ne_textfile" ]] && mount=(-v "$TEXTFILE:$ne_textfile:ro")
   docker run -d --name "$P-ne" --network "$NET" --network-alias node-exporter "${mount[@]}" \
