@@ -127,6 +127,13 @@ class RelayHealth(unittest.TestCase):
         self.assertEqual(list(doc["http"]["routers"]), ["relay-health"])
         self.assertEqual(problems(doc["tls"]["options"]), [])
 
+    def test_the_sibling_aggregator_router_takes_the_default_option_set(self):
+        # roles/consistency-console renders its router into the same Traefik's
+        # dynamic directory, so `default` here governs it too.
+        text = (ANSIBLE / "roles/consistency-console/templates/traefik-consistency-aggregator.yml.j2").read_text()
+        self.assertIn("consistency-aggregator:", text)
+        self.assertNotRegex(text, r"(?m)^\s*options\s*:")
+
     def test_lab_copy_keeps_the_rendered_option_set(self):
         self.assertEqual(render.relay_health_lab(render.relay_health())["tls"]["options"], self.doc["tls"]["options"])
 
