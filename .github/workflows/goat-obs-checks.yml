@@ -82,6 +82,7 @@ on:
       - 'ops/ci/check-alertmanager-inhibits-name-alerts.py'
       - 'ops/compose/mgmt-host/monitoring/alertmanager.yml'
       - 'ops/ci/test_zenoh_admission_routing.py'
+      - 'ops/ci/test_spock_ceiling_refused_routing.py'
       - 'ops/ci/check-alert-severity-deliverable.py'
       - 'ops/ci/check-obs-rules-have-scrapers.sh'
       - 'ops/ci/test_obs_rule_sources.py'
@@ -231,6 +232,8 @@ jobs:
           python3 ops/ci/check-alertmanager-inhibits-name-alerts.py
       - name: admission pages preserve short failures and receiver fan-out
         run: python3 ops/ci/test_zenoh_admission_routing.py
+      - name: a platform-admin grant refused away from the hub pages the critical receivers
+        run: python3 ops/ci/test_spock_ceiling_refused_routing.py
       - name: every alert rule's severity is one the pager delivers — previously run by nothing
         run: python3 ops/ci/check-alert-severity-deliverable.py
 
