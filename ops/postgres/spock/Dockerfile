@@ -57,7 +57,7 @@ ARG TARGETARCH
 ARG POSTGRES_CONTRIB_VERSION=16.15
 ARG PGEDGE_CONTRIB_RELEASE=1.el9
 ARG CONTRIB_HEADER_SHA256_X86_64=dcc7ef29cf47843dfa2e617eb2f63338bfe828a1b5b496cddcfff6862e512930
-ARG CONTRIB_HEADER_SHA256_AARCH64=@AARCH64_HEADER@
+ARG CONTRIB_HEADER_SHA256_AARCH64=8dcc2057899c58af4ee9a8c4c8d7e9c59d5ab3dba01c83c1579af6c586060808
 USER root
 RUN --mount=type=bind,source=build/spec-installed-files.sh,target=/tmp/spec-installed-files.sh \
     set -eu \
@@ -215,7 +215,7 @@ ARG CONTRIB_FROM=cache
 ARG POSTGRES_CONTRIB_VERSION=16.15
 ARG PGEDGE_CONTRIB_RELEASE=1.el9
 ARG CONTRIB_RPM_SHA256_X86_64=7bb6d4dcaaf8738b80dfc08f7bd3efd50a2b4866a2c06abf7af9555f74089333
-ARG CONTRIB_RPM_SHA256_AARCH64=@AARCH64_RPM@
+ARG CONTRIB_RPM_SHA256_AARCH64=87a24645484d1eb91a64700ed95c7e4ad508791ad3b2dde22f98733c02eda08a
 RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-time.py \
     --mount=type=bind,from=contrib,source=/rpm,target=/tmp/contrib \
     set -eu \
