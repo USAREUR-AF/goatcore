@@ -2006,7 +2006,9 @@ mod tests {
 /// - every rotation id is new: no IPsec id repeats in the ledger, and a carrier
 ///   or transport rotation never takes the id of the one before it;
 /// - `.rotation-carrier` and `.rotation-transport` keep one id from the start
-///   until phase 2 passes, and `rotation.json` names the transport id.
+///   until phase 2 passes, and `rotation.json` names the transport id;
+/// - the ledger is never written in place: a second name for the old ledger
+///   keeps its bytes when a step changes it.
 #[cfg(test)]
 mod model {
     use super::*;
@@ -2145,7 +2147,16 @@ mod model {
             let mut m = Model::default();
             // The run under way, and which rotation it carries.
             let mut s: Option<Surface> = None;
+            let (ledger, held) = (work.join(IPSEC_LEDGER), work.join(".held-ledger"));
             for op in ops {
+                // A second name for the ledger on disk: a step that renames a
+                // new ledger over it leaves these bytes; one that writes the
+                // ledger in place changes them.
+                let _ = std::fs::remove_file(&held);
+                let before = std::fs::read(&ledger).ok();
+                if before.is_some() {
+                    std::fs::hard_link(&ledger, &held).unwrap();
+                }
                 match op {
                     Op::Start { ca, readback, phase_11 } => {
                         let key = if ca { "ipsec-ca" } else { "ipsec-leaf" };
@@ -2277,6 +2288,12 @@ mod model {
                         s = None;
                     }
                 }
+                if let Some(before) = before {
+                    if std::fs::read(&ledger).ok().as_ref() != Some(&before) {
+                        prop_assert_eq!(std::fs::read(&held).unwrap(), before, "the ledger was written in place, not by rename");
+                    }
+                }
+                let _ = std::fs::remove_file(&held);
                 agree(work, &m)?;
             }
         }
