@@ -87,7 +87,8 @@ jobs:
               base=$MERGE_GROUP_BASE ;;
             *) echo "run=true" >> "$GITHUB_OUTPUT"; echo "$EVENT: every gate runs"; exit 0 ;;
           esac
-          git diff --name-only "$base" HEAD > "$RUNNER_TEMP/changed"
+          # --no-renames: a file moved out of a gate path is listed by its old path too.
+          git diff --no-renames --name-only "$base" HEAD > "$RUNNER_TEMP/changed"
           python3 - "$RUNNER_TEMP/changed" <<'PY' >> "$GITHUB_OUTPUT"
           import os, re, sys
           def rx(glob):
