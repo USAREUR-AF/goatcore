@@ -57,6 +57,19 @@
       failed_when: false
       when: _zem_started.rc == 0 and (_zem_started.stdout | trim | length) >= 19
 
+    # A record that does not parse (a hand edit, a damaged disk) is no record: parsed
+    # here, where a failure is rescued, so it never fails the play.
+    - name: edge | mounted files | read the record
+      when: (_zem_record_raw.content | default('')) | length > 0
+      block:
+        - name: edge | mounted files | parse the record
+          ansible.builtin.set_fact:
+            _zem_record: "{{ _zem_record_raw.content | b64decode | from_json }}"
+      rescue:
+        - name: edge | mounted files | the record does not parse, so it is no record
+          ansible.builtin.set_fact:
+            _zem_record: {}
+
     - name: edge | mounted files | the files changed since the container started
       # StartedAt is UTC, RFC 3339 with nanoseconds: whole seconds since the epoch,
       # then the fraction. A record that does not parse, or names another start, is no
@@ -71,7 +84,7 @@
           {%- set started = whole + frac -%}
           {%- set rec = {} -%}
           {%- if (_zem_record_raw.content | default('')) | length > 0 -%}
-            {%- set parsed = (_zem_record_raw.content | b64decode | from_json) if ((_zem_record_raw.content | b64decode) is match('^\s*\{')) else {} -%}
+            {%- set parsed = _zem_record if (_zem_record | default({})) is mapping else {} -%}
             {%- if parsed.started_at | default('') == s -%}{%- set rec = parsed.files | default({}) -%}{%- endif -%}
           {%- endif -%}
           {%- set out = [] -%}

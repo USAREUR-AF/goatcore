@@ -178,6 +178,13 @@ else
   fail "unparsable record: restarts=$(restarts)"; tail -15 "$LOG"
 fi
 
+fresh; printf '{"started_at": "2026-12-09T00:00:00Z", "files": {' > "$REC"
+if play && [ "$(restarts)" = 0 ] && grep -q started_at "$REC" && python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$REC"; then
+  pass "a truncated record that starts like JSON is no record either: the play runs and writes a whole one"
+else
+  fail "truncated record: restarts=$(restarts)"; tail -15 "$LOG"
+fi
+
 fresh; replace our-ca.pem
 if play -e goat_zenoh_edge_install_certs=true && [ "$(restarts)" = 0 ] && [ ! -s "$T/docker.log" ]; then
   pass "install mode: this task file restarts nothing and asks docker nothing"
