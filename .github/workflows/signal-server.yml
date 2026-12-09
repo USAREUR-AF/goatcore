@@ -91,6 +91,17 @@ jobs:
         working-directory: signal-server
         run: go test -race -count=1 ./...
 
+      # The image builds on the Go Cryptographic Module (FIPS 140-3, CMVP
+      # certificate 5247) and runs with GODEBUG=fips140=only (Dockerfile; row 8
+      # of docs/design/validated-encryption-every-hop.md). The same tests on
+      # the module in that mode: a cryptographic call outside approved mode fails.
+      - name: go test on the Go Cryptographic Module (fips140=only)
+        working-directory: signal-server
+        env:
+          GOFIPS140: v1.0.0-c2097c7c
+          GODEBUG: fips140=only
+        run: go test -count=1 ./...
+
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -141,6 +152,35 @@ jobs:
             type=sha,format=short,prefix=sha-
             type=match,pattern=signal-server/v(.*),group=1
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      # The image as the fleet runs it, on amd64: the process starts under the
+      # image's GODEBUG=fips140=only, reports the module enabled, and is still
+      # serving after its listeners are up.
+      - name: Build the amd64 image for the FIPS startup check
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: signal-server
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: signal-server:fips-check
+          cache-from: type=gha,scope=signal-server
+
+      - name: FIPS startup check
+        run: |
+          docker run -d --name signal-fips signal-server:fips-check
+          trap 'docker rm -f signal-fips >/dev/null 2>&1 || true' EXIT
+          ok=""
+          for _ in $(seq 1 20); do
+            if docker logs signal-fips 2>&1 | grep '"msg":"grpc server listening"' | grep -q '"fips140":true'; then ok=1; break; fi
+            sleep 1
+          done
+          docker logs signal-fips 2>&1 | tail -20
+          [ -n "$ok" ] || { echo "::error::signal-server did not report fips140 enabled at startup"; exit 1; }
+          sleep 3
+          [ "$(docker inspect -f '{{.State.Running}}' signal-fips)" = "true" ] \
+            || { echo "::error::signal-server stopped under fips140=only"; exit 1; }
+          echo "signal-server serving under GODEBUG=fips140=only with the module enabled"
 
       - name: Build and push
         id: build
