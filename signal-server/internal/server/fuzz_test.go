@@ -135,7 +135,7 @@ func FuzzForward(f *testing.F) {
 //   - after a full snapshot the sender owns exactly the keys in added;
 //   - after an incremental delta the sender owns no key in removed, and every
 //     key in added and not in removed;
-//   - keys owned by other nodes are untouched.
+//   - keys owned by other nodes change only when the delta adds them.
 func FuzzPresenceUpdate(f *testing.F) {
 	s := newFuzzServer(f)
 	p := s.presence
