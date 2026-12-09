@@ -1898,14 +1898,17 @@ step12_unless_absent "$(pins_absent grant-keyd)" "grant-keyd (encryption key dis
 #      traefik and stun tags, so a site that enabled the id-admin console or
 #      isitup got neither, and the phase-13 declared-service-actually-deployed
 #      row failed. Each runs only when the site's vars.yml sets its flag true
-#      (the roles refuse otherwise), and on the founder mgmt host only (behind the GB-355 founder check): the
-#      console is an admin-write surface (ADR 1084 §D3), and isitup is graded
-#      there. A failed play fails the step; only an unset flag skips. The
+#      (the roles refuse otherwise), and on the founder mgmt host only (behind
+#      the GB-355 founder check): the console is an admin-write surface
+#      (ADR 1084 §D3), and isitup is graded there. A failed play fails the step; only an unset flag skips. Not on a
+#      goatlite: its first run does not grow (goatlite-growth.md §8). The
 #      console after the portal it reads; isitup last, after the surfaces it lists.
+if [ "$LITE" = 0 ]; then
 step12_unless_absent "$(pins_absent id-admin-console)" "id-admin console (single-homed admin surface; opt-in via id_admin_console_enabled)" \
   "cd '$REPO/ops/ansible' && if grep -qE '^id_admin_console_enabled:[[:space:]]*true' group_vars/${GROUP}/vars.yml 2>/dev/null; then $FOUNDER_CHECK && $ANSIBLE_PRE ${INV[*]} id-admin-console-deploy.yml -e target=$GROUP -l '$FOUNDER_LIMIT'; else echo 'id_admin_console_enabled not true for ${GROUP} — console not requested, skipping'; fi"
 step12_unless_absent "$(pins_absent isitup)" "isitup status page (opt-in via isitup_enabled)" \
   "cd '$REPO/ops/ansible' && if grep -qE '^isitup_enabled:[[:space:]]*true' group_vars/${GROUP}/vars.yml 2>/dev/null; then $FOUNDER_CHECK && $ANSIBLE_PRE ${INV[*]} isitup-deploy.yml -e target=$GROUP -l '$FOUNDER_LIMIT'; else echo 'isitup_enabled not true for ${GROUP} — status page not requested, skipping'; fi"
+fi
 
 # Phase 12. notional publishers/subscribers (synthetic demo traffic) — OPTIONAL per
 #      goatnet. A dev/demo goatnet opts in with synth_vendors_enabled: true in

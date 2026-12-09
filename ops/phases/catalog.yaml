@@ -1020,7 +1020,8 @@ phases:
     the onboarding intake,
     onboard-runner,
     grant-keyd,
-    the id-admin console and isitup when the site's vars.yml enables them (on the founder mgmt host),
+    the id-admin console and isitup when the site's vars.yml enables them
+    (on the founder mgmt host; not on a goatlite),
     and the opt-in synthetic vendors.
     A gate checks every input those plays read before they run.
     Last,

@@ -1131,9 +1131,12 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     row12(&mut ev, "grant-keyd (encryption key distribution)", absent("grant-keyd"), format!("cd '{r}/ops/ansible' && {fc} && {pre} {inv} grant-keyd-deploy.yml -e target={g} -l {lim}"));
     // The site services site-services.yml imports that no earlier phase runs,
     // as goat-standup.sh: each only when the site's vars.yml sets its flag, on
-    // the founder mgmt host, and a failed play fails the step.
+    // the founder mgmt host, and a failed play fails the step. Not on a
+    // goatlite: its first run does not grow (goatlite-growth.md §8).
+    if !s.lite {
     row12(&mut ev, "id-admin console (single-homed admin surface; opt-in via id_admin_console_enabled)", absent("id-admin-console"), format!("cd '{r}/ops/ansible' && if grep -qE '^id_admin_console_enabled:[[:space:]]*true' group_vars/{g}/vars.yml 2>/dev/null; then {fc} && {pre} {inv} id-admin-console-deploy.yml -e target={g} -l {lim}; else echo 'id_admin_console_enabled not true for {g} — console not requested, skipping'; fi"));
     row12(&mut ev, "isitup status page (opt-in via isitup_enabled)", absent("isitup"), format!("cd '{r}/ops/ansible' && if grep -qE '^isitup_enabled:[[:space:]]*true' group_vars/{g}/vars.yml 2>/dev/null; then {fc} && {pre} {inv} isitup-deploy.yml -e target={g} -l {lim}; else echo 'isitup_enabled not true for {g} — status page not requested, skipping'; fi"));
+    }
     ev.push(p(12, "A", "notional pub/sub (synthetic vendors — opt-in via synth_vendors_enabled)".into(), format!("cd '{r}/ops/ansible' && {{ [ ! -e group_vars/{g}/synth-vendors.yml ] || [ -r group_vars/{g}/synth-vendors.yml ] || {{ echo 'cannot read group_vars/{g}/synth-vendors.yml' >&2; false; }}; }} && if grep -qE '^[[:space:]]*synth_vendors_enabled:[[:space:]]*.?(true|True|TRUE|yes|Yes|YES|on|On|ON|1).?[[:space:]]*(#.*)?$' group_vars/{g}/synth-vendors.yml 2>/dev/null; then {pre} {inv} zenoh-synth-vendors-slot-pool-deploy.yml -e target={g}; else echo 'synth_vendors_enabled not true for {g} — notional pub/sub not requested, skipping'; fi")));
     if internet && !s.joiner {
         ev.push(p(12, "A", "[internet] dead-man watcher on the goatnet's relay-health box (only where its group declares deadman_watch_enabled)".into(), format!("cd '{r}/ops/ansible' && if [ -f inventory/{site}-relay-health.ini ]; then {pre} -i inventory/{site}-relay-health.ini deadman-watch-deploy.yml -e target={rh}; else echo 'no inventory/{site}-relay-health.ini — this goatnet declares no relay-health box; skipping'; fi")));
