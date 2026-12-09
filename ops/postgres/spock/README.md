@@ -233,9 +233,10 @@ postgres-a-local root all
 
 So `docker exec postgres-a psql`, as postgres or root, signs in as any role
 without a password, and no password goes on the command line. Any other uid
-signs in only as a role that another line of the map names: the shared
-`pg_hba`/`pg_ident` writer (`ops/ansible/tasks/postgres-a-hba.yml`) adds such
-lines in its own marked blocks, which the entrypoint leaves as they are. A uid
+signs in only as a role that another line of the map names. A shared
+`pg_hba`/`pg_ident` writer, `ops/ansible/tasks/postgres-a-hba.yml` (designed,
+not built), adds such lines in its own marked blocks; the entrypoint leaves
+any other block as it is. A uid
 with no name in the image's `/etc/passwd` is refused; uid 1000 is named
 `spire-server` for that reason. A file with a `BEGIN` marker and no `END`
 marker, or the reverse, stops the start with exit 65.

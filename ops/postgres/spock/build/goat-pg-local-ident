@@ -5,9 +5,9 @@
 #
 # pg_hba.conf's first local rule is `local all all peer map=postgres-a-local`.
 # The postgres and root OS users sign in on the Unix socket as any role; any
-# other uid only as a role that another line of the same map names (the shared
-# writer's blocks, ops/ansible/tasks/postgres-a-hba.yml), and a uid with no name
-# in /etc/passwd not at all.
+# other uid only as a role that another line of the same map names (blocks of a
+# shared writer, ops/ansible/tasks/postgres-a-hba.yml: designed, not built), and
+# a uid with no name in /etc/passwd not at all.
 #
 # The block between the markers below is written before the server takes a
 # connection on the socket: on a new data directory after initdb and before the
