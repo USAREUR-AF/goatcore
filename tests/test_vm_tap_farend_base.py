@@ -100,6 +100,12 @@ class FarEndBase(unittest.TestCase):
         self.assertIn("vm_tap_farend_base", src)
         self.assertNotIn("range(41000, 60000, 100)", src)
 
+    def test_no_type_picks_its_own_far_end_base(self):
+        types = sorted((ROOT / "ops" / "e2e" / "vm" / "types").glob("*.sh"))
+        own = [t.name for t in types if 'VM_TAP_FAREND="$(' in t.read_text()]
+        self.assertEqual(own, [], "call vm_tap_farend_base instead")
+        self.assertIn("vm_tap_farend_base", (ROOT / "ops" / "e2e" / "vm" / "types" / "scapegoat.sh").read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
