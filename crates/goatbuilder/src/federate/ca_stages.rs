@@ -2181,7 +2181,11 @@ mod tests {
     /// - compromised, once set, is never cleared; the partner's distrusted
     ///   CAs and replaced sets only grow;
     /// - a resumed stage keeps its record and id; a new stage takes an id
-    ///   other than the one before it.
+    ///   other than the one before it;
+    /// - retire makes the next CA current, never retires it, and clears
+    ///   retire; switch --back clears retire; a retire that runs no phase
+    ///   (after a switch --and-retire) runs only once that switch's phase 6
+    ///   has passed since its record.
     ///
     /// When `switch --back` may run is modelled here (the record checks of
     /// `switch_back`, which reads its kept pairs from disk).
@@ -2466,9 +2470,12 @@ mod tests {
                                 Change::Retire | Change::CompleteRetire => {
                                     let p = prev.as_ref().unwrap();
                                     prop_assert_eq!((Some(&r.current), r.next.as_ref(), r.retire), (p.next.as_ref(), None, false));
+                                    prop_assert!(!r.is_retired(&r.current), "retire retired the CA it made current: {:?} -> {:?}", p, r);
+                                    prop_assert!(change == Change::Retire || i.phase_6, "a retire that runs no phase ran without phase 6 since the switch --and-retire: {:?}", p);
                                 }
                                 Change::Gap => prop_assert_eq!(r.next.as_deref(), Some(to.as_str())),
                                 Change::SwitchAndRetire => prop_assert!(r.retire),
+                                Change::Back => prop_assert!(!r.retire, "switch --back kept retire: {:?}", r),
                                 _ => {}
                             }
                             prev = back;
