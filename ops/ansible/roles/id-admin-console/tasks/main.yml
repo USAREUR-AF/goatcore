@@ -306,6 +306,11 @@
   when: id_admin_console_svid_enabled | bool
   notify: reload id-admin-console compose
 
+# goat-id-console reaches the Kratos and Hydra admin APIs on the internal
+# ory-admin network, which its compose overlay declares external.
+- name: ory-admin network exists
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/ory-admin-network.yml"
+
 - name: Lay down compose overlay
   # Rendered from the role template (was a static file under ops/compose/mgmt-host/
   # until the SPIFFE mTLS onboarding leg needed a conditional spiffe-helper

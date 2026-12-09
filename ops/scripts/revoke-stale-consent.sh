@@ -28,15 +28,14 @@
 #   ./revoke-stale-consent.sh cdc21793-93e1-430e-a76e-93da38586adb grafana
 #   ./revoke-stale-consent.sh cdc21793-93e1-430e-a76e-93da38586adb all
 #
-# Defaults to nova-a's Hydra admin endpoint (loopback inside the
-# selfservice-ui / hydra-admin container network); override via
-# HYDRA_ADMIN env var for vega / other sites:
+# Defaults to the Hydra admin API's loopback publish on the management
+# host, http://127.0.0.1:4445; override via the HYDRA_ADMIN env var:
 #
 #   HYDRA_ADMIN=http://127.0.0.1:4445 ./revoke-stale-consent.sh ...
 #
-# Designed to be run from inside the mgmt-host container network (where
-# the loopback admin endpoint resolves), or from an operator laptop
-# with the mesh-IP + admin-endpoint port-forward set up.
+# Run it on the management host, or from an operator laptop with an SSH
+# port-forward to the host's 127.0.0.1:4445. Containers reach the same API
+# only as hydra-admin:4445 on the internal ory-admin network.
 #
 # Safe to run multiple times — Hydra accepts repeat revoke requests
 # idempotently. No state-changing side effects on the identity itself

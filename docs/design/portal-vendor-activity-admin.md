@@ -79,7 +79,7 @@ Both routes use the same `requireOperator` gate as the existing `/api/admin/snap
 
 One new portal binary flag:
 
-- `--kratos-admin-url` (env `PORTAL_KRATOS_ADMIN_URL`) — site-Kratos admin endpoint, e.g. `http://kratos:4434`. Optional; empty disables the identity-roster column. Kratos admin port has no bearer auth — network segmentation is the gate (per id-admin-console.md §Architecture), and the portal lives on the same docker network on nova-a.
+- `--kratos-admin-url` (env `PORTAL_KRATOS_ADMIN_URL`) — site-Kratos admin endpoint, `http://kratos-admin:4434`. Optional; empty disables the identity-roster column. The Kratos admin API has no authentication of its own: with the URL set, the portal joins the internal `ory-admin` Docker network, the API's only container path (the admin port is refused on every other bridge; see identity-access-and-onboarding-reference.md §2.10).
 
 No new tables; no new MinIO bucket; no new background job. All queries hit the existing portal SQLite + a live HTTP call to Kratos.
 

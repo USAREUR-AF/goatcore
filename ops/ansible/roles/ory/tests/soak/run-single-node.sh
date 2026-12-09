@@ -42,7 +42,8 @@ mkdir -p "$(dirname "$EVIDENCE_FILE")" || { echo "FATAL: cannot create evidence 
 TICK_INTERVAL=30  # seconds
 
 WORK="$(mktemp -d -t ory-soak-XXXXXX)"
-trap 'docker compose -f "$WORK/docker-compose.yml" -f "$WORK/docker-compose.ory.yml" -f "$WORK/docker-compose.dev-override.yml" down -v >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+ORY_ADMIN_NET_CREATED=0
+trap 'docker compose -f "$WORK/docker-compose.yml" -f "$WORK/docker-compose.ory.yml" -f "$WORK/docker-compose.dev-override.yml" down -v >/dev/null 2>&1 || true; rm -rf "$WORK"; if [ "$ORY_ADMIN_NET_CREATED" = 1 ]; then docker network rm ory-admin >/dev/null 2>&1 || true; fi' EXIT
 
 # Reuse fixture's bring-up logic: copy the same files we know work.
 cp "$REPO_ROOT/ops/compose/mgmt-host/docker-compose.ory.yml" "$WORK/"
@@ -164,6 +165,14 @@ oidc:
 oauth2:
   expose_internal_errors: true
 EOF
+
+# docker-compose.ory.yml joins the external network ory-admin, which a host gets
+# from ops/ansible/tasks/ory-admin-network.yml. Created here when absent, and
+# removed at exit only then.
+if ! docker network inspect ory-admin >/dev/null 2>&1; then
+  docker network create --internal -o com.docker.network.bridge.name=br-ory-admin ory-admin >/dev/null
+  ORY_ADMIN_NET_CREATED=1
+fi
 
 cd "$WORK"
 
