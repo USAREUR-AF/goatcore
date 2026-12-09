@@ -28,12 +28,26 @@ const PROTOS: &[&str] = &[
 ];
 
 /// Every Rust source in goatcore that derives prost structs for these
-/// messages; the other readers use these crates' structs. A new one must be added here; `every_prost_source_is_listed`
-/// refuses one that is not.
-const SOURCES: &[&str] = &[
-    "crates/goat-cli/src/health_wire.rs",
-    "crates/goat-cli/src/cmd/audit.rs",
-    "ops/consistency/rust/goat-consistency-wire/src/lib.rs",
+/// messages, with the messages it must declare a struct for by that name: the
+/// ones published on a topic, from which the check follows every field and
+/// arm. A root renamed or removed fails the check, so a renamed struct cannot
+/// drop out of it. The other readers use these crates' structs. A new source
+/// must be added here; `every_prost_source_is_listed` refuses one that is not.
+const SOURCES: &[(&str, &[&str])] = &[
+    (
+        "crates/goat-cli/src/health_wire.rs",
+        &[
+            "EnvHealthV1",
+            "FabricHealthV1",
+            "ProducerFootprintV1",
+            "CryptoPostureV1",
+        ],
+    ),
+    ("crates/goat-cli/src/cmd/audit.rs", &["OperatorActionV1"]),
+    (
+        "ops/consistency/rust/goat-consistency-wire/src/lib.rs",
+        &["EnvHealthV1"],
+    ),
 ];
 
 fn repo_root() -> PathBuf {
@@ -449,7 +463,7 @@ fn collect_items(src_name: &str, items: &[syn::Item], side: &mut RustSide) {
 
 fn rust_side() -> RustSide {
     let mut side = RustSide::default();
-    for src in SOURCES {
+    for (src, _) in SOURCES {
         let text =
             fs::read_to_string(repo_root().join(src)).unwrap_or_else(|e| panic!("{src}: {e}"));
         let file = syn::parse_file(&text).unwrap_or_else(|e| panic!("{src}: {e}"));
@@ -683,13 +697,36 @@ fn proto_side() -> ProtoFile {
     all
 }
 
-fn check(protos: &ProtoFile, rust: &RustSide) -> (Vec<String>, usize) {
+fn check(
+    protos: &ProtoFile,
+    rust: &RustSide,
+    required: &[(&str, &[&str])],
+) -> (Vec<String>, usize) {
     let mut c = Checker {
         protos,
         rust,
         errors: Vec::new(),
         seen: BTreeSet::new(),
     };
+    for (src, roots) in required {
+        for root in *roots {
+            let declared = rust
+                .structs
+                .get(*root)
+                .is_some_and(|d| d.iter().any(|(s, _)| s == src));
+            if !declared {
+                c.errors.push(format!(
+                    "{src}: declares no prost struct {root}, a message it must decode by that name \
+                     (a renamed root would drop out of this check): rename it back, or change SOURCES"
+                ));
+            }
+            if !protos.messages.contains_key(*root) {
+                c.errors.push(format!(
+                    "{src}: required root {root} is no message in proto/events"
+                ));
+            }
+        }
+    }
     let mut roots = 0;
     for (name, defs) in &rust.structs {
         if !protos.messages.contains_key(name) {
@@ -707,7 +744,7 @@ fn check(protos: &ProtoFile, rust: &RustSide) -> (Vec<String>, usize) {
 fn every_struct_agrees_with_its_proto() {
     let protos = proto_side();
     let rust = rust_side();
-    let (errors, roots) = check(&protos, &rust);
+    let (errors, roots) = check(&protos, &rust, SOURCES);
     assert!(
         roots > 0,
         "no struct is named after a message in proto/events"
@@ -729,7 +766,7 @@ fn each_listed_source_still_derives_prost_structs() {
         .map(|(s, _)| s.as_str())
         .chain(rust.oneofs.values().flatten().map(|(s, _)| s.as_str()))
         .collect();
-    for src in SOURCES {
+    for (src, _) in SOURCES {
         assert!(
             used.contains(src),
             "{src} derives no prost struct any more: drop it from SOURCES"
@@ -759,7 +796,7 @@ fn every_prost_source_is_listed() {
     let mut files = Vec::new();
     walk(&root, &mut files);
     let protos = proto_side();
-    let listed: BTreeSet<PathBuf> = SOURCES.iter().map(|s| root.join(s)).collect();
+    let listed: BTreeSet<PathBuf> = SOURCES.iter().map(|(s, _)| root.join(s)).collect();
     for f in files {
         let text = fs::read_to_string(&f).unwrap_or_default();
         if !text.contains("prost::Message") || listed.contains(&f) {
@@ -818,10 +855,15 @@ fn the_comparer_refuses_each_difference() {
         let protos = parse_proto("t.proto", proto);
         let mut side = RustSide::default();
         collect_items("t.rs", &syn::parse_file(rust_src).unwrap().items, &mut side);
-        check(&protos, &side).0
+        check(&protos, &side, &[("t.rs", &["RootV1"])]).0
     };
     assert_eq!(run(good), Vec::<String>::new());
     let cases = [
+        (
+            "pub struct RootV1 {",
+            "pub struct Envelope {",
+            "declares no prost struct RootV1",
+        ),
         (
             r#"tag = "1")] pub name"#,
             r#"tag = "4")] pub name"#,

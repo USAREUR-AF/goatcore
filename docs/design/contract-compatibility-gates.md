@@ -99,7 +99,7 @@ Built: `proto/events/` holds the four canonical files, `env_health_v1.proto`, `f
 Two checks run:
 
 - **`buf breaking`**, category `WIRE_JSON` (`proto/events/buf.yaml`), against the files at the last `goat-cli-v<x.y.z>` tag. `WIRE_JSON` refuses a changed field number, a changed type and a removed field whose number and name are not `reserved`. It does not refuse a renamed message, because no generated code depends on names. At the first release that carries `proto/events/` the files are new: the script says so and passes.
-- **Struct against file.** The test parses each `.proto` (the proto3 subset these files use) and each struct source (with `syn`). A struct named after a message is compared with it by field tag, and so is every message it reaches through a field or an arm, whatever the Rust type is called. It refuses a struct field or arm the message does not declare, and a declared one whose name, type or label (`repeated`, `optional`) differs, and an enum value whose number or name differs. A struct may leave out fields and arms, since a reader skips what it does not know; `goat-consistency-wire` declares only arm 15. The test also fails when a source in goatcore derives a struct named after one of these messages and is not on its list.
+- **Struct against file.** The test parses each `.proto` (the proto3 subset these files use) and each struct source (with `syn`). Each source is listed with the messages it must declare a struct for by name, the ones published on a topic (`EnvHealthV1`, `FabricHealthV1`, `ProducerFootprintV1`, `CryptoPostureV1`, `OperatorActionV1`); a root that is renamed or removed fails the test, so it cannot drop out of the check. A struct named after a message is compared with it by field tag, and so is every message it reaches through a field or an arm, whatever the Rust type is called. It refuses a struct field or arm the message does not declare, and a declared one whose name, type or label (`repeated`, `optional`) differs, and an enum value whose number or name differs. A struct may leave out fields and arms, since a reader skips what it does not know; `goat-consistency-wire` declares only arm 15. The test also fails when a source in goatcore derives a struct named after one of these messages and is not on its list.
 
 **Measured.** Locally, `buf` 1.76.0 and the test pass at HEAD; `check-event-protos.sh` reports the files as new since `goat-cli-v0.5.21`. Each change below fails:
 
@@ -112,6 +112,7 @@ Two checks run:
 | arm 15 removed | test, for both `goat-cli` and `goat-consistency-wire`: no arm 15 |
 | `CLOCK_AHEAD` renamed | test: enum value 1 differs |
 | `PeerFaultV1.zid` renamed | test: name differs |
+| struct `EnvHealthV1` or `CryptoPostureV1` renamed in `health_wire.rs` | test: required root not declared |
 | arm 17 renumbered 18, against a tag that has the files | `buf breaking`: field 17 deleted without `reserved` |
 
 `buf breaking` was measured against a local tag carrying these files, since no `goat-cli` release carries them yet.
