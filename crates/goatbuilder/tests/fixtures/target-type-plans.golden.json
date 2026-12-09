@@ -14389,6 +14389,11 @@
     {
       "name": "input",
       "ok": true,
+      "detail": "tags hub-directives=hub-directives  default: join-node phase 13 installs the hub-directive applier at the founder, site-bootstrap's play tagged hub-directives (ADR 1311)"
+    },
+    {
+      "name": "input",
+      "ok": true,
       "detail": "seed_check_phase before=before  default: phase 13 compares the joiner's seed tables with the founder's before pass 3 wires Spock"
     },
     {
@@ -15768,6 +15773,11 @@
       "name": "input",
       "ok": true,
       "detail": "acl_inventory=localhost,  default: the ACL plays run on this machine against the NetBird API"
+    },
+    {
+      "name": "input",
+      "ok": true,
+      "detail": "tags hub-directives=hub-directives  default: join-node phase 13 installs the hub-directive applier at the founder, site-bootstrap's play tagged hub-directives (ADR 1311)"
     },
     {
       "name": "input",
