@@ -74,7 +74,8 @@ identity:
 # joins; Kratos reaches it there as `hydra-admin:4445`. On the host it is
 # published on 127.0.0.1:4445 only.
 oauth2_provider:
-  url: http://hydra-admin:4445
+  # ory_admin_mtls: over mutual TLS, Kratos presenting its SVID.
+  url: {{ 'https' if (ory_admin_mtls | default(false) | bool) else 'http' }}://hydra-admin:4445
 
 selfservice:
   default_browser_return_url: "https://auth.{{ site_id }}.{{ site_dns_zone }}/"

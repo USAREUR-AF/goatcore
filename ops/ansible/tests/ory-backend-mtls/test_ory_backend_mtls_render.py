@@ -153,6 +153,96 @@ class Overlay(unittest.TestCase):
         self.assertEqual(ui["HYDRA_ADMIN_URL"], "http://hydra:4445")
 
 
+ADMIN = {"ory_backend_mtls": True, "ory_admin_mtls": True,
+         "ory_admin_mtls_loopback_image": "ghcr.io/example/hydra-admin-loopback:t@sha256:" + "0" * 64}
+ADMIN_IDS = ",".join(TD + "/" + x for x in ("kratos", "selfservice-ui", "goat-id-console", "hydra-admin-loopback", "hydra"))
+
+
+@unittest.skipUnless(HAVE_ANSIBLE, "ansible-playbook is not on PATH")
+class AdminOverlay(unittest.TestCase):
+    """ory_admin_mtls: Hydra's admin listener on mutual TLS, its callers with
+    their SVIDs, the relay on the host's loopback in place of the publish."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = render(OVERLAY, ADMIN)
+        cls.svc = yaml.safe_load(cls.text)["services"]
+
+    def test_hydra_admin_takes_its_own_list_and_public_keeps_its_own(self):
+        e = self.svc["hydra"]["environment"]
+        self.assertEqual(e["GOAT_TLS_CLIENT_SPIFFE_IDS_4445"], ADMIN_IDS)
+        self.assertEqual(e["GOAT_TLS_CLIENT_SPIFFE_IDS"], TD + "/management-a," + TD + "/traefik")
+
+    def test_hydra_healthcheck_presents_hydras_svid_to_its_dns_name(self):
+        t = self.svc["hydra"]["healthcheck"]["test"][1]
+        self.assertIn("https://hydra:4445/health/ready", t)
+        for a in ("--certificate=/etc/goat-svid/svid.pem", "--private-key=/etc/goat-svid/svid-key.pem",
+                  "--ca-certificate=/etc/goat-svid/bundle.pem", "-O /dev/null"):
+            self.assertIn(a, t)
+        self.assertNotIn("--spider", t)
+
+    def test_kratos_and_the_ui_call_hydra_admin_with_their_svids(self):
+        k = self.svc["kratos"]["environment"]
+        self.assertEqual(k["GOAT_TLS_UPSTREAM_SPIFFE_IDS"], "hydra-admin:4445=" + TD + "/hydra")
+        for v in ("CERT_FILE", "KEY_FILE", "CA_FILE"):
+            self.assertTrue(k["GOAT_TLS_UPSTREAM_" + v].startswith("/etc/goat-svid/"))
+        ui = self.svc["selfservice-ui"]["environment"]
+        self.assertEqual(ui["HYDRA_ADMIN_URL"], "https://hydra-admin:4445")
+        self.assertEqual(ui["GOAT_TLS_UPSTREAM_SPIFFE_IDS"], "kratos:4433=" + TD + "/kratos,hydra-admin:4445=" + TD + "/hydra")
+
+    def test_the_relay_listens_on_the_hosts_loopback_and_dials_hydra_with_its_svid(self):
+        r = self.svc["hydra-admin-loopback"]
+        self.assertEqual(r["network_mode"], "host")
+        self.assertEqual(r["image"], ADMIN["ory_admin_mtls_loopback_image"])
+        self.assertEqual(r["user"], "65532:65532")
+        self.assertEqual(r["cap_drop"], ["ALL"])
+        self.assertIs(r["read_only"], True)
+        self.assertNotIn("ports", r)
+        e = r["environment"]
+        self.assertEqual(e["GOAT_LOOPBACK_LISTEN"], "127.0.0.1:4445")
+        self.assertEqual(e["GOAT_LOOPBACK_UPSTREAM"], "127.0.0.1:14445")
+        self.assertEqual(e["GOAT_TLS_UPSTREAM_SPIFFE_IDS"], "127.0.0.1:14445=" + TD + "/hydra")
+        self.assertEqual(r["volumes"], ["/var/lib/goat-ory-svid/hydra-admin-loopback:/etc/goat-svid:ro"])
+        h = self.svc["hydra-admin-loopback-spiffe-helper"]
+        self.assertEqual(h["user"], "65532:65532")
+        self.assertEqual(h["network_mode"], "none")
+        self.assertIn("/var/lib/goat-ory-svid/hydra-admin-loopback:/svid", h["volumes"])
+
+    def test_off_renders_none_of_it(self):
+        svc = yaml.safe_load(render(OVERLAY, {"ory_backend_mtls": True}))["services"]
+        self.assertNotIn("hydra-admin-loopback", svc)
+        self.assertNotIn("hydra-admin-loopback-spiffe-helper", svc)
+        self.assertNotIn("GOAT_TLS_CLIENT_SPIFFE_IDS_4445", svc["hydra"]["environment"])
+        self.assertNotIn("healthcheck", svc["hydra"])
+        self.assertNotIn("GOAT_TLS_UPSTREAM_SPIFFE_IDS", svc["kratos"]["environment"])
+
+    @unittest.skipUnless(shutil.which("docker"), "docker is not on PATH")
+    def test_compose_moves_hydras_admin_publish_and_keeps_its_other_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for f in ("docker-compose.yml", "docker-compose.ory.yml"):
+                shutil.copy(COMPOSE_DIR / f, Path(tmp) / f)
+            (Path(tmp) / "docker-compose.ory-mtls.yml").write_text(self.text)
+            required = sorted(set(re.findall(r"\$\{([A-Z0-9_]+):?\?",
+                                             "".join((COMPOSE_DIR / f).read_text() for f in
+                                                     ("docker-compose.yml", "docker-compose.ory.yml")))))
+            # HYDRA_ADMIN_HOST_PORT as tasks/backend-mtls.yml writes it to .env.
+            (Path(tmp) / "stand-in.env").write_text("".join("%s=stand-in\n" % v for v in required)
+                                                    + "HYDRA_ADMIN_HOST_PORT=14445\n")
+            env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG")}
+            p = subprocess.run(["docker", "compose", "--env-file", "stand-in.env",
+                                "-f", "docker-compose.yml", "-f", "docker-compose.ory.yml",
+                                "-f", "docker-compose.ory-mtls.yml", "config", "--format", "json"],
+                               capture_output=True, text=True, cwd=tmp, env=env)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            merged = json.loads(p.stdout)["services"]
+        pub = {(x.get("host_ip"), str(x.get("published")), x["target"]) for x in merged["hydra"]["ports"]}
+        self.assertIn(("127.0.0.1", "14445", 4445), pub)
+        self.assertNotIn(("127.0.0.1", "4445", 4445), pub)
+        self.assertIn("https://hydra:4445/health/ready", " ".join(merged["hydra"]["healthcheck"]["test"]))
+        self.assertIn("interval", merged["hydra"]["healthcheck"])  # the ory file's timing is kept
+        self.assertEqual(merged["hydra-admin-loopback"]["network_mode"], "host")
+
+
 @unittest.skipUnless(HAVE_ANSIBLE, "ansible-playbook is not on PATH")
 class Configs(unittest.TestCase):
     def serve(self, template, on):
@@ -168,6 +258,15 @@ class Configs(unittest.TestCase):
                                               "key": {"path": "/etc/goat-svid/svid-key.pem"}})
         self.assertNotIn("tls", h["admin"])
         self.assertNotIn("tls", h)  # serve.tls unset: Hydra's admin listener has no TLS
+
+    def test_admin_switch_gives_hydra_admin_the_svid_and_kratos_https(self):
+        h = yaml.safe_load(render(HYDRA, ADMIN))["serve"]
+        self.assertEqual(h["admin"]["tls"], {"enabled": True, "cert": {"path": "/etc/goat-svid/svid.pem"},
+                                             "key": {"path": "/etc/goat-svid/svid-key.pem"}})
+        self.assertNotIn("tls", h)
+        self.assertEqual(yaml.safe_load(render(KRATOS, ADMIN))["oauth2_provider"]["url"], "https://hydra-admin:4445")
+        self.assertEqual(yaml.safe_load(render(KRATOS, {"ory_backend_mtls": True}))["oauth2_provider"]["url"],
+                         "http://hydra-admin:4445")
 
     def test_off_renders_no_tls(self):
         for t in (KRATOS, HYDRA):
@@ -205,6 +304,30 @@ class Tasks(unittest.TestCase):
             self.assertEqual(os.listdir(tmp + "/ory"), [])
             self.assertFalse(os.path.exists(tmp + "/svid"))
 
+    def test_refuses_the_admin_switch_without_its_prerequisites(self):
+        cases = {
+            "without ory_backend_mtls": {"ory_admin_mtls": True, "ory_backend_mtls": False,
+                                         "ory_admin_mtls_loopback_image": ADMIN["ory_admin_mtls_loopback_image"]},
+            "without the relay image": {"ory_admin_mtls": True, "ory_backend_mtls": True, "traefik_backend_mtls": True},
+            "relay port taken by Hydra": dict(ADMIN, traefik_backend_mtls=True, ory_admin_mtls_hydra_port=4445),
+        }
+        for name, extra in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                p = self.run_include(extra, tmp)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("ory_admin_mtls needs ory_backend_mtls on", p.stdout)
+                self.assertEqual(sorted(os.listdir(tmp)), ["extra.json", "play.yml"])
+
+    def test_admin_off_removes_only_the_env_line_it_wrote(self):
+        for line, kept in (("HYDRA_ADMIN_HOST_PORT=14445\n", False), ("HYDRA_ADMIN_HOST_PORT=24445\n", True)):
+            with self.subTest(line=line.strip()), tempfile.TemporaryDirectory() as tmp:
+                Path(tmp, ".env").write_text("OTHER=1\n" + line)
+                os.makedirs(tmp + "/svid/hydra-admin-loopback")
+                p = self.run_include({"ory_backend_mtls": False}, tmp)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertEqual(Path(tmp, ".env").read_text(), "OTHER=1\n" + (line if kept else ""))
+                self.assertFalse(os.path.exists(tmp + "/svid"))
+
     def test_every_compose_command_names_the_compose_files_fact(self):
         for path in (MAIN, HANDLERS, ROLE / "tasks/backend-mtls-svids.yml"):
             with self.subTest(path=path.name):
@@ -217,9 +340,14 @@ class Declarations(unittest.TestCase):
     def test_the_switch_is_off_by_default(self):
         self.assertIs(yaml.safe_load(DEFAULTS.read_text())["ory_backend_mtls"], False)
 
+    def test_the_admin_switch_is_off_by_default(self):
+        d = yaml.safe_load(DEFAULTS.read_text())
+        self.assertIs(d["ory_admin_mtls"], False)
+        self.assertEqual(d["ory_admin_mtls_loopback_image"], "")
+
     def test_spire_issues_each_svid_to_its_helper(self):
         entries = yaml.safe_load(SPIRE_DEFAULTS.read_text())["spire_registration_entries"]
-        for svc in ("kratos", "hydra", "selfservice-ui"):
+        for svc in ("kratos", "hydra", "selfservice-ui", "hydra-admin-loopback"):
             with self.subTest(svc=svc):
                 e = [x for x in entries if x["spiffe_id"] == svc]
                 self.assertEqual(len(e), 1)

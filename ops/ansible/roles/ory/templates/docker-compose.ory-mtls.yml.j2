@@ -11,6 +11,7 @@
 # entry for each helper selects it by its compose service name.
 {% set td = 'spiffe://' ~ _ory_trust_domain %}
 {% set root = ory_backend_mtls_svid_root %}
+{% set admin = ory_admin_mtls | bool %}
 services:
   kratos:
     depends_on:
@@ -22,6 +23,14 @@ services:
       # stays plain (ops/ory-fips/client_auth.go).
       GOAT_TLS_CLIENT_CA_FILE: /etc/goat-svid/bundle.pem
       GOAT_TLS_CLIENT_SPIFFE_IDS: "{{ td }}/selfservice-ui,{{ td }}/traefik"
+{% if admin %}
+      # ory_admin_mtls: Kratos's calls to Hydra admin (oauth2_provider) present
+      # its SVID and accept only Hydra's ID (ops/ory-fips/upstream_mtls.go).
+      GOAT_TLS_UPSTREAM_CERT_FILE: /etc/goat-svid/svid.pem
+      GOAT_TLS_UPSTREAM_KEY_FILE: /etc/goat-svid/svid-key.pem
+      GOAT_TLS_UPSTREAM_CA_FILE: /etc/goat-svid/bundle.pem
+      GOAT_TLS_UPSTREAM_SPIFFE_IDS: "hydra-admin:4445={{ td }}/hydra"
+{% endif %}
     volumes:
       - "{{ root }}/kratos:/etc/goat-svid:ro"
 
@@ -30,12 +39,28 @@ services:
       hydra-spiffe-helper:
         condition: service_started
     environment:
+{% if admin %}
+      # Public and admin listeners: TLS with the SVID (serve.public.tls and
+      # serve.admin.tls in hydra.yaml); client certificate required, each port
+      # with its own list.
+      GOAT_TLS_CLIENT_CA_FILE: /etc/goat-svid/bundle.pem
+      GOAT_TLS_CLIENT_SPIFFE_IDS: "{{ td }}/management-a,{{ td }}/traefik"
+      GOAT_TLS_CLIENT_SPIFFE_IDS_4445: "{{ td }}/kratos,{{ td }}/selfservice-ui,{{ td }}/goat-id-console,{{ td }}/hydra-admin-loopback,{{ td }}/hydra"
+{% else %}
       # Public listener: TLS with the SVID (serve.public.tls in hydra.yaml);
       # client certificate required. Admin stays plain.
       GOAT_TLS_CLIENT_CA_FILE: /etc/goat-svid/bundle.pem
       GOAT_TLS_CLIENT_SPIFFE_IDS: "{{ td }}/management-a,{{ td }}/traefik"
+{% endif %}
     volumes:
       - "{{ root }}/hydra:/etc/goat-svid:ro"
+{% if admin %}
+    # The admin listener answers only a client certificate on the 4445 list:
+    # the healthcheck presents Hydra's own, to the SVID's DNS name, which
+    # resolves to Hydra's own address inside its network namespace.
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 -O /dev/null --certificate=/etc/goat-svid/svid.pem --private-key=/etc/goat-svid/svid-key.pem --ca-certificate=/etc/goat-svid/bundle.pem https://hydra:4445/health/ready || exit 1"]
+{% endif %}
 
   selfservice-ui:
     # The helper writes the 0600 key as this user (ory_backend_mtls_ui_user).
@@ -52,11 +77,58 @@ services:
       GOAT_TLS_UPSTREAM_CERT_FILE: /etc/goat-svid/svid.pem
       GOAT_TLS_UPSTREAM_KEY_FILE: /etc/goat-svid/svid-key.pem
       GOAT_TLS_UPSTREAM_CA_FILE: /etc/goat-svid/bundle.pem
+{% if admin %}
+      HYDRA_ADMIN_URL: "https://hydra-admin:4445"
+      GOAT_TLS_UPSTREAM_SPIFFE_IDS: "kratos:4433={{ td }}/kratos,hydra-admin:4445={{ td }}/hydra"
+{% else %}
       GOAT_TLS_UPSTREAM_SPIFFE_IDS: "kratos:4433={{ td }}/kratos"
+{% endif %}
     volumes:
       - "{{ root }}/selfservice-ui:/etc/goat-svid:ro"
       - "./{{ ory_config_subdir }}/goat-upstream-mtls.js:/goat/goat-upstream-mtls.js:ro"
-{% for svc, user in [('kratos', ory_backend_mtls_ory_user), ('hydra', ory_backend_mtls_ory_user), ('selfservice-ui', ory_backend_mtls_ui_user)] %}
+{% if admin %}
+
+  # ory_admin_mtls: the host's tools call http://127.0.0.1:{{ hydra_admin_host_port | default(4445) }} as before;
+  # this relay (ops/ory-fips/loopback_relay.go) listens there on the host's
+  # loopback and carries each connection to Hydra's admin port, published on
+  # 127.0.0.1:{{ ory_admin_mtls_hydra_port }}, over mutual TLS with its SVID.
+  hydra-admin-loopback:
+    image: "{{ ory_admin_mtls_loopback_image }}"
+    container_name: hydra-admin-loopback
+    user: "{{ ory_backend_mtls_ory_user }}"
+    cap_drop:
+      - ALL
+    read_only: true
+    network_mode: host
+    depends_on:
+      hydra-admin-loopback-spiffe-helper:
+        condition: service_started
+      hydra:
+        condition: service_started
+    environment:
+      GOAT_LOOPBACK_LISTEN: "127.0.0.1:{{ hydra_admin_host_port | default(4445) }}"
+      GOAT_LOOPBACK_UPSTREAM: "127.0.0.1:{{ ory_admin_mtls_hydra_port }}"
+      GOAT_TLS_UPSTREAM_CERT_FILE: /etc/goat-svid/svid.pem
+      GOAT_TLS_UPSTREAM_KEY_FILE: /etc/goat-svid/svid-key.pem
+      GOAT_TLS_UPSTREAM_CA_FILE: /etc/goat-svid/bundle.pem
+      GOAT_TLS_UPSTREAM_SPIFFE_IDS: "127.0.0.1:{{ ory_admin_mtls_hydra_port }}={{ td }}/hydra"
+    volumes:
+      - "{{ root }}/hydra-admin-loopback:/etc/goat-svid:ro"
+    deploy:
+      resources:
+        limits:
+          memory: "{{ ory_admin_mtls_loopback_memory_limit }}"
+    # Through the relay to Hydra: green only when both answer.
+    healthcheck:
+      test: ["CMD-SHELL", "wget --quiet --tries=1 -O /dev/null http://127.0.0.1:{{ hydra_admin_host_port | default(4445) }}/health/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+    labels:
+      - "traefik.enable=false"
+{% endif %}
+{% for svc, user in [('kratos', ory_backend_mtls_ory_user), ('hydra', ory_backend_mtls_ory_user), ('selfservice-ui', ory_backend_mtls_ui_user)] + ([('hydra-admin-loopback', ory_backend_mtls_ory_user)] if admin else []) %}
 
   # Fetches {{ svc }}'s SVID (spiffe://<trust domain>/{{ svc }}) from the SPIRE
   # agent's Workload API and keeps it current, as {{ svc }}'s user.

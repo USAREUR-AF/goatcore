@@ -285,6 +285,12 @@ spire_registration_entries:
     cn_dns_name: "selfservice-ui"
     selector: "docker:label:com.docker.compose.service:selfservice-ui-spiffe-helper"
     x509_svid_ttl_seconds: "{{ spire_default_svid_ttl_seconds }}"
+  # The relay from the host's loopback to Hydra's admin listener
+  # (ory_admin_mtls, roles/ory). Inert until ory_admin_mtls starts its helper.
+  - spiffe_id: "hydra-admin-loopback"
+    cn_dns_name: "hydra-admin-loopback"
+    selector: "docker:label:com.docker.compose.service:hydra-admin-loopback-spiffe-helper"
+    x509_svid_ttl_seconds: "{{ spire_default_svid_ttl_seconds }}"
 
 # Is THIS host the goatnet's SPIRE server? Default FALSE — the role refuses to
 # run unless a host_vars file says otherwise. A server mints a CA, so exactly one

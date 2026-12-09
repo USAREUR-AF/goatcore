@@ -321,3 +321,24 @@ ory_backend_mtls_ui_user: "1000:1000"
 ory_backend_mtls_spire_socket_dir: /run/spire/sockets
 ory_backend_mtls_spiffe_helper_image: "{{ spire_spiffe_helper_image | default('ghcr.io/spiffe/spiffe-helper:0.10.1@sha256:2402c34d83794aa24c127baa46e9732d653463f3bfcd39cda1313003ed60f8c9') }}"
 ory_backend_mtls_spiffe_helper_memory_limit: 512M  # each spiffe-helper container, the floor fabric-health sets
+
+# Mutual TLS on Hydra's admin listener (4445), row 7 of
+# docs/design/validated-encryption-every-hop.md. Needs ory_backend_mtls. On:
+#   - Hydra serves its admin listener with its SVID (serve.admin.tls) and admits
+#     the IDs in GOAT_TLS_CLIENT_SPIFFE_IDS_4445: kratos, selfservice-ui,
+#     goat-id-console, hydra-admin-loopback and hydra itself (its healthcheck);
+#   - Kratos (oauth2_provider) and selfservice-ui (HYDRA_ADMIN_URL) call
+#     https://hydra-admin:4445 on the ory-admin network with their SVIDs;
+#   - Hydra's admin port is published on 127.0.0.1:ory_admin_mtls_hydra_port,
+#     and hydra-admin-loopback (ops/ory-fips/loopback_relay.go, host network)
+#     listens on 127.0.0.1:hydra_admin_host_port in its place and carries each
+#     connection there with its own SVID, so tools on the host that call
+#     http://127.0.0.1:4445 are unchanged.
+# goat-id-console presents its SVID when its role sets the Hydra admin SPIFFE ID
+# (roles/id-admin-console); until then Hydra refuses it.
+ory_admin_mtls: false
+ory_admin_mtls_hydra_port: 14445
+# The hydra-admin-loopback image (ops/ory-fips/Dockerfile, target
+# hydra-admin-loopback). Required with ory_admin_mtls on.
+ory_admin_mtls_loopback_image: ""
+ory_admin_mtls_loopback_memory_limit: 64M

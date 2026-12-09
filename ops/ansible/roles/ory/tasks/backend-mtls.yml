@@ -20,6 +20,20 @@
     quiet: true
   when: ory_backend_mtls | bool
 
+- name: backend-mtls | ory_admin_mtls needs ory_backend_mtls and the relay's image
+  ansible.builtin.assert:
+    that:
+      - ory_backend_mtls | bool
+      - ory_admin_mtls_loopback_image | length > 0
+      - (ory_admin_mtls_hydra_port | int) != (hydra_admin_host_port | default(4445) | int)
+    fail_msg: >-
+      ory_admin_mtls needs ory_backend_mtls on (Hydra's SVID and the helpers come
+      with it), ory_admin_mtls_loopback_image set (ops/ory-fips/Dockerfile, target
+      hydra-admin-loopback), and ory_admin_mtls_hydra_port other than the port the
+      relay takes (hydra_admin_host_port, 4445). Nothing on the host was changed.
+    quiet: true
+  when: ory_admin_mtls | bool
+
 - name: backend-mtls | the front door's routes (tasks/backend-mtls-front-door.yml)
   ansible.builtin.include_tasks: backend-mtls-front-door.yml
   when: ory_backend_mtls | bool
@@ -47,9 +61,12 @@
     - { svc: kratos, user: "{{ ory_backend_mtls_ory_user }}" }
     - { svc: hydra, user: "{{ ory_backend_mtls_ory_user }}" }
     - { svc: selfservice-ui, user: "{{ ory_backend_mtls_ui_user }}" }
+    - { svc: hydra-admin-loopback, user: "{{ ory_backend_mtls_ory_user }}", admin: true }
   loop_control:
     label: "{{ item.svc }}"
-  when: ory_backend_mtls | bool
+  when:
+    - ory_backend_mtls | bool
+    - not (item.admin | default(false)) or (ory_admin_mtls | bool)
 
 - name: backend-mtls | spiffe-helper config
   ansible.builtin.template:
@@ -65,12 +82,52 @@
     mode: "0644"
   when: ory_backend_mtls | bool
 
+# ory_admin_mtls off: the relay and its helper are services of the overlay
+# only while it is on. When the overlay on the host still has them, stop and
+# remove them through it, before it is rendered again or removed.
+- name: backend-mtls | does the overlay on the host run the relay
+  ansible.builtin.command:
+    cmd: grep -q '^  hydra-admin-loopback:$' {{ (ory_compose_dir ~ '/docker-compose.ory-mtls.yml') | quote }}
+  register: _ory_admin_relay
+  changed_when: false
+  failed_when: _ory_admin_relay.rc > 2
+  when: not (ory_admin_mtls | bool)
+
+- name: backend-mtls | stop and remove the relay and its helper
+  ansible.builtin.command:
+    cmd: >-
+      docker compose -f docker-compose.yml -f docker-compose.ory.yml -f docker-compose.ory-mtls.yml
+      rm --stop --force hydra-admin-loopback hydra-admin-loopback-spiffe-helper
+    chdir: "{{ ory_compose_dir }}"
+  changed_when: true
+  when:
+    - not (ory_admin_mtls | bool)
+    - _ory_admin_relay.rc | default(1) == 0
+
 - name: backend-mtls | render docker-compose.ory-mtls.yml
   ansible.builtin.template:
     src: docker-compose.ory-mtls.yml.j2
     dest: "{{ ory_compose_dir }}/docker-compose.ory-mtls.yml"
     mode: "0644"
   when: ory_backend_mtls | bool
+
+# ory_admin_mtls: Hydra's admin port moves to 127.0.0.1:ory_admin_mtls_hydra_port
+# (docker-compose.ory.yml reads HYDRA_ADMIN_HOST_PORT) and the relay takes
+# 4445. Off, only the line this task wrote is removed.
+- name: backend-mtls | Hydra's admin publish port in .env
+  ansible.builtin.lineinfile:
+    path: "{{ ory_compose_dir }}/.env"
+    regexp: "{{ '^HYDRA_ADMIN_HOST_PORT=' if ory_admin_mtls | bool else '^HYDRA_ADMIN_HOST_PORT=' ~ ory_admin_mtls_hydra_port ~ '$' }}"
+    line: "HYDRA_ADMIN_HOST_PORT={{ ory_admin_mtls_hydra_port }}"
+    state: "{{ 'present' if ory_admin_mtls | bool else 'absent' }}"
+    create: true
+    mode: "0600"
+
+- name: backend-mtls | remove the relay's SVID directory
+  ansible.builtin.file:
+    path: "{{ ory_backend_mtls_svid_root }}/hydra-admin-loopback"
+    state: absent
+  when: not (ory_admin_mtls | bool)
 
 # Off: the helpers are services of the overlay only, so a compose command
 # without it would leave them running. Stop and remove them while the file is

@@ -28,8 +28,8 @@ serve:
 {% if ory_backend_mtls | default(false) | bool %}
     # ory_backend_mtls: TLS with Hydra's SVID, written by hydra-spiffe-helper
     # (docker-compose.ory-mtls.yml), read again when it changes; GOAT_TLS_CLIENT_*
-    # there require a client certificate. serve.tls stays unset, so the admin
-    # listener stays plain.
+    # there require a client certificate. serve.tls stays unset: the admin
+    # listener takes TLS only from serve.admin.tls below (ory_admin_mtls).
     tls:
       enabled: true
       cert:
@@ -39,6 +39,16 @@ serve:
 {% endif %}
   admin:
     port: 4445
+{% if ory_admin_mtls | default(false) | bool %}
+    # ory_admin_mtls: TLS with Hydra's SVID; GOAT_TLS_CLIENT_SPIFFE_IDS_4445 in
+    # docker-compose.ory-mtls.yml names the callers it admits.
+    tls:
+      enabled: true
+      cert:
+        path: /etc/goat-svid/svid.pem
+      key:
+        path: /etc/goat-svid/svid-key.pem
+{% endif %}
 
 dsn: "postgres://postgres@postgres-a:5432/hydra?sslmode=disable"
 # Note: the password is supplied via the docker-compose.ory.yml DSN
