@@ -66,12 +66,66 @@ jobs:
           cache-dependency-path: ops/signal-federation-probe/go.sum
       - name: go vet + build
         working-directory: ops/signal-federation-probe
+        env:
+          # The Go Cryptographic Module v1.0.0 (CMVP certificate 5247); fips.go sets fips140=only.
+          GOFIPS140: v1.0.0-c2097c7c
+          CGO_ENABLED: '0'
         run: |
           go vet ./...
-          go build ./...
+          go build -trimpath -o /tmp/signal-federation-probe .
+      - name: The binary carries the module
+        run: |
+          set -euo pipefail
+          go version -m /tmp/signal-federation-probe | tee /tmp/buildinfo
+          grep -qx "	build	GOFIPS140=v1.0.0-c2097c7c" /tmp/buildinfo
+          grep -E '^	build	DefaultGODEBUG=' /tmp/buildinfo | grep -qE '(=|,)fips140=only(,|$)'
+
+  fips-probe:
+    # tests/probe.sh against signal-federation-probe built as the image build does (GOFIPS140),
+    # then against the same program at b5d34ef0b2, before it ran on the module, built without
+    # GOFIPS140: that negative control must fail exactly the checks in tests/negative-control.txt.
+    name: FIPS probe (module)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ops/signal-federation-probe
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: ops/signal-federation-probe/go.sum
+      - name: Build as the image build does
+        env:
+          GOFIPS140: v1.0.0-c2097c7c
+        run: go build -trimpath -o /tmp/signal-federation-probe .
+      - name: Probe
+        run: bash tests/probe.sh /tmp/signal-federation-probe
+      - name: Negative control, the program before the module (b5d34ef0b2)
+        env:
+          BEFORE: b5d34ef0b2151d819811177298738b9786f9d366
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth 1 origin "$BEFORE"
+          mkdir -p /tmp/before
+          git -C "$GITHUB_WORKSPACE" archive "$BEFORE" ops/signal-federation-probe | tar -x -C /tmp/before
+          ( cd /tmp/before/ops/signal-federation-probe && go build -o /tmp/signal-federation-probe-before . )
+          set +e
+          bash tests/probe.sh /tmp/signal-federation-probe-before | tee /tmp/negative.out
+          rc=${PIPESTATUS[0]}
+          set -e
+          test "$rc" -eq 1 || { echo "::error::the negative control exited $rc, want 1"; exit 1; }
+          # Each FAIL line without its evidence: everything from the first " (".
+          sed -n 's/^FAIL  //p' /tmp/negative.out | sed 's/ (.*$//' > /tmp/negative.fails
+          diff -u tests/negative-control.txt /tmp/negative.fails
 
   image:
-    needs: ["test"]
+    needs: ["test", "fips-probe"]
     uses: ./.github/workflows/_image-build.yml
     permissions:
       contents: read

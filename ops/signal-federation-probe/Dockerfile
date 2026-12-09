@@ -1,18 +1,21 @@
 # Build + run image for signal-federation-probe.
-# Multi-arch via the go-build base + the runtime-static base (ADR 1220):
-# no shell, no package manager in the runtime image.
+# Multi-arch via the runtime-static base (ADR 1220): no shell, no package
+# manager in the runtime image. The build stage is the Go 1.26.11 toolchain
+# image, which ships the Go Cryptographic Module v1.0.0 snapshot that
+# GOFIPS140 names (lib/fips140/), as ops/goat-id-console/Dockerfile.
 #
-# Base images are build arguments named for their role; the defaults are
-# the public images in ops/base-images/ (docs/design/base-images.md).
-ARG BASE_GO_BUILD=cgr.dev/chainguard/go:latest@sha256:65e8b42e2c06a951df80725171337d9bdc8d3a2181d33cd2ef411a8a3d8873cc
+# The runtime base is a build argument named for its role; the default is
+# the public image in ops/base-images/ (docs/design/base-images.md).
 ARG BASE_RUNTIME_STATIC=cgr.dev/chainguard/static:latest@sha256:fc42af33e643f20d08baf03cddcc1c02ba57052dfb02edb0d79f3fc47bcea8d9
 
-FROM ${BASE_GO_BUILD} AS build
+FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY main.go ./
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /signal-federation-probe .
+COPY main.go fips.go ./
+# The Go Cryptographic Module v1.0.0 (CMVP certificate 5247); fips.go sets fips140=only.
+ENV GOFIPS140=v1.0.0-c2097c7c
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /signal-federation-probe .
 
 FROM ${BASE_RUNTIME_STATIC}
 COPY --from=build /signal-federation-probe /signal-federation-probe
