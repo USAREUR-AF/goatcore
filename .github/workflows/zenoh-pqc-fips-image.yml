@@ -30,12 +30,14 @@ on:
     paths:
       - 'ops/zenoh/pqc-image/**'
       - 'vendor/rustls/**'
+      - 'vendor/rustls-webpki/**'
       - '.github/workflows/zenoh-pqc-fips-image.yml'
     tags: ['zenoh-pqc-fips/v*']
   pull_request:
     paths:
       - 'ops/zenoh/pqc-image/**'
       - 'vendor/rustls/**'
+      - 'vendor/rustls-webpki/**'
       - '.github/workflows/zenoh-pqc-fips-image.yml'
   workflow_dispatch:
 
@@ -91,7 +93,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ops/zenoh/pqc-image
-          # vendor/rustls, the patched rustls the image builds with
+          # vendor/rustls and vendor/rustls-webpki, the patched copies the image builds with
           build-contexts: vendor=vendor
           file: ops/zenoh/pqc-image/Dockerfile.fips
           target: runtime
@@ -106,7 +108,7 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ops/zenoh/pqc-image
-          # vendor/rustls, the patched rustls the image builds with
+          # vendor/rustls and vendor/rustls-webpki, the patched copies the image builds with
           build-contexts: vendor=vendor
           file: ops/zenoh/pqc-image/Dockerfile.fips
           target: probe
@@ -131,7 +133,7 @@ jobs:
           provenance: false
           sbom: false
           context: ops/zenoh/pqc-image
-          # vendor/rustls, the patched rustls the image builds with
+          # vendor/rustls and vendor/rustls-webpki, the patched copies the image builds with
           build-contexts: vendor=vendor
           file: ops/zenoh/pqc-image/Dockerfile.fips
           target: runtime

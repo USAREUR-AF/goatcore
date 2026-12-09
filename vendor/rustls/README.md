@@ -9,7 +9,7 @@ rustls = { path = "<relative path>/vendor/rustls" }
 
 ## Why a copy
 
-0.23.43 is the newest rustls that builds against `aws-lc-rs` 1.17.1, the newest `aws-lc-rs` that compiles against `aws-lc-fips-sys` 0.13.11 (AWS-LC FIPS 3.1.0, CMVP certificates 5298 and 5314). Later releases need `aws-lc-rs` 1.18 or later, which needs a module no certificate names. The version of record is `ops/upstream/deps/aws-lc-fips.yaml` (`rustls_fips_hold`). rustls is outside the module boundary, so changing it leaves the certificate as it is.
+0.23.43 is the newest rustls that builds against `aws-lc-rs` 1.17.1, the newest `aws-lc-rs` that compiles against `aws-lc-fips-sys` 0.13.11 (AWS-LC FIPS 3.1.0, CMVP certificates 5298 and 5314). Later releases need `aws-lc-rs` 1.18 or later, which needs a module no certificate names. The version of record is `ops/upstream/deps/aws-lc-fips.yaml` (`rustls_fips_hold`). rustls is outside the module boundary, so changing it leaves the certificate as it is. It sits beside the patched rustls-webpki at `vendor/rustls-webpki`; the two move together.
 
 ## Diff from upstream 0.23.43
 
