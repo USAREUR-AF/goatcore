@@ -294,12 +294,21 @@ ory_admin_mfa_required: true
 #   - three spiffe-helper sidecars keep the SVIDs current, rendered with the
 #     rest in /opt/mgmt-host/docker-compose.ory-mtls.yml. Their SPIRE entries are
 #     in the spire role's spire_registration_entries.
-# The role refuses it without traefik_backend_mtls: the front door's routes to
-# 4433 and 4444 present Traefik's SVID only then (row 7, the front-door side).
-# Before turning it on, every other caller of the public listeners presents a
-# certificate too: NetBird management (row 8) and the host-side reads of Hydra's
-# discovery document listed in §1.2.
+# The role refuses it without traefik_backend_mtls, and unless every front-door
+# file on the host that routes to 4433 or 4444 does so over https with the
+# spiffe-kratos and spiffe-hydra transports, and at least one does
+# (tasks/backend-mtls-front-door.yml, reading the files in
+# ory_backend_mtls_traefik_dynamic_dir).
+# Before turning it on, every caller of the public listeners presents a
+# certificate; at this commit these are not built yet:
+#   - the front door's kratos and hydra rows (traefik-acme/mgmt-dynamic.yml.j2);
+#   - the LAN front door's (lan-traefik/lan-mgmt-dynamic.yml.j2);
+#   - NetBird management (row 8);
+#   - the host-side reads of Hydra's discovery document listed in §1.2.
 ory_backend_mtls: false
+# Where the front doors (traefik-acme.yml, lan-traefik-routes.yml) render their
+# dynamic files on this host.
+ory_backend_mtls_traefik_dynamic_dir: "{{ traefik_dynamic_dir | default('/etc/traefik/dynamic') }}"
 # One directory per workload under this root, written by its spiffe-helper and
 # read by the workload, both as the workload's user.
 ory_backend_mtls_svid_root: /var/lib/goat-ory-svid
