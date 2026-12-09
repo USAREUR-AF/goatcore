@@ -384,7 +384,7 @@ IFS=',' read -ra URLS <<< "$INGEST_URLS"
 for u in "${URLS[@]}"; do
   u=$(printf '%s' "$u" | tr -d ' ')
   [ -z "$u" ] && continue
-  code=$(curl -ksS -m 10 -o /dev/null -w '%{http_code}' \
+  code=$(curl -sS --proto =https -m 10 -o /dev/null -w '%{http_code}' \
     -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" \
     -X POST --data-binary "$payload" \
     "${u}/${NAME}" 2>/dev/null)

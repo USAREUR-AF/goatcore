@@ -46,7 +46,10 @@ open ./ops/relay/health/relay-health.html           # (serve via serve.sh — fi
 
 **Fast (no creds, seconds):**
 - `:443 enroll` — TLS to the enrollment tunnel, N tries, **ok-ratio** so the
-  F-213 per-connection flap is visible (3/3 green · 1-2/3 amber · 0/3 red).
+  F-213 per-connection flap is visible (3/3 green · 1-2/3 amber · 0/3 red). A
+  try counts only when the enrollment certificate verifies for the enrollment
+  name against the host's trust store (Let's Encrypt, served by the enrollment
+  entrypoint the relay tunnels to).
 - `:2333 rathole` — control-channel reachability.
 - `:3478 stun` — a real coturn STUN binding request.
 - `latency` — min TCP-connect RTT.
