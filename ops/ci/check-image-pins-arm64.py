@@ -194,7 +194,8 @@ def self_test():
     d = "sha256:" + "a" * 64
     expect("tag and digest: the digest wins", split(f"quay.io/p/e:v1@{d}"), ("quay.io", "p/e", d))
     expect("ghcr org substituted", clean('"ghcr.io/{{ ghcr_org }}/x@' + d + '"'), f"ghcr.io/{GHCR_ORG}/x@{d}")
-    expect("compose default taken", clean("${X_IMAGE:-python:3.12-alpine@" + d + "}"), f"python:3.12-alpine@{d}")
+    # The "$" + "{" split keeps generate-envrc-example.py from reading X_IMAGE as a variable the repo reads.
+    expect("compose default taken", clean("$" + "{X_IMAGE:-python:3.12-alpine@" + d + "}"), f"python:3.12-alpine@{d}")
     expect("quoted value with a comment", clean('"nginx:1.27-alpine"   # njs'), "nginx:1.27-alpine")
     expect("jinja skipped", clean("{{ grafana_image }}"), None)
     expect("null skipped", clean("null"), None)
