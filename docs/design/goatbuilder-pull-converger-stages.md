@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Stage 1 **built** (`crates/goatbuilder/src/pull.rs`), tested offline; stages 2 to 4 **designed**. `converger: pull-agent` is still refused on real hosts with GB-307 |
-| Decisions this builds on | [ADR 1109](../adr/1109-fleet-management-dimension-and-pull-convergence.md) D6 and D7, which are **Proposed**: their acceptance is the maintainer's. [ADR 1198](../adr/1198-goatbuilder-config-driven-deploy-release-cli.md) (Accepted) item 5 and its rejected alternative "Build the pull agent and registry chain into `goatbuilder`" |
+| Decisions this builds on | [ADR 1109](../adr/1109-fleet-management-dimension-and-pull-convergence.md) D6 and D7 (Accepted 2026-11-24). [ADR 1198](../adr/1198-goatbuilder-config-driven-deploy-release-cli.md) (Accepted) item 5 and its rejected alternative "Build the pull agent and registry chain into `goatbuilder`" |
 | Design | [goatbuilder-pull-converger-options.md](goatbuilder-pull-converger-options.md) (option A, decided 15 Nov); [goatbuilder.md](goatbuilder.md), "The converger interface"; the gate's "Fast follow after 1.0" ([goatbuilder-v1-gate.md](goatbuilder-v1-gate.md)) |
 
 A pull converger has two halves. On each machine, an agent fetches its goatnet's signed
@@ -19,9 +19,9 @@ ADR 1109 D6 makes the signed document a machine fetches its goatnet's IntentV1
 (`ops/consistency/intent/<goatnet>/intent.json`, rendered by `goatbuilder pins`), with no
 second signed index. D7 makes its signer the goatnet's offline CA through the existing
 `ops/enrollment/cmd/intent-sign`, which writes the detached signature `intent.json.sig`
-(base64 of a DER signature over SHA-256 of the file's bytes). Both are Proposed. If the
-maintainer accepts a different document or signer, stage 1's acceptance rule changes with
-it; the converger interface does not.
+(base64 of a DER signature over SHA-256 of the file's bytes). The acceptance rule follows
+D6 and D7; a later change to the document or its signer changes the rule, and the converger
+interface stays the same.
 
 IntentV1 already carries what a machine needs to know what to run: a `serial` that only
 increases, and for each component the value each member group (an Ansible group of the
