@@ -58,7 +58,7 @@ use x509_parser::prelude::*;
 
 /// The public Sigstore instance's trusted root (sigstore/root-signing,
 /// targets/trusted_root.json): Fulcio's CAs and Rekor's log keys.
-const EMBEDDED_ROOT: &str = include_str!("sigstore-trusted-root.json");
+pub(crate) const EMBEDDED_ROOT: &str = include_str!("sigstore-trusted-root.json");
 
 /// The environment variable naming an operator-supplied trusted_root.json,
 /// whose keys are trusted beside the embedded ones (an islanded site takes a
@@ -327,6 +327,41 @@ pub fn verify(
         identity,
         log_index,
         integrated_time,
+    })
+}
+
+/// A release's checksums file verified for its release workflow, with the
+/// commit the signing certificate names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tagged {
+    pub verified: Verified,
+    /// The certificate's source repository digest (1.3.6.1.4.1.57264.1.13),
+    /// lowercased hex; None when the certificate carries none.
+    pub source_digest: Option<String>,
+}
+
+/// [`verify`] for a release tagged `<tag_prefix><version>` (goat's
+/// `goat-cli-v`, goatbuilder's [`TAG_PREFIX`]), from either signature file
+/// a release publishes over its checksums: `format` is [`Format::Cosign`]
+/// for `SHA256SUMS.cosign-bundle` or [`Format::Sigstore`] for
+/// `SHA256SUMS.sigstore.json`. Returns the certificate's commit besides.
+pub fn verify_tagged(
+    sums: &[u8],
+    bundle: &str,
+    format: Format,
+    expect: &Expect,
+    tag_prefix: &str,
+    root: &TrustRoot,
+) -> Result<Tagged, Refusal> {
+    let (ids, log_index, integrated_time) = match format {
+        Format::Cosign => verified_bundle(sums, bundle, root)?,
+        Format::Sigstore => verified_sigstore_bundle(sums, bundle, root)?,
+        Format::Attestation => return Err(refuse("bundle", "an attestation is over a file of the release, not over its checksums file")),
+    };
+    let identity = check_identity_at(&ids, expect, tag_prefix)?;
+    Ok(Tagged {
+        verified: Verified { identity, log_index, integrated_time },
+        source_digest: ids.source_digest.map(|d| d.to_ascii_lowercase()),
     })
 }
 
@@ -1173,6 +1208,10 @@ struct Identity {
     workflow_name: Option<String>,
     workflow_repo: Option<String>,
     workflow_ref: Option<String>,
+    /// The source repository digest (1.3.6.1.4.1.57264.1.13): the commit
+    /// the workflow ran on, as hex. Optional here; the offline bundle's
+    /// commit check requires it (ADR 1317).
+    source_digest: Option<String>,
 }
 
 /// A DER UTF8String's text (Fulcio's 1.3.6.1.4.1.57264.1.8 and later
@@ -1243,6 +1282,7 @@ fn identity_of(c: &X509Certificate) -> Result<Identity, Refusal> {
         workflow_name: ext("1.3.6.1.4.1.57264.1.4", false),
         workflow_repo: ext("1.3.6.1.4.1.57264.1.5", false),
         workflow_ref: ext("1.3.6.1.4.1.57264.1.6", false),
+        source_digest: ext("1.3.6.1.4.1.57264.1.13", true),
     })
 }
 
@@ -1250,6 +1290,11 @@ fn identity_of(c: &X509Certificate) -> Result<Identity, Refusal> {
 /// repository (GitHub names are matched without case), the tag of the served
 /// version, and the release workflow at that tag. Returns the Build Config URI.
 fn check_identity(i: &Identity, e: &Expect) -> Result<String, Refusal> {
+    check_identity_at(i, e, TAG_PREFIX)
+}
+
+/// [`check_identity`] for a release whose tag is `<tag_prefix><version>`.
+fn check_identity_at(i: &Identity, e: &Expect, tag_prefix: &str) -> Result<String, Refusal> {
     if i.issuer != GITHUB_ISSUER {
         return Err(refuse(
             "identity",
@@ -1266,7 +1311,7 @@ fn check_identity(i: &Identity, e: &Expect) -> Result<String, Refusal> {
             ),
         ));
     }
-    let tag = format!("refs/tags/{TAG_PREFIX}{}", e.version);
+    let tag = format!("refs/tags/{tag_prefix}{}", e.version);
     if i.source_ref != tag {
         return Err(refuse(
             "identity",
