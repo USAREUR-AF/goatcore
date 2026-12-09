@@ -8,9 +8,8 @@
 #
 # STUN-first / TURN-deferred posture: the netbird rels:// relay already
 # covers relay-fallback, so TURN's marginal value is low. Default is STUN only:
-# coturn answers STUN Binding (free, no auth) while TURN allocations can't relay
-# media because the goat-relay SG does not open the relay port range and no TURN
-# creds are advertised. Flip coturn_turn_enabled + open 49152-65535 in the SG
+# coturn answers STUN Binding (free, no auth) and its config says stun-only and
+# no-tcp-relay, so it grants no TURN allocation. Flip coturn_turn_enabled + open 49152-65535 in the SG
 # (terraform var coturn_turn_enabled) + populate turn_hosts to enable TURN.
 
 coturn_turn_enabled: false
