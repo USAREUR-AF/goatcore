@@ -10,7 +10,8 @@
 #     -> spock-drift-watch.sh, the role's own script, writing its textfile
 #     -> node-exporter, run with the command and mounts of the setup named
 #     -> Prometheus (the observability role's pin) loading every rule file the
-#        role copies (ops/compose/mgmt-host/monitoring/rules/*.yml)
+#        role copies (ops/compose/mgmt-host/monitoring/rules/*.yml, and
+#        ops/compose/goat-obs/prometheus/rules/spock-ceiling.yml beside them)
 #     -> Alertmanager (the role's pin) on the observability role's rendered
 #        alertmanager.yml.j2, its ntfy receiver pointed at a local capture
 #     -> the capture receives SpockCeilingRefused for the peer.
@@ -240,13 +241,14 @@ EOF
   echo "     image $ne_image; textfile mount: ${ne_textfile:-none}; args: ${ne_args[*]:-none}"
 
   # Prometheus: the role's pin and every rule file the role copies.
-  step "Prometheus loading ops/compose/mgmt-host/monitoring/rules/*.yml"
+  step "Prometheus loading ops/compose/mgmt-host/monitoring/rules/*.yml and spock-ceiling.yml"
   cat > "$WORK/prometheus.yml" <<'EOF'
 global:
   scrape_interval: 5s
   evaluation_interval: 5s
 rule_files:
   - /etc/prometheus/rules/*.yml
+  - /etc/prometheus/rules-goat-obs/*.yml
 alerting:
   alertmanagers:
     - static_configs:
@@ -259,6 +261,7 @@ EOF
   docker run -d --name "$P-prom" --network "$NET" -p "127.0.0.1:$((19090 + SLOT)):9090" \
     -v "$WORK/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
     -v "$REPO/ops/compose/mgmt-host/monitoring/rules:/etc/prometheus/rules:ro" \
+    -v "$REPO/ops/compose/goat-obs/prometheus/rules/spock-ceiling.yml:/etc/prometheus/rules-goat-obs/spock-ceiling.yml:ro" \
     "$PROM_IMAGE" --config.file=/etc/prometheus/prometheus.yml >/dev/null
   prom() { curl -fsS "http://127.0.0.1:$((19090 + SLOT))$1"; }
   if ! wait_for 60 prom /-/ready; then

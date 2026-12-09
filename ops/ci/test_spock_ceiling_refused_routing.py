@@ -1,6 +1,8 @@
 """SpockCeilingRefused reaches a person through the rendered Alertmanager config.
 
-The alert (ops/compose/mgmt-host/monitoring/rules/spock.yml) says a peer's
+The alert (ops/compose/goat-obs/prometheus/rules/spock-ceiling.yml, which the
+observability role copies into the mgmt host's rules and a site's obs machine
+installs) says a peer's
 platform-admin guard refused a grant not made at the hub (ADR 1205 D10). This
 test renders each role's alertmanager.yml.j2 under every PagerDuty/ntfy setting
 and follows the alert, with the labels its rule sets, through the routing tree
@@ -14,7 +16,7 @@ import yaml
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 ROOT = Path(__file__).resolve().parents[2]
-RULES = ROOT / "ops/compose/mgmt-host/monitoring/rules/spock.yml"
+RULES = ROOT / "ops/compose/goat-obs/prometheus/rules/spock-ceiling.yml"
 ALERT = "SpockCeilingRefused"
 
 
