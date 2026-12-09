@@ -99,7 +99,8 @@ def image_repository(row):
 
 
 def built_here(row):
-    return image_repository(row) == THIS_REPOSITORY
+    # GitHub owner and repository names are case-insensitive.
+    return image_repository(row).lower() == THIS_REPOSITORY.lower()
 
 
 def problems(pins, base_pins, needs, git, role_has_file, repo_has_file=lambda path: False):

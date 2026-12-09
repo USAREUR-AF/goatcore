@@ -126,6 +126,12 @@ class Rules(unittest.TestCase):
         out = self.problems({"portal": r}, [])
         self.assertTrue(any("d" * 12 in p for p in out), out)
 
+    def test_a_pin_built_here_is_recognised_in_any_letter_case(self):
+        r = row("d" * 40)
+        r["image_repository"] = "usareur-af/GoatCore"
+        out = self.problems({"portal": r}, [])
+        self.assertTrue(any("d" * 12 in p for p in out), out)
+
     def test_a_malformed_commit_of_another_repository_is_refused(self):
         r = row("d" * 12)
         r["image_repository"] = "USAREUR-AF/goatstuff"
