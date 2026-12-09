@@ -287,7 +287,11 @@ EOF
   grep -E '^spock_ceiling_refused_rows' "$TEXTFILE/spock_ace_drift.prom" | sed 's/^/     /' || true
 
   firing() { prom /api/v1/alerts | grep -q '"alertname":"SpockCeilingRefused".*"state":"firing"\|"state":"firing".*"alertname":"SpockCeilingRefused"'; }
-  if ! wait_for 60 firing; then
+  # The alert's rule group sets its own evaluation interval (spock.drift: 60s),
+  # so it can take one scrape and one evaluation to fire: wait two of them.
+  every="$(prom /api/v1/rules | python3 -c 'import json,sys; print(next(int(g["interval"]) for g in json.load(sys.stdin)["data"]["groups"] if any(r.get("name") == "SpockCeilingRefused" for r in g["rules"])))')"
+  echo "     SpockCeilingRefused's group evaluates every ${every}s; waiting up to $((2 * every + 30))s"
+  if ! wait_for $((2 * every + 30)) firing; then
     echo "FAIL $setup: SpockCeilingRefused did not fire in Prometheus"; prom /api/v1/alerts | head -c 2000; echo; overall=1; continue
   fi
   echo "     SpockCeilingRefused firing in Prometheus"
