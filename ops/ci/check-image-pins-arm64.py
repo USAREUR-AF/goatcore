@@ -47,8 +47,7 @@ def clean(raw):
     """One image reference from a YAML value, or None when it is not one this
     check can resolve (a jinja expression, an environment variable with no
     default, a placeholder digest, a release-file pin repo@tag@sha256)."""
-    v = raw.strip().strip("\"'")
-    v = re.sub(r"\s+#.*$", "", v).strip()
+    v = re.sub(r"\s+#.*$", "", raw.strip()).strip().strip("\"'")
     m = re.fullmatch(r"\$\{[A-Z0-9_]+:-([^}]*)\}", v)
     if m:
         v = m.group(1)
@@ -196,6 +195,7 @@ def self_test():
     expect("tag and digest: the digest wins", split(f"quay.io/p/e:v1@{d}"), ("quay.io", "p/e", d))
     expect("ghcr org substituted", clean('"ghcr.io/{{ ghcr_org }}/x@' + d + '"'), f"ghcr.io/{GHCR_ORG}/x@{d}")
     expect("compose default taken", clean("${X_IMAGE:-python:3.12-alpine@" + d + "}"), f"python:3.12-alpine@{d}")
+    expect("quoted value with a comment", clean('"nginx:1.27-alpine"   # njs'), "nginx:1.27-alpine")
     expect("jinja skipped", clean("{{ grafana_image }}"), None)
     expect("null skipped", clean("null"), None)
     expect("release-file pin skipped", clean(f"USAREUR-AF/goatrope@goatrope-v0.4.2@{d}"), None)
