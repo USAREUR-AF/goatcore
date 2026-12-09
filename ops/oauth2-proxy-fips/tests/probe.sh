@@ -58,7 +58,8 @@
 #      Traefik's offer (X25519MLKEM768 first). Refused: TLS 1.3 and TLS 1.2
 #      ChaCha20, TLS 1.2 with an approved suite, X25519 alone, X25519MLKEM768
 #      alone, no client certificate, another SPIFFE ID, a certificate from
-#      another CA. A listener SVID rewritten in place is served on the next
+#      another CA, a listed ID with a second URI SAN, a certificate for server
+#      authentication only. A listener SVID rewritten in place is served on the next
 #      handshake. The HTTP listener answers beside it, and is off with
 #      --http-address=-. The image refuses to start with one of the two
 #      options alone.
@@ -138,10 +139,11 @@ svid_ca() { # <name>
     openssl ecparam -name prime256v1 -genkey -noout -out "$1.key" 2>/dev/null
     openssl req -x509 -new -key "$1.key" -sha256 -days 1 -subj "/O=$1" -out "$1.pem" 2>/dev/null
 }
-svid() { # <ca> <spiffe id> <serial> <out prefix>
+svid() { # <ca> <spiffe id> <serial> <out prefix> [<more SANs> [<extended key usage>]]
     openssl ecparam -name prime256v1 -genkey -noout -out "$4_key.pem" 2>/dev/null
     openssl req -new -key "$4_key.pem" -subj "/O=SPIRE" -out "$4.csr" 2>/dev/null
-    printf 'subjectAltName=URI:%s\nextendedKeyUsage=serverAuth,clientAuth\nkeyUsage=digitalSignature\n' "$2" > "$4.ext"
+    printf 'subjectAltName=URI:%s%s\nextendedKeyUsage=%s\nkeyUsage=digitalSignature\n' \
+        "$2" "${5:+,$5}" "${6:-serverAuth,clientAuth}" > "$4.ext"
     openssl x509 -req -in "$4.csr" -CA "$1.pem" -CAkey "$1.key" -set_serial "$3" -days 1 -sha256 \
         -extfile "$4.ext" -out "$4.pem" 2>/dev/null
     rm -f "$4.csr" "$4.ext"
@@ -159,6 +161,9 @@ svid spiffe-ca "$FRONT_ID" 300 etc/front
 svid spiffe-ca "$FRONT_ID_B" 301 etc/front-b
 svid spiffe-ca "spiffe://$TD/someone-else" 302 etc/front-someone-else
 svid other-ca "$FRONT_ID" 303 etc/front-other-ca
+# A listed ID first and a second URI SAN after it; an SVID carries one.
+svid spiffe-ca "$FRONT_ID" 304 etc/front-two-uris "URI:spiffe://$TD/someone-else"
+svid spiffe-ca "$FRONT_ID" 305 etc/front-server-auth "" serverAuth
 cp spiffe-ca.pem etc/spiffe-ca.pem
 # oauth2-proxy sends the file's bytes as they are, a trailing newline included.
 openssl rand -hex 24 | tr -d '\n' > etc/client-secret
@@ -538,6 +543,16 @@ if [ "$lis_up" = 1 ]; then
     case "$out" in
         error*) pass "refused: a client certificate from another CA ($out)" ;;
         *) fail "refused: a client certificate from another CA was admitted ($out)" ;;
+    esac
+    out="$(front oauth2-proxy-listener "$TRAEFIK_OFFER" -cert /w/etc/front-two-uris.pem -key /w/etc/front-two-uris_key.pem)"
+    case "$out" in
+        error*) pass "refused: a client certificate with a listed SPIFFE ID and a second URI SAN ($out)" ;;
+        *) fail "refused: a client certificate with two URI SANs was admitted ($out)" ;;
+    esac
+    out="$(front oauth2-proxy-listener "$TRAEFIK_OFFER" -cert /w/etc/front-server-auth.pem -key /w/etc/front-server-auth_key.pem)"
+    case "$out" in
+        error*) pass "refused: a client certificate for server authentication only ($out)" ;;
+        *) fail "refused: a client certificate for server authentication only was admitted ($out)" ;;
     esac
     out="$(front oauth2-proxy-listener SecP256r1MLKEM768,CurveP256 "${FRONT_CERT[@]}")"
     case "$out" in

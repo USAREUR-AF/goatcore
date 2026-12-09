@@ -145,10 +145,10 @@ index 4220367..a3eda43 100644
  	listener, err := net.Listen("tcp", listenAddr)
 diff --git a/pkg/http/spiffe_listener.go b/pkg/http/spiffe_listener.go
 new file mode 100644
-index 0000000..7480015
+index 0000000..3f52808
 --- /dev/null
 +++ b/pkg/http/spiffe_listener.go
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,208 @@
 +package http
 +
 +// goat: mutual TLS on the HTTPS listener with SPIFFE certificates. The
@@ -181,7 +181,8 @@ index 0000000..7480015
 +// listenerFiles reads the SVID, its key and the bundle from the files the
 +// SPIRE helper writes, and reads them again whenever a file's size or
 +// modification time changes. A pair that does not load (the helper mid-write)
-+// leaves the previous one in use until the next handshake tries again.
++// leaves the previous one in use until the next handshake tries again. A
++// failed read is logged once per file version and error, not per handshake.
 +type listenerFiles struct {
 +	certFile, keyFile, bundleFile string
 +	ids                           map[string]bool
@@ -191,6 +192,21 @@ index 0000000..7480015
 +	cert        *tls.Certificate
 +	bundleStamp string
 +	roots       *x509.CertPool
++
++	certLogged, bundleLogged string
++}
++
++// logOnce logs a failed read when its file version or error differs from the
++// one logged last, and forgets it once a read succeeds.
++func logOnce(last *string, stamp string, err error, format string, v ...interface{}) {
++	if err == nil {
++		*last = ""
++		return
++	}
++	if key := stamp + "|" + err.Error(); key != *last {
++		*last = key
++		logger.Errorf(format, append(v, err)...)
++	}
 +}
 +
 +// newListenerFiles checks the mutual-TLS options and loads the files once, so
@@ -289,9 +305,7 @@ index 0000000..7480015
 +	if f.cert == nil {
 +		return nil, fmt.Errorf("listener certificate %s: %w", f.certFile, err)
 +	}
-+	if err != nil {
-+		logger.Errorf("listener certificate %s: %v; presenting the one loaded before", f.certFile, err)
-+	}
++	logOnce(&f.certLogged, stamp, err, "listener certificate %s: %v; presenting the one loaded before", f.certFile)
 +	return f.cert, nil
 +}
 +
@@ -313,9 +327,7 @@ index 0000000..7480015
 +	if f.roots == nil {
 +		return nil, fmt.Errorf("listener client trust bundle %s: %w", f.bundleFile, err)
 +	}
-+	if err != nil {
-+		logger.Errorf("listener client trust bundle %s: %v; using the one loaded before", f.bundleFile, err)
-+	}
++	logOnce(&f.bundleLogged, stamp, err, "listener client trust bundle %s: %v; using the one loaded before", f.bundleFile)
 +	return f.roots, nil
 +}
 +
@@ -347,10 +359,10 @@ index 0000000..7480015
 +}
 diff --git a/pkg/http/spiffe_listener_test.go b/pkg/http/spiffe_listener_test.go
 new file mode 100644
-index 0000000..0c99571
+index 0000000..51dc4b2
 --- /dev/null
 +++ b/pkg/http/spiffe_listener_test.go
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,351 @@
 +package http
 +
 +import (
@@ -372,6 +384,7 @@ index 0000000..0c99571
 +	"time"
 +
 +	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/apis/options"
++	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/logger"
 +)
 +
 +const (
@@ -411,8 +424,9 @@ index 0000000..0c99571
 +	return &listenerTestCA{cert: cert, key: key, pem: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})}
 +}
 +
-+// svid returns a certificate and key in PEM for id, signed by the CA.
-+func (ca *listenerTestCA) svid(t *testing.T, id string, serial int64) ([]byte, []byte) {
++// svid returns a certificate and key in PEM for id, signed by the CA; tweak
++// changes the template before signing.
++func (ca *listenerTestCA) svid(t *testing.T, id string, serial int64, tweak ...func(*x509.Certificate)) ([]byte, []byte) {
 +	t.Helper()
 +	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 +	if err != nil {
@@ -427,6 +441,9 @@ index 0000000..0c99571
 +		URIs:         []*url.URL{u},
 +		KeyUsage:     x509.KeyUsageDigitalSignature,
 +		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
++	}
++	for _, f := range tweak {
++		f(tmpl)
 +	}
 +	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, &key.PublicKey, ca.key)
 +	if err != nil {
@@ -550,9 +567,9 @@ index 0000000..0c99571
 +		serverSerial: cs.PeerCertificates[0].SerialNumber.Int64(), status: status}
 +}
 +
-+func (e *listenerTestEnv) client(t *testing.T, ca *listenerTestCA, id string) *tls.Certificate {
++func (e *listenerTestEnv) client(t *testing.T, ca *listenerTestCA, id string, tweak ...func(*x509.Certificate)) *tls.Certificate {
 +	t.Helper()
-+	c, k := ca.svid(t, id, 50)
++	c, k := ca.svid(t, id, 50, tweak...)
 +	pair, err := tls.X509KeyPair(c, k)
 +	if err != nil {
 +		t.Fatal(err)
@@ -591,6 +608,14 @@ index 0000000..0c99571
 +		{"no client certificate", nil, traefikOffer, nil},
 +		{"another SPIFFE ID", e.client(t, e.ca, listenerTestUnknown), traefikOffer, nil},
 +		{"a certificate from another CA", e.client(t, other, listenerTestFront), traefikOffer, nil},
++		// The listed ID first, so a check of the first URI SAN alone admits it.
++		{"two URI SANs, the first listed", e.client(t, e.ca, listenerTestFront, func(c *x509.Certificate) {
++			u, _ := url.Parse(listenerTestUnknown)
++			c.URIs = append(c.URIs, u)
++		}), traefikOffer, nil},
++		{"server authentication only", e.client(t, e.ca, listenerTestFront, func(c *x509.Certificate) {
++			c.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
++		}), traefikOffer, nil},
 +		{"X25519MLKEM768 alone", e.client(t, e.ca, listenerTestFront), []tls.CurveID{tls.X25519MLKEM768}, nil},
 +		{"TLS 1.2", e.client(t, e.ca, listenerTestFront), []tls.CurveID{tls.CurveP256},
 +			func(c *tls.Config) { c.MinVersion, c.MaxVersion = tls.VersionTLS12, tls.VersionTLS12 }},
@@ -630,6 +655,32 @@ index 0000000..0c99571
 +	}
 +	if r := e.dial(t, front, traefikOffer); r.err == nil {
 +		t.Fatal("a client from the bundle before the rewrite was still admitted")
++	}
++}
++
++func TestListenerSPIFFELogsABrokenFileOnce(t *testing.T) {
++	e := newListenerTestEnv(t)
++	e.serve(t, e.tlsOpts(listenerTestFront))
++	var log strings.Builder
++	logger.SetErrOutput(&log)
++	t.Cleanup(func() { logger.SetErrOutput(os.Stderr) })
++	front := e.client(t, e.ca, listenerTestFront)
++	writeListenerTestFile(t, e.bundle, []byte("not a certificate"))
++	for i := 0; i < 3; i++ {
++		if r := e.dial(t, front, traefikOffer); r.err != nil {
++			t.Fatalf("dial %d with the bundle loaded before: %v", i, r.err)
++		}
++	}
++	if n := strings.Count(log.String(), "listener client trust bundle"); n != 1 {
++		t.Fatalf("broken bundle logged %d times over 3 handshakes, want 1:\n%s", n, log.String())
++	}
++	// A further broken rewrite (another size) is a new file version: one more line.
++	writeListenerTestFile(t, e.bundle, []byte("still not a certificate"))
++	if r := e.dial(t, front, traefikOffer); r.err != nil {
++		t.Fatal(r.err)
++	}
++	if n := strings.Count(log.String(), "listener client trust bundle"); n != 2 {
++		t.Fatalf("after a second broken rewrite: %d lines, want 2:\n%s", n, log.String())
 +	}
 +}
 +
