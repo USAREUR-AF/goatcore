@@ -163,6 +163,9 @@ jobs:
           restore-keys: |
             target-goatbuilder-pr-
       - name: This build accepts the pin table of the last release (ADR 1315, gate 3)
+        env:
+          # Here a missing release tag fails the gate; elsewhere the test skips.
+          PINS_COMPAT_REQUIRE_TAG: '1'
         run: cargo test --locked -p goatbuilder --test pins_compat
 
   enrollment-bundle:
