@@ -407,10 +407,39 @@ sync_all() {
   for _ in 1 2; do
     for db in "${DBS[@]}"; do
       for s in a b; do
-        q "$s" "$db" "SET statement_timeout = '90s'; SELECT spock.wait_slot_confirm_lsn(NULL, NULL);" >/dev/null
+        q "$s" "$db" "SET statement_timeout = '90s'; SELECT spock.wait_slot_confirm_lsn(NULL, NULL);" >/dev/null \
+          || { sync_diag "$s" "$db"; return 1; }
       done
     done
   done
+}
+
+# sync_diag <site> <db>: when a sync_all wait fails, prints each node's slots,
+# each database's subscriptions and the tail of each node's log to stderr, so
+# the failed job shows which slot did not confirm. Subscriptions are shown
+# without provider_dsn (it holds the password); log lines that could carry a
+# credential are left out whole, and connection lines (log_connections, many
+# of them this function's own queries) are left out so the tail shows Spock.
+sync_diag() {
+  local s db
+  {
+    echo "::error::sync_all: the wait for $1's slots to confirm in database $2 failed; replication state follows"
+    for s in a b; do
+      echo "---- $s: pg_replication_slots (slot|database|active|active_pid|restart_lsn|confirmed_flush_lsn|behind_bytes|wal_status)"
+      q "$s" postgres "SELECT slot_name, database, active, active_pid, restart_lsn, confirmed_flush_lsn,
+          pg_wal_lsn_diff(pg_current_wal_lsn(), confirmed_flush_lsn) AS behind_bytes, wal_status
+          FROM pg_replication_slots ORDER BY slot_name;" || true
+      for db in "${DBS[@]}"; do
+        echo "---- $s $db: spock.sub_show_status (subscription|status|provider_node|slot|replication_sets|forward_origins)"
+        q "$s" "$db" "SELECT subscription_name, status, provider_node, slot_name, replication_sets, forward_origins
+            FROM spock.sub_show_status() ORDER BY subscription_name;" || true
+      done
+      echo "---- $s: docker logs (last 80 lines without connection lines; lines naming a credential left out)"
+      docker logs --timestamps --tail 2000 "$PFX-$s" 2>&1 \
+        | grep -vE 'LOG:  (connection (received|authenticated|authorized)|replication connection authorized|disconnection):' \
+        | grep -viE 'passw|secret|token|dsn|postgres(ql)?://|STATEMENT:' | grep -vF -- "$PW" | tail -80 || true
+    done
+  } >&2
 }
 
 echo "== Kratos at both sites, Hydra at the hub (A)"
