@@ -24,6 +24,59 @@
     spire_agent_only: true
 
   pre_tasks:
+    # goatbuilder deploy --component spire-agent runs this play with -e target=<group> and
+    # nothing else. When the caller names no server, the agent's own site's server is the one
+    # inventory host of that site with spire_enabled true; its address and host port are the
+    # ones it declares (spire_server_bind_address, spire_server_host_port). A value the caller
+    # passes, or one host_vars set, is kept.
+    - name: The site's SPIRE server, when the caller names none
+      vars:
+        _site: "{{ spire_agent_site_id | default('', true) or site_id | default('') }}"
+        _servers: >-
+          {{ groups['all'] | reject('equalto', inventory_hostname)
+             | map('extract', hostvars) | selectattr('site_id', 'defined')
+             | selectattr('site_id', 'equalto', _site)
+             | selectattr('spire_enabled', 'defined') | selectattr('spire_enabled')
+             | map(attribute='inventory_hostname') | list }}
+      when: spire_agent_ca_holder | default('', true) | length == 0
+      block:
+        - name: Exactly one SPIRE server is declared for this agent's site
+          ansible.builtin.assert:
+            that:
+              - _site | length > 0
+              - _servers | length == 1
+            fail_msg: >-
+              spire-agent-deploy: {{ inventory_hostname }} names no SPIRE server
+              (spire_agent_ca_holder), and its site ({{ _site or 'no site_id' }}) has
+              {{ _servers | length }} inventory host(s) with spire_enabled true
+              ({{ _servers | join(', ') or 'none' }}). Set spire_agent_ca_holder to the
+              site's server, or declare spire_enabled on exactly one of its hosts.
+        - name: The agent attests to that server
+          ansible.builtin.set_fact:
+            spire_agent_ca_holder: "{{ _servers | first }}"
+
+    - name: The server's address, when the caller passes none
+      vars:
+        _bind: "{{ hostvars[spire_agent_ca_holder].spire_server_bind_address | default('') | string | trim }}"
+      when: spire_agent_server_address | default('', true) | length == 0
+      block:
+        - name: The server declares an address another host can reach
+          ansible.builtin.assert:
+            that:
+              - _bind | length > 0
+              - not (_bind is match('^127[.]'))
+              - _bind != '0.0.0.0'
+            fail_msg: >-
+              spire-agent-deploy: the SPIRE server {{ spire_agent_ca_holder }} declares
+              spire_server_bind_address "{{ _bind or 'unset' }}", which an agent on
+              {{ inventory_hostname }} cannot reach (GB-490). Declare a LAN address the
+              two hosts share in the server's host_vars or its site's group_vars, or pass
+              spire_agent_server_address.
+        - name: The agent reaches the server there
+          ansible.builtin.set_fact:
+            spire_agent_server_address: "{{ _bind }}"
+            spire_agent_server_port: "{{ hostvars[spire_agent_ca_holder].spire_server_host_port | default(spire_agent_server_port | default(8081)) }}"
+
     - name: The compose directory the agent's overlay is written to
       ansible.builtin.file:
         path: "{{ spire_compose_dir | default('/opt/mgmt-host') }}"
