@@ -19,9 +19,11 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"time"
 )
 
 // Key exchange (ADR 1305 decision 5, step 1 on the server, step 2 on the
@@ -120,6 +122,29 @@ func ClientConfig(certFile, keyFile, bundleFile string, expectedServerIDs []stri
 		MinVersion:            tls.VersionTLS13,
 		CurvePreferences:      clientGroups,
 		VerifyPeerCertificate: peerSPIFFEIDVerifier(bundleFile, expectedServerIDs), //nolint:gosec // custom SPIFFE-ID verifier enforces SPIFFE ID and bundle chain
+	}, nil
+}
+
+// HTTPClient is an http.Client whose HTTPS calls present the SVID in
+// certFile and keyFile and accept only a server with serverID, chained to
+// bundleFile (ClientConfig). It does not use a proxy: the admin APIs it calls
+// are on the host's own network.
+func HTTPClient(certFile, keyFile, bundleFile, serverID string, timeout time.Duration) (*http.Client, error) {
+	if serverID == "" {
+		return nil, fmt.Errorf("spiffemtls: no server SPIFFE ID — refusing to dial without a server identity to verify")
+	}
+	cfg, err := ClientConfig(certFile, keyFile, bundleFile, []string{serverID})
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			TLSClientConfig:     cfg,
+			ForceAttemptHTTP2:   true,
+			TLSHandshakeTimeout: 10 * time.Second,
+			IdleConnTimeout:     90 * time.Second,
+		},
 	}, nil
 }
 

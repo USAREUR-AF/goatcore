@@ -18,11 +18,40 @@ import (
 // A site can have two: tenant IdP (Kratos 4434, Hydra 4445) and
 // operator IdP (Kratos 4436, Hydra 4447). The Key field is the URL-safe
 // identifier used in the ?idp= query parameter.
+//
+// KratosAdminSPIFFEID and HydraAdminSPIFFEID, when set, make the console
+// call that admin API over mutual TLS: it presents its own SVID (the
+// MTLSOnboard* files) and accepts the server only with that SPIFFE ID,
+// chained to the SPIRE bundle. Set, they require an https URL.
 type IdP struct {
-	Key            string
-	Label          string
-	KratosAdminURL string
-	HydraAdminURL  string
+	Key                 string
+	Label               string
+	KratosAdminURL      string
+	HydraAdminURL       string
+	KratosAdminSPIFFEID string
+	HydraAdminSPIFFEID  string
+}
+
+// idpAdminSPIFFEIDs reads <prefix>_KRATOS_ADMIN_SPIFFE_ID and
+// <prefix>_HYDRA_ADMIN_SPIFFE_ID into idp and checks each against its URL.
+func idpAdminSPIFFEIDs(idp *IdP, prefix string) error {
+	idp.KratosAdminSPIFFEID = strings.TrimSpace(os.Getenv(prefix + "_KRATOS_ADMIN_SPIFFE_ID"))
+	idp.HydraAdminSPIFFEID = strings.TrimSpace(os.Getenv(prefix + "_HYDRA_ADMIN_SPIFFE_ID"))
+	for _, c := range []struct{ name, id, url string }{
+		{prefix + "_KRATOS_ADMIN_SPIFFE_ID", idp.KratosAdminSPIFFEID, idp.KratosAdminURL},
+		{prefix + "_HYDRA_ADMIN_SPIFFE_ID", idp.HydraAdminSPIFFEID, idp.HydraAdminURL},
+	} {
+		if c.id == "" {
+			continue
+		}
+		if !strings.HasPrefix(c.id, "spiffe://") || len(c.id) <= len("spiffe://") {
+			return fmt.Errorf("%s %q is not a SPIFFE ID (spiffe://<trust domain>/<path>)", c.name, c.id)
+		}
+		if !strings.HasPrefix(c.url, "https://") {
+			return fmt.Errorf("%s is set, so its admin URL must be https://, not %q", c.name, c.url)
+		}
+	}
+	return nil
 }
 
 type Config struct {
@@ -264,8 +293,8 @@ type Config struct {
 	// (ONBOARD_CLAIM_SWEEP_EVERY). A minute unless set: the requeue window is
 	// minutes, not seconds. A blank or unusable value keeps the minute.
 	ClaimSweepEvery time.Duration
-	NotifyGetURL      string // mesh download surface, e.g. https://get.site.netbird.example.net
-	NotifyPortalURL   string // mesh portal, e.g. https://portal.site.netbird.example.net
+	NotifyGetURL    string // mesh download surface, e.g. https://get.site.netbird.example.net
+	NotifyPortalURL string // mesh portal, e.g. https://portal.site.netbird.example.net
 	// GuideRepoBaseURL is the org base the onboarding guide composes worked-example
 	// links from, e.g. "https://github.com/usareur-af". Repositories get renamed and
 	// move between organizations, so the guide stores SLUGS and composes links here;
@@ -451,6 +480,9 @@ func Load() (*Config, error) {
 		KratosAdminURL: envOr("IDP_TENANT_KRATOS_ADMIN_URL", "http://127.0.0.1:4434"),
 		HydraAdminURL:  envOr("IDP_TENANT_HYDRA_ADMIN_URL", "http://127.0.0.1:4445"),
 	}
+	if err := idpAdminSPIFFEIDs(&tenant, "IDP_TENANT"); err != nil {
+		return nil, err
+	}
 	c.IdPs[tenant.Key] = tenant
 	c.IdPOrder = []string{tenant.Key}
 	c.DefaultIdP = tenant.Key
@@ -466,6 +498,9 @@ func Load() (*Config, error) {
 			Label:          envOr("IDP_OPERATOR_LABEL", "Operators"),
 			KratosAdminURL: v,
 			HydraAdminURL:  envOr("IDP_OPERATOR_HYDRA_ADMIN_URL", "http://127.0.0.1:4447"),
+		}
+		if err := idpAdminSPIFFEIDs(&operator, "IDP_OPERATOR"); err != nil {
+			return nil, err
 		}
 		c.IdPs[operator.Key] = operator
 		c.IdPOrder = append(c.IdPOrder, operator.Key)

@@ -78,6 +78,20 @@ func run() error {
 		idp, _ := cfg.IdP(key)
 		kratosClients[key] = kratos.NewClient(idp.KratosAdminURL)
 		hydraClients[key] = hydra.NewClient(idp.HydraAdminURL)
+		if id := idp.KratosAdminSPIFFEID; id != "" {
+			c, err := spiffemtls.HTTPClient(cfg.MTLSOnboardCertFile, cfg.MTLSOnboardKeyFile, cfg.MTLSOnboardBundleFile, id, kratosClients[key].HTTP.Timeout)
+			if err != nil {
+				return fmt.Errorf("IdP %s Kratos admin client: %w", key, err)
+			}
+			kratosClients[key].HTTP = c
+		}
+		if id := idp.HydraAdminSPIFFEID; id != "" {
+			c, err := spiffemtls.HTTPClient(cfg.MTLSOnboardCertFile, cfg.MTLSOnboardKeyFile, cfg.MTLSOnboardBundleFile, id, hydraClients[key].HTTP.Timeout)
+			if err != nil {
+				return fmt.Errorf("IdP %s Hydra admin client: %w", key, err)
+			}
+			hydraClients[key].HTTP = c
+		}
 	}
 
 	var auditEmitter audit.Emitter

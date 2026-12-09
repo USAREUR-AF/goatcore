@@ -13,6 +13,8 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -361,4 +363,64 @@ func handshakeGroup(srvCfg, cliCfg *tls.Config) (tls.CurveID, error) {
 		return 0, err
 	}
 	return client.ConnectionState().CurveID, nil
+}
+
+// TestHTTPClient: the client of an admin API that requires the console's
+// SVID. It calls over HTTP/2 with the SVID, and refuses a server with
+// another SPIFFE ID.
+func TestHTTPClient(t *testing.T) {
+	ca := newCA(t)
+	const (
+		consoleID = "spiffe://zagros.zagros.example/goat-id-console"
+		hydraID   = "spiffe://zagros.zagros.example/hydra"
+	)
+	srvCert, srvKey := ca.leaf(t, hydraID)
+	otherCert, otherKey := ca.leaf(t, "spiffe://zagros.zagros.example/other")
+	cliCert, cliKey := ca.leaf(t, consoleID)
+	p := writeFiles(t, t.TempDir(), map[string][]byte{
+		"bundle.pem":   ca.pem,
+		"srv-cert.pem": srvCert, "srv-key.pem": srvKey,
+		"oth-cert.pem": otherCert, "oth-key.pem": otherKey,
+		"cli-cert.pem": cliCert, "cli-key.pem": cliKey,
+	})
+	// A server as Hydra's admin listener is: its own certificate, a client
+	// certificate required from the bundle, HTTP/2 offered.
+	clients := x509.NewCertPool()
+	clients.AppendCertsFromPEM(ca.pem)
+	serve := func(cert, key string) string {
+		kp, err := tls.LoadX509KeyPair(p[cert], p[key])
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := &tls.Config{Certificates: []tls.Certificate{kp}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: clients}
+		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, r.TLS.PeerCertificates[0].URIs[0].String())
+		}))
+		s.EnableHTTP2 = true
+		s.TLS = cfg
+		s.StartTLS()
+		t.Cleanup(s.Close)
+		return s.URL
+	}
+	hydra, other := serve("srv-cert.pem", "srv-key.pem"), serve("oth-cert.pem", "oth-key.pem")
+
+	c, err := HTTPClient(p["cli-cert.pem"], p["cli-key.pem"], p["bundle.pem"], hydraID, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Get(hydra + "/admin/clients")
+	if err != nil {
+		t.Fatalf("call to the server with the expected ID: %v", err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if string(b) != consoleID || resp.ProtoMajor != 2 {
+		t.Errorf("server saw client %q over %s; want %s over HTTP/2", b, resp.Proto, consoleID)
+	}
+	if _, err := c.Get(other + "/admin/clients"); err == nil {
+		t.Errorf("call to a server with another SPIFFE ID: connected; want refused")
+	}
+	if _, err := HTTPClient(p["cli-cert.pem"], p["cli-key.pem"], p["bundle.pem"], "", time.Second); err == nil {
+		t.Errorf("HTTPClient with no server ID: built; want refused")
+	}
 }

@@ -327,3 +327,40 @@ func TestLoadClaimSweepEvery(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadIdPAdminSPIFFEIDs(t *testing.T) {
+	t.Setenv("IDP_OPERATOR_KRATOS_ADMIN_URL", "")
+	t.Setenv("IDP_TENANT_HYDRA_ADMIN_URL", "https://hydra:4445")
+	t.Setenv("IDP_TENANT_HYDRA_ADMIN_SPIFFE_ID", "spiffe://zagros.example/hydra")
+	c, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.IdPs["tenant"]; got.HydraAdminSPIFFEID != "spiffe://zagros.example/hydra" || got.KratosAdminSPIFFEID != "" {
+		t.Errorf("tenant IdP = %+v; want the Hydra ID only", got)
+	}
+
+	for _, tc := range []struct{ name, env, val, url, urlEnv, want string }{
+		{"http URL", "IDP_TENANT_HYDRA_ADMIN_SPIFFE_ID", "spiffe://zagros.example/hydra", "http://hydra:4445", "IDP_TENANT_HYDRA_ADMIN_URL", "must be https://"},
+		{"default URL", "IDP_TENANT_KRATOS_ADMIN_SPIFFE_ID", "spiffe://zagros.example/kratos", "", "IDP_TENANT_KRATOS_ADMIN_URL", "must be https://"},
+		{"not an ID", "IDP_TENANT_HYDRA_ADMIN_SPIFFE_ID", "https://zagros.example/hydra", "https://hydra:4445", "IDP_TENANT_HYDRA_ADMIN_URL", "not a SPIFFE ID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("IDP_TENANT_HYDRA_ADMIN_SPIFFE_ID", "")
+			t.Setenv(tc.env, tc.val)
+			t.Setenv(tc.urlEnv, tc.url)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("Load() = %v; want an error containing %q", err, tc.want)
+			}
+		})
+	}
+
+	t.Run("operator", func(t *testing.T) {
+		t.Setenv("IDP_TENANT_HYDRA_ADMIN_SPIFFE_ID", "")
+		t.Setenv("IDP_OPERATOR_KRATOS_ADMIN_URL", "http://kratos-operator:4436")
+		t.Setenv("IDP_OPERATOR_KRATOS_ADMIN_SPIFFE_ID", "spiffe://zagros.example/kratos-operator")
+		if _, err := Load(); err == nil || !strings.Contains(err.Error(), "IDP_OPERATOR_KRATOS_ADMIN_SPIFFE_ID") {
+			t.Errorf("operator ID with http URL: %v", err)
+		}
+	})
+}
