@@ -1,0 +1,31 @@
+# cargo-fuzz targets for goat-cli's byte readers, through its library target
+# (src/lib.rs; ADR 1314). Outside the crates/ workspace: the targets build on
+# the nightly toolchain only, with
+# `cargo +nightly fuzz run bundle --fuzz-dir crates/goat-cli/fuzz`.
+# tests/fuzz_corpus_replay.rs replays corpus/ and regressions/ through the
+# same functions (targets.rs) on the stable toolchain in every pull request.
+[package]
+name = "goat-cli-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+goat-cli = { path = ".." }
+ciborium = "0.2"
+p256 = { version = "0.14", features = ["ecdsa"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "bundle"
+path = "fuzz_targets/bundle.rs"
+test = false
+doc = false
+bench = false
