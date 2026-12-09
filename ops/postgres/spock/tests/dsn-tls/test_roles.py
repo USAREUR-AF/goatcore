@@ -193,7 +193,7 @@ class SpockDsnTls(unittest.TestCase):
         d = yaml.safe_load((ROLE / "defaults/main.yml").read_text())["spock_mesh_publisher_name"]
         self.assertEqual(render(d, {"postgres_tls_name": "pg.zagros-a.example.org"}), "pg.zagros-a.example.org")
         self.assertEqual(render(d, {}), "")
-        t = (ROLE / "tasks/main.yml").read_text()
+        t = (ROLE / "tasks/peer-sites.yml").read_text()
         self.assertIn("hostvars[item].spock_mesh_publisher_name | default(hostvars[item].postgres_tls_name | default(''), true)", t)
 
     def test_off_by_default(self):
@@ -629,7 +629,7 @@ class PgHbaTls(unittest.TestCase):
         first_delegate = names.index("spock-mesh | remote-side: ensure replicator role exists on each peer")
         self.assertLess(names.index("spock-mesh | " + targets), first_change)
         self.assertLess(names.index("spock-mesh | " + peers), first_delegate)
-        self.assertGreater(names.index("spock-mesh | " + peers), names.index("spock-mesh | filter peer registry by topology mode"))
+        self.assertGreater(names.index("spock-mesh | " + peers), names.index("spock-mesh | the peer sites (tasks/peer-sites.yml)"))
 
     def test_ident_maps_the_one_cn(self):
         self.assertEqual([norm(l) for l in hba_lines(hba_ctx(), "pg_ident.conf.j2")],
@@ -783,6 +783,47 @@ class ReplicatorSvidHelper(unittest.TestCase):
                         names.index("Standby | the replicator's certificate, key and this site's bundle"))
         self.assertEqual(render(yaml.safe_load((ROLE / "defaults/main.yml").read_text())["spock_replicator_svid_dir"], {}),
                          render(yaml.safe_load((STREAM / "defaults/main.yml").read_text())["postgres_replicator_svid_dir"], {}))
+
+
+DRIFT = ROOT / "ops/ansible/roles/spock-drift-watch"
+
+
+class DriftWatchPeersTls(unittest.TestCase):
+    """The peers drift-watch derives from spock-mesh-peering's peer sites carry
+    tls_name and bundle_site exactly when spock_drift_watch_tls is on."""
+
+    def peers(self, tls):
+        ctx = {
+            "spock_drift_watch_tls": tls,
+            "spock_drift_watch_peers": [],
+            "site_id": "zagros-a",
+            "spock_mesh_local_publisher_host": "100.127.0.10 ",
+            "spock_mesh_publisher_name": "pg.zagros-a.example.org",
+            "spock_drift_watch_peer_user": "replicator",
+            "spock_drift_watch_replicator_passfile": "/etc/goat/spock/replicator.pgpass",
+            "spock_mesh_target_peers": [
+                {"site_id": "zagros-b", "publisher_host": "100.127.0.20", "publisher_name": "pg.zagros-b.example.org"},
+            ],
+        }
+        t = task(DRIFT / "tasks/peers.yml", "The peers drift-watch reads")["ansible.builtin.set_fact"]
+        return render(t["spock_drift_watch_peer_list"], ctx)
+
+    def test_tls_on_names_each_server_and_its_site_bundle(self):
+        got = self.peers(True)
+        self.assertEqual([(p["name"], p["host"], p["tls_name"], p["bundle_site"]) for p in got], [
+            ("zagros-a", "100.127.0.10", "pg.zagros-a.example.org", "zagros-a"),
+            ("zagros-b", "100.127.0.20", "pg.zagros-b.example.org", "zagros-b"),
+        ])
+        self.assertTrue(all(p["passfile"] == "/etc/goat/spock/replicator.pgpass" for p in got))
+
+    def test_tls_off_carries_neither_key(self):
+        for p in self.peers(False):
+            self.assertNotIn("tls_name", p)
+            self.assertNotIn("bundle_site", p)
+
+    def test_tls_asserts_read_the_derived_list(self):
+        for name in ("With TLS on, each peer", "With TLS off, no peer"):
+            self.assertEqual(task(DRIFT / "tasks/peers.yml", name)["loop"], "{{ spock_drift_watch_peer_list }}")
 
 
 if __name__ == "__main__":
