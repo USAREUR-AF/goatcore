@@ -203,8 +203,9 @@ services:
       # token on the federation surface. When set, this server rejects
       # unauthenticated federation RPCs and attaches the token to its own
       # outbound Forwards. Same value on every federating server of the
-      # goatnet. Empty = auth off (mesh-only posture; the server logs a
-      # warning if federation peers are configured without it). May be a
+      # goatnet. Empty = no federation: the server refuses federation RPCs
+      # and does not dial its peers (it logs an error if peers are
+      # configured without a token). May be a
       # comma-separated accept-list during rotation (server accepts all,
       # client sends the first).
       - SIGNAL_FEDERATION_TOKEN=${SIGNAL_FEDERATION_TOKEN:-}

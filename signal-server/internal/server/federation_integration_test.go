@@ -18,6 +18,10 @@ import (
 	"github.com/usareur-af/goatcore/signal-server/internal/server"
 )
 
+// testFederationToken is the shared federation token every test server
+// carries: a server without one refuses federation calls.
+const testFederationToken = "integration-test-token"
+
 // startTestServer launches a signal-server on an ephemeral 127.0.0.1 TCP
 // port, registered with an isolated Prometheus registry. The returned
 // addr is dialable over loopback; t.Cleanup tears the grpc.Server and the
@@ -27,7 +31,7 @@ func startTestServer(t *testing.T, node string, federationPeers []string) string
 
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	reg := prometheus.NewRegistry()
-	srv, err := server.New(node, logger, reg, federationPeers, nil)
+	srv, err := server.New(node, logger, reg, federationPeers, &server.Config{FederationToken: testFederationToken})
 	if err != nil {
 		t.Fatalf("server.New %s: %v", node, err)
 	}
