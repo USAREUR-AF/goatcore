@@ -13,10 +13,17 @@
 # Pass beyond the common conditions: after heal each of the three peers has
 # one goat_peer_provenance row at both sites, naming the site it enrolled at
 # (site_a, site_a, site_b), and no peer has a row naming another site.
+# Expected resolutions: the two cut-off enrolments each bump the shared
+# accounts.network_serial and the key's setup_keys.used_times from the same
+# value, and B keeps its own (rule X15, netbird-x15-enrol-both-sides-serial).
+# goat_peer_provenance itself resolves nothing: each row has its own key.
 
 K="harness-prov-key-$RUN"; KEY=""
 PEERS="home-a-$RUN pa-$RUN pb-$RUN"
-EXPECT=""
+EXPECT="
+b netbird resolution accounts update_update:keep_local 1
+b netbird resolution setup_keys update_update:keep_local 1
+"
 
 seed() {
   nbc_up a b
