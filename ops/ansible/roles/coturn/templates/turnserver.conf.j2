@@ -14,11 +14,13 @@ no-cli
 no-tls
 no-dtls
 {% if not coturn_turn_enabled %}
-# STUN-only posture: TURN relay is not advertised and the goat-relay SG
-# does not open the relay port range below, so allocations cannot relay media.
-# STUN Binding still answers — that is the point. Enable TURN by flipping
-# coturn_turn_enabled, opening 49152-65535 (terraform coturn_turn_enabled), and
-# setting turn_hosts so management.json advertises the TURN servers.
+# STUN-only: coturn answers STUN Binding and ignores every TURN request, so it
+# grants no allocation, UDP or TCP, whatever the network in front of it opens.
+# Enable TURN by flipping coturn_turn_enabled, opening 49152-65535 (terraform
+# coturn_turn_enabled), and setting turn_hosts so management.json advertises
+# the TURN servers.
+stun-only
+no-tcp-relay
 {% endif %}
 
 # Relay media port range
@@ -31,6 +33,11 @@ denied-peer-ip=172.16.0.0-172.31.255.255
 denied-peer-ip=192.168.0.0-192.168.255.255
 denied-peer-ip=127.0.0.0-127.255.255.255
 denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=::1
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
 no-multicast-peers
 
 # Rate limiting
