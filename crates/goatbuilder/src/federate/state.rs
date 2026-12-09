@@ -986,7 +986,8 @@ mod tests {
 /// - an owned resource is listed once, with its latest status;
 /// - every logged event is kept in order, and a save keeps the newest 1000;
 /// - run ids are unique, and a closed run carries its outcome;
-/// - a saved journal reads back as written;
+/// - a saved journal reads back as written, and a save never writes the
+///   journal in place: a second name for the old journal keeps its bytes;
 /// - a write killed before its rename leaves the previous journal readable,
 ///   and `sweep_stale_temp` removes only what such writes leave.
 #[cfg(test)]
@@ -1215,7 +1216,19 @@ mod model {
                     }
                     Op::Save => {
                         let stray = temps(work);
+                        // A second name for the journal on disk: a save that
+                        // renames a new file over it leaves these bytes; one
+                        // that writes the journal in place changes them.
+                        let held = work.join(".held-journal");
+                        let before = std::fs::read(State::path(work)).ok();
+                        if before.is_some() {
+                            std::fs::hard_link(State::path(work), &held).unwrap();
+                        }
                         s.save(work).unwrap();
+                        if let Some(before) = before {
+                            prop_assert_eq!(std::fs::read(&held).unwrap(), before, "the save wrote the journal in place, not by rename");
+                            std::fs::remove_file(&held).unwrap();
+                        }
                         if m.attempts.len() > ATTEMPTS_MAX {
                             let drop = m.attempts.len() - ATTEMPTS_MAX;
                             m.attempts.drain(..drop);
