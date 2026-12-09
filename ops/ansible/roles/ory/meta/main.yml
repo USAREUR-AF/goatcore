@@ -14,12 +14,13 @@ galaxy_info:
 # the pins has its own ledger, keyed by the component's `ledger_component` in
 # ops/pins/fleet-pins.yaml, so goatbuilder status compares each pin with its own
 # newest row:
-#   ory         kratos-selfservice-ui: the consent UI, the container rollback.sh
-#               flips (`selfservice-ui`), tracked by the in-repo deploy-history.yml
+#   ory         kratos-selfservice-ui: the consent UI (`selfservice-ui`)
 #   ory-kratos  ory-kratos: the Kratos server image (kratos, kratos-migrate)
 #   ory-hydra   ory-hydra: the Hydra server image (hydra, hydra-migrate)
 # All three rows are written before the role's tasks and promoted together by
-# the end-of-play handler, only on a host whose run succeeded.
+# the end-of-play handler, only on a host whose run succeeded. This role has no
+# deploy-history.yml, so none of the three has a container flip: each rolls
+# back by its pin (docs/design/universal-deploy-rollback.md).
 dependencies:
   - role: rollback-ledger
     vars:
