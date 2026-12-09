@@ -83,6 +83,21 @@ spock_mesh_replicator_user: replicator
 # Written by ops/ansible/tasks/spock-replicator-passfile.yml.
 spock_mesh_replicator_passfile: /etc/goat/spock/replicator.pgpass
 
+# The Spock routines the replicator may call, and no others. These are the
+# calls a subscriber makes over the replicator's connections (Spock 5.0.11
+# spock_rpc.c, spock_sync.c): the provider's node info when the subscription
+# is created, the table list and the (row-filtered) table copy of a data
+# sync, and pausing and resuming apply workers around it. The apply workers
+# themselves run as the superuser. ory-narrow-repset holds the same list
+# (ory_spock_replicator_routines); tests/test_spock_public_execute.py keeps
+# the two equal.
+spock_mesh_replicator_routines:
+  - spock.node_info()
+  - spock.repset_show_table(regclass, text[])
+  - spock.table_data_filtered(anyelement, regclass, text[])
+  - spock.pause_apply_workers()
+  - spock.resume_apply_workers()
+
 # ----------------------------------------------------------------------
 # Block 64R (ADR 1084) — multi-database federation + curated repsets
 # ----------------------------------------------------------------------

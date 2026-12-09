@@ -7,6 +7,7 @@ on:
       - 'ops/postgres/spock/**'
       - 'ops/ansible/site-seed-from-peer.yml'
       - 'ops/ansible/templates/seed-from-peer-*'
+      - 'tests/test_spock_public_execute.py'
       - '.github/workflows/postgres-spock.yml'
     tags: ['postgres-spock/v*']
   pull_request:
@@ -39,6 +40,7 @@ on:
       - 'ops/scripts/sever-list.py'
       - 'ops/scripts/test_sever_list.py'
       - 'ops/ansible/sever-list.yml'
+      - 'tests/test_spock_public_execute.py'
       - '.github/workflows/postgres-spock.yml'
   workflow_dispatch:
 
@@ -499,6 +501,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The published image when its inputs are unchanged (ops/postgres/spock/ci-image.sh);
       # built here only when they changed or the pull failed.
+      # PUBLIC and every login but the replicator call no Spock function; the
+      # two roles grant the replicator the same short list.
+      - name: The replicator's Spock routine list, the same in both roles
+        run: python3 tests/test_spock_public_execute.py
       - name: Published image, when its inputs are unchanged
         id: img
         run: ops/postgres/spock/ci-image.sh load postgres-spock:smoke

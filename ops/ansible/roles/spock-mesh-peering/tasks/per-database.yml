@@ -69,10 +69,17 @@
       - >-
         SELECT count(*) FROM pg_catalog.pg_extension WHERE extname = 'spock';
         CREATE EXTENSION IF NOT EXISTS spock;
+        REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA spock FROM PUBLIC;
   register: spock_mesh_extension
   changed_when: (spock_mesh_extension.stdout_lines | first | default('1') | trim) == '0'
 
 - name: "spock-mesh | [{{ spock_db.name }}] grant spock-schema permissions to replicator"
+  # The replicator calls only the routines in spock_mesh_replicator_routines
+  # (defaults), and PUBLIC calls none. Both revokes run on every pass in one
+  # transaction with the grant, so a routine a Spock upgrade adds, and the
+  # replicator's earlier grant on every function, are taken away at the next
+  # converge (PostgreSQL gives PUBLIC EXECUTE on every new function, and a
+  # per-schema default privilege cannot take that away).
   ansible.builtin.command:
     argv:
       - docker
@@ -93,11 +100,12 @@
       - >-
         GRANT USAGE ON SCHEMA spock TO {{ spock_mesh_replicator_user }};
         GRANT SELECT ON ALL TABLES IN SCHEMA spock TO {{ spock_mesh_replicator_user }};
-        GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA spock TO {{ spock_mesh_replicator_user }};
+        REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA spock FROM PUBLIC, {{ spock_mesh_replicator_user }};
+        GRANT EXECUTE ON FUNCTION {{ spock_mesh_replicator_routines | join(', ') }} TO {{ spock_mesh_replicator_user }};
         ALTER DEFAULT PRIVILEGES IN SCHEMA spock
           GRANT SELECT ON TABLES TO {{ spock_mesh_replicator_user }};
         ALTER DEFAULT PRIVILEGES IN SCHEMA spock
-          GRANT EXECUTE ON FUNCTIONS TO {{ spock_mesh_replicator_user }};
+          REVOKE EXECUTE ON FUNCTIONS FROM {{ spock_mesh_replicator_user }};
   changed_when: true
 
 - name: "spock-mesh | [{{ spock_db.name }}] the replicator may connect here (tasks/replicator-connect.yml)"
@@ -413,6 +421,7 @@
       - >-
         SELECT count(*) FROM pg_catalog.pg_extension WHERE extname = 'spock';
         CREATE EXTENSION IF NOT EXISTS spock;
+        REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA spock FROM PUBLIC;
   register: spock_mesh_peer_extension
   changed_when: (spock_mesh_peer_extension.stdout_lines | first | default('1') | trim) == '0'
   delegate_to: "{{ item.inventory_hostname }}"
@@ -445,7 +454,10 @@
       - >-
         GRANT USAGE ON SCHEMA spock TO {{ spock_mesh_replicator_user }};
         GRANT SELECT ON ALL TABLES IN SCHEMA spock TO {{ spock_mesh_replicator_user }};
-        GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA spock TO {{ spock_mesh_replicator_user }};
+        REVOKE EXECUTE ON ALL ROUTINES IN SCHEMA spock FROM PUBLIC, {{ spock_mesh_replicator_user }};
+        GRANT EXECUTE ON FUNCTION {{ spock_mesh_replicator_routines | join(', ') }} TO {{ spock_mesh_replicator_user }};
+        ALTER DEFAULT PRIVILEGES IN SCHEMA spock
+          REVOKE EXECUTE ON FUNCTIONS FROM {{ spock_mesh_replicator_user }};
   changed_when: true
   delegate_to: "{{ item.inventory_hostname }}"
   loop: "{{ spock_mesh_target_peers }}"
