@@ -133,11 +133,10 @@
           IF NOT EXISTS (SELECT 1 FROM spock.node WHERE node_name = '{{ spock_mesh_local_node_name }}') THEN
             PERFORM spock.node_create(
               node_name := '{{ spock_mesh_local_node_name }}',
-              dsn       := 'host={{ spock_mesh_local_publisher_host }} port=5432 dbname={{ spock_db.name }} user={{ spock_mesh_replicator_user }} password={{ spock_mesh_replicator_password }}'
+              dsn       := 'host={{ spock_mesh_local_publisher_host }} port=5432 dbname={{ spock_db.name }} user={{ spock_mesh_replicator_user }} passfile={{ spock_mesh_replicator_passfile }} require_auth=scram-sha-256'
             );
           END IF;
         END $$;
-  no_log: true
   changed_when: true
 
 # node_create is IF NOT EXISTS, so a node first created BEFORE its mesh IP was
@@ -145,8 +144,8 @@
 # placeholder) keeps that stale interface host forever — and a later sub_create
 # dials the placeholder and dies with "could not translate host name".
 # Converge the LOCAL node's advertised host to the configured publisher on every
-# run. Rewrites only the host= token (regexp), so the stored password and other
-# DSN fields are preserved and no secret appears in this task.
+# run. Rewrites only the host= token (regexp), so the other DSN fields are
+# preserved.
 - name: "spock-mesh | [{{ spock_db.name }}] self-heal local node interface host if it drifted from {{ spock_mesh_local_publisher_host }}"
   ansible.builtin.command:
     argv:
@@ -172,6 +171,16 @@
           AND i.if_dsn NOT LIKE 'host={{ spock_mesh_local_publisher_host }} %';
   register: spock_mesh_dsn_heal
   changed_when: "'UPDATE 0' not in (spock_mesh_dsn_heal.stdout | default('UPDATE 0'))"
+
+# Every DSN already stored here (this node's and each provider's, written by an
+# earlier pass with the password in it) is rewritten to name the password file
+# instead. Each peer rewrites its own rows when this role runs there.
+- name: "spock-mesh | [{{ spock_db.name }}] stored DSNs authenticate from the replicator's password file"
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-dsn-passfile-heal.yml"
+  vars:
+    sdh_container: "{{ spock_mesh_postgres_container }}"
+    sdh_database: "{{ spock_db.name }}"
+    sdh_passfile: "{{ spock_mesh_replicator_passfile }}"
 
 # ----------------------------------------------------------------------
 # Curated repset (64R) — AFTER node creation on each side: Spock refuses
@@ -478,11 +487,10 @@
           IF NOT EXISTS (SELECT 1 FROM spock.node WHERE node_name = '{{ item.node_name }}') THEN
             PERFORM spock.node_create(
               node_name := '{{ item.node_name }}',
-              dsn       := 'host={{ item.publisher_host }} port=5432 dbname={{ spock_db.name }} user={{ spock_mesh_replicator_user }} password={{ spock_mesh_replicator_password }}'
+              dsn       := 'host={{ item.publisher_host }} port=5432 dbname={{ spock_db.name }} user={{ spock_mesh_replicator_user }} passfile={{ spock_mesh_replicator_passfile }} require_auth=scram-sha-256'
             );
           END IF;
         END $$;
-  no_log: true
   changed_when: true
   delegate_to: "{{ item.inventory_hostname }}"
   loop: "{{ spock_mesh_target_peers }}"
@@ -571,16 +579,15 @@
           ) THEN
             PERFORM spock.sub_create(
               subscription_name := 'sub_{{ item.node_name }}_to_{{ spock_mesh_local_node_name }}',
-              provider_dsn      := 'host={{ item.publisher_host }} port=5432 dbname={{ spock_db.name }} user={{ spock_mesh_replicator_user }} password={{ spock_mesh_replicator_password }}',
+              provider_dsn      := 'host={{ item.publisher_host }} port=5432 dbname={{ spock_db.name }} user={{ spock_mesh_replicator_user }} passfile={{ spock_mesh_replicator_passfile }} require_auth=scram-sha-256',
               replication_sets  := ARRAY['{{ spock_db.replication_sets | join("','") }}']::text[],
               synchronize_data  := {{ spock_mesh_synchronize_data | string | lower }},
               forward_origins   := {% if spock_mesh_forward_origins %}ARRAY['{{ spock_mesh_forward_origins | join("','") }}']::text[]{% else %}ARRAY[]::text[]{% endif %}
             );
           END IF;
         END $$;
-  # The argv carries the replicator password, so the task hides its own output;
-  # the task after it says why a subscription was not created.
-  no_log: true
+  # The DSN names the password file and holds no password; the task after this
+  # one says why a subscription was not created.
   register: spock_mesh_local_subs
   failed_when: false
   changed_when: true
@@ -588,8 +595,8 @@
   loop_control:
     label: "[{{ spock_db.name }}] sub_{{ item.node_name }}_to_{{ spock_mesh_local_node_name }} (pull from {{ item.site_id }})"
 
-# One task, no loop: each registered result holds the create task's argv and
-# stderr, both with the password, and a failed loop item is printed in full.
+# One task, no loop: one failure names every subscription that was not created,
+# with psql's error; a password in an error is masked.
 - name: "spock-mesh | [{{ spock_db.name }}] local-side: a subscription that was not created says why"
   ansible.builtin.fail:
     msg: |-
@@ -629,14 +636,13 @@
             PERFORM spock.sub_create(
               subscription_name := 'sub_{{ spock_mesh_local_node_name }}_to_{{ item.node_name }}',
               provider_dsn      := 'host={{ spock_mesh_local_publisher_host }} port=5432 dbname={{ spock_db.name }}
-                                  user={{ spock_mesh_replicator_user }} password={{ spock_mesh_replicator_password }}',
+                                  user={{ spock_mesh_replicator_user }} passfile={{ spock_mesh_replicator_passfile }} require_auth=scram-sha-256',
               replication_sets  := ARRAY['{{ spock_db.replication_sets | join("','") }}']::text[],
               synchronize_data  := {{ spock_mesh_synchronize_data | string | lower }},
               forward_origins   := {% if spock_mesh_forward_origins %}ARRAY['{{ spock_mesh_forward_origins | join("','") }}']::text[]{% else %}ARRAY[]::text[]{% endif %}
             );
           END IF;
         END $$;
-  no_log: true
   changed_when: true
   delegate_to: "{{ item.inventory_hostname }}"
   loop: "{{ spock_mesh_target_peers }}"

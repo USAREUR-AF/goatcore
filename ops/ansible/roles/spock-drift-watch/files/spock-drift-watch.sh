@@ -49,13 +49,26 @@
 #   SPOCK_DRIFT_SITE        — site label
 #   SPOCK_DRIFT_TEXTFILE    — path to the .prom output file
 #   SPOCK_DRIFT_PEERS       — JSON array of peers
-#                             [{"name","host","port","dbname","user","password_env"}, ...]
+#                             [{"name","host","port","dbname","user","password_env"|"passfile"}, ...]
+#                             `passfile` names a libpq password file (the Spock
+#                             replicator's, /etc/goat/spock/replicator.pgpass);
+#                             `password_env` names the env var holding the password
 #   SPOCK_DRIFT_TABLES      — JSON array of {db, table[, schema][, where]};
 #                             `schema` defaults to public; `where` limits
 #                             the compare to the rows every site must share
 #   SPOCK_DRIFT_APPLY_DB    — the portal registry's database (default portal_registry)
 #   SPOCK_DRIFT_APPLY_SCHEMA — its schema there (default public)
+#   SPOCK_DRIFT_PSQL_CONTAINER — this site's Postgres container, whose psql runs
+#                             when this host's libpq does not know require_auth
 #   <password_env vars>     — actual passwords, referenced by name from peer entries
+#
+# Every connection carries require_auth=scram-sha-256: the client refuses a
+# server, or anything answering in a peer's place, that asks for the password
+# in clear text or skips authentication. libpq 16 or later knows the keyword.
+# With an older one on the host (Ubuntu 22.04 and Tegra 22.04 carry libpq 14),
+# the script runs psql in SPOCK_DRIFT_PSQL_CONTAINER (libpq 16), as the
+# container's postgres user, which reads the replicator's password file at the
+# same path; with neither, it stops before it connects to any peer.
 #
 # Output: atomic write to $SPOCK_DRIFT_TEXTFILE. Failures during the
 # run leave the previous file intact so a transient failure doesn't
@@ -165,6 +178,37 @@ if [[ "$PEER_COUNT" -lt 2 ]]; then
   exit 0
 fi
 
+# An older libpq rejects the require_auth keyword as an invalid option; the
+# socket path below does not exist, so a libpq that knows it fails to connect
+# instead, with a different message.
+# A libpq that knows it names the socket path in its error.
+LIBPQ_PROBE_DSN="host=/nonexistent-spock-drift-watch dbname=postgres require_auth=scram-sha-256"
+PSQL_CONTAINER=""
+libpq_probe=$(command psql -X -w -d "$LIBPQ_PROBE_DSN" -c '' 2>&1 || true)
+if grep -q 'invalid connection option' <<<"$libpq_probe"; then
+  c="${SPOCK_DRIFT_PSQL_CONTAINER:-}"
+  container_probe=""
+  if [[ -n "$c" ]] && command -v docker >/dev/null 2>&1; then
+    container_probe=$(docker exec -u postgres "$c" psql -X -w -d "$LIBPQ_PROBE_DSN" -c '' 2>&1 || true)
+  fi
+  if grep -q 'nonexistent-spock-drift-watch' <<<"$container_probe" && ! grep -q 'invalid connection option' <<<"$container_probe"; then
+    PSQL_CONTAINER="$c"
+    echo "spock-drift-watch: this host's libpq does not know require_auth; running psql in container $c."
+  else
+    echo "spock-drift-watch: this host's libpq does not know require_auth (libpq 16 or later is needed, e.g. postgresql-client-16), and no psql that knows it answered in container '${c}'; not connecting to peers without the sign-in method pinned to SCRAM." >&2
+    exit 1
+  fi
+fi
+# psql on the host, or in the container when the host's libpq is too old. The
+# password and session options of a call pass through by name.
+psql() {
+  if [[ -n "$PSQL_CONTAINER" ]]; then
+    docker exec -i -u postgres -e PGPASSWORD -e PGOPTIONS "$PSQL_CONTAINER" psql "$@"
+  else
+    command psql "$@"
+  fi
+}
+
 # Helper: query one peer for (count, hash) on a (db, table). Resolves
 # password from the peer's named env var. 3-attempt retry on psql
 # error (network blips, brief postgres bounce). Echoes
@@ -221,8 +265,15 @@ h = hashlib.md5(",".join(hashlib.md5(r).hexdigest() for r in sorted(rows)).encod
 print("%d|%s" % (len(rows), h), end="")'
 }
 
-# Helper: run one statement on one peer's database, with the peer's password
-# and a 3-attempt retry. Echoes the rows, or "ERR" on persistent failure.
+# Helper: one libpq connection-string keyword, its value quoted.
+conn_kw() {
+  local v="${2//\\/\\\\}"
+  v="${v//\'/\\\'}"
+  printf "%s='%s' " "$1" "$v"
+}
+
+# Helper: run one statement on one peer's database, signing in with the peer's
+# password file or password, SCRAM only, with a 3-attempt retry. Echoes the rows, or "ERR" on persistent failure.
 # With "catalog" as the fourth argument the session starts with search_path
 # pg_catalog, pg_temp, so names resolve only from pg_catalog: used for every
 # watched database, which is configuration and may be one a store's login owns;
@@ -236,34 +287,45 @@ print("%d|%s" % (len(rows), h), end="")'
 # databases postgres owns.
 peer_sql() {
   local peer_json="$1" db="$2" sql="$3" path="${4:-}"
-  local host port user password_env password
+  local host port user password_env passfile password="" conninfo
   host=$(jq -r '.host'        <<<"$peer_json")
   port=$(jq -r '.port'        <<<"$peer_json")
   user=$(jq -r '.user'        <<<"$peer_json")
-  password_env=$(jq -r '.password_env' <<<"$peer_json")
-  password="${!password_env:-}"
-  if [[ -z "$password" ]]; then
-    echo "ERR"
-    return
+  password_env=$(jq -r '.password_env // ""' <<<"$peer_json")
+  passfile=$(jq -r '.passfile // ""' <<<"$peer_json")
+  conninfo="$(conn_kw host "$host")$(conn_kw port "$port")$(conn_kw user "$user")$(conn_kw dbname "$db")require_auth=scram-sha-256"
+  if [[ -n "$passfile" ]]; then
+    if [[ ! -r "$passfile" ]]; then
+      echo "spock-drift-watch: password file $passfile not readable" >&2
+      echo "ERR"
+      return
+    fi
+    conninfo+=" $(conn_kw passfile "$passfile")"
+  else
+    [[ -n "$password_env" ]] && password="${!password_env:-}"
+    if [[ -z "$password" ]]; then
+      echo "ERR"
+      return
+    fi
   fi
   local _attempt out
   for _attempt in 1 2 3; do
     if [[ "$path" == copy ]]; then
       out=$(PGPASSWORD="$password" PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' psql \
-              -h "$host" -p "$port" -U "$user" -d "$db" \
+              -w -d "$conninfo" \
               -X -A -t -q -c "$sql" 2>/dev/null | copy_digest)
     elif [[ "$path" == table ]]; then
       out=$(PGPASSWORD="$password" PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' psql \
-              -h "$host" -p "$port" -U "$user" -d "$db" \
+              -w -d "$conninfo" \
               -X -A -t -q -c "$sql" 2>/dev/null)
     elif [[ "$path" == catalog ]]; then
       out=$(PGPASSWORD="$password" PGOPTIONS='-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none' psql \
-              -h "$host" -p "$port" -U "$user" -d "$db" \
+              -w -d "$conninfo" \
               -X -A -t -q -c "$sql" 2>/dev/null)
     else
       # psql-search-path: only kratos, netbird — the ceiling and role reports' functions use the database's own path
       out=$(PGPASSWORD="$password" psql \
-              -h "$host" -p "$port" -U "$user" -d "$db" \
+              -w -d "$conninfo" \
               -X -A -t -q -c "$sql" 2>/dev/null)
     fi && {
       printf '%s' "$out"

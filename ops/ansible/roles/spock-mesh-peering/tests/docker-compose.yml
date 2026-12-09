@@ -18,6 +18,9 @@ services:
       POSTGRES_PASSWORD: spockmeshtest
       POSTGRES_USER: postgres
       SITE_NAME: test-a
+    volumes:
+      # The replicator's password file, as /etc/goat/spock on a mgmt host (run-test.sh).
+      - "${SPOCK_PASSFILE_DIR:?run-test.sh sets it}:${SPOCK_PASSFILE_DIR}:ro"
     networks:
       - spockmesh
     healthcheck:
@@ -34,6 +37,9 @@ services:
       POSTGRES_PASSWORD: spockmeshtest
       POSTGRES_USER: postgres
       SITE_NAME: test-b
+    volumes:
+      # The replicator's password file, as /etc/goat/spock on a mgmt host (run-test.sh).
+      - "${SPOCK_PASSFILE_DIR:?run-test.sh sets it}:${SPOCK_PASSFILE_DIR}:ro"
     networks:
       - spockmesh
     healthcheck:
