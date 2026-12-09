@@ -41,11 +41,11 @@ On top of those, this repository provides two command-line tools: `goatbuilder` 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/goatbuilder-roles-dark.svg">
-    <img src="docs/assets/goatbuilder-roles-light.svg" width="760" alt="Fourteen machine roles on one site plan, and a place for your own. goatbuilder builds thirteen of them today (core, obs, phone, break-glass, network-gear jump box, goat-processors, federation and simple boundaries, octo-pod, Billie node with its kids, vendor gateway, first-bite, and network tap) plus custom overlay roles; scapegoat is designed as a target type.">
+    <img src="docs/assets/goatbuilder-roles-light.svg" width="760" alt="Fourteen machine roles on one site plan, and a place for your own. goatbuilder builds all fourteen today (core, obs, phone, break-glass, network-gear jump box, goat-processors, federation and simple boundaries, octo-pod, Billie node with its kids, scapegoat, vendor gateway, first-bite, and network tap) plus custom overlay roles.">
   </picture>
 </p>
 
-`goatbuilder` is for every machine in a goatnet, not only the core servers. Thirteen built-in roles — from core and observability to boundaries, processing, sensors and the network tap — plus custom overlay roles build today (`v0.16`); `scapegoat` is designed as a target type ([the design](docs/design/goatbuilder-build-targets.md)). [See what it builds](https://usareur-af.github.io/goatdocs/goat/goatbuilder/).
+`goatbuilder` is for every machine in a goatnet, not only the core servers. The current release, [`goatbuilder/v0.18.3`](https://github.com/usareur-af/goatcore/releases/tag/goatbuilder/v0.18.3), builds fourteen built-in roles, from core and observability to boundaries, processing, sensors, `scapegoat` and the network tap, plus custom overlay roles ([the design](docs/design/goatbuilder-build-targets.md)). `scapegoat`, for a sensor that sends nothing until it is spoken to, is built and measured at the CI tier, on amd64 as a host-class machine and on arm64 as a small computer or a host-class machine, on Ubuntu 24.04. `goatbuilder` stands up a founding site, joins every later machine and site with `join-node`, peers with other goatnets with `federate`, and checks a machine against its type with `doctor --target`. [See what it builds](https://usareur-af.github.io/goatdocs/goat/goatbuilder/).
 
 ## What you can rely on
 
@@ -54,6 +54,21 @@ On top of those, this repository provides two command-line tools: `goatbuilder` 
 - **There is no central data broker to lose.** Data moves between publishers and subscribers directly, so no single server stands between them.
 - **Machines pull their configuration.** Each machine fetches what it is meant to run and reports what it is running; a deployment is finished when every machine's report matches the declaration.
 - **Every error says what to do next.** Each message from `goat` and `goatbuilder` states what went wrong, why, and how to fix it; `goat explain` takes an error code or pasted output.
+
+## Post-quantum and FIPS 140-3
+
+Every hop between services is to be encrypted and authenticated on a FIPS 140-3 validated module, and WireGuard is no longer counted as validated encryption ([ADR 1302](docs/adr/1302-every-hop-is-encrypted-and-authenticated-on-a-fips-140-3-validated-module.md), Accepted). Every mutual-TLS hop is to negotiate the hybrid post-quantum key exchange SecP256r1MLKEM768 inside its validated module ([ADR 1305](docs/adr/1305-every-mutual-tls-hop-negotiates-a-post-quantum-key-exchange-inside-its-validated-module.md), Proposed). [validated-encryption-every-hop.md](docs/design/validated-encryption-every-hop.md) holds each component's state; the table summarizes it.
+
+| Part | What it does | State |
+|---|---|---|
+| Browser to front door | Traefik negotiates the hybrid X25519MLKEM768 with current browsers | in use, measured |
+| Data fabric links (Zenoh TLS) | The router images offer X25519MLKEM768 first; SecP256r1MLKEM768 inside the AWS-LC FIPS module is the target | X25519MLKEM768 in use; FIPS form designed |
+| Sign-in (Ory Kratos and Hydra) | Images built on the Go Cryptographic Module (CMVP 5247) and probed end to end on amd64 and arm64; the deployed images are still upstream's | built, measured |
+| Raspberry Pi base image | Enforces the OpenSSL FIPS Provider 3.1.2 (CMVP 4985) and checks it at runtime with `goat-fips-check` | built |
+| Grant-crypto envelopes | Suite v2, X25519 + ML-KEM-768: the Go reference, the Rust core, the C ABI and the Go, Python and TypeScript bindings open it, and `grant-keyd` resolves each member's hybrid key from a package its SPIFFE identity signs. Writers still emit suite v1; v2 behind one setting is the next step | readers built; writers designed |
+| Mesh tunnels (WireGuard, managed by NetBird) | X25519 on every goatnet. NetBird v0.85.0 ships a hybrid ML-KEM pre-shared key, off by default; goat adopts it in place of Rosenpass after a NetBird upgrade and a 50-peer load test ([ADR 1303](docs/adr/1303-the-mesh-takes-netbirds-hybrid-ml-kem-key-after-an-upgrade-and-a-50-peer-load-test.md), Proposed) | designed |
+| Partner IPsec edge | strongSwan on the OpenSSL FIPS Provider 3.1.2, in place of Ubuntu Pro `fips-updates`, which is not a validated module ([ADR 1304](docs/adr/1304-the-partner-ipsec-edge-runs-strongswan-on-the-openssl-fips-provider-3-1-2-and-fips-updates-is-not-validated.md), Proposed) | designed |
+| Databases, front door to backends, application and monitoring hops | Mutual TLS with SPIFFE certificates on validated modules | designed |
 
 ## Try it
 
