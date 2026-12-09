@@ -44,7 +44,9 @@ switch_wal() { for _ in $(seq 1 "$1"); do psqlp "SELECT pg_logical_emit_message(
 "$DOCKER" run -d --name "$P" --network "$NET" -e POSTGRES_PASSWORD=t -e POSTGRES_HOST_AUTH_METHOD=trust "$IMAGE" \
   -c wal_level=logical -c max_replication_slots=8 -c max_wal_senders=8 -c archive_mode=on -c archive_command=/bin/true \
   -c max_slot_wal_keep_size=64MB >/dev/null
-for _ in $(seq 1 60); do "$DOCKER" exec "$P" pg_isready -q -U postgres && break; sleep 1; done
+# Over TCP: the image's first-start init server answers on the unix socket
+# only, then shuts down, so a socket check can pass before the real server.
+for _ in $(seq 1 60); do "$DOCKER" exec "$P" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 1; done
 # shellcheck disable=SC2016  # $PGDATA expands inside the container
 "$DOCKER" exec -u postgres "$P" bash -c 'echo "host replication all all trust" >> "$PGDATA/pg_hba.conf"'
 psqlp "ALTER SYSTEM SET archive_timeout = '7min'" >/dev/null; psqlp "SELECT pg_reload_conf()" >/dev/null
