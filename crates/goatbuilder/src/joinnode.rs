@@ -2930,6 +2930,10 @@ impl Converge<'_> {
 /// - SCAPEGOAT, for the scapegoat type only: a node class that is never
 ///   delegable, with VENDOR-GATEWAY's shape, for a machine that speaks to a
 ///   sensor outside the mesh (ADR 1300);
+/// - PHONE-PEER, for the phone-peer type only: a node class that is never
+///   delegable, for a phone that is a mesh peer of a site and not a
+///   replication member: its router reaches the core router's fabric port,
+///   the obs machine reads its node exporter (ADR 1310);
 /// - PEERING-EDGE, for the federation-boundary type only (ADR 1219; ADR 1275
 ///   Decision 4), and placed, never minted: see `PLACED_GROUPS`.
 ///
@@ -2938,7 +2942,7 @@ impl Converge<'_> {
 /// group, and a one-way rule of its rule intents declares PLATFORM-ADMIN
 /// reaching it, or, for a group in UNREACHED_GROUPS, no rule reaches it at
 /// all. Never PLATFORM-ADMIN or another person tier.
-const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass"), ("INFRA", "obs"), ("NETWORK-JUMP", "network-jump"), ("FUSION", "goat-processors"), ("SIMPLE-BOUNDARY", "simple-boundary"), ("TAP", "network-tap"), ("TAP", "goatrope"), ("FIRST-BITE", "first-bite"), ("VENDOR-GATEWAY", "vendor-gateway"), ("SCAPEGOAT", "scapegoat"), ("PEERING-EDGE", "federation-boundary")];
+const DECLARABLE_GROUPS: &[(&str, &str)] = &[("BREAKGLASS", "breakglass"), ("INFRA", "obs"), ("NETWORK-JUMP", "network-jump"), ("FUSION", "goat-processors"), ("SIMPLE-BOUNDARY", "simple-boundary"), ("TAP", "network-tap"), ("TAP", "goatrope"), ("FIRST-BITE", "first-bite"), ("VENDOR-GATEWAY", "vendor-gateway"), ("SCAPEGOAT", "scapegoat"), ("PHONE-PEER", "phone-peer"), ("PEERING-EDGE", "federation-boundary")];
 
 /// Each declarable group with the types that may declare it, in the order of
 /// [`DECLARABLE_GROUPS`].
@@ -3065,7 +3069,7 @@ fn declared_groups_problems(repo: &Path, site: &str, class: &str, overlay: bool,
 /// types declare, each for one type ([`DECLARABLE_GROUPS`]). A private
 /// overlay's type may declare any other group of its site's own taxonomy, only
 /// where the site's rule intents let PLATFORM-ADMIN reach it on SSH one way.
-const RESERVED_GROUPS: &[&str] = &["INFRA", "BREAKGLASS", "NETWORK-JUMP", "FUSION", "SIMPLE-BOUNDARY", "TAP", "FIRST-BITE", "VENDOR-GATEWAY", "SCAPEGOAT", "PEERING-EDGE"];
+const RESERVED_GROUPS: &[&str] = &["INFRA", "BREAKGLASS", "NETWORK-JUMP", "FUSION", "SIMPLE-BOUNDARY", "TAP", "FIRST-BITE", "VENDOR-GATEWAY", "SCAPEGOAT", "PHONE-PEER", "PEERING-EDGE"];
 
 /// The taxonomy's tiers of people, and the capabilities and device attributes
 /// that belong to a person (ADR 1275 2e): a machine's type never joins one. The
@@ -3348,7 +3352,7 @@ fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     // declares its own groups, its enrolment is refused (GB-430), and so is
     // its run, at its first phase, before the node changes. A phone peer runs
     // no management service, so it is not given the founder peer's groups
-    // either (docs/design/phone-peer-profile.md, "Its NetBird group").
+    // either: its type declares PHONE-PEER (ADR 1310).
     let groups_from_founder = matches!(o.class, "core" | "phone");
     // A type that declares its own groups (`mesh_groups:`) is enrolled with
     // exactly those, named under the taxonomy prefix of the account it enrols
@@ -4991,7 +4995,7 @@ mod tests {
         // decision puts there (INFRA, obs: ADR 1275). An overlay's type takes
         // neither.
         let not = declared_group_problem(t.path(), "zagros", "breakglass", false, "INFRA").unwrap();
-        assert!(not.contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only, INFRA for obs only, NETWORK-JUMP for network-jump only, FUSION for goat-processors only, SIMPLE-BOUNDARY for simple-boundary only, TAP for network-tap and goatrope only, FIRST-BITE for first-bite only, VENDOR-GATEWAY for vendor-gateway only, SCAPEGOAT for scapegoat only, PEERING-EDGE for federation-boundary only)"), "{not}");
+        assert!(not.contains("INFRA is not a group a breakglass type may declare (only BREAKGLASS for breakglass only, INFRA for obs only, NETWORK-JUMP for network-jump only, FUSION for goat-processors only, SIMPLE-BOUNDARY for simple-boundary only, TAP for network-tap and goatrope only, FIRST-BITE for first-bite only, VENDOR-GATEWAY for vendor-gateway only, SCAPEGOAT for scapegoat only, PHONE-PEER for phone-peer only, PEERING-EDGE for federation-boundary only)"), "{not}");
         assert!(declared_group_problem(t.path(), "zagros", "acme", false, "INFRA").is_some(), "an overlay's type");
         assert!(declared_group_problem(t.path(), "zagros", "breakglass", false, "PLATFORM-ADMIN").is_some());
         assert!(declared_group_problem(t.path(), "zagros", "obs", false, "PLATFORM-ADMIN").is_some());
@@ -6033,9 +6037,9 @@ mod tests {
     /// its VM prepared and checked in phase 2, as a phone node is; then a node
     /// in its own group that converges no core joiner set (no Spock, no SPIRE
     /// server, no front door, no identity service, no admission audit) and
-    /// runs only its own data router and node exporter in phase 13. Its
-    /// NetBird group is not declared yet, so its enrolment is refused (GB-430)
-    /// at its first phase. The site is judged from its core group, without the
+    /// runs only its own data router and node exporter in phase 13. Its type
+    /// declares PHONE-PEER (ADR 1310), so a checkout whose taxonomy lacks that
+    /// group refuses it at its first phase (GB-431), never GB-430. The site is judged from its core group, without the
     /// phone class's declarations, which are the full member's.
     #[test]
     fn a_phone_peer_is_prepared_over_usb_and_converges_no_replication_member() {
@@ -6051,7 +6055,8 @@ mod tests {
         let script = format!("/ops/scripts/phone-node-provision.sh' --node node-x --user <deploy.ssh_user> --base '{base}' ");
         assert!(p2[0].cmd.contains(&script) && p2[0].cmd.ends_with("--prepare"), "{}", p2[0].cmd);
         assert!(p2[1].cmd.contains(&script) && p2[1].cmd.ends_with("--check"), "{}", p2[1].cmd);
-        assert!(ph.iter().any(|p| p.n == 1 && p.cmd.contains("GB-430")), "no NetBird group is declared for a phone peer yet");
+        assert!(ph.iter().any(|p| p.n == 1 && p.cmd.contains("GB-431: --class phone-peer declares the NetBird groups PHONE-PEER")), "this checkout's taxonomy has no PHONE-PEER group");
+        assert!(ph.iter().all(|p| !p.cmd.contains("GB-430")), "the type declares its group");
         for n in [3, 7, 12] {
             let gate = &ph.iter().find(|p| p.n == n && p.cmd.contains("standup-config-preflight.py")).unwrap().cmd;
             assert!(gate.contains("standup-config-preflight.py' zagros_b_hosts ") && !gate.contains("--class phone"), "phase {n}: {gate}");
@@ -6064,6 +6069,44 @@ mod tests {
         assert_eq!(p13.len(), 2, "{p13:#?}");
         assert!(p13[0].contains("zenoh-deploy.yml -e target=zagros_b_phone_peer_hosts"), "{}", p13[0]);
         assert!(p13[1].contains("node-exporter-deploy.yml -e target=zagros_b_phone_peer_hosts -e node_exporter_listen_on_mesh=true"), "{}", p13[1]);
+    }
+
+    /// A phone peer joins its account's PHONE-PEER group alone (ADR 1310),
+    /// where before it was refused at phase 1 (GB-430): never delegable, its
+    /// own type's alone, a reserved tier no overlay's type declares, and never
+    /// the founder peer's groups, which the full phone member takes. The same
+    /// checks as for any declared group: the taxonomy has the class, and a
+    /// one-way rule lets PLATFORM-ADMIN reach it at least on SSH.
+    #[test]
+    fn a_phone_peer_joins_phone_peer_alone() {
+        let (class, suffix) = ("phone-peer", "PHONE-PEER");
+        let t = joiner_checkout();
+        let o = Options { via: "usb", ..opts("zagros-b", class, "zagros") };
+        let acl = t.path().join("ops/ansible");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), "netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: PLATFORM-ADMIN\n").unwrap();
+        let ph = plan1(t.path(), &o).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains(&format!("GB-431: --class {class} declares the NetBird groups {suffix}")) && ph[0].cmd.contains(&format!("the taxonomy of zagros has no {suffix} group")), "{}", ph[0].cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh-enroll-host.yml")), "nothing minted");
+        std::fs::write(acl.join("netbird_acl_taxonomy.yml"), format!("netbird_acl_taxonomy:\n  zagros:\n    site_prefix: ZG\n    groups:\n    - suffix: INFRA\n    - suffix: {suffix}\n    - suffix: PLATFORM-ADMIN\n")).unwrap();
+        let matrix = |rule: String| std::fs::write(acl.join("netbird_acl_matrix.yml"), format!("netbird_acl_matrix:\n  zagros:\n    site_prefix: ZG\n    rules:\n    - {rule}\n")).unwrap();
+        matrix(format!("{{name: ssh, sources: [PLATFORM-ADMIN], destinations: [{suffix}], protocol: tcp, ports: [\"22\"], action: accept, bidirectional: true}}"));
+        let ph = plan1(t.path(), &o).unwrap();
+        assert!(ph[0].n == 1 && ph[0].cmd.contains("GB-431"), "a bidirectional rule: {}", ph[0].cmd);
+        matrix(format!("{{name: ssh, sources: [PLATFORM-ADMIN], destinations: [{suffix}], protocol: tcp, ports: [\"22\"], action: accept, bidirectional: false}}"));
+        let ph = plan1(t.path(), &o).unwrap();
+        assert!(!ph.iter().any(|p| p.cmd.contains("GB-43")), "{}", ph[0].cmd);
+        let p10 = ph.iter().find(|p| p.n == 10 && p.cmd.contains("mesh-enroll-host.yml")).expect("a phone peer enrols");
+        assert!(p10.cmd.contains(&format!("-e '{{\"mesh_enroll_group_names\":[\"ZG-{suffix}\"]}}'")), "{}", p10.cmd);
+        assert!(!ph.iter().any(|p| p.cmd.contains("mesh_enroll_groups_from_peer") || names(&t, &p.cmd, "P2P")), "never the founder peer's groups, never P2P");
+        for other in ["phone", "core", "obs", "breakglass", "simple-boundary", "network-tap", "first-bite", "goat-processors", "vendor-gateway", "scapegoat", "goatrope"] {
+            let not = declared_group_problem(t.path(), "zagros", other, false, suffix).unwrap();
+            assert!(not.contains(&format!("{suffix} is not a group a {other} type may declare")), "{not}");
+        }
+        let not = declared_group_problem(t.path(), "zagros", "acme", true, suffix).unwrap();
+        assert!(not.contains(&format!("{suffix} is one of goatcore's reserved tiers")), "an overlay's type: {not}");
+        for other in ["INFRA", "SCAPEGOAT", "VENDOR-GATEWAY", "PLATFORM-ADMIN", "HANDSET"] {
+            assert!(declared_group_problem(t.path(), "zagros", class, false, other).is_some(), "{other}: not phone-peer's");
+        }
     }
 
     /// A phone peer is taken with the USB transport and no --address, as a

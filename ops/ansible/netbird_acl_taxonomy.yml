@@ -365,6 +365,13 @@ netbird_acl_taxonomy:
         \ It is NOT delegable: a machine that talks to a system outside the goatnet is operator-enrolled\
         \ (join-node). The rules are each deployment's own intents; none is declared here, so a site\
         \ without them refuses the join (GB-431)."
+    - suffix: PHONE-PEER
+      description: "Node-class (ADR 1310): a phone peer, a phone that is a mesh peer of a site with its\
+        \ own data router and not a replication member. Its router initiates only to FABRIC-CORE on\
+        \ tcp 7447, and to INFRA on udp 5353 (the mesh nameserver); INFRA reaches it on tcp 9100 (its\
+        \ node exporter, read by the obs machine) and PLATFORM-ADMIN on tcp 22. No lateral reach,\
+        \ NEVER P2P. It is NOT delegable: only the operator enrols it (join-node). The rules are each\
+        \ deployment's own intents; none is declared here, so a site without them refuses the join (GB-431)."
     - suffix: PEERING-EDGE
       description: "Node-class (ADR 1219): a federation edge router, a peer of its own goatnet's mesh,\
         \ held alone. It initiates only toward FABRIC-CORE on tcp 7447 and INFRA on udp 5353 (the mesh\
