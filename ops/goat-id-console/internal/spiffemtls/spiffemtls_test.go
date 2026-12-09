@@ -350,18 +350,18 @@ func TestKeyExchangeGroups(t *testing.T) {
 }
 
 // handshakeGroup runs one handshake and returns the key-exchange group the
-// client saw.
-// handshakeGroup runs one handshake over loopback TCP, not net.Pipe: after a
+// client saw. It runs over loopback TCP, not net.Pipe: after a
 // HelloRetryRequest both ends write a ChangeCipherSpec record at once, which
 // deadlocks on an unbuffered pipe.
 func handshakeGroup(srvCfg, cliCfg *tls.Config) (tls.CurveID, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return 0, err
 	}
 	defer ln.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	go func() {
 		serverConn, err := ln.Accept()
 		if err != nil {
@@ -370,7 +370,8 @@ func handshakeGroup(srvCfg, cliCfg *tls.Config) (tls.CurveID, error) {
 		defer serverConn.Close()
 		_ = tls.Server(serverConn, srvCfg).HandshakeContext(ctx) //nolint:errcheck // the client side reports the outcome
 	}()
-	clientConn, err := net.Dial("tcp", ln.Addr().String())
+	var d net.Dialer
+	clientConn, err := d.DialContext(ctx, "tcp", ln.Addr().String())
 	if err != nil {
 		return 0, err
 	}
