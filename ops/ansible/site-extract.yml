@@ -17,6 +17,8 @@
 #   site_extract_site     the extracted site's Spock node name
 #   site_extract_hub      the goatnet's hub, a Spock node name
 #   site_extract_suffix   "-<site_id>", the ending of the site's OAuth client ids
+#   site_extract_exclude  the endings "-<site_id>" of the goatnet's other sites
+#                         whose ids end in site_extract_suffix (a list)
 #   site_extract_dest     an absolute directory on the controller
 - name: "site-extract: read a site's people, machines and processes (ADR 1237 D1)"
   hosts: "{{ site_extract_group | default('__no_extract_group__') }}"
@@ -113,7 +115,7 @@
     - name: "site-extract | OAuth clients (hydra)"
       when: _se_primary
       ansible.builtin.command:
-        argv: "{{ _se_psql + ['-d', 'hydra', '-v', 'suffix=' ~ site_extract_suffix, '-f', '-'] }}"
+        argv: "{{ _se_psql + ['-d', 'hydra', '-v', 'suffix=' ~ site_extract_suffix, '-v', 'exclude=' ~ (site_extract_exclude | default([]) | to_json), '-f', '-'] }}"
         stdin: "{{ lookup('ansible.builtin.file', 'files/site-extract/hydra.sql') }}"
       register: se_hydra
       changed_when: false

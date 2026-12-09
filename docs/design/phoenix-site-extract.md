@@ -90,7 +90,7 @@ declaration explains:
 | Kind | Declared by | What the extract lists |
 |---|---|---|
 | SPIFFE workload entries | `spire_registration_entries` (`ops/ansible/roles/spire/defaults/main.yml:212`), and platform entries derived from `slots.workloads` (`:210`) | nothing: the SPIRE datastore is per site and not replicated, and every entry is rebuilt from those two sources |
-| OAuth clients | Each Hydra client writer is a playbook that runs at the hub only (row K15 of [`island-mode-write-inventory.md`](island-mode-write-inventory.md)). A site's own clients are named `<surface>-<site_id>` | `hydra_client.id`, `scope`, `redirect_uris` of each client whose id ends in `-<site_id>`. Never `client_secret` |
+| OAuth clients | Each Hydra client writer is a playbook that runs at the hub only (row K15 of [`island-mode-write-inventory.md`](island-mode-write-inventory.md)). A site's own clients are named `<surface>-<site_id>` | `hydra_client.id`, `scope`, `redirect_uris` of each client whose id ends in `-<site_id>` and not in `-<other site_id>` for a longer site id of the goatnet that itself ends in `-<site_id>` (site `lab`'s extract leaves out `portal-field-lab`). Never `client_secret` |
 | NetBird service users | `ops/netbird/service-identities.yaml`, minted by `ops/scripts/netbird-service-identities.py` | `users.id` and `service_user_name` of each row with `is_service_user` set. Never a personal access token |
 
 The import runs after the rebuilt site has been deployed, and by then every declared client and service

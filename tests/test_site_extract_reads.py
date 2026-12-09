@@ -84,7 +84,8 @@ INSERT INTO slot_leaves VALUES ('slot-b', 1, 'old', 1, 1767225700), ('slot-b', 2
 CREATE TABLE hydra_client (id text PRIMARY KEY, client_secret text, scope text, redirect_uris text);
 CREATE TABLE hydra_jwk (sid text, keydata text);
 INSERT INTO hydra_client VALUES ('portal-zagros-b', '{MARK}-client-secret', 'openid', '["https://portal.example.org/cb"]'),
-  ('portal-zagros', '{MARK}-hub-secret', 'openid', '[]');
+  ('portal-zagros', '{MARK}-hub-secret', 'openid', '[]'),
+  ('portal-field-zagros-b', '{MARK}-field-secret', 'openid', '[]');
 INSERT INTO hydra_jwk VALUES ('s', '{MARK}-jwk');
 """,
 }
@@ -125,7 +126,7 @@ class SiteExtractReads(unittest.TestCase):
     def tearDownClass(cls):
         docker("rm", "-fv", NAME, check=False)
 
-    def read(self, site="zagros_b", hub="zagros", suffix="-zagros-b"):
+    def read(self, site="zagros_b", hub="zagros", suffix="-zagros-b", exclude=("-field-zagros-b",)):
         kratos = psql("kratos", (SQL / "kratos.sql").read_text(), site=site, hub=hub)
         people = json.loads(kratos)
         emails = json.dumps([p["email"].lower() for p in people if isinstance(p.get("email"), str)])
@@ -134,7 +135,7 @@ class SiteExtractReads(unittest.TestCase):
             "console": psql("id_console_onboard", (SQL / "console.sql").read_text(), schema="public", emails=emails),
             "netbird": psql("netbird", (SQL / "netbird.sql").read_text(), ids=json.dumps([p["id"] for p in people])),
             "portal": psql("portal_registry", (SQL / "portal.sql").read_text(), schema="public", site=site, hub=hub),
-            "hydra": psql("hydra", (SQL / "hydra.sql").read_text(), suffix=suffix),
+            "hydra": psql("hydra", (SQL / "hydra.sql").read_text(), suffix=suffix, exclude=json.dumps(list(exclude))),
         }
         return out, {k: json.loads(v) for k, v in out.items()}
 
@@ -159,6 +160,12 @@ class SiteExtractReads(unittest.TestCase):
         self.assertEqual(r["portal"][0]["leaf"], {"serial": "0a", "generation": 2, "not_after": 1798761600})
         self.assertEqual([c["id"] for c in r["hydra"]], ["portal-zagros-b"])
 
+    def test_a_longer_site_id_that_ends_in_this_one_keeps_its_clients(self):
+        _, r = self.read(exclude=())
+        self.assertEqual([c["id"] for c in r["hydra"]], ["portal-field-zagros-b", "portal-zagros-b"], "the ending alone matches both")
+        _, r = self.read()
+        self.assertEqual([c["id"] for c in r["hydra"]], ["portal-zagros-b"])
+
     def test_the_hub_owns_what_names_no_owner(self):
         _, r = self.read(site="zagros", suffix="-zagros")
         self.assertEqual([p["id"] for p in r["kratos"]], ["22222222-2222-2222-2222-222222222222"])
@@ -173,13 +180,15 @@ class SiteExtractReads(unittest.TestCase):
             self.skipTest("ansible-playbook is required")
         with tempfile.TemporaryDirectory() as d:
             ev = {"site_extract_group": "localhost", "site_extract_site": "zagros_b", "site_extract_hub": "zagros",
-                  "site_extract_suffix": "-zagros-b", "site_extract_dest": d, "spock_mesh_postgres_container": NAME,
+                  "site_extract_suffix": "-zagros-b", "site_extract_exclude": ["-field-zagros-b"],
+                  "site_extract_dest": d, "spock_mesh_postgres_container": NAME,
                   "ansible_connection": "local", "ansible_become": False, "ansible_python_interpreter": shutil.which("python3")}
             r = subprocess.run(["ansible-playbook", "-i", "localhost,", "site-extract.yml", "-e", json.dumps(ev)],
                                cwd=ROOT / "ops/ansible", capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout[-3000:] + r.stderr[-2000:])
             got = {f.stem: json.loads(f.read_text()) for f in Path(d).glob("*.json")}
             self.assertEqual(sorted(got), ["console", "hydra", "kratos", "netbird", "portal"])
+            self.assertEqual([c["id"] for c in got["hydra"]], ["portal-zagros-b"])
             self.assertEqual(got["console"], [{"email": "bo@example.org", "sponsor": "ana"}])
             self.assertEqual(got["netbird"]["roles"][0]["role"], "admin")
             self.assertEqual([m["slot_id"] for m in got["portal"]], ["slot-b"])

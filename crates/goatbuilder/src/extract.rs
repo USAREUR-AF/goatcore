@@ -72,7 +72,7 @@ fn row(name: &str, ok: bool, detail: String) -> Check {
     Check { name: name.to_string(), ok, detail, fix: None }
 }
 
-fn declared(repo: &Path, o: &Options) -> Result<()> {
+fn declared(repo: &Path, o: &Options) -> Result<Vec<String>> {
     let cfg = config::load(&repo.join("ops/goatbuilder/goatbuilder.yaml"))?;
     let Some(env) = cfg.environments.iter().find(|e| e.name == o.env) else {
         return Err(coded("GB-241", format!("unknown environment \"{}\"; declared: {:?}", o.env, cfg.environments.iter().map(|e| e.name.as_str()).collect::<Vec<_>>())));
@@ -80,7 +80,26 @@ fn declared(repo: &Path, o: &Options) -> Result<()> {
     if !env.sites.is_empty() && !env.sites.iter().any(|s| s.name == o.site) {
         return Err(coded("GB-247", format!("site '{}' is not declared for environment '{}' (declared: {})", o.site, o.env, env.sites.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))));
     }
-    Ok(())
+    Ok(env.sites.iter().map(|s| s.name.clone()).collect())
+}
+
+/// The endings `-<id>` of the goatnet's other site ids that end in `-<site>`:
+/// their OAuth clients end in `-<site>` too, and are not the site's. The ids are
+/// the environment's declared sites and each `<group>_hosts` group_vars
+/// directory's `site_id` (else the group name with `-` for `_`).
+fn longer_site_endings(repo: &Path, declared: &[String], site: &str) -> Vec<String> {
+    let mut ids: std::collections::BTreeSet<String> = declared.iter().cloned().collect();
+    if let Ok(dirs) = std::fs::read_dir(repo.join("ops/ansible/group_vars")) {
+        for d in dirs.flatten() {
+            let name = d.file_name().to_string_lossy().to_string();
+            if let Some(stem) = name.strip_suffix("_hosts") {
+                let id = crate::joinnode::group_value(repo, &name, "site_id").and_then(|v| v.as_str().map(str::to_string)).unwrap_or_else(|| stem.replace('_', "-"));
+                ids.insert(id);
+            }
+        }
+    }
+    let end = format!("-{site}");
+    ids.into_iter().filter(|id| id != site && id.ends_with(&end)).map(|id| format!("-{id}")).collect()
 }
 
 /// `type base64` of a public key line, or None when the line is not one.
@@ -125,7 +144,7 @@ fn public_key(key: &Path) -> Result<String> {
 }
 
 pub fn plan(repo: &Path, o: &Options) -> Result<Plan> {
-    declared(repo, o)?;
+    let sites = declared(repo, o)?;
     let site_us = o.site.replace('-', "_");
     let site_group = format!("{site_us}_hosts");
     let vars = repo.join("ops/ansible/group_vars").join(&site_group).join("vars.yml");
@@ -165,6 +184,7 @@ pub fn plan(repo: &Path, o: &Options) -> Result<Plan> {
         "site_extract_site": node,
         "site_extract_hub": hub,
         "site_extract_suffix": format!("-{}", o.site),
+        "site_extract_exclude": longer_site_endings(repo, &sites, o.site),
         "site_extract_dest": "{dest}",
     });
     let cmd = format!(
@@ -480,6 +500,20 @@ mod tests {
 
     fn code<T: std::fmt::Debug>(r: Result<T>) -> String {
         r.unwrap_err().downcast_ref::<goat_errors::Coded>().map(|c| c.code.to_string()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_longer_site_id_that_ends_in_the_sites_is_excluded_from_its_clients() {
+        let t = tree();
+        let dir = t.path().join("ops/ansible/group_vars/field_zagros_b_hosts");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("vars.yml"), "site_id: field-zagros-b\ngoatnet_hub_site: zagros\n").unwrap();
+        let key = t.path().join("keys/ana.pub");
+        let p = plan(t.path(), &opts("zagros-b", "ana", &key)).unwrap();
+        assert!(p.cmd.contains(r#""site_extract_exclude":["-field-zagros-b"]"#), "{}", p.cmd);
+        let p = plan(t.path(), &opts("zagros", "ana", &key)).unwrap();
+        assert!(p.cmd.contains(r#""site_extract_exclude":[]"#), "{}", p.cmd);
+        assert_eq!(longer_site_endings(t.path(), &["lab".into(), "field-lab".into(), "lab-2".into()], "lab"), vec!["-field-lab".to_string()]);
     }
 
     #[test]
