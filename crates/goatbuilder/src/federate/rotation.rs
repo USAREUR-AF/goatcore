@@ -250,7 +250,7 @@ pub fn transport_rotation(work: &Path) -> Result<Pending> {
 /// (`.previous-<id>/`), so an id names one rotation: a second rotation that
 /// took the id of the one before it would find that directory, move nothing
 /// and make no new key. `taken` says whether an id is in use already.
-fn new_rotation_id(prefix: &str, taken: &dyn Fn(&str) -> bool) -> String {
+pub(super) fn new_rotation_id(prefix: &str, taken: &dyn Fn(&str) -> bool) -> String {
     let base = format!("{prefix}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%S%9fZ"));
     let mut id = base.clone();
     let mut k = 1;

@@ -1038,10 +1038,12 @@ fn signing_key_reaches(repo: &Path, f: &Facts, inputs: &[super::preflight::Input
 
 /// `<work>/rotation.json` naming the rotation `id`, so phase 3 measures a new
 /// package.
-/// The id of a stage of our CA's rotation: `<prefix>-<UTC time>`, written in
-/// the record and as the nonce of `<work>/rotation.json`, which phase 3 reads.
-fn stage_id(prefix: &str, _r: &Record) -> String {
-    format!("{prefix}-{}", chrono::Utc::now().format("%Y%m%dT%H%M%SZ"))
+/// The id of a stage of our CA's rotation, written in the record and as the
+/// nonce of `<work>/rotation.json`, which phase 3 reads: a new rotation id
+/// (`rotation::new_rotation_id`), never the one the record holds, so a stage
+/// started in the same second as the last still changes phase 3's input.
+fn stage_id(prefix: &str, r: &Record) -> String {
+    super::rotation::new_rotation_id(prefix, &|id| id == r.id)
 }
 
 fn record_rotation(work: &Path, id: &str) -> Result<()> {
