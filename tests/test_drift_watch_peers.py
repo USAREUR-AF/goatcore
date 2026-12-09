@@ -68,8 +68,8 @@ def env(t):
 
 
 class Peers(unittest.TestCase):
-    def render(self, zagros_vars, beta_vars, extra=()):
-        """The rendered env of each host: {host: {VAR: value}}."""
+    def render(self, zagros_vars, beta_vars, extra=(), rc=0):
+        """The rendered env of each host: {host: {VAR: value}}; with rc != 0, the play's output."""
         require(self)
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)
@@ -84,6 +84,9 @@ class Peers(unittest.TestCase):
             r = subprocess.run(["ansible-playbook", "-i", str(t / "inv.yml"), str(t / "play.yml"),
                                 "-e", f"roles_dir={ROLES}", "-e", f"out_dir={t}", *extra],
                                capture_output=True, text=True, env=e, timeout=300)
+            if rc:
+                self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+                return r.stdout + r.stderr
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             out = {}
             for h in ("mgmt-zagros-01", "beta-core-1"):
@@ -107,9 +110,12 @@ class Peers(unittest.TestCase):
             peers = json.loads(out[host]["SPOCK_DRIFT_PEERS"])
             self.assertEqual([(p["name"], p["host"]) for p in peers], [own, other], host)
             for p in peers:
-                self.assertEqual((p["port"], p["user"], p["password_env"]), (5432, "replicator", "ZAGROS_REPLICATOR_PASS"), host)
-            # The password is written once, from the environment of the play.
-            self.assertEqual(out[host]["ZAGROS_REPLICATOR_PASS"], "cluster-wide-value", host)
+                self.assertEqual((p["port"], p["user"], p["passfile"]), (5432, "replicator", "/etc/goat/spock/replicator.pgpass"), host)
+                self.assertNotIn("password_env", p, host)
+            # The replicator signs in from its password file: no password in the env file.
+            self.assertNotIn("ZAGROS_REPLICATOR_PASS", out[host], host)
+            self.assertNotIn("cluster-wide-value", json.dumps(out[host]), host)
+            self.assertEqual(out[host]["SPOCK_DRIFT_PSQL_CONTAINER"], "postgres-a", host)
 
     def test_a_site_that_replicates_with_no_one_stays_dormant(self):
         out = self.render({"participates_in_spock": True, "inter_site_spock_topology": "none"},
@@ -122,6 +128,12 @@ class Peers(unittest.TestCase):
         out = self.render(*self.TWO_SITES, extra=("-e", json.dumps({"spock_drift_watch_peers": own})))
         for host in out:
             self.assertEqual(json.loads(out[host]["SPOCK_DRIFT_PEERS"]), own, host)
+
+
+    def test_a_set_replicator_peer_with_a_password_variable_is_refused(self):
+        own = [{"name": "x", "host": "192.0.2.99", "port": 5432, "dbname": "postgres", "user": "replicator", "password_env": "X_PASS"}]
+        out = self.render(*self.TWO_SITES, extra=("-e", json.dumps({"spock_drift_watch_peers": own})), rc=1)
+        self.assertIn("never password_env", out)
 
 
 class Grants(unittest.TestCase):
