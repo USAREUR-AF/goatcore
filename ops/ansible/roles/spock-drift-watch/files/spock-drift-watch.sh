@@ -49,10 +49,16 @@
 #   SPOCK_DRIFT_SITE        — site label
 #   SPOCK_DRIFT_TEXTFILE    — path to the .prom output file
 #   SPOCK_DRIFT_PEERS       — JSON array of peers
-#                             [{"name","host","port","dbname","user","password_env"|"passfile"}, ...]
+#                             [{"name","host","port","dbname","user","password_env"|"passfile"
+#                               [,"tls_name","bundle_site"]}, ...]
 #                             `passfile` names a libpq password file (the Spock
 #                             replicator's, /etc/goat/spock/replicator.pgpass);
-#                             `password_env` names the env var holding the password
+#                             `password_env` names the env var holding the password;
+#                             `tls_name` and `bundle_site` (both or neither) make
+#                             the connection TLS, verified against that site's bundle
+#   SPOCK_DRIFT_BUNDLE_DIR  — directory of <site>.pem SPIRE bundle files, one site
+#                             each (ops/ansible/tasks/spock-peer-bundles.yml);
+#                             needed only when a peer names `bundle_site`
 #   SPOCK_DRIFT_TABLES      — JSON array of {db, table[, schema][, where]};
 #                             `schema` defaults to public; `where` limits
 #                             the compare to the rows every site must share
@@ -69,6 +75,13 @@
 # the script runs psql in SPOCK_DRIFT_PSQL_CONTAINER (libpq 16), as the
 # container's postgres user, which reads the replicator's password file at the
 # same path; with neither, it stops before it connects to any peer.
+# A peer with `tls_name` is reached at host=<tls_name> hostaddr=<host> with
+# sslmode=verify-full, sslrootcert=<bundle dir>/<bundle_site>.pem and
+# channel_binding=require: the server must hold a certificate for that name from
+# that site's CA, and the SCRAM exchange is bound to that TLS session. No client
+# certificate is sent; these are the server's SCRAM lines. The bundle directory
+# sits under the same /etc/goat/spock mount as the password file, so psql in the
+# container reads it at the same path.
 #
 # Output: atomic write to $SPOCK_DRIFT_TEXTFILE. Failures during the
 # run leave the previous file intact so a transient failure doesn't
@@ -287,13 +300,26 @@ conn_kw() {
 # databases postgres owns.
 peer_sql() {
   local peer_json="$1" db="$2" sql="$3" path="${4:-}"
-  local host port user password_env passfile password="" conninfo
+  local host port user password_env passfile password="" conninfo tls_name bundle_site
   host=$(jq -r '.host'        <<<"$peer_json")
   port=$(jq -r '.port'        <<<"$peer_json")
   user=$(jq -r '.user'        <<<"$peer_json")
   password_env=$(jq -r '.password_env // ""' <<<"$peer_json")
   passfile=$(jq -r '.passfile // ""' <<<"$peer_json")
-  conninfo="$(conn_kw host "$host")$(conn_kw port "$port")$(conn_kw user "$user")$(conn_kw dbname "$db")require_auth=scram-sha-256"
+  tls_name=$(jq -r '.tls_name // ""' <<<"$peer_json")
+  bundle_site=$(jq -r '.bundle_site // ""' <<<"$peer_json")
+  if [[ -n "$tls_name" || -n "$bundle_site" ]]; then
+    if [[ -z "$tls_name" || -z "$bundle_site" || ! -r "${SPOCK_DRIFT_BUNDLE_DIR:-}/${bundle_site}.pem" ]]; then
+      echo "spock-drift-watch: peer $(jq -r '.name' <<<"$peer_json") needs both tls_name and bundle_site, and ${SPOCK_DRIFT_BUNDLE_DIR:-<SPOCK_DRIFT_BUNDLE_DIR unset>}/${bundle_site}.pem readable" >&2
+      echo "ERR"
+      return
+    fi
+    conninfo="$(conn_kw host "$tls_name")$(conn_kw hostaddr "$host")"
+    conninfo+="sslmode=verify-full $(conn_kw sslrootcert "${SPOCK_DRIFT_BUNDLE_DIR}/${bundle_site}.pem")channel_binding=require "
+  else
+    conninfo="$(conn_kw host "$host")"
+  fi
+  conninfo+="$(conn_kw port "$port")$(conn_kw user "$user")$(conn_kw dbname "$db")require_auth=scram-sha-256"
   if [[ -n "$passfile" ]]; then
     if [[ ! -r "$passfile" ]]; then
       echo "spock-drift-watch: password file $passfile not readable" >&2

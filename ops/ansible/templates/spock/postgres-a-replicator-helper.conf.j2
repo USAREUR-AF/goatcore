@@ -1,0 +1,16 @@
+# {{ ansible_managed }}
+# spiffe-helper for the Spock replicator's client certificate, read by
+# postgres-a (ops/ansible/tasks/spock-replicator-svid.yml). The helper runs as
+# postgres-a's UID, so the 0600 key it writes is readable by the server and no
+# one else.
+agent_address             = "/run/spire/sockets/agent.sock"
+cmd                       = ""
+cmd_args                  = ""
+cert_dir                  = "/svid"
+svid_file_name            = "replicator-cert.pem"
+svid_key_file_name        = "replicator-key.pem"
+svid_bundle_file_name     = "spire-bundle.pem"
+# This trust domain's bundle only: a DSN's sslrootcert must not let another
+# site's CA certify this site's server.
+include_federated_domains = false
+renew_signal              = ""

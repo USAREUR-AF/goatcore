@@ -28,6 +28,15 @@
     mode: "0755"
   become: true
 
+- name: Install spock-peer-tls-watch.sh
+  ansible.builtin.copy:
+    src: spock-peer-tls-watch.sh
+    dest: "{{ spock_drift_watch_install_dir }}/spock-peer-tls-watch.sh"
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+
 - name: Where the portal registry is (goat-zenoh-portal-store's defaults)
   ansible.builtin.include_role:
     name: goat-zenoh-portal-store
@@ -74,6 +83,17 @@
   become: true
   notify: reload systemd
 
+- name: Install the peer TLS check's service and timer units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: [spock-peer-tls-watch.service, spock-peer-tls-watch.timer]
+  become: true
+  notify: reload systemd
+
 - name: Flush systemd reload before enable
   ansible.builtin.meta: flush_handlers
 
@@ -92,3 +112,18 @@
   when: spock_drift_watch_enabled
   changed_when: false
   failed_when: false
+
+- name: Enable the peer TLS check timer when TLS is on
+  ansible.builtin.systemd:
+    name: spock-peer-tls-watch.timer
+    enabled: "{{ spock_drift_watch_enabled and (spock_drift_watch_tls | bool) }}"
+    state: "{{ 'started' if (spock_drift_watch_enabled and (spock_drift_watch_tls | bool)) else 'stopped' }}"
+  become: true
+
+- name: One run of the peer TLS check, so its metrics exist before the first tick
+  ansible.builtin.systemd:
+    name: spock-peer-tls-watch.service
+    state: started
+  become: true
+  when: spock_drift_watch_enabled and (spock_drift_watch_tls | bool)
+  changed_when: false

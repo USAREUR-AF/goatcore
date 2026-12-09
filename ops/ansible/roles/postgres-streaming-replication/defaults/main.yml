@@ -162,3 +162,46 @@ postgres_container_data_path: "/var/lib/pgsql/16/data"
 # overrides it.
 postgres_streaming_container: "{{ postgres_primary_container | default('postgres-a') }}"
 postgres_primary_port: 5432
+
+# TLS on B's replication connection to A, the same switches the Spock roles
+# read. Off: primary_conninfo as below (password, sslmode=prefer). On, B dials
+# A's LAN address, verifies A's server certificate as postgres_primary_tls_name
+# against this site's SPIRE bundle only, and presents the replicator's SPIRE
+# certificate, which A maps to the replicator role (hostssl replication ...
+# cert map=spiffe):
+#
+#   application_name=<standby> user=replicator password=<pw>
+#   require_auth=scram-sha-256,none host=<postgres_primary_tls_name>
+#   hostaddr=<postgres_primary_lan_ip> port=5432 sslmode=verify-full
+#   sslrootcert=<svid dir>/spire-bundle.pem sslcert=<svid dir>/replicator-cert.pem
+#   sslkey=<svid dir>/replicator-key.pem
+#
+# "scram-sha-256,none" accepts the certificate login and, until A has the cert
+# line, the password. With postgres_streaming_tls_cert_only (A's step 4) the
+# password leaves primary_conninfo and require_auth is none.
+postgres_streaming_tls: "{{ spock_dsn_tls | default(false) }}"
+postgres_streaming_tls_cert_only: "{{ spock_dsn_tls_cert_only | default(false) }}"
+
+# Where spock-mesh-peering writes postgres-a's pg_hba.conf with spock_dsn_tls
+# on (its spock_mesh_hba_dir). When the primary reads its pg_hba.conf from
+# here, that role owns the standby's line and this role only checks it.
+postgres_streaming_role_hba_dir: "{{ spock_mesh_hba_dir | default('/etc/goat/spock/pg') }}"
+
+# A DNS name in A's postgres-a SPIRE entry. Required when postgres_streaming_tls
+# is on; there is no fallback to the address. By default the postgres_tls_name
+# of this site's router A host in mgmt_hosts.
+postgres_primary_tls_name: >-
+  {%- set names = [] -%}
+  {%- for h in groups.get('mgmt_hosts', []) -%}
+  {%-   set v = hostvars[h] -%}
+  {%-   if v.site_id | default('') == site_id | default('-') and (v.router_role | default('') | upper) == 'A'
+          and v.postgres_tls_name | default('') | length > 0 -%}
+  {%-     set _ = names.append(v.postgres_tls_name) -%}
+  {%-   endif -%}
+  {%- endfor -%}
+  {{ (names + [''])[0] }}
+
+# The replicator's SPIRE certificate, key and this site's bundle on B, written
+# by its spiffe-helper under the read-only bind mount of /etc/goat/spock, so the
+# host path is the path inside postgres-a.
+postgres_replicator_svid_dir: "{{ spock_replicator_svid_dir | default('/etc/goat/spock/svid') }}"

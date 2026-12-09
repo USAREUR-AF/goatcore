@@ -631,6 +631,37 @@
 - name: spire | add postgres-a's entry on a host that names its certificate
   ansible.builtin.import_tasks: postgres-entry.yml
 
+# --- Fold in the Spock replicator's entries (spock_dsn_tls on) --------------
+# One definition, shared with spock-mesh-peering's map-writer asserts.
+- name: spire | the Spock replicator's entries
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/../../vars/spock-replicator-spire-entries.yml"
+
+- name: spire | refuse a replicator entry without its CN, or with a per-service or server CN
+  # The CN is what pg_ident.conf maps to the replicator role; door-admit- and
+  # oauth2-proxy- are the prefixes per-service entries carry (tasks/entry.yml).
+  ansible.builtin.assert:
+    that:
+      - spock_replicator_spiffe_cn | default('') | length > 0
+      - not (spock_replicator_spiffe_cn is match('^(door-admit-|oauth2-proxy-)'))
+      - spock_replicator_spiffe_cn not in ['postgres-a'] + spire_postgres_server_names
+    fail_msg: >-
+      spock_dsn_tls is on, so SPIRE issues the Spock replicator's certificate,
+      whose CN is spock_replicator_spiffe_cn ("{{ spock_replicator_spiffe_cn | default('') }}").
+      Set it, not beginning with door-admit- or oauth2-proxy-, and not postgres-a
+      or a postgres_tls_name ({{ spire_postgres_server_names }}), which postgres-a's
+      server certificates carry. No entry was changed.
+    quiet: true
+  vars:
+    spire_postgres_server_names: >-
+      {{ groups['mgmt_hosts'] | default([]) | map('extract', hostvars)
+         | map(attribute='postgres_tls_name', default='') | reject('equalto', '') | list }}
+  when: spock_replicator_spire_entries | length > 0
+
+- name: spire | fold in the Spock replicator's entries
+  ansible.builtin.set_fact:
+    spire_registration_entries: "{{ spire_registration_entries + spock_replicator_spire_entries }}"
+
 # --- Reconcile declarative registration entries (create-if-missing) --------
 # In entries.yml, so tests/test_spire_entry_check_by_parent.py runs them alone.
 - name: spire | reconcile registration entries

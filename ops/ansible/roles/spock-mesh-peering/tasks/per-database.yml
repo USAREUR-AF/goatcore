@@ -34,6 +34,20 @@
 # are the exception: their functions resolve names through the database's own
 # path, so they go only into a database postgres owns, checked first.
 
+# Every DSN this pass writes, by node name: this node's and each peer's. The
+# address and TLS parts come from main.yml (spock_dsn_tls); one string per node,
+# so node_create, sub_create and the stored-DSN heal write the same DSN.
+- name: "spock-mesh | [{{ spock_db.name }}] the DSN of each node"
+  ansible.builtin.set_fact:
+    spock_mesh_db_dsns: >-
+      {%- set tail = ' port=5432 dbname=' ~ spock_db.name ~ ' user=' ~ spock_mesh_replicator_user
+                     ~ ' passfile=' ~ spock_mesh_replicator_passfile ~ ' require_auth=scram-sha-256' -%}
+      {%- set d = {spock_mesh_local_node_name: spock_mesh_local_dsn_conn | trim ~ tail ~ ((' ' ~ spock_mesh_local_dsn_tls | trim) if spock_mesh_local_dsn_tls | trim else '')} -%}
+      {%- for p in spock_mesh_target_peers -%}
+      {%- set _ = d.update({p.node_name: p.dsn_conn ~ tail ~ ((' ' ~ p.dsn_tls) if p.dsn_tls else '')}) -%}
+      {%- endfor -%}
+      {{ d }}
+
 - name: "spock-mesh | [{{ spock_db.name }}] refuse a store's schema below its floor at any site"
   ansible.builtin.include_tasks: schema-floors.yml
 
@@ -141,7 +155,7 @@
           IF NOT EXISTS (SELECT 1 FROM spock.node WHERE node_name = '{{ spock_mesh_local_node_name }}') THEN
             PERFORM spock.node_create(
               node_name := '{{ spock_mesh_local_node_name }}',
-              dsn       := 'host={{ spock_mesh_local_publisher_host }} port=5432 dbname={{ spock_db.name }} user={{ spock_mesh_replicator_user }} passfile={{ spock_mesh_replicator_passfile }} require_auth=scram-sha-256'
+              dsn       := '{{ spock_mesh_db_dsns[spock_mesh_local_node_name] }}'
             );
           END IF;
         END $$;
@@ -179,6 +193,45 @@
           AND i.if_dsn NOT LIKE 'host={{ spock_mesh_local_publisher_host }} %';
   register: spock_mesh_dsn_heal
   changed_when: "'UPDATE 0' not in (spock_mesh_dsn_heal.stdout | default('UPDATE 0'))"
+  when: not (spock_dsn_tls | bool)
+
+# With spock_dsn_tls on, every stored DSN of a node this pass knows (this node
+# and each target peer) is set to that node's DSN above: host= and hostaddr=,
+# the TLS options and the bundle file of that node's site. A peer whose address
+# or name changed is healed the same way. With it off, only a stored DSN that
+# still carries TLS options is set back to the password DSN, so turning the
+# switch off restores it and a site that never turned it on is not touched.
+# Rows of a node this pass does not know (a peer left out of
+# inter_site_spock_peers) are not touched.
+- name: "spock-mesh | [{{ spock_db.name }}] stored DSNs of {{ item.key }} are its DSN"
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -e
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none
+      - -u
+      - postgres
+      - "{{ spock_mesh_postgres_container }}"
+      - psql
+      - -U
+      - postgres
+      - -d
+      - "{{ spock_db.name }}"
+      - -tAc
+      - >-
+        UPDATE spock.node_interface i
+        SET if_dsn = '{{ item.value }}'
+        FROM spock.node n
+        WHERE i.if_nodeid = n.node_id
+          AND n.node_name = '{{ item.key }}'
+          AND i.if_dsn IS DISTINCT FROM '{{ item.value }}'
+          {{ '' if spock_dsn_tls | bool else "AND i.if_dsn ~ '(^|\\s)sslmode='" }};
+  register: spock_mesh_dsn_tls_heal
+  changed_when: "'UPDATE 0' not in (spock_mesh_dsn_tls_heal.stdout | default('UPDATE 0'))"
+  loop: "{{ spock_mesh_db_dsns | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
 
 # Every DSN already stored here (this node's and each provider's, written by an
 # earlier pass with the password in it) is rewritten to name the password file
@@ -189,6 +242,7 @@
     sdh_container: "{{ spock_mesh_postgres_container }}"
     sdh_database: "{{ spock_db.name }}"
     sdh_passfile: "{{ spock_mesh_replicator_passfile }}"
+    sdh_restart: "{{ spock_mesh_dsn_tls_heal is changed }}"
 
 # ----------------------------------------------------------------------
 # Curated repset (64R) — AFTER node creation on each side: Spock refuses
@@ -499,7 +553,7 @@
           IF NOT EXISTS (SELECT 1 FROM spock.node WHERE node_name = '{{ item.node_name }}') THEN
             PERFORM spock.node_create(
               node_name := '{{ item.node_name }}',
-              dsn       := 'host={{ item.publisher_host }} port=5432 dbname={{ spock_db.name }} user={{ spock_mesh_replicator_user }} passfile={{ spock_mesh_replicator_passfile }} require_auth=scram-sha-256'
+              dsn       := '{{ spock_mesh_db_dsns[item.node_name] }}'
             );
           END IF;
         END $$;
@@ -591,7 +645,7 @@
           ) THEN
             PERFORM spock.sub_create(
               subscription_name := 'sub_{{ item.node_name }}_to_{{ spock_mesh_local_node_name }}',
-              provider_dsn      := 'host={{ item.publisher_host }} port=5432 dbname={{ spock_db.name }} user={{ spock_mesh_replicator_user }} passfile={{ spock_mesh_replicator_passfile }} require_auth=scram-sha-256',
+              provider_dsn      := '{{ spock_mesh_db_dsns[item.node_name] }}',
               replication_sets  := ARRAY['{{ spock_db.replication_sets | join("','") }}']::text[],
               synchronize_data  := {{ spock_mesh_synchronize_data | string | lower }},
               forward_origins   := {% if spock_mesh_forward_origins %}ARRAY['{{ spock_mesh_forward_origins | join("','") }}']::text[]{% else %}ARRAY[]::text[]{% endif %}
@@ -647,8 +701,7 @@
           ) THEN
             PERFORM spock.sub_create(
               subscription_name := 'sub_{{ spock_mesh_local_node_name }}_to_{{ item.node_name }}',
-              provider_dsn      := 'host={{ spock_mesh_local_publisher_host }} port=5432 dbname={{ spock_db.name }}
-                                  user={{ spock_mesh_replicator_user }} passfile={{ spock_mesh_replicator_passfile }} require_auth=scram-sha-256',
+              provider_dsn      := '{{ spock_mesh_db_dsns[spock_mesh_local_node_name] }}',
               replication_sets  := ARRAY['{{ spock_db.replication_sets | join("','") }}']::text[],
               synchronize_data  := {{ spock_mesh_synchronize_data | string | lower }},
               forward_origins   := {% if spock_mesh_forward_origins %}ARRAY['{{ spock_mesh_forward_origins | join("','") }}']::text[]{% else %}ARRAY[]::text[]{% endif %}

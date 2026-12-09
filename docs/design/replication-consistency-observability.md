@@ -72,6 +72,14 @@ The three new alerts close known blind spots:
 | `SpockACEDriftWatchStale` | warning | `time() - spock_ace_drift_watch_last_run_seconds > 7200` (2× cadence) | built (`ops/compose/mgmt-host/monitoring/rules/spock.yml`) |
 | `SpockSchemaDriftDetected` (L2b) | warning | per-DB schema hash mismatch across sites | deferred — Block 52C |
 
+With `spock_dsn_tls` on, each Spock DSN to another site verifies the server against a copy of that site's SPIRE bundle on the dialing host. A peer site's CA rotates on its own schedule, so a stale copy stops the subscription. `spock-peer-tls-watch.sh` (installed by `spock-drift-watch` when `spock_drift_watch_tls` is on, on the drift-watch timer) finds that first: per peer, a verify-full handshake against its bundle file, and the days left on each CA in each file, with no password and no client certificate sent.
+
+| Alert | Severity | Fires when | Status |
+|---|---|---|---|
+| `SpockPeerTLSUnverified` | warning | `spock_peer_tls_verified == 0` for 5m: a peer's server no longer verifies against this host's copy of its site's bundle | built; tested by promtool (`monitoring/tests/spock-peer-tls.test.yml`) and by `roles/spock-drift-watch/tests/peer-tls.sh` against a stub TLS server |
+| `SpockPeerBundleCAExpiring` | warning | `spock_peer_bundle_newest_ca_days_left < 30` for 5m: the newest CA in a bundle file expires within 30 days, so a run must copy a newer bundle | built; same tests |
+| `SpockPeerTLSWatchStale` | warning | `time() - spock_peer_tls_watch_last_run_seconds > 7200` for 5m | built; same tests |
+
 ACE drift-watch is delivered as a Prometheus textfile-collector cron in the tactical pack — a small bash + SQL script run by systemd timer that writes `/var/lib/node_exporter/textfile/spock_ace_drift.prom`. No new daemon, no new container. Upgrades to a sidecar later iff the cron form proves insufficient (no current evidence it will).
 
 The peers it reads are derived on every goatnet that replicates (built): at each site, the site itself and every peer site its Spock node wires, `spock_mesh_target_peers` from spock-mesh-peering's inventory walk (`ops/ansible/roles/spock-mesh-peering/tasks/peer-sites.yml`), each read as the replicator login, which `tasks/peer-grants.yml` lets read each watched table and the platform-admin guard's log `goat_ceiling_refused` there. `ops/ansible/spock-drift-watch.yml` renders it at the founder, each mirrored peer and the joining site when `goatbuilder join-node` (phase 13) or a joiner's `goatbuilder standup` (phase 6) has wired them, and site-bootstrap renders it again after Phase 7B. Tested on a two-site inventory (`tests/test_drift_watch_peers.py`); not run on a goatnet.
@@ -108,6 +116,10 @@ spock_wal_sender_lag_bytes{subscriber,site}                # bytes — per pg_st
 # new via node_exporter textfile collector (cron-emitted)
 spock_ace_drift_rows{db,table_pair,site}                   # rows of diff in last run; 0 == clean
 spock_ace_drift_watch_last_run_seconds{site}               # unix epoch — last successful run
+spock_peer_tls_verified{site,peer,bundle_site}             # 1 when the peer verifies against its bundle file (spock_dsn_tls on)
+spock_peer_bundle_ca_days_left{site,bundle_site,ca}        # days left on each CA in a bundle file
+spock_peer_bundle_newest_ca_days_left{site,bundle_site}    # the largest of those per file
+spock_peer_tls_watch_last_run_seconds{site}                # unix epoch — last run of the TLS check
 ```
 
 Existing metrics retained unchanged; this is purely additive.

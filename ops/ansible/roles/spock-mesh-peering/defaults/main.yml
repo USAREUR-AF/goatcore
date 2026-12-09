@@ -83,6 +83,81 @@ spock_mesh_replicator_user: replicator
 # Written by ops/ansible/tasks/spock-replicator-passfile.yml.
 spock_mesh_replicator_passfile: /etc/goat/spock/replicator.pgpass
 
+# TLS on the replicator's connections to another site. Off: every DSN is as
+# above. On: each DSN dials the peer's mesh address and verifies the peer's
+# server certificate against the peer site's SPIRE bundle, and nothing else:
+#
+#   host=<peer name> hostaddr=<peer mesh ip> port=5432 dbname=<db> user=replicator
+#   passfile=<file> require_auth=scram-sha-256 channel_binding=require
+#   sslmode=verify-full sslrootcert=<spock_mesh_peer_bundle_dir>/<peer site_id>.pem
+#
+# Every site runs its own SPIRE CA (ADR 1164 D1), so a peer's client
+# certificate would not chain to this server's ssl_ca_file: the replicator keeps
+# SCRAM across sites, bound to the verified TLS session by channel binding. One
+# bundle file per site, never one file of every site's bundle, so no other
+# site's CA can certify this peer's name. Turn on for a pair only when both
+# ends serve TLS (GOAT_PG_TLS=on).
+spock_dsn_tls: false
+
+# The name a peer's DSN verifies, per host: a DNS name in this host's
+# postgres-a SPIRE entry. Required on this host and on every peer when
+# spock_dsn_tls is on; there is no fallback to the address. By default the
+# host's postgres_tls_name, the name its postgres-a server certificate
+# carries; set per host in inventory either way.
+spock_mesh_publisher_name: "{{ postgres_tls_name | default('') }}"
+
+# The per-site bundle files, under the read-only bind mount of /etc/goat/spock,
+# so postgres-a and the host's drift-watch read the same path. Written by
+# tasks/peer-bundles.yml from each site's SPIRE server until sites federate
+# (ADR 1164 D2), then by spire-trust-sync's per-partner files.
+spock_mesh_peer_bundle_dir: /etc/goat/spock/bundles
+
+# Where tasks/peer-bundles.yml reads a site's bundle: the SPIRE server container
+# on that site's spire_enabled host.
+spock_mesh_spire_server_container: spire-server
+spock_mesh_spire_bin_dir: "{{ spire_bin_dir | default('/opt/spire/bin') }}"
+
+# pg_hba.conf and pg_ident.conf written by this role when spock_dsn_tls is on
+# (tasks/pg-hba.yml), under the read-only mount postgres-a already has.
+spock_mesh_hba_dir: /etc/goat/spock/pg
+spock_mesh_compose_dir: "{{ mgmt_compose_dir | default('/opt/mgmt-host') }}"
+
+# The replicator's SPIRE certificate, key and this site's bundle, written by the
+# postgres-a-replicator-helper container (ops/ansible/tasks/spock-replicator-svid.yml)
+# when spock_dsn_tls is on, under the /etc/goat/spock mount postgres-a has.
+spock_replicator_svid_dir: /etc/goat/spock/svid
+# The goatnet's digest-pinned spiffe-helper image; required with spock_dsn_tls on.
+spock_replicator_spiffe_helper_image: "{{ fabric_health_spiffe_helper_image | default('') }}"
+spock_replicator_spire_socket_dir: /run/spire/sockets
+# postgres-a's postgres UID (the image's), which owns the directory and the key.
+spock_replicator_postgres_uid: 26
+spock_mesh_compose_network: mgmt
+
+# The replicator's certificate CN: the first DNS name of its SPIRE entry, which
+# the spiffe map admits as the replicator. Required when spock_dsn_tls is on.
+spock_replicator_spiffe_cn: ""
+
+# More hostssl ... scram-sha-256 lines, written exactly as Postgres prints them
+# (single spaces): drift-watch's line from its own host. They keep no
+# clientcert at step 4.
+spock_mesh_hba_scram_lines: []
+
+# Lines kept exactly as written, ahead of the step 4 reject line, and only
+# there: a baseline line that is the same line is not written again.
+spock_mesh_hba_held_lines: []
+
+# Inventory groups this role never changes. A run refuses, before it changes
+# anything, when a member of one is a target of the play or a peer the role
+# would reach with delegate_to. The check runs once on the control node and
+# never connects to those hosts. Pair it with spock_mesh_hba_held_lines for a
+# peer that keeps its present sign-in, and leave that peer out of this run's
+# peer list (inter_site_spock_peers).
+spock_mesh_held_groups: []
+
+# The step 4 form of pg_hba.conf, for a postgres-a with a SCRAM or held line,
+# which stays on GOAT_PG_TLS=on.
+spock_pg_hba_step4: false
+
 # The Spock routines the replicator may call, and no others. These are the
 # calls a subscriber makes over the replicator's connections (Spock 5.0.11
 # spock_rpc.c, spock_sync.c): the provider's node info when the subscription

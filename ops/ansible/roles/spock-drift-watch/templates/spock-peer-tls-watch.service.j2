@@ -1,0 +1,24 @@
+[Unit]
+Description=Spock peer TLS check: each peer verifies against this host's bundle file, days left per CA
+Documentation=https://github.com/usareur-af/goatcore/blob/main/docs/design/replication-consistency-observability.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile={{ spock_drift_watch_env_file }}
+ExecStart={{ spock_drift_watch_install_dir }}/spock-peer-tls-watch.sh
+TimeoutStartSec=300
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths={{ spock_drift_watch_textfile_dir }}
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+StandardOutput=journal
+StandardError=journal

@@ -28,6 +28,10 @@ on:
       - 'ops/ansible/tasks/spock-replicator-passfile.yml'
       - 'ops/ansible/tasks/spock-dsn-passfile-heal.yml'
       - 'ops/ansible/files/spock-dsn-passfile-heal.sql'
+      # The per-site bundle files and the streaming standby's TLS conninfo
+      # (dsn-tls below).
+      - 'ops/ansible/tasks/spock-peer-bundles.yml'
+      - 'ops/ansible/roles/postgres-streaming-replication/**'
       # drift-watch signs in from the same file (dsn-passfile below).
       - 'ops/ansible/roles/spock-drift-watch/**'
       # Refuses subscriptions with forward_origins set (forward-origins below).
@@ -635,6 +639,8 @@ jobs:
           echo "$RUNNER_TEMP/ansible-venv/bin" >> "$GITHUB_PATH"
       - name: No role DSN carries a password; the password file is proved first
         run: python3 -W error::ResourceWarning ops/postgres/spock/tests/dsn-passfile/test_roles.py -v
+      - name: Cross-site DSNs verify each server against its own site's bundle when spock_dsn_tls is on
+        run: python3 -W error::ResourceWarning ops/postgres/spock/tests/dsn-tls/test_roles.py -v
       - name: Stored DSNs move to the password file; cleartext providers are refused
         env:
           IMAGE: postgres-spock:smoke

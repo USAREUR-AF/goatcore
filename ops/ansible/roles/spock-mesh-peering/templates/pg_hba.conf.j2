@@ -1,0 +1,49 @@
+{#- pg_hba.conf for postgres-a with spock_dsn_tls on (tasks/pg-hba.yml).
+
+  Inputs:
+    spock_mesh_hba_baseline  the image's lines, read from the running container
+    spock_mesh_hba_cert      same-site replicator lines, hostssl ... cert map=spiffe
+    spock_mesh_hba_scram     cross-site Spock and drift-watch lines, hostssl ... scram-sha-256
+    spock_mesh_hba_held_lines      lines kept as written, ahead of everything else;
+                             a baseline line equal to one is dropped
+    spock_pg_hba_step4       false: the baseline with the new lines above the
+                             first wide replicator line. true: the same lines
+                             through goat-pg-hba-tls's rules (a first line
+                             rejecting TCP without TLS, every host line
+                             hostssl, clientcert=verify-full on every hostssl
+                             line), except the scram lines, which keep no
+                             clientcert: a client certificate must chain to
+                             this site's bundle, and these clients are on
+                             another site or have no certificate.
+-#}
+{%- set held = spock_mesh_hba_held_lines | map('split') | map('join', ' ') | list -%}
+{%- set ns = namespace(inserted=false, out=[]) -%}
+{%- for raw in spock_mesh_hba_baseline -%}
+{%-   set body = raw.split('#', 1)[0] -%}
+{%-   set f = body.split() -%}
+{%-   if not ns.inserted and f | length >= 5 and f[0] == 'host' and f[1] in ['all', 'replication'] and f[2] == 'replicator' and f[3] == '0.0.0.0/0' -%}
+{%-     set ns.out = ns.out + spock_mesh_hba_cert + spock_mesh_hba_scram -%}
+{%-     set ns.inserted = true -%}
+{%-   endif -%}
+{%-   if f | length == 0 or (f | join(' ')) not in held -%}
+{%-     set ns.out = ns.out + [raw] -%}
+{%-   endif -%}
+{%- endfor -%}
+# Written by spock-mesh-peering (tasks/pg-hba.yml); a run rewrites it whole.
+{% for l in spock_mesh_hba_held_lines %}
+{{ l }}
+{% endfor %}
+{% if spock_pg_hba_step4 | bool %}
+hostnossl all all all reject
+{% endif %}
+{% for raw in ns.out %}
+{%   set parts = raw.split('#', 1) %}
+{%   set f = parts[0].split() %}
+{%   if spock_pg_hba_step4 | bool and f | length > 0 and f[0] in ['host', 'hostssl'] and (f | join(' ')) not in spock_mesh_hba_scram %}
+{%     set gs = namespace(g=['hostssl']) %}
+{%     for x in f[1:] if not x.startswith('clientcert=') %}{% set gs.g = gs.g + [x] %}{% endfor %}
+{{ (gs.g + ['clientcert=verify-full']) | join(' ') }}{{ (' #' ~ parts[1]) if parts | length > 1 else '' }}
+{%   else %}
+{{ raw }}
+{%   endif %}
+{% endfor %}

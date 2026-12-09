@@ -1,0 +1,30 @@
+# {{ ansible_managed }}
+# The Spock replicator's SPIRE certificate for postgres-a
+# (ops/ansible/tasks/spock-replicator-svid.yml). The service name is the
+# selector of the replicator's SPIRE entries.
+services:
+  postgres-a-replicator-helper:
+    image: "{{ srs_image }}"
+    container_name: postgres-a-replicator-helper
+    restart: unless-stopped
+    user: "{{ srs_uid }}:{{ srs_uid }}"
+    command: ["-config", "/etc/spiffe-helper/helper.conf"]
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          memory: "{{ srs_memory_limit | default('128M') }}"
+    volumes:
+      - {{ srs_socket_dir }}:/run/spire/sockets:ro
+      - {{ srs_compose_dir }}/postgres-a-replicator-helper.conf:/etc/spiffe-helper/helper.conf:ro
+      - {{ srs_svid_dir }}:/svid
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

@@ -1,0 +1,37 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# The SPIRE registration entries for the Spock replicator's client certificate,
+# with spock_dsn_tls on. Loaded with include_vars by roles/spire (which folds
+# them into spire_registration_entries, as it folds the platform entries) and by
+# roles/spock-mesh-peering (whose map-writer asserts read them), so both read
+# one definition.
+#
+# postgres-a presents this certificate as the replicator on this site: the
+# own-node DSN of ory-narrow-repset, and the streaming standby's
+# primary_conninfo. pg_ident.conf's spiffe map admits its CN,
+# spock_replicator_spiffe_cn, as the replicator role, so each row is pinned to a
+# host that runs postgres-a:
+#   - one row with no parent_node, served by the agent on the SPIRE server
+#     host, which runs postgres-a
+#   - one row per streaming standby of this site (intra_site_pair, router B),
+#     parent_node = that host, served only by its agent-only node
+# The rows share the SPIFFE ID and differ by parent, which entries.yml reads
+# as distinct entries. The selector is the compose service of the helper that
+# ops/ansible/tasks/spock-replicator-svid.yml runs on each of those hosts.
+spock_replicator_spire_entries: >-
+  {%- set rows = [] -%}
+  {%- if spock_dsn_tls | default(false) | bool -%}
+  {%-   set row = {'spiffe_id': 'postgres-replicator',
+                   'cn_dns_name': spock_replicator_spiffe_cn | default(''),
+                   'selector': 'docker:label:com.docker.compose.service:postgres-a-replicator-helper'} -%}
+  {%-   set _ = rows.append(row) -%}
+  {%-   for h in groups.get('mgmt_hosts', []) -%}
+  {%-     set v = hostvars[h] -%}
+  {%-     if v.site_id | default('') == site_id | default('-') and v.intra_site_pair | default(false) | bool
+            and (v.router_role | default('') | upper) == 'B' and not (v.spire_enabled | default(false) | bool) -%}
+  {%-       set _ = rows.append(row | combine({'parent_node': h})) -%}
+  {%-     endif -%}
+  {%-   endfor -%}
+  {%- endif -%}
+  {{ rows }}

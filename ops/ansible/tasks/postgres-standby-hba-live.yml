@@ -1,0 +1,74 @@
+---
+# The streaming standby's replication line is live on the primary: the running
+# server's pg_hba_file_rules (its own parse of the file it reads, hba_file) has
+# a rule for the standby's address, without error. Every writer of that file
+# reloads before this runs.
+#
+# Inputs:
+#   pshl_container   the primary's postgres container
+#   pshl_standby_ip  the standby's address as the primary sees it
+#   pshl_user        the replication login (default replicator)
+#   pshl_form        any:  a replication rule for <standby>/32, any type and
+#                          method
+#                    cert: hostssl ... cert map=spiffe for <standby>/32, ahead
+#                          of the first wide (0.0.0.0/0) replication rule, the
+#                          line that still admits the standby once the wide
+#                          replication rule stops admitting it
+#   pshl_why         what waits on this line, for the failure message
+#
+# Used by postgres-streaming-replication (after it writes the line) and by
+# spock-mesh-peering before it writes the step 4 form of pg_hba.conf, which
+# takes the wide replication rule away from the standby.
+
+- name: "standby hba | the standby's replication rule in the running server's pg_hba_file_rules"
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -u
+      - postgres
+      - "{{ pshl_container }}"
+      - psql
+      - -X
+      - -U
+      - postgres
+      - -tAc
+      - >-
+        SELECT current_setting('hba_file') || '|' || count(*)
+        FROM pg_hba_file_rules r
+        WHERE r.error IS NULL
+          AND r.database = ARRAY['replication']
+          AND r.user_name = ARRAY['{{ pshl_user | default('replicator') }}']
+          AND r.address = '{{ pshl_standby_ip }}'
+          AND r.netmask = '255.255.255.255'
+        {% if pshl_form == 'cert' %}
+          AND r.type = 'hostssl'
+          AND r.auth_method = 'cert'
+          AND 'map=spiffe' = ANY (r.options)
+          AND r.line_number < COALESCE((SELECT min(w.line_number) FROM pg_hba_file_rules w
+                                        WHERE w.error IS NULL
+                                          AND w.database @> ARRAY['replication']
+                                          AND w.address = '0.0.0.0' AND w.netmask = '0.0.0.0'), 2147483647)
+        {% endif %}
+  register: pshl_rules
+  changed_when: false
+  check_mode: false
+  failed_when: pshl_rules.rc != 0
+
+- name: "standby hba | refuse until the standby's line is live"
+  ansible.builtin.assert:
+    that:
+      - pshl_form in ['any', 'cert']
+      - pshl_standby_ip | default('') | length > 0
+      - (pshl_rules.stdout | trim).split('|') | last | int >= 1
+    fail_msg: >-
+      {{ pshl_container }} reads {{ (pshl_rules.stdout | trim).split('|') | first }},
+      which has no live {{ pshl_form }}-form replication rule for the standby
+      {{ pshl_standby_ip | default('(unset)') }}
+      {%- if pshl_form == 'cert' %} (hostssl replication {{ pshl_user | default('replicator') }}
+      {{ pshl_standby_ip | default('') }}/32 cert map=spiffe, ahead of the first
+      0.0.0.0/0 replication rule){% endif %}. {{ pshl_why }}
+    success_msg: >-
+      {{ pshl_container }} reads {{ (pshl_rules.stdout | trim).split('|') | first }},
+      which admits the standby {{ pshl_standby_ip }} for replication
+      ({{ pshl_form }} form).

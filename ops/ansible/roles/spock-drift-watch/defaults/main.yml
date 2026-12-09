@@ -61,6 +61,19 @@ spock_drift_watch_postgres_container: "{{ spock_mesh_postgres_container | defaul
 # The Spock replicator's password file on this host, read by the service (root).
 spock_drift_watch_replicator_passfile: /etc/goat/spock/replicator.pgpass
 
+# TLS to each peer. With it on, every peer names `tls_name` (the name in its
+# server's certificate: that site's spock_mesh_publisher_name) and
+# `bundle_site` (the site whose SPIRE bundle file verifies it), and `host` is
+# the address to dial. The connection is verify-full against
+# <spock_drift_watch_bundle_dir>/<bundle_site>.pem with channel_binding=require
+# and SCRAM; no client certificate is sent, so the server admits drift-watch on
+# a SCRAM line (spock-mesh-peering's spock_mesh_hba_scram_lines for this site's
+# own postgres-a). The same switch installs spock-peer-tls-watch: a timer that
+# reports, per peer, whether its server still verifies against this host's copy
+# of its site's bundle, and the days left on each CA in each bundle file.
+spock_drift_watch_tls: "{{ spock_dsn_tls | default(false) }}"
+spock_drift_watch_bundle_dir: /etc/goat/spock/bundles
+
 # Watched tables. Default reconcile-list matches §5 of
 # docs/design/daily-state-reconciliation.md.
 spock_drift_watch_tables:

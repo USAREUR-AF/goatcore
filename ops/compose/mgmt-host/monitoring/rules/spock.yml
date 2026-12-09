@@ -217,6 +217,40 @@ groups:
           description: "The hourly drift-watch cron has not emitted a successful-run timestamp in >2h. Check `systemctl status spock-drift-watch.timer` on the mgmt-host. Without drift-watch the L2a hourly observability layer is silently dark."
           runbook_url: "https://github.com/usareur-af/goatcore/blob/main/docs/operations/post-partition-convergence-runbook.md"
 
+      # With spock_dsn_tls on, each Spock host holds one copied SPIRE bundle
+      # file per site (ops/ansible/tasks/spock-peer-bundles.yml) and every
+      # cross-site DSN verifies its server against that copy. The host cannot
+      # fetch a peer site's bundle itself, so a playbook run must copy a new CA
+      # before the peer site signs with it. spock-peer-tls-watch (hourly)
+      # reports both halves.
+      - alert: SpockPeerTLSUnverified
+        expr: spock_peer_tls_verified == 0
+        for: 5m
+        labels:
+          severity: critical
+          component: spock
+        annotations:
+          summary: "Spock peer {{ $labels.peer }} does not verify against {{ with $labels.site }}{{ . }}{{ else }}{{ $externalLabels.site }}{{ end }}'s bundle file for {{ $labels.bundle_site }}"
+          description: "A TLS handshake to this peer as its tls_name, verified against /etc/goat/spock/bundles/{{ $labels.bundle_site }}.pem, failed. Every verify-full DSN to that server fails the same way, so replication from it has stopped or will stop at its next reconnect. Run the playbook that writes the bundle files (spock-mesh-peering) to copy the peer site's current bundle; `journalctl -u spock-peer-tls-watch` names the handshake error."
+      - alert: SpockPeerBundleCAExpiring
+        expr: spock_peer_bundle_newest_ca_days_left < 30
+        for: 5m
+        labels:
+          severity: warning
+          component: spock
+        annotations:
+          summary: "Newest CA in {{ with $labels.site }}{{ . }}{{ else }}{{ $externalLabels.site }}{{ end }}'s bundle file for {{ $labels.bundle_site }} has {{ $value }} days left"
+          description: "SPIRE adds its next CA to the bundle at half of ca_ttl (2160h by default), so an up-to-date copy keeps a newest CA with more than about 45 days left. Under 30 means this copy has missed the next CA: run the playbook that writes the bundle files before the peer site starts signing with it."
+      - alert: SpockPeerTLSWatchStale
+        expr: time() - spock_peer_tls_watch_last_run_seconds > 7200
+        for: 5m
+        labels:
+          severity: warning
+          component: spock
+        annotations:
+          summary: "Spock peer TLS check at {{ with $labels.site }}{{ . }}{{ else }}{{ $externalLabels.site }}{{ end }} has not run in over 2h"
+          description: "Check `systemctl status spock-peer-tls-watch.timer` on the Spock host."
+
       # A platform-admin grant reached a site from a node that is not the hub
       # (ADR 1205 D10). The guard on Kratos identities applied the row without
       # PLATFORM-ADMIN and logged it in goat_ceiling_refused; drift-watch counts

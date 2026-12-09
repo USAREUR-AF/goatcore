@@ -36,6 +36,7 @@
              'site_id': hostvars[item].site_id,
              'intra_site_pair': hostvars[item].intra_site_pair | default(false) | bool,
              'publisher_host': hostvars[item].spock_mesh_publisher_host | default((hostvars[item].signal_uri | default((hostvars[item].ansible_host | default(item)) ~ ':10000')).split(':')[0], true),
+             'publisher_name': hostvars[item].spock_mesh_publisher_name | default(hostvars[item].postgres_tls_name | default(''), true),
              'node_name': hostvars[item].spock_node_name | default((hostvars[item].site_id | replace('-', '_')) ~ ('_a' if (hostvars[item].intra_site_pair | default(false) | bool) else ''), true)
            }
          }) }}

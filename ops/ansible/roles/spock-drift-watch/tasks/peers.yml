@@ -3,7 +3,9 @@
 # has run spock-mesh-peering's tasks/peer-sites.yml, this site and every peer
 # site it wires (spock_mesh_target_peers), each at its publisher host as the
 # replicator login, signing in from the replicator's password file. Before that (Phase 4B of a first standup) the list stays
-# empty and drift-watch only reports that it is dormant.
+# empty and drift-watch only reports that it is dormant. With spock_drift_watch_tls
+# on, each derived peer also carries tls_name (that site's spock_mesh_publisher_name,
+# the name in its postgres-a certificate) and bundle_site (its site_id).
 - name: The peers drift-watch reads (this site and the sites its Spock node wires)
   ansible.builtin.set_fact:
     spock_drift_watch_peer_list: >-
@@ -11,9 +13,14 @@
       {{ spock_drift_watch_peers }}
       {%- else -%}
       {%- set out = [] -%}
-      {%- for p in [{'site_id': site_id, 'publisher_host': spock_mesh_local_publisher_host}] + spock_mesh_target_peers -%}
-      {%- set _ = out.append({'name': p.site_id, 'host': p.publisher_host | trim, 'port': 5432, 'dbname': 'postgres',
-                              'user': spock_drift_watch_peer_user, 'passfile': spock_drift_watch_replicator_passfile}) -%}
+      {%- for p in [{'site_id': site_id, 'publisher_host': spock_mesh_local_publisher_host,
+                     'publisher_name': spock_mesh_publisher_name | default('')}] + spock_mesh_target_peers -%}
+      {%- set peer = {'name': p.site_id, 'host': p.publisher_host | trim, 'port': 5432, 'dbname': 'postgres',
+                      'user': spock_drift_watch_peer_user, 'passfile': spock_drift_watch_replicator_passfile} -%}
+      {%- if spock_drift_watch_tls | bool -%}
+      {%- set _ = peer.update({'tls_name': p.publisher_name | default(''), 'bundle_site': p.site_id}) -%}
+      {%- endif -%}
+      {%- set _ = out.append(peer) -%}
       {%- endfor -%}
       {{ out }}
       {%- endif -%}
@@ -34,3 +41,37 @@
   loop: "{{ spock_drift_watch_peer_list }}"
   loop_control:
     label: "{{ item.name | default('?') }}"
+
+- name: With TLS on, each peer names its server's certificate name and its site's bundle
+  ansible.builtin.assert:
+    that:
+      - item.tls_name | default('') | length > 0
+      - item.bundle_site | default('') | length > 0
+      - item.host is match('^[0-9.]+$') or item.host is match('^[0-9A-Fa-f:]+$')
+    fail_msg: >-
+      spock_drift_watch_tls is on: drift-watch peer {{ item.name | default('?') }}
+      needs tls_name (the name in its server's certificate), bundle_site (the
+      site whose bundle file in {{ spock_drift_watch_bundle_dir }} verifies it)
+      and host as an IP address (dialled as hostaddr). Nothing was changed.
+    quiet: true
+  loop: "{{ spock_drift_watch_peer_list }}"
+  loop_control:
+    label: "{{ item.name | default('?') }}"
+  when: spock_drift_watch_tls | bool
+
+- name: With TLS off, no peer names tls_name or bundle_site
+  # A peer with them connects with TLS whatever the switch says; the switch
+  # also decides whether the TLS check timer runs, so the two stay together.
+  ansible.builtin.assert:
+    that:
+      - item.tls_name is not defined
+      - item.bundle_site is not defined
+    fail_msg: >-
+      drift-watch peer {{ item.name | default('?') }} names tls_name or
+      bundle_site while spock_drift_watch_tls is off. Set the switch, or drop
+      both keys. Nothing was changed.
+    quiet: true
+  loop: "{{ spock_drift_watch_peer_list }}"
+  loop_control:
+    label: "{{ item.name | default('?') }}"
+  when: not (spock_drift_watch_tls | bool)

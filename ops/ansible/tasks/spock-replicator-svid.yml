@@ -1,0 +1,78 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# spock-replicator-svid.yml: on a host that runs postgres-a, keep the Spock
+# replicator's SPIRE certificate, key and this site's bundle in the directory
+# postgres-a reads them from, renewed by a spiffe-helper container.
+#
+# The helper's compose service, postgres-a-replicator-helper, is the selector of
+# the replicator's SPIRE entries (ops/ansible/vars/spock-replicator-spire-entries.yml):
+# the agent on the SPIRE server host serves the entry without parent_node, a
+# streaming standby's agent-only node the entry pinned to it. The helper runs as
+# the image's postgres UID with no network, reads only the agent socket, and
+# writes replicator-cert.pem, replicator-key.pem (0600) and spire-bundle.pem
+# (this trust domain only: include_federated_domains is off) into
+# <srs_svid_dir>, a directory owned by that UID, mode 0700, under the
+# /etc/goat/spock bind mount postgres-a already has read-only. A DSN names
+# those three files (sslcert, sslkey, sslrootcert).
+#
+#   - name: <role> | the replicator's SPIRE certificate on this host
+#     ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-replicator-svid.yml"
+#     vars:
+#       srs_svid_dir: /etc/goat/spock/svid
+#       srs_image: "{{ <the goatnet's digest-pinned spiffe-helper image> }}"
+#       srs_compose_dir: /opt/mgmt-host
+#       srs_socket_dir: /run/spire/sockets
+#       srs_uid: 26
+
+- name: "spock replicator svid | refuse a helper image that is not pinned by digest"
+  ansible.builtin.assert:
+    that:
+      - srs_image | default('') is match('^[^ ]+@sha256:[0-9a-f]{64}$')
+    fail_msg: >-
+      The spiffe-helper image for the replicator's certificate is
+      "{{ srs_image | default('') }}"; it must be a digest-pinned reference
+      (the goatnet's fabric_health_spiffe_helper_image). Nothing was changed.
+    quiet: true
+
+- name: "spock replicator svid | {{ srs_svid_dir }} owned by postgres-a's UID"
+  ansible.builtin.file:
+    path: "{{ srs_svid_dir }}"
+    state: directory
+    owner: "{{ srs_uid }}"
+    group: "{{ srs_uid }}"
+    mode: "0700"
+
+- name: "spock replicator svid | the helper's configuration and compose file"
+  ansible.builtin.template:
+    src: "{{ role_path }}/../../templates/spock/{{ item.src }}"
+    dest: "{{ srs_compose_dir }}/{{ item.dest }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - {src: postgres-a-replicator-helper.conf.j2, dest: postgres-a-replicator-helper.conf}
+    - {src: docker-compose.postgres-a-replicator-helper.yml.j2, dest: docker-compose.postgres-a-replicator-helper.yml}
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: "spock replicator svid | the helper is running"
+  # Its own compose project, so the mgmt-host stack's up and down leave it be.
+  ansible.builtin.command:
+    argv: [docker, compose, -p, postgres-a-replicator-helper, -f, docker-compose.postgres-a-replicator-helper.yml, up, -d]
+    chdir: "{{ srs_compose_dir }}"
+  register: srs_up
+  changed_when: "'Started' in srs_up.stderr or 'Recreated' in srs_up.stderr"
+
+- name: "spock replicator svid | the helper has written the certificate, key and bundle"
+  ansible.builtin.wait_for:
+    path: "{{ srs_svid_dir }}/{{ item }}"
+    timeout: 120
+    msg: >-
+      {{ srs_svid_dir }}/{{ item }} did not appear within 120 s. The helper
+      gets the certificate only when an entry with selector
+      docker:label:com.docker.compose.service:postgres-a-replicator-helper is
+      parented to this host's agent: run the spire role (spock_dsn_tls on,
+      spock_replicator_spiffe_cn set), then read
+      `docker logs postgres-a-replicator-helper`.
+  loop: [replicator-cert.pem, replicator-key.pem, spire-bundle.pem]

@@ -43,6 +43,15 @@
     ory_spock_node_name: >-
       {{ spock_node_name | default((site_id | replace('-', '_')) ~ ('_a' if (intra_site_pair | default(false) | bool) else ''), true) }}_{{ ory_spock_db }}
 
+- name: "ory-narrow-repset[{{ ory_spock_db }}] | this node's DSN"
+  # host=postgres-a, this site's compose network. Auth and TLS parts from
+  # main.yml (ory_spock_dsn_tls).
+  ansible.builtin.set_fact:
+    ory_spock_local_dsn: >-
+      {{ 'host=' ~ ory_spock_postgres_container ~ ' port=5432 dbname=' ~ ory_spock_db
+         ~ ' user=' ~ ory_spock_replicator_user ~ ' ' ~ (ory_spock_local_dsn_auth | trim)
+         ~ ((' ' ~ (ory_spock_local_dsn_tls | trim)) if ory_spock_local_dsn_tls | trim else '') }}
+
 - name: "ory-narrow-repset[{{ ory_spock_db }}] | create Spock node if missing"
   # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/database_ownership.yml)
   ansible.builtin.shell:
@@ -54,7 +63,7 @@
         IF NOT EXISTS (SELECT 1 FROM spock.node WHERE node_name = '{{ ory_spock_node_name }}') THEN
           PERFORM spock.node_create(
             node_name := '{{ ory_spock_node_name }}',
-            dsn := 'host={{ ory_spock_postgres_container }} port=5432 dbname={{ ory_spock_db }} user={{ ory_spock_replicator_user }} passfile={{ ory_spock_replicator_passfile }} require_auth=scram-sha-256'
+            dsn := '{{ ory_spock_local_dsn }}'
           );
         END IF;
       END $$;
@@ -62,14 +71,49 @@
   register: ory_spock_node_create
   changed_when: false
 
+# This node's stored DSN is set to the DSN above: on every run with
+# ory_spock_dsn_tls on, and with it off only when the stored DSN still carries
+# TLS options, so turning the switch off restores the password DSN and a site
+# that never turned it on is not touched.
+- name: "ory-narrow-repset[{{ ory_spock_db }}] | this node's stored DSN is its DSN"
+  # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -e
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none
+      - -u
+      - postgres
+      - "{{ ory_spock_postgres_container }}"
+      - psql
+      - -X
+      - -U
+      - postgres
+      - -d
+      - "{{ ory_spock_db }}"
+      - -tAc
+      - >-
+        UPDATE spock.node_interface i
+        SET if_dsn = '{{ ory_spock_local_dsn }}'
+        FROM spock.node n
+        WHERE i.if_nodeid = n.node_id
+          AND n.node_name = '{{ ory_spock_node_name }}'
+          AND i.if_dsn IS DISTINCT FROM '{{ ory_spock_local_dsn }}'
+          {{ '' if ory_spock_dsn_tls | bool else "AND i.if_dsn ~ '(^|\\s)sslmode='" }};
+  register: ory_spock_local_dsn_heal
+  changed_when: "'UPDATE 0' not in (ory_spock_local_dsn_heal.stdout | default('UPDATE 0'))"
+
 # Every DSN already stored here (this node's and each provider's, written by an
 # earlier pass with the password in it) is rewritten to name the password file.
+# A cert-only DSN (require_auth=none) is left without one.
 - name: "ory-narrow-repset[{{ ory_spock_db }}] | stored DSNs authenticate from the replicator's password file"
   ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-dsn-passfile-heal.yml"
   vars:
     sdh_container: "{{ ory_spock_postgres_container }}"
     sdh_database: "{{ ory_spock_db }}"
     sdh_passfile: "{{ ory_spock_replicator_passfile }}"
+    sdh_restart: "{{ ory_spock_local_dsn_heal is changed }}"
 
 - name: "ory-narrow-repset[{{ ory_spock_db }}] | grant spock-schema permissions to replicator"
   # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/database_ownership.yml)

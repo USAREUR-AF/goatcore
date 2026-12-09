@@ -140,6 +140,10 @@ jobs:
       - name: a governor-only run writes no pgbackrest rollback-ledger row (localhost only)
         run: bash ops/ansible/roles/pgbackrest/tests/governor-only-ledger.sh
 
+      - name: spock-drift-watch TLS DSN and peer TLS check (stand-in TLS server, test CAs)
+        timeout-minutes: 5
+        run: bash ops/ansible/roles/spock-drift-watch/tests/peer-tls.sh
+
       - name: wal-retention-governor switches archive_timeout by slot lag (real PostgreSQL 16)
         timeout-minutes: 10
         run: bash ops/ansible/roles/pgbackrest/tests/wal-retention-governor/run.sh

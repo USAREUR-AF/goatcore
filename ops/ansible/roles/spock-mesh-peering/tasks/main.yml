@@ -41,6 +41,24 @@
       skip Phase 7B; set to `full_mesh` to auto-discover; set to
       `explicit` and provide `inter_site_spock_peers` for staged rollouts.
 
+- name: "spock-mesh | refuse a held host among this play's targets"
+  # Before any change on any host. Reads only the inventory and the play's
+  # resolved host list, on the control node.
+  ansible.builtin.assert:
+    that:
+      - spock_mesh_held_members | intersect(ansible_play_hosts_all) | length == 0
+    fail_msg: >-
+      {{ spock_mesh_held_members | intersect(ansible_play_hosts_all) | join(', ') }}
+      in spock_mesh_held_groups ({{ spock_mesh_held_groups | join(', ') }}) are
+      targets of this play. Limit the play so they are not. Nothing was changed.
+    quiet: true
+  vars:
+    spock_mesh_held_members: >-
+      {{ groups | dict2items | selectattr('key', 'in', spock_mesh_held_groups) | map(attribute='value') | flatten | unique }}
+  run_once: true
+  delegate_to: localhost
+  delegate_facts: false
+
 # ----------------------------------------------------------------------
 # Pre-flight — secrets + role
 # ----------------------------------------------------------------------
@@ -137,6 +155,25 @@
     quiet: true
   when: not (goatnet_founder | default(true) | bool)
 
+- name: "spock-mesh | refuse a held host among the peers"
+  # The role reaches each peer with delegate_to (its replicator role, password
+  # file, bundle file, peer-side subscriptions), so a held peer would be
+  # changed. Runs before the first of those, on the control node.
+  ansible.builtin.assert:
+    that:
+      - spock_mesh_held_members | intersect(spock_mesh_target_peers | map(attribute='inventory_hostname') | list) | length == 0
+    fail_msg: >-
+      {{ spock_mesh_held_members | intersect(spock_mesh_target_peers | map(attribute='inventory_hostname') | list) | join(', ') }}
+      in spock_mesh_held_groups ({{ spock_mesh_held_groups | join(', ') }}) are
+      peers of {{ inventory_hostname }} in this run. Leave their sites out of
+      inter_site_spock_peers for this run. Nothing was changed.
+    quiet: true
+  vars:
+    spock_mesh_held_members: >-
+      {{ groups | dict2items | selectattr('key', 'in', spock_mesh_held_groups) | map(attribute='value') | flatten | unique }}
+  delegate_to: localhost
+  delegate_facts: false
+
 - name: "spock-mesh | refuse an unresolved mesh-IP placeholder in any publisher host"
   # A publisher host still reading `TBD_..._MESH_IP` means the site's mesh_ip_a/b
   # group_var was not filled in after enrolment. Creating a Spock node with that
@@ -154,6 +191,64 @@
       Fill mesh_ip_a / mesh_ip_b in the relevant group_vars/<site>_hosts/vars.yml
       with the real post-enrolment wt0 IP before wiring Spock.
     quiet: true
+
+# ----------------------------------------------------------------------
+# TLS across sites (spock_dsn_tls; defaults/main.yml)
+# ----------------------------------------------------------------------
+
+- name: "spock-mesh | the SPIRE server host of each site, for its bundle"
+  ansible.builtin.set_fact:
+    spock_mesh_spire_hosts: >-
+      {{ spock_mesh_spire_hosts | default({}) | combine({hostvars[item].site_id: item}) }}
+  loop: "{{ groups['mgmt_hosts'] | default([]) }}"
+  loop_control:
+    label: "{{ hostvars[item].site_id | default(item) }} ({{ item }})"
+  when:
+    - spock_dsn_tls | bool
+    - hostvars[item].site_id is defined
+    - hostvars[item].spire_enabled | default(false) | bool
+
+- name: "spock-mesh | refuse TLS DSNs without a verified name and a bundle for every site"
+  # verify-full checks the server certificate against host=, so a DSN that
+  # named the address would never verify, and a site with no SPIRE server has
+  # no bundle to verify it with. Stops before any file or DSN changes.
+  ansible.builtin.assert:
+    that:
+      - spock_mesh_publisher_name | default('') | length > 0
+      - spock_mesh_target_peers | selectattr('publisher_name', 'equalto', '') | list | length == 0
+      - site_id in spock_mesh_spire_hosts | default({})
+      - spock_mesh_target_peers | map(attribute='site_id') | difference(spock_mesh_spire_hosts | default({}) | list) | length == 0
+    fail_msg: >-
+      spock_dsn_tls is on, so every DSN names the server it verifies and its
+      site's bundle. spock_mesh_publisher_name is
+      "{{ spock_mesh_publisher_name | default('') }}" here; peers without one:
+      {{ spock_mesh_target_peers | selectattr('publisher_name', 'equalto', '') | map(attribute='site_id') | list or 'none' }};
+      sites with no spire_enabled host:
+      {{ ([site_id] + spock_mesh_target_peers | map(attribute='site_id') | list) | difference(spock_mesh_spire_hosts | default({}) | list) or 'none' }}.
+      Set spock_mesh_publisher_name per host to a DNS name in that host's
+      postgres-a SPIRE entry. Nothing was changed.
+    quiet: true
+  when: spock_dsn_tls | bool
+
+- name: "spock-mesh | the address and TLS parts of every DSN"
+  # Off: host=<mesh ip>, as spock-dsn wrote it. On: libpq dials hostaddr and
+  # verifies the certificate against host, so no DNS lookup is added; the
+  # bundle file is the server's site's, so each DSN trusts one CA.
+  ansible.builtin.set_fact:
+    spock_mesh_local_dsn_conn: >-
+      {{ ('host=' ~ spock_mesh_publisher_name ~ ' hostaddr=' ~ (spock_mesh_local_publisher_host | trim))
+         if spock_dsn_tls | bool else ('host=' ~ (spock_mesh_local_publisher_host | trim)) }}
+    spock_mesh_local_dsn_tls: >-
+      {{ ('channel_binding=require sslmode=verify-full sslrootcert=' ~ spock_mesh_peer_bundle_dir ~ '/' ~ site_id ~ '.pem')
+         if spock_dsn_tls | bool else '' }}
+    spock_mesh_target_peers: >-
+      {%- set out = [] -%}
+      {%- for p in spock_mesh_target_peers -%}
+      {%- set conn = ('host=' ~ p.publisher_name ~ ' hostaddr=' ~ (p.publisher_host | trim)) if spock_dsn_tls | bool else ('host=' ~ (p.publisher_host | trim)) -%}
+      {%- set tls = ('channel_binding=require sslmode=verify-full sslrootcert=' ~ spock_mesh_peer_bundle_dir ~ '/' ~ p.site_id ~ '.pem') if spock_dsn_tls | bool else '' -%}
+      {%- set _ = out.append(p | combine({'dsn_conn': conn, 'dsn_tls': tls})) -%}
+      {%- endfor -%}
+      {{ out }}
 
 - name: "spock-mesh | refuse a publisher host this site shares with a peer"
   # Each peer subscribes to this site at its publisher host. A host that is
@@ -245,6 +340,34 @@
     {{ hosts }}
   loop_control:
     label: "{{ item.inventory_hostname }}"
+
+- name: "spock-mesh | the replicator's SPIRE certificate on this host"
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-replicator-svid.yml"
+  vars:
+    srs_svid_dir: "{{ spock_replicator_svid_dir }}"
+    srs_image: "{{ spock_replicator_spiffe_helper_image }}"
+    srs_compose_dir: "{{ spock_mesh_compose_dir }}"
+    srs_socket_dir: "{{ spock_replicator_spire_socket_dir }}"
+    srs_uid: "{{ spock_replicator_postgres_uid }}"
+  when: spock_dsn_tls | bool
+
+# With spock_dsn_tls on, each DSN names its server's site bundle file. Written on
+# this host and each peer (the peer side's subscriptions dial this site) before
+# any DSN names it.
+- name: "spock-mesh | each site's SPIRE bundle on this host and each peer"
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-peer-bundles.yml"
+  vars:
+    spb_sites: "{{ [site_id] + (spock_mesh_target_peers | map(attribute='site_id') | list) }}"
+    spb_spire_hosts: "{{ spock_mesh_spire_hosts }}"
+    spb_hosts: "{{ [inventory_hostname] + (spock_mesh_target_peers | map(attribute='inventory_hostname') | list) }}"
+    spb_dir: "{{ spock_mesh_peer_bundle_dir }}"
+    spb_container: "{{ spock_mesh_spire_server_container }}"
+    spb_bin_dir: "{{ spock_mesh_spire_bin_dir }}"
+  when: spock_dsn_tls | bool
+
+- name: "spock-mesh | pg_hba.conf and pg_ident.conf for the replicator's TLS lines"
+  ansible.builtin.include_tasks: pg-hba.yml
+  when: spock_dsn_tls | bool
 
 # ----------------------------------------------------------------------
 # Per-database pass — grants + repset + node + subs + verify

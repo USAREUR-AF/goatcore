@@ -111,6 +111,19 @@
     - ory_spock_join_auth is not skipped
     - (ory_spock_join_auth.stdout | default('') | trim) != 't'
 
+- name: "ory-narrow-repset[sub:{{ ory_spock_sub_db }}/{{ ory_spock_sub_peer_site }}] | the peer's DSN"
+  # Another site: SCRAM from the password file, and with ory_spock_dsn_tls on,
+  # bound to a server certificate verified as the peer's name against that
+  # peer site's bundle only (defaults/main.yml).
+  ansible.builtin.set_fact:
+    ory_spock_sub_peer_dsn: >-
+      {{ ('host=' ~ (hostvars[ory_spock_sub_peer_host].spock_mesh_publisher_name | default(hostvars[ory_spock_sub_peer_host].postgres_tls_name | default(''), true)) ~ ' hostaddr=' ~ ory_spock_sub_peer_pg_host
+          if ory_spock_dsn_tls | bool else 'host=' ~ ory_spock_sub_peer_pg_host)
+         ~ ' port=5432 dbname=' ~ ory_spock_sub_db ~ ' user=' ~ ory_spock_replicator_user
+         ~ ' passfile=' ~ ory_spock_replicator_passfile ~ ' require_auth=scram-sha-256'
+         ~ ((' channel_binding=require sslmode=verify-full sslrootcert=' ~ ory_spock_peer_bundle_dir ~ '/' ~ ory_spock_sub_peer_site ~ '.pem')
+            if ory_spock_dsn_tls | bool else '') }}
+
 - name: "ory-narrow-repset[sub:{{ ory_spock_sub_db }}/{{ ory_spock_sub_peer_site }}] | create subscription if missing"
   # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)
   ansible.builtin.shell:
@@ -122,7 +135,7 @@
         IF NOT EXISTS (SELECT 1 FROM spock.subscription WHERE sub_name = '{{ ory_spock_sub_name }}') THEN
           PERFORM spock.sub_create(
             subscription_name := '{{ ory_spock_sub_name }}',
-            provider_dsn := 'host={{ ory_spock_sub_peer_pg_host }} port=5432 dbname={{ ory_spock_sub_db }} user={{ ory_spock_replicator_user }} passfile={{ ory_spock_replicator_passfile }} require_auth=scram-sha-256',
+            provider_dsn := '{{ ory_spock_sub_peer_dsn }}',
             replication_sets := ARRAY['{{ ory_spock_repset_name }}'],
             synchronize_data := {{ ory_spock_synchronize_data | string | lower }},
             forward_origins := ARRAY[]::text[]
@@ -133,6 +146,70 @@
   register: ory_spock_sub_create
   changed_when: false
   when: not (ory_spock_reconcile_only | default(false) | bool)
+
+# The peer's stored DSN (Spock keeps the provider_dsn of an existing
+# subscription in spock.node_interface) is set to the DSN above, under the same
+# rule as this node's own (per_db.yml), and the subscription restarts on it so
+# the wait below proves the new DSN.
+- name: "ory-narrow-repset[sub:{{ ory_spock_sub_db }}/{{ ory_spock_sub_peer_site }}] | the peer's stored DSN is its DSN"
+  # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -e
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none
+      - -u
+      - postgres
+      - "{{ ory_spock_postgres_container }}"
+      - psql
+      - -X
+      - -U
+      - postgres
+      - -d
+      - "{{ ory_spock_sub_db }}"
+      - -tAc
+      - >-
+        UPDATE spock.node_interface i
+        SET if_dsn = '{{ ory_spock_sub_peer_dsn }}'
+        FROM spock.node n
+        WHERE i.if_nodeid = n.node_id
+          AND n.node_name = '{{ ory_spock_sub_peer_node }}'
+          AND i.if_dsn IS DISTINCT FROM '{{ ory_spock_sub_peer_dsn }}'
+          {{ '' if ory_spock_dsn_tls | bool else "AND i.if_dsn ~ '(^|\\s)sslmode='" }};
+  register: ory_spock_sub_dsn_heal
+  changed_when: "'UPDATE 0' not in (ory_spock_sub_dsn_heal.stdout | default('UPDATE 0'))"
+  when: not (ory_spock_reconcile_only | default(false) | bool)
+
+- name: "ory-narrow-repset[sub:{{ ory_spock_sub_db }}/{{ ory_spock_sub_peer_site }}] | restart the subscription on its new DSN"
+  # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -e
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none
+      - -u
+      - postgres
+      - "{{ ory_spock_postgres_container }}"
+      - psql
+      - -X
+      - -U
+      - postgres
+      - -d
+      - "{{ ory_spock_sub_db }}"
+      - -v
+      - ON_ERROR_STOP=1
+      - -tA
+      # Two -c, so each call runs in its own transaction, as the heal's \gexec does.
+      - -c
+      - SELECT spock.sub_disable('{{ ory_spock_sub_name }}', immediate := true)
+      - -c
+      - SELECT spock.sub_enable('{{ ory_spock_sub_name }}', immediate := true)
+  changed_when: true
+  when:
+    - not (ory_spock_reconcile_only | default(false) | bool)
+    - ory_spock_sub_dsn_heal is changed
 
 - name: "ory-narrow-repset[sub:{{ ory_spock_sub_db }}/{{ ory_spock_sub_peer_site }}] | poll sub_show_status for 'replicating'"
   # psql-search-path: only kratos, hydra — Kratos's and Hydra's databases; postgres owns each (checked in tasks/main.yml)

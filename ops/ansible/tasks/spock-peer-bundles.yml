@@ -1,0 +1,87 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# spock-peer-bundles.yml: write one file per site holding that site's SPIRE
+# trust bundle and nothing else, on every host that dials those sites over TLS.
+#
+# A replicator DSN to another site verifies the server against
+#   sslrootcert=<spb_dir>/<site_id>.pem
+# Every site runs its own SPIRE CA (ADR 1164 D1) and sites do not federate yet,
+# so each bundle is read on its site's SPIRE server host over Ansible's
+# connection, as roles/spire/tasks/agent-only.yml reads a server's bundle. One
+# file per site keeps each DSN trusting one CA: a file of every site's bundle
+# would let one site's CA certify another site's name. When sites federate
+# (ADR 1164 D2), spire-trust-sync's per-partner files take this file's place.
+#
+# The directory sits under /etc/goat/spock, which postgres-a mounts read-only at
+# the same path, so the server process and the host's drift-watch read the same
+# files. A run rewrites a file only when the bundle changed. SPIRE adds a new CA
+# to its bundle before it signs with it, so a run between the two keeps every
+# DSN verifying; spock-drift-watch's timer reports each file that no longer
+# verifies its site's server or whose newest CA nears its end.
+#
+#   - name: <role> | each site's bundle on the hosts that dial it
+#     ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-peer-bundles.yml"
+#     vars:
+#       spb_sites: "{{ <site_ids> }}"
+#       spb_spire_hosts: "{{ <site_id: inventory host with spire_enabled> }}"
+#       spb_hosts: "{{ <inventory hosts that get the files> }}"
+#       spb_dir: "{{ <directory, under /etc/goat/spock> }}"
+#       spb_container: spire-server
+#       spb_bin_dir: /opt/spire/bin
+
+- name: "spock bundles | read each site's SPIRE bundle on its server host"
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ spb_container }}"
+      - "{{ spb_bin_dir }}/spire-server"
+      - bundle
+      - show
+      - -format
+      - pem
+  register: spb_bundles
+  changed_when: false
+  check_mode: false
+  delegate_to: "{{ spb_spire_hosts[item] }}"
+  loop: "{{ spb_sites | unique }}"
+  loop_control:
+    label: "{{ item }} ({{ spb_spire_hosts[item] }})"
+
+- name: "spock bundles | refuse a bundle that is not PEM certificates"
+  ansible.builtin.assert:
+    that:
+      - "'-----BEGIN CERTIFICATE-----' in item.stdout"
+      - "'PRIVATE KEY' not in item.stdout"
+    fail_msg: >-
+      {{ spb_spire_hosts[item.item] }} returned something other than a PEM
+      certificate bundle for site {{ item.item }}. Writing it would make every
+      DSN to that site fail verify-full with an error about the server rather
+      than about this file. No bundle file was changed.
+    quiet: true
+  loop: "{{ spb_bundles.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: "spock bundles | {{ spb_dir }} exists"
+  ansible.builtin.file:
+    path: "{{ spb_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  delegate_to: "{{ item }}"
+  loop: "{{ spb_hosts | unique }}"
+
+- name: "spock bundles | write <site_id>.pem, that site's bundle only"
+  ansible.builtin.copy:
+    dest: "{{ spb_dir }}/{{ item.1.item }}.pem"
+    content: "{{ item.1.stdout | trim }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  delegate_to: "{{ item.0 }}"
+  loop: "{{ spb_hosts | unique | product(spb_bundles.results) | list }}"
+  loop_control:
+    label: "{{ item.0 }}: {{ item.1.item }}.pem"

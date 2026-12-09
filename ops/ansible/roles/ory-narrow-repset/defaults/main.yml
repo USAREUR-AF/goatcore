@@ -42,6 +42,12 @@ ory_spock_wire_subscriptions: true
 ory_spock_reconcile_history: true
 ory_spock_explicit_peers: "{{ inter_site_spock_peers | default([]) }}"
 
+# Inventory groups this role never changes or reads: spock-mesh-peering's list.
+# A run refuses, before it changes anything, when a member is a target of the
+# play, or when a member's site is a peer site (the role reads and changes each
+# peer site's host with delegate_to). Checked on the control node only.
+ory_spock_held_groups: "{{ spock_mesh_held_groups | default([]) }}"
+
 # Databases this role manages. Both get the Spock extension, both
 # get the `ory_narrow` repset, both get inclusion-list tables added,
 # both get cross-site subscriptions wired.
@@ -62,6 +68,40 @@ ory_spock_replicator_user: replicator
 # bind-mounted read-only into postgres-a). Every DSN this role writes names it
 # with require_auth=scram-sha-256 and carries no password.
 ory_spock_replicator_passfile: /etc/goat/spock/replicator.pgpass
+
+# TLS on the replicator's connections, the same switches spock-mesh-peering
+# reads. Off: every DSN is as above. On, two forms:
+#
+# This node's own DSN (host=postgres-a, the compose network of this site)
+# presents the replicator's SPIRE certificate, which the server maps to the
+# replicator role (hostssl ... cert map=spiffe), and verifies the server against
+# this site's bundle only:
+#
+#   host=postgres-a port=5432 dbname=<db> user=replicator passfile=<file>
+#   require_auth=scram-sha-256,none sslmode=verify-full
+#   sslrootcert=<svid dir>/spire-bundle.pem sslcert=<svid dir>/replicator-cert.pem
+#   sslkey=<svid dir>/replicator-key.pem
+#
+# "scram-sha-256,none" accepts the certificate login and, until the server has
+# the cert line, the password. With ory_spock_dsn_tls_cert_only (the server's
+# step 4) the DSN drops passfile and takes require_auth=none.
+#
+# A peer site's DSN keeps SCRAM, bound to a server certificate verified against
+# that peer site's bundle only, as spock-mesh-peering writes it:
+#
+#   host=<peer spock_mesh_publisher_name> hostaddr=<peer mesh ip> port=5432
+#   dbname=<db> user=replicator passfile=<file> require_auth=scram-sha-256
+#   channel_binding=require sslmode=verify-full sslrootcert=<bundle dir>/<peer site_id>.pem
+ory_spock_dsn_tls: "{{ spock_dsn_tls | default(false) }}"
+ory_spock_dsn_tls_cert_only: "{{ spock_dsn_tls_cert_only | default(false) }}"
+
+# The replicator's SPIRE certificate, key and this site's bundle, written by its
+# spiffe-helper under the read-only bind mount of /etc/goat/spock, so the host
+# path is the path inside postgres-a.
+ory_spock_replicator_svid_dir: "{{ spock_replicator_svid_dir | default('/etc/goat/spock/svid') }}"
+ory_spock_peer_bundle_dir: "{{ spock_mesh_peer_bundle_dir | default('/etc/goat/spock/bundles') }}"
+ory_spock_spire_server_container: "{{ spock_mesh_spire_server_container | default('spire-server') }}"
+ory_spock_spire_bin_dir: "{{ spire_bin_dir | default('/opt/spire/bin') }}"
 
 # The Spock routines the replicator may call, and no others: the same list as
 # spock-mesh-peering's spock_mesh_replicator_routines, where each is explained

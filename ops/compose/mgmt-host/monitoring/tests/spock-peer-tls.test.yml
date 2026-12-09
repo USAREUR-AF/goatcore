@@ -1,0 +1,75 @@
+# promtool unit test for SpockPeerTLSUnverified, SpockPeerBundleCAExpiring and
+# SpockPeerTLSWatchStale (rules/spock.yml).
+#
+# Run by .github/workflows/goat-obs-checks.yml; locally with
+#   promtool test rules ops/compose/mgmt-host/monitoring/tests/spock-peer-tls.test.yml
+#
+# spock-peer-tls-watch writes hourly: per peer, whether its server verifies
+# against this host's bundle file for its site; per bundle file, the days left
+# on its newest CA. node_exporter serves the file on every scrape, so the
+# series below are one sample a minute.
+rule_files:
+  - ../rules/spock.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'spock_peer_tls_verified{site="zagros-a",peer="zagros-b",bundle_site="zagros-b"}'
+        values: '1x59 0x30'
+      - series: 'spock_peer_tls_verified{site="zagros-a",peer="zagros-c",bundle_site="zagros-c"}'
+        values: '1x90'
+      - series: 'spock_peer_bundle_newest_ca_days_left{site="zagros-a",bundle_site="zagros-b"}'
+        values: '30x59 29x30'
+      - series: 'spock_peer_bundle_newest_ca_days_left{site="zagros-a",bundle_site="zagros-c"}'
+        values: '80x90'
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: SpockPeerTLSUnverified
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: SpockPeerTLSUnverified
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: spock
+              site: zagros-a
+              peer: zagros-b
+              bundle_site: zagros-b
+            exp_annotations:
+              summary: "Spock peer zagros-b does not verify against zagros-a's bundle file for zagros-b"
+              description: "A TLS handshake to this peer as its tls_name, verified against /etc/goat/spock/bundles/zagros-b.pem, failed. Every verify-full DSN to that server fails the same way, so replication from it has stopped or will stop at its next reconnect. Run the playbook that writes the bundle files (spock-mesh-peering) to copy the peer site's current bundle; `journalctl -u spock-peer-tls-watch` names the handshake error."
+      - eval_time: 45m
+        alertname: SpockPeerBundleCAExpiring
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: SpockPeerBundleCAExpiring
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: spock
+              site: zagros-a
+              bundle_site: zagros-b
+            exp_annotations:
+              summary: "Newest CA in zagros-a's bundle file for zagros-b has 29 days left"
+              description: "SPIRE adds its next CA to the bundle at half of ca_ttl (2160h by default), so an up-to-date copy keeps a newest CA with more than about 45 days left. Under 30 means this copy has missed the next CA: run the playbook that writes the bundle files before the peer site starts signing with it."
+
+  - interval: 1m
+    input_series:
+      - series: 'spock_peer_tls_watch_last_run_seconds{site="zagros-a"}'
+        values: '0x59 3600x60 7200x200'
+    alert_rule_test:
+      - eval_time: 2h
+        alertname: SpockPeerTLSWatchStale
+        exp_alerts: []
+      - eval_time: 5h
+        alertname: SpockPeerTLSWatchStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: spock
+              site: zagros-a
+            exp_annotations:
+              summary: "Spock peer TLS check at zagros-a has not run in over 2h"
+              description: "Check `systemctl status spock-peer-tls-watch.timer` on the Spock host."

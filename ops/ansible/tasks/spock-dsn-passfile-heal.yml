@@ -15,6 +15,7 @@
 #       sdh_container: "{{ <Postgres container> }}"
 #       sdh_database: "{{ <database> }}"
 #       sdh_passfile: "{{ <password file path inside the container> }}"
+#       sdh_restart: <true when the caller changed a stored DSN itself; optional>
 #
 # The restart runs only when this pass changed a row. A worker that is not
 # restarted keeps its connection and reads the new DSN at its next connect
@@ -83,4 +84,4 @@
       WHERE s.sub_enabled
       ORDER BY s.sub_name \gexec
   changed_when: true
-  when: sdh_heal is changed
+  when: sdh_heal is changed or (sdh_restart | default(false) | bool)

@@ -36,6 +36,21 @@ A peer signs in one of two ways, named in its entry:
 - `password_env`: the name of an env var holding the password, rendered into
   `/etc/spock-drift-watch.env` (root, 0640).
 
+With `spock_drift_watch_tls` on (default `spock_dsn_tls`), every connection is
+also TLS with `sslmode=verify-full` and `channel_binding=require`. Each peer
+entry then names `tls_name`, the name on its server's certificate (that site's
+`spock_mesh_publisher_name`), and `bundle_site`, the site whose bundle file
+`<spock_drift_watch_bundle_dir>/<bundle_site>.pem` verifies it; `host` stays
+the address dialled. No client certificate is sent, so each peer admits
+drift-watch on a `hostssl ... scram-sha-256` line (`spock_mesh_hba_scram_lines`
+in `spock-mesh-peering`). The play refuses a peer without both keys.
+
+The same switch installs `spock-peer-tls-watch`: per peer, a verify-full
+handshake against its bundle file, and the days left on each CA in each file,
+written as node_exporter metrics. `SpockPeerTLSUnverified`,
+`SpockPeerBundleCAExpiring` and `SpockPeerTLSWatchStale` alert on them
+(`ops/compose/mgmt-host/monitoring/rules/spock.yml`).
+
 ## Watched tables (default)
 
 Matches the [`daily-state-reconciliation.md` §5 reconcile-list](../../../../docs/design/daily-state-reconciliation.md):
@@ -262,6 +277,7 @@ heal.
 - `files/spock-drift-watch.service` — oneshot systemd unit
 - `files/spock-drift-watch.timer` — hourly schedule
 - `templates/spock-drift-watch.env.j2` — env file with peer list + credentials
+- `files/spock-peer-tls-watch.sh`, `templates/spock-peer-tls-watch.{service,timer}.j2` — the peer TLS check, with `spock_drift_watch_tls` on
 - `defaults/main.yml` — config surface
 
 ## Verification

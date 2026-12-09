@@ -70,22 +70,48 @@
 # Postgres treats `replication` as its own pseudo-database: a
 # `host all all ... scram-sha-256` line does NOT cover a replication
 # connection, so pg_basebackup A->B fails with "no pg_hba.conf entry ...
-# replication connection". Without this line a fresh intra_site_pair
-# environment can never complete Phase 6A. Idempotent: grep-then-append,
-# then reload.
+# replication connection". The line goes in the file the server reads
+# (SHOW hba_file), then a reload. When that file is spock-mesh-peering's
+# (spock_dsn_tls on, tasks/pg-hba.yml), the role writes it whole with
+# `hostssl replication replicator <postgres_standby_lan_ip>/32 cert map=spiffe`
+# ahead of the wide replication line, and this task leaves it alone.
 - name: "Primary | admit the standby for replication in pg_hba"
   when: (router_role | upper) == 'A'
   ansible.builtin.shell: |
-    set -o pipefail
-    HBA=$(docker exec {{ postgres_streaming_container }} sh -c 'echo $PGDATA')/pg_hba.conf
-    LINE="host replication {{ postgres_replicator_user | default('replicator') }} {{ mesh_ip_b }}/32 scram-sha-256"
-    docker exec {{ postgres_streaming_container }} sh -c \
-      "grep -qF \"$LINE\" $HBA || echo \"$LINE\" >> $HBA"
-    docker exec -u postgres {{ postgres_streaming_container }} \
-      psql -U postgres -c "SELECT pg_reload_conf()" >/dev/null
+    set -euo pipefail
+    C={{ postgres_streaming_container | quote }}
+    HBA=$(docker exec -u postgres "$C" psql -X -U postgres -tAc 'SHOW hba_file')
+    case "$HBA" in
+      {{ postgres_streaming_role_hba_dir }}/*) echo "role-written $HBA"; exit 0 ;;
+    esac
+    LINE={{ ('host replication ' ~ (postgres_replicator_user | default('replicator')) ~ ' ' ~ postgres_standby_lan_ip ~ '/32 scram-sha-256') | quote }}
+    if ! docker exec "$C" grep -qxF "$LINE" "$HBA"; then
+      docker exec -u 0 "$C" sh -c 'printf "%s\n" "$1" >> "$2"' sh "$LINE" "$HBA"
+      docker exec -u postgres "$C" psql -X -U postgres -tAc 'SELECT pg_reload_conf()' >/dev/null
+      echo "hba changed $HBA"
+    fi
   args:
     executable: /bin/bash
-  changed_when: true
+  register: postgres_streaming_hba_write
+  changed_when: "'hba changed' in postgres_streaming_hba_write.stdout"
+  tags: [streaming-repl, primary, pg-hba]
+
+- name: "Primary | the standby's line is live in the server's pg_hba_file_rules"
+  when: (router_role | upper) == 'A'
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-standby-hba-live.yml"
+  vars:
+    pshl_container: "{{ postgres_streaming_container }}"
+    pshl_standby_ip: "{{ postgres_standby_lan_ip }}"
+    pshl_user: "{{ postgres_replicator_user | default('replicator') }}"
+    # The certificate line when spock-mesh-peering writes the file, and when
+    # the standby signs in by certificate alone (no password to fall back on).
+    pshl_form: >-
+      {{ 'cert' if ((postgres_streaming_hba_write.stdout | default('')) is match('role-written ')
+                    or postgres_streaming_tls_cert_only | bool) else 'any' }}
+    pshl_why: >-
+      pg_basebackup and the standby's streaming connection need it; with
+      postgres_streaming_tls_cert_only, run spock-mesh-peering with
+      spock_dsn_tls on first.
   tags: [streaming-repl, primary, pg-hba]
 
 # WAL retention caps. Runs unconditionally on the primary (NOT gated on
@@ -264,6 +290,81 @@
           basebackup_will_run={{ not standby_already_healthy }}
       tags: [streaming-repl, standby]
 
+- name: "Standby | primary_conninfo"
+  # postgres_streaming_conn_target: where and how B connects, without the
+  # password, so pg_basebackup can use it too (its password comes from the env
+  # file).
+  when: (router_role | upper) == 'B'
+  ansible.builtin.set_fact:
+    postgres_streaming_conn_target: >-
+      {{ ('require_auth=' ~ ('none' if postgres_streaming_tls_cert_only | bool else 'scram-sha-256,none')
+          ~ ' host=' ~ postgres_primary_tls_name ~ ' hostaddr=' ~ postgres_primary_lan_ip
+          ~ ' port=' ~ postgres_primary_port ~ ' sslmode=verify-full'
+          ~ ' sslrootcert=' ~ postgres_replicator_svid_dir ~ '/spire-bundle.pem'
+          ~ ' sslcert=' ~ postgres_replicator_svid_dir ~ '/replicator-cert.pem'
+          ~ ' sslkey=' ~ postgres_replicator_svid_dir ~ '/replicator-key.pem')
+         if postgres_streaming_tls | bool
+         else 'host=' ~ postgres_primary_lan_ip ~ ' port=' ~ postgres_primary_port ~ ' sslmode=prefer' }}
+  tags: [streaming-repl, standby]
+
+- name: "Standby | primary_conninfo, with the password unless certificate only"
+  when: (router_role | upper) == 'B'
+  ansible.builtin.set_fact:
+    postgres_streaming_conninfo: >-
+      {{ 'application_name=' ~ postgres_standby_app_name ~ ' user=replicator '
+         ~ ('' if (postgres_streaming_tls | bool and postgres_streaming_tls_cert_only | bool)
+            else 'password=' ~ postgres_replicator_password ~ ' ')
+         ~ postgres_streaming_conn_target }}
+  no_log: true
+  tags: [streaming-repl, standby]
+
+- name: "Standby | the replicator's SPIRE certificate on this host"
+  # This host's agent-only node serves the replicator's entry pinned to it
+  # (ops/ansible/vars/spock-replicator-spire-entries.yml).
+  when:
+    - (router_role | upper) == 'B'
+    - postgres_streaming_tls | bool
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-replicator-svid.yml"
+  vars:
+    srs_svid_dir: "{{ postgres_replicator_svid_dir }}"
+    srs_image: "{{ spock_replicator_spiffe_helper_image | default(fabric_health_spiffe_helper_image | default('')) }}"
+    srs_compose_dir: "{{ mgmt_compose_dir }}"
+    srs_socket_dir: "{{ spock_replicator_spire_socket_dir | default('/run/spire/sockets') }}"
+    srs_uid: "{{ spock_replicator_postgres_uid | default(26) }}"
+  tags: [streaming-repl, standby]
+
+- name: "Standby | the replicator's certificate, key and this site's bundle"
+  when:
+    - (router_role | upper) == 'B'
+    - postgres_streaming_tls | bool
+  ansible.builtin.stat:
+    path: "{{ postgres_replicator_svid_dir }}/{{ item }}"
+  register: postgres_streaming_svid_files
+  loop:
+    - replicator-cert.pem
+    - replicator-key.pem
+    - spire-bundle.pem
+  tags: [streaming-repl, standby]
+
+- name: "Standby | refuse a TLS primary_conninfo without the primary's name or the replicator's SPIRE files"
+  # Before the rebuild wipes anything: a standby whose primary_conninfo names a
+  # missing file or no verifiable name never streams again.
+  when:
+    - (router_role | upper) == 'B'
+    - postgres_streaming_tls | bool
+  ansible.builtin.assert:
+    that:
+      - postgres_primary_tls_name | length > 0
+      - postgres_streaming_svid_files.results | rejectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      postgres_streaming_tls is on. postgres_primary_tls_name is
+      "{{ postgres_primary_tls_name }}" (set it to a DNS name in the primary's
+      postgres-a SPIRE entry); missing from {{ postgres_replicator_svid_dir }}:
+      {{ postgres_streaming_svid_files.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') or 'none' }}.
+      The standby was not rebuilt and primary_conninfo was not changed.
+    quiet: true
+  tags: [streaming-repl, standby]
+
 # ----------------------------------------------------------------------
 # Phase 3 — standby-side rebuild (idempotent: skipped when healthy)
 # ----------------------------------------------------------------------
@@ -321,11 +422,13 @@
               docker run --rm --network=host
               --env-file {{ replication_pg_env.path }}
               -v {{ postgres_data_volume_path }}:/data
+              {% if postgres_streaming_tls | bool %}-v {{ postgres_replicator_svid_dir }}:{{ postgres_replicator_svid_dir }}:ro{% endif %}
               {{ postgres_basebackup_client_image }}
               pg_basebackup
-              -h {{ postgres_primary_lan_ip }}
+              {% if postgres_streaming_tls | bool %}-d "user=replicator {{ postgres_streaming_conn_target }}"
+              {% else %}-h {{ postgres_primary_lan_ip }}
               -p {{ postgres_primary_port }}
-              -U replicator
+              -U replicator{% endif %}
               -D /data
               -Fp -Xs -P -R
           changed_when: true
@@ -368,7 +471,7 @@
           archive_mode = 'on'
           archive_command = 'pgbackrest --config=/etc/pgbackrest/pgbackrest.conf --stanza={{ site_id }}-netbird archive-push %p'
           archive_timeout = '{{ postgres_archive_timeout_connected | default('1min') }}'
-          primary_conninfo = 'application_name={{ postgres_standby_app_name }} user=replicator password={{ postgres_replicator_password }} host={{ postgres_primary_lan_ip }} port={{ postgres_primary_port }} sslmode=prefer'
+          primary_conninfo = '{{ postgres_streaming_conninfo }}'
           max_connections = {{ postgres_max_connections }}
         owner: "{{ postgres_spock_uid }}"
         group: "{{ postgres_spock_gid }}"
@@ -399,6 +502,38 @@
         state: started
       failed_when: false
       tags: [streaming-repl, standby]
+
+# A standby that was already healthy keeps the primary_conninfo it was built
+# with. With postgres_streaming_tls on, it is set to the one above; with it off,
+# only one that still verifies a certificate is set back. primary_conninfo is
+# reloadable: the walreceiver reconnects with it, and Verify below proves it.
+- name: "Standby | read the running primary_conninfo"
+  when:
+    - (router_role | upper) == 'B'
+    - standby_already_healthy | bool
+  ansible.builtin.command:
+    argv: [docker, exec, -u, postgres, "{{ postgres_streaming_container }}", psql, -X, -U, postgres, -tAc, SHOW primary_conninfo]
+  register: postgres_streaming_running_conninfo
+  changed_when: false
+  no_log: true
+  tags: [streaming-repl, standby]
+
+- name: "Standby | primary_conninfo of an already healthy standby is the one above"
+  when:
+    - (router_role | upper) == 'B'
+    - standby_already_healthy | bool
+    - (postgres_streaming_running_conninfo.stdout | trim) != postgres_streaming_conninfo
+    - postgres_streaming_tls | bool or ('sslmode=verify-full' in postgres_streaming_running_conninfo.stdout)
+  ansible.builtin.command:
+    argv: [docker, exec, -i, -u, postgres, "{{ postgres_streaming_container }}", psql, -X, -U, postgres, -v, ON_ERROR_STOP=1, -f, "-"]
+    # On stdin, so the password is not on the host's command line. One
+    # statement per line: ALTER SYSTEM refuses a transaction block.
+    stdin: |
+      ALTER SYSTEM SET primary_conninfo = '{{ postgres_streaming_conninfo | replace("'", "''") }}';
+      SELECT pg_reload_conf();
+  no_log: true
+  changed_when: true
+  tags: [streaming-repl, standby]
 
 # ----------------------------------------------------------------------
 # Phase 4 — cross-host verification (run from the primary, queries both
@@ -443,4 +578,34 @@
       {{ postgres_standby_app_name }}. Got:
       {{ primary_replication_view.stdout | default('(empty)') }}
     success_msg: "Streaming replication PASS — sync state confirmed."
+  tags: [streaming-repl, verify]
+
+- name: "Verify | the standby's replication connection is TLS"
+  # pg_stat_ssl for the walsender serving the standby. Retried: a standby whose
+  # primary_conninfo was just reloaded reconnects within seconds.
+  when:
+    - (router_role | upper) == 'A'
+    - postgres_streaming_tls | bool
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -u
+      - postgres
+      - "{{ postgres_streaming_container }}"
+      - psql
+      - -X
+      - -U
+      - postgres
+      - -tA
+      - -c
+      - >-
+        SELECT s.ssl || '|' || COALESCE(s.version, '') FROM pg_stat_replication r
+        JOIN pg_stat_ssl s ON s.pid = r.pid
+        WHERE r.application_name = '{{ postgres_standby_app_name }}' AND r.state = 'streaming'
+  register: postgres_streaming_ssl
+  until: postgres_streaming_ssl.stdout | trim is match('^t[|]TLSv1[.]3$')
+  retries: 12
+  delay: 5
+  changed_when: false
   tags: [streaming-repl, verify]

@@ -28,6 +28,10 @@ ROLE_VARS = {"spock-mesh-peering": "spock_mesh_replicator_passfile",
              "ory-narrow-repset": "ory_spock_replicator_passfile"}
 
 
+def task(path, name_part):
+    return next(t for t in yaml.safe_load(path.read_text()) if name_part in t.get("name", ""))
+
+
 def task_names(path):
     return [t.get("name", "") for t in yaml.safe_load(path.read_text())]
 
@@ -41,8 +45,23 @@ class SpockDsnPasswordFile(unittest.TestCase):
                     found += 1
                     where = f"{f.relative_to(ROOT)}: {' '.join(dsn.split())}"
                     self.assertNotIn("password=", dsn, where)
-                    self.assertIn(f"passfile={{{{ {var} }}}}", dsn, where)
-                    self.assertIn("require_auth=scram-sha-256", dsn, where)
+                    if role == "spock-mesh-peering":
+                        # One DSN per node, built once (tests/dsn-tls renders it).
+                        self.assertRegex(dsn, r"^\{\{ spock_mesh_db_dsns\[[a-z_.]+\] \}\}$", where)
+                        continue
+                    # Built in a fact per DSN (tests/dsn-tls renders both forms).
+                    self.assertIn(dsn, ("{{ ory_spock_local_dsn }}", "{{ ory_spock_sub_peer_dsn }}"), where)
+        built = next(t for t in yaml.safe_load((ROLES / "spock-mesh-peering/tasks/per-database.yml").read_text())
+                     if "spock_mesh_db_dsns" in t.get("ansible.builtin.set_fact", {}))
+        tail = built["ansible.builtin.set_fact"]["spock_mesh_db_dsns"]
+        self.assertNotIn("password=", tail)
+        self.assertIn("' passfile=' ~ spock_mesh_replicator_passfile ~ ' require_auth=scram-sha-256'", tail)
+        ory_auth = task(ROLES / "ory-narrow-repset/tasks/main.yml", "the TLS part of this node's own DSN")
+        self.assertIn("'passfile=' ~ ory_spock_replicator_passfile ~ ' require_auth=scram-sha-256'",
+                      ory_auth["ansible.builtin.set_fact"]["ory_spock_local_dsn_auth"])
+        ory_peer = task(ROLES / "ory-narrow-repset/tasks/per_subscription.yml", "the peer's DSN")
+        self.assertIn("' passfile=' ~ ory_spock_replicator_passfile ~ ' require_auth=scram-sha-256'",
+                      ory_peer["ansible.builtin.set_fact"]["ory_spock_sub_peer_dsn"])
         self.assertEqual(found, 6, "the roles create six DSNs (4 spock-mesh-peering, 2 ory-narrow-repset)")
 
     def test_password_file_before_dsns_and_heal_per_database(self):
@@ -83,8 +102,12 @@ class SpockDsnPasswordFile(unittest.TestCase):
         self.assertEqual(len(calls), 4, "peer_sql runs psql on four paths")
         for c in calls:
             self.assertTrue(c.startswith('-w -d "$conninfo"'), c)
-        self.assertRegex(body, r'\n  conninfo="\S.*require_auth=scram-sha-256"\n')
-        self.assertEqual(body.count("conninfo="), 1, "the connection string is set once")
+        # The address part is set on one of two branches (TLS or not); the
+        # sign-in part is appended after both, at the function's top level, so
+        # no path skips require_auth.
+        self.assertRegex(body, r'\n  fi\n  conninfo\+="\S.*require_auth=scram-sha-256"\n')
+        self.assertEqual(body.count("conninfo="), 2, "the address part is set on two branches only")
+        self.assertEqual(body.count("require_auth"), 1, "one sign-in part for every path")
         self.assertIn("does not know require_auth", script)
         defaults = yaml.safe_load((role / "defaults/main.yml").read_text())
         self.assertEqual(defaults["spock_drift_watch_replicator_passfile"],

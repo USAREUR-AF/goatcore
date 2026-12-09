@@ -35,6 +35,22 @@
       Accepted: none | full_mesh | explicit. (Same gate as
       spock-mesh-peering.)
 
+- name: "ory-narrow-repset | refuse a held host among this play's targets"
+  ansible.builtin.assert:
+    that:
+      - ory_spock_held_members | intersect(ansible_play_hosts_all) | length == 0
+    fail_msg: >-
+      {{ ory_spock_held_members | intersect(ansible_play_hosts_all) | join(', ') }}
+      in ory_spock_held_groups ({{ ory_spock_held_groups | join(', ') }}) are
+      targets of this play. Limit the play so they are not. Nothing was changed.
+    quiet: true
+  vars:
+    ory_spock_held_members: >-
+      {{ groups | dict2items | selectattr('key', 'in', ory_spock_held_groups) | map(attribute='value') | flatten | unique }}
+  run_once: true
+  delegate_to: localhost
+  delegate_facts: false
+
 # ----------------------------------------------------------------------
 # Pre-flight — replicator password + role health
 # ----------------------------------------------------------------------
@@ -119,6 +135,48 @@
     srp_path: "{{ ory_spock_replicator_passfile }}"
   when: ory_spock_databases | length > 0
 
+# ----------------------------------------------------------------------
+# TLS on the replicator's DSNs (ory_spock_dsn_tls; defaults/main.yml)
+# ----------------------------------------------------------------------
+
+- name: "ory-narrow-repset | the replicator's certificate, key and this site's bundle"
+  ansible.builtin.stat:
+    path: "{{ ory_spock_replicator_svid_dir }}/{{ item }}"
+  register: ory_spock_svid_files
+  loop:
+    - replicator-cert.pem
+    - replicator-key.pem
+    - spire-bundle.pem
+  when: ory_spock_dsn_tls | bool
+
+- name: "ory-narrow-repset | refuse a certificate DSN without the replicator's SPIRE files"
+  # libpq reads these when it connects; a DSN naming a missing file fails in the
+  # apply worker's log, far from the cause. Stops before any DSN changes.
+  ansible.builtin.assert:
+    that:
+      - ory_spock_svid_files.results | rejectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      ory_spock_dsn_tls is on and {{ ory_spock_replicator_svid_dir }} lacks
+      {{ ory_spock_svid_files.results | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}.
+      They are written by the replicator's spiffe-helper. Nothing was changed.
+    quiet: true
+  when: ory_spock_dsn_tls | bool
+
+- name: "ory-narrow-repset | the TLS part of this node's own DSN"
+  # Same site, so the replicator presents its certificate and trusts this
+  # site's bundle only. Step 4 (cert only) drops the password file.
+  ansible.builtin.set_fact:
+    ory_spock_local_dsn_auth: >-
+      {{ ('require_auth=none' if ory_spock_dsn_tls_cert_only | bool
+          else 'passfile=' ~ ory_spock_replicator_passfile ~ ' require_auth=scram-sha-256,none')
+         if ory_spock_dsn_tls | bool
+         else 'passfile=' ~ ory_spock_replicator_passfile ~ ' require_auth=scram-sha-256' }}
+    ory_spock_local_dsn_tls: >-
+      {{ ('sslmode=verify-full sslrootcert=' ~ ory_spock_replicator_svid_dir ~ '/spire-bundle.pem'
+          ~ ' sslcert=' ~ ory_spock_replicator_svid_dir ~ '/replicator-cert.pem'
+          ~ ' sslkey=' ~ ory_spock_replicator_svid_dir ~ '/replicator-key.pem')
+         if ory_spock_dsn_tls | bool else '' }}
+
 - name: "ory-narrow-repset | install + populate per database"
   ansible.builtin.include_tasks: per_db.yml
   loop: "{{ ory_spock_databases }}"
@@ -146,6 +204,26 @@
         {{ ory_spock_explicit_peers }}
       {%- endif -%}
 
+- name: "ory-narrow-repset | refuse a held host's site among the peer sites"
+  # Each peer site's host is read and changed with delegate_to (subscriptions,
+  # revocation kinds), so a held host's site may not be a peer in this run.
+  ansible.builtin.assert:
+    that:
+      - ory_spock_held_sites | intersect(ory_spock_peer_sites) | length == 0
+    fail_msg: >-
+      Sites {{ ory_spock_held_sites | intersect(ory_spock_peer_sites) | join(', ') }}
+      hold members of ory_spock_held_groups ({{ ory_spock_held_groups | join(', ') }})
+      and are peer sites of {{ site_id }} in this run (topology
+      {{ ory_spock_topology }}). Use topology explicit and leave them out of
+      inter_site_spock_peers for this run. Nothing was changed.
+    quiet: true
+  vars:
+    ory_spock_held_sites: >-
+      {{ groups | dict2items | selectattr('key', 'in', ory_spock_held_groups) | map(attribute='value') | flatten | unique
+         | map('extract', hostvars) | selectattr('site_id', 'defined') | map(attribute='site_id') | unique | list }}
+  delegate_to: localhost
+  delegate_facts: false
+
 # Same rule as spock-mesh-peering: a joiner with no peer is an island.
 - name: "ory-narrow-repset | refuse a joiner that would wire no peer"
   ansible.builtin.assert:
@@ -166,6 +244,79 @@
     msg: >-
       site_id={{ site_id }} replicates ory_narrow against peers:
       {{ ory_spock_peer_sites | default([]) | join(', ') or '(none)' }}
+
+- name: "ory-narrow-repset | the peer host of each peer site"
+  # The same host per_subscription.yml dials: router A, else the first Spock
+  # host of the site; '' when the site has none.
+  ansible.builtin.set_fact:
+    ory_spock_peer_hosts: >-
+      {{ ory_spock_peer_hosts | default({}) | combine({item: (
+           (groups['mgmt_hosts'] | map('extract', hostvars)
+            | selectattr('site_id', 'defined') | selectattr('site_id', 'eq', item)
+            | selectattr('participates_in_spock', 'defined') | selectattr('participates_in_spock', 'eq', true)
+            | selectattr('router_role', 'defined') | selectattr('router_role', 'in', ['A'])
+            | map(attribute='inventory_hostname') | list)
+           + (groups['mgmt_hosts'] | map('extract', hostvars)
+            | selectattr('site_id', 'defined') | selectattr('site_id', 'eq', item)
+            | selectattr('participates_in_spock', 'defined') | selectattr('participates_in_spock', 'eq', true)
+            | map(attribute='inventory_hostname') | list) + [''])[0]}) }}
+  loop: "{{ ory_spock_peer_sites }}"
+  when: ory_spock_dsn_tls | bool
+
+- name: "ory-narrow-repset | each peer site's SPIRE server host, and peers without a verified name"
+  ansible.builtin.set_fact:
+    ory_spock_spire_hosts: >-
+      {{ groups['mgmt_hosts'] | map('extract', hostvars)
+         | selectattr('site_id', 'defined') | selectattr('site_id', 'in', ory_spock_peer_sites)
+         | selectattr('spire_enabled', 'defined') | selectattr('spire_enabled')
+         | items2dict(key_name='site_id', value_name='inventory_hostname') }}
+    ory_spock_peers_unresolved: >-
+      {{ (ory_spock_peer_hosts | default({}) | dict2items | selectattr('value', 'equalto', '') | map(attribute='key') | list)
+         + (ory_spock_peer_hosts | default({}) | dict2items | rejectattr('value', 'equalto', '')
+            | rejectattr('value', 'in', (groups['mgmt_hosts'] | map('extract', hostvars)
+                         | selectattr('spock_mesh_publisher_name', 'defined')
+                         | rejectattr('spock_mesh_publisher_name', 'equalto', '')
+                         | map(attribute='inventory_hostname') | list)
+                       + (groups['mgmt_hosts'] | map('extract', hostvars)
+                         | selectattr('postgres_tls_name', 'defined')
+                         | rejectattr('postgres_tls_name', 'equalto', '')
+                         | map(attribute='inventory_hostname') | list))
+            | map(attribute='key') | list) }}
+  when: ory_spock_dsn_tls | bool
+
+- name: "ory-narrow-repset | refuse TLS DSNs to a peer without a verified name and a bundle"
+  # verify-full checks the peer's certificate against host=, and the peer's
+  # site bundle is read on that site's SPIRE server. Stops before any DSN
+  # changes, as spock-mesh-peering does.
+  ansible.builtin.assert:
+    that:
+      - ory_spock_peers_unresolved | length == 0
+      - ory_spock_peer_sites | difference(ory_spock_spire_hosts | list) | length == 0
+    fail_msg: >-
+      ory_spock_dsn_tls is on, so each peer DSN names the server it verifies
+      and its site's bundle. Peer sites with no Spock host, or whose host has
+      no spock_mesh_publisher_name or postgres_tls_name: {{ ory_spock_peers_unresolved or 'none' }};
+      peer sites with no spire_enabled host:
+      {{ ory_spock_peer_sites | difference(ory_spock_spire_hosts | list) or 'none' }}.
+      Nothing was changed.
+    quiet: true
+  when:
+    - ory_spock_dsn_tls | bool
+    - ory_spock_peer_sites | length > 0
+
+- name: "ory-narrow-repset | each peer site's SPIRE bundle on this host"
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-peer-bundles.yml"
+  vars:
+    spb_sites: "{{ ory_spock_peer_sites }}"
+    spb_spire_hosts: "{{ ory_spock_spire_hosts }}"
+    spb_hosts: ["{{ inventory_hostname }}"]
+    spb_dir: "{{ ory_spock_peer_bundle_dir }}"
+    spb_container: "{{ ory_spock_spire_server_container }}"
+    spb_bin_dir: "{{ ory_spock_spire_bin_dir }}"
+  when:
+    - ory_spock_dsn_tls | bool
+    - ory_spock_peer_sites | length > 0
+    - ory_spock_wire_subscriptions | bool
 
 - name: "ory-narrow-repset | the expected subscriptions, for the missing-subscription alert"
   ansible.builtin.include_tasks: expected-metrics.yml

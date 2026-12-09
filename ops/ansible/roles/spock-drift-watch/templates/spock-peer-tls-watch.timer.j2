@@ -1,0 +1,13 @@
+[Unit]
+Description=Spock peer TLS check timer
+Documentation=https://github.com/usareur-af/goatcore/blob/main/docs/design/replication-consistency-observability.md
+
+[Timer]
+OnCalendar={{ spock_drift_watch_oncalendar }}
+RandomizedDelaySec={{ spock_drift_watch_jitter_sec }}
+AccuracySec=10s
+Persistent=true
+Unit=spock-peer-tls-watch.service
+
+[Install]
+WantedBy=timers.target
