@@ -27,7 +27,9 @@ import (
 //   - signed by that CA, it verifies, and still verifies after a
 //     Marshal/Unmarshal round trip;
 //   - CheckExpiry, CheckActivationDeadline and CheckCPDeviceKeypair return
-//     their own error, and only when the rule they state is broken.
+//     their own error, and only when the rule they state is broken; the two
+//     deadline checks are tried at a fixed now and on either side of the
+//     bundle's own deadline.
 func FuzzBundle(f *testing.F) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -51,7 +53,7 @@ func FuzzBundle(f *testing.F) {
 
 		enc, err := b.Marshal()
 		if err != nil {
-			return
+			t.Fatalf("Marshal of a bundle Unmarshal accepted: %v", err)
 		}
 		again, err := Unmarshal(enc)
 		if err != nil {
@@ -83,15 +85,26 @@ func FuzzBundle(f *testing.F) {
 			t.Fatalf("signed bundle no longer verifies after a round trip: %v", err)
 		}
 
-		if err := b.CheckExpiry(now); (err != nil) != now.After(b.ExpiresAt) || (err != nil && !errors.Is(err, ErrExpired)) {
-			t.Fatalf("CheckExpiry(%s) with expires_at %s: %v", now, b.ExpiresAt, err)
+		for _, at := range around(now, b.ExpiresAt) {
+			if err := b.CheckExpiry(at); (err != nil) != at.After(b.ExpiresAt) || (err != nil && !errors.Is(err, ErrExpired)) {
+				t.Fatalf("CheckExpiry(%s) with expires_at %s: %v", at.Format(time.RFC3339Nano), b.ExpiresAt.Format(time.RFC3339Nano), err)
+			}
 		}
-		if err := b.CheckActivationDeadline(now); (err != nil) != now.After(b.ActivationDeadline) || (err != nil && !errors.Is(err, ErrActivationDeadlinePassed)) {
-			t.Fatalf("CheckActivationDeadline(%s) with activation_deadline %s: %v", now, b.ActivationDeadline, err)
+		for _, at := range around(now, b.ActivationDeadline) {
+			if err := b.CheckActivationDeadline(at); (err != nil) != at.After(b.ActivationDeadline) || (err != nil && !errors.Is(err, ErrActivationDeadlinePassed)) {
+				t.Fatalf("CheckActivationDeadline(%s) with activation_deadline %s: %v", at.Format(time.RFC3339Nano), b.ActivationDeadline.Format(time.RFC3339Nano), err)
+			}
 		}
 		unpaired := (len(b.CPDevicePubkey) > 0) != (len(b.CPDevicePrivkey) > 0)
 		if err := b.CheckCPDeviceKeypair(); (err != nil) != unpaired || (err != nil && !errors.Is(err, ErrCPDeviceKeypairUnpaired)) {
 			t.Fatalf("CheckCPDeviceKeypair with pub %d bytes, priv %d bytes: %v", len(b.CPDevicePubkey), len(b.CPDevicePrivkey), err)
 		}
 	})
+}
+
+// around returns the instants a deadline check is tried at: a fixed now, and
+// one nanosecond before, at and after the bundle's own deadline, so a check
+// that moves the boundary in either direction fails on every accepted input.
+func around(now, deadline time.Time) []time.Time {
+	return []time.Time{now, deadline.Add(-time.Nanosecond), deadline, deadline.Add(time.Nanosecond)}
 }
