@@ -16,6 +16,10 @@
   gather_facts: true
   become: true
   pre_tasks:
+    - name: The peering plays require the host firewall baseline on an edge (GB-279)
+      ansible.builtin.include_role:
+        name: goat-host-firewall
+        tasks_from: require.yml
     # Two drivers: phase 11's result is one file on the driver, so the play runs on
     # exactly one host, refused here before the role changes any host.
     - name: The edge driver's transport result names one host
@@ -29,10 +33,6 @@
           edge group to that host.
       run_once: true
       when: (peering_transport_result | default('')) | length > 0
-    - name: The peering plays require the host firewall baseline on an edge (GB-279)
-      ansible.builtin.include_role:
-        name: goat-host-firewall
-        tasks_from: require.yml
     - name: Read what `goat federate apply` rendered for this run
       ansible.builtin.include_tasks: tasks/peering-applied-vars.yml
   roles:
