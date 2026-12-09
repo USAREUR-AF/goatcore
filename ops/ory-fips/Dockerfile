@@ -55,6 +55,15 @@
 # requires, named by go mod edit -replace (and so in the binary's build
 # information), without changing either program's source.
 
+# Client certificates on Kratos's outbound calls (row 7; upstream_mtls.go):
+# with GOAT_TLS_UPSTREAM_CERT_FILE, _KEY_FILE, _CA_FILE and _SPIFFE_IDS set,
+# a call to a listed host:port presents the SVID and accepts only the listed
+# SPIFFE ID; with none set nothing changes. Kratos makes its outbound calls
+# through github.com/ory/x/httpx, whose transports are built in package init
+# with no hook, so ox-patch.sh builds Kratos on a patched copy of ory/x
+# (go mod edit -replace, so in the binary's build information) whose
+# newDefaultTransport calls goatUpstreamMTLS.
+
 # Runtime base through the runtime-shell role (ops/base-images/, ADR 1220).
 ARG BASE_RUNTIME_SHELL=cgr.dev/chainguard/wolfi-base:latest@sha256:8509ee4351a2e501b7f98201f2e2642396e82020c61a589cacdcfe74b9de46c1
 
@@ -88,6 +97,15 @@ RUN go mod init goat.example/clientauthtest \
  && go test -count=1 . \
  && GODEBUG=fips140=only go test -count=1 .
 
+# upstream_mtls.go likewise.
+FROM gobuild AS upstream-mtls-test
+WORKDIR /t
+COPY upstream_mtls.go tests/upstreammtls/main_test.go ./
+RUN go mod init goat.example/upstreammtlstest \
+ && go vet . \
+ && go test -count=1 . \
+ && GODEBUG=fips140=only go test -count=1 .
+
 FROM gobuild AS kratos-build
 ARG KRATOS_TAG=v1.3.1
 ARG KRATOS_COMMIT=36e624c716e45ab405599c71b42c384dd45bdfbb
@@ -100,7 +118,10 @@ COPY --from=dsn-test /t/dsn_password.go /src/goat_dsn_password.go
 COPY --from=client-auth-test /t/client_auth.go /src/goat_client_auth.go
 COPY client_auth_hook.go /src/goat_client_auth_hook.go
 COPY graceful_after_defaults.go graceful-patch.sh /goat-graceful-patch/
+COPY --from=upstream-mtls-test /t/upstream_mtls.go /goat-ox-patch/upstream_mtls.go
+COPY ox-patch.sh /goat-ox-patch/
 RUN sh /goat-graceful-patch/graceful-patch.sh /goat-graceful \
+ && sh /goat-ox-patch/ox-patch.sh /goat-ox \
  && go build \
       -ldflags "-s -w -X github.com/ory/kratos/driver/config.Version=${KRATOS_TAG} -X github.com/ory/kratos/driver/config.Commit=${KRATOS_COMMIT}" \
       -o /out/kratos . \
