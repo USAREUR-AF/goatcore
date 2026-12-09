@@ -170,6 +170,9 @@
         line: "SIGNAL_SERVER_IMAGE={{ signal_server_image }}"
       when: signal_server_image | default('', true) | length > 0
 
+    - name: Write signal-a's :10000 bind addresses to .env (never 0.0.0.0)
+      ansible.builtin.include_tasks: tasks/signal-grpc-bind.yml
+
     # The compose file falls back to fleet ceilings without these, and the
     # `compose up` below would recreate signal-a on that fallback.
     - name: Sync mgmt-host container ceilings into .env

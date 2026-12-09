@@ -88,6 +88,7 @@ phase 13, after the founder-side mirror and the joiner's second Spock wiring.
 `goatbuilder standup` refuses a joining site (GB-611), so join-node is the one
 planner of these rows.
 The token is enforced before any public path reaches a node.
+signal-a publishes its gRPC port on loopback, and on the node's mesh IP and wg-cp0 address only when the node federates (peers, federation-proxy or federation ingress on), its `signal_uri` dials that address on :10000, or another inventory host's `federation_peer_mesh_addr` or `federation_peers_for_a`/`_b` names it on :10000; never on every address. A value starting with `TBD` counts as unset. A federating node whose address is still a `TBD` placeholder keeps :10000 on loopback and the play warns that its peers cannot reach it until one is set; one with neither address and no placeholder is refused (`ops/ansible/tasks/signal-grpc-bind.yml`, built, tested: `tests/test_signal_grpc_bind.py`).
 
 | # | Kind | Command (from `ops/ansible`) | Proves |
 |---|---|---|---|
