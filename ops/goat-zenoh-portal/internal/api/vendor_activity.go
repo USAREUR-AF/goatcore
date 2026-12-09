@@ -61,7 +61,7 @@ func (s *Server) handleAdminVendorActivity(w http.ResponseWriter, r *http.Reques
 		}
 	} else {
 		gap = "--kratos-admin-url not configured for this portal instance. " +
-			"Set PORTAL_KRATOS_ADMIN_URL (e.g. http://kratos:4434) to populate the identities column."
+			"Set PORTAL_KRATOS_ADMIN_URL (http://kratos-admin:4434) to populate the identities column."
 	}
 
 	resp := vendorActivityResponse{

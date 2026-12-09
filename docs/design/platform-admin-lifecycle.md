@@ -137,8 +137,9 @@ goatnet, and the command reports rather than edits it.
 - **Keys installed by hand under a comment only.** Revoke finds console rows, `--pubkey-file` keys
   and the person's GitHub keys. A hand-installed key that is none of these is not found; pass it
   with `--pubkey-file`.
-- **Ory read needs SSH to the mgmt host** (the Kratos admin API is loopback-only). The writes go
-  through the console API and do not.
+- **Ory read needs SSH to the mgmt host** (the Kratos admin API is published on the host's
+  127.0.0.1 and on the internal `ory-admin` Docker network only). The writes go through the
+  console API and do not.
 - **The NetBird dashboard user exists only after first sign-in.** A grant to someone who never
   signed in leaves that plane to the reconciler.
 - **The command cannot run the host-shell plane from a goatnet's own mgmt host.** That plane

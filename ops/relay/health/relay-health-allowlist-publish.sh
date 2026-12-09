@@ -13,7 +13,8 @@
 # (state==active, traits.email), so it never widens scope on its own.
 #
 # Env:
-#   KRATOS_ADMIN_URL           default http://kratos:4434 (mgmt docker network)
+#   KRATOS_ADMIN_URL           default http://kratos-admin:4434 (the Kratos admin
+#     API's alias on the internal ory-admin docker network)
 #   ALLOWLIST_INGEST_URL       REQUIRED, e.g.
 #     https://relay-health.example.net/relay-health-allowlist-ingest/<publisher>
 #   RELAY_METRICS_BEARER_TOKEN REQUIRED, the shared ingest bearer token
@@ -23,13 +24,14 @@
 #     a sibling goatnet's off-mesh dashboard door follow THIS goatnet's
 #     membership (e.g. one goatnet's box admitting another's roster).
 set -euo pipefail
-: "${KRATOS_ADMIN_URL:=http://kratos:4434}"
+: "${KRATOS_ADMIN_URL:=http://kratos-admin:4434}"
 : "${ALLOWLIST_INGEST_URL:?ALLOWLIST_INGEST_URL required}"
 : "${RELAY_METRICS_BEARER_TOKEN:?RELAY_METRICS_BEARER_TOKEN required}"
 : "${ALLOWLIST_INGEST_EXTRA_TARGETS:=}"
 
-# Query Kratos + build {"emails":[...]} from active identities, on the mgmt network.
-payload="$(docker run --rm --network mgmt curlimages/curl -fsS \
+# Query Kratos + build {"emails":[...]} from active identities, on the ory-admin
+# network (the admin port is refused on mgmt).
+payload="$(docker run --rm --network ory-admin curlimages/curl -fsS \
     "${KRATOS_ADMIN_URL}/admin/identities?per_page=1000&page=0" \
   | python3 -c '
 import json, sys

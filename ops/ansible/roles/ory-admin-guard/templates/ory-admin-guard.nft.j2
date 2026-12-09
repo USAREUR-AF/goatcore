@@ -1,0 +1,52 @@
+#!/usr/sbin/nft -f
+# {{ ansible_managed }}
+# Rendered by ops/ansible/roles/ory-admin-guard.
+#
+# The Kratos and Hydra admin APIs (container ports {{ ory_admin_guard_ports | join(', ') }})
+# have no authentication of their own. Containers reach them only across
+# br-ory-admin, the bridge of the internal ory-admin network; host processes
+# reach them on the 127.0.0.1 publishes.
+#
+# bridge ory_admin_guard: a frame to an admin port bridged between two
+# containers on any other bridge (mgmt included, which Kratos and Hydra also
+# join) is dropped. The bridge family sees container-to-container frames
+# without br_netfilter.
+#
+# inet ory_admin_guard: a connection from a non-root host process to an admin
+# port that leaves through anything but lo (a container address) is dropped.
+# Root keeps direct reach (root already owns the host; docker-proxy's leg to
+# the container runs as root).
+{% if _ory_admin_guard_ct | default(true) | bool %}
+# The chain runs after Docker's output DNAT, so a connection to a 127.0.0.1
+# publish already leaves through a bridge; conntrack's original destination
+# keeps it.
+{% else %}
+# This kernel has no nft conntrack, so the chain runs before Docker's output
+# DNAT (priority -150), where a connection to a 127.0.0.1 publish still leaves
+# through lo.
+{% endif %}
+#
+# Own tables: Docker never touches them, and a restart of dockerd leaves them
+# in place. ory-admin-guard.service loads this file at boot, before docker.
+{% set _ports = ory_admin_guard_ports | map('int') | join(', ') %}
+table bridge ory_admin_guard
+delete table bridge ory_admin_guard
+table bridge ory_admin_guard {
+	chain guard {
+		type filter hook forward priority -10; policy accept;
+		meta ibrname != "br-ory-admin" tcp dport { {{ _ports }} } drop
+	}
+}
+table inet ory_admin_guard
+delete table inet ory_admin_guard
+table inet ory_admin_guard {
+	chain out {
+{% if _ory_admin_guard_ct | default(true) | bool %}
+		type filter hook output priority 10; policy accept;
+		tcp dport { {{ _ports }} } ct original ip daddr 127.0.0.1 accept
+{% else %}
+		type filter hook output priority -150; policy accept;
+{% endif %}
+		tcp dport { {{ _ports }} } oifname != "lo" meta skuid != 0 drop
+	}
+}
