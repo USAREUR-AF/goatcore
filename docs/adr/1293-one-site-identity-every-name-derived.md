@@ -53,7 +53,7 @@ a node name need not carry the database.
 
 | Fact | Declared in | Grammar | Meaning |
 |---|---|---|---|
-| `goatnet` | the goatnet's group_vars, once | `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, at most 16 characters | the goatnet the site belongs to |
+| `goatnet` | the site's group_vars | `^[a-z][a-z0-9]*(-[a-z0-9]+)*$`, at most 16 characters | the goatnet the site belongs to |
 | `site_place` | the site's group_vars, once | `^[a-z][a-z0-9]{1,11}$` | the place the site is at, as the people there name it (a town or a base), never a letter or an ordinal |
 
 Neither ever contains `_`. Every name below that replaces `-` with `_` can therefore be turned
@@ -61,7 +61,10 @@ back without loss. A place is unique within its goatnet. Two goatnets of one dep
 same rung at the same place give their sites different places (a second site at `north` is
 `north2`), so no two machines of a deployment can share a name.
 
-The goatnet's rung (`goatnet_rung`, ADR 1282) stays a goatnet fact.
+The goatnet's rung (`goatnet_rung`, ADR 1282) stays a goatnet fact. The derivation reads one
+site's group_vars, so each site declares its `goatnet`, and each site of a goatnet that has a hub
+declares the same `goatnet_hub_place`; the check in §5 refuses a goatnet whose sites name
+different hubs.
 
 ### 2. Every name is a projection of the two facts
 
@@ -80,7 +83,7 @@ synthetic goatnet `zagros` at place `north` on rung `lab`.
 | Spock subscription, in every database | `sub_<provider place>_to_<subscriber place>` | `sub_south_to_north` | goatnet |
 | Spock slot and replication origin | built by Spock; goat reads them from the catalog and never builds them | `spk_netbird_south_sub_sout…` | — |
 | This site, as surfaces read it (`goatnet_site`, `GOAT_SITE`) | `<place>` | `north` | goatnet |
-| The hub (`goatnet_hub_site`, table `goat_hub_site`, setting `goat.hub_site`) | the hub site's `<place>`, from `goatnet_hub_place` declared once per goatnet | `north` | goatnet |
+| The hub (`goatnet_hub_site`, table `goat_hub_site`, setting `goat.hub_site`) | the hub site's `<place>`, from `goatnet_hub_place`, the same at every site of the goatnet | `north` | goatnet |
 | Keys of `goatnet_slot_ranges` | places of the goatnet | `north:0-499,south:500-999` | goatnet |
 | Machine name `site` field (ADR 1282) | `<place>` | `core-a-lab-north-karbon` | deployment |
 | Streaming standby application names | `<place>_a`, `<place>_b` | `north_a` | site |
