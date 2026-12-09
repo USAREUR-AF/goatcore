@@ -2,24 +2,34 @@
 //! them (pins.rs, which re-exports these) and release_file.rs splits a pin
 //! before it fetches anything. Fuzzed by `fuzz/` target `release_pin`.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+// Compiled once: the fuzz target calls these on every input.
+static DIGEST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@sha256:[0-9a-f]{64}$").unwrap());
+static RELEASE_REF: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+@[A-Za-z0-9][A-Za-z0-9._+-]*(?:/[A-Za-z0-9][A-Za-z0-9._+-]*)*@sha256:[0-9a-f]{64}$").unwrap()
+});
+static RELEASE_SIGNER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^https://github\.com/[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+/\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$").unwrap()
+});
+
 /// An image reference pinned by digest: it ends `@sha256:<64 lowercase hex>`.
 pub fn is_digest(reference: &str) -> bool {
-    let re = regex::Regex::new(r"@sha256:[0-9a-f]{64}$").unwrap();
-    re.is_match(reference)
+    DIGEST.is_match(reference)
 }
 
 /// A release pin: `<owner>/<repository>@<tag>@sha256:<digest>`, the digest
 /// being that of the release's checksums file, which lists every file's own.
 pub fn is_release_ref(reference: &str) -> bool {
-    let re = regex::Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+@[A-Za-z0-9][A-Za-z0-9._+-]*(?:/[A-Za-z0-9][A-Za-z0-9._+-]*)*@sha256:[0-9a-f]{64}$").unwrap();
-    re.is_match(reference)
+    RELEASE_REF.is_match(reference)
 }
 
 /// A release component's signer: the workflow that signs its releases, as
 /// GitHub names it in a certificate's SAN, without the ref (the pin's tag).
 pub fn is_release_signer(signer: &str) -> bool {
-    let re = regex::Regex::new(r"^https://github\.com/[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+/\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$").unwrap();
-    re.is_match(signer)
+    RELEASE_SIGNER.is_match(signer)
 }
 
 /// The `<owner>/<repository>` a release signer names: the repository whose
