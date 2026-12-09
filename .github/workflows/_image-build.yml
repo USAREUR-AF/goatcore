@@ -328,29 +328,34 @@ jobs:
         # as the signer, the calling *-image.yml as its Build Config URI and the
         # built commit as its source repository digest: the identity a pin's
         # image_workflow, image_repository and source_commit hold the image to
-        # (ADR 1318 decision 4).
+        # (ADR 1318 decision 4). The digest may already carry attestations from
+        # an earlier run that built the same index (a re-run, or a reproducible
+        # build, ADR 1316); the checks below read the ones this run attempt
+        # signed, found by the certificate's Run Invocation URI.
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           config="https://github.com/${GITHUB_WORKFLOW_REF}"
-          verify() { # <out.json> [gh flags...]
+          run="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}"
+          verify() { # <out.json> [gh flags...]: writes this run's verified attestations to <out.json>
             local out="$1"; shift
             gh attestation verify "oci://$REGISTRY_IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/_image-build.yml" \
-              --source-ref "$GITHUB_REF" --format json "$@" > "$out"
+              --source-ref "$GITHUB_REF" --format json "$@" > "all-$out"
+            jq --arg run "$run" '[.[] | select(.verificationResult.signature.certificate.runInvocationURI == $run)]' "all-$out" > "$out"
             jq -e --arg c "$config" --arg r "https://github.com/$GITHUB_REPOSITORY" --arg s "$GITHUB_SHA" \
               'length > 0 and all(.[]; .verificationResult.signature.certificate
                  | .buildConfigURI == $c and .sourceRepositoryURI == $r and .sourceRepositoryDigest == $s)' "$out" >/dev/null \
-              || { echo "::error::$out: an attestation for $REGISTRY_IMAGE@$DIGEST does not name $config, $GITHUB_REPOSITORY and $GITHUB_SHA"; exit 1; }
+              || { echo "::error::$out: no attestation of $REGISTRY_IMAGE@$DIGEST from run $run, or one that does not name $config, $GITHUB_REPOSITORY and $GITHUB_SHA"; exit 1; }
           }
           verify provenance.json
           verify sboms.json --predicate-type https://spdx.dev/Document/v2.3
           # This run's two SBOMs cover both platform images, one each.
           want=$(jq -r '[.manifests[].digest | ltrimstr("sha256:")] | sort | join(" ")' index.json)
-          got=$(jq -r --arg d "$DIGEST" '[.[].verificationResult.statement.predicate.packages[] | select(.versionInfo == $d) | .checksums[] | select(.algorithm == "SHA256") | .checksumValue] | unique | sort | join(" ")' sboms.json)
+          got=$(jq -r --arg d "$DIGEST" '[.[].verificationResult.statement.predicate.packages[] | select(.versionInfo == $d) | .checksums[] | select(.algorithm == "SHA256") | .checksumValue] | sort | join(" ")' sboms.json)
           if [ "$got" != "$want" ]; then
-            echo "::error::the SBOM attestations of $REGISTRY_IMAGE@$DIGEST cover '$got', not the platform images '$want'"
+            echo "::error::the SBOM attestations of $REGISTRY_IMAGE@$DIGEST from run $run cover '$got', not the platform images '$want'"
             exit 1
           fi
           echo "- provenance and SBOMs (linux/amd64, linux/arm64) verified" >> "$GITHUB_STEP_SUMMARY"

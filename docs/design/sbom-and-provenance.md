@@ -94,9 +94,12 @@ such a run holds `id-token: write`.
    registry as OCI referrers of the index.
 4. `gh attestation verify oci://ghcr.io/<owner>/<image>@sha256:<digest>` for provenance and for
    `--predicate-type https://spdx.dev/Document/v2.3`, with `--signer-workflow <repository>/.github/workflows/_image-build.yml`
-   and `--source-ref <ref>`. Every attestation returned must name the calling `*-image.yml` at that ref
-   as Build Config URI, this repository as source repository and the built commit as source repository
-   digest (section 5), and the SBOM attestations together must cover both platform images.
+   and `--source-ref <ref>`. The checks read the attestations this run attempt signed, found by the
+   certificate's Run Invocation URI (`https://github.com/<repository>/actions/runs/<id>/attempts/<n>`),
+   since the digest may already carry attestations from an earlier run that built the same index (ADR
+   1316). Each must name the calling `*-image.yml` at that ref as Build Config URI, this repository as
+   source repository and the built commit as source repository digest (section 5), and this run's two
+   SBOM attestations must cover the two platform images, one each.
 
 Each build sets `provenance: false` and `sbom: false` on `docker/build-push-action` (and the matching
 `--provenance=false --sbom=false` on `docker buildx build`), so the index holds only the platform images.
