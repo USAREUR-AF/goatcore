@@ -192,14 +192,16 @@ text = env.get_template("alertmanager.yml.j2").render(
 yaml.safe_load(text)
 open("/work/alertmanager.yml", "w").write(text)
 EOF
-docker run -d --name "$P-am" --network "$NET" --network-alias alertmanager \
-  -v "$WORK/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro" "$AM_IMAGE" \
-  --config.file=/etc/alertmanager/alertmanager.yml >/dev/null
 
 overall=0
 for setup in "${SETUPS[@]}"; do
   echo "== setup $setup"
-  docker rm -fv "$P-ne" "$P-prom" >/dev/null 2>&1 || true
+  docker rm -fv "$P-ne" "$P-prom" "$P-am" >/dev/null 2>&1 || true
+  # A fresh Alertmanager per setup: one that already notified this alert, with
+  # the same labels, sends it again only after its group interval (5m).
+  docker run -d --name "$P-am" --network "$NET" --network-alias alertmanager \
+    -v "$WORK/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro" "$AM_IMAGE" \
+    --config.file=/etc/alertmanager/alertmanager.yml >/dev/null
   TEXTFILE="$WORK/textfile-$setup"; mkdir -p "$TEXTFILE"; chmod 0777 "$TEXTFILE"
   : > "$WORK/cap/bodies.jsonl"
   qd kratos "DELETE FROM goat_ceiling_refused;" >/dev/null
