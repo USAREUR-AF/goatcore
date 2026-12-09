@@ -645,6 +645,11 @@ jobs:
         env:
           IMAGE: postgres-spock:smoke
         run: ops/postgres/spock/tests/dsn-passfile/run.sh
+      - name: The replicator's connections on TLS on real Postgres (two sites, own CAs, role-rendered files)
+        timeout-minutes: 10
+        env:
+          IMAGE: postgres-spock:smoke
+        run: ops/postgres/spock/tests/dsn-tls/run.sh
 
   forward-origins:
     # A subscription with forward_origins set in a mesh replicates in a loop.

@@ -472,7 +472,8 @@ def named(ctx, host, name):
 
 
 def hba_ctx(step4=False, held=(), scram_extra=(), cn="pg-replicator.zagros-a.example.org",
-            rows=None, tls="on", standby="192.0.2.11", platform=None, standby_pair=True):
+            rows=None, tls="on", standby="192.0.2.11", platform=None, standby_pair=True,
+            peers=("100.127.0.20 ", "100.127.0.30"), subnet="172.30.0.0/16 "):
     """Site zagros-a: a1 router A, SPIRE server, Spock; a2 router B, the
     streaming standby (agent-only); b1 on another site. rows, when given, is
     the SPIRE host's own spire_registration_entries (else the defaults file)."""
@@ -493,9 +494,9 @@ def hba_ctx(step4=False, held=(), scram_extra=(), cn="pg-replicator.zagros-a.exa
         "spock_mesh_spire_hosts": {"zagros-a": "a1"}, "spock_dsn_tls": True, "lookup": lookup,
         "role_path": str(ROLE),
         "spock_mesh_hba_running": {"stdout_lines": HBA.read_text().splitlines()},
-        "spock_mesh_compose_subnet": {"stdout": "172.30.0.0/16 "},
+        "spock_mesh_compose_subnet": {"stdout": subnet},
         "postgres_standby_lan_ip": standby,
-        "spock_mesh_target_peers": [{"publisher_host": "100.127.0.20 "}, {"publisher_host": "100.127.0.30"}],
+        "spock_mesh_target_peers": [{"publisher_host": h} for h in peers],
         "spock_mesh_hba_scram_lines": list(scram_extra), "spock_mesh_hba_held_lines": list(held),
         "spock_pg_hba_step4": step4, "spock_replicator_spiffe_cn": cn, "goat_pg_tls": tls,
         "spock_mesh_replicator_user": "replicator",
