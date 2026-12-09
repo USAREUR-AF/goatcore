@@ -3,11 +3,15 @@
 //! links build from. A client config built the way zenoh-link-tls builds it
 //! (`ClientConfig::builder()`) completes a handshake with a server that accepts
 //! SecP256r1MLKEM768 alone, and fails against a server that accepts P-256 alone.
+//! The router-certificate verifier zenoh-link-tls builds for keyd (the copy's
+//! `AnyServerNameVerifier`), built after the install, verifies with the FIPS
+//! provider's signature algorithms.
 //! One test: the process default is global to the test binary.
 #![cfg(feature = "fips")]
 
 use std::sync::Arc;
 
+use rustls::client::danger::ServerCertVerifier;
 use rustls::crypto::aws_lc_rs::kx_group;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use rustls::{
@@ -135,4 +139,36 @@ fn the_fips_provider_offers_secp256r1mlkem768_alone() {
         classical.is_err(),
         "a P-256-only server must not be reached: {classical:?}"
     );
+
+    // The verifier zenoh-link-tls builds for keyd: the FIPS
+    // provider's signature algorithms, not ring's. ECDSA P-521 is in the FIPS
+    // provider's list and not in ring's, so equality tells the two apart.
+    let mut roots = RootCertStore::empty();
+    roots.add(pki.ca.clone()).unwrap();
+    let verifier = Arc::new(
+        zenoh_link_tls::AnyServerNameVerifier::new(roots).expect("the FIPS provider is installed"),
+    );
+    let fips_schemes = default
+        .signature_verification_algorithms
+        .supported_schemes();
+    assert_eq!(verifier.supported_verify_schemes(), fips_schemes);
+    assert!(fips_schemes.contains(&rustls::SignatureScheme::ECDSA_NISTP521_SHA512));
+    assert!(!rustls::crypto::ring::default_provider()
+        .signature_verification_algorithms
+        .supported_schemes()
+        .contains(&rustls::SignatureScheme::ECDSA_NISTP521_SHA512));
+    let any_name = Arc::new(
+        ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth(),
+    );
+    assert_eq!(
+        handshake(
+            any_name.clone(),
+            server(&pki, vec![kx_group::SECP256R1MLKEM768])
+        ),
+        Ok(NamedGroup::secp256r1MLKEM768)
+    );
+    assert!(handshake(any_name, server(&pki, vec![kx_group::SECP256R1])).is_err());
 }

@@ -85,6 +85,9 @@ rcgen = "0.13"
 hex = "0.4"
 # Explicit cert validity windows in the SVID-expiry test.
 time = "0.3"
+# tests/fips_tls.rs builds the router-certificate verifier zenoh-link-tls builds
+# (the patched copy, see [patch.crates-io]).
+zenoh-link-tls = "=1.10.2"
 
 # Finding F-614: the published zenoh-link-tls shares one TLS stream between
 # its read and write tasks. The patched 1.10.2 copy at the repository root

@@ -164,6 +164,10 @@ fn main() -> Result<(), BoxErr> {
     let mut looked_up: std::collections::BTreeSet<String> = Default::default();
     let mut resign = false;
 
+    if let Err(e) = grant_keyd::require_fips_tls_default() {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
     let publisher = ZenohBundlePublisher::connect(zenoh_config(&cfg))?;
     let key_source = recipient_source(&cfg)?;
     // Select the audience source: the portal's grant-row endpoint (a data owner's

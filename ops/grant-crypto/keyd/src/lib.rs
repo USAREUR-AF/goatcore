@@ -87,6 +87,31 @@ pub fn install_fips_tls_provider() -> Result<Option<String>, String> {
     Ok(None)
 }
 
+/// A `fips` build's check right before the zenoh session opens: the process-default
+/// rustls provider must be the FIPS one. zenoh's links install ring as the default
+/// when none is set and build every config from the default, the router-certificate
+/// verifier included, so without this a session could open with its TLS outside the
+/// module. `Err` when no provider or a non-FIPS one is installed.
+#[cfg(feature = "fips")]
+pub fn require_fips_tls_default() -> Result<(), String> {
+    match rustls::crypto::CryptoProvider::get_default() {
+        Some(p) if p.fips() => Ok(()),
+        Some(_) => Err(
+            "grant-keyd: the process TLS provider is not the FIPS one; refusing to open zenoh"
+                .into(),
+        ),
+        None => {
+            Err("grant-keyd: no process TLS provider is installed; refusing to open zenoh".into())
+        }
+    }
+}
+
+/// A build without `fips` has nothing to check: zenoh keeps its ring default.
+#[cfg(not(feature = "fips"))]
+pub fn require_fips_tls_default() -> Result<(), String> {
+    Ok(())
+}
+
 /// The gate's decision for one reported status: the module must be in FIPS mode
 /// and report exactly `expected` as its version string.
 pub fn fips_gate_for(s: &grant_crypto::FipsStatus, expected: &str) -> Result<String, String> {

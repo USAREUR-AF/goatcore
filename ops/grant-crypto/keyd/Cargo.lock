@@ -1158,6 +1158,7 @@ dependencies = [
  "ureq",
  "x509-cert",
  "zenoh",
+ "zenoh-link-tls",
  "zeroize",
 ]
 
