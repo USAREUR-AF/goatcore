@@ -2158,4 +2158,324 @@ mod tests {
         let left = term_left(&ag).unwrap();
         assert!(left > 10 * 86_400 - 86_400 && left <= 11 * 86_400, "{left}");
     }
+
+    /// Model-based property test of our CA's rotation record (ADR 1314
+    /// decision 7, docs/design/fuzzing-and-property-tests.md). Random
+    /// sequences of stage runs (announce, switch, switch --and-retire, switch
+    /// --back, retire, gap, distrust), each with random inputs (the next CA
+    /// given, the agreement, the phases passed since the stage, the CA the goat
+    /// profile derives, the CA our package names, the leaves read back),
+    /// phase 14 passing, and record writes killed part way, run through the
+    /// real `preconditions`, `retire_leaves`, `next_record`,
+    /// `ca_rotation::write` and `read`, and `after_phase_14`. After every
+    /// step:
+    ///
+    /// - the record read back is the record written, and a write killed
+    ///   after its temporary file leaves the previous record;
+    /// - a refused stage is refused with GB-318 or GB-319;
+    /// - the stage moves only announced -> switched (-> switched-back ->
+    ///   switched) -> retired, gap -> retired, and to gap from any stage;
+    ///   distrust keeps the stage;
+    /// - our CAs retired stay retired: the list only grows, and a CA in it
+    ///   never becomes our next CA or our current CA again;
+    /// - compromised, once set, is never cleared; the partner's distrusted
+    ///   CAs and replaced sets only grow;
+    /// - a resumed stage keeps its record and id; a new stage takes an id
+    ///   other than the one before it.
+    ///
+    /// When `switch --back` may run is modelled here (the record checks of
+    /// `switch_back`, which reads its kept pairs from disk).
+    mod model {
+        use super::*;
+        use proptest::prelude::*;
+        use std::sync::OnceLock;
+
+        /// Four CA certificates, PEM and fingerprint; the first is our CA when
+        /// there is no record.
+        fn pool() -> &'static [(String, String)] {
+            static POOL: OnceLock<Vec<(String, String)>> = OnceLock::new();
+            POOL.get_or_init(|| {
+                (0..4)
+                    .map(|i| {
+                        let pem = cert(&format!("ca {i}"), false, 400);
+                        let f = fp(&pem);
+                        (pem, f)
+                    })
+                    .collect()
+            })
+        }
+
+        #[derive(Debug, Clone, Copy)]
+        enum Run {
+            Announce,
+            Switch,
+            SwitchAndRetire,
+            Back,
+            Retire,
+            Gap,
+            Distrust,
+        }
+
+        #[derive(Debug, Clone)]
+        struct Inputs {
+            run: Run,
+            /// `--next-ca`: a CA of the pool, or none.
+            ca: Option<usize>,
+            compromised: bool,
+            agreement_names_next: bool,
+            phase_14: bool,
+            phase_8: bool,
+            phase_6: bool,
+            profile_derives_next: bool,
+            /// While switched or gap: phase 3 ran after the site's CA rotated,
+            /// so our package names our next CA.
+            package_names_next: bool,
+            /// `--fingerprint`: theirs, their next, our current, or none.
+            distrust: usize,
+            data_stops: bool,
+            leaves_issued_by_next: bool,
+        }
+
+        #[derive(Debug, Clone)]
+        enum Op {
+            Stage(Inputs),
+            Phase14,
+            /// A record write killed after its temporary file was written.
+            Killed,
+        }
+
+        fn inputs() -> impl Strategy<Value = Inputs> {
+            let run = prop_oneof![
+                3 => Just(Run::Announce),
+                3 => Just(Run::Switch),
+                1 => Just(Run::SwitchAndRetire),
+                1 => Just(Run::Back),
+                3 => Just(Run::Retire),
+                2 => Just(Run::Gap),
+                1 => Just(Run::Distrust),
+            ];
+            (
+                run,
+                prop::option::weighted(0.9, 0usize..4),
+                prop::bool::weighted(0.3),
+                prop::bool::weighted(0.85),
+                (any::<bool>(), any::<bool>(), any::<bool>()),
+                prop::bool::weighted(0.85),
+                prop::bool::weighted(0.3),
+                0usize..4,
+                any::<bool>(),
+                prop::bool::weighted(0.85),
+            )
+                .prop_map(|(run, ca, compromised, agreement_names_next, (phase_14, phase_8, phase_6), profile_derives_next, package_names_next, distrust, data_stops, leaves_issued_by_next)| Inputs {
+                    run,
+                    ca,
+                    compromised,
+                    agreement_names_next,
+                    phase_14,
+                    phase_8,
+                    phase_6,
+                    profile_derives_next,
+                    package_names_next,
+                    distrust,
+                    data_stops,
+                    leaves_issued_by_next,
+                })
+        }
+
+        fn op() -> impl Strategy<Value = Op> {
+            prop_oneof![
+                10 => inputs().prop_map(Op::Stage),
+                3 => Just(Op::Phase14),
+                1 => Just(Op::Killed),
+            ]
+        }
+
+        /// The facts a stage run decides on, from the record and the inputs.
+        fn facts_for(v2: bool, record: &Option<Record>, i: &Inputs) -> Facts {
+            let pool = pool();
+            let next = record.as_ref().and_then(|r| r.next.clone());
+            let recorded = record.as_ref().map(|r| r.current.clone()).unwrap_or_else(|| pool[0].1.clone());
+            let in_use = record.as_ref().is_some_and(|r| r.stage == "switched" || r.stage == "gap");
+            let current = match &next {
+                Some(n) if i.package_names_next && in_use => n.clone(),
+                _ => recorded,
+            };
+            let given = i.ca.map(|k| pool[k].clone());
+            // The CA the stage moves to: the one given for gap, else the record's next.
+            let target = if matches!(i.run, Run::Gap) { given.as_ref().map(|g| g.1.clone()) } else { next.clone() };
+            let mut f = facts(v2, record.clone());
+            f.current = current.clone();
+            f.next_ca = given.map(|g| g.0.into_bytes());
+            f.compromised = i.compromised;
+            f.agreement_our_next = if i.agreement_names_next { next.clone() } else { None };
+            f.phase_14_since_stage = i.phase_14;
+            f.phase_8_since_stage = i.phase_8;
+            f.phase_6_since_stage = i.phase_6;
+            f.and_retire = matches!(i.run, Run::SwitchAndRetire);
+            f.min_valid_seconds = 86_400;
+            f.profile_ca = match target {
+                Some(t) if i.profile_derives_next => Ok(t),
+                _ => Ok(current.clone()),
+            };
+            f.their_set = vec![THEIRS.into(), THEIRS_NEXT.into()];
+            f.ours_set = vec![current.clone()];
+            f.distrust = match i.distrust {
+                0 => Some(THEIRS.into()),
+                1 => Some(THEIRS_NEXT.into()),
+                2 => Some(current),
+                _ => None,
+            };
+            f.data_from_partner_stops = i.data_stops;
+            f
+        }
+
+        fn stage_of(r: &Option<Record>) -> &str {
+            r.as_ref().map(|r| r.stage.as_str()).unwrap_or("none")
+        }
+
+        /// What holds between every record and the next.
+        fn holds(prev: &Option<Record>, r: &Record) -> Result<(), TestCaseError> {
+            let (from, to) = (stage_of(prev), r.stage.as_str());
+            let edge = from == to
+                || matches!(
+                    (from, to),
+                    ("none" | "retired", "announced")
+                        | ("announced" | "switched-back", "switched")
+                        | ("switched", "switched-back" | "retired")
+                        | (_, "gap")
+                        | ("gap", "retired")
+                        | ("none", "retired")
+                );
+            prop_assert!(edge, "the stage moved {} -> {}", from, to);
+            if let Some(n) = &r.next {
+                prop_assert!(!r.is_retired(n), "our next CA {} is a retired CA of ours: {:?}", n, r);
+            }
+            let Some(p) = prev else { return Ok(()) };
+            for old in &p.retired {
+                prop_assert!(r.is_retired(old), "{} was retired and is no longer: {:?}", old, r);
+            }
+            if r.current != p.current {
+                prop_assert!(!r.is_retired(&r.current), "{} became our current CA and is retired: {:?} -> {:?}", r.current, p, r);
+            }
+            prop_assert!(!p.compromised || r.compromised, "compromised was cleared");
+            prop_assert!(r.partner_retired.starts_with(&p.partner_retired), "a distrusted CA of theirs was dropped");
+            prop_assert!(r.partner_replaced.starts_with(&p.partner_replaced), "a replaced set was dropped");
+            Ok(())
+        }
+
+        proptest! {
+            #[test]
+            fn the_ca_rotation_record_agrees_with_its_model_after_every_step(
+                v2 in prop::bool::weighted(0.7),
+                ops in prop::collection::vec(op(), 1..40),
+            ) {
+                let d = tempfile::tempdir().unwrap();
+                let work = d.path().join("work");
+                let mut paths = crate::federate::run::Paths::new(&work.display().to_string());
+                let place = d.path().join("state/xab-ca-rotation.json");
+                paths.ca_rotation = Some(place.clone());
+                let mut prev: Option<Record> = None;
+                for op in ops {
+                    match op {
+                        Op::Killed => {
+                            // Another process's temporary file, killed before its rename.
+                            let name = place.file_name().unwrap().to_string_lossy().to_string();
+                            std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+                            std::fs::write(place.with_file_name(format!(".{name}.{}.tmp", std::process::id() + 1)), b"{\"schema\":\"goatbuilder.ca-rot").unwrap();
+                            prop_assert_eq!(&ca_rotation::read(&place).unwrap(), &prev);
+                        }
+                        Op::Phase14 => {
+                            let _ = after_phase_14(&paths);
+                            let got = ca_rotation::read(&place).unwrap();
+                            match (&prev, &got) {
+                                (Some(p), Some(r)) if p.stage == "gap" => {
+                                    prop_assert_eq!((r.stage.as_str(), Some(&r.current), r.next.as_ref()), ("retired", p.next.as_ref(), None));
+                                    holds(&prev, r)?;
+                                }
+                                _ => prop_assert_eq!(&got, &prev, "phase 14 changed a record that is not a gap"),
+                            }
+                            prev = got;
+                        }
+                        Op::Stage(i) => {
+                            let f = facts_for(v2, &prev, &i);
+                            let (stage, change) = match i.run {
+                                Run::Announce => (Stage::Announce, Change::Announce),
+                                Run::Switch => (Stage::Switch, Change::Switch),
+                                Run::SwitchAndRetire => (Stage::Switch, Change::SwitchAndRetire),
+                                Run::Back => (Stage::Switch, Change::Back),
+                                Run::Retire if prev.as_ref().is_some_and(|r| r.retire) => (Stage::Retire, Change::CompleteRetire),
+                                Run::Retire => (Stage::Retire, Change::Retire),
+                                Run::Gap => (Stage::Gap, Change::Gap),
+                                Run::Distrust => (Stage::Distrust, Change::Distrust),
+                            };
+                            let to = if let Run::Back = i.run {
+                                match &prev {
+                                    Some(r) if r.stage == "switched" && !(r.retire && i.phase_6) => Ok(None),
+                                    _ => continue,
+                                }
+                            } else {
+                                preconditions(stage, &f).and_then(|to| {
+                                    if stage == Stage::Retire {
+                                        let next = to.clone().unwrap_or_default();
+                                        let by = if i.leaves_issued_by_next { next.clone() } else { "sha256:other".into() };
+                                        let f = Facts { leaves: Some(LEAVES.iter().map(|w| (w.to_string(), by.clone())).collect()), ..f.clone() };
+                                        retire_leaves(&f, &next)?;
+                                    }
+                                    Ok(to)
+                                })
+                            };
+                            let to = match to {
+                                Ok(to) => to.unwrap_or_default(),
+                                Err(e) => {
+                                    prop_assert!(matches!(code(&e), "GB-318" | "GB-319"), "{:?} refused without GB-318 or GB-319: {}", i.run, e);
+                                    continue;
+                                }
+                            };
+                            let digest = f.next_ca.as_deref().map(sha256_of);
+                            let same_file = prev.as_ref().is_some_and(|r| r.next_cert_sha256.is_some() && r.next_cert_sha256 == digest);
+                            let resumes = match change {
+                                Change::Announce => stage_of(&prev) == "announced" && same_file,
+                                Change::Switch => stage_of(&prev) == "switched",
+                                Change::SwitchAndRetire => stage_of(&prev) == "switched" && prev.as_ref().is_some_and(|r| r.retire),
+                                _ => false,
+                            };
+                            let Some(r) = next_record(change, &f, &to) else {
+                                prop_assert!(resumes, "{:?} kept the record without resuming: {:?}", change, prev);
+                                continue;
+                            };
+                            prop_assert!(!resumes, "{:?} resumes and wrote a record: {:?} -> {:?}", change, prev, r);
+                            ca_rotation::write(&place, &r).unwrap();
+                            let back = ca_rotation::read(&place).unwrap();
+                            prop_assert_eq!(back.as_ref(), Some(&r), "the record read back differs");
+                            holds(&prev, &r)?;
+                            let old_id = prev.as_ref().map(|p| p.id.clone()).unwrap_or_default();
+                            match change {
+                                Change::Distrust => {
+                                    prop_assert_eq!(&r.id, &old_id, "distrust started no rotation of ours");
+                                    prop_assert!(r.is_partner_retired(&to));
+                                    prop_assert_eq!(r.stage.as_str(), if prev.is_some() { stage_of(&prev) } else { "retired" });
+                                }
+                                Change::Gap if stage_of(&prev) == "gap" && same_file => {
+                                    prop_assert_eq!(&r.id, &old_id, "a resumed gap keeps its id");
+                                }
+                                _ => {
+                                    prop_assert!(!r.id.is_empty() && r.id != old_id, "{:?} took the id before it: {}", change, r.id);
+                                }
+                            }
+                            match change {
+                                Change::Retire | Change::CompleteRetire => {
+                                    let p = prev.as_ref().unwrap();
+                                    prop_assert_eq!((Some(&r.current), r.next.as_ref(), r.retire), (p.next.as_ref(), None, false));
+                                }
+                                Change::Gap => prop_assert_eq!(r.next.as_deref(), Some(to.as_str())),
+                                Change::SwitchAndRetire => prop_assert!(r.retire),
+                                _ => {}
+                            }
+                            prev = back;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
