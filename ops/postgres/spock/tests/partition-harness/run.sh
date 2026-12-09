@@ -444,7 +444,7 @@ sync_diag() {
       echo "---- $s: docker logs (last 80 lines without connection lines; lines naming a credential left out)"
       docker logs --timestamps --tail 2000 "$PFX-$s" 2>&1 \
         | grep -vE 'LOG:  (connection (received|authenticated|authorized)|replication connection authorized|disconnection):' \
-        | grep -viE 'passw|secret|token|dsn|postgres(ql)?://|STATEMENT:' | grep -vF -- "$PW" | tail -80 || true
+        | grep -viE 'passw|secret|token|dsn|postgres(ql)?://|STATEMENT:' | grep -vF -e "$PW" -e "${KRATOS_REVOKER_PW:-$PW}" | tail -80 || true
     done
   } >&2
 }
