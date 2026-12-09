@@ -33,19 +33,27 @@
 
 # --- contrib package source ----------------------------------------------
 # The contrib RPM comes from one of two stages, chosen by CONTRIB_FROM:
-#   cache   (default) our last good published image, pinned by digest below.
-#           Its installed pgedge-postgresql16-contrib is checked against the
-#           header digest of the package as pgEdge built it (SHA256HEADER) and
-#           every file against the digests in that header (rpm -V), then
-#           rebuilt into an RPM with rpmrebuild (EPEL) reproducibly: the main
-#           stage installs it only when its sha256 matches the pin. No step
-#           reaches dnf.pgedge.com, so the image builds while that repo is down.
-#   pgedge  the pgedge repo the base enables, by exact version-release. Use it
-#           for a base bump, when the cache image cannot hold the new contrib.
-# Base bump: set CONTRIB_FROM=pgedge with the new base and contrib ARGs. After
-# main publishes that image, point CONTRIB_CACHE_IMAGE at it, set
-# CONTRIB_FROM=cache, and take the four sha256 pins from the build: the cache
-# stage prints the header digest when it differs, and
+#   cache   (default) a bridge while dnf.pgedge.com does not serve: the package
+#           is copied out of our last good published image, pinned by digest
+#           below, only after it is tied back to pgEdge. The installed header's
+#           signature is checked against pgEdge's RPM signing key, committed as
+#           build/pgedge-rpm-packages.asc and pinned by its primary fingerprint
+#           (PGEDGE_RPM_KEY_FPR), never against a key in that image's rpmdb
+#           (build/rpm-header-sig.py: rpm 4.16 does not check a signature made
+#           by a signing subkey, which pgEdge uses, so gpg checks it). Then
+#           rpm -V checks every file against the digests in that signed header,
+#           and the package is rebuilt into an RPM with rpmrebuild (EPEL, pinned
+#           below) reproducibly: the main stage installs it only when its sha256
+#           matches the pin. No step reaches dnf.pgedge.com.
+#   pgedge  the pgedge repo the base enables, by exact version-release, with
+#           dnf's own signature check. It replaces the bridge: once
+#           dnf.pgedge.com serves again, CONTRIB_FROM goes back to pgedge, and
+#           the cache stage, its pins, the key file and the side-b offline build
+#           (.github/workflows/postgres-spock.yml) are removed in that change.
+# The key file was exported from pgEdge's base image below (its rpmdb's
+# gpg-pubkey-b212ddac); compare it with https://dnf.pgedge.com/keys/pgedge-rsa.pub
+# when that serves. A new rpmrebuild release, or a new contrib, means new RPM
+# pins: the cache stage prints the header digest when it differs, and
 #   docker buildx build --platform linux/<arch> --target contrib-cache \
 #     --output type=local,dest=<dir> ops/postgres/spock && sha256sum <dir>/rpm/*.rpm
 # gives the RPM's (once per architecture).
@@ -58,8 +66,12 @@ ARG POSTGRES_CONTRIB_VERSION=16.15
 ARG PGEDGE_CONTRIB_RELEASE=1.el9
 ARG CONTRIB_HEADER_SHA256_X86_64=dcc7ef29cf47843dfa2e617eb2f63338bfe828a1b5b496cddcfff6862e512930
 ARG CONTRIB_HEADER_SHA256_AARCH64=8dcc2057899c58af4ee9a8c4c8d7e9c59d5ab3dba01c83c1579af6c586060808
+ARG PGEDGE_RPM_KEY_FPR=1D4C01A20C2A2C8748ED992D947BF4EFB212DDAC
+ARG RPMREBUILD_NEVRA=rpmrebuild-2.21-1.el9
 USER root
 RUN --mount=type=bind,source=build/spec-installed-files.sh,target=/tmp/spec-installed-files.sh \
+    --mount=type=bind,source=build/rpm-header-sig.py,target=/tmp/rpm-header-sig.py \
+    --mount=type=bind,source=build/pgedge-rpm-packages.asc,target=/tmp/pgedge-rpm-packages.asc \
     set -eu \
  && case "${TARGETARCH:-amd64}" in \
       amd64) HDR=$CONTRIB_HEADER_SHA256_X86_64 ;; \
@@ -70,8 +82,9 @@ RUN --mount=type=bind,source=build/spec-installed-files.sh,target=/tmp/spec-inst
  && rpm -q "$pkg" \
  && got=$(rpm -q --qf '%{SHA256HEADER}' "$pkg") \
  && { [ "$got" = "$HDR" ] || { echo "contrib cache: $pkg header sha256 is $got, pinned $HDR"; exit 1; }; } \
+ && python3 /tmp/rpm-header-sig.py "$pkg" /tmp/pgedge-rpm-packages.asc "$PGEDGE_RPM_KEY_FPR" \
  && rpm -V "$pkg" \
- && dnf install -y --setopt=logdir=/tmp/dnf-log --setopt='*.countme=0' --disablerepo='pgedge*' rpmrebuild \
+ && dnf install -y --setopt=logdir=/tmp/dnf-log --setopt='*.countme=0' --disablerepo='pgedge*' "$RPMREBUILD_NEVRA" \
  && printf '%s\n' '%use_source_date_epoch_as_buildtime 1' '%clamp_mtime_to_source_date_epoch 1' \
       '%_buildhost reproducible' '%source_date_epoch_from_changelog 0' > /root/.rpmmacros \
  && mkdir /rpm \

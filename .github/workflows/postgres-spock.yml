@@ -50,7 +50,7 @@ permissions:
 jobs:
   revocation-rollout:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -79,6 +79,10 @@ jobs:
       # and none of the admin stores' own databases; any other host, all four.
       - name: A first boot makes the admin stores' own databases only when born with the flag false
         run: ops/postgres/spock/tests/init-admin-stores/run.sh
+      # The contrib cache is tied back to pgEdge: its header signature checks
+      # against pgEdge's pinned key and nothing else (the pull adds about a minute).
+      - name: The contrib cache's provenance check refuses any key but pgEdge's
+        run: ops/postgres/spock/tests/contrib-provenance/run.sh
 
   reproducible:
     # Build the image twice from this commit with the settings
