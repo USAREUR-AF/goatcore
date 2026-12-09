@@ -138,6 +138,14 @@
   vars:
     ory_spock_ownership_databases: "{{ ory_spock_databases }}"
 
+- name: "ory-narrow-repset | the server name this node's own DSN verifies belongs to postgres-a alone"
+  # host=postgres-a against this site's bundle: no other entry of this site
+  # may carry that name. Before any file or DSN changes.
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-server-name-check.yml"
+  vars:
+    ssnc_names: [{site: "{{ site_id }}", name: postgres-a, use: "this node's own DSN"}]
+  when: ory_spock_dsn_tls | bool
+
 # The replicator signs in from a password file, never from a password in a DSN.
 # This role creates subscriptions on this host only, so the file is written and
 # proved here, before any DSN is created or rewritten.
@@ -316,6 +324,21 @@
       {{ ory_spock_peer_sites | difference(ory_spock_spire_hosts | list) or 'none' }}.
       Nothing was changed.
     quiet: true
+  when:
+    - ory_spock_dsn_tls | bool
+    - ory_spock_peer_sites | length > 0
+
+- name: "ory-narrow-repset | the server names its peer DSNs verify belong to postgres-a alone"
+  # Each peer's name (as tasks/per_subscription.yml writes it), a DNS name
+  # only of its site's postgres-a entries. Before any DSN changes.
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-server-name-check.yml"
+  vars:
+    ssnc_names: >-
+      {%- set out = [] -%}
+      {%- for site, h in (ory_spock_peer_hosts | default({})).items() -%}
+      {%-   set _ = out.append({'site': site, 'name': hostvars[h].spock_mesh_publisher_name | default(hostvars[h].postgres_tls_name | default(''), true), 'use': 'peer ' ~ h}) -%}
+      {%- endfor -%}
+      {{ out }}
   when:
     - ory_spock_dsn_tls | bool
     - ory_spock_peer_sites | length > 0

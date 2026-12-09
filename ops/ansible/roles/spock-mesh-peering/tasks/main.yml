@@ -248,6 +248,20 @@
     quiet: true
   when: spock_dsn_tls | bool
 
+- name: "spock-mesh | the server names its TLS DSNs verify belong to postgres-a alone"
+  # This site's publisher name (the peers dial it) and each peer's, each a
+  # DNS name only of its site's postgres-a entries. Before any file or DSN
+  # changes.
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-server-name-check.yml"
+  vars:
+    ssnc_names: >-
+      {%- set out = [{'site': site_id, 'name': spock_mesh_publisher_name | default(''), 'use': 'this site, spock_mesh_publisher_name'}] -%}
+      {%- for p in spock_mesh_target_peers -%}
+      {%-   set _ = out.append({'site': p.site_id, 'name': p.publisher_name, 'use': 'peer ' ~ p.node_name}) -%}
+      {%- endfor -%}
+      {{ out }}
+  when: spock_dsn_tls | bool
+
 - name: "spock-mesh | the address and TLS parts of every DSN"
   # Off: host=<mesh ip>, as spock-dsn wrote it. On: libpq dials hostaddr and
   # verifies the certificate against host, so no DNS lookup is added; the

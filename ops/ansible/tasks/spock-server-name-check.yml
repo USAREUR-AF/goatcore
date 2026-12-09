@@ -1,0 +1,79 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# The server names the replicator's TLS DSNs verify belong to postgres-a alone.
+#
+# A DSN with sslmode=verify-full and sslrootcert = one site's SPIRE bundle
+# accepts any certificate that site's SPIRE server issues carrying the host=
+# name. So each name must be a DNS name only of that site's postgres-a entries
+# (roles/spire tasks/postgres-entry.yml: a host's postgres_tls_name, then
+# postgres-a), and of no other registration entry, platform entry, per-service
+# entry (door-admit-, oauth2-proxy-) or the replicator's own entry
+# (spock_replicator_spiffe_cn). The entries are read where roles/spire reads
+# them: the site's SPIRE server host's spire_registration_entries, else
+# roles/spire's defaults file, and its spire_platform_workload_entries.
+# A static postgres-a entry passes only with no parent_node (the SPIRE server
+# host) or a parent_node among that site's postgres-a hosts.
+#
+# Input: ssnc_names, a list of {site, name, use}: the site whose bundle verifies
+# the name, the name (host=), and what dials it (for the message). Reads only
+# inventory; callers include it before any change.
+
+- name: "spock server names | each name a TLS DSN verifies is a DNS name of that site's postgres-a only"
+  ansible.builtin.assert:
+    that:
+      - ssnc_refused | length == 0
+    fail_msg: >-
+      A TLS DSN verifies the server as host=<name> against that site's SPIRE
+      bundle, so the name must belong to that site's postgres-a alone (its
+      hosts' postgres_tls_name, or postgres-a) and to no other SPIRE entry.
+      Refused: {{ ssnc_refused | join('; ') }}. Nothing was changed.
+    quiet: true
+  vars:
+    ssnc_refused: >-
+      {%- set bad = [] -%}
+      {%- set defaults_rows = (lookup('ansible.builtin.file', role_path ~ '/../spire/defaults/main.yml') | from_yaml).spire_registration_entries -%}
+      {%- for n in ssnc_names -%}
+      {%-   set name = n.name | default('') | string -%}
+      {%-   set why = [] -%}
+      {%-   set site_hosts = groups.get('mgmt_hosts', []) | map('extract', hostvars)
+                             | selectattr('site_id', 'defined') | selectattr('site_id', 'equalto', n.site)
+                             | map(attribute='inventory_hostname') | list -%}
+      {%-   set spire = groups.get('mgmt_hosts', []) | map('extract', hostvars)
+                        | selectattr('site_id', 'defined') | selectattr('site_id', 'equalto', n.site)
+                        | selectattr('spire_enabled', 'defined') | selectattr('spire_enabled')
+                        | map(attribute='inventory_hostname') | list -%}
+      {%-   set hv = hostvars[spire[0]] if spire | length > 0 else {} -%}
+      {%-   set rows = hv.spire_registration_entries | default(defaults_rows) -%}
+      {%-   set own = ['postgres-a'] + (site_hosts | map('extract', hostvars)
+                                        | map(attribute='postgres_tls_name', default='') | reject('equalto', '') | list) -%}
+      {%-   if name | length == 0 -%}
+      {%-     set _ = why.append('empty') -%}
+      {%-   elif name not in own -%}
+      {%-     set _ = why.append('not a name of its postgres-a entries ' ~ (own | join(', '))) -%}
+      {%-   endif -%}
+      {%-   if spire | length == 0 -%}
+      {%-     set _ = why.append('no spire_enabled host on ' ~ n.site) -%}
+      {%-   endif -%}
+      {%-   for r in rows -%}
+      {%-     if name in ([r.cn_dns_name | default('')] + (r.extra_dns_names | default([])))
+                and not (r.spiffe_id | default('') == 'postgres-a' and r.parent_node | default('') in [''] + site_hosts) -%}
+      {%-       set _ = why.append('also a DNS name of registration entry ' ~ (r.spiffe_id | default(r.cn_dns_name | default('?')))) -%}
+      {%-     endif -%}
+      {%-   endfor -%}
+      {%-   for r in hv.spire_platform_workload_entries | default([]) -%}
+      {%-     if name in ([r.cn_dns_name | default('')] + (r.extra_dns_names | default([]))) -%}
+      {%-       set _ = why.append('also a DNS name of platform entry ' ~ (r.spiffe_id | default(r.cn_dns_name | default('?')))) -%}
+      {%-     endif -%}
+      {%-   endfor -%}
+      {%-   if name is match('^(door-admit-|oauth2-proxy-)') -%}
+      {%-     set _ = why.append('a per-service entry name') -%}
+      {%-   endif -%}
+      {%-   if name == spock_replicator_spiffe_cn | default('') | string -%}
+      {%-     set _ = why.append("the replicator's certificate name") -%}
+      {%-   endif -%}
+      {%-   if why | length > 0 -%}
+      {%-     set _ = bad.append(n.site ~ ' "' ~ name ~ '" (' ~ n.use | default('DSN') ~ '): ' ~ (why | join(', '))) -%}
+      {%-   endif -%}
+      {%- endfor -%}
+      {{ bad }}

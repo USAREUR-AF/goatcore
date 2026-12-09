@@ -33,6 +33,17 @@
     quiet: true
   tags: [streaming-repl, primary, standby]
 
+- name: "Standby | the primary's name primary_conninfo verifies belongs to postgres-a alone"
+  # postgres_primary_tls_name against this site's bundle: a DNS name only of
+  # this site's postgres-a entries. Before any change on the standby.
+  when:
+    - (router_role | upper) == 'B'
+    - postgres_streaming_tls | bool
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-server-name-check.yml"
+  vars:
+    ssnc_names: [{site: "{{ site_id }}", name: "{{ postgres_primary_tls_name }}", use: primary_conninfo}]
+  tags: [streaming-repl, standby]
+
 - name: "Primary | ensure replicator role exists with provided password"
   when: (router_role | upper) == 'A'
   ansible.builtin.command:

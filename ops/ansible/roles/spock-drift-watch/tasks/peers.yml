@@ -59,6 +59,17 @@
     label: "{{ item.name | default('?') }}"
   when: spock_drift_watch_tls | bool
 
+- name: With TLS on, each peer's tls_name belongs to its site's postgres-a alone
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-server-name-check.yml"
+  vars:
+    ssnc_names: >-
+      {%- set out = [] -%}
+      {%- for p in spock_drift_watch_peer_list -%}
+      {%-   set _ = out.append({'site': p.bundle_site | default(''), 'name': p.tls_name | default(''), 'use': 'drift-watch peer ' ~ p.name | default('?')}) -%}
+      {%- endfor -%}
+      {{ out }}
+  when: spock_drift_watch_tls | bool
+
 - name: With TLS off, no peer names tls_name or bundle_site
   # A peer with them connects with TLS whatever the switch says; the switch
   # also decides whether the TLS check timer runs, so the two stay together.

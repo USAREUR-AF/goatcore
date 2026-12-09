@@ -36,6 +36,10 @@ image's pg_hba.conf:
   - the CN is refused unless exactly one SPIRE entry carries it, pinned to this
     site's postgres-a or to none, and it may not take a per-service prefix;
     GOAT_PG_TLS=required is refused while any SCRAM line exists
+Every server name a TLS DSN verifies (tasks/spock-server-name-check.yml) is a
+DNS name only of its site's postgres-a entries; another registration entry,
+platform entry, per-service name or the replicator's CN carrying it is refused,
+in each role before any file or DSN changes.
 Step 4 (spock_pg_hba_step4 and every cert-only switch) is refused before any change
 in spock-mesh-peering, ory-narrow-repset and postgres-streaming-replication.
 The Spock behaviour itself is measured by the lab harness in run.sh.
@@ -817,6 +821,145 @@ class DriftWatchPeersTls(unittest.TestCase):
     def test_tls_asserts_read_the_derived_list(self):
         for name in ("With TLS on, each peer", "With TLS off, no peer"):
             self.assertEqual(task(DRIFT / "tasks/peers.yml", name)["loop"], "{{ spock_drift_watch_peer_list }}")
+
+
+SSNC = SHARED / "tasks/spock-server-name-check.yml"
+STREAM_MAIN = ROOT / "ops/ansible/roles/postgres-streaming-replication/tasks/main.yml"
+
+
+def ssnc(ctx, names):
+    """The refusals tasks/spock-server-name-check.yml finds for names."""
+    (t,) = yaml.safe_load(SSNC.read_text())
+    c = dict(ctx, ssnc_names=names)
+    c["ssnc_refused"] = render(t["vars"]["ssnc_refused"], c)
+    for cond in t["ansible.builtin.assert"]["that"]:
+        if not render("{{ (" + cond + ") | bool }}", c):
+            return c["ssnc_refused"]
+    return []
+
+
+class ServerNameCheck(unittest.TestCase):
+    """Each server name a TLS DSN verifies (host=) is a DNS name only of that
+    site's postgres-a entries, so no other certificate the site's SPIRE server
+    issues can stand in for the server."""
+    NAME = "pg.zagros-a.example.org"
+
+    def ctx(self, **kw):
+        return named(hba_ctx(**kw), "a1", self.NAME)
+
+    def one(self, ctx, name=None, site="zagros-a"):
+        return ssnc(ctx, [{"site": site, "name": self.NAME if name is None else name, "use": "test"}])
+
+    def test_postgres_a_names_pass(self):
+        self.assertEqual(self.one(self.ctx()), [])
+        self.assertEqual(self.one(self.ctx(), name="postgres-a"), [])
+        # postgres-a's own entry, under the SPIRE server's agent or a postgres-a host of the site.
+        pg = {"spiffe_id": "postgres-a", "cn_dns_name": self.NAME, "extra_dns_names": ["postgres-a"]}
+        self.assertEqual(self.one(self.ctx(rows=[pg])), [])
+        self.assertEqual(self.one(self.ctx(rows=[dict(pg, parent_node="a2")])), [])
+        # The defaults file's entries carry neither name.
+        self.assertEqual(self.one(self.ctx(), name="postgres-a"), [])
+
+    def test_refusals(self):
+        n = self.NAME
+        cases = {
+            "another registration entry carries the name": (self.ctx(rows=[{"spiffe_id": "traefik", "cn_dns_name": n}]), None),
+            "another entry carries it as an extra name": (
+                self.ctx(rows=[{"spiffe_id": "traefik", "cn_dns_name": "traefik", "extra_dns_names": [n]}]), None),
+            "another entry carries postgres-a": (
+                self.ctx(rows=[{"spiffe_id": "traefik", "cn_dns_name": "traefik", "extra_dns_names": ["postgres-a"]}]),
+                "postgres-a"),
+            "a platform entry carries the name": (self.ctx(platform=[{"spiffe_id": "x/y", "cn_dns_name": n}]), None),
+            "a postgres-a entry pinned to another site": (
+                self.ctx(rows=[{"spiffe_id": "postgres-a", "cn_dns_name": n, "parent_node": "b1"}]), None),
+            "a name no postgres-a entry of the site carries": (self.ctx(), "pg.other.example.org"),
+            "another site's server name": (named(self.ctx(), "b1", "pg.zagros-b.example.org"), "pg.zagros-b.example.org"),
+            "a per-service name": (self.ctx(), "door-admit-x"),
+            "the replicator's certificate name": (named(self.ctx(), "a2", "pg-replicator.zagros-a.example.org"),
+                                                  "pg-replicator.zagros-a.example.org"),
+            "an empty name": (self.ctx(), ""),
+        }
+        for why, (ctx, name) in cases.items():
+            with self.subTest(why):
+                got = self.one(ctx, name)
+                self.assertEqual(len(got), 1, got)
+                self.assertTrue(got[0].startswith("zagros-a "), got)
+
+    def test_a_site_without_a_spire_server_is_refused(self):
+        ctx = self.ctx()
+        ctx["hostvars"]["a1"]["spire_enabled"] = False
+        (got,) = self.one(ctx)
+        self.assertIn("no spire_enabled host on zagros-a", got)
+
+    def test_each_name_is_checked_against_its_own_site(self):
+        ctx = named(self.ctx(), "b1", "pg.zagros-b.example.org")
+        ctx["hostvars"]["b1"]["spire_enabled"] = True
+        ctx["hostvars"]["b1"]["spire_registration_entries"] = [{"spiffe_id": "traefik", "cn_dns_name": "pg.zagros-b.example.org"}]
+        got = ssnc(ctx, [{"site": "zagros-a", "name": self.NAME, "use": "own"},
+                         {"site": "zagros-b", "name": "pg.zagros-b.example.org", "use": "peer b1"}])
+        self.assertEqual(len(got), 1, got)
+        self.assertIn("zagros-b", got[0])
+        self.assertIn("registration entry traefik", got[0])
+
+    def test_message_says_nothing_changed(self):
+        (t,) = yaml.safe_load(SSNC.read_text())
+        self.assertIn("Nothing was changed.", t["ansible.builtin.assert"]["fail_msg"])
+
+    def include(self, path, name):
+        t = task(path, name)
+        self.assertEqual(t["ansible.builtin.include_tasks"], "{{ role_path }}/../../tasks/spock-server-name-check.yml")
+        return t
+
+    def test_every_tls_dsn_role_checks_its_names_before_any_file_or_dsn_changes(self):
+        # (file, the include's name, the first task that writes a file or DSN it guards)
+        cases = (
+            (ROLE / "tasks/main.yml", "spock-mesh | the server names its TLS DSNs verify belong to postgres-a alone",
+             "spock-mesh | the replicator's password file on this host and each peer"),
+            (ORY / "tasks/main.yml", "ory-narrow-repset | the server name this node's own DSN verifies belongs to postgres-a alone",
+             "ory-narrow-repset | the replicator's password file on this host"),
+            (ORY / "tasks/main.yml", "ory-narrow-repset | the server names its peer DSNs verify belong to postgres-a alone",
+             "ory-narrow-repset | each peer site's SPIRE bundle on this host"),
+            (STREAM_MAIN, "Standby | the primary's name primary_conninfo verifies belongs to postgres-a alone",
+             "Primary | ensure replicator role exists with provided password"),
+            (DRIFT / "tasks/peers.yml", "With TLS on, each peer's tls_name belongs to its site's postgres-a alone",
+             "With TLS off, no peer names tls_name or bundle_site"),
+        )
+        for path, name, first in cases:
+            names = [t.get("name", "") for t in yaml.safe_load(path.read_text())]
+            with self.subTest(name):
+                self.include(path, name)
+                self.assertLess(names.index(name), names.index(first))
+        # The peer check follows the facts it reads.
+        names = [t.get("name", "") for t in yaml.safe_load((ORY / "tasks/main.yml").read_text())]
+        self.assertGreater(names.index(cases[2][1]), names.index("ory-narrow-repset | the peer host of each peer site"))
+        names = [t.get("name", "") for t in yaml.safe_load((ROLE / "tasks/main.yml").read_text())]
+        self.assertGreater(names.index(cases[0][1]), names.index("spock-mesh | the peer sites (tasks/peer-sites.yml)"))
+
+    def test_names_handed_to_the_check(self):
+        t = self.include(ROLE / "tasks/main.yml", "spock-mesh | the server names its TLS DSNs verify")
+        self.assertEqual(t["when"], "spock_dsn_tls | bool")
+        got = render(t["vars"]["ssnc_names"], {
+            "site_id": "zagros-a", "spock_mesh_publisher_name": self.NAME,
+            "spock_mesh_target_peers": [{"site_id": "zagros-b", "publisher_name": "pg.zagros-b.example.org", "node_name": "n_b"}]})
+        self.assertEqual([(x["site"], x["name"]) for x in got],
+                         [("zagros-a", self.NAME), ("zagros-b", "pg.zagros-b.example.org")])
+        t = self.include(ORY / "tasks/main.yml", "ory-narrow-repset | the server names its peer DSNs verify")
+        got = render(t["vars"]["ssnc_names"], {
+            "ory_spock_peer_hosts": {"zagros-b": "b1", "zagros-c": "c1"},
+            "hostvars": {"b1": {"spock_mesh_publisher_name": "pg.b.example.org"},
+                         "c1": {"spock_mesh_publisher_name": "", "postgres_tls_name": "pg.c.example.org"}}})
+        self.assertEqual([(x["site"], x["name"]) for x in got],
+                         [("zagros-b", "pg.b.example.org"), ("zagros-c", "pg.c.example.org")])
+        t = self.include(ORY / "tasks/main.yml", "ory-narrow-repset | the server name this node's own DSN")
+        self.assertEqual(t["vars"]["ssnc_names"][0]["name"], "postgres-a")
+        t = self.include(STREAM_MAIN, "Standby | the primary's name primary_conninfo verifies")
+        self.assertIn("(router_role | upper) == 'B'", t["when"])
+        self.assertIn("postgres_streaming_tls | bool", t["when"])
+        self.assertEqual(t["vars"]["ssnc_names"][0]["name"], "{{ postgres_primary_tls_name }}")
+        t = self.include(DRIFT / "tasks/peers.yml", "With TLS on, each peer's tls_name belongs")
+        got = render(t["vars"]["ssnc_names"], {"spock_drift_watch_peer_list": [
+            {"name": "zagros-b", "tls_name": "pg.b.example.org", "bundle_site": "zagros-b"}]})
+        self.assertEqual([(x["site"], x["name"]) for x in got], [("zagros-b", "pg.b.example.org")])
 
 
 class Step4Refused(unittest.TestCase):
