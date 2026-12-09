@@ -54,13 +54,14 @@
 # calls (files/admin-stores-shared-database.sh spock-access):
 #   - the console's login: USAGE on schema spock and SELECT on
 #     spock.replication_set_table, which it reads at every start
-#     (ops/goat-id-console/internal/pgstore/pgstore.go Replicated), and EXECUTE
-#     on spock.sub_show_status, which the org registry's cut-off check calls
-#     before a merge or unmerge (internal/orgstore/cutoff.go). The
-#     sub_show_status grant is interim: it is removed once that check reads
-#     Spock's tables instead;
-#   - the replicator: EXECUTE on every spock routine, as spock-mesh-peering
-#     grants it.
+#     (ops/goat-id-console/internal/pgstore/pgstore.go Replicated), and on
+#     spock.local_node, spock.subscription and spock.local_sync_status, which
+#     the org registry's cut-off check reads before a merge or unmerge
+#     (internal/orgstore/cutoff.go); EXECUTE on no spock routine (an EXECUTE
+#     on spock.sub_show_status it holds is revoked);
+#   - the replicator: EXECUTE on the five routines spock-mesh-peering grants it
+#     (spock_mesh_replicator_routines), none on replicate_ddl; every other
+#     spock routine is revoked from it.
 # Run on every deploy, so a routine an extension update adds loses PUBLIC
 # EXECUTE at the next one. The extension is made here when absent, so the
 # grants hold whether this runs before or after spock-mesh-peering wires the

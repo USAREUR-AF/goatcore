@@ -132,6 +132,32 @@ libpq runs inside the subscriber's Postgres container (the apply and sync worker
 
 Not covered by this, each not built: one replicator login per site instead of one per goatnet; `pg_hba.conf` lines for the replicator limited to peer addresses; TLS with `sslmode=verify-full` and client certificates on Spock connections.
 
+## Who may call Spock's functions
+
+Spock's functions change replication itself: they create and drop nodes, subscriptions and
+replication sets, and queue statements for every subscriber. So only the replicator calls them,
+and only the few a subscriber needs on its provider.
+
+| Login | Spock functions it may call | Spock tables it may read |
+|---|---|---|
+| PUBLIC (every login) | none | none |
+| The replicator (`spock-mesh-peering`, `ory-narrow-repset`) | `spock.node_info()`, `spock.repset_show_table(regclass, text[])`, `spock.table_data_filtered(anyelement, regclass, text[])`, `spock.pause_apply_workers()`, `spock.resume_apply_workers()`; no `replicate_ddl` | all, in schema `spock` |
+| The monitoring login (postgres-exporter) | none | `spock.subscription`, `spock.local_node`, `spock.local_sync_status`, `spock.resolutions`, `spock.exception_log` |
+
+The list is `spock_mesh_replicator_routines` in `spock-mesh-peering`'s defaults and
+`ory_spock_replicator_routines` in `ory-narrow-repset`'s; a test keeps the two equal. It is the set
+a subscriber with no other EXECUTE needs to create its subscription and replicate, found in the
+two-site Docker test. Both roles revoke EXECUTE on every Spock routine from PUBLIC and the
+replicator and grant the list, in one transaction, on every pass: PostgreSQL gives PUBLIC EXECUTE
+on every new function, so a routine a Spock upgrade adds loses it at the next converge. The image's
+init script revokes PUBLIC's EXECUTE where it creates the extension. The exporter reads a
+subscription's status from the tables above and `pg_stat_activity`, as `spock.sub_show_status()`
+computes it, so it needs no EXECUTE.
+
+The replicator also logs in from fewer places in the design: `pg_hba.conf` admits it from each
+peer site's address, the site's own address, and its streaming standby's, in place of any
+address. That is designed, not built.
+
 ## Status
 
 | Part | Status |
@@ -155,3 +181,6 @@ Not covered by this, each not built: one replicator login per site instead of on
 | `spock_mesh_expected_subscriptions{datname}` written to node-exporter's textfile directory by this role and `ory-narrow-repset`, one per declared peer site for each database each wires; `SpockMeshSubscriptionsMissing` fires when fewer replicate, including a subscription that never started | built; measured on a five-site Docker mesh and by promtool; the files by `roles/spock-mesh-peering/tests/test-expected-metrics.sh` |
 | Room for the mesh's slots: 64 replication slots and 64 WAL senders per site in the postgres-spock image (#2292), one per other site for each replicated database and one for a streaming standby ([`ops/postgres/spock/README.md`](../../ops/postgres/spock/README.md), "Slot and sender capacity"); takes effect at a Postgres restart, a pair's standby first | built; not measured on a deployment |
 | Room for the mesh's background workers: `max_worker_processes` 96 (#2292), for D × N + 3 Spock and replication workers at D replicated databases and N sites, and 8 parallel workers (same section) | built; measured in a Docker mesh of three, four and five sites (12, 15 and 18 workers; 16 held four sites), and with 48 at five and eleven sites (18 and 36 workers, all 60 and 330 subscriptions `replicating`); not measured on a deployment |
+| PUBLIC holds no EXECUTE on Spock's functions; the replicator holds EXECUTE on the five routines in `spock_mesh_replicator_routines` only, and none on `replicate_ddl` | built; measured by the two-site Docker test [`exporter-every-database/run.sh`](../../ops/postgres/spock/tests/exporter-every-database/run.sh) (replication and every exporter metric work with a non-superuser replicator holding only the list; `replicate_ddl` refused to it in every database at both sites) and by [`test_spock_public_execute.py`](../../tests/test_spock_public_execute.py) (the two roles' lists equal; no grant on every Spock function anywhere in `ops/`); [`ops/scripts/spock-ddl-verify.sh`](../../ops/scripts/spock-ddl-verify.sh) checks it on a site host; not measured on a deployment |
+| The monitoring login reads the five Spock tables above and no other, and executes no Spock routine; [`ops/scripts/spock-monitoring-grants.sh`](../../ops/scripts/spock-monitoring-grants.sh) brings a running host to the observability role's grants without a full converge, and `spock-ddl-verify.sh` fails while monitoring holds more. Before the revoke reaches a running site, the exporter's new queries go to the hosts [`ops/scripts/observability-role-hosts.py`](../../ops/scripts/observability-role-hosts.py) derives from the inventory (where `site-bootstrap.yml` applies the observability role), and [`ops/scripts/spock-exporter-queries-check.sh`](../../ops/scripts/spock-exporter-queries-check.sh) fails on any host whose running postgres-exporter still calls a Spock function | built; tested against the postgres-spock image (an older wide grant is taken back, a second run changes nothing) and against the pinned postgres-exporter image (the older queries fail the check, also when the new file is copied but the container not restarted; the new queries and goat-obs's pass); [`test_spock_public_execute.py`](../../tests/test_spock_public_execute.py) keeps both scripts' table lists equal to the role's, both exporters' queries free of Spock function calls, and the host condition equal to `site-bootstrap.yml`'s; not measured on a deployment |
+| `pg_hba.conf` admits the replicator only from peer sites, the site itself and its standby | designed, not built |

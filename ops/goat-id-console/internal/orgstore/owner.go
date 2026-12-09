@@ -43,20 +43,23 @@ func (s *Store) Site() siteid.Identity { return s.site }
 func logOwnerSiteMigration(before int, site siteid.Identity) {
 	switch {
 	case site.SingleSite() && before < 2:
-		slog.Info("org registry: schema versions 2 to 5 (owner_site, value_collisions, parent cycles, merge check) not applied: no site is set (GOAT_SITE), so the store stays at version 1, the version store-migrate export copies back to SQLite")
+		slog.Info("org registry: schema versions 2 to 6 (owner_site, value_collisions, parent cycles, merge check, merge check from Spock's tables) not applied: no site is set (GOAT_SITE), so the store stays at version 1, the version store-migrate export copies back to SQLite")
 	case site.SingleSite():
 		slog.Info(fmt.Sprintf("org registry: the schema is at version %d and no site is set (GOAT_SITE): the owner_site column stays in place and is not read", before))
 	case before < 2:
-		slog.Info("org registry: applied schema versions 2 to 5 (owner_site, value_collisions, parent cycles, merge check): this console has a site, so an org carries the site that owns it",
+		slog.Info("org registry: applied schema versions 2 to 6 (owner_site, value_collisions, parent cycles, merge check, merge check from Spock's tables): this console has a site, so an org carries the site that owns it",
 			slog.String("site", site.Site), slog.String("hub", site.Hub))
 	case before < 3:
-		slog.Info("org registry: applied schema versions 3 to 5 (value_collisions, parent cycles, merge check)",
+		slog.Info("org registry: applied schema versions 3 to 6 (value_collisions, parent cycles, merge check, merge check from Spock's tables)",
 			slog.String("site", site.Site), slog.String("hub", site.Hub))
 	case before < 4:
-		slog.Info("org registry: applied schema versions 4 and 5 (parent cycles, merge check)",
+		slog.Info("org registry: applied schema versions 4 to 6 (parent cycles, merge check, merge check from Spock's tables)",
 			slog.String("site", site.Site), slog.String("hub", site.Hub))
 	case before < 5:
-		slog.Info("org registry: applied schema version 5 (merge check)",
+		slog.Info("org registry: applied schema versions 5 and 6 (merge check, merge check from Spock's tables)",
+			slog.String("site", site.Site), slog.String("hub", site.Hub))
+	case before < 6:
+		slog.Info("org registry: applied schema version 6 (merge check from Spock's tables)",
 			slog.String("site", site.Site), slog.String("hub", site.Hub))
 	}
 }
