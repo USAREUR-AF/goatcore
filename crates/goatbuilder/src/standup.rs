@@ -2226,7 +2226,7 @@ fn phase11_owner_word(owner: &str) -> String {
 /// ops/scripts/goat-standup.sh decides the same, and phase 1 scans its plan.
 fn bootstrap_owner(lite_admin: Option<String>, owner_email_exported: bool, deploy_owner: Option<String>) -> String {
     lite_admin
-        .or_else(|| if owner_email_exported { None } else { deploy_owner })
+        .or(if owner_email_exported { None } else { deploy_owner })
         .unwrap_or_else(|| "$OWNER_EMAIL".to_string())
 }
 
