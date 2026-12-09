@@ -15,7 +15,9 @@ mod affiliation;
 
 use clap::Subcommand;
 use panoscope_core::peername;
-use panoscope_core::portal::{NewInvite, NewVendor, OnboardedOrg, PortalError, Proposal};
+use panoscope_core::portal::{
+    NewInvite, NewVendor, OnboardedOrg, PortalClient, PortalError, Proposal,
+};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -2268,16 +2270,10 @@ async fn run_queue(
             Ok(())
         }
         QueueAction::Approve { id, json } => {
-            let res = match portal.decide_proposal(&id, "approve", "").await {
-                Ok(r) => r,
-                Err(PortalError::Http { status, .. }) if status.as_u16() == 409 => {
-                    anyhow::bail!(
-                        "cannot approve {id}: it is not sponsor-approved yet — a sponsor must vouch \
-                         for it first (stage 2). See `goat admin queue ls --status proposed`."
-                    );
-                }
-                Err(e) => return Err(super::vendor::append_onboard_hint(portal, e.into())),
-            };
+            let res = portal
+                .decide_proposal(&id, "approve", "")
+                .await
+                .map_err(|e| map_queue_decision_err(portal, e))?;
             if json {
                 println!(
                     "{}",
@@ -2298,22 +2294,15 @@ async fn run_queue(
             portal
                 .decide_proposal(&id, "reject", note.as_deref().unwrap_or(""))
                 .await
-                .map_err(|e| super::vendor::append_onboard_hint(portal, e.into()))?;
+                .map_err(|e| map_queue_decision_err(portal, e))?;
             println!("rejected {id}");
             Ok(())
         }
         QueueAction::SponsorApprove { id, json } => {
-            match portal.decide_proposal(&id, "sponsor-approve", "").await {
-                Ok(_) => {}
-                Err(PortalError::Http { status, .. }) if status.as_u16() == 409 => {
-                    anyhow::bail!(
-                        "cannot sponsor-approve {id}: it is not a complete, proposed draft — \
-                         the candidate must finish their submission first, or it is already past \
-                         stage 2. See `goat admin queue ls --status proposed`."
-                    );
-                }
-                Err(e) => return Err(super::vendor::append_onboard_hint(portal, e.into())),
-            }
+            portal
+                .decide_proposal(&id, "sponsor-approve", "")
+                .await
+                .map_err(|e| map_queue_decision_err(portal, e))?;
             if json {
                 println!(
                     "{}",
@@ -2329,11 +2318,59 @@ async fn run_queue(
             portal
                 .decide_proposal(&id, "sponsor-reject", note.as_deref().unwrap_or(""))
                 .await
-                .map_err(|e| super::vendor::append_onboard_hint(portal, e.into()))?;
+                .map_err(|e| map_queue_decision_err(portal, e))?;
             println!("sponsor-rejected {id}");
             Ok(())
         }
     }
+}
+
+fn map_queue_decision_err(portal: &PortalClient, error: PortalError) -> anyhow::Error {
+    crate::errors::PortalRefusal::map(error, false, |error| {
+        let Some(status) = error.http_status() else {
+            return super::vendor::append_onboard_hint(portal, error.into());
+        };
+        let (summary, fallback) = match (error.error_code(), status.as_u16()) {
+            (Some("not_owner"), _) => (
+                "The site that owns this request must record its decision.",
+                "Open the request at the owning site and record the decision there.",
+            ),
+            (_, 401) => (
+                "The console did not accept your API key.",
+                "Check the key for the active context.",
+            ),
+            (_, 403) => (
+                "You do not have permission to make this decision.",
+                "Ask an onboarding administrator to review this request.",
+            ),
+            (_, 404) => (
+                "This onboarding request could not be found.",
+                "Run `goat admin queue ls` to check the request ID.",
+            ),
+            (_, 409) => (
+                "This request has changed or is at a different stage.",
+                "Run `goat admin queue ls` to review the current request.",
+            ),
+            (_, 500..=599) => (
+                "The console could not complete this decision.",
+                "Check the queue before attempting the decision again.",
+            ),
+            _ => (
+                "The console refused the decision.",
+                "Review the request before trying again.",
+            ),
+        };
+        let mapped = anyhow::anyhow!(
+            "{}\n  help: {}",
+            error.server_message().unwrap_or(summary),
+            error.recovery_message().unwrap_or(fallback)
+        );
+        if status.as_u16() == 404 {
+            super::vendor::append_onboard_hint(portal, mapped)
+        } else {
+            mapped
+        }
+    })
 }
 
 /// Truncate a string to `n` chars for the queue table.
@@ -7569,13 +7606,16 @@ async fn revoke_console_proposal(
                 any_failed = true;
             }
             // Row vanished between list and decide: already gone, not a failure.
-            Err(PortalError::Http { status, .. }) if status.as_u16() == 404 => {}
+            Err(e) if e.http_status().is_some_and(|s| s.as_u16() == 404) => {}
             // The key was refused: every later row would be refused the same
             // way, so warn once and stop instead of sending N doomed requests.
             // Every remaining row stays uncut, so the leg still reads failed.
-            Err(PortalError::Http { status, .. }) if matches!(status.as_u16(), 401 | 403) => {
+            Err(e)
+                if e.http_status()
+                    .is_some_and(|s| matches!(s.as_u16(), 401 | 403)) =>
+            {
                 eprintln!(
-                    "  warning: console offboard for proposal {} (handle {} env {}) was refused ({status}) — the operator key is not accepted, so the remaining eligible rows were not attempted; fix the key and re-run this revoke.",
+                    "  warning: console offboard for proposal {} (handle {} env {}) was refused ({e}) — the operator key is not accepted, so the remaining eligible rows were not attempted; fix the key and re-run this revoke.",
                     p.id, p.handle, p.env
                 );
                 any_failed = true;

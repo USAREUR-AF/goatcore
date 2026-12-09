@@ -485,3 +485,13 @@ Current state to resume from:
 - **Other named follow-on** (from the tier-role-model doc): the `IAM-ADMIN` oauth2-proxy L7 fence wiring (deploy-side).
 
 The public front desk (step 2) and the distinct sponsor-review gate (step 3), once the next candidates, are both built (Build sequence, steps 2 and 3).
+
+
+## Queue decision refusals
+
+Browser and machine queue decisions use the same refusal message and
+recovery. The JSON response retains `error.code` and `error.message`
+and carries the recovery action and message in `recovery`. A decision
+refused with `not_owner` tells the operator to act at the owning site.
+Admin approval of a request awaiting sponsorship calls for a sponsor's
+approval. A request at another stage calls for checking the current queue.
