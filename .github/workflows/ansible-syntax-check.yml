@@ -56,6 +56,8 @@ on:
       - 'ops/goat-zenoh-portal/**'
       # The console store's spock-access test builds the console and restarts it.
       - 'ops/goat-id-console/**'
+      # The wg-cp0-client fixture builds bundle-create, ca-init and wg-cp0-bundle-apply from it.
+      - 'ops/enrollment/**'
       - '.github/workflows/ansible-syntax-check.yml'
 
 concurrency:
