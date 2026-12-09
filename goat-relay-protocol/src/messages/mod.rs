@@ -116,7 +116,12 @@ impl AsRef<[u8]> for PeerId {
 
 impl core::fmt::Debug for PeerId {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "PeerId(\"{}{}\")", String::from_utf8_lossy(self.prefix()), hex(self.hash()))
+        write!(
+            f,
+            "PeerId(\"{}{}\")",
+            String::from_utf8_lossy(self.prefix()),
+            hex(self.hash())
+        )
     }
 }
 
@@ -126,7 +131,12 @@ impl core::fmt::Display for PeerId {
     /// the `Display` impl falls back to hex; tests that match upstream's exact
     /// string form should opt into the base64 helper at the binary crate.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "{}{}", String::from_utf8_lossy(self.prefix()), hex(self.hash()))
+        write!(
+            f,
+            "{}{}",
+            String::from_utf8_lossy(self.prefix()),
+            hex(self.hash())
+        )
     }
 }
 

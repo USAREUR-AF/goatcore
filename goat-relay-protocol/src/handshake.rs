@@ -269,7 +269,9 @@ mod tests {
         // Server side: parse + validate
         let req = HandshakeRequest::parse(&bytes).unwrap();
         let validator = AcceptValidator;
-        validator.validate(req.peer_id(), req.credential_bytes()).unwrap();
+        validator
+            .validate(req.peer_id(), req.credential_bytes())
+            .unwrap();
 
         // Server response: pre-marshaled AuthResponse
         let response = crate::messages::auth::AuthResponse::new(
@@ -279,8 +281,10 @@ mod tests {
         let response_bytes = response.marshal();
 
         // Round-trip the response client-side
-        let parsed_response =
-            crate::messages::auth::AuthResponse::parse(&response_bytes).unwrap();
-        assert_eq!(parsed_response.address, "rels://relay-rlb.legacy.example:33073");
+        let parsed_response = crate::messages::auth::AuthResponse::parse(&response_bytes).unwrap();
+        assert_eq!(
+            parsed_response.address,
+            "rels://relay-rlb.legacy.example:33073"
+        );
     }
 }

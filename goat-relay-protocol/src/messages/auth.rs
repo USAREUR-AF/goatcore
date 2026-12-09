@@ -19,8 +19,8 @@
 //! clean-room read pending — spec §3.1 only captures the wire shape here).
 
 use super::{
-    MsgType, PeerId, HEADER_SIZE, MAGIC, MAX_HANDSHAKE_RESP_SIZE, MAX_HANDSHAKE_SIZE,
-    PEER_ID_SIZE, PROTOCOL_VERSION,
+    MsgType, PeerId, HEADER_SIZE, MAGIC, MAX_HANDSHAKE_RESP_SIZE, MAX_HANDSHAKE_SIZE, PEER_ID_SIZE,
+    PROTOCOL_VERSION,
 };
 use crate::error::{ProtocolError, Result};
 use bytes::Bytes;
@@ -323,7 +323,10 @@ mod tests {
         let p = peer(0x11);
         let mut bytes = Auth::new(p, Bytes::new()).unwrap().marshal();
         bytes[2] = 0x00; // corrupt magic
-        assert!(matches!(Auth::parse(&bytes), Err(ProtocolError::InvalidMagic)));
+        assert!(matches!(
+            Auth::parse(&bytes),
+            Err(ProtocolError::InvalidMagic)
+        ));
     }
 
     #[test]
@@ -350,7 +353,10 @@ mod tests {
     fn auth_response_rejects_invalid_utf8() {
         let mut bytes = vec![PROTOCOL_VERSION, MsgType::AuthResponse as u8];
         bytes.extend_from_slice(&[0xFF, 0xFE, 0xFD]); // invalid UTF-8
-        assert!(matches!(AuthResponse::parse(&bytes), Err(ProtocolError::Parse(_))));
+        assert!(matches!(
+            AuthResponse::parse(&bytes),
+            Err(ProtocolError::Parse(_))
+        ));
     }
 
     #[test]
