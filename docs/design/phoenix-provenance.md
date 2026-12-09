@@ -95,7 +95,11 @@ which machines belong to which site.
   a plain trigger, not `ENABLE ALWAYS`, so it fires only at the site where NetBird inserted the peer and
   not when Spock applies that insert elsewhere. It follows `goat_setup_key_used_record`, the trigger that already counts a site's enrolments from a key
   (`ops/postgres/spock/network-serial/netbird.sql:118`), and goes in the same file. `spock-mesh-peering`
-  installs that file (`ops/ansible/roles/spock-mesh-peering/defaults/main.yml:426`).
+  installs that file (`ops/ansible/roles/spock-mesh-peering/defaults/main.yml:426`). The file creates
+  the trigger disabled, and only when it does not exist yet. `peer-provenance-backfill.yml` enables it
+  once every peer's `netbird` database has the table, because the rows replicate and a site that applies
+  a row for a table it lacks stops its subscription. A peer enrolled while it is off is placed by the
+  backfill below.
 - **Kept:** an `ENABLE ALWAYS` trigger refuses any `UPDATE` of the table, as
   `goat_hub_directives_immutable` does for the hub's ledger (`ops/postgres/spock/hub-authority/netbird.sql:44`).
   A deleted peer's row stays; the extract joins on `peers`, so it is never read.
@@ -109,9 +113,8 @@ which machines belong to which site.
   activity store, which is not replicated and so holds only that site's events: every peer-added event
   whose peer still exists (`PeerAddedWithSetupKey` or `PeerAddedByUser`, the peer's id as the event's target) gets a row with that site's name. A peer the backfill cannot place has no row,
   belongs to no site's extract, and returns after a rebuild by enrolling again (ADR 1237 D4).
-  The backfill writes only once every peer's `netbird` database has the table, since a site that applies
-  a row for a table it lacks stops its subscription; until then the next run of `spock-mesh-peering` at
-  that site writes it. A site with no `netbird_events` database places no peer.
+  The backfill, like the trigger, writes only once every peer's `netbird` database has the table; until
+  then the next run of `spock-mesh-peering` at that site writes it. A site with no `netbird_events` database places no peer.
 
 ## 4. A person's last activity at each site
 

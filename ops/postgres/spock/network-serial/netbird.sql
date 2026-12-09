@@ -37,6 +37,8 @@
 --                 (phoenix-provenance.md §3). An origin-only AFTER INSERT
 --                 trigger on peers writes it at the enrolling site; Spock's
 --                 apply does not fire it, so no other site writes the row.
+--                 It is created disabled and enabled by spock-mesh-peering
+--                 once every peer site has the table.
 --                 Keyed by the peer's own id, so rows never conflict. In the
 --                 netbird_mgmt set. A row is never updated (a trigger enabled
 --                 ALWAYS refuses it); a deleted peer's row stays.
@@ -162,9 +164,21 @@ BEGIN
   END IF;
   RETURN NULL;
 END $$;
-DROP TRIGGER IF EXISTS goat_peer_provenance_record ON public.peers;
-CREATE TRIGGER goat_peer_provenance_record AFTER INSERT ON public.peers
-  FOR EACH ROW EXECUTE FUNCTION goat_peer_provenance_record();
+-- Created disabled, once: a row written here replicates, and a site applying a
+-- row for a table it lacks stops its subscription. spock-mesh-peering's
+-- peer-provenance-backfill.yml enables it (origin-only) once every peer's
+-- netbird database has the table, then places the peers enrolled meanwhile.
+-- A re-run of this file keeps the trigger as it is.
+DO $do$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger
+                  WHERE tgname = 'goat_peer_provenance_record'
+                    AND tgrelid = 'public.peers'::regclass) THEN
+    CREATE TRIGGER goat_peer_provenance_record AFTER INSERT ON public.peers
+      FOR EACH ROW EXECUTE FUNCTION goat_peer_provenance_record();
+    ALTER TABLE public.peers DISABLE TRIGGER goat_peer_provenance_record;
+  END IF;
+END $do$;
 
 CREATE OR REPLACE FUNCTION goat_peer_provenance_immutable() RETURNS trigger
 LANGUAGE plpgsql AS $$

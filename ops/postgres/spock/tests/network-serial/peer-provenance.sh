@@ -61,7 +61,27 @@ check() { # check <what> <got> <want>
 }
 row() { raw netbird "SELECT coalesce((SELECT created_site FROM goat_peer_provenance WHERE peer_id = '$1'), 'none');"; }
 
+# The role's statements, read from its file.
+read_sql() { # read_sql <task name fragment>: the task's SQL (stdin, else its last argv)
+  python3 -I - "$BACKFILL" "$1" <<'PY'
+import sys, yaml
+tasks = yaml.safe_load(open(sys.argv[1]))
+t = next(t for t in tasks if sys.argv[2] in t["name"])
+c = t["ansible.builtin.command"]
+sys.stdout.write(c.get("stdin") or c["argv"][-1])
+PY
+}
+
 echo "the trigger"
+check "the record trigger after install" "$(q netbird "$(read_sql "trigger's state")")" D
+raw netbird "SELECT spock.node_create(node_name := 'zagros_b', dsn := 'host=127.0.0.1 dbname=netbird user=postgres');" >/dev/null
+raw netbird "INSERT INTO peers VALUES ('while-off', 'acc');"
+check "a peer enrolled before every site has the table" "$(row while-off)" none
+q netbird "$(read_sql 'turn the record trigger on')" >/dev/null
+check "the record trigger once turned on" "$(q netbird "$(read_sql "trigger's state")")" O
+install
+check "the record trigger after netbird.sql runs again" "$(q netbird "$(read_sql "trigger's state")")" O
+raw netbird "SELECT spock.node_drop(node_name := 'zagros_b');" >/dev/null
 raw netbird "INSERT INTO peers VALUES ('before-node', 'acc');"
 check "a peer enrolled before the database has a node" "$(row before-node)" none
 raw netbird "SELECT spock.node_create(node_name := 'zagros_b', dsn := 'host=127.0.0.1 dbname=netbird user=postgres');" >/dev/null
@@ -92,16 +112,6 @@ raw netbird_events "CREATE TABLE events (id bigserial PRIMARY KEY, \"timestamp\"
     ('2026-02-04T00:00:00Z', 1, 'placed-at-a', 'acc'),
     ('2026-02-05T00:00:00Z', 1, 'other-account', 'acc2');"
 
-# The role's three statements, read from its file.
-read_sql() { # read_sql <task name fragment>: the task's SQL (stdin, else its last argv)
-  python3 -I - "$BACKFILL" "$1" <<'PY'
-import sys, yaml
-tasks = yaml.safe_load(open(sys.argv[1]))
-t = next(t for t in tasks if sys.argv[2] in t["name"])
-c = t["ansible.builtin.command"]
-sys.stdout.write(c.get("stdin") or c["argv"][-1])
-PY
-}
 check "the events database is found" "$(q netbird "$(read_sql 'keeps NetBird')")" t
 events=$(q netbird_events "$(read_sql 'activity store says')")
 write_sql=$(read_sql 'write a row')
