@@ -484,18 +484,7 @@
         # postgres-a's TLS (design row 5, tasks/postgres-a-tls.yml). Refused
         # before .env is written, so a wrong value recreates nothing.
         - name: Assert postgres_tls is off, on or required, and names its certificate
-          ansible.builtin.assert:
-            that:
-              - (postgres_tls | default('', true) | string) in ['', 'off', 'on', 'required']
-              - >-
-                (postgres_tls | default('', true) | string) not in ['on', 'required']
-                or (postgres_tls_name | default('', true) | string | length > 0)
-            fail_msg: >-
-              postgres_tls is '{{ postgres_tls | default('') }}' on {{ inventory_hostname }}.
-              It is off (or unset), on or required; on and required also need
-              postgres_tls_name, the name postgres-a's certificate carries first and
-              the name replication peers dial.
-            quiet: true
+          ansible.builtin.import_tasks: tasks/postgres-tls-assert.yml
 
         - name: Render this play's .env keys
           # F-471 -- this task renders POSTGRES_SUPERUSER_PASSWORD,
