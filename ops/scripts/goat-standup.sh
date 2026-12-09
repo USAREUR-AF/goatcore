@@ -1905,9 +1905,9 @@ step12_unless_absent "$(pins_absent grant-keyd)" "grant-keyd (encryption key dis
 #      console after the portal it reads; isitup last, after the surfaces it lists.
 if [ "$LITE" = 0 ]; then
 step12_unless_absent "$(pins_absent id-admin-console)" "id-admin console (single-homed admin surface; opt-in via id_admin_console_enabled)" \
-  "cd '$REPO/ops/ansible' && if grep -qE '^id_admin_console_enabled:[[:space:]]*true' group_vars/${GROUP}/vars.yml 2>/dev/null; then $FOUNDER_CHECK && $ANSIBLE_PRE ${INV[*]} id-admin-console-deploy.yml -e target=$GROUP -l '$FOUNDER_LIMIT'; else echo 'id_admin_console_enabled not true for ${GROUP} — console not requested, skipping'; fi"
+  "cd '$REPO/ops/ansible' && if grep -qE '^id_admin_console_enabled:[[:space:]]*true' group_vars/${GROUP}/vars.yml 2>/dev/null; then $FOUNDER_CHECK && $ANSIBLE_PRE ${INV[*]} id-admin-console-deploy.yml -e target=$GROUP -l $FOUNDER_LIMIT; else echo 'id_admin_console_enabled not true for ${GROUP} — console not requested, skipping'; fi"
 step12_unless_absent "$(pins_absent isitup)" "isitup status page (opt-in via isitup_enabled)" \
-  "cd '$REPO/ops/ansible' && if grep -qE '^isitup_enabled:[[:space:]]*true' group_vars/${GROUP}/vars.yml 2>/dev/null; then $FOUNDER_CHECK && $ANSIBLE_PRE ${INV[*]} isitup-deploy.yml -e target=$GROUP -l '$FOUNDER_LIMIT'; else echo 'isitup_enabled not true for ${GROUP} — status page not requested, skipping'; fi"
+  "cd '$REPO/ops/ansible' && if grep -qE '^isitup_enabled:[[:space:]]*true' group_vars/${GROUP}/vars.yml 2>/dev/null; then $FOUNDER_CHECK && $ANSIBLE_PRE ${INV[*]} isitup-deploy.yml -e target=$GROUP -l $FOUNDER_LIMIT; else echo 'isitup_enabled not true for ${GROUP} — status page not requested, skipping'; fi"
 fi
 
 # Phase 12. notional publishers/subscribers (synthetic demo traffic) — OPTIONAL per

@@ -103,7 +103,8 @@ class Plan(unittest.TestCase):
         for label in (CONSOLE, ISITUP):
             cmd = command(out, label)
             self.assertIn(f"-e target={GROUP}", cmd)
-            self.assertIn(f"-l 'mgmt-{SITE}-01*'", cmd)
+            self.assertIn('-l "$FOUNDER_HOST"', cmd)
+            self.assertIn(f"--first-host {SITE}", cmd)
             self.assertIn("--require GB-355", cmd)
 
     def test_both_are_in_the_phase_12_graph_after_the_portal(self):
