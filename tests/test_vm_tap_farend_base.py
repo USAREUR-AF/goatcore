@@ -85,6 +85,20 @@ class FarEndBase(unittest.TestCase):
         self.assertEqual(lock.stat().st_mode & 0o666, 0o666)
         self.assertEqual(lock.parent.stat().st_mode & 0o1777, 0o1777)
 
+    def test_a_lock_file_this_account_cannot_write_is_still_taken(self):
+        # Another account's lock file in the sticky directory cannot be opened for
+        # writing (fs.protected_regular=2). A file this account may only read stands
+        # in for it: the base is still given, because the lock is taken read-only.
+        base = pick()
+        lock = Path("/tmp/goat-vm-tap-farend/%d.lock" % base)
+        if os.geteuid() == 0:
+            self.skipTest("root may write a file whatever its mode")
+        lock.chmod(0o444)
+        try:
+            self.assertEqual(pick(), base)
+        finally:
+            lock.chmod(0o666)
+
     def test_every_far_end_port_is_below_the_ephemeral_range(self):
         # The kernel hands out ports in this range to sockets bound to port 0, such as
         # QEMU's user network forwarding a guest's UDP: a far end there can be taken mid-run.

@@ -101,9 +101,12 @@ vm_tap_farend_base() {
   # Any account's runs share the directory and its locks.
   mkdir -p "$dir" 2>/dev/null && chmod 1777 "$dir" 2>/dev/null
   for base in $(seq 24000 100 32600); do
-    # The braces keep 2>/dev/null to the open: exec alone would make it the shell's.
-    { exec 7>>"$dir/$base.lock"; } 2>/dev/null || continue
-    chmod 666 "$dir/$base.lock" 2>/dev/null
+    # Create the lock file once, open to every account, then open it read-only:
+    # flock needs no write access, and in a sticky directory the kernel refuses an
+    # open with O_CREAT of another account's file (fs.protected_regular=2, Ubuntu's
+    # default), which `>>` would be. The braces keep 2>/dev/null to the redirections.
+    [ -e "$dir/$base.lock" ] || { ( umask 0; : >>"$dir/$base.lock" ); } 2>/dev/null
+    { exec 7<"$dir/$base.lock"; } 2>/dev/null || continue
     if python3 - "$base" <<'EOF'
 import fcntl, socket, sys
 base = int(sys.argv[1])
@@ -125,7 +128,7 @@ EOF
       VM_TAP_FAREND="$base"
       return 0
     fi
-    exec 7>&-
+    exec 7<&-
   done
   vm_die "no free far-end ports from 24000 to 32699 (each base held by a run, or in use)"
 }
