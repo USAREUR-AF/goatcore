@@ -65,11 +65,12 @@ the workspace, 217, not the ones one binary links.
    - **A release asset:** the same identity as the release's `SHA256SUMS` signature (gate row E4,
      check 6): the release tag as source ref and the release workflow at that tag as Build Config URI.
    - **An image:** the Build Config URI is the workflow the image's pin names in `image_workflow`
-     (`ops/pins/fleet-pins.yaml`), at `refs/heads/main` or a tag, the refs image workflows publish
-     from; the signer (the certificate's subject alternative name) is that workflow or
-     `_image-build.yml` at the same ref; and the source repository digest (Fulcio extension
-     1.3.6.1.4.1.57264.1.13) is the pin's `source_commit`. A pull-request run publishes no image, so
-     no other ref is accepted.
+     (`ops/pins/fleet-pins.yaml`), in the repository the pin names in `image_repository` (default
+     `USAREUR-AF/goatcore`), at `refs/heads/main` or a tag, the refs image workflows publish from; the
+     signer (the certificate's subject alternative name) is that workflow or `_image-build.yml` at the
+     same ref; the source repository URI (Fulcio extension 1.3.6.1.4.1.57264.1.12) is the pin's
+     `image_repository`; and the source repository digest (extension 1.3.6.1.4.1.57264.1.13) is the
+     pin's `source_commit`. A pull-request run publishes no image, so no other ref is accepted.
 
    The attestations add checks; they never add a signer, and goatbuilder's own build provenance is
    never a signer (gate: "its own build provenance is never a signer"). A signer added to
@@ -91,9 +92,13 @@ the workspace, 217, not the ones one binary links.
      updates. Whether attestation files are present never lowers the check: a missing file is a
      refusal, never a reason to verify as an older release.
    - `goatbuilder deploy`, `preflight` and `verify` require both attestations for every image whose pin
-     names an `image_workflow`, by the pinned digest, before any host is touched. What decides it is
-     that pin field, in the pins file of the goatcore commit the deployment runs, and nothing else:
-     there is no first-attested-build cut-off for images. The verifier ships in a goatbuilder release
+     names an `image_workflow` and whose `image_repository` is one whose image workflows attest, by the
+     pinned digest, before any host is touched. What decides it is those pin fields, in the pins file
+     of the goatcore commit the deployment runs, and the list of attesting repositories compiled into
+     goatbuilder, and nothing else: there is no first-attested-build cut-off for images. The list
+     starts as `USAREUR-AF/goatcore`; a repository joins it in the goatbuilder release after its image
+     workflows attest under this decision (goatstuff, which builds images goatcore pins, makes that
+     change in its own repository). The verifier ships in a goatbuilder release
      only after every such pin on `main` names an attested image (PR-C rebuilds them), and the CI
      check of decision 7 refuses `image_workflow: null` on a pin whose image a goatcore workflow
      pushes, so the field cannot be dropped to skip the check.
@@ -103,7 +108,14 @@ the workspace, 217, not the ones one binary links.
    image index) generates both attestations and verifies each against its artifact with
    `gh attestation verify --signer-workflow` before the release or tag is published. A CI check refuses a
    workflow that publishes a release asset or a `ghcr.io` image under this decision without the
-   attestation steps.
+   attestation steps. Every pin that names an `image_workflow` and pins an image (`fleet` is not null)
+   carries `source_commit`, the full 40-hex commit of its `image_repository` that the pinned index was
+   built from. The check refuses such a pin without one, and a pin whose `image_workflow` is a file of
+   this repository but whose `image_repository` names another, so neither field can be set to skip
+   decision 6. A pin that lacks `source_commit` is filled from its image's build record (the Actions
+   run that BuildKit's provenance in the index names, and that run's head commit) in a re-pin change
+   before the check turns on. An image with no build record this repository can read is rebuilt and
+   re-pinned, not filled.
 
 ## Alternatives considered
 

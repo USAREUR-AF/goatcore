@@ -33,6 +33,13 @@ pinned by digest (ADR 0703). So are the two CI fixture images, `peering-fixture-
 CI jobs pull them, by the digest in `ops/ci/peering-fixtures/pin.txt` and
 `ops/ci/ansible-collections/pin.txt`, and no release ships them.
 
+Sixteen pinned images are built by goatstuff's image workflows: `audit-subscriber`, `crypto-posture`,
+`fabric-crawler`, `fabric-health`, `flashlight`, `goat-topology`, `mesh-health`, `microscope`, `netvis`,
+`node-net-health`, `ntp-health-pub`, `panoscope`, `peer-health`, `presence-health`, `stethoscope` and
+`time-health`. Their pins name goatstuff as `image_repository` (section 5). Attesting them is a change to
+goatstuff's workflows, outside this design. Until goatbuilder lists goatstuff as an attesting
+repository, deploy checks their digest as it does today.
+
 ## 2. Release assets
 
 A release asset's attestations are made in the job that writes `SHA256SUMS`, after the assets are
@@ -136,10 +143,14 @@ of the `SHA256SUMS` signature. An image builds on `main` or on a component tag a
 
 | Certificate field | Required value for an image |
 |---|---|
-| Build Config URI (1.3.6.1.4.1.57264.1.18) | `https://github.com/<repository>/<image_workflow>@<ref>`, with `image_workflow` from the pin and `<ref>` `refs/heads/main` or `refs/tags/…` |
-| Signer, the subject alternative name | `<image_workflow>` or `.github/workflows/_image-build.yml`, at the same `<ref>` |
+| Build Config URI (1.3.6.1.4.1.57264.1.18) | `https://github.com/<image_repository>/<image_workflow>@<ref>`, with both fields from the pin and `<ref>` `refs/heads/main` or `refs/tags/…` |
+| Signer, the subject alternative name | `<image_workflow>` or `.github/workflows/_image-build.yml` in `<image_repository>`, at the same `<ref>` |
+| Source repository URI (1.3.6.1.4.1.57264.1.12) | `https://github.com/<image_repository>` |
 | Source repository digest (1.3.6.1.4.1.57264.1.13) | the pin's `source_commit` |
 | Subject | the pinned index digest |
+
+`image_repository` is a pin field, default `USAREUR-AF/goatcore`; a pin of an image another repository
+builds names that repository. `source_commit` is a commit of `image_repository`.
 
 **What decides that attestations are required.** Never whether an attestation file is present: a
 missing file is a refusal, never a reason to verify the old way.
@@ -148,8 +159,10 @@ missing file is a refusal, never a reason to verify the old way.
   (`refs/tags/goatbuilder/v<version>`, already verified by check 6). PR-D compiles into goatbuilder the
   first version that carries attestations; a release at or above it is refused without them, and a
   release below it is verified as it is today, so every installed 1.x still updates.
-- An image: the pin's `image_workflow`, in the pins file of the goatcore commit the deployment runs.
-  Every pin that names one is checked; there is no cut-off by build date. PR-D's verifier ships only
+- An image: the pin's `image_workflow` and `image_repository`, in the pins file of the goatcore commit
+  the deployment runs, and the attesting repositories compiled into goatbuilder (first
+  `USAREUR-AF/goatcore`). Every pin that names an `image_workflow` in an attesting repository is checked;
+  there is no cut-off by build date. PR-D's verifier ships only
   after every such pin on `main` names an attested image (PR-C rebuilds and re-pins them), and the CI
   check (section 6) refuses `image_workflow: null` on a pin whose image a goatcore workflow pushes.
 
@@ -162,13 +175,33 @@ leaves BuildKit's attestations on. It also refuses a row of `ops/pins/fleet-pins
 `image_workflow: null` whose image a goatcore workflow pushes. `peering-fixtures.yml` and `ansible-collections.yml` are named in the
 check as outside ADR 1318 (section 1).
 
+**`source_commit` on every pin of a built image.** `ops/ci/check-pin-source-commits.py` refuses a pin
+that names an `image_workflow` and pins an image (`fleet` not null) without a full 40-hex
+`source_commit`. Today it requires one only on a row that changes. For a pin whose `image_repository` is
+this repository, the commit must exist here. The check also refuses an `image_workflow` that is a file
+of this repository on a pin whose `image_repository` names another.
+
+Of the 35 pins that name an `image_workflow` on `main` (counted at `1ca71b72`):
+
+| Pins | `source_commit` | How it is set |
+|---|---|---|
+| 6 (`ory-kratos`, `ory-hydra`, `zenoh-router`, `portal`, `id-admin-console`, `onboard-runner`) | present | already set |
+| 3 (`consistency-aggregator`, `grant-keyd`, `e2e-canary`) | not needed | `fleet: null`, no image pinned |
+| 6 goatcore-built (`admit-audit`, `goat-fed-republisher`, `kratos-selfservice-ui`, `mgmt-host-bootstrap`, `postgres-spock`, `signal-server`) | filled | from the build record: the Actions run that BuildKit's provenance in the pinned index names, and that run's head commit |
+| 16 goatstuff-built (section 1) | filled, with `image_repository: USAREUR-AF/goatstuff` | the same, a goatstuff commit |
+| 4 (`netbird-mgmt`, `consistency-health`, `consistency-console`, `goat-relay`) | rebuilt, not filled | no build record this repository can read: `netbird-mgmt`'s index has no provenance; the other three were built from commits this repository does not have |
+
+The re-pin change fills the 22 and adds `image_repository` to the 16. The 4 are rebuilt by PR-C and
+re-pinned with their `source_commit`. The rule turns on in PR-C once all 32 pinned rows carry one.
+
 ## 7. Order of work
 
 | PR | Change | Files | Status |
 |---|---|---|---|
 | PR-A | this design and ADR 1318 | `docs/design/sbom-and-provenance.md`, `docs/adr/1318-…`, `docs/adr/INDEX.md` | written |
 | PR-B | per-asset signature, provenance and SBOM in `_release-binary.yml`; the SBOM step in the three release workflows that have provenance; `cargo auditable` in the Rust builds | `_release-binary.yml`, `goat-release.yml`, `goatbuilder-release.yml`, `wg-cp0-release.yml`, `goat-pod-api-release.yml`, `grant-crypto-sdk-release.yml`, `.github/release-notes/` | designed |
-| PR-C | image attestations by digest; BuildKit attestations off | `_image-build.yml`, its 17 callers' permissions, the 7 workflows that build their own image | designed |
+| Re-pin | `source_commit` on the 22 pins with a build record; `image_repository` on the 16 goatstuff-built pins (section 6) | `ops/pins/fleet-pins.yaml` | designed |
+| PR-C | image attestations by digest; BuildKit attestations off; the 4 pins without a build record rebuilt and re-pinned; the `source_commit` rule in `check-pin-source-commits.py` | `_image-build.yml`, its 17 callers' permissions, the 7 workflows that build their own image, `ops/pins/fleet-pins.yaml`, `ops/ci/check-pin-source-commits.py` | designed |
 | PR-D | the verifier accepts the SBOM predicate; `update`, `verify-release`, E4 and `deploy` require both | `crates/goatbuilder/src/update/attestation.rs`, `update/signature.rs`, the deploy preflight, `ops/errors/catalog.d/` | designed |
 | PR-E | the CI check of section 6 | `ops/ci/check-release-attestations.py`, `.github/workflows/docs-guards.yml` or its own workflow | designed |
 
