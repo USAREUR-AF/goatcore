@@ -60,6 +60,11 @@ Spock subscription that is not replicating afterwards.
 Set `admin_stores_shared_database: true` for the site, run the store roles,
 start the services, and check the portal's and the console's health.
 
+Where `goat_admin` replicates, apply the observability role
+(`site-bootstrap.yml` phase 4 on the mgmt host) with the id-admin-console
+deploy or right after it; until both have run, `SpockMeshSubscriptionsMissing`
+fires for `goat_admin`.
+
 If health fails or anything is wrong:
 
 - before the switch: `./drive.sh rollback-merge <store>`
