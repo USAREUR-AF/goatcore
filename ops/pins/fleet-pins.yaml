@@ -379,7 +379,6 @@ components:
     owns_state: false
     rollback: pin-revert
     var: ntp_health_pub_image
-    image_name: ntp-health
     image_workflow: .github/workflows/ntp-health-image.yml
     image_repository: USAREUR-AF/goatstuff
     source_commit: b6ae6952102464785acbacb2f2bd41d7c6f10e39
