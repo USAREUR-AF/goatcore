@@ -11,7 +11,9 @@
   # installs. Both paths that write the config pass through here.
   ansible.builtin.assert:
     that:
-      - (item | length == 0) or ('template=goat-alertmanager' in item)
+      # The query parameter itself: template=goat-alertmanager-old or
+      # xtemplate=goat-alertmanager is not it.
+      - (item | length == 0) or (item is search('[?&]template=goat-alertmanager(&|$)'))
     fail_msg: >-
       X-ANSIBLE-006 {{ inventory_hostname }}: an ntfy topic URL does not name
       ?template=goat-alertmanager. ntfy's built-in alertmanager template
