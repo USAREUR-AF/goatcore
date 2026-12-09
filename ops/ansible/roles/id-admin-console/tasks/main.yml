@@ -362,11 +362,12 @@
   notify: reload id-admin-console compose
 
 # The console reads its SVID at start and exits without it ("load server SVID
-# keypair"), so with mTLS onboarding on, its spiffe-helper is up and has written
-# the SVID before the console is (re)started below. Same compose project as the
-# console; the helper is named because `up -d goat-id-console` alone never
-# creates it.
-- name: Bring up the console's spiffe-helper (mTLS onboarding)
+# keypair"), so whenever it uses its SVID (id_admin_console_svid_enabled: the
+# mTLS onboarding listener, the front-door listener or the verify-full database
+# connection), its spiffe-helper is up and has written the SVID before the
+# console is (re)started below. Same compose project as the console; the helper
+# is named because `up -d goat-id-console` alone never creates it.
+- name: Bring up the console's spiffe-helper
   ansible.builtin.command:
     argv: [docker, compose, -f, /opt/mgmt-host/docker-compose.yml, -f, "{{ id_admin_console_compose_file }}",
            up, -d, goat-id-console-spiffe-helper]
@@ -376,7 +377,7 @@
     'Started' in (id_console_helper_up.stderr | default(''))
     or 'Created' in (id_console_helper_up.stderr | default(''))
     or 'Recreated' in (id_console_helper_up.stderr | default(''))
-  when: id_admin_console_mtls_onboard_enabled | default(false) | bool
+  when: id_admin_console_svid_enabled | bool
 
 - name: Wait for the spiffe-helper to write the console's SVID
   ansible.builtin.wait_for:
@@ -384,10 +385,10 @@
     timeout: 120
     msg: >-
       goat-id-console-spiffe-helper wrote no SVID to {{ id_admin_console_svid_dir }} in 120 s;
-      the console's mTLS onboarding listener cannot start without it. Read
+      the console cannot start without it. Read
       `docker logs goat-id-console-spiffe-helper` and check the SPIRE agent socket
       ({{ id_admin_console_spire_socket_dir }}) and the console's SPIRE registration entry.
-  when: id_admin_console_mtls_onboard_enabled | default(false) | bool
+  when: id_admin_console_svid_enabled | bool
 
 - name: Flush handlers so id-admin-console is up before the smoke fires
   ansible.builtin.meta: flush_handlers
@@ -398,7 +399,7 @@
       docker compose
       -f /opt/mgmt-host/docker-compose.yml
       -f {{ id_admin_console_compose_file }}
-      up -d{{ ' goat-id-console-spiffe-helper' if (id_admin_console_mtls_onboard_enabled | default(false) | bool) else '' }} goat-id-console
+      up -d{{ ' goat-id-console-spiffe-helper' if (id_admin_console_svid_enabled | bool) else '' }} goat-id-console
     chdir: /opt/mgmt-host
   register: id_console_compose_up
   changed_when: >-
