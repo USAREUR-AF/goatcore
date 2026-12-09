@@ -44,6 +44,8 @@ pub enum Refusal {
     Unverified(String),
     /// Signed, but not an IntentV1 this rule can read.
     Malformed(String),
+    /// The intent names another goatnet than the machine's own.
+    OtherGoatnet { intent: String, machine: String },
     /// The intent does not list the machine's member group.
     NotAMember { goatnet: String, member: String },
     /// A serial lower than the last one this machine applied (D6: a revert is
@@ -58,6 +60,10 @@ impl std::fmt::Display for Refusal {
             Refusal::Malformed(d) => write!(
                 f,
                 "not applied: signed, but not an intent this machine reads ({d})"
+            ),
+            Refusal::OtherGoatnet { intent, machine } => write!(
+                f,
+                "not applied: the intent is goatnet {intent}'s, and this machine is in goatnet {machine}"
             ),
             Refusal::NotAMember { goatnet, member } => write!(
                 f,
@@ -101,13 +107,14 @@ impl Verdict {
 /// DER, as `intent-sign` writes `intent.json.sig`) verifies over `raw` against
 /// `spki_pem`, the goatnet CA's public key the machine holds, before the
 /// document is parsed (D7); (2) the document is an IntentV1 with a serial;
-/// (3) it lists `member`; (4) its serial is not lower than `last`, the serial
-/// this machine last applied, and equal to it is already applied (D6); (5) the
-/// refs read are `member`'s alone.
+/// (3) it names `goatnet`, the machine's own; (4) it lists `member`; (5) its
+/// serial is not lower than `last`, the serial this machine last applied, and
+/// equal to it is already applied (D6); (6) the refs read are `member`'s alone.
 pub fn accept(
     raw: &[u8],
     sig_b64: &str,
     spki_pem: &str,
+    own_goatnet: &str,
     last: Option<u64>,
     member: &str,
 ) -> std::result::Result<Verdict, Refusal> {
@@ -152,6 +159,12 @@ pub fn accept(
         .get("serial")
         .and_then(Value::as_u64)
         .ok_or_else(|| Refusal::Malformed("no serial".into()))?;
+    if goatnet != own_goatnet {
+        return Err(Refusal::OtherGoatnet {
+            intent: goatnet,
+            machine: own_goatnet.to_string(),
+        });
+    }
     let content_hash = doc
         .get("content_hash")
         .and_then(Value::as_str)
@@ -292,6 +305,9 @@ struct Layout {
 
 #[derive(Debug, Deserialize)]
 struct EnvLayout {
+    /// The goatnet the environment's machines are in; an intent naming another
+    /// is refused.
+    goatnet: String,
     /// Relative to the directory.
     ca_key: PathBuf,
     machines: BTreeMap<String, MachineLayout>,
@@ -305,7 +321,7 @@ struct MachineLayout {
 /// goatbuilder's side of pull over a directory:
 ///
 /// ```text
-/// pull.yaml                         environments: <env>: {ca_key, machines: {<m>: {member}}}
+/// pull.yaml                         environments: <env>: {goatnet, ca_key, machines: {<m>: {member}}}
 /// index/<env>/intent.json(.sig)     the published intent, as the machines fetch it
 /// status/<env>/<machine>.jsonl      each machine's status lines
 /// ```
@@ -388,7 +404,7 @@ impl Pull {
         members
             .into_iter()
             .map(|member| {
-                let a = accept(&raw, &sig, &pem, None, member).map_err(|r| goat_errors::coded("GB-383", format!("environment {env}, member group {member}: the published intent would be refused by its machines: {r}")))?;
+                let a = accept(&raw, &sig, &pem, &e.goatnet, None, member).map_err(|r| goat_errors::coded("GB-383", format!("environment {env}, member group {member}: the published intent would be refused by its machines: {r}")))?;
                 Ok((member.to_string(), a.accepted().clone()))
             })
             .collect()
@@ -627,7 +643,7 @@ mod tests {
     fn a_signed_intent_is_applied_with_the_member_s_refs_alone() {
         let ca = Ca::new();
         let raw = intent(7, NEW);
-        let v = accept(&raw, &ca.sign(&raw), &ca.pem(), Some(6), "dev_core").unwrap();
+        let v = accept(&raw, &ca.sign(&raw), &ca.pem(), "dev", Some(6), "dev_core").unwrap();
         let Verdict::Apply(a) = v else {
             panic!("{v:?}")
         };
@@ -636,7 +652,7 @@ mod tests {
             a.components,
             BTreeMap::from([("portal".to_string(), NEW.to_string())])
         );
-        let obs = accept(&raw, &ca.sign(&raw), &ca.pem(), None, "dev_obs").unwrap();
+        let obs = accept(&raw, &ca.sign(&raw), &ca.pem(), "dev", None, "dev_obs").unwrap();
         assert!(
             obs.accepted().components.is_empty(),
             "an absent cell is not run: {obs:?}"
@@ -653,31 +669,31 @@ mod tests {
         let i = changed.len() - 3;
         changed[i] ^= 1;
         assert!(matches!(
-            accept(&changed, &sig, &ca.pem(), None, "dev_core"),
+            accept(&changed, &sig, &ca.pem(), "dev", None, "dev_core"),
             Err(Refusal::Unverified(_))
         ));
         assert!(matches!(
-            accept(b"not json", &sig, &ca.pem(), None, "dev_core"),
+            accept(b"not json", &sig, &ca.pem(), "dev", None, "dev_core"),
             Err(Refusal::Unverified(_))
         ));
         // Signed by another key.
         assert!(matches!(
-            accept(&raw, &other.sign(&raw), &ca.pem(), None, "dev_core"),
+            accept(&raw, &other.sign(&raw), &ca.pem(), "dev", None, "dev_core"),
             Err(Refusal::Unverified(_))
         ));
         // A signature that is not base64, and a key that is not a public key.
         assert!(matches!(
-            accept(&raw, "%%%", &ca.pem(), None, "dev_core"),
+            accept(&raw, "%%%", &ca.pem(), "dev", None, "dev_core"),
             Err(Refusal::Unverified(_))
         ));
         assert!(matches!(
-            accept(&raw, &sig, "no key", None, "dev_core"),
+            accept(&raw, &sig, "no key", "dev", None, "dev_core"),
             Err(Refusal::Unverified(_))
         ));
         // A signed body that is not an intent is refused only after it verifies.
         let junk = b"{\"format\": \"something-else\"}\n".to_vec();
         assert!(matches!(
-            accept(&junk, &ca.sign(&junk), &ca.pem(), None, "dev_core"),
+            accept(&junk, &ca.sign(&junk), &ca.pem(), "dev", None, "dev_core"),
             Err(Refusal::Malformed(_))
         ));
     }
@@ -688,24 +704,40 @@ mod tests {
         let raw = intent(7, NEW);
         let sig = ca.sign(&raw);
         assert_eq!(
-            accept(&raw, &sig, &ca.pem(), Some(8), "dev_core"),
+            accept(&raw, &sig, &ca.pem(), "dev", Some(8), "dev_core"),
             Err(Refusal::Older { serial: 7, last: 8 })
         );
         assert!(matches!(
-            accept(&raw, &sig, &ca.pem(), Some(7), "dev_core"),
+            accept(&raw, &sig, &ca.pem(), "dev", Some(7), "dev_core"),
             Ok(Verdict::AlreadyApplied(_))
         ));
         assert!(matches!(
-            accept(&raw, &sig, &ca.pem(), None, "dev_core"),
+            accept(&raw, &sig, &ca.pem(), "dev", None, "dev_core"),
             Ok(Verdict::Apply(_))
         ));
+    }
+
+    #[test]
+    fn an_intent_for_another_goatnet_is_refused() {
+        // Signed by a CA key the machine holds, but naming another goatnet.
+        let ca = Ca::new();
+        let raw = intent(7, NEW);
+        let r = accept(&raw, &ca.sign(&raw), &ca.pem(), "prod", None, "dev_core").unwrap_err();
+        assert_eq!(
+            r,
+            Refusal::OtherGoatnet {
+                intent: "dev".into(),
+                machine: "prod".into()
+            }
+        );
+        assert!(r.to_string().contains("in goatnet prod"), "{r}");
     }
 
     #[test]
     fn a_member_group_the_intent_does_not_list_is_refused() {
         let ca = Ca::new();
         let raw = intent(7, NEW);
-        let r = accept(&raw, &ca.sign(&raw), &ca.pem(), None, "prod_core").unwrap_err();
+        let r = accept(&raw, &ca.sign(&raw), &ca.pem(), "dev", None, "prod_core").unwrap_err();
         assert_eq!(
             r,
             Refusal::NotAMember {
@@ -746,7 +778,7 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, body).unwrap();
         };
-        w("pull.yaml", b"environments:\n  dev:\n    ca_key: keys/dev-ca.pem\n    machines:\n      core1: { member: dev_core }\n      core2: { member: dev_core }\n      obs1: { member: dev_obs }\n");
+        w("pull.yaml", b"environments:\n  dev:\n    goatnet: dev\n    ca_key: keys/dev-ca.pem\n    machines:\n      core1: { member: dev_core }\n      core2: { member: dev_core }\n      obs1: { member: dev_obs }\n");
         w("keys/dev-ca.pem", ca.pem().as_bytes());
         let raw = intent(7, NEW);
         w("index/dev/intent.json", &raw);

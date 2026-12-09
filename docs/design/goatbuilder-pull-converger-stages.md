@@ -34,15 +34,16 @@ intent.
 
 ### The acceptance rule
 
-`pull::accept(raw, sig_b64, spki_pem, last, member)` is what a machine does with a fetched
+`pull::accept(raw, sig_b64, spki_pem, goatnet, last, member)` is what a machine does with a fetched
 intent. It checks, in this order, and stops at the first that fails:
 
 | Step | Check | Refusal |
 |---|---|---|
 | 1 | The signature verifies over the raw bytes against the CA public key the machine holds, before the document is parsed (D7). openssl not runnable counts as not verified | `Unverified` |
 | 2 | The document parses, `format` is `goat-intent-v1`, and it has `goatnet` and `serial` | `Malformed` |
-| 3 | `members` lists the machine's member group | `NotAMember` |
-| 4 | `serial` is not lower than `last`, the serial the machine last applied (D6: a revert is a new, higher serial) | `Older` |
+| 3 | `goatnet` is the machine's own goatnet | `OtherGoatnet` |
+| 4 | `members` lists the machine's member group | `NotAMember` |
+| 5 | `serial` is not lower than `last`, the serial the machine last applied (D6: a revert is a new, higher serial) | `Older` |
 
 When every step passes, the result is `Apply` with the member group's refs: each component
 whose cell for that member is `resolved`, with its `value`. A component `absent` for the
@@ -80,7 +81,7 @@ that component must reach, every machine of the environment for the other conver
 `deploy --dry-run` and `status` (when the declarations give no scope) take their machines from it.
 
 ```text
-pull.yaml                        environments: <env>: {ca_key, machines: {<machine>: {member}}}
+pull.yaml                        environments: <env>: {goatnet, ca_key, machines: {<machine>: {member}}}
 index/<env>/intent.json(.sig)    the published intent, as the machines fetch it
 status/<env>/<machine>.jsonl     each machine's status lines
 ```
@@ -105,8 +106,9 @@ key pair with openssl and signs a canonical IntentV1 as `intent-sign` does.
 |---|---|
 | `a_signed_intent_is_applied_with_the_member_s_refs_alone` | A verified intent gives the member group's refs; an absent cell is not run |
 | `the_signature_is_checked_before_the_document_is_read` | One changed byte, a body that is not JSON, another key's signature, a signature that is not base64 and a key that is not a public key are all `Unverified`; a signed non-intent is `Malformed` |
-| `a_lower_serial_is_refused_and_the_same_serial_is_already_applied` | Step 4 and `AlreadyApplied` |
-| `a_member_group_the_intent_does_not_list_is_refused` | Step 3 |
+| `a_lower_serial_is_refused_and_the_same_serial_is_already_applied` | Step 5 and `AlreadyApplied` |
+| `an_intent_for_another_goatnet_is_refused` | Step 3: a valid signature from a CA key the machine holds, naming another goatnet |
+| `a_member_group_the_intent_does_not_list_is_refused` | Step 4 |
 | `a_status_line_round_trips_and_a_foreign_line_is_unreadable` | The status line's format |
 | `publish_returns_the_signed_serial_and_refuses_what_the_intent_does_not_declare` | GB-046 for another ref or an unrun component; GB-383 for an intent its machines would refuse |
 | `publish_refuses_a_serial_lower_than_one_it_published` | `publish` never goes back a serial |
