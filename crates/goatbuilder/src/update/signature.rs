@@ -544,9 +544,10 @@ pub struct Attested {
 /// A GitHub artifact attestation of a release's file (a Sigstore bundle v0.3
 /// holding a DSSE envelope): checks 1 to 7 over the envelope, the signer's
 /// identity at the pin's tag as [`verify_component`]'s, and the statement
-/// held to the file (update/attestation.rs). `sha256` is the file's, computed
-/// by the caller from its bytes.
+/// held to the file as the `kind` asked for (update/attestation.rs).
+/// `sha256` is the file's, computed by the caller from its bytes.
 pub fn verify_attestation(
+    kind: attestation::Kind,
     name: &str,
     sha256: &str,
     bundle: &str,
@@ -557,7 +558,7 @@ pub fn verify_attestation(
     let signed = Signed::Dsse { payload_type: &dsse.payload_type, payload: &dsse.payload };
     let (ids, log_index, integrated_time) = logged(&e, &proof, signed, root)?;
     let identity = check_component_identity(&ids, expect)?;
-    attestation::check_statement(&dsse.payload_type, &dsse.payload, name, sha256, expect, &ids.build_config)?;
+    attestation::check_statement(&dsse.payload_type, &dsse.payload, kind, name, sha256, expect, &ids.build_config)?;
     Ok(Attested {
         verified: Verified { identity, log_index, integrated_time },
         statement: dsse.payload,

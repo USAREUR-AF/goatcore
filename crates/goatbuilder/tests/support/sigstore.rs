@@ -327,6 +327,25 @@ impl Sigstore {
         self.v03(b"", w, Leaf::default(), Checkpoint::Good, Some(statement.as_bytes()), body)
     }
 
+    /// A GitHub SBOM attestation, in its shape: an SPDX 2.3 document of
+    /// `files` (name, bytes), signed as `w`, in a DSSE envelope.
+    pub fn sbom_v03(&self, files: &[(&str, &[u8])], w: &Workflow) -> String {
+        let statement = serde_json::json!({
+            "_type": "https://in-toto.io/Statement/v1",
+            "subject": files.iter().map(|(n, b)| serde_json::json!({"name": n, "digest": {"sha256": format!("{:x}", Sha256::digest(b))}})).collect::<Vec<_>>(),
+            "predicateType": "https://spdx.dev/Document/v2.3",
+            "predicate": {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT", "name": "stand-in",
+                "packages": [{"name": "stand-in", "SPDXID": "SPDXRef-Package-stand-in", "versionInfo": "1.0.0"}]}
+        });
+        self.statement_v03(&statement, w)
+    }
+
+    /// Any in-toto `statement`, signed as `w` in a DSSE envelope, as a
+    /// GitHub attestation is.
+    pub fn statement_v03(&self, statement: &serde_json::Value, w: &Workflow) -> String {
+        self.v03(b"", w, Leaf::default(), Checkpoint::Good, Some(statement.to_string().as_bytes()), DsseBody::Good)
+    }
+
     fn v03(&self, sums: &[u8], w: &Workflow, leaf: Leaf, cp: Checkpoint, dsse: Option<&[u8]>, body: DsseBody) -> String {
         let un64 = |s: &str| {
             base64::engine::general_purpose::STANDARD

@@ -31,6 +31,7 @@
 //! `GOATBUILDER_NO_VERSION_CHECK` (or goat's `GOAT_NO_VERSION_CHECK`).
 
 
+pub(crate) mod attested;
 pub(crate) mod signature;
 
 use std::io::{IsTerminal, Read};

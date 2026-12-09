@@ -425,7 +425,7 @@ mod tests {
 
     fn attested(name: &str, sha: &str, bundle: &str, c: &Component) -> Result<super::super::Attested, Refusal> {
         let root = TrustRoot::parse(super::super::EMBEDDED_ROOT, "embedded").unwrap();
-        super::super::verify_attestation(name, sha, bundle, c, &root)
+        super::super::verify_attestation(super::super::attestation::Kind::Provenance, name, sha, bundle, c, &root)
     }
 
     #[test]
@@ -500,7 +500,7 @@ mod tests {
         let sha = hex(&Sha256::digest(b"a build\n"));
         let root = TrustRoot::parse(&s.trusted_root(), "stand-in").unwrap();
         let c = Component { repo: REPO, tag: TAG, signer: SIGNER };
-        let run = |b: &str| super::super::verify_attestation("tool.tar.gz", &sha, b, &c, &root);
+        let run = |b: &str| super::super::verify_attestation(super::super::attestation::Kind::Provenance, "tool.tar.gz", &sha, b, &c, &root);
         let a = run(&s.attestation_v03(files, &w)).unwrap();
         assert!(a.verified.identity.ends_with("@refs/tags/tool/v1.2.0"));
         for (body, words) in [
