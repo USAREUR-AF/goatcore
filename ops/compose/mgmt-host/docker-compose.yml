@@ -216,11 +216,18 @@ services:
       - SIGNAL_FEDERATION_AUTHORITY=${SIGNAL_FEDERATION_AUTHORITY:-}
       - SIGNAL_FEDERATION_FORWARD_TIMEOUT_MS=${SIGNAL_FEDERATION_FORWARD_TIMEOUT_MS:-0}
     ports:
-      # Bound to 0.0.0.0 so peers reach it via the Netbird mesh interface.
-      # EC2/Orin SG rules already restrict external exposure. 127.0.0.1
-      # binding (the previous default) prevented cross-site federation
-      # and made signal_uri in management.json unreachable.
-      - "10000:10000"                # gRPC — peer signal + federation
+      # gRPC — peer signal + federation. Published on named addresses only,
+      # never 0.0.0.0: loopback for the host-local canary and verify play
+      # (localhost:10000), and this host's mesh IP and wg-cp0 address when
+      # something dials them: the host federates, signal_uri names one on
+      # :10000, or another inventory host's federation names one on :10000
+      # (tasks/signal-grpc-bind.yml writes both variables and refuses a
+      # federating host with neither and no TBD placeholder). An address not published is
+      # written as a loopback address of its own (127.0.0.2, 127.0.0.3), so
+      # the three entries never repeat one.
+      - "127.0.0.1:10000:10000"
+      - "${SIGNAL_GRPC_BIND_MESH:-127.0.0.2}:10000:10000"
+      - "${SIGNAL_GRPC_BIND_WG_CP0:-127.0.0.3}:10000:10000"
       # /metrics: bind 0.0.0.0 so the peer mgmt-host scrapes us over the
       # VPC private-IP path (see docs/design/ha-multi-site.md §7.3).
       # External exposure blocked by the EC2 SG (9090 allowed only from
