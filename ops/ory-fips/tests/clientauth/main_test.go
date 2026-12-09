@@ -240,4 +240,43 @@ func handshakes(t *testing.T, version uint16) {
 	}
 }
 
+// TestTwoListeners: one process, two servers with their own certificates, as
+// Kratos's public and admin servers and Hydra's servers are. Each listener
+// presents its own certificate, and both require the client certificate.
+func TestTwoListeners(t *testing.T) {
+	dir := t.TempDir()
+	bundle := filepath.Join(dir, "bundle.pem")
+	clientCA, serverCA := newCA(t, "client ca"), newCA(t, "server ca")
+	writeFile(t, bundle, clientCA.pem, time.Now().Add(-time.Minute))
+	id := "spiffe://example.org/traefik"
+	a, err := goatClientAuthFromEnv(bundle, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"public.example.org", "admin.example.org"}
+	addrs := map[string]string{}
+	for _, n := range names {
+		addrs[n] = server(t, a, serverCA.leaf(t, nil, n, x509.ExtKeyUsageServerAuth))
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(serverCA.cert)
+	good := clientCA.leaf(t, []string{id}, "", x509.ExtKeyUsageClientAuth)
+	for _, n := range names {
+		for range 2 { // the second handshake uses the configuration built by the first
+			c, err := tls.Dial("tcp", addrs[n], &tls.Config{RootCAs: roots, ServerName: n, Certificates: []tls.Certificate{good}})
+			if err != nil {
+				t.Fatalf("listener for %s: %v", n, err)
+			}
+			got := c.ConnectionState().PeerCertificates[0].DNSNames
+			_ = c.Close()
+			if len(got) != 1 || got[0] != n {
+				t.Fatalf("listener for %s presented %v", n, got)
+			}
+		}
+		if err := get(addrs[n], roots, nil, nil, tls.VersionTLS13); err == nil {
+			t.Errorf("listener for %s: connected without a client certificate; want refused", n)
+		}
+	}
+}
+
 func ptr(c tls.Certificate) *tls.Certificate { return &c }

@@ -56,9 +56,18 @@ type goatClientAuth struct {
 	modTime  time.Time
 	size     int64
 	reported string // the last reload error written to standard error
-	base     *tls.Config
-	cfgPool  *x509.CertPool // the pool cfg was built with
-	cfg      *tls.Config
+}
+
+// goatListener is one server's share: Kratos's public and admin servers, and
+// each of Hydra's, keep their own TLS configuration (their own certificate
+// among it); the IDs and the bundle are the process's.
+type goatListener struct {
+	a *goatClientAuth
+
+	mu      sync.Mutex
+	base    *tls.Config
+	cfgPool *x509.CertPool // the pool cfg was built with
+	cfg     *tls.Config
 }
 
 // goatClientAuthFromEnv returns nil and no error when neither setting is
@@ -169,12 +178,12 @@ func (a *goatClientAuth) currentPool() *x509.CertPool {
 
 // configFor returns the listener's configuration with the pool in use, built
 // once per pool.
-func (a *goatClientAuth) configFor(*tls.ClientHelloInfo) (*tls.Config, error) {
-	pool := a.currentPool()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cfg == nil || a.cfgPool != pool {
-		c := a.base.Clone()
+func (l *goatListener) configFor(*tls.ClientHelloInfo) (*tls.Config, error) {
+	pool := l.a.currentPool()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.cfg == nil || l.cfgPool != pool {
+		c := l.base.Clone()
 		c.GetConfigForClient = nil
 		c.ClientCAs = pool
 		// net/http adds http/1.1 to its own copy of the configuration, not to
@@ -182,9 +191,9 @@ func (a *goatClientAuth) configFor(*tls.ClientHelloInfo) (*tls.Config, error) {
 		if !slices.Contains(c.NextProtos, "http/1.1") {
 			c.NextProtos = append(c.NextProtos, "http/1.1")
 		}
-		a.cfg, a.cfgPool = c, pool
+		l.cfg, l.cfgPool = c, pool
 	}
-	return a.cfg, nil
+	return l.cfg, nil
 }
 
 // verify accepts a connection whose client certificate carries exactly one
@@ -206,7 +215,7 @@ func (a *goatClientAuth) verify(cs tls.ConnectionState) error {
 }
 
 // apply makes srv's TLS listener require a client certificate. It runs after
-// graceful.WithDefaults has set the server's TLS defaults.
+// graceful.WithDefaults has set the server's TLS defaults, once for each server.
 func (a *goatClientAuth) apply(srv *http.Server) {
 	if srv.TLSConfig == nil {
 		srv.TLSConfig = &tls.Config{}
@@ -215,8 +224,6 @@ func (a *goatClientAuth) apply(srv *http.Server) {
 	c.ClientAuth = tls.RequireAndVerifyClientCert
 	c.ClientCAs = a.pool
 	c.VerifyConnection = a.verify
-	a.mu.Lock()
-	a.base = c
-	a.mu.Unlock()
-	c.GetConfigForClient = a.configFor
+	l := &goatListener{a: a, base: c}
+	c.GetConfigForClient = l.configFor
 }
