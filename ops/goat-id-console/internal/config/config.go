@@ -285,8 +285,6 @@ type Config struct {
 	// action can grant. Both fields empty disables this optional integration.
 	SecurityAdvanceRepo  string
 	SecurityAdvanceToken string
-	GitHubOffboardOrg    string
-	GitHubOffboardToken  string
 	// CollabURL is the collaboration environment's front door named in the
 	// welcome package's collab block (NOTIFY_COLLAB_URL).
 	CollabURL string
@@ -572,8 +570,6 @@ func Load() (*Config, error) {
 	c.PlatformRepoURL = strings.TrimRight(envOr("PLATFORM_REPO_URL", "https://github.com/usareur-af/goatcore"), "/")
 	c.SecurityAdvanceRepo = strings.TrimSpace(os.Getenv("SECURITY_ADVANCE_REPO"))
 	c.SecurityAdvanceToken = strings.TrimSpace(os.Getenv("GITHUB_SECURITY_ADVANCE_TOKEN"))
-	c.GitHubOffboardOrg = strings.TrimSpace(os.Getenv("GITHUB_OFFBOARD_ORG"))
-	c.GitHubOffboardToken = strings.TrimSpace(os.Getenv("GITHUB_OFFBOARD_TOKEN"))
 	c.CollabURL = strings.TrimRight(envOr("NOTIFY_COLLAB_URL", "https://collab.goat.example"), "/")
 	c.NotifyRelayHealthURL = envOr("NOTIFY_RELAY_HEALTH_URL", "")
 	c.NotifyMapURL = envOr("NOTIFY_MAP_URL", "")

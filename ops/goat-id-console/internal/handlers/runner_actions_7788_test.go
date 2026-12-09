@@ -161,7 +161,7 @@ func TestRV7788r10_PerPersonKeyBookkeepingOnAdminRowCapped(t *testing.T) {
 	if err := s.Onboard.SetProposalStatus(per, f.ID, onboardstore.ProposalFailed); err == nil {
 		t.Fatal("per-person status write to failed on an admin row: allowed")
 	}
-	if ok, err := s.Onboard.MarkOffboardedFrom(per, mk("adm-off2", onboardstore.ProposalOnboarded, admin).ID, "casey", "x", ""); err == nil || ok {
+	if ok, err := s.Onboard.MarkOffboardedFrom(per, mk("adm-off2", onboardstore.ProposalOnboarded, admin).ID, "casey", "x"); err == nil || ok {
 		t.Fatalf("per-person bookkeeping offboard at the store: ok=%v err=%v", ok, err)
 	}
 }

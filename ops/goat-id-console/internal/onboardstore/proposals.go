@@ -62,11 +62,6 @@ type Proposal struct {
 	OffboardFinishedBy    string `db:"offboard_finished_by" json:"offboard_finished_by,omitempty"`
 	OffboardFinishOutcome string `db:"offboard_finish_outcome" json:"offboard_finish_outcome,omitempty"`
 	OffboardFinishSummary string `db:"offboard_finish_summary" json:"offboard_finish_summary,omitempty"`
-	OffboardGitHubStatus  string `db:"offboard_github_status" json:"-"`
-	OffboardGitHubNote    string `db:"offboard_github_note" json:"-"`
-	OffboardGitHubID      int64  `db:"offboard_github_id" json:"-"`
-	OffboardGitHubOrg     string `db:"offboard_github_org" json:"-"`
-	OffboardGitHubAt      int64  `db:"offboard_github_checked_at" json:"-"`
 	// OffboardOperatorAudit is the runner's report on the cut's
 	// operator-action record: "recorded", or "failed: <why>". '' until a
 	// runner that reports it writes the result back.
@@ -547,7 +542,7 @@ func (s *Store) DecideProposal(ctx context.Context, id, status, decidedBy, note 
 // Returns true when the update matched and false when no row satisfied the
 // guard (unknown id, or a status outside the offboardable set). Callers that
 // need to distinguish those cases should re-read the row.
-func (s *Store) MarkOffboardedFrom(ctx context.Context, id, decidedBy, note, githubOrg string) (bool, error) {
+func (s *Store) MarkOffboardedFrom(ctx context.Context, id, decidedBy, note string) (bool, error) {
 	if err := s.admitAction7788(ctx, id, ActionOffboard7788); err != nil {
 		return false, err
 	}
@@ -556,10 +551,9 @@ func (s *Store) MarkOffboardedFrom(ctx context.Context, id, decidedBy, note, git
 	note = strings.TrimSpace(note)
 	now := time.Now().Unix()
 	eligible := append(append([]string{}, OffboardableStatuses...), ProposalOffboardRequested)
-	query := `UPDATE onboard_proposals SET status = $1, decided_by = $2, decided_at = $3, note = CASE WHEN $4 = '' THEN note ELSE $5 END,
-	   ` + departureGitHubUpdate("$8", false) + `
+	query := `UPDATE onboard_proposals SET status = $1, decided_by = $2, decided_at = $3, note = CASE WHEN $4 = '' THEN note ELSE $5 END
 	   WHERE id = $6 AND status = ANY($7)`
-	args := []any{ProposalOffboarded, decidedBy, now, note, note, id, eligible, githubOrg}
+	args := []any{ProposalOffboarded, decidedBy, now, note, note, id, eligible}
 	query += ` AND NOT EXISTS (SELECT 1 FROM onboard_actions WHERE proposal_id = onboard_proposals.id AND status IN ('claimed', 'delivering'))`
 	return s.offboardTransition(ctx, id, query, args...)
 }
@@ -590,7 +584,6 @@ type Departure struct {
 	Class     string // new-position | left-service | other
 	Text      string // one line; required for other
 	Effective string // YYYY-MM-DD
-	GitHubOrg string
 }
 
 // The reason classes of a departure. Every class cuts all access; the class
@@ -642,11 +635,10 @@ func (s *Store) requestOffboard(ctx context.Context, id, requestedBy, requestedB
 	query := `UPDATE onboard_proposals
 	   SET status = $1, offboard_requested_by = $2, offboard_requested_at = $3, offboard_requested_by_identity = $4,
 	       offboard_operator_audit = '',
-	       offboard_reason_class = $7, offboard_reason_text = $8, offboard_effective = $9,
-	       ` + departureGitHubUpdate("$10", true) + `
+	       offboard_reason_class = $7, offboard_reason_text = $8, offboard_effective = $9
 	 WHERE id = $5 AND status = ANY($6)`
 	args := []any{ProposalOffboardRequested, requestedBy, time.Now().Unix(), requestedByIdentity, id, eligible,
-		d.Class, d.Text, d.Effective, d.GitHubOrg}
+		d.Class, d.Text, d.Effective}
 	return s.offboardTransition(ctx, id, query, args...)
 }
 

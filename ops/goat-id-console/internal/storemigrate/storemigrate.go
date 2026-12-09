@@ -111,8 +111,6 @@ var Onboard = Store{
 			// ADR 1272 section 6: the departure's finish step.
 			"offboard_finished_at": `0`, "offboard_finished_by": `""`,
 			"offboard_finish_outcome": `""`, "offboard_finish_summary": `""`,
-			"offboard_github_status": `""`, "offboard_github_note": `""`, "offboard_github_id": `0`,
-			"offboard_github_org": `""`, "offboard_github_checked_at": `0`,
 			"security_advance_pending": `""`},
 	},
 	migrate: func(dsn string) error {

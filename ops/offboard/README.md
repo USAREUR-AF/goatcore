@@ -8,7 +8,7 @@ ADR 1272. Design: `docs/design/offboarding-one-driver.md`.
 |---|---|
 | `accounts.yaml` | your deployment's declaration (start from `accounts.yaml.example`) |
 | `plugins/<type>` | one executable per account type |
-| `plugins/pagerduty`, `plugins/aws-iam`, `plugins/iac-map` | shipped plug-ins; each file's header shows its declaration. `iac-map` proposes changes to infrastructure-code accounts in a pull request and answers `pending` |
+| `plugins/pagerduty`, `plugins/aws-iam`, `plugins/iac-map` | shipped plug-ins; each file's header shows its declaration. `iac-map` is for accounts whose users are code: it proposes the change as a pull request and answers `pending` |
 | `test_plugins.py` | the shipped plug-ins against synthetic peers |
 
 ## Writing a plug-in
@@ -33,7 +33,3 @@ plugins/<type> remove < the same
 
 A plug-in must be safe to run twice: `remove` on an account with nothing held
 succeeds and reports `held: false`.
-
-The console departure handles private repository cleanup when configured.
-A deployment that declares an `iac-map` account uses the workstation
-operator's GitHub CLI session to propose the infrastructure-code change.

@@ -180,8 +180,6 @@ var routeWriteClasses = map[string]routeClass{
 	"POST /reactivation-requests/{id}/decline": cls("C22", cOwned),
 	"POST /holds/{peer}/release":               cls("C17", cRevoke),
 
-	"POST /departures/{id}/github": cls("C10", cRevoke),
-
 	// --- browser: onboarding
 	"POST /onboarding":                     noWrite("previews a GitHub account"),
 	"POST /onboarding/invite":              cls("C12", cNew),

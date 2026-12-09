@@ -33,7 +33,6 @@ type departureAPIRow struct {
 	FinishedBy    string `json:"finished_by"`
 	FinishOutcome string `json:"finish_outcome"`
 	FinishSummary string `json:"finish_summary"`
-	GitHubStatus  string `json:"github_cleanup_status,omitempty"`
 	// Finish is the command that completes this departure, or "" once a
 	// finish reported success.
 	Finish string `json:"finish"`
@@ -57,7 +56,6 @@ func departureAPIRows(ps []onboardstore.Proposal) []departureAPIRow {
 			RequestedAt: p.OffboardRequestedAt, FinishedAt: p.OffboardFinishedAt,
 			FinishedBy: p.OffboardFinishedBy, FinishOutcome: p.OffboardFinishOutcome,
 			FinishSummary: p.OffboardFinishSummary, Finish: finishCommand(p),
-			GitHubStatus: p.OffboardGitHubStatus,
 		})
 	}
 	return rows

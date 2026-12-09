@@ -35,18 +35,15 @@ type securityAdvanceRecord struct {
 }
 
 type securityAdvanceView struct {
-	Proposal        *onboardstore.Proposal
-	Name            string
-	Username        string
-	Repository      string
-	InvitationOpen  bool
-	Account         *securityadvance.Account
-	Confirmation    string
-	Record          *securityAdvanceRecord
-	Error           string
-	CanRetry        bool
-	CanRecheckRetry bool
-	KnownAccount    bool
+	Proposal       *onboardstore.Proposal
+	Name           string
+	Username       string
+	Repository     string
+	InvitationOpen bool
+	Account        *securityadvance.Account
+	Confirmation   string
+	Record         *securityAdvanceRecord
+	Error          string
 }
 
 func (v *securityAdvanceView) RepositoryAccessTitle() string {
@@ -221,8 +218,7 @@ func (s *Server) approveSecurityAdvance(r *http.Request, p *onboardstore.Proposa
 	if err != nil {
 		return err
 	}
-	org, _, _ := strings.Cut(intent.Repository, "/")
-	if err := s.Onboard.ApproveReviewedProposal(r.Context(), p, decidedBy, note, string(raw), org); err != nil {
+	if err := s.Onboard.ApproveReviewedProposal(r.Context(), p, decidedBy, note, string(raw)); err != nil {
 		if errors.Is(err, onboardstore.ErrNotFound) {
 			return &decideError{status: http.StatusConflict, msg: "the onboarding record changed; reload and review the invitation"}
 		}
@@ -353,8 +349,7 @@ func (s *Server) handleSecurityAdvanceGrant(w http.ResponseWriter, r *http.Reque
 		s.renderSecurityAdvanceControls(w, r, v, http.StatusInternalServerError)
 		return
 	}
-	org, _, _ := strings.Cut(intent.Repository, "/")
-	if err := s.Onboard.QueueSecurityAdvance(r.Context(), v.Proposal, string(raw), org); err != nil {
+	if err := s.Onboard.QueueSecurityAdvance(r.Context(), v.Proposal, string(raw)); err != nil {
 		v.Error = "The record changed or already has a queued invitation. Reload to review it."
 		s.renderSecurityAdvanceControls(w, r, v, http.StatusConflict)
 		return

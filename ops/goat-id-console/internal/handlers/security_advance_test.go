@@ -20,37 +20,32 @@ type advanceTransport func(*http.Request) (*http.Response, error)
 
 func (f advanceTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestSecurityAdvanceRequiresMatchingCleanupScopeAndAuthority(t *testing.T) {
-	base := newOnboardTestServer(t)
-	t.Run("tokenless", func(t *testing.T) {
-		cfg := *base.Cfg
-		cfg.SecurityAdvanceRepo, cfg.SecurityAdvanceToken = "", ""
-		cfg.GitHubOffboardOrg, cfg.GitHubOffboardToken = "", ""
-		s, err := NewServer(&cfg, base.Kratos, base.Hydra, base.Invites, base.Audit, base.Permissions, base.Onboard)
-		if err != nil || s.SecurityAdvance != nil || s.GitHubOffboard != nil {
-			t.Fatalf("tokenless console did not start with the integration disabled: %v", err)
-		}
-	})
+func TestSecurityAdvanceCredentialIsHubOnly(t *testing.T) {
+	base := newUsersAPITestServer(t, nil)
 	for _, tc := range []struct {
-		name, org, token, site string
-		wantGrant, wantError   bool
+		name, site, repo, token string
+		wantGrant, wantError    bool
 	}{
-		{"matched hub", "EXAMPLE-ORG", "cleanup-fixture", "hub", true, false},
-		{"different org", "other-example-org", "cleanup-fixture", "hub", false, true},
-		{"missing cleanup token", "example-org", "", "hub", false, false},
-		{"spoke", "example-org", "cleanup-fixture", "site_b", false, false},
+		{name: "disabled"},
+		{name: "single site", repo: "example-org/notice", token: "grant-fixture", wantGrant: true},
+		{name: "hub", site: "hub", repo: "example-org/notice", token: "grant-fixture", wantGrant: true},
+		{name: "missing token", site: "hub", repo: "example-org/notice", wantError: true},
+		{name: "missing repository", site: "hub", token: "grant-fixture", wantError: true},
+		{name: "spoke", site: "site_b", repo: "example-org/notice"},
+		{name: "spoke with token", site: "site_b", repo: "example-org/notice", token: "grant-fixture", wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := *base.Cfg
-			cfg.SecurityAdvanceRepo, cfg.SecurityAdvanceToken = "example-org/notice", "grant-fixture"
-			cfg.GitHubOffboardOrg, cfg.GitHubOffboardToken = tc.org, tc.token
-			cfg.Site = siteid.Identity{Site: tc.site, Hub: "hub"}
+			cfg.SecurityAdvanceRepo, cfg.SecurityAdvanceToken = tc.repo, tc.token
+			if tc.site != "" {
+				cfg.Site = siteid.Identity{Site: tc.site, Hub: "hub"}
+			}
 			s, err := NewServer(&cfg, base.Kratos, base.Hydra, base.Invites, base.Audit, base.Permissions, base.Onboard)
 			if (err != nil) != tc.wantError {
 				t.Fatalf("configuration: %v", err)
 			}
-			if err == nil && ((s.SecurityAdvance != nil) != tc.wantGrant || s.GitHubOffboard == nil) {
-				t.Fatal("wrong GitHub capabilities for this configuration")
+			if err == nil && (s.SecurityAdvance != nil) != tc.wantGrant {
+				t.Fatal("wrong GitHub grant authority for this configuration")
 			}
 		})
 	}
@@ -288,172 +283,6 @@ func TestSecurityAdvance_NonAdminSessionsAreRefused(t *testing.T) {
 			t.Fatalf("non-admin request: %s status=%d calls=%d", method, w.Code, calls.Load())
 		}
 	}
-}
-
-func TestConsoleOffboardTracksAndRetriesGitHubSeparately(t *testing.T) {
-	s, p, _, _ := advanceFixture(t, onboardstore.ProposalOnboarded, false)
-	tokenExpired := true
-	accessRemains := true
-	readOnly := false
-	s.GitHubOffboard = securityadvance.NewOffboarder("example-org", "cleanup-test-token", advanceTransport(func(r *http.Request) (*http.Response, error) {
-		if readOnly && r.Method != http.MethodGet {
-			t.Fatalf("read-only recheck wrote to GitHub: %s %s", r.Method, r.URL)
-		}
-		status, body := 200, ""
-		switch r.URL.Path {
-		case "/users/example-person", "/user/42":
-			body = `{"id":42,"login":"example-person","type":"User"}`
-		case "/orgs/example-org":
-			if tokenExpired {
-				status = 401
-			}
-			body = `{"login":"example-org","owned_private_repos":1}`
-		case "/orgs/example-org/repos":
-			body = `[{"id":1,"full_name":"example-org/patches","visibility":"private"}]`
-		case "/repos/example-org/patches/invitations", "/repos/example-org/patches/collaborators":
-			body = `[]`
-			if accessRemains && r.URL.Query().Get("affiliation") == "all" {
-				body = `[{"id":42,"login":"example-person"}]`
-			}
-		default:
-			t.Fatalf("unexpected GitHub request: %s", r.URL)
-		}
-		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
-	}))
-	if rec := postOffboardCutForm(t, s.Routes(), s, p.ID, map[string]string{"reason_class": "left-service"}); rec.Code != 303 {
-		t.Fatalf("offboard request: %d %s", rec.Code, rec.Body.String())
-	}
-	if next, err := s.Onboard.ProcessGitHubOffboard(t.Context(), s.removeDepartedGitHub); next != nil || err != nil {
-		t.Fatalf("started before native cut reported: %v %v", next, err)
-	}
-	if err := s.Onboard.ClaimOffboard(t.Context(), p.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Onboard.SetOffboardResult(t.Context(), p.ID, onboardstore.ProposalOffboarded, "", "recorded"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Onboard.RecordOffboardFinish(t.Context(), p.ID, "admin@example.org", "success", ""); err != nil {
-		t.Fatal(err)
-	}
-	verifyURL := "/offboard-verify?person=" + p.Handle + "&departure=" + p.ID
-	href := "/departures/" + p.ID + "/github"
-	verify := func(status, verdict, detail string) {
-		t.Helper()
-		rec := getOnboarding(t, s, verifyURL, nil)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("Verify: %d %s", rec.Code, rec.Body.String())
-		}
-		mustContain(t, rec.Body.String(),
-			`data-plane="github" data-status="`+status+`"`,
-			`data-verdict="`+verdict+`"`, detail, href)
-	}
-	verify(planeUnknown, verdictUnverified, "GitHub cleanup is queued.")
-	process := func(wantStatus, wantMessage string, wantOpen int) {
-		t.Helper()
-		next, err := s.Onboard.ProcessGitHubOffboard(t.Context(), s.removeDepartedGitHub)
-		if err != nil || next == nil || next.OffboardGitHubStatus != wantStatus || !strings.Contains(next.OffboardGitHubNote, wantMessage) {
-			t.Fatalf("cleanup: %+v %v", next, err)
-		}
-		_, open := departureRows([]onboardstore.Proposal{*next})
-		if open != wantOpen || next.Status != onboardstore.ProposalOffboarded {
-			t.Fatalf("departure state: open=%d, native status=%s", open, next.Status)
-		}
-	}
-	process(onboardstore.GitHubOffboardOpen, "No verified GitHub account", 1)
-	verify(planeUnknown, verdictUnverified, "No verified GitHub account")
-
-	retry := func(form url.Values) *httptest.ResponseRecorder {
-		t.Helper()
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, href, strings.NewReader(form.Encode()))
-		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		r.Header.Set("X-Forwarded-Email", "admin@example.org")
-		r.Header.Set("X-Forwarded-Groups", "PLATFORM-ADMIN")
-		w := httptest.NewRecorder()
-		s.Routes().ServeHTTP(w, r)
-		return w
-	}
-	post := func(form url.Values) {
-		t.Helper()
-		w := retry(form)
-		if w.Code != 303 || w.Header().Get("Location") != verifyURL {
-			t.Fatalf("retry: %d %s", w.Code, w.Body.String())
-		}
-	}
-	preview := getOnboarding(t, s, href+"?login=example-person", map[string]string{
-		"X-Forwarded-Email": "admin@example.org", "X-Forwarded-Groups": "PLATFORM-ADMIN",
-	})
-	if !strings.Contains(preview.Body.String(), `type="checkbox" name="verified" value="yes" required`) {
-		t.Fatal("account confirmation missing from the offboarding preview")
-	}
-	post(advanceForm(t, s, preview))
-	originalOffboarder := s.GitHubOffboard
-	s.GitHubOffboard = securityadvance.NewOffboarder("other-example-org", "cleanup-test-token", advanceTransport(func(*http.Request) (*http.Response, error) {
-		t.Fatal("sent a GitHub request after the configured organization changed")
-		return nil, nil
-	}))
-	process(onboardstore.GitHubOffboardOpen, "recorded cleanup organization does not match", 1)
-	s.GitHubOffboard = originalOffboarder
-	post(url.Values{"csrf": {s.csrfNonce}})
-	process(onboardstore.GitHubOffboardOpen, "HTTP 401", 1)
-	verify(planeUnknown, verdictUnverified, "HTTP 401")
-	departures := getOnboarding(t, s, "/departures", nil)
-	if departures.Code != 200 {
-		t.Fatalf("Departures: %d %s", departures.Code, departures.Body.String())
-	}
-	mustContain(t, departures.Body.String(), `data-departures-open="1"`, `&amp;departure=`+p.ID)
-	if strings.Contains(departures.Body.String(), "<th>Private repositories</th>") {
-		t.Fatal("Departures table still has a private repositories column")
-	}
-	tokenExpired = false
-	active := &onboardstore.Proposal{Status: onboardstore.ProposalOnboarded, Handle: "other-member",
-		Email: "other@example.org", ManifestJSON: "{}"}
-	if err := s.Onboard.CreateProposal(t.Context(), active); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Onboard.QueueSecurityAdvance(t.Context(), active,
-		`{"source":"security-advance-explicit","github_id":42,"repository":"example-org/patches"}`, "example-org"); err != nil {
-		t.Fatal(err)
-	}
-	post(url.Values{"csrf": {s.csrfNonce}})
-	process(onboardstore.GitHubOffboardOpen, "associated with an active member", 1)
-	if err := s.Onboard.SetProposalStatus(t.Context(), active.ID, onboardstore.ProposalOffboarded); err != nil {
-		t.Fatal(err)
-	}
-	post(url.Values{"csrf": {s.csrfNonce}})
-	process(onboardstore.GitHubOffboardPresent, "access remains", 1)
-	verify(planePresent, verdictLingering, "access remains")
-	accessRemains = false
-	post(url.Values{"csrf": {s.csrfNonce}})
-	process(onboardstore.GitHubOffboardVerified, "Verified 1 private repository", 0)
-	verify(planeAbsent, verdictUnverified, "Verified 1 private repository")
-	readOnly = true
-	accessRemains = true
-	rec := getOnboarding(t, s, verifyURL+"&recheck=github", nil)
-	mustContain(t, rec.Body.String(), "Checked GitHub just now", `data-plane="github" data-status="present"`, `data-verdict="lingering"`)
-	stored := mustGetProposal(t, s, p.ID)
-	if stored.OffboardGitHubStatus != onboardstore.GitHubOffboardVerified || stored.OffboardGitHubAt == 0 {
-		t.Fatalf("read-only recheck changed the departure receipt: %+v", stored)
-	}
-	cleanup := getOnboarding(t, s, href, nil)
-	mustContain(t, cleanup.Body.String(), "Recheck and retry GitHub cleanup if needed")
-	accessRemains = false
-	if w := retry(url.Values{"csrf": {s.csrfNonce}}); w.Code != http.StatusConflict ||
-		mustGetProposal(t, s, p.ID).OffboardGitHubStatus != onboardstore.GitHubOffboardVerified {
-		t.Fatalf("clean verification was reopened: %d %s", w.Code, w.Body.String())
-	}
-	accessRemains = true
-	post(url.Values{"csrf": {s.csrfNonce}})
-	readOnly = false
-	verify(planeUnknown, verdictUnverified, "GitHub cleanup is queued.")
-	process(onboardstore.GitHubOffboardPresent, "access remains", 1)
-	accessRemains = false
-	post(url.Values{"csrf": {s.csrfNonce}})
-	process(onboardstore.GitHubOffboardVerified, "Verified 1 private repository", 0)
-	tokenExpired = true
-	rec = getOnboarding(t, s, verifyURL+"&recheck=github", nil)
-	mustContain(t, rec.Body.String(), "Checked GitHub just now", `data-plane="github" data-status="unknown"`)
-	post(url.Values{"csrf": {s.csrfNonce}})
-	process(onboardstore.GitHubOffboardOpen, "HTTP 401", 1)
 }
 
 func TestAdminApprovalQueuesOnlyAnExplicitSecurityNoticeInvitation(t *testing.T) {

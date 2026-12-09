@@ -131,11 +131,6 @@ CREATE TABLE IF NOT EXISTS onboard_proposals (
     offboard_finished_by TEXT COLLATE "C" NOT NULL DEFAULT '',
     offboard_finish_outcome TEXT COLLATE "C" NOT NULL DEFAULT '',
     offboard_finish_summary TEXT COLLATE "C" NOT NULL DEFAULT '',
-    offboard_github_status TEXT COLLATE "C" NOT NULL DEFAULT '',
-    offboard_github_note TEXT COLLATE "C" NOT NULL DEFAULT '',
-    offboard_github_id BIGINT NOT NULL DEFAULT 0,
-    offboard_github_org TEXT COLLATE "C" NOT NULL DEFAULT '',
-    offboard_github_checked_at BIGINT NOT NULL DEFAULT 0,
     -- When a runner claimed this row (onboarding/offboarding); the requeue
     -- sweep's anchor for a claim a dead runner abandoned (goat#977). 0 when
     -- unclaimed or requeued.

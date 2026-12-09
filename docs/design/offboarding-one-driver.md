@@ -9,7 +9,6 @@ saved on both success and failure. Decision: ADR 1187.
 **Id console:** the Offboard button takes the reason and day and `/departures` is the register: built. The console running every plane and every goatnet: designed, not built.
 **Access review** (`/access-review` in the id console): built.
 **`goat admin offboard`:** designed, not built.
-**GitHub cleanup:** built as a separate step on the console departure under [ADR 1291](../adr/1291-security-notice-repository-access-requires-an-explicit-admin-action.md).
 **Not this document:** granting or demoting a platform admin is [platform-admin-lifecycle.md](platform-admin-lifecycle.md) (ADR 1182). This is for a person who has LEFT. Credential inventory and rotation runbooks live in the private `goat-credentials` repo.
 
 ## The question this answers
@@ -82,7 +81,7 @@ Accounts outside the goatnets (a password manager account, a rescue network, a
 paging service, cloud accounts, device and site logins) are declared per
 deployment and swept after the goatnet planes. Built: the declaration, the
 plug-in contract, `manual` accounts, the driver's rows, and two plug-ins
-(`pagerduty`, `aws-iam`).
+(`pagerduty`, `aws-iam`, `iac-map`).
 
 **Declare.** `ops/offboard/accounts.yaml`, schema `goat-offboard-accounts/v1`
 (start from `ops/offboard/accounts.yaml.example`). No file means no accounts.
@@ -91,7 +90,7 @@ plug-in contract, `manual` accounts, the driver's rows, and two plug-ins
 |---|---|
 | `id` | the row's name in the table and the record |
 | `type` | the plug-in, `ops/offboard/plugins/<type>`; or `manual` |
-| `match` | who the person is there: `email` (login email) or `declared` |
+| `match` | who the person is there: `email` (login email), `github` (the manifest-bound GitHub login), or `declared` |
 | `credential_env` | the **names** of the variables the plug-in reads its credential from; never a value |
 | `options` | passed to the plug-in unchanged |
 | `what` | for `manual`: the work to do by hand |
@@ -124,15 +123,24 @@ The plug-in contract (verbs, JSON in and out, rules) is `ops/offboard/README.md`
 |---|---|---|---|---|
 | `pagerduty` | `email`, compared exactly | the account's users with that login | deletes each user; a user still on a schedule or escalation policy is refused by the service and the run fails with its reason | built, unmeasured |
 | `aws-iam` | `declared` (the IAM user name) | a console password and each Active access key | deletes the console password and sets every access key Inactive; the IAM user and its policies are kept, and deleting the user is a separate decision. `options.aws_command` names the command, so a deployment can wrap it | built, unmeasured |
-| `iac-map` | `declared` (the entry's key in the code) | the person's entry in the configured access maps, read through the GitHub CLI | proposes a pull request to remove the entry from the access maps and returns `pending`. An open pull request for the person is reused | built, unmeasured |
+| `iac-map` | `declared` (the entry's key in the code) | the person's entry in any access map of `options.path` in `options.repo`, read through the GitHub CLI on `options.base` | opens a pull request moving the entry to `options.to_map` (the no-access tier) or out, and answers `pending` with its address; an open pull request for the person is reused; the live account is never touched | built, unmeasured |
 
 Not built: a password-manager member account, a rescue network. Declare
-those `manual`.
+those `manual`. GitHub enterprise teams are part of the GitHub plane (below).
 
-A plug-in may answer `pending` only to `remove` and only while the account
-still holds access. For `iac-map`, this keeps the merge and apply step open.
-The operator merges and applies the change, then reruns the driver to check
-the configured source.
+**Accounts whose users are managed as code (built: plug-in `iac-map`).** Where a
+deployment declares an account's people in infrastructure code, for example a
+Terraform map of cloud users with a tier that holds no access, the plug-in's
+`remove` opens a pull request on that repository that moves the person to the
+no-access tier, and answers `pending` with the pull request's address. The
+driver writes `pending` as an open by-hand row, "merge and apply"; the record
+stays open until the code is applied and a later `check` reads the person as
+not holding access. The plug-in never changes the live account behind the
+code. An account not yet managed as code is declared `manual` until it is
+(ADR 1272 §3). The run's table shows such a row as `change proposed`, the record
+gains the by-hand row `<id>-apply`, and the run ends `incomplete`, never
+`success`, until a later run reads the person as gone. A plug-in may answer
+`pending` only to `remove`, and only while the person is still held.
 
 ## In the id console
 
@@ -153,14 +161,13 @@ recorded reason. `GET /departures` (admins) lists every person whose cut was
 queued, is running, finished or failed: handle, reason, day, state, who asked,
 and a link to `/offboard-verify`. It shows no login email.
 
-**The split executor (ADR 1272 §6, built).** The departure register shows the
-goatnet cut, private repository cleanup when configured, and the finish step.
+**The split executor (ADR 1272 §6, built).** A departure has two steps, and
+`/departures` shows both.
 
 | Step | Who runs it | What it removes | Credentials |
 |---|---|---|---|
 | The cut | the goatnet's runner, at the click | NetBird devices, setup keys and user, the fabric slot, the Ory login and sessions, operator keys (`goat admin onboard --revoke --native`) | that goatnet's own, already on its runner |
-| GitHub cleanup | the console, after the runner reports its result | pending invitations and direct access across the configured organization's private repositories | dedicated GitHub cleanup token |
-| The finish | an admin, once, on their own computer: `ops/scripts/offboard.sh <handle> --finish` | every plane of this document on every goatnet that holds the person's manifest (re-reading what the cut removed), host SSH keys, both directories, the password manager, the secrets store and every declared account | the admin's own logins; no server holds them |
+| The finish | an admin, once, on their own computer: `ops/scripts/offboard.sh <handle> --finish` | every plane of this document on every goatnet that holds the person's manifest (re-reading what the cut removed), host SSH keys, both directories, the password manager, the secrets store, GitHub, and every declared account | the admin's own logins; no server holds them |
 
 `--finish` implies `--apply`. It reads the departure (reason, text, day, who
 asked) from each goatnet's console through the machine API
@@ -172,8 +179,7 @@ it refuses: it completes a departure, it does not start one. After the run it
 records the outcome (`success`, `failed` or `incomplete`) and one line of
 summary on each console that holds the departure
 (`POST /api/onboard/proposals/{id}/offboard-finish`). A departure is closed on
-the register only when the cut landed, the finish reported `success`, and any
-queued GitHub cleanup is verified. See [the GitHub cleanup plan](identity-lifecycle-github-boundary.md#private-repository-offboarding).
+the register only when the cut landed and the finish reported `success`.
 
 Host SSH keys are removed in the finish, not by the runner: removing them
 takes an Ansible play over ssh to every host, and a server holding a key that
@@ -195,6 +201,7 @@ the new sponsor's ceiling. Affiliation never grants or denies a role on its own.
 
 | Case | What changes |
 |---|---|
+| organisation member to outside collaborator | **built:** `offboard.sh <handle> --transition outside-collaborator --goatnet <g> --confirmed-by <handle> --apply` converts the person in each organisation of `goat_offboard_github_orgs` (`PUT /orgs/{org}/outside_collaborators/{login}`): GitHub removes the membership and every team and keeps the repositories granted directly or through a team; read back: not a member, an outside collaborator. Goatnet access is untouched. A conversion GitHub refuses (an enterprise team that grants the membership, an enterprise policy) fails the run with GitHub's reason |
 | platform admin to developer | **built:** `ops/scripts/offboard.sh <handle> --transition developer --goatnet <g> --confirmed-by <handle> --apply` runs the demote of `goat admin platform-admin revoke` (no `--full`) on each goatnet, reads back that nothing of the admin role remains and the login is still active, and writes `ops/departures/<handle>-<day>-transition.yml` with `kind: transition` |
 | move to another organisation (designed; `--transition organisation` is refused by name) | affiliation and organisation changed; membership moved; sponsorship re-checked |
 | contractor holding platform admin | an ordinary platform-admin grant, the affiliation noted in the record |
@@ -232,6 +239,7 @@ per-goatnet; the last five are team-wide or per-store.
 | 10 | Public-door Kanidm | the public front door directory | account expiry set |
 | 11 | 1Password | the team's shared secrets | group removal |
 | 11b | Team credential store (OpenBao) | sessions in the self-hosted store, where the operator's host is pointed at one (`BAO_ADDR`) | `ops/secrets/openbao/revoke-person` ends every token of the person's store identity (`--openbao-user`), then a dry run reads back zero; the next sign-in is already stopped by plane 9's Kanidm groups ([ADR 1212](../adr/1212-team-secrets-never-decryptable-on-the-server.md), which keeps the store's Kanidm sign-in) |
+| 12 | GitHub | org membership, team membership, per-repo grants, pending org and repository invitations | manifest-bound login; org, collaborator, and invitation APIs |
 
 **Order is part of the design.** Credentials that work without a login go
 first: a shell, an API key, a device. The login goes later, so nothing the
@@ -242,7 +250,8 @@ person holds becomes useful while the run is in progress.
 Run the driver from the repository containing the operator manifests. Python 3
 and PyYAML are required, as for the existing operator validation tools.
 Each selected goatnet needs `ops/operators/<goatnet>/<handle>.yml` with an
-`identity.handle` matching the filename and a valid `identity.email`. Historical `identity.github` values are ignored by offboarding.
+`identity.handle` matching the filename and a valid `identity.email`. When
+present, `identity.github` must be a valid bare GitHub login or `"-"`.
 
 The driver resolves either input form against these local manifests before any
 revocation begins. Every selected goatnet must resolve uniquely to the same
@@ -257,11 +266,46 @@ and creates no receipt directory. This check establishes local mapping
 consistency; it does not prove that the registry matches current live identity
 state or that every offboarding plane is implemented.
 
-Host SSH cleanup uses the person's recorded console keys and any explicit
-`--pubkey-file` inputs. The driver disables GitHub public-key lookup for
-this step. A declared `iac-map` account uses the workstation operator's
-authenticated GitHub CLI session separately from the console's repository
-cleanup.
+The driver passes the manifest-resolved login to `platform-admin revoke` as
+`--github`, so that login's current public keys define the GitHub part of the
+host SSH key set. If the newest portal proposal names a different login, the
+revoke reports both names but does not fetch or act on the proposal login's
+keys. An old login can have been reassigned to another person, so key removal
+must not follow stale proposal data.
+
+The GitHub login is resolved before any plane can mutate. All selected
+manifests that name a login must agree case-insensitively. A supplied
+`--github-user` must match a manifest-bound login. The driver verifies that a
+resolved login exists on GitHub during preflight.
+
+New console intake may store `identity.github_username_hint`. An operator
+verifies the GitHub account and records its current login as `identity.github`
+through the manifest workflow. For an explicit security-notice invitation,
+the approval or grant audit records the verified numeric GitHub ID. Check that
+the notice repository's organization is among the workstation sweep targets.
+
+If the person holds no GitHub account, set `identity.github: "-"` on every
+selected manifest. The driver still cancels and verifies pending organization
+invitations addressed to their login email. Host SSH removal uses console
+records and any supplied public keys, with host readback. A declared external
+account using `match: github` can still specify its own handles.
+
+An omitted binding requires review. Plan mode prints the resolved login and
+source, or the explicit no-account declaration.
+
+An operator-supplied login acknowledged with `--github-user-unverified` is
+removed and read back, but its GitHub and host SSH rows are
+`removed-login-unbound`, not verified. The receipt outcome is `incomplete` and
+the command exits non-zero because the login is not independently bound to the
+person. Add `identity.github` to every selected manifest and run the driver
+again; there is no second binding mechanism.
+
+If the person renamed their GitHub account, correct `identity.github` in their
+local operator manifest on every selected goatnet to the current login, then
+run the driver again. A deleted account cannot pass while a manifest names a
+login that no longer exists. Remove `identity.github` and re-run with
+`--github-user <login> --github-user-unverified` only when a live login is
+known; otherwise, offboarding a deleted GitHub account is a known limit.
 
 ## The rules
 
@@ -297,18 +341,35 @@ by its mail attribute and reads it back after the write. It uses
 door (the onboarding service token cannot delete people), and
 `PUBLIC_DOOR_KANIDM_URL` plus `GOAT_IDM_ADMIN_PW` for the public door; when
 `GOAT_IDM_ADMIN_PW` is unset it reads the variable the checkout names as
-`public_door_idm_admin_pw_env` in `ops/ansible/group_vars/all.yml`.
+`public_door_idm_admin_pw_env` in `ops/ansible/group_vars/all.yml`. The GitHub
+organisations are `GOAT_OFFBOARD_GITHUB_ORGS`, else `goat_offboard_github_orgs`
+in the same file.
 
 The driver enumerates every 1Password group, including built-in groups, tries
 to remove the person from every group where they appear, and enumerates every
 group again. If the CLI refuses a built-in-group removal, the run fails closed;
 this behavior has not been exercised against a live account. The CLI
 documentation provides no safe named exception proving that a built-in group
-cannot grant vault access, so the driver silently skips none.
+cannot grant vault access, so the driver silently skips none. GitHub organisations
+are set with `GOAT_OFFBOARD_GITHUB_ORGS`. GitHub removal first removes the person
+from every team of each enterprise named in `GOAT_OFFBOARD_GITHUB_ENTERPRISES`, else
+`goat_offboard_github_enterprises`, and reads each team back: while an enterprise
+team grants organisation membership, an organisation owner cannot remove it (GitHub
+answers 403). Reading enterprise teams needs a signed-in GitHub account that owns
+the enterprise and a token with `admin:enterprise`; without them the preflight fails
+and nothing is removed. With no enterprise declared, an enterprise-granted membership
+fails the organisation removal and the error names the setting. It then removes organisation
+membership, then removes the resulting outside-collaborator grant so direct
+repository access cannot remain. It also enumerates pending organisation
+invitations (matching login or the subject's email) and every owned repository's
+pending invitations (matching login), deletes matches, and reads both lists
+back. Any unreadable list or remaining invitation fails the plane. The GitHub
+receipt row records the exact login and its source. Its per-plane audit event
+carries the same login and source.
 
 Each receipt has one row for every plane under every selected goatnet. A row is
 `removed-and-checked`, `not-applicable-no-keys`,
-`not-run`, or `check-failed`, and carries separate
+`removed-login-unbound`, `not-run`, or `check-failed`, and carries separate
 `before` and `after` values. `unknown` means the driver did not obtain evidence;
 `absent` means it looked and found no access. Pass the operator's kebab-case
 handle with `--operator` (or `GOAT_OPERATOR_HANDLE`). Each row records the
@@ -323,10 +384,12 @@ audit emit failed.
 `not-applicable-no-keys` is verified and counts as passing, but only with a
 complete zero-key record: the pre-removal SSH status was readable; the console
 had zero SSH rows in every status; no `--pubkey-file` key was supplied; the
-post-removal console state is empty; and the CLI reported zero attributable
-keys. The host playbook does not run with an empty set. The row records key
-counts and the readback time. Missing or contradictory evidence remains
-`check-failed`. A nonempty set still requires host authorized_keys readback.
+manifest-bound login was passed as the authoritative `--github` value; its
+GitHub key read succeeded and returned zero keys; and therefore the host
+playbook received zero keys and did not run. The row records that login, both
+zero counts, and the readback time. Any missing or contradictory fact is
+`check-failed`; an operator-unverified login is always
+`removed-login-unbound` instead.
 
 The receipt is the detailed per-plane record (`before`, `after`, `how`, and
 `verified`). It is saved privately on the computer that ran the driver under
@@ -345,10 +408,15 @@ forgotten.
 
 ## Limits, stated
 
+- **Enterprise-managed GitHub membership** needs an enterprise owner's
+  account. Org-owner rights are refused by GitHub; the driver names the owner
+  rule and the `admin:enterprise` scope. Built, not run against a live
+  enterprise.
 - **The driver needs every plane's credential on the host that runs it.** That
   is deliberate. A partial run is the failure this design exists to prevent.
 - **A key installed by hand cannot always be attributed.** If it has no console
-  row and was not supplied with `--pubkey-file`, the driver makes no claim that it found or
+  row, was not supplied with `--pubkey-file`, and is not published by the
+  person's current GitHub account, the driver makes no claim that it found or
   removed that key. Host matching remains by key body because key comments are
   not reliable identity evidence.
 - **A new plane must be added here and in the driver.** A goatnet that grows an
