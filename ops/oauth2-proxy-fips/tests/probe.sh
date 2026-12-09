@@ -488,7 +488,7 @@ if [ "$lis_up" = 1 ]; then
         *) fail "approved: $FRONT_ID_B from the environment list was not admitted ($out)" ;;
     esac
     ltls() { # <openssl s_client args...>; prints s_client's output
-        openssl s_client -connect "127.0.0.1:${OP_LIS}" -CAfile "$WORK/svid/bundle.pem" -verify_return_error \
+        timeout 15 openssl s_client -connect "127.0.0.1:${OP_LIS}" -CAfile "$WORK/svid/bundle.pem" -verify_return_error \
             "$@" </dev/null 2>&1 || true
     }
     alert_of() { sed -n 's/.*SSL alert number \([0-9]*\).*/\1/p' | head -1; }
@@ -521,7 +521,9 @@ if [ "$lis_up" = 1 ]; then
         error*) pass "refused: TLS 1.2 with an approved suite, from the FIPS client ($out)" ;;
         *) fail "refused: TLS 1.2 was accepted ($out)" ;;
     esac
-    out="$(ltls -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups P-256)"
+    # TLS 1.3 refuses a missing client certificate after the client's last
+    # handshake message; -ign_eof keeps s_client reading until the alert.
+    out="$(ltls -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups P-256 -ign_eof)"
     if printf '%s\n' "$out" | grep -q 'alert number 116\|certificate required'; then
         pass "refused: no client certificate (alert $(printf '%s\n' "$out" | alert_of), certificate required)"
     else
