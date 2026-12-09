@@ -9,13 +9,16 @@
 #   - on a new host whose goat_admin has no spock extension yet (the image's
 #     first boot makes it without one), the role makes the extension; PUBLIC
 #     has EXECUTE on no spock routine; id_console has USAGE on schema spock,
-#     SELECT on spock.replication_set_table and EXECUTE on
-#     spock.sub_show_status, and no other spock privilege checked here
-#     (spock.node_drop, spock.repset_drop, the procedure
-#     spock.wait_for_sync_event, spock.node, spock.subscription); the
-#     replicator has EXECUTE on every spock routine; a second run changes
-#     nothing;
-#   - the console starts, and after goat_admin is a Spock node with the
+#     SELECT on the spock tables it reads (spock.replication_set_table,
+#     spock.local_node, spock.subscription, spock.local_sync_status),
+#     EXECUTE on no spock routine, and no SELECT on spock.node or
+#     spock.node_interface; the replicator has EXECUTE on exactly the five
+#     routines spock-mesh-peering grants it (none is replicate_ddl); a second
+#     run changes nothing;
+#   - the console starts, and before goat_admin is a Spock node the org
+#     registry's replication check reads 0 as id_console (spock is installed
+#     and has no node, so there is no subscription); after goat_admin is a
+#     Spock node with the
 #     console's tables in a replication set (as spock-mesh-peering leaves it)
 #     it restarts and opens both stores; id_console's calls to
 #     spock.node_drop and spock.repset_drop and its CALL of
@@ -24,16 +27,26 @@
 #     truncates and drops while in a replication set);
 #   - a database subscribed to goat_admin as the replicator receives a row
 #     written in goat_admin, and goat_admin's own subscription to it
-#     replicates; with that subscription replicating, the org registry's
-#     replication check (orgs_subscriptions_not_replicating, the one function
-#     in goat_admin that calls a spock function) reads 0 as id_console, which
-#     holds no SELECT on spock.subscription;
+#     replicates; the org registry's replication check
+#     (orgs_subscriptions_not_replicating, which reads Spock's tables and
+#     calls no spock function), run as id_console, agrees with
+#     spock.sub_show_status() run as postgres while that subscription
+#     replicates (0), while it is disabled (1) and enabled again (0), and
+#     while its provider takes no connections, so its apply worker does not
+#     run (1, down), also with a session of id_console named as Spock names
+#     the apply worker; and again once the provider takes connections (0);
 #   - with the observability role's grants (its task text, run for
-#     goat_admin), postgres-exporter's login holds EXECUTE on
-#     spock.sub_show_status and no other spock routine, and the exporter's
-#     spock_subscription_lag and spock_mesh_subscriptions queries read
-#     goat_admin's subscription as replicating; without that grant the query
-#     is refused; a store role run after it leaves the grant in place;
+#     goat_admin), postgres-exporter's login holds EXECUTE on no spock
+#     routine, and the exporter's spock_subscription_lag and
+#     spock_mesh_subscriptions queries, which read Spock's tables, read
+#     goat_admin's subscription as replicating; without SELECT on
+#     spock.subscription the query is refused; a store role run after the
+#     grant leaves the exporter's table grants in place;
+#   - on a host whose id_console holds EXECUTE on spock.sub_show_status and
+#     SELECT on spock.replication_set_table only, a routine run of the role
+#     revokes that EXECUTE (id_console then has EXECUTE on no spock routine),
+#     grants SELECT on the tables the check reads, reports a change, and the
+#     check reads 0 as id_console;
 #   - on a goatnet deployed before this role set the spock privileges
 #     (PUBLIC EXECUTE, no grant to id_console) the restart fails with
 #     "permission denied for schema spock"; a routine run of the role (no
@@ -93,10 +106,27 @@ public_execute() { # spock routines PUBLIC may execute
   sql goat_admin "SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'spock'::regnamespace
                     AND (p.proacl IS NULL OR EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'))"
 }
+GRANTS="true|true|true|true|true|0" # USAGE, SELECT on the four tables, EXECUTE on no spock routine
 grants() {
   sql goat_admin "SELECT has_schema_privilege('id_console', 'spock', 'USAGE')::text || '|'
                   || has_table_privilege('id_console', 'spock.replication_set_table', 'SELECT')::text || '|'
-                  || has_function_privilege('id_console', 'spock.sub_show_status(name)', 'EXECUTE')::text"
+                  || has_table_privilege('id_console', 'spock.local_node', 'SELECT')::text || '|'
+                  || has_table_privilege('id_console', 'spock.subscription', 'SELECT')::text || '|'
+                  || has_table_privilege('id_console', 'spock.local_sync_status', 'SELECT')::text || '|'
+                  || (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'spock'::regnamespace
+                        AND has_function_privilege('id_console', p.oid, 'EXECUTE'))::text"
+}
+cutoff() { sql goat_admin "SELECT orgs_subscriptions_not_replicating()" id_console id_console_orgs; }
+agree() { # "<subscriptions sub_show_status() reads not replicating, as postgres>|<the cut-off check as id_console>"
+  echo "$(sql goat_admin "SELECT count(*) FROM spock.sub_show_status() WHERE status <> 'replicating'")|$(cutoff)"
+}
+wait_status() { # wait_status <subscription> <status>: until goat_admin's sub_show_status() reads it
+  local st
+  for _ in $(seq 60); do
+    st="$(sql goat_admin "SELECT status FROM spock.sub_show_status('$1')")"
+    [[ "$st" == "$2" ]] && break; sleep 1
+  done
+  echo "$st"
 }
 refused() { # refused <output>: "refused" when it is a permission error
   [[ "$1" == *"permission denied for function"* || "$1" == *"permission denied for procedure"* ]] && echo refused || echo "$1"
@@ -139,13 +169,14 @@ check "before the role runs, goat_admin (absent, or as the image's first boot ma
 ok_play "${SUPER[@]}" "${REPL[@]}"
 check "the role makes the extension" "1" "$(sql goat_admin "SELECT count(*) FROM pg_extension WHERE extname = 'spock'")"
 check "PUBLIC has EXECUTE on no spock routine" "0" "$(public_execute)"
-check "id_console has USAGE on spock, SELECT on spock.replication_set_table, EXECUTE on spock.sub_show_status(name)" "true|true|true" "$(grants)"
+check "id_console has USAGE on spock, SELECT on spock.replication_set_table, spock.local_node, spock.subscription and spock.local_sync_status, and EXECUTE on no spock routine" "$GRANTS" "$(grants)"
 check "id_console has no EXECUTE on spock.node_drop(name,boolean)" "f" "$(fn id_console 'spock.node_drop(name,boolean)')"
 check "id_console has no EXECUTE on spock.repset_drop(name,boolean)" "f" "$(fn id_console 'spock.repset_drop(name,boolean)')"
-check "id_console has no SELECT on spock.node or spock.subscription" "false|false" \
-  "$(sql goat_admin "SELECT has_table_privilege('id_console', 'spock.node', 'SELECT')::text || '|' || has_table_privilege('id_console', 'spock.subscription', 'SELECT')::text")"
-check "the replicator has EXECUTE on every spock routine" "0" \
-  "$(sql goat_admin "SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'spock'::regnamespace AND NOT has_function_privilege('replicator', p.oid, 'EXECUTE')")"
+check "id_console has no SELECT on spock.node or spock.node_interface" "false|false" \
+  "$(sql goat_admin "SELECT has_table_privilege('id_console', 'spock.node', 'SELECT')::text || '|' || has_table_privilege('id_console', 'spock.node_interface', 'SELECT')::text")"
+check "the replicator has EXECUTE on exactly the five routines spock-mesh-peering grants it, none on replicate_ddl" \
+  "spock.node_info(),spock.pause_apply_workers(),spock.repset_show_table(regclass,text[]),spock.resume_apply_workers(),spock.table_data_filtered(anyelement,regclass,text[])" \
+  "$(sql goat_admin "SELECT string_agg(p.oid::regprocedure::text, ',' ORDER BY p.oid::regprocedure::text) FROM pg_proc p WHERE p.pronamespace = 'spock'::regnamespace AND has_function_privilege('replicator', p.oid, 'EXECUTE')")"
 check "PUBLIC has no EXECUTE on the spock procedure spock.wait_for_sync_event(oid,pg_lsn,integer,boolean)" "f" \
   "$(sql goat_admin "SELECT EXISTS (SELECT 1 FROM aclexplode((SELECT proacl FROM pg_proc WHERE oid = 'spock.wait_for_sync_event(oid,pg_lsn,integer,boolean)'::regprocedure)) a WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE')")"
 check "id_console has no EXECUTE on spock.wait_for_sync_event(oid,pg_lsn,integer,boolean)" "f" "$(fn id_console 'spock.wait_for_sync_event(oid,pg_lsn,integer,boolean)')"
@@ -154,6 +185,7 @@ check "a second, routine run changes nothing" "changed=0" "$(changed)"
 
 echo "the console on it"
 check "starts" "opened" "$(start)"
+check "before goat_admin is a Spock node, the org registry's replication check reads 0 as id_console" "0" "$(cutoff)"
 step "wiring goat_admin" goat_admin "SELECT spock.node_create(node_name := 'site_a', dsn := 'host=127.0.0.1 dbname=goat_admin user=replicator password=replicator-test');
   SELECT spock.repset_create('goat_admin');
   SELECT spock.repset_add_table('goat_admin', 'id_console_onboard.onboard_proposals');
@@ -203,13 +235,33 @@ step "the back subscription" goat_admin "CREATE TABLE probe.back (id int PRIMARY
   SELECT spock.sub_create(subscription_name := 'sub_back',
     provider_dsn := 'host=127.0.0.1 port=5432 dbname=goat_admin_peer user=replicator password=replicator-test',
     replication_sets := ARRAY['probe_back'], synchronize_structure := false, synchronize_data := false)"
-for _ in $(seq 60); do
-  st="$(sql goat_admin "SELECT status FROM spock.sub_show_status('sub_back')")"
-  [[ "$st" == replicating ]] && break; sleep 1
-done
-check "goat_admin's subscription replicates" "replicating" "$st"
-check "the org registry's replication check runs as id_console" "0" \
-  "$(sql goat_admin "SELECT orgs_subscriptions_not_replicating()" id_console id_console_orgs)"
+check "goat_admin's subscription replicates" "replicating" "$(wait_status sub_back replicating)"
+check "the org registry's replication check as id_console agrees with sub_show_status(): replicating" "0|0" "$(agree)"
+
+echo "the replication check against sub_show_status()"
+step "disable goat_admin's subscription" goat_admin "SELECT spock.sub_disable('sub_back', true)"
+check "sub_show_status() reads it disabled" "disabled" "$(wait_status sub_back disabled)"
+check "the check as id_console agrees: disabled" "1|1" "$(agree)"
+step "enable it again" goat_admin "SELECT spock.sub_enable('sub_back', true)"
+check "sub_show_status() reads it replicating" "replicating" "$(wait_status sub_back replicating)"
+check "the check as id_console agrees: enabled again" "0|0" "$(agree)"
+# The provider takes no connections and its sender for sub_back ends, so the
+# apply worker cannot connect and does not run.
+step "the provider takes no connections" postgres "ALTER DATABASE goat_admin_peer ALLOW_CONNECTIONS false;
+  SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE backend_type = 'walsender' AND datname = 'goat_admin_peer'"
+check "sub_show_status() reads it down" "down" "$(wait_status sub_back down)"
+check "the check as id_console agrees: down" "1|1" "$(agree)"
+worker_name="$(sql goat_admin "SELECT format('spock apply %s:%s', d.oid, s.sub_id) FROM pg_database d, spock.subscription s
+                                WHERE d.datname = current_database() AND s.sub_name = 'sub_back'")"
+"$DOCKER" exec -d -e "PGAPPNAME=$worker_name" "$PG" psql -U id_console -d goat_admin -Xqc "SELECT pg_sleep(30)" >/dev/null
+named() { sql goat_admin "SELECT count(*) FROM pg_stat_activity WHERE application_name = '$worker_name' AND usename = 'id_console'"; }
+for _ in $(seq 10); do [[ "$(named)" == 1 ]] && break; sleep 1; done
+check "a session of id_console named as Spock names the apply worker is open" "1" "$(named)"
+check "it does not count as the apply worker: the check still agrees, down" "1|1" "$(agree)"
+sql goat_admin "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '$worker_name' AND usename = 'id_console'" >/dev/null
+step "the provider takes connections again" postgres "ALTER DATABASE goat_admin_peer ALLOW_CONNECTIONS true"
+check "sub_show_status() reads it replicating" "replicating" "$(wait_status sub_back replicating)"
+check "the check as id_console agrees: replicating again" "0|0" "$(agree)"
 
 echo "postgres-exporter's subscription queries in goat_admin"
 # The login with the observability role's grants: CONNECT, and its per-database
@@ -218,7 +270,7 @@ obs_grant() {
   python3 - "$OPS/ansible/roles/observability/tasks/main.yml" <<'PY'
 import sys, jinja2, yaml
 task = [t for t in yaml.safe_load(open(sys.argv[1]))
-        if t.get("name") == "Grant USAGE + SELECT on spock schema to 'monitoring' (best-effort)"][0]
+        if t.get("name") == "Grant USAGE on the spock schema and SELECT on the tables the exporter reads to 'monitoring' (best-effort)"][0]
 print(jinja2.Template(task["ansible.builtin.command"]["argv"][-1]).render(pg_monitoring_role="monitoring", item="goat_admin"))
 PY
 }
@@ -233,27 +285,40 @@ step "the exporter's login may connect" postgres "GRANT CONNECT ON DATABASE goat
 step "the observability role's spock grant" goat_admin "$(obs_grant)"
 LAG="$(exporter_query spock_subscription_lag)"
 MESH="$(exporter_query spock_mesh_subscriptions)"
-check "the exporter's login has EXECUTE on spock.sub_show_status(name) in goat_admin" "t" "$(fn monitoring 'spock.sub_show_status(name)')"
-check "and on no other spock routine" "1" \
+check "the exporter's login has EXECUTE on no spock routine in goat_admin" "0" \
   "$(sql goat_admin "SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'spock'::regnamespace AND has_function_privilege('monitoring', p.oid, 'EXECUTE')")"
 check "spock_subscription_lag reads goat_admin's subscription as replicating" "goat_admin|sub_back|1" "$(sql goat_admin "$LAG" monitoring)"
 check "spock_mesh_subscriptions counts it replicating" "1" "$(sql goat_admin "$MESH" monitoring | awk -F'|' '$1 == "goat_admin" {print $4}')"
-sql goat_admin "REVOKE EXECUTE ON FUNCTION spock.sub_show_status(name) FROM monitoring" >/dev/null
-check "without that grant spock_subscription_lag is refused" "refused" "$(refused "$(sql goat_admin "$LAG" monitoring)")"
+sql goat_admin "REVOKE SELECT ON spock.subscription FROM monitoring" >/dev/null
+out="$(sql goat_admin "$LAG" monitoring)"
+check "without SELECT on spock.subscription spock_subscription_lag is refused" "refused" \
+  "$([[ "$out" == *"permission denied for table subscription"* ]] && echo refused || echo "$out")"
 step "the observability role's spock grant again" goat_admin "$(obs_grant)"
 ok_play "${REPL[@]}"
-check "the store role's revoke from PUBLIC leaves the exporter's grant" "t" "$(fn monitoring 'spock.sub_show_status(name)')"
+check "the store role's revoke from PUBLIC leaves the exporter's table grants" "true|0" \
+  "$(sql goat_admin "SELECT has_table_privilege('monitoring', 'spock.subscription', 'SELECT') || '|' || count(*) FROM pg_proc p WHERE p.pronamespace = 'spock'::regnamespace AND has_function_privilege('monitoring', p.oid, 'EXECUTE')")"
 check "and the series reads replicating" "goat_admin|sub_back|1" "$(sql goat_admin "$LAG" monitoring)"
 
+echo "a host whose id_console holds EXECUTE on spock.sub_show_status"
+sql goat_admin "REVOKE SELECT ON spock.local_node, spock.subscription, spock.local_sync_status FROM id_console;
+  GRANT EXECUTE ON FUNCTION spock.sub_show_status(name) TO id_console" >/dev/null
+check "before the run, id_console holds that EXECUTE" "t" "$(fn id_console 'spock.sub_show_status(name)')"
+ok_play "${REPL[@]}"
+check "a routine run of the role reports a change" "changed" "$([[ "$(changed)" == changed=0 ]] && echo unchanged || echo changed)"
+check "and leaves id_console its grants and EXECUTE on no spock routine" "$GRANTS" "$(grants)"
+check "the check reads 0 as id_console" "0" "$(cutoff)"
+ok_play "${REPL[@]}"
+check "a second routine run changes nothing" "changed=0" "$(changed)"
+
 echo "a goatnet deployed before the role set the spock privileges"
-sql goat_admin "REVOKE EXECUTE ON FUNCTION spock.sub_show_status(name) FROM id_console;
-  REVOKE SELECT ON spock.replication_set_table FROM id_console; REVOKE USAGE ON SCHEMA spock FROM id_console;
+sql goat_admin "REVOKE SELECT ON spock.replication_set_table, spock.local_node, spock.subscription, spock.local_sync_status FROM id_console;
+  REVOKE USAGE ON SCHEMA spock FROM id_console;
   GRANT EXECUTE ON ALL ROUTINES IN SCHEMA spock TO PUBLIC" >/dev/null
 r="$(start)"
 check "the restart fails on the Spock lookup" "denied" "$([[ "$r" == *"permission denied for schema spock"* ]] && echo denied || echo "$r")"
 ok_play "${REPL[@]}"
 check "a routine run of the role leaves PUBLIC EXECUTE on no spock routine" "0" "$(public_execute)"
-check "and grants id_console what it uses" "true|true|true" "$(grants)"
+check "and grants id_console what it uses" "$GRANTS" "$(grants)"
 check "the console restarts and opens both stores" "opened" "$(start)"
 sql goat_admin "INSERT INTO probe.rows VALUES (2)" >/dev/null
 check "the subscription still receives rows" "2" "$(wait_rows 2)"

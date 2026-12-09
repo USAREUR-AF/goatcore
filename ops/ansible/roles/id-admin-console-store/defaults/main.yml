@@ -64,7 +64,10 @@ id_admin_console_org_db_name: id_console_orgs
 # then tasks/main.yml refuses it (GB-593). The console applies its own
 # migrations at start, so its login owns its two schemas there, as it owns its
 # two databases otherwise, and holds no right in the database beyond CONNECT
-# and, where it replicates, SELECT on spock.replication_set_table.
+# and, where it replicates, USAGE on schema spock and SELECT on the spock
+# tables it reads (spock.replication_set_table, spock.local_node,
+# spock.subscription, spock.local_sync_status), with EXECUTE on no spock
+# routine.
 admin_stores_shared_database: false
 admin_stores_database: goat_admin
 # Whether the shared database replicates: spock_mesh_databases names it while

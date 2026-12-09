@@ -63,6 +63,16 @@ ory_spock_replicator_user: replicator
 # with require_auth=scram-sha-256 and carries no password.
 ory_spock_replicator_passfile: /etc/goat/spock/replicator.pgpass
 
+# The Spock routines the replicator may call, and no others: the same list as
+# spock-mesh-peering's spock_mesh_replicator_routines, where each is explained
+# (tests/test_spock_public_execute.py keeps the two equal).
+ory_spock_replicator_routines:
+  - spock.node_info()
+  - spock.repset_show_table(regclass, text[])
+  - spock.table_data_filtered(anyelement, regclass, text[])
+  - spock.pause_apply_workers()
+  - spock.resume_apply_workers()
+
 # Replicating-timeout (seconds) for sub_show_status() polling after
 # fresh sub_create. Matches spock-mesh-peering default.
 ory_spock_replicating_timeout_seconds: 60
