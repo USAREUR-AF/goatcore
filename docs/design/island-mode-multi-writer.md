@@ -341,13 +341,13 @@ rejoin half (rebuild, re-seed from the hub, `restore_site`) is designed, not bui
 ### 3.4 A replicated NetBird write reaches the receiving site's peers
 
 **Plain:** NetBird management sends its peers a new network map only after a change it made
-itself. A change that reaches a site's database by Spock replication, whether while the sites
-are connected or when they heal after a partition, reaches that site's peers only at that
-management's next change of its own, or when each peer next reconnects. The design closes
-this gap: when Spock applies a NetBird change at a site, a trigger notifies that site's
-management, which then pushes every connected peer a map read from its own database. The push
-writes nothing, so it does not replicate and cannot start a push at another site. Designed,
-not built.
+itself. After a heal, the hub's `netbird_push` directive (§3.3, built) makes each site push
+once. A change that reaches a site's database by Spock replication while the sites are
+connected still reaches that site's peers only at that management's next change of its own, or
+when each peer next reconnects. The design closes this gap: when Spock applies a NetBird change
+at a site, a trigger notifies that site's management, which then pushes every connected peer a
+map read from its own database. The push writes nothing, so it does not replicate and cannot
+start a push at another site. Designed, not built.
 
 **Detail.** NetBird `v0.68.3`, the version `netbird_mgmt_image` pins
 (`ops/ansible/roles/netbird-mgmt/defaults/main.yml`); the paths below are in its `management/` tree.
@@ -376,7 +376,7 @@ not built.
 
 | Part | Design (designed, not built) |
 |---|---|
-| Signal | Each of the 20 NetBird tables in the `netbird_mgmt` repset (§2; `spock_mesh_netbird_mgmt_tables`) gets an `AFTER INSERT OR UPDATE OR DELETE` row trigger, enabled `ALWAYS`. It runs `pg_notify('goat_netbird_applied', …)` only when `session_replication_role` is `replica`, which is how Spock applies a change, so a site's own writes notify nothing. The payload is the row's `account_id`, or `id` on `accounts`; a row with neither sends an empty payload. Postgres delivers notifications at commit and sends identical notifications from one transaction once, so one applied transaction gives at most one notification per account. The X15 raise of `network_serial` (inventory rule X15, part c) runs under the replica role, so it notifies too, and the push that follows carries the raised serial. |
+| Signal | Every table `spock_mesh_netbird_mgmt_tables` lists for the `netbird_mgmt` repset (§2; `ops/ansible/roles/spock-mesh-peering/defaults/main.yml`), so the trigger set follows that list as it grows, gets an `AFTER INSERT OR UPDATE OR DELETE` row trigger, enabled `ALWAYS`. It runs `pg_notify('goat_netbird_applied', …)` only when `session_replication_role` is `replica`, which is how Spock applies a change, so a site's own writes notify nothing. The payload is the row's `account_id`, or `id` on `accounts`; a row with neither sends an empty payload. Postgres delivers notifications at commit and sends identical notifications from one transaction once, so one applied transaction gives at most one notification per account. The X15 raise of `network_serial` (inventory rule X15, part c) runs under the replica role, so it notifies too, and the push that follows carries the raised serial. |
 | Push | Management, in the goat NetBird fork (`USAREUR-AF/netbird`, the fork of [ADR 1273](../adr/1273-a-peer-keeps-and-regains-the-mesh-when-management-is-unreachable.md)), holds a `LISTEN goat_netbird_applied` connection to its own database. On each notification it calls `BufferUpdateAccountPeers` for the named account, or for every account when the payload is empty. The buffer folds a burst, such as a heal applying a partition's backlog, into the push already running plus one more (`controller.go:284-314`; `NB_PEER_UPDATE_INTERVAL_MS`, 500 ms in `ops/compose/mgmt-host/docker-compose.yml`). Notifications sent while no `LISTEN` connection is open are lost, so each new connection, after a start or a dropped connection, pushes every account once. |
 | Rollout | `spock-mesh-peering` installs the trigger with the repset, and `netbird_mgmt_image` moves to a fork image that carries the listener. The listener does nothing until the trigger sends, and the trigger has no effect on an upstream image. |
 | Proof | The harness scenario `netbird-x15-enrol-both-sides-serial` (inventory §10) checks that every peer receives a network map after heal. A scenario that changes a group at one site while the sites are connected and checks that the other site's peers receive it is designed, not written. |
