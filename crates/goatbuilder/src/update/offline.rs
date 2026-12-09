@@ -260,7 +260,9 @@ fn asset_checks(asset: &str, bytes: &[u8], members: &BTreeMap<String, Vec<u8>>, 
 
     let sha = goat_selfupdate::sha256_hex(bytes);
     let signer_url = format!("https://github.com/{}/.github/workflows/{}", signer.repo, signer.signing_workflow);
+    // Held to the same signer, release workflow and tag as the asset's signature (ADR 1317 decision 3).
     let component = signature::Component { repo: &signer.repo, tag, signer: &signer_url };
+    let release_workflow = signature::ReleaseWorkflow { file: &signer.workflow, name: &signer.workflow_name };
     let mut wanted = vec![("provenance", format!("{}.intoto.jsonl", release.component))];
     if !is_docs(asset, release) {
         wanted.push(("sbom", format!("{}.spdx.intoto.jsonl", release.component)));
@@ -268,7 +270,7 @@ fn asset_checks(asset: &str, bytes: &[u8], members: &BTreeMap<String, Vec<u8>>, 
     for (check, file) in wanted {
         let lines = members.get(&file).ok_or_else(|| refused(check, format!("the bundle has no {file}, which holds {asset}'s {check} attestation")))?;
         let whose = format!("for {asset} (sha256 {sha}) by {} at {tag}", signer.repo);
-        let a = attestation(check, &file, lines, asset, &whose, commit, |line| signature::verify_attestation(asset, &sha, line, &component, root))?;
+        let a = attestation(check, &file, lines, asset, &whose, commit, |line| signature::verify_attestation_for_release(asset, &sha, line, &component, release_workflow, root))?;
         rows.push(ok(&format!("{check} {asset}"), format!("{file}: Rekor entry {}", a.verified.log_index)));
     }
     Ok(rows)
