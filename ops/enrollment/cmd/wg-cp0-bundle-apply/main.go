@@ -40,10 +40,7 @@ package main
 
 import (
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/x509"
 	"encoding/base64"
-	"encoding/pem"
 	"flag"
 	"fmt"
 	"os"
@@ -214,46 +211,9 @@ func validateArgs(a runArgs) error {
 	return nil
 }
 
+// loadCAPubkey reads the CA trust anchor; see bundle.LoadCAPublicKeyPEM.
 func loadCAPubkey(path string) (*ecdsa.PublicKey, error) {
-	pemBytes, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	block, _ := pem.Decode(pemBytes)
-	if block == nil {
-		return nil, fmt.Errorf("no PEM block in %s", path)
-	}
-	// Accept either the raw SPKI-encoded PUBLIC KEY PEM emitted by
-	// `ca-init --gen-root-pubkey` (committed under
-	// ops/enrollment/public-keys/<ca-id>.pem) OR the X.509 CERTIFICATE
-	// PEM the same root is wrapped in for TLS use
-	// (ops/enrollment/ca/dev/root-cert.pem, also the Traefik chain
-	// anchor). Extracting the SubjectPublicKeyInfo from a CERTIFICATE
-	// is cheap and lets operators point at either file without hitting
-	// the "expected PUBLIC KEY block, got CERTIFICATE" footgun.
-	switch block.Type {
-	case "PUBLIC KEY":
-		pub, err := parseSPKIECDSAP256(block.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("parse ECDSA P-256 pubkey: %w", err)
-		}
-		return pub, nil
-	case "CERTIFICATE":
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return nil, fmt.Errorf("parse X.509 certificate: %w", err)
-		}
-		pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
-		if !ok {
-			return nil, fmt.Errorf("certificate at %s does not carry an ECDSA public key (got %T)", path, cert.PublicKey)
-		}
-		if pub.Curve != elliptic.P256() {
-			return nil, fmt.Errorf("certificate at %s carries ECDSA pubkey on wrong curve (got %s, want P-256)", path, pub.Curve.Params().Name)
-		}
-		return pub, nil
-	default:
-		return nil, fmt.Errorf("expected PUBLIC KEY or CERTIFICATE block at %s, got %q", path, block.Type)
-	}
+	return bundle.LoadCAPublicKeyPEM(path)
 }
 
 func selectCPRelays(b *bundle.EnrollmentBundle) ([]bundle.KnownEndpoint, error) {

@@ -1,5 +1,6 @@
-// Command bundle-extract reads a single field from a CBOR-encoded
-// EnrollmentBundle and emits it on stdout in the requested encoding.
+// Command bundle-extract verifies a CBOR-encoded EnrollmentBundle's
+// signature against the CA trust anchor, then reads a single field from it
+// and emits it on stdout in the requested encoding.
 //
 // Used by the snitch-bundle ansible role + first-boot scripts on
 // bundle-onboarded peers to read per-device material from the
@@ -9,26 +10,25 @@
 // Examples:
 //
 //   # Read the snitch probe API key as hex (32 bytes → 64 hex chars).
-//   bundle-extract --field snitch_probe_key --hex /etc/goat/enrollment/enrollment.cbor
+//   bundle-extract --ca-pubkey /etc/goat/ca.pub --field snitch_probe_key --hex /etc/goat/enrollment/enrollment.cbor
 //
 //   # Read the device ID as raw text.
-//   bundle-extract --field device_id /etc/goat/enrollment/enrollment.cbor
+//   bundle-extract --ca-pubkey /etc/goat/ca.pub --field device_id /etc/goat/enrollment/enrollment.cbor
 //
 //   # Read the peer pubkey as base64.
-//   bundle-extract --field peer_pubkey --base64 enrollment.cbor
+//   bundle-extract --ca-pubkey ca.pub --field peer_pubkey --base64 enrollment.cbor
 //
 // Exit codes:
 //   0  field present + emitted
-//   1  bundle parse error
+//   1  bundle or CA trust anchor read/parse error
 //   2  field absent or unknown field name
 //   3  encoding error (output writing)
+//   4  bundle signature does not verify against the CA trust anchor
 //
 // Discipline:
-//   - The CLI does NOT verify the bundle's signature. Verification is
-//     the responsibility of the caller (mgmt-host on enrollment, or the
-//     systemd oneshot on the device). bundle-extract is purely "read
-//     this byte slice or string from the parsed bundle" — anything more
-//     belongs in a separate verifier.
+//   - No field is written unless the bundle's ECDSA P-256 signature
+//     verifies against --ca-pubkey (the CA's SPKI PUBLIC KEY or its
+//     X.509 CERTIFICATE PEM). Expiry and the CRL are not checked here.
 //   - We do not log the extracted value. Probe keys are sensitive;
 //     callers redirect stdout to a mode-0600 env file and immediately
 //     forget about it.
@@ -50,13 +50,14 @@ import (
 
 func main() {
 	requireFIPS()
+	caPubPath := flag.String("ca-pubkey", "", "path to the PEM CA trust anchor the bundle must verify against (PUBLIC KEY or CERTIFICATE); required")
 	field := flag.String("field", "", "field name to extract (e.g. snitch_probe_key, device_id, peer_pubkey)")
 	asHex := flag.Bool("hex", false, "encode bytes as lowercase hex")
 	asBase64 := flag.Bool("base64", false, "encode bytes as standard base64 (no wrapping)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "usage: bundle-extract --field <name> [--hex|--base64] <bundle.cbor>\n\n")
-		fmt.Fprintf(os.Stderr, "Reads ONE field from a CBOR-encoded EnrollmentBundle and writes it on stdout.\n")
-		fmt.Fprintf(os.Stderr, "Does NOT verify the signature — caller's responsibility.\n\n")
+		fmt.Fprintf(os.Stderr, "usage: bundle-extract --ca-pubkey <ca.pem> --field <name> [--hex|--base64] <bundle.cbor>\n\n")
+		fmt.Fprintf(os.Stderr, "Verifies a CBOR-encoded EnrollmentBundle against the CA trust anchor, then\n")
+		fmt.Fprintf(os.Stderr, "reads ONE field from it and writes it on stdout.\n\n")
 		fmt.Fprintf(os.Stderr, "Recognized fields:\n")
 		for _, n := range knownFields() {
 			fmt.Fprintf(os.Stderr, "  %s\n", n)
@@ -69,6 +70,10 @@ func main() {
 		fmt.Fprintln(os.Stderr, "--field is required")
 		os.Exit(2)
 	}
+	if *caPubPath == "" {
+		fmt.Fprintln(os.Stderr, "--ca-pubkey is required: no field is read from a bundle that is not verified")
+		os.Exit(2)
+	}
 	if *asHex && *asBase64 {
 		fmt.Fprintln(os.Stderr, "--hex and --base64 are mutually exclusive")
 		os.Exit(2)
@@ -77,17 +82,10 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	path := flag.Arg(0)
-
-	data, err := os.ReadFile(path)
+	b, code, err := readVerified(flag.Arg(0), *caPubPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "read %s: %v\n", path, err)
-		os.Exit(1)
-	}
-	b, err := bundle.Unmarshal(data)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "parse %s: %v\n", path, err)
-		os.Exit(1)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(code)
 	}
 
 	encoding := encodingNone
@@ -106,6 +104,28 @@ func main() {
 		}
 		os.Exit(3)
 	}
+}
+
+// readVerified reads and parses the bundle at path and verifies its signature
+// against the CA trust anchor at caPubPath. On error it returns the exit code:
+// 1 for a read or parse failure, 4 for a signature that does not verify.
+func readVerified(path, caPubPath string) (*bundle.EnrollmentBundle, int, error) {
+	caPub, err := bundle.LoadCAPublicKeyPEM(caPubPath)
+	if err != nil {
+		return nil, 1, fmt.Errorf("load ca pubkey: %w", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, 1, fmt.Errorf("read %s: %w", path, err)
+	}
+	b, err := bundle.Unmarshal(data)
+	if err != nil {
+		return nil, 1, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if err := b.Verify(caPub); err != nil {
+		return nil, 4, fmt.Errorf("verify %s against %s: %w", path, caPubPath, err)
+	}
+	return b, 0, nil
 }
 
 type encodingMode int

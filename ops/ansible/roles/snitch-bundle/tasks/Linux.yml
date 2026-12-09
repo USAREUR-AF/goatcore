@@ -207,7 +207,7 @@
 
 - name: Extract snitch probe key from offline-enrollment bundle
   ansible.builtin.command:
-    cmd: /usr/local/bin/bundle-extract --field snitch_probe_key --hex {{ snitch_enrollment_bundle_path }}
+    cmd: /usr/local/bin/bundle-extract --ca-pubkey {{ snitch_ca_pubkey_path }} --field snitch_probe_key --hex {{ snitch_enrollment_bundle_path }}
   register: bundle_extract_result
   changed_when: false
   # stdout is the key, so this task logs nothing; the next task decides and shows stderr.

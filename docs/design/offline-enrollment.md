@@ -569,7 +569,7 @@ If the registration POST in step 3 fails, the bundle file is NOT written — the
 On the device:
 
 - Systemd oneshot at first boot reads the bundle.
-- The [`snitch-bundle`](../../ops/ansible/roles/snitch-bundle/) ansible role calls [`bundle-extract --field snitch_probe_key --hex <bundle.cbor>`](../../ops/enrollment/cmd/bundle-extract/) to read the 32 bytes as 64 hex chars.
+- The [`snitch-bundle`](../../ops/ansible/roles/snitch-bundle/) ansible role calls [`bundle-extract --ca-pubkey <ca.pub> --field snitch_probe_key --hex <bundle.cbor>`](../../ops/enrollment/cmd/bundle-extract/) to read the 32 bytes as 64 hex chars. Built: `bundle-extract` verifies the bundle's ECDSA P-256 signature against the CA trust anchor before it reads a field, and exits 4 without output when the signature does not verify; the role derives the anchor from `goat_ca_id` (`ops/enrollment/public-keys/<goat_ca_id>.pem`) and refuses the run when it is missing.
 - Role writes `SNITCH_PROBE_KEY=snitch_<hex>` to a mode-0600 env file consumed by the snitch-probe systemd unit. The `snitch_` prefix is prepended at the env template ([`snitch-probe.env.j2`](../../ops/ansible/roles/snitch-bundle/templates/snitch-probe.env.j2)) so the bundle stays agnostic to the on-the-wire form and the collector hashes the same `snitch_<hex>` string at registration + on every probe report.
 - Probe authenticates to the collector using the per-device key; collector's `api_keys` row matches by hash.
 

@@ -8,7 +8,19 @@
 # module under fips140=only; the extract task in Linux.yml / Darwin.yml refuses
 # a run whose start line does not name module v1.0.0, enabled and enforced.
 # Included only when snitch_probe_key_inventory is empty: that is the only case
-# in which the role runs bundle-extract.
+# in which the role runs bundle-extract. bundle-extract reads no field from a
+# bundle whose signature does not verify against the CA trust anchor, which
+# this file installs at snitch_ca_pubkey_path (main.yml has already refused a
+# run without it, in tasks/ca-trust-anchor.yml).
+
+- name: Install the CA trust anchor for bundle-extract
+  ansible.builtin.copy:
+    src: "{{ snitch_ca_pubkey_src }}"
+    dest: "{{ snitch_ca_pubkey_path }}"
+    owner: root
+    group: "{{ 'wheel' if ansible_facts['system'] == 'Darwin' else 'root' }}"
+    mode: "0644"
+  tags: [snitch-bundle]
 
 - name: Map the host to a bundle-extract build target
   ansible.builtin.set_fact:

@@ -21,6 +21,15 @@ snitch_bundle_unpack_dir: "{{ goat_host_opt_dir | default('/opt/goat') }}/bootst
 # Vault; the role then installs no helper).
 snitch_enrollment_bundle_path: "{{ goat_host_etc_dir | default('/etc/goat') }}/enrollment/enrollment.cbor"
 
+# The CA trust anchor the enrollment bundle must verify against before
+# bundle-extract reads a field from it: the PEM public key of the CA that signed
+# the bundle, on the controller. Derived from goat_ca_id, the CA bundle-create
+# signs with (tasks/ca-trust-anchor.yml refuses the run when goat_ca_id is unset
+# or the file is missing). The role installs it on the host at
+# snitch_ca_pubkey_path.
+snitch_ca_pubkey_src: "{{ playbook_dir }}/../enrollment/public-keys/{{ goat_ca_id }}.pem"
+snitch_ca_pubkey_path: "{{ goat_host_etc_dir | default('/etc/goat') }}/ca.pub"
+
 # launchd label of the probe on macOS; the plist is
 # /Library/LaunchDaemons/<label>.plist. A fleet whose Macs already run the
 # probe under another label sets that label.

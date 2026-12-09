@@ -1,32 +1,10 @@
 package main
 
 import (
-	"crypto/ecdsa"
-	"crypto/x509"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 )
-
-// parseSPKIECDSAP256 parses a SubjectPublicKeyInfo DER blob and returns
-// the contained ECDSA P-256 public key. ca-init writes pubkeys via
-// x509.MarshalPKIXPublicKey; this is the inverse. Block 79 hard cutover
-// from Ed25519 to ECDSA P-256.
-func parseSPKIECDSAP256(der []byte) (*ecdsa.PublicKey, error) {
-	pub, err := x509.ParsePKIXPublicKey(der)
-	if err != nil {
-		return nil, err
-	}
-	ec, ok := pub.(*ecdsa.PublicKey)
-	if !ok {
-		return nil, fmt.Errorf("not an ECDSA public key (got %T)", pub)
-	}
-	if ec.Curve.Params().Name != "P-256" {
-		return nil, errors.New("ECDSA public key is not P-256")
-	}
-	return ec, nil
-}
 
 // atomicWrite writes data to path with the given mode by writing to a
 // sibling .tmp file and renaming. Avoids leaving a partial file if the

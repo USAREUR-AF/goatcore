@@ -1,0 +1,40 @@
+---
+# snitch-bundle / ca-trust-anchor — refuse the run, before the role changes
+# anything on the host, unless the CA trust anchor bundle-extract verifies the
+# enrollment bundle against is in the checkout.
+#
+# DERIVED, not declared (as goat-zenoh-portal derives portal_bundle_ca_pubkey_src):
+# bundle-create signs a goatnet's bundles with the CA goat_ca_id names, so the
+# verifying key is ops/enrollment/public-keys/<goat_ca_id>.pem, which the overlay
+# carries for each goatnet. Included from main.yml only when the probe key comes
+# from the bundle (snitch_probe_key_inventory empty).
+
+- name: Require goat_ca_id, the CA that signs this goatnet's enrollment bundles
+  ansible.builtin.assert:
+    that:
+      - goat_ca_id is defined
+      - goat_ca_id | default('', true) | length > 0
+    fail_msg: >-
+      snitch-bundle reads the probe key from the enrollment bundle only after the
+      bundle verifies against its CA, read from
+      {{ playbook_dir }}/../enrollment/public-keys/<goat_ca_id>.pem. goat_ca_id is
+      not set for this host: set it in group_vars, or set snitch_probe_key_inventory.
+    quiet: true
+  delegate_to: localhost
+  become: false
+  tags: [snitch-bundle]
+
+- name: Require the CA trust anchor in the checkout
+  ansible.builtin.assert:
+    that:
+      - snitch_ca_pubkey_src is exists
+    fail_msg: >-
+      {{ snitch_ca_pubkey_src }} not found. It is derived from goat_ca_id
+      ({{ goat_ca_id }}), the CA that bundle-create signs the enrollment bundle
+      with. Either that id is wrong for this goatnet, or its public key is not in
+      ops/enrollment/public-keys/. bundle-extract reads no field from a bundle it
+      cannot verify.
+    quiet: true
+  delegate_to: localhost
+  become: false
+  tags: [snitch-bundle]

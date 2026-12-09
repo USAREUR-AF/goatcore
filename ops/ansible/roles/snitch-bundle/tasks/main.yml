@@ -29,6 +29,11 @@
   when: ansible_facts['system'] not in ['Linux', 'Darwin']
   tags: [snitch-bundle]
 
+- name: Refuse a run without the CA trust anchor, before changing the host
+  ansible.builtin.include_tasks: ca-trust-anchor.yml
+  when: snitch_probe_key_inventory | length == 0
+  tags: [snitch-bundle]
+
 - name: Include per-OS install tasks
   ansible.builtin.include_tasks: "{{ ansible_facts['system'] }}.yml"
   tags: [snitch-bundle]

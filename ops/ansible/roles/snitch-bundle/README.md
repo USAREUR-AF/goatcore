@@ -46,6 +46,7 @@ See `defaults/main.yml`. Key knobs:
 
 - `snitch_bundle_unpack_dir` — where the bootstrap bundle was unpacked.
 - `snitch_enrollment_bundle_path` — where the per-device CBOR bundle lives.
+- `goat_ca_id` — the CA that signs this goatnet's enrollment bundles; required unless `snitch_probe_key_inventory` is set. The role reads the CA's public key from `snitch_ca_pubkey_src` (default `<playbook_dir>/../enrollment/public-keys/<goat_ca_id>.pem`), refuses the run before changing the host when `goat_ca_id` is unset or that file is missing, and installs it at `snitch_ca_pubkey_path` (default `/etc/goat/ca.pub`). `bundle-extract` reads no field from a bundle whose signature does not verify against it (exit 4).
 - `snitch_collector_url` — collector URL reachable via wg-cp0.
 - `snitch_relay_urls` — comma-separated relay URLs for transport assertion.
 - `snitch_probe_key_inventory` — override for ad-hoc envs (the role then builds and runs no `bundle-extract`).

@@ -7,6 +7,7 @@
   vars:
     snitch_bundle_unpack_dir: /tmp/stub-bundle
     snitch_enrollment_bundle_path: /tmp/stub-enrollment.cbor
+    goat_ca_id: stub-ca
     snitch_collector_url: "http://snitch.example.invalid:8080"
     snitch_probe_key: "stub-probe-key"
   roles:
