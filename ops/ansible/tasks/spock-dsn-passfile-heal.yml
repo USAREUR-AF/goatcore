@@ -1,0 +1,86 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# spock-dsn-passfile-heal.yml: in one database on this host, rewrite every
+# stored Spock DSN to authenticate from the replicator's password file
+# (ops/ansible/files/spock-dsn-passfile-heal.sql), then restart this database's
+# subscriptions once so their workers reconnect with the new DSN now. The
+# role's own wait for `replicating` then proves the password file works.
+#
+# Include after spock-replicator-passfile.yml has passed for this host:
+#
+#   - name: <role> | [<db>] stored DSNs authenticate from the password file
+#     ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-dsn-passfile-heal.yml"
+#     vars:
+#       sdh_container: "{{ <Postgres container> }}"
+#       sdh_database: "{{ <database> }}"
+#       sdh_passfile: "{{ <password file path inside the container> }}"
+#
+# The restart runs only when this pass changed a row. A worker that is not
+# restarted keeps its connection and reads the new DSN at its next connect
+# (measured on two postgres-spock sites: rows rewritten, workers kept their
+# pids and kept replicating; after sub_disable/sub_enable they reconnected
+# through the password file).
+
+- name: "spock DSN heal | [{{ sdh_database }}] stored DSNs carry no password and name {{ sdh_passfile }}"
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -i
+      - -e
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none
+      - -u
+      - postgres
+      - "{{ sdh_container }}"
+      - psql
+      - -X
+      - -U
+      - postgres
+      - -d
+      - "{{ sdh_database }}"
+      - -v
+      - "ON_ERROR_STOP=1"
+      - -v
+      - "passfile={{ sdh_passfile }}"
+      - -v
+      - "require_auth=scram-sha-256"
+      - -tAq
+      - -f
+      - "-"
+    stdin: "{{ lookup('ansible.builtin.file', role_path ~ '/../../files/spock-dsn-passfile-heal.sql') }}"
+  register: sdh_heal
+  changed_when: (sdh_heal.stdout | trim | int) > 0
+
+- name: "spock DSN heal | [{{ sdh_database }}] restart this database's subscriptions on the new DSN"
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -i
+      - -e
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none
+      - -u
+      - postgres
+      - "{{ sdh_container }}"
+      - psql
+      - -X
+      - -U
+      - postgres
+      - -d
+      - "{{ sdh_database }}"
+      - -v
+      - "ON_ERROR_STOP=1"
+      - -tAq
+      - -f
+      - "-"
+    # \gexec runs each generated statement on its own, in order: disable, then
+    # enable, for each enabled subscription.
+    stdin: |-
+      SELECT format('SELECT spock.sub_disable(%L, immediate := true)', s.sub_name),
+             format('SELECT spock.sub_enable(%L, immediate := true)', s.sub_name)
+      FROM spock.subscription s
+      WHERE s.sub_enabled
+      ORDER BY s.sub_name \gexec
+  changed_when: true
+  when: sdh_heal is changed

@@ -1,0 +1,102 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# spock-replicator-passfile.yml: write the replicator's libpq password file on
+# one host and prove the Postgres container there can use it.
+#
+# Spock peer DSNs carry no password. Each names
+#   passfile=<srp_path> require_auth=scram-sha-256
+# and libpq, running inside the subscriber's Postgres container (apply and sync
+# workers, pg_dump during a data sync), reads the password from this file.
+# require_auth makes libpq refuse any server that asks for a cleartext or MD5
+# password instead of SCRAM.
+#
+# The host directory /etc/goat/spock is bind-mounted read-only into postgres-a
+# at the same path (ops/compose/mgmt-host/docker-compose.yml), so the file
+# survives a container recreate and stays out of PGDATA and its backups.
+#
+# Included once per host that runs a subscriber: the local host, and each peer
+# whose side a role creates subscriptions on (delegate_to). The last task fails
+# the play when the container cannot use the file, BEFORE any DSN is rewritten,
+# so a DSN never loses its password while the file is missing or unusable.
+#
+#   - name: <role> | the replicator's password file on <host>
+#     ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/spock-replicator-passfile.yml"
+#     vars:
+#       srp_host: "{{ <inventory host> }}"
+#       srp_container: "{{ <Postgres container on that host> }}"
+#       srp_user: "{{ <replication login> }}"
+#       srp_password: "{{ <its password> }}"
+#
+# libpq ignores a password file that is group- or world-readable or not owned by
+# the reading user (measured: a 0644 file gives "fe_sendauth: no password
+# supplied"), so ownership comes from the container's own postgres user.
+
+- name: "spock passfile | [{{ srp_host }}] read the uid and gid {{ srp_container }} runs Postgres as"
+  ansible.builtin.command:
+    argv: [docker, exec, -u, postgres, "{{ srp_container }}", sh, -c, 'printf "%s:%s" "$(id -u)" "$(id -g)"']
+  register: srp_ids
+  changed_when: false
+  check_mode: false
+  delegate_to: "{{ srp_host }}"
+
+- name: "spock passfile | [{{ srp_host }}] {{ srp_path | dirname }} exists"
+  ansible.builtin.file:
+    path: "{{ srp_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  delegate_to: "{{ srp_host }}"
+
+- name: "spock passfile | [{{ srp_host }}] write {{ srp_path }}"
+  # One line, any host/port/database, this login only. ':' and '\' in the
+  # password are escaped as the password file format requires. The backslash is
+  # made with format(92): how a backslash written in a Jinja string literal is
+  # read differs between Ansible versions.
+  ansible.builtin.copy:
+    dest: "{{ srp_path }}"
+    content: |
+      {%- set bs = '%c' | format(92) -%}
+      *:*:*:{{ srp_user }}:{{ srp_password | replace(bs, bs ~ bs) | replace(':', bs ~ ':') }}
+    owner: "{{ (srp_ids.stdout | trim).split(':')[0] }}"
+    group: "{{ (srp_ids.stdout | trim).split(':')[1] }}"
+    mode: "0600"
+  no_log: true
+  delegate_to: "{{ srp_host }}"
+
+- name: "spock passfile | [{{ srp_host }}] {{ srp_container }} authenticates as {{ srp_user }} from the file, SCRAM only"
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -e
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none
+      - -u
+      - postgres
+      - "{{ srp_container }}"
+      - psql
+      - -X
+      - "host=127.0.0.1 port=5432 dbname=postgres user={{ srp_user }} passfile={{ srp_path }} require_auth=scram-sha-256 connect_timeout=10"
+      - -tAc
+      - SELECT 1
+  register: srp_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  delegate_to: "{{ srp_host }}"
+
+- name: "spock passfile | [{{ srp_host }}] refuse to change any DSN while {{ srp_container }} cannot use {{ srp_path }}"
+  ansible.builtin.assert:
+    that:
+      - srp_check.rc == 0
+      - srp_check.stdout | trim == '1'
+    fail_msg: >-
+      {{ srp_container }} on {{ srp_host }} could not sign in as {{ srp_user }}
+      with {{ srp_path }} (require_auth=scram-sha-256): {{ srp_check.stderr | default('') | trim }}.
+      If the file is missing inside the container, the container predates the
+      read-only mount of {{ srp_path | dirname }}: copy the current
+      ops/compose/mgmt-host/docker-compose.yml to the host and recreate
+      {{ srp_container }} (docker compose up -d {{ srp_container }}), then run
+      this again. No DSN was changed.
+    quiet: true

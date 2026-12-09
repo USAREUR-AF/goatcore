@@ -138,6 +138,12 @@ services:
       # postgres-a-spiffe-helper. Read only when GOAT_PG_TLS is on or required;
       # a host with TLS off gets an empty directory that nothing reads.
       - /opt/docker-data/postgres-a-svid:/svid:ro
+      # The Spock replicator's libpq password file, read-only. Peer DSNs name
+      # passfile=/etc/goat/spock/replicator.pgpass and carry no password; the
+      # spock-mesh-peering and ory-narrow-repset roles write the file
+      # (ops/ansible/tasks/spock-replicator-passfile.yml). A host mount, so it
+      # survives a recreate, and outside PGDATA, so it is not in the backups.
+      - /etc/goat/spock:/etc/goat/spock:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 10s

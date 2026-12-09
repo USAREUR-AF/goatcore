@@ -20,6 +20,14 @@ PROJECT="spock-mesh-test"
 # stores) for their defaults, so the roles directory is on the path.
 export ANSIBLE_ROLES_PATH="${ANSIBLE_ROLES_PATH:-$(cd ../.. && pwd)}"
 TEST_PASSWORD="spockmeshtest"
+# The replicator's password file (spock_mesh_replicator_passfile): a folder
+# mounted read-only into both containers at the same path, as /etc/goat/spock
+# is on a mgmt host. The role writes the file as the container's postgres uid,
+# so the playbook runs with --become (passwordless sudo).
+SPOCK_PASSFILE_DIR="$(mktemp -d)/spock"
+mkdir -p "$SPOCK_PASSFILE_DIR"
+export SPOCK_PASSFILE_DIR
+PASSFILE_ARGS=(--become -e "spock_mesh_replicator_passfile=$SPOCK_PASSFILE_DIR/replicator.pgpass")
 
 dc() { docker compose -p "$PROJECT" "$@"; }
 
@@ -30,6 +38,7 @@ cleanup() {
   fi
   echo "[run-test] tearing down..."
   dc down -v --remove-orphans >/dev/null 2>&1 || true
+  sudo rm -rf "$(dirname "$SPOCK_PASSFILE_DIR")"
 }
 trap cleanup EXIT
 
@@ -147,8 +156,20 @@ done
 echo "[run-test] phase 4c — run the role again without the skip: goat_admin is wired now"
 ansible-playbook \
   -i inventory.ini \
+  "${PASSFILE_ARGS[@]}" \
   playbook.yml \
   -v
+
+echo "[run-test] phase 4b — no stored DSN carries a password; each names the password file"
+for cn in test-postgres-a test-postgres-b; do
+  bad=$(docker exec -u postgres "$cn" psql -U postgres -d netbird -tA -c \
+    "SELECT count(*) FROM spock.node_interface WHERE if_dsn ~ '(^|\\s)password=' OR if_dsn !~ 'passfile=$SPOCK_PASSFILE_DIR/replicator.pgpass require_auth=scram-sha-256';")
+  if [[ "$bad" != 0 ]]; then
+    echo "[run-test] FAIL — $cn stores $bad DSN(s) with a password or without the password file" >&2
+    exit 1
+  fi
+done
+echo "[run-test]   no password in any stored DSN"
 
 echo "[run-test] phase 5 — verify both subscriptions report 'replicating'"
 status_a_pull_b=$(docker exec -u postgres test-postgres-a psql -U postgres -d netbird -tA \
@@ -246,6 +267,7 @@ done
 echo "[run-test] phase 7 — re-run role; expect zero-change idempotency"
 ansible-playbook \
   -i inventory.ini \
+  "${PASSFILE_ARGS[@]}" \
   playbook.yml \
   | tee /tmp/spock-mesh-rerun.txt
 
