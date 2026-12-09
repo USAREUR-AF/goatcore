@@ -19,7 +19,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use goat_consistency::grading::{account_for, account_for_render, grade_cells, grade_intent, grade_row};
+use goat_consistency::grading::{
+    account_for, account_for_render, grade_cells, grade_intent, grade_row,
+};
 use goat_consistency::intent::content_hash;
 use goat_consistency::Grammar;
 use serde_json::Value;
@@ -34,8 +36,12 @@ fn testdata() -> PathBuf {
 }
 
 fn read(path: &Path) -> String {
-    std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("the corpus IS the contract — cannot read {}: {e}", path.display()))
+    std::fs::read_to_string(path).unwrap_or_else(|e| {
+        panic!(
+            "the corpus IS the contract — cannot read {}: {e}",
+            path.display()
+        )
+    })
 }
 
 /// YAML in, `serde_json::Value` out, so a corpus expectation and a computed
@@ -57,7 +63,10 @@ fn cases(name: &str) -> Vec<Value> {
 }
 
 fn s(v: &Value, key: &str) -> String {
-    v.get(key).and_then(|x| x.as_str()).unwrap_or("").to_string()
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Every case says what it pins. A case that cannot is a case nobody will
@@ -110,14 +119,19 @@ fn row_cases() {
             .and_then(|v| v.as_object())
             .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
-        let vantage = case.get("vantage").and_then(|v| v.as_str()).unwrap_or("repo");
+        let vantage = case
+            .get("vantage")
+            .and_then(|v| v.as_str())
+            .unwrap_or("repo");
         let row = grade_row(
             &s(case, "subject"),
             &s(case, "row_name"),
             cells,
             case.get("goatnet").and_then(|v| v.as_str()),
             vantage,
-            case.get("declared").and_then(|v| v.as_bool()).unwrap_or(false),
+            case.get("declared")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
             case.get("artifact_type").and_then(|v| v.as_str()),
             &g,
         )
@@ -174,9 +188,16 @@ fn accountability_cases() {
         let observed = case["observed"].as_object().cloned().unwrap_or_default();
         let mut cells = serde_json::Map::new();
         for (node, hash) in &observed {
-            cells.insert(node.clone(), account_for(&doc, hash.as_str().unwrap_or(""), now, None));
+            cells.insert(
+                node.clone(),
+                account_for(&doc, hash.as_str().unwrap_or(""), now, None),
+            );
         }
-        assert_eq!(Value::Object(cells.clone()), case["expect"]["cells"], "{name}: cells");
+        assert_eq!(
+            Value::Object(cells.clone()),
+            case["expect"]["cells"],
+            "{name}: cells"
+        );
         let values: Vec<&Value> = cells.values().collect();
         assert_eq!(
             grade_cells(values, false, &g).unwrap(),
@@ -229,7 +250,10 @@ fn generation_fixtures() {
         .filter(|n| n.ends_with(".intent.json"))
         .collect();
     fixtures.sort();
-    assert!(!fixtures.is_empty(), "no generation fixtures — the corpus pins nothing");
+    assert!(
+        !fixtures.is_empty(),
+        "no generation fixtures — the corpus pins nothing"
+    );
 
     for fixture in fixtures {
         let stem = fixture.trim_end_matches(".intent.json").to_string();
@@ -280,5 +304,9 @@ fn committed_artifacts_hash_reproduces_in_rust() {
         );
         seen += 1;
     }
-    assert!(seen >= 1, "no committed intent artifacts found under {}", dir.display());
+    assert!(
+        seen >= 1,
+        "no committed intent artifacts found under {}",
+        dir.display()
+    );
 }

@@ -144,17 +144,28 @@ impl Grammar {
     }
 
     pub fn parse(text: &str) -> Result<Self, GrammarError> {
-        let raw: RawGrammar = serde_yaml::from_str(text)
-            .map_err(|e| GrammarError(format!("ops/consistency/grammar.yaml is not parseable: {e}")))?;
-        let grades: BTreeMap<String, GradeSpec> =
-            raw.grades.into_iter().map(|g| (g.name.clone(), g)).collect();
+        let raw: RawGrammar = serde_yaml::from_str(text).map_err(|e| {
+            GrammarError(format!(
+                "ops/consistency/grammar.yaml is not parseable: {e}"
+            ))
+        })?;
+        let grades: BTreeMap<String, GradeSpec> = raw
+            .grades
+            .into_iter()
+            .map(|g| (g.name.clone(), g))
+            .collect();
         let rem = raw.remediation.unwrap_or(RemediationSpec {
             kinds: BTreeMap::new(),
             dispatch: BTreeMap::new(),
         });
         let coverage: BTreeMap<String, Option<String>> = raw
             .coverage
-            .map(|c| c.states.into_iter().map(|s| (s.name, s.remediation)).collect())
+            .map(|c| {
+                c.states
+                    .into_iter()
+                    .map(|s| (s.name, s.remediation))
+                    .collect()
+            })
             .unwrap_or_default();
         let g = Grammar {
             version: raw.version.unwrap_or(0),
@@ -207,7 +218,9 @@ impl Grammar {
                 }
                 for kind in Self::targets(target) {
                     if !self.kinds.contains_key(kind) {
-                        bail!("dispatch[{vantage}][{grade}] names unknown remediation kind '{kind}'");
+                        bail!(
+                            "dispatch[{vantage}][{grade}] names unknown remediation kind '{kind}'"
+                        );
                     }
                 }
             }
@@ -324,10 +337,11 @@ impl Grammar {
         kind: &str,
         fields: &[(&str, &str)],
     ) -> Result<Remediation, GrammarError> {
-        let spec = self
-            .kinds
-            .get(kind)
-            .ok_or_else(|| GrammarError(format!("'{kind}' is not a remediation kind in this grammar")))?;
+        let spec = self.kinds.get(kind).ok_or_else(|| {
+            GrammarError(format!(
+                "'{kind}' is not a remediation kind in this grammar"
+            ))
+        })?;
         let mut pointer = spec.pointer.clone();
         for (key, value) in fields {
             pointer = pointer.replace(&format!("{{{key}}}"), value);
@@ -351,7 +365,10 @@ mod tests {
         // Every grade has a colour and a remediation rule — the invariant the
         // Python runner prints on success.
         for name in g.grade_names() {
-            assert!(!g.color(name, false).unwrap().is_empty(), "{name} has no colour");
+            assert!(
+                !g.color(name, false).unwrap().is_empty(),
+                "{name} has no colour"
+            );
             g.needs_remediation(name).unwrap();
         }
     }

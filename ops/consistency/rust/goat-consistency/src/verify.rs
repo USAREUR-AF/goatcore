@@ -79,7 +79,9 @@ pub fn verify_intent(
 ) -> Result<(), String> {
     let sig_path = path.with_file_name(format!(
         "{}.sig",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("intent.json")
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("intent.json")
     ));
     let sig_text = std::fs::read_to_string(&sig_path).map_err(|_| {
         format!(
@@ -110,8 +112,8 @@ pub fn verify_intent(
             pubkey_path.display()
         )
     })?;
-    let spki = spki_der_from_pem(&pem_text)
-        .map_err(|e| format!("{}: {e}", pubkey_path.display()))?;
+    let spki =
+        spki_der_from_pem(&pem_text).map_err(|e| format!("{}: {e}", pubkey_path.display()))?;
 
     verify_detached(bytes, &sig_text, &spki).map_err(|e| {
         format!(
@@ -245,6 +247,9 @@ mod tests {
                 .unwrap_or_else(|e| panic!("committed artifact must verify: {e}"));
             seen += 1;
         }
-        assert!(seen >= 2, "both governed goatnets' artifacts are committed and signed");
+        assert!(
+            seen >= 2,
+            "both governed goatnets' artifacts are committed and signed"
+        );
     }
 }

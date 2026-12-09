@@ -120,14 +120,20 @@ fn member_cells(row: &Value) -> BTreeMap<String, Value> {
 }
 
 /// Find `section` rows keyed by `key_field`, in artifact order.
-fn section_rows<'a>(intent: &'a Value, section: &str, key_field: &str) -> Vec<(&'a str, &'a Value)> {
+fn section_rows<'a>(
+    intent: &'a Value,
+    section: &str,
+    key_field: &str,
+) -> Vec<(&'a str, &'a Value)> {
     intent
         .get(section)
         .and_then(|v| v.as_array())
         .map(|a| {
             a.iter()
                 .filter_map(|row| {
-                    row.get(key_field).and_then(|n| n.as_str()).map(|n| (n, row))
+                    row.get(key_field)
+                        .and_then(|n| n.as_str())
+                        .map(|n| (n, row))
                 })
                 .collect()
         })
@@ -195,8 +201,10 @@ fn diff_section(
     today: Option<&str>,
     rows_out: &mut Vec<GradedRow>,
 ) -> Result<(), GrammarError> {
-    let per_env: Vec<Vec<(&str, &Value)>> =
-        envs.iter().map(|e| section_rows(e.intent, section, key_field)).collect();
+    let per_env: Vec<Vec<(&str, &Value)>> = envs
+        .iter()
+        .map(|e| section_rows(e.intent, section, key_field))
+        .collect();
     for name in union_names(&per_env) {
         let mut cells: BTreeMap<String, Value> = BTreeMap::new();
         // The columns nothing (still-valid) declares. Rule 4: these decide.
@@ -254,10 +262,17 @@ fn diff_section(
         // ungrounded row — the same limit grade_cells already enforces.
         let any_declared = undeclared.len() < cells.len();
         let declared = any_declared
-            && (undeclared.is_empty()
-                || grade_cells(undeclared.values(), false, g)? == "match");
-        let mut graded =
-            grade_row(subject, name, cells, None, "repo", declared, artifact_type, g)?;
+            && (undeclared.is_empty() || grade_cells(undeclared.values(), false, g)? == "match");
+        let mut graded = grade_row(
+            subject,
+            name,
+            cells,
+            None,
+            "repo",
+            declared,
+            artifact_type,
+            g,
+        )?;
         if !expiries.is_empty() {
             // Generated, not composed by a renderer — every surface says the
             // same sentence, the §4.4 rule for `why`.
@@ -296,7 +311,15 @@ pub fn diff_intents(
     }
     let mut rows = Vec::new();
     diff_section(envs, "components", "name", "component", g, today, &mut rows)?;
-    diff_section(envs, "capabilities", "var", "capability", g, today, &mut rows)?;
+    diff_section(
+        envs,
+        "capabilities",
+        "var",
+        "capability",
+        g,
+        today,
+        &mut rows,
+    )?;
     let mut by_grade: BTreeMap<String, usize> = BTreeMap::new();
     for row in &rows {
         *by_grade.entry(row.grade.clone()).or_insert(0) += 1;
@@ -367,7 +390,16 @@ mod tests {
     fn report() -> CrossEnvReport {
         let (a, b) = (artifact_a(), artifact_b());
         diff_intents(
-            &[EnvIntent { env: "alpha", intent: &a }, EnvIntent { env: "bravo", intent: &b }],
+            &[
+                EnvIntent {
+                    env: "alpha",
+                    intent: &a,
+                },
+                EnvIntent {
+                    env: "bravo",
+                    intent: &b,
+                },
+            ],
             &grammar(),
             None,
         )
@@ -376,7 +408,16 @@ mod tests {
 
     fn report_on(a: &Value, b: &Value, today: Option<&str>) -> CrossEnvReport {
         diff_intents(
-            &[EnvIntent { env: "alpha", intent: a }, EnvIntent { env: "bravo", intent: b }],
+            &[
+                EnvIntent {
+                    env: "alpha",
+                    intent: a,
+                },
+                EnvIntent {
+                    env: "bravo",
+                    intent: b,
+                },
+            ],
             &grammar(),
             today,
         )
@@ -473,7 +514,10 @@ mod tests {
             "state": "absent",
             "declared": {"reason": "single-homed on alpha_hosts", "scope": "alpha_standby"},
         });
-        assert_eq!(row(&report_on(&a2, &artifact_b(), None), "declared-split").grade, "declared");
+        assert_eq!(
+            row(&report_on(&a2, &artifact_b(), None), "declared-split").grade,
+            "declared"
+        );
     }
 
     /// Rule 4a. The same artifacts grade `declared` before the date and SKEW
@@ -508,9 +552,15 @@ mod tests {
         assert_eq!(after.undeclared(), 3);
 
         // Undated callers expire nothing: an honest under-report beats a guess.
-        assert_eq!(row(&report_on(&a, &b, None), "declared-split").grade, "declared");
+        assert_eq!(
+            row(&report_on(&a, &b, None), "declared-split").grade,
+            "declared"
+        );
         // And ON the date is not PAST it.
-        assert_eq!(row(&report_on(&a, &b, Some("2026-09-30")), "declared-split").grade, "declared");
+        assert_eq!(
+            row(&report_on(&a, &b, Some("2026-09-30")), "declared-split").grade,
+            "declared"
+        );
     }
 
     #[test]
@@ -521,7 +571,15 @@ mod tests {
         assert_eq!(r.rows.len(), 6, "4 component + 2 capability union subjects");
 
         let a = artifact_a();
-        assert!(diff_intents(&[EnvIntent { env: "alpha", intent: &a }], &grammar(), None).is_err());
+        assert!(diff_intents(
+            &[EnvIntent {
+                env: "alpha",
+                intent: &a
+            }],
+            &grammar(),
+            None
+        )
+        .is_err());
     }
 
     /// The COMMITTED artifacts diff cleanly — structural pins only (row set =
@@ -534,14 +592,21 @@ mod tests {
             return; // the signed intent artifacts are this deployment's; a public clone has none
         }
         let load = |g: &str| -> Value {
-            serde_json::from_str(
-                &std::fs::read_to_string(dir.join(g).join("intent.json")).unwrap(),
-            )
-            .unwrap()
+            serde_json::from_str(&std::fs::read_to_string(dir.join(g).join("intent.json")).unwrap())
+                .unwrap()
         };
         let (zagros, prod) = (load("zagros"), load("zagros_prod"));
         let r = diff_intents(
-            &[EnvIntent { env: "zagros", intent: &zagros }, EnvIntent { env: "zagros-prod", intent: &prod }],
+            &[
+                EnvIntent {
+                    env: "zagros",
+                    intent: &zagros,
+                },
+                EnvIntent {
+                    env: "zagros-prod",
+                    intent: &prod,
+                },
+            ],
             &grammar(),
             None,
         )
@@ -551,7 +616,8 @@ mod tests {
         // Every row's grade is a grammar grade with a colour — nothing local.
         let g = grammar();
         for row in &r.rows {
-            g.color(&row.grade, false).expect("every diff grade is a grammar grade");
+            g.color(&row.grade, false)
+                .expect("every diff grade is a grammar grade");
             assert!(!row.why.is_empty(), "every grade carries its why");
         }
     }
