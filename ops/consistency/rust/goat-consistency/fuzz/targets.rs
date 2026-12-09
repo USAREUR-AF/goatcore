@@ -25,11 +25,19 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEuSCE/Y4Svx2uW4JnZht3fHsbH4tH
 /// so a seed reaches the signature check rather than stopping at a missing key.
 const CA_IDS: &[&str] = &["fuzz-ca", "dev-testnet-ca-ecdsa-2026-08-04"];
 
+/// A thread's work directory: `pubkeys/` holds the trusted key under each CA
+/// id; the intent and its signature are rewritten for every input. Removed
+/// when the thread ends.
+struct WorkDir(PathBuf);
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 thread_local! {
-    /// One directory per thread, made on first use: `pubkeys/` holds the
-    /// trusted key under each CA id; the intent and its signature are
-    /// rewritten for every input.
-    static DIR: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    static DIR: RefCell<Option<WorkDir>> = const { RefCell::new(None) };
 }
 
 fn work_dir() -> PathBuf {
@@ -47,8 +55,9 @@ fn work_dir() -> PathBuf {
                     fs::write(keys.join(format!("{id}.pem")), TRUSTED_SPKI_PEM)
                         .expect("write the trusted key");
                 }
-                dir
+                WorkDir(dir)
             })
+            .0
             .clone()
     })
 }
