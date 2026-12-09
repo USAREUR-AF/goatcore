@@ -130,12 +130,27 @@ no-dtls
 min-port=49152
 max-port=65535
 
+# No relaying to private, loopback, link-local or carrier-grade NAT addresses
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=::1
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+no-multicast-peers
+
 # Logging
 log-file=/var/log/turnserver.log
 simple-log
 EOF
 
-sudo chmod 600 /etc/turnserver.conf
+# coturn runs as turnserver: it must be able to read its config.
+sudo chown root:turnserver /etc/turnserver.conf
+sudo chmod 640 /etc/turnserver.conf
 
 echo "==> Enabling Coturn daemon"
 sudo sed -i 's/^#\?TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn
