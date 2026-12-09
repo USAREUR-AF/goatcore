@@ -106,6 +106,22 @@ RUN go mod init goat.example/upstreammtlstest \
  && go test -count=1 . \
  && GODEBUG=fips140=only go test -count=1 .
 
+# loopback_relay.go (hydra-admin-loopback) with upstream_mtls.go, renamed
+# into package main: the relay checks Hydra's admin listener with the same
+# code Kratos's outbound calls use.
+FROM gobuild AS admin-loopback-test
+WORKDIR /t
+COPY loopback_relay.go tests/loopbackrelay/main_test.go ./
+COPY upstream_mtls.go /src-upstream/upstream_mtls.go
+RUN sed 's/^package httpx$/package main/' /src-upstream/upstream_mtls.go > upstream_mtls.go \
+ && grep -qx 'package main' upstream_mtls.go \
+ && go mod init goat.example/adminloopback \
+ && go vet . \
+ && go test -count=1 . \
+ && GODEBUG=fips140=only go test -count=1 . \
+ && go build -ldflags "-s -w" -o /out/hydra-admin-loopback . \
+ && go version -m /out/hydra-admin-loopback | grep -qx '	build	GOFIPS140=v1.0.0-c2097c7c'
+
 FROM gobuild AS kratos-build
 ARG KRATOS_TAG=v1.3.1
 ARG KRATOS_COMMIT=36e624c716e45ab405599c71b42c384dd45bdfbb
@@ -169,3 +185,10 @@ COPY --from=hydra-build /out/hydra /usr/bin/hydra
 EXPOSE 4444 4445
 ENTRYPOINT ["hydra"]
 CMD ["serve", "all"]
+
+# The loopback relay to Hydra's admin listener (loopback_relay.go). It runs
+# with the host's network and listens on a loopback address only.
+FROM runtime AS hydra-admin-loopback
+ENV GODEBUG=fips140=only
+COPY --from=admin-loopback-test /out/hydra-admin-loopback /usr/bin/hydra-admin-loopback
+ENTRYPOINT ["hydra-admin-loopback"]
