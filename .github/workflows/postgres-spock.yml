@@ -83,6 +83,9 @@ jobs:
       # against pgEdge's pinned key and nothing else (the pull adds about a minute).
       - name: The contrib cache's provenance check refuses any key but pgEdge's
         run: ops/postgres/spock/tests/contrib-provenance/run.sh
+      # ADR 1302 row 5: the TLS form of pg_hba.conf that GOAT_PG_TLS=required serves.
+      - name: goat-pg-hba-tls puts every host rule on TLS with a verified client certificate
+        run: ops/postgres/spock/tests/tls/test-hba-tls.sh
 
   reproducible:
     # Build the image twice from this commit with the settings
@@ -290,6 +293,12 @@ jobs:
 
       - name: The Unix socket signs in by peer through postgres-a-local, kept by the entrypoint
         run: bash ops/postgres/spock/tests/local-ident/run.sh postgres-spock:smoke
+
+      # ADR 1302 row 5: GOAT_PG_TLS unset changes nothing; required serves TLS 1.3 on the
+      # OpenSSL FIPS Provider 3.1.2 with verify-full client certificates, and tls-probe.sh
+      # passes; on serves TLS with pg_hba.conf as it is.
+      - name: TLS on the validated module (GOAT_PG_TLS)
+        run: IMAGE=postgres-spock:smoke ops/postgres/spock/tests/tls/run.sh
 
       - name: Two-instance Spock replication
         run: |

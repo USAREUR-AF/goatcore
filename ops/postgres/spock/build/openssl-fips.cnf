@@ -1,0 +1,39 @@
+# OpenSSL configuration for the Postgres server process only (ADR 1302 decisions 3 and 7).
+#
+# goat-pg-entrypoint sets OPENSSL_CONF to this file for the server when GOAT_PG_TLS is on or
+# required, so the postmaster and every process it starts load only the OpenSSL FIPS Provider
+# 3.1.2 (CMVP certificate 4985) and the base provider, never the default provider, and every
+# algorithm fetch asks for fips=yes. Other processes in the container (a docker exec of psql
+# or pgbackrest) keep the system configuration.
+#
+# fips_sect.cnf is the module's own fipsmodule.cnf, as `make install_fips` wrote it, with the
+# module's path added; both are made in the image's fips-provider stage.
+config_diagnostics = 1
+openssl_conf = openssl_init
+
+.include /opt/goat-fips/fips_sect.cnf
+
+[openssl_init]
+providers = provider_sect
+alg_section = algorithm_sect
+ssl_conf = ssl_sect
+
+[provider_sect]
+fips = fips_sect
+base = base_sect
+
+[base_sect]
+activate = 1
+
+[algorithm_sect]
+default_properties = fips=yes
+
+# Every TLS context the server makes: TLS 1.3 only, the two AES-GCM suites, ECDHE on P-256 or
+# P-384. ChaCha20-Poly1305 is not offered; the module does not provide it either.
+[ssl_sect]
+system_default = tls_sect
+
+[tls_sect]
+MinProtocol = TLSv1.3
+Ciphersuites = TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256
+Groups = P-256:P-384

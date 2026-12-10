@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# goat-pg-entrypoint: the image's entrypoint. It starts Postgres through the base image's
+# entrypoint (/usr/local/bin/docker-entrypoint.sh), with TLS as GOAT_PG_TLS selects:
+#
+#   off       (the default, and when unset) nothing is added: the server starts as the base
+#             image's entrypoint starts it.
+#   on        the server serves TLS 1.3 on the OpenSSL FIPS Provider 3.1.2 (openssl-fips.cnf)
+#             with the certificate in GOAT_PG_TLS_DIR; pg_hba.conf is used as it is.
+#   required  as on, and the server reads the TLS form of its pg_hba.conf (goat-pg-hba-tls):
+#             every TCP connection is TLS with a client certificate that verify-full checks,
+#             whose subject CN must be the database role it logs in as.
+#
+# GOAT_PG_TLS_DIR (default /etc/postgresql/tls) holds server.crt (with the name clients dial
+# in its subjectAltName), server.key (owned by postgres, mode 0600) and ca.crt (the bundle
+# that verifies client certificates: the site's SPIRE trust bundle). GOAT_PG_HBA_SOURCE
+# (default /etc/postgresql/pg_hba.conf) is the file the TLS form is made from; the form is
+# written to /run/postgresql/pg_hba-tls.conf and given to the server as hba_file.
+#
+# Exit 64: GOAT_PG_TLS is not off, on or required. 66: a file in GOAT_PG_TLS_DIR is missing
+# or unreadable. 70: the FIPS provider did not load. 65: goat-pg-hba-tls refused the source.
+set -euo pipefail
+
+BASE_ENTRYPOINT=/usr/local/bin/docker-entrypoint.sh
+FIPS_VERSION=3.1.2
+mode="${GOAT_PG_TLS:-off}"
+
+case "$mode" in
+  off) exec "$BASE_ENTRYPOINT" "$@" ;;
+  on|required) ;;
+  *) echo "goat-pg-entrypoint: GOAT_PG_TLS is '$mode'; it is off, on or required" >&2; exit 64 ;;
+esac
+
+# The base entrypoint treats a first argument that is a flag as flags to postgres.
+if [ "$#" -eq 0 ] || [ "${1:0:1}" = '-' ]; then set -- postgres "$@"; fi
+# Only the server gets TLS settings; any other command runs as the base entrypoint runs it.
+[ "$1" = postgres ] || exec "$BASE_ENTRYPOINT" "$@"
+
+dir="${GOAT_PG_TLS_DIR:-/etc/postgresql/tls}"
+for f in server.crt server.key ca.crt; do
+  [ -r "$dir/$f" ] || { echo "goat-pg-entrypoint: $dir/$f is missing or unreadable (GOAT_PG_TLS=$mode)" >&2; exit 66; }
+done
+
+export OPENSSL_CONF=/opt/goat-fips/openssl.cnf
+# The module runs its self-tests when it loads. A module that does not load stops the start
+# here, before any client connects.
+providers="$(openssl list -providers 2>&1)" || true
+if ! printf '%s\n' "$providers" | awk -v v="$FIPS_VERSION" '
+     /^  [a-z]/ { p = $1 } p == "fips" && $1 == "version:" && $2 == v { ver = 1 }
+     p == "fips" && $1 == "status:" && $2 == "active" { act = 1 }
+     p == "default" { dflt = 1 }
+     END { exit !(ver && act && !dflt) }'; then
+  echo "goat-pg-entrypoint: the OpenSSL FIPS Provider $FIPS_VERSION is not the active module:" >&2
+  printf '%s\n' "$providers" >&2
+  exit 70
+fi
+
+set -- "$@" \
+  -c ssl=on \
+  -c ssl_cert_file="$dir/server.crt" \
+  -c ssl_key_file="$dir/server.key" \
+  -c ssl_ca_file="$dir/ca.crt" \
+  -c ssl_min_protocol_version=TLSv1.3 \
+  -c ssl_ecdh_curve=prime256v1
+
+if [ "$mode" = required ]; then
+  hba=/run/postgresql/pg_hba-tls.conf
+  goat-pg-hba-tls < "${GOAT_PG_HBA_SOURCE:-/etc/postgresql/pg_hba.conf}" > "$hba.new"
+  mv "$hba.new" "$hba"
+  set -- "$@" -c hba_file="$hba"
+fi
+
+exec "$BASE_ENTRYPOINT" "$@"

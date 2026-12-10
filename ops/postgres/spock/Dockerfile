@@ -30,6 +30,44 @@
 #   - SQL init scripts that create the Netbird databases and load the Spock
 #     extension in each replicated DB. Role creation + Spock subscriptions
 #     are driven by Ansible at runtime, not baked into the image.
+#   - the OpenSSL FIPS Provider 3.1.2 and a postgres-only OpenSSL configuration,
+#     used when GOAT_PG_TLS is on or required (goat-pg-entrypoint below)
+
+# --- OpenSSL FIPS Provider 3.1.2 (ADR 1302 row 5) ---------------------------
+# Built from OpenSSL's release by the module's security policy (CMVP
+# certificate 4985): Configure enable-fips, make, make install_fips. The same
+# release and sha256 as ops/rpi-base-image/05-enable-fips.sh and the boundary
+# host's probe. Built on the base image itself, so the module links against the
+# glibc it runs on; the compiler and perl stay in this stage. The base's own
+# OpenSSL 3.5 libraries load it (a provider is loaded by any OpenSSL 3 of the
+# same or a later release). A newer release is not used until its provider is
+# certified.
+FROM ghcr.io/pgedge/pgedge-postgres:16-spock5-minimal@sha256:676baa1c1b2234eced313d3bb9a4cb768bf217d90885b03eaf3d27fc283abac6 AS fips-provider
+ARG OSSL_FIPS_VERSION=3.1.2
+ARG OSSL_FIPS_SHA256=a0ce69b8b97ea6a35b96875235aa453b966ba3cba8af2de23657d8b6767d6539
+ARG ROCKY_RELEASE=9.8
+ARG SOURCE_DATE_EPOCH
+USER root
+RUN set -eu \
+ && dnf install -y --setopt=logdir=/tmp/dnf-log --setopt='*.countme=0' \
+      --setopt=install_weak_deps=False --disablerepo='*' \
+      --repofrompath="rocky-vault-baseos,https://dl.rockylinux.org/vault/rocky/${ROCKY_RELEASE}/BaseOS/\$basearch/os/" \
+      --repofrompath="rocky-vault-appstream,https://dl.rockylinux.org/vault/rocky/${ROCKY_RELEASE}/AppStream/\$basearch/os/" \
+      --enablerepo='rocky-vault-*' \
+      --setopt='rocky-vault-*.gpgcheck=1' \
+      --setopt='rocky-vault-*.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9' \
+      gcc make perl-core \
+ && curl -fsSL --proto '=https' --retry 3 -o /tmp/openssl.tar.gz \
+      "https://github.com/openssl/openssl/releases/download/openssl-${OSSL_FIPS_VERSION}/openssl-${OSSL_FIPS_VERSION}.tar.gz" \
+ && echo "${OSSL_FIPS_SHA256}  /tmp/openssl.tar.gz" | sha256sum -c - \
+ && mkdir /tmp/src && tar -xzf /tmp/openssl.tar.gz -C /tmp/src \
+ && cd "/tmp/src/openssl-${OSSL_FIPS_VERSION}" \
+ && ./Configure enable-fips --prefix=/opt/goat-fips --openssldir=/opt/goat-fips/ssl --libdir=lib \
+ && make -j"$(nproc)" \
+ && make install_fips \
+ && cp /opt/goat-fips/ssl/fipsmodule.cnf /opt/goat-fips/fips_sect.cnf \
+ && echo "module = /opt/goat-fips/lib/ossl-modules/fips.so" >> /opt/goat-fips/fips_sect.cnf \
+ && printf 'version=%s\ncmvp_certificate=4985\nsha256=%s\n' "$OSSL_FIPS_VERSION" "$OSSL_FIPS_SHA256" > /opt/goat-fips/RELEASE
 
 # --- contrib package source ----------------------------------------------
 # The contrib RPM comes from one of two stages, chosen by CONTRIB_FROM:
@@ -335,6 +373,19 @@ RUN set -eu \
  && mkdir -p /var/lib/pgsql/16/data \
  && chown postgres:postgres /var/lib/pgsql/16/data \
  && chmod 0700 /var/lib/pgsql/16/data
+
+# --- TLS on the validated module (ADR 1302 row 5) ---------------------------
+# The module, its fipsmodule.cnf (the module's integrity check, written by
+# install_fips) and the postgres-only OpenSSL configuration. goat-pg-entrypoint
+# starts the server through the base image's entrypoint; with GOAT_PG_TLS unset
+# or off it adds nothing, so the server starts exactly as before.
+COPY --from=fips-provider /opt/goat-fips/lib/ossl-modules/fips.so /opt/goat-fips/lib/ossl-modules/fips.so
+COPY --from=fips-provider /opt/goat-fips/fips_sect.cnf /opt/goat-fips/RELEASE /opt/goat-fips/
+COPY build/openssl-fips.cnf /opt/goat-fips/openssl.cnf
+COPY --chmod=0755 build/goat-pg-entrypoint build/goat-pg-hba-tls /usr/local/bin/
+# Setting ENTRYPOINT clears the base image's CMD; it is set again to the same.
+ENTRYPOINT ["/usr/local/bin/goat-pg-entrypoint"]
+CMD ["postgres"]
 
 USER postgres
 
