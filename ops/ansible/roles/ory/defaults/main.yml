@@ -134,6 +134,23 @@ ory_recovery_enabled: false
 # welcome email states this window — keep welcome.go in sync if changed.
 ory_recovery_lifespan: "24h"
 
+# --- Passkeys as the first factor (ADR 1319 decision 11) -------------------
+# Per-goatnet; each goatnet turns it on in its own overlay and the change climbs
+# the release ladder from the dev goatnet upward. On: Kratos's WebAuthn method
+# runs passwordless (a passkey registered as passwordless signs a person in
+# alone), the recovery flow runs with the code strategy so goat-id-console can
+# mint a one-time recovery code for a person with no passkey, and self-service
+# recovery is off (below). Passwords keep working until they are turned off
+# separately. Default off: no goatnet's sign-in changes until its overlay sets it.
+ory_kratos_passwordless: false
+
+# Self-service recovery: the identity schema names the email trait as the
+# recovery address, so the "forgot password" page can send a code to it. Off
+# whenever ory_kratos_passwordless is true, whatever this says: the schema then
+# holds no recovery address and the page has nothing to send a code to.
+# Admin-minted codes name the identity id and are unaffected.
+ory_self_service_recovery: true
+
 # --- Courier (SMTP) --------------------------------------------------------
 # The transport for self-service account recovery: the "forgot password" page
 # emails a one-time code, and without a working courier that page succeeds
