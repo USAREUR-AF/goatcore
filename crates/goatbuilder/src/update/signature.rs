@@ -671,6 +671,136 @@ pub fn verify_attestation_for_release(
     attested(kind, name, sha256, bundle, expect, Some(release), root)
 }
 
+/// Whose attestations a pinned image must carry (docs/design/sbom-and-provenance.md
+/// section 5, "Which identity"): GitHub's issuer, the pin's `image_repository`
+/// as the source repository, the pin's `image_workflow` at `refs/heads/main`
+/// or a tag as the Build Config URI, that workflow or
+/// `.github/workflows/_image-build.yml` at the same ref as the SAN, and the
+/// pin's `source_commit` as the source repository digest.
+#[derive(Debug, Clone, Copy)]
+pub struct Image<'a> {
+    /// `<owner>/<repo>`: the pin's `image_repository`.
+    pub repo: &'a str,
+    /// The pin's `image_workflow`, `.github/workflows/<file>`.
+    pub workflow: &'a str,
+    /// The pin's `source_commit`, hex.
+    pub source_commit: &'a str,
+}
+
+/// The workflow every image workflow may call to build and attest.
+pub const IMAGE_BUILD_WORKFLOW: &str = ".github/workflows/_image-build.yml";
+
+/// A GitHub artifact attestation of a pinned image: checks 1 to 7 over the
+/// envelope, the signer's identity as [`Image`] says, and the statement held
+/// to the image as the `kind` asked for: its subject `name` (the image's
+/// repository, `ghcr.io/<owner>/<image>`) carries the pinned index digest
+/// `sha256` (hex, without `sha256:`).
+pub fn verify_image_attestation(
+    kind: attestation::Kind,
+    name: &str,
+    sha256: &str,
+    bundle: &str,
+    expect: &Image,
+    root: &TrustRoot,
+) -> Result<Attested, Refusal> {
+    let (e, proof, dsse) = sigstore_bundle::read_image_dsse(bundle)?;
+    let signed = Signed::Dsse {
+        payload_type: &dsse.payload_type,
+        payload: &dsse.payload,
+    };
+    let (ids, log_index, integrated_time) = logged(&e, &proof, signed, root)?;
+    let reference = check_image_identity(&ids, expect)?;
+    attestation::check_statement_at(
+        &dsse.payload_type,
+        &dsse.payload,
+        kind,
+        name,
+        sha256,
+        expect.repo,
+        &reference,
+        &ids.build_config,
+    )?;
+    Ok(Attested {
+        verified: Verified {
+            identity: ids.san.clone(),
+            log_index,
+            integrated_time,
+        },
+        statement: dsse.payload,
+    })
+}
+
+/// The identity of [`Image`]; returns the ref the image was built at.
+fn check_image_identity(i: &Identity, e: &Image) -> Result<String, Refusal> {
+    if i.issuer != GITHUB_ISSUER {
+        return Err(refuse(
+            "identity",
+            format!(
+                "the OIDC issuer is {}, not {GITHUB_ISSUER}",
+                said(&i.issuer)
+            ),
+        ));
+    }
+    let repo = format!("https://github.com/{}", e.repo);
+    if !i.source_repo.eq_ignore_ascii_case(&repo) {
+        return Err(refuse(
+            "identity",
+            format!(
+                "the source repository is {}, not {repo} (the pin's image_repository)",
+                said(&i.source_repo)
+            ),
+        ));
+    }
+    let reference = i.source_ref.clone();
+    if reference != "refs/heads/main" && !reference.starts_with("refs/tags/") {
+        return Err(refuse(
+            "identity",
+            format!(
+                "the source ref is {}, not refs/heads/main or a tag: an image is pinned only from main or a release",
+                said(&reference)
+            ),
+        ));
+    }
+    // The owner and repository match without case, as GitHub names do; the
+    // workflow's path matches exactly.
+    let at = |u: &str, workflow: &str| {
+        u.strip_suffix(&format!("/{workflow}@{reference}"))
+            .is_some_and(|head| head.eq_ignore_ascii_case(&repo))
+    };
+    if !at(&i.build_config, e.workflow) {
+        return Err(refuse(
+            "identity",
+            format!(
+                "the Build Config URI is {}, not {repo}/{}@{reference} (the pin's image_workflow)",
+                said(&i.build_config),
+                e.workflow
+            ),
+        ));
+    }
+    if !(at(&i.san, e.workflow) || at(&i.san, IMAGE_BUILD_WORKFLOW)) {
+        return Err(refuse(
+            "identity",
+            format!(
+                "the certificate's SAN is {}, not {repo}/{}@{reference} or {repo}/{IMAGE_BUILD_WORKFLOW}@{reference}",
+                said(&i.san),
+                e.workflow
+            ),
+        ));
+    }
+    let want = e.source_commit.to_ascii_lowercase();
+    match i.source_digest.as_deref().map(str::to_ascii_lowercase) {
+        Some(got) if got == want => Ok(reference),
+        Some(got) => Err(refuse(
+            "identity",
+            format!("the source repository digest is {got}, not {want} (the pin's source_commit)"),
+        )),
+        None => Err(refuse(
+            "identity",
+            "the signing certificate carries no source repository digest (1.3.6.1.4.1.57264.1.13)",
+        )),
+    }
+}
+
 fn attested(
     kind: attestation::Kind,
     name: &str,
@@ -2390,5 +2520,107 @@ mod release_workflow_tests {
         assert!(format!("{named:?}").contains("workflow name"), "{named:?}");
         // Without a release workflow the check holds the signer and the tag only, as before.
         assert!(check_component_identity(&ids(&other, None), &C, None).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod image_attestation_tests {
+    //! [`verify_image_attestation`] against a real GitHub attestation of a
+    //! pinned image: ory-kratos's index digest as fleet-pins.yaml pins it,
+    //! one provenance and one SBOM bundle as the attestation API returns them
+    //! (tests/fixtures/image-attestations).
+    use super::*;
+
+    const NAME: &str = "ghcr.io/usareur-af/goat-ory-kratos-fips";
+    const DIGEST: &str = "fc113040d09c1d535f3d1287939c5b45a42e7143d4abda61e6afba4b4fc10409";
+    const PIN: Image = Image {
+        repo: "USAREUR-AF/goatcore",
+        workflow: ".github/workflows/ory-fips-image.yml",
+        source_commit: "5e257e97855b46bb0ba3f087882d04056a6d7e5e",
+    };
+
+    fn bundles() -> Vec<(attestation::Kind, String)> {
+        let text = include_str!(
+            "../../tests/fixtures/image-attestations/goat-ory-kratos-fips-fc113040.json"
+        );
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
+        v["attestations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                let b = &a["bundle"];
+                let payload = base64::engine::general_purpose::STANDARD
+                    .decode(b["dsseEnvelope"]["payload"].as_str().unwrap())
+                    .unwrap();
+                let st: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                let kind = if st["predicateType"] == attestation::SBOM_PREDICATE_TYPE {
+                    attestation::Kind::Sbom
+                } else {
+                    attestation::Kind::Provenance
+                };
+                (kind, b.to_string())
+            })
+            .collect()
+    }
+
+    fn root() -> TrustRoot {
+        TrustRoot::parse(EMBEDDED_ROOT, "embedded").unwrap()
+    }
+
+    #[test]
+    fn both_kinds_verify_for_the_pin() {
+        let got = bundles();
+        assert_eq!(got.len(), 2);
+        for (kind, b) in &got {
+            let a = verify_image_attestation(*kind, NAME, DIGEST, b, &PIN, &root())
+                .unwrap_or_else(|r| panic!("{kind}: {}: {}", r.check, r.detail));
+            assert!(a.verified.identity.contains("/.github/workflows/"));
+        }
+    }
+
+    #[test]
+    fn a_kind_is_not_the_other() {
+        for (kind, b) in bundles() {
+            let other = if kind == attestation::Kind::Sbom {
+                attestation::Kind::Provenance
+            } else {
+                attestation::Kind::Sbom
+            };
+            let r = verify_image_attestation(other, NAME, DIGEST, &b, &PIN, &root()).unwrap_err();
+            assert_eq!(r.check, "statement", "{}", r.detail);
+        }
+    }
+
+    #[test]
+    fn another_digest_is_refused() {
+        for (kind, b) in bundles() {
+            let r = verify_image_attestation(kind, NAME, &"0".repeat(64), &b, &PIN, &root())
+                .unwrap_err();
+            assert_eq!(r.check, "statement", "{}", r.detail);
+        }
+    }
+
+    #[test]
+    fn the_pin_holds_the_identity() {
+        let (kind, b) = bundles().remove(0);
+        let cases = [
+            Image {
+                repo: "USAREUR-AF/goatstuff",
+                ..PIN
+            },
+            Image {
+                workflow: ".github/workflows/other-image.yml",
+                ..PIN
+            },
+            Image {
+                source_commit: "0000000000000000000000000000000000000000",
+                ..PIN
+            },
+        ];
+        for pin in cases {
+            let r = verify_image_attestation(kind, NAME, DIGEST, &b, &pin, &root()).unwrap_err();
+            assert_eq!(r.check, "identity", "{pin:?}: {}", r.detail);
+        }
     }
 }
