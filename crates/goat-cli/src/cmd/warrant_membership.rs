@@ -188,7 +188,7 @@ pub struct PersonBaseline {
     pub handset: Vec<String>,
 }
 
-const AMBIGUOUS_EMAIL_HASH: &str = "ambiguous-baseline-manifest-owner";
+pub(super) const AMBIGUOUS_EMAIL_HASH: &str = "ambiguous-baseline-manifest-owner";
 
 #[derive(Debug, Default, Deserialize)]
 struct OperatorManifest {
@@ -293,7 +293,7 @@ pub(crate) fn merge_people(
 /// a duplicate identity is ambiguous and must fail closed.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OryPrivilegeIndex {
-    by_email_hash: BTreeMap<String, Vec<BTreeSet<String>>>,
+    pub(super) by_email_hash: BTreeMap<String, Vec<BTreeSet<String>>>,
 }
 
 impl OryPrivilegeIndex {
@@ -810,7 +810,7 @@ pub fn membership_path(scope: &str) -> Option<PathBuf> {
 
 /// `<repo root>/ops/warrant/membership`, whether or not it exists. None
 /// outside a checkout.
-fn membership_root() -> Option<PathBuf> {
+pub(super) fn membership_root() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
     let root = crate::cmd::admin::discover_repo_root(&cwd)?;
     Some(root.join(MEMBERSHIP_DIR))
@@ -1313,7 +1313,7 @@ fn check_fragment_name(rel: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn write_atomic(path: &Path, body: &[u8]) -> anyhow::Result<()> {
+pub(super) fn write_atomic(path: &Path, body: &[u8]) -> anyhow::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("out");
     let tmp = dir.join(format!(".{name}.tmp.{}", std::process::id()));
@@ -1758,7 +1758,7 @@ pub fn declared_handle<'a>(
         .max_by_key(|h| h.len())
 }
 
-fn declared_person_candidates<'a>(
+pub(super) fn declared_person_candidates<'a>(
     peer_name: &str,
     scope: &str,
     people: &'a BTreeMap<String, PersonBaseline>,
@@ -2022,7 +2022,7 @@ pub(crate) fn quarantine_refusal_with_owner_reason(
     None
 }
 
-fn guard_quarantine_plan(
+pub(super) fn guard_quarantine_plan(
     plan: &mut Plan,
     peers: &[LivePeer],
     scope: &str,
@@ -2064,7 +2064,7 @@ fn guard_quarantine_plan(
     blocked
 }
 
-fn privilege_exit(mode: Mode, blocked: usize) -> Option<WarrantExit> {
+pub(super) fn privilege_exit(mode: Mode, blocked: usize) -> Option<WarrantExit> {
     (mode == Mode::Enforce && blocked > 0).then(|| WarrantExit {
         code: EXIT_PRIVILEGED_QUARANTINE,
         msg: format!(
@@ -2219,10 +2219,10 @@ pub enum PauseState {
 
 /// The subset of a pause the report carries.
 #[derive(Debug, Clone, Serialize)]
-struct PauseView {
-    until: String,
-    actor: String,
-    reason: String,
+pub(super) struct PauseView {
+    pub(super) until: String,
+    pub(super) actor: String,
+    pub(super) reason: String,
 }
 
 impl From<&PauseRecord> for PauseView {
@@ -2239,7 +2239,7 @@ fn rfc3339(t: chrono::DateTime<chrono::Utc>) -> String {
     t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
-fn parse_utc(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(super) fn parse_utc(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     chrono::DateTime::parse_from_rfc3339(s.trim())
         .ok()
         .map(|t| t.with_timezone(&chrono::Utc))
@@ -2357,7 +2357,11 @@ pub fn pause_state(
     }
 }
 
-fn read_pause(state_dir: &Path, scope: &str, now: chrono::DateTime<chrono::Utc>) -> PauseState {
+pub(super) fn read_pause(
+    state_dir: &Path,
+    scope: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> PauseState {
     let path = pause_path(state_dir, scope);
     match std::fs::read_to_string(&path) {
         Ok(t) => pause_state(Some(&t), scope, now),
@@ -2538,7 +2542,7 @@ struct Applied {
     error: Option<anyhow::Error>,
 }
 
-fn applicable_rows(plan: &Plan) -> impl Iterator<Item = &Row> {
+pub(super) fn applicable_rows(plan: &Plan) -> impl Iterator<Item = &Row> {
     plan.rows.iter().filter(|row| row.status == Status::Drift)
 }
 
@@ -3092,9 +3096,9 @@ fn write_metrics(a: &ApplyArgs, r: &Report) {
 mod tests {
     use super::*;
 
-    const P: &str = "ZAGROS-DEV";
+    pub(super) const P: &str = "ZAGROS-DEV";
 
-    fn decl(converge: &str, entries: &str) -> MembershipDecl {
+    pub(super) fn decl(converge: &str, entries: &str) -> MembershipDecl {
         let text = format!("version: 1\nentries:{entries}\n");
         MembershipDecl {
             scope: "zagros-dev".into(),
@@ -3110,14 +3114,14 @@ mod tests {
     }
 
     /// A key baseline.
-    fn key(g: &[&str]) -> Baseline {
+    pub(super) fn key(g: &[&str]) -> Baseline {
         Baseline {
             source: BaselineSource::Key,
             groups: set(g),
         }
     }
 
-    fn peer(id: &str, name: &str, groups: &[&str]) -> LivePeer {
+    pub(super) fn peer(id: &str, name: &str, groups: &[&str]) -> LivePeer {
         LivePeer {
             id: id.into(),
             name: name.into(),
@@ -3125,18 +3129,18 @@ mod tests {
         }
     }
 
-    fn set(g: &[&str]) -> BTreeSet<String> {
+    pub(super) fn set(g: &[&str]) -> BTreeSet<String> {
         g.iter().map(|s| s.to_string()).collect()
     }
 
-    fn live(names: &[&str]) -> BTreeMap<String, GroupState> {
+    pub(super) fn live(names: &[&str]) -> BTreeMap<String, GroupState> {
         names
             .iter()
             .map(|n| (n.to_string(), GroupState { covered: true }))
             .collect()
     }
 
-    fn all_groups() -> BTreeMap<String, GroupState> {
+    pub(super) fn all_groups() -> BTreeMap<String, GroupState> {
         live(&[
             "ZAGROS-DEV-DEVELOPER",
             "ZAGROS-DEV-OBSERVER",
@@ -3146,11 +3150,11 @@ mod tests {
         ])
     }
 
-    fn row<'a>(p: &'a Plan, name: &str) -> &'a Row {
+    pub(super) fn row<'a>(p: &'a Plan, name: &str) -> &'a Row {
         p.rows.iter().find(|r| r.peer == name).unwrap()
     }
 
-    fn quarantine_row(peer: &LivePeer) -> Row {
+    pub(super) fn quarantine_row(peer: &LivePeer) -> Row {
         Row {
             peer: peer.name.clone(),
             id: peer.id.clone(),
@@ -3165,7 +3169,7 @@ mod tests {
         }
     }
 
-    fn person_baseline(email: &str, groups: &[&str]) -> PersonBaseline {
+    pub(super) fn person_baseline(email: &str, groups: &[&str]) -> PersonBaseline {
         PersonBaseline {
             email_hash: email_hash(email),
             device: groups.iter().map(|g| g.to_string()).collect(),
@@ -3173,7 +3177,7 @@ mod tests {
         }
     }
 
-    fn ory_index(email: &str, groups: &[&str]) -> OryPrivilegeIndex {
+    pub(super) fn ory_index(email: &str, groups: &[&str]) -> OryPrivilegeIndex {
         OryPrivilegeIndex::one(email, groups)
     }
 
@@ -4385,7 +4389,7 @@ mod tests {
     // -- the directory layout ------------------------------------------------
 
     /// A scope directory from (relative path, body) pairs.
-    fn scope_dir(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
+    pub(super) fn scope_dir(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("zagros-dev");
         for (rel, body) in files {
@@ -4396,9 +4400,9 @@ mod tests {
         (t, dir)
     }
 
-    const SCOPE_REPORT: &str = "version: 1\nscope: zagros-dev\nconverge: report\n";
+    pub(super) const SCOPE_REPORT: &str = "version: 1\nscope: zagros-dev\nconverge: report\n";
 
-    fn frag(peer: &str, body: &str) -> String {
+    pub(super) fn frag(peer: &str, body: &str) -> String {
         format!("version: 1\nentries:\n  - peer: {peer}\n{body}    owner: o\n    reason: r\n")
     }
 
@@ -4531,7 +4535,7 @@ mod tests {
 
     // -- baselines -----------------------------------------------------------
 
-    fn people() -> BTreeMap<String, PersonBaseline> {
+    pub(super) fn people() -> BTreeMap<String, PersonBaseline> {
         BTreeMap::from([
             (
                 "alice".to_string(),
@@ -4552,7 +4556,7 @@ mod tests {
         ])
     }
 
-    fn join(name: Option<&str>, groups: Option<&[&str]>) -> KeyJoin {
+    pub(super) fn join(name: Option<&str>, groups: Option<&[&str]>) -> KeyJoin {
         KeyJoin {
             key_name: name.map(str::to_string),
             groups: groups.map(set),
@@ -4630,7 +4634,7 @@ mod tests {
         assert!(resolve_baseline("peer-bob-zagros-dev-2026-09-01-mac", S, &p, None).is_none());
     }
 
-    const S: &str = "zagros-dev";
+    pub(super) const S: &str = "zagros-dev";
 
     #[test]
     fn declared_match_is_anchored_on_org_scope_and_date() {
@@ -5215,11 +5219,11 @@ mod tests {
 
     // -- pause ------------------------------------------------------------
 
-    fn t(s: &str) -> chrono::DateTime<chrono::Utc> {
+    pub(super) fn t(s: &str) -> chrono::DateTime<chrono::Utc> {
         parse_utc(s).unwrap()
     }
 
-    fn pause_json(scope: &str, until: &str) -> String {
+    pub(super) fn pause_json(scope: &str, until: &str) -> String {
         serde_json::to_string(&PauseRecord {
             scope: scope.into(),
             until: until.into(),
