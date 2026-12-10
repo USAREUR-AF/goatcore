@@ -73,6 +73,10 @@ class Selection(unittest.TestCase):
         g = plan("docs/design/a-new-design.md")
         self.assertIn("agent-references.yml/agent-references", g)
 
+    def test_a_workflow_for_another_target_branch_is_not_a_gate(self):
+        g = plan("docs/design/a-new-design.md")
+        self.assertNotIn("stable-guard.yml/close", g)
+
     def test_a_go_change_keeps_its_golangci_lint_step(self):
         g = plan("ops/admit-audit/main.go")
         names = " ".join(n for steps in g.values() for _, n in steps)
@@ -88,6 +92,11 @@ class Steps(unittest.TestCase):
         for script in ("docker compose up -d", "docker buildx create --use", "curl -fsSL https://example.org/key"):
             st = self.m.plan_step("g", "j", {"id": "d", "run": script}, ctx, ".", decider=True)
             self.assertEqual(st.status, "ci-only", script)
+
+    def test_a_step_that_installs_with_sudo_is_ci_only(self):
+        ctx = self.m.Ctx("pull_request", "HEAD")
+        st = self.m.plan_step("g", "j", {"name": "tools", "run": "if ! command -v x; then\n  sudo apt-get install -y x\nfi\nx --version"}, ctx, ".")
+        self.assertEqual(st.status, "ci-only")
 
     def test_an_install_inside_an_if_leaves_the_if_valid(self):
         out = self.m.strip_installs("if ! command -v x; then\n  sudo apt-get install -y x\nfi\nx --version")

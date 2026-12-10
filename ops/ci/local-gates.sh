@@ -60,11 +60,12 @@ run_dir="$(mktemp -d "${TMPDIR:-/tmp}/local-gates.XXXXXX")"
 cleanup() { [ "$keep" = yes ] || rm -rf "$run_dir"; }
 trap cleanup EXIT
 
-plan_args="--out $run_dir --base $base"
-[ "$queue" = yes ] && plan_args="$plan_args --queue"
-# shellcheck disable=SC2086 # plan_args is word-split on purpose; none has a space
-if ! python3 -P ops/ci/local-gates-plan.py $plan_args; then
-  echo "local-gates: planning failed (python3 with PyYAML is required)" >&2
+plan_args=(--out "$run_dir" --base "$base")
+[ "$queue" = yes ] && plan_args+=(--queue)
+python3 -c 'import yaml' 2>/dev/null || { echo "local-gates: python3 needs PyYAML (python3 -m pip install pyyaml)" >&2; exit 2; }
+# PYTHONSAFEPATH: Python 3.11 and later put no script or working directory on the module path.
+if ! PYTHONSAFEPATH=1 python3 ops/ci/local-gates-plan.py "${plan_args[@]}"; then
+  echo "local-gates: planning failed (its error is above)" >&2
   exit 2
 fi
 step_bash="$(cat "$run_dir/bash")"

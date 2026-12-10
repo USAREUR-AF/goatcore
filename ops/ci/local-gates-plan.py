@@ -108,7 +108,13 @@ def workflow_starts(wf: dict, event: str, files: list[str]) -> tuple[bool, str, 
         return False, f"no {event} trigger", event
     if hit == "merge_group":
         return True, "runs on every merge-queue entry", hit
-    started, why = filter_starts(on[hit] or {}, files)
+    spec = on[hit] or {}
+    # A pull request into main: a branches filter that main does not match keeps it out.
+    if "branches" in spec and not filter_hits(["main"], [str(b) for b in spec["branches"]]):
+        return False, f"its {hit} trigger is for other branches", hit
+    if "branches-ignore" in spec and filter_hits(["main"], [str(b) for b in spec["branches-ignore"]]):
+        return False, f"its {hit} trigger ignores main", hit
+    started, why = filter_starts(spec, files)
     return started, (why if hit == "pull_request" else f"{why} (pull_request_target)"), hit
 
 
@@ -387,12 +393,14 @@ def plan_step(gate: str, job: str, step: dict, ctx: Ctx, job_dir: str, decider: 
     script, unknown = substitute(step["run"], ctx)
     if unknown:
         return Step(gate, job, name, "ci-only", False, f"needs the runner's value of {unknown[0]}")
-    script = strip_installs(script)
-    if not script:
-        return None
+    # The runner filter reads the step as written: an install it needs root for
+    # (sudo apt-get) makes it ci-only rather than vanish with the install lines.
     for rx, why in DECIDER_CI_ONLY if decider else CI_ONLY:
         if rx.search(script):
             return Step(gate, job, name, "ci-only", False, why)
+    script = strip_installs(script)
+    if not script:
+        return None
     wd0, _ = substitute(step.get("working-directory", job_dir), ctx)
     deep = script_needs_runner(script, wd0)
     if deep:
@@ -538,9 +546,17 @@ def local_identity(files):
 def local_agent_references(files):
     # The workflow computes its range from the pull request event and fetches the
     # head; here the range is the merge base to HEAD, and the files are the change's.
+    # The script reads the lines a range adds, so uncommitted and untracked work is
+    # first written as a snapshot commit (a temporary index; no ref, branch or
+    # working-tree file changes) and the range ends there.
     b = shlex.quote(PLAN_BASE)
-    return [("agent-references.yml/agent-references", "no agent-tooling reference in the changed files", False,
-             f'AGENT_REF_RANGE_BASE={b} AGENT_REF_RANGE_HEAD=HEAD bash ops/ci/check-no-agent-references.sh -- "$@"', ROOT),
+    snap = ('idx=$(mktemp); cp "$(git rev-parse --git-path index)" "$idx"\n'
+            'GIT_INDEX_FILE="$idx" git add -A\n'
+            'tree=$(GIT_INDEX_FILE="$idx" git write-tree); rm -f "$idx"\n'
+            'snap=$(git -c user.name=local-gates -c user.email=local-gates@example.org -c commit.gpgsign=false '
+            'commit-tree "$tree" -p HEAD -m "local-gates: the working tree")\n')
+    return [("agent-references.yml/agent-references", "no agent-tooling reference in the changed files, committed or not", False,
+             snap + f'AGENT_REF_RANGE_BASE={b} AGENT_REF_RANGE_HEAD="$snap" bash ops/ci/check-no-agent-references.sh -- "$@"', ROOT),
             ("agent-references.yml/agent-references", "no agent-tooling reference in the change's commit messages", False,
              f"bash ops/ci/check-no-agent-references-in-commits.sh {b} HEAD", ROOT)]
 
@@ -638,7 +654,7 @@ def refuse_dir(gitbin: str) -> str:
             path = os.path.join(d, tool)
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(f"#!/bin/sh\necho 'local-gates: {tool} is not run while planning' >&2\nexit 127\n")
-            os.chmod(path, 0o755)
+            os.chmod(path, 0o700)
     return d
 
 
