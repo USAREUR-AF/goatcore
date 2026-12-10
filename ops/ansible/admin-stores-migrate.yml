@@ -11,8 +11,9 @@
 #
 # Steps (admin_stores_migrate_step):
 #   preflight       copy drive.sh, merge.sh and the drill record to the host, then
-#                   drive.sh preflight (--drill --goatnet <name> when
-#                   admin_stores_migrate_drill_goatnet is set)
+#                   drive.sh preflight --offhost <admin_stores_merge_offhost> (--drill
+#                   --goatnet <name> when admin_stores_migrate_drill_goatnet is set):
+#                   the gates, and this host reaches its second host over SSH
 #   backup          drive.sh backup --stanza <pgbackrest_stanza> --offhost <admin_stores_merge_offhost>
 #   stop            stop the portal and the ID console containers (the services in
 #                   admin_stores_migrate_services, comma separated: portal, console)
@@ -114,8 +115,8 @@
               {{ [asm_tool ~ '/drive.sh', asm_step]
                  + ((['--drill', '--goatnet', asm_drill_goatnet] if asm_drill_goatnet | length > 0 else [])
                     if asm_step == 'preflight' else [])
-                 + (['--stanza', asm_stanza,
-                     '--offhost', admin_stores_merge_offhost | mandatory] if asm_step == 'backup' else []) }}
+                 + (['--stanza', asm_stanza] if asm_step == 'backup' else [])
+                 + (['--offhost', admin_stores_merge_offhost | mandatory] if asm_step in ['preflight', 'backup'] else []) }}
             chdir: "{{ asm_tool }}"
           environment: "{{ asm_env }}"
           register: asm_drive
