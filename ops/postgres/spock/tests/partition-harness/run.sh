@@ -69,7 +69,9 @@
 #   started again after both sides' island writes, before the heal); oneway
 #   (in place of the subscription cut, site A's connections to site B's
 #   database are dropped, so A's writes keep reaching B while B's do not
-#   reach A, until the heal removes the drop).
+#   reach A, until the heal removes the drop). Under any fault the wait after
+#   the heal keeps trying up to HARNESS_FAULT_HEAL_CEILING seconds (default
+#   600), so a slow heal is measured as a convergence time and the run goes on.
 #   HARNESS_PLANT (ADR 1322 decision 5, step 3) plants a known defect, so the
 #   nightly run shows it catches one: none (the default); skip-hub-check
 #   (after the hub is named, goat_is_hub_node at both sites says every node is
@@ -494,6 +496,23 @@ sync_all() {
   return "$failed"
 }
 
+# heal_wait: after a heal, until both subscriptions replicate and every slot
+# confirms. With no fault, one try, as before. Under a fault (ADR 1322) the
+# link can come back slowly (under oneway, a dropped connection resumes on TCP's
+# retransmission backoff), so it keeps trying, quietly, up to
+# HARNESS_FAULT_HEAL_CEILING seconds (default 600) after the heal, then once
+# more with the diagnostics; the seconds it took are the scenario's convergence
+# time, which HARNESS_CONVERGE_BOUND judges.
+heal_wait() {
+  if [[ "$FAULT" == none ]]; then ts_wait_replicating "${DBS[@]}" && sync_all; return; fi
+  local t0 ceiling="${HARNESS_FAULT_HEAL_CEILING:-600}"
+  t0=$(date +%s)
+  while (( $(date +%s) - t0 < ceiling )); do
+    if ts_wait_replicating "${DBS[@]}" >/dev/null 2>&1 && sync_all 2>/dev/null; then return 0; fi
+  done
+  ts_wait_replicating "${DBS[@]}" && sync_all
+}
+
 # sync_diag <site> <db>: when a sync_all wait fails, prints each node's slots,
 # each database's subscriptions and the tail of each node's log to stderr, so
 # the failed job shows which slot did not confirm. Subscriptions are shown
@@ -825,8 +844,7 @@ run_scenario() { # run_scenario <file>
       ts_heal "${DBS[@]}"
     fi
     t_heal=$(date +%s)
-    ts_wait_replicating "${DBS[@]}"
-    sync_all
+    heal_wait
     printf '%s\t%s\n' "$name" "$(( $(date +%s) - t_heal ))" >> "$CONVERGE"
     if declare -F after_heal >/dev/null; then after_heal; sync_all; fi
     # One tick of each site's directives timer, as after any heal: it
@@ -839,6 +857,9 @@ run_scenario() { # run_scenario <file>
   rc=$?
   set -e
   if [[ "$FAULT" == loss ]]; then fault_loss_off; fi
+  # Steps that stopped before the heal leave the one-way drop on; the waits
+  # below need the link.
+  if [[ "$rc" != 0 && "$FAULT" == oneway ]]; then fault_oneway_off >/dev/null 2>&1 || true; fi
   local took; took="$(awk -F'\t' -v n="$name" '$1 == n { t = $2 } END { print t }' "$CONVERGE")"
   if [[ -z "$took" ]]; then
     printf '%s\t\n' "$name" >> "$CONVERGE"
