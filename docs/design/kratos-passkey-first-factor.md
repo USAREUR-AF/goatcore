@@ -1,6 +1,6 @@
 # Passkeys as the first factor
 
-[ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md) decision 11: a person signs in to a goatnet with a passkey alone, a person without one gets a one-time recovery code from their sponsor, and no password needs to exist. Each goatnet turns this on in its own overlay, and the change climbs the release ladder from the dev goatnet upward. No goatnet's sign-in changes until its overlay sets `ory_kratos_passwordless`.
+ADR 1319 (proposed in pull request #3145) decision 11: a person signs in to a goatnet with a passkey alone, a person without one gets a one-time recovery code from their sponsor, and no password needs to exist. Each goatnet turns this on in its own overlay, and the change climbs the release ladder from the dev goatnet upward. No goatnet's sign-in changes until its overlay sets `ory_kratos_passwordless`.
 
 | Part | What | Status |
 |---|---|---|
