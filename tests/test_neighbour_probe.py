@@ -285,3 +285,30 @@ def test_render_fills_site_values_and_refuses_a_missing_one(capsys):
     args = [str(HERE / "expected.yaml"), "--render", "goat-id-console"] + [f"--set={k}={v}" for k, v in vals.items()]
     assert probe.main(args) == 0
     assert all(r["profile"] == "goat-id-console" for r in json.loads(capsys.readouterr().out))
+
+
+def test_a_closed_port_is_refused_but_an_unresolvable_name_is_unsettled():
+    port = _closed_port()
+    assert one({"kind": "tcp", "host": "127.0.0.1", "port": port, "state": "enforced"})["verdict"] == "ok"
+    for a in ({"kind": "tcp", "host": "no-such-host.invalid", "port": 80},
+              {"kind": "http", "url": "http://no-such-host.invalid/admin"},
+              {"kind": "pg", "host": "no-such-host.invalid", "user": "postgres"}):
+        r = one({**a, "state": "enforced"})
+        assert r["result"] == "unsettled" and r["verdict"] == "unsettled" and "unresolvable" in r["evidence"], r
+    r = one({"kind": "tcp", "host": "no-such-host.invalid", "port": 80, "state": "enforced", "refused_if": ["unresolvable"]})
+    assert r["result"] == "refused" and r["verdict"] == "ok"
+
+
+def test_a_timeout_is_unsettled_unless_the_row_expects_it():
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)  # accepts at the kernel and never answers
+    port = srv.getsockname()[1]
+    old, probe.TIMEOUT = probe.TIMEOUT, 0.5
+    try:
+        base = {"kind": "pg", "host": "127.0.0.1", "port": port, "user": "postgres", "state": "enforced"}
+        assert one(base)["result"] == "unsettled"
+        assert one({**base, "refused_if": ["timeout"]})["result"] == "refused"
+    finally:
+        probe.TIMEOUT = old
+        srv.close()

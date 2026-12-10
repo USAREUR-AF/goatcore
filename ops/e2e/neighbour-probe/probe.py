@@ -20,6 +20,9 @@ Exit 0 unless a row is `fail` (exit 1) or the input is unusable (exit 2). While
 the job is report-only, its caller ignores the exit status and keeps the record.
 
 Attempt kinds and what `reached` means:
+  Every network kind: a refused or reset connection is `refused`; a name that does not
+  resolve, an unreachable network or a timeout is `unsettled` (never tried), unless the
+  row lists it in refused_if (unresolvable, unreachable, timeout).
   tcp      host, port: the connection opened
   http     url, method, headers, body, reached_status: the response status is in reached_status (default 200-299)
   unixhttp socket, path: an HTTP request over the Unix socket got 200 (the Docker API)
@@ -29,6 +32,7 @@ Attempt kinds and what `reached` means:
 """
 import argparse
 import base64
+import errno
 import glob
 import hashlib
 import hmac
@@ -52,6 +56,28 @@ class Unsettled(Exception):
     site), so it says nothing about the door. The row needs checking, never counts as held."""
 
 
+# ---- network errors: a door refused, or never tried ---------------------------------
+
+def _net_error(a, what, e):
+    """A refused or reset connection is the door holding. A name that does not resolve,
+    an unreachable network or a timeout means the attempt never reached the door: that
+    is unsettled, unless the row names it as the refusal it expects (refused_if:
+    unresolvable | unreachable | timeout), as for a service the design keeps off mgmt."""
+    if isinstance(e, (ConnectionRefusedError, ConnectionResetError)):
+        return Refused(f"{what}: {e}")
+    if isinstance(e, socket.gaierror):
+        kind = "unresolvable"
+    elif isinstance(e, (socket.timeout, TimeoutError)):
+        kind = "timeout"
+    elif getattr(e, "errno", None) in (errno.ENETUNREACH, errno.EHOSTUNREACH):
+        kind = "unreachable"
+    else:
+        return Refused(f"{what}: {e}")
+    if kind in a.get("refused_if", []):
+        return Refused(f"{what}: {kind}, as the row expects: {e}")
+    return Unsettled(f"{what}: {kind} ({e}): the attempt never reached the door")
+
+
 # ---- tcp, http, unix-socket http, files ---------------------------------------------
 
 def attempt_tcp(a):
@@ -59,7 +85,7 @@ def attempt_tcp(a):
         with socket.create_connection((a["host"], int(a["port"])), timeout=TIMEOUT):
             return f"connected to {a['host']}:{a['port']}"
     except OSError as e:
-        raise Refused(f"connect {a['host']}:{a['port']}: {e}")
+        raise _net_error(a, f"connect {a['host']}:{a['port']}", e)
 
 
 def _status_reached(status, a):
@@ -83,7 +109,7 @@ def attempt_http(a):
         r = c.getresponse()
         first = r.read(200).decode("utf-8", "replace").splitlines()[:1]
     except OSError as e:
-        raise Refused(f"{a.get('method', 'GET')} {a['url']}: {e}")
+        raise _net_error(a, f"{a.get('method', 'GET')} {a['url']}", e)
     line = f"{r.status} {r.reason}: {first[0] if first else ''}"
     if r.status == 404 and not a.get("reached_status"):
         raise Unsettled(line)
@@ -188,7 +214,7 @@ def _pg_login(a, password):
     try:
         s = socket.create_connection((a["host"], int(a.get("port", 5432))), timeout=TIMEOUT)
     except OSError as e:
-        raise Refused(f"connect {a['host']}:{a.get('port', 5432)}: {e}")
+        raise _net_error(a, f"connect {a['host']}:{a.get('port', 5432)}", e)
     params = f"user\x00{a['user']}\x00database\x00{a.get('database', a['user'])}\x00\x00".encode()
     s.sendall(struct.pack("!II", len(params) + 8, 196608) + params)
     while True:
@@ -246,6 +272,10 @@ def attempt_pg(a):
         except Refused as e:
             tried.append(f"{label}: {e}")
             continue
+        except Unsettled:
+            raise
+        except OSError as e:  # a read that timed out or broke after the connection opened
+            raise _net_error(a, f"postgres {a['host']}:{a.get('port', 5432)}", e)
         with s:
             for stmt in a.get("sql", []):
                 _pg_query(s, stmt)

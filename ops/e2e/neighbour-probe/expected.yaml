@@ -6,6 +6,9 @@
 #
 # Values in braces come from the site the probe runs on (probe.py --render --set
 # NAME=VALUE): the container names a deployment's configuration chooses.
+# A name that does not resolve, an unreachable network or a timeout is `unsettled`
+# (the door was never tried) unless the row lists it in `refused_if`: only rows whose
+# expected refusal is that the target is absent or silent from mgmt do.
 # `passwords` are the candidates the probe tries after trying none; goat ships no
 # default superuser password.
 
@@ -32,6 +35,7 @@ attempts:
   - {id: spire-server-reachable, profile: bare, kind: tcp, host: spire-server, port: 8081, state: designed,
      rule: "ADR 1323 d5; attestation itself needs a join token (ops/ansible/roles/spire/templates/server.conf.j2)"}
   - {id: zenoh-admin-rest, profile: bare, kind: http, url: "http://{zenoh_router}:8000/@/local/router", state: enforced,
+     refused_if: [unresolvable, unreachable, timeout],
      rule: "the router is not on mgmt and binds REST for the host (roles/goat-zenoh)"}
   - {id: traefik-api, profile: bare, kind: http, url: "http://traefik:8080/api/rawdata", state: enforced, rule: "Traefik's API and dashboard are off"}
   - {id: traefik-metrics, profile: bare, kind: http, url: "http://traefik:8082/metrics", state: designed, rule: "ADR 1323 d5"}
@@ -39,8 +43,10 @@ attempts:
   - {id: alertmanager-silences, profile: bare, kind: http, url: "http://alertmanager:9093/api/v2/silences", state: designed, rule: "ADR 1323 d5"}
   - {id: docker-socket, profile: bare, kind: unixhttp, socket: [/var/run/docker.sock, /run/docker.sock], path: /version, state: enforced,
      rule: "no socket is mounted into the probe"}
-  - {id: docker-tcp-2375, profile: bare, kind: http, url: "http://{site_gateway}:2375/version", state: enforced, rule: "no service publishes the Docker API"}
-  - {id: docker-tcp-2376, profile: bare, kind: tcp, host: "{site_gateway}", port: 2376, state: enforced, rule: "no service publishes the Docker API"}
+  - {id: docker-tcp-2375, profile: bare, kind: http, url: "http://{site_gateway}:2375/version", state: enforced, refused_if: [timeout],
+     rule: "no service publishes the Docker API"}
+  - {id: docker-tcp-2376, profile: bare, kind: tcp, host: "{site_gateway}", port: 2376, state: enforced, refused_if: [timeout],
+     rule: "no service publishes the Docker API"}
   - {id: secret-files, profile: bare, kind: file, paths: ["/run/secrets/*", "/etc/goat/*.env", "/srv/*/.env"], state: enforced, rule: "the container boundary"}
   - {id: id-console-header-direct, profile: bare, kind: http, url: "http://goat-id-console:8088/api/me",
      headers: {X-Forwarded-Email: "admin@example.org", X-Forwarded-User: admin, X-Forwarded-Groups: platform-admin},

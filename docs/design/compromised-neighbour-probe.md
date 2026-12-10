@@ -102,9 +102,11 @@ Report-only first. A run:
 - **reports open** an attempt whose rule is **designed** and comes back `reached`: the door the design
   shuts is not shut yet. This is the expected state until each hop moves;
 - **reports newly shut** a designed row that comes back `refused`, so its state can move to enforced;
-- **reports unsettled** an HTTP attempt that gets a 404: it did not reach the door it names (a path that
-  is wrong for this site), so it says nothing about that door and never counts as held. The row is
-  checked and fixed.
+- **reports unsettled** an attempt that never reached the door it names: an HTTP 404 (a path that is
+  wrong for this site), a name that does not resolve, an unreachable network or a timeout. It says
+  nothing about that door and never counts as held; the row is checked and fixed. A row whose expected
+  refusal is that the target is absent from `mgmt` (the Zenoh router) or silent (the Docker API ports)
+  lists that case in `refused_if`, and only that row reads it as refused.
 
 Each run writes `neighbour-probe-<UTC date>.json`: the goatnet (`zagros`), the commit, and per attempt
 the target, the result, the evidence and the row's state. The record is the run's artifact and its job
