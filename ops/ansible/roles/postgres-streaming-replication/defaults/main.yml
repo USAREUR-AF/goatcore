@@ -37,7 +37,8 @@ postgres_spock_gid: 26
 
 # Docker volume name for the postgres-a state. Matches docker-compose
 # project name + service-name convention.
-postgres_data_volume: "mgmt-host_pgdata-a"
+# On 18 the cluster lives in its own volume (docs/design/postgres-18.md section 5).
+postgres_data_volume: "mgmt-host_{{ 'pgdata-a' if (postgres_major | int) == 16 else 'pgdata-a-' ~ postgres_major }}"
 # Volume path derives from the active Docker data-root. Production
 # Orins set `docker_engine_data_root: /opt/docker-data/docker` (per
 # F-093 closure see docs/design/os-baseline-and-luks.md

@@ -587,6 +587,7 @@
               POSTGRES_SPOCK_IMAGE={{ postgres_spock_image }}
               {% endif %}
               POSTGRES_MAJOR={{ postgres_major | default(16) }}
+              POSTGRES_DATA_VOLUME={{ 'pgdata-a' if (postgres_major | default(16) | int) == 16 else 'pgdata-a-' ~ postgres_major }}
               {% if netbird_mgmt_image is defined and netbird_mgmt_image %}
               NETBIRD_MGMT_IMAGE={{ netbird_mgmt_image }}
               {% endif %}
