@@ -159,9 +159,11 @@ entries of kind `peer` are site-local (class L of
 replication set, each site opens, updates, closes and escalates its own, and a site cut off from the
 others keeps tracking the faults it measures. A peer faulty as seen from two sites has one entry at
 each, each with its own deadline and history, and a view of every site's entries reads each site. The owner notice stays operator-gated
-at each site, so two sites do not send it twice without an operator approving each. The existing
-probation entries of kind `identity` stay as they are (rows P31 and P32 of the inventory). The tables,
-their migration and the write paths get their inventory rows, class L, when they are built.
+at each site, so two sites do not send it twice without an operator approving each. Entries of
+kind `peer` get a table of their own, site-local, and are never written to the portal's replicated
+`probation` table: its `kind` column lists `peer` among its values (`schema.sql`) but holds `identity`
+only, and stays so (rows P31 and P32 of the inventory). The new table, its migration and its write
+paths get their inventory rows, class L, when they are built.
 
 ## Stage 5: close automatically
 
