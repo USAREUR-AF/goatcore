@@ -19,8 +19,10 @@
 #   kill   site B's database container gets SIGKILL and is started again
 #          (fault_kill), at the point the caller chooses.
 #   oneway one direction only, in place of the caller's cut: site A's
-#          connections to site B's database (TCP to B's port 5432) are dropped
-#          in A's network namespace (iptables, nft backend), so A's
+#          connections to site B's database are dropped both ways in A's
+#          network namespace (iptables, nft backend: out to B's port 5432 and
+#          in from it; dropping only the way out would still let B send on an
+#          open connection until its window fills), so A's
 #          subscription to B stops, while B's subscription to A, B's
 #          connection to A, keeps replicating A's writes to B. The caller
 #          calls fault_oneway_on where it would cut and fault_oneway_off where
@@ -138,7 +140,8 @@ fault_oneway_rule() { # fault_oneway_rule <-A|-D>  adds or deletes the drop in A
   local ip
   ip="$(fault_ip "$PFX-b")"
   [[ -n "$ip" ]] || { echo "::error::fault oneway: $PFX-b has no address on $NET" >&2; return 1; }
-  fault_ns "$PFX-a" iptables -w "$1" OUTPUT -p tcp -d "$ip" --dport 5432 -j DROP
+  fault_ns "$PFX-a" iptables -w "$1" OUTPUT -p tcp -d "$ip" --dport 5432 -j DROP \
+    && fault_ns "$PFX-a" iptables -w "$1" INPUT -p tcp -s "$ip" --sport 5432 -j DROP
 }
 
 fault_oneway_on() {
@@ -152,6 +155,6 @@ fault_oneway_off() {
   echo "    fault oneway: site A reaches site B's database again"
 }
 
-fault_oneway_shown() { # prints the drop rule in A's namespace, or nothing
-  fault_ns "$PFX-a" iptables -w -S OUTPUT | grep -- '--dport 5432' || true
+fault_oneway_shown() { # prints the drop rules in A's namespace, or nothing
+  { fault_ns "$PFX-a" iptables -w -S OUTPUT; fault_ns "$PFX-a" iptables -w -S INPUT; } | grep -E -- '--(d|s)port 5432' || true
 }
