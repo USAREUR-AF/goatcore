@@ -88,9 +88,9 @@ jobs:
           GOTOOLCHAIN=auto go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"
           go install "github.com/fzipp/gocyclo/cmd/gocyclo@${GOCYCLO_VERSION}"
       - name: CRAP of the changed modules
-        run: ops/quality/go/crap.sh --base "origin/${{ github.base_ref }}"
+        run: bash ops/quality/go/crap.sh --base "origin/$GITHUB_BASE_REF"
       - name: Mutation testing of the changed lines
-        run: ops/quality/go/mutate.sh --base "origin/${{ github.base_ref }}" --workers 4
+        run: bash ops/quality/go/mutate.sh --base "origin/$GITHUB_BASE_REF" --workers 4
 
   mutation-full:
     name: mutation, all scopes (shard ${{ matrix.shard }}/4)
@@ -115,7 +115,7 @@ jobs:
       - name: Install gremlins
         run: GOTOOLCHAIN=auto go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"
       - name: Mutation testing
-        run: ops/quality/go/mutate.sh --scope all --shard "${{ matrix.shard }}/4" --workers 4 --out "$RUNNER_TEMP/mutation"
+        run: bash ops/quality/go/mutate.sh --scope all --shard "${{ matrix.shard }}/4" --workers 4 --out "$RUNNER_TEMP/mutation"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -167,4 +167,4 @@ jobs:
       - name: Install gocyclo
         run: go install "github.com/fzipp/gocyclo/cmd/gocyclo@${GOCYCLO_VERSION}"
       - name: CRAP of every module
-        run: ops/quality/go/crap.sh all --out "$RUNNER_TEMP/crap"
+        run: bash ops/quality/go/crap.sh all --out "$RUNNER_TEMP/crap"
