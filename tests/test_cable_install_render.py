@@ -18,7 +18,7 @@ spec.loader.exec_module(render_mod)
 
 ENV = {"HOST": "zagros-core-a", "USER_NAME": "deploy",
        "HASH": "$6$saltsalt$Zx0x1y2z3./AbCdEf"}
-KEYS = ['ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExam a "quoted" comment']
+KEYS = ['ssh-ed25519 EXAMPLE-NOT-A-KEY a "quoted" comment']
 HOSTILE = "it's a \"pass\" $HOME `id` \\n; rm -rf / #"
 
 
