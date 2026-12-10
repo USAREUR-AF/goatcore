@@ -517,6 +517,8 @@ fn readiness(repo: &Path, o: &Options) -> Vec<Check> {
                     checks.push(ref_check("preflight/candidate-ref", w));
                 }
             }
+            // Each deployed digest's attestations (ADR 1324 decision 12).
+            checks.extend(image_attestation_rows(repo, o.component, &refs));
             // Deploy-time secrets gate (#2011), reused from the plan.
             if p.secrets_missing.is_empty() {
                 checks.push(ok(
@@ -576,6 +578,103 @@ fn readiness(repo: &Path, o: &Options) -> Vec<Check> {
     checks.push(endstate_presence(repo, o.component));
 
     checks
+}
+
+/// The attestation rows of a rollout (ADR 1324 decision 12;
+/// docs/design/sbom-and-provenance.md section 5): for a component whose pin
+/// names an `image_workflow` in an attesting repository, each digest `refs`
+/// deploys must carry a provenance and an SBOM attestation under the pin's
+/// identity. One row per digest: ok, FAIL (GB-678: missing or not verifying;
+/// a digest with no recorded `source_commit`, as a deviation value has none
+/// yet), or UNKNOWN (GB-679: the attestation API could not be read). No rows
+/// for a component that is not held. `deploy` refuses unless every row is ok.
+pub fn image_attestation_rows(repo: &Path, component: &str, refs: &[String]) -> Vec<Check> {
+    const NAME: &str = "preflight/image-attestations";
+    let Ok(text) = std::fs::read_to_string(repo.join("ops/pins/fleet-pins.yaml")) else {
+        return vec![unknown(NAME, "cannot read ops/pins/fleet-pins.yaml".into())];
+    };
+    let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(&text) else {
+        return vec![unknown(
+            NAME,
+            "ops/pins/fleet-pins.yaml did not parse".into(),
+        )];
+    };
+    let Some(pin) = doc.get("components").and_then(|c| c.get(component)) else {
+        return Vec::new();
+    };
+    let field = |k: &str| pin.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let workflow = field("image_workflow");
+    let repository = field("image_repository").unwrap_or_else(|| "USAREUR-AF/goatcore".into());
+    if !goatbuilder::image_attestation::required(workflow.as_deref(), &repository) {
+        return Vec::new();
+    }
+    let workflow = workflow.unwrap_or_default();
+    let fleet_digest =
+        field("fleet").and_then(|f| f.split_once("@sha256:").map(|(_, d)| d.to_string()));
+    let source_commit = field("source_commit");
+    let root = match goatbuilder::signature::TrustRoot::resolve() {
+        Ok(r) => r,
+        Err(e) => {
+            return vec![unknown(
+                NAME,
+                format!("GB-679: the Sigstore trusted root: {e}"),
+            )]
+        }
+    };
+    let token = std::env::var("GITHUB_TOKEN").ok().filter(|t| !t.is_empty());
+    let mut rows = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for r in refs {
+        let Some((_, digest)) = r.split_once("@sha256:") else {
+            rows.push(fail(
+                NAME,
+                format!(
+                    "GB-678: {r} is not pinned by digest, so it cannot be held to an attestation"
+                ),
+                None,
+            ));
+            continue;
+        };
+        if !seen.insert(digest.to_string()) {
+            continue;
+        }
+        let Some(name) = goatbuilder::image_attestation::subject_name(r, &repository) else {
+            rows.push(fail(
+                NAME,
+                format!("GB-678: {r} names no image after its registry and owner"),
+                None,
+            ));
+            continue;
+        };
+        let commit = match (&fleet_digest, &source_commit) {
+            (Some(f), Some(c)) if f == digest => c.clone(),
+            _ => {
+                rows.push(fail(
+                    NAME,
+                    format!("GB-678: {name}@sha256:{digest} has no recorded source_commit (only the fleet value's is recorded), so its attestations cannot be held to a build"),
+                    Some("pin the fleet value, or record the deviation's source_commit".into()),
+                ));
+                continue;
+            }
+        };
+        let image = goatbuilder::signature::Image {
+            repo: &repository,
+            workflow: &workflow,
+            source_commit: &commit,
+        };
+        match goatbuilder::image_attestation::fetch(&repository, digest, token.as_deref()) {
+            Err(e) => rows.push(unknown(NAME, format!("GB-679: {name}@sha256:{digest}: {e}"))),
+            Ok(bundles) => match goatbuilder::image_attestation::require(&name, digest, &bundles, &image, &root) {
+                Ok(a) => rows.push(ok(NAME, format!("{name}@sha256:{digest}: provenance and SBOM verify ({})", a.provenance))),
+                Err(why) => rows.push(fail(
+                    NAME,
+                    format!("GB-678: {name}@sha256:{digest}: {}", why.detail),
+                    Some("re-pin to an attested build (ops/ci/check-built-vs-pinned.py names the newest)".into()),
+                )),
+            },
+        }
+    }
+    rows
 }
 
 /// The goatnet's mutation lock (ADR 1294): a deploy to a goatnet another
