@@ -129,6 +129,10 @@
     state: directory
     mode: "0750"
 
+- name: Turning passwords off is refused while anyone would be locked out (ADR 1319 decision 11)
+  ansible.builtin.include_tasks: password-off-gate.yml
+  when: not (ory_kratos_password_enabled | default(true) | bool)
+
 - name: Render Kratos config
   ansible.builtin.template:
     src: ory/kratos.yaml.j2
