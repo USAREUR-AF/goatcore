@@ -8,7 +8,7 @@
 set -euo pipefail
 image="${1:?usage: run.sh <image>}"
 name="ssl-groups-$$"
-trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+trap 'docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT
 
 fails=0
 check() { # check <description> <expected> <actual>
