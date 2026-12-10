@@ -1,6 +1,6 @@
 # NetBird upgrade and hybrid ML-KEM pre-shared key for the mesh
 
-Decision: [ADR 1303](../adr/1303-the-mesh-takes-netbirds-hybrid-ml-kem-key-after-an-upgrade-and-a-50-peer-load-test.md) (Proposed). Tracking: [goatcore #2699](https://github.com/USAREUR-AF/goatcore/issues/2699), which links every pull request. Upstream: [netbirdio/netbird#7098](https://github.com/netbirdio/netbird/pull/7098), watch row 5 of [`upstream-netbird-wireguard-watch.md`](upstream-netbird-wireguard-watch.md).
+Decision: [ADR 1303](../adr/1303-the-mesh-takes-netbirds-hybrid-ml-kem-key-after-an-upgrade-and-a-50-peer-load-test.md) (Accepted 2026-12-10; each goatnet's rollout follows the ladder and its own per-peer probe, not goatbuilder 1.0). Tracking: [goatcore #2699](https://github.com/USAREUR-AF/goatcore/issues/2699), which links every pull request. Upstream: [netbirdio/netbird#7098](https://github.com/netbirdio/netbird/pull/7098), watch row 5 of [`upstream-netbird-wireguard-watch.md`](upstream-netbird-wireguard-watch.md).
 
 Status: designed, not built. No pin, setting or goatnet has changed.
 
@@ -23,10 +23,10 @@ One pull request per step. Each step's record (pull request, measurement file) i
 | # | Step | Gate to finish | State |
 |---|---|---|---|
 | 1 | Tracking: watch row 5, #2699 owning the whole effort, ADR 1303, this document | Merged on green main | designed (this pull request) |
-| 2 | Load-test environment of about 50 peers; first run reproduces the Rosenpass Signal saturation at the pinned version | A recorded run under `docs/measurements/` that shows the saturation | measured: run 1 reproduces the saturation (0 of 50 peers reach the full mesh, every uplink at its cap; `docs/measurements/netbird-load-test-2026-12/`) |
-| 3 | Upgrade without post-quantum: fork sync to the latest stable release, management, signal, relay, host agents and goat-client together | Load test, goat's NetBird tests and acceptance pass on the upgrade | built in part: the `netbird-mgmt` build at v0.85.0 with three patches; fork sync and goat-client not built |
-| 4 | ML-KEM: `pq_mlkem_enabled` and `pq_mlkem_strict` plumbed like `rosenpass_enabled`; `goat admin pqc` and `goat client pqc` drive ML-KEM; per-peer runtime probe | Load test on v0.85.0 (the first stable release with #7098), permissive and strict, mixed client versions, measured against the Rosenpass run | not built |
-| 5 | Rollout up the ladder after goatbuilder 1.0 closes, the first development goatnet first | The probe passes on each goatnet before the next | not built |
+| 2 | Load-test environment of about 50 peers; first run reproduces the Rosenpass Signal saturation at the pinned version | A recorded run under `docs/measurements/` that shows the saturation | measured: run 1 reproduces the saturation (0 of 50 peers reach the full mesh, every uplink at its cap; [`netbird-load-test-2026-12`](../measurements/netbird-load-test-2026-12/README.md)) |
+| 3 | Upgrade without post-quantum: fork sync to the latest stable release, management, signal, relay, host agents and goat-client together | Load test, goat's NetBird tests and acceptance pass on the upgrade | built in part, measured in part: the `netbird-mgmt` build at v0.85.0 with three patches is built, and run 2 measures it with 50 v0.85.0 clients, ML-KEM off, forming the full mesh as v0.71.4 did; fork sync, host agents and goat-client not built; goat's NetBird tests and acceptance on the upgrade not measured |
+| 4 | ML-KEM: `pq_mlkem_enabled` and `pq_mlkem_strict` plumbed like `rosenpass_enabled`; `goat admin pqc` and `goat client pqc` drive ML-KEM; per-peer runtime probe | Load test on v0.85.0 (the first stable release with #7098), permissive and strict, mixed client versions, measured against the Rosenpass run | measured in part: runs 3 and 4 (permissive, strict), run 5 (mixed v0.71.4 and v0.85.0 clients), the 12-hour permissive soak and run 6 (the 128-message signal-server queue) form the full mesh at 50 peers, every connected v0.85.0 pair quantum-resistant, no rekey failed; the settings, `goat admin pqc`, `goat client pqc` and the probe not built |
+| 5 | Rollout up the ladder, the first development goatnet first; it does not wait for goatbuilder 1.0 | The probe passes on each goatnet before the next | not built |
 
 ## Load-test environment (step 2)
 
@@ -54,7 +54,7 @@ If run 1 does not show the saturation at 50 peers, the peer count or offer rate 
 
 goat's signal-server queues each registered peer's incoming messages and drops a message when the queue is full, counted as `outbound_full`. A peer that joins a mesh of N peers receives about N-1 offers at once, and with ML-KEM each offer carries the hybrid key: about 3.1 KB against about 0.8 KB without. The queue is bounded at 128 messages and 256 KiB per peer (`SIGNAL_PEER_QUEUE_MESSAGES`, `SIGNAL_PEER_QUEUE_BYTES`), which holds that burst for about 80 peers and keeps a slow peer's queue under 256 KiB. Built: `signal-server/internal/server/registry.go`. Measured at 50 peers with ML-KEM permissive ([run 6](../measurements/netbird-load-test-2026-12/README.md)): 160 messages dropped for a full queue, against 5,887 with the 16-message queue (run 3) and 6 with ML-KEM off (run 2).
 
-A goatnet that claims post-quantum protection has both set and the probe passing on every peer pair (ADR 1303 decisions 4 and 5). Rollback lowers the management floor before the client setting (ADR 1303 decision 7).
+A goatnet that claims post-quantum protection has both set and the probe passing on every peer pair (ADR 1303 decisions 4 and 5). `goat status` names the mechanism the local client runs (`ML-KEM strict`, `ML-KEM permissive`, `Rosenpass` or off) and counts connected peers whose tunnel has the post-quantum key, from `netbird status --json` (`crates/goat-cli/src/cmd/status.rs`); built. Rollback lowers the management floor before the client setting (ADR 1303 decision 7).
 
 ## FIPS
 
