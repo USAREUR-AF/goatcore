@@ -215,7 +215,7 @@ door whose inventories disagree — a mismatch otherwise surfaces as
 **Status: proposed, not accepted.** A platform-admin workaround only, never a
 person-facing path; the supported ways to read a goatnet's fabric are a `goat`
 profile on its mesh, or its panoscope. The complexity, fragility and security
-costs are in [ADR 1227](../adr/1227-platform-admin-may-read-a-goatnets-fabric-through-its-door.md).
+costs are in ADR 1227, proposed in pull request #341.
 
 With it, a platform admin's laptop that is not a peer of a goatnet can run `goat health`, `goat sub`
 or any other fabric command against it, with the operator's own certificate,
@@ -236,15 +236,19 @@ goat --context zagros-op --router tls/127.0.0.1:17447 health --domain mesh
 - `goat --router <endpoint>` (or `GOAT_ROUTER_ENDPOINT`) replaces the context's
   `router_endpoint` for one command and prints that it did. The certificate,
   key and CA roots still come from the context, so the router authenticates the
-  operator by mTLS exactly as it would over the mesh. Every reader of the router
-  endpoint (`open_zenoh_session_opts`, `goat status`, `goat heal`, `goat doctor`)
-  resolves it through `profile::resolve_router_endpoint`, so the override
-  reaches all of them.
-- The endpoint is an IP address, so `goat` skips router hostname verification,
-  as it does for any context whose `router_endpoint` is an IP. Both ends are
-  still authenticated against the goatnet's CA.
-- The forward dies with the door: an idle SSM session closes after about 20
-  minutes, and a closed local port means re-running both commands.
+  operator by mTLS exactly as it would over the mesh. Every command that opens
+  a fabric session from this machine (`open_zenoh_session_opts`, `goat status`,
+  `goat heal`, `goat doctor`) resolves its endpoint through
+  `profile::resolve_router_endpoint`, so the override reaches all of them. A
+  goatnet's own facts (`Profile::goatnet_endpoints`) never carry it: the router
+  endpoint `goat admin onboard` writes into another person's bundle, and the one
+  another context reads, stay that goatnet's own.
+- Router hostname verification is off for every `goat` fabric session, with or
+  without the override (`verify_name_on_connect: false`,
+  `crates/panoscope-core/src/tls.rs:220`). Both ends are still authenticated
+  against the goatnet's CA.
+- The forward lives as long as the door's session; when that closes, the local
+  port closes and both commands are run again.
 
 ### A LAN jump as stopgap
 

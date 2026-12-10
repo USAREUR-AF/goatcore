@@ -33,8 +33,10 @@ pub fn router_override() -> Option<&'static str> {
 }
 
 /// The router endpoint a command connects to: the `--router` override when
-/// given, else `router_endpoint` read from `toml_body`. Every reader of the
-/// router endpoint goes through this, so the override reaches all of them.
+/// given, else `router_endpoint` read from `toml_body`. Every command that
+/// opens a fabric session from this machine reads its endpoint here. A
+/// goatnet's own facts (`goatnet_endpoints`, which onboarding and sibling
+/// contexts read) never carry the override.
 pub fn resolve_router_endpoint(toml_body: &str) -> Option<String> {
     pick_router_endpoint(router_override(), toml_body)
 }
@@ -280,8 +282,9 @@ impl Profile {
     /// the literal `router` when the profile cannot say (by then the session
     /// open itself has already failed loudly).
     pub fn router_endpoint_label(&self) -> String {
-        self.goatnet_endpoints()
-            .router_endpoint
+        router_override()
+            .map(str::to_string)
+            .or_else(|| self.goatnet_endpoints().router_endpoint)
             .unwrap_or_else(|| "router".to_string())
     }
 
@@ -695,9 +698,11 @@ impl Profile {
         };
         let g = |k: &str| extract_toml_field(&toml, k).filter(|v| !v.trim().is_empty());
         GoatnetEndpoints {
-            router_endpoint: router_override()
-                .map(str::to_string)
-                .or_else(|| g("router_endpoint")),
+            // The profile's own value only. The `--router` override is this
+            // machine's way into its own goatnet's fabric; it never becomes a
+            // goatnet's endpoint, so it cannot reach a sibling context or a
+            // bundle `goat admin onboard` writes for another person.
+            router_endpoint: g("router_endpoint"),
             netbird_mgmt_url: g("netbird_mgmt_url"),
             netbird_token_env: g("netbird_token_env"),
             netbird_site_prefix: g("netbird_site_prefix"),
@@ -821,6 +826,48 @@ mod tests {
             zagros.goatnet_endpoints_for(None).goatnet.as_deref(),
             Some("zagros")
         );
+    }
+
+    /// The `--router` override is this machine's way into its own fabric. It
+    /// never becomes a goatnet's endpoint, so the router endpoint onboarding
+    /// writes into another person's bundle (goatnet_endpoints_for, own goatnet
+    /// or another's) is each goatnet's own; only this session's label uses it.
+    #[test]
+    fn the_router_override_never_becomes_a_goatnets_endpoint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zagros = ctx_with(
+            tmp.path(),
+            "zagros",
+            "goatnet = \"zagros\"\nrouter_endpoint = \"tls/100.64.0.9:7447\"\n",
+        );
+        ctx_with(
+            tmp.path(),
+            "nova-op",
+            "goatnet = \"nova\"\nrouter_endpoint = \"tls/100.64.1.9:7447\"\n",
+        );
+        set_router_override("tls/127.0.0.1:17447");
+        assert_eq!(router_override(), Some("tls/127.0.0.1:17447"));
+        assert_eq!(
+            zagros.goatnet_endpoints().router_endpoint.as_deref(),
+            Some("tls/100.64.0.9:7447")
+        );
+        assert_eq!(
+            zagros
+                .goatnet_endpoints_for(Some("zagros"))
+                .router_endpoint
+                .as_deref(),
+            Some("tls/100.64.0.9:7447"),
+            "onboarding for the own goatnet writes its router, not the door forward"
+        );
+        assert_eq!(
+            zagros
+                .goatnet_endpoints_for(Some("nova"))
+                .router_endpoint
+                .as_deref(),
+            Some("tls/100.64.1.9:7447"),
+            "onboarding for another goatnet writes that goatnet's router"
+        );
+        assert_eq!(zagros.router_endpoint_label(), "tls/127.0.0.1:17447");
     }
 
     #[test]

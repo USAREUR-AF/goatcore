@@ -79,7 +79,7 @@ if [ "$MODE" = "--host-target" ]; then printf '%s@%s\n' "$DOOR_USER" "$TARGET_IP
 # shape, ops/validation/probes.py _ssh_jump).
 if [ "$MODE" = "--forward" ]; then
   _fip="${FORWARD%:*}"; _fport="${FORWARD##*:}"
-  if [ -z "$FORWARD" ] || [ "$_fip" = "$FORWARD" ] || ! [[ "$_fport" =~ ^[0-9]+$ ]] \
+  if [ -z "$FORWARD" ] || [ "$_fip" = "$FORWARD" ] || ! [[ "$_fport" =~ ^[1-9][0-9]*$ ]] \
      || ! [[ "$_fip" =~ ^[0-9A-Za-z.-]+$ ]]; then
     echo "usage: $0 <goatnet> --forward <ip>:<port>" >&2; exit 1
   fi

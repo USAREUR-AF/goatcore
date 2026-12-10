@@ -1473,7 +1473,6 @@ async fn read_payload(
     }
 }
 
-
 /// Verdict of a `--confirm` round-trip read-back. Shared with
 /// `goat doctor --topic`, which reuses the same write-then-read-back
 /// probe to answer "can I write here?" before publishing.
