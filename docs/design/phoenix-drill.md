@@ -89,15 +89,16 @@ a later run of the same tool, once this one passes.
 ## 7. The plan, and the drill in CI on the VM tier, report-only
 
 **The plan (built).** `ops/e2e/phoenix-drill.py plan --drill FILE --record DIR [--goatbuilder PATH]`
-reads the drill file (the goatnet, the hub and the joiner by site id and Spock node, and approvers A and B
-with the keys `goatbuilder extract --key` takes) and the goatbuilder the drill would run, and writes
+reads the drill file (the goatnet, the rebuild's mode, hygiene or eviction (ADR 1319), the hub and the joiner by
+site id and Spock node, and approvers A and B with the keys `goatbuilder extract --key` takes) and the goatbuilder the drill would run, and writes
 `DIR/phoenix-drill.json`: the goatcore commit, the goatbuilder's commands, and the twelve steps of §3, each
 `runnable` or `blocked` with the pieces it lacks. A piece is a goatbuilder command or flag, read from
-`goatbuilder <command> --help`, or a file in this tree (the partition and sever drills, the VM harness,
+`goatbuilder <command> --help` (the whole flag: `--hold` is not `--hold-group`), or a file in this tree (the partition and sever drills, the VM harness,
 `hub-authority/netbird.sql`). It touches no host, runs no step and records no key; it exits 0 whenever the
 record is written and 2 when the drill file is not usable (`tests/test_phoenix_drill.py`, against a
-stand-in goatbuilder). On goatbuilder 0.11.0 it reads 7 of 12 steps runnable; with today's `extract` and
-`join-node`, every step but hold, comb and agree, which wait for `goatbuilder import`.
+stand-in goatbuilder). On goatbuilder 0.11.0, and on `main` until `extract` takes `--mode` (#3194), it reads
+7 of 12 steps runnable; with `extract --mode`, every step but hold, comb and agree, which wait for
+`goatbuilder import`.
 
 **In CI on the VM tier, report-only (designed, not built).** The drill's first runs are on the VM
 harness's two-site goatnet (§1), in a job that reports and gates nothing: it runs `plan` against the

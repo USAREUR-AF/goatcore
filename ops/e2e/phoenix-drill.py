@@ -17,6 +17,8 @@ holds the goatcore commit, the goatbuilder that was read, and the steps.
 The drill file (--drill, YAML):
 
     goatnet: zagros                   # the environment goatbuilder is run for
+    mode: hygiene                     # the rebuild's kind, ADR 1319: hygiene or eviction
+                                      # (goatbuilder extract --mode)
     hub:  {site: zagros, node: zagros}  # the hub: its site id and Spock node name
     site: {site: beta, node: beta}      # the joiner the drill severs and rebuilds
     approvers:                        # exactly two, on goatnet_rebuild_approvers:
@@ -54,9 +56,9 @@ STEPS = [
     ("sever", "a sever_site directive for the site, applied at the hub",
      [("file", "ops/e2e/sever-drill.py"), ("file", "ops/postgres/spock/hub-authority/netbird.sql")]),
     ("site-extract", "P5 made after the sever; the site's own extract taken (--at-site)",
-     [("command", "extract"), ("flag", "extract", "--at-site")]),
+     [("command", "extract"), ("flag", "extract", "--mode"), ("flag", "extract", "--at-site")]),
     ("hub-extract", "goatbuilder extract at the hub, signed by approver A",
-     [("command", "extract"), ("flag", "extract", "--signer")]),
+     [("command", "extract"), ("flag", "extract", "--mode"), ("flag", "extract", "--signer")]),
     ("hold", "goatbuilder import --hold; P6 offboarded at the hub during the hold",
      [("command", "import"), ("flag", "import", "--hold")]),
     ("burn-down", "teardown refuses; the site's VMs and disks are deleted",
@@ -86,7 +88,7 @@ def load_drill(path):
         raise DrillFileError(f"{path}: {e}")
     if not isinstance(doc, dict):
         raise DrillFileError(f"{path} is not a mapping")
-    missing = [k for k in ("goatnet", "hub", "site", "approvers") if doc.get(k) in (None, "", [], {})]
+    missing = [k for k in ("goatnet", "mode", "hub", "site", "approvers") if doc.get(k) in (None, "", [], {})]
     for side in ("hub", "site"):
         if isinstance(doc.get(side), dict):
             missing += [f"{side}.{k}" for k in ("site", "node") if not doc[side].get(k)]
@@ -95,6 +97,8 @@ def load_drill(path):
     bad = []
     if not SITE_RE.fullmatch(str(doc["goatnet"])):
         bad.append(f"goatnet {doc['goatnet']!r} is not a goatnet name")
+    if doc["mode"] not in ("hygiene", "eviction"):
+        bad.append(f"mode {doc['mode']!r} is not hygiene or eviction (ADR 1319)")
     for side in ("hub", "site"):
         s = doc[side]
         if not isinstance(s, dict):
@@ -167,7 +171,8 @@ def plan(drill, goatbuilder):
             return False
         if cmd not in helps:
             helps[cmd] = help_text(goatbuilder, cmd) or ""
-        return re.search(rf"(^|\s){re.escape(flag)}\b", helps[cmd]) is not None
+        # The flag whole: --hold is not --hold-group.
+        return re.search(rf"(^|[\s,]){re.escape(flag)}(?=[\s=,]|$)", helps[cmd], re.M) is not None
 
     def name(need):
         return {"file": lambda: need[1], "command": lambda: f"goatbuilder {need[1]}",
@@ -195,7 +200,7 @@ def main(argv):
         print(f"phoenix-drill: the drill file is not usable: {e}", file=sys.stderr)
         return 2
     out = plan(drill, a.goatbuilder)
-    rec = {"goatcore": git_commit(), "goatnet": drill["goatnet"], "hub": drill["hub"]["node"],
+    rec = {"goatcore": git_commit(), "goatnet": drill["goatnet"], "mode": drill["mode"], "hub": drill["hub"]["node"],
            "site": drill["site"]["node"], "approvers": [x["handle"] for x in drill["approvers"]], **out}
     d = Path(a.record)
     d.mkdir(parents=True, exist_ok=True)

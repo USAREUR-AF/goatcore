@@ -17,6 +17,7 @@ DESIGN = ROOT / "docs/design/phoenix-drill.md"
 
 DRILL = """\
 goatnet: zagros
+mode: hygiene
 hub: {site: zagros, node: zagros}
 site: {site: beta, node: beta}
 approvers:
@@ -47,7 +48,7 @@ def stand_in(d, commands, flags):
 
 
 BUILT_TODAY = (["extract", "teardown", "join-node"],
-               {"extract": ["--site <SITE>", "--signer <HANDLE>", "--key <PATH>", "--at-site"]})
+               {"extract": ["--site <SITE>", "--mode <MODE>", "--signer <HANDLE>", "--key <PATH>", "--at-site"]})
 WITH_IMPORT = (BUILT_TODAY[0] + ["import"],
                dict(BUILT_TODAY[1], **{"import": ["--extract <FILE>", "--evidence <FILE>", "--hold"]}))
 
@@ -106,6 +107,23 @@ class Plan(unittest.TestCase):
         comb = next(s for s in rec["steps"] if s["step"] == "comb")
         self.assertEqual(comb["missing"], ["goatbuilder import --evidence"])
 
+    def test_a_longer_flag_is_not_the_flag(self):
+        # --hold-group is not --hold: the step stays blocked on the flag it lacks.
+        cmds, flags = WITH_IMPORT
+        flags = dict(flags, **{"import": ["--extract <FILE>", "--evidence <FILE>", "--hold-group <NAME>"]})
+        p, rec = self.run_plan(stand_in(self.d, cmds, flags))
+        hold = next(s for s in rec["steps"] if s["step"] == "hold")
+        self.assertEqual(hold["missing"], ["goatbuilder import --hold"])
+
+    def test_an_extract_without_mode_blocks_both_extract_steps(self):
+        # ADR 1319: every extract is hygiene or eviction (goatbuilder extract --mode).
+        cmds, flags = WITH_IMPORT
+        flags = dict(flags, extract=["--site <SITE>", "--signer <HANDLE>", "--key <PATH>", "--at-site"])
+        p, rec = self.run_plan(stand_in(self.d, cmds, flags))
+        r = self.results(rec)
+        self.assertEqual((r["site-extract"], r["hub-extract"]), ("blocked", "blocked"))
+        self.assertEqual(rec["mode"], "hygiene")
+
     def test_a_goatbuilder_that_cannot_be_read_blocks_every_goatbuilder_step(self):
         p, rec = self.run_plan(str(self.d / "no-such-goatbuilder"))
         self.assertEqual(p.returncode, 0)
@@ -129,6 +147,8 @@ class Plan(unittest.TestCase):
             "approver without key": DRILL.replace(", key: /nonexistent/b.pub", ""),
             "bad node": DRILL.replace("node: beta", "node: Beta-1"),
             "no goatnet": DRILL.replace("goatnet: zagros\n", ""),
+            "no mode": DRILL.replace("mode: hygiene\n", ""),
+            "bad mode": DRILL.replace("mode: hygiene", "mode: rebuild"),
         }
         for why, text in cases.items():
             f = self.d / "bad.yaml"
