@@ -125,8 +125,9 @@ metadata at deploy time; nothing about either is compiled into the console.
 
 **Detail.** `goatnet_passkey_models`, a list of AAGUIDs with a display name each, in the goatnet's
 configuration, mounted into the console. The MDS3 blob (a JWS signed under the FIDO Alliance root) is a
-deploy-time file, `goatnet_fido_mds_blob`, which the import also reads, read and its signature and `nextUpdate` checked when the console
-starts; the console refuses to record a ceremony with no blob or an expired one. A site with no outside
+deploy-time file, `goatnet_fido_mds_blob`. The console checks its signature and `nextUpdate` when it
+starts, and refuses to record a ceremony with no blob or an expired one. The import reads the same two
+values from the configuration (§3.5). A site with no outside
 reach records ceremonies against the blob it was deployed with.
 
 ### 3.5 What the extract and the import read
