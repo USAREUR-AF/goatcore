@@ -59,6 +59,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: comparison tests
+        run: |
+          python3 -m pip install -q pytest
+          python3 -m pytest -q ops/ci/test_perf_compare.py
+
       - name: runner CPU
         id: cpu
         run: |
