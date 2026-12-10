@@ -1,0 +1,13 @@
+# coverage.py settings for ops/quality/python (measure.py, crap.py).
+[run]
+parallel = true
+patch = subprocess
+relative_files = true
+source = .
+omit =
+    */test_*.py
+    */tests/*
+    tests/*
+    */conftest.py
+    crates/*
+    vendor/*
