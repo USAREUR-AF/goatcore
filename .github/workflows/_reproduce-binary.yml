@@ -118,6 +118,28 @@ jobs:
           mkdir -p "$RUNNER_TEMP/rebuilt"
           cp "target/$RUST_TARGET/release/$BIN" "$RUNNER_TEMP/rebuilt/$ASSET"
 
+      # The evidence for a mismatch: which compiled crates differ between two builds.
+      - name: Record what the build compiled
+        if: always()
+        working-directory: /tmp/goatcore/crates
+        run: |
+          set -euo pipefail
+          m="$RUNNER_TEMP/manifest/$ASSET.txt"
+          mkdir -p "$(dirname "$m")"
+          {
+            echo "# cpu $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//') x$(nproc); kernel $(uname -r)"
+            find target -type f \( -path "*/deps/*" -o -path "*/build/*/output" \) ! -name '*.d' -print0 |
+              xargs -0 sha256sum | sort -k2
+          } > "$m"
+          echo "$(grep -c . "$m") files recorded in $m"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: reproduce-manifest-${{ env.ASSET }}${{ inputs.reference == '' && '' || (inputs.plant != '' && '-planted' || '-rebuild') }}
+          path: ${{ runner.temp }}/manifest/${{ env.ASSET }}.txt
+          if-no-files-found: ignore
+          retention-days: 30
+
       - name: Upload this build as the reference
         if: inputs.reference == ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
