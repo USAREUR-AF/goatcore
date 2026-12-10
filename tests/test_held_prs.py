@@ -23,11 +23,20 @@ def pr(number, body="", created="2026-12-10T06:00:00Z", runs=()):
 
 
 def adr_tree(tmp_path, number, status):
+    """A repository whose origin/main holds one ADR with this Status (the checkout itself holds none)."""
+    def git(*a):
+        subprocess.run(["git", "-C", str(tmp_path), *a], check=True, capture_output=True)
+    git("init", "-q")
     adr = tmp_path / "docs" / "adr"
     adr.mkdir(parents=True, exist_ok=True)
     (adr / f"{number}-a-decision.md").write_text(
         f"# ADR {number}\n\n| Field | Value |\n|---|---|\n| Status | {status} |\n| Date | 2026-12-01 |\n",
         encoding="utf-8")
+    git("add", "docs")
+    git("-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false",
+        "commit", "-q", "-m", "adr")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("rm", "-q", "-r", "docs")
     return tmp_path
 
 
@@ -101,3 +110,37 @@ def test_cli_reads_a_saved_answer_and_prints_json(tmp_path):
     doc = json.loads(out.stdout)
     assert doc["ask_after_hours"] == 24
     assert [(h["number"], h["age_hours"], h["ask"]) for h in doc["holds"]] == [(20, 48, True)]
+
+
+def test_an_adr_accepted_only_in_the_checkout_is_still_held(tmp_path):
+    root = adr_tree(tmp_path, "1278", "Proposed")
+    (root / "docs" / "adr").mkdir(parents=True)
+    (root / "docs" / "adr" / "1278-a-decision.md").write_text("| Status | Accepted |\n", encoding="utf-8")
+    rows = held_prs.collect({"o/r": [pr(30, "Held on: ADR 1278 accepted")]}, NOW, root)
+    assert rows[0]["adr_status"] == "Proposed" and rows[0]["cleared"] is False
+
+
+def test_a_waiting_run_past_the_first_page_of_checks_is_found():
+    first = [{"name": f"job {i}", "status": "COMPLETED"} for i in range(100)]
+    held = pr(31, created="2026-12-01T00:00:00Z", runs=first)
+    held["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"].update(
+        {"checkRunCountsByState": [{"state": "WAITING", "count": 1}, {"state": "SUCCESS", "count": 100}],
+         "pageInfo": {"hasNextPage": True, "endCursor": "p1"}})
+    asked = []
+
+    def page(cursor):
+        asked.append(cursor)
+        return {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                "nodes": [{"name": "release", "status": "WAITING", "startedAt": "2026-12-09T10:00:00Z"}]}
+    held_prs.complete_contexts(held, page)
+    assert asked == ["p1"]
+    assert [r["what"] for r in held_prs.collect({"o/r": [held]}, NOW)] == ["environment approval for release"]
+
+
+def test_no_second_read_when_the_first_page_holds_every_waiting_run():
+    runs = [{"name": "release", "status": "WAITING", "startedAt": "2026-12-09T10:00:00Z"}]
+    held = pr(32, runs=runs)
+    held["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"].update(
+        {"checkRunCountsByState": [{"state": "WAITING", "count": 1}],
+         "pageInfo": {"hasNextPage": True, "endCursor": "p1"}})
+    held_prs.complete_contexts(held, lambda c: (_ for _ in ()).throw(AssertionError("read again")))

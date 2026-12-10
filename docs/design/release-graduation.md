@@ -401,8 +401,8 @@ accepted` or `Held on: environment approval for release`) or the sentence
 `Merge after ADR <n> is accepted`, or when a job on its head waits for an
 environment approval. Each hold shows its age, from the pull request's opening
 or the job's start. Past 24 hours it is an ASK, printed first with what to ask
-for. A hold that names an ADR clears itself once that ADR's Status on main is
-Accepted; the review then tells the author to remove the line.
+for. A hold that names an ADR clears itself once that ADR's Status on
+`origin/main` (the script fetches it first) is Accepted; the review then tells the author to remove the line.
 
 **The ceremony.** Every developer, every working day:
 

@@ -15,9 +15,9 @@ A pull request is held on a person when either:
   - a check run on its head is WAITING, which is how GitHub shows a job
     waiting for a person to approve its environment. No line is needed.
 
-A hold that names `ADR <n>` clears itself once docs/adr/<n>-*.md in this
-checkout says `Status | Accepted`: the pull request is then listed as
-cleared, so its author can remove the line and merge.
+A hold that names `ADR <n>` clears itself once docs/adr/<n>-*.md on
+origin/main (fetched by daily-review.sh first) says `Status | Accepted`: the
+pull request is then listed as cleared, so its author can remove the line.
 
 Age is counted from the pull request's creation for a body hold, and from
 the check run's start for an environment approval. A hold older than 24 hours
@@ -48,25 +48,36 @@ QUERY = """query($owner:String!,$name:String!,$cursor:String){
   pageInfo{hasNextPage endCursor}
   nodes{number title url isDraft createdAt author{login} body
    commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){
+    checkRunCountsByState{state count} pageInfo{hasNextPage endCursor}
     nodes{... on CheckRun{name status startedAt}}}}}}}}}}}"""
+
+# A head can carry more than 100 checks; the rest of one pull request's list.
+CONTEXTS_QUERY = """query($owner:String!,$name:String!,$number:Int!,$cursor:String){
+ repository(owner:$owner,name:$name){pullRequest(number:$number){
+  commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$cursor){
+   pageInfo{hasNextPage endCursor} nodes{... on CheckRun{name status startedAt}}}}}}}}}}"""
 
 
 def parse_time(stamp):
     return dt.datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
 
 
-def adr_status(number, root=REPO_ROOT):
-    """The ADR's Status cell as this checkout holds it, or None when there is no file."""
-    for path in sorted((root / "docs" / "adr").glob(f"{number}-*.md")):
-        m = STATUS_ROW.search(path.read_text(encoding="utf-8"))
-        return m.group("status").strip() if m else ""
+def adr_status(number, root=REPO_ROOT, ref="origin/main"):
+    """The ADR's Status cell as main holds it (`ref`, fetched by daily-review.sh),
+    or None when main has no such ADR or the ref cannot be read."""
+    def git(*a):
+        r = subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True)
+        return r.stdout if r.returncode == 0 else None
+    names = git("ls-tree", "--name-only", f"{ref}:docs/adr")
+    for name in sorted((names or "").split()):
+        if name.startswith(f"{number}-") and name.endswith(".md"):
+            m = STATUS_ROW.search(git("show", f"{ref}:docs/adr/{name}") or "")
+            return m.group("status").strip() if m else ""
     return None
 
 
 def waiting_checks(pr):
-    nodes = (pr.get("commits") or {}).get("nodes") or [{}]
-    rollup = (nodes[0].get("commit") or {}).get("statusCheckRollup") or {}
-    for run in (rollup.get("contexts") or {}).get("nodes") or []:
+    for run in contexts_of(pr).get("nodes") or []:
         if run and run.get("status") == "WAITING":
             yield run
 
@@ -127,19 +138,51 @@ def collect(prs_by_repo, now, root=REPO_ROOT):
     return rows
 
 
+def graphql(query, **fields):
+    args = ["gh", "api", "graphql", "-f", f"query={query}"]
+    for k, v in fields.items():
+        if v is not None:
+            args += ["-F" if isinstance(v, int) else "-f", f"{k}={v}"]
+    return json.loads(subprocess.run(args, check=True, capture_output=True, text=True).stdout)
+
+
+def contexts_of(pr):
+    nodes = (pr.get("commits") or {}).get("nodes") or [{}]
+    return ((nodes[0].get("commit") or {}).get("statusCheckRollup") or {}).get("contexts") or {}
+
+
+def waiting_count(contexts):
+    return sum(c.get("count", 0) for c in contexts.get("checkRunCountsByState") or [] if c.get("state") == "WAITING")
+
+
+def complete_contexts(pr, page_contexts):
+    """Read the rest of a head's checks when the first page hides a WAITING run.
+
+    `page_contexts(cursor)` returns the next contexts connection."""
+    contexts = contexts_of(pr)
+    want = waiting_count(contexts)
+    while want > len(list(waiting_checks(pr))) and (contexts.get("pageInfo") or {}).get("hasNextPage"):
+        more = page_contexts(contexts["pageInfo"]["endCursor"])
+        contexts["nodes"] = (contexts.get("nodes") or []) + (more.get("nodes") or [])
+        contexts["pageInfo"] = more.get("pageInfo") or {}
+    return pr
+
+
 def fetch(repo):
     owner, name = repo.split("/", 1)
     prs, cursor = [], None
     while True:
-        args = ["gh", "api", "graphql", "-f", f"query={QUERY}", "-f", f"owner={owner}", "-f", f"name={name}"]
-        if cursor:
-            args += ["-f", f"cursor={cursor}"]
-        page = json.loads(subprocess.run(args, check=True, capture_output=True, text=True).stdout)
-        conn = page["data"]["repository"]["pullRequests"]
+        conn = graphql(QUERY, owner=owner, name=name, cursor=cursor)["data"]["repository"]["pullRequests"]
         prs += conn["nodes"]
         if not conn["pageInfo"]["hasNextPage"]:
-            return prs
+            break
         cursor = conn["pageInfo"]["endCursor"]
+    for pr in prs:
+        def page(after, number=pr["number"]):
+            doc = graphql(CONTEXTS_QUERY, owner=owner, name=name, number=number, cursor=after)
+            return contexts_of(doc["data"]["repository"]["pullRequest"])
+        complete_contexts(pr, page)
+    return prs
 
 
 def default_repos():
