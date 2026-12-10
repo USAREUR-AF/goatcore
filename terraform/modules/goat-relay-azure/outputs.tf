@@ -24,7 +24,7 @@ output "ssh_key_secret_name" {
 }
 
 output "rathole_secret_name" {
-  description = "Key Vault secret name the rathole deploy writes its credentials to (empty when rathole_ingress_enabled = false). Not created here: Key Vault has no empty secrets."
+  description = "Name carried into the inventory as rathole_secret_name (empty when rathole_ingress_enabled = false). On Azure no play writes it to Key Vault: the rathole credentials stay on the relay (relay-server-rathole.yml)."
   value       = var.rathole_ingress_enabled ? "${local.secret_base}-rathole" : ""
 }
 

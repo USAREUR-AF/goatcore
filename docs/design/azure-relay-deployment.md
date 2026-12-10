@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built**, opt-in, off by default: the Terraform module `terraform/modules/goat-relay-azure` (validated, five mocked plans), the inventory generator, the Bastion tunnel script, the `relay_cloud=azure` branches of the relay plays and the Azure DNS-01 hook, each tested offline. **Not measured**: nothing has been applied to a real Azure subscription; tunnels through a live Bastion and certificate renewal on a real zone are unproven. wg-cp0 on Azure: **designed**, not built. |
+| Status | **Built**, opt-in, off by default: the Terraform module `terraform/modules/goat-relay-azure` (validated, five mocked plans), the inventory generator, the Bastion tunnel script, the `relay_cloud=azure` branches of the relay plays and the Azure DNS-01 hook, each tested offline. **Not measured**: nothing has been applied to a real Azure subscription; tunnels through a live Bastion and certificate renewal on a real zone are unproven. wg-cp0 on Azure: **built** as far as the NSG rule (`wg_cp0_enabled`) and the `wg-cp0-server` refusal until `wg_cp0_secret_storage=local_file`; a wg-cp0 key backup outside the relay is not built. |
 | Decision | [ADR 1307](../adr/1307-any-cloud-provider-may-serve-any-service-adopted-one-at-a-time-after-goatbuilder-1-0.md) (Accepted; decision 5 amended 2026-12-08): any cloud provider may serve any service, opt-in, one adoption at a time. The Azure relay tier is its own adoption, after Azure DNS for the DNS-01 challenge, the first, is measured on a goatnet (decision 4); under decision 6 it needs no further ADR. |
 | Related | `ops/ansible/README.md` (§ Azure relay playbooks, § Azure relays), `terraform/README.md`, [cloud-infrastructure-discipline.md](cloud-infrastructure-discipline.md) |
 

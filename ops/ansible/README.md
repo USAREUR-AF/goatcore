@@ -215,8 +215,8 @@ this script has just opened, which Bastion connects to the VM inside Azure, and 
 a pinned key that has changed. Keep the file with the environment's other config.
 
 Status: the generator is built and tested hermetically
-(`ops/ansible/inventory/tests/generate-relays-azure-test.sh`); the tunnels are designed, not yet
-measured against a live Bastion. The relay playbooks read `relay_dns01_provider`; live Azure renewal remains unmeasured.
+(`ops/ansible/inventory/tests/generate-relays-azure-test.sh`), and so is the tunnel script
+(`ops/ansible/inventory/tests/relay-tunnels-azure-test.sh`); neither is measured against a live Bastion. The relay playbooks read `relay_dns01_provider`; live Azure renewal remains unmeasured.
 
 ## File Layout
 

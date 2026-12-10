@@ -43,7 +43,8 @@
 #
 # Exit codes: 64 usage · 65 missing terraform dir · 66 az not logged in ·
 #   68 unreadable terraform output · 70 missing posture map ·
-#   71 undeclared posture · 72 invalid posture · 73 key fetch failed.
+#   71 undeclared posture · 72 invalid posture · 73 key fetch failed ·
+#   74 a relay output lacks a field the inventory needs (every one but rathole_secret_name).
 #
 # Test: ops/ansible/inventory/tests/generate-relays-azure-test.sh (hermetic).
 # Bash 3.2 portable.
@@ -142,7 +143,16 @@ keys = ("public_ip", "vm_id", "relay_url", "region", "admin_username",
         "ssh_key_secret_name", "rathole_secret_name")
 for name in sorted(d):
     r = d[name]
-    print("\t".join([name] + [str(r.get(k, "")) for k in keys]))
+    vals = [str(r.get(k) or "") for k in keys]
+    # The shell reads these rows with a tab IFS, which joins empty fields, and
+    # an empty public_ip would reach the plays as relay_public_ip="" (which
+    # `mandatory` takes as set): every field must have a value, except the last,
+    # rathole_secret_name, which is empty when rathole_ingress_enabled is false.
+    empty = [k for k, v in zip(keys, vals) if not v and k != "rathole_secret_name"]
+    if empty:
+        sys.stderr.write("ERROR: relay %s has no %s in the relays output\n" % (name, ", ".join(empty)))
+        sys.exit(74)
+    print("\t".join([name] + vals))
 ')
 BASTION_NAME=$(echo "$BASTION_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin)["name"])')
 BASTION_RG=$(echo "$BASTION_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin)["resource_group"])')
@@ -152,8 +162,16 @@ KEY_VAULT=$(echo "$KV_JSON" | python3 -c 'import sys,json; print(json.load(sys.s
 # Relays may share one secret (a key made outside Terraform), so fetch each
 # secret once and name the file after the secret.
 umask 077
+# The previous run's key directory, from its relay env file: removed once this
+# run has written its own, so regenerating leaves one copy of the keys.
+OLD_KEY_DIR=""
+if [ -f "$RELAY_ENV_FILE" ]; then
+  OLD_KEY_DIR=$(sed -n 's/^RELAY_KEY_DIR="\(.*\)"$/\1/p' "$RELAY_ENV_FILE")
+fi
 KEY_DIR=$(mktemp -d "${TMPDIR:-/tmp}/goat-azure-keys.XXXXXX")
 chmod 700 "$KEY_DIR"
+# A run that stops before writing the inventory takes its key directory with it.
+trap 'rm -rf "$KEY_DIR"' EXIT
 FETCHED=" "
 while IFS="$(printf '\t')" read -r name _ _ _ _ _ secret _; do
   [ -n "$secret" ] || { echo "ERROR: relay $name has no ssh_key_secret_name" >&2; exit 73; }
@@ -256,6 +274,11 @@ CHILDREN
   echo "RELAY_KNOWN_HOSTS=\"$KNOWN_HOSTS_FILE\""
   echo "RELAY_TF_DIR=\"$TF_DIR_RELATIVE\""
 } > "$RELAY_ENV_FILE"
+trap - EXIT
+case "$OLD_KEY_DIR" in
+  "$KEY_DIR"|"") ;;
+  */goat-azure-keys.*) if [ -d "$OLD_KEY_DIR" ]; then rm -rf "$OLD_KEY_DIR"; fi ;;
+esac
 
 echo ""
 echo "==> Inventory:  $INVENTORY_FILE"

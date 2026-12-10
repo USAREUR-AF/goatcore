@@ -15,10 +15,12 @@
 #   an Azure record set is one resource holding every address, so the root
 #   builds it from all relays' public_ip outputs.
 # - No rathole credentials container. AWS allows an empty secret; Key Vault
-#   does not. rathole_secret_name is the name the deploy play writes to.
+#   does not. rathole_secret_name is only a name carried into the inventory:
+#   on Azure no play writes to Key Vault, the credentials stay on the relay.
 # - No A/B stock-relay experiment port. It was a temporary surface.
 #
-# Status: designed and validated with `terraform validate`; not yet applied.
+# Status: built, validated with `terraform validate` and five mocked plans
+# (tests/module.tftest.hcl); not yet applied.
 
 terraform {
   required_version = ">= 1.5"

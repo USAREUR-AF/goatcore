@@ -83,6 +83,8 @@ ops/restore-tmp/
 ops/ansible/inventory.ini
 ops/ansible/inventory/hosts.ini
 ops/ansible/inventory/hosts-*.ini
+# A deployment's pinned relay host keys (generate-relays-azure.sh, relay-tunnels-azure.sh pin).
+ops/ansible/inventory/*-relay-known_hosts
 # Operator-laptop ansible cache (binaries staged for delegate_to copy).
 # Audit 2026-05-09 §A.3.
 ops/ansible/.cache/

@@ -110,14 +110,43 @@ pass "shared key fetched once, written 0600"
   if ! { [ "$BASTION_NAME" = "bas" ] && [ "$RELAY_CLOUD" = "azure" ] && [ "$RELAY_TUNNEL_BASE_PORT" = "52300" ]; }; then fail "relay-env bastion/cloud/port"; fi
 )
 pass "relay-env file round-trips"
+# 3. A second run replaces the first run's key directory, leaving one copy of the keys.
+FIRST_KEY_DIR="$KEY_DIR"
+RELAY_TUNNEL_BASE_PORT_ZAGROS=52300 "$GEN" zagros tf >/dev/null
+KEY_DIR=$(sed -n 's/^RELAY_KEY_DIR="\(.*\)"$/\1/p' "$ENVF")
+[ -d "$KEY_DIR" ] || fail "second run's key directory missing"
+[ "$KEY_DIR" != "$FIRST_KEY_DIR" ] || fail "second run reused the first key directory"
+[ ! -e "$FIRST_KEY_DIR" ] || fail "the first run's key directory was left behind"
+pass "a second run removes the first run's key directory"
+# 4. A relay whose output lacks public_ip is refused, and the run leaves no key directory.
+cp "$WORK/bin/terraform" "$WORK/terraform.full"
+sed -i.bak 's/"public_ip":"192.0.2.2",//' "$WORK/bin/terraform"
+before=$(ls -d "${TMPDIR:-/tmp}"/goat-azure-keys.* 2>/dev/null | wc -l)
+set +e
+"$GEN" zagros tf >"$WORK/missing.out" 2>&1; code=$?
+set -e
+[ "$code" -eq 74 ] || fail "a relay without public_ip should exit 74, got $code"
+grep -q 'relay b has no public_ip' "$WORK/missing.out" || fail "the refusal does not name the relay and the field"
+after=$(ls -d "${TMPDIR:-/tmp}"/goat-azure-keys.* 2>/dev/null | wc -l)
+[ "$after" -eq "$before" ] || fail "a refused run left a key directory"
+cp "$WORK/terraform.full" "$WORK/bin/terraform"
+pass "a relay without public_ip exits 74 and leaves no key directory"
+# A relay without rathole (rathole_ingress_enabled = false) has an empty rathole_secret_name: accepted.
+sed -i.bak 's/"rathole_secret_name":"rh-b"/"rathole_secret_name":""/' "$WORK/bin/terraform"
+RELAY_TUNNEL_BASE_PORT_ZAGROS=52300 "$GEN" zagros tf >/dev/null || fail "an empty rathole_secret_name was refused"
+grep -q '^relay-b .*relay_public_ip=192.0.2.2 rathole_secret_name= ' "$INV" || fail "relay-b's fields shifted with an empty rathole_secret_name"
+KEY_DIR=$(sed -n 's/^RELAY_KEY_DIR="\(.*\)"$/\1/p' "$ENVF")
+cp "$WORK/terraform.full" "$WORK/bin/terraform"
+pass "a relay with no rathole secret name is accepted, its fields in place"
 
-# 3. A key that can't be read fails closed.
+# 5. A key that can't be read fails closed, and leaves no key directory.
 sed -i.bak 's/"keyvault secret") printf.*/"keyvault secret") exit 1 ;;/' "$WORK/bin/az"
 rm -rf /tmp/zagros-ssh-keys
 set +e
 "$GEN" zagros tf >/dev/null 2>&1; code=$?
 set -e
 [ "$code" -eq 73 ] || fail "unreadable key should exit 73, got $code"
+[ "$(ls -d "${TMPDIR:-/tmp}"/goat-azure-keys.* 2>/dev/null | wc -l)" -eq "$after" ] || fail "a failed key fetch left a key directory"
 pass "unreadable key exits 73"
 
 echo "all passed"
