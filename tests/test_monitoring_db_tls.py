@@ -54,6 +54,7 @@ SSL = ("sslmode=verify-full&sslcert=/svid/monitoring-cert.pem"
        "&sslkey=/svid/monitoring-key.pem&sslrootcert=/svid/spire-bundle.pem")
 FILES = ("monitoring-cert.pem", "monitoring-key.pem", "spire-bundle.pem")
 HELPER = "postgres-exporter-spiffe-helper"
+HELPER_IMAGE = "ghcr.io/spiffe/spiffe-helper:0.10.1@sha256:" + "b" * 64
 
 RECORDING_DOCKER = textwrap.dedent("""\
     #!/usr/bin/env python3
@@ -234,7 +235,15 @@ class AssertTask(PlayCase):
         for value in ("true", "false", "yes", 1):
             self.play({"postgres_exporter_db_tls": value}, task, ok=False)
         for value in (True, False):
-            self.play({"postgres_exporter_db_tls": value}, task)
+            self.play({"postgres_exporter_db_tls": value, "fabric_health_spiffe_helper_image": HELPER_IMAGE}, task)
+
+    def test_on_refuses_a_helper_image_not_pinned_by_digest(self):
+        task = f"- ansible.builtin.include_tasks: {ASSERT}\n"
+        out = self.play({"postgres_exporter_db_tls": True,
+                         "fabric_health_spiffe_helper_image": "ghcr.io/spiffe/spiffe-helper:0.10.1"}, task, ok=False)
+        self.assertIn("pinned by digest", out)
+        self.play({"postgres_exporter_db_tls": True}, task, ok=False)
+        self.play({"postgres_exporter_db_tls": False}, task)
 
     def test_sets_the_switch_false_when_unset_and_the_parameters(self):
         out = self.play({}, f"- ansible.builtin.include_tasks: {ASSERT}\n"
@@ -305,11 +314,11 @@ class Deployers(PlayCase):
             "ansible.builtin.blockinfile"]["block"]
         base = {"peer_node_exporter_target": "a", "peer_signal_metrics_target": "b",
                 "postgres_exporter_password": "pw", "pg_monitoring_spock_databases": ["netbird"],
-                "_pedt_db_ssl": SSL}
+                "_pedt_db_ssl": SSL, "_pedt_helper_image": HELPER_IMAGE}
         off = self.render(block, dict(base, _pedt_db_tls=False))
         on = self.render(block, dict(base, _pedt_db_tls=True))
         self.assertNotIn("POSTGRES_EXPORTER_DB_SSL", off)
-        self.assertEqual(on, off + f"POSTGRES_EXPORTER_DB_SSL={SSL}\n")
+        self.assertEqual(on, off + f"POSTGRES_EXPORTER_DB_SSL={SSL}\nPOSTGRES_EXPORTER_SPIFFE_HELPER_IMAGE={HELPER_IMAGE}\n")
 
     def test_obs_env_carries_the_tls_parameters_only_when_on(self):
         content = named(obs_tasks(), "Render the obs stack .env (mode 0600)")["ansible.builtin.copy"]["content"]
@@ -318,12 +327,13 @@ class Deployers(PlayCase):
                 "operator_idp_grafana_client_secret": "s", "grafana_oidc_issuer_url": "u",
                 "site_dns_zone": "example.org", "mesh_ip_a": "192.0.2.1",
                 "postgres_exporter_password": "pw", "_docker_bridge_gw": {"stdout": "172.17.0.1"},
-                "_pedt_db_ssl": SSL}
+                "_pedt_db_ssl": SSL, "_pedt_helper_image": HELPER_IMAGE}
         off = self.render(content, dict(base, _pedt_db_tls=False))
         on = self.render(content, dict(base, _pedt_db_tls=True))
         self.assertNotIn("POSTGRES_EXPORTER_DB_SSL", off)
-        self.assertIn(f"POSTGRES_EXPORTER_PASSWORD=pw\nPOSTGRES_EXPORTER_DB_SSL={SSL}\n", on)
-        self.assertEqual(on.replace(f"POSTGRES_EXPORTER_DB_SSL={SSL}\n", ""), off)
+        tls = f"POSTGRES_EXPORTER_DB_SSL={SSL}\nPOSTGRES_EXPORTER_SPIFFE_HELPER_IMAGE={HELPER_IMAGE}\n"
+        self.assertIn(f"POSTGRES_EXPORTER_PASSWORD=pw\n{tls}", on)
+        self.assertEqual(on.replace(tls, ""), off)
 
     def test_order_in_each_deployer(self):
         for tasks, env, up in (

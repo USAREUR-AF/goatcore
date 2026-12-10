@@ -302,6 +302,7 @@
       POSTGRES_EXPORTER_SPOCK_DATABASES={{ pg_monitoring_spock_databases | join(',') }}
       {% if _pedt_db_tls %}
       POSTGRES_EXPORTER_DB_SSL={{ _pedt_db_ssl }}
+      POSTGRES_EXPORTER_SPIFFE_HELPER_IMAGE={{ _pedt_helper_image }}
       {% endif %}
     mode: "0600"
     create: false

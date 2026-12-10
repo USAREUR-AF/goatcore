@@ -13,6 +13,10 @@
 # and sets the facts the .env writers and tasks/postgres-exporter-db-tls.yml read:
 #   _pedt_db_tls  the switch, false when unset
 #   _pedt_db_ssl  the DSN's TLS parameters when the switch is on
+#   _pedt_helper_image  the spiffe-helper image: the goatnet's pinned
+#                 fabric_health_spiffe_helper_image unless
+#                 postgres_exporter_spiffe_helper_image is set; refused when the
+#                 switch is on and it is not pinned by digest
 - name: Require postgres_exporter_db_tls to be a boolean
   ansible.builtin.assert:
     that: postgres_exporter_db_tls is not defined or postgres_exporter_db_tls is boolean
@@ -26,3 +30,14 @@
     _pedt_db_tls: "{{ postgres_exporter_db_tls | default(false) }}"
     _pedt_db_ssl: >-
       sslmode=verify-full&sslcert=/svid/monitoring-cert.pem&sslkey=/svid/monitoring-key.pem&sslrootcert=/svid/spire-bundle.pem
+    _pedt_helper_image: >-
+      {{ postgres_exporter_spiffe_helper_image | default(fabric_health_spiffe_helper_image | default(''), true) }}
+
+- name: postgres-exporter's spiffe-helper image is pinned by digest
+  ansible.builtin.assert:
+    that: not (_pedt_db_tls | bool) or (_pedt_helper_image is search('@sha256:[0-9a-f]{64}$'))
+    fail_msg: >-
+      postgres_exporter_db_tls is true on {{ inventory_hostname }}, and its spiffe-helper
+      image must be pinned by digest: set fabric_health_spiffe_helper_image in the SPIRE
+      group_vars, or postgres_exporter_spiffe_helper_image. Nothing was changed.
+    quiet: true

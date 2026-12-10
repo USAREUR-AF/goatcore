@@ -521,6 +521,7 @@
           POSTGRES_EXPORTER_PASSWORD={{ postgres_exporter_password }}
           {% if _pedt_db_tls %}
           POSTGRES_EXPORTER_DB_SSL={{ _pedt_db_ssl }}
+          POSTGRES_EXPORTER_SPIFFE_HELPER_IMAGE={{ _pedt_helper_image }}
           {% endif %}
           NODE_EXPORTER_LISTEN_ADDR={{ _docker_bridge_gw.stdout | trim }}
           # Blackbox probes mesh-zone names from inside a container, which cannot
