@@ -220,6 +220,27 @@ class Refusals(unittest.TestCase):
     def test_a_local_line_for_all_databases_and_users_is_refused(self):
         self.refused({"blocks": [local_block(["local all all peer"])]})
 
+    def test_a_local_line_for_the_postgres_login_is_refused(self):
+        # docker exec psql -U postgres logs in over the socket as postgres: a
+        # block line for user postgres or all could lock the roles out.
+        for line in ("local all postgres scram-sha-256", "local postgres postgres md5",
+                     "local spire spire,postgres peer", "local spire all peer"):
+            self.refused({"blocks": [local_block([line])]})
+
+    def test_reload_needs_no_login(self):
+        # pg_ctl signals the postmaster through its pid file, so a block's
+        # rules cannot stop the reload that takes them back out.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("hba", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        calls = []
+        mod.docker = lambda *a, **k: calls.append(a) or ""
+        mod.reload("postgres-a")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("psql", calls[0])
+        self.assertIn("pg_ctl reload", calls[0][-1])
+
     def test_a_line_of_another_type_is_refused(self):
         self.refused({"blocks": [local_block(["host spire spire 192.0.2.0/24 scram-sha-256"])]})
 
@@ -300,6 +321,8 @@ FAKE_DOCKER = textwrap.dedent("""\
                 if s and not s.startswith("#"):
                     print(f"{i}\\t" + ("" if len(s.split()) >= 4 else "invalid"))
         sys.exit(0)
+    if any("pg_ctl reload" in x for x in a):
+        sys.exit(0)
     if "cat > \\"$1\\"" in a:
         open(path(a[-1]), "w").write(sys.stdin.read())
     elif "sh" in a:
@@ -336,7 +359,7 @@ class StandIn(unittest.TestCase):
         return [c for c in self.calls() if 'cat > "$1"' in c]
 
     def reloads(self):
-        return [c for c in self.calls() if "SELECT pg_reload_conf()" in c]
+        return [c for c in self.calls() if any("pg_ctl reload" in x for x in c)]
 
 
 class Script(StandIn):

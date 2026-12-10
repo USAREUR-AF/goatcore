@@ -74,8 +74,9 @@ def check_hba_line(block, line):
         raise Refused(f"hba block {block['name']}: {line!r} is not a {' or '.join(block['types'])} line")
     if "trust" in tokens:
         raise Refused(f"hba block {block['name']}: {line!r} names trust")
-    if tokens[0] == "local" and tokens[1] == "all" and tokens[2] == "all":
-        raise Refused(f"hba block {block['name']}: {line!r} is a local line for database all and user all")
+    if tokens[0] == "local" and {"all", "postgres"} & set(tokens[2].split(",")):
+        raise Refused(f"hba block {block['name']}: {line!r} is a local line for user all or postgres, "
+                      "the socket login every docker exec psql of the roles uses")
 
 
 def check_ident_line(block, line):
@@ -237,12 +238,19 @@ def loaded_problems(container, blocks, where):
     return check_loaded(rules, ident_errors, where, {b["name"]: b["lines"] for b in blocks})
 
 
+def reload(container):
+    """Reload the server's configuration with pg_ctl, which signals the
+    postmaster through its pid file: no login, so no hba rule a block wrote
+    can stop the reload that takes it back out."""
+    docker("exec", "-u", "postgres", container, "sh", "-c", 'pg_ctl reload -s -D "$PGDATA"')
+
+
 def restore(container, written):
     """Write back each (path, old text), then reload: a file the server
     rejects would stop postgres-a from starting at its next restart."""
     for path, old in written:
         write_file(container, path, old)
-    psql(container, "SELECT pg_reload_conf()")
+    reload(container)
 
 
 def main(argv):
@@ -272,7 +280,7 @@ def main(argv):
                     written.append((path, old))
                     write_file(container, path, new)
             if written:
-                psql(container, "SELECT pg_reload_conf()")
+                reload(container)
             problems = loaded_problems(container, blocks, where)
             if problems:
                 raise Refused("; ".join(problems))
