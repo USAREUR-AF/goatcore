@@ -3069,7 +3069,7 @@ def rotation_signing_checks():
             # rotate stopped at phase 5's stop. Our phase 5 runs again with the values read aloud
             # on the call, the partner's (unchanged) verifying key and CA fingerprint: that is
             # what rewrites our keyring, our own line with our new key included
-            # (federate/confirm.rs write_keyring), so compose binds the key our package is
+            # (federate/confirm/keys.rs write_keyring), so compose binds the key our package is
             # signed with. A plain run from 5 stops there again; one from 6 keeps our old key.
             ours = [l for l in lines if l.startswith("DRIVE_X xaa xab ") or l.startswith("DRIVE xaa xab ")]
             io = next((i for i, l in enumerate(lines) if l.startswith("DRIVE_X xaa xab goatbuilder 5 13 :: ")), -1)

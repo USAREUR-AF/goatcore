@@ -1965,7 +1965,7 @@
         "crap": 134.32
       },
       {
-        "file": "goatbuilder/src/federate/confirm.rs",
+        "file": "goatbuilder/src/federate/confirm/exchange.rs",
         "function": "exchange",
         "complexity": 85,
         "coverage": 0.811,
@@ -2098,7 +2098,7 @@
         "crap": 132.0
       },
       {
-        "file": "goatbuilder/src/federate/confirm.rs",
+        "file": "goatbuilder/src/federate/confirm/agreement.rs",
         "function": "confirmed_ca_set",
         "complexity": 11,
         "coverage": 0.0,
@@ -2427,7 +2427,7 @@
         "crap": 105.57
       },
       {
-        "file": "goatbuilder/src/federate/confirm.rs",
+        "file": "goatbuilder/src/federate/confirm/incoming.rs",
         "function": "incoming",
         "complexity": 86,
         "coverage": 0.8642,
@@ -2700,7 +2700,7 @@
         "crap": 86.11
       },
       {
-        "file": "goatbuilder/src/federate/confirm.rs",
+        "file": "goatbuilder/src/federate/confirm/incoming.rs",
         "function": "rebind",
         "complexity": 60,
         "coverage": 0.8128,
@@ -4716,7 +4716,7 @@
         "crap": 42.0
       },
       {
-        "file": "goatbuilder/src/federate/confirm.rs",
+        "file": "goatbuilder/src/federate/confirm/agreement.rs",
         "function": "agreement_command",
         "complexity": 6,
         "coverage": 0.0,
@@ -5171,7 +5171,7 @@
         "crap": 38.0
       },
       {
-        "file": "goatbuilder/src/federate/confirm.rs",
+        "file": "goatbuilder/src/federate/confirm/exchange.rs",
         "function": "replace_their_ca",
         "complexity": 27,
         "coverage": 0.7531,
