@@ -67,9 +67,12 @@ EOF
   *"compose "*"ps --status=exited --format"*)
     # TEST_EXITED: the services the stand-in reports as exited (none by default)
     [ -z "${TEST_EXITED:-}" ] || printf '%s\n' $TEST_EXITED
+    # TEST_ENV_NOW: .env as a play rewrites it after the watcher started
+    [ -z "${TEST_ENV_NOW:-}" ] || printf '%s\n' "$TEST_ENV_NOW" > "$MGMT_HOST_COMPOSE_DIR/.env"
     ;;
   *"compose "*" up -d "*)
     printf 'up %s\n' "${args##* }" >> "$TEST_REVIVE_LOG"
+    printf '%s\n' "${NETBIRD_MGMT_IMAGE:-unset}" >> "$TEST_IMAGE_LOG"
     ;;
   *"inspect --format {{.HostConfig.RestartPolicy.Name}} cid-dashboard"*)
     [ "${TEST_INSPECT_FAIL:-0}" != 1 ] || exit 1
@@ -105,6 +108,8 @@ SLEEP_STUB
   export MGMT_HOST_COMPOSE_WATCH_PAUSE_FILE="$fixture/compose-watch.paused"
   export TEST_REVIVE_LOG="$fixture/revived"
   : > "$TEST_REVIVE_LOG"
+  export TEST_IMAGE_LOG="$fixture/revived-image"
+  : > "$TEST_IMAGE_LOG"
   metrics_file="$metrics_dir/compose_service_running.prom"
 }
 
@@ -180,4 +185,19 @@ SLEEP_STUB
   [[ "$output" == *"paused"* ]]
   [[ "$output" == *"$MGMT_HOST_COMPOSE_WATCH_PAUSE_FILE"* ]]
   grep -q '^compose_watch_paused{site="testsite"} 1$' "$metrics_file"
+}
+
+# Compose takes a variable from the shell before .env. A value the watcher held
+# from startup would outrank a later edit of .env, so a revive after an image
+# change (coordinated-upgrade.yml writes NETBIRD_MGMT_IMAGE) would start the old
+# image. Each revive reads .env as it is at that moment.
+
+@test "a revive uses the image .env names now, not the one it named when the watcher started" {
+  printf 'NETBIRD_MGMT_IMAGE=example/management:old\n' > "$MGMT_HOST_COMPOSE_DIR/.env"
+  export TEST_EXITED="management-a"
+  export TEST_ENV_NOW="NETBIRD_MGMT_IMAGE=example/management:new"
+  run timeout 10 bash "$SUBJECT"
+  [ "$status" -eq 0 ]
+  grep -qx 'up management-a' "$TEST_REVIVE_LOG"
+  grep -qx 'example/management:new' "$TEST_IMAGE_LOG"
 }

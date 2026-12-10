@@ -34,6 +34,10 @@ mgmt-host service) exits unexpectedly, the watcher detects within
 - If `docker compose ps` itself fails (transient docker daemon issue),
   logs WARN and retries on next poll.
 - SIGTERM-clean for systemd stop.
+- Each `docker compose` call reads `/opt/mgmt-host/.env` afresh, in a
+  subshell. Compose takes a variable from the shell before `.env`, so a
+  value held from the watcher's start would outrank a later edit: a revive
+  after an image change in `.env` would start the old image.
 
 ## Pausing it for a planned stop
 

@@ -86,17 +86,28 @@ cd "$COMPOSE_DIR" || {
   exit 1
 }
 
-# Block 78E — load /opt/mgmt-host/.env so compose-file env interpolation
-# works for overlays that reference secrets (admit-audit's ADMIT_AUDIT_PASSWORD,
-# Ory's KRATOS_COOKIE/HYDRA_COOKIE secrets, etc.). Without this, compose ps
-# returns rc!=0 on env interpolation failure and the watcher logs "WARN:
-# docker compose ps failed" every cycle, never detecting orphans.
-if [ -f "${COMPOSE_DIR}/.env" ]; then
-  set -a
-  # shellcheck source=/dev/null
-  . "${COMPOSE_DIR}/.env"
-  set +a
-fi
+# Block 78E — every compose call loads /opt/mgmt-host/.env so compose-file env
+# interpolation works for overlays that reference secrets (admit-audit's
+# ADMIT_AUDIT_PASSWORD, Ory's KRATOS_COOKIE/HYDRA_COOKIE secrets, etc.). Without
+# it, compose ps returns rc!=0 on env interpolation failure and the watcher
+# logs "WARN: docker compose ps failed" every cycle, never detecting orphans.
+#
+# It is read afresh for each call, in a subshell, never into the watcher's own
+# environment: compose takes a variable from the shell before .env, so a value
+# loaded once at startup would outlive a later edit of .env. A revive would then
+# start a service on the image .env named when the watcher started, not the one
+# it names now (coordinated-upgrade.yml writes NETBIRD_MGMT_IMAGE there).
+compose() {
+  (
+    if [ -f "${COMPOSE_DIR}/.env" ]; then
+      set -a
+      # shellcheck source=/dev/null
+      . "${COMPOSE_DIR}/.env"
+      set +a
+    fi
+    exec docker compose "${COMPOSE_FILES[@]}" "$@"
+  )
+}
 
 # Discover compose files actually present. Order matters for compose layering;
 # follow the project's convention: base first, then overlays.
@@ -227,8 +238,8 @@ emit_metrics() {
     # Scoped to $COMPOSE_DIR ($COMPOSE_FILES) ONLY, not every project this
     # watcher can now see for compose_service_running above. Rendering a
     # project's declared config needs that project's .env sourced for
-    # interpolation to resolve — this watcher already has mgmt-host's .env
-    # loaded safely at startup (line ~80); reaching into another project's
+    # interpolation to resolve — compose() above loads mgmt-host's .env for
+    # each call; reaching into another project's
     # directory to read ITS secrets so this gauge could cover it too is the
     # exact widening #1365 argues against for revival, for the same reason.
     # ops/ci/check-service-revival.sh already reaches every project from
@@ -237,7 +248,7 @@ emit_metrics() {
     # Degrades to omitting the series entirely if the render fails (missing
     # `docker compose`, unresolved interpolation, etc.) rather than guessing
     # — same rule the ACME check above follows.
-    if declared_json=$(docker compose "${COMPOSE_FILES[@]}" config --format json 2>/dev/null) && [ -n "$declared_json" ]; then
+    if declared_json=$(compose config --format json 2>/dev/null) && [ -n "$declared_json" ]; then
       echo "# HELP goat_mgmt_host_restart_policy_drift 1 if a running container's live RestartPolicy disagrees with what docker compose would render from the files on disk now, 0 if it agrees."
       echo "# TYPE goat_mgmt_host_restart_policy_drift gauge"
       while IFS=' ' read -r rpd_service rpd_state rpd_cid; do
@@ -302,7 +313,7 @@ while :; do
   # restart=no, restart=on-failure containers that genuinely exited count
   # here. We revive each one. Containers in 'restarting' or 'created' state
   # are NOT exited — leave Docker to handle those.
-  if ! exited=$(docker compose "${COMPOSE_FILES[@]}" ps --status=exited --format '{{.Service}}' 2>/dev/null); then
+  if ! exited=$(compose ps --status=exited --format '{{.Service}}' 2>/dev/null); then
     log "WARN: docker compose ps failed (transient docker daemon issue?); will retry"
     sleep "$POLL_INTERVAL"
     continue
@@ -319,7 +330,7 @@ while :; do
         esac
       fi
       log "service '$service' exited; running compose up -d $service"
-      if out=$(docker compose "${COMPOSE_FILES[@]}" up -d "$service" 2>&1); then
+      if out=$(compose up -d "$service" 2>&1); then
         log "service '$service' revived: ${out//$'\n'/ | }"
       else
         log "ERROR reviving service '$service': ${out//$'\n'/ | } — will retry next poll"
