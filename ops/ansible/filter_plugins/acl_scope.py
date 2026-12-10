@@ -34,6 +34,12 @@ either way. That is why `HOST:PLATFORM-ADMIN -> gear` (a goatnet admin
 administering site gear) is permitted while `PLATFORM-ADMIN -> HOST:INFRA` (a
 site admin administering the goatnet substrate) is refused: the second is the
 exact boundary the tactical-site scope exists to hold.
+
+PROPOSED (amendment to ADR 1124, for ADR 1259). `HOST:INFRA -> gear` is
+permitted as port-scoped SERVICE reach: tcp or udp, an explicit port list, one
+direction. It is the host site's core node delivering one function (an
+approved feed) to a scope's consoles. Any-port from `HOST:INFRA`, and any
+other machine tier of another scope as a source, stay refused.
 """
 
 # Suffixes a rule may name in ANOTHER scope, by direction.
@@ -46,6 +52,12 @@ exact boundary the tactical-site scope exists to hold.
 #           matching what `platform-admin -> gear` already grants intra-scope.
 QUALIFIED_DEST_SUFFIXES = frozenset({"INFRA"})
 QUALIFIED_SOURCE_SUFFIXES = frozenset({"PLATFORM-ADMIN"})
+# DOWNWARD SERVICE = another scope's MACHINE tier delivering one function
+#           into this scope (qualified SOURCE, tcp or udp on explicit ports,
+#           one direction). Never any-port: a machine gets a function, not
+#           administration. Proposed amendment to ADR 1124, for ADR 1259's
+#           feed delivery from the host site's core node to a scope's consoles.
+QUALIFIED_SERVICE_SOURCE_SUFFIXES = frozenset({"INFRA"})
 
 HOST_ALIAS = "HOST"
 
@@ -169,12 +181,27 @@ def validate_rule(rule, *, template=False):
     #    narrower.
     for ref in q_src:
         _, suffix = parse_ref(ref)
+        # 5a. DOWNWARD SERVICE: the substrate tier of another scope may deliver
+        #     one function into this scope. It must be tcp or udp on an
+        #     explicit port list; rule 1 above already refuses it when it is
+        #     bidirectional. Anything wider falls through to the refusals.
+        if suffix in QUALIFIED_SERVICE_SOURCE_SUFFIXES:
+            if protocol in ("tcp", "udp") and ports:
+                continue
+            errs.append(
+                "rule {!r}: {!r} as a qualified SOURCE must be tcp or udp on an "
+                "explicit port list — a machine tier of another scope delivers "
+                "one function into this scope, never any-port and never "
+                "icmp (ADR 1124).".format(name, ref)
+            )
+            continue
         if suffix not in QUALIFIED_SOURCE_SUFFIXES:
             errs.append(
                 "rule {!r}: {!r} is not a permitted qualified SOURCE. Only {} "
-                "may be granted reach inward (ADR 1124) — INFRA is excluded "
-                "deliberately: machines get function, not any-port.".format(
-                    name, ref, "/".join(sorted(QUALIFIED_SOURCE_SUFFIXES))
+                "may be granted any-port reach inward, and only {} may deliver "
+                "a port-scoped function inward (ADR 1124).".format(
+                    name, ref, "/".join(sorted(QUALIFIED_SOURCE_SUFFIXES)),
+                    "/".join(sorted(QUALIFIED_SERVICE_SOURCE_SUFFIXES)),
                 )
             )
 
