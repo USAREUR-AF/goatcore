@@ -90,7 +90,14 @@
       },
       "gb-pins": {
         "files": [
-          "goatbuilder/src/pins.rs"
+          "goatbuilder/src/pins.rs",
+          "goatbuilder/src/pins/caps.rs",
+          "goatbuilder/src/pins/edit.rs",
+          "goatbuilder/src/pins/render.rs",
+          "goatbuilder/src/pins/resolve.rs",
+          "goatbuilder/src/pins/sign.rs",
+          "goatbuilder/src/pins/validate.rs",
+          "goatbuilder/src/pins/verify.rs"
         ],
         "shards": 1,
         "measured_at": "a03203ad18a685b302cc8a6df484b64dec7ce329",
@@ -1909,7 +1916,7 @@
         "crap": 156.0
       },
       {
-        "file": "goatbuilder/src/pins.rs",
+        "file": "goatbuilder/src/pins/sign.rs",
         "function": "regenerate",
         "complexity": 12,
         "coverage": 0.0,
@@ -1930,7 +1937,7 @@
         "crap": 153.29
       },
       {
-        "file": "goatbuilder/src/pins.rs",
+        "file": "goatbuilder/src/pins/caps.rs",
         "function": "load_caps",
         "complexity": 19,
         "coverage": 0.2941,
@@ -1972,7 +1979,7 @@
         "crap": 133.78
       },
       {
-        "file": "goatbuilder/src/pins.rs",
+        "file": "goatbuilder/src/pins/validate.rs",
         "function": "validate",
         "complexity": 62,
         "coverage": 0.7348,
@@ -2147,7 +2154,7 @@
         "crap": 132.0
       },
       {
-        "file": "goatbuilder/src/pins.rs",
+        "file": "goatbuilder/src/pins/sign.rs",
         "function": "ca_key_for",
         "complexity": 11,
         "coverage": 0.0,
@@ -4975,7 +4982,7 @@
         "crap": 42.0
       },
       {
-        "file": "goatbuilder/src/pins.rs",
+        "file": "goatbuilder/src/pins/verify.rs",
         "function": "verify_file",
         "complexity": 28,
         "coverage": 0.7391,
@@ -5290,7 +5297,7 @@
         "crap": 35.07
       },
       {
-        "file": "goatbuilder/src/pins.rs",
+        "file": "goatbuilder/src/pins/render.rs",
         "function": "build_body",
         "complexity": 35,
         "coverage": 0.9677,
@@ -5521,7 +5528,7 @@
         "crap": 31.68
       },
       {
-        "file": "goatbuilder/src/pins.rs",
+        "file": "goatbuilder/src/pins/edit.rs",
         "function": "edit_set_deviation",
         "complexity": 19,
         "coverage": 0.6753,
@@ -5535,7 +5542,7 @@
         "crap": 31.34
       },
       {
-        "file": "goatbuilder/src/pins.rs",
+        "file": "goatbuilder/src/pins/edit.rs",
         "function": "edit_move_fleet",
         "complexity": 22,
         "coverage": 0.7327,
@@ -5584,7 +5591,7 @@
         "crap": 30.18
       },
       {
-        "file": "goatbuilder/src/pins.rs",
+        "file": "goatbuilder/src/pins/caps.rs",
         "function": "check_caps",
         "complexity": 19,
         "coverage": 0.6875,

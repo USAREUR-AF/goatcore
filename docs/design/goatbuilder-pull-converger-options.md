@@ -60,7 +60,7 @@ declaration and applies it, and nothing publishes the signed per-environment ind
 would read ([goatbuilder.md](goatbuilder.md), "The model": "for a pull converger it is a small
 **signed index** per environment"). What does exist is the typed, signed intent document the index
 would be made from: `goatbuilder pins` renders `ops/consistency/intent/<goatnet>/intent.json`
-(IntentV1) and verifies its detached signature (`crates/goatbuilder/src/pins.rs`).
+(IntentV1) and verifies its detached signature (`crates/goatbuilder/src/pins/verify.rs`).
 
 **`status` on real hosts is built for the push converger** (gate row C3): it reads the hosts as
 `diff` does and grades them as `verify` does. GB-026, its earlier refusal, is retired. Its read
