@@ -16,7 +16,7 @@ func TestAgeSignerCloseZeroesTheScalar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := k.D
+	d := k.D //nolint:staticcheck // SA1019: Close zeroes D itself (age_ca.go), so the test reads D to see it
 	s := &AgeSigner{id: "test", priv: k}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
