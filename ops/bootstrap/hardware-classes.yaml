@@ -84,7 +84,9 @@ platforms:
     arch: amd64
     image: Ubuntu 24.04 live-server ISO + autoinstall seed, pulled over one cable
     builder: cable-install/cable-install.sh
-    status: supported
+    # WIP until from-zimaos.sh runs once as one script on a factory board and the
+    # luks-unlock role runs on an installed board (disk_encryption.certified: true).
+    status: wip
     note: >-
       No usable console: video is mini-DisplayPort only (an HDMI KVM captures
       nothing) and the firmware boots the internal disk before USB. The builder

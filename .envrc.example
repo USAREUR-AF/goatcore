@@ -2076,9 +2076,6 @@ export GV_ROOT=""
 # ops/e2e/vm/founder.sh
 export HARNESS=""
 
-# ops/bootstrap/cable-install/render.py
-export HASH=""
-
 # ops/scripts/herd-audit-forward.sh
 export HERD_AUDIT_BATCH=""
 
@@ -2097,7 +2094,7 @@ export HISTORY_KEEP=""
 # ops/relay/health/host-net-publish.sh, ops/relay/health/zenoh-health-probe.sh …
 export HIST_KEEP=""
 
-# ops/bootstrap/cable-install/render.py, ops/scripts/kanidm-door-audit.sh
+# ops/scripts/kanidm-door-audit.sh
 export HOST=""
 
 # ops/bootstrap/cable-install/from-zimaos.sh
@@ -2411,9 +2408,6 @@ export LOADTEST_OUT_DIR=""
 
 # ops/recipes/local-registry/test.sh
 export LOCAL_REGISTRY_TEST_PORT=""
-
-# ops/bootstrap/cable-install/render.py
-export LUKS=""
 
 # ops/ansible/roles/luks-unlock/files/tpm2-enroll-helper.sh
 export LUKS_DEV=""
@@ -3687,7 +3681,7 @@ export USERDATA_OVERRIDE=""
 # ops/enrollment/cmd/wg-cp0/audit.go, ops/enrollment/cmd/wg-cp0/coverage_lift_test.go
 export USERNAME=""
 
-# ops/bootstrap/cable-install/render.py, ops/scripts/phone-node-guest-prepare.sh
+# ops/scripts/phone-node-guest-prepare.sh
 export USER_NAME=""
 
 # ops/scripts/secrets-session

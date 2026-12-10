@@ -7,7 +7,7 @@
 #   HOSTNAME_NEW=<name> [CABLE_USER=goat] ./from-zimaos.sh <board-ip>
 set -euo pipefail
 IP="${1:?usage: HOSTNAME_NEW=<name> from-zimaos.sh <board-ip>}"; cd "$(dirname "$0")"; umask 077
-ISO=${ISO:-ubuntu-24.04.5-live-server-amd64.iso}        # verified against SHA256SUMS, served as www/ubuntu.iso
+ISO=${ISO:-www/ubuntu.iso}        # README step 4: the stock ISO, verified against SHA256SUMS
 
 # 1. First-run account on ZimaOS, then turn on its SSH (off by default; the API has a switch).
 [ -s zimaos.pw ] || openssl rand -hex 16 > zimaos.pw     # throwaway: the OS is about to be erased
@@ -67,10 +67,17 @@ cp /mnt/boot/EFI/BOOT/grub.cfg /mnt/boot/EFI/BOOT/grub.cfg.zimaos
 cp /tmp/install-grub.cfg /mnt/boot/EFI/BOOT/grub.cfg
 grub-editenv /mnt/boot/EFI/BOOT/grubenv set CABLE_INSTALL=1
 sync
-reboot
+echo STAGED
 S
 $SCP stage.sh "goatinstall@$IP:/tmp/"
-$SSH "echo $PW | sudo -S -p '' sh /tmp/stage.sh" || true
+# Staging and the reboot are two calls: a failed dd, checksum or grub copy stops here and
+# names itself; only the reboot's own call may drop the session.
+if ! OUT=$($SSH "echo $PW | sudo -S -p '' sh /tmp/stage.sh") || [ "$OUT" != STAGED ]; then
+  echo "staging the installer on the board failed (dd, checksum or grub copy): ${OUT:-no output}." >&2
+  echo "Nothing was rebooted. ZimaOS's grub.cfg is kept as grub.cfg.zimaos on the board." >&2
+  exit 1
+fi
+$SSH "echo $PW | sudo -S -p '' reboot" || true   # the session drops as the board reboots
 rm -f zimaos.pw stage.sh
 echo "the board is rebooting into the installer; it returns as $HOST on SSH (key-only) in 10 to 15 minutes."
 echo "while it installs: ssh root@<its address> reaches the installer; logs in /var/log/installer/"
