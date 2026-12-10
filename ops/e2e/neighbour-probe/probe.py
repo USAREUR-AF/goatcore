@@ -156,7 +156,7 @@ def attempt_file(a):
     raise Refused("none readable: " + ", ".join(a["paths"]))
 
 
-# ---- postgres: startup, trust / cleartext / md5 / SCRAM-SHA-256, simple query ------------
+# ---- postgres: startup, trust / cleartext / SCRAM-SHA-256, simple query ------------
 
 def _recv_exact(s, n):
     b = b""
@@ -239,8 +239,9 @@ def _pg_login(a, password):
         if code == 3:
             _send(s, b"p", password.encode() + b"\x00")
         elif code == 5:
-            inner = hashlib.md5((password + a["user"]).encode()).hexdigest()
-            _send(s, b"p", b"md5" + hashlib.md5(inner.encode() + p[4:8]).hexdigest().encode() + b"\x00")
+            s.close()
+            raise Unsettled("the server asked for MD5 password authentication, which the probe does not speak "
+                            "(goat's pg_hba.conf uses SCRAM-SHA-256): the login was never tried")
         elif code == 10:
             _scram(s, a["user"], password, [m.decode() for m in p[4:].split(b"\x00") if m])
         elif code in (11, 12):

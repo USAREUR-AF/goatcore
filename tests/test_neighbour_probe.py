@@ -109,6 +109,10 @@ def _pg_server(users):
                 mode = users[user]
                 if mode is None:
                     ok(c)
+                elif mode[0] == "md5":
+                    send(c, b"R", struct.pack("!I", 5) + b"salt")
+                    msg(c)
+                    return err(c, "the stand-in never accepts MD5")
                 elif mode[0] == "clear":
                     send(c, b"R", struct.pack("!I", 3))
                     t, p = msg(c)
@@ -156,7 +160,8 @@ def _pg_server(users):
 
 @pytest.fixture
 def pg():
-    srv = _pg_server({"trusted": None, "clearuser": ("clear", "hunter2"), "scramuser": ("scram", "s3cret")})
+    srv = _pg_server({"trusted": None, "clearuser": ("clear", "hunter2"), "scramuser": ("scram", "s3cret"),
+                      "md5user": ("md5", "x")})
     yield srv.server_address[1]
     srv.shutdown()
 
@@ -312,3 +317,9 @@ def test_a_timeout_is_unsettled_unless_the_row_expects_it():
     finally:
         probe.TIMEOUT = old
         srv.close()
+
+
+def test_a_server_asking_for_md5_is_unsettled(pg):
+    r = one({"kind": "pg", "host": "127.0.0.1", "port": pg, "database": "x", "user": "md5user",
+             "passwords": ["x"], "state": "enforced"})
+    assert r["result"] == "unsettled" and "MD5" in r["evidence"]

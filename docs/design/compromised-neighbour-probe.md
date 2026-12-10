@@ -118,7 +118,7 @@ shows no flaky row.
 
 | Part | Status |
 |---|---|
-| The probe script, its attempt kinds (TCP, HTTP, the Docker API on a Unix socket, Postgres with trust, cleartext, MD5 and SCRAM-SHA-256 logins and statements after login, files), `expected.yaml` with both profiles, and the record with the verdicts of §4 | built: `ops/e2e/neighbour-probe/probe.py` (standard library only), `expected.yaml`, `probe.py --render` to fill a site's values; tested in `tests/test_neighbour_probe.py` against stand-in listeners, a fake Postgres included |
+| The probe script, its attempt kinds (TCP, HTTP, the Docker API on a Unix socket, Postgres with trust, cleartext and SCRAM-SHA-256 logins (a server asking for MD5 is unsettled: goat's `pg_hba.conf` uses SCRAM-SHA-256) and statements after login, files), `expected.yaml` with both profiles, and the record with the verdicts of §4 | built: `ops/e2e/neighbour-probe/probe.py` (standard library only), `expected.yaml`, `probe.py --render` to fill a site's values; tested in `tests/test_neighbour_probe.py` against stand-in listeners, a fake Postgres included |
 | The probe's image, and the endpoint paths in `expected.yaml` confirmed on a built site (the first run's `unsettled` rows) | designed, not built |
 | The nightly job that builds the goatlite as `founder-join` does and runs the probe before teardown | designed, not built |
 | The record, the job summary and the report-only verdict | designed, not built |
