@@ -33,7 +33,7 @@ bad() { echo "  FAIL $1${2:+: $2}"; fail=1; }
 
 # --- certificates ----------------------------------------------------------------------------
 mkdir -p "$WORK/tls" "$WORK/client"
-cd "$WORK"
+cd "$WORK" || exit 2
 gen() { openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout "$1.key" -out "$1.csr" -subj "/CN=$2" 2>/dev/null &&
         printf 'subjectAltName=%s\n' "$3" > "$1.ext" &&
         openssl x509 -req -in "$1.csr" -CA ca.crt -CAkey ca.key -CAcreateserial -out "$1.crt" -days 1 -sha256 -extfile "$1.ext" 2>/dev/null; }
@@ -43,7 +43,7 @@ gen client probe_client "URI:spiffe://example.org/ns/web/sa/probe_client" || exi
 cp ca.crt server.crt tls/; cp server.key tls/; cp ca.crt client.crt client.key client/
 chmod 0755 tls; chmod 0644 tls/*.crt; chmod 0600 tls/server.key client/client.key
 docker run --rm -u 0 -v "$WORK/tls:/t" --entrypoint chown "$IMAGE" postgres /t/server.key || exit 2
-cd - >/dev/null
+cd - >/dev/null || exit 2
 
 start() { # start <name> <port or ""> [docker run args]: start a container, wait until it serves or exits
   local c="$PFX-$1" p="$2"; shift 2

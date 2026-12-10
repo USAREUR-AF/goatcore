@@ -55,7 +55,8 @@ client() { docker run --rm --network host --user "$(id -u):$(id -g)" -e HOME=/tm
 # --- Part 1: the module in the running server --------------------------------------------
 pm="$(docker exec "$container" sh -c 'head -1 "$PGDATA/postmaster.pid"' 2>/dev/null)"
 maps="$(docker exec "$container" cat "/proc/$pm/maps" 2>/dev/null | grep -o '/[^ ]*fips\.so' | sort -u)"
-[ "$maps" = "$FIPS_SO" ]; check "the postmaster maps $FIPS_SO and no other fips.so" $? "${maps:-none}"
+if [ "$maps" = "$FIPS_SO" ]; then r=0; else r=1; fi
+check "the postmaster maps $FIPS_SO and no other fips.so" $r "${maps:-none}"
 docker exec "$container" sh -c "tr '\\0' '\\n' < /proc/$pm/environ" 2>/dev/null | grep -qx "OPENSSL_CONF=$SERVER_CNF"
 check "the postmaster runs with OPENSSL_CONF=$SERVER_CNF" $?
 providers="$(docker exec -e OPENSSL_CONF="$SERVER_CNF" "$container" openssl list -providers 2>&1)"
@@ -99,7 +100,7 @@ cn_log='certificate validation (clientcert=verify-full) failed for user "postgre
 n0="$(docker logs "$container" 2>&1 | grep -c -F "$cn_log")"
 got="$(row "user=postgres sslmode=verify-full sslcert=/pki/client.crt sslkey=/pki/client.key")"
 n1="$(docker logs "$container" 2>&1 | grep -c -F "$cn_log")"
-case "$got" in *"password authentication failed for user \"postgres\""*) [ "$n1" -gt "$n0" ]; r=$? ;; *) r=1 ;; esac
+case "$got" in *"password authentication failed for user \"postgres\""*) if [ "$n1" -gt "$n0" ]; then r=0; else r=1; fi ;; *) r=1 ;; esac
 check "the client certificate presented for the role postgres refused" $r "$got"
 out="$(sc -ciphersuites TLS_CHACHA20_POLY1305_SHA256)"
 refused "$out" 'Cipher is TLS_CHACHA20'; r=$?
