@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -53,7 +54,7 @@ def load() -> dict:
 def tmpdir_with_repo_links() -> str:
     d = tempfile.mkdtemp(prefix="goat-mutants-")
     for e in ROOT.iterdir():
-        if e.name not in ("crates", ".git"):
+        if e.name != "crates":
             os.symlink(e, os.path.join(d, e.name))
     return d
 
@@ -113,7 +114,24 @@ def cmd_scope(a) -> int:
     for r in scopes[a.name].get("re", []):
         extra += ["--re", r]
     pkg = scopes[a.name]["files"][0].split("/")[0]
-    return run_mutants(extra + ["-p", pkg, *test_args(pkg)], Path(a.out))
+    out = Path(a.out)
+    flt = scopes[a.name].get("test_filter")
+    if not flt:
+        return run_mutants(extra + ["-p", pkg, *test_args(pkg)], out)
+    # Pass 1: only the tests whose names contain one of the filters (the module's
+    # own tests), which catch most mutants in seconds. Pass 2: the mutants pass 1
+    # missed, against the package's whole unit-test run. A mutant is missed only
+    # when pass 2 misses it too.
+    args = test_args(pkg) or ["--"]
+    rc = run_mutants(extra + ["-p", pkg, *args, "--", *flt], out / "pass1")
+    missed = out / "pass1/mutants.out/missed.txt"
+    names = [m for m in missed.read_text().splitlines() if m] if missed.exists() else []
+    if rc or not names:
+        return rc
+    rerun = ["--re", "|".join(re.escape(n) for n in names)]
+    for f in scopes[a.name]["files"]:
+        rerun += ["-f", f]
+    return run_mutants(rerun + ["-p", pkg, *test_args(pkg)], out / "pass2")
 
 
 def cmd_scopes(_a) -> int:
@@ -129,11 +147,23 @@ def tally(outs: list[str]) -> dict:
     if not found:
         print(f"no outcomes.json under {' '.join(outs)}", file=sys.stderr)
     for p in found:
+        if "pass2" in p.parts:
+            continue  # counted with its pass 1
         d = json.loads(p.read_text())
         t["total"] += d.get("total_mutants", 0)
-        for k in ("caught", "missed", "timeout", "unviable"):
+        for k in ("caught", "timeout", "unviable"):
             t[k] += d.get(k, 0)
         mt = p.parent / "missed.txt"
+        p2 = Path(*["pass2" if x == "pass1" else x for x in p.parts]) if "pass1" in p.parts else None
+        if p2 is not None and p2.exists():
+            # pass 2 retested pass 1's missed mutants against the whole unit-test run
+            d2 = json.loads(p2.read_text())
+            for k in ("caught", "timeout", "unviable"):
+                t[k] += d2.get(k, 0)
+            t["missed"] += d2.get("missed", 0)
+            mt = p2.parent / "missed.txt"
+        else:
+            t["missed"] += d.get("missed", 0)
         if mt.exists():
             missed += [line for line in mt.read_text().splitlines() if line]
     tested = t["caught"] + t["missed"]
