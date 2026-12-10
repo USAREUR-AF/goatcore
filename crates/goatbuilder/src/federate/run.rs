@@ -47,7 +47,9 @@ use anyhow::Result;
 
 use super::admit;
 use super::confirm;
+use super::confirm::ok as row;
 use super::deploy::{self, Approved};
+use super::env_or;
 use super::lock::{self, PeeringLock};
 use super::prompt::{Ask, Nobody};
 use super::state::{self, Outcome, State};
@@ -155,13 +157,6 @@ pub fn keep_composed(p: &Paths) -> std::io::Result<()> {
     std::fs::rename(&tmp, &to)
 }
 
-fn env_or(name: &str, default: String) -> String {
-    crate::federate::runenv::var(name)
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or(default)
-}
-
 impl Paths {
     pub fn new(work: &str) -> Self {
         let w = PathBuf::from(work);
@@ -247,15 +242,6 @@ impl Paths {
             13 | 14 => (vec![a], vec![]),
             _ => (vec![], vec![]),
         }
-    }
-}
-
-fn row(name: &str, detail: impl Into<String>) -> Check {
-    Check {
-        name: name.into(),
-        ok: true,
-        detail: detail.into(),
-        fix: None,
     }
 }
 

@@ -82,6 +82,7 @@ mod secrets;
 mod sensors;
 mod services;
 mod settings;
+mod shared;
 mod simple_bn_machine;
 mod small_computer;
 mod source;

@@ -33,8 +33,10 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::Deserialize;
 
+use super::env_or;
 use crate::config;
-use crate::{Check, Report, EXIT_NOT_CONVERGED, EXIT_OK, EXIT_REFUSED};
+use crate::shared::check as row;
+use crate::{Report, EXIT_NOT_CONVERGED, EXIT_OK, EXIT_REFUSED};
 
 /// The subcommand word. `goatbuilder federate backout <partner>`; a partner can
 /// never be named this (config.rs RESERVED_PEERING_NAMES).
@@ -160,13 +162,6 @@ fn plain(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "._/:@+,~=-".contains(c))
-}
-
-fn env_or(name: &str, default: String) -> String {
-    crate::federate::runenv::var(name)
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or(default)
 }
 
 /// Where everything of this peering is: groups, working directory.
@@ -1410,15 +1405,6 @@ fn clear(dir: &Path) {
                 let _ = std::fs::remove_file(e.path());
             }
         }
-    }
-}
-
-fn row(name: &str, ok: bool, detail: String, fix: Option<String>) -> Check {
-    Check {
-        name: name.into(),
-        ok,
-        detail,
-        fix,
     }
 }
 

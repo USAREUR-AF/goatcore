@@ -46,6 +46,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::shared::ok as row;
 use crate::{Check, Report, EXIT_OK, EXIT_REFUSED};
 
 /// The verb as it is typed.
@@ -370,15 +371,6 @@ pub struct Run<'a> {
     pub journal: &'a Path,
     /// Rows the caller already decided (the lock, the declarations).
     pub head: Vec<Check>,
-}
-
-fn row(name: &str, detail: String) -> Check {
-    Check {
-        name: name.into(),
-        ok: true,
-        detail,
-        fix: None,
-    }
 }
 
 fn downtime_line(site: &Site, rec: &SiteRecord) -> String {

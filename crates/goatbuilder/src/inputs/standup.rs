@@ -128,7 +128,7 @@ pub fn site_inputs(repo: &Path, s: &Site, o: &Options, env: Env) -> Vec<Input> {
             let src = gv(repo, s, "dashboard_cert_delivery_mode");
             match src {
                 Source::File { line: Some(_), .. }
-                    if standup::gv_matches(
+                    if crate::shared::gv_matches(
                         &repo.join(vars_rel(s)),
                         "dashboard_cert_delivery_mode",
                         "acme",

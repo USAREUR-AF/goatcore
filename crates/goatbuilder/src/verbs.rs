@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::config::{self, Config};
 use crate::converger::{Converge, Converger, Scripted};
+use crate::shared::ok;
 use crate::{Check, Report, EXIT_NOT_CONVERGED, EXIT_REFUSED};
 
 /// `declared/pins.yaml` in the fixture: component → environment → ref.
@@ -940,15 +941,6 @@ pub fn short(reference: &str) -> String {
             &reference[i + 8..(i + 20).min(reference.len())]
         ),
         None => reference.to_string(),
-    }
-}
-
-fn ok(name: &str, detail: String) -> Check {
-    Check {
-        name: name.to_string(),
-        ok: true,
-        detail,
-        fix: None,
     }
 }
 

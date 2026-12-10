@@ -156,6 +156,7 @@ pub struct Readiness {
 
 /// The host firewall entry for one host (federate/hostfw.rs).
 pub use super::hostfw::HostFirewall;
+use crate::shared::check as row;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
@@ -1857,15 +1858,6 @@ pub fn recheck_live_prerequisites(repo: &Path, plan_path: &Path, with: &str) -> 
         skipped_in_plan,
         accepted: saved.accepted,
     })
-}
-
-fn row(name: &str, ok: bool, detail: String, fix: Option<String>) -> Check {
-    Check {
-        name: name.into(),
-        ok,
-        detail,
-        fix,
-    }
 }
 
 fn rows_of(p: &Plan) -> Vec<Check> {

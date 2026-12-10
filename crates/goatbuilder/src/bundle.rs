@@ -42,6 +42,7 @@ use anyhow::Result;
 use serde_json::json;
 
 use crate::runner::Cmd;
+use crate::shared::ok as row;
 use crate::{Check, Report, EXIT_OK, EXIT_REFUSED};
 
 pub struct Options<'a> {
@@ -172,15 +173,6 @@ fn in_release_dates(apt: &Path) -> Vec<serde_json::Value> {
         .unwrap_or_default();
     out.sort_by(|a, b| a["suite"].as_str().cmp(&b["suite"].as_str()));
     out
-}
-
-fn row(name: &str, detail: String) -> Check {
-    Check {
-        name: name.into(),
-        ok: true,
-        detail,
-        fix: None,
-    }
 }
 
 /// The member groups whose images the site runs: the site's hosts, and its

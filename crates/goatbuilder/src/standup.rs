@@ -30,6 +30,7 @@ use serde::Deserialize;
 
 use crate::config;
 use crate::converger::Converger;
+use crate::shared::{gv_first, gv_matches, ok as row};
 use crate::targets::{self, Play, Targets, Values};
 use crate::verbs::Fixture;
 use crate::{Check, Report, EXIT_NOT_CONVERGED, EXIT_OK, EXIT_REFUSED};
@@ -296,44 +297,6 @@ pub fn resolve_lite(repo: &Path, site: &str) -> Result<Option<config::Config>> {
         return Ok(None);
     }
     Ok(Some(config::load(&path)?))
-}
-
-/// `grep -qE '^[[:space:]]*<key>:[[:space:]]*<value>'` over a file.
-pub(crate) fn gv_matches(file: &Path, key: &str, value: &str) -> bool {
-    std::fs::read_to_string(file)
-        .map(|t| {
-            t.lines().any(|l| {
-                gv_line_value(l, key)
-                    .map(|v| v.starts_with(value))
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false)
-}
-
-/// The first `<key>:` line's second word, quotes stripped — the script's
-/// `grep | head -1 | awk '{print $2}' | tr -d '"\''`.
-fn gv_first(file: &Path, key: &str) -> String {
-    std::fs::read_to_string(file)
-        .ok()
-        .and_then(|t| {
-            t.lines().find_map(|l| {
-                gv_line_value(l, key).map(|v| {
-                    v.split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .replace(['"', '\''], "")
-                })
-            })
-        })
-        .unwrap_or_default()
-}
-
-fn gv_line_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let t = line.trim_start();
-    let rest = t.strip_prefix(key)?;
-    let rest = rest.strip_prefix(':')?;
-    Some(rest.trim_start())
 }
 
 /// `gv_value` in the script: one group_vars value read as YAML, folded
@@ -2848,15 +2811,6 @@ impl Drop for Background {
 
 fn interpreted(key: &str, log: Option<&str>) -> Option<Check> {
     crate::explain_phase::interpreted("standup", key, log)
-}
-
-fn row(name: &str, detail: String) -> Check {
-    Check {
-        name: name.into(),
-        ok: true,
-        detail,
-        fix: None,
-    }
 }
 
 /// The last standup phase. Phases are 1..=LAST_PHASE, whole numbers, no gaps.
