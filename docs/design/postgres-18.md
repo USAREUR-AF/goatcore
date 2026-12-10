@@ -90,9 +90,14 @@ streaming standby behind keepalived, and pgBackRest. For a site `S`:
    `pg_replication_origin_status`): `pg_upgrade` does not carry them over.
 3. **Stop applying at `S`.** Disable `S`'s own subscriptions, and drop every other site's
    subscription to `S` (its slot on `S` goes with it).
-4. **Upgrade.** Stop `postgres-a`. `initdb` a PostgreSQL 18 data directory with the old cluster's
-   encoding, locale and checksum setting; `pg_upgrade --check`, then `pg_upgrade --link` from the
-   16 to the 18 directory in the same volume. Start `postgres-a` from the 18 image.
+4. **Upgrade.** Stop `postgres-a`. In a one-off container of the 18 image, with the site's 16
+   volume mounted at `/var/lib/pgsql/16/data`, a new volume `pgdata-a-18` at
+   `/var/lib/pgsql/18/data`, and the 16 binaries (`/usr/pgsql-16`, copied out of the pinned 16
+   image) mounted read-only: `initdb` the 18 cluster with the old cluster's encoding, locale and
+   checksum setting; `pg_upgrade --check`, then `pg_upgrade --copy`, with the new cluster's server
+   started on the image's configuration (Spock needs `track_commit_timestamp = on` to start).
+   Then start `postgres-a` from the 18 image on `pgdata-a-18`: `POSTGRES_MAJOR=18` selects both the
+   mount path and the volume in the compose file.
 5. **Standby.** A standby cannot follow a major-version change: rebuild it from the upgraded
    primary with `pg_basebackup` (the 18 client image), then confirm it streams.
 6. **Rejoin.** Restore `S`'s replication origins from step 2, recreate every other site's
@@ -104,13 +109,31 @@ Mixed majors are a supported state during the rollout: pgEdge's procedure runs o
 while the others stay on the old major, and Spock replicates between them. A goatnet is done when
 every site pins the 18 image.
 
+**Why `--copy` into a new volume, not `--link`.** `--link` hard-links the old cluster's files
+into the new one, and a hard link cannot cross mount points; the compose file mounts the data
+volume itself at the data directory, so the 18 cluster has no place on the same mount without
+changing the 16 layout. `--copy` needs free disk equal to the cluster's size (the step-1
+preconditions check it) and takes longer, and in return the 16 volume is never written by the
+upgrade.
+
+Measured on one local amd64 host (the 18 image built from `PG_MAJOR=18`, `/usr/pgsql-16` copied
+out of the published 16 image, a cluster with Spock 5.0.11): `pg_upgrade --check` and the
+upgrade pass, the 18 server starts on the result with the rows intact, and the Spock extension
+reads 5.0.15, the 18 image's release, with no `ALTER EXTENSION`. That run used `--link` within one
+mount; `--copy` is the same procedure with copied files.
+
 The step is a goatbuilder verb in the shape of `goatbuilder migrate admin-stores` (one site at a
 time, stopping at the first site that fails with its rollback printed): `goatbuilder migrate
-postgres-18 <env> [--site <site>] [--dry-run]`. Its rollback depends on how far the site got.
-Until step 4 starts the PostgreSQL 18 server, the old cluster is intact: `pg_upgrade --link`
-renames its `global/pg_control` to `pg_control.old`, and renaming it back lets the 16 image start on
-it. Once the 18 server has started, the hard-linked old directory is no longer safe to start, and the
-rollback is a restore of the step-1 backup.
+postgres-18 <env> [--site <site>] [--dry-run]`. The 16 volume is never written by the upgrade, so
+its rollback depends only on what the site wrote after step 4:
+
+- Before step 4 starts the 18 server, nothing is lost: the 16 image starts again on the 16 volume
+  (`POSTGRES_MAJOR=16`, the 16 pin), and the other sites' subscriptions to `S` are recreated from
+  the origins recorded in step 2.
+- From that start until step 6, `S`'s services write to the 18 cluster only, and no other site
+  receives those writes (their subscriptions to `S` are dropped). The same rollback discards them.
+- After step 6 the other sites hold `S`'s writes on 18 as well, and the 16 volume is behind them.
+  There is no downgrade from 18 to 16; the site stays on 18.
 
 ## 6. Order of work
 
