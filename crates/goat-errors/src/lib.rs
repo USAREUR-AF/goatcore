@@ -432,7 +432,8 @@ impl Matcher for Lexical {
             .iter()
             .map(|t| cat.idf.get(t).copied().unwrap_or(0.0))
             .sum();
-        if q.is_empty() || q_weight == 0.0 {
+        // An empty query weighs 0 too.
+        if q_weight == 0.0 {
             return Vec::new();
         }
         let mut scored: Vec<(f64, usize, usize)> = cat
@@ -750,9 +751,7 @@ pub fn interpret_coded(code: &str, text: &str) -> Interpretation {
             entry: e.clone(),
         });
         i.unrecognised = false;
-        if i.hits.iter().any(|h| h.layer == Layer::Lexical) {
-            i.hits.retain(|h| h.layer != Layer::Lexical);
-        }
+        i.hits.retain(|h| h.layer != Layer::Lexical);
         i.hits.sort_by(|a, b| {
             a.entry
                 .is_internal()
@@ -769,10 +768,18 @@ pub fn interpret_coded(code: &str, text: &str) -> Interpretation {
 /// piped or captured run (a parity gate, a golden test, a log) keeps the
 /// one-line error and a person at a terminal gets the whole of it.
 pub fn explain_on_stderr() -> bool {
-    match std::env::var("GOAT_EXPLAIN").as_deref() {
-        Ok("1") | Ok("always") => true,
-        Ok("0") | Ok("never") => false,
-        _ => std::io::IsTerminal::is_terminal(&std::io::stderr()),
+    explain_wanted(
+        std::env::var("GOAT_EXPLAIN").ok().as_deref(),
+        std::io::IsTerminal::is_terminal(&std::io::stderr()),
+    )
+}
+
+/// [`explain_on_stderr`]'s rule, given `GOAT_EXPLAIN` and whether stderr is a terminal.
+fn explain_wanted(setting: Option<&str>, stderr_is_terminal: bool) -> bool {
+    match setting {
+        Some("1") | Some("always") => true,
+        Some("0") | Some("never") => false,
+        _ => stderr_is_terminal,
     }
 }
 
@@ -1212,5 +1219,179 @@ mod tests {
             text.starts_with("{\n  \"schema\": \"goat-errors.entry/v1\",\n  \"code\": \"GB-017\""),
             "{text}"
         );
+    }
+
+    /// A catalog of two entries for the tests below, `extra` appended to the
+    /// first entry's flow mapping.
+    fn two_entry_catalog(extra: &str) -> Catalog {
+        Catalog::parse(&format!(
+            "schema: goat-errors/v1\nentries:\n  - {{code: E_FIRST_ONE, tool: kubectl, title: shared alpha, what: w{extra}}}\n  - {{code: E_SECOND_ONE, tool: goat, title: shared beta, what: w}}\n"
+        ))
+        .unwrap()
+    }
+
+    /// A word's weight is ln(1 + entries / entries carrying it).
+    #[test]
+    fn a_rarer_word_weighs_more() {
+        let c = two_entry_catalog("");
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(near(c.idf["shared"], 2f64.ln()), "{:?}", c.idf);
+        assert!(near(c.idf["alpha"], 3f64.ln()), "{:?}", c.idf);
+        assert!(near(c.idf["kubectl"], 3f64.ln()), "{:?}", c.idf);
+    }
+
+    #[test]
+    fn the_layers_are_named_as_the_interpretation_reports_them() {
+        assert_eq!(ExactCode.name(), "code");
+        assert_eq!(Pattern.name(), "pattern");
+        assert_eq!(Lexical.name(), "lexical");
+    }
+
+    /// An entry with several patterns is placed at the earliest match of any.
+    #[test]
+    fn a_pattern_hit_is_placed_at_the_entrys_earliest_match() {
+        let c = two_entry_catalog(", matches: [zeta, alpha]");
+        let i = interpret_with(&c, "alpha came first\nthen zeta");
+        assert_eq!(i.hits.len(), 1);
+        assert_eq!(i.hits[0].at, 0);
+        assert_eq!(i.hits[0].evidence, "alpha came first");
+    }
+
+    /// Words of digits or hex (ids, digests) are not words.
+    #[test]
+    fn a_hex_or_numeric_word_is_not_a_token() {
+        assert_eq!(
+            tokens("cafe 1234 zebra deadbeef ab"),
+            BTreeSet::from(["zebra".to_string()])
+        );
+    }
+
+    #[test]
+    fn the_summary_is_the_first_line_with_words() {
+        let i = interpret_with(&two_entry_catalog(""), "\n   \n  first words \nsecond");
+        assert_eq!(i.summary, "first words");
+    }
+
+    /// A query of words the catalog never uses gets no lexical hit.
+    #[test]
+    fn a_query_the_catalog_has_no_words_for_has_no_lexical_hit() {
+        let c = two_entry_catalog("");
+        assert!(Lexical.find(&c, "zzqx vrbl").is_empty());
+        assert!(Lexical.find(&c, "").is_empty());
+        assert_eq!(Lexical.find(&c, "shared alpha").len(), 1);
+    }
+
+    fn french(ftl: &str) -> Bundle {
+        let li: unic_langid::LanguageIdentifier = "fr".parse().unwrap();
+        let mut b = Bundle::new_concurrent(vec![li]);
+        b.set_use_isolating(false);
+        b.add_resource(fluent_bundle::FluentResource::try_new(ftl.to_string()).unwrap())
+            .unwrap();
+        b
+    }
+
+    /// A message that is absent, blank or fails to format is no translation.
+    #[test]
+    fn only_a_formatted_non_blank_message_is_a_translation() {
+        let b = french("hello = bonjour\nblank = { \" \" }\nbroken = salut { $who }\n");
+        assert_eq!(message(&b, "hello"), Some("bonjour".to_string()));
+        assert_eq!(message(&b, "absent"), None);
+        assert_eq!(message(&b, "blank"), None);
+        assert_eq!(message(&b, "broken"), None);
+    }
+
+    fn sample_entry() -> Entry {
+        Entry {
+            code: "E_SAMPLE_ENTRY".into(),
+            tool: "goat".into(),
+            title: "Title".into(),
+            what: "w".into(),
+            causes: vec!["c1".into(), "c2".into()],
+            fixes: vec!["f1".into(), "f2".into()],
+            fixes_before_goatnet: vec![],
+            read: "docs/x.md".into(),
+            exit: Some(3),
+            matches: vec![],
+            retired: None,
+        }
+    }
+
+    /// The layout both binaries print: the first cause and fix carry the label,
+    /// the rest align under it; no pre-goatnet block when there are no such fixes.
+    #[test]
+    fn an_entry_renders_labelled_lines_in_english() {
+        let e = sample_entry();
+        assert_eq!(
+            render_entry_with(&e, "", None),
+            "E_SAMPLE_ENTRY — Title\n  what: w\n  why:  c1\n        c2\n  fix:  f1\n        f2\n  read: docs/x.md\n  exit: 3\n"
+        );
+        let mut before = e.clone();
+        before.fixes_before_goatnet = vec!["g1".into()];
+        assert!(render_entry_with(&before, "", None).contains(
+            "        f2\n  before the goatnet exists (standup phases 1 to 12):\n        g1\n  read:"
+        ));
+    }
+
+    /// A translated line is followed by its English; a "translation" equal to
+    /// the English is printed once.
+    #[test]
+    fn only_a_translation_that_differs_is_doubled_with_its_english() {
+        let e = sample_entry();
+        let b = french("e-sample-entry-title = Titre\ne-sample-entry-what = w\ne-sample-entry-cause-1 = c1 fr\n");
+        assert_eq!(
+            render_entry_with(&e, "", Some(&b)),
+            "E_SAMPLE_ENTRY — Titre\n  (en: Title)\n  what: w\n  why:  c1 fr\n        (en: c1)\n        c2\n  fix:  f1\n        f2\n  read: docs/x.md\n  exit: 3\n"
+        );
+        let same = french("e-sample-entry-title = Title\n");
+        assert!(render_entry_with(&e, "", Some(&same))
+            .starts_with("E_SAMPLE_ENTRY — Title\n  what: w\n"));
+    }
+
+    /// Unrecognised with lexical guesses: the guesses are printed, not "no entry matches".
+    #[test]
+    fn lexical_guesses_are_rendered_as_the_nearest_entries() {
+        let i = interpret_with(&two_entry_catalog(""), "shared alpha");
+        assert!(i.unrecognised);
+        assert_eq!(i.hits.len(), 1);
+        let s = render_human(&i, "goat");
+        assert!(
+            s.starts_with("  not recognised exactly; the nearest catalog entries:\n  [nearest: "),
+            "{s}"
+        );
+        assert!(!s.contains("no catalog entry matches"), "{s}");
+    }
+
+    /// The code in hand leads and lexical guesses are dropped.
+    #[test]
+    fn a_coded_error_with_only_lexical_neighbours_is_its_code_alone() {
+        let text = "ssh: the host refused the key, permission denied for publickey when connecting";
+        assert!(interpret(text)
+            .hits
+            .iter()
+            .all(|h| h.layer == Layer::Lexical));
+        let i = interpret_coded("GB-002", text);
+        assert!(!i.unrecognised);
+        assert_eq!(
+            i.hits
+                .iter()
+                .map(|h| (h.code.as_str(), h.layer))
+                .collect::<Vec<_>>(),
+            vec![("GB-002", Layer::Code)]
+        );
+    }
+
+    #[test]
+    fn goat_explain_overrides_the_terminal_and_unset_follows_it() {
+        for (setting, tty, want) in [
+            (Some("1"), false, true),
+            (Some("always"), false, true),
+            (Some("0"), true, false),
+            (Some("never"), true, false),
+            (Some("other"), true, true),
+            (None, true, true),
+            (None, false, false),
+        ] {
+            assert_eq!(explain_wanted(setting, tty), want, "{setting:?} tty={tty}");
+        }
     }
 }

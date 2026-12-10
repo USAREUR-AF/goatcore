@@ -243,4 +243,31 @@ mod tests {
             assert!(t.contains(label), "{label}\n{t}");
         }
     }
+
+    #[test]
+    fn the_verbs_are_every_verb_the_catalog_names_once() {
+        let row = |verb: &str, n: u32| {
+            format!("  - {{verb: {verb}, phase: {n}, title: t, what: w, why: y, changes: c, verify: k, runs: r, by_hand: b, read: d}}\n")
+        };
+        let c = Phases::parse(&format!(
+            "schema: goat-phases/v1\nphases:\n{}{}{}",
+            row("standup", 1),
+            row("join-node", 1),
+            row("standup", 2)
+        ))
+        .unwrap();
+        assert_eq!(
+            c.verbs().into_iter().collect::<Vec<_>>(),
+            vec!["join-node", "standup"]
+        );
+    }
+
+    #[test]
+    fn a_phase_key_prints_as_its_number_or_its_name() {
+        assert_eq!(PhaseKey::Number(12).to_string(), "12");
+        assert_eq!(PhaseKey::Name("preflight".into()).to_string(), "preflight");
+        assert_eq!(PhaseKey::parse(" 12 "), PhaseKey::Number(12));
+        let t = render_text(explain_phase("federate", "8").unwrap());
+        assert!(t.starts_with("federate phase 8 ["), "{t}");
+    }
 }
