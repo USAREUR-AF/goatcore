@@ -493,3 +493,38 @@ def test_ratchet_refuses_a_looser_config():
         assert want in out, out
     del h["scope"]["t"]
     assert "scope dropped from quality.toml: t" in ratchet.config_problems(BASE_CONFIG, h)
+
+
+def test_ratchet_main_reads_the_merge_base(tmp_path: Path, monkeypatch, capsys):
+    repo = tmp_path / "r"
+    q = repo / "ops" / "quality" / "python"
+    q.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    git(repo, "config", "user.email", "t@example.org")
+    git(repo, "config", "user.name", "t")
+    git(repo, "config", "commit.gpgsign", "false")
+    monkeypatch.setattr(ratchet, "BASELINE", q / "baseline.json")
+    monkeypatch.setattr(ratchet, "CONFIG", q / "quality.toml")
+    (repo / "ops" / "a.py").write_text("x = 1\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "no baseline yet")
+    git(repo, "branch", "nobase")
+    # no baseline.json at the merge base: nothing to compare with
+    (q / "baseline.json").write_text(json.dumps(BASE_LINE))
+    (q / "quality.toml").write_text('[scope.s]\nfiles = ["ops/a.py"]\ntests = ["tests/test_a.py"]\n')
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "baseline")
+    assert ratchet.main(["--base", "nobase", "--root", str(repo)]) == 0
+    assert "nothing to compare with" in capsys.readouterr().out
+    git(repo, "branch", "base")
+    assert ratchet.main(["--base", "base", "--root", str(repo)]) == 0
+    assert "no looser" in capsys.readouterr().out
+    looser = copy(BASE_LINE)
+    looser["mutation"]["s"]["score"] = 0.1
+    (q / "baseline.json").write_text(json.dumps(looser))
+    (q / "quality.toml").write_text('[scope.s]\nfiles = ["ops/a.py"]\ntests = []\n')
+    git(repo, "commit", "-q", "-am", "looser")
+    assert ratchet.main(["--base", "base", "--root", str(repo)]) == 1
+    out = capsys.readouterr().out
+    assert "mutation score lowered: s" in out and "test left scope s: tests/test_a.py" in out
+    assert ratchet.main(["--base", "no-such-ref", "--root", str(repo)]) == 2
