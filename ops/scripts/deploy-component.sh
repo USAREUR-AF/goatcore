@@ -426,6 +426,7 @@ fi
 # that names no image_workflow is not held.
 IMAGE_WF="$(printf '%s' "$J" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("image_workflow", False))')"
 if [ "$VERIFY_ONLY" = 0 ] && [ "$IMAGE_WF" = True ]; then
+  GOATBUILDER_BIN="${GOATBUILDER_BIN:-goatbuilder}"
   _att_refused=""
   if ! command -v "$GOATBUILDER_BIN" >/dev/null 2>&1; then
     _att_refused="$COMP pins an image_workflow, and $GOATBUILDER_BIN is not here to check its attestations; install goatbuilder, or set GOATBUILDER_BIN"
