@@ -57,7 +57,7 @@ pin() { sed -n "s/^$1: *\"\\(.*\\)\"\$/\\1/p" "$2"; }
 [ -n "$TRAEFIK_IMAGE" ] || { echo "relay-health-tls13-probe: no Traefik image" >&2; exit 2; }
 STUB_IMAGE="${STUB_IMAGE:-$(sed -n 's/.*RELAY_HEALTH_NGINX_IMAGE:-\([^}]*\)}.*/\1/p' "$OPS/compose/relay-health-standalone/docker-compose.yml")}"
 [ -n "$STUB_IMAGE" ] || { echo "relay-health-tls13-probe: stub image not found" >&2; exit 2; }
-TOOLS_IMAGE="${TOOLS_IMAGE:-golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff}"
+TOOLS_IMAGE="${TOOLS_IMAGE:-golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0}"
 UBUNTU_2204="${UBUNTU_2204:-ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb}"
 UBUNTU_2404="${UBUNTU_2404:-ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391}"
 CURL_IMAGE="${CURL_IMAGE:-curlimages/curl:latest@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93}"

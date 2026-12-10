@@ -75,7 +75,7 @@ jobs:
         # zizmor: ignore[cache-poisoning] test-only job; it publishes nothing a restored cache could reach
         with:
           # The image's toolchain (Dockerfile build stage).
-          go-version: '1.26.12'
+          go-version: '1.26.11'
           cache-dependency-path: ops/onboard-runner/go.*
       - name: Build as the image does
         env:

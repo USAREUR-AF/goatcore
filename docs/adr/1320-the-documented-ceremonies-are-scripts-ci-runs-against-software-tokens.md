@@ -57,7 +57,7 @@ material in seconds.
    the prose around the block explains it.
 3. **CI runs every ceremony in the ceremony image.**
    `ops/ceremonies/image/Dockerfile` is the Go toolchain of the enrollment
-   module (`golang:1.26.12-bookworm`, pinned by digest) with SoftHSM2,
+   module (`golang:1.26.11-bookworm`, pinned by digest) with SoftHSM2,
    OpenSC's `pkcs11-tool`, swtpm, tpm2-tools, OpenSSL and libpcsclite. Its
    build runs `tokens-smoke.sh`, which makes a SoftHSM2 token and signs with
    a P-256 key in it, and starts a swtpm TPM and makes a primary key, so an

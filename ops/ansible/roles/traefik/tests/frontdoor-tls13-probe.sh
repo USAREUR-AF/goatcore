@@ -63,7 +63,7 @@ pin() { sed -n "s/^$1: *\"\\(.*\\)\"\$/\\1/p" "$2"; }
 GHCR_ORG="${GHCR_ORG:-$(sed -n "s/^ghcr_org: .* or '\\([^']*\\)'.*/\\1/p" "$ANSIBLE/group_vars/all.yml")}"
 ZENOH_IMAGE="${ZENOH_IMAGE:-$(pin zenoh_router_image "$ANSIBLE/roles/goat-zenoh/defaults/main.yml" | sed "s/{{ *ghcr_org *}}/$GHCR_ORG/")}"
 HAPROXY_IMAGE="${HAPROXY_IMAGE:-$(sed -n 's/.*FEDERATION_PROXY_IMAGE:-\([^}]*\)}.*/\1/p' "$ANSIBLE/../compose/mgmt-host/docker-compose.yml")}"
-TOOLS_IMAGE="${TOOLS_IMAGE:-golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff}"
+TOOLS_IMAGE="${TOOLS_IMAGE:-golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0}"
 HOLD_S="${HOLD_S:-3}"
 for v in ZENOH_IMAGE HAPROXY_IMAGE; do
   eval "x=\$$v"; [ -n "$x" ] || { echo "frontdoor-tls13-probe: $v not found" >&2; exit 2; }

@@ -52,7 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go-main-cache
         with:
-          go-version: '1.26.12'
+          go-version: '1.26.11'
           cache-dependency-path: ops/grant-crypto/go.sum
       - run: go vet ./...
       - name: golangci-lint (strict config)
@@ -84,7 +84,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go-main-cache
         with:
-          go-version: '1.26.12'
+          go-version: '1.26.11'
           cache-dependency-path: ops/grant-crypto/go.sum
       - name: go test, fips140=only (module probe, suite v1, conformance vectors)
         env:
@@ -113,7 +113,7 @@ jobs:
       - uses: ./.github/actions/apt-failover
       - uses: ./.github/actions/setup-go-main-cache
         with:
-          go-version: '1.26.12'
+          go-version: '1.26.11'
           cache-dependency-path: |
             ops/grant-crypto/go.sum
             ops/enrollment/go.sum
@@ -140,7 +140,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go-main-cache
         with:
-          go-version: '1.26.12'
+          go-version: '1.26.11'
           cache-dependency-path: ops/grant-crypto/go.sum
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -288,7 +288,7 @@ jobs:
           toolchain: 1.100.0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.26.12'
+          go-version: '1.26.11'
       - name: build the C ABI staticlib
         working-directory: ops/grant-crypto/sdk
         run: cargo build --locked -p grant-crypto-capi

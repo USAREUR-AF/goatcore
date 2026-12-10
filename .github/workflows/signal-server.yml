@@ -48,7 +48,7 @@ jobs:
         with:
           # Match the patched Go pin in ci.yml. Go 1.27 export data is not
           # supported by the current linter.
-          go-version: '1.26.12'
+          go-version: '1.26.11'
           cache-dependency-path: signal-server/go.sum
 
       - name: Install protoc
@@ -169,7 +169,7 @@ jobs:
 
       - name: FIPS check (module enabled, peers exchange an offer and an answer)
         env:
-          GO_IMAGE: golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
+          GO_IMAGE: golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0
           NETBIRD_VERSION: v0.85.0
         run: |
           docker run -d --name signal-fips -p 127.0.0.1:10000:10000 signal-server:fips-check
