@@ -27,6 +27,7 @@ on:
       - 'ops/pins/fleet-pins.yaml'
       - 'ops/ci/check-release-attestations.py'
       - 'tests/test_release_attestations.py'
+  workflow_dispatch:
 
 permissions:
   contents: read
