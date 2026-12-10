@@ -1,0 +1,3 @@
+# ansible-core 2.20.12, the 2.20 version the Spock and collection jobs hold, with requests for postgres-encoding-migrate.yml.
+ansible-core==2.20.12
+requests==2.34.2

@@ -49,7 +49,6 @@ ops/grant-crypto/sdk/core/Cargo.toml | @USAREUR-AF/goat-owners | Rust crate: gra
 ops/provenance/Cargo.toml | @USAREUR-AF/goat-owners | Rust workspace root for the provenance library and ingress adapter of ADR 1251, standalone until the crates/ workspace can take them
 ops/provenance/goat-ingress/Cargo.toml | @USAREUR-AF/goat-owners | Rust crate: the provenance library and ingress adapter of ADR 1251, standalone until the crates/ workspace can take them
 ops/provenance/goat-provenance/Cargo.toml | @USAREUR-AF/goat-owners | Rust crate: the provenance library and ingress adapter of ADR 1251, standalone until the crates/ workspace can take them
-ops/quality/python/requirements.txt | @USAREUR-AF/goat-owners | Python: cosmic-ray, coverage, radon and pytest pinned for the mutation and CRAP measurement (quality-python.yml)
 ops/relay-auth-probe/Cargo.toml | @USAREUR-AF/goat-owners | Rust crate: live probe of deployed goat-relay instances
 ops/zenoh-ingress-gateway/Cargo.toml | @USAREUR-AF/goat-owners | Rust crate: receiver for router-to-router Zenoh peering
 ops/zenoh/pqc-image/bench/Cargo.toml | @USAREUR-AF/goat-owners | Rust crate: post-quantum TLS benchmark for the Zenoh image (ADR 1079)
@@ -84,6 +83,7 @@ ops/ci/pip/requirements-ansible-2.20-ci.txt | @USAREUR-AF/goat-owners | Python: 
 ops/ci/pip/requirements-ansible-2.20.11.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.20.11 alone (zero-saas-recipes.yml)
 ops/ci/pip/requirements-ansible-2.20.11-ci.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.20.11 with the light CI set, jmespath and yamllint
 ops/ci/pip/requirements-ansible-2.20.3.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.20.3 and requests for the Spock and collection jobs
+ops/ci/pip/requirements-ansible-2.20.12.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.20.12 and requests for the Spock and collection jobs
 ops/ci/pip/requirements-ansible-2.21.3.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.21.3 for the alert-rule render (coupled-fact-guards.yml)
 ops/ci/pip/requirements-ansible-ci.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, the newest ansible-core with the light CI set and yamllint, for jobs that name no Ansible version
 ops/ci/pip/requirements-ci-python.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, the light CI set: PyYAML, Jinja, JSON Schema and pytest
