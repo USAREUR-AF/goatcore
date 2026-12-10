@@ -62,7 +62,7 @@ def tmpdir_with_repo_links() -> str:
     w = os.path.join(d, ".cargo-with-caller-tmpdir")
     with open(w, "w") as f:
         f.write('#!/bin/sh\nTMPDIR="$GOAT_MUTANTS_CALLER_TMPDIR" exec "$GOAT_MUTANTS_CARGO" "$@"\n')
-    os.chmod(w, 0o755)
+    os.chmod(w, 0o700)
     return d
 
 
