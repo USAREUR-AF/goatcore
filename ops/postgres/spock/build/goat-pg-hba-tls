@@ -12,7 +12,8 @@
 #
 # Refused, with exit 65 and the line number: `hostnossl`, `hostgssenc` and `hostnogssenc`
 # lines (each admits a connection that is not TLS), and `include`, `include_if_exists` and
-# `include_dir` (an included file is not converted).
+# `include_dir` (an included file is not converted), and a rule continued on the next line
+# with a trailing backslash (the option would land after the backslash).
 set -euo pipefail
 
 awk '
@@ -24,6 +25,10 @@ BEGIN {
   line = $0; comment = ""
   i = index(line, "#")
   if (i > 0) { comment = substr(line, i); line = substr(line, 1, i - 1) }
+  if (line ~ /\\[ \t]*$/) {
+    printf "goat-pg-hba-tls: line %d: a rule continued with a trailing backslash cannot be converted; put it on one line\n", NR > "/dev/stderr"
+    bad = 1; next
+  }
   n = split(line, f, /[ \t]+/)
   first = (f[1] == "" && n > 1) ? f[2] : f[1]
   if (first == "hostnossl" || first == "hostgssenc" || first == "hostnogssenc" || first ~ /^include/) {

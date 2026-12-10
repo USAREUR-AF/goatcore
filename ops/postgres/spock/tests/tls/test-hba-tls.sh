@@ -27,4 +27,8 @@ for t in hostnossl hostgssenc hostnogssenc include include_dir; do
   printf '%s all d all trust\n' "$t" | bash "$CONV" > /dev/null 2>&1
   check "$t refused" 65 "$?"
 done
+printf 'host all e 192.0.2.0/24 \\\n  scram-sha-256\n' | bash "$CONV" > /dev/null 2>&1
+check "a rule continued with a trailing backslash refused" 65 "$?"
+printf 'host all f 192.0.2.0/24 scram-sha-256 # a note \\\n' | bash "$CONV" > /dev/null 2>&1
+check "a backslash inside a trailing comment is not a continuation" 0 "$?"
 exit "$fail"

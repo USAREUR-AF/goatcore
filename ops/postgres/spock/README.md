@@ -142,7 +142,8 @@ With `required`, `goat-pg-hba-tls` writes `/run/postgresql/pg_hba-tls.conf` from
 it as its `hba_file`. Its first rule rejects every TCP connection without TLS;
 each `host` rule becomes `hostssl` with `clientcert=verify-full`; `local` rules
 are kept, since a Unix socket inside the container is not a network hop. A source
-with a `hostnossl`, `hostgssenc`, `hostnogssenc` or `include` line is refused.
+with a `hostnossl`, `hostgssenc`, `hostnogssenc` or `include` line, or a rule
+continued on the next line with a trailing backslash, is refused.
 
 The entrypoint exits 64 when `GOAT_PG_TLS` is not `off`, `on` or `required`, 66
 when a file in `GOAT_PG_TLS_DIR` is missing or unreadable, 70 when the module does
