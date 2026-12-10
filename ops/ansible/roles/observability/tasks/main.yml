@@ -18,6 +18,10 @@
 #   postgres_superuser_password  — to bootstrap the monitoring role
 #   postgres_exporter_password   — password the new role will be given
 
+# Variables only: checked before the role changes anything.
+- name: postgres-exporter's database TLS switch (postgres_exporter_db_tls)
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-exporter-db-tls-assert.yml"
+
 - name: Prepare public storage trust directory
   ansible.builtin.file:
     path: "{{ minio_client_ca_path | default('/etc/goat/storage-ca/ca.crt') | dirname }}"
@@ -286,9 +290,6 @@
 # The base mgmt-host.yml writes a fresh .env each run. We can't rely on that
 # having left our keys behind, so add them with blockinfile (idempotent,
 # re-run-safe).
-
-- name: postgres-exporter's database TLS switch (postgres_exporter_db_tls)
-  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-exporter-db-tls-assert.yml"
 
 - name: Append observability env vars to /opt/mgmt-host/.env
   diff: false

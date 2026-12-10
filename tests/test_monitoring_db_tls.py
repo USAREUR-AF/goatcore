@@ -335,6 +335,13 @@ class Deployers(PlayCase):
         self.assertIn(f"POSTGRES_EXPORTER_PASSWORD=pw\n{tls}", on)
         self.assertEqual(on.replace(tls, ""), off)
 
+    def test_the_switch_and_image_are_checked_before_either_deployer_changes_anything(self):
+        # The assert reads variables only, so it runs first: as the first
+        # pre_task of obs.yml and as the role's first task.
+        play = yaml.safe_load(OBS_PLAY.read_text())[0]
+        self.assertEqual(play["pre_tasks"][0].get("name"), self.ASSERT_NAME)
+        self.assertEqual(role_tasks()[0].get("name"), self.ASSERT_NAME)
+
     def test_order_in_each_deployer(self):
         for tasks, env, up in (
                 (role_tasks(), "Append observability env vars to /opt/mgmt-host/.env",

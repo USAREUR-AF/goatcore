@@ -104,6 +104,10 @@
     pg_monitoring_role: monitoring
 
   pre_tasks:
+    # Variables only: checked before the play changes anything.
+    - name: postgres-exporter's database TLS switch (postgres_exporter_db_tls)
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/postgres-exporter-db-tls-assert.yml"
+
     - name: Pre-flight | site_id is a legacy on-mgmt-host obs site
       ansible.builtin.assert:
         that:
@@ -494,9 +498,6 @@
       register: _docker_bridge_gw
       changed_when: false
       failed_when: _docker_bridge_gw.rc != 0 or (_docker_bridge_gw.stdout | trim | length) == 0
-
-    - name: postgres-exporter's database TLS switch (postgres_exporter_db_tls)
-      ansible.builtin.include_tasks: "{{ playbook_dir }}/tasks/postgres-exporter-db-tls-assert.yml"
 
     - name: Render the obs stack .env (mode 0600)
       diff: false
