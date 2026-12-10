@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built:** digest pins with a shrink-only check, actions pinned by commit, read-only workflow defaults, the 7-day Dependabot cooldown, NetBird management built from a pinned commit plus patches, base images by role, signed SBOMs and provenance for the images `_image-build.yml` and seven other image workflows publish from `main` or a tag (nothing checks them before use yet), reproducible `goat` and `goatbuilder` Linux builds, `_image-build.yml` publishing only from `main` and tags, `CODEOWNERS` with its check and the ruleset's code-owner review, the 7-day minimum age, the source-ref check and the advisory fast path in `upstream.py bump`, `--locked` cargo and read-only verified Go builds in CI. **Designed, not built:** the rest of section 2, each row saying which part |
+| Status | **Built:** digest pins with a shrink-only check, actions pinned by commit, read-only workflow defaults, the 7-day Dependabot cooldown, NetBird management built from a pinned commit plus patches, base images by role, signed SBOMs and provenance for the images `_image-build.yml` and seven other image workflows publish from `main` or a tag (nothing checks them before use yet), reproducible `goat` and `goatbuilder` Linux builds, `_image-build.yml` publishing only from `main` and tags, `CODEOWNERS` with its check and the ruleset's code-owner review, the 7-day minimum age, the source-ref check and the advisory fast path in `upstream.py bump`, `--locked` cargo and read-only verified Go builds in CI, the runbook for an upstream reported compromised. **Designed, not built:** the rest of section 2, each row saying which part |
 | Decision | [ADR 1324](../adr/1324-supply-chain-compromise-is-met-in-layers-and-base-images-are-bought-with-an-exit.md) |
 | Related | [`upstream-upgrade-process.md`](upstream-upgrade-process.md) (ADR 1262) · [`base-images.md`](base-images.md) (ADR 1220) · [`sbom-and-provenance.md`](sbom-and-provenance.md) (ADR 1318) · [`ci-discipline.md`](ci-discipline.md) (ADR 1246) · [`openssf-scorecard.md`](openssf-scorecard.md) |
 
@@ -40,7 +40,7 @@ Numbers follow ADR 1324's decision list, which is the build order.
 | 15 | Egress allowlists on build and release jobs; default-deny outbound for management-plane containers; soak compares outbound connections | CI; Ansible roles | designed, not built |
 | 16 | SBOM inventory query by digest from fleet pins and the deploy ledger | tooling | designed, not built (the SBOMs are built under ADR 1318) |
 | 17 | Trivy blocks on a fixable critical in a deployed digest; Scorecard and maintainer-change notices | `.github/workflows/` | designed, not built (Trivy runs as advisory) |
-| 18 | Runbook for an upstream reported compromised, drilled once on the dev rung: freeze, scope, contain before rotating, rotate in order, pin back, hunt, decide and record (ADR 1324 decision 18) | `docs/operations/` | designed, not built |
+| 18 | Runbook for an upstream reported compromised, drilled once on the dev rung: freeze, scope, contain before rotating, rotate in order, pin back, hunt, decide and record (ADR 1324 decision 18) | `docs/operations/` | built: [`upstream-compromise-runbook.md`](../operations/upstream-compromise-runbook.md). Designed, not built: the drill on the dev rung |
 | 19 | Independently rebuilt artifacts | ADR 1316 | built for `goat` and `goatbuilder` on Linux |
 
 ## 3. Paths a person reviews
