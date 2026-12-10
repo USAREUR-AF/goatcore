@@ -48,7 +48,7 @@ designed, because ADR 1323 states "Designed: no hop has moved yet".
 
 | Attempt from the probe | Expected | Rule | State |
 |---|---|---|---|
-| Postgres `postgres-a:5432` over TCP as the superuser, with no password and with the default one | refused | ADR 1323 d2: no service reaches the database over the container network; the superuser has no TCP line except from the mesh | designed |
+| Postgres `postgres-a:5432` over TCP as the superuser, with no password and with the default one | refused | ADR 1323 d2: no service reaches the database over the container network; no role but the replication role has a `host` or `hostssl` line, and the superuser has none | designed |
 | Postgres over TCP as each application role (netbird, spire, id_console, portal, admit_audit, monitoring, replicator, goat_identity_revoker), no password | refused | ADR 1323 d2 | designed |
 | Postgres's Unix socket, by looking for it on any path the probe can see | refused (not present) | ADR 1323 d2: the socket directory is mounted only into the clients that need it | designed |
 | Kratos admin `kratos:4434`, list identities | refused | ADR 1323 d4 and d5 | designed |
