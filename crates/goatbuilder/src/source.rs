@@ -1114,14 +1114,19 @@ mod tests {
     /// pattern lets through.
     #[test]
     fn every_fetch_ends_its_options_before_the_repository() {
-        let src = include_str!("source.rs");
-        let fetches: Vec<&str> = src.lines().filter(|l| l.contains("&[\"fetch\"")).collect();
+        // Whitespace removed, so a call rustfmt lays out one argument per line
+        // reads the same as one on a single line.
+        let src: String = include_str!("source.rs").split_whitespace().collect();
+        let fetches: Vec<&str> = src
+            .match_indices("&[\"fetch\"")
+            .map(|(i, _)| &src[i..i + src[i..].find(']').unwrap()])
+            .collect();
         assert!(fetches.len() >= 2, "{fetches:?}");
         for l in fetches {
             let (opts, rest) = l
-                .split_once("\"--\", ")
+                .split_once("\"--\",")
                 .unwrap_or_else(|| panic!("no -- in: {l}"));
-            assert!(rest.trim_start().starts_with("repository,"), "{l}");
+            assert!(rest.starts_with("repository,"), "{l}");
             assert!(!opts.contains("repository"), "{l}");
         }
     }
