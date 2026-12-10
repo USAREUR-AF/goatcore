@@ -1,0 +1,14 @@
+code: GB-679
+tool: goatbuilder
+title: the attestations of a pinned image could not be read
+what: "goatbuilder reads a pinned image's attestations from GitHub's attestation API by its digest (GET /repos/<image_repository>/attestations/sha256:<digest>). The API did not answer, or answered with an error other than 404, so the image could not be checked. A deploy refuses rather than deploy an image it could not check; preflight shows the row as UNKNOWN."
+causes:
+  - "the host running goatbuilder has no route to api.github.com"
+  - "GitHub's API rate limit for the address is spent (403 or 429)"
+fixes:
+  - "run from a host that reaches api.github.com, or retry after the rate limit resets"
+  - "set GITHUB_TOKEN to a token that may read the repository, which raises the rate limit"
+read: docs/design/sbom-and-provenance.md
+exit: 1
+matches:
+  - "GB-679: "

@@ -195,6 +195,7 @@ print(json.dumps({"var": comp["var"], "ledger": comp.get("ledger_component") or 
                   # component on the one host a group variable names.
                   "write_role": ("host:" + comp["one_host_var"]) if comp.get("one_host_var") else (comp.get("single_homed_role") or ""),
                   "release": (comp.get("artifact_type") or "image") == "release",
+                  "image_workflow": bool(comp.get("image_workflow")),
                   "members": members, "skipped": skipped}))
 PY
 )" || die "$J"
@@ -416,6 +417,31 @@ if [ "$VERIFY_ONLY" = 0 ]; then
     _digest_refused=1
   done
   [ "$_digest_refused" = 0 ] || dry_refuse digest
+fi
+
+# --- a pinned image's attestations (ADR 1324 decision 12, GB-678) -------------------
+# Each digest the rollout deploys carries a provenance and an SBOM attestation
+# under its pin's identity. Checked by goatbuilder's image-attestations verb, the
+# code goatbuilder deploy runs, so both avenues refuse in the same words. A pin
+# that names no image_workflow is not held.
+IMAGE_WF="$(printf '%s' "$J" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("image_workflow", False))')"
+if [ "$VERIFY_ONLY" = 0 ] && [ "$IMAGE_WF" = True ]; then
+  GOATBUILDER_BIN="${GOATBUILDER_BIN:-goatbuilder}"
+  _att_refused=""
+  if ! command -v "$GOATBUILDER_BIN" >/dev/null 2>&1; then
+    _att_refused="$COMP pins an image_workflow, and $GOATBUILDER_BIN is not here to check its attestations; install goatbuilder, or set GOATBUILDER_BIN"
+  elif ! _att="$("$GOATBUILDER_BIN" -C "$REPO" image-attestations "$COMP" --goatnet "$GOATNET" 2>&1)"; then
+    _att_refused="$(printf '%s\n' "$_att" | sed -n 's/^refused //p' | awk 'NF{printf "%s%s", s, $0; s="; "}')"
+    [ -n "$_att_refused" ] || _att_refused="$GOATBUILDER_BIN image-attestations answered: $_att"
+  else
+    printf '%s\n' "$_att" | sed -n 's/^ok //p' | while IFS= read -r _l; do note "attestations verified: $_l"; done
+  fi
+  if [ -n "$_att_refused" ]; then
+    _line="GB-678 REFUSE — $_att_refused"
+    [ "$DRY" = 1 ] || die "$_line"
+    note "$_line"
+    dry_refuse image-attestations
+  fi
 fi
 
 # --- the goatnet's signed intent (GB-383) -----------------------------------------

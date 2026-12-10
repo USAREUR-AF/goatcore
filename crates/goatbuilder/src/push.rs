@@ -1379,6 +1379,34 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
             would_refuse.push("digest".into());
         }
     }
+    // Each deployed digest's attestations (ADR 1324 decision 12): a digest
+    // whose provenance or SBOM does not verify under its pin, or whose
+    // attestations could not be read, is not deployed. Before any host.
+    if !o.verify_only {
+        let r = resolve(repo, o.component, o.goatnet, o.only_group)?;
+        let refs: Vec<String> = r
+            .members
+            .iter()
+            .filter_map(|g| want(repo, g, &r.var))
+            .collect();
+        for row in crate::preflight::image_attestation_rows(repo, o.component, &refs) {
+            let held = row.ok;
+            let detail = row.detail.clone();
+            checks.push(row);
+            if !held {
+                if o.dry_run {
+                    would_refuse.push("image-attestations".into());
+                } else {
+                    checks.push(refused(
+                        &format!("{name}/image-attestations"),
+                        detail,
+                        "see goatbuilder explain GB-678 (or GB-679 when the attestations could not be read)",
+                    ));
+                    return Ok((Report::new("deploy", checks, EXIT_REFUSED), graded));
+                }
+            }
+        }
+    }
     // The goatnet's signed intent (GB-383), as `pins --check` verifies it: offline,
     // from the checkout, before plan() opens a door. What is deployed is then what
     // the goatnet's CA signed. --verify-only deploys nothing and is not judged.

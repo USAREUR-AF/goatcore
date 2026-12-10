@@ -19,6 +19,10 @@ use super::{hex, refuse, Entry, LogKey, Refusal};
 pub const MEDIA_TYPE: &str = "application/vnd.dev.sigstore.bundle.v0.3+json";
 /// The largest bundle read. A release's is about 10 KiB.
 pub const MAX_BUNDLE: usize = 128 * 1024;
+/// The largest image attestation read ([`read_image_dsse`]): an image's SBOM
+/// lists every package of the image, and its bundle carries it whole (650 KB
+/// for the Ory Kratos FIPS image's).
+pub const MAX_IMAGE_BUNDLE: usize = 8 * 1024 * 1024;
 /// More proof hashes than a tree of 2^63 entries has.
 const MAX_HASHES: usize = 64;
 
@@ -227,11 +231,15 @@ fn shape(v: &serde_json::Value) -> bool {
 
 /// A bundle that parses, its media type the one read. Nothing in it is trusted yet.
 fn parse(bundle: &str) -> Result<Bundle, Refusal> {
-    if bundle.len() > MAX_BUNDLE {
+    parse_up_to(bundle, MAX_BUNDLE)
+}
+
+fn parse_up_to(bundle: &str, max: usize) -> Result<Bundle, Refusal> {
+    if bundle.len() > max {
         return Err(refuse(
             "bundle",
             format!(
-                "the bundle is {} bytes, and the most read is {MAX_BUNDLE}",
+                "the bundle is {} bytes, and the most read is {max}",
                 bundle.len()
             ),
         ));
@@ -367,7 +375,15 @@ pub struct Dsse {
 /// Read an attestation bundle: a DSSE envelope with one signature and a dsse
 /// entry. Nothing in it is trusted yet.
 pub fn read_dsse(bundle: &str) -> Result<(Entry, Inclusion, Dsse), Refusal> {
-    let b = parse(bundle)?;
+    dsse_of(parse(bundle)?)
+}
+
+/// [`read_dsse`] for an image's attestation, read up to [`MAX_IMAGE_BUNDLE`].
+pub fn read_image_dsse(bundle: &str) -> Result<(Entry, Inclusion, Dsse), Refusal> {
+    dsse_of(parse_up_to(bundle, MAX_IMAGE_BUNDLE)?)
+}
+
+fn dsse_of(b: Bundle) -> Result<(Entry, Inclusion, Dsse), Refusal> {
     if b.message_signature.is_some() {
         return Err(refuse(
             "bundle",

@@ -1097,6 +1097,17 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: release_deploy::ReleaseFileCmd,
     },
+    /// Hidden: each digest a component's rollout on a goatnet deploys, held to
+    /// its provenance and SBOM attestations (ADR 1324 decision 12), for
+    /// ops/scripts/deploy-component.sh, so both avenues run one implementation
+    /// (preflight::image_attestation_rows). One line per digest, `ok <detail>`
+    /// or `refused <detail>`; exit 1 when any is refused.
+    #[command(hide = true, name = "image-attestations")]
+    ImageAttestations {
+        component: String,
+        #[arg(long)]
+        goatnet: String,
+    },
     /// The declared secrets posture (ADR 1204): which store is in force
     /// (1password, openbao, sops, git-crypt, env-file, env), what is available,
     /// how to supply what is missing, and the store's own checks. `init --env
@@ -2422,6 +2433,26 @@ fn main() {
         Cmd::Lock(LockArgs { args }) => std::process::exit(lock::run(&repo, args)),
         Cmd::TypeSource { type_name, play, commit, pin } => std::process::exit(targets::source_check(&repo, type_name, play, commit.as_deref(), pin.as_deref())),
         Cmd::ReleaseFile { cmd } => std::process::exit(release_deploy::run(&repo, cmd)),
+        Cmd::ImageAttestations { component, goatnet } => {
+            let r = match push::resolve(&repo, component, goatnet, None) {
+                Ok(r) => r,
+                Err(e) => {
+                    println!("refused {component} on {goatnet} did not resolve: {e:#}");
+                    std::process::exit(1);
+                }
+            };
+            let refs: Vec<String> = r
+                .members
+                .iter()
+                .filter_map(|g| push::want(&repo, g, &r.var))
+                .collect();
+            let mut refused = false;
+            for row in preflight::image_attestation_rows(&repo, component, &refs) {
+                refused |= !row.ok;
+                println!("{} {}", if row.ok { "ok" } else { "refused" }, row.detail);
+            }
+            std::process::exit(i32::from(refused));
+        }
         Cmd::Validate { config: path } => {
             // A checkout with no config of its own (the open-source export) is judged by
             // the file that declares its goatnet, goatlite.yaml, when that is all it has.
