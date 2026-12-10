@@ -288,6 +288,40 @@ func endAnchorAllowances(ctx context.Context, tx *sqlx.Tx, anchor string) error 
 	return nil
 }
 
+// SlotLeafExpiry is an assigned slot's current leaf: the one its generation
+// names and no later leaf has replaced.
+type SlotLeafExpiry struct {
+	Generation int64  `db:"generation" json:"generation"`
+	Serial     string `db:"serial"     json:"serial"`
+	NotAfter   int64  `db:"not_after"  json:"not_after"`
+}
+
+// CurrentSlotLeaves returns anchor -> current leaf for every assigned slot
+// with a leaf on file, so an operator sees which leaves are due for rotation
+// before they expire.
+func (r *Registry) CurrentSlotLeaves(ctx context.Context) (map[string]SlotLeafExpiry, error) {
+	rows, cancel, err := r.reader().QueryContext(ctx,
+		`SELECT l.slot_id, l.generation, l.serial, l.not_after
+		   FROM slot_leaves l JOIN slots s ON s.slot_id = l.slot_id AND s.generation = l.generation
+		  WHERE s.assigned_to IS NOT NULL AND l.superseded_at IS NULL
+		  ORDER BY l.slot_id, l.issued_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	defer rows.Close()
+	out := map[string]SlotLeafExpiry{}
+	for rows.Next() {
+		var id string
+		var e SlotLeafExpiry
+		if err := rows.Scan(&id, &e.Generation, &e.Serial, &e.NotAfter); err != nil {
+			return nil, err
+		}
+		out[id] = e // the latest issued wins
+	}
+	return out, rows.Err()
+}
+
 // machineQuarantineSQL counts the free pool slots a custodian's machines left
 // in reuse quarantine: slots with an unexpired leaf minted while enrolled under
 // that custodian. $1 is the custodian, $2 the clock (Unix seconds).

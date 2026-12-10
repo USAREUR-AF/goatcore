@@ -23,6 +23,28 @@ Deferral is opt-in at every layer (a CLI flag the runner passes only when
 `ONBOARD_DEFER_CREDENTIAL` is set for that goatnet); a goatnet without the
 env var keeps minting at onboard.
 
+## Leaf lifetime and renewal
+
+**Built.** Every vendor and slot client leaf the portal mints is valid for
+`PORTAL_LEAF_VALIDITY`, a Go duration that the `goat-zenoh-portal` role sets from
+`portal_leaf_validity`, `8760h` by default. Unset or `0` means 8760h, and a value
+Go cannot parse (`90d`) stops the portal at start. The setting applies to leaves
+minted after it changes; a leaf already issued keeps its own `not_after`.
+
+Renewal is an operator duty: an operator rotates a leaf before its `not_after`
+with `POST /api/vendors/{anchor}/rotate` or, for a person, `POST
+/api/orgs/rotate` ([ADR 1044](../adr/1044-credential-rotation-in-place-reissue.md)),
+and delivers the new bundle. In slot mode a rotation moves the slot to its next
+generation, so the router reload watcher recreates the router to load the new
+leaf CN (`ops/ansible/roles/goat-zenoh/defaults/main.yml`). `GET
+/api/slots/lifecycle` lists, beside the lifecycle classes, each assigned slot's
+current leaf: `leaves.<anchor>` with `generation`, `serial` and `not_after` in
+Unix seconds.
+
+**Designed, not built** (goatcore #3379): a shorter default, in line with the
+90-day federation peering leaves; a person renewing their own credential from
+the console; and renewal that leaves the router's sessions in place.
+
 ## The mint-at-onboard path has its own silent hole
 
 A goatnet that keeps minting at onboard — which today is all of them — still

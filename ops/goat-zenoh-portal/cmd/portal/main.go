@@ -250,6 +250,7 @@ func cmdServe(args []string) error {
 		CAID:             cfg.CertSignCAID,
 		SiteID:           cfg.CertSignSiteID,
 		Org:              cfg.CertSignOrg,
+		Validity:         cfg.LeafValidity,
 		URIPrefix:        cfg.CertSignURIPrefix,
 		CNSuffix:         cfg.CertSignCNSuffix,
 		DNSSuffix:        cfg.CertSignDNSSuffix,
