@@ -407,6 +407,114 @@ DROP TRIGGER IF EXISTS goat_capture ON public.identities;
 CREATE TRIGGER goat_capture AFTER UPDATE OF state OR DELETE ON public.identities
   FOR EACH ROW EXECUTE FUNCTION goat_capture_identities();
 
+-- THE OWNER'S EDIT AFTER A LOCAL CORRECTION (issue #3257).
+-- The local correction above (goat_revocations_on_insert at the revoking
+-- site) is a write to this site's copy of the identity row. When the owner
+-- site edits the identity while the sites are cut off, Spock settles the two
+-- updates of the one row by commit time (last update wins). The owner's edit
+-- is later in real time, but a site whose clock runs behind stamps it
+-- earlier, and this site keeps its own row: the owner's edit is lost here and
+-- the sites differ after the heal. Spock records the conflict in
+-- spock.resolutions, with the owner's row as remote_tuple (Spock writes that
+-- table without firing triggers, so it is read, not hooked).
+-- goat_owner_edits_reapply(), run by every site's directives tick
+-- (spock-hub-directives.sh), applies the owner's row when the row Spock
+-- dropped came from the identity's owner, the row it kept was this site's own
+-- write to an identity the ledger holds, and this site's row is still the row
+-- Spock kept. What the owner may edit is the owner's whatever the clocks
+-- say, and the guard below keeps the identity inactive. Each conflict is
+-- applied once (goat_owner_edits_applied, this site's own table); repair
+-- mode, so nothing replicates.
+CREATE TABLE IF NOT EXISTS public.goat_owner_edits_applied (
+  resolution_id integer NOT NULL,
+  node_name     text    NOT NULL,
+  applied_at    timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (resolution_id, node_name)
+);
+
+-- The Spock node a resolution's remote_origin names (spock.resolutions
+-- records the remote side as the Spock node id).
+CREATE OR REPLACE FUNCTION goat_origin_node(p_origin integer) RETURNS text
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog, public AS $$
+DECLARE node text;
+BEGIN
+  IF to_regclass('spock.node') IS NULL THEN RETURN NULL; END IF;
+  EXECUTE 'SELECT node_name::text FROM spock.node WHERE node_id = $1' INTO node USING p_origin::oid;
+  RETURN node;
+END $$;
+REVOKE ALL ON FUNCTION goat_origin_node(integer) FROM PUBLIC;
+
+CREATE OR REPLACE FUNCTION goat_owner_edits_reapply() RETURNS integer
+LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
+DECLARE
+  r record; remote public.identities; kept public.identities; here public.identities;
+  owner text; node text; cols text; rcols text; n integer := 0;
+  rj jsonb;
+  repair boolean := to_regprocedure('spock.repair_mode(boolean)') IS NOT NULL;
+BEGIN
+  IF to_regclass('spock.resolutions') IS NULL THEN RETURN 0; END IF;
+  FOR r IN EXECUTE
+    'SELECT x.id, x.node_name::text AS node_name, x.remote_origin, x.local_tuple, x.remote_tuple
+       FROM spock.resolutions x
+      WHERE x.relname IN (''identities'', ''public.identities'')
+        AND x.conflict_type = ''update_update'' AND x.conflict_resolution = ''keep_local''
+        AND x.local_origin = 0 AND x.remote_tuple IS NOT NULL AND x.local_tuple IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM public.goat_owner_edits_applied a
+                         WHERE a.resolution_id = x.id AND a.node_name = x.node_name::text)
+      ORDER BY x.id'
+  LOOP
+    INSERT INTO public.goat_owner_edits_applied (resolution_id, node_name) VALUES (r.id, r.node_name);
+    remote := jsonb_populate_record(NULL::public.identities, r.remote_tuple::jsonb);
+    kept   := jsonb_populate_record(NULL::public.identities, r.local_tuple::jsonb);
+    IF remote.id IS NULL OR NOT goat_identity_held(remote.id::text) THEN CONTINUE; END IF;
+    SELECT * INTO here FROM public.identities WHERE id = remote.id;
+    -- This site's row must still be the row Spock kept: a later change that
+    -- arrived in order is never overwritten by an earlier one.
+    IF NOT FOUND OR here.traits IS DISTINCT FROM kept.traits
+       OR here.metadata_public IS DISTINCT FROM kept.metadata_public
+       OR here.metadata_admin IS DISTINCT FROM kept.metadata_admin THEN
+      CONTINUE;
+    END IF;
+    owner := nullif(here.metadata_admin ->> 'owner_site', '');
+    IF owner IS NULL AND to_regprocedure('goat_identity_owner(jsonb)') IS NOT NULL THEN
+      EXECUTE 'SELECT goat_identity_owner($1)' INTO owner USING here.metadata_admin;
+    END IF;
+    node := goat_origin_node(r.remote_origin);
+    IF owner IS NULL OR node IS NULL
+       OR NOT (node = owner OR node = owner || '_' || current_database()) THEN
+      CONTINUE;
+    END IF;
+    IF repair THEN PERFORM spock.repair_mode(true); END IF;
+    -- Applied as Spock's apply would have applied it: in replica mode, so
+    -- the triggers that act on local writes (the owner rule) stand aside as
+    -- they do for every change that arrives from the owner, and the ALWAYS
+    -- triggers (the guard below) still run.
+    PERFORM set_config('session_replication_role', 'replica', true);
+    -- Every column of the owner's row, as this Kratos has them, but id and
+    -- the two the guard sets (state, state_changed_at). A jsonb column is
+    -- taken from the tuple as jsonb, so the owner's JSON null stays the JSON
+    -- null its Kratos wrote (jsonb_populate_record would make it SQL NULL);
+    -- every other column through jsonb_populate_record.
+    rj := r.remote_tuple::jsonb;
+    SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum),
+           string_agg(CASE WHEN a.atttypid = 'jsonb'::regtype
+                           THEN format('($1 -> %L)', a.attname)
+                           ELSE 'x.' || quote_ident(a.attname) END, ', ' ORDER BY a.attnum)
+      INTO cols, rcols
+      FROM pg_attribute a
+     WHERE a.attrelid = 'public.identities'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+       AND a.attname NOT IN ('id', 'state', 'state_changed_at');
+    EXECUTE format('UPDATE public.identities t SET (%s) = (SELECT %s FROM jsonb_populate_record(NULL::public.identities, $1) x) WHERE t.id = $2',
+                   cols, rcols)
+      USING rj, remote.id;
+    PERFORM set_config('session_replication_role', 'origin', true);
+    IF repair THEN PERFORM spock.repair_mode(false); END IF;
+    n := n + 1;
+  END LOOP;
+  RETURN n;
+END $$;
+REVOKE ALL ON FUNCTION goat_owner_edits_reapply() FROM PUBLIC;
+
 -- GUARD (ALWAYS).
 CREATE OR REPLACE FUNCTION goat_guard_identities() RETURNS trigger
 LANGUAGE plpgsql AS $$
