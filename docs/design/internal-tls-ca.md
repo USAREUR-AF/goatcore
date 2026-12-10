@@ -249,9 +249,8 @@ tls:
     default:
       minVersion: VersionTLS13
       cipherSuites:
-        # FIPS 140-3-aligned, per ADR 0708 inheritance:
+        # AES-GCM only: ADR 1302 decision 1 removes ChaCha20-Poly1305
         - TLS_AES_256_GCM_SHA384
-        - TLS_CHACHA20_POLY1305_SHA256
   certificates:
     - certFile: /etc/goat/tls/mgmt-a/cert.pem
       keyFile: /etc/goat/tls/mgmt-a/key.pem
@@ -541,7 +540,10 @@ echo "ceremony complete: root ca/root-cert.pem, leaf state/mgmt-a-cert.pem"
 
 - **Not workload identity.** SPIFFE/SPIRE per
   ADR 0412 is a
-  separate layer for short-lived workload SVIDs (Phase 3+).
+  separate layer for short-lived workload SVIDs, required on every site
+  ([ADR 1302](../adr/1302-every-hop-is-encrypted-and-authenticated-on-a-fips-140-3-validated-module.md)
+  decision 4); workload hops take SPIFFE certificates, and this CA issues a
+  hop certificate only where SPIRE cannot run.
   This doc covers platform-service TLS (long-lived per-service
   certs).
 - **Not threshold signing.** Block 43 FROST K-of-N over

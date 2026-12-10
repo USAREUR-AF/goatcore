@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Accepted (2026-12-07). Designed and being built: no hop or component this decision covers has changed yet; [`validated-encryption-every-hop.md`](../design/validated-encryption-every-hop.md) holds the build, one pull request per component, and each row's state. Validation and deployment follow goatbuilder 1.0, as the first rows of its fast-follow list |
+| Status | Accepted (2026-12-07). Built in part, measured in part; [`validated-encryption-every-hop.md`](../design/validated-encryption-every-hop.md) holds the build, one pull request per component, and each row's state. Validation and deployment follow goatbuilder 1.0, as the first rows of its fast-follow list (decision 12), with one exception: wave 1 (Kratos and Hydra, the SPIRE server and agent, the data router) runs on the development goatnet, approved by the maintainer on 2026-12-10 for that goatnet alone, and each of its probes passes there (measured). The "Ed25519 chain" of decision 4 and of the alternatives is the site CA's Ed25519 leaves under its ECDSA P-256 root ([`internal-tls-ca.md`](../design/internal-tls-ca.md) §2) |
 | Date | 2026-12-07 |
 | Repo scope | goat core: `ops/compose/`, `ops/ansible/roles/` (every role that starts a service), `ops/ansible/templates/traefik-acme/`, `ops/grant-crypto/`, `ops/simple-bn/`, `ops/zenoh/pqc-image/`, `ops/postgres/`; design [`validated-encryption-every-hop.md`](../design/validated-encryption-every-hop.md) |
 | Supersedes | — |
