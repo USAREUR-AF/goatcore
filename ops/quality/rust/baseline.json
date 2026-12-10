@@ -169,35 +169,35 @@
   "crap": {
     "threshold": 30,
     "coverage_of": "cargo llvm-cov --workspace --ignore-run-fail (all tests of the crates/ workspace)",
-    "measured_at": "196030ed41e3e79e6cb6e779fc8da4be6aef66c4",
+    "measured_at": "c105b6f1332319801c1a63b1dc27dbcd2b57364b",
     "functions": [
       {
         "file": "goatbuilder/src/federate/mod.rs",
         "function": "federate_with",
-        "complexity": 368,
-        "coverage": 0.1549,
-        "crap": 82105.24
+        "complexity": 387,
+        "coverage": 0.1509,
+        "crap": 92072.03
       },
       {
         "file": "goatbuilder/src/federate/admit.rs",
         "function": "admit",
-        "complexity": 235,
+        "complexity": 254,
         "coverage": 0.0,
-        "crap": 55460.0
+        "crap": 64770.0
       },
       {
         "file": "goatbuilder/src/release.rs",
         "function": "release_inner",
-        "complexity": 155,
-        "coverage": 0.0288,
-        "crap": 22163.45
+        "complexity": 156,
+        "coverage": 0.0247,
+        "crap": 22732.88
       },
       {
         "file": "goatbuilder/src/doctor.rs",
         "function": "target",
-        "complexity": 135,
+        "complexity": 139,
         "coverage": 0.0,
-        "crap": 18360.0
+        "crap": 19460.0
       },
       {
         "file": "goat-cli/src/cmd/members.rs",
@@ -217,29 +217,29 @@
         "file": "goatbuilder/src/image.rs",
         "function": "run",
         "complexity": 107,
-        "coverage": 0.0407,
-        "crap": 10214.2
+        "coverage": 0.0255,
+        "crap": 10702.3
+      },
+      {
+        "file": "goatbuilder/src/standup.rs",
+        "function": "standup",
+        "complexity": 162,
+        "coverage": 0.3105,
+        "crap": 8764.66
       },
       {
         "file": "goat-cli/src/cmd/admin.rs",
         "function": "run",
         "complexity": 131,
-        "coverage": 0.2439,
-        "crap": 7548.89
-      },
-      {
-        "file": "goatbuilder/src/standup.rs",
-        "function": "standup",
-        "complexity": 157,
-        "coverage": 0.3717,
-        "crap": 6270.65
+        "coverage": 0.2459,
+        "crap": 7490.18
       },
       {
         "file": "goatbuilder/src/promote.rs",
         "function": "check_failures",
         "complexity": 150,
-        "coverage": 0.4195,
-        "crap": 4551.38
+        "coverage": 0.3875,
+        "crap": 5320.12
       },
       {
         "file": "goat-cli/src/cmd/health.rs",
@@ -256,6 +256,20 @@
         "crap": 4290.0
       },
       {
+        "file": "goatbuilder/src/push.rs",
+        "function": "deploy_graded",
+        "complexity": 187,
+        "coverage": 0.524,
+        "crap": 3958.41
+      },
+      {
+        "file": "goatbuilder/src/federate/ca_stages.rs",
+        "function": "run",
+        "complexity": 63,
+        "coverage": 0.0155,
+        "crap": 3850.29
+      },
+      {
         "file": "goatbuilder/src/federate/handoff.rs",
         "function": "place",
         "complexity": 58,
@@ -263,18 +277,18 @@
         "crap": 3422.0
       },
       {
-        "file": "goatbuilder/src/main.rs",
-        "function": "main",
-        "complexity": 349,
-        "coverage": 0.7113,
-        "crap": 3279.83
-      },
-      {
         "file": "goatbuilder/src/play_rollback.rs",
         "function": "rollback",
         "complexity": 56,
         "coverage": 0.0,
         "crap": 3192.0
+      },
+      {
+        "file": "goatbuilder/src/main.rs",
+        "function": "main",
+        "complexity": 352,
+        "coverage": 0.7189,
+        "crap": 3104.12
       },
       {
         "file": "goatbuilder/src/federate/handoff.rs",
@@ -298,13 +312,6 @@
         "crap": 3063.68
       },
       {
-        "file": "goatbuilder/src/federate/ca_stages.rs",
-        "function": "run",
-        "complexity": 57,
-        "coverage": 0.0297,
-        "crap": 3025.03
-      },
-      {
         "file": "goatbuilder/src/release_deploy.rs",
         "function": "rollback",
         "complexity": 54,
@@ -315,15 +322,8 @@
         "file": "goatbuilder/src/promote.rs",
         "function": "cmd_review",
         "complexity": 55,
-        "coverage": 0.0494,
-        "crap": 2653.48
-      },
-      {
-        "file": "panoscope-core/src/meshgraph.rs",
-        "function": "build",
-        "complexity": 174,
-        "coverage": 0.5842,
-        "crap": 2350.47
+        "coverage": 0.0649,
+        "crap": 2528.43
       },
       {
         "file": "goat-cli/src/tui/top.rs",
@@ -333,11 +333,32 @@
         "crap": 2256.0
       },
       {
+        "file": "panoscope-core/src/meshgraph.rs",
+        "function": "build",
+        "complexity": 174,
+        "coverage": 0.5938,
+        "crap": 2203.17
+      },
+      {
+        "file": "goatbuilder/src/fastlane.rs",
+        "function": "run",
+        "complexity": 88,
+        "coverage": 0.358,
+        "crap": 2137.13
+      },
+      {
         "file": "goatbuilder/src/rollback.rs",
         "function": "roll",
         "complexity": 56,
-        "coverage": 0.1345,
-        "crap": 2089.19
+        "coverage": 0.1294,
+        "crap": 2125.34
+      },
+      {
+        "file": "goatbuilder/src/joinnode.rs",
+        "function": "execute",
+        "complexity": 104,
+        "coverage": 0.4313,
+        "crap": 2093.37
       },
       {
         "file": "goat-cli/src/cmd/warrant_membership.rs",
@@ -347,36 +368,29 @@
         "crap": 1980.0
       },
       {
-        "file": "goatbuilder/src/fastlane.rs",
+        "file": "goatbuilder/src/doctor.rs",
         "function": "run",
-        "complexity": 88,
-        "coverage": 0.3802,
-        "crap": 1931.83
+        "complexity": 91,
+        "coverage": 0.3915,
+        "crap": 1956.8
       },
       {
         "file": "goatbuilder/src/federate/backout.rs",
         "function": "backout_with",
         "complexity": 174,
-        "coverage": 0.6178,
-        "crap": 1864.33
-      },
-      {
-        "file": "goatbuilder/src/joinnode.rs",
-        "function": "execute",
-        "complexity": 97,
-        "coverage": 0.4427,
-        "crap": 1725.59
-      },
-      {
-        "file": "goat-cli/src/cmd/admin.rs",
-        "function": "provision_ory_native",
-        "complexity": 41,
-        "coverage": 0.0,
-        "crap": 1722.0
+        "coverage": 0.6161,
+        "crap": 1886.98
       },
       {
         "file": "goatbuilder/src/release.rs",
         "function": "Run<'a>::rows_on",
+        "complexity": 42,
+        "coverage": 0.0,
+        "crap": 1806.0
+      },
+      {
+        "file": "goat-cli/src/cmd/admin.rs",
+        "function": "provision_ory_native",
         "complexity": 41,
         "coverage": 0.0,
         "crap": 1722.0
@@ -396,13 +410,6 @@
         "crap": 1640.0
       },
       {
-        "file": "goatbuilder/src/push.rs",
-        "function": "deploy_graded",
-        "complexity": 166,
-        "coverage": 0.6368,
-        "crap": 1486.24
-      },
-      {
         "file": "goat-cli/src/cmd/admin.rs",
         "function": "reissue_device_key_native",
         "complexity": 38,
@@ -420,22 +427,15 @@
         "file": "panoscope-core/src/meshgraph.rs",
         "function": "collect_findings",
         "complexity": 56,
-        "coverage": 0.2451,
-        "crap": 1405.1
-      },
-      {
-        "file": "goatbuilder/src/doctor.rs",
-        "function": "run",
-        "complexity": 89,
-        "coverage": 0.4517,
-        "crap": 1394.67
+        "coverage": 0.2423,
+        "crap": 1420.17
       },
       {
         "file": "goat-cli/src/cmd/admin.rs",
         "function": "client_onboard",
         "complexity": 40,
-        "coverage": 0.0854,
-        "crap": 1264.09
+        "coverage": 0.0859,
+        "crap": 1262.08
       },
       {
         "file": "goat-cli/src/cmd/admin.rs",
@@ -466,6 +466,13 @@
         "crap": 1190.0
       },
       {
+        "file": "goatbuilder/src/promote.rs",
+        "function": "build_review",
+        "complexity": 35,
+        "coverage": 0.0233,
+        "crap": 1176.35
+      },
+      {
         "file": "goat-cli/src/cmd/update.rs",
         "function": "run",
         "complexity": 33,
@@ -487,18 +494,18 @@
         "crap": 1122.0
       },
       {
-        "file": "goatbuilder/src/promote.rs",
-        "function": "build_review",
-        "complexity": 35,
-        "coverage": 0.04,
-        "crap": 1118.8
-      },
-      {
         "file": "goat-cli/src/cmd/admin.rs",
         "function": "run_operator_key",
         "complexity": 46,
         "coverage": 0.2384,
         "crap": 980.75
+      },
+      {
+        "file": "goatbuilder/src/tutor.rs",
+        "function": "run",
+        "complexity": 53,
+        "coverage": 0.3318,
+        "crap": 891.05
       },
       {
         "file": "goat-cli/src/cmd/blob.rs",
@@ -599,11 +606,18 @@
         "crap": 702.0
       },
       {
-        "file": "goatbuilder/src/tutor.rs",
+        "file": "goatbuilder/src/standup.rs",
+        "function": "check_targets",
+        "complexity": 37,
+        "coverage": 0.2308,
+        "crap": 660.05
+      },
+      {
+        "file": "goatbuilder/src/pins.rs",
         "function": "run",
-        "complexity": 53,
-        "coverage": 0.3913,
-        "crap": 686.52
+        "complexity": 45,
+        "coverage": 0.3297,
+        "crap": 654.86
       },
       {
         "file": "goat-cli/src/cmd/access.rs",
@@ -646,13 +660,6 @@
         "complexity": 25,
         "coverage": 0.0,
         "crap": 650.0
-      },
-      {
-        "file": "goatbuilder/src/standup.rs",
-        "function": "check_targets",
-        "complexity": 37,
-        "coverage": 0.2391,
-        "crap": 640.1
       },
       {
         "file": "goat-cli/src/cmd/admin.rs",
@@ -704,18 +711,11 @@
         "crap": 600.0
       },
       {
-        "file": "goatbuilder/src/joinnode.rs",
-        "function": "Converge<'_>::oidc_surfaces",
-        "complexity": 33,
-        "coverage": 0.2115,
-        "crap": 566.87
-      },
-      {
         "file": "goat-cli/src/cmd/pubsub.rs",
         "function": "open_zenoh_session_opts",
         "complexity": 26,
-        "coverage": 0.075,
-        "crap": 561.02
+        "coverage": 0.0741,
+        "crap": 562.59
       },
       {
         "file": "goat-cli/src/cmd/admin.rs",
@@ -795,18 +795,11 @@
         "crap": 552.0
       },
       {
-        "file": "goatbuilder/src/pins.rs",
-        "function": "run",
-        "complexity": 45,
-        "coverage": 0.375,
-        "crap": 539.38
-      },
-      {
         "file": "goatbuilder/src/targets.rs",
         "function": "covers",
         "complexity": 26,
-        "coverage": 0.0938,
-        "crap": 529.06
+        "coverage": 0.0909,
+        "crap": 533.9
       },
       {
         "file": "goat-cli/src/cmd/admin.rs",
@@ -830,18 +823,32 @@
         "crap": 506.0
       },
       {
-        "file": "goat-cli/src/cmd/flow.rs",
-        "function": "collect",
-        "complexity": 25,
-        "coverage": 0.1045,
-        "crap": 473.82
-      },
-      {
         "file": "goatbuilder/src/promote.rs",
         "function": "cmd_status",
         "complexity": 23,
-        "coverage": 0.0545,
-        "crap": 470.14
+        "coverage": 0.0357,
+        "crap": 497.34
+      },
+      {
+        "file": "goatbuilder/src/output.rs",
+        "function": "release_page",
+        "complexity": 113,
+        "coverage": 0.6926,
+        "crap": 483.91
+      },
+      {
+        "file": "goatbuilder/src/joinnode.rs",
+        "function": "Converge<'_>::oidc_surfaces",
+        "complexity": 32,
+        "coverage": 0.25,
+        "crap": 464.0
+      },
+      {
+        "file": "goat-cli/src/cmd/flow.rs",
+        "function": "collect",
+        "complexity": 25,
+        "coverage": 0.1111,
+        "crap": 463.97
       },
       {
         "file": "goat-cli/src/cmd/access.rs",
@@ -867,6 +874,13 @@
       {
         "file": "goat-cli/src/names.rs",
         "function": "refresh_inner",
+        "complexity": 21,
+        "coverage": 0.0,
+        "crap": 462.0
+      },
+      {
+        "file": "goatbuilder/src/federate/ca_stages.rs",
+        "function": "switch_back",
         "complexity": 21,
         "coverage": 0.0,
         "crap": 462.0
@@ -910,8 +924,15 @@
         "file": "goat-cli/src/cmd/heal.rs",
         "function": "run",
         "complexity": 22,
-        "coverage": 0.0323,
-        "crap": 460.6
+        "coverage": 0.0316,
+        "crap": 461.55
+      },
+      {
+        "file": "goatbuilder/src/federate/rotation.rs",
+        "function": "rotate",
+        "complexity": 33,
+        "coverage": 0.2727,
+        "crap": 451.96
       },
       {
         "file": "goat-cli/src/cmd/admin.rs",
@@ -947,13 +968,6 @@
         "complexity": 20,
         "coverage": 0.0,
         "crap": 420.0
-      },
-      {
-        "file": "goatbuilder/src/federate/rotation.rs",
-        "function": "rotate",
-        "complexity": 33,
-        "coverage": 0.2917,
-        "crap": 419.97
       },
       {
         "file": "goat-cli/src/cmd/acl.rs",
@@ -993,13 +1007,6 @@
       {
         "file": "goat-cli/src/tui/diagnose.rs",
         "function": "event_loop",
-        "complexity": 19,
-        "coverage": 0.0,
-        "crap": 380.0
-      },
-      {
-        "file": "goatbuilder/src/federate/ca_stages.rs",
-        "function": "switch_back",
         "complexity": 19,
         "coverage": 0.0,
         "crap": 380.0
@@ -1050,8 +1057,8 @@
         "file": "panoscope-core/src/meshgraph.rs",
         "function": "build_template",
         "complexity": 44,
-        "coverage": 0.4458,
-        "crap": 373.54
+        "coverage": 0.4432,
+        "crap": 378.2
       },
       {
         "file": "goat-cli/src/cmd/access.rs",
@@ -1085,8 +1092,8 @@
         "file": "goat-cli/src/cmd/services.rs",
         "function": "run",
         "complexity": 22,
-        "coverage": 0.1569,
-        "crap": 312.06
+        "coverage": 0.1509,
+        "crap": 318.29
       },
       {
         "file": "goat-cli/src/cmd/access.rs",
@@ -1119,13 +1126,6 @@
       {
         "file": "goatbuilder/src/federate/handoff.rs",
         "function": "phase_11_expect",
-        "complexity": 17,
-        "coverage": 0.0,
-        "crap": 306.0
-      },
-      {
-        "file": "goatbuilder/src/joinnode.rs",
-        "function": "lan_zone_file",
         "complexity": 17,
         "coverage": 0.0,
         "crap": 306.0
@@ -1166,25 +1166,32 @@
         "crap": 306.0
       },
       {
-        "file": "goat-federation/src/verbs/init.rs",
-        "function": "run_init_measured",
-        "complexity": 59,
-        "coverage": 0.5868,
-        "crap": 304.58
-      },
-      {
         "file": "goat-cli/src/cmd/pubsub.rs",
         "function": "run_sub",
         "complexity": 23,
-        "coverage": 0.191,
-        "crap": 303.09
+        "coverage": 0.1889,
+        "crap": 305.28
       },
       {
-        "file": "goatbuilder/src/joinnode.rs",
-        "function": "Converge<'_>::site_services",
-        "complexity": 33,
-        "coverage": 0.3784,
-        "crap": 294.55
+        "file": "goat-federation/src/verbs/init.rs",
+        "function": "run_init_measured",
+        "complexity": 59,
+        "coverage": 0.5906,
+        "crap": 297.86
+      },
+      {
+        "file": "goat-cli/src/errors.rs",
+        "function": "GoatError::summary",
+        "complexity": 35,
+        "coverage": 0.4038,
+        "crap": 294.6
+      },
+      {
+        "file": "goat-cli/src/cmd/inspect.rs",
+        "function": "run",
+        "complexity": 22,
+        "coverage": 0.1892,
+        "crap": 279.98
       },
       {
         "file": "goat-cli/src/cmd/admin.rs",
@@ -1192,13 +1199,6 @@
         "complexity": 74,
         "coverage": 0.6667,
         "crap": 276.75
-      },
-      {
-        "file": "goat-cli/src/cmd/inspect.rs",
-        "function": "run",
-        "complexity": 22,
-        "coverage": 0.1944,
-        "crap": 275.05
       },
       {
         "file": "goat-cli/src/cmd/admin.rs",
@@ -1278,11 +1278,11 @@
         "crap": 272.0
       },
       {
-        "file": "goat-federation/src/render.rs",
-        "function": "parse_agreement",
-        "complexity": 49,
-        "coverage": 0.5541,
-        "crap": 261.87
+        "file": "goatbuilder/src/joinnode.rs",
+        "function": "plan",
+        "complexity": 157,
+        "coverage": 0.8375,
+        "crap": 262.77
       },
       {
         "file": "goat-cli/src/cmd/access.rs",
@@ -1290,6 +1290,13 @@
         "complexity": 18,
         "coverage": 0.1053,
         "crap": 250.05
+      },
+      {
+        "file": "goat-federation/src/render.rs",
+        "function": "parse_agreement",
+        "complexity": 49,
+        "coverage": 0.5658,
+        "crap": 245.54
       },
       {
         "file": "goat-cli/src/cmd/admin.rs",
@@ -1390,6 +1397,13 @@
         "crap": 240.0
       },
       {
+        "file": "goatbuilder/src/joinnode.rs",
+        "function": "goatnet_hub",
+        "complexity": 87,
+        "coverage": 0.732,
+        "crap": 232.69
+      },
+      {
         "file": "goat-cli/src/cmd/doctor.rs",
         "function": "run",
         "complexity": 72,
@@ -1402,6 +1416,13 @@
         "complexity": 56,
         "coverage": 0.625,
         "crap": 221.38
+      },
+      {
+        "file": "goatbuilder/src/i18n.rs",
+        "function": "localize_command",
+        "complexity": 17,
+        "coverage": 0.1176,
+        "crap": 215.56
       },
       {
         "file": "goatbuilder/src/main.rs",
@@ -1486,27 +1507,6 @@
         "complexity": 14,
         "coverage": 0.0,
         "crap": 210.0
-      },
-      {
-        "file": "goat-cli/src/errors.rs",
-        "function": "GoatError::summary",
-        "complexity": 35,
-        "coverage": 0.4773,
-        "crap": 209.94
-      },
-      {
-        "file": "goatbuilder/src/joinnode.rs",
-        "function": "goatnet_hub",
-        "complexity": 87,
-        "coverage": 0.75,
-        "crap": 205.27
-      },
-      {
-        "file": "goatbuilder/src/i18n.rs",
-        "function": "localize_command",
-        "complexity": 17,
-        "coverage": 0.1429,
-        "crap": 198.97
       },
       {
         "file": "goat-cli/src/cmd/access.rs",
@@ -1740,11 +1740,11 @@
         "crap": 182.0
       },
       {
-        "file": "goatbuilder/src/tutor.rs",
-        "function": "log_run",
-        "complexity": 21,
-        "coverage": 0.2973,
-        "crap": 174.02
+        "file": "goatbuilder/src/standup.rs",
+        "function": "read_site_in",
+        "complexity": 67,
+        "coverage": 0.7059,
+        "crap": 181.19
       },
       {
         "file": "goat-cli/src/cmd/admin.rs",
@@ -1754,11 +1754,11 @@
         "crap": 161.43
       },
       {
-        "file": "goatbuilder/src/joinnode.rs",
-        "function": "plan",
-        "complexity": 143,
-        "coverage": 0.9071,
-        "crap": 159.4
+        "file": "goat-cli/src/cmd/ui.rs",
+        "function": "run",
+        "complexity": 14,
+        "coverage": 0.0938,
+        "crap": 159.86
       },
       {
         "file": "goatbuilder/src/deprecation.rs",
@@ -1766,6 +1766,13 @@
         "complexity": 34,
         "coverage": 0.5246,
         "crap": 158.2
+      },
+      {
+        "file": "goatbuilder/src/standup.rs",
+        "function": "plan",
+        "complexity": 132,
+        "coverage": 0.8878,
+        "crap": 156.61
       },
       {
         "file": "goat-cli/src/cmd/access.rs",
@@ -1798,13 +1805,6 @@
       {
         "file": "goat-cli/src/cmd/schema.rs",
         "function": "render_pretty",
-        "complexity": 12,
-        "coverage": 0.0,
-        "crap": 156.0
-      },
-      {
-        "file": "goat-cli/src/cmd/sealed.rs",
-        "function": "seal_for",
         "complexity": 12,
         "coverage": 0.0,
         "crap": 156.0
@@ -1847,6 +1847,13 @@
       {
         "file": "goatbuilder/src/federate/ca_stages.rs",
         "function": "distrust",
+        "complexity": 12,
+        "coverage": 0.0,
+        "crap": 156.0
+      },
+      {
+        "file": "goatbuilder/src/federate/ca_stages.rs",
+        "function": "plan",
         "complexity": 12,
         "coverage": 0.0,
         "crap": 156.0
@@ -1915,18 +1922,18 @@
         "crap": 156.0
       },
       {
-        "file": "goat-cli/src/cmd/ui.rs",
-        "function": "run",
-        "complexity": 14,
-        "coverage": 0.1034,
-        "crap": 155.27
-      },
-      {
         "file": "panoscope-core/src/meshgraph.rs",
         "function": "apply_geometry",
         "complexity": 30,
-        "coverage": 0.4937,
-        "crap": 146.81
+        "coverage": 0.4845,
+        "crap": 153.29
+      },
+      {
+        "file": "goatbuilder/src/pins.rs",
+        "function": "load_caps",
+        "complexity": 19,
+        "coverage": 0.2941,
+        "crap": 145.98
       },
       {
         "file": "goat-cli/src/cmd/mock.rs",
@@ -1936,25 +1943,18 @@
         "crap": 144.82
       },
       {
-        "file": "goatbuilder/src/survey.rs",
-        "function": "analyze",
-        "complexity": 114,
-        "coverage": 0.8682,
-        "crap": 143.75
+        "file": "goatbuilder/src/bundle.rs",
+        "function": "bundle",
+        "complexity": 89,
+        "coverage": 0.8084,
+        "crap": 144.71
       },
       {
-        "file": "goatbuilder/src/federate/confirm.rs",
-        "function": "exchange",
-        "complexity": 85,
-        "coverage": 0.8013,
-        "crap": 141.68
-      },
-      {
-        "file": "goatbuilder/src/pins.rs",
-        "function": "load_caps",
-        "complexity": 19,
-        "coverage": 0.3125,
-        "crap": 136.31
+        "file": "goat-cli/src/cmd/tutor.rs",
+        "function": "run",
+        "complexity": 18,
+        "coverage": 0.2877,
+        "crap": 135.09
       },
       {
         "file": "goat-cli/src/cmd/platform_admin.rs",
@@ -1964,11 +1964,32 @@
         "crap": 134.32
       },
       {
-        "file": "goatbuilder/src/standup.rs",
-        "function": "plan",
-        "complexity": 121,
-        "coverage": 0.9071,
-        "crap": 132.74
+        "file": "goatbuilder/src/federate/confirm.rs",
+        "function": "exchange",
+        "complexity": 85,
+        "coverage": 0.811,
+        "crap": 133.78
+      },
+      {
+        "file": "goatbuilder/src/pins.rs",
+        "function": "validate",
+        "complexity": 62,
+        "coverage": 0.7348,
+        "crap": 133.7
+      },
+      {
+        "file": "goatbuilder/src/federate/ca_stages.rs",
+        "function": "preconditions",
+        "complexity": 71,
+        "coverage": 0.7686,
+        "crap": 133.46
+      },
+      {
+        "file": "goatbuilder/src/survey.rs",
+        "function": "analyze",
+        "complexity": 114,
+        "coverage": 0.8864,
+        "crap": 133.05
       },
       {
         "file": "goat-cli/src/cmd/admin.rs",
@@ -2043,6 +2064,13 @@
       {
         "file": "goat-cli/src/cmd/sealed.rs",
         "function": "fetch_verified_bundles",
+        "complexity": 11,
+        "coverage": 0.0,
+        "crap": 132.0
+      },
+      {
+        "file": "goat-cli/src/cmd/sealed.rs",
+        "function": "seal_for",
         "complexity": 11,
         "coverage": 0.0,
         "crap": 132.0
@@ -2167,25 +2195,18 @@
         "crap": 132.0
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
-        "function": "summary",
-        "complexity": 67,
-        "coverage": 0.76,
-        "crap": 129.06
+        "file": "goatbuilder/src/promote.rs",
+        "function": "build_readiness",
+        "complexity": 12,
+        "coverage": 0.0638,
+        "crap": 130.16
       },
       {
         "file": "goatbuilder/src/federate/run.rs",
         "function": "Run::begin",
         "complexity": 46,
-        "coverage": 0.6647,
-        "crap": 125.77
-      },
-      {
-        "file": "goatbuilder/src/promote.rs",
-        "function": "build_readiness",
-        "complexity": 12,
-        "coverage": 0.0882,
-        "crap": 121.16
+        "coverage": 0.6706,
+        "crap": 121.63
       },
       {
         "file": "goat-cli/src/cmd/doctor.rs",
@@ -2202,25 +2223,11 @@
         "crap": 119.83
       },
       {
-        "file": "goatbuilder/src/output.rs",
-        "function": "release_page",
-        "complexity": 83,
-        "coverage": 0.8255,
-        "crap": 119.61
-      },
-      {
-        "file": "goat-cli/src/cmd/tutor.rs",
-        "function": "run",
-        "complexity": 18,
-        "coverage": 0.3279,
-        "crap": 116.37
-      },
-      {
-        "file": "goat-cli/src/cmd/topic.rs",
-        "function": "run",
-        "complexity": 13,
-        "coverage": 0.1515,
-        "crap": 116.24
+        "file": "goatbuilder/src/doctor.rs",
+        "function": "summary",
+        "complexity": 67,
+        "coverage": 0.7812,
+        "crap": 114.02
       },
       {
         "file": "goat-cli/src/names.rs",
@@ -2228,6 +2235,20 @@
         "complexity": 13,
         "coverage": 0.1618,
         "crap": 112.52
+      },
+      {
+        "file": "goatbuilder/src/standup.rs",
+        "function": "mock",
+        "complexity": 46,
+        "coverage": 0.6854,
+        "crap": 111.89
+      },
+      {
+        "file": "goatbuilder/src/push.rs",
+        "function": "skip_hosts",
+        "complexity": 12,
+        "coverage": 0.1176,
+        "crap": 110.94
       },
       {
         "file": "goat-cli/src/cmd/access.rs",
@@ -2253,13 +2274,6 @@
       {
         "file": "goat-cli/src/cmd/decode.rs",
         "function": "DecodeCache::resolve",
-        "complexity": 10,
-        "coverage": 0.0,
-        "crap": 110.0
-      },
-      {
-        "file": "goat-cli/src/cmd/doctor_preflight.rs",
-        "function": "management_checks",
         "complexity": 10,
         "coverage": 0.0,
         "crap": 110.0
@@ -2342,6 +2356,13 @@
         "crap": 110.0
       },
       {
+        "file": "goatbuilder/src/genconfig.rs",
+        "function": "block",
+        "complexity": 10,
+        "coverage": 0.0,
+        "crap": 110.0
+      },
+      {
         "file": "goatbuilder/src/image.rs",
         "function": "of_rows",
         "complexity": 10,
@@ -2380,8 +2401,43 @@
         "file": "goatbuilder/src/small_computer.rs",
         "function": "judge",
         "complexity": 107,
-        "coverage": 0.9417,
-        "crap": 109.27
+        "coverage": 0.9488,
+        "crap": 108.54
+      },
+      {
+        "file": "goatbuilder/src/preflight.rs",
+        "function": "declaration",
+        "complexity": 26,
+        "coverage": 0.5072,
+        "crap": 106.9
+      },
+      {
+        "file": "goat-cli/src/cmd/lan.rs",
+        "function": "doctor",
+        "complexity": 16,
+        "coverage": 0.2941,
+        "crap": 106.05
+      },
+      {
+        "file": "goat-cli/src/cmd/topic.rs",
+        "function": "run",
+        "complexity": 13,
+        "coverage": 0.1818,
+        "crap": 105.57
+      },
+      {
+        "file": "goatbuilder/src/federate/confirm.rs",
+        "function": "incoming",
+        "complexity": 86,
+        "coverage": 0.8642,
+        "crap": 104.52
+      },
+      {
+        "file": "goat-cli/src/cmd/admin.rs",
+        "function": "run_ssh_key_install",
+        "complexity": 20,
+        "coverage": 0.4051,
+        "crap": 104.22
       },
       {
         "file": "panoscope-core/src/portal.rs",
@@ -2405,25 +2461,11 @@
         "crap": 98.29
       },
       {
-        "file": "goat-cli/src/cmd/admin.rs",
-        "function": "run_ssh_key_install",
-        "complexity": 20,
-        "coverage": 0.4198,
-        "crap": 98.13
-      },
-      {
-        "file": "goatbuilder/src/federate/confirm.rs",
-        "function": "incoming",
-        "complexity": 86,
-        "coverage": 0.885,
-        "crap": 97.25
-      },
-      {
-        "file": "goat-cli/src/cmd/lan.rs",
-        "function": "doctor",
-        "complexity": 16,
-        "coverage": 0.3191,
-        "crap": 96.81
+        "file": "goatbuilder/src/endstate.rs",
+        "function": "run",
+        "complexity": 27,
+        "coverage": 0.5429,
+        "crap": 96.62
       },
       {
         "file": "goatbuilder/src/federate/plan.rs",
@@ -2433,13 +2475,6 @@
         "crap": 95.6
       },
       {
-        "file": "goatbuilder/src/push.rs",
-        "function": "skip_hosts",
-        "complexity": 12,
-        "coverage": 0.1667,
-        "crap": 95.32
-      },
-      {
         "file": "goat-cli/src/cmd/ca.rs",
         "function": "add",
         "complexity": 15,
@@ -2447,18 +2482,11 @@
         "crap": 95.22
       },
       {
-        "file": "goatbuilder/src/pins.rs",
-        "function": "validate",
-        "complexity": 61,
-        "coverage": 0.7944,
-        "crap": 93.34
-      },
-      {
         "file": "goatbuilder/src/push.rs",
         "function": "mesh_host",
         "complexity": 11,
-        "coverage": 0.125,
-        "crap": 92.06
+        "coverage": 0.1154,
+        "crap": 94.76
       },
       {
         "file": "goat-cli/src/cmd/access.rs",
@@ -2653,22 +2681,36 @@
         "file": "goatbuilder/src/federate/peering_files.rs",
         "function": "run_scoped",
         "complexity": 85,
-        "coverage": 0.974,
-        "crap": 85.13
+        "coverage": 0.9146,
+        "crap": 89.5
       },
       {
         "file": "goatbuilder/src/output.rs",
         "function": "narrative_body",
-        "complexity": 84,
-        "coverage": 0.9854,
-        "crap": 84.02
+        "complexity": 89,
+        "coverage": 0.9814,
+        "crap": 89.05
       },
       {
-        "file": "goatbuilder/src/bundle.rs",
-        "function": "bundle",
-        "complexity": 82,
-        "coverage": 0.9357,
-        "crap": 83.79
+        "file": "goatbuilder/src/federate/mod.rs",
+        "function": "our_id",
+        "complexity": 17,
+        "coverage": 0.3793,
+        "crap": 86.11
+      },
+      {
+        "file": "goatbuilder/src/federate/confirm.rs",
+        "function": "rebind",
+        "complexity": 60,
+        "coverage": 0.8128,
+        "crap": 83.62
+      },
+      {
+        "file": "goatbuilder/src/genconfig.rs",
+        "function": "generate",
+        "complexity": 51,
+        "coverage": 0.7698,
+        "crap": 82.73
       },
       {
         "file": "goat-cli/src/cmd/replay.rs",
@@ -2685,13 +2727,6 @@
         "crap": 80.62
       },
       {
-        "file": "goatbuilder/src/endstate.rs",
-        "function": "run",
-        "complexity": 27,
-        "coverage": 0.5821,
-        "crap": 80.2
-      },
-      {
         "file": "goat-cli/src/bundle.rs",
         "function": "parse_and_verify_with",
         "complexity": 38,
@@ -2702,8 +2737,15 @@
         "file": "goatbuilder/src/federate/mod.rs",
         "function": "plan_view_of",
         "complexity": 66,
-        "coverage": 0.8527,
-        "crap": 79.92
+        "coverage": 0.8541,
+        "crap": 79.53
+      },
+      {
+        "file": "goatbuilder/src/update.rs",
+        "function": "verify_release",
+        "complexity": 35,
+        "coverage": 0.6696,
+        "crap": 79.18
       },
       {
         "file": "goatbuilder/src/federate/admit_role.rs",
@@ -2713,60 +2755,74 @@
         "crap": 79.17
       },
       {
-        "file": "goatbuilder/src/runs.rs",
-        "function": "tree_commit",
-        "complexity": 15,
-        "coverage": 0.3429,
-        "crap": 78.84
-      },
-      {
-        "file": "goat-cli/src/cmd/status.rs",
-        "function": "gather",
-        "complexity": 9,
-        "coverage": 0.0556,
-        "crap": 77.23
-      },
-      {
-        "file": "goatbuilder/src/standup.rs",
-        "function": "read_site_in",
-        "complexity": 67,
-        "coverage": 0.8692,
-        "crap": 77.05
+        "file": "goatbuilder/src/inspect.rs",
+        "function": "read_rows",
+        "complexity": 47,
+        "coverage": 0.7595,
+        "crap": 77.73
       },
       {
         "file": "goatbuilder/src/output.rs",
         "function": "plan_page",
         "complexity": 73,
-        "coverage": 0.9091,
-        "crap": 77.0
+        "coverage": 0.9086,
+        "crap": 77.07
+      },
+      {
+        "file": "goat-cli/src/cmd/status.rs",
+        "function": "gather",
+        "complexity": 9,
+        "coverage": 0.0566,
+        "crap": 77.01
+      },
+      {
+        "file": "goatbuilder/src/i18n.rs",
+        "function": "warn_if_machine_translated",
+        "complexity": 10,
+        "coverage": 0.129,
+        "crap": 76.08
       },
       {
         "file": "goatbuilder/src/inputs/joinnode.rs",
         "function": "inputs",
         "complexity": 75,
-        "coverage": 0.9501,
-        "crap": 75.7
+        "coverage": 0.9588,
+        "crap": 75.39
+      },
+      {
+        "file": "goatbuilder/src/verbs.rs",
+        "function": "rollback",
+        "complexity": 53,
+        "coverage": 0.8035,
+        "crap": 74.31
       },
       {
         "file": "goatbuilder/src/release_deploy.rs",
         "function": "pinned",
         "complexity": 11,
-        "coverage": 0.1923,
-        "crap": 74.76
+        "coverage": 0.1944,
+        "crap": 74.26
       },
       {
         "file": "goatbuilder/src/standup.rs",
         "function": "draw",
         "complexity": 74,
-        "coverage": 0.9619,
-        "crap": 74.3
+        "coverage": 0.9722,
+        "crap": 74.12
+      },
+      {
+        "file": "goatbuilder/src/federate/mod.rs",
+        "function": "directory_step",
+        "complexity": 12,
+        "coverage": 0.25,
+        "crap": 72.75
       },
       {
         "file": "goatbuilder/src/tap_machine.rs",
         "function": "judge",
         "complexity": 72,
-        "coverage": 0.981,
-        "crap": 72.04
+        "coverage": 0.984,
+        "crap": 72.02
       },
       {
         "file": "goat-cli/src/cmd/access.rs",
@@ -2876,6 +2932,13 @@
       {
         "file": "goat-cli/src/cmd/pubsub.rs",
         "function": "SampleSink<'_>::emit",
+        "complexity": 8,
+        "coverage": 0.0,
+        "crap": 72.0
+      },
+      {
+        "file": "goat-cli/src/cmd/sealed.rs",
+        "function": "SelfMember::from_profile",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
@@ -3014,6 +3077,13 @@
         "crap": 72.0
       },
       {
+        "file": "goatbuilder/src/federate/ca_stages.rs",
+        "function": "complete_retire",
+        "complexity": 8,
+        "coverage": 0.0,
+        "crap": 72.0
+      },
+      {
         "file": "goatbuilder/src/federate/declaration.rs",
         "function": "declaration_path",
         "complexity": 8,
@@ -3114,6 +3184,13 @@
       {
         "file": "goatbuilder/src/promote.rs",
         "function": "hop_preprod_prod",
+        "complexity": 8,
+        "coverage": 0.0,
+        "crap": 72.0
+      },
+      {
+        "file": "goatbuilder/src/release.rs",
+        "function": "Run<'a>::mkwt",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
@@ -3294,8 +3371,8 @@
         "crap": 71.88
       },
       {
-        "file": "panoscope-core/src/portal.rs",
-        "function": "PortalClient::download_bundle",
+        "file": "goatbuilder/src/promote.rs",
+        "function": "cmd_readiness",
         "complexity": 10,
         "coverage": 0.15,
         "crap": 71.41
@@ -3308,32 +3385,25 @@
         "crap": 70.27
       },
       {
-        "file": "goatbuilder/src/federate/confirm.rs",
-        "function": "rebind",
-        "complexity": 60,
-        "coverage": 0.86,
-        "crap": 69.88
-      },
-      {
-        "file": "goatbuilder/src/i18n.rs",
-        "function": "warn_if_machine_translated",
-        "complexity": 10,
-        "coverage": 0.1667,
-        "crap": 67.86
-      },
-      {
-        "file": "panoscope-core/src/meshgraph.rs",
-        "function": "decompose_families",
-        "complexity": 32,
-        "coverage": 0.6765,
-        "crap": 66.67
-      },
-      {
         "file": "goatbuilder/src/federate/measure.rs",
         "function": "target_in",
         "complexity": 42,
         "coverage": 0.76,
         "crap": 66.39
+      },
+      {
+        "file": "goatbuilder/src/targets.rs",
+        "function": "shape_problem",
+        "complexity": 54,
+        "coverage": 0.8387,
+        "crap": 66.24
+      },
+      {
+        "file": "goatbuilder/src/tutor.rs",
+        "function": "prepare",
+        "complexity": 12,
+        "coverage": 0.28,
+        "crap": 65.75
       },
       {
         "file": "goatbuilder/src/federate/alloc.rs",
@@ -3364,11 +3434,46 @@
         "crap": 64.48
       },
       {
+        "file": "goatbuilder/src/doctor.rs",
+        "function": "aws_vault_check",
+        "complexity": 12,
+        "coverage": 0.2857,
+        "crap": 64.48
+      },
+      {
         "file": "goatbuilder/src/federate/plan.rs",
         "function": "certificates",
         "complexity": 16,
         "coverage": 0.4262,
         "crap": 64.36
+      },
+      {
+        "file": "goatbuilder/src/inspect.rs",
+        "function": "plan",
+        "complexity": 19,
+        "coverage": 0.5,
+        "crap": 64.12
+      },
+      {
+        "file": "goatbuilder/src/standup.rs",
+        "function": "teardown_mock",
+        "complexity": 26,
+        "coverage": 0.617,
+        "crap": 63.98
+      },
+      {
+        "file": "panoscope-core/src/meshgraph.rs",
+        "function": "decompose_families",
+        "complexity": 32,
+        "coverage": 0.6857,
+        "crap": 63.79
+      },
+      {
+        "file": "goatbuilder/src/promote.rs",
+        "function": "workflow_push_paths",
+        "complexity": 15,
+        "coverage": 0.4035,
+        "crap": 62.75
       },
       {
         "file": "goatbuilder/src/federate/acl_entries.rs",
@@ -3378,32 +3483,18 @@
         "crap": 62.07
       },
       {
-        "file": "goatbuilder/src/main.rs",
-        "function": "explain",
-        "complexity": 31,
-        "coverage": 0.6833,
-        "crap": 61.53
-      },
-      {
-        "file": "goatbuilder/src/inspect.rs",
-        "function": "read_rows",
-        "complexity": 47,
-        "coverage": 0.8133,
-        "crap": 61.38
+        "file": "goatbuilder/src/doctor.rs",
+        "function": "aws_rows_skipped",
+        "complexity": 10,
+        "coverage": 0.2,
+        "crap": 61.2
       },
       {
         "file": "goatbuilder/src/vendor_bridges_machine.rs",
         "function": "judge",
         "complexity": 61,
-        "coverage": 1.0,
+        "coverage": 0.9927,
         "crap": 61.0
-      },
-      {
-        "file": "goatbuilder/src/targets.rs",
-        "function": "shape_problem",
-        "complexity": 54,
-        "coverage": 0.8806,
-        "crap": 58.96
       },
       {
         "file": "panoscope-core/src/portal.rs",
@@ -3413,11 +3504,32 @@
         "crap": 58.74
       },
       {
+        "file": "goat-cli/src/cmd/doctor_preflight.rs",
+        "function": "mesh_client",
+        "complexity": 17,
+        "coverage": 0.4808,
+        "crap": 57.45
+      },
+      {
         "file": "goat-cli/src/cmd/status.rs",
         "function": "run",
         "complexity": 9,
         "coverage": 0.1579,
         "crap": 57.37
+      },
+      {
+        "file": "goatbuilder/src/push.rs",
+        "function": "declared",
+        "complexity": 34,
+        "coverage": 0.7292,
+        "crap": 56.96
+      },
+      {
+        "file": "goatbuilder/src/joinnode.rs",
+        "function": "Converge<'_>::admin_surfaces",
+        "complexity": 55,
+        "coverage": 0.9247,
+        "crap": 56.29
       },
       {
         "file": "goat-cli/src/cmd/plugin.rs",
@@ -3560,20 +3672,6 @@
         "crap": 56.0
       },
       {
-        "file": "goat-cli/src/cmd/sealed.rs",
-        "function": "SelfMember::from_profile",
-        "complexity": 7,
-        "coverage": 0.0,
-        "crap": 56.0
-      },
-      {
-        "file": "goat-cli/src/cmd/status.rs",
-        "function": "probe_portal_any",
-        "complexity": 7,
-        "coverage": 0.0,
-        "crap": 56.0
-      },
-      {
         "file": "goat-cli/src/cmd/topic.rs",
         "function": "create",
         "complexity": 7,
@@ -3666,13 +3764,6 @@
       },
       {
         "file": "goatbuilder/src/doctor.rs",
-        "function": "aws_profile_declared",
-        "complexity": 7,
-        "coverage": 0.0,
-        "crap": 56.0
-      },
-      {
-        "file": "goatbuilder/src/doctor.rs",
         "function": "models_delivering",
         "complexity": 7,
         "coverage": 0.0,
@@ -3687,6 +3778,20 @@
       },
       {
         "file": "goatbuilder/src/federate/admit.rs",
+        "function": "owed_core_check",
+        "complexity": 7,
+        "coverage": 0.0,
+        "crap": 56.0
+      },
+      {
+        "file": "goatbuilder/src/federate/admit.rs",
+        "function": "owed_core_from_journal",
+        "complexity": 7,
+        "coverage": 0.0,
+        "crap": 56.0
+      },
+      {
+        "file": "goatbuilder/src/federate/admit.rs",
         "function": "role_restart_var_check",
         "complexity": 7,
         "coverage": 0.0,
@@ -3694,7 +3799,7 @@
       },
       {
         "file": "goatbuilder/src/federate/ca_stages.rs",
-        "function": "plan",
+        "function": "switch_and_retire",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
@@ -3793,13 +3898,6 @@
       {
         "file": "goatbuilder/src/release.rs",
         "function": "Run<'a>::assemble_wt",
-        "complexity": 7,
-        "coverage": 0.0,
-        "crap": 56.0
-      },
-      {
-        "file": "goatbuilder/src/release.rs",
-        "function": "Run<'a>::mkwt",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
@@ -3966,6 +4064,13 @@
         "crap": 56.0
       },
       {
+        "file": "goatbuilder/src/main.rs",
+        "function": "explain",
+        "complexity": 31,
+        "coverage": 0.7042,
+        "crap": 55.87
+      },
+      {
         "file": "goatbuilder/src/federate/run.rs",
         "function": "Run::finish",
         "complexity": 11,
@@ -3973,11 +4078,11 @@
         "crap": 55.1
       },
       {
-        "file": "goatbuilder/src/federate/mod.rs",
-        "function": "directory_step",
-        "complexity": 12,
-        "coverage": 0.3333,
-        "crap": 54.67
+        "file": "goatbuilder/src/inputs/standup.rs",
+        "function": "site_inputs",
+        "complexity": 53,
+        "coverage": 0.9217,
+        "crap": 54.35
       },
       {
         "file": "goat-cli/src/cmd/carriage.rs",
@@ -3987,18 +4092,18 @@
         "crap": 54.07
       },
       {
-        "file": "goatbuilder/src/verbs.rs",
-        "function": "rollback",
-        "complexity": 53,
-        "coverage": 0.9341,
-        "crap": 53.8
+        "file": "goatbuilder/src/doctor.rs",
+        "function": "op_session_check",
+        "complexity": 10,
+        "coverage": 0.2391,
+        "crap": 54.05
       },
       {
-        "file": "goatbuilder/src/inputs/standup.rs",
-        "function": "site_inputs",
-        "complexity": 53,
-        "coverage": 0.9383,
-        "crap": 53.66
+        "file": "goatbuilder/src/tutor.rs",
+        "function": "setup",
+        "complexity": 24,
+        "coverage": 0.6264,
+        "crap": 54.04
       },
       {
         "file": "goat-cli/src/cmd/health.rs",
@@ -4029,13 +4134,6 @@
         "crap": 53.02
       },
       {
-        "file": "goatbuilder/src/inspect.rs",
-        "function": "tap_rows",
-        "complexity": 11,
-        "coverage": 0.3,
-        "crap": 52.5
-      },
-      {
         "file": "goat-cli/src/cmd/access.rs",
         "function": "local_roster_digest",
         "complexity": 9,
@@ -4043,11 +4141,18 @@
         "crap": 52.45
       },
       {
-        "file": "goatbuilder/src/promote.rs",
-        "function": "cmd_readiness",
-        "complexity": 10,
-        "coverage": 0.25,
-        "crap": 52.19
+        "file": "goat-cli/src/profile.rs",
+        "function": "Profile::portal_client",
+        "complexity": 20,
+        "coverage": 0.5676,
+        "crap": 52.34
+      },
+      {
+        "file": "goatbuilder/src/doctor.rs",
+        "function": "secrets_needed",
+        "complexity": 46,
+        "coverage": 0.8559,
+        "crap": 52.33
       },
       {
         "file": "goatbuilder/src/federate/acl_entries.rs",
@@ -4057,25 +4162,32 @@
         "crap": 52.04
       },
       {
-        "file": "goat-cli/src/cmd/members.rs",
-        "function": "apply_identity_leg",
-        "complexity": 38,
-        "coverage": 0.7872,
-        "crap": 51.91
-      },
-      {
-        "file": "goatbuilder/src/federate/ca_stages.rs",
-        "function": "preconditions",
+        "file": "goatbuilder/src/verbs.rs",
+        "function": "state_page",
         "complexity": 51,
-        "coverage": 0.9405,
-        "crap": 51.55
+        "coverage": 0.9401,
+        "crap": 51.56
       },
       {
         "file": "goatbuilder/src/federate/mod.rs",
         "function": "plan_with",
         "complexity": 51,
-        "coverage": 0.9565,
-        "crap": 51.21
+        "coverage": 0.9471,
+        "crap": 51.39
+      },
+      {
+        "file": "goatbuilder/src/endstate.rs",
+        "function": "grades_page",
+        "complexity": 36,
+        "coverage": 0.7724,
+        "crap": 51.28
+      },
+      {
+        "file": "goatbuilder/src/federate/admit_role.rs",
+        "function": "merge_peerings",
+        "complexity": 49,
+        "coverage": 0.902,
+        "crap": 51.26
       },
       {
         "file": "goat-cli/src/cmd/platform_admin.rs",
@@ -4085,32 +4197,46 @@
         "crap": 51.03
       },
       {
-        "file": "goatbuilder/src/verbs.rs",
-        "function": "state_page",
-        "complexity": 51,
-        "coverage": 0.9767,
-        "crap": 51.03
+        "file": "goatbuilder/src/promote.rs",
+        "function": "call",
+        "complexity": 10,
+        "coverage": 0.2571,
+        "crap": 51.0
       },
       {
         "file": "goatbuilder/src/sensors.rs",
         "function": "check",
         "complexity": 50,
-        "coverage": 0.9286,
-        "crap": 50.91
+        "coverage": 0.93,
+        "crap": 50.86
       },
       {
-        "file": "goatbuilder/src/standup.rs",
-        "function": "mock",
-        "complexity": 46,
-        "coverage": 0.8706,
-        "crap": 50.58
+        "file": "goatbuilder/src/doctor.rs",
+        "function": "reach",
+        "complexity": 20,
+        "coverage": 0.5758,
+        "crap": 50.53
+      },
+      {
+        "file": "goatbuilder/src/genconfig.rs",
+        "function": "project",
+        "complexity": 9,
+        "coverage": 0.2,
+        "crap": 50.47
+      },
+      {
+        "file": "goat-cli/src/cmd/members.rs",
+        "function": "apply_identity_leg",
+        "complexity": 38,
+        "coverage": 0.7957,
+        "crap": 50.31
       },
       {
         "file": "goatbuilder/src/small_computer.rs",
         "function": "unlock_paths",
         "complexity": 50,
-        "coverage": 0.9639,
-        "crap": 50.12
+        "coverage": 0.9771,
+        "crap": 50.03
       },
       {
         "file": "goatbuilder/src/simple_bn_machine.rs",
@@ -4120,6 +4246,20 @@
         "crap": 49.7
       },
       {
+        "file": "goatbuilder/src/image_cache.rs",
+        "function": "copy",
+        "complexity": 28,
+        "coverage": 0.6981,
+        "crap": 49.57
+      },
+      {
+        "file": "goatbuilder/src/federate/backout.rs",
+        "function": "driver_apply",
+        "complexity": 18,
+        "coverage": 0.5402,
+        "crap": 49.5
+      },
+      {
         "file": "goat-cli/src/cmd/replay.rs",
         "function": "portal_audit_err",
         "complexity": 17,
@@ -4127,11 +4267,18 @@
         "crap": 48.96
       },
       {
-        "file": "goatbuilder/src/standup.rs",
-        "function": "teardown",
-        "complexity": 32,
-        "coverage": 0.7455,
-        "crap": 48.88
+        "file": "goatbuilder/src/federate/backout.rs",
+        "function": "CoreLeaf::first_record",
+        "complexity": 43,
+        "coverage": 0.8523,
+        "crap": 48.96
+      },
+      {
+        "file": "goatbuilder/src/authorized_keys.rs",
+        "function": "load",
+        "complexity": 18,
+        "coverage": 0.5435,
+        "crap": 48.82
       },
       {
         "file": "goatbuilder/src/inputs/federate.rs",
@@ -4141,25 +4288,39 @@
         "crap": 48.36
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
-        "function": "secrets_needed",
-        "complexity": 46,
-        "coverage": 0.8977,
-        "crap": 48.27
+        "file": "goatbuilder/src/federate/status.rs",
+        "function": "handoff_stop",
+        "complexity": 12,
+        "coverage": 0.3684,
+        "crap": 48.28
       },
       {
         "file": "goat-cli/src/cmd/flow.rs",
         "function": "resolve_one_key",
         "complexity": 48,
-        "coverage": 0.9524,
-        "crap": 48.25
+        "coverage": 0.9551,
+        "crap": 48.21
       },
       {
-        "file": "goatbuilder/src/federate/backout.rs",
-        "function": "CoreLeaf::first_record",
-        "complexity": 43,
-        "coverage": 0.8636,
-        "crap": 47.69
+        "file": "goatbuilder/src/joinnode.rs",
+        "function": "declared",
+        "complexity": 11,
+        "coverage": 0.325,
+        "crap": 48.21
+      },
+      {
+        "file": "goatbuilder/src/output.rs",
+        "function": "table",
+        "complexity": 44,
+        "coverage": 0.874,
+        "crap": 47.87
+      },
+      {
+        "file": "goatbuilder/src/update.rs",
+        "function": "doctor_row",
+        "complexity": 10,
+        "coverage": 0.28,
+        "crap": 47.32
       },
       {
         "file": "panoscope-core/src/portal.rs",
@@ -4169,18 +4330,18 @@
         "crap": 47.3
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
-        "function": "aws_vault_check",
-        "complexity": 12,
-        "coverage": 0.375,
-        "crap": 47.16
-      },
-      {
         "file": "goatbuilder/src/federate/backout.rs",
         "function": "slot_recheck",
         "complexity": 12,
         "coverage": 0.375,
         "crap": 47.16
+      },
+      {
+        "file": "goatbuilder/src/preflight.rs",
+        "function": "run_mock",
+        "complexity": 17,
+        "coverage": 0.5294,
+        "crap": 47.12
       },
       {
         "file": "goat-federation/src/render.rs",
@@ -4190,13 +4351,6 @@
         "crap": 47.03
       },
       {
-        "file": "goatbuilder/src/joinnode.rs",
-        "function": "spire_agent_values",
-        "complexity": 46,
-        "coverage": 0.925,
-        "crap": 46.89
-      },
-      {
         "file": "goatbuilder/src/federate/measure.rs",
         "function": "run_init",
         "complexity": 28,
@@ -4204,11 +4358,25 @@
         "crap": 46.57
       },
       {
+        "file": "goatbuilder/src/promote.rs",
+        "function": "gate_failures",
+        "complexity": 15,
+        "coverage": 0.4815,
+        "crap": 46.36
+      },
+      {
         "file": "goatbuilder/src/federate/admit_role.rs",
         "function": "yaml_indicator",
         "complexity": 46,
         "coverage": 0.9531,
         "crap": 46.22
+      },
+      {
+        "file": "goatbuilder/src/joinnode.rs",
+        "function": "spire_agent_values",
+        "complexity": 46,
+        "coverage": 0.962,
+        "crap": 46.12
       },
       {
         "file": "goatbuilder/src/federate/hostfw.rs",
@@ -4239,13 +4407,6 @@
         "crap": 45.78
       },
       {
-        "file": "goatbuilder/src/preflight.rs",
-        "function": "declaration",
-        "complexity": 26,
-        "coverage": 0.6923,
-        "crap": 45.69
-      },
-      {
         "file": "goatbuilder/src/federate/state.rs",
         "function": "sweep_stale_temp",
         "complexity": 15,
@@ -4253,32 +4414,32 @@
         "crap": 45.61
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
-        "function": "op_session_check",
+        "file": "panoscope-core/src/portal.rs",
+        "function": "PortalClient::download_bundle",
         "complexity": 10,
         "coverage": 0.2917,
         "crap": 45.53
       },
       {
-        "file": "goatbuilder/src/output.rs",
-        "function": "table",
-        "complexity": 44,
-        "coverage": 0.9136,
-        "crap": 45.25
+        "file": "goat-cli/src/tui/who.rs",
+        "function": "build_detail_lines",
+        "complexity": 30,
+        "coverage": 0.7417,
+        "crap": 45.51
+      },
+      {
+        "file": "goatbuilder/src/genconfig.rs",
+        "function": "posture",
+        "complexity": 9,
+        "coverage": 0.2353,
+        "crap": 45.22
       },
       {
         "file": "goatbuilder/src/standup.rs",
         "function": "graph_event",
         "complexity": 45,
-        "coverage": 0.9552,
-        "crap": 45.18
-      },
-      {
-        "file": "goatbuilder/src/push.rs",
-        "function": "declared",
-        "complexity": 34,
-        "coverage": 0.7885,
-        "crap": 44.94
+        "coverage": 0.962,
+        "crap": 45.11
       },
       {
         "file": "goat-cli/src/names.rs",
@@ -4288,11 +4449,25 @@
         "crap": 44.82
       },
       {
+        "file": "goatbuilder/src/update/signature.rs",
+        "function": "verify_signer",
+        "complexity": 20,
+        "coverage": 0.6047,
+        "crap": 44.71
+      },
+      {
         "file": "goat-cli/src/cmd/admin.rs",
         "function": "revoke_ory_identity",
         "complexity": 29,
         "coverage": 0.7349,
         "crap": 44.67
+      },
+      {
+        "file": "goatbuilder/src/promote.rs",
+        "function": "run",
+        "complexity": 17,
+        "coverage": 0.5439,
+        "crap": 44.42
       },
       {
         "file": "goatbuilder/src/federate/admit_role.rs",
@@ -4307,20 +4482,6 @@
         "complexity": 43,
         "coverage": 0.9924,
         "crap": 43.0
-      },
-      {
-        "file": "goat-cli/src/cmd/who.rs",
-        "function": "run",
-        "complexity": 7,
-        "coverage": 0.1,
-        "crap": 42.72
-      },
-      {
-        "file": "goat-cli/src/tui/who.rs",
-        "function": "build_detail_lines",
-        "complexity": 30,
-        "coverage": 0.7619,
-        "crap": 42.15
       },
       {
         "file": "goat-cli/src/cmd/admin.rs",
@@ -4442,13 +4603,6 @@
         "crap": 42.0
       },
       {
-        "file": "goat-cli/src/cmd/sealed.rs",
-        "function": "build_keystore",
-        "complexity": 6,
-        "coverage": 0.0,
-        "crap": 42.0
-      },
-      {
         "file": "goat-cli/src/cmd/services.rs",
         "function": "probe",
         "complexity": 6,
@@ -4561,6 +4715,13 @@
         "crap": 42.0
       },
       {
+        "file": "goatbuilder/src/federate/confirm.rs",
+        "function": "agreement_command",
+        "complexity": 6,
+        "coverage": 0.0,
+        "crap": 42.0
+      },
+      {
         "file": "goatbuilder/src/federate/directory.rs",
         "function": "Http::get",
         "complexity": 6,
@@ -4661,13 +4822,6 @@
       {
         "file": "goatbuilder/src/image.rs",
         "function": "plain",
-        "complexity": 6,
-        "coverage": 0.0,
-        "crap": 42.0
-      },
-      {
-        "file": "goatbuilder/src/joinnode.rs",
-        "function": "usable_address",
         "complexity": 6,
         "coverage": 0.0,
         "crap": 42.0
@@ -4820,25 +4974,32 @@
         "crap": 42.0
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
-        "function": "eval_when",
-        "complexity": 35,
-        "coverage": 0.8222,
-        "crap": 41.89
+        "file": "goatbuilder/src/pins.rs",
+        "function": "verify_file",
+        "complexity": 28,
+        "coverage": 0.7391,
+        "crap": 41.92
       },
       {
-        "file": "goatbuilder/src/federate/admit_role.rs",
-        "function": "merge_peerings",
-        "complexity": 39,
-        "coverage": 0.8795,
-        "crap": 41.66
+        "file": "goatbuilder/src/standup.rs",
+        "function": "teardown",
+        "complexity": 28,
+        "coverage": 0.7391,
+        "crap": 41.92
       },
       {
-        "file": "goatbuilder/src/federate/status.rs",
-        "function": "table",
-        "complexity": 41,
-        "coverage": 0.9402,
-        "crap": 41.36
+        "file": "goatbuilder/src/joinnode.rs",
+        "function": "bundle_host_port",
+        "complexity": 14,
+        "coverage": 0.48,
+        "crap": 41.56
+      },
+      {
+        "file": "goat-cli/src/cmd/who.rs",
+        "function": "run",
+        "complexity": 7,
+        "coverage": 0.1111,
+        "crap": 41.42
       },
       {
         "file": "goatbuilder/src/tap.rs",
@@ -4849,10 +5010,31 @@
       },
       {
         "file": "goatbuilder/src/federate/status.rs",
-        "function": "handoff_stop",
-        "complexity": 12,
-        "coverage": 0.4118,
-        "crap": 41.3
+        "function": "table",
+        "complexity": 41,
+        "coverage": 0.9481,
+        "crap": 41.24
+      },
+      {
+        "file": "goatbuilder/src/doctor.rs",
+        "function": "eval_when",
+        "complexity": 35,
+        "coverage": 0.8302,
+        "crap": 41.0
+      },
+      {
+        "file": "goatbuilder/src/targets.rs",
+        "function": "source_problem",
+        "complexity": 15,
+        "coverage": 0.5143,
+        "crap": 40.78
+      },
+      {
+        "file": "goatbuilder/src/federate/preflight.rs",
+        "function": "from_deployment",
+        "complexity": 40,
+        "coverage": 0.9535,
+        "crap": 40.16
       },
       {
         "file": "goat-federation/src/verbs/compose.rs",
@@ -4869,6 +5051,13 @@
         "crap": 39.69
       },
       {
+        "file": "goatbuilder/src/grow.rs",
+        "function": "grow_with",
+        "complexity": 38,
+        "coverage": 0.8966,
+        "crap": 39.6
+      },
+      {
         "file": "panoscope-core/src/portal.rs",
         "function": "PortalClient::list_schemas",
         "complexity": 9,
@@ -4883,18 +5072,18 @@
         "crap": 39.19
       },
       {
-        "file": "goatbuilder/src/grow.rs",
-        "function": "grow_with",
-        "complexity": 38,
-        "coverage": 0.9091,
-        "crap": 39.08
-      },
-      {
         "file": "goat-federation/src/verbs/apply.rs",
         "function": "run_apply_at",
         "complexity": 28,
         "coverage": 0.7586,
         "crap": 39.03
+      },
+      {
+        "file": "goatbuilder/src/survey.rs",
+        "function": "run_mock",
+        "complexity": 36,
+        "coverage": 0.8684,
+        "crap": 38.95
       },
       {
         "file": "goat-federation/src/diff.rs",
@@ -4904,11 +5093,39 @@
         "crap": 38.86
       },
       {
+        "file": "goatbuilder/src/preflight.rs",
+        "function": "readiness",
+        "complexity": 12,
+        "coverage": 0.4286,
+        "crap": 38.86
+      },
+      {
+        "file": "goatbuilder/src/assay.rs",
+        "function": "finish",
+        "complexity": 25,
+        "coverage": 0.72,
+        "crap": 38.72
+      },
+      {
+        "file": "goat-cli/src/tui/who.rs",
+        "function": "AccessErr::from_portal",
+        "complexity": 13,
+        "coverage": 0.4667,
+        "crap": 38.63
+      },
+      {
         "file": "goat-cli/src/errors.rs",
         "function": "GoatError::exit_code",
         "complexity": 17,
         "coverage": 0.5789,
         "crap": 38.58
+      },
+      {
+        "file": "goatbuilder/src/output.rs",
+        "function": "phased",
+        "complexity": 26,
+        "coverage": 0.7361,
+        "crap": 38.42
       },
       {
         "file": "goatbuilder/src/federate/acl_entries.rs",
@@ -4918,18 +5135,18 @@
         "crap": 38.39
       },
       {
-        "file": "goatbuilder/src/output.rs",
-        "function": "phased",
-        "complexity": 26,
-        "coverage": 0.7368,
-        "crap": 38.33
+        "file": "goatbuilder/src/standup.rs",
+        "function": "run_teardown_steps",
+        "complexity": 37,
+        "coverage": 0.9,
+        "crap": 38.37
       },
       {
-        "file": "goatbuilder/src/endstate.rs",
-        "function": "grades_page",
-        "complexity": 36,
-        "coverage": 0.8788,
-        "crap": 38.31
+        "file": "goatbuilder/src/federate/state.rs",
+        "function": "State::save",
+        "complexity": 13,
+        "coverage": 0.4706,
+        "crap": 38.07
       },
       {
         "file": "goatbuilder/src/federate/measure.rs",
@@ -4939,18 +5156,25 @@
         "crap": 38.04
       },
       {
+        "file": "goatbuilder/src/update.rs",
+        "function": "run",
+        "complexity": 33,
+        "coverage": 0.8333,
+        "crap": 38.04
+      },
+      {
         "file": "goatbuilder/src/federate/rotation.rs",
         "function": "ipsec_rotation",
         "complexity": 38,
-        "coverage": 1.0,
+        "coverage": 0.9879,
         "crap": 38.0
       },
       {
-        "file": "goatbuilder/src/pins.rs",
-        "function": "verify_file",
-        "complexity": 28,
-        "coverage": 0.7674,
-        "crap": 37.87
+        "file": "goatbuilder/src/federate/confirm.rs",
+        "function": "replace_their_ca",
+        "complexity": 27,
+        "coverage": 0.7531,
+        "crap": 37.97
       },
       {
         "file": "goat-federation/src/json.rs",
@@ -4960,18 +5184,11 @@
         "crap": 37.46
       },
       {
-        "file": "goatbuilder/src/update.rs",
-        "function": "doctor_row",
-        "complexity": 10,
-        "coverage": 0.35,
-        "crap": 37.46
-      },
-      {
-        "file": "goat-cli/src/profile.rs",
-        "function": "Profile::portal_client",
-        "complexity": 20,
-        "coverage": 0.6486,
-        "crap": 37.36
+        "file": "goatbuilder/src/targets.rs",
+        "function": "Targets::declarations",
+        "complexity": 16,
+        "coverage": 0.5625,
+        "crap": 37.44
       },
       {
         "file": "goatbuilder/src/federate/admit_role.rs",
@@ -4981,32 +5198,18 @@
         "crap": 37.29
       },
       {
-        "file": "goatbuilder/src/joinnode.rs",
-        "function": "Converge<'_>::admin_surfaces",
-        "complexity": 37,
-        "coverage": 0.9608,
-        "crap": 37.08
+        "file": "panoscope-core/src/netbird.rs",
+        "function": "NetbirdClient::create_setup_key",
+        "complexity": 7,
+        "coverage": 0.15,
+        "crap": 37.09
       },
       {
         "file": "goat-cli/src/cmd/flow.rs",
         "function": "render_frame",
         "complexity": 37,
-        "coverage": 0.97,
-        "crap": 37.04
-      },
-      {
-        "file": "goatbuilder/src/federate/preflight.rs",
-        "function": "from_deployment",
-        "complexity": 37,
-        "coverage": 0.9711,
+        "coverage": 0.972,
         "crap": 37.03
-      },
-      {
-        "file": "goat-cli/src/cmd/admin.rs",
-        "function": "revoke_operator_keys",
-        "complexity": 33,
-        "coverage": 0.8514,
-        "crap": 36.57
       },
       {
         "file": "goat-cli/src/errors.rs",
@@ -5016,6 +5219,20 @@
         "crap": 36.55
       },
       {
+        "file": "goatbuilder/src/runs.rs",
+        "function": "tree_commit",
+        "complexity": 15,
+        "coverage": 0.3429,
+        "crap": 78.84
+      },
+      {
+        "file": "goatbuilder/src/joinnode.rs",
+        "function": "Converge<'_>::site_services",
+        "complexity": 33,
+        "coverage": 0.8529,
+        "crap": 36.47
+      },
+      {
         "file": "goat-federation/src/acceptance_sig.rs",
         "function": "verify_result",
         "complexity": 35,
@@ -5023,94 +5240,94 @@
         "crap": 36.28
       },
       {
-        "file": "goatbuilder/src/federate/state.rs",
-        "function": "State::save",
-        "complexity": 13,
-        "coverage": 0.4848,
-        "crap": 36.11
-      },
-      {
-        "file": "goatbuilder/src/survey.rs",
-        "function": "run_mock",
-        "complexity": 36,
-        "coverage": 0.9556,
-        "crap": 36.11
+        "file": "goat-cli/src/cmd/admin.rs",
+        "function": "revoke_operator_keys",
+        "complexity": 33,
+        "coverage": 0.8571,
+        "crap": 36.18
       },
       {
         "file": "goatbuilder/src/joinnode.rs",
         "function": "declared_group_problem",
         "complexity": 36,
-        "coverage": 0.9792,
-        "crap": 36.01
+        "coverage": 0.9872,
+        "crap": 36.0
       },
       {
-        "file": "goatbuilder/src/pins.rs",
-        "function": "build_body",
-        "complexity": 35,
-        "coverage": 0.9101,
-        "crap": 35.89
-      },
-      {
-        "file": "goatbuilder/src/update.rs",
-        "function": "verify_release",
-        "complexity": 35,
-        "coverage": 0.9167,
-        "crap": 35.71
-      },
-      {
-        "file": "goatbuilder/src/doctor.rs",
-        "function": "role_default_bindings",
-        "complexity": 35,
-        "coverage": 0.9677,
-        "crap": 35.04
-      },
-      {
-        "file": "goatbuilder/src/image_cache.rs",
-        "function": "copy",
-        "complexity": 28,
-        "coverage": 0.7949,
-        "crap": 34.76
-      },
-      {
-        "file": "goatbuilder/src/federate/hostfw.rs",
-        "function": "host_input",
-        "complexity": 31,
-        "coverage": 0.8462,
-        "crap": 34.5
+        "file": "goatbuilder/src/inspect.rs",
+        "function": "tap_rows",
+        "complexity": 11,
+        "coverage": 0.4118,
+        "crap": 35.62
       },
       {
         "file": "goatbuilder/src/federate/rotation.rs",
         "function": "signing_stage",
         "complexity": 34,
-        "coverage": 0.9474,
-        "crap": 34.17
+        "coverage": 0.8925,
+        "crap": 35.44
       },
       {
-        "file": "goatbuilder/src/push.rs",
-        "function": "resolve",
-        "complexity": 24,
-        "coverage": 0.74,
-        "crap": 34.12
+        "file": "goatbuilder/src/pins.rs",
+        "function": "load_lite",
+        "complexity": 31,
+        "coverage": 0.8354,
+        "crap": 35.29
       },
       {
-        "file": "goatbuilder/src/targets.rs",
-        "function": "Targets::declarations",
-        "complexity": 13,
-        "coverage": 0.5,
-        "crap": 34.12
+        "file": "goatbuilder/src/doctor.rs",
+        "function": "role_default_bindings",
+        "complexity": 35,
+        "coverage": 0.9545,
+        "crap": 35.12
+      },
+      {
+        "file": "goatbuilder/src/federate/probe_env.rs",
+        "function": "derive",
+        "complexity": 35,
+        "coverage": 0.9612,
+        "crap": 35.07
+      },
+      {
+        "file": "goatbuilder/src/pins.rs",
+        "function": "build_body",
+        "complexity": 35,
+        "coverage": 0.9677,
+        "crap": 35.04
+      },
+      {
+        "file": "goatbuilder/src/standup.rs",
+        "function": "down_steps",
+        "complexity": 35,
+        "coverage": 0.9875,
+        "crap": 35.0
+      },
+      {
+        "file": "goatbuilder/src/joinnode.rs",
+        "function": "read_only_dashboard",
+        "complexity": 33,
+        "coverage": 0.8795,
+        "crap": 34.91
+      },
+      {
+        "file": "goatbuilder/src/tutor.rs",
+        "function": "copy_dir",
+        "complexity": 14,
+        "coverage": 0.5263,
+        "crap": 34.83
+      },
+      {
+        "file": "goatbuilder/src/federate/admit_role.rs",
+        "function": "fragment_entry",
+        "complexity": 28,
+        "coverage": 0.7963,
+        "crap": 34.63
       },
       {
         "file": "goatbuilder/src/inputs.rs",
         "function": "yaml_line",
         "complexity": 34,
-        "coverage": 0.9818,
-        "crap": 34.01
-      },
-      {
-        "file": "goatbuilder/src/federate/mod.rs",
-        "function": "our_id",
-        "complexity": 17,
-        "coverage": 0.6111,
+        "coverage": 1.0,
         "crap": 34.0
       },
       {
@@ -5121,11 +5338,11 @@
         "crap": 33.92
       },
       {
-        "file": "goatbuilder/src/update.rs",
-        "function": "run",
-        "complexity": 33,
-        "coverage": 0.9067,
-        "crap": 33.88
+        "file": "goatbuilder/src/fastlane.rs",
+        "function": "resolve_image",
+        "complexity": 27,
+        "coverage": 0.7889,
+        "crap": 33.86
       },
       {
         "file": "panoscope-core/src/portal.rs",
@@ -5135,18 +5352,32 @@
         "crap": 33.84
       },
       {
-        "file": "goatbuilder/src/pins.rs",
-        "function": "load_lite",
-        "complexity": 31,
-        "coverage": 0.8571,
-        "crap": 33.8
-      },
-      {
         "file": "goat-federation/src/json.rs",
         "function": "Reader<'a>::value",
         "complexity": 17,
         "coverage": 0.6129,
         "crap": 33.76
+      },
+      {
+        "file": "goatbuilder/src/federate/hostfw.rs",
+        "function": "host_input",
+        "complexity": 31,
+        "coverage": 0.8596,
+        "crap": 33.66
+      },
+      {
+        "file": "goat-cli/src/tui/top.rs",
+        "function": "draw_detail_overlay",
+        "complexity": 20,
+        "coverage": 0.6757,
+        "crap": 33.64
+      },
+      {
+        "file": "panoscope-core/src/aclcheck.rs",
+        "function": "Declaration::model",
+        "complexity": 28,
+        "coverage": 0.807,
+        "crap": 33.64
       },
       {
         "file": "goatbuilder/src/runs.rs",
@@ -5163,20 +5394,6 @@
         "crap": 33.55
       },
       {
-        "file": "goatbuilder/src/joinnode.rs",
-        "function": "site_spire_federation_carried",
-        "complexity": 27,
-        "coverage": 0.7931,
-        "crap": 33.46
-      },
-      {
-        "file": "goatbuilder/src/doctor.rs",
-        "function": "aws_rows_skipped",
-        "complexity": 10,
-        "coverage": 0.3846,
-        "crap": 33.31
-      },
-      {
         "file": "goatbuilder/src/update/signature.rs",
         "function": "check_sct",
         "complexity": 30,
@@ -5187,8 +5404,8 @@
         "file": "goatbuilder/src/release_file.rs",
         "function": "fetch",
         "complexity": 33,
-        "coverage": 0.9403,
-        "crap": 33.23
+        "coverage": 0.9412,
+        "crap": 33.22
       },
       {
         "file": "goatbuilder/src/federate/federation_toml.rs",
@@ -5198,18 +5415,18 @@
         "crap": 33.18
       },
       {
-        "file": "goatbuilder/src/joinnode.rs",
-        "function": "site_spire",
-        "complexity": 33,
-        "coverage": 0.9574,
-        "crap": 33.08
-      },
-      {
         "file": "goat-cli/src/cmd/init.rs",
         "function": "run",
         "complexity": 13,
         "coverage": 0.5085,
         "crap": 33.07
+      },
+      {
+        "file": "goatbuilder/src/joinnode.rs",
+        "function": "site_spire",
+        "complexity": 33,
+        "coverage": 0.9677,
+        "crap": 33.04
       },
       {
         "file": "goat-cli/src/i18n.rs",
@@ -5240,11 +5457,39 @@
         "crap": 32.81
       },
       {
+        "file": "goat-federation/src/verbs/init.rs",
+        "function": "agreed_offer",
+        "complexity": 20,
+        "coverage": 0.6842,
+        "crap": 32.6
+      },
+      {
+        "file": "goatbuilder/src/inputs/deploy.rs",
+        "function": "plan_inputs",
+        "complexity": 25,
+        "coverage": 0.7713,
+        "crap": 32.48
+      },
+      {
+        "file": "goatbuilder/src/standup.rs",
+        "function": "run_evidence",
+        "complexity": 31,
+        "coverage": 0.8873,
+        "crap": 32.38
+      },
+      {
         "file": "goat-cli/src/cmd/context.rs",
         "function": "rm",
         "complexity": 17,
         "coverage": 0.625,
         "crap": 32.24
+      },
+      {
+        "file": "goatbuilder/src/doctor.rs",
+        "function": "aws_ssm_need",
+        "complexity": 32,
+        "coverage": 0.9692,
+        "crap": 32.03
       },
       {
         "file": "goat-cli/src/cmd/doctor.rs",
@@ -5275,18 +5520,11 @@
         "crap": 31.68
       },
       {
-        "file": "panoscope-core/src/aclcheck.rs",
-        "function": "Declaration::model",
-        "complexity": 28,
-        "coverage": 0.8333,
-        "crap": 31.63
-      },
-      {
-        "file": "goatbuilder/src/standup.rs",
-        "function": "run_evidence",
-        "complexity": 31,
-        "coverage": 0.9231,
-        "crap": 31.44
+        "file": "goatbuilder/src/pins.rs",
+        "function": "edit_set_deviation",
+        "complexity": 19,
+        "coverage": 0.6753,
+        "crap": 31.36
       },
       {
         "file": "goatbuilder/src/federate/admit_role.rs",
@@ -5296,18 +5534,25 @@
         "crap": 31.34
       },
       {
-        "file": "goatbuilder/src/release_file.rs",
-        "function": "Source::attestations",
-        "complexity": 7,
-        "coverage": 0.2105,
-        "crap": 31.11
+        "file": "goatbuilder/src/pins.rs",
+        "function": "edit_move_fleet",
+        "complexity": 22,
+        "coverage": 0.7327,
+        "crap": 31.24
+      },
+      {
+        "file": "goatbuilder/src/federate/status.rs",
+        "function": "peering_at",
+        "complexity": 25,
+        "coverage": 0.7869,
+        "crap": 31.05
       },
       {
         "file": "goatbuilder/src/inspect.rs",
-        "function": "read_expected",
-        "complexity": 28,
-        "coverage": 0.8421,
-        "crap": 31.09
+        "function": "apply",
+        "complexity": 21,
+        "coverage": 0.7168,
+        "crap": 31.02
       },
       {
         "file": "goatbuilder/src/labels.rs",
@@ -5317,53 +5562,18 @@
         "crap": 31.01
       },
       {
-        "file": "goatbuilder/src/fastlane.rs",
-        "function": "resolve_image",
-        "complexity": 27,
-        "coverage": 0.8302,
-        "crap": 30.57
+        "file": "goatbuilder/src/federate/site_values.rs",
+        "function": "pin",
+        "complexity": 30,
+        "coverage": 0.913,
+        "crap": 30.59
       },
       {
         "file": "goatbuilder/src/targets.rs",
         "function": "in_vars",
         "complexity": 28,
-        "coverage": 0.8519,
-        "crap": 30.55
-      },
-      {
-        "file": "goatbuilder/src/federate/backout.rs",
-        "function": "driver_apply",
-        "complexity": 18,
-        "coverage": 0.662,
-        "crap": 30.51
-      },
-      {
-        "file": "goatbuilder/src/promote.rs",
-        "function": "stale_candidates_c6",
-        "complexity": 26,
-        "coverage": 0.8125,
-        "crap": 30.46
-      },
-      {
-        "file": "goat-cli/src/tui/top.rs",
-        "function": "draw_detail_overlay",
-        "complexity": 20,
-        "coverage": 0.7037,
+        "coverage": 0.8545,
         "crap": 30.41
-      },
-      {
-        "file": "goatbuilder/src/promote.rs",
-        "function": "gate_failures",
-        "complexity": 15,
-        "coverage": 0.5909,
-        "crap": 30.41
-      },
-      {
-        "file": "goatbuilder/src/federate/confirm.rs",
-        "function": "replace_their_ca",
-        "complexity": 27,
-        "coverage": 0.8364,
-        "crap": 30.19
       },
       {
         "file": "goat-cli/src/cmd/context.rs",
@@ -5371,6 +5581,13 @@
         "complexity": 20,
         "coverage": 0.7059,
         "crap": 30.18
+      },
+      {
+        "file": "goatbuilder/src/pins.rs",
+        "function": "check_caps",
+        "complexity": 19,
+        "coverage": 0.6875,
+        "crap": 30.02
       }
     ]
   }
