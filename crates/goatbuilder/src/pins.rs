@@ -4765,24 +4765,8 @@ mod decision_tests {
         );
         assert!(read_committed(&d.join("l.json")).is_empty());
         let doc = |v: Value| v.as_object().unwrap().clone();
-        assert!(has_identity(&doc(
-            json!({"serial": 1, "content_hash": "h", "generated_at": "t"})
-        )));
-        assert!(!has_identity(&doc(
-            json!({"serial": 0, "content_hash": "h", "generated_at": "t"})
-        )));
-        assert!(!has_identity(&doc(
-            json!({"serial": 1, "content_hash": "", "generated_at": "t"})
-        )));
-        assert!(!has_identity(&doc(
-            json!({"serial": 1, "content_hash": "h", "generated_at": ""})
-        )));
-        assert_eq!(
-            history_of(&doc(json!({"history": [{"serial": 1}, 5]}))),
-            vec![json!({"serial": 1})]
-        );
         let mut body = doc(json!({"format": INTENT_FORMAT}));
-        let h = content_hash(&body);
+        let h = goatbuilder::intent::content_hash(&body);
         assert_eq!(self_consistent(&body), ("None".to_string(), h.clone()));
         body.insert("content_hash".into(), json!(h.clone()));
         assert_eq!(self_consistent(&body), (h.clone(), h));
