@@ -185,9 +185,9 @@ class WithMeshIp(unittest.TestCase):
 
     def test_the_founder_context_dials_the_mesh_address(self):
         script = (ROOT / "ops/scripts/create-founder-identity.sh").read_text()
-        self.assertIn('HOST="$MESH_A"', script)
-        self.assertIn("! grep -qE '^goat_zenoh_listen_lan_host:' \"$GV\"", script)
-        self.assertIn("-e '^router_endpoint = '", script)
+        self.assertIn('HOST="$LITE_MESH"', script)
+        self.assertIn("yq -r '.lite.mesh_ip // \"\"' \"$REPO/goatlite.yaml\"", script)
+        self.assertIn('if [ -n "$LITE_MESH" ]; then\n      kept="$(grep -v -e \'^portal_absent = \' -e \'^router_endpoint = \'', script)
 
 
 class Refused(unittest.TestCase):

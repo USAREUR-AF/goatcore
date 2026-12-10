@@ -21,11 +21,10 @@
 # one goatnet carry between sites (ADR 1020), so the cross-site round trip
 # (ops/validation/goat-xsite-roundtrip.sh) runs as each site's operator.
 #
-# The context points at the router on the site's recorded mesh_ip_a when that is a
-# NetBird address and the site declares no goat_zenoh_listen_lan_host: a goatlite
-# on its own mesh (lite.mesh_ip, ADR 1328) or grown to the internet, whose router
-# listens there alone. Else on goatlite_host; or, at a site that declares none (a
-# joining site on a full preset), on its recorded mesh_ip_a.
+# The context points at the router on the box's mesh address when goatlite.yaml
+# names this goatnet with lite.mesh_ip: its router listens there alone (ADR 1328).
+# Else on goatlite_host; or, at a site that declares none (a joining site on a full
+# preset), on its recorded mesh_ip_a.
 #
 # OPERATOR-RUN: minting key material is a deliberate act, never a playbook side
 # effect. Idempotent: an existing leaf is reused; an installed context whose
@@ -86,12 +85,16 @@ fi
 
 ZONE="$(grep -E '^site_dns_zone:' "$GV" | head -1 | sed -E 's/^site_dns_zone:[[:space:]]*//; s/["'\'']//g; s/[[:space:]]*#.*$//')"
 HOST="$(sed -n -E '/^goatlite_host:/{s/^goatlite_host:[[:space:]]*//; s/["'\'']//g; s/[[:space:]]*#.*$//; p; q;}' "$GV")"
-MESH_A="$(sed -n 's/^mesh_ip_a:[[:space:]]*"\{0,1\}\([0-9.]*\)"\{0,1\}[[:space:]]*\(#.*\)\{0,1\}$/\1/p' "$GV" | tail -1)"
-mesh_b="${MESH_A#*.}"; mesh_b="${mesh_b%%.*}"
-if [ -n "$HOST" ] && [ "${MESH_A%%.*}" = 100 ] && [ -n "$mesh_b" ] && [ "$mesh_b" -ge 64 ] 2>/dev/null && [ "$mesh_b" -le 127 ] \
-   && ! grep -qE '^goat_zenoh_listen_lan_host:' "$GV"; then
-  # A goatlite on its own mesh (lite.mesh_ip): its router has no LAN listener.
-  HOST="$MESH_A"
+LITE_MESH=""
+if [ -n "$HOST" ] && [ -f "$REPO/goatlite.yaml" ] \
+   && [ "$(yq -r '.lite.name // ""' "$REPO/goatlite.yaml")" = "$GOATNET" ] \
+   && [ -z "$(yq -r '.lite.internet.zone // ""' "$REPO/goatlite.yaml")" ]; then
+  LITE_MESH="$(yq -r '.lite.mesh_ip // ""' "$REPO/goatlite.yaml")"
+fi
+if [ -n "$LITE_MESH" ]; then
+  # The goatlite goatlite.yaml declares on its own mesh (lite.mesh_ip): its router
+  # listens on its mesh address alone (ADR 1328).
+  HOST="$LITE_MESH"
 fi
 if [ -z "$HOST" ]; then
   # A site that is not a goatlite (a joining site on a full preset) has no
@@ -134,12 +137,20 @@ want="$(openssl x509 -in "$LEAF_CERT" -noout -fingerprint -sha256)"
 have=""; [ -f "$CTX/mtls.cert.pem" ] && have="$(openssl x509 -in "$CTX/mtls.cert.pem" -noout -fingerprint -sha256)"
 if [ "$have" = "$want" ]; then
   echo "installed: the context already holds this leaf"
-  # The router_endpoint and portal_absent lines follow the site's declarations
-  # again; every other line of the installed profile is left as it is.
+  # The portal_absent line follows the site's declarations again, and so does the
+  # router_endpoint of a goatlite on its own mesh (lite.mesh_ip), whose router
+  # moved to its mesh address; every other line of the installed profile, a
+  # router endpoint set by hand included, is left as it is.
   if [ -f "$CTX/profile.toml" ]; then
-    kept="$(grep -v -e '^portal_absent = ' -e '^router_endpoint = ' "$CTX/profile.toml" || true)"
+    if [ -n "$LITE_MESH" ]; then
+      kept="$(grep -v -e '^portal_absent = ' -e '^router_endpoint = ' "$CTX/profile.toml" || true)"
+      router_line="router_endpoint = \"$ROUTER\""
+    else
+      kept="$(grep -v '^portal_absent = ' "$CTX/profile.toml" || true)"
+      router_line=""
+    fi
     ( umask 077
-      { printf '%s\n' "$kept"; printf 'router_endpoint = "%s"\n' "$ROUTER"; [ -z "$PORTAL_ABSENT" ] || printf 'portal_absent = "%s"\n' "$PORTAL_ABSENT"; } > "$CTX/profile.toml.new"
+      { printf '%s\n' "$kept"; [ -z "$router_line" ] || printf '%s\n' "$router_line"; [ -z "$PORTAL_ABSENT" ] || printf 'portal_absent = "%s"\n' "$PORTAL_ABSENT"; } > "$CTX/profile.toml.new"
       mv "$CTX/profile.toml.new" "$CTX/profile.toml" )
   fi
 else

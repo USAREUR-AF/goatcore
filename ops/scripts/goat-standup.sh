@@ -258,7 +258,7 @@ if isinstance(d, dict) and d.get("preset") == "lite":
     print(str(lite.get("admin", "")).strip())
     inet = lite.get("internet")
     print(str((inet.get("aws_profile") or lite.get("name", "")) if isinstance(inet, dict) else "").strip())
-    # the fourth: a LAN goatlite's own NetBird address (lite.mesh_ip), empty otherwise
+    # the fourth: the NetBird address a LAN goatlite names in lite.mesh_ip, else empty
     print(str(lite.get("mesh_ip") or "").strip() if not isinstance(inet, dict) else "")
 PY
 )" || lite_rc=$?
