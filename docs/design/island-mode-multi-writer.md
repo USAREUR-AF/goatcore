@@ -1110,7 +1110,18 @@ twice.
   it fails. The nightly workflow runs `none`, `loss`, `skew` and `kill`, three shards
   each, with a 120 s bound, writes each job's table to its summary and uploads it.
   Report-only: no required check, not in `ci-result`. `lib/test-faults.sh` checks that
-  each fault takes effect and that the sites still replicate under it. Designed, not
+  each fault takes effect and that the sites still replicate under it. Measured, first
+  run (Actions run 48499353650, 126 scenarios per class, 12 jobs, 409 runner-minutes):
+  `none` and `loss` pass all 126; mean convergence 2.9 s under `none` (max 5 s) and
+  6.9 s under `loss` (max 14 s). `kill` passes 125: in `netbird-x15-enrol-both-sides-serial`
+  NetBird management at site A did not come up (unconfirmed whether the kill caused it).
+  `skew` fails 36: in 32 the `spock.exception_log` / `spock.resolutions` rows are those of
+  the other site winning, since last-update-wins reads the skewed commit times; in
+  `console-c3-invite-revoke-vs-consume` the consumed invite stays `submitted` at both
+  sites instead of `revoked`; in `netbird-x6-role-demote-at-a-login-at-b` B's login is not
+  kept; `portal-c1-schema-same-version-both-sides` keeps A's bytes; and
+  `kratos-c3-deactivate-at-a-edit-at-b` leaves `kratos.identities` different between the
+  sites. No class issued anything to two subjects. Designed, not
   built: asymmetric partition and long severance, the partition-revoke suite under the
   same faults, a planted defect the run must catch, and per-release results in
   `docs/measurements/chaos-<release>/` (ADR 1322 decision 5).
