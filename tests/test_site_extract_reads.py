@@ -256,13 +256,13 @@ class SiteExtractReads(unittest.TestCase):
     def test_with_spock_a_site_reads_its_own_peers_and_every_unplaced_one(self):
         self.peers()
         psql("netbird", """CREATE SCHEMA spock; CREATE TABLE spock.node (node_id int, node_name text);
-          CREATE TABLE spock.local_node (node_id int); INSERT INTO spock.node VALUES (1, 'zagros'); INSERT INTO spock.local_node VALUES (1);
+          CREATE TABLE spock.local_node (node_id int); INSERT INTO spock.node VALUES (1, 'zagros'), (2, 'zagros_b'); INSERT INTO spock.local_node VALUES (1);
           CREATE TABLE public.goat_peer_provenance (peer_id text PRIMARY KEY, account_id text, created_site text, created_at timestamptz DEFAULT now());
           INSERT INTO public.goat_peer_provenance (peer_id, account_id, created_site) VALUES ('p-b', 'acct', 'zagros_b'), ('p-hub', 'acct', 'zagros');""")
         self.addCleanup(psql, "netbird", "DROP SCHEMA spock CASCADE; DROP TABLE IF EXISTS public.goat_peer_provenance, public.peer_connections;")
         raw, r = self.read()
         nb = r["netbird"]
-        self.assertEqual((nb["mesh"], nb["provenance"], nb["liveness"], nb["nodes"]), ("spock", True, "peers", ["zagros"]))
+        self.assertEqual((nb["mesh"], nb["provenance"], nb["liveness"], nb["nodes"]), ("spock", True, "peers", ["zagros", "zagros_b"]))
         self.assertEqual([p["id"] for p in nb["peers"]], ["p-b"])
         self.assertEqual(nb["unplaced"], [{"id": "p-old", "name": "old-sensor"}])
         psql("netbird", "INSERT INTO public.goat_peer_provenance (peer_id, account_id, created_site) VALUES ('p-old', 'acct', 'zagros_gone');")
