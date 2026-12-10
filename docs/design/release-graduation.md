@@ -226,25 +226,37 @@ ledgers, so it needs `--skip-rung`.
 ### 5b. The rehearsal record on every deploy (GB-397)
 
 Built. A deployment that rehearses a change in a lab before a goatnet takes it
-writes what the rehearsal ran into its overlay, one file per rehearsal, in
-`ops/release/rehearsals/<name>.yaml`: the rehearsal's name, `result`, the date
-`recorded`, the `goatnets` it governs, and per component the `digest` it
-deployed and probed, the `rollback` digests it rolled back to, and the
-`evidence` a person reads. goatcore carries no records, so on goatcore alone the
-gate never refuses.
+turns the gate on in its ladder (`rehearsals: required` in
+`ops/release/ladder.yaml`) and writes what each rehearsal ran into its overlay,
+one file per rehearsal, in `ops/release/rehearsals/<name>.yaml`: the rehearsal's
+name, `result` (`pass`, `fail` or `retired`), the ISO date `recorded`, the
+`goatnets` it governs, and per component the `digest` it deployed and probed,
+the `rollback` digests a rollback may deploy, and the `evidence` a person reads.
+goatcore carries no records and no `rehearsals:` key, so on goatcore alone the
+gate passes.
 
 `ansible-preflight.sh` runs `ops/release/rehearsal_gate.py` for every play,
 right after the ladder gate, so `deploy-component.sh`, `goatbuilder deploy` and a
-direct play all pass through it. For each fleet component the play deploys to a
-member group of a governed goatnet (a component `coupled_with` it included), the
-digest it would deploy, the group's rendered `pins.yml` value or an `-e` override,
-must be the digest of the newest passing record that names the component, or one
-of its rollback digests. Anything else is refused before any host is touched,
-each mismatch named with the rendered and the rehearsed digest. A record that
-cannot be read refuses too. Records whose `result` is not `pass` are ignored, so
-a record stops governing when a reviewed pull request sets it to `retired`.
-Neither `GOAT_SKIP_ANSIBLE_PREFLIGHT` nor deploy-component's `GOAT_LADDER_CHECKED`
-skips it; a listing or check-only play is not judged. Tests:
+direct play all pass through it. It judges every component the play deploys:
+the play's own file and every playbook it imports, recursively, and a component
+`coupled_with` one of those. For each member group of a governed goatnet the
+play reaches, the digest it would deploy (the group's rendered `pins.yml`
+value, or an `-e` override in any form: `-e k=v`, `-ek=v`, `-e @file`, JSON)
+must be the digest of the newest passing record that names the component, or
+one of its rollback digests. Anything else is refused before any host is
+touched, each mismatch named with the rendered and the rehearsed digest.
+
+The groups a play reaches come from its `-l` limit, else each play's `hosts:`
+(a literal pattern, or the `-e` variable it names), resolved through the `-i`
+inventories: a host name, a group of groups and a glob all resolve. It fails
+closed: `rehearsals: required` with the records directory missing or empty; a
+record that is not YAML, lacks a field, has another `result`, or names a
+goatnet or component `fleet-pins.yaml` does not declare; and, when the play
+deploys a gated component, a host pattern it cannot resolve (a limit file, a
+host in no inventory given, a template it cannot render). Neither
+`GOAT_SKIP_ANSIBLE_PREFLIGHT` nor deploy-component's `GOAT_LADDER_CHECKED` skips
+it; a listing or check-only play is not judged. A record stops governing when a
+reviewed pull request sets its result to `retired`. Tests:
 `tests/ansible-preflight-rehearsal-gate.bats`.
 
 ## 6. CI invariants (`graduate.py check`, in the CI of the repository that declares the rungs, unfiltered)
