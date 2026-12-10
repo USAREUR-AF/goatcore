@@ -6,9 +6,10 @@
 # /opt/mgmt-host/docker-compose.lan-tls.yml. Applied as:
 #   docker compose -f docker-compose.yml -f docker-compose.lan-tls.yml up -d traefik
 #
-# Unlike the ACME override this does NOT touch `command:` — compose
-# merges `volumes:` lists additively, so the base traefik service is
-# otherwise unchanged (no ACME flags, no /letsencrypt).
+# Compose merges `volumes:` lists additively. It sets Traefik's `command:` only
+# on a host with traefik_backend_mtls on and no ACME overlay (below); otherwise
+# the base traefik service's command is unchanged (no ACME flags, no
+# /letsencrypt).
 {% set _sock = traefik_spire_socket_dir | default('/run/spire/sockets') %}
 {% set _acme_overlay = lan_acme_overlay.stat.exists | default(false) | bool %}
 services:
@@ -19,8 +20,10 @@ services:
     # serversTransports in lan-mgmt-dynamic.yml.j2. Compose replaces a
     # `command:` list rather than merging it, so this is the base compose
     # file's command (lan_traefik_base_command, read by lan-traefik-routes.yml)
-    # plus the flag. With the ACME overlay on the host its command carries the
-    # flag already, and this file sets no command so as not to replace it.
+    # plus the flag. With the ACME overlay on the host this file sets no command
+    # so as not to replace the overlay's; lan-traefik-routes.yml refuses unless
+    # that command carries the flag, and traefik-acme.yml removes this block when
+    # it renders the overlay after this file.
     command:
 {% for arg in lan_traefik_base_command | mandatory('lan_traefik_base_command: the base compose command, read by lan-traefik-routes.yml') %}
       - {{ arg | to_json }}

@@ -201,6 +201,35 @@
         path: /opt/mgmt-host/docker-compose.acme.yml
       register: lan_acme_overlay
 
+    # With the ACME overlay on the host, the override below sets no Traefik
+    # command and relies on the overlay's. That command carries
+    # --spiffe.workloadAPIAddr only when traefik-acme.yml rendered it with
+    # traefik_backend_mtls on, so read it rather than assume it.
+    - name: lan-routes | read the ACME overlay's command
+      ansible.builtin.slurp:
+        src: /opt/mgmt-host/docker-compose.acme.yml
+      register: lan_acme_overlay_text
+      when:
+        - traefik_backend_mtls | default(false) | bool
+        - lan_acme_overlay.stat.exists
+
+    - name: lan-routes | the ACME overlay gives Traefik its Workload API
+      ansible.builtin.assert:
+        that:
+          - "'--spiffe.workloadAPIAddr' in (lan_acme_overlay_text.content | b64decode)"
+        fail_msg: >-
+          REFUSING traefik_backend_mtls: /opt/mgmt-host/docker-compose.acme.yml
+          sets Traefik's command without --spiffe.workloadAPIAddr (traefik-acme.yml
+          last rendered it with traefik_backend_mtls off). This override then
+          sets no command, so Traefik would have no SVID for the spiffe-*
+          transports in lan-mgmt-dynamic.yml. Run traefik-acme.yml with
+          traefik_backend_mtls on first, then this play. Nothing on the host
+          was changed by this task.
+        quiet: true
+      when:
+        - traefik_backend_mtls | default(false) | bool
+        - lan_acme_overlay.stat.exists
+
     - name: lan-routes | render docker-compose.lan-tls.yml override
       ansible.builtin.template:
         src: templates/lan-traefik/docker-compose.lan-tls.yml.j2

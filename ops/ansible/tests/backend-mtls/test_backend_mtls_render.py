@@ -12,6 +12,7 @@ off it stays plain.
 
 Run: python3 ops/ansible/tests/backend-mtls/test_backend_mtls_render.py
 """
+import base64
 import json
 import os
 from pathlib import Path
@@ -361,6 +362,46 @@ class LanOverlay(unittest.TestCase):
         self.assertLess(stat, render_index)
         up = tasks[names.index("lan-routes | re-up traefik + management-a with the lan-tls override")]
         self.assertIn("-f docker-compose.acme.yml' if lan_acme_overlay.stat.exists", up["ansible.builtin.command"]["cmd"])
+
+    def lan_tasks(self):
+        return yaml.safe_load(LAN_PLAY.read_text())[0]["tasks"]
+
+    def test_the_play_refuses_an_acme_overlay_without_the_workload_api_flag(self):
+        tasks = self.lan_tasks()
+        names = [t.get("name", "") for t in tasks]
+        read = names.index("lan-routes | read the ACME overlay's command")
+        check = names.index("lan-routes | the ACME overlay gives Traefik its Workload API")
+        self.assertLess(names.index("lan-routes | stat the ACME overlay for the COMPOSE_FILE pin"), read)
+        self.assertLess(read, check)
+        self.assertLess(check, names.index("lan-routes | render docker-compose.lan-tls.yml override"))
+        self.assertEqual(tasks[read]["ansible.builtin.slurp"]["src"], "/opt/mgmt-host/docker-compose.acme.yml")
+        cond = tasks[check]["ansible.builtin.assert"]["that"][0]
+        for on, want in ((True, "True"), (False, "False")):
+            overlay = render(COMPOSE, {"traefik_backend_mtls": on})
+            with self.subTest(acme_rendered_with_mtls=on):
+                got = render_expr(cond, {"lan_acme_overlay_text": {"content": base64.b64encode(overlay.encode()).decode()}})
+                self.assertEqual(got, want)
+
+    def test_traefik_acme_removes_a_lan_override_command_and_keeps_the_rest(self):
+        task = next(t for t in yaml.safe_load(PLAY.read_text())[0]["tasks"]
+                    if t.get("name") == "Remove the Traefik command a LAN override rendered before this overlay")
+        stale = render(LAN_COMPOSE, {"traefik_backend_mtls": True, "lan_acme_overlay": {"stat": {"exists": False}},
+                                     "lan_traefik_base_command": self.BASE})
+        fresh = yaml.safe_load(render(LAN_COMPOSE, {"traefik_backend_mtls": True, "lan_acme_overlay": {"stat": {"exists": True}},
+                                                    "lan_traefik_base_command": self.BASE}))
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "docker-compose.lan-tls.yml").write_text(stale)
+            play = Path(tmp) / "play.yml"
+            play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "connection": "local",
+                                             "vars": {"compose_dir": tmp, "_lan_override": {"stat": {"exists": True}}},
+                                             "tasks": [task]}]))
+            env = dict(os.environ, ANSIBLE_NOCOLOR="1", ANSIBLE_LOCALHOST_WARNING="False",
+                       ANSIBLE_INVENTORY_UNPARSED_WARNING="False")
+            p = subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)], capture_output=True, text=True, env=env)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            stripped = yaml.safe_load(Path(tmp, "docker-compose.lan-tls.yml").read_text())
+        self.assertNotIn("command", stripped["services"]["traefik"])
+        self.assertEqual(stripped, fresh)
 
 
 def render_expr(expr, extra, vars_files=()):
