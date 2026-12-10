@@ -46,6 +46,7 @@ mod grow;
 mod i18n;
 mod image;
 mod image_cache;
+mod import;
 mod inputs;
 mod inspect;
 mod joinmany;
@@ -830,6 +831,43 @@ pub enum Cmd {
         /// for the validation record and the review page.
         #[arg(long)]
         json: bool,
+    },
+    /// Comb a rebuilt site's extract (ADR 1237 D3/D4): verify its signature and
+    /// that it is this goatnet's, this site's and the hub's (GB-675), sort each
+    /// person, machine and process into a tier, run the machine checks the
+    /// extract can answer and list its indicators of concern, then write the
+    /// signed validation record <site>-<UTC time>.validation.json
+    /// (goat-rebuild-validation/v1). Report-only: the checks that read the hub
+    /// are not run, and nothing is held or released.
+    Import {
+        /// The environment (goatnet).
+        env: String,
+        /// The site whose extract this is, by its site id.
+        #[arg(long)]
+        site: String,
+        /// The extract, <site>-<UTC time>.extract.json, its .sig beside it.
+        #[arg(long, value_name = "FILE")]
+        extract: PathBuf,
+        /// Who runs the import and signs its record: a handle on
+        /// goatnet_rebuild_approvers.
+        #[arg(long, value_name = "HANDLE")]
+        signer: String,
+        /// The signer's FIDO2 SSH key, the one goatnet_rebuild_approvers lists.
+        #[arg(long, value_name = "PATH")]
+        key: PathBuf,
+        /// The directory to write the validation record and its signature in.
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
+        /// A credential, key or group changed within this many days before the
+        /// extract is an indicator of concern.
+        #[arg(long, default_value_t = 7, value_name = "DAYS")]
+        recent_change_days: i64,
+        /// A machine unseen for longer than this many days is dormant.
+        #[arg(long, default_value_t = 14, value_name = "DAYS")]
+        dormancy_days: i64,
+        /// Verify and comb; write nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image
     /// the site's pins name, copied by digest with crane into one OCI layout, and
@@ -1867,6 +1905,7 @@ fn verb_name(cmd: &Cmd) -> &'static str {
         Cmd::AdmitSite { .. } => "admit-site",
         Cmd::Extract { .. } => "extract",
         Cmd::RebuildCheck { .. } => "rebuild-check",
+        Cmd::Import { .. } => "import",
         Cmd::Grow { .. } => "grow",
         Cmd::Bundle(_) => "bundle",
         Cmd::Explain { .. } => "explain",
@@ -1911,6 +1950,8 @@ fn writes_no_record(cmd: &Cmd) -> bool {
             | Cmd::Extract { .. }
             // `rebuild-check` reads the checkout and the release it is given.
             | Cmd::RebuildCheck { .. }
+            // `import` is report-only: it reads files and writes only its record.
+            | Cmd::Import { .. }
             // `federate plan` and the six federation verbs read packages, hosts or
             // the plan and write only their own output files; `federate backout`
             // and the whole peering change hosts and keep their record.
@@ -2521,6 +2562,10 @@ fn main() {
         Cmd::Extract { env, site, signer, key, out, at_site, via, dry_run, mode, scope, compromised_since } => extract::run(
             &repo,
             &extract::Options { env, site, signer, key, out: out.as_deref(), at_site: *at_site, via, dry_run: *dry_run, mode, scope, compromised_since: compromised_since.as_deref() },
+        ),
+        Cmd::Import { env, site, extract, signer, key, out, recent_change_days, dormancy_days, dry_run } => import::run(
+            &repo,
+            &import::Options { env, site, extract, signer, key, out: out.as_deref(), recent_change_days: *recent_change_days, dormancy_days: *dormancy_days, dry_run: *dry_run },
         ),
         Cmd::AdmitSite { env, site, reason, expires, ack, via, dry_run } => {
             if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {

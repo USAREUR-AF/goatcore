@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Designed; built in part.** Built: the person's hold and release of §2 (ledger kind `kratos.identity.rebuild_hold`, `goat_rebuild_hold_identity` and `goat_rebuild_release_identity` in `ops/postgres/spock/revocation-guard/kratos.sql`). Every other part is designed, not built. It designs decisions D3, D4 and D8 of [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted. The parts ADR 1319 adds here (the two rebuild modes, the eviction re-issue, re-enrolment intents and recovery codes, the root-of-trust and data-only checks, and the review page that replaces the per-element approvals of §7) are designed, not built, and are not yet written into this document |
+| Status | **Built in part.** Built: the person's hold and release of §2 (ledger kind `kratos.identity.rebuild_hold`, `goat_rebuild_hold_identity` and `goat_rebuild_release_identity` in `ops/postgres/spock/revocation-guard/kratos.sql`); `goatbuilder import` (`crates/goatbuilder/src/import.rs`), report-only: the extract's signature and identity (§3, GB-675), tiers (§4), the checks of §5 the extract alone answers (credentials unexpired, a machine's dormancy, a sponsor recorded; the hub's checks are reported `not_run`), the indicators of §6 the extract carries, and the signed validation record (§8) with `report_only: true`; it holds and releases nothing yet. **Not built:** the hub read, the import's holds and releases, approvals, `--element`, `--evidence`, `--offline`. It designs decisions D3, D4 and D8 of [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted. The parts ADR 1319 adds here (the two rebuild modes, the eviction re-issue, re-enrolment intents and recovery codes, the root-of-trust and data-only checks, and the review page that replaces the per-element approvals of §7) are designed, not built, and are not yet written into this document |
 | Gate | Not a gate row. ADR 1237 is listed under "Fast follow after 1.0" in [`goatbuilder-v1-gate.md`](goatbuilder-v1-gate.md) |
 | Companions | `phoenix-site-extract.md` (slice 1, pull request #2900: the extract the import reads); [`phoenix-reenrolment-intents.md`](phoenix-reenrolment-intents.md) (the intents the import writes for machines it releases, ADR 1319 decision 7); `phoenix-provenance.md` (slice 2, pull request #2908: the provenance records the indicators read); [`island-mode-write-inventory.md`](island-mode-write-inventory.md) |
 | Audience | Whoever builds `goatbuilder import`, the approvers named in `goatnet_rebuild_approvers`, and the reviewer of the sever-and-restore drill |
@@ -19,6 +19,16 @@ deployed and joined (`goatbuilder join-node`, ADR 1237 D3). It verifies the extr
 every element into a tier (§4), runs the tier's machine checks (§5), computes the element's indicators of
 concern (§6), takes the approvals a privileged element needs (§7), writes the signed validation record
 (§8), and releases each element that passes (§2). It writes nothing for an element that does not pass.
+
+**Built.** `goatbuilder import <env> --site <site> --extract <file> --signer <handle> --key <path>` runs
+report-only: it verifies the extract, combs every element, and writes
+`<site>-<UTC time>.validation.json` (`goat-rebuild-validation/v1`, RFC 8785 bytes, signed
+`-n goat-rebuild-validation` by a person on `goatnet_rebuild_approvers`). Each element carries `kind`, `id`,
+`tier`, `tier_reason`, `checks` (each `{name, result: pass|fail|not_run|unrecorded, detail}`), `indicators`
+and `verdict` (`released`, `held`, `not_created`); the record carries the extract's file name, SHA-256,
+signer and mode, and the drift count from the signed drift report paired with it. A routine element is
+`released` only when every check passed and it has no indicator, so while the hub's checks are `not_run`
+no element is released. `--dry-run` combs and writes nothing.
 
 ## 2. How an element comes to exist only on a pass
 

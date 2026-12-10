@@ -1,0 +1,760 @@
+//! `goatbuilder import <env> --site <site> --extract <file>`: the comb of a
+//! rebuilt site's extract (ADR 1237 D3, D4; docs/design/phoenix-import.md).
+//!
+//! Built here, report-only: the extract's signature and identity (§3), every
+//! element's tier (§4), the machine checks the extract alone can answer (§5),
+//! the indicators of concern (§6), and the signed validation record (§8),
+//! `report_only: true`. The checks that read the hub (still enrolled, not
+//! revoked, a sponsor's ceiling) are `not_run` until the hub read is built, so
+//! no element is released by this record; holds and releases are not written.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use serde_json::{json, Value};
+
+use crate::extract::{self, coded, row};
+use crate::{Report, EXIT_REFUSED};
+
+pub const SCHEMA: &str = "goat-rebuild-validation/v1";
+pub const NAMESPACE: &str = "goat-rebuild-validation";
+
+/// Groups whose holder is privileged (phoenix-import.md §4), matched as the
+/// whole name or as the `-<NAME>` ending of a site-prefixed group.
+const PRIVILEGED_GROUPS: &[&str] = &["PLATFORM-ADMIN", "IAM-ADMIN"];
+/// NetBird roles that are privileged.
+const PRIVILEGED_ROLES: &[&str] = &["admin", "owner"];
+/// Machine classes that run the goatnet's own services.
+const PRIVILEGED_CLASSES: &[&str] = &["platform", "infra"];
+
+pub struct Options<'a> {
+    pub env: &'a str,
+    pub site: &'a str,
+    pub extract: &'a Path,
+    pub signer: &'a str,
+    pub key: &'a Path,
+    pub out: Option<&'a Path>,
+    pub recent_change_days: i64,
+    pub dormancy_days: i64,
+    pub dry_run: bool,
+}
+
+fn refuse(what: String) -> anyhow::Error {
+    coded("GB-675", what)
+}
+
+fn sha256_hex(b: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(b)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
+
+/// The verified extract, its digest, and its drift count when the signed
+/// drift report beside it names it.
+pub struct Verified {
+    pub doc: Value,
+    pub sha256: String,
+    pub drift_count: Value,
+}
+
+/// Reads and verifies the extract (phoenix-import.md §3): its signature by a
+/// listed approver, its schema, and that it is this goatnet's, this site's,
+/// and read at the hub.
+pub fn verify_extract(o: &Options, approvers: &[(String, String)]) -> Result<Verified> {
+    let bytes = std::fs::read(o.extract).map_err(|e| {
+        refuse(format!(
+            "cannot read the extract {}: {e}",
+            o.extract.display()
+        ))
+    })?;
+    let doc: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| refuse(format!("{} is not JSON: {e}", o.extract.display())))?;
+    check_identity(&doc, o.env, o.site)?;
+    let signer = doc["signer"].as_str().unwrap_or("");
+    let sig = PathBuf::from(format!("{}.sig", o.extract.display()));
+    let allowed = extract::allowed_signers(approvers, extract::NAMESPACE);
+    extract::verify_in(o.extract, &sig, signer, &allowed, extract::NAMESPACE).map_err(|e| {
+        refuse(format!(
+            "the extract {} does not verify as signed by {signer} on goatnet_rebuild_approvers ({}): {e}",
+            o.extract.display(),
+            sig.display()
+        ))
+    })?;
+    let sha256 = sha256_hex(&bytes);
+    let drift_count = drift_count(o.extract, &sha256, signer, approvers);
+    Ok(Verified {
+        doc,
+        sha256,
+        drift_count,
+    })
+}
+
+/// Refuses an extract that is not of this schema, goatnet and site, or that
+/// was read at the site itself (ADR 1237 D2: evidence only).
+pub fn check_identity(doc: &Value, env: &str, site: &str) -> Result<()> {
+    let s = |k: &str| doc[k].as_str().unwrap_or("").to_string();
+    if s("schema") != extract::SCHEMA {
+        return Err(refuse(format!(
+            "the extract's schema is {:?}, not {}",
+            s("schema"),
+            extract::SCHEMA
+        )));
+    }
+    if s("goatnet") != env || s("site") != site {
+        return Err(refuse(format!(
+            "the extract is goatnet {:?} site {:?}, and this import is {env} site {site}",
+            s("goatnet"),
+            s("site")
+        )));
+    }
+    if s("source") != "hub" {
+        return Err(refuse(format!("the extract was read at {:?} (source {:?}): a site's own extract is evidence only (ADR 1237 D2); import the hub's", s("read_at"), s("source"))));
+    }
+    if s("signer").is_empty() {
+        return Err(refuse("the extract names no signer".into()));
+    }
+    Ok(())
+}
+
+/// The drift count from `<site>-<stamp>.drift.json` beside the extract, when
+/// it verifies and names this extract; otherwise why it is unrecorded.
+fn drift_count(extract: &Path, sha: &str, signer: &str, approvers: &[(String, String)]) -> Value {
+    let name = extract.display().to_string();
+    let Some(stem) = name.strip_suffix(".extract.json") else {
+        return json!({ "unrecorded": "the extract's file name does not end in .extract.json, so no drift report is paired with it" });
+    };
+    let drift = PathBuf::from(format!("{stem}.drift.json"));
+    let Ok(bytes) = std::fs::read(&drift) else {
+        return json!({ "unrecorded": format!("no drift report at {}", drift.display()) });
+    };
+    let sig = PathBuf::from(format!("{}.sig", drift.display()));
+    let allowed = extract::allowed_signers(approvers, extract::NAMESPACE);
+    if extract::verify_in(&drift, &sig, signer, &allowed, extract::NAMESPACE).is_err() {
+        return json!({ "unrecorded": format!("{} does not verify as signed by {signer}", drift.display()) });
+    }
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(d) if d["extract_sha256"].as_str() == Some(sha) => d["drift_count"].clone(),
+        Ok(_) => json!({ "unrecorded": format!("{} names another extract", drift.display()) }),
+        Err(e) => json!({ "unrecorded": format!("{} is not JSON: {e}", drift.display()) }),
+    }
+}
+
+fn is_unrecorded(v: &Value) -> bool {
+    v.is_null() || v.get("unrecorded").is_some()
+}
+
+fn strs(v: &Value) -> Option<Vec<String>> {
+    v.as_array().map(|a| {
+        a.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    })
+}
+
+fn privileged_group(g: &str) -> Option<&'static str> {
+    let up = g.to_uppercase();
+    PRIVILEGED_GROUPS
+        .iter()
+        .copied()
+        .find(|p| up == *p || up.ends_with(&format!("-{p}")))
+}
+
+fn check(name: &str, result: &str, detail: impl Into<String>) -> Value {
+    json!({ "name": name, "result": result, "detail": detail.into() })
+}
+
+fn indicator(name: &str, detail: impl Into<String>) -> Value {
+    json!({ "name": name, "detail": detail.into() })
+}
+
+fn time_of(v: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
+    v.as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| t.with_timezone(&chrono::Utc))
+}
+
+/// What the comb needs besides the extract.
+pub struct Comb<'a> {
+    pub approvers: &'a [(String, String)],
+    pub now: chrono::DateTime<chrono::Utc>,
+    pub recent_change_days: i64,
+    pub dormancy_days: i64,
+}
+
+const HUB_NOT_READ: &str = "reads the hub's stores, which this report-only import does not read yet (phoenix-import.md §5)";
+
+fn hub_checks(out: &mut Vec<Value>) {
+    out.push(check("still_enrolled", "not_run", HUB_NOT_READ));
+    out.push(check("not_revoked", "not_run", HUB_NOT_READ));
+}
+
+fn person(c: &Comb, doc: &Value, p: &Value) -> Value {
+    let f = &p["fields"];
+    let site = doc["site"].as_str().unwrap_or("");
+    let mut reasons = Vec::new();
+    let groups = strs(&f["roles"]["groups"]);
+    let meta = strs(&f["roles"]["metadata_groups"]).unwrap_or_default();
+    match &groups {
+        None => reasons
+            .push("its group list is unrecorded, so its tier cannot be read (§4)".to_string()),
+        Some(gs) => {
+            for g in gs.iter().chain(meta.iter()) {
+                if let Some(p) = privileged_group(g) {
+                    reasons.push(format!("holds {g} ({p})"));
+                }
+            }
+        }
+    }
+    match f["roles"]["netbird_role"].as_str() {
+        Some(r) if PRIVILEGED_ROLES.contains(&r) => reasons.push(format!("NetBird role {r}")),
+        _ => {}
+    }
+    let handle = f["handle"].as_str().unwrap_or("");
+    if c.approvers.iter().any(|(h, _)| h == handle) {
+        reasons.push("on goatnet_rebuild_approvers".into());
+    }
+    reasons.dedup();
+
+    let mut checks = Vec::new();
+    let mut indicators = Vec::new();
+    if is_unrecorded(&f["sponsor"]) {
+        checks.push(check("declared_or_sponsored", "unrecorded", "no sponsor is recorded (the bootstrap admin, or onboarded by Ansible); a declaration in the configuration is not read yet"));
+        indicators.push(indicator(
+            "no_sponsor",
+            "no declaration or sponsor explains it",
+        ));
+    } else {
+        checks.push(check(
+            "declared_or_sponsored",
+            "not_run",
+            format!(
+                "sponsor {}: whether the sponsor is present and not held {HUB_NOT_READ}",
+                f["sponsor"]
+            ),
+        ));
+    }
+    hub_checks(&mut checks);
+    checks.push(check(
+        "within_ceiling",
+        "not_run",
+        format!("the sponsor's cap (vendors.sponsor_max_tier) {HUB_NOT_READ}"),
+    ));
+    if is_unrecorded(&f["last_active"]) {
+        checks.push(check(
+            "dormancy",
+            "unrecorded",
+            "last activity at other sites is not recorded at the hub (phoenix-site-extract.md §5)",
+        ));
+    }
+    if let Some(o) = f["owner_site"].as_str() {
+        if o != site && !o.is_empty() {
+            indicators.push(indicator("owner_site", format!("owned by {o}, not {site}")));
+        }
+    }
+    if let (Some(t), Some(taken)) = (
+        time_of(&f["last_credential_change"]),
+        time_of(&doc["taken_at"]),
+    ) {
+        if taken - t <= chrono::Duration::days(c.recent_change_days) && t <= taken {
+            indicators.push(indicator(
+                "recent_change",
+                format!(
+                    "a credential changed at {} , within {} days before the extract",
+                    t.format("%Y-%m-%dT%H:%M:%SZ"),
+                    c.recent_change_days
+                ),
+            ));
+        }
+    }
+    element("person", p, reasons, checks, indicators)
+}
+
+fn machine(c: &Comb, p: &Value) -> Value {
+    let f = &p["fields"];
+    let kind = f["kind"].as_str().unwrap_or("");
+    let mut reasons = Vec::new();
+    let mut checks = Vec::new();
+    let mut indicators = Vec::new();
+    if kind == "slot" {
+        match f["class"].as_str() {
+            Some(cl) if PRIVILEGED_CLASSES.contains(&cl.to_lowercase().as_str()) => {
+                reasons.push(format!("class {cl}"))
+            }
+            Some(_) => {}
+            None => reasons.push("its class is unrecorded, so its tier cannot be read (§4)".into()),
+        }
+        match f["fabric_certificate"]["not_after"]
+            .as_str()
+            .and_then(|t| time_of(&json!(t)))
+        {
+            Some(t) if t > c.now => checks.push(check(
+                "credentials_unexpired",
+                "pass",
+                format!(
+                    "fabric certificate valid until {}",
+                    t.format("%Y-%m-%dT%H:%M:%SZ")
+                ),
+            )),
+            Some(t) => checks.push(check(
+                "credentials_unexpired",
+                "fail",
+                format!(
+                    "fabric certificate expired at {}",
+                    t.format("%Y-%m-%dT%H:%M:%SZ")
+                ),
+            )),
+            None => checks.push(check(
+                "credentials_unexpired",
+                "unrecorded",
+                "no current fabric certificate is recorded",
+            )),
+        }
+    } else {
+        for g in strs(&f["groups"]).unwrap_or_default() {
+            let up = g.to_uppercase();
+            if up.ends_with("-INFRA") || privileged_group(&g).is_some() {
+                reasons.push(format!("in mesh group {g}"));
+            }
+        }
+        match time_of(&f["last_seen"]) {
+            Some(t) if c.now - t <= chrono::Duration::days(c.dormancy_days) => checks.push(check(
+                "dormancy",
+                "pass",
+                format!("last seen {}", t.format("%Y-%m-%dT%H:%M:%SZ")),
+            )),
+            Some(t) => {
+                checks.push(check(
+                    "dormancy",
+                    "fail",
+                    format!(
+                        "last seen {}, more than {} days ago",
+                        t.format("%Y-%m-%dT%H:%M:%SZ"),
+                        c.dormancy_days
+                    ),
+                ));
+                indicators.push(indicator(
+                    "dormant",
+                    format!("unused for more than {} days", c.dormancy_days),
+                ));
+            }
+            None => checks.push(check(
+                "dormancy",
+                "unrecorded",
+                "the peer's last seen is not recorded at the hub",
+            )),
+        }
+    }
+    if is_unrecorded(&f["sponsor"]) {
+        checks.push(check(
+            "declared_or_sponsored",
+            "unrecorded",
+            "no custodian or owner is recorded",
+        ));
+        indicators.push(indicator(
+            "no_sponsor",
+            "no declaration or sponsor explains it",
+        ));
+    } else {
+        checks.push(check(
+            "declared_or_sponsored",
+            "not_run",
+            format!(
+                "sponsor {}: whether the sponsor is present and not held {HUB_NOT_READ}",
+                f["sponsor"]
+            ),
+        ));
+    }
+    hub_checks(&mut checks);
+    checks.push(check(
+        "within_ceiling",
+        "unrecorded",
+        "no table on main lists the groups a machine class may hold (phoenix-import.md §10)",
+    ));
+    element(kind, p, reasons, checks, indicators)
+}
+
+fn element(
+    kind: &str,
+    e: &Value,
+    reasons: Vec<String>,
+    checks: Vec<Value>,
+    indicators: Vec<Value>,
+) -> Value {
+    let privileged = !reasons.is_empty();
+    let passes = checks.iter().all(|c| c["result"] == "pass") && indicators.is_empty();
+    // Report-only: an element is released only when every check ran and
+    // passed and it is routine; a privileged one waits for its approval (§7).
+    let verdict = if passes && !privileged {
+        "released"
+    } else {
+        "held"
+    };
+    json!({
+        "kind": kind,
+        "id": e["id"],
+        "tier": if privileged { "privileged" } else { "routine" },
+        "tier_reason": if privileged { reasons.join("; ") } else { "no privileged role, group, class or key".to_string() },
+        "checks": checks,
+        "indicators": indicators,
+        "verdict": verdict,
+    })
+}
+
+/// Every element of the extract with its tier, checks, indicators and
+/// verdict, sorted by kind then id.
+pub fn comb(c: &Comb, doc: &Value) -> Vec<Value> {
+    let arr = |k: &str| doc[k].as_array().cloned().unwrap_or_default();
+    let mut out: Vec<Value> = arr("people").iter().map(|p| person(c, doc, p)).collect();
+    out.extend(arr("machines").iter().map(|m| machine(c, m)));
+    out.extend(arr("processes").iter().map(|p| {
+        json!({
+            "kind": p["kind"],
+            "id": p["id"],
+            "tier": "routine",
+            "tier_reason": "a process is created again by the deploy where the configuration declares it, never carried (phoenix-import.md §2)",
+            "checks": [],
+            "indicators": [],
+            "verdict": "not_created",
+        })
+    }));
+    out.sort_by_key(|e| (e["kind"].to_string(), e["id"].to_string()));
+    out
+}
+
+/// The validation record (phoenix-import.md §8).
+pub fn record(o: &Options, v: &Verified, elements: Vec<Value>, taken_at: &str) -> Value {
+    let count = |verdict: &str| elements.iter().filter(|e| e["verdict"] == verdict).count();
+    json!({
+        "schema": SCHEMA,
+        "goatnet": o.env,
+        "site": o.site,
+        "extract": o.extract.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        "extract_sha256": v.sha256,
+        "extract_signer": v.doc["signer"],
+        "mode": v.doc["mode"],
+        "drift_count": v.drift_count,
+        "signer": o.signer.trim(),
+        "taken_at": taken_at,
+        "report_only": true,
+        "counts": { "released": count("released"), "held": count("held"), "not_created": count("not_created") },
+        "elements": elements,
+    })
+}
+
+pub fn run(repo: &Path, o: &Options) -> Result<Report> {
+    let site_group = format!("{}_hosts", o.site.replace('-', "_"));
+    let approvers = extract::approvers(repo, &site_group)?;
+    let Some((_, listed)) = approvers.iter().find(|(h, _)| h == o.signer.trim()) else {
+        return Err(refuse(format!("--signer {}: not on goatnet_rebuild_approvers; the person who runs the import signs its record", o.signer.trim())));
+    };
+    let (lt, lb) = extract::key_words(listed).unwrap_or_default();
+    if !extract::SK_TYPES.contains(&lt.as_str())
+        || extract::public_key(o.key)? != format!("{lt} {lb}")
+    {
+        return Err(refuse(format!(
+            "--key {} is not the FIDO2 key goatnet_rebuild_approvers lists for {}",
+            o.key.display(),
+            o.signer.trim()
+        )));
+    }
+    let v = verify_extract(o, &approvers)?;
+    let mut checks = vec![row(
+        "extract",
+        true,
+        format!(
+            "{} verifies, signed by {} (sha256 {}), mode {}",
+            o.extract.display(),
+            v.doc["signer"].as_str().unwrap_or(""),
+            v.sha256,
+            v.doc["mode"].as_str().unwrap_or("?")
+        ),
+    )];
+    if v.doc["signer"].as_str() == Some(o.signer.trim()) {
+        checks.push(row("note", true, "the import's signer also signed the extract: they may run the comb, never approve its elements (ADR 1237 D4)".into()));
+    }
+    let now = chrono::Utc::now();
+    let elements = comb(
+        &Comb {
+            approvers: &approvers,
+            now,
+            recent_change_days: o.recent_change_days,
+            dormancy_days: o.dormancy_days,
+        },
+        &v.doc,
+    );
+    let taken_at = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let doc = record(o, &v, elements, &taken_at);
+    checks.push(row(
+        "comb",
+        true,
+        format!("{} released, {} held, {} not created (report-only: nothing is held or released in the stores)", doc["counts"]["released"], doc["counts"]["held"], doc["counts"]["not_created"]),
+    ));
+    if o.dry_run {
+        checks.push(row(
+            "note",
+            true,
+            "dry run: no validation record was written".into(),
+        ));
+        return Ok(Report::new("import", checks, EXIT_REFUSED));
+    }
+    let bytes = extract::canonical(&doc)?;
+    let dir = o
+        .out
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let file = dir.join(format!(
+        "{}-{}.validation.json",
+        o.site,
+        now.format("%Y%m%dT%H%M%SZ")
+    ));
+    std::fs::write(&file, bytes.as_bytes())
+        .map_err(|e| refuse(format!("could not write {}: {e}", file.display())))?;
+    let allowed = extract::allowed_signers(&approvers, NAMESPACE);
+    let sig = match extract::sign_in(&file, o.key, o.signer.trim(), &allowed, NAMESPACE) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_file(format!("{}.sig", file.display()));
+            return Err(e);
+        }
+    };
+    checks.push(row(
+        "written",
+        true,
+        format!(
+            "{} and {} (sha256 {})",
+            file.display(),
+            sig.display(),
+            sha256_hex(bytes.as_bytes())
+        ),
+    ));
+    Ok(Report::new("import", checks, EXIT_REFUSED))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn code(e: anyhow::Error) -> String {
+        e.downcast_ref::<goat_errors::Coded>()
+            .map(|c| c.code.to_string())
+            .unwrap_or_default()
+    }
+
+    fn doc() -> Value {
+        json!({
+            "schema": "goat-site-extract/v1", "goatnet": "zagros", "site": "zagros-b", "source": "hub",
+            "read_at": "zagros", "taken_at": "2026-12-09T00:00:00Z", "signer": "ana", "mode": "hygiene",
+            "people": [
+                {"id": "a1", "fields": {"handle": "al@example.org", "roles": {"groups": ["ZAGROS-PLATFORM-ADMIN"], "metadata_groups": [], "netbird_role": "user"},
+                  "owner_site": "zagros-b", "sponsor": "ana", "last_active": {"unrecorded": "x"}, "last_credential_change": "2026-12-05T00:00:00Z"}},
+                {"id": "b2", "fields": {"handle": "bo@example.org", "roles": {"groups": ["users"], "metadata_groups": null, "netbird_role": "user"},
+                  "owner_site": "zagros", "sponsor": {"unrecorded": "x"}, "last_active": {"unrecorded": "x"}, "last_credential_change": "2026-01-01T00:00:00Z"}},
+                {"id": "c3", "fields": {"handle": "cy@example.org", "roles": {"groups": {"unrecorded": "x"}, "netbird_role": "owner"}, "sponsor": "ana"}}
+            ],
+            "machines": [
+                {"id": "f00", "fields": {"kind": "slot", "class": "SENSOR", "sponsor": "ana", "fabric_certificate": {"not_after": "2027-01-01T00:00:00Z"}}},
+                {"id": "f01", "fields": {"kind": "slot", "class": "infra", "sponsor": "ana", "fabric_certificate": {"not_after": "2026-01-01T00:00:00Z"}}},
+                {"id": "pb1", "fields": {"kind": "mesh_peer", "groups": ["ZAGROS-INFRA"], "sponsor": "b2", "last_seen": "2026-12-08T00:00:00Z"}},
+                {"id": "pb2", "fields": {"kind": "mesh_peer", "groups": [], "sponsor": "b2", "last_seen": "2026-10-01T00:00:00Z"}}
+            ],
+            "processes": [{"kind": "oauth_client", "id": "portal-zagros-b", "fields": {}}]
+        })
+    }
+
+    fn comb_of(d: &Value) -> Vec<Value> {
+        let approvers = vec![(
+            "ana".to_string(),
+            "sk-ssh-ed25519@openssh.com AAAA".to_string(),
+        )];
+        let c = Comb {
+            approvers: &approvers,
+            now: chrono::DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")
+                .unwrap()
+                .into(),
+            recent_change_days: 7,
+            dormancy_days: 14,
+        };
+        comb(&c, d)
+    }
+
+    fn find<'a>(es: &'a [Value], id: &str) -> &'a Value {
+        es.iter().find(|e| e["id"] == id).unwrap()
+    }
+
+    fn check_result<'a>(e: &'a Value, name: &str) -> &'a str {
+        e["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == name)
+            .map(|c| c["result"].as_str().unwrap())
+            .unwrap_or("absent")
+    }
+
+    #[test]
+    fn a_signed_extract_verifies_with_its_drift_count_and_an_edited_one_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("ana");
+        let st = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "ana", "-f"])
+            .arg(&key)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let pubkey = std::fs::read_to_string(dir.path().join("ana.pub")).unwrap();
+        let approvers = vec![(
+            "ana".to_string(),
+            pubkey
+                .split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" "),
+        )];
+        let allowed = extract::allowed_signers(&approvers, extract::NAMESPACE);
+        let file = dir.path().join("zagros-b-20261209T000000Z.extract.json");
+        let bytes = extract::canonical(&doc()).unwrap();
+        std::fs::write(&file, &bytes).unwrap();
+        extract::sign_in(&file, &key, "ana", &allowed, extract::NAMESPACE).unwrap();
+        let drift = dir.path().join("zagros-b-20261209T000000Z.drift.json");
+        let d = json!({"extract_sha256": sha256_hex(bytes.as_bytes()), "drift_count": 2});
+        std::fs::write(&drift, extract::canonical(&d).unwrap()).unwrap();
+        extract::sign_in(&drift, &key, "ana", &allowed, extract::NAMESPACE).unwrap();
+        let o = Options {
+            env: "zagros",
+            site: "zagros-b",
+            extract: &file,
+            signer: "ana",
+            key: &key,
+            out: None,
+            recent_change_days: 7,
+            dormancy_days: 14,
+            dry_run: true,
+        };
+        let v = verify_extract(&o, &approvers).unwrap();
+        assert_eq!(v.drift_count, json!(2));
+        assert_eq!(v.sha256, sha256_hex(bytes.as_bytes()));
+        std::fs::write(
+            &file,
+            bytes
+                .replace("zagros-b-users", "zagros-b-admins")
+                .replace("\"hygiene\"", "\"eviction\""),
+        )
+        .unwrap();
+        assert_eq!(
+            code(verify_extract(&o, &approvers).err().unwrap()),
+            "GB-675"
+        );
+    }
+
+    #[test]
+    fn an_extract_of_another_goatnet_site_or_read_at_the_site_is_refused() {
+        let d = doc();
+        assert!(check_identity(&d, "zagros", "zagros-b").is_ok());
+        for (env, site) in [("other", "zagros-b"), ("zagros", "zagros")] {
+            assert_eq!(code(check_identity(&d, env, site).unwrap_err()), "GB-675");
+        }
+        let mut s = d.clone();
+        s["source"] = json!("site");
+        let e = check_identity(&s, "zagros", "zagros-b").unwrap_err();
+        assert!(format!("{e:#}").contains("evidence only"), "{e:#}");
+        let mut s = d;
+        s["schema"] = json!("goat-site-extract/v0");
+        assert!(check_identity(&s, "zagros", "zagros-b").is_err());
+    }
+
+    #[test]
+    fn tiers_follow_groups_roles_classes_and_unreadable_is_privileged() {
+        let es = comb_of(&doc());
+        assert_eq!(find(&es, "a1")["tier"], "privileged");
+        assert!(find(&es, "a1")["tier_reason"]
+            .as_str()
+            .unwrap()
+            .contains("PLATFORM-ADMIN"));
+        assert_eq!(find(&es, "b2")["tier"], "routine");
+        let c3 = find(&es, "c3");
+        assert_eq!(c3["tier"], "privileged");
+        assert!(
+            c3["tier_reason"].as_str().unwrap().contains("unrecorded")
+                && c3["tier_reason"].as_str().unwrap().contains("owner")
+        );
+        assert_eq!(find(&es, "f00")["tier"], "routine");
+        assert_eq!(find(&es, "f01")["tier"], "privileged");
+        assert_eq!(find(&es, "pb1")["tier"], "privileged");
+        assert_eq!(find(&es, "pb2")["tier"], "routine");
+    }
+
+    #[test]
+    fn checks_and_indicators_from_the_extract_and_nothing_is_released_unread() {
+        let es = comb_of(&doc());
+        assert_eq!(
+            check_result(find(&es, "f00"), "credentials_unexpired"),
+            "pass"
+        );
+        assert_eq!(
+            check_result(find(&es, "f01"), "credentials_unexpired"),
+            "fail"
+        );
+        assert_eq!(check_result(find(&es, "pb1"), "dormancy"), "pass");
+        assert_eq!(check_result(find(&es, "pb2"), "dormancy"), "fail");
+        assert_eq!(
+            check_result(find(&es, "b2"), "declared_or_sponsored"),
+            "unrecorded"
+        );
+        assert_eq!(check_result(find(&es, "a1"), "still_enrolled"), "not_run");
+        let names = |id: &str| -> Vec<String> {
+            find(&es, id)["indicators"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(names("a1"), ["recent_change"]);
+        assert_eq!(names("b2"), ["no_sponsor", "owner_site"]);
+        assert_eq!(names("pb2"), ["dormant"]);
+        // Report-only: the hub checks did not run, so no element is released.
+        assert!(es.iter().all(|e| e["verdict"] != "released"));
+        assert_eq!(find(&es, "portal-zagros-b")["verdict"], "not_created");
+    }
+
+    #[test]
+    fn the_record_counts_verdicts_names_its_extract_and_is_canonical() {
+        let es = comb_of(&doc());
+        let o = Options {
+            env: "zagros",
+            site: "zagros-b",
+            extract: Path::new("/x/zagros-b-1.extract.json"),
+            signer: "bo",
+            key: Path::new("/k"),
+            out: None,
+            recent_change_days: 7,
+            dormancy_days: 14,
+            dry_run: true,
+        };
+        let v = Verified {
+            doc: doc(),
+            sha256: "ab".into(),
+            drift_count: json!(3),
+        };
+        let r = record(&o, &v, es, "2026-12-10T00:00:00Z");
+        assert_eq!(r["schema"], SCHEMA);
+        assert_eq!(
+            (
+                r["extract"].as_str(),
+                r["extract_sha256"].as_str(),
+                r["mode"].as_str()
+            ),
+            (Some("zagros-b-1.extract.json"), Some("ab"), Some("hygiene"))
+        );
+        assert_eq!(
+            r["counts"],
+            json!({"released": 0, "held": 7, "not_created": 1})
+        );
+        assert_eq!(r["report_only"], true);
+        extract::canonical(&r).unwrap();
+    }
+}
