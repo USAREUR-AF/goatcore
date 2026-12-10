@@ -258,9 +258,7 @@ ARG PGEDGE_CONTRIB_RELEASE=1.el9
 ARG CONTRIB_RPM_SHA256_16_X86_64=7bb6d4dcaaf8738b80dfc08f7bd3efd50a2b4866a2c06abf7af9555f74089333
 ARG CONTRIB_RPM_SHA256_16_AARCH64=87a24645484d1eb91a64700ed95c7e4ad508791ad3b2dde22f98733c02eda08a
 ARG CONTRIB_RPM_SHA256_18_X86_64=471ece550f7d9ce06bd714690327c1cedc7dd54e9a6cf61c208954cbe4ebccdb
-# Not yet measured (no arm64 builder where the x86_64 pin was taken): an arm64
-# build of 18 stops below and prints the digest it got, which goes here.
-ARG CONTRIB_RPM_SHA256_18_AARCH64=
+ARG CONTRIB_RPM_SHA256_18_AARCH64=738b4a84ed17ed92259b1a5d84d43c9350d8832b0707448983f92496f36a9bfa
 RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-time.py \
     --mount=type=bind,from=contrib,source=/rpm,target=/tmp/contrib \
     set -eu \
