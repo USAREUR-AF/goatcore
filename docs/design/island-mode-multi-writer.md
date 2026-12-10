@@ -1097,6 +1097,23 @@ twice.
 - Pass: drift-watch reports equal on every table; every exception is in the queue with
   a resolution; no slot id or setup key appears for two subjects.
 - Runs on every PR touching a store package, `ops/postgres/spock/`, or a write handler.
+- Nightly under injected faults ([ADR 1322](../adr/1322-the-partition-harness-runs-every-night-under-injected-faults-and-reports.md),
+  `.github/workflows/chaos-nightly.yml`). Built: `run.sh` takes `HARNESS_FAULT`, in cut mode
+  only, from `ops/postgres/spock/tests/lib/faults.sh`: `loss` (10% packet loss and 50 ms
+  ± 20 ms delay between the two site databases, both directions, for the whole scenario;
+  `tc netem` in each site container's network namespace, filtered to the other site's
+  address), `skew` (site B's database 120 s behind, libfaketime from EPEL 9 in an image
+  built from the harness image; checked within 5 s at start-up) and `kill` (site B's
+  database container killed with SIGKILL and started again after the island writes,
+  before the heal). Every scenario records its convergence time, heal to both sites'
+  slots confirmed (`HARNESS_CONVERGE`); with `HARNESS_CONVERGE_BOUND` set, a scenario over
+  it fails. The nightly workflow runs `none`, `loss`, `skew` and `kill`, three shards
+  each, with a 120 s bound, writes each job's table to its summary and uploads it.
+  Report-only: no required check, not in `ci-result`. `lib/test-faults.sh` checks that
+  each fault takes effect and that the sites still replicate under it. Designed, not
+  built: asymmetric partition and long severance, the partition-revoke suite under the
+  same faults, a planted defect the run must catch, and per-release results in
+  `docs/measurements/chaos-<release>/` (ADR 1322 decision 5).
 
 ---
 
