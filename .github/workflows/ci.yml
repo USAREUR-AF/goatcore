@@ -364,10 +364,11 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           # the source-IP steering test needs kernel features GitHub-hosted runners lack; goat-relay.yml skips it the same way
-          # CARGO_TARGET_TMPDIR (target/tmp), which cargo makes when it builds; the archive has no such directory
+          # CARGO_TARGET_TMPDIR (target/tmp), which cargo makes when it builds; the archive has no
+          # such directory. It makes target/ exist, so the unpack overwrites (--extract-overwrite).
           mkdir -p target/tmp
           cargo nextest run --archive-file "$RUNNER_TEMP/archives/relay.tar.zst" --workspace-remap . \
-            --extract-to "$GITHUB_WORKSPACE" --partition "hash:$SHARD/3" --no-fail-fast --no-tests=pass \
+            --extract-to "$GITHUB_WORKSPACE" --extract-overwrite --partition "hash:$SHARD/3" --no-fail-fast --no-tests=pass \
             -E 'not test(end_to_end_steering_pins_same_src_to_same_socket)'
       - name: tools workspace, shard ${{ matrix.shard }} of 3
         working-directory: crates
@@ -376,7 +377,7 @@ jobs:
         run: |
           mkdir -p target/tmp
           cargo nextest run --archive-file "$RUNNER_TEMP/archives/tools.tar.zst" --workspace-remap . \
-            --extract-to "$GITHUB_WORKSPACE/crates" --partition "hash:$SHARD/3" --no-fail-fast --no-tests=pass
+            --extract-to "$GITHUB_WORKSPACE/crates" --extract-overwrite --partition "hash:$SHARD/3" --no-fail-fast --no-tests=pass
 
   go:
     needs: changes
