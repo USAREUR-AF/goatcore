@@ -27,6 +27,7 @@ mod output;
 mod probe;
 mod profile;
 mod substrate;
+mod text;
 mod tui;
 mod version_check;
 

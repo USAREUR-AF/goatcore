@@ -22,6 +22,7 @@ use crate::health_wire::{
     fmt_age, short_name, EnvDetail, EnvHealthV1, FabricHealthV1, ProducerFootprintV1,
     FOOTPRINT_PREFIX, HEALTH_PREFIX,
 };
+use crate::text::truncate;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
@@ -2098,16 +2099,6 @@ fn fmt_rate(v: f64) -> String {
         format!("{v:.0}")
     } else {
         format!("{v:.1}")
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
     }
 }
 

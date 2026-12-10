@@ -20,6 +20,7 @@
 // loop blocks on input polling.
 
 use crate::cmd::inspect::{open_diagnose_response, parse_sse_event_block, CheckOutcome};
+use crate::text::truncate;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
@@ -484,16 +485,6 @@ fn severity_color(severity: &str) -> Color {
         "warn" => Color::Yellow,
         "info" => Color::Cyan,
         _ => Color::Gray,
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
     }
 }
 

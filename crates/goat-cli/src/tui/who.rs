@@ -21,6 +21,7 @@ use crate::health_wire::{
     fmt_age, EnvDetail, EnvHealthV1, PresenceDetailV1, ProducerFootprintV1, FOOTPRINT_PREFIX,
     HEALTH_KEY, PRESENCE_KEY,
 };
+use crate::text::truncate;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
@@ -1374,16 +1375,6 @@ fn sort_label(sort: WhoSort) -> &'static str {
         WhoSort::Name => "name",
         WhoSort::Live => "live",
         WhoSort::Use => "use",
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
     }
 }
 

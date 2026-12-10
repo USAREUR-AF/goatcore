@@ -21,6 +21,7 @@
 // the local filter narrows the *merged* declared⊕live view, which the
 // index — declared-only — cannot; see the design doc's Open Questions.)
 
+use crate::text::truncate;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
@@ -695,16 +696,6 @@ fn role_color(role: &str) -> Color {
         Color::Magenta
     } else {
         Color::Gray
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
     }
 }
 

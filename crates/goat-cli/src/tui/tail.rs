@@ -29,6 +29,7 @@
 // the blocking UI loop can dispatch decode-requests without an await.
 
 use crate::cmd::decode::DecodeCache;
+use crate::text::truncate;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
@@ -715,16 +716,6 @@ fn icon_color(icon: &str) -> Color {
         "txt" => Color::Cyan,
         "0x" => Color::Magenta,
         _ => Color::DarkGray,
-    }
-}
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
     }
 }
 
