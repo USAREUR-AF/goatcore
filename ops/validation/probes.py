@@ -163,9 +163,10 @@ def relay_mesh_isolation(params) -> Verdict:
     if not shutil.which("curl"):
         return Verdict(UNKNOWN, "curl not on PATH", kind)
     relay_address = f"[{address}]" if address.version == 6 else str(address)
-    base = ["curl", "--silent", "--show-error", "--noproxy", "*", "--http1.1",
-            "--max-time", str(int(_timeout(params))), "--resolve", f"{public}:443:{relay_address}",
-            "--output", "/dev/null", "--write-out", "%{http_code}"]
+    common = ["curl", "--silent", "--show-error", "--noproxy", "*",
+              "--max-time", str(int(_timeout(params))), "--resolve", f"{public}:443:{relay_address}",
+              "--output", "/dev/null"]
+    base = common + ["--http1.1", "--write-out", "%{http_code}"]
 
     def status(name, path):
         try:
@@ -178,11 +179,27 @@ def relay_mesh_isolation(params) -> Verdict:
         code = int(result.stdout.strip())
         return code if 100 <= code <= 599 else None
 
-    code = status(public, "/api/groups")
-    if code is None:
+    # The control is the call a new device makes first: NetBird's management
+    # gRPC GetServerKey on the public name. Management answers it with HTTP 200
+    # and a gRPC content type (the empty body draws a gRPC error status, which
+    # still proves the route). A Traefik 404 or any non-gRPC answer means the
+    # enrollment route is broken. It holds whether or not the front door serves
+    # the REST API off the mesh (acme_front_door_enrollment_only).
+    try:
+        result = subprocess.run(
+            common + ["--http2", "--write-out", "%{http_code} %{content_type}", "--request", "POST",
+                      "--header", "content-type: application/grpc", "--header", "te: trailers",
+                      "--data-binary", "", f"https://{public}/management.ManagementService/GetServerKey"],
+            capture_output=True, text=True, timeout=_timeout(params) + 4)
+    except (OSError, subprocess.TimeoutExpired):
+        result = None
+    fields = result.stdout.split() if result is not None and result.returncode == 0 else []
+    if not fields or not fields[0].isdigit():
         return Verdict(UNKNOWN, "enrollment control request could not complete", kind)
-    if code != 401:
-        return Verdict(FAIL, f"enrollment control expected 401, got {code}", kind)
+    content_type = fields[1].lower() if len(fields) > 1 else ""
+    if fields[0] != "200" or not content_type.startswith("application/grpc"):
+        return Verdict(FAIL, f"enrollment control expected 200 application/grpc, got {fields[0]} "
+                             f"{content_type or 'no content type'}", kind)
     for target in protected:
         code = status(target["name"], target["path"])
         if code is None:
