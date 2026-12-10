@@ -66,6 +66,12 @@ before the play's tasks, so the watcher started first. On a joiner's
 re-initialisation it then started the old `postgres-a` from the old compose
 file, on the emptied volume, and initdb ran without the founder's encoding.
 
+`coordinated-upgrade.yml` pauses it the same way, with the reason
+`coordinated-upgrade`, on every site before it stops management, and clears
+that pause on each site once that site's management is up again. Unpaused,
+the watcher would start a stopped management-a within one poll, without the
+migration marker and before that site's turn.
+
 A deploy that fails between the two keeps the pause, on purpose: reviving
 into a half-changed stack is worse. The block's rescue prints, before the play
 fails, that the watcher is paused and the command to clear it:
