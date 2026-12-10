@@ -359,20 +359,20 @@ def prom_lines(v, rendered_at):
     return "\n".join(out) + "\n"
 
 
-def write_atomic(path, text, mode=0o600, gid=None):
-    """Write path whole or not at all: owner-only unless a reader's group is named.
+def write_atomic(path, text, uid=None):
+    """Write path whole or not at all, readable by its owner only (mkstemp's 0600).
 
-    Nothing is world-readable. The census report names peers and addresses; its
-    one other reader, the admin console, reads it as CENSUS_REPORT_GID (mode 0640).
+    The census report names peers and addresses; its one other reader, the admin
+    console, gets it as its owner (CENSUS_REPORT_UID), never through group or
+    world bits.
     """
     d = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".census-")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
-        if gid is not None:
-            os.chown(tmp, -1, gid)
-        os.chmod(tmp, mode)
+        if uid is not None:
+            os.chown(tmp, uid, -1)
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
@@ -380,10 +380,10 @@ def write_atomic(path, text, mode=0o600, gid=None):
         raise
 
 
-def report_reader_gid():
-    """CENSUS_REPORT_GID as an int; None when unset or not a number, so the
-    report is then owner-only (check() refuses a value that is not a number, GB-677)."""
-    v = os.environ.get("CENSUS_REPORT_GID", "").strip()
+def report_reader_uid():
+    """CENSUS_REPORT_UID as an int; None when unset or not a number, so the
+    report then stays the writer's (check() refuses a value that is not a number, GB-677)."""
+    v = os.environ.get("CENSUS_REPORT_UID", "").strip()
     return int(v) if v.isdigit() else None
 
 
@@ -429,9 +429,7 @@ def check(argv):
 
     def finish(report, rc):
         if a.report:
-            gid = report_reader_gid()
-            write_atomic(a.report, json.dumps(report, indent=2) + "\n",
-                         mode=0o640 if gid is not None else 0o600, gid=gid)
+            write_atomic(a.report, json.dumps(report, indent=2) + "\n", uid=report_reader_uid())
         if a.json:
             print(json.dumps(report, indent=2))
         return rc
@@ -457,9 +455,9 @@ def check(argv):
                                   (f"${a.token_env}", token)) if not v]
         if a.spock_db:
             missing += [w for w, v in (("--spock-host", a.spock_host), ("--spock-user", a.spock_user)) if not v]
-        gid = os.environ.get("CENSUS_REPORT_GID", "").strip()
-        if gid and not gid.isdigit():
-            missing.append(f"numeric CENSUS_REPORT_GID (got {gid!r})")
+        ruid = os.environ.get("CENSUS_REPORT_UID", "").strip()
+        if ruid and not ruid.isdigit():
+            missing.append(f"numeric CENSUS_REPORT_UID (got {ruid!r})")
         if missing:
             raise ConfigMissing(", ".join(missing))
     except ConfigMissing as e:
@@ -578,9 +576,9 @@ def spock_nodes(inv, expression):
     """One entry per Spock site: its primary host's node name, as that site
     derives its own (spock-mesh-peering tasks/peer-sites.yml)."""
     import jinja2
-    # Renders a node-name expression from the role's tasks into a plain name,
-    # never HTML: no escaping applies.
-    env = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=False)
+    # Renders a node-name expression from the role's tasks into a node name
+    # ([a-z0-9_]): escaping is on and changes nothing such a name can hold.
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=True)
     env.filters["bool"] = ansible_bool
     tmpl = env.from_string(expression)
     nodes = {}
@@ -592,7 +590,7 @@ def spock_nodes(inv, expression):
         for k in ("site_id", "spock_node_name", "intra_site_pair"):
             if "{{" in str(hv.get(k, "")):
                 raise ValueError(f"{host}'s {k} is a template ({hv[k]}), which ansible-inventory does not render")
-        name = tmpl.render(**{k: hv[k] for k in ("site_id", "spock_node_name", "intra_site_pair") if k in hv}).strip()
+        name = str(tmpl.render(**{k: hv[k] for k in ("site_id", "spock_node_name", "intra_site_pair") if k in hv})).strip()
         nodes.setdefault(name, {"node": name, "site": str(hv["site_id"]), "host": host})
     return sorted(nodes.values(), key=lambda n: n["node"])
 

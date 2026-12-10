@@ -163,7 +163,7 @@ machine_provenance_guard_census_spock_password: "{{ lookup('env', machine_proven
 machine_provenance_guard_census_packages:
   - postgresql-client
 
-# The group that may read the census report (census.json, mode 0640): the admin
-# console's container user, which reads it for the band on /holds. Must equal
-# id-admin-console's id_admin_console_spire_uid (its user is uid:gid of that value).
-machine_provenance_guard_census_report_gid: 65532
+# The owner of the census report (census.json, mode 0600): the admin console's
+# container user, the one reader besides root, for the band on /holds. Must equal
+# id-admin-console's id_admin_console_spire_uid.
+machine_provenance_guard_census_report_uid: 65532

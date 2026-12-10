@@ -234,27 +234,28 @@ class Check(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn('machine_provenance_guard_undeclared{kind="mesh_peer"} 0', self.prom.read_text())
 
-    def test_the_report_is_never_world_readable(self):
+    def test_the_report_is_owner_only_and_owned_by_its_reader(self):
         self.nodes("netbird", "zagros_a", "zagros_b")
         peers = [p for p in PEERS if p["id"] != "p-c-01"]
         with FakeNetBird(peers) as nb:
             self.run_check(*self.spock(), url=nb.url)
         self.assertEqual(stat.S_IMODE(self.report.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(self.prom.stat().st_mode), 0o600)
-        env = dict(self.env, CENSUS_REPORT_GID=str(os.getgid()))
+        # A chown to this test's own uid is allowed without privilege.
+        env = dict(self.env, CENSUS_REPORT_UID=str(os.getuid()))
         with FakeNetBird(peers) as nb:
             rc, out, _ = self.run_check(*self.spock(), url=nb.url, env=env)
         self.assertEqual(rc, 0, out)
         st = self.report.stat()
-        self.assertEqual((stat.S_IMODE(st.st_mode), st.st_gid), (0o640, os.getgid()))
+        self.assertEqual((stat.S_IMODE(st.st_mode), st.st_uid), (0o600, os.getuid()))
 
-    def test_a_report_gid_that_is_not_a_number_is_gb_677(self):
-        env = dict(self.env, CENSUS_REPORT_GID="console")
+    def test_a_report_uid_that_is_not_a_number_is_gb_677(self):
+        env = dict(self.env, CENSUS_REPORT_UID="console")
         with FakeNetBird(PEERS) as nb:
             rc, out, err = self.run_check(*self.spock(), url=nb.url, env=env)
         self.assertEqual(rc, 2)
         self.assertIn("GB-677", out + err + self.report.read_text())
-        self.assertIn("CENSUS_REPORT_GID", self.report.read_text())
+        self.assertIn("CENSUS_REPORT_UID", self.report.read_text())
 
     def test_unreadable_mesh_exits_2_writes_an_unread_report_and_no_metric(self):
         with FakeNetBird(PEERS, status=500) as nb:
