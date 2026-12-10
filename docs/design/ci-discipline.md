@@ -230,8 +230,8 @@ zizmor and actionlint (`workflow-lint.yml`), not by a person.
 
 With the `main` ruleset's "require review from code owners" on and its approval count left at 0, a pull
 request that changes an owned path needs one approving review from a member of `goat-owners` who is not
-its author; any other pull request merges as before. Measured over the 30 days to 10 December 2026, 180 of
-the 2,372 commits merged to `main` touched an owned path, about 6.0 approvals a day.
+its author; any other pull request merges as before. Measured over the 30 days to 10 December 2026, 190 of
+the 2,374 commits merged to `main` touched an owned path, about 6.3 approvals a day.
 
 Status: `CODEOWNERS`, the check and its workflow are built. The ruleset settings are designed, not built:
 "require review from code owners", and `sensitive-workflows-owned` as a required check pinned to the
