@@ -86,7 +86,7 @@ jobs:
       - name: top offenders, and no baseline entry rose
         run: |
           python3 ops/quality/python/crap.py report --coverage "$RUNNER_TEMP/coverage.json" --top 30 --json "$RUNNER_TEMP/crap.json"
-          python3 ops/quality/python/crap.py check --coverage "$RUNNER_TEMP/coverage.json" --base HEAD
+          python3 ops/quality/python/crap.py check --coverage "$RUNNER_TEMP/coverage.json" --base HEAD --whole-tree
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
