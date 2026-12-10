@@ -176,5 +176,7 @@ What the sweeper reads is the mint record and Kratos's own session record; it ke
 | 4 | The queue page (`GET /recovery-requests`, `recovery_requests.html`; "Recovery requests" in the console's menu) | built |
 | 3c | Every mint sends `expires_in` = `RECOVERY_LIFESPAN` to Kratos (`kratos.Client.MintRecoveryLink`); without it Kratos v1.3.1 gives the code the code method's lifespan | built |
 | 4a | The notice of every mint (§4a), to the current address | built; to the previous address for 30 days after a change: designed, not built |
-| 4b | The hook, its two-member network and token, and the sweeper (§4b) | designed, not built |
+| 4b1 | The console's hook route and the rule of §4b item 4 (`POST /internal/recovery/passkey-registered`, `RECOVERY_HOOK_TOKEN`, `internal/handlers/recovery_sessions.go`; inventory C52) | built |
+| 4b2 | The Kratos `web_hook`, the two-member network `kratos-console-hook` and `ory_recovery_hook_token` in the `ory` and `id-admin-console` roles | designed, not built |
+| 4b3 | The sweeper | designed, not built |
 | 5 | The import's request for a released person (§4) | designed, not built |
