@@ -519,7 +519,7 @@ pub fn run(
     Ok(Report::new("doctor", checks, EXIT_REFUSED))
 }
 
-fn checkout_check(repo: &Path, frozen: bool, offline: bool) -> Check {
+pub(super) fn checkout_check(repo: &Path, frozen: bool, offline: bool) -> Check {
     // An assembled tree (goatcore at the overlay's goatcore.ref with the overlay
     // copied over it) is on a detached HEAD by construction, and only its marker
     // says so. Without the marker a detached HEAD is the F-586 case below.
@@ -687,7 +687,7 @@ fn assembled_check(repo: &Path, m: &crate::fresh::Marker) -> Check {
 /// registry). An environment with neither — or whose only door is an address
 /// on one operator's own network — is deployable from one machine only.
 /// Tailscale is the bad-day path (ADR 1114) and never a transport.
-fn reach_check(repo: &Path, env: &config::Environment) -> Check {
+pub(super) fn reach_check(repo: &Path, env: &config::Environment) -> Check {
     let inventory = repo.join(
         env.inventory
             .as_deref()
@@ -748,7 +748,7 @@ fn reach_check(repo: &Path, env: &config::Environment) -> Check {
 /// The row that refuses an environment declaring `converger: pull-agent`
 /// anywhere (crate::converger::PULL_NOT_BUILT): the pull converger is not
 /// built, and every real-host verb would push to it. None when nothing does.
-fn pull_agent_check(env: &config::Environment) -> Option<Check> {
+pub(super) fn pull_agent_check(env: &config::Environment) -> Option<Check> {
     let places = crate::converger::pull_agent_places(env);
     if places.is_empty() {
         return None;
@@ -774,7 +774,7 @@ fn distinct(mut v: Vec<&str>) -> Vec<&str> {
 /// refused with every unset name and the one command that resolves them.
 /// What `name`'s deploy templates from the environment in `env`; None when it
 /// has no deploy play or templates nothing.
-fn component_secrets(
+pub(super) fn component_secrets(
     repo: &Path,
     env: &config::Environment,
     name: &str,
@@ -797,7 +797,7 @@ fn component_secrets(
 /// component the site declares absent or turns off is a declared skip there and
 /// not a missing secret (no run of that site reaches it); otherwise every
 /// group of the environment.
-fn secrets_groups(env: &config::Environment, only_site: Option<&str>) -> Vec<String> {
+pub(super) fn secrets_groups(env: &config::Environment, only_site: Option<&str>) -> Vec<String> {
     let own = only_site.map(|s| format!("{}_hosts", s.replace('-', "_")));
     match own {
         Some(g) if env.groups.contains(&g) => vec![g],
@@ -810,7 +810,7 @@ fn secrets_groups(env: &config::Environment, only_site: Option<&str>) -> Vec<Str
 /// one of the groups' group_vars sets it false; None when any group leaves it
 /// on (unset or true), or the component has no such flag or is not in the
 /// catalog. Found by service name or ledger.
-fn declared_off(repo: &Path, groups: &[String], component: &str) -> Option<String> {
+pub(super) fn declared_off(repo: &Path, groups: &[String], component: &str) -> Option<String> {
     let var = catalog_present(repo, component, "var")?;
     let off = |g: &String| {
         group_scalars(repo, std::slice::from_ref(g))
@@ -822,7 +822,7 @@ fn declared_off(repo: &Path, groups: &[String], component: &str) -> Option<Strin
 
 /// One key of a service's `present:` in the endstate catalog
 /// (ops/goatbuilder/endstate/catalog.yaml), found by service name or ledger.
-fn catalog_present(repo: &Path, component: &str, key: &str) -> Option<String> {
+pub(super) fn catalog_present(repo: &Path, component: &str, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(repo.join("ops/goatbuilder/endstate/catalog.yaml")).ok()?;
     let doc: serde_yaml::Value = serde_yaml::from_str(&text).ok()?;
     doc.get("services")?
@@ -841,7 +841,7 @@ fn catalog_present(repo: &Path, component: &str, key: &str) -> Option<String> {
 /// ops/pins/fleet-pins.yaml, and that row is `absent: true` (or an opt-in not
 /// taken) for each group's goatnet. None when any group runs it, or the
 /// component has no pin row in the catalog.
-fn declared_absent(
+pub(super) fn declared_absent(
     repo: &Path,
     table: Option<&crate::pins::Table>,
     groups: &[String],
@@ -866,17 +866,17 @@ fn declared_absent(
 }
 
 /// The skipped secrets row of a component the pin table declares absent.
-fn declared_absent_row(env: &str, name: &str, goatnets: &str) -> Check {
+pub(super) fn declared_absent_row(env: &str, name: &str, goatnets: &str) -> Check {
     ok(&format!("secrets:{env}:{name}"), format!("{DECLARED_SKIP}{name} is absent for {goatnets}, so {name} deploys nothing and needs none of its secrets"))
 }
 
 /// The skipped secrets row of a component the environment turns off.
-fn declared_off_row(env: &str, groups: &[String], name: &str, var: &str) -> Check {
+pub(super) fn declared_off_row(env: &str, groups: &[String], name: &str, var: &str) -> Check {
     ok(&format!("secrets:{env}:{name}"), format!("{DECLARED_SKIP}{var} is false for every group of {env} ({}), so {name} deploys nothing and needs none of its secrets", groups.join(", ")))
 }
 
 /// The row for one component's secrets in one environment.
-fn secrets_row(
+pub(super) fn secrets_row(
     repo: &Path,
     state: &Path,
     env: &config::Environment,
@@ -1099,7 +1099,7 @@ fn site_phase_done(state: &Path, site_upper: &str, phase: u32, sites: &[String])
 
 /// The variable names this machine's local secret files declare. Only the name
 /// left of `=` is read: a value or a reference never leaves the file.
-fn names_on_this_machine(repo: &Path) -> std::collections::HashSet<String> {
+pub(super) fn names_on_this_machine(repo: &Path) -> std::collections::HashSet<String> {
     // The value must be real: `NAME=` (empty) and `NAME="${NAME:-$OTHER}"`
     // (a fallback that may itself be unset) declare nothing this machine holds.
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
@@ -1307,7 +1307,7 @@ pub fn satisfied(have: &std::collections::HashSet<String>, alts: &str) -> bool {
 /// group_vars/<group>/, or when there is no such directory group_vars/<group>.yml
 /// (else .yaml). With the directory present Ansible skips the file. Mirrors
 /// `group_vars_files` in ops/scripts/deploy-secrets-needed.py.
-fn group_vars_files(repo: &Path, group: &str) -> Vec<PathBuf> {
+pub(super) fn group_vars_files(repo: &Path, group: &str) -> Vec<PathBuf> {
     let base = repo.join("ops/ansible/group_vars").join(group);
     if let Ok(rd) = std::fs::read_dir(&base) {
         let mut files: Vec<PathBuf> = rd
@@ -1439,7 +1439,7 @@ fn site_name(
 /// roles'; a literal name, `{{ site_id … }}_SUFFIX`, or one more variable
 /// `{{ other_var | default('NAME') }}` (audit-subscriber's root-credential names
 /// default to the minio role's `minio_root_user_envvar`). Mirrors `_name_in`.
-fn name_in(
+pub(super) fn name_in(
     var: &str,
     vars: &BTreeMap<String, String>,
     rvals: &BTreeMap<String, String>,
@@ -1508,7 +1508,7 @@ fn load_yaml(path: &Path) -> serde_yaml::Value {
         .unwrap_or(serde_yaml::Value::Null)
 }
 
-fn scalar_text(v: &serde_yaml::Value) -> Option<String> {
+pub(super) fn scalar_text(v: &serde_yaml::Value) -> Option<String> {
     match v {
         serde_yaml::Value::String(s) => Some(s.clone()),
         serde_yaml::Value::Bool(b) => Some(if *b { "True".into() } else { "False".into() }),
@@ -1518,7 +1518,7 @@ fn scalar_text(v: &serde_yaml::Value) -> Option<String> {
 }
 
 /// A variable's scalar value (group first, then the roles'), or None when unknown or templated.
-fn var_value(
+pub(super) fn var_value(
     var: &str,
     vars: &BTreeMap<String, String>,
     rvals: &BTreeMap<String, String>,
@@ -1629,7 +1629,7 @@ fn conds_of(task: &serde_yaml::Value) -> Vec<serde_yaml::Value> {
 }
 
 /// (nearest key, string) for every string leaf, skipping keys that never make a need.
-fn strings_of(
+pub(super) fn strings_of(
     node: &serde_yaml::Value,
     key: Option<&str>,
     out: &mut Vec<(Option<String>, String)>,
@@ -1859,7 +1859,7 @@ impl TaskWalk<'_> {
 }
 
 /// The literal role names a play's `roles:` lists (through import_playbook).
-fn play_roles(play: &Path, depth: u8) -> Vec<String> {
+pub(super) fn play_roles(play: &Path, depth: u8) -> Vec<String> {
     let mut out = Vec::new();
     let doc = load_yaml(play);
     for p in doc.as_sequence().into_iter().flatten() {
@@ -1885,7 +1885,7 @@ fn play_roles(play: &Path, depth: u8) -> Vec<String> {
 }
 
 /// The scalar top-level values of the roles' defaults and vars, first role first.
-fn role_scalars(repo: &Path, roles: &[String]) -> BTreeMap<String, String> {
+pub(super) fn role_scalars(repo: &Path, roles: &[String]) -> BTreeMap<String, String> {
     let scalar = regex::Regex::new(r"^([a-z][a-z0-9_]*):\s*(\S.*)$").unwrap();
     let mut out = BTreeMap::new();
     for r in roles {
@@ -1927,7 +1927,7 @@ fn role_scalars(repo: &Path, roles: &[String]) -> BTreeMap<String, String> {
 
 /// ansible var (or `<role>:<NAME>` for a lookup no variable holds) -> names, for the
 /// env lookups in the tasks the play runs on this goatnet. Mirrors `task_bindings`.
-fn task_bindings(
+pub(super) fn task_bindings(
     repo: &Path,
     play: &Path,
     roles: &[String],
@@ -1948,7 +1948,7 @@ fn task_bindings(
 /// `roles` and every role they pull in: include_role / import_role by a literal
 /// name in their tasks and handlers, and meta dependencies. Mirrors `role_closure`
 /// in ops/scripts/deploy-secrets-needed.py.
-fn role_closure(repo: &Path, roles: &[String]) -> Vec<String> {
+pub(super) fn role_closure(repo: &Path, roles: &[String]) -> Vec<String> {
     let included = regex::Regex::new(
         r#"(?m)(?:include_role|import_role):\s*\n\s+name:\s*['"]?([A-Za-z0-9_.-]+)['"]?\s*$"#,
     )
@@ -2012,7 +2012,7 @@ fn role_closure(repo: &Path, roles: &[String]) -> Vec<String> {
 /// ansible var -> names, for the env lookups in the defaults and vars of `roles`
 /// that no member group overrides and that the play or the role's own tasks and
 /// templates reference (goat-get's GOAT_CLI_RELEASE_TOKEN lives there).
-fn role_default_bindings(
+pub(super) fn role_default_bindings(
     repo: &Path,
     roles: &[String],
     groups: &[String],
@@ -2178,7 +2178,7 @@ pub fn reach(inventory: &Path, doors: &Path, env: &str) -> Result<Reach> {
 /// the target mode the driver must pass — `-e <var>=<group>` for a mandatory
 /// variable, `-l <group>` for literal hosts. A component whose playbook is not
 /// derivable from its name is declared in fleet-pins and reported, not refused.
-fn playbook_check(repo: &Path, name: &str, comp: &Component) -> Check {
+pub(super) fn playbook_check(repo: &Path, name: &str, comp: &Component) -> Check {
     let ledger = comp.ledger.as_deref().unwrap_or(name);
     let declared = format!(
         "declared in {}{}{}",
@@ -2293,7 +2293,7 @@ pub fn resolve_target_mode(ansible: &Path, start: &Path) -> Result<TargetMode> {
     )))
 }
 
-fn which(tool: &str) -> bool {
+pub(super) fn which(tool: &str) -> bool {
     Cmd::new("sh")
         .args(["-c", &format!("command -v {tool} >/dev/null 2>&1")])
         .status()
@@ -2301,7 +2301,7 @@ fn which(tool: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn python_has(modules: &[&str]) -> Result<bool> {
+pub(super) fn python_has(modules: &[&str]) -> Result<bool> {
     let code = format!("import {}", modules.join(", "));
     // Quiet: the python:deps row reports a missing module, not a traceback.
     let status = Cmd::new("python3")
@@ -2313,7 +2313,7 @@ fn python_has(modules: &[&str]) -> Result<bool> {
     Ok(status.success())
 }
 
-fn git(repo: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let out = Cmd::new("git")
         .arg("-C")
         .arg(repo)
@@ -2336,7 +2336,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
 
 /// Every `op://` value in the environment has at least vault/item/field, or
 /// the row names the variable and the way around it (catalog GB-031).
-fn op_refs_check(vars: impl Iterator<Item = (String, String)>) -> Check {
+pub(super) fn op_refs_check(vars: impl Iterator<Item = (String, String)>) -> Check {
     let mut bad: Vec<String> = Vec::new();
     let mut seen = 0usize;
     for (k, v) in vars {
@@ -2378,16 +2378,16 @@ fn op_refs_check(vars: impl Iterator<Item = (String, String)>) -> Check {
 
 /// Under the lite preset the browser toolchain is not needed to stand a goatnet up:
 /// it serves the release acceptance rows, and a goatlite cuts no release.
-fn live_rows_skipped() -> Check {
+pub(super) fn live_rows_skipped() -> Check {
     ok("tool:live-rows", "skipped: declared: a goatlite cuts no release, so the browser rows do not run from this machine".to_string())
 }
 
 /// How a row skipped as declared begins: "not checked", so it is counted as a
 /// check that did not run (Check::skipped), not as a pass.
-const DECLARED_SKIP: &str = "not checked: declared: ";
+pub(super) const DECLARED_SKIP: &str = "not checked: declared: ";
 
 /// A row only a release reads, skipped with the reason no release is cut here.
-fn release_row_skipped(name: &str, why: &str, what: &str) -> Check {
+pub(super) fn release_row_skipped(name: &str, why: &str, what: &str) -> Check {
     ok(
         name,
         format!("{DECLARED_SKIP}{why}, so this machine does not need {what}"),
@@ -2399,7 +2399,7 @@ fn release_row_skipped(name: &str, why: &str, what: &str) -> Check {
 /// and phase 3 adds the per-instance values to it, so before the first
 /// standup its absence is the expected state, named with the phase that
 /// creates it, not a refusal.
-fn lite_secrets_row(c: Check) -> Check {
+pub(super) fn lite_secrets_row(c: Check) -> Check {
     if c.name == "secrets:env-file" && !c.ok && c.detail.contains("does not exist") {
         return ok(
             &c.name,
@@ -2413,7 +2413,7 @@ fn lite_secrets_row(c: Check) -> Check {
 /// on 3.12 to 3.14 and stops with a traceback on 3.15, which is what Homebrew's
 /// `python` formula installs. On PATH is therefore not enough; the row runs
 /// `ansible-playbook --version` and names the interpreter it reports.
-fn ansible_row(out: std::io::Result<std::process::Output>) -> Check {
+pub(super) fn ansible_row(out: std::io::Result<std::process::Output>) -> Check {
     const FIX: &str = "ansible-core 2.20 runs on Python 3.12 to 3.14: recreate the venv with one (macOS: brew install python@3.14, then python3.14 -m venv --clear ~/.venvs/goatlite) and reinstall its modules (docs/tutorials/00-goatlite.md section 1)";
     match out {
         Ok(o) if o.status.success() => {
@@ -2458,7 +2458,7 @@ fn ansible_row(out: std::io::Result<std::process::Output>) -> Check {
 }
 
 /// The collections `ops/ansible/requirements.yml` lists, by name (`- name: ansible.posix`).
-fn required_collections(repo: &Path) -> Vec<String> {
+pub(super) fn required_collections(repo: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(repo.join("ops/ansible/requirements.yml")) else {
         return Vec::new();
     };
@@ -2477,7 +2477,7 @@ fn required_collections(repo: &Path) -> Vec<String> {
 }
 
 /// Where `tool` is on PATH, as the shell resolves it.
-fn which_path(tool: &str) -> Option<PathBuf> {
+pub(super) fn which_path(tool: &str) -> Option<PathBuf> {
     let out = Cmd::new("sh")
         .args(["-c", &format!("command -v {tool}")])
         .output()
@@ -2488,7 +2488,7 @@ fn which_path(tool: &str) -> Option<PathBuf> {
 
 /// The Python interpreter ansible-playbook runs on, from its `--version` text
 /// (`python version = 3.12.3 (main, ...) [GCC 13.3.0] (/usr/bin/python3)`).
-fn ansible_python(version_text: &str) -> Option<String> {
+pub(super) fn ansible_python(version_text: &str) -> Option<String> {
     let line = version_text
         .lines()
         .find_map(|l| l.trim().strip_prefix("python version = "))?;
@@ -2501,7 +2501,7 @@ fn ansible_python(version_text: &str) -> Option<String> {
 /// gave none. On a machine where no collection was ever installed, no collection
 /// directory exists and it refuses with "None of the provided paths were usable":
 /// that is an empty listing, so the row names every collection as missing.
-fn galaxy_listing(
+pub(super) fn galaxy_listing(
     success: bool,
     stdout: &str,
     stderr: &str,
@@ -2525,7 +2525,7 @@ fn galaxy_listing(
 /// beside ansible-playbook looks (`galaxy`, its path; `listed`, its
 /// `collection list --format json` output or why it did not run). A second
 /// ansible-galaxy elsewhere on PATH can answer an install for another ansible.
-fn collections_row(
+pub(super) fn collections_row(
     required: &[String],
     galaxy: &Path,
     listed: std::result::Result<String, String>,
@@ -2584,11 +2584,11 @@ fn collections_row(
 /// door (`aws ssm start-session`, env-door.sh) runs the plugin only, and ansible
 /// then connects through it over ssh.
 #[derive(Debug, Default, PartialEq)]
-struct SsmNeed {
+pub(super) struct SsmNeed {
     /// Why ansible connects over aws_ssm, or None.
-    connection: Option<String>,
+    pub(super) connection: Option<String>,
     /// Why an ssm door is opened, or None.
-    door: Option<String>,
+    pub(super) door: Option<String>,
 }
 
 /// The SSM needs of the environments and sites this run checks (`only_env`,
@@ -2599,7 +2599,7 @@ struct SsmNeed {
 /// in the run itself, so a fresh checkout holds no such file yet. A site is an
 /// internet site as standup decides it: `dashboard_cert_delivery_mode: acme` in
 /// its group's vars.yml, or a goatlite with a `lite.internet` block.
-fn aws_ssm_need(
+pub(super) fn aws_ssm_need(
     repo: &Path,
     cfg: Option<&config::Config>,
     lite: Option<&config::Config>,
@@ -2677,7 +2677,12 @@ fn aws_ssm_need(
 /// ansible runs on (`py`; `has`, whether both import, asked only for an aws_ssm
 /// connection) and the Session Manager plugin on PATH (`plugin`), which both
 /// uses run.
-fn aws_ssm_rows(need: &SsmNeed, py: &str, has: Option<Result<bool>>, plugin: bool) -> Vec<Check> {
+pub(super) fn aws_ssm_rows(
+    need: &SsmNeed,
+    py: &str,
+    has: Option<Result<bool>>,
+    plugin: bool,
+) -> Vec<Check> {
     let mut rows = Vec::new();
     if let (Some(reason), Some(has)) = (need.connection.as_deref(), has) {
         let pip = format!("{py} -m pip install -r ops/ansible/requirements.txt");
@@ -2697,7 +2702,7 @@ fn aws_ssm_rows(need: &SsmNeed, py: &str, has: Option<Result<bool>>, plugin: boo
     rows
 }
 
-fn python_at_has(py: &str, modules: &[&str]) -> Result<bool> {
+pub(super) fn python_at_has(py: &str, modules: &[&str]) -> Result<bool> {
     let code = format!("import {}", modules.join(", "));
     let status = Cmd::new(py)
         .args(["-c", &code])
@@ -2712,7 +2717,7 @@ fn python_at_has(py: &str, modules: &[&str]) -> Result<bool> {
 /// group standup reads) declares `assay_probe_enabled` true in its vars.yml, read
 /// as phase 12 reads it: a top-level key with a true value (true, yes, on or 1,
 /// any case, quoted or not).
-fn assay_probe_declared(repo: &Path, site: &str) -> bool {
+pub(super) fn assay_probe_declared(repo: &Path, site: &str) -> bool {
     let f = repo
         .join("ops/ansible/group_vars")
         .join(format!("{}_hosts", site.replace('-', "_")))
@@ -2738,7 +2743,7 @@ fn assay_probe_declared(repo: &Path, site: &str) -> bool {
 /// not on PATH or does not run), for a site that declares assay_probe_enabled:
 /// phase 12's probe step installs on the management machine the goat-cli
 /// release of this machine's goat, and stops without one.
-fn assay_goat_row(site: &str, version: Option<String>) -> Check {
+pub(super) fn assay_goat_row(site: &str, version: Option<String>) -> Check {
     let name = format!("site:{site}:goat");
     let why = format!("site {site} declares assay_probe_enabled, and phase 12 installs on its management machine the goat-cli release of the goat on this machine");
     match version.filter(|v| !v.is_empty()) {
@@ -2751,7 +2756,11 @@ fn assay_goat_row(site: &str, version: Option<String>) -> Check {
 /// peerings with `partners`: `goatbuilder federate` phase 12 deploys the edge
 /// with `docker compose`, and `plan` refuses without it (GB-146). GB-543 says
 /// so here, before the run.
-fn compose_row(env: &str, partners: &[&str], out: std::io::Result<std::process::Output>) -> Check {
+pub(super) fn compose_row(
+    env: &str,
+    partners: &[&str],
+    out: std::io::Result<std::process::Output>,
+) -> Check {
     const FIX: &str = "install the docker compose plugin on this machine (Debian/Ubuntu: apt install docker-compose-plugin; macOS: Docker Desktop, or brew install docker-compose and link it into ~/.docker/cli-plugins), then: docker compose version";
     let name = format!("env:{env}:docker-compose");
     let why = format!("environment {env} declares peerings with {}, and goatbuilder federate phase 12 deploys the edge with docker compose from this machine", partners.join(", "));
@@ -2794,7 +2803,7 @@ fn compose_row(env: &str, partners: &[&str], out: std::io::Result<std::process::
 /// on ghcr.io and a goatlite standup pulls every one without credentials, so
 /// unset is the normal case and prints no note; set, phase 5 logs in with it
 /// (a mirror or private registry that needs one).
-fn image_token_row(set: bool) -> Check {
+pub(super) fn image_token_row(set: bool) -> Check {
     if set {
         return ok(
             "secret:GHCR_READ_TOKEN",
@@ -2813,7 +2822,7 @@ fn image_token_row(set: bool) -> Check {
 /// Only a release runs the live rows, so unless `required` (doctor
 /// `--browser-tests`) a missing piece is a note: the row passes and carries
 /// its fix.
-fn live_rows_check(repo: &Path, required: bool) -> Check {
+pub(super) fn live_rows_check(repo: &Path, required: bool) -> Check {
     let c = live_rows_toolchain(repo);
     if c.ok || required {
         return c;
@@ -2873,7 +2882,7 @@ fn live_rows_toolchain(repo: &Path) -> Check {
 
 /// Run a command with a deadline, so a tool that waits on a keychain or a
 /// browser prompt (aws-vault, op) cannot hang doctor. Returns (success, stdout+stderr).
-fn run_with_deadline(cmd: &str, args: &[&str], secs: u64) -> (bool, String) {
+pub(super) fn run_with_deadline(cmd: &str, args: &[&str], secs: u64) -> (bool, String) {
     let child = Cmd::new(cmd)
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -2916,7 +2925,7 @@ fn run_with_deadline(cmd: &str, args: &[&str], secs: u64) -> (bool, String) {
 
 /// When this checkout carries a refs file or OP_ACCOUNT is set, `op whoami`
 /// has to answer: every secret the plays template resolves through it.
-fn op_session_check(repo: &Path, deep: bool) -> Check {
+pub(super) fn op_session_check(repo: &Path, deep: bool) -> Check {
     let refs = std::fs::read_dir(repo.join(".envrc.local.d"))
         .map(|rd| {
             rd.flatten()
@@ -2995,7 +3004,7 @@ fn aws_profile(
 /// directly (`transport: direct` on each) and no environment or site says `ssm`.
 /// An environment with no transport declared keeps the rows: the default
 /// resolver may still open an SSM door for it.
-fn aws_rows_skipped(cfg: Option<&config::Config>, mode: Option<&str>) -> Option<String> {
+pub(super) fn aws_rows_skipped(cfg: Option<&config::Config>, mode: Option<&str>) -> Option<String> {
     if mode == Some("none") {
         return Some(
             "GOAT_AWS_MODE=none: no door, no Terraform tree, no AWS call in this run".to_string(),
@@ -3039,7 +3048,7 @@ fn aws_profile_declared(profile: &str) -> Option<bool> {
 
 /// What the lite preset derived from the four facts (ADR 1213 D2), in one row,
 /// so the learner sees every decision the preset made for them.
-fn lite_summary(l: &config::Lite, store: Option<&str>) -> String {
+pub(super) fn lite_summary(l: &config::Lite, store: Option<&str>) -> String {
     let internet = match &l.internet {
         None => "LAN only".to_string(),
         Some(i) => format!(
@@ -3081,7 +3090,7 @@ fn lite_summary(l: &config::Lite, store: Option<&str>) -> String {
 /// prompt on a Mac, a passphrase on stdin with aws-vault's `pass` or `file`
 /// backend elsewhere. A read-only command may not do that on every run, so by
 /// default this reads the AWS config and says so; `--credentials` exercises it.
-fn aws_vault_check(repo: &Path, skip: Option<&str>, deep: bool) -> Vec<Check> {
+pub(super) fn aws_vault_check(repo: &Path, skip: Option<&str>, deep: bool) -> Vec<Check> {
     let mut out = Vec::new();
     let (profile, note) = aws_profile(
         &|k| std::env::var(k).ok(),
@@ -3163,7 +3172,7 @@ fn aws_vault_check(repo: &Path, skip: Option<&str>, deep: bool) -> Vec<Check> {
 /// What to do about a credential that did not answer. It reads the error first,
 /// and never leads with deleting the stored key: the usual causes (an expired
 /// `aws login` session, a keychain name set by direnv) leave the key intact.
-fn aws_vault_fix(profile: &str, keychain_set: bool, out: &str) -> String {
+pub(super) fn aws_vault_fix(profile: &str, keychain_set: bool, out: &str) -> String {
     if keychain_set {
         // The command proves the cause; the second sentence is the way out, or
         // the loop is plain doctor saying "use direnv" and direnv's doctor
@@ -3178,7 +3187,7 @@ fn aws_vault_fix(profile: &str, keychain_set: bool, out: &str) -> String {
 
 /// rc.sh and release resolve image digests with crane and discard its error,
 /// so a missing crane reads as "image not found" for an image that exists.
-fn crane_check() -> Check {
+pub(super) fn crane_check() -> Check {
     if which("crane") {
         ok(
             "tool:crane",
@@ -3194,7 +3203,7 @@ fn crane_check() -> Check {
 /// (`goat_sponsor_context`, the non-person sponsor identity, ADR 1207); it has
 /// to exist under ~/.goat/contexts with an onboard_endpoint, or the onboarding
 /// calls go to the portal (HTTP 405).
-fn goat_contexts_check(repo: &Path) -> Vec<Check> {
+pub(super) fn goat_contexts_check(repo: &Path) -> Vec<Check> {
     goat_contexts_check_in(
         repo,
         std::env::var_os("GOAT_PROFILE_DIR").map(PathBuf::from),
@@ -3304,7 +3313,7 @@ fn goat_contexts_check_in(repo: &Path, profile_dir: Option<PathBuf>) -> Vec<Chec
 
 /// Playwright keeps browsers under $PLAYWRIGHT_BROWSERS_PATH, else
 /// ~/Library/Caches/ms-playwright (macOS) or ~/.cache/ms-playwright (Linux).
-fn chromium_installed() -> bool {
+pub(super) fn chromium_installed() -> bool {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(p) = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH") {
         dirs.push(PathBuf::from(p));
@@ -3514,7 +3523,7 @@ fn site_input_rows(site: &str, v: &serde_json::Value) -> Vec<Check> {
     rows
 }
 
-fn rel(repo: &Path, p: &Path) -> String {
+pub(super) fn rel(repo: &Path, p: &Path) -> String {
     p.strip_prefix(repo).unwrap_or(p).display().to_string()
 }
 
@@ -3779,7 +3788,7 @@ pub fn summary(
 /// Why secrets are missing and what to run, in the words of the store this
 /// checkout declares (`secrets: store:`, ADR 1204). Whether this machine holds
 /// them does not depend on the shell, so a step is never a rerun of the check.
-fn secrets_advice(
+pub(super) fn secrets_advice(
     components: usize,
     signed_out: bool,
     store: &str,
@@ -3832,7 +3841,7 @@ fn bold_text(t: &str, color: bool) -> String {
 
 /// The fix text in yellow so it stands out, with a bold `Fix:` label. Laid out
 /// first: the color codes must not count toward the width.
-fn yellow_fix(block: &str, color: bool) -> String {
+pub(super) fn yellow_fix(block: &str, color: bool) -> String {
     let lines: Vec<String> = block
         .trim_end()
         .lines()
@@ -4402,7 +4411,7 @@ pub fn target(
 /// newer than this goatbuilder can change their format; the doctor then refuses
 /// with the standup's own error (GB-374) instead of passing a checkout the
 /// standup refuses.
-fn targets_check(repo: &Path) -> Check {
+pub(super) fn targets_check(repo: &Path) -> Check {
     match crate::targets::load(repo) {
         Ok(t) => ok(
             "targets",
@@ -4439,7 +4448,7 @@ mod tests {
     use super::*;
     use std::process::Command;
 
-    fn write(root: &Path, rel: &str, text: &str) {
+    pub(super) fn write(root: &Path, rel: &str, text: &str) {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, text).unwrap();
@@ -6062,7 +6071,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn output(code: i32, stdout: &str, stderr: &str) -> std::process::Output {
+    pub(super) fn output(code: i32, stdout: &str, stderr: &str) -> std::process::Output {
         use std::os::unix::process::ExitStatusExt;
         std::process::Output {
             status: std::process::ExitStatus::from_raw(code << 8),
@@ -6630,7 +6639,7 @@ mod tests {
         repo
     }
 
-    fn env(name: &str) -> config::Environment {
+    pub(super) fn env(name: &str) -> config::Environment {
         config::Environment {
             name: name.to_string(),
             converger: "push-ansible".to_string(),
