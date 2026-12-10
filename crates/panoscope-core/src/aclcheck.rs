@@ -1554,6 +1554,223 @@ mod tests {
 
     // ── the declaration ────────────────────────────────────────────────────
 
+    /// A small declaration of its own, so each decision below is pinned
+    /// against inputs the test controls rather than the fleet's files.
+    const SMALL_TAXONOMY: &str = r#"
+netbird_acl_taxonomy:
+  alpha:
+    site_prefix: A
+    groups: [{suffix: ADMIN}, {suffix: INFRA}]
+  beta:
+    site_prefix: B
+    groups: [{suffix: INFRA}]
+netbird_exercises:
+  ex1:
+    site_prefix: X
+    host_site: beta
+netbird_exercise_template:
+  groups: [{suffix: ADMIN}]
+"#;
+    const SMALL_MATRIX: &str = r#"
+netbird_acl_matrix:
+  alpha:
+    rules:
+      - {name: no-action, sources: [ADMIN], destinations: [INFRA], protocol: tcp, ports: ["22"]}
+      - {name: explicit-accept, sources: [ADMIN], destinations: [INFRA], protocol: tcp, ports: ["443"], action: ACCEPT}
+      - {name: dropped, sources: [ADMIN], destinations: [INFRA], protocol: tcp, ports: ["23"], action: drop}
+netbird_exercise_rules_template:
+  rules:
+    - {name: to-host, sources: [ADMIN], destinations: ["HOST:INFRA"], protocol: tcp, ports: ["22"]}
+    - {name: to-alpha, sources: [ADMIN], destinations: ["alpha:INFRA"], protocol: tcp, ports: ["443"]}
+netbird_acl_tests:
+  alpha:
+    - name: one source
+      src: ADMIN
+      accept: ["INFRA:22"]
+    - name: two sources
+      src: [ADMIN, INFRA]
+      proto: tcp
+      deny: ["INFRA:23"]
+"#;
+
+    fn small() -> Declaration {
+        Declaration::parse(SMALL_TAXONOMY, SMALL_MATRIX).expect("the small declaration must parse")
+    }
+
+    fn permit_rows(m: &Model) -> Vec<(String, String, String)> {
+        m.permits
+            .iter()
+            .map(|p| (p.src.clone(), p.dst.clone(), p.rule.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn scopes_lists_sites_and_exercise_scopes_sorted() {
+        assert_eq!(small().scopes(), vec!["alpha", "beta", "ex1"]);
+    }
+
+    #[test]
+    fn tests_returns_the_rows_declared_for_a_scope_and_none_for_another() {
+        let d = small();
+        let rows = d.tests("alpha");
+        assert_eq!(rows.len(), 2);
+        assert!(d.tests("beta").is_empty());
+        // `src` takes one name or a list; a row with no `proto` means any.
+        assert_eq!(rows[0].src, vec!["ADMIN"]);
+        assert_eq!(rows[0].proto, ANY_PROTO);
+        assert_eq!(rows[1].src, vec!["ADMIN", "INFRA"]);
+        assert_eq!(rows[1].proto, "tcp");
+    }
+
+    /// No action and `accept` (any case) are permits; `drop` is not.
+    #[test]
+    fn only_accepting_rules_become_permits() {
+        let m = small().model("alpha").expect("alpha model");
+        assert_eq!(
+            permit_rows(&m),
+            vec![
+                ("A-ADMIN".into(), "A-INFRA".into(), "no-action".into()),
+                ("A-ADMIN".into(), "A-INFRA".into(), "explicit-accept".into()),
+            ]
+        );
+    }
+
+    /// `HOST:` names the exercise's host site; any other `SCOPE:` names that
+    /// scope, never the host.
+    #[test]
+    fn host_and_named_scope_targets_resolve_to_their_own_prefixes() {
+        let m = small().model("ex1").expect("ex1 model");
+        assert_eq!(
+            permit_rows(&m),
+            vec![
+                ("X-ADMIN".into(), "B-INFRA".into(), "to-host".into()),
+                ("X-ADMIN".into(), "A-INFRA".into(), "to-alpha".into()),
+            ]
+        );
+        assert_eq!(m.host_prefix.as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn declaration_errors_say_what_failed() {
+        let e = Declaration::parse("netbird_acl_taxonomy: [", SMALL_MATRIX)
+            .err()
+            .expect("must not parse");
+        assert!(
+            e.to_string()
+                .starts_with("the declared ACL does not parse: taxonomy:"),
+            "{e}"
+        );
+        let e = small().model("nope").expect_err("no such scope");
+        assert_eq!(e, DeclError::NoSuchSite("nope".into()));
+        assert_eq!(
+            e.to_string(),
+            "no site or exercise scope named nope is declared"
+        );
+    }
+
+    // ── single decisions ───────────────────────────────────────────────────
+
+    #[test]
+    fn a_permit_on_one_protocol_does_not_cover_another() {
+        let p = Permit {
+            src: "T-ADMIN".into(),
+            dst: "T-INFRA".into(),
+            protocol: "tcp".into(),
+            ports: vec![],
+            port_ranges: Vec::new(),
+            rule: "tcp only".into(),
+        };
+        assert!(p.covers_proto("TCP"));
+        assert!(p.covers_proto(ANY_PROTO));
+        assert!(!p.covers_proto("udp"));
+    }
+
+    #[test]
+    fn every_reason_has_its_own_explanation() {
+        let all = [
+            Reason::UnknownGroup,
+            Reason::MalformedTarget,
+            Reason::UnknownProtocol,
+            Reason::EmptySelector,
+            Reason::GroupsUnread,
+            Reason::PoliciesUnread,
+        ];
+        let texts: BTreeSet<&str> = all.iter().map(|r| r.explain()).collect();
+        assert_eq!(texts.len(), all.len(), "two reasons share an explanation");
+        assert!(Reason::UnknownProtocol
+            .explain()
+            .contains("tcp, udp, icmp or any"));
+    }
+
+    #[test]
+    fn parse_target_needs_every_part_non_empty() {
+        let s = |v: &str| v.to_string();
+        assert_eq!(parse_target("INFRA:22"), Some((None, s("INFRA"), s("22"))));
+        assert_eq!(
+            parse_target("beta:INFRA:*"),
+            Some((Some(s("beta")), s("INFRA"), s("*")))
+        );
+        for bad in [
+            "INFRA",
+            ":22",
+            "INFRA:",
+            ":INFRA:22",
+            "beta::22",
+            "beta:INFRA:",
+            "a:b:c:d",
+        ] {
+            assert_eq!(parse_target(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_report_counts_each_verdict() {
+        let m = model(&[("T-ADMIN", "T-INFRA", "tcp", &["22"])]);
+        let r = evaluate(
+            &m,
+            &[
+                row("held", "ADMIN", "tcp", &["INFRA:22"], &[]),
+                row("missing", "ADMIN", "tcp", &["INFRA:443"], &[]),
+                row("granted", "ADMIN", "tcp", &[], &["INFRA:22"]),
+                row("typo", "ADMIN", "tcp", &["NOPE:22"], &[]),
+            ],
+        );
+        // The flat-mesh check is the second satisfied outcome.
+        assert_eq!(
+            (r.satisfied, r.violated, r.baselined, r.undetermined),
+            (2, 2, 0, 1)
+        );
+    }
+
+    #[test]
+    fn nearest_miss_prefers_the_same_pair_then_the_source_then_the_destination() {
+        let mut m = model(&[("T-ADMIN", "T-INFRA", "tcp", &["443"])]);
+        assert_eq!(
+            nearest_miss(&m, "T-ADMIN", "T-INFRA").as_deref(),
+            Some("`T-ADMIN → T-INFRA` permits T-ADMIN → T-INFRA but only on tcp 443")
+        );
+
+        m = model(&[
+            ("T-ADMIN", "T-WEB", "tcp", &["443"]),
+            ("T-OPS", "T-INFRA", "tcp", &["80"]),
+        ]);
+        assert_eq!(
+            nearest_miss(&m, "T-ADMIN", "T-INFRA").as_deref(),
+            Some("the nearest grant from T-ADMIN is `T-ADMIN → T-WEB`, which reaches T-WEB")
+        );
+
+        m = model(&[
+            ("T-OPS", "T-WEB", "tcp", &["443"]),
+            ("T-DEV", "T-INFRA", "tcp", &["80"]),
+        ]);
+        assert_eq!(
+            nearest_miss(&m, "T-ADMIN", "T-INFRA").as_deref(),
+            Some("T-INFRA is reached by `T-DEV → T-INFRA`, from T-DEV")
+        );
+
+        assert_eq!(nearest_miss(&m, "T-ADMIN", "T-BREAKGLASS"), None);
+    }
+
     /// An assertion that checks nothing passes everything. Every declared row
     /// must resolve to at least one pair, or it is a sentence in a YAML file
     /// pretending to be a control.
