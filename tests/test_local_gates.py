@@ -69,6 +69,31 @@ class Selection(unittest.TestCase):
         self.assertFalse(runs(g, "rust-clippy"))
 
 
+    def test_pull_request_target_workflows_are_gates_of_a_pull_request(self):
+        g = plan("docs/design/a-new-design.md")
+        self.assertIn("agent-references.yml/agent-references", g)
+
+    def test_a_go_change_keeps_its_golangci_lint_step(self):
+        g = plan("ops/admit-audit/main.go")
+        names = " ".join(n for steps in g.values() for _, n in steps)
+        self.assertIn("golangci-lint", names)
+
+
+class Steps(unittest.TestCase):
+    def setUp(self):
+        self.m = load_planner()
+
+    def test_a_deciding_step_that_needs_the_runner_is_not_run(self):
+        ctx = self.m.Ctx("pull_request", "HEAD")
+        for script in ("docker compose up -d", "docker buildx create --use", "curl -fsSL https://example.org/key"):
+            st = self.m.plan_step("g", "j", {"id": "d", "run": script}, ctx, ".", decider=True)
+            self.assertEqual(st.status, "ci-only", script)
+
+    def test_an_install_inside_an_if_leaves_the_if_valid(self):
+        out = self.m.strip_installs("if ! command -v x; then\n  sudo apt-get install -y x\nfi\nx --version")
+        self.assertIn("then\n  :", out)
+
+
 class PathsFilter(unittest.TestCase):
     def setUp(self):
         self.m = load_planner()

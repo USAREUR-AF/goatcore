@@ -63,7 +63,7 @@ trap cleanup EXIT
 plan_args="--out $run_dir --base $base"
 [ "$queue" = yes ] && plan_args="$plan_args --queue"
 # shellcheck disable=SC2086 # plan_args is word-split on purpose; none has a space
-if ! python3 ops/ci/local-gates-plan.py $plan_args; then
+if ! python3 -P ops/ci/local-gates-plan.py $plan_args; then
   echo "local-gates: planning failed (python3 with PyYAML is required)" >&2
   exit 2
 fi
@@ -153,7 +153,7 @@ while IFS="$(printf '\t')" read -r id gate job status speed name why sel; do
     > "$run_dir/$id.log" 2>&1 < /dev/null &
   pid=$!
   # The watcher acts only when its sleep ends on its own; ending the sleep below cancels it.
-  ( sleep "$limit" && { echo "local-gates: stopped after ${limit}s, the step's timeout" >> "$run_dir/$id.log"
+  ( trap - EXIT; sleep "$limit" && { echo "local-gates: stopped after ${limit}s, the step's timeout" >> "$run_dir/$id.log"
     pkill -TERM -P "$pid"; kill -TERM "$pid"; } ) 2>/dev/null &
   watcher=$!
   if wait "$pid"; then

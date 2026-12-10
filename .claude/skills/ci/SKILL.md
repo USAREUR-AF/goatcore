@@ -38,8 +38,7 @@ while it exits non-zero.
 
 ## 2. Documents-only changes go in their own pull request
 
-A change of Markdown, or of images under `docs/`, runs no build job on the pull request
-or in the merge queue and merges in minutes. Mixed with code it waits for the full build
+A change of only documents as `ci.yml`'s `changes` job classes them: Markdown and images under `docs/`, except `docs/reference/`, `docs/operators/`, `docs/tutorials/`, `ops/federation/`, files under `tests/`, `testdata/`, `fixtures/`, `templates/` or `files/` directories, and the Markdown files tests read (`ops/ci/doc-test-inputs.txt`), which count as code, runs no build job on the pull request or in the merge queue and merges in minutes. `--list` settles it: a documents-only change lists no `python-and-ansible`, `python-tests`, `bats-bash32` or `rust` gate. Mixed with code it waits for the full build
 and is ejected with the code. Split them: one pull request for the documents, one for the
 code and the design-document rows that must move with it (AGENTS.md rule 4).
 

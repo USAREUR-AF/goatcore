@@ -57,7 +57,7 @@ ops/ci/local-gates.sh --fast     # skip the slow suites while iterating; run it 
 It selects with the workflows' own triggers, paths filters and conditions, so it is the same selection a person or an agent gets. [CONTRIBUTING.md](CONTRIBUTING.md#gates) has every flag, how the merge queue works, and what to do when a pull request is red. The rules that save the most CI time:
 
 - A pull request red twice in a row: stop pushing, run `ops/ci/local-gates.sh` on the exact head, fix every failure together, push once.
-- Documents-only changes go in their own pull request: they run no build job and merge fast.
+- Documents-only changes go in their own pull request: they run no build job and merge fast. Some Markdown counts as code (`docs/reference/`, `docs/operators/`, `docs/tutorials/`, and the files in `ops/ci/doc-test-inputs.txt`); `ops/ci/local-gates.sh --list` shows which a change is.
 - Poll checks at most every 5 to 10 minutes, prefer GraphQL, and never loop `gh run watch` on a shared account.
 
 The `ci` skill in `.claude/skills/ci/` is this procedure for an agent.

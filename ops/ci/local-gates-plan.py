@@ -97,13 +97,22 @@ def triggers(wf: dict) -> dict:
     return on or {}
 
 
-def workflow_starts(wf: dict, event: str, files: list[str]) -> tuple[bool, str]:
+def workflow_starts(wf: dict, event: str, files: list[str]) -> tuple[bool, str, str]:
+    """Whether a pull request (or a merge-queue entry) starts this workflow, why,
+    and the event it starts on: a pull request starts both `pull_request` and
+    `pull_request_target` workflows."""
     on = triggers(wf)
-    if event not in on:
-        return False, f"no {event} trigger"
-    if event == "merge_group":
-        return True, "runs on every merge-queue entry"
-    spec = on[event] or {}
+    events = [event] if event == "merge_group" else ["pull_request", "pull_request_target"]
+    hit = next((e for e in events if e in on), None)
+    if hit is None:
+        return False, f"no {event} trigger", event
+    if hit == "merge_group":
+        return True, "runs on every merge-queue entry", hit
+    started, why = filter_starts(on[hit] or {}, files)
+    return started, (why if hit == "pull_request" else f"{why} (pull_request_target)"), hit
+
+
+def filter_starts(spec: dict, files: list[str]) -> tuple[bool, str]:
     if "paths" in spec:
         hits = filter_hits(files, spec["paths"])
         if not hits:
@@ -261,9 +270,15 @@ CI_ONLY = [
     (re.compile(CMD + r"(?:docker|podman|kind|qemu-system\S*)\s", re.M), "needs containers or VMs"),
     (re.compile(CMD + r"(?:modprobe|systemctl|ip\s+netns|nft)\s", re.M), "needs the runner's kernel"),
     (re.compile(r"\$\{?GITHUB_(ENV|PATH)\b"), "sets up later steps through the runner"),
-    (re.compile(CMD + r"(?:gh\s+(?:api|pr|run|release)|curl|wget)\s", re.M), "reads from the network or the GitHub API"),
+    (re.compile(CMD + r"(?:curl|wget)\s", re.M), "reads from the network"),
+    (re.compile(CMD + r"gh\s+(?:api|pr|run|release)\s", re.M), "reads the GitHub API"),
 ]
-SCRIPT_REF = re.compile(r"(?:^|[\s;(|&])(?:bash\s+|\./|python3\s+)?((?:ops|tests)/[\w./-]+\.(?:sh|bash))\b")
+# A deciding step may hold a `gh api` call in a branch for another event (ci.yml's
+# `changes` reads the Actions API only on a push); every other runner need applies.
+DECIDER_CI_ONLY = CI_ONLY[:-1]
+# A script the step runs: after `bash`/`sh`, or as the command of a line, of a
+# `;`, `&&`, `then` or `do` clause or of a `$( )`. A path in a `case` pattern is data.
+SCRIPT_REF = re.compile(r"(?:\b(?:bash|sh)\s+|(?:^|;|&&|\bthen|\bdo|\$\()\s*)((?:\./)?[\w./-]+\.(?:sh|bash))\b", re.M)
 SLOW = re.compile(r"\b(cargo\s+(test|build|nextest)|pytest|go\s+test|bats\s|govulncheck|npm\s+test|playwright)\b")
 # Actions that do a job's work (not set-up): a job that uses one runs in CI alone.
 WORK_ACTIONS = r"(github/codeql-action|docker/|actions/dependency-review-action|aquasecurity/|ossf/)"
@@ -285,13 +300,13 @@ def strip_installs(script: str) -> str:
     return "\n".join(out).strip() if kept else ""
 
 
-def script_needs_runner(script: str) -> str:
+def script_needs_runner(script: str, wd: str = ".") -> str:
     """One level down: a script this step calls that needs root or containers.
     A check-* script reads files and holds such commands only as data, so it is
     not read."""
     for rel in SCRIPT_REF.findall(script):
-        p = os.path.join(ROOT, rel)
-        if not os.path.isfile(p) or os.path.basename(rel).startswith("check-"):
+        p = next((c for c in (os.path.join(ROOT, wd, rel), os.path.join(ROOT, rel)) if os.path.isfile(c)), None)
+        if p is None or os.path.basename(rel).startswith("check-"):
             continue
         with open(p, encoding="utf-8", errors="replace") as fh:
             body = "\n".join(l for l in fh.read().splitlines() if not l.lstrip().startswith("#"))
@@ -313,13 +328,50 @@ def slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:48] or "step"
 
 
+# Actions that set up the runner, move files between jobs, or publish: the
+# workstation has its own tools and nothing is published from here.
+SETUP_ACTIONS = re.compile(
+    r"^(actions/(checkout|setup-[\w-]+|cache(/\w+)?|upload-artifact|download-artifact|attest[\w-]*)|"
+    r"\./\.github/actions/(apt-failover|setup-go-main-cache|attest-[\w-]+)|dtolnay/rust-toolchain|"
+    r"actions-rust-lang/setup-rust-toolchain|Swatinem/rust-cache|docker/(setup-[\w-]+|login-action|metadata-action)|"
+    r"sigstore/cosign-installer|ilammy/setup-nasm|peaceiris/actions-mdbook|softprops/action-gh-release|"
+    r"peter-evans/create-pull-request)(@|$)")
+
+
+def plan_action(gate, job, name, step, ctx, job_dir):
+    """A `uses:` step: set-up is left out; golangci-lint and cargo-deny run as the
+    action runs them; any other action is a ci-only row, so it is never lost."""
+    uses = str(step["uses"])
+    if SETUP_ACTIONS.match(uses):
+        return None
+    w = step.get("with") or {}
+    action = uses.split("@")[0]
+    cmd = None
+    if action == "golangci/golangci-lint-action":
+        args, unknown = substitute(w.get("args", ""), ctx)
+        if not unknown:
+            cmd = f"golangci-lint run {args}".strip()
+        wd = w.get("working-directory", job_dir)
+    elif action == "EmbarkStudios/cargo-deny-action":
+        cmd = f"cargo deny {w.get('arguments', '')} {w.get('command', 'check')}".replace("  ", " ").strip()
+        wd = w.get("manifest-path", "").rsplit("/", 1)[0] if "/" in str(w.get("manifest-path", "")) else job_dir
+    if cmd is None:
+        return Step(gate, job, name, "ci-only", False, f"the action {action} runs it")
+    wd, unknown = substitute(wd, ctx)
+    if unknown:
+        return Step(gate, job, name, "ci-only", False, f"the action {action} runs it")
+    st = Step(gate, job, f"{name} ({cmd.split()[0]}, as {action} runs it)", "run", False, "", cmd, os.path.join(ROOT, wd))
+    st.timeout = int(step.get("timeout-minutes") or 0) or None
+    return st
+
+
 def plan_step(gate: str, job: str, step: dict, ctx: Ctx, job_dir: str, decider: bool = False) -> Step | None:
     name = step.get("name") or (step.get("run") or step.get("uses") or "").strip().splitlines()[0][:60]
     ok, note = condition(step.get("if"), ctx)
     if not ok:
         return None
     if "uses" in step:
-        return None  # checkout, setup-* and caches: the workstation already has them
+        return plan_action(gate, job, name, step, ctx, job_dir)
     if SETUP_NAME.match(name):
         return None
     env = {}
@@ -338,10 +390,11 @@ def plan_step(gate: str, job: str, step: dict, ctx: Ctx, job_dir: str, decider: 
     script = strip_installs(script)
     if not script:
         return None
-    for rx, why in [] if decider else CI_ONLY:
+    for rx, why in DECIDER_CI_ONLY if decider else CI_ONLY:
         if rx.search(script):
             return Step(gate, job, name, "ci-only", False, why)
-    deep = "" if decider else script_needs_runner(script)
+    wd0, _ = substitute(step.get("working-directory", job_dir), ctx)
+    deep = script_needs_runner(script, wd0)
     if deep:
         return Step(gate, job, name, "ci-only", False, deep)
     wd, unknown = substitute(step.get("working-directory", job_dir), ctx)
@@ -482,7 +535,20 @@ def local_identity(files):
              'bash ops/ci/check-no-identity-spillage.sh "$@"', ROOT)]
 
 
+def local_agent_references(files):
+    # The workflow computes its range from the pull request event and fetches the
+    # head; here the range is the merge base to HEAD, and the files are the change's.
+    b = shlex.quote(PLAN_BASE)
+    return [("agent-references.yml/agent-references", "no agent-tooling reference in the changed files", False,
+             f'AGENT_REF_RANGE_BASE={b} AGENT_REF_RANGE_HEAD=HEAD bash ops/ci/check-no-agent-references.sh -- "$@"', ROOT),
+            ("agent-references.yml/agent-references", "no agent-tooling reference in the change's commit messages", False,
+             f"bash ops/ci/check-no-agent-references-in-commits.sh {b} HEAD", ROOT)]
+
+
+PLAN_BASE = "HEAD"
+
 LOCAL = {
+    "agent-references.yml/agent-references": local_agent_references,
     "ci.yml/rust": local_rust,
     "ci.yml/rust-build": local_rust,
     "ci.yml/rust-test": local_rust,
@@ -539,10 +605,14 @@ def run_decider(steps: list[Step], ctx: Ctx, gitbin: str) -> dict:
             continue
         with tempfile.NamedTemporaryFile("r", delete=False) as out:
             path = out.name
-        env = dict(os.environ, **s.env, GITHUB_OUTPUT=path, PATH=gitbin + os.pathsep + os.environ["PATH"],
-                   RUNNER_TEMP=tempfile.mkdtemp(), GITHUB_WORKSPACE=ROOT)
-        subprocess.run([find_bash(), "-eo", "pipefail", "-c", s.script], cwd=s.workdir, env=env,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        env = dict(os.environ, **s.env, GITHUB_OUTPUT=path,
+                   PATH=os.pathsep.join([gitbin, refuse_dir(gitbin), os.environ["PATH"]]),
+                   RUNNER_TEMP=os.environ["RUNNER_TEMP"], GITHUB_WORKSPACE=ROOT)
+        try:
+            subprocess.run([find_bash(), "-eo", "pipefail", "-c", s.script], cwd=s.workdir, env=env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        except subprocess.TimeoutExpired:
+            pass  # its outputs stay unknown, so the conditions that read them hold
         vals = {}
         with open(path, encoding="utf-8") as fh:
             for line in fh:
@@ -553,6 +623,23 @@ def run_decider(steps: list[Step], ctx: Ctx, gitbin: str) -> dict:
         if s.step_id:
             outputs[s.step_id] = vals
     return outputs
+
+
+REFUSED_WHILE_PLANNING = ("docker", "podman", "buildx", "sudo", "systemctl", "modprobe", "curl", "wget", "gh", "kind")
+
+
+def refuse_dir(gitbin: str) -> str:
+    """Stand-ins that refuse, ahead of PATH while a deciding step runs: a step the
+    filter missed still cannot start a container or reach the network from a plan."""
+    d = os.path.join(os.path.dirname(gitbin), "refuse")
+    if not os.path.isdir(d):
+        os.makedirs(d)
+        for tool in REFUSED_WHILE_PLANNING:
+            path = os.path.join(d, tool)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(f"#!/bin/sh\necho 'local-gates: {tool} is not run while planning' >&2\nexit 127\n")
+            os.chmod(path, 0o755)
+    return d
 
 
 def find_bash() -> str:
@@ -629,6 +716,8 @@ def plan(event: str, base_ref: str, files_from: str | None, out: str) -> list[St
         base = git("merge-base", base_ref, "HEAD").strip()
     else:
         base, files = changed_files(base_ref)
+    global PLAN_BASE
+    PLAN_BASE = base
     gitbin = os.path.join(out, "bin")
     os.makedirs(gitbin, exist_ok=True)
     shim = os.path.join(gitbin, "git")
@@ -652,11 +741,11 @@ def plan(event: str, base_ref: str, files_from: str | None, out: str) -> list[St
             continue
         with open(os.path.join(WORKFLOWS, fn), encoding="utf-8") as fh:
             wf = yaml.safe_load(fh)
-        starts, why = workflow_starts(wf, event, files)
+        starts, why, wf_event = workflow_starts(wf, event, files)
         if not starts:
             continue
         jobs = wf.get("jobs") or {}
-        ctx = Ctx(event, base)
+        ctx = Ctx(wf_event, base)
         wf_env = {k: v for k, v in (wf.get("env") or {}).items() if not DROPPED_ENV.search(str(v))}
         for jname in job_order(jobs):
             job = jobs[jname]
@@ -706,6 +795,7 @@ def plan(event: str, base_ref: str, files_from: str | None, out: str) -> list[St
                 label = key
                 jsteps = []
                 ctx.steps = {}
+                unset: set[str] = set()  # variables a ci-only step hands on through GITHUB_ENV
                 job_text = yaml.safe_dump(job.get("steps") or [])
                 for st in job.get("steps") or []:
                     if "run" not in st and "uses" not in st:
@@ -720,6 +810,12 @@ def plan(event: str, base_ref: str, files_from: str | None, out: str) -> list[St
                         continue
                     if p and mx:
                         p.name += f" ({', '.join(str(v) for v in mx.values())})"
+                    if p and p.status == "run":
+                        needs = sorted(v for v in unset if re.search(r"\$\{?" + v + r"\b", p.script))
+                        if needs:
+                            p.status, p.why = "ci-only", f"reads {needs[0]}, which a ci-only step sets"
+                    if p and p.status == "ci-only" and "run" in st:
+                        unset.update(re.findall(r"\b([A-Z_][A-Z0-9_]*)=[^\n]*>>\s*\"?\$\{?GITHUB_ENV", str(st["run"])))
                     if p:
                         p.timeout = p.timeout or int(job.get("timeout-minutes") or 30)
                         p.env = {**ctx.env, **p.env}

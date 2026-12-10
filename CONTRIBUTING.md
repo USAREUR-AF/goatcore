@@ -57,7 +57,7 @@ The gates that apply to most changes, by what they touch, for reading a red resu
 
 ### Keep documents-only changes in their own pull request
 
-A pull request that changes only documents (Markdown, or images under `docs/`) runs no build job (Rust, Go, Python tests, Bats) on the pull request or in the merge queue, so it merges in minutes. The same text in a pull request with code waits for the full build and is ejected with the code when the code fails. `ops/ci/local-gates.sh --list` shows which side of that line a change is on.
+A pull request that changes only documents as `ci.yml`'s `changes` job classes them: Markdown and images under `docs/`, except `docs/reference/`, `docs/operators/`, `docs/tutorials/`, `ops/federation/`, files under `tests/`, `testdata/`, `fixtures/`, `templates/` or `files/` directories, and the Markdown files tests read (`ops/ci/doc-test-inputs.txt`), which count as code, runs no build job (Rust, Go, Python tests, Bats) on the pull request or in the merge queue, so it merges in minutes. The same text in a pull request with code waits for the full build and is ejected with the code when the code fails. `ops/ci/local-gates.sh --list` shows which side of that line a change is on: a documents-only change lists no `python-and-ansible`, `python-tests`, `bats-bash32` or `rust` gate.
 
 ### How the merge queue works
 
