@@ -14,9 +14,9 @@ on:
     - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
 
+# Read-only at the top; the one job holds the writes it needs (rule W3).
 permissions:
   contents: read
-  issues: write   # the one index comment, in this repository
 
 concurrency:
   group: commit-identity-registry
@@ -27,6 +27,9 @@ jobs:
     name: update the index
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write   # the one index comment, in this repository
     steps:
       - name: the script, from goatcore main
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
