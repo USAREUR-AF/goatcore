@@ -543,6 +543,9 @@ export ZH_KEY=""  # SECRET
 # ops/scripts/goat-standup.sh
 export ACL_SITE=""
 
+# ops/ci/check-action-pins-reachable.py
+export ACTION_PINS_URL=""
+
 # ops/compose/mgmt-host/docker-compose.admit-audit.yml
 export ADMIT_AUDIT_DB_SSL=""
 
@@ -947,6 +950,9 @@ export DOCKER=""
 
 # .github/workflows/_image-build.yml
 export DOCKERFILE=""
+
+# ops/scripts/door-open.sh
+export DOOR_BANNER_TIMEOUT=""
 
 # ops/compose/goat-obs/dormancy-report/dormancy_report.py
 export DORMANCY_THRESHOLDS=""
@@ -1884,6 +1890,9 @@ export GOAT_OFFBOARD_GITHUB_ENTERPRISES=""
 # ops/scripts/offboard_transition.py
 export GOAT_OFFBOARD_GITHUB_ORGS=""
 
+# ops/scripts/ansible-preflight.sh, ops/scripts/lib/one_role.py
+export GOAT_ONE_ROLE_COPY=""
+
 # ops/ansible/roles/onboard-runner/defaults/main.yml, ops/ansible/roles/warrant-membership/defaults/main.yml
 export GOAT_OPERATOR_AGE_RECIPIENTS=""
 
@@ -1977,7 +1986,7 @@ export GOAT_ROWS_SSH_OPTS=""
 # ops/validation/probes.py, ops/validation/run-acceptance.py
 export GOAT_ROWS_VANTAGE=""
 
-# ops/scripts/ansible-preflight.sh
+# ops/scripts/ansible-preflight.sh, ops/scripts/lib/one_role.py
 export GOAT_SKIP_ANSIBLE_PREFLIGHT=""
 
 # ops/scripts/ansible-preflight.sh
@@ -3007,10 +3016,22 @@ export POSTGRES_A_SPIFFE_HELPER_MEMORY_RESERVATION=""
 export POSTGRES_A_SVID_DIR=""
 
 # ops/compose/goat-obs/docker-compose.yml, ops/compose/mgmt-host/docker-compose.obs.yml
+export POSTGRES_EXPORTER_DB_SSL=""
+
+# ops/compose/goat-obs/docker-compose.yml, ops/compose/mgmt-host/docker-compose.obs.yml
 export POSTGRES_EXPORTER_MEMORY=""
 
 # ops/compose/goat-obs/docker-compose.yml, ops/compose/mgmt-host/docker-compose.obs.yml
 export POSTGRES_EXPORTER_MEMORY_RESERVATION=""
+
+# ops/compose/goat-obs/docker-compose.yml, ops/compose/mgmt-host/docker-compose.obs.yml
+export POSTGRES_EXPORTER_SPIFFE_HELPER_IMAGE=""
+
+# ops/compose/goat-obs/docker-compose.yml, ops/compose/mgmt-host/docker-compose.obs.yml
+export POSTGRES_EXPORTER_SPIFFE_HELPER_MEMORY=""
+
+# ops/compose/goat-obs/docker-compose.yml, ops/compose/mgmt-host/docker-compose.obs.yml
+export POSTGRES_EXPORTER_SPIFFE_HELPER_MEMORY_RESERVATION=""
 
 # ops/compose/mgmt-host/docker-compose.obs.yml
 export POSTGRES_EXPORTER_SPOCK_DATABASES=""

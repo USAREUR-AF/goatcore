@@ -249,7 +249,7 @@ goat_table() { [[ "$1" == goat_* ]]; }
 # in place: they go back to baseline with accounts and setup_keys.
 insert_only_table() {
   case "$1" in goat_network_serial_served|goat_setup_key_used) return 1 ;; esac
-  goat_table "$1" || [[ "$1" == operator_key_requesters || "$1" == slot_leaves || "$1" == onboard_action_outcomes || "$1" == admin_invite_uses ]]
+  goat_table "$1" || [[ "$1" == operator_key_requesters || "$1" == slot_leaves || "$1" == onboard_action_outcomes || "$1" == admin_invite_uses || "$1" == recovery_code_mints ]]
 }
 while read -r t; do goat_table "$t" || NB_TABLES+=("$t"); done < <("${PY[@]}" tables netbird)
 nb_list="'$(IFS=,; echo "${NB_TABLES[*]}" | sed "s/,/','/g")'"
@@ -372,9 +372,17 @@ wire() { # wire <db> <repset> [sql file ...]   (the files the roles install befo
   done
   ts_sub_create "$db" "$repset"
 }
+# The apply notification names its tables itself: they are the role's
+# netbird_mgmt tables less goat's own.
+NOTIFY_SQL="$REPO/ops/postgres/spock/apply-notify/netbird.sql"
+if [[ "$("${PY[@]}" tables netbird | grep -v '^goat_' | sort)" != \
+      "$(sed -n '/ARRAY\[/,/\]/p' "$NOTIFY_SQL" | grep -oE "'[a-z_]+'" | tr -d "'" | sort)" ]]; then
+  echo "::error::$NOTIFY_SQL lists other tables than spock_mesh_netbird_mgmt_tables less goat_*"; exit 1
+fi
 wire netbird netbird_mgmt "$REPO/ops/postgres/spock/revocation-guard/netbird.sql" \
                           "$REPO/ops/postgres/spock/hub-authority/netbird.sql" \
-                          "$REPO/ops/postgres/spock/network-serial/netbird.sql"
+                          "$REPO/ops/postgres/spock/network-serial/netbird.sql" \
+                          "$NOTIFY_SQL"
 wire kratos  ory_narrow   "$REPO/ops/postgres/spock/revocation-guard/kratos.sql" \
                           "$REPO/ops/postgres/spock/hub-authority/kratos.sql"
 wire hydra   ory_narrow   "$REPO/ops/postgres/spock/revocation-guard/hydra.sql"
@@ -387,7 +395,7 @@ for s in a b; do
   [[ "$live" == "{netbird.hold,netbird.subject,netbird.user.role,netbird.user.role.admin,netbird.user.role.auditor,netbird.user.role.network_admin}" ]] \
     || { echo "::error::site $s: staged revocation kinds not live: $live"; exit 1; }
   live=$(q "$s" kratos "SELECT goat_revocation_kinds_reconcile(jsonb_build_array('$(q "$peer" kratos "SELECT goat_revocation_kinds_report();")'::jsonb));")
-  [[ "$live" == "{kratos.identity.group,kratos.sessions}" ]] \
+  [[ "$live" == "{kratos.identity.group,kratos.identity.rebuild_hold,kratos.sessions}" ]] \
     || { echo "::error::site $s: staged kratos revocation kinds not live: $live"; exit 1; }
   live=$(q "$s" hydra "SELECT goat_revocation_kinds_reconcile(jsonb_build_array('$(q "$peer" hydra "SELECT goat_revocation_kinds_report();")'::jsonb));")
   [[ "$live" == "{hydra.consent}" ]] \

@@ -78,7 +78,7 @@ The store boundary in Go is clean: SQL lives only in `portal/internal/registry`,
 
 **Plain:** last-write-wins is safe when two sites never change the same row. Every write
 across the four stores is put in one of five classes, and each class has a rule that
-keeps sites apart or makes the merge order-free. The per-path assignment, 144 paths with
+keeps sites apart or makes the merge order-free. The per-path assignment, 145 paths with
 file:line, is [`island-mode-write-inventory.md`](island-mode-write-inventory.md).
 
 | # | Class | Rule | Portal | Console | NetBird | Kratos / Hydra |
@@ -347,7 +347,7 @@ connected still reaches that site's peers only at that management's next change 
 when each peer next reconnects. The design closes this gap: when Spock applies a NetBird change
 at a site, a trigger notifies that site's management, which then pushes every connected peer a
 map read from its own database. The push writes nothing, so it does not replicate and cannot
-start a push at another site. Designed, not built.
+start a push at another site. The trigger is built and run in the partition harness; the listener in management is designed, not built, so no site pushes on it yet.
 
 **Detail.** NetBird `v0.68.3`, the version `netbird_mgmt_image` pins
 (`ops/ansible/roles/netbird-mgmt/defaults/main.yml`); the paths below are in its `management/` tree.
@@ -374,12 +374,12 @@ start a push at another site. Designed, not built.
   when the stream drops (`client/internal/connect.go:175`). It takes any map whose serial is
   equal to or above the one it holds (`client/internal/engine.go:1215`).
 
-| Part | Design (designed, not built) |
+| Part | Design and status |
 |---|---|
-| Signal | Each NetBird table that `spock_mesh_netbird_mgmt_tables` lists for the `netbird_mgmt` repset (§2; `ops/ansible/roles/spock-mesh-peering/defaults/main.yml`; 20 today), and none of goat's own `goat_*` tables in that list, which carry no `account_id`, gets an `AFTER INSERT OR UPDATE OR DELETE` row trigger, enabled `ALWAYS`. It runs `pg_notify('goat_netbird_applied', …)` only when `session_replication_role` is `replica`, which is how Spock applies a change, so a site's own writes notify nothing. The payload is the row's `account_id`, or `id` on `accounts`; a row with neither sends an empty payload. Postgres delivers notifications at commit and sends identical notifications from one transaction once, so one applied transaction gives at most one notification per account. The X15 raise of `network_serial` (inventory rule X15, part c) runs under the replica role, so it notifies too, and the push that follows carries the raised serial. |
-| Push | Management, in the goat NetBird fork (`USAREUR-AF/netbird`, the fork of [ADR 1273](../adr/1273-a-peer-keeps-and-regains-the-mesh-when-management-is-unreachable.md)), holds a `LISTEN goat_netbird_applied` connection to its own database. On each notification it calls `BufferUpdateAccountPeers` for the named account, or for every account when the payload is empty. The buffer folds a burst, such as a heal applying a partition's backlog, into the push already running plus one more (`controller.go:284-314`; `NB_PEER_UPDATE_INTERVAL_MS`, 500 ms in `ops/compose/mgmt-host/docker-compose.yml`). Notifications sent while no `LISTEN` connection is open are lost, so each new connection, after a start or a dropped connection, pushes every account once. |
-| Rollout | `spock-mesh-peering` installs the trigger with the repset, and `netbird_mgmt_image` moves to a fork image that carries the listener. The listener does nothing until the trigger sends, and the trigger has no effect on an upstream image. |
-| Proof | The harness scenario `netbird-x15-enrol-both-sides-serial` (inventory §10) checks that every peer receives a network map after heal. A scenario that changes a group at one site while the sites are connected and checks that the other site's peers receive it is designed, not written. |
+| Signal | Each NetBird table that `spock_mesh_netbird_mgmt_tables` lists for the `netbird_mgmt` repset (§2; `ops/ansible/roles/spock-mesh-peering/defaults/main.yml`; 20 today), and none of goat's own `goat_*` tables in that list, which carry no `account_id`, gets an `AFTER INSERT OR UPDATE OR DELETE` row trigger, enabled `ALWAYS`. It runs `pg_notify('goat_netbird_applied', …)` only when `session_replication_role` is `replica`, which is how Spock applies a change, so a site's own writes notify nothing. The payload is the row's `account_id`, or `id` on `accounts`; a row with neither sends an empty payload. Postgres delivers notifications at commit and sends identical notifications from one transaction once, so one applied transaction gives at most one notification per account. The X15 raise of `network_serial` (inventory rule X15, part c) runs under the replica role, so it notifies too, and the push that follows carries the raised serial. Built: `ops/postgres/spock/apply-notify/netbird.sql`, installed by `spock-mesh-peering`, which refuses a repset table the file does not name; a `personal_access_tokens` update that changes only `last_used` notifies nothing, and a replicated `TRUNCATE` sends an empty payload. |
+| Push | Management, in the goat NetBird fork (`USAREUR-AF/netbird`, the fork of [ADR 1273](../adr/1273-a-peer-keeps-and-regains-the-mesh-when-management-is-unreachable.md)), holds a `LISTEN goat_netbird_applied` connection to its own database. On each notification it calls `BufferUpdateAccountPeers` for the named account, or for every account when the payload is empty. The buffer folds a burst, such as a heal applying a partition's backlog, into the push already running plus one more (`controller.go:284-314`; `NB_PEER_UPDATE_INTERVAL_MS`, 500 ms in `ops/compose/mgmt-host/docker-compose.yml`). Notifications sent while no `LISTEN` connection is open are lost, so each new connection, after a start or a dropped connection, pushes every account once. Designed, not built. |
+| Rollout | `spock-mesh-peering` installs the trigger with the repset (built; `spock_mesh_apply_notify`, on by default), and `netbird_mgmt_image` moves to a fork image that carries the listener (not built). The listener does nothing until the trigger sends, and the trigger has no effect on an upstream image. |
+| Proof | The harness scenario `netbird-x15-enrol-both-sides-serial` (inventory §10) checks that every peer receives a network map after heal. `netbird-x15-apply-notifies-receiving-site` checks that a peer Spock applies at B notifies B on `goat_netbird_applied` with its account id, that B's own write notifies nothing, and that a writer that is not a superuser still writes. A scenario that changes a group at one site while the sites are connected and checks that the other site's peers receive it is designed, not written. |
 
 The push is made by management itself, not through its HTTP API. An API call pushes only
 with a write of the change and of `network_serial`, and that write would replicate and make the
@@ -1126,10 +1126,15 @@ twice.
   sites instead of `revoked`; in `netbird-x6-role-demote-at-a-login-at-b` B's login is not
   kept; `portal-c1-schema-same-version-both-sides` keeps A's bytes; and
   `kratos-c3-deactivate-at-a-edit-at-b` leaves `kratos.identities` different between the
-  sites. No class issued anything to two subjects. Designed, not
-  built: asymmetric partition and long severance, the partition-revoke suite under the
-  same faults, a planted defect the run must catch, and per-release results in
-  `docs/measurements/chaos-<release>/` (ADR 1322 decision 5).
+  sites. No class issued anything to two subjects. Built: the partition-revoke suite
+  under the same faults (ADR 1322 decision 5, step 2). `partition-revoke/run.sh` takes
+  `REVOKE_FAULT` (`none`, `loss`, `skew`, `kill`, from `lib/faults.sh`): `loss` from the
+  seed until after the heal, `skew` on site B's database from the start, `kill` of site B's
+  database after every write and before the heal. The nightly job `revoke` runs it with the
+  revocation guard installed under each class; the verdict is the suite's own, every
+  revocation surviving on both sites, and a failure fails the job (no known-failure list). Measured, first run (Actions run 48552528542, on its pull request): all four classes pass with the guard on; site B's clock read 119 s behind under `skew`, and B's database came back after SIGKILL under `kill`; each job took about two minutes.
+  Designed, not built: asymmetric partition and long severance, a planted defect the run
+  must catch, and per-release results in `docs/measurements/chaos-<release>/`.
 
 ---
 
@@ -1368,7 +1373,7 @@ from main's partition-harness run 47869696945 (#2689):
 |---|---|---|---|---|
 | 1 | `1` in `island_write_classes` | none | a write of each class 1 kind at the new site appears at every other site; no exception rows for those tables | remove `1`; rows written stay, as they are new rows no other site claims |
 | 2 | `2` | the site's name in every surface (P5), at the hub first, then the other sites. A row with no owner is the hub's, so only the hub claims it | a claim or edit at a site that does not own the record is refused; each runner claims only its site's work | remove `2`, then the hub takes over each record the closed site owns (an `ownership_takeovers` row per record, §3.1), so none is left with an owner that may not write |
-| 3 | `3` | none | a revoke at the new site reaches every site's ledger and is in force there; ledger row counts equal at every pair | remove `3`; ledger rows stay, by design (ADR 1193): undoing a revoke is a reinstatement at the hub naming it. Rolling a site back to a guard without a staged ledger kind: run that kind's remove script at every site (`revocation-guard/netbird-role-caps-remove.sql`, `revocation-guard/netbird-subject-remove.sql`, `revocation-guard/netbird-hold-remove.sql`, `revocation-guard/kratos-identity-group-remove.sql`, `revocation-guard/kratos-sessions-remove.sql`), then install the older guard at each. A site whose guard is replaced without the script turns that kind (`netbird.user.role*`, `netbird.subject`, `netbird.hold`, `kratos.identity.group`, `kratos.sessions`) off by itself: its older apply does not act on the kind, so it records no cap, subject, hold or removal there and offers the kind to no peer; until each peer's next reconcile, a row of that kind replicated from a peer is refused at that site |
+| 3 | `3` | none | a revoke at the new site reaches every site's ledger and is in force there; ledger row counts equal at every pair | remove `3`; ledger rows stay, by design (ADR 1193): undoing a revoke is a reinstatement at the hub naming it. Rolling a site back to a guard without a staged ledger kind: run that kind's remove script at every site (`revocation-guard/netbird-role-caps-remove.sql`, `revocation-guard/netbird-subject-remove.sql`, `revocation-guard/netbird-hold-remove.sql`, `revocation-guard/kratos-identity-group-remove.sql`, `revocation-guard/kratos-sessions-remove.sql`, `revocation-guard/kratos-rebuild-hold-remove.sql`), then install the older guard at each. A site whose guard is replaced without the script turns that kind (`netbird.user.role*`, `netbird.subject`, `netbird.hold`, `kratos.identity.group`, `kratos.sessions`, `kratos.identity.rebuild_hold`) off by itself: its older apply does not act on the kind, so it records no cap, subject, hold or removal there and offers the kind to no peer; until each peer's next reconcile, a row of that kind replicated from a peer is refused at that site |
 | 4 | `4` | the resolution queue reachable at the hub | a value created at two sites appears once in the queue; alert on an unresolved entry older than 1 h (§4) | remove `4`; the hub resolves what is in the queue |
 | 5 | `5` | the cut-off mode of each regeneration job | a regeneration at a cut-off site updates existing ids only; creates and deletes happen at the hub after heal | remove `5`; regeneration runs at the hub only, as today |
 

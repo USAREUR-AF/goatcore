@@ -97,8 +97,9 @@ and an `attest` job in each of the 7 workflows that build their own image). Ever
 composite action `.github/actions/attest-image` (steps 2 to 4 below, and the index check of step 1 again
 by digest). A composite action's steps run in the calling job, so the certificate names the workflow
 that holds the job: `_image-build.yml` for its 17 callers, and the workflow itself for the 7. Those are the refs a pin may name (ADR 1318
-decision 4), so an index pushed from a `workflow_dispatch` on a branch is never attested, and no job of
-such a run holds `id-token: write`.
+decision 4). `_image-build.yml` pushes nothing from any other ref: a `workflow_dispatch` on a branch builds
+both platforms and stops (ADR 1324 decision 1). The 7 workflows that build their own image still push
+from a branch dispatch; such an index is never attested, and no job of such a run holds `id-token: write`.
 
 1. The job that pushes the index outputs its digest; that is the digest the pins name. A `merge` job
    reads the pushed index (`docker buildx imagetools inspect --format '{{json .Manifest}}'`) and refuses
@@ -171,8 +172,11 @@ scan needs.
 
 The verifier is the attestation reader goatbuilder already uses for `release` components
 (`crates/goatbuilder/src/update/attestation.rs`, `update/signature.rs`; `goatbuilder-build-targets.md`
-§3.9). It accepts SLSA provenance only today; PR-D adds the predicate type
-`https://spdx.dev/Document/v2.3` and requires both kinds where this section says so. Attestations are
+§3.9). The caller names the kind it reads (`attestation::Kind`): provenance is SLSA provenance v1,
+the SBOM is an SPDX 2.3 document (`https://spdx.dev/Document/v2.3`, `spdxVersion` `SPDX-2.3`), and a
+statement of the other kind is refused, so a provenance never stands in for an SBOM or the reverse
+(built; the offline bundle's provenance and SBOM rows read this way). PR-D requires both kinds where
+this section says so (designed). Attestations are
 read from GitHub's attestation API by digest, or from the release's `<component>.intoto.jsonl` and
 `<component>.spdx.intoto.jsonl` files. Each refusal has its own error code in
 `ops/errors/catalog.d/`, naming the artifact, its digest and which attestation failed.
