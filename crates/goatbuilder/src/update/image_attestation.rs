@@ -10,14 +10,15 @@
 
 use crate::signature::{self, attestation::Kind, Image, Refusal, TrustRoot};
 
+/// The repositories whose image workflows attest, compiled in (section 5,
+/// "What decides that attestations are required").
+pub const ATTESTING_REPOSITORIES: &[&str] = &["USAREUR-AF/goatcore"];
+
 /// True when the pin's image is held to attestations: it names an
-/// `image_workflow` and its `image_repository` is one of `attesting`, the
-/// repositories whose image workflows attest. goatbuilder compiles them in
-/// (section 5, "What decides that attestations are required"): the
-/// repositories of its declared release signers (ADR 1252), its own.
-pub fn required(image_workflow: Option<&str>, image_repository: &str, attesting: &[&str]) -> bool {
+/// `image_workflow` and its `image_repository` attests.
+pub fn required(image_workflow: Option<&str>, image_repository: &str) -> bool {
     image_workflow.is_some_and(|w| !w.is_empty())
-        && attesting
+        && ATTESTING_REPOSITORIES
             .iter()
             .any(|r| r.eq_ignore_ascii_case(image_repository))
 }
@@ -140,7 +141,6 @@ mod tests {
 
     const ANSWER: &str =
         include_str!("../../tests/fixtures/image-attestations/goat-ory-kratos-fips-fc113040.json");
-    const HELD: &[&str] = &["USAREUR-AF/goatcore"];
     const DIGEST: &str = "fc113040d09c1d535f3d1287939c5b45a42e7143d4abda61e6afba4b4fc10409";
     const PIN: Image = Image {
         repo: "USAREUR-AF/goatcore",
@@ -181,21 +181,18 @@ mod tests {
     fn only_a_workflow_in_an_attesting_repository_is_held() {
         assert!(required(
             Some(".github/workflows/x.yml"),
-            "USAREUR-AF/goatcore",
-            HELD
+            "USAREUR-AF/goatcore"
         ));
         assert!(required(
             Some(".github/workflows/x.yml"),
-            "usareur-af/goatcore",
-            HELD
+            "usareur-af/goatcore"
         ));
         assert!(!required(
             Some(".github/workflows/x.yml"),
-            "USAREUR-AF/goatstuff",
-            HELD
+            "USAREUR-AF/goatstuff"
         ));
-        assert!(!required(None, "USAREUR-AF/goatcore", HELD));
-        assert!(!required(Some(""), "USAREUR-AF/goatcore", HELD));
+        assert!(!required(None, "USAREUR-AF/goatcore"));
+        assert!(!required(Some(""), "USAREUR-AF/goatcore"));
     }
 
     #[test]
