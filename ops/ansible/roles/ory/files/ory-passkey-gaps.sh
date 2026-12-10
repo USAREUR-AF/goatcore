@@ -7,8 +7,8 @@
 # kratos database in the site's Ory Postgres (default container postgres-a):
 # identities.id and state, and for each identity_credentials
 # row of the `webauthn` type the JSON path config -> 'credentials' -> n ->>
-# 'is_passwordless'. The ory role runs it at the hub, which receives every
-# site's identities by replication. A WebAuthn credential registered while WebAuthn was a second
+# 'is_passwordless'. The ory role runs it at each site against that site's own
+# database; the hub's holds every site's identities by replication. A WebAuthn credential registered while WebAuthn was a second
 # factor has is_passwordless false and does not count.
 #
 # The ory role runs it before it lets a goatnet turn passwords off

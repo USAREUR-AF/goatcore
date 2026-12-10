@@ -28,19 +28,20 @@ def passwords_off_tasks():
 
 @unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook not installed")
 class PasswordsOffTasks(unittest.TestCase):
-    def run_play(self, *, password_enabled, deployed, hub_rc, gaps_rc):
+    def run_play(self, *, password_enabled, deployed, gaps_rc):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = pathlib.Path(tmp)
             role = tmp / "roles/t"
             (role / "tasks").mkdir(parents=True)
             (role / "files").mkdir()
             (role / "tasks/main.yml").write_text(yaml.safe_dump(passwords_off_tasks(), sort_keys=False))
-            (role / "files/ory-site-is-hub.sh").write_text(f"exit {hub_rc}\n")
             (role / "files/ory-passkey-gaps.sh").write_text(
                 f"touch {tmp}/gaps-ran\n" + ("echo 11111111-1111-1111-1111-111111111111\n" if gaps_rc == 1 else "") + f"exit {gaps_rc}\n")
             cfg = tmp / "compose/ory"
             cfg.mkdir(parents=True)
-            if deployed is not None:
+            if isinstance(deployed, str):
+                (cfg / "kratos.yaml").write_text(deployed)
+            elif deployed is not None:
                 (cfg / "kratos.yaml").write_text(yaml.safe_dump(
                     {"selfservice": {"methods": {"password": {"enabled": deployed}}}}))
             (tmp / "play.yml").write_text(textwrap.dedent("""\
@@ -62,33 +63,34 @@ class PasswordsOffTasks(unittest.TestCase):
             return out.returncode, (tmp / "gaps-ran").exists(), out.stdout
 
     def test_passwords_on_checks_nothing(self):
-        rc, ran, _ = self.run_play(password_enabled=True, deployed=True, hub_rc=0, gaps_rc=1)
+        rc, ran, _ = self.run_play(password_enabled=True, deployed=True, gaps_rc=1)
         self.assertEqual((rc, ran), (0, False))
 
-    def test_turning_off_at_the_hub_refuses_while_someone_lacks_a_passkey(self):
-        rc, ran, out = self.run_play(password_enabled=False, deployed=True, hub_rc=0, gaps_rc=1)
+    def test_turning_off_refuses_while_someone_lacks_a_passkey(self):
+        rc, ran, out = self.run_play(password_enabled=False, deployed=True, gaps_rc=1)
         self.assertEqual((rc != 0, ran), (True, True))
         self.assertIn("11111111-1111-1111-1111-111111111111", out)
 
-    def test_turning_off_at_the_hub_refuses_when_the_database_is_unreadable(self):
-        rc, ran, out = self.run_play(password_enabled=False, deployed=True, hub_rc=0, gaps_rc=2)
+    def test_turning_off_refuses_when_the_database_is_unreadable(self):
+        rc, ran, out = self.run_play(password_enabled=False, deployed=True, gaps_rc=2)
         self.assertEqual((rc != 0, ran), (True, True))
         self.assertIn("could not be read", out)
 
-    def test_turning_off_at_the_hub_passes_when_everyone_has_one(self):
-        rc, ran, _ = self.run_play(password_enabled=False, deployed=True, hub_rc=0, gaps_rc=0)
+    def test_turning_off_passes_when_everyone_has_one(self):
+        rc, ran, _ = self.run_play(password_enabled=False, deployed=True, gaps_rc=0)
         self.assertEqual((rc, ran), (0, True))
 
-    def test_a_site_with_no_kratos_yaml_yet_is_checked(self):
-        rc, ran, _ = self.run_play(password_enabled=False, deployed=None, hub_rc=0, gaps_rc=1)
-        self.assertEqual((rc != 0, ran), (True, True))
+    def test_a_site_with_no_kratos_yaml_yet_is_refused(self):
+        rc, ran, out = self.run_play(password_enabled=False, deployed=None, gaps_rc=0)
+        self.assertEqual((rc != 0, ran), (True, False))
+        self.assertIn("runs no kratos.yaml yet", out)
+
+    def test_bad_yaml_in_the_deployed_kratos_yaml_refuses(self):
+        rc, ran, _ = self.run_play(password_enabled=False, deployed="::not yaml: [", gaps_rc=0)
+        self.assertEqual((rc != 0, ran), (True, False))
 
     def test_once_passwords_are_off_later_runs_do_not_check(self):
-        rc, ran, _ = self.run_play(password_enabled=False, deployed=False, hub_rc=0, gaps_rc=1)
-        self.assertEqual((rc, ran), (0, False))
-
-    def test_a_site_that_is_not_the_hub_does_not_check(self):
-        rc, ran, _ = self.run_play(password_enabled=False, deployed=True, hub_rc=2, gaps_rc=1)
+        rc, ran, _ = self.run_play(password_enabled=False, deployed=False, gaps_rc=1)
         self.assertEqual((rc, ran), (0, False))
 
 

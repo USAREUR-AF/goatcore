@@ -134,13 +134,14 @@
   when: ory_courier_smtp_enabled | default(false) | bool
 
 # Passwords off leaves a person with no passwordless passkey unable to sign in
-# (ADR 1319 decision 11). The check runs once, on the run that turns passwords
-# off: when the overlay says off and the kratos.yaml this site runs still has
-# them on (or there is none yet). Later runs, with passwords already off, do
-# not check, so a person still waiting on a first recovery code never blocks
-# the role. It reads at the hub only: every site's identities replicate to the
-# hub, while a joiner may hold only part of them. Turn passwords off at the hub
-# first; a site that is not the hub renders the setting without the check.
+# (ADR 1319 decision 11). The check runs once per site, on the run that turns
+# passwords off there: the overlay says off and the kratos.yaml this site runs
+# still has them on. It reads this site's own kratos database, which holds
+# every person who signs in here; at the hub that is every site's people, as
+# identities replicate to it. Later runs, with passwords already off, do not
+# check, so a person still waiting on a first recovery code never blocks the
+# role. A site with no kratos.yaml yet is refused: its bootstrap administrators
+# get passwords, so passwords go off only on a running goatnet, after enrolment.
 - name: Passwords off | read whether this site's running Kratos still accepts passwords
   ansible.builtin.slurp:
     src: "{{ ory_compose_dir }}/{{ ory_config_subdir }}/kratos.yaml"
@@ -149,33 +150,29 @@
   failed_when: false
   when: not (ory_kratos_password_enabled | bool)
 
-- name: Passwords off | read whether this site is the hub
-  ansible.builtin.command:
-    argv: [bash, -s, --, "ory passwords-off check"]
-    stdin: "{{ lookup('ansible.builtin.file', '../files/ory-site-is-hub.sh') }}"
-  # docker on the mgmt host needs root; the play's own become does not decide it.
-  become: true
-  register: ory_passwords_off_hub
-  changed_when: false
-  failed_when: false
-  when: not (ory_kratos_password_enabled | bool)
+- name: Passwords off | refuse on a site that has never run Kratos
+  ansible.builtin.fail:
+    msg: >-
+      ory_kratos_password_enabled is false, but this site runs no kratos.yaml yet
+      ({{ ory_compose_dir }}/{{ ory_config_subdir }}/kratos.yaml). Its bootstrap
+      administrators get passwords and no passkey, so they could not sign in.
+      Deploy with passwords on, enrol every person's passkey, then turn them off.
+  when:
+    - not (ory_kratos_password_enabled | bool)
+    - ory_deployed_kratos_yaml.content is not defined
 
-- name: Passwords off | list active identities with no passwordless passkey (hub, on the run that turns passwords off)
+- name: Passwords off | list active identities with no passwordless passkey (on the run that turns passwords off)
   ansible.builtin.command:
     argv: [bash, -s, --, "{{ ory_postgres_container | default('postgres-a') }}"]
     stdin: "{{ lookup('ansible.builtin.file', '../files/ory-passkey-gaps.sh') }}"
+  # docker on the mgmt host needs root; the play's own become does not decide it.
   become: true
   register: ory_passkey_gaps
   changed_when: false
   failed_when: false
   when:
     - not (ory_kratos_password_enabled | bool)
-    - ory_passwords_off_hub.rc == 0
-    - _ory_passwords_on_now | bool
-  vars:
-    _ory_passwords_on_now: >-
-      {{ (ory_deployed_kratos_yaml.content is not defined)
-         or (((ory_deployed_kratos_yaml.content | b64decode | from_yaml).selfservice.methods.password.enabled) | default(true) | bool) }}
+    - (((ory_deployed_kratos_yaml.content | b64decode | from_yaml).selfservice.methods.password.enabled) | default(true)) | bool
 
 - name: Passwords off | refuse while an active identity has no passwordless passkey
   ansible.builtin.assert:

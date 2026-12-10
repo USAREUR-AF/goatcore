@@ -41,19 +41,20 @@ Before step 2 renders anything, the role refuses (`tasks/main.yml`, "Refuse pass
 are not a first factor", and the "Passwords off" tasks):
 
 - without step 1, since Kratos would then offer no first factor;
-- on the run that turns passwords off at the hub, while `files/ory-passkey-gaps.sh` lists any active
-  identity with no passwordless WebAuthn credential, or cannot read the database. It reads named columns
-  of the hub's `kratos` database (the `is_passwordless` field of each `webauthn` credential, by JSON
+- on a site that runs no `kratos.yaml` yet: its bootstrap administrators get passwords and no passkey,
+  so passwords go off only on a running goatnet, after enrolment;
+- on the run that turns passwords off at a site, while `files/ory-passkey-gaps.sh` lists any active
+  identity in that site's `kratos` database with no passwordless WebAuthn credential, or cannot read the
+  database. It reads named columns (the `is_passwordless` field of each `webauthn` credential, by JSON
   path) and prints Kratos identity ids only, never an email, since the refusal lands in play output.
 
-The check runs only where two things hold. The site is the hub (`files/ory-site-is-hub.sh`, the read
-`tasks/hub-only.yml` uses), because every site's identities replicate to the hub while a joining site
-may hold only part of them. And the `kratos.yaml` the site already runs still accepts passwords, or does
-not exist yet, so the check runs on the run that turns passwords off and never again: a person still
-waiting on a first recovery code after the switch does not block later runs. Turn passwords off at the
-hub first. A site that is not the hub renders the setting without the check. A person missed after the
-switch cannot sign in and returns by a recovery code. `tests/test_passwords_off_tasks.py` runs these
-tasks under Ansible against stand-ins for both scripts, for each case above.
+The check runs once per site, on the run where the overlay says off and the `kratos.yaml` the site runs
+still accepts passwords; later runs do not check, so a person still waiting on a first recovery code after
+the switch does not block the role. Each site checks its own database, which holds every person who signs
+in there, so the order in which a rolling deploy reaches the sites does not matter; the hub's database
+holds every site's people by replication. A person missed after the switch cannot sign in and returns by a
+recovery code. `tests/test_passwords_off_tasks.py` runs these tasks under Ansible against a stand-in for
+the script, for each case above.
 
 ## 3. Measured
 
@@ -102,7 +103,7 @@ sets rules for minting one:
 | Part | State |
 |---|---|
 | `ory_kratos_passwordless`, `ory_kratos_password_enabled`, `ory_self_service_recovery`; the configuration, recovery flow and identity schema they render | built |
-| The refusals before passwords go off, including `files/ory-passkey-gaps.sh` against the site's `kratos` database | built; the probe of §3 runs it against Kratos's own schema |
+| The refusals before passwords go off, including `files/ory-passkey-gaps.sh` against each site's own `kratos` database | built; the probe of §3 runs it against Kratos's own schema |
 | `ops/ci/check-kratos-config-renders.sh` renders every goatnet a second time with passkeys only and passwords off, and Kratos must accept it | built |
 | `tests/test_kratos_passwordless_render.py`: the defaults render today's sign-in and schema; each variable renders its keys | built |
 | `tests/passwordless-probe/`: the probe of §3 | built |
