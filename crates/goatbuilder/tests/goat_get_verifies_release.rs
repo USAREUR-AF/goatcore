@@ -12,12 +12,14 @@
 // GOATBUILDER_CANDIDATE (tests/upgrade/released.rs, `under_test`), so the row
 // is measured with the 1.0 build its proof names.
 //
-// A release whose bundle verifies is served. Each of these is refused, and
-// the served directory is byte for byte as it was before: SHA256SUMS changed
+// A release whose bundle verifies is served, with its provenance and SBOM
+// attestations (from goat_get_goatbuilder_attested_from on, which `goatbuilder
+// update` verifies before it installs). Each of these is refused, and the
+// served directory is byte for byte as it was before: SHA256SUMS changed
 // after signing, a signature by another workflow identity, a
-// transparency-log entry naming another sha256, no bundle, a binary
-// SHA256SUMS does not list at its digest, and a .sha256 that disagrees with
-// SHA256SUMS. A controller with no verifier serves nothing either.
+// transparency-log entry naming another sha256, no bundle, a release without
+// its SBOM attestation, a binary SHA256SUMS does not list at its digest, and
+// a .sha256 that disagrees with SHA256SUMS. A controller with no verifier serves nothing either.
 //
 // Without ansible-playbook on PATH the test says it did not run and passes,
 // unless GOAT_GET_RELEASE_TEST_REQUIRED=1.
@@ -50,13 +52,22 @@ fn sha256(b: &[u8]) -> String {
 }
 
 /// A release as the release workflow publishes it: the binaries, each with
-/// its `.sha256`, SHA256SUMS over the binaries, and its bundle. `edit` changes
-/// it before it is served.
+/// its `.sha256`, SHA256SUMS over the binaries, its bundle, and the
+/// binaries' provenance and SBOM attestations, signed by `s`.
 type Release = BTreeMap<String, Vec<u8>>;
 
-fn release(build: &str, bundle: impl FnOnce(&[u8]) -> Option<String>) -> Release {
+/// The attestation files a release at or past the role's
+/// goat_get_goatbuilder_attested_from carries; SHA256SUMS does not list them.
+const ATTESTATIONS: [&str; 2] = ["goatbuilder.intoto.jsonl", "goatbuilder.spdx.intoto.jsonl"];
+
+fn release(
+    s: &sigstore::Sigstore,
+    build: &str,
+    bundle: impl FnOnce(&[u8]) -> Option<String>,
+) -> Release {
     let mut r = Release::new();
     let mut sums = String::new();
+    let mut bins: Vec<(String, Vec<u8>)> = Vec::new();
     for name in BINS {
         let bin = format!("the {name} build {build}").into_bytes();
         let d = sha256(&bin);
@@ -64,9 +75,23 @@ fn release(build: &str, bundle: impl FnOnce(&[u8]) -> Option<String>) -> Release
             format!("{name}.sha256"),
             format!("{d}  {name}\n").into_bytes(),
         );
-        r.insert(name.to_string(), bin);
+        r.insert(name.to_string(), bin.clone());
+        bins.push((name.to_string(), bin));
         sums.push_str(&format!("{d}  {name}\n"));
     }
+    let files: Vec<(&str, &[u8])> = bins
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    let w = sigstore::Workflow::release(REPO, VERSION);
+    r.insert(
+        ATTESTATIONS[0].into(),
+        format!("{}\n", s.attestation_v03(&files, &w)).into_bytes(),
+    );
+    r.insert(
+        ATTESTATIONS[1].into(),
+        format!("{}\n", s.sbom_v03(&files, &w)).into_bytes(),
+    );
     if let Some(b) = bundle(sums.as_bytes()) {
         r.insert("SHA256SUMS.cosign-bundle".into(), b.into_bytes());
     }
@@ -323,7 +348,7 @@ fn e4_goat_get_serves_a_release_only_once_its_signature_verifies() {
     let s = sigstore::Sigstore::new();
     let surface = Surface::new(&s);
     let good = |build: &str| {
-        release(build, |sums| {
+        release(&s, build, |sums| {
             Some(s.bundle(sums, &sigstore::Workflow::release(REPO, VERSION)))
         })
     };
@@ -361,12 +386,12 @@ fn e4_goat_get_serves_a_release_only_once_its_signature_verifies() {
         ),
         (
             "a signature by another workflow identity",
-            release("two", |sums| Some(s.bundle(sums, &other_workflow))),
+            release(&s, "two", |sums| Some(s.bundle(sums, &other_workflow))),
             "GB-261",
         ),
         (
             "a transparency-log entry naming another sha256",
-            release("two", |_| {
+            release(&s, "two", |_| {
                 Some(s.bundle(
                     b"another SHA256SUMS",
                     &sigstore::Workflow::release(REPO, VERSION),
@@ -376,8 +401,17 @@ fn e4_goat_get_serves_a_release_only_once_its_signature_verifies() {
         ),
         (
             "no bundle",
-            release("two", |_| None),
+            release(&s, "two", |_| None),
             "SHA256SUMS.cosign-bundle",
+        ),
+        (
+            "a release without its SBOM attestation",
+            {
+                let mut r = good("two");
+                r.remove(ATTESTATIONS[1]);
+                r
+            },
+            ATTESTATIONS[1],
         ),
         (
             "a binary SHA256SUMS does not list at its digest",

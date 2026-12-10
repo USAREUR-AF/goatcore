@@ -80,9 +80,9 @@ goatbuilder deploy --env &lt;env&gt; --component &lt;c&gt; --dry-run</pre>
   <h2>Artifacts</h2>
   <table>
   <tr><th>File</th><th>What it is</th></tr>
-{% for asset in goat_get_goatbuilder_assets %}
+{% for asset in goat_get_goatbuilder_served | default(goat_get_goatbuilder_assets) %}
   <tr><td><a href="{{ asset }}">{{ asset }}</a></td>
-  <td>{% if asset.endswith('.sha256') %}single-artifact checksum{% elif asset == 'SHA256SUMS.cosign-bundle' %}signature over SHA256SUMS{% elif asset == 'SHA256SUMS' %}checksums for every artifact{% elif asset.endswith('.tar.gz') %}the docs book, as served at docs.{{ site_id }}.{{ site_dns_zone }}/goatbuilder/{% elif 'linux' in asset %}Linux binary (glibc 2.31 floor){% elif 'darwin' in asset %}macOS binary{% else %}—{% endif %}</td></tr>
+  <td>{% if asset.endswith('.sha256') %}single-artifact checksum{% elif asset == 'SHA256SUMS.cosign-bundle' %}signature over SHA256SUMS{% elif asset == 'SHA256SUMS' %}checksums for every artifact{% elif asset.endswith('.spdx.intoto.jsonl') %}signed SBOM attestation of every binary{% elif asset.endswith('.intoto.jsonl') %}signed provenance attestation of every artifact{% elif asset.endswith('.tar.gz') %}the docs book, as served at docs.{{ site_id }}.{{ site_dns_zone }}/goatbuilder/{% elif 'linux' in asset %}Linux binary (glibc 2.31 floor){% elif 'darwin' in asset %}macOS binary{% else %}—{% endif %}</td></tr>
 {% endfor %}
   </table>
   <p><a href="/">← back to the goat download surface</a></p>
