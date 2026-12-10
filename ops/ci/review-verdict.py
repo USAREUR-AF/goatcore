@@ -11,8 +11,8 @@ the status from GitHub Actions alone):
 
 The workflow runs:
 
-    ops/ci/review-verdict.py write <pr> PASS --head <sha> --by <lane>
-    ops/ci/review-verdict.py write <pr> FIX  --head <sha> --by <lane>
+    python3 ops/ci/review-verdict.py write <pr> PASS --head <sha> --by <lane>
+    python3 ops/ci/review-verdict.py write <pr> FIX  --head <sha> --by <lane>
 
 which a person with a token that may write commit statuses can also run.
 
@@ -28,7 +28,7 @@ It refuses, and posts nothing, when:
     Its own earlier `review-verdict` status is not counted.
 A FIX is written whatever the checks say.
 
-    ops/ci/review-verdict.py merge-group
+    python3 ops/ci/review-verdict.py merge-group
 
 is the merge queue's half, run by .github/workflows/review-verdict.yml: it
 posts `success` on the queue's commit, because the queue admits only pull
