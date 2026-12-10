@@ -62,7 +62,6 @@ pub struct Config {
     /// The timer's random delay, seconds. systemd applies it
     /// (`RandomizedDelaySec`); the tick does not read it.
     #[serde(default = "default_jitter")]
-    #[allow(dead_code)]
     pub jitter: u64,
 }
 

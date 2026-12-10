@@ -3,9 +3,8 @@
 //! A systemd timer runs it; nothing here installs it on a machine (stages 3
 //! and 4).
 
-mod agent;
-
 use goat_pull::Verification;
+use goat_pull_agent::agent;
 
 /// The signature check this binary passes to the acceptance rule. The agent
 /// does not carry its own check yet, so every intent is refused as unchecked

@@ -2032,6 +2032,7 @@ dependencies = [
  "goat-federation",
  "goat-fun",
  "goat-pull",
+ "goat-pull-agent",
  "goat-selfupdate",
  "i18n-embed 0.16.0",
  "i18n-embed-fl 0.10.1",

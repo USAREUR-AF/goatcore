@@ -115,11 +115,11 @@ key pair with openssl and signs a canonical IntentV1 as `intent-sign` does.
 | `observe_reads_each_machine_s_status_line` | Converged, pending (older serial, no line, a refusal) and unknown; a machine whose group does not run the component is not observed, before or after `publish`; the record stays the last applied line |
 | `deploy_status_and_verify_run_through_the_pull_converger` | The verbs' default steps through `Target::Converger` with `Pull`: the dry-run plan naming core1 and core2 only, deploy's rows, exit 3 while a machine is pending, `status` and `verify` grading core1 and core2 with no scope given, and a second deploy reaching exit 0 with no row for a machine whose group does not run the component |
 
-## Stage 2: the agent, on one machine (in progress)
+## Stage 2: the agent, on one machine (built)
 
-Built: the `goat-pull` crate with the `Verify` argument, and `goat-pull-agent tick` with its
-configuration, back-off, bounded status file and codes GB-661 to GB-668, tested offline. Designed:
-`Converger::check_publish` and `Pull` waiting for the agents.
+Built and tested offline: the `goat-pull` crate with the `Verify` argument; `goat-pull-agent tick`
+with its configuration, back-off, bounded status file and codes GB-661 to GB-668;
+`Converger::check_publish`; and `Pull` waiting for the agents.
 
 Stage 2 is the program that runs on a machine: on each tick of a timer it reads its goatnet's
 signed intent, applies the acceptance rule from stage 1, runs the existing Ansible deploy play
@@ -154,7 +154,9 @@ and pass unchanged, as do the `Pull` tests.
 
 ### The agent: `goat-pull-agent`
 
-A new binary crate, `crates/goat-pull-agent`, with one command a timer runs:
+A new crate, `crates/goat-pull-agent`, with one command a timer runs. The tick is also its
+library, `goat_pull_agent::agent::tick`, so `goatbuilder`'s tests run it against the
+directories `Pull` reads:
 
 ```text
 goat-pull-agent tick --config /etc/goat/pull-agent.yaml
@@ -245,9 +247,10 @@ unreadable configuration or state directory, and one for a source that cannot be
 Today `Pull::observe_on` reads every status file once. Stage 2 makes it read again until every
 machine it observes is converged or a deadline passes, as goatbuilder.md's converger interface
 describes. The deadline is `interval + jitter + apply`, read per environment from `pull.yaml`
-(`poll: {interval, jitter, apply}`, where `apply` is the time one tick's plays may take); a machine still pending at the deadline is
-pending in the report, and `deploy` exits 3. With no `poll` entry the deadline is zero and
-`observe_on` reads once, as in stage 1.
+(`poll: {interval, jitter, apply}` in seconds, where `apply` is the time one tick's plays may
+take). It reads every 5 s, and the deadline counts those pauses; a machine still pending at the
+deadline is pending in the report, and `deploy` exits 3. With no `poll` entry the deadline is
+zero and `observe_on` reads once, as in stage 1.
 
 ### The dry run refuses what `publish` refuses
 
@@ -295,7 +298,7 @@ signed intent of a goatnet that pulls, and it is its own change.
 | `a_second_tick_while_one_runs_exits_without_reading` | The state directory lock |
 | `an_unreadable_configuration_or_source_is_coded` | The configuration and source codes; nothing is written to the status file for an unreadable configuration |
 | `goatbuilder`: `the_dry_run_refuses_what_publish_refuses` | A component no member group runs, and one whose declared ref differs from the intent's: `plan_with` gives a failing row with GB-046 and `publish` refuses with the same code and message; a push converger's plan is unchanged |
-| `goatbuilder`: `deploy_converges_as_the_agent_ticks` | `Target::Converger` with `Pull` over the agent's own state directories: deploy publishes, the agent ticks on core1 and core2 with the stand-in play, and `observe_on` reports them converged before the deadline; with core2's tick held back, deploy exits 3 with core2 pending |
+| `goatbuilder`: `deploy_converges_as_the_agent_ticks` | `Target::Converger` with `Pull` over the agent's own status files: deploy publishes, the agent ticks on core1 and core2 with `true` as the play, and `observe_on` reports them converged after one pause; with core2's tick held back, deploy waits out the deadline and exits 3 with core2 pending |
 
 The stand-in `ansible-playbook` records its arguments and exits with a status the test sets,
 as the stand-ins in `crates/goatbuilder/tests/release_deploy.rs` do.
