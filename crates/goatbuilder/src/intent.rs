@@ -150,7 +150,9 @@ pub fn render_intent(
         let mut doc = body.clone();
         doc.insert("history".into(), Value::Array(succeed(committed)));
         digest = content_hash(&doc);
-        let serial = serial.map(|s| s + 1).unwrap_or(1);
+        // A serial with no successor in an i64 renders as 0, which the
+        // schema's minimum of 1 refuses, in debug and release builds alike.
+        let serial = serial.map(|s| s.checked_add(1).unwrap_or(0)).unwrap_or(1);
         let stamp = now
             .map(String::from)
             .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
