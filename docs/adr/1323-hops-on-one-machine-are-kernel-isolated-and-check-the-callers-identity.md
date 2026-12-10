@@ -4,6 +4,7 @@
 |---|---|
 | Status | Accepted (2026-12-10). Designed: no hop has moved yet. [`validated-encryption-every-hop.md`](../design/validated-encryption-every-hop.md) carries each hop's category and the build rows, one pull request per change |
 | Date | 2026-12-10 |
+| Amended | 2026-12-10, before any hop moved: decisions 1 to 3 and 6 made exact (P-256 where the module has no ML-KEM; TCP for the replication role only; the streaming pair; the map's enclosures); Context narrowed to the same-machine layout |
 | Repo scope | goat core: `ops/compose/mgmt-host/`, `ops/postgres/spock/`, `ops/ansible/tasks/postgres-a-hba.yml`, `ops/ansible/roles/` (every role whose service reaches `postgres-a` or sits behind the front door); design [`validated-encryption-every-hop.md`](../design/validated-encryption-every-hop.md) |
 | Supersedes | [ADR 1302](1302-every-hop-is-encrypted-and-authenticated-on-a-fips-140-3-validated-module.md) **in part**: decision 1 for same-machine hops, decision 3 for same-machine database connections, and decision 2 for front-door backends that take no identity from the front door. Every other part of 1302 stands, including WireGuard not counting as validated encryption and every hop between machines on a validated module |
 | Superseded by | — |
