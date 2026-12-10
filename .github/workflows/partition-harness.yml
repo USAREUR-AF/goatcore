@@ -127,7 +127,7 @@ jobs:
       # ansible-core runs the ory role's and a Hydra client role's real tasks in
       # the class 5 refusal scenarios (*-off-hub-refused).
       - name: Install PyYAML and ansible-core
-        run: python3 -I -m pip install pyyaml==6.0.2 ansible-core==2.20.11
+        run: python3 -I -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.11-ci.txt
       - name: Coverage registry (no containers)
         run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true
       - name: The shards take every scenario exactly once (no containers)
@@ -204,7 +204,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install PyYAML
-        run: python3 -I -m pip install pyyaml==6.0.2
+        run: python3 -I -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-pyyaml.txt
       - name: Coverage registry (no containers)
         run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true
       # The published image while its inputs are unchanged; else built from
@@ -262,7 +262,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install PyYAML
-        run: python3 -I -m pip install pyyaml==6.0.2
+        run: python3 -I -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-pyyaml.txt
       - name: Coverage registry (no containers)
         run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true
       # The published image while its inputs are unchanged; else built from
@@ -330,7 +330,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install PyYAML
-        run: python3 -I -m pip install pyyaml==6.0.2
+        run: python3 -I -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-pyyaml.txt
       - name: Coverage registry (no containers)
         run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true
       # The published image while its inputs are unchanged; else built from
@@ -376,7 +376,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install PyYAML
-        run: python3 -I -m pip install pyyaml==6.0.2
+        run: python3 -I -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-pyyaml.txt
       - name: Coverage registry (no containers)
         run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true
       # The published image while its inputs are unchanged; else built from
@@ -421,7 +421,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install PyYAML
-        run: python3 -I -m pip install pyyaml==6.0.2
+        run: python3 -I -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-pyyaml.txt
       - name: Coverage registry (no containers)
         run: python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true
       # The published image while its inputs are unchanged; else built from

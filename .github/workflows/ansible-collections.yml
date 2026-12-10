@@ -46,7 +46,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: ansible-core
-        run: python3 -m pip install --quiet --retries 5 --timeout 30 'ansible-core==2.20.3'
+        run: python3 -m pip install --quiet --retries 5 --timeout 30 --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.3.txt
       # The one step that reaches Galaxy.
       - name: Download the collections and build the image
         run: ops/ci/ansible-collections.sh build ansible-collections:ci

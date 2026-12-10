@@ -74,7 +74,7 @@ jobs:
           persist-credentials: false
       - name: the check's own tests (an orphaned, a tag, a default-branch and a fork-only commit)
         run: |
-          python3 -m pip install -q pytest
+          python3 -m pip install -q --require-hashes --no-deps -r ops/ci/pip/requirements-ci-python.txt
           python3 -m pytest -q ops/ci/test_check_action_pins_reachable.py
       - name: every action pinned by commit is reachable from a tag or the default branch
         env:

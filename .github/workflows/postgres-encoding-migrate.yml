@@ -53,7 +53,7 @@ jobs:
       - name: ansible-core and the collections the roles use
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet 'ansible-core==2.20.3' 'requests==2.32.3'
+          python3 -m pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.3.txt
           # The collections every other job installs: the image this repository
           # publishes, by digest (ops/ci/ansible-collections.sh); Galaxy only when
           # ops/ansible/requirements.yml changed.

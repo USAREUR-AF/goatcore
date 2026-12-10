@@ -206,7 +206,7 @@ PRE_USES = {
     "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0": ({"python-version": "3.12"}, None),
 }
 PRE_RUNS = {
-    "python3 -I -m pip install pyyaml==6.0.2",
+    "python3 -I -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-pyyaml.txt",
     "python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true",
     f"ops/postgres/spock/ci-image.sh ensure {DELAY_IMAGE}",
 }

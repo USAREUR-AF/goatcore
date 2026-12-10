@@ -92,7 +92,7 @@ jobs:
       - name: Validate roster.json (well-formed + consistent + no identity leak)
         run: python3 ops/ci/check-roster-registry.py
       - name: Install validator deps
-        run: pip install --quiet pyyaml jsonschema
+        run: pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-ci-python.txt
       - name: Affiliation backfill catalog and identity tests
         run: python3 ops/identity/test_backfill_aff_trait.py
       - name: Org-catalog drift guard tests

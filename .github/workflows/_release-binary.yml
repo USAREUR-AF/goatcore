@@ -640,7 +640,7 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-      - run: python3 -m pip install --quiet pyyaml
+      - run: python3 -m pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-pyyaml.txt
       # Earlier releases verify the release signature with cosign.
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         # cosign 3 writes the Sigstore bundle format even for --bundle with no

@@ -67,7 +67,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the pinned Ansible test runner
-        run: python3 -m pip install ansible-core==2.20.3
+        run: python3 -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.3.txt
       - name: Exercise actual two-site ledger reconciliation tasks
         run: python3 ops/postgres/spock/tests/revocation-rollout/test_ansible_bootstrap.py
       - name: Seed retry preserves ledger rows and trigger modes
@@ -628,7 +628,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the pinned Ansible test runner
-        run: python3 -m pip install ansible-core==2.20.3
+        run: python3 -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.3.txt
       # The published image when its inputs are unchanged (ops/postgres/spock/ci-image.sh);
       # built here only when they changed or the pull failed.
       - name: Published image, when its inputs are unchanged

@@ -48,7 +48,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: install PyYAML (workflow parsing)
-        run: python3 -m pip install --quiet pyyaml
+        run: python3 -m pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-pyyaml.txt
       - name: "self-test: guard proves RED on a planted unwired module first (P6)"
         run: python3 ops/ci/check-test-coverage-wired.py --self-test
       - name: every test-bearing module runs in some workflow

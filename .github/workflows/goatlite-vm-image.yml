@@ -80,7 +80,7 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y -qq qemu-system-x86 qemu-utils cloud-image-utils
-          python3 -m pip install --quiet pyyaml jsonschema jmespath 'ansible-core==2.20.11'
+          python3 -m pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-goatlite.txt
           ops/ci/ansible-collections.sh install >/dev/null
       - name: KVM for the build VM (emulation without it)
         run: |

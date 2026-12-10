@@ -1,0 +1,3 @@
+# The light CI set plus cryptography, for goatbuilder-pr.yml's tests that make keys.
+-r requirements-ci-python.in
+cryptography

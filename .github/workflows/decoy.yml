@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: install test tools
-        run: python3 -m pip install -q pytest pyyaml ansible-core
+        run: python3 -m pip install -q --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-ci.txt
       - name: responder and planting tests
         run: python3 -m pytest -q ops/decoy
       - name: install promtool (version-pinned + checksum-verified)

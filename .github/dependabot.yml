@@ -230,6 +230,7 @@ updates:
     directories:
       - /ops/ansible
       - /ops/bootstrap/first-boot/integration-test
+      - /ops/ci/pip
       - /ops/goat-zenoh-portal
       - /ops/grant-crypto/sdk/bindings/python
       - /ops/serve

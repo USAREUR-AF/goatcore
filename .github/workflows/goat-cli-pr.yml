@@ -98,7 +98,7 @@ jobs:
             target-goat-cli-pr-host-
 
       - name: Install affiliation generator dependency
-        run: python3 -m pip install 'PyYAML==6.0.2'
+        run: python3 -m pip install --require-hashes --no-deps -r "$GITHUB_WORKSPACE/ops/ci/pip/requirements-pyyaml.txt"
 
       - name: Check affiliation derivation parity
         run: python3 ../ops/operators/generate-affiliation-kind.py --check

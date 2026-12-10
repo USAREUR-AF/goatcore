@@ -37,7 +37,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install PyYAML (the script reads group_vars)
-        run: python3 -m pip install --quiet pyyaml
+        run: python3 -m pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-pyyaml.txt
 
       - name: Unit tests (built-in encoder, card renderer)
         run: |

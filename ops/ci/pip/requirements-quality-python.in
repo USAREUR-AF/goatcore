@@ -1,0 +1,3 @@
+# ops/quality/python's pinned tools with the CI set the suites under test import.
+-r ../../quality/python/requirements.txt
+-r requirements-ansible-ci.in

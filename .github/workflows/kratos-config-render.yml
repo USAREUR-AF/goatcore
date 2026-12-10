@@ -60,7 +60,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install render deps
-        run: pip install --quiet jinja2 pyyaml ansible-core==2.20.11
+        run: pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.11-ci.txt
 
       # The role's defaults render today's sign-in, each passkey variable
       # renders its keys, and the passwords-off tasks check and refuse in the

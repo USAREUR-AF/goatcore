@@ -99,7 +99,7 @@ jobs:
         with:
           python-version: '3.x'
       - name: Install PyYAML, Jinja2, ansible-core and pytest
-        run: pip install --no-input pyyaml jinja2 ansible-core pytest
+        run: pip install --no-input --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-ci.txt
       # On this tree they judge the example taxonomy and the matrix generated
       # from ops/warrant/demo; a goatnet's environment repository runs them
       # again on its own pair.
