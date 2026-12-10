@@ -260,14 +260,16 @@ const NO_CREATED_SITE: &str = "no record on main says which site created it (des
 /// with the fix, never left out; in a goatnet of one site every peer is the
 /// hub's and any other site is refused.
 fn mesh_peers(h: &Head, nb: &Value) -> Result<Vec<Value>> {
-    let peers = arr(&s(nb, "peers"));
+    let rows = s(nb, "peers");
+    let peers = arr(&rows);
     match nb.get("mesh").and_then(Value::as_str) {
         Some("one-site") if !h.is_hub => {
             return Err(coded("GB-651", format!("the goatnet has one site (no Spock node where the extract was read), so every mesh peer is the hub {}'s and {} has none of its own. Nothing was written. Extract the hub instead (docs/design/phoenix-provenance.md §3)", h.hub, h.site)));
         }
         Some("one-site") => {}
         Some("spock") => {
-            let unplaced = arr(&s(nb, "unplaced"));
+            let unplaced = s(nb, "unplaced");
+            let unplaced = arr(&unplaced);
             if !unplaced.is_empty() {
                 let names: Vec<String> = unplaced.iter().map(|p| format!("{} ({})", p.get("id").and_then(Value::as_str).unwrap_or("?"), p.get("name").and_then(Value::as_str).unwrap_or(""))).collect();
                 let install = if nb.get("provenance").and_then(Value::as_bool) == Some(true) { String::new() } else { "The netbird database where the extract was read has no goat_peer_provenance table: run spock-mesh-peering at every site first, which installs it and places the peers it can from each site's NetBird events. Then: ".to_string() };
