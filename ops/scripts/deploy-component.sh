@@ -244,7 +244,7 @@ fi
 # <site>-zenoh and its key is zenoh-router, so neither convention finds it.
 SOURCE="$(printf '%s' "$J" | python3 -c 'import json,sys; print(1 if json.load(sys.stdin)["source"] else 0)')"
 PLAY_WORD=""
-NO_PLAY=""; HOSTS_PLAY=""; TARGET_FLAG=""; ROUTER_VARS=()
+NO_PLAY=""; HOSTS_PLAY=""; TARGET_FLAG=""; GROUP_LIMIT=""; ROUTER_VARS=()
 # Ansible reads group_vars and host_vars beside the play or an inventory file: a play
 # kept elsewhere is run with one that names no host and is beside this checkout's own.
 PLAY_INV=""
@@ -309,7 +309,7 @@ if [ -n "$HOSTS_VAR" ]; then TARGET_FLAG="-e ${HOSTS_VAR}="; else TARGET_FLAG="-
 # A play targeted by -e also gets -l <group>: the same hosts, and the limit the
 # rehearsal gate in ansible-preflight.sh resolves the run's hosts with
 # (ops/release/rehearsal_gate.py), so it judges this group and not the inventory.
-GROUP_LIMIT=""; [ -n "$HOSTS_VAR" ] && GROUP_LIMIT=1
+if [ -n "$HOSTS_VAR" ]; then GROUP_LIMIT=1; fi
 # The data router's play asks for its first-render check, as goatbuilder deploy,
 # standup phase 9 and join-node do: the bootstrap goes on only where a render
 # without the portal's fragment takes access from no one
@@ -981,13 +981,16 @@ for G in $MEMBERS; do
     case "$THEN_PLAY" in
       ?*)
         THEN_LOG="$LOGDIR/goat-deploy-$COMP-$G-$TS-then.log"
+        # The then-play targets the group by -e: limit it to the group too, or
+        # to the --node machine when one is named.
+        THEN_LIMIT=(-l "$G"); [ "${#LIMIT[@]}" -eq 0 ] || THEN_LIMIT=("${LIMIT[@]}")
         if [ "$DRY" = 1 ]; then
           note "DRY: then $THEN_PLAY: (cd ops/ansible && ../scripts/with-aws $AWS_PROFILE_DEPLOY -- ../scripts/ansible-preflight.sh $INV $THEN_PLAY -e target=$G ${LIMIT[*]:--l $G}) > $THEN_LOG"
         else
           note "$G: then $THEN_PLAY, for $COMP's router"
           # shellcheck disable=SC2086 # INV is words; the names in it hold no space
           ( cd "$REPO/ops/ansible" && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws "$AWS_PROFILE_DEPLOY" -- \
-              ../scripts/ansible-preflight.sh $INV "$THEN_PLAY" -e "target=$G" ${LIMIT[@]+"${LIMIT[@]}"} ${LIMIT[@]-"-l" "$G"} ) > "$THEN_LOG" 2>&1 && THEN_RC=0 || THEN_RC=$?
+              ../scripts/ansible-preflight.sh $INV "$THEN_PLAY" -e "target=$G" "${THEN_LIMIT[@]}" ) > "$THEN_LOG" 2>&1 && THEN_RC=0 || THEN_RC=$?
           THEN_RECAP="$(grep -A8 'PLAY RECAP' "$THEN_LOG" | grep -E 'ok=' || true)"
           printf '%s\n' "$THEN_RECAP" | sed 's/^/      /'
           if [ "$THEN_RC" != 0 ] || [ -z "$THEN_RECAP" ] || printf '%s' "$THEN_RECAP" | grep -qE 'unreachable=[1-9]|failed=[1-9]'; then

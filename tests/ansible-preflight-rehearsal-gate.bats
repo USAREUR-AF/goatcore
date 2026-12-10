@@ -308,8 +308,8 @@ YAML
 
 @test "deploy-component.sh limits every -e-targeted play to its group" {
   DC="$BATS_TEST_DIRNAME/../ops/scripts/deploy-component.sh"
-  grep -q '^GROUP_LIMIT=""; \[ -n "\$HOSTS_VAR" \] && GROUP_LIMIT=1$' "$DC"
+  grep -q '^if \[ -n "\$HOSTS_VAR" \]; then GROUP_LIMIT=1; fi$' "$DC"
   [ "$(grep -cE '^[[:space:]]+\.\./scripts/ansible-preflight\.sh \$INV\$PLAY_INV "\$PLAY_WORD" \$\{TARGET_FLAG\}"\$G" \$\{GROUP_LIMIT:\+-l "\$G"\}' "$DC")" -eq 2 ]
   grep -q 'elif \[ -n "\$GROUP_LIMIT" \]; then LIMIT=(-l "\$G"); fi' "$DC"
-  grep -q '\${LIMIT\[@\]-"-l" "\$G"}' "$DC"
+  grep -q 'THEN_LIMIT=(-l "$G")' "$DC"
 }
