@@ -30,7 +30,9 @@ every start, so no caller may own it.
 Each line is refused, before anything is written, when it is not one of the
 block's types, names `trust`, or is a `local` line for user `all` or
 `postgres` (that would take over the socket login as postgres the roles make
-with docker exec psql).
+with docker exec psql). One such line is allowed: `local <db> <user> peer
+map=<MAP>` where the same block's ident lines map the OS user postgres to every
+role (`<MAP> postgres all`), so the socket login as postgres keeps working.
 An ident line is MAP SYSTEM-USER PG-USER.
 
 A file is written only when its content changes, in place, so its owner and
@@ -73,6 +75,13 @@ def is_rule(line):
     return bool(s) and not s.startswith("#")
 
 
+def postgres_keeps_peer(block, tokens):
+    """A `local ... peer map=MAP` line whose own block maps OS user postgres to every role."""
+    if tokens[0] != "local" or len(tokens) != 5 or tokens[3] != "peer" or not tokens[4].startswith("map="):
+        return False
+    return f"{tokens[4][4:]} postgres all" in [" ".join(l.split()) for l in block["ident_lines"]]
+
+
 def check_hba_line(block, line):
     tokens = line.split()
     if len(tokens) < 4:
@@ -81,7 +90,8 @@ def check_hba_line(block, line):
         raise Refused(f"hba block {block['name']}: {line!r} is not a {' or '.join(block['types'])} line")
     if "trust" in tokens:
         raise Refused(f"hba block {block['name']}: {line!r} names trust")
-    if tokens[0] == "local" and {"all", "postgres"} & set(tokens[2].split(",")):
+    if tokens[0] == "local" and {"all", "postgres"} & set(tokens[2].split(",")) \
+            and not postgres_keeps_peer(block, tokens):
         raise Refused(f"hba block {block['name']}: {line!r} is a local line for user all or postgres, "
                       "the socket login every docker exec psql of the roles uses")
 

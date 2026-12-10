@@ -20,6 +20,15 @@
 # line naming trust, or for database all and user all, is refused.
 # postgres_a_ident_lines (list, default empty): the `local` block's
 # pg_ident.conf lines.
+# Unset, the run also keeps the `socket-identity` block, below the `local`
+# block and above the image's rule: `local all all peer map=goat-socket`, with
+# `goat-socket postgres all` in pg_ident.conf. On the socket only the OS user
+# postgres signs in, as any role; every other OS user is refused, root
+# included, so a process in another container that reaches the socket gets no
+# login from the image's own rule (`trust`, or the postgres-a-local map, which
+# also admits root). `docker exec postgres-a ...` runs as postgres, the image's
+# user. A role that signs in over the socket with a password gets its own
+# `local` line in the `local` block, which sits above this one.
 #
 # files/postgres-a-hba.py edits the server's hba_file (SHOW hba_file) and
 # ident_file (SHOW ident_file) in place, so every line outside the named
@@ -40,7 +49,12 @@
                                 'anchor': '^\s*local\s+all\s+all\s+(trust|peer\s+map=postgres-a-local)(\s|$)',
                                 'types': ['local'],
                                 'lines': postgres_a_hba_local_lines | default([], true),
-                                'ident_lines': postgres_a_ident_lines | default([], true)}])}
+                                'ident_lines': postgres_a_ident_lines | default([], true)},
+                               {'name': 'socket-identity',
+                                'anchor': '^\s*local\s+all\s+all\s+(trust|peer\s+map=postgres-a-local)(\s|$)',
+                                'types': ['local'],
+                                'lines': ['local all all peer map=goat-socket'],
+                                'ident_lines': ['goat-socket postgres all']}])}
          | to_json | b64encode }}
     executable: python3
   register: _postgres_a_hba
