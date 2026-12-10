@@ -18,6 +18,7 @@ docs/design/island-mode-write-inventory.md
 docs/design/netbird-relay-wire-protocol.md
 docs/design/phoenix-drill.md
 docs/design/phone-node.md
+docs/design/reproducible-builds-checked.md
 docs/goat-cli-book/src/reference.md
 docs/operations/audit-replay-cutover.md
 docs/operations/cgnat-validation-runbook.md
