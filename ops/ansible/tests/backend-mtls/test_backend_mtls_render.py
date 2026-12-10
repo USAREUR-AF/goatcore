@@ -34,6 +34,11 @@ RELAY_TASKS = ANSIBLE / "roles/relay-health/tasks/main.yml"
 RELAY_HELPER_CONF = ANSIBLE / "roles/relay-health/files/relay-metrics-ingest-spiffe-helper.conf"
 RELAY_MTLS_OVERLAY = ANSIBLE / "roles/relay-health/templates/docker-compose.relay-health-mtls.yml.j2"
 INGEST_OPENSSL_CNF = ANSIBLE.parent / "relay/health/relay-metrics-ingest-openssl.cnf"
+LAN_DYNAMIC = ANSIBLE / "templates/lan-traefik/lan-mgmt-dynamic.yml.j2"
+LAN_COMPOSE = ANSIBLE / "templates/lan-traefik/docker-compose.lan-tls.yml.j2"
+LAN_PLAY = ANSIBLE / "lan-traefik-routes.yml"
+BASE_COMPOSE = ANSIBLE.parent / "compose/mgmt-host/docker-compose.yml"
+LAN_VARS = {"lan_allowlist_cidr": "100.64.0.0/10", "mgmt_docker_network_subnet": "172.30.0.0/24"}
 
 SITE_VARS = {
     "site_id": "zagros-b",
@@ -253,6 +258,109 @@ class OryRoutes(unittest.TestCase):
         template_index = next(i for i, t in enumerate(tasks)
                               if "traefik-acme/mgmt-dynamic.yml.j2" in str(t.get("ansible.builtin.template", "")))
         self.assertLess(tasks.index(task), template_index)
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is not on PATH")
+class LanOryRoutes(unittest.TestCase):
+    """The LAN front door (lan-traefik-routes.yml) to Kratos and Hydra."""
+
+    def lan(self, traefik, ory):
+        return yaml.safe_load(render(LAN_DYNAMIC, dict(LAN_VARS, traefik_backend_mtls=traefik,
+                                                       ory_backend_mtls=ory)))["http"]
+
+    def test_both_switches_on_dial_kratos_and_hydra_over_spiffe_mtls(self):
+        http = self.lan(True, True)
+        for service, row, port in (("lan-kratos-api", "kratos", 4433), ("lan-hydra", "hydra", 4444)):
+            with self.subTest(service=service):
+                lb = http["services"][service]["loadBalancer"]
+                self.assertEqual(lb["servers"], [{"url": "https://%s:%d" % (row, port)}])
+                self.assertEqual(lb["serversTransport"], "spiffe-" + row)
+        self.assertEqual(http["serversTransports"], {
+            "spiffe-kratos": {"spiffe": {"ids": [TD + "/kratos"]}},
+            "spiffe-hydra": {"spiffe": {"ids": [TD + "/hydra"]}}})
+
+    def test_either_switch_off_keeps_the_plain_routes(self):
+        for traefik, ory in ((False, False), (True, False), (False, True)):
+            with self.subTest(traefik=traefik, ory=ory):
+                http = self.lan(traefik, ory)
+                for service, url in (("lan-kratos-api", "http://kratos:4433"), ("lan-hydra", "http://hydra:4444")):
+                    lb = http["services"][service]["loadBalancer"]
+                    self.assertEqual(lb["servers"], [{"url": url}])
+                    self.assertNotIn("serversTransport", lb)
+                self.assertNotIn("serversTransports", http)
+
+    def test_no_plain_service_to_kratos_or_hydra_public_listeners_when_on(self):
+        http = self.lan(True, True)
+        plain = [name for name, svc in http["services"].items()
+                 for server in svc.get("loadBalancer", {}).get("servers", [])
+                 if server.get("url", "").split("://")[-1] in ("kratos:4433", "hydra:4444")
+                 and not server["url"].startswith("https://")]
+        self.assertEqual(plain, [])
+
+    def test_the_lan_and_acme_files_render_the_two_transports_identically(self):
+        # Traefik's file provider keeps the first of two same-named transports
+        # in a directory and skips the other whatever it says, so the files must
+        # agree.
+        on = {"traefik_backend_mtls": True, "ory_backend_mtls": True}
+        acme = yaml.safe_load(render(DYNAMIC, on))["http"]["serversTransports"]
+        lan = self.lan(True, True)["serversTransports"]
+        for name in ("spiffe-kratos", "spiffe-hydra"):
+            with self.subTest(name=name):
+                self.assertEqual(lan[name], acme[name])
+
+    def test_the_play_refuses_ory_backend_mtls_without_traefik_backend_mtls(self):
+        tasks = [t for play in yaml.safe_load(LAN_PLAY.read_text()) for t in play.get("tasks", [])]
+        task = next(t for t in tasks if t.get("name") == "lan-routes | ory_backend_mtls needs traefik_backend_mtls")
+        self.assertEqual(task["ansible.builtin.assert"]["that"], ["traefik_backend_mtls | default(false) | bool"])
+        self.assertEqual(task["when"], "ory_backend_mtls | default(false) | bool")
+        template_index = next(i for i, t in enumerate(tasks)
+                              if "lan-mgmt-dynamic.yml.j2" in str(t.get("ansible.builtin.template", "")))
+        self.assertLess(tasks.index(task), template_index)
+
+
+@unittest.skipUnless(shutil.which("ansible-playbook"), "ansible-playbook is not on PATH")
+class LanOverlay(unittest.TestCase):
+    """docker-compose.lan-tls.yml: Traefik's Workload API flag on a LAN-only host."""
+
+    BASE = yaml.safe_load(BASE_COMPOSE.read_text())["services"]["traefik"]["command"]
+    FLAG = "--spiffe.workloadAPIAddr=unix:///run/spire/sockets/agent.sock"
+    SOCKET = "/run/spire/sockets:/run/spire/sockets:ro"
+
+    def traefik(self, on, acme_overlay):
+        return yaml.safe_load(render(LAN_COMPOSE, {
+            "traefik_backend_mtls": on, "lan_acme_overlay": {"stat": {"exists": acme_overlay}},
+            "lan_traefik_base_command": self.BASE}))["services"]["traefik"]
+
+    def test_no_acme_overlay_sets_the_base_command_plus_the_flag(self):
+        svc = self.traefik(True, False)
+        self.assertEqual(svc["command"], self.BASE + [self.FLAG])
+        self.assertIn(self.SOCKET, svc["volumes"])
+
+    def test_with_the_acme_overlay_it_sets_no_command(self):
+        svc = self.traefik(True, True)
+        self.assertNotIn("command", svc)
+        self.assertIn(self.SOCKET, svc["volumes"])
+
+    def test_off_sets_no_command_and_no_socket(self):
+        for acme_overlay in (False, True):
+            with self.subTest(acme_overlay=acme_overlay):
+                svc = self.traefik(False, acme_overlay)
+                self.assertNotIn("command", svc)
+                self.assertFalse([v for v in svc["volumes"] if "spire" in v])
+
+    def test_the_play_reads_the_base_command_from_the_base_compose_file(self):
+        play = yaml.safe_load(LAN_PLAY.read_text())[0]
+        self.assertIn("'../compose/mgmt-host/docker-compose.yml'", play["vars"]["lan_traefik_base_command"])
+        self.assertIn(".services.traefik.command", play["vars"]["lan_traefik_base_command"])
+
+    def test_the_play_stats_the_acme_overlay_before_the_render_and_names_it_on_re_up(self):
+        tasks = yaml.safe_load(LAN_PLAY.read_text())[0]["tasks"]
+        names = [t.get("name", "") for t in tasks]
+        stat = names.index("lan-routes | stat the ACME overlay for the COMPOSE_FILE pin")
+        render_index = names.index("lan-routes | render docker-compose.lan-tls.yml override")
+        self.assertLess(stat, render_index)
+        up = tasks[names.index("lan-routes | re-up traefik + management-a with the lan-tls override")]
+        self.assertIn("-f docker-compose.acme.yml' if lan_acme_overlay.stat.exists", up["ansible.builtin.command"]["cmd"])
 
 
 def render_expr(expr, extra, vars_files=()):
