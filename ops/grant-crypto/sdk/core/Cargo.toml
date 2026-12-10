@@ -48,7 +48,7 @@ zeroize = { version = "1", features = ["derive"] }
 # record is ops/upstream/deps/aws-lc-fips.yaml; the pair moves together. Building
 # the module needs cmake, Go, Perl and clang, so the default build stays on
 # RustCrypto and the C ABI and bindings never need them.
-aws-lc-rs = { version = "=1.17.1", default-features = false, features = ["fips"], optional = true }
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["fips"], optional = true }
 aws-lc-fips-sys = { version = "=0.13.11", optional = true }
 
 [features]
