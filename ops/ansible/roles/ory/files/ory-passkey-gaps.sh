@@ -2,12 +2,13 @@
 # ory-passkey-gaps.sh [<postgres container>]: who could not sign in without a password?
 #
 # Lists every active Kratos identity that holds no passwordless WebAuthn
-# credential, one `<id> <email>` line each. It reads named columns of the
+# credential, one Kratos identity id per line (no email: the list lands in play
+# output and logs). It reads named columns of the
 # kratos database in the site's Ory Postgres (default container postgres-a):
-# identities.id, state and traits->>'email', and for each identity_credentials
+# identities.id and state, and for each identity_credentials
 # row of the `webauthn` type the JSON path config -> 'credentials' -> n ->>
-# 'is_passwordless'. identity_credentials replicates, so any site reads the
-# whole goatnet. A WebAuthn credential registered while WebAuthn was a second
+# 'is_passwordless'. The ory role runs it at the hub, which receives every
+# site's identities by replication. A WebAuthn credential registered while WebAuthn was a second
 # factor has is_passwordless false and does not count.
 #
 # The ory role runs it before it lets a goatnet turn passwords off
@@ -19,7 +20,7 @@
 set -euo pipefail
 pg="${1:-postgres-a}"
 sql="
-SELECT i.id::text || ' ' || coalesce(i.traits ->> 'email', '')
+SELECT i.id::text
 FROM public.identities i
 WHERE i.state = 'active'
   AND NOT EXISTS (

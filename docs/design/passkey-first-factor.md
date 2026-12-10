@@ -38,19 +38,27 @@ own overlay sets them, and the change climbs the release ladder from the dev goa
 | 2 | `ory_kratos_password_enabled: false`, once every person has a passwordless passkey | Kratos accepts no password |
 
 Before step 2 renders anything, the role refuses (`tasks/main.yml`, "Refuse passwords off while passkeys
-are not a first factor", and the two "Passwords off" tasks):
+are not a first factor", and the "Passwords off" tasks):
 
 - without step 1, since Kratos would then offer no first factor;
-- while `files/ory-passkey-gaps.sh`, reading named columns of the site's `kratos` database (the
-  `is_passwordless` field of each `webauthn` credential, by JSON path), lists any active identity with no
-  passwordless WebAuthn credential. The refusal names each one. A person missed later (created
-  after the check without completing enrolment) cannot sign in and returns by a recovery code;
-- when that database cannot be read: passwords are turned off on a running goatnet, after enrolment.
+- on the run that turns passwords off at the hub, while `files/ory-passkey-gaps.sh` lists any active
+  identity with no passwordless WebAuthn credential, or cannot read the database. It reads named columns
+  of the hub's `kratos` database (the `is_passwordless` field of each `webauthn` credential, by JSON
+  path) and prints Kratos identity ids only, never an email, since the refusal lands in play output.
+
+The check runs only where two things hold. The site is the hub (`files/ory-site-is-hub.sh`, the read
+`tasks/hub-only.yml` uses), because every site's identities replicate to the hub while a joining site
+may hold only part of them. And the `kratos.yaml` the site already runs still accepts passwords, or does
+not exist yet, so the check runs on the run that turns passwords off and never again: a person still
+waiting on a first recovery code after the switch does not block later runs. Turn passwords off at the
+hub first. A site that is not the hub renders the setting without the check. A person missed after the
+switch cannot sign in and returns by a recovery code. `tests/test_passwords_off_tasks.py` runs these
+tasks under Ansible against stand-ins for both scripts, for each case above.
 
 ## 3. Measured
 
 `ops/ansible/roles/ory/tests/passwordless-probe/run.sh` starts the role's pinned image (`ory_kratos_image`,
-`goat-ory-kratos-fips`) on SQLite with passkeys as the first factor and passwords off, once with the
+`goat-ory-kratos-fips`) on a throwaway Postgres with passkeys as the first factor and passwords off, once with the
 schema's recovery address and once without, and runs `probe.py` beside it. It does not run goat's
 self-service UI and cannot register a passkey, which needs a browser and an authenticator.
 
@@ -100,6 +108,8 @@ sets rules for minting one:
 | `tests/passwordless-probe/`: the probe of §3 | built |
 | The recovery-code rules of §4 in goat-id-console: mint record, notices, second approval, the settings `after.webauthn` hook and the session sweeper | designed, not built |
 | Deleting stored password hashes after step 2: SQL in each owner site's `kratos` database (ADR 1205 D6) deleting the `identity_credentials` rows of the `password` type, and their identifiers, for the identities it owns, carried to every site by replication since `public.identity_credentials` replicates (`ory-narrow-repset` defaults); done when the hub reads zero `password` rows. The Kratos admin API cannot delete a password credential | designed, not built |
+| User verification at passkey sign-in: Kratos v1.3.1's WebAuthn configuration renders no user-verification setting (`kratos.yaml.j2`); ADR 1319 requires it, so a browser test on the pinned image confirms what the passwordless mode asks the authenticator for before a goatnet turns step 1 on | designed, not built |
+| One passkey across a goatnet's sites: the relying party is per site (`rp.id` is `auth.<site_id>.<site_dns_zone>`), so a passkey registered at one site signs in only there | designed, not built: a goatnet-wide relying-party id |
 | Bootstrap administrators created without a password, given a recovery code instead (`tasks/bootstrap-admin.yml` generates a password today) | designed, not built |
 | goat-id-console onboarding hands a recovery code as the first sign-in, never a password | designed, not built |
 | The enrolment ceremony record and the attestation request for hardware authenticators (ADR 1319 decision 4) | designed, not built |
