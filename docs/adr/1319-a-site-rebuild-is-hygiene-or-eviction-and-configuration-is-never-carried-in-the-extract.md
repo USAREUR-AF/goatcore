@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed. Designed, not built: passkeys as the first factor (decision 11), the two modes, the drift report, the eviction re-issue, the passkey ceremony record, the re-enrolment intents and recovery codes, the root-of-trust check, the data-only check and the privileged review page. Built parts it reuses: `goatbuilder extract` (in part) and the release checks of ADRs 1252, 1316 and 1317 (in part) |
+| Status | Accepted (2026-12-10). Designed, not built: passkeys as the first factor (decision 11), the two modes, the drift report, the eviction re-issue, the passkey ceremony record, the re-enrolment intents and recovery codes, the root-of-trust check, the data-only check and the privileged review page. Built parts it reuses: `goatbuilder extract` (in part) and the release checks of ADRs 1252, 1316 and 1317 (in part) |
 | Date | 2026-12-10 |
 | Deciders | maintainer |
 | Repo scope | goat core (goatbuilder `extract` and `import`, the identity, mesh and workload-identity planes, the portal registry) |
