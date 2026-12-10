@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# goat-pg-entrypoint: the image's entrypoint. It starts Postgres through the base image's
-# entrypoint (/usr/local/bin/docker-entrypoint.sh), with TLS as GOAT_PG_TLS selects:
+# goat-pg-entrypoint: the image's entrypoint. It starts Postgres through goat-pg-local-ident
+# (the socket's map lines in $PGDATA/pg_ident.conf), which runs the base image's entrypoint
+# (/usr/local/bin/docker-entrypoint.sh), with TLS as GOAT_PG_TLS selects:
 #
 #   off       (the default, and when unset) nothing is added: the server starts as the base
 #             image's entrypoint starts it.
@@ -20,7 +21,7 @@
 # or unreadable. 70: the FIPS provider did not load. 65: goat-pg-hba-tls refused the source.
 set -euo pipefail
 
-BASE_ENTRYPOINT=/usr/local/bin/docker-entrypoint.sh
+BASE_ENTRYPOINT=/usr/local/bin/goat-pg-local-ident
 FIPS_VERSION=3.1.2
 mode="${GOAT_PG_TLS:-off}"
 

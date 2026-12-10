@@ -377,15 +377,12 @@ RUN set -eu \
 # --- TLS on the validated module (ADR 1302 row 5) ---------------------------
 # The module, its fipsmodule.cnf (the module's integrity check, written by
 # install_fips) and the postgres-only OpenSSL configuration. goat-pg-entrypoint
-# starts the server through the base image's entrypoint; with GOAT_PG_TLS unset
+# starts the server through goat-pg-local-ident (below); with GOAT_PG_TLS unset
 # or off it adds nothing, so the server starts exactly as before.
 COPY --from=fips-provider /opt/goat-fips/lib/ossl-modules/fips.so /opt/goat-fips/lib/ossl-modules/fips.so
 COPY --from=fips-provider /opt/goat-fips/fips_sect.cnf /opt/goat-fips/RELEASE /opt/goat-fips/
 COPY build/openssl-fips.cnf /opt/goat-fips/openssl.cnf
 COPY --chmod=0755 build/goat-pg-entrypoint build/goat-pg-hba-tls /usr/local/bin/
-# Setting ENTRYPOINT clears the base image's CMD; it is set again to the same.
-ENTRYPOINT ["/usr/local/bin/goat-pg-entrypoint"]
-CMD ["postgres"]
 
 USER postgres
 
@@ -394,7 +391,12 @@ USER postgres
 # map. goat-pg-local-ident keeps that map's lines for postgres and root in
 # $PGDATA/pg_ident.conf, on a new data directory before the init files run and
 # on every later start, then hands over to the base image's entrypoint.
-# Setting ENTRYPOINT clears the base image's CMD; it is set again to the same.
 COPY --chmod=0755 build/goat-pg-local-ident /usr/local/bin/
-ENTRYPOINT ["/usr/local/bin/goat-pg-local-ident"]
+
+# --- Entrypoint ---------------------------------------------------------------
+# One chain, so neither step is dropped: goat-pg-entrypoint (TLS) runs
+# goat-pg-local-ident (the socket's map), which runs the base image's
+# docker-entrypoint.sh. Setting ENTRYPOINT clears the base image's CMD; it is
+# set again to the same.
+ENTRYPOINT ["/usr/local/bin/goat-pg-entrypoint"]
 CMD ["postgres"]

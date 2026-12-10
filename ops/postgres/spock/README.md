@@ -71,9 +71,10 @@ ops/postgres/spock/
 │   └── pg_hba.conf          same; Ansible renders site-specific replicator
 │                            lines between the BEGIN/END markers at deploy time
 ├── build/
-│   ├── goat-pg-entrypoint   the image's entrypoint: TLS as GOAT_PG_TLS selects
+│   ├── goat-pg-entrypoint   the image's entrypoint: TLS as GOAT_PG_TLS selects,
+│   │                        then runs goat-pg-local-ident
 │   ├── goat-pg-hba-tls      writes the TLS form of a pg_hba.conf
-│   ├── goat-pg-local-ident  the entrypoint: keeps the socket's map lines in
+│   ├── goat-pg-local-ident  keeps the socket's map lines in
 │   │                        $PGDATA/pg_ident.conf, then runs the base entrypoint
 │   ├── openssl-fips.cnf     the server's OpenSSL configuration: FIPS module only
 │   └── pin-install-time.py  build-time: package install times
@@ -281,8 +282,9 @@ other file, except a file listed with its reason in
 The first `local` rule of `conf/pg_hba.conf` is
 `local all all peer map=postgres-a-local`: Postgres asks the kernel which OS
 user is on the socket and looks that user up in the `postgres-a-local` map in
-`$PGDATA/pg_ident.conf`. The image's entrypoint, `build/goat-pg-local-ident`,
-keeps this block in that file before the server takes a connection, on a new
+`$PGDATA/pg_ident.conf`. `build/goat-pg-local-ident`, which the image's
+entrypoint `build/goat-pg-entrypoint` runs whatever `GOAT_PG_TLS` is, keeps
+this block in that file before the server takes a connection, on a new
 data directory after `initdb` and before the init files run, and on every
 later start:
 

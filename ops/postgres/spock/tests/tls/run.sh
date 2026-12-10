@@ -8,7 +8,10 @@
 #   - GOAT_PG_TLS=required with a certificate: tls-probe.sh passes every check, and the
 #     loaded pg_hba rules are the TLS form (a first rule rejecting TCP without TLS, no host rule);
 #   - GOAT_PG_TLS=on: TLS is served on the module and pg_hba.conf is used as it is, so a
-#     connection without TLS is still accepted.
+#     connection without TLS is still accepted;
+#   - unset, required and on: goat-pg-entrypoint runs goat-pg-local-ident, so pg_ident.conf
+#     holds one postgres-a-local block, the first loaded local rule is the peer map, and root
+#     signs in on the socket as postgres through it.
 # The certificates are made here: an ECDSA P-256 CA, a server certificate for localhost, and
 # a client certificate whose CN is the role probe_client.
 #
@@ -66,12 +69,22 @@ exited_with() { # exited_with <name> <code>
   return 1
 }
 sql() { docker exec "$PFX-$1" psql -U postgres -tAXc "$2" 2>&1; }
+chained() { # chained <name>: goat-pg-local-ident ran behind goat-pg-entrypoint
+  local c="$PFX-$1" got
+  got="$(docker exec "$c" sh -c 'grep -cxF "# --- BEGIN goat postgres-a-local ---" "$PGDATA/pg_ident.conf"' 2>&1)"
+  [ "$got" = 1 ] && ok "pg_ident.conf holds one postgres-a-local block" || bad "pg_ident.conf holds one postgres-a-local block" "$got"
+  got="$(sql "$1" "SELECT auth_method || ' ' || array_to_string(options, ',') FROM pg_hba_file_rules WHERE type = 'local' ORDER BY rule_number LIMIT 1")"
+  [ "$got" = "peer map=postgres-a-local" ] && ok "first local rule is the peer map" || bad "first local rule is the peer map" "$got"
+  got="$(docker exec -u 0 "$c" psql -h /var/run/postgresql -U postgres -d postgres -tAXc 'SELECT current_user' 2>&1)"
+  [ "$got" = postgres ] && ok "root signs in on the socket as postgres" || bad "root signs in on the socket as postgres" "$got"
+}
 
 echo "GOAT_PG_TLS unset"
 if start unset ""; then
   [ "$(sql unset 'SHOW ssl')" = off ] && ok "ssl is off" || bad "ssl is off" "$(sql unset 'SHOW ssl')"
   pm="$(docker exec "$PFX-unset" sh -c 'head -1 "$PGDATA/postmaster.pid"')"
   docker exec "$PFX-unset" grep -q 'fips\.so' "/proc/$pm/maps" && bad "no FIPS module mapped" || ok "no FIPS module mapped"
+  chained unset
 else bad "starts" "$(docker logs "$PFX-unset" 2>&1 | tail -3)"; fi
 
 echo "GOAT_PG_TLS=yes"
@@ -93,6 +106,7 @@ if start required "$PORT" -e GOAT_PG_TLS=required -v "$WORK/tls:/etc/postgresql/
      -e GOAT_PG_HBA_SOURCE=/etc/postgresql/pg_hba-source.conf \
      -v "$WORK/pg_hba-source.conf:/etc/postgresql/pg_hba-source.conf:ro"; then
   sql required "CREATE ROLE probe_client LOGIN PASSWORD '$PW'" >/dev/null
+  chained required
   first="$(sql required "SELECT type || ' ' || coalesce(address, '') || ' ' || auth_method FROM pg_hba_file_rules WHERE type <> 'local' ORDER BY rule_number LIMIT 1")"
   [ "$first" = "hostnossl all reject" ] && ok "first TCP rule rejects connections without TLS" || bad "first TCP rule rejects connections without TLS" "$first"
   n="$(sql required "SELECT count(*) FROM pg_hba_file_rules WHERE type = 'host' OR error IS NOT NULL")"
@@ -108,6 +122,7 @@ docker rm -fv "$PFX-required" >/dev/null 2>&1
 echo "GOAT_PG_TLS=on"
 if start on "$PORT" -e GOAT_PG_TLS=on -v "$WORK/tls:/etc/postgresql/tls:ro"; then
   [ "$(sql on 'SHOW ssl')" = on ] && ok "ssl is on" || bad "ssl is on"
+  chained on
   got="$(docker run --rm --network host -e PGPASSWORD="$PW" --entrypoint psql "$IMAGE" \
           "host=localhost port=$PORT user=postgres dbname=postgres sslmode=disable" -tAXc 'SELECT 1' 2>&1)"
   [ "$got" = 1 ] && ok "pg_hba.conf used as it is (sslmode=disable accepted)" || bad "pg_hba.conf used as it is" "$got"
