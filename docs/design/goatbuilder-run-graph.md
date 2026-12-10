@@ -195,7 +195,12 @@ drawing out; `draw`, `draw_teardown` (`crates/goatbuilder/src/standup.rs`) and
   the join (`├─┴─╯`). The number of lanes at a wave is the number of steps
   running at once. A wave of one step is one node on the spine. The waves are
   numbered as the run's progress lines number them (`wave 2 of 5`), and a step
-  pinned to run alone (`serial:`) is one node with its reason under it. Leg
+  pinned to run alone (`serial:`) is one node with its reason under it. The
+  drawing takes the order the run executes (`run_order` in `standup.rs`): the
+  run queues phase 12's wave steps and runs the queue when the next event is not
+  a phase-12 step, while a `serial:` step runs where it stands, so a serial step
+  such as `inputs-after` is drawn before the waves of its block, not between
+  them. Leg
   lanes sit to the right of the widest wave, so a wave never crosses a leg.
 - **Sequential** draws the same spine with a single lane. Every step is a node in
   the order it runs, and each leg is a node on the spine where it runs. The main

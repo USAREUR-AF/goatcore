@@ -112,6 +112,18 @@ class Draw(unittest.TestCase):
         i = next(i for i, l in enumerate(lines) if l.endswith("every input the phases after the manual step will reach is set"))
         self.assertTrue(lines[i + 1].lstrip("| ").startswith("alone: a gate before phase 12's"), lines[i + 1])
 
+    def test_a_serial_step_is_drawn_before_the_waves_of_its_block(self):
+        # The run runs a serial phase-12 step where it stands and the queued wave
+        # steps when the block ends, so the gate comes first however the plan
+        # lists it (standup.rs run_order draws the same).
+        gate = "=== Phase 12 [GATE] every input the phases after the manual step will reach is set ===\n    true\n\n"
+        plan = PLAN.replace("=== Phase 12 [T] mint", gate + "=== Phase 12 [T] mint")
+        lines = draw("max-speed", "detailed", plan, charset="ascii").stdout.splitlines()
+        at_gate = next(i for i, l in enumerate(lines) if l.endswith("every input the phases after the manual step will reach is set"))
+        first_wave = next(i for i, l in enumerate(lines) if "wave 1 of" in l)
+        self.assertLess(at_gate, first_wave, "\n".join(lines))
+        self.assertEqual(sum(1 for l in lines if "wave 1 of" in l), 1, "\n".join(lines))
+
     def test_an_unknown_mode_is_refused(self):
         r = draw("fast", "main")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)

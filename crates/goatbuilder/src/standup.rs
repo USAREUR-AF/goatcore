@@ -1843,6 +1843,38 @@ fn alone_steps(repo: &Path) -> Vec<(String, String)> {
 
 /// Each queued step's wave: one more than the latest wave among the queued steps
 /// it needs; a need the site never queued is met.
+/// The events in the order a `--parallel` run executes them. The run queues
+/// each phase-12 step the graph places in a wave and runs the queue, as waves,
+/// when the next event is not a phase-12 step; a phase-12 step it does not
+/// queue (a `serial:` gate such as inputs-after) runs where it stands. So in
+/// each block of consecutive phase-12 steps the unqueued ones come first, in
+/// plan order, and the queued ones after them. Sequential runs keep the plan's
+/// order.
+fn run_order(events: &[Event], dag: &[DagStep], o: &Options) -> Vec<Event> {
+    if !o.parallel {
+        return events.to_vec();
+    }
+    let mut out: Vec<Event> = Vec::with_capacity(events.len());
+    let mut queued: Vec<Event> = Vec::new();
+    for e in events {
+        match e {
+            Event::Phase(ph) if ph.n == 12 => {
+                if in_range(ph.n, o) && dag_lookup(dag, &ph.label).is_some() {
+                    queued.push(e.clone());
+                } else {
+                    out.push(e.clone());
+                }
+            }
+            _ => {
+                out.append(&mut queued);
+                out.push(e.clone());
+            }
+        }
+    }
+    out.append(&mut queued);
+    out
+}
+
 fn waves(q: &[(String, Vec<String>)]) -> Vec<usize> {
     let mut w = vec![1usize; q.len()];
     loop {
@@ -2500,7 +2532,10 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
             }
         }
     }
-    checks.extend(draw(&events, &load_dag(repo), &alone_steps(repo), &phase_names(repo), o, &s.site, crate::rungraph::charset()).into_iter().map(|l| row("graph", l)));
+    // Drawn in the order the run below executes: a phase-12 step that is not
+    // queued runs where it stands, before the queued ones of its block.
+    let drawn = run_order(&events, &load_dag(repo), o);
+    checks.extend(draw(&drawn, &load_dag(repo), &alone_steps(repo), &phase_names(repo), o, &s.site, crate::rungraph::charset()).into_iter().map(|l| row("graph", l)));
     crate::progress::graph(graph_event(&events, &load_graph(repo), o));
     'run: for ev in &events {
         if exit != EXIT_OK {
@@ -3695,6 +3730,29 @@ mod tests {
             Event::LegJoin { leg: "host", at: 12 },
             ph(13, "acceptance suite (values derived from config)"),
         ]
+    }
+
+    /// The drawing's order is the run's: a phase-12 step the run does not queue
+    /// (the serial gate inputs-after) comes before the queued steps of its block,
+    /// which run as waves when the block ends; sequential keeps the plan's order.
+    #[test]
+    fn the_drawing_takes_the_order_a_parallel_run_executes() {
+        let dag = load_dag(&repo_root());
+        let ph = |n: u32, label: &str| Event::Phase(Phase { n, kind: "A", label: label.into(), cmd: "true".into(), stop_after: false });
+        let gate = "every input the phases after the manual step will reach is set";
+        let acl = "declared NetBird ACL: groups, then policies, then enforce (one play run)";
+        let mint = "mint the NetBird service identities this goatnet needs (creates only what is missing)";
+        assert!(dag_lookup(&dag, gate).is_none() && dag_lookup(&dag, acl).is_some() && dag_lookup(&dag, mint).is_some());
+        let events = vec![ph(11, "x"), ph(12, acl), ph(12, gate), ph(12, mint), Event::LegJoin { leg: "host", at: 13 }, ph(13, "y")];
+        let order = |parallel: bool| -> Vec<String> {
+            let o = Options { ack: "", env: "e", site: "z", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel, graph: GraphView::Detailed, bundle: None, check: false };
+            run_order(&events, &dag, &o).iter().map(|e| match e {
+                Event::Phase(p) => p.label.split(' ').next().unwrap_or("").to_string(),
+                _ => "join".into(),
+            }).collect()
+        };
+        assert_eq!(order(true), ["x", "every", "declared", "mint", "join", "y"]);
+        assert_eq!(order(false), ["x", "declared", "every", "mint", "join", "y"]);
     }
 
     /// Sequential mode joins each leg and the image pull where it starts.

@@ -373,7 +373,9 @@ LEG_JOINS = (
 
 def plan_items(text, frm, to):
     """The plan's steps in order, as ("step", n, label), ("leg", name, label) and
-    ("join", name, at). A phase the plan skips (its next line SKIPPED) is not a step."""
+    ("join", name, at). A phase the plan skips (its next line SKIPPED) is not a
+    step: it is ("skip", n, label), which the drawing never shows but which ends
+    a block of phase-12 steps, as it does in the run (draw's run_order)."""
     lines = text.splitlines()
     items = []
     for i, line in enumerate(lines):
@@ -381,7 +383,9 @@ def plan_items(text, frm, to):
         if m:
             nxt = next((l for l in lines[i + 1:] if l.strip()), "")
             n = int(m.group(1))
-            if not nxt.strip().startswith("SKIPPED") and frm <= n <= to:
+            if nxt.strip().startswith("SKIPPED"):
+                items.append(("skip", n, m.group(2)))
+            elif frm <= n <= to:
                 items.append(("step", n, m.group(2)))
             continue
         for rx, f in LEG_STARTS:
@@ -406,6 +410,21 @@ def draw(items, steps, site, parallel, view, names=None, cs="unicode"):
 
     def waved(n, label):
         return parallel and n == 12 and lookup(label) is not None
+
+    # The order a max-speed run executes (standup.rs run_order): it queues
+    # phase 12's wave steps and runs the queue when the next event is not a
+    # phase-12 step; a serial step runs where it stands, before the queue.
+    if parallel:
+        ordered, queued = [], []
+        for it in items:
+            if it[0] == "step" and it[1] == 12:
+                (queued if waved(12, it[2]) else ordered).append(it)
+            else:
+                ordered.extend(queued)
+                queued.clear()
+                ordered.append(it)
+        items = ordered + queued
+    items = [it for it in items if it[0] != "skip"]
 
     def head(n, first):
         labels = [b for kind, a, b in items if kind == "step" and a == n]
