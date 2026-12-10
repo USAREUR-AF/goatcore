@@ -1,0 +1,68 @@
+package handlers
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/config"
+	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/kratos"
+)
+
+// The NetBird role is read through the management API with the enrolment
+// token; a service user never matches, a person with no NetBird user reads
+// as "" (read), and an API that is not configured or fails is unread.
+func TestNetbirdUserRole(t *testing.T) {
+	nb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/users" || r.Header.Get("Authorization") != "Token nb-token" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"email":"owner@example.org","role":"owner"},
+			{"email":"svc@example.org","role":"admin","is_service_user":true},
+			{"email":"user@example.org","role":"user"}]`))
+	}))
+	defer nb.Close()
+	s := &Server{Cfg: &config.Config{NotifyMgmtURL: nb.URL, EnrollWatchToken: "nb-token"}}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		email, role string
+		ok          bool
+	}{
+		{"Owner@Example.org", "owner", true},
+		{"user@example.org", "user", true},
+		{"svc@example.org", "", true},
+		{"nobody@example.org", "", true},
+	} {
+		if role, ok := s.netbirdUserRole(ctx, tc.email); role != tc.role || ok != tc.ok {
+			t.Fatalf("%s: got %q %v, want %q %v", tc.email, role, ok, tc.role, tc.ok)
+		}
+	}
+	s.Cfg.EnrollWatchToken = "wrong"
+	if _, ok := s.netbirdUserRole(ctx, "owner@example.org"); ok {
+		t.Fatal("a refused API call was read")
+	}
+	s.Cfg.EnrollWatchToken = ""
+	if _, ok := s.netbirdUserRole(ctx, "owner@example.org"); ok {
+		t.Fatal("an unconfigured API was read")
+	}
+}
+
+// With no onboarding store and no NetBird API, every fact beyond the identity
+// is unread, so the subject is privileged and needs an approval.
+func TestRecoveryFactsUnreadAreFailClosed(t *testing.T) {
+	kr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"id":"id-1","traits":{"email":"user@example.org"},"created_at":"2030-01-01T00:00:00Z"}`))
+	}))
+	defer kr.Close()
+	s := &Server{Cfg: &config.Config{}}
+	f := s.readRecoverySubjectFacts(context.Background(), kratos.NewClient(kr.URL), "id-1")
+	if f.Identity == nil || f.MintsRead || f.NetBirdRead || f.HandleRead {
+		t.Fatalf("facts: %+v", f)
+	}
+	if c := classifyRecoverySubject(f, f.Identity.CreatedAt, 24*time.Hour); !c.Privileged || !c.NeedsApproval() {
+		t.Fatalf("class: %+v", c)
+	}
+}
