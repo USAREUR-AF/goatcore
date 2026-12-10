@@ -461,7 +461,7 @@ def test_matrix_and_list_name_every_scope_shard(capsys):
     assert capsys.readouterr().out == "a: 1 files, 1 shard(s)\nb: 1 files, 2 shard(s)\n"
 
 
-# --- ratchet.py: the pull request's baseline and config may only tighten ------------------
+# --- ratchet.py: a change's baseline and config may only tighten ------------------
 
 BASE_LINE = {"crap_threshold": 30, "crap": {"ops/a.py::f": 60.0, "ops/b.py::g": 40.0},
              "mutation": {"s": {"score": 0.8}, "t": {"score": 0.5}}}

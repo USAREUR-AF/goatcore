@@ -19,9 +19,9 @@ check refuses (exit 1) when, against REF:
     baseline, or is more complex than at REF and scores higher than its entry (a
     listed function no more complex than at REF passes: a comment or a
     rewording, scored with the change's tests alone, would read higher);
-  - with --whole-tree (the weekly run, whose coverage is every test's): any
+  - with --whole-tree (the nightly run, whose coverage is every test's): any
     function in the baseline scores higher than its entry.
-On a pull request only the functions whose lines changed are judged: the
+With --base (a local check of a change) only the functions whose lines changed are judged: the
 change's coverage comes from the tests that name its files, a subset of what
 the baseline was measured with, so an unchanged function would read lower.
 A file the change renamed keeps its functions' baseline entries.
@@ -201,7 +201,7 @@ def cmd_check(args, scores, _unparsed) -> int:
                 failures.append(f"new function over {args.threshold:g}: {fmt_row(key, e)}")
             elif was is not None and e["complexity"] <= before[name]:
                 # Listed and no more complex than at REF: its CRAP here comes from the
-                # change's tests alone (a subset), so it says nothing; the weekly
+                # change's tests alone (a subset), so it says nothing; the nightly
                 # whole-tree run holds it to its entry.
                 continue
             elif was is None or e["crap"] > was:

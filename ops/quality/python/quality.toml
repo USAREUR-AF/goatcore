@@ -1,6 +1,6 @@
 # Scopes and settings for ops/quality/python (measure.py, mutate.py, crap.py).
 # A scope is a set of source files and the tests that carry them; mutate.py's
-# docstring gives the three ways to name the tests. `shards` splits the weekly
+# docstring gives the three ways to name the tests. `shards` splits the nightly
 # run of a scope into that many jobs, each under two hours on a 4-core runner
 # (measured on 16 workers: endstate 2890 s, federation-directory 1813 s; a
 # 4-core runner takes about four times as long).

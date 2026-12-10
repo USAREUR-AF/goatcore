@@ -5,8 +5,9 @@
 crap.py and mutate.py judge a tree against the baseline.json and quality.toml
 in that tree, so a change could loosen the numbers it is judged by. No workflow
 runs this: it is a local tool an author or reviewer runs on a change that edits
-either file (quality-python.yml is report-only, nightly and on demand). It reads both files at merge-base(REF, HEAD) and refuses (exit 1) when, in the
-pull request's tree:
+either file (quality-python.yml is report-only, nightly and on demand). It
+reads both files at merge-base(REF, HEAD) and refuses (exit 1) when, in the
+changed tree:
 
   baseline.json
     - crap_threshold rose;
