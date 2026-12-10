@@ -93,7 +93,25 @@ services:
       - --api.insecure=false
       # ----- ACME additions (Let's Encrypt via {{ 'Azure' if _azure else 'Cloudflare' }} DNS-01) -----
       - --certificatesresolvers.le.acme.email={{ acme_email }}
-      - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
+{#
+  The authority (ADR 1278). The goatnet's acme_authority names one entry of
+  ops/acme/authorities.yaml; the playbook refuses any other name. The default
+  authority writes no directory flag, because it is the directory Traefik uses
+  when none is given, so a goatnet that sets nothing renders this file exactly
+  as before. Any other authority writes its directory, and its external account
+  binding when it needs one: the two values come from /opt/mgmt-host/.env by
+  compose interpolation, like the DNS token below, and are never in this file.
+  The store is one file per authority, so two authorities never share one.
+  These notes are template comments so that they add nothing to the rendering.
+#}
+{% if acme_authority_name != acme_default_authority %}
+      - --certificatesresolvers.le.acme.caserver={{ acme_ca_server }}
+{% endif %}
+{% if acme_needs_eab | bool %}
+      - --certificatesresolvers.le.acme.eab.kid=${ACME_EAB_KID:?ACME_EAB_KID must be set in /opt/mgmt-host/.env}
+      - --certificatesresolvers.le.acme.eab.hmacencoded=${ACME_EAB_HMAC:?ACME_EAB_HMAC must be set in /opt/mgmt-host/.env}
+{% endif %}
+      - --certificatesresolvers.le.acme.storage=/letsencrypt/{{ acme_store_file }}
       - --certificatesresolvers.le.acme.dnschallenge=true
       - --certificatesresolvers.le.acme.dnschallenge.provider={{ 'azuredns' if _azure else 'cloudflare' }}
       # The resolvers the DNS-01 challenge asks for the zone's SOA record and

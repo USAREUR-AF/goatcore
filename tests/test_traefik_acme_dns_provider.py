@@ -24,8 +24,19 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 PLAY = ROOT / "ops/ansible/traefik-acme.yml"
 TEMPLATE = ROOT / "ops/ansible/templates/traefik-acme/docker-compose.acme.yml.j2"
+def default_authority_vars():
+    """The variables traefik-acme.yml sets from ops/acme/authorities.yaml for a goatnet
+    that names no authority (ADR 1278): the overlay template reads them."""
+    listed = yaml.safe_load((ROOT / "ops/acme/authorities.yaml").read_text())
+    name = listed["acme_default_authority"]
+    entry = listed["acme_authorities"][name]
+    return {"acme_authority_name": name, "acme_default_authority": name,
+            "acme_ca_server": entry["directory"], "acme_store_file": entry["store_file"],
+            "acme_needs_eab": entry["external_account_binding"]}
+
+
 BASE = {"acme_email": "ops@example.org", "le_dir": "/opt/mgmt-host/letsencrypt",
-        "dynamic_dir": "/etc/traefik/dynamic"}
+        "dynamic_dir": "/etc/traefik/dynamic", **default_authority_vars()}
 AZURE = {"acme_dns_provider": "azure", "traefik_acme_azure_tenant_id": "tenant-fixture",
          "traefik_acme_azure_client_id": "client-fixture",
          "traefik_acme_azure_subscription_id": "subscription-fixture",

@@ -112,6 +112,22 @@ goatbuilder doctor --env <goatnet>              # secrets:env-file ok; every com
 | 20 | candidate nomination | `.github/workflows/rc-validate.yml:6` | a repository admin on GitHub | the same rule on another forge | load-bearing for `release` on GitHub; forge adapter as row 19, and every forge value enforces this rule on its own side ([ADR 1308](../adr/1308-the-release-path-reaches-its-forge-through-one-interface-and-github-is-its-first-value.md) decision 3) |
 | 21 | NetBird API token | `ZAGROS_DEV_NB_API_TOKEN` | a service user minted on the goatnet | none: minted by the goatnet's own NetBird during standup, not by a SaaS | load-bearing (internal) | n/a |
 
+### The certificate authority for public certificates (row 15)
+
+Status: Proposed ([ADR 1278](../adr/1278-a-goatnet-names-its-public-certificate-authority-from-a-reviewed-list.md)). The named authority, the staging rule and external account binding are built; the fallback is designed, not built.
+
+A goatnet names the authority that signs its public certificate with `acme_authority` in its group's `vars.yml`. The name is one of the entries of `ops/acme/authorities.yaml`: `letsencrypt` (the default when the setting is absent), `letsencrypt-staging`, `google-trust-services` and `google-trust-services-staging`. `traefik-acme.yml` refuses any other name before it renders anything, and a directory URL is not accepted. A goatnet that sets nothing renders the same overlay as before.
+
+Each authority has its own certificate store under `/opt/mgmt-host/letsencrypt/`: `acme.json` for the default and `acme-<name>.json` for the others. A goatnet that changes its authority in either direction leaves the other stores as they were.
+
+A staging authority is for a goatnet that is rebuilt often: a bench, a rehearsal, a tutorial. A trusted authority issues a limited number of certificates for one exact name each week and every stand-up uses one; a staging authority's limits are far higher. Browsers, and clients that verify the public name, do not trust a staging certificate. A goatnet is production unless its group vars say `goatnet_production: false`, and the play refuses a staging authority on a production goatnet.
+
+An authority that needs external account binding takes its key id and HMAC key from `acme_eab_kid` and `acme_eab_hmac` in the group's vars, each a `lookup('env', ...)` of a variable the secrets posture supplies. The play refuses before it touches Traefik when either is empty. The values are written to `/opt/mgmt-host/.env` and reach Traefik through compose interpolation.
+
+The choice is visible in two places. The play prints one line naming the authority when it starts and as its last line whenever the authority is not the default; for a staging authority the line begins `STAGING CERTIFICATE`. The acceptance value set carries `public_certificate_authority`, `staging_certificate` and `goatnet_production`; the row `enrollment-entrypoint-cert-identity` expects the issuer text of the declared authority, and the row `relay-cert-system-trust`, which asserts public trust of that certificate, reads N/A with `staging_certificate=true` on a staging goatnet. The stand-up plan's phase 7 label is the same for every authority.
+
+The fallback (designed): a goatnet may also set `acme_fallback_authority`. When the first authority answers with its rate limit, or its directory cannot be fetched, for the whole of the play's wait, the play switches to the fallback once, says so in one line, records the authority in use on the host, and waits again. ADR 1278 gives the rule in full.
+
 ## Status and next
 
 | Piece | Status |

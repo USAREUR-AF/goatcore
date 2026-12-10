@@ -543,6 +543,12 @@ export ZH_KEY=""  # SECRET
 # ops/scripts/goat-standup.sh
 export ACL_SITE=""
 
+# ops/ansible/templates/traefik-acme/docker-compose.acme.yml.j2
+export ACME_EAB_HMAC=""
+
+# ops/ansible/templates/traefik-acme/docker-compose.acme.yml.j2
+export ACME_EAB_KID=""
+
 # ops/compose/mgmt-host/docker-compose.admit-audit.yml
 export ADMIT_AUDIT_DB_SSL=""
 

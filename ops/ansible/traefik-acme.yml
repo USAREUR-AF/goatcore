@@ -40,7 +40,8 @@
 #      maintenance touchpoint.
 #   2. Ensures `/opt/mgmt-host/letsencrypt/` exists on the host (mode
 #      0700 root:root) — this is where Traefik persists `acme.json`
-#      across restarts.
+#      across restarts (another file when the goatnet names an authority
+#      other than the default; see `acme_authority` in the play vars).
 #   3. Renders `/etc/traefik/dynamic/mgmt.yml` — the file-provider
 #      router for `netbird.<zone>` (the public DNS name
 #      that the relays answer via DNS round-robin + rathole-
@@ -112,6 +113,11 @@
   #  -e acme_email=ops@<zone> -e cf_api_token=$CLOUDFLARE_API_TOKEN_<SITE>`.
   hosts: "{{ target | mandatory }}"
   become: true
+  # The certificate authorities a goatnet may name (ADR 1278): acme_authorities
+  # and acme_default_authority. A reviewed file in the repo, never a URL typed
+  # per run.
+  vars_files:
+    - ../acme/authorities.yaml
   vars:
     compose_dir: /opt/mgmt-host
     le_dir: /opt/mgmt-host/letsencrypt
@@ -133,6 +139,47 @@
     # reaches the host only through compose env interpolation, never as
     # plaintext substituted into a rendered file.
     cf_api_token: "{{ cloudflare_api_token | default('', true) }}"
+    # The certificate authority, declared per goatnet in the target group's
+    # vars as `acme_authority`: a name from ops/acme/authorities.yaml. Unset
+    # means the default there (Let's Encrypt production), and a goatnet that
+    # sets nothing renders the overlay it always did.
+    #
+    # Each authority has its own store file. Authorities keep separate accounts
+    # and certificates, and Traefik serves whatever its store holds, so one
+    # shared file would let a staging certificate be served after a switch to
+    # a trusted authority. With one file per authority a change in either
+    # direction leaves the other stores untouched.
+    #
+    # A staging authority is for a goatnet that is rebuilt often (a bench, a
+    # rehearsal, a tutorial): a trusted authority limits how many certificates
+    # it issues for one exact name in a week, and every stand-up spends one.
+    # A staging certificate is not trusted by browsers or by any client that
+    # verifies the public name, so it is refused unless the goatnet declares
+    # `goatnet_production: false`. Unset, a goatnet is production.
+    #
+    # An authority that needs external account binding takes the key id and
+    # the HMAC key as `acme_eab_kid` and `acme_eab_hmac` from the target
+    # group's vars, each a lookup of an environment variable the secrets
+    # posture supplies, the way `cloudflare_api_token` is. They reach Traefik
+    # through compose interpolation of /opt/mgmt-host/.env and are never
+    # written into a rendered file.
+    #
+    # These are play vars under names no group declares; the group's own
+    # settings are read, never shadowed.
+    acme_authority_name: "{{ acme_authority | default(acme_default_authority) }}"
+    acme_authority_entry: "{{ acme_authorities[acme_authority_name] }}"
+    acme_ca_server: "{{ acme_authority_entry.directory }}"
+    acme_store_file: "{{ acme_authority_entry.store_file }}"
+    acme_is_staging: "{{ acme_authority_entry.staging | bool }}"
+    acme_needs_eab: "{{ acme_authority_entry.external_account_binding | bool }}"
+    acme_eab_kid_value: "{{ acme_eab_kid | default('', true) }}"
+    acme_eab_hmac_value: "{{ acme_eab_hmac | default('', true) }}"
+    acme_authority_notice: >-
+      {{ 'STAGING CERTIFICATE' if acme_is_staging else 'PUBLIC CERTIFICATE AUTHORITY' }}:
+      {{ inventory_hostname }} takes its public certificate from
+      {{ acme_authority_name }} ({{ acme_ca_server }}), declared as acme_authority.
+      {{ 'Browsers, and clients that verify the public name, do not trust it.' if acme_is_staging else '' }}
+      Stored in {{ le_dir }}/{{ acme_store_file }}; no other authority's store is touched.
     # The certificate this host's Traefik serves for SNI {{ item }}: exit 0
     # when it is not Traefik's default and covers the name; else the reason.
     _served_cert_check: |
@@ -150,6 +197,61 @@
     acme_dns_provider: "{{ traefik_acme_dns_provider | default('cloudflare', true) }}"
 
   pre_tasks:
+    # First, before anything is rendered: a name that is not on the list must
+    # stop the play, not fall through to an authority chosen by a typo.
+    - name: Pre-flight | acme_authority names an authority on the list
+      ansible.builtin.assert:
+        that:
+          - acme_authority_name is string
+          - acme_authority_name in acme_authorities
+        fail_msg: >-
+          GB-448: acme_authority={{ acme_authority | default('UNDEFINED') }} is
+          not a certificate authority this play knows. Set it in the target
+          group's vars.yml to one of: {{ acme_authorities | list | sort | join(', ') }};
+          or leave it unset for {{ acme_default_authority }}. A directory URL
+          is not accepted (ops/acme/authorities.yaml, ADR 1278).
+        quiet: true
+
+    # A goatnet is production unless its group vars say goatnet_production:
+    # false. People rely on a production goatnet, and no browser or client
+    # that verifies the public name trusts a staging certificate.
+    - name: Pre-flight | a staging authority is refused on a production goatnet
+      ansible.builtin.assert:
+        that:
+          - not (acme_is_staging | bool) or not (goatnet_production | default(true) | bool)
+        fail_msg: >-
+          GB-449: acme_authority={{ acme_authority_name }} is a staging
+          authority, and this goatnet is production (goatnet_production is
+          {{ goatnet_production | default('unset, which means true') }}).
+          A staging certificate is not trusted by browsers or by clients that
+          verify the public name. Name a trusted authority, or, for a goatnet
+          that is rebuilt often and that nobody relies on, declare
+          goatnet_production: false in the target group's vars.yml.
+        quiet: true
+
+    # Before Traefik is touched: an authority that binds accounts refuses a
+    # registration without the two values, and Traefik would then serve its
+    # default certificate for every name.
+    - name: Pre-flight | the external account binding references resolve
+      ansible.builtin.assert:
+        that:
+          - acme_eab_kid_value | length > 0
+          - acme_eab_hmac_value | length > 0
+        fail_msg: >-
+          GB-450: acme_authority={{ acme_authority_name }} needs external
+          account binding, and acme_eab_kid or acme_eab_hmac is empty. Declare
+          both in the target group's vars.yml as lookups of the environment
+          variables your secrets posture supplies, for example
+          acme_eab_kid: "{{ '{{' }} lookup('env', 'ACME_EAB_KID_<SITE>') {{ '}}' }}",
+          and export them in this shell. Never write the values in group vars.
+        quiet: true
+      when: acme_needs_eab | bool
+
+    - name: Pre-flight | say which authority when it is not the default
+      ansible.builtin.debug:
+        msg: "{{ acme_authority_notice }}"
+      when: acme_authority_name != acme_default_authority
+
     # #390: ACME routes the public_mgmt_fqdn hostname family, while Ory
     # issuers and redirects use site_dns_zone. LAN plays never enter this
     # overlay; Ory-less targets can legitimately use distinct names.
@@ -546,6 +648,27 @@
     #    idempotent (replace, not append). The `no_log` on this task keeps
     #    the token out of ansible-playbook output.
     # =====================================================================
+    # The external account binding values travel the same way as the DNS
+    # token: into .env (0600 root:root), read by compose interpolation, never
+    # into the rendered overlay and never into this play's output.
+    - name: Write the external account binding values to /opt/mgmt-host/.env
+      diff: false   # .env holds the HMAC key; a lineinfile diff prints the whole file
+      ansible.builtin.lineinfile:
+        path: "{{ compose_dir }}/.env"
+        regexp: "^{{ item.key }}="
+        line: "{{ item.key }}={{ item.value }}"
+        owner: root
+        group: root
+        mode: "0600"
+        create: true
+      loop:
+        - {key: ACME_EAB_KID, value: "{{ acme_eab_kid_value }}"}
+        - {key: ACME_EAB_HMAC, value: "{{ acme_eab_hmac_value }}"}
+      loop_control:
+        label: "{{ item.key }}"
+      no_log: true
+      when: acme_needs_eab | bool
+
     - name: Inject CLOUDFLARE_DNS_API_TOKEN into /opt/mgmt-host/.env
       diff: false
       ansible.builtin.lineinfile:
@@ -641,10 +764,10 @@
     - name: Evict stale public-anchor cert from acme.json
       ansible.builtin.shell:
         cmd: |
-          test -s {{ le_dir }}/acme.json || { echo "no-acme-json"; exit 0; }
+          test -s {{ le_dir }}/{{ acme_store_file }} || { echo "no-acme-json"; exit 0; }
           python3 - <<'PY'
           import json, os, tempfile
-          p = "{{ le_dir }}/acme.json"
+          p = "{{ le_dir }}/{{ acme_store_file }}"
           with open(p) as f:
               d = json.load(f)
           le = d.get("le") or {}
@@ -720,7 +843,7 @@
           # /bin/bash. One attempt: 0 = the certificate is in the store,
           # 1 = not yet (the task tries again), 3 = the certificate authority
           # refused the order with a rate limit (the task stops trying).
-          store={{ le_dir }}/acme.json
+          store={{ le_dir }}/{{ acme_store_file }}
           name={{ public_mgmt_fqdn | quote }}
           since={{ _traefik_recreate_at.stdout | quote }}
           if test -s "$store" && python3 - "$store" "$name" <<'PY'
@@ -908,3 +1031,12 @@
           (must include `Zone:DNS:Edit` for the goatnet's zone), with azure a
           service principal without DNS Zone Contributor on the zone, or
           DNS propagation slower than the 5min wait budget.
+
+    # Last line of the play, so the run ends on it: a certificate from another
+    # authority passes every check above (it is this host's own certificate and
+    # covers the name), and nothing else in the output says which authority
+    # signed it or that a staging one is not trusted.
+    - name: Summary | which authority signed the public certificate
+      ansible.builtin.debug:
+        msg: "{{ acme_authority_notice }}"
+      when: acme_authority_name != acme_default_authority
