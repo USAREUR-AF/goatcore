@@ -442,6 +442,7 @@ BEGIN
   EXECUTE 'SELECT node_name::text FROM spock.node WHERE node_id = $1' INTO node USING p_origin::oid;
   RETURN node;
 END $$;
+REVOKE ALL ON FUNCTION goat_origin_node(integer) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION goat_owner_edits_reapply() RETURNS integer
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
@@ -512,6 +513,7 @@ BEGIN
   END LOOP;
   RETURN n;
 END $$;
+REVOKE ALL ON FUNCTION goat_owner_edits_reapply() FROM PUBLIC;
 
 -- GUARD (ALWAYS).
 CREATE OR REPLACE FUNCTION goat_guard_identities() RETURNS trigger
