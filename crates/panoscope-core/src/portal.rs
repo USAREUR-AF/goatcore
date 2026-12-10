@@ -182,7 +182,7 @@ impl PortalError {
 /// Consume a non-2xx response, salvaging the portal's error message when the
 /// body carries a usable one. Falls back to the bare `Http` variant on an
 /// empty, opaque, or unreadable body, so status-keyed handling still applies.
-async fn non_2xx(resp: reqwest::Response) -> PortalError {
+pub(super) async fn non_2xx(resp: reqwest::Response) -> PortalError {
     let status = resp.status();
     let path = resp.url().path().to_string();
     let retry_after = retry_after_of(&resp);
