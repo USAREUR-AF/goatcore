@@ -232,6 +232,8 @@ pub struct Head<'a> {
     /// The hub's Spock node name, and whether the extracted site is the hub.
     pub hub: &'a str,
     pub is_hub: bool,
+    /// The extracted site's Spock node name.
+    pub node: &'a str,
 }
 
 fn unrecorded(why: &str) -> Value {
@@ -268,6 +270,10 @@ fn mesh_peers(h: &Head, nb: &Value) -> Result<Vec<Value>> {
         }
         Some("one-site") => {}
         Some("spock") => {
+            let nodes: Vec<&str> = arr(&s(nb, "nodes")).iter().filter_map(Value::as_str).collect();
+            if !nodes.contains(&h.node) {
+                return Err(coded("GB-651", format!("{} names the Spock node {}, which is not a node of the netbird database where the extract was read (nodes: {}), so none of its peers can be chosen. Nothing was written. Correct the site's group_vars so its node name is the one spock-mesh-peering created, then run again", h.site, h.node, nodes.join(", "))));
+            }
             let unplaced = s(nb, "unplaced");
             let unplaced = arr(&unplaced);
             if !unplaced.is_empty() {
@@ -508,7 +514,7 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     let rows = Rows::read(&dir.0)?;
     let now = chrono::Utc::now();
     let taken_at = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let doc = document(&Head { goatnet: o.env, site: o.site, source, read_at: &p.read_at, taken_at: &taken_at, signer: o.signer.trim(), hub: &p.hub, is_hub: p.node == p.hub }, &rows)?;
+    let doc = document(&Head { goatnet: o.env, site: o.site, source, read_at: &p.read_at, taken_at: &taken_at, signer: o.signer.trim(), hub: &p.hub, is_hub: p.node == p.hub, node: &p.node }, &rows)?;
     let bytes = canonical(&doc)?;
     let out_dir = o.out.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
     let file = out_dir.join(format!("{}-{}.extract.json", o.site, now.format("%Y%m%dT%H%M%SZ")));
@@ -609,7 +615,7 @@ mod tests {
     }
 
     fn head() -> Head<'static> {
-        Head { goatnet: "zagros", site: "zagros-b", source: "hub", read_at: "zagros", taken_at: "2026-12-09T00:00:00Z", signer: "ana", hub: "zagros", is_hub: false }
+        Head { goatnet: "zagros", site: "zagros-b", source: "hub", read_at: "zagros", taken_at: "2026-12-09T00:00:00Z", signer: "ana", hub: "zagros", is_hub: false, node: "zagros_b" }
     }
 
     fn rows() -> Rows {
@@ -619,7 +625,7 @@ mod tests {
                 {"id": "a1", "email": "al@example.org", "name": "Al", "groups": ["admins"], "public_groups": ["admins"], "aff": null, "org": null, "owner_site": "zagros_b", "created_at": "2026-01-02T00:00:00Z", "credential_changed_at": null, "passkeys": []}
             ]),
             console: json!([{"email": "bo@example.org", "sponsor": "ana"}]),
-            netbird: json!({"mesh": "spock", "provenance": true, "liveness": "peers", "unplaced": [], "peers": [{"id": "pb1", "name": "bo-laptop", "user_id": "b2", "key": "wgkey=", "created_at": "2026-03-01T00:00:00Z", "last_login": "2026-03-02T00:00:00Z", "last_seen": "2026-03-03T00:00:00Z", "groups": ["zagros-b-users"]}], "roles": [{"id": "a1", "role": "admin"}], "service_users": [{"id": "s1", "service_user_name": "deploy"}]}),
+            netbird: json!({"mesh": "spock", "provenance": true, "nodes": ["zagros", "zagros_b"], "liveness": "peers", "unplaced": [], "peers": [{"id": "pb1", "name": "bo-laptop", "user_id": "b2", "key": "wgkey=", "created_at": "2026-03-01T00:00:00Z", "last_login": "2026-03-02T00:00:00Z", "last_seen": "2026-03-03T00:00:00Z", "groups": ["zagros-b-users"]}], "roles": [{"id": "a1", "role": "admin"}], "service_users": [{"id": "s1", "service_user_name": "deploy"}]}),
             portal: json!([{"slot_id": "f00", "node_class": "SENSOR", "enrolled_by": "", "assigned_at": 1767225600, "workloads": "", "leaf": {"serial": "0a", "generation": 2, "not_after": 1798761600}}]),
             hydra: json!([{"id": "portal-zagros-b", "scope": "openid", "redirect_uris": "[\"https://portal.example.org/cb\"]"}]),
         }
@@ -696,6 +702,14 @@ mod tests {
         let d = document(&head(), &r).unwrap();
         let f = &d["machines"].as_array().unwrap().iter().find(|m| m["fields"]["kind"] == "mesh_peer").unwrap()["fields"];
         assert!(f["sponsor"]["unrecorded"].is_string() && f["last_seen"]["unrecorded"].is_string());
+    }
+
+    #[test]
+    fn a_site_whose_node_is_not_a_spock_node_is_refused_not_given_no_peers() {
+        let h = Head { node: "zagros_c", ..head() };
+        assert_eq!(code(document(&h, &rows())), "GB-651");
+        let e = format!("{:#}", document(&h, &rows()).unwrap_err());
+        assert!(e.contains("zagros_c") && e.contains("nodes: zagros, zagros_b"), "{e}");
     }
 
     #[test]

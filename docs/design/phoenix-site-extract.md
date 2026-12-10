@@ -76,7 +76,8 @@ A machine has up to two records: its mesh peer and, if it publishes on the fabri
 A site's peers are those whose `goat_peer_provenance` row names the site's Spock node. While any live
 peer has no row, the extract refuses (GB-651), names each such peer and the fix (re-enrol or delete), and
 writes nothing. In a goatnet of one site (no Spock node) the hub's extract carries every peer and any other
-site is refused. Both rules are [`phoenix-provenance.md`](phoenix-provenance.md) §3. Built: the peer fields
+site is refused. A site whose Spock node name (from its group_vars) is not a node of the `netbird`
+database read is refused too (GB-651), never given an empty list of peers. The first two rules are [`phoenix-provenance.md`](phoenix-provenance.md) §3. Built: the peer fields
 of this table and both refusals. A peer's record in the file has `kind` `mesh_peer`; the setup key it
 enrolled with is never read.
 

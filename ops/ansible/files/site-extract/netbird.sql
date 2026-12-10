@@ -7,13 +7,17 @@
 -- live peer with no such row, which goatbuilder refuses (GB-651). With no
 -- Spock node here the goatnet has one site and "peers" is every peer.
 -- psql variables: ids, a JSON array of the site's people's identity ids;
--- site, the extracted site's Spock node name.
+-- site, the extracted site's Spock node name. "nodes" lists the Spock nodes
+-- known here, so goatbuilder refuses a site whose node is not one of them
+-- rather than find no peers.
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT to_regclass('spock.local_node') IS NOT NULL AS se_spock,
        to_regclass('public.goat_peer_provenance') IS NOT NULL AS se_prov,
        to_regclass('public.peer_connections') IS NOT NULL AS se_pc \gset
+SELECT '[]' AS se_nodes \gset
 \if :se_spock
-SELECT EXISTS (SELECT 1 FROM spock.local_node) AS se_spock \gset
+SELECT EXISTS (SELECT 1 FROM spock.local_node) AS se_spock,
+       coalesce((SELECT jsonb_agg(n.node_name::text ORDER BY n.node_name) FROM spock.node n), '[]'::jsonb) AS se_nodes \gset
 \endif
 \if :se_pc
 SELECT 'null' AS se_seen \gset
@@ -64,6 +68,7 @@ SELECT coalesce((SELECT jsonb_agg(v.j ORDER BY v.id) FROM se_peer v), '[]'::json
 SELECT jsonb_build_object(
          'mesh', CASE WHEN :'se_spock'::boolean THEN 'spock' ELSE 'one-site' END,
          'provenance', :'se_prov'::boolean,
+         'nodes', :'se_nodes'::jsonb,
          'liveness', CASE WHEN :'se_pc'::boolean THEN 'peer_connections' ELSE 'peers' END,
          'peers', :'se_peers'::jsonb,
          'unplaced', :'se_unplaced'::jsonb,

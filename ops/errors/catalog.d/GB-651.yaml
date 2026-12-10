@@ -6,10 +6,12 @@ causes:
   - "a peer enrolled before the provenance record was installed, and its site's NetBird events no longer show where it enrolled"
   - "the netbird database where the extract was read has no goat_peer_provenance table: spock-mesh-peering has not run since it was added"
   - "the goatnet has one site (no Spock node), and the extract named a site other than the hub"
+  - "the site's group_vars give a Spock node name that is not a node of the netbird database read"
 fixes:
   - "re-enrol each named device at its own site, so its new peer gets a row, or delete the peer if the device is gone; then run again"
   - "if the table is missing, run spock-mesh-peering at every site first: it installs goat_peer_provenance and places the peers it can"
   - "in a goatnet of one site, extract the hub"
+  - "correct the site's group_vars so its node name is the one spock-mesh-peering created"
 read: docs/design/phoenix-provenance.md
 exit: 2
 matches:

@@ -262,7 +262,7 @@ class SiteExtractReads(unittest.TestCase):
         self.addCleanup(psql, "netbird", "DROP SCHEMA spock CASCADE; DROP TABLE IF EXISTS public.goat_peer_provenance, public.peer_connections;")
         raw, r = self.read()
         nb = r["netbird"]
-        self.assertEqual((nb["mesh"], nb["provenance"], nb["liveness"]), ("spock", True, "peers"))
+        self.assertEqual((nb["mesh"], nb["provenance"], nb["liveness"], nb["nodes"]), ("spock", True, "peers", ["zagros"]))
         self.assertEqual([p["id"] for p in nb["peers"]], ["p-b"])
         self.assertEqual(nb["unplaced"], [{"id": "p-old", "name": "old-sensor"}])
         _, r = self.read(site="zagros", suffix="-zagros")
