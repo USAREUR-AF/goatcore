@@ -23,9 +23,7 @@ use serde::Deserialize;
 
 use crate::converger::{Converger, Outcome, Record};
 
-pub use goat_pull::{
-    read_status, Accepted, Refusal, StatusLine, Verdict, Verification, STATUS_FORMAT,
-};
+pub use goat_pull::{read_status, Accepted, Refusal, StatusLine, Verdict, Verification};
 
 /// goatbuilder's signature check for [`goat_pull::accept`]: the `openssl dgst
 /// -verify` call `pins --check` makes.
@@ -555,6 +553,7 @@ mod tests {
                 serial,
                 content_hash: String::new(),
                 components,
+                vars: BTreeMap::new(),
             },
         )
     }

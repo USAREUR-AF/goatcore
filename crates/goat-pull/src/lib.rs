@@ -89,6 +89,9 @@ pub struct Accepted {
     /// Component name to the ref the member group runs. A component absent for
     /// the member is not in the map.
     pub components: BTreeMap<String, String>,
+    /// For each component in `components` that names one, the play variable
+    /// its ref is passed in (IntentV1's `var`, for example `portal_image`).
+    pub vars: BTreeMap<String, String>,
 }
 
 /// The outcome of [`accept`]: apply this intent, or it is the one already applied.
@@ -192,7 +195,7 @@ pub fn accept(
         }
     }
 
-    let mut components = BTreeMap::new();
+    let (mut components, mut vars) = (BTreeMap::new(), BTreeMap::new());
     for c in doc
         .get("components")
         .and_then(Value::as_array)
@@ -211,6 +214,9 @@ pub fn accept(
             .filter(|_| resolved)
         {
             components.insert(name.to_string(), reference.to_string());
+            if let Some(var) = c.get("var").and_then(Value::as_str) {
+                vars.insert(name.to_string(), var.to_string());
+            }
         }
     }
     let a = Accepted {
@@ -218,6 +224,7 @@ pub fn accept(
         serial,
         content_hash,
         components,
+        vars,
     };
     Ok(if last == Some(serial) {
         Verdict::AlreadyApplied(a)
@@ -246,6 +253,9 @@ pub struct StatusLine {
     /// `applied`; a `refused` or `failed` line leaves the last applied in force.
     #[serde(default)]
     pub components: BTreeMap<String, String>,
+    /// The catalog code of a `refused` or `failed` line (ops/errors/catalog.d/).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub code: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
 }
@@ -262,7 +272,43 @@ impl StatusLine {
             content_hash: a.content_hash.clone(),
             action: "applied".into(),
             components: a.components.clone(),
+            code: String::new(),
             detail: String::new(),
+        }
+    }
+
+    /// The line for an intent the acceptance rule refused; `serial` is the
+    /// intent's when the rule read it, else 0.
+    pub fn refused(
+        ts: &str,
+        goatnet: &str,
+        member: &str,
+        serial: u64,
+        code: &str,
+        detail: &str,
+    ) -> Self {
+        StatusLine {
+            format: STATUS_FORMAT.into(),
+            ts: ts.into(),
+            goatnet: goatnet.into(),
+            member: member.into(),
+            serial,
+            content_hash: String::new(),
+            action: "refused".into(),
+            components: BTreeMap::new(),
+            code: code.into(),
+            detail: detail.into(),
+        }
+    }
+
+    /// The line for an accepted intent whose play did not finish.
+    pub fn failed(ts: &str, member: &str, a: &Accepted, code: &str, detail: &str) -> Self {
+        StatusLine {
+            action: "failed".into(),
+            components: BTreeMap::new(),
+            code: code.into(),
+            detail: detail.into(),
+            ..StatusLine::applied(ts, member, a)
         }
     }
 }
@@ -317,6 +363,7 @@ mod tests {
             "content_hash": "sha256:00",
             "components": [{
                 "name": "portal",
+                "var": "portal_image",
                 "members": {
                     "dev_core": {"state": "resolved", "value": NEW},
                     "dev_obs": {"state": "absent"}
@@ -346,11 +393,16 @@ mod tests {
             "{r}"
         );
         assert!(r.to_string().contains("could not be checked"), "{r}");
-        // The same intent with a verifier that verifies is applied.
-        assert!(matches!(
-            accept(&raw, &sig(), KEY, "dev", None, "dev_core", &verified),
-            Ok(Verdict::Apply(_))
-        ));
+        // The same intent with a verifier that verifies is applied, with the
+        // play variable of each component it runs.
+        let Ok(Verdict::Apply(a)) = accept(&raw, &sig(), KEY, "dev", None, "dev_core", &verified)
+        else {
+            panic!("not applied")
+        };
+        assert_eq!(
+            a.vars,
+            BTreeMap::from([("portal".into(), "portal_image".into())])
+        );
     }
 
     #[test]
@@ -392,6 +444,7 @@ mod tests {
             serial: 3,
             content_hash: "sha256:00".into(),
             components: BTreeMap::from([("portal".into(), NEW.into())]),
+            vars: BTreeMap::new(),
         };
         let line = StatusLine::applied("2026-12-08T00:00:00Z", "dev_core", &a);
         let p = t.path().join("m.jsonl");

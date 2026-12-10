@@ -115,7 +115,11 @@ key pair with openssl and signs a canonical IntentV1 as `intent-sign` does.
 | `observe_reads_each_machine_s_status_line` | Converged, pending (older serial, no line, a refusal) and unknown; a machine whose group does not run the component is not observed, before or after `publish`; the record stays the last applied line |
 | `deploy_status_and_verify_run_through_the_pull_converger` | The verbs' default steps through `Target::Converger` with `Pull`: the dry-run plan naming core1 and core2 only, deploy's rows, exit 3 while a machine is pending, `status` and `verify` grading core1 and core2 with no scope given, and a second deploy reaching exit 0 with no row for a machine whose group does not run the component |
 
-## Stage 2: the agent, on one machine (designed)
+## Stage 2: the agent, on one machine (in progress)
+
+Built: the `goat-pull` crate with the `Verify` argument, and `goat-pull-agent tick` with its
+configuration, back-off, bounded status file and codes GB-661 to GB-668, tested offline. Designed:
+`Converger::check_publish` and `Pull` waiting for the agents.
 
 Stage 2 is the program that runs on a machine: on each tick of a timer it reads its goatnet's
 signed intent, applies the acceptance rule from stage 1, runs the existing Ansible deploy play
@@ -168,7 +172,7 @@ be read; then it exits 1, and systemd records the unit as failed.
 3. `goat_pull::accept(raw, sig, ca_key, goatnet, last, member)`.
 4. On a refusal: append a `refused` line whose `detail` is the refusal, run nothing, and exit 0.
    The machine keeps running what it last applied. When the newest line is already `refused`
-   with the same serial and code, the tick appends nothing, so an intent refused on every tick
+   with the same serial, code and detail, the tick appends nothing, so an intent refused on every tick
    writes one line and not one per interval.
 5. On `AlreadyApplied`: write nothing and exit 0 (C5: fetching the same intent twice does
    nothing the second time).
@@ -222,7 +226,7 @@ failure: the agent ran nothing.
 
 ### Keeping the status file bounded
 
-A `refused` line is written once per serial and refusal (step 4), and back-off spaces `failed`
+A `refused` line is written once per serial, code and detail (step 4), and back-off spaces `failed`
 lines at least 8 × `interval` apart once failures repeat. To keep `status.jsonl` bounded over
 months, a tick that finds it over 1 MiB rewrites it before appending, under the state directory
 lock. The rewrite keeps the newest `applied` line and the newest 1000 lines, writes them to a new
@@ -284,7 +288,7 @@ signed intent of a goatnet that pulls, and it is its own change.
 | `a_new_serial_runs_each_component_s_play_and_writes_applied` | One play per component, in name order, with `--connection local`, `--limit`, and `-e <var>=<ref>`; then one `applied` line |
 | `the_same_serial_again_runs_nothing_and_writes_nothing` | C5 |
 | `each_refusal_writes_refused_and_runs_no_play` | `Unverified`, `Malformed`, `OtherGoatnet`, `NotAMember`, `Older`, each with its code; the newest `applied` line stays the record |
-| `the_same_refusal_on_every_tick_writes_one_line` | A second tick refused with the same serial and code appends nothing; a new serial or another code appends a line |
+| `the_same_refusal_on_every_tick_writes_one_line` | A second tick refused with the same serial, code and detail appends nothing; another code appends a line |
 | `a_status_file_over_its_cap_keeps_the_newest_applied_line` | Over 1 MiB, the rewrite keeps the newest `applied` line and the newest 1000 lines; `read_record` and `observe_on` read the same before and after |
 | `a_failed_play_writes_failed_and_the_next_tick_runs_again` | The failed component and exit status in `detail`; the next tick reruns the whole intent |
 | `failures_back_off_and_an_applied_line_resets_them` | `interval × 2^failures`, capped at 8 × `interval`, on an injected clock |
