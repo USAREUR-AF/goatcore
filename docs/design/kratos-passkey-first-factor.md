@@ -1,0 +1,15 @@
+# Passkeys as the first factor
+
+ADR 1319 (proposed in pull request #3145) decision 11: a person signs in to a goatnet with a passkey alone, a person without one gets a one-time recovery code from their sponsor, and no password needs to exist. Each goatnet turns this on in its own overlay, and the change climbs the release ladder from the dev goatnet upward. No goatnet's sign-in changes until its overlay sets `ory_kratos_passwordless`.
+
+| Part | What | Status |
+|---|---|---|
+| The switch | `ory_kratos_passwordless` (role `ory`, default false). On: `selfservice.methods.webauthn.config.passwordless: true` in `kratos.yaml.j2`, so a passkey registered as passwordless signs a person in alone; the recovery flow runs with the `code` strategy, so goat-id-console can mint a recovery code for a person with no passkey, whether or not `ory_recovery_enabled` is set; passwords keep working | built |
+| Self-service recovery | `ory_self_service_recovery` (default true): the identity schema (`identity-schema.json.j2`) names the email trait as the recovery address. Off whenever `ory_kratos_passwordless` is on: the schema then holds no recovery address, and the "forgot password" page has nothing to send a code to. Admin-minted codes name the identity id and are unaffected | built |
+| Behaviour on the pinned image | `ops/ansible/roles/ory/tests/passwordless_probe.py`, run by `kratos-config-render.yml`, on the role's pinned Kratos image (`goat-ory-kratos-fips`, Kratos v1.3.1) on Postgres with the switch on: Kratos accepts the rendered config; an identity with no credential and one with only a password both stay `active` after 7 minutes; the browser login flow offers WebAuthn; an admin recovery code (`POST /admin/recovery/code`, `expires_in` 24h) signs the credential-less identity in, and its settings flow offers passkey registration; with no recovery address, a self-service recovery request queues no message, and with the address (the control) the same request queues one | measured |
+| Recovery code minting by the console, its record, the notice and the second person | goat-id-console mints through `POST /admin/recovery/code`; every mint is recorded and the person told; a code for an existing account or an administrator needs a second person | designed, not built |
+| Sessions ended after registration | a Kratos web hook on settings after WebAuthn calls the console, which ends the sessions the code opened | designed, not built |
+| Turning passwords off | `ory_kratos_password_enabled: false`, refused unless `ory_kratos_passwordless` is true and a read at the hub finds zero active identities without a passwordless WebAuthn credential | designed, not built |
+| The stored hashes | deleted at each identity's owner site once passwords are off; done means zero password rows at the hub | designed, not built |
+
+`render()` in the probe is the renderer `test_passwordless_render.py` uses: it renders the role's two templates with the role defaults and a fixture goatnet (zagros, example.org), as `ops/ci/check-kratos-config-renders.sh` does for every goatnet.

@@ -145,8 +145,11 @@ selfservice:
       # the flow as disabled and every recovery attempt 400s
       # ("Recovery is not allowed because it was disabled"), which also breaks
       # the goat-id-console admin recovery-link button. See role defaults.
-      enabled: {{ ory_recovery_enabled | default(false) | bool | lower }}
-{% if ory_recovery_enabled | default(false) | bool %}
+      # Also on whenever ory_kratos_passwordless is true: a person with no passkey
+      # signs in once with an admin-minted recovery code (ADR 1319 decision 11),
+      # and Kratos mints none while the flow is disabled.
+      enabled: {{ (ory_recovery_enabled | default(false) | bool or ory_kratos_passwordless | default(false) | bool) | lower }}
+{% if ory_recovery_enabled | default(false) | bool or ory_kratos_passwordless | default(false) | bool %}
       use: code
 {% endif %}
       ui_url: "https://auth.{{ site_id }}.{{ site_dns_zone }}/recovery"
@@ -169,34 +172,16 @@ selfservice:
         ignore_network_errors: true
         min_password_length: 12
         identifier_similarity_check_enabled: true
-    # WebAuthn / passkey support (A10 in idp-decision-review.md;
-    # browser-test verification deferred to Block 21D when the first
-    # consumer service brings a UI online).
-    #
-    # passwordless: false.
-    # Setting `passwordless: true` is a speculative posture for
-    # "passkey-as-first-factor", and it causes
-    # Kratos to auto-deactivate fresh password-only identities created
-    # via the operator-onboard.yml flow within 1-5 minutes of creation:
-    # Kratos auto-initializes a webauthn placeholder credential whenever
-    # an identity is minted with a webauthn-identifier trait (email), a
-    # lifecycle reaper observes the placeholder-without-enrolled-key
-    # state, and flips state → inactive. No consumer service relies
-    # on webauthn-as-first-factor (every operator
-    # manifest example ships passkey: false; the dashboard / grafana /
-    # portal flows authenticate via password through the OIDC handshake).
-    # With passwordless: false, webauthn is available only as a
-    # second-factor (after a primary password login), and the reaper
-    # never sees the deactivation-trigger state.
-    #
-    # The goat-id-console Reactivate button (sibling to ADR 0860) stays
-    # in place as belt-and-suspenders for any future Kratos lifecycle
-    # surprise — but routine identity provisioning should no longer
-    # need it.
+    # WebAuthn / passkey support. Passkeys as the first factor are a per-goatnet
+    # switch, ory_kratos_passwordless (default false; ADR 1319 decision 11): on,
+    # a passkey registered as passwordless signs a person in alone. Measured on
+    # the role's pinned image with the switch on (ops/ansible/roles/ory/tests/
+    # passwordless-probe.sh): an identity with no credential and one with only a
+    # password both stay active, so no reaper deactivates them.
     webauthn:
       enabled: true
       config:
-        passwordless: false
+        passwordless: {{ ory_kratos_passwordless | default(false) | bool | lower }}
         rp:
           display_name: "{{ ory_brand_name | default('goat') }} {{ site_id | upper }}"
           id: "auth.{{ site_id }}.{{ site_dns_zone }}"
@@ -238,9 +223,9 @@ selfservice:
 {% endfor %}
 {% endfor %}
 {% endif %}
-{% if ory_recovery_enabled | default(false) | bool %}
-    # Recovery (and verification) code strategy. Enabled only when
-    # ory_recovery_enabled is true so the recovery flow above has a method.
+{% if ory_recovery_enabled | default(false) | bool or ory_kratos_passwordless | default(false) | bool %}
+    # Recovery (and verification) code strategy. Enabled whenever the recovery
+    # flow above is (ory_recovery_enabled or ory_kratos_passwordless), so it has a method.
     # Admin-minted links (goat-id-console) return the code/link in the API
     # response — no courier delivery needed.
     code:
