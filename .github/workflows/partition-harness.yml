@@ -95,6 +95,14 @@ on:
       - '.github/workflows/partition-harness.yml'
       - '**/.gitattributes'
   workflow_dispatch:
+    inputs:
+      # 18 runs every job on the PostgreSQL 18 image (docs/design/postgres-18.md
+      # step B), built from this ref's sources with PG_MAJOR=18.
+      pg_major:
+        description: PostgreSQL major of the image the scenarios run on
+        type: choice
+        options: ['16', '18']
+        default: '16'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -141,6 +149,11 @@ jobs:
       # whose build does not finish fails here, by name.
       - name: The postgres-spock image
         run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
+      # A dispatch with pg_major 18: the same tag, rebuilt from the sources on
+      # PostgreSQL 18 (Dockerfile PG_MAJOR), so every step below runs on it.
+      - name: The postgres-spock image on PostgreSQL 18, when dispatched with pg_major 18
+        if: github.event_name == 'workflow_dispatch' && inputs.pg_major == '18'
+        run: docker build --build-arg PG_MAJOR=18 -t postgres-spock:harness ops/postgres/spock
       - name: Platform-admin guard unit cases (ADR 1205 D10)
         if: matrix.shard == 0
         env:
@@ -214,6 +227,11 @@ jobs:
       # whose build does not finish fails here, by name.
       - name: The postgres-spock image
         run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
+      # A dispatch with pg_major 18: the same tag, rebuilt from the sources on
+      # PostgreSQL 18 (Dockerfile PG_MAJOR), so every step below runs on it.
+      - name: The postgres-spock image on PostgreSQL 18, when dispatched with pg_major 18
+        if: github.event_name == 'workflow_dispatch' && inputs.pg_major == '18'
+        run: docker build --build-arg PG_MAJOR=18 -t postgres-spock:harness ops/postgres/spock
       # Gate row I6: every scenario that passes across a cut for a NetBird,
       # Kratos or Hydra path runs again inside a replication delay
       # (island-mode-write-inventory.md §11).
@@ -272,6 +290,11 @@ jobs:
       # whose build does not finish fails here, by name.
       - name: The postgres-spock image
         run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
+      # A dispatch with pg_major 18: the same tag, rebuilt from the sources on
+      # PostgreSQL 18 (Dockerfile PG_MAJOR), so every step below runs on it.
+      - name: The postgres-spock image on PostgreSQL 18, when dispatched with pg_major 18
+        if: github.event_name == 'workflow_dispatch' && inputs.pg_major == '18'
+        run: docker build --build-arg PG_MAJOR=18 -t postgres-spock:harness ops/postgres/spock
       # Gate row I6: every scenario that passes across a cut for a path of
       # the portal registry runs again inside a replication delay
       # (island-mode-write-inventory.md §11).
@@ -340,6 +363,11 @@ jobs:
       # whose build does not finish fails here, by name.
       - name: The postgres-spock image
         run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
+      # A dispatch with pg_major 18: the same tag, rebuilt from the sources on
+      # PostgreSQL 18 (Dockerfile PG_MAJOR), so every step below runs on it.
+      - name: The postgres-spock image on PostgreSQL 18, when dispatched with pg_major 18
+        if: github.event_name == 'workflow_dispatch' && inputs.pg_major == '18'
+        run: docker build --build-arg PG_MAJOR=18 -t postgres-spock:harness ops/postgres/spock
       # Gate row I6: the Kratos owner and hub scenarios, the hub directive
       # scenarios and the Ory and NetBird tools' hub refusals, inside the delay. Their own
       # job, since with the job above they run past one job's timeout.
@@ -386,6 +414,11 @@ jobs:
       # whose build does not finish fails here, by name.
       - name: The postgres-spock image
         run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
+      # A dispatch with pg_major 18: the same tag, rebuilt from the sources on
+      # PostgreSQL 18 (Dockerfile PG_MAJOR), so every step below runs on it.
+      - name: The postgres-spock image on PostgreSQL 18, when dispatched with pg_major 18
+        if: github.event_name == 'workflow_dispatch' && inputs.pg_major == '18'
+        run: docker build --build-arg PG_MAJOR=18 -t postgres-spock:harness ops/postgres/spock
       # Gate row I6: the rest of the portal registry's scenarios that pass
       # across a cut, inside the delay. Their own job, since with the portal
       # job above they run past one job's timeout.
@@ -431,6 +464,11 @@ jobs:
       # whose build does not finish fails here, by name.
       - name: The postgres-spock image
         run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
+      # A dispatch with pg_major 18: the same tag, rebuilt from the sources on
+      # PostgreSQL 18 (Dockerfile PG_MAJOR), so every step below runs on it.
+      - name: The postgres-spock image on PostgreSQL 18, when dispatched with pg_major 18
+        if: github.event_name == 'workflow_dispatch' && inputs.pg_major == '18'
+        run: docker build --build-arg PG_MAJOR=18 -t postgres-spock:harness ops/postgres/spock
       # Gate row I6: every scenario that passes across a cut for a path of
       # the id console runs again inside a replication delay
       # (island-mode-write-inventory.md §11).
