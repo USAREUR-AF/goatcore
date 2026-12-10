@@ -25,7 +25,7 @@ re-enrollment, and without breaking mixed fleets.
 |---|---|---|
 | **Zenoh client** (panoscope-core) | `ensure_pq_crypto_provider()` first-installer-wins in the mTLS path (`crates/panoscope-core/src/tls.rs`); kx groups chosen from the runtime pqc-mode signal since Tier 1 (2026-07-17) | **Yes (Tier 1)** — `GOAT_PQC` env / `/var/lib/goat/pqc-mode`, latched per process at first TLS session; long-running surfaces flip on restart. |
 | **Zenoh router** | Ansible image pin (`zenoh_image` → PQ / PQ-FIPS / upstream-ring); `rollback.sh zenoh` | **No runtime switch.** Redeploy granularity. |
-| **NetBird ML-KEM pre-shared key** | `--enable-pq-mlkem` / `--pq-mlkem-strict`, per-peer, from the `pq_mlkem_enabled` / `pq_mlkem_strict` group_vars every enrollment surface reads (built); a management account floor, off, permissive or strict (designed, not built) | **Designed, not built** — `goat client pqc` and `goat admin pqc` drive ML-KEM under ADR 1303 decision 3; today they drive Rosenpass (`rosenpass_enabled`, off on every goatnet), with the shape described below. Lowering the floor before the client setting is the rollback order (ADR 1303 decision 7). |
+| **NetBird ML-KEM pre-shared key** | `--enable-pq-mlkem` / `--pq-mlkem-strict`, per-peer, client v0.85.0 or later, from the `pq_mlkem_enabled` / `pq_mlkem_strict` group_vars every enrollment surface reads (built); the management account floor `pq_mlkem_mode`, off, permissive or strict (built: `ops/ansible/netbird-pq-mlkem-floor.yml`) | **Yes** — `goat client pqc on\|strict\|off` (self) / `goat admin pqc … --peer\|--fleet` do `netbird down`+`up` in place, no re-enrollment; Rosenpass is set `false` in every state (ADR 1303 decision 3). Built. Lowering the floor before the client setting is the rollback order (ADR 1303 decision 7). |
 | **Health signal to drive it** | `net` (per-node self-published `ops/net/health/<node>`, hourly) + `mesh` (`ops/mesh/health/<site>`, 20s, hub vantage) | Signals exist (relayed-fallback=amber, staleness, throughput) but **no loss metric**, slow cadence, observation-only. |
 
 Two facts shape the whole design:
@@ -77,12 +77,15 @@ Add the missing lever and make one command flip **both** layers on a node/fleet.
   `[X25519, secp256r1, secp384r1]`. The mode latches at a process's **first TLS
   session build**: every new process (each goat-cli invocation is one) honors the
   flag; a long-running surface flips on restart. No recompile, no redeploy.
-- **Unified operator surface.** `goat client pqc on|off` (this host) and
-  `goat admin pqc on|off --peer <sel>` (remote, detached over SSH) flip the Zenoh
-  state file *in the same action* as the rosenpass `down`+`up` — file first,
-  fail-fast before netbird so a half-flip can't happen locally. The rosenpass
-  gotchas are kept (explicit `--enable-rosenpass=false`; `down`+`up`, never a
-  flagless `up`). `--fleet` prints the per-peer plan for both layers. Remote
+- **Unified operator surface.** `goat client pqc on|strict|off` (this host) and
+  `goat admin pqc on|strict|off --peer <sel>` (remote, detached over SSH) flip the Zenoh
+  state file *in the same action* as the NetBird ML-KEM `down`+`up` — file first,
+  fail-fast before netbird so a half-flip can't happen locally. Every flag is
+  explicit (`--enable-pq-mlkem=false`, `--pq-mlkem-strict=false`,
+  `--enable-rosenpass=false`; `down`+`up`, never a flagless `up`). `on` and
+  `strict` read the client's version first and change nothing on a client older
+  than v0.85.0; on a goat-client device (goat-clientd, whose RPC drives
+  Rosenpass only) they change nothing and say so. `--fleet` prints the per-peer plan for both layers. Remote
   verify log (`/tmp/goat-pqc-verify.log` on the peer) carries the
   quantum-resistance line plus the written zenoh mode.
 
