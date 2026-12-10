@@ -63,7 +63,6 @@ identity:
 oauth2_provider:
   url: http://hydra:4445
 
-{% set _ory_recovery_on = (ory_recovery_enabled | default(false) | bool) or (ory_kratos_passwordless | default(false) | bool) %}
 selfservice:
   default_browser_return_url: "https://auth.{{ site_id }}.{{ site_dns_zone }}/"
 
@@ -149,8 +148,8 @@ selfservice:
       # Passwordless sign-in (ory_kratos_passwordless) needs this flow: a
       # person without a passkey is enrolled through an admin-minted recovery
       # code, so it turns recovery on with the code strategy as well.
-      enabled: {{ _ory_recovery_on | lower }}
-{% if _ory_recovery_on %}
+      enabled: {{ ((ory_recovery_enabled | default(false) | bool) or (ory_kratos_passwordless | default(false) | bool)) | lower }}
+{% if ((ory_recovery_enabled | default(false) | bool) or (ory_kratos_passwordless | default(false) | bool)) %}
       use: code
 {% endif %}
       ui_url: "https://auth.{{ site_id }}.{{ site_dns_zone }}/recovery"
@@ -227,7 +226,7 @@ selfservice:
 {% endfor %}
 {% endfor %}
 {% endif %}
-{% if _ory_recovery_on %}
+{% if ((ory_recovery_enabled | default(false) | bool) or (ory_kratos_passwordless | default(false) | bool)) %}
     # Recovery (and verification) code strategy. Enabled only when the
     # recovery flow above is on (ory_recovery_enabled or ory_kratos_passwordless),
     # so that flow has a method.
