@@ -5,6 +5,7 @@
 //! so a test can serve a release that verifies, or one that does not, with no
 //! network and no cosign.
 
+// Each test binary that includes this file uses a different part of it.
 #![allow(dead_code)]
 
 use base64::Engine as _;
@@ -69,7 +70,6 @@ impl Workflow {
 
 pub struct Sigstore {
     root: rcgen::Certificate,
-    root_key: rcgen::KeyPair,
     inter: rcgen::Certificate,
     inter_params: rcgen::CertificateParams,
     inter_key: rcgen::KeyPair,
@@ -182,7 +182,6 @@ impl Sigstore {
         let ct_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         Sigstore {
             root,
-            root_key,
             inter,
             inter_params,
             inter_key,
@@ -350,6 +349,27 @@ impl Sigstore {
             Checkpoint::Good,
             Some(statement.as_bytes()),
             body,
+        )
+    }
+
+    /// A GitHub SBOM attestation, in its shape: an SPDX 2.3 document of
+    /// `files` (name, bytes), signed as `w`, in a DSSE envelope.
+    pub fn sbom_v03(&self, files: &[(&str, &[u8])], w: &Workflow) -> String {
+        let statement = serde_json::json!({
+            "_type": "https://in-toto.io/Statement/v1",
+            "subject": files.iter().map(|(n, b)| serde_json::json!({"name": n, "digest": {"sha256": format!("{:x}", Sha256::digest(b))}})).collect::<Vec<_>>(),
+            "predicateType": "https://spdx.dev/Document/v2.3",
+            "predicate": {"spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT", "name": "stand-in",
+                "packages": [{"name": "stand-in", "SPDXID": "SPDXRef-Package-stand-in", "versionInfo": "1.0.0"}]}
+        })
+        .to_string();
+        self.v03(
+            b"",
+            w,
+            Leaf::default(),
+            Checkpoint::Good,
+            Some(statement.as_bytes()),
+            DsseBody::Good,
         )
     }
 

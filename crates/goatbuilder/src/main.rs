@@ -70,6 +70,7 @@ mod release_deploy;
 mod release_file;
 mod release_play;
 mod reseed;
+mod restore_check;
 mod rollback;
 mod rungraph;
 mod runner;
@@ -706,6 +707,24 @@ pub enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// The data-only check on a restore in an eviction rebuild (ADR 1319
+    /// decision 9): walks a restored directory, or one file, and refuses
+    /// executables and scripts, private keys and certificates, SSH keys and
+    /// authorized_keys, container images and archives it cannot look inside,
+    /// systemd units, cron entries, links and setuid files, naming each path
+    /// (GB-674). gzip is read through. Reads only
+    #[command(name = "restore-check")]
+    RestoreCheck {
+        /// The restored directory, staged before it is loaded, or one file.
+        path: PathBuf,
+        /// What the restore is: files (an object or file store).
+        #[arg(long, value_parser = ["files"])]
+        kind: String,
+        /// Print one canonical goat-restore-check/v1 JSON object (RFC 8785)
+        /// for the validation record.
+        #[arg(long)]
+        json: bool,
+    },
     /// One site's people, machines and processes as a signed extract, the only
     /// thing a rebuilt site carries over (ADR 1237 D1/D2): read at the hub in one
     /// read-only transaction per store, written as <site>-<UTC time>.extract.json
@@ -738,6 +757,18 @@ pub enum Cmd {
         /// Decide and print the play; read nothing.
         #[arg(long)]
         dry_run: bool,
+        /// The rebuild's mode, signed into the file (ADR 1319 decision 1):
+        /// hygiene (routine upkeep) or eviction (a presumed compromise).
+        #[arg(long, value_name = "hygiene|eviction")]
+        mode: String,
+        /// For an eviction: the sites presumed compromised, comma-separated; it
+        /// names the site being rebuilt.
+        #[arg(long, value_name = "SITE,...", value_delimiter = ',')]
+        scope: Vec<String>,
+        /// For an eviction: the earliest time the compromise is presumed to have
+        /// begun, RFC 3339.
+        #[arg(long, value_name = "TIME")]
+        compromised_since: Option<String>,
     },
     /// The root-of-trust check an eviction rebuild passes before the first site
     /// is burnt down (ADR 1319 decision 8): the release, images, configuration
@@ -1797,6 +1828,7 @@ fn verb_name(cmd: &Cmd) -> &'static str {
         Cmd::Secrets { .. } => "secrets",
         Cmd::Endstate { .. } => "endstate",
         Cmd::Labels(_) => "labels",
+        Cmd::RestoreCheck { .. } => "restore-check",
         Cmd::Assay { .. } => "assay",
         Cmd::JoinNode { .. } => "join-node",
         Cmd::AdmitSite { .. } => "admit-site",
@@ -1837,6 +1869,8 @@ fn writes_no_record(cmd: &Cmd) -> bool {
             // and flip nothing, as rollback.sh's do (parity-rollback.sh).
             | Cmd::Rollback { list: true, .. }
             | Cmd::Rollback { status: true, .. }
+            // `restore-check` reads the restore it is given.
+            | Cmd::RestoreCheck { .. }
             // `assay` probes and grades; with --plan it probes nothing. Its rows
             // go to stdout or to --rows-out.
             | Cmd::Assay { .. }
@@ -2186,7 +2220,16 @@ fn main() {
                 Ok(()) => EXIT_OK,
                 Err(e) => {
                     progress::human(&format!("goatbuilder: {e}"));
-                    EXIT_USAGE
+                    let code = e
+                        .downcast_ref::<goat_errors::Coded>()
+                        .map(|c| c.code.clone());
+                    if let Some(c) = &code {
+                        progress::human(&format!("  ({c} — goatbuilder explain {c})"));
+                    }
+                    code.as_deref()
+                        .and_then(goat_errors::explain)
+                        .and_then(|x| x.exit)
+                        .unwrap_or(EXIT_USAGE)
                 }
             };
             std::process::exit(exit);
@@ -2442,7 +2485,10 @@ fn main() {
                 rebuild_check::run(&repo, &rebuild_check::Options { env, mode, release_dir: release_dir.as_deref(), version: version.as_deref(), bundle: bundle.as_deref(), json: *json, table: matches!(cli.output, OutputFormat::Table).then_some(cli.color) })
             }
         }
-        Cmd::Extract { env, site, signer, key, out, at_site, via, dry_run } => extract::run(&repo, &extract::Options { env, site, signer, key, out: out.as_deref(), at_site: *at_site, via, dry_run: *dry_run }),
+        Cmd::Extract { env, site, signer, key, out, at_site, via, dry_run, mode, scope, compromised_since } => extract::run(
+            &repo,
+            &extract::Options { env, site, signer, key, out: out.as_deref(), at_site: *at_site, via, dry_run: *dry_run, mode, scope, compromised_since: compromised_since.as_deref() },
+        ),
         Cmd::AdmitSite { env, site, reason, expires, ack, via, dry_run } => {
             if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                 Err(goat_errors::coded("GB-008", "admit-site is a mutation: pass --yes without a terminal (C10)").into())
@@ -2619,6 +2665,13 @@ fn main() {
                 }
             } else {
                 joinnode::join_node(&repo, &o)
+            }
+        }
+        Cmd::RestoreCheck { path, kind, json } => {
+            if *json && !matches!(cli.output, OutputFormat::Table) {
+                Err(goat_errors::coded("GB-242", "restore-check --json prints its own document: leave out -o json|yaml, or --json").into())
+            } else {
+                restore_check::run(&restore_check::Options { path, kind, json: *json, table: matches!(cli.output, OutputFormat::Table).then_some(cli.color) })
             }
         }
         Cmd::Bundle(BundleArgs { env, site, arch, out, ubuntu, sign, dry_run }) => bundle::bundle(&repo, &bundle::Options { env, site, arch, out: out.as_deref(), ubuntu: ubuntu.as_deref(), sign: *sign, dry_run: *dry_run }),

@@ -2224,7 +2224,7 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, 502, fmt.Sprintf("Kratos create failed: %v", err))
 		return
 	}
-	rl, err := cli.MintRecoveryLink(r.Context(), identity.ID)
+	rl, err := s.mintRecoveryRecorded(r.Context(), cli, identity.ID, actor.Email, mintReasonCreated)
 	if err != nil {
 		s.emitAudit(r, actor, "mint_recovery_link", identity, idp.Key, nil, nil, false, "error", err.Error())
 		s.renderError(w, r, 502, fmt.Sprintf("Kratos recovery-link failed: %v", err))
@@ -2271,7 +2271,7 @@ func (s *Server) handleUserMintRecovery(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	rl, err := cli.MintRecoveryLink(r.Context(), id)
+	rl, err := s.mintRecoveryRecorded(r.Context(), cli, id, actor.Email, mintReasonAdmin)
 	if err != nil {
 		s.emitAudit(r, actorFromCtx(r.Context()), "mint_recovery_link", target, idp.Key, nil, nil, false, "error", err.Error())
 		s.renderError(w, r, 502, fmt.Sprintf("Kratos recovery-link failed: %v", err))
@@ -2356,6 +2356,14 @@ func (s *Server) handleUserPatchState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := actorFromCtx(r.Context())
+
+	if newState == "inactive" && target.State == "inactive" {
+		s.emitAudit(r, actor, "patch_state", target, idp.Key,
+			map[string]interface{}{"state": target.State},
+			map[string]interface{}{"state": newState}, false, "refused", alreadyInactiveMsg)
+		s.renderError(w, r, 409, alreadyInactiveMsg)
+		return
+	}
 
 	// Disabling an ADMINS-bearing identity is sensitive — same risk class
 	// as delete (locks them out). Step-up + last-ADMIN guard.
