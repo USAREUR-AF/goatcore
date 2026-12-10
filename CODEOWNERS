@@ -48,6 +48,9 @@
 /ops/ci/ansible-collections.sh                              @USAREUR-AF/goat-owners
 /ops/ci/check-no-agent-references.sh                        @USAREUR-AF/goat-owners
 /ops/ci/check-no-agent-references-in-commits.sh             @USAREUR-AF/goat-owners
+/.github/workflows/_reproduce-binary.yml                    @USAREUR-AF/goat-owners
+/ops/ci/goatbuilder-update-gate.py                          @USAREUR-AF/goat-owners
+/ops/ci/reproduce/                                          @USAREUR-AF/goat-owners
 # Scripts that the owned scripts above call
 /ops/ci/check-error-catalog.py                              @USAREUR-AF/goat-owners
 /ops/ci/docker-build-mirror-fallback.sh                     @USAREUR-AF/goat-owners

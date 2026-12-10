@@ -81,7 +81,15 @@ def strings_of(node) -> list[str]:
     if isinstance(node, str):
         return [node]
     if isinstance(node, dict):
-        return [x for k, v in node.items() for x in strings_of(k) + strings_of(v)]
+        out = []
+        for k, v in node.items():
+            if isinstance(v, (str, int, float, bool)) or v is None:
+                out.append(f"{k}: {v}")  # `uses: ./x` stays one string, so LOCAL_USES sees it
+                if isinstance(v, str) and "\n" in v:
+                    out.append(v)  # a run: block, also read line by line as written
+            else:
+                out.extend(strings_of(k) + strings_of(v))
+        return out
     if isinstance(node, list):
         return [x for v in node for x in strings_of(v)]
     return []
@@ -105,7 +113,9 @@ def job_texts(text: str) -> list[str]:
         return [text]
     jobs = doc.get("jobs") or {}
     top = {k: v for k, v in doc.items() if k != "jobs"}
-    whole = bool(re.search(r"^\s*(pull_request_target|workflow_run):", text, re.M)) or bool(
+    # A called workflow (workflow_call) runs with its caller's token and secrets, so every job in an
+    # owned callee counts.
+    whole = bool(re.search(r"^\s*(pull_request_target|workflow_run|workflow_call):", text, re.M)) or bool(
         re.search(r":\s*write|write-all", yaml.safe_dump(top.get("permissions") or {})))
     out = []
     for job in jobs.values():
@@ -183,13 +193,20 @@ def self_test() -> int:
         (t / ".github/workflows/prt.yml").write_text(
             "on:\n  pull_request_target:\njobs:\n  s:\n    steps:\n      - run: |\n          # scan \u2014 every commit \n"
             "          bash ops/scan.sh \\\n            --all\n")
+        (t / ".github/workflows/act.yml").write_text(
+            "jobs:\n  a:\n    permissions:\n      packages: write\n    steps:\n      - uses: ./ops/x/act\n"
+            "  c:\n    permissions:\n      packages: write\n    uses: ./.github/workflows/_x.yml\n    secrets: inherit\n")
+        (t / ".github/workflows/_x.yml").write_text("on:\n  workflow_call:\njobs:\n  r:\n    steps:\n      - run: |\n"
+                                                    "          echo start \u2014 now\n          ops/edge.sh\n")
+        (t / "ops/edge.sh").write_text("")
         (t / "CODEOWNERS").write_text("/.github/workflows/pub.yml @o\n/.github/workflows/gone.yml @o\n"
-                                      "/.github/workflows/prt.yml @o\n")
+                                      "/.github/workflows/prt.yml @o\n/.github/workflows/act.yml @o\n"
+                                      "/.github/workflows/_x.yml @o\n")
         got = check(t)
-        want = ["sec.yml", "inh.yml", "gone.yml", "ops/build.sh", "ops/scan.sh"]
-        if len(got) != 5 or not all(any(w in g for g in got) for w in want) or any(
+        want = ["sec.yml", "inh.yml", "gone.yml", "ops/build.sh", "ops/scan.sh", "/ops/x/act", "/ops/edge.sh"]
+        if len(got) != 7 or not all(any(w in g for g in got) for w in want) or any(
                 "plain" in g or "tok.yml" in g or "lint.sh" in g for g in got):
-            print("[self-test FAIL] expected refusals for sec.yml, inh.yml, gone.yml, ops/build.sh and ops/scan.sh only, got:", got)
+            print("[self-test FAIL] expected refusals for sec.yml, inh.yml, gone.yml, ops/build.sh, ops/scan.sh, ops/x/act and ops/edge.sh only, got:", got)
             return 1
     print("[self-test ok] an unowned sensitive workflow, an unowned script a write-scoped job runs, and a stale line are refused")
     return 0
