@@ -362,7 +362,7 @@ jobs:
         # --new-bundle-format; the legacy SHA256SUMS.cosign-bundle every released
         # goat and goatbuilder reads needs cosign 2.
         with:
-          cosign-release: v2.5.2
+          cosign-release: v2.6.6
         if: env.SIGN == 'true'
       - name: Sign SHA256SUMS, then verify it the way a downloader does
         if: env.SIGN == 'true'
