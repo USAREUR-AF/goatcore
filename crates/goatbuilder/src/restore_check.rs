@@ -595,6 +595,15 @@ const PG_CALLS: &[&str] = &[
     "gen_random_uuid",
 ];
 
+/// Words pg_dump writes before a `(` that is not a call: key and index
+/// column lists, an enum's labels, a type's attributes, storage options,
+/// index methods, and the keywords before a parenthesised expression (whose
+/// own calls are still checked).
+const PG_PAREN_WORDS: &[&str] = &[
+    "key", "unique", "enum", "as", "default", "with", "where", "and", "or", "not", "include",
+    "btree", "hash", "gist", "gin", "brin", "spgist",
+];
+
 /// The statement shapes pg_dump writes for tables and their rows. A statement
 /// of any other shape is refused.
 fn pg_statement_shapes() -> &'static [Regex] {
@@ -627,19 +636,43 @@ fn pg_statement_shapes() -> &'static [Regex] {
 /// Why one statement of a rendered pg_dump script is not data, or None.
 /// `s` has its string literals emptied (`''`) and its quoted identifiers
 /// replaced by `q`, so neither can hide or fake a keyword or a call.
-fn pg_statement_refusal(s: &str) -> Option<String> {
+fn pg_statement_refusal(s: &str, raw: &str) -> Option<String> {
     static CALL: OnceLock<Regex> = OnceLock::new();
     static WORD: OnceLock<Regex> = OnceLock::new();
+    static HEAD: OnceLock<Regex> = OnceLock::new();
+    // A name followed by `(`, with or without space between (Postgres takes
+    // both), and whether REFERENCES stands before it (a column list).
     let call = CALL.get_or_init(|| {
-        Regex::new(r"(REFERENCES )?([A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)?|q)\(")
-            .expect("static regex")
+        Regex::new(
+            r"(REFERENCES\s+)?([A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)?|q)\s*\(",
+        )
+        .expect("static regex")
     });
     let word = WORD
         .get_or_init(|| Regex::new(r"(?i)\b(CHECK|GENERATED|PROGRAM)\b").expect("static regex"));
-    if let Some(set) = s.strip_prefix("SET ") {
-        let name = set.split([' ', '=']).next().unwrap_or("");
-        return (!PG_SETTINGS.contains(&name))
-            .then(|| format!("sets {name}, which a data dump does not"));
+    // The table a CREATE TABLE or COPY names stands before its column list.
+    let head = HEAD.get_or_init(|| {
+        Regex::new(r"^(?:CREATE (?:UNLOGGED )?TABLE|COPY) \S+ ").expect("static regex")
+    });
+    if let Some(set) = raw.strip_prefix("SET ") {
+        let mut w = set.splitn(2, '=');
+        let name = w.next().unwrap_or("").trim();
+        let value = w.next().unwrap_or("").trim();
+        if !PG_SETTINGS.contains(&name) {
+            return Some(format!("sets {name}, which a data dump does not"));
+        }
+        // Off, the server reads a backslash before a quote as an escape and
+        // the split would no longer see the statements the server sees.
+        if name == "standard_conforming_strings" && value != "on" {
+            return Some(format!(
+                "sets standard_conforming_strings = {value}; only on is read"
+            ));
+        }
+        return None;
+    }
+    if s.starts_with("SELECT pg_catalog.set_config(") {
+        return (raw != "SELECT pg_catalog.set_config('search_path', '', false)")
+            .then(|| "a set_config other than pg_dump's empty search_path".into());
     }
     if !pg_statement_shapes()
         .iter()
@@ -653,17 +686,25 @@ fn pg_statement_refusal(s: &str) -> Option<String> {
             String::from_utf8_lossy(m.as_bytes()).to_uppercase()
         ));
     }
-    for c in call.captures_iter(s.as_bytes()) {
+    if s.starts_with("SELECT pg_catalog.setval(") {
+        return None;
+    }
+    let body = match head.find(s.as_bytes()) {
+        Some(m) => &s[m.end()..],
+        None => s,
+    };
+    for c in call.captures_iter(body.as_bytes()) {
         if c.get(1).is_some() {
             continue;
         }
         let f = String::from_utf8_lossy(&c[2]).to_lowercase();
         let last = f.rsplit('.').next().unwrap_or("");
-        let ours = f == last || f.starts_with("pg_catalog.");
-        let setter = s.starts_with("SELECT pg_catalog.set");
-        if !(ours && PG_CALLS.contains(&last)) && !setter {
-            return Some(format!("calls {f}(), which runs when the restore loads"));
+        let bare = f == last;
+        let ours = bare || f.starts_with("pg_catalog.");
+        if (ours && PG_CALLS.contains(&last)) || (bare && PG_PAREN_WORDS.contains(&last)) {
+            continue;
         }
+        return Some(format!("calls {f}(), which runs when the restore loads"));
     }
     None
 }
@@ -674,9 +715,13 @@ fn pg_statement_refusal(s: &str) -> Option<String> {
 #[derive(Default)]
 struct PgSplit {
     stmt: String,
+    /// The statement as written, strings kept, for the few checks that read a
+    /// literal (a setting's value, set_config's arguments).
+    raw: String,
     quote: Option<char>,
     in_copy: bool,
-    out: Vec<String>,
+    /// Each statement: (masked, raw), whitespace collapsed.
+    out: Vec<(String, String)>,
 }
 
 impl PgSplit {
@@ -687,54 +732,76 @@ impl PgSplit {
             }
             return Ok(());
         }
+        let collapse = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut chars = line.chars().peekable();
         while let Some(c) = chars.next() {
             match self.quote {
                 Some(q) => {
+                    self.raw.push(c);
+                    // With standard_conforming_strings on (the only value
+                    // allowed) a backslash is literal; pg_dump writes none in a
+                    // definition, and refusing it keeps the split and the
+                    // server reading quotes alike.
+                    if q == '\'' && c == '\\' {
+                        return Err("a backslash inside a string, which could hide a quote".into());
+                    }
                     if c == q {
                         if chars.peek() == Some(&q) {
                             chars.next();
+                            self.raw.push(q);
                         } else {
                             self.quote = None;
                             self.stmt.push_str(if q == '\'' { "'" } else { "q" });
                         }
                     }
                 }
-                None => {
-                    match c {
-                        '\'' => {
-                            // An E'' string's backslashes could hide a quote; refuse.
-                            if self.stmt.ends_with(['E', 'e']) {
-                                return Err("an escaped string (E'...'), which pg_dump does not write for data".into());
-                            }
-                            self.quote = Some('\'');
-                            self.stmt.push('\'');
+                None => match c {
+                    '\'' => {
+                        // An E'' string's backslashes could hide a quote; refuse.
+                        if self.stmt.ends_with(['E', 'e']) {
+                            return Err("an escaped string (E'...'), which pg_dump does not write for data".into());
                         }
-                        '"' => self.quote = Some('"'),
-                        '$' => return Err("a dollar-quoted body, which only code has".into()),
-                        '-' if chars.peek() == Some(&'-') => break,
-                        ';' => {
-                            let s = self.stmt.split_whitespace().collect::<Vec<_>>().join(" ");
-                            self.stmt.clear();
-                            if !s.is_empty() {
-                                if s.starts_with("COPY ") && s.ends_with(" FROM stdin") {
-                                    self.in_copy = true;
-                                }
-                                self.out.push(s);
-                            }
-                            if self.in_copy {
-                                return Ok(());
-                            }
-                        }
-                        _ => self.stmt.push(c),
+                        self.quote = Some('\'');
+                        self.stmt.push('\'');
+                        self.raw.push(c);
                     }
-                }
+                    '"' => {
+                        self.quote = Some('"');
+                        self.raw.push(c);
+                    }
+                    '$' => return Err("a dollar-quoted body, which only code has".into()),
+                    '/' if chars.peek() == Some(&'*') => {
+                        return Err("a block comment, which pg_dump does not write and which could hide a quote".into())
+                    }
+                    '-' if chars.peek() == Some(&'-') => break,
+                    ';' => {
+                        let (s, r) = (collapse(&self.stmt), collapse(&self.raw));
+                        self.stmt.clear();
+                        self.raw.clear();
+                        if !s.is_empty() {
+                            if s.starts_with("COPY ") && s.ends_with(" FROM stdin") {
+                                self.in_copy = true;
+                            }
+                            self.out.push((s, r));
+                        }
+                        if self.in_copy {
+                            return Ok(());
+                        }
+                    }
+                    _ => {
+                        self.stmt.push(c);
+                        self.raw.push(c);
+                    }
+                },
             }
         }
         // A line break between words is a space; inside a string literal it is
-        // part of the (emptied) literal.
+        // part of the literal.
         if self.quote.is_none() {
             self.stmt.push(' ');
+            self.raw.push(' ');
+        } else {
+            self.raw.push('\n');
         }
         Ok(())
     }
@@ -760,9 +827,9 @@ fn pg_script_refusals(script: impl io::BufRead) -> io::Result<Vec<(String, Strin
             stopped = true;
             continue;
         }
-        for s in split.out.drain(..) {
+        for (s, raw) in split.out.drain(..) {
             n += 1;
-            if let Some(why) = pg_statement_refusal(&s) {
+            if let Some(why) = pg_statement_refusal(&s, &raw) {
                 let shown: String = s.chars().take(60).collect();
                 out.push((format!("SQL statement {n} ({shown})"), why));
             }
@@ -1200,7 +1267,7 @@ mod tests {
     fn code_in_the_script_is_refused_whatever_its_label() {
         for (extra, want) in [
             ("CREATE TABLE app.t (\n    x integer,\n    CONSTRAINT c CHECK ((x > 0))\n);\n", "holds CHECK"),
-            ("CREATE TABLE app.t (\n    x integer CHECK ((lo_export(lo_from_bytea(0, '\\x00'), '/tmp/x') > 0))\n);\n", "holds CHECK"),
+            ("CREATE TABLE app.t (\n    x integer CHECK ((lo_export(lo_from_bytea(0, 'x00'), '/tmp/x') > 0))\n);\n", "holds CHECK"),
             ("CREATE TABLE app.t (\n    x integer DEFAULT pg_read_file('/etc/shadow')::integer\n);\n", "calls pg_read_file()"),
             ("CREATE TABLE app.t (\n    x integer GENERATED ALWAYS AS ((y * 2)) STORED\n);\n", "holds GENERATED"),
             ("ALTER TABLE ONLY app.t ALTER COLUMN x SET DEFAULT app.f();\n", "calls app.f()"),
@@ -1220,6 +1287,12 @@ mod tests {
             ("CREATE TABLE app.t (\n    y text DEFAULT E'\\\\'\n);\n", "escaped string"),
             ("ALTER TABLE ONLY app.parent ATTACH PARTITION app.child FOR VALUES IN (1);\n", "not one of the table"),
             ("CREATE TABLE app.t (\n    y text\n", "ends inside a statement"),
+            ("SET standard_conforming_strings = off;\nCOMMENT ON TABLE app.t IS '\\''; SELECT lo_export(1, 2); -- ';\n;\n", "standard_conforming_strings = off"),
+            ("COMMENT ON TABLE app.t IS '\\''; SELECT lo_export(1, 2); -- ';\n", "backslash inside a string"),
+            ("CREATE TABLE app.t (a integer /* ' */ ); SELECT lo_export(1, 2); /* ' */ );\n", "block comment"),
+            ("ALTER TABLE ONLY app.t ALTER COLUMN b SET DEFAULT lo_export (1, 2);\nCOPY app.t (a) FROM stdin;\n1\n\\.\n", "calls lo_export()"),
+            ("CREATE INDEX t_idx ON app.t USING btree (lower (name));\n", "calls lower()"),
+            ("SELECT pg_catalog.set_config('session_replication_role', 'replica', false);\n", "set_config other than"),
         ] {
             let got = script(extra);
             assert!(got.iter().any(|(_, w)| w.contains(want)), "{extra:?}: want {want}: {got:?}");
