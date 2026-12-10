@@ -129,10 +129,9 @@ jobs:
           t=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
           {
             echo "# cpu $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ *//') x$(nproc); kernel $(uname -r)"
-            find -L "$t" -type f \( -path "*/deps/*" -o -path "*/build/*/output" \) ! -name '*.d' -print0 |
+            find -L "$t" -type f ! -name '*.d' ! -name '.*' ! -path '*/fingerprint/*' ! -path '*/incremental/*' -print0 |
               xargs -0 -r sha256sum | sed "s#  $t/#  #" | sort -k2
           } > "$m"
-          ls -la "$t" "$t/$RUST_TARGET/release" | head -20
           echo "$(grep -c . "$m") files recorded in $m"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
