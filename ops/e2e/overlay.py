@@ -106,6 +106,12 @@ def fleet_pins(canary_ref, secret_ref, release_ref=None, extra=None, opt_in=None
         "e2e-canary": {
             "var": "e2e_canary_image",
             "image_workflow": ".github/workflows/e2e-canary-image.yml",
+            # The harness builds and pushes these images itself, into its own
+            # registry: no GitHub workflow built them, so none attested them. The
+            # pins say so, and the deploy-time attestation check (ADR 1324
+            # decision 12) does not hold them; a pin naming goatcore would be
+            # refused, as it should be for an unattested image.
+            "image_repository": "hermetic/e2e-harness",
             "ledger_component": "e2e-canary",
             "fleet": canary_ref,
         },
@@ -116,6 +122,7 @@ def fleet_pins(canary_ref, secret_ref, release_ref=None, extra=None, opt_in=None
             # below maps this canary to a browser row: the release driver's
             # toolchain preflight is exercised on it, never on e2e-canary.
             "image_workflow": ".github/workflows/e2e-canary-secret-image.yml",
+            "image_repository": "hermetic/e2e-harness",
             "deploy_playbook": "e2e-canary-secret-deploy.yml",
             "ledger_component": "e2e-canary-secret",
             "fleet": secret_ref,
