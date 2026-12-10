@@ -17,10 +17,14 @@ check refuses (exit 1) when, against REF:
   - a function that is new exceeds the threshold;
   - a function whose lines changed exceeds the threshold and either is not in the
     baseline or scores higher than its baseline entry;
-  - a function in the baseline scores higher than its entry: among the changed
-    files, or anywhere with --whole-tree (the weekly run, whose coverage is
-    every test's).
-A function is keyed "path::Qualified.name". Exit 2: cannot read an input.
+  - with --whole-tree (the weekly run, whose coverage is every test's): any
+    function in the baseline scores higher than its entry.
+On a pull request only the functions whose lines changed are judged: the
+change's coverage comes from the tests that name its files, a subset of what
+the baseline was measured with, so an unchanged function would read lower.
+A file the change renamed keeps its functions' baseline entries.
+A function is keyed "path::Qualified.name"; a closure is "path::outer.inner".
+Exit 2: cannot read an input.
 """
 from __future__ import annotations
 
@@ -52,12 +56,21 @@ def measured_files(root: Path) -> list[str]:
 
 
 def functions(source: str) -> list[tuple[str, int, int, int]]:
-    """(qualified name, first line, last line, complexity) for every function and method."""
+    """(qualified name, first line, last line, complexity) for every function and
+    method, and every function nested in one (a closure, "outer.inner"): radon
+    leaves a closure's branches out of the function that holds it, so a closure
+    is a function of its own here, or it would never be scored."""
     out = []
+
+    def add(f, name: str) -> None:
+        out.append((name, f.lineno, f.endline, f.complexity))
+        for c in getattr(f, "closures", None) or []:
+            add(c, f"{name}.{c.name}")
+
     for block in cc_visit(source):
         items = block.methods if isinstance(block, Class) else [block]
         for f in items:
-            out.append((f.fullname, f.lineno, f.endline, f.complexity))
+            add(f, f.fullname)
     return out
 
 
@@ -106,6 +119,17 @@ def changed_lines(root: Path, base: str) -> dict[str, set[int]]:
     return out
 
 
+def renames(root: Path, base: str) -> dict[str, str]:
+    """New path -> old path for each .py file the change renamed or moved."""
+    out = git("diff", "--name-status", "-M", f"{base}...HEAD", "--", "*.py", cwd=root)
+    pairs = {}
+    for line in out.splitlines():
+        cols = line.split("\t")
+        if cols[0].startswith("R") and len(cols) == 3:
+            pairs[cols[2]] = cols[1]
+    return pairs
+
+
 def base_names(root: Path, base: str, path: str) -> set[str]:
     try:
         src = git("show", f"{base}:{path}", cwd=root)
@@ -148,28 +172,38 @@ def cmd_check(args, scores, _unparsed) -> int:
     root = Path(args.root)
     listed: dict[str, float] = load(Path(args.baseline)).get("crap", {})
     failures = []
-    for path, lines in sorted(changed_lines(root, args.base).items()):
+    changed = changed_lines(root, args.base)
+    moved = renames(root, args.base)
+
+    def listed_key(key: str) -> str:
+        """The baseline key of a function, under its old path when the change moved its file."""
+        path, name = key.split("::", 1)
+        return f"{moved.get(path, path)}::{name}"
+
+    def touched(e: dict) -> bool:
+        return any(e["first"] <= n <= e["last"] for n in changed.get(e["path"], ()))
+
+    for path, lines in sorted(changed.items()):
         if EXCLUDE.search(path):
             continue
-        before = base_names(root, args.base, path)
+        before = base_names(root, args.base, moved.get(path, path))
         for key, e in scores.items():
-            if e["path"] != path or not any(e["first"] <= n <= e["last"] for n in lines):
+            if e["path"] != path or not touched(e):
                 continue
             name = key.split("::", 1)[1]
             if e["crap"] <= args.threshold:
                 continue
+            was = listed.get(listed_key(key))
             if name not in before:
                 failures.append(f"new function over {args.threshold:g}: {fmt_row(key, e)}")
-            elif key not in listed or e["crap"] > listed[key]:
+            elif was is None or e["crap"] > was:
                 failures.append(f"changed function over {args.threshold:g}: {fmt_row(key, e)}")
-    changed = changed_lines(root, args.base)
-    for key, was in sorted(listed.items()):
-        now = scores.get(key)
-        # coverage from a change's own tests says nothing about other files: judge only theirs
-        if not args.whole_tree and (not now or now["path"] not in changed):
-            continue
-        if now and now["crap"] > was:
-            failures.append(f"CRAP rose above its baseline {was:g}: {fmt_row(key, now)}")
+    if args.whole_tree:
+        # every test's coverage: every baseline entry is held
+        for key, was in sorted(listed.items()):
+            now = scores.get(key)
+            if now and now["crap"] > was:
+                failures.append(f"CRAP rose above its baseline {was:g}: {fmt_row(key, now)}")
     for f in failures:
         print(f)
     if failures:

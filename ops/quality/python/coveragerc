@@ -15,3 +15,7 @@ omit =
 [report]
 # a file a subprocess ran that is gone by report time (a generated plugin) is left out, not an error
 ignore_errors = true
+# Nothing is excluded: coverage.py's default would drop a "# pragma: no cover"
+# line from both the ran and the missing lines, and lift the function's CRAP.
+exclude_lines =
+    \A(?!x)x

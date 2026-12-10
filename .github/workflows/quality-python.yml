@@ -4,9 +4,10 @@ name: quality-python
 # tools in ops/quality/python. On a pull request: the tests that bear on the
 # changed .py files run under coverage, a new or changed function over the CRAP
 # threshold is refused, and the mutants on the changed lines of a file in a
-# mutation scope must score at least that scope's baseline. Weekly: every
-# test under coverage, the CRAP report, and every scope in full, sharded.
-# baseline.json may only improve. Not a required check.
+# mutation scope must score at least that scope's baseline; baseline.json and
+# quality.toml may only tighten against the base branch's (ratchet.py). Weekly
+# (the weekly-path-filtered dispatch): every test under coverage, the CRAP
+# report, and every scope in full, sharded. Not a required check.
 
 on:
   pull_request:
@@ -14,8 +15,8 @@ on:
       - '**/*.py'
       - 'ops/quality/python/**'
       - '.github/workflows/quality-python.yml'
-  schedule:
-    - cron: '41 2 * * 0'
+  # The weekly run is ops/ci/weekly-path-filtered.py's Monday dispatch of every
+  # path-filtered workflow; a schedule here as well ran the full set twice.
   workflow_dispatch:
 
 permissions:
@@ -46,6 +47,10 @@ jobs:
         run: python3 -m pip install -q -r ops/quality/python/requirements.txt pyyaml jsonschema ansible-core jinja2 yamllint
       - name: the tools' own tests
         run: python3 -m pytest -q ops/quality/python
+      # The steps below judge the change against the baseline.json and quality.toml
+      # in its own tree, so those may only tighten against the base branch's.
+      - name: baseline.json and quality.toml are no looser than the base branch's
+        run: python3 ops/quality/python/ratchet.py --base "origin/$GITHUB_BASE_REF"
       - name: the change's tests under coverage
         timeout-minutes: 20
         run: python3 ops/quality/python/measure.py changed --base "origin/$GITHUB_BASE_REF" --out "$RUNNER_TEMP/coverage.json" -n 4
@@ -132,7 +137,10 @@ jobs:
           SCOPE: ${{ matrix.scope }}
           SHARD: ${{ matrix.shard }}
         run: python3 ops/quality/python/mutate.py scope "$SCOPE" --shard "$SHARD" --workers 4 --out "$RUNNER_TEMP/mutation"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # Whatever the shard wrote is kept; a shard that wrote nothing is named
+      # missing by the check below, which refuses a scope judged on part of it.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutation-${{ strategy.job-index }}
           path: ${{ runner.temp }}/mutation
@@ -150,4 +158,4 @@ jobs:
           pattern: mutation-*
           path: ${{ runner.temp }}/mutation
       - name: every scope at or above its baseline
-        run: python3 ops/quality/python/mutate.py check --results "$RUNNER_TEMP/mutation" --merged "$RUNNER_TEMP/merged.json"
+        run: python3 ops/quality/python/mutate.py check --results "$RUNNER_TEMP/mutation" --merged "$RUNNER_TEMP/merged.json" --every-scope

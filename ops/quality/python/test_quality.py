@@ -24,6 +24,7 @@ def load(name: str):
 
 crap = load("crap")
 mutate = load("mutate")
+ratchet = load("ratchet")
 
 SIMPLE = "def one(x):\n    return x + 1\n"
 BRANCHY = "def many(x):\n" + "".join(f"    if x == {i}:\n        return {i}\n" for i in range(12)) + "    return -1\n"
@@ -135,14 +136,50 @@ def test_check_judges_an_unchanged_file_only_with_whole_tree(repo: Path, capsys)
     assert "rose above its baseline" in capsys.readouterr().out
 
 
-def test_check_holds_a_listed_function_in_a_changed_file(repo: Path, capsys):
+def test_check_leaves_an_unchanged_function_of_a_changed_file_alone(repo: Path):
+    # The change's coverage comes from the tests that name the file, a subset of
+    # what the baseline was measured with: an untouched function would read lower.
     commit(repo, "ops/b.py", BRANCHY)
     git(repo, "branch", "-f", "base")
     commit(repo, "ops/b.py", BRANCHY + "\n\ndef other():\n    return 0\n")
     cov = str(coverage_json(repo, {}))
     assert run_crap(repo, "check", "--coverage", cov, "--base", "base",
+                    baseline={"crap": {"ops/b.py::many": 50.0}}) == 0
+
+
+def test_check_holds_a_changed_function_of_a_changed_file(repo: Path, capsys):
+    commit(repo, "ops/b.py", BRANCHY)
+    git(repo, "branch", "-f", "base")
+    commit(repo, "ops/b.py", BRANCHY.replace("return 3", "return 33"))
+    cov = str(coverage_json(repo, {}))
+    assert run_crap(repo, "check", "--coverage", cov, "--base", "base",
                     baseline={"crap": {"ops/b.py::many": 50.0}}) == 1
-    assert "rose above its baseline" in capsys.readouterr().out
+    assert "changed function over 30" in capsys.readouterr().out
+
+
+def test_check_keeps_the_baseline_of_a_renamed_file(repo: Path, capsys):
+    commit(repo, "ops/b.py", BRANCHY)
+    git(repo, "branch", "-f", "base")
+    git(repo, "mv", "ops/b.py", "ops/c.py")
+    commit(repo, "ops/c.py", BRANCHY.replace("return 3", "return 33"))
+    cov = str(coverage_json(repo, {}))
+    assert run_crap(repo, "check", "--coverage", cov, "--base", "base",
+                    baseline={"crap": {"ops/b.py::many": 182.0}}) == 0
+    assert run_crap(repo, "check", "--coverage", cov, "--base", "base",
+                    baseline={"crap": {"ops/b.py::many": 100.0}}) == 1
+    assert "new function" not in capsys.readouterr().out
+
+
+def test_a_closure_is_a_function_of_its_own():
+    src = "def outer(x):\n    def inner(y):\n" + "".join(
+        f"        if y == {i}:\n            return {i}\n" for i in range(40)) + "        return 0\n    return inner(x)\n"
+    rows = {name: comp for name, _f, _l, comp in crap.functions(src)}
+    assert rows == {"outer": 1, "outer.inner": 41}
+
+
+def test_the_coverage_settings_exclude_no_line():
+    rc = (HERE / "coveragerc").read_text()
+    assert "exclude_lines =" in rc and "\\A(?!x)x" in rc
 
 
 def test_changed_lines_reads_new_side_hunks(repo: Path):
@@ -207,6 +244,41 @@ def test_check_passes_a_scope_at_its_baseline(tmp_path: Path):
 
 def test_check_passes_a_scope_with_no_baseline(tmp_path: Path):
     assert check(tmp_path, [result("new", "0/1", 1, 9)], {}) == 0
+
+
+def test_a_scope_judged_on_part_of_its_shards_is_refused():
+    config = {"scope": {"s": {"files": ["ops/a.py"], "shards": 3}, "t": {"files": ["ops/b.py"]}}}
+    partial = mutate.merge([result("s", "0/3", 700, 300)])
+    out = mutate.missing_shards(config, partial, every_scope=False)
+    assert out == ["s: shard(s) 1/3, 2/3 missing; the scope is not judged on part of its mutants"]
+    out = mutate.missing_shards(config, partial, every_scope=True)
+    assert any(o.startswith("t: no result") for o in out)
+    whole = mutate.merge([result("s", f"{k}/3", 1, 0) for k in range(3)] + [result("t", "0/1", 1, 0)])
+    assert mutate.missing_shards(config, whole, every_scope=True) == []
+    lines = mutate.merge([{**result("s", "0/1", 1, 0), "lines_only": True}])
+    assert mutate.missing_shards(config, lines, every_scope=False) == []
+
+
+def test_summarize_counts_a_timeout_apart_from_a_catch(tmp_path: Path):
+    import sqlite3
+    db = tmp_path / "s.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("create table mutation_specs (job_id, module_path, start_pos_row, operator_name, definition_name)")
+    con.execute("create table work_results (job_id, worker_outcome, test_outcome, output, diff)")
+    rows = [(1, "normal", "killed", "timeout"), (2, "normal", "killed", "boom"), (3, "normal", "survived", ""),
+            (4, "normal", "incompetent", ""), (5, "skipped", "", ""), (6, "abnormal", "", "")]
+    for job, worker, test, output in rows:
+        con.execute("insert into mutation_specs values (?, 'ops/a.py', ?, 'core/X', 'f')", (job, job))
+        con.execute("insert into work_results values (?, ?, ?, ?, '')", (job, worker, test, output))
+    con.commit()
+    c = mutate.summarize(db, ["ops/a.py"])["files"]["ops/a.py"]
+    assert (c["timeout"], c["caught"], c["missed"], c["unviable"], c["error"]) == (1, 1, 1, 1, 1)
+
+
+def test_no_mutate_lines_reads_the_marked_lines(tmp_path: Path):
+    (tmp_path / "ops").mkdir()
+    (tmp_path / "ops" / "a.py").write_text("x = 1\ny = x > 0  # pragma: no mutate (equivalent: x is 1)\nz = 2\n")
+    assert mutate.no_mutate_lines(tmp_path, ["ops/a.py", "ops/gone.py"]) == {"ops/a.py": {2}}
 
 
 def test_the_committed_config_parses_and_names_existing_files():
@@ -362,3 +434,62 @@ def test_matrix_and_list_name_every_scope_shard(capsys):
         {"scope": "a", "shard": "0/1"}, {"scope": "b", "shard": "0/2"}, {"scope": "b", "shard": "1/2"}]
     assert mutate.cmd_list(None, config) == 0
     assert capsys.readouterr().out == "a: 1 files, 1 shard(s)\nb: 1 files, 2 shard(s)\n"
+
+
+# --- ratchet.py: the pull request's baseline and config may only tighten ------------------
+
+BASE_LINE = {"crap_threshold": 30, "crap": {"ops/a.py::f": 60.0, "ops/b.py::g": 40.0},
+             "mutation": {"s": {"score": 0.8}, "t": {"score": 0.5}}}
+BASE_CONFIG = {"mutation": {"exclude-operators": ["core/X"]}, "measure": {"skip": {"tests/x.py": "why"}},
+               "scope": {"s": {"files": ["ops/a.py", "ops/b.py"], "tests": ["tests/test_a.py"]},
+                         "t": {"files": ["ops/c.py"], "command": "python3 t.py",
+                               "commands": {"ops/c.py": "python3 c.py"}}}}
+
+
+def copy(d: dict) -> dict:
+    return json.loads(json.dumps(d))
+
+
+def test_ratchet_passes_the_same_or_tighter():
+    assert ratchet.baseline_problems(BASE_LINE, copy(BASE_LINE), set()) == []
+    tighter = {"crap_threshold": 25, "crap": {"ops/a.py::f": 50.0},
+               "mutation": {"s": {"score": 0.9}, "t": {"score": 0.5}, "new": {"score": 0.1}}}
+    assert ratchet.baseline_problems(BASE_LINE, tighter, {"ops/a.py"}) == []
+    more = copy(BASE_CONFIG)
+    more["scope"]["s"]["tests"].append("tests/test_more.py")
+    more["scope"]["t"]["command"] += " && python3 more.py"
+    more["mutation"]["exclude-operators"] = []
+    assert ratchet.config_problems(BASE_CONFIG, more) == []
+
+
+def test_ratchet_refuses_a_looser_baseline():
+    h = copy(BASE_LINE)
+    h["crap_threshold"] = 40
+    h["crap"]["ops/a.py::f"] = 61.0
+    h["crap"]["ops/d.py::new"] = 45.0
+    h["mutation"]["s"]["score"] = 0.7
+    del h["mutation"]["t"]
+    out = " | ".join(ratchet.baseline_problems(BASE_LINE, h, {"ops/d.py"}))
+    for want in ("crap_threshold rose", "CRAP raised: ops/a.py::f", "row added for a file this change touches: ops/d.py::new",
+                 "mutation score lowered: s", "mutation scope dropped from the baseline: t"):
+        assert want in out, out
+    # a row for a file the change leaves alone records the base's code (a re-measure)
+    assert ratchet.baseline_problems(BASE_LINE, {**copy(BASE_LINE), "crap": {**BASE_LINE["crap"], "ops/d.py::new": 45.0}},
+                                     set()) == []
+
+
+def test_ratchet_refuses_a_looser_config():
+    h = copy(BASE_CONFIG)
+    h["mutation"]["exclude-operators"].append("core/Y")
+    h["measure"]["skip"]["tests/y.py"] = "why"
+    h["scope"]["s"]["files"] = ["ops/a.py"]
+    h["scope"]["s"]["tests"] = []
+    h["scope"]["t"]["command"] = "true"
+    h["scope"]["t"]["commands"]["ops/c.py"] = "true"
+    out = " | ".join(ratchet.config_problems(BASE_CONFIG, h))
+    for want in ("exclude-operators pattern added: core/Y", "measure.skip entry added: tests/y.py",
+                 "file left scope s: ops/b.py", "test left scope s: tests/test_a.py",
+                 "scope t's command no longer starts", "command for ops/c.py no longer starts"):
+        assert want in out, out
+    del h["scope"]["t"]
+    assert "scope dropped from quality.toml: t" in ratchet.config_problems(BASE_CONFIG, h)

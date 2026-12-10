@@ -27,15 +27,17 @@ usage:
   mutate.py matrix                                 the scheduled run's jobs, JSON
   mutate.py scope NAME [--shard K/N] [--workers N] [--out DIR]
   mutate.py changed --base REF [--workers N] [--out DIR]
-  mutate.py check --results DIR [--baseline baseline.json] [--merged OUT]
+  mutate.py check --results DIR [--baseline baseline.json] [--merged OUT] [--every-scope]
 
 `scope` mutates every file of the scope (shard K of N: every Nth mutant from the
 Kth, in a fixed order). `changed` mutates the lines that changed against REF in
 every changed file that belongs to a scope. Both write DIR/<scope>.<K>of<N>.json:
 counts per file, and each missed mutant with its line and diff. `check` merges
 the shards of each scope and refuses (exit 1) when a scope scores below its
-baseline, or the mutants on a change's lines score below the baseline of the
-file's scope. Workers run in hard-linked copies of the tree (`cp -al`, Linux),
+baseline, the mutants on a change's lines score below the baseline of the
+file's scope, a scope run in shards lacks one, or (with --every-scope) a scope
+has no result. A line marked "# pragma: no mutate" (an equivalent mutant a
+person has read) is not mutated. Workers run in hard-linked copies of the tree (`cp -al`, Linux),
 one per worker; every file of the scope is a real copy there.
 """
 from __future__ import annotations
@@ -176,6 +178,12 @@ def run_session(root: Path, pool: Workers, files: list[str], command: str, scope
                            if not any(e.match(m.operator_name) for e in exclude for m in it.mutations)),
                           key=lambda it: [(m.module_path, tuple(m.start_pos), m.operator_name, m.occurrence)
                                           for m in it.mutations])
+            # A line marked "# pragma: no mutate" holds an equivalent mutant a
+            # person has read: none of its mutants is run (and the mark shows in
+            # the diff a reviewer reads).
+            marked = no_mutate_lines(root, files)
+            kept = [it for it in kept if not any(m.start_pos[0] in marked.get(str(m.module_path), ())
+                                                 for m in it.mutations)]
             k, n = shard
             run = [it for i, it in enumerate(kept) if i % n == k]
             if only_lines is not None:
@@ -198,6 +206,21 @@ def run_session(root: Path, pool: Workers, files: list[str], command: str, scope
         return result
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+NO_MUTATE = re.compile(r"#\s*pragma:\s*no mutate\b")
+
+
+def no_mutate_lines(root: Path, files: list[str]) -> dict[str, set[int]]:
+    """Per file, the lines marked "# pragma: no mutate"."""
+    out: dict[str, set[int]] = {}
+    for f in files:
+        try:
+            text = (root / f).read_text(encoding="utf-8")
+        except OSError:
+            continue
+        out[f] = {n for n, line in enumerate(text.splitlines(), 1) if NO_MUTATE.search(line)}
+    return out
 
 
 def empty_counts() -> dict:
@@ -351,12 +374,32 @@ def cmd_changed(args, config) -> int:
     return 0
 
 
+def missing_shards(config: dict, merged: dict[str, dict], every_scope: bool) -> list[str]:
+    """A scope run in shards is judged only on all of them; with every_scope, a scope
+    with no result at all is missing too (a shard that timed out leaves none)."""
+    out = []
+    scopes = config.get("scope", {})
+    for name, s in scopes.items():
+        n = s.get("shards", 1)
+        r = merged.get(name)
+        if r is None:
+            if every_scope:
+                out.append(f"{name}: no result: every one of its {n} shard(s) is missing")
+            continue
+        if r.get("lines_only"):
+            continue
+        gone = sorted(set(f"{k}/{n}" for k in range(n)) - set(r.get("shards", [])))
+        if gone:
+            out.append(f"{name}: shard(s) {', '.join(gone)} missing; the scope is not judged on part of its mutants")
+    return out
+
+
 def cmd_check(args, config) -> int:
     base = json.loads(Path(args.baseline).read_text()).get("mutation", {})
     merged = merge([json.loads(f.read_text()) for f in sorted(Path(args.results).rglob("*.json"))])
     if args.merged:
         Path(args.merged).write_text(json.dumps(merged, indent=1, sort_keys=True))
-    failures = []
+    failures = missing_shards(config, merged, args.every_scope)
     for r in merged.values():
         for path, c in sorted(r["files"].items()):
             for m in c["missed_mutants"]:
@@ -397,6 +440,8 @@ def main(argv: list[str]) -> int:
     c.add_argument("--results", required=True)
     c.add_argument("--baseline", default=str(DEFAULT_BASELINE))
     c.add_argument("--merged", help="write the merged per-scope results here")
+    c.add_argument("--every-scope", action="store_true",
+                   help="refuse a quality.toml scope with no result (the scheduled run of every scope)")
     args = ap.parse_args(argv)
     # a TERM (a job's time bound) unwinds through Workers.close, so no worker outlives the run
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
