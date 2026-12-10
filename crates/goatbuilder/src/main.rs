@@ -798,6 +798,15 @@ pub enum Cmd {
         /// 2026-01-31T00:00:00Z): every signed record must be made after it.
         #[arg(long, value_name = "TIME", required_if_eq("mode", "eviction"))]
         compromised_since: Option<String>,
+        /// The sites presumed compromised, comma-separated, as extract
+        /// --mode eviction takes them: every signed record must name the same.
+        #[arg(
+            long,
+            value_name = "SITE,...",
+            value_delimiter = ',',
+            required_if_eq("mode", "eviction")
+        )]
+        scope: Vec<String>,
         /// The administrative workstation's goat-rebuild-workstation/v1
         /// record, signed by its operator beside it (<FILE>.sig).
         #[arg(long, value_name = "FILE")]
@@ -2495,11 +2504,11 @@ fn main() {
             }
         }
         Cmd::Pins { check } => pins::run(&repo, *check),
-        Cmd::RebuildCheck { env, mode, release_dir, version, bundle, compromised_since, workstation, ca_custody, token_statement, json } => {
+        Cmd::RebuildCheck { env, mode, release_dir, version, bundle, compromised_since, scope, workstation, ca_custody, token_statement, json } => {
             if *json && !matches!(cli.output, OutputFormat::Table) {
                 Err(goat_errors::coded("GB-242", "rebuild-check --json prints its own document: leave out -o json|yaml, or --json").into())
             } else {
-                rebuild_check::run(&repo, &rebuild_check::Options { env, mode, release_dir: release_dir.as_deref(), version: version.as_deref(), bundle: bundle.as_deref(), compromised_since: compromised_since.as_deref(), workstation: workstation.as_deref(), custody: ca_custody.as_deref(), tokens: token_statement, json: *json, table: matches!(cli.output, OutputFormat::Table).then_some(cli.color) })
+                rebuild_check::run(&repo, &rebuild_check::Options { env, mode, release_dir: release_dir.as_deref(), version: version.as_deref(), bundle: bundle.as_deref(), compromised_since: compromised_since.as_deref(), scope, workstation: workstation.as_deref(), custody: ca_custody.as_deref(), tokens: token_statement, json: *json, table: matches!(cli.output, OutputFormat::Table).then_some(cli.color) })
             }
         }
         Cmd::Extract { env, site, signer, key, out, at_site, via, dry_run, mode, scope, compromised_since } => extract::run(

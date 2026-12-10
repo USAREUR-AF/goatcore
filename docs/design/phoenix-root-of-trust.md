@@ -14,13 +14,14 @@ burnt down. `goatbuilder rebuild-check` checks them in that order and passes onl
 hygiene rebuild needs no root-of-trust check: decision 8 applies to an eviction rebuild only.
 
 ```
-goatbuilder rebuild-check <ENV> --mode eviction --compromised-since <TIME> --release-dir <DIR> --version <VERSION> --bundle <BUNDLE> \
+goatbuilder rebuild-check <ENV> --mode eviction --compromised-since <TIME> --scope <SITE,...> --release-dir <DIR> --version <VERSION> --bundle <BUNDLE> \
     [--workstation <FILE>] [--ca-custody <FILE>] [--token-statement <FILE>]... [--json]
 goatbuilder rebuild-check <ENV> --mode hygiene
 ```
 
 `<ENV>` must be declared in `ops/goatbuilder/goatbuilder.yaml` (GB-241). In eviction mode
-`--compromised-since` (RFC 3339, the earliest time the intruder may have been in), `--release-dir`,
+`--compromised-since` (RFC 3339, the earliest time the intruder may have been in), `--scope` (the sites
+presumed compromised, comma-separated, as `extract --mode eviction` takes them), `--release-dir`,
 `--version` and `--bundle` are required; leaving one out, a time that is not RFC 3339, or a `--version`
 that is not a version, is a usage error (GB-242). The record flags are optional on the command line, but
 the row each one feeds fails without it. The verb reads the checkout and the files it is given, and changes
@@ -38,7 +39,7 @@ row's check does not exist yet, so the row cannot pass.
 | 3 | `configuration commits` | every overlay commit since the last reviewed baseline checked with `git verify-commit` against the overlay's allowed signers | designed, not built; always `NOT BUILT` |
 | 4 | `extract signer and approvers` | every key on `goatnet_rebuild_approvers` is a FIDO2 hardware key (`sk-ssh-ed25519@openssh.com` or `sk-ecdsa-sha2-nistp256@openssh.com`); the list is read at a signed commit older than `compromised_since`; a change after that time carries a second approver's signature; each approver records that their token was not used on a host in scope (a signed token statement, §5) | key types and token statements built; the list's history designed, not built |
 | 5 | `offline CA` | a custody record (§5), signed by its custodian, showing the goatnet's offline CA was never on a host in scope, or that it was rotated after `compromised_since` | built |
-| 6 | `administrative workstation` | the operator's signed record (§5) that the workstation was installed from known-good media for this rebuild, never joined the goatnet's mesh, and runs the goatbuilder verified in row 1: the record's `goatbuilder_sha256` must equal the SHA-256 of the goatbuilder running the check | built |
+| 6 | `administrative workstation` | the operator's signed record (§5) that the workstation was installed from known-good media for this rebuild, never joined the goatnet's mesh, and runs the goatbuilder verified in row 1: the record's `goatbuilder_sha256` must equal the SHA-256 of the goatbuilder running the check, and that digest must be one listed in the `SHA256SUMS` row 1 verified (so row 6 fails whenever row 1 does) | built |
 
 **Row 4 in detail.** The list is read as `goatbuilder extract` reads it (`extract::approvers`): for each
 declared site of the environment, `goatnet_rebuild_approvers` in `group_vars/<site>_hosts/`, else
@@ -79,9 +80,12 @@ validation record and the privileged review page. The refusal still goes to stde
 Rows 4 to 6 read records that people write and sign for this rebuild. Each is a JSON file, signed beside
 it as `<FILE>.sig` with `ssh-keygen -Y sign -n <namespace> -f <key> <FILE>` by a person on
 `goatnet_rebuild_approvers`, in the record kind's own namespace, so a signature made for one kind never
-verifies as another. The check verifies the signature against the approvers' keys for the person the
-record names, and refuses a record whose `schema` or `env` is not the expected one, or whose `time` is
-not after `--compromised-since`.
+verifies as another. The check reads the record's bytes once, parses them, and verifies the signature
+over those same bytes against the approvers' keys for the person the record names. It refuses a record
+whose `schema` or `env` is not the expected one, whose `scope` (sites, in any order) or
+`compromised_since` is not this run's, or whose `time` is not after `--compromised-since`: a record holds
+only for the eviction it was made for, so a statement made for an earlier eviction of the same goatnet
+never stands for a later one.
 
 | Record (`schema`) | Namespace | Signed by (field) | Fields checked |
 |---|---|---|---|
@@ -89,14 +93,16 @@ not after `--compromised-since`.
 | `goat-rebuild-custody/v1` | `goat-rebuild-custody` | `custodian` | `ca_sha256`, the offline CA certificate's SHA-256; `never_on_host_in_scope: true`, or `rotated_at` after `compromised_since` |
 | `goat-rebuild-token/v1` | `goat-rebuild-token` | `approver` | `token_not_used_in_scope: true`; one per approver |
 
-Every record also carries `env` and `time` (RFC 3339). For example:
+Every record also carries `env`, `scope` (a list of sites), `compromised_since` and `time` (RFC 3339). For
+example:
 
 ```json
-{"schema":"goat-rebuild-workstation/v1","env":"zagros","operator":"ana","time":"2026-02-01T09:00:00Z","media_sha256":"<64 hex>","never_joined":true,"goatbuilder_sha256":"<64 hex>"}
+{"schema":"goat-rebuild-workstation/v1","env":"zagros","scope":["zagros"],"compromised_since":"2026-01-01T00:00:00Z","operator":"ana","time":"2026-02-01T09:00:00Z","media_sha256":"<64 hex>","never_joined":true,"goatbuilder_sha256":"<64 hex>"}
 ```
 
 Which media digests count as known-good is the operator's statement in this record; a declared list of
-known-good media is designed, not built.
+known-good media is designed, not built. Likewise `ca_sha256` is checked for its form only: comparing it
+with a declared fingerprint of the goatnet's offline CA is designed, not built.
 
 ## 6. How extract and import will call it
 

@@ -73,6 +73,7 @@ fn is_sha256(s: &str) -> bool {
 /// the approvers.
 fn verify_signature(
     file: &Path,
+    bytes: &[u8],
     signer: &str,
     kind: Kind,
     approvers: &[(String, String)],
@@ -87,19 +88,23 @@ fn verify_signature(
         .map(|(h, k)| format!("{h} namespaces=\"{ns}\" {k}\n"))
         .collect();
     // The allowed-signers text goes in through a process substitution, so
-    // nothing is written beside the operator's record.
-    let out = crate::runner::Cmd::new("bash")
+    // nothing is written beside the operator's record, and the record's bytes
+    // through stdin, so the bytes verified are the bytes already parsed.
+    let child = crate::runner::Cmd::new("bash")
         .arg("-c")
-        .arg("ssh-keygen -Y verify -f <(printf '%s' \"$1\") -I \"$2\" -n \"$3\" -s \"$4\" < \"$5\"")
-        .args([
-            "bash",
-            &allowed,
-            signer,
-            ns,
-            &sig.display().to_string(),
-            &file.display().to_string(),
-        ])
-        .output();
+        .arg("ssh-keygen -Y verify -f <(printf '%s' \"$1\") -I \"$2\" -n \"$3\" -s \"$4\"")
+        .args(["bash", &allowed, signer, ns, &sig.display().to_string()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn();
+    let out = child.and_then(|mut c| {
+        use std::io::Write;
+        if let Some(mut i) = c.stdin.take() {
+            i.write_all(bytes)?;
+        }
+        c.wait_with_output()
+    });
     match out {
         Ok(o) if o.status.success() => Ok(()),
         Ok(o) => Err(format!(
@@ -110,15 +115,24 @@ fn verify_signature(
     }
 }
 
-/// Read `file` as a `kind` record for `env`, check its signature, and that it
-/// was made after `since`.
+/// The eviction a record must be made for: the environment, the sites
+/// presumed compromised (sorted, unique) and when the compromise began.
+pub struct Bound<'a> {
+    pub env: &'a str,
+    pub scope: &'a [String],
+    pub since: DateTime<Utc>,
+}
+
+/// Read `file` as a `kind` record for the eviction `b`, check its signature,
+/// that it names this eviction's scope and compromised_since, and that it was
+/// made after compromised_since.
 pub fn read(
     file: &Path,
     kind: Kind,
-    env: &str,
-    since: DateTime<Utc>,
+    b: &Bound,
     approvers: &[(String, String)],
 ) -> Result<Signed, String> {
+    let (env, since) = (b.env, b.since);
     let bytes =
         std::fs::read(file).map_err(|e| format!("{} cannot be read: {e}", file.display()))?;
     let body: Value = serde_json::from_slice(&bytes)
@@ -145,6 +159,34 @@ pub fn read(
             field("env")
         ));
     }
+    let mut scope: Vec<String> = body
+        .get("scope")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    scope.sort();
+    scope.dedup();
+    if scope != b.scope {
+        return Err(format!(
+            "{} was made for scope {scope:?}, not this eviction's {:?}: a record holds only for the eviction it names",
+            file.display(),
+            b.scope
+        ));
+    }
+    let made_for =
+        DateTime::parse_from_rfc3339(&field("compromised_since")).map(|t| t.with_timezone(&Utc));
+    if made_for != Ok(since) {
+        return Err(format!(
+            "{} was made for compromised_since {:?}, not this eviction's {since}: a record holds only for the eviction it names",
+            file.display(),
+            field("compromised_since")
+        ));
+    }
     let signer = field(kind.signer_field());
     if signer.is_empty() {
         return Err(format!(
@@ -168,14 +210,18 @@ pub fn read(
             file.display()
         ));
     }
-    verify_signature(file, &signer, kind, approvers)
+    verify_signature(file, &bytes, &signer, kind, approvers)
         .map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(Signed { signer, time, body })
 }
 
 /// The workstation record's own checks, once its signature verified: never
 /// joined, a media digest, and the goatbuilder it records is the one running.
-pub fn workstation(s: &Signed, running: &[u8]) -> Result<String, String> {
+pub fn workstation(
+    s: &Signed,
+    running: &[u8],
+    verified: Option<&[String]>,
+) -> Result<String, String> {
     if s.body.get("never_joined").and_then(Value::as_bool) != Some(true) {
         return Err(format!("{} does not record that the workstation never joined the goatnet's mesh (never_joined: true)", s.signer));
     }
@@ -205,6 +251,19 @@ pub fn workstation(s: &Signed, running: &[u8]) -> Result<String, String> {
         return Err(format!(
             "the record names goatbuilder {recorded:?}, but the goatbuilder running is {ours}: run the verified goatbuilder the record names"
         ));
+    }
+    match verified {
+        None => {
+            return Err(
+                "the release row did not verify the release, so the running goatbuilder cannot be shown to be one it verified".into(),
+            )
+        }
+        Some(v) if !v.iter().any(|d| d == &ours) => {
+            return Err(format!(
+                "the goatbuilder running ({ours}) is not one of the binaries the release row verified: run the goatbuilder from that release"
+            ))
+        }
+        Some(_) => {}
     }
     Ok(format!(
         "{} recorded at {}: installed from media {}…, never joined the mesh, running this goatbuilder ({}…)",

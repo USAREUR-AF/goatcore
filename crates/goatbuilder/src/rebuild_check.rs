@@ -46,6 +46,9 @@ pub struct Options<'a> {
     /// When the intruder may first have been in (RFC 3339): every record must
     /// be made after it.
     pub compromised_since: Option<&'a str>,
+    /// The sites presumed compromised (ADR 1319 decision 1): every record
+    /// must name the same.
+    pub scope: &'a [String],
     /// The administrative workstation's signed record (row 6).
     pub workstation: Option<&'a Path>,
     /// The offline CA's signed custody record (row 5).
@@ -153,6 +156,21 @@ pub struct Records<'a> {
     pub tokens: &'a [PathBuf],
     /// The bytes of the goatbuilder that is running, for row 6.
     pub running: &'a [u8],
+    /// The sites presumed compromised, sorted and unique.
+    pub scope: &'a [String],
+    /// The SHA-256 of each file the release row verified, or None when it
+    /// did not pass.
+    pub verified: Option<&'a [String]>,
+}
+
+impl Records<'_> {
+    fn bound(&self) -> rebuild_record::Bound<'_> {
+        rebuild_record::Bound {
+            env: self.env,
+            scope: self.scope,
+            since: self.since,
+        }
+    }
 }
 
 /// Each approver's signed statement that their token was not used on a host
@@ -160,7 +178,7 @@ pub struct Records<'a> {
 pub fn token_statements(approvers: &[(String, String)], rec: &Records) -> Result<(), String> {
     let mut stated: Vec<String> = Vec::new();
     for f in rec.tokens {
-        let s = rebuild_record::read(f, Kind::Token, rec.env, rec.since, approvers)
+        let s = rebuild_record::read(f, Kind::Token, &rec.bound(), approvers)
             .map_err(|e| format!("a token statement does not hold: {e}"))?;
         rebuild_record::token(&s)?;
         stated.push(s.signer);
@@ -265,7 +283,7 @@ pub fn custody_row(approvers: &[(String, String)], rec: &Records) -> Row {
             ),
         );
     };
-    match rebuild_record::read(f, Kind::Custody, rec.env, rec.since, approvers)
+    match rebuild_record::read(f, Kind::Custody, &rec.bound(), approvers)
         .and_then(|s| rebuild_record::custody(&s, rec.since))
     {
         Ok(why) => row(WHAT, Outcome::Pass, why),
@@ -286,8 +304,8 @@ pub fn workstation_row(approvers: &[(String, String)], rec: &Records) -> Row {
             ),
         );
     };
-    match rebuild_record::read(f, Kind::Workstation, rec.env, rec.since, approvers)
-        .and_then(|s| rebuild_record::workstation(&s, rec.running))
+    match rebuild_record::read(f, Kind::Workstation, &rec.bound(), approvers)
+        .and_then(|s| rebuild_record::workstation(&s, rec.running, rec.verified))
     {
         Ok(why) => row(WHAT, Outcome::Pass, why),
         Err(e) => row(WHAT, Outcome::Fail, e),
@@ -436,6 +454,21 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
             )
         })?
         .with_timezone(&Utc);
+    let mut scope: Vec<String> = o
+        .scope
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    scope.sort();
+    scope.dedup();
+    if scope.is_empty() {
+        return Err(goat_errors::coded(
+            "GB-242",
+            "rebuild-check --mode eviction takes --scope <SITE,...>: the sites presumed compromised",
+        )
+        .into());
+    }
     let verified = update::verify_release(&update::VerifyRelease {
         dir,
         repo: None,
@@ -456,6 +489,16 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     let running = std::env::current_exe()
         .and_then(std::fs::read)
         .unwrap_or_default();
+    let release = release_row(verified);
+    // The files the release row verified, by SHA-256 (its SHA256SUMS), for
+    // row 6: the workstation must run one of them.
+    let digests: Option<Vec<String>> = (release.outcome == Outcome::Pass).then(|| {
+        std::fs::read_to_string(dir.join("SHA256SUMS"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.split_whitespace().next().map(str::to_string))
+            .collect()
+    });
     let rec = Records {
         env: o.env,
         since,
@@ -463,8 +506,10 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
         custody: o.custody,
         tokens: o.tokens,
         running: &running,
+        scope: &scope,
+        verified: digests.as_deref(),
     };
-    let rows = rows(repo, &site_groups(&env), release_row(verified), &rec);
+    let rows = rows(repo, &site_groups(&env), release, &rec);
     finish(o, &rows)
 }
 
@@ -507,6 +552,7 @@ mod tests {
             version: Some("0.18.9"),
             bundle: Some(bundle),
             compromised_since: Some(SINCE),
+            scope: scope(),
             workstation: None,
             custody: None,
             tokens: &[],
@@ -516,6 +562,11 @@ mod tests {
     }
 
     const SINCE: &str = "2026-01-01T00:00:00Z";
+
+    /// This eviction's scope.
+    fn scope() -> &'static [String] {
+        Box::leak(vec!["zagros".to_string()].into_boxed_slice())
+    }
 
     fn since() -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(SINCE)
@@ -532,6 +583,8 @@ mod tests {
             custody: None,
             tokens: &[],
             running: b"",
+            scope: scope(),
+            verified: None,
         }
     }
 
@@ -770,6 +823,11 @@ mod tests {
         };
         assert_eq!(code(&run(t.path(), &o).unwrap_err()), "GB-242");
         let o = Options {
+            scope: &[],
+            ..opts("eviction", p, p, false)
+        };
+        assert_eq!(code(&run(t.path(), &o).unwrap_err()), "GB-242");
+        let o = Options {
             compromised_since: Some("last week"),
             ..opts("eviction", p, p, false)
         };
@@ -814,7 +872,7 @@ mod tests {
     const MEDIA: &str = "0f0e0d0c0b0a09080706050403020100f0e0d0c0b0a090807060504030201000";
 
     fn workstation_body(time: &str) -> Value {
-        json!({"schema": "goat-rebuild-workstation/v1", "env": "zagros", "operator": "ana", "time": time,
+        json!({"schema": "goat-rebuild-workstation/v1", "env": "zagros", "scope": ["zagros"], "compromised_since": SINCE, "operator": "ana", "time": time,
                "media_sha256": MEDIA, "never_joined": true, "goatbuilder_sha256": sha(RUNNING)})
     }
 
@@ -834,8 +892,11 @@ mod tests {
         let (cy, _) = keygen(d.path(), "cy");
         let list = vec![("ana".to_string(), ana_pub)];
         let ns = Kind::Workstation.namespace();
+        let verified: &'static [String] =
+            Box::leak(vec![sha(b"another file"), sha(RUNNING)].into_boxed_slice());
         let base = || Records {
             running: RUNNING,
+            verified: Some(verified),
             ..no_records()
         };
 
@@ -920,6 +981,28 @@ mod tests {
                 ns,
                 "is not a goat-rebuild-workstation/v1 record",
             ),
+            (
+                "scope.json",
+                {
+                    let mut b = workstation_body("2026-02-01T00:00:00Z");
+                    b["scope"] = json!(["zagros", "other"]);
+                    b
+                },
+                &ana,
+                ns,
+                "not this eviction's",
+            ),
+            (
+                "since.json",
+                {
+                    let mut b = workstation_body("2026-02-01T00:00:00Z");
+                    b["compromised_since"] = json!("2025-06-01T00:00:00Z");
+                    b
+                },
+                &ana,
+                ns,
+                "not this eviction's",
+            ),
         ];
         for (name, body, key, ns, want) in cases {
             let f = signed(d.path(), name, &body, key, ns);
@@ -950,6 +1033,33 @@ mod tests {
         // A goatbuilder that cannot read itself matches no record.
         let r = workstation_row(&list, &with(no_records(), |r| r.workstation = Some(&good)));
         assert!(r.reason.contains("could not be read"), "{}", r.reason);
+        // The running goatbuilder must be one the release row verified.
+        let other: &'static [String] = Box::leak(vec![sha(b"another file")].into_boxed_slice());
+        let r = workstation_row(
+            &list,
+            &with(base(), |r| {
+                r.workstation = Some(&good);
+                r.verified = Some(other);
+            }),
+        );
+        assert!(
+            r.reason
+                .contains("is not one of the binaries the release row verified"),
+            "{}",
+            r.reason
+        );
+        let r = workstation_row(
+            &list,
+            &with(base(), |r| {
+                r.workstation = Some(&good);
+                r.verified = None;
+            }),
+        );
+        assert!(
+            r.reason.contains("did not verify the release"),
+            "{}",
+            r.reason
+        );
     }
 
     /// The offline CA passes when it was never on a host in scope, or was
@@ -961,7 +1071,7 @@ mod tests {
         let list = vec![("ben".to_string(), ben_pub)];
         let ns = Kind::Custody.namespace();
         let body = |extra: Value| {
-            let mut b = json!({"schema": "goat-rebuild-custody/v1", "env": "zagros", "custodian": "ben",
+            let mut b = json!({"schema": "goat-rebuild-custody/v1", "env": "zagros", "scope": ["zagros"], "compromised_since": SINCE, "custodian": "ben",
                                "time": "2026-02-01T00:00:00Z", "ca_sha256": MEDIA});
             for (k, v) in extra.as_object().unwrap() {
                 b[k] = v.clone();
@@ -1013,7 +1123,7 @@ mod tests {
         let list = vec![("ana".to_string(), ana_pub), ("ben".to_string(), ben_pub)];
         let ns = Kind::Token.namespace();
         let stmt = |who: &str, ok: bool| {
-            json!({"schema": "goat-rebuild-token/v1", "env": "zagros", "approver": who,
+            json!({"schema": "goat-rebuild-token/v1", "env": "zagros", "scope": ["zagros"], "compromised_since": SINCE, "approver": who,
                                                "time": "2026-02-01T00:00:00Z", "token_not_used_in_scope": ok})
         };
         let a = signed(d.path(), "ana.json", &stmt("ana", true), &ana, ns);

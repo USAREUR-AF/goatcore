@@ -1,7 +1,7 @@
 # rebuild-check --mode eviction reports the six rows of ADR 1319 decision 8 and refuses (GB-673):
 # the release row fails on a bundle that is not there, the others are not built.
 bin.name = "goatbuilder"
-args = ["rebuild-check", "-C", "tests/fixtures/rebuild-check", "zagros", "--mode", "eviction", "--compromised-since", "2026-01-01T00:00:00Z", "--release-dir", "tests/fixtures/offline/goatbuilder-v0.18.9", "--version", "0.18.9", "--bundle", "tests/fixtures/rebuild-check/absent-offline-bundle.tar"]
+args = ["rebuild-check", "-C", "tests/fixtures/rebuild-check", "zagros", "--mode", "eviction", "--compromised-since", "2026-01-01T00:00:00Z", "--scope", "zagros", "--release-dir", "tests/fixtures/offline/goatbuilder-v0.18.9", "--version", "0.18.9", "--bundle", "tests/fixtures/rebuild-check/absent-offline-bundle.tar"]
 status.code = 1
 stdout = """
 FAIL  release                       GB-647: refused: tests/fixtures/rebuild-check/absent-offline-bundle.tar cannot be read (No such file or directory (os error 2)) (check: bundle)

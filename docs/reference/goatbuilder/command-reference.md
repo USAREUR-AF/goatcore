@@ -398,6 +398,7 @@ The root-of-trust check an eviction rebuild passes before the first site is burn
 | `--release-dir <RELEASE_DIR>` | The downloaded release the rebuild runs: its files and `.sha256`s |  |
 | `--bundle <BUNDLE>` | The release's offline verification bundle (ADR 1317) |  |
 | `--compromised-since <COMPROMISED_SINCE>` | When the intruder may first have been in (RFC 3339, e.g. 2026-01-31T00:00:00Z): every signed record must be made after it |  |
+| `--scope <SCOPE>` | The sites presumed compromised, comma-separated, as extract --mode eviction takes them: every signed record must name the same |  |
 | `--workstation <WORKSTATION>` | The administrative workstation's goat-rebuild-workstation/v1 record, signed by its operator beside it (<FILE>.sig) |  |
 | `--ca-custody <CA_CUSTODY>` | The offline CA's goat-rebuild-custody/v1 record, signed by its custodian beside it (<FILE>.sig) |  |
 | `--token-statement <TOKEN_STATEMENT>` | One approver's goat-rebuild-token/v1 statement, signed beside it (<FILE>.sig); once per approver |  |
