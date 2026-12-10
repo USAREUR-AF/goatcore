@@ -82,7 +82,6 @@ ops/bootstrap/first-boot/integration-test/requirements.txt | @USAREUR-AF/goat-ow
 ops/ci/pip/requirements-ansible-2.20-ci.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core in the 2.16 to 2.20 range with PyYAML, JSON Schema and jmespath (vm-types.yml)
 ops/ci/pip/requirements-ansible-2.20.11.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.20.11 alone (zero-saas-recipes.yml)
 ops/ci/pip/requirements-ansible-2.20.11-ci.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.20.11 with the light CI set, jmespath and yamllint
-ops/ci/pip/requirements-ansible-2.20.3.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.20.3 and requests for the Spock and collection jobs
 ops/ci/pip/requirements-ansible-2.20.12.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.20.12 and requests for the Spock and collection jobs
 ops/ci/pip/requirements-ansible-2.21.3.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.21.3 for the alert-rule render (coupled-fact-guards.yml)
 ops/ci/pip/requirements-ansible-ci.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, the newest ansible-core with the light CI set and yamllint, for jobs that name no Ansible version
