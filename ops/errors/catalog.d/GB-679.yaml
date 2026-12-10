@@ -1,7 +1,7 @@
 code: GB-679
 tool: goatbuilder
 title: a LAN site's front door would serve only enrollment, but its services are not at a mesh address
-what: "lan-traefik-routes.yml serves the site LAN only the requests a device makes to enroll into NetBird, and the dashboard, the rest of sign-in and the admin APIs only to the mesh (docs/design/lan-front-door.md). Enrolled machines reach those at the host's mesh address, so without lan_front_door_full_surface the play requires mesh_ip_a to be a NetBird address (100.64.0.0/10), and it is not. The play stopped before it changed anything."
+what: "lan-traefik-routes.yml serves the site LAN only the requests a device makes to enroll into NetBird, and the dashboard, the rest of sign-in and the admin APIs only to the mesh (docs/design/lan-front-door.md). Enrolled machines reach those at the host's mesh address, so without lan_front_door_full_surface the play requires mesh_ip_a to be an address in NetBird's mesh range, and it is not. The play stopped before it changed anything."
 causes:
 - "the site is a goatlite, or was scaffolded from one (group_vars/_examples/zagros_hosts), and its group_vars predate lan_front_door_full_surface"
 - "mesh_ip_a holds the host's LAN address, as a goatlite's render writes it"
