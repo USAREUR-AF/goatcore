@@ -87,6 +87,9 @@
         - spock_mesh_join_local_check | length > 0
         - (spock_mesh_join_local_refused.stdout | default('') | trim) | length > 0
 
+    # The answer is "<count>|t" or "<count>|f". The CASE spells t and f: a boolean
+    # joined with || is cast to text as true or false. The hub-authority test
+    # join-order.sh runs this query on real Spock and checks that shape.
     - name: "spock-mesh | [{{ spock_db.name }}] join check: each peer's subscriptions, and whether it has one from this site"
       ansible.builtin.command:
         argv:
@@ -107,8 +110,9 @@
           - -tAXc
           - >-
             SELECT (SELECT count(*) FROM spock.subscription) || '|' ||
-                   EXISTS (SELECT 1 FROM spock.subscription
-                            WHERE sub_name = 'sub_{{ spock_mesh_local_node_name }}_to_{{ item.node_name }}');
+                   CASE WHEN EXISTS (SELECT 1 FROM spock.subscription
+                                      WHERE sub_name = 'sub_{{ spock_mesh_local_node_name }}_to_{{ item.node_name }}')
+                        THEN 't' ELSE 'f' END;
       register: spock_mesh_join_remote
       changed_when: false
       delegate_to: "{{ item.inventory_hostname }}"
