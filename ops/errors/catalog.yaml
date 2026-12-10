@@ -5523,6 +5523,24 @@ entries:
     matches:
       - "GB-393: controller build"
 
+  - code: GB-397
+    tool: goatbuilder
+    title: the digest is not the one the rehearsal tested
+    what: "A play that deploys a fleet component to a goatnet governed by a passing rehearsal record (ops/release/rehearsals/<name>.yaml in the deployment's overlay) was refused before any host was touched. The digest it would deploy, the group's rendered pins.yml value or an -e override of the image variable, is neither the digest the newest passing record for that component tested nor one it rolled back to. ansible-preflight.sh runs the check for every play, deploy-component.sh and goatbuilder deploy included (ops/release/rehearsal_gate.py); each mismatch is named with the rendered and the rehearsed digest. A record that cannot be read refuses too."
+    causes:
+      - "the pin moved after the rehearsal, so the goatnet would run a build the rehearsal never deployed"
+      - "the rehearsal ran a newer build than the goatnet's pins name"
+      - "an -e override names a digest the rehearsal did not test"
+      - "a record in ops/release/rehearsals/ is not YAML, or a passing record lacks rehearsal, recorded, goatnets, components or a component's digest"
+    fixes:
+      - "move the goatnet's pin to the rehearsed digest, render and sign the pins, then deploy"
+      - "rehearse the pinned digest and add its passing record, then deploy"
+      - "a record that no longer governs: set its result to retired in a reviewed pull request"
+    read: docs/design/release-graduation.md
+    matches:
+      - "GB-397 rehearsal:"
+    exit: 1
+
   - code: GB-312
     tool: goatbuilder
     title: a carrier rotation was asked for on a peering whose forwarder is declared by hand

@@ -223,6 +223,30 @@ There are two ways past it, both recorded:
 tree, not for the ladder. An `--offline` run cannot read the lower rung's
 ledgers, so it needs `--skip-rung`.
 
+### 5b. The rehearsal record on every deploy (GB-397)
+
+Built. A deployment that rehearses a change in a lab before a goatnet takes it
+writes what the rehearsal ran into its overlay, one file per rehearsal, in
+`ops/release/rehearsals/<name>.yaml`: the rehearsal's name, `result`, the date
+`recorded`, the `goatnets` it governs, and per component the `digest` it
+deployed and probed, the `rollback` digests it rolled back to, and the
+`evidence` a person reads. goatcore carries no records, so on goatcore alone the
+gate never refuses.
+
+`ansible-preflight.sh` runs `ops/release/rehearsal_gate.py` for every play,
+right after the ladder gate, so `deploy-component.sh`, `goatbuilder deploy` and a
+direct play all pass through it. For each fleet component the play deploys to a
+member group of a governed goatnet (a component `coupled_with` it included), the
+digest it would deploy, the group's rendered `pins.yml` value or an `-e` override,
+must be the digest of the newest passing record that names the component, or one
+of its rollback digests. Anything else is refused before any host is touched,
+each mismatch named with the rendered and the rehearsed digest. A record that
+cannot be read refuses too. Records whose `result` is not `pass` are ignored, so
+a record stops governing when a reviewed pull request sets it to `retired`.
+Neither `GOAT_SKIP_ANSIBLE_PREFLIGHT` nor deploy-component's `GOAT_LADDER_CHECKED`
+skips it; a listing or check-only play is not judged. Tests:
+`tests/ansible-preflight-rehearsal-gate.bats`.
+
 ## 6. CI invariants (`graduate.py check`, in the CI of the repository that declares the rungs, unfiltered)
 
 C1 ladder well-formed, rungs name real goatnets, gates/classes known, every
