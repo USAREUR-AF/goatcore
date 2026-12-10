@@ -1211,9 +1211,8 @@ jobs:
       - name: cancel the run at the first failed need of ci-result
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 -c 'import yaml' 2>/dev/null || python3 -m pip install -q pyyaml
-          python3 ops/ci/ci-fail-fast.py
+        # Installs nothing: the script reads ci.yml as text.
+        run: python3 ops/ci/ci-fail-fast.py
 
   ci-result:
     if: always()

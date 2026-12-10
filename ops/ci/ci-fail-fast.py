@@ -36,20 +36,57 @@ CI_YML = ROOT / ".github/workflows/ci.yml"
 FAILED = {"failure", "timed_out"}
 
 
+def jobs_of(ci_yml_text: str) -> dict[str, dict]:
+    """Each job under `jobs:`: its `name:` (or None), whether it has `strategy:`, its one-line `needs: [..]`.
+
+    A text reader, not a YAML parser: the job that holds `actions: write` installs
+    nothing. It reads ci.yml's layout (jobs at two spaces, their keys at four,
+    ci-result's needs on one line); the self-test compares it with PyYAML where
+    PyYAML is installed (python-and-ansible).
+    """
+    jobs: dict[str, dict] = {}
+    cur = None
+    in_jobs = False
+    for line in ci_yml_text.splitlines():
+        if re.match(r"^jobs:\s*$", line):
+            in_jobs = True
+            continue
+        if not in_jobs:
+            continue
+        if re.match(r"^\S", line):  # a top-level key after jobs
+            break
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if m:
+            cur = jobs.setdefault(m.group(1), {"name": None, "strategy": False, "needs": []})
+            continue
+        if cur is None:
+            continue
+        m = re.match(r"^    (name|strategy|needs):\s*(.*?)\s*$", line)
+        if not m:
+            continue
+        key, val = m.group(1), m.group(2)
+        if key == "name":
+            cur["name"] = val.strip("'\"")
+        elif key == "strategy":
+            cur["strategy"] = True
+        elif key == "needs":
+            cur["needs"] = [n.strip() for n in val.strip("[]").split(",") if n.strip()] if val.startswith("[") else [val]
+    return jobs
+
+
 def matchers(ci_yml_text: str) -> list[tuple[str, str]]:
     """(kind, text) per need of ci-result: ("exact", name), ("prefix", name-before-matrix)."""
-    import yaml
-    jobs = yaml.safe_load(ci_yml_text)["jobs"]
+    jobs = jobs_of(ci_yml_text)
     out = []
     for need in jobs["ci-result"]["needs"]:
         j = jobs[need]
-        name = j.get("name") or need
+        name = j["name"] or need
         if "${{" in name:
             out.append(("prefix", name.split("${{", 1)[0]))
         else:
             out.append(("exact", name))
             out.append(("prefix", name + " / "))  # a reusable workflow's jobs
-            if "strategy" in j:
+            if j["strategy"]:
                 out.append(("prefix", name + " ("))
     return out
 
@@ -110,13 +147,25 @@ def watch() -> int:
 def self_test() -> int:
     yml = """
 jobs:
-  changes: {runs-on: x}
-  rust: {runs-on: x}
-  python-tests: {runs-on: x}
-  python-tests-shards: {name: "python-tests (shard ${{ matrix.shard }} of 3)", strategy: {matrix: {shard: [1]}}}
-  fed: {name: "fed (${{ matrix.n }})", strategy: {matrix: {n: [1]}}}
-  portal: {uses: ./.github/workflows/portal.yml}
-  ci-result: {needs: [changes, rust, python-tests, fed, portal]}
+  changes:
+    runs-on: x
+  rust:
+    runs-on: x
+  python-tests:
+    runs-on: x
+  python-tests-shards:
+    name: "python-tests (shard ${{ matrix.shard }} of 3)"
+    strategy:
+      matrix: {shard: [1]}
+  fed:
+    name: fed (${{ matrix.n }})
+    strategy:
+      matrix: {n: [1]}
+  portal:
+    uses: ./.github/workflows/portal.yml
+  ci-result:
+    if: always()
+    needs: [changes, rust, python-tests, fed, portal]
 """
     ms = matchers(yml)
     j = lambda name, status="completed", conclusion="success": {"name": name, "status": status, "conclusion": conclusion}
@@ -137,6 +186,20 @@ jobs:
             print(f"[self-test FAIL] {name}: {got} != {want}")
             bad += 1
     real = matchers(CI_YML.read_text())
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+    if yaml is not None:  # the text reader agrees with a YAML parser on the real ci.yml
+        doc = yaml.safe_load(CI_YML.read_text())["jobs"]
+        mine = jobs_of(CI_YML.read_text())
+        for need in doc["ci-result"]["needs"]:
+            if (mine[need]["name"], mine[need]["strategy"]) != (doc[need].get("name"), "strategy" in doc[need]):
+                print(f"[self-test FAIL] the text reader reads job {need} differently from PyYAML")
+                bad += 1
+        if mine["ci-result"]["needs"] != doc["ci-result"]["needs"]:
+            print("[self-test FAIL] the text reader reads ci-result's needs differently from PyYAML")
+            bad += 1
     if not any(t == "rust" for _, t in real):
         print("[self-test FAIL] ci.yml's ci-result does not need rust; the matcher read the wrong job")
         bad += 1
