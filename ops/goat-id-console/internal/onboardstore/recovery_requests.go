@@ -32,6 +32,7 @@ var recoveryRequestsSQL = []string{
     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     subject        TEXT COLLATE "C" NOT NULL,
     subject_email  TEXT COLLATE "C" NOT NULL DEFAULT '',
+    idp            TEXT COLLATE "C" NOT NULL DEFAULT '',
     requester      TEXT COLLATE "C" NOT NULL,
     reason         TEXT COLLATE "C" NOT NULL,
     privileged     BOOLEAN NOT NULL,
@@ -102,12 +103,15 @@ type RecoveryRequest struct {
 	ID           string `db:"id"`
 	Subject      string `db:"subject"`
 	SubjectEmail string `db:"subject_email"`
-	Requester    string `db:"requester"`
-	Reason       string `db:"reason"`
-	Privileged   bool   `db:"privileged"`
-	RequestedAt  int64  `db:"requested_at"`
-	ExpiresAt    int64  `db:"expires_at"`
-	Site         string `db:"site"`
+	// IdP is the identity provider (Kratos) the subject was read from; the
+	// code is minted there only.
+	IdP         string `db:"idp"`
+	Requester   string `db:"requester"`
+	Reason      string `db:"reason"`
+	Privileged  bool   `db:"privileged"`
+	RequestedAt int64  `db:"requested_at"`
+	ExpiresAt   int64  `db:"expires_at"`
+	Site        string `db:"site"`
 	// Approver is the earliest approval's approver, from any site whose row has
 	// replicated here; empty when none has.
 	Approver string `db:"approver"`
@@ -141,17 +145,17 @@ var (
 
 // CreateRecoveryRequest writes a request at this site and returns its id.
 func (s *Store) CreateRecoveryRequest(ctx context.Context, r RecoveryRequest) (string, error) {
-	if strings.TrimSpace(r.Subject) == "" || strings.TrimSpace(r.Requester) == "" || strings.TrimSpace(r.Reason) == "" {
-		return "", errors.New("recovery request: subject, requester and reason are required")
+	if strings.TrimSpace(r.Subject) == "" || strings.TrimSpace(r.Requester) == "" || strings.TrimSpace(r.Reason) == "" || strings.TrimSpace(r.IdP) == "" {
+		return "", errors.New("recovery request: subject, identity provider, requester and reason are required")
 	}
 	if r.ExpiresAt <= r.RequestedAt {
 		return "", errors.New("recovery request: the expiry must be after the request")
 	}
 	var id string
 	err := s.db.GetContext(ctx, &id, `
-		INSERT INTO recovery_mint_requests (subject, subject_email, requester, reason, privileged, requested_at, expires_at, site)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id::text`,
-		r.Subject, r.SubjectEmail, r.Requester, r.Reason, r.Privileged, r.RequestedAt, r.ExpiresAt, s.site.Site)
+		INSERT INTO recovery_mint_requests (subject, subject_email, idp, requester, reason, privileged, requested_at, expires_at, site)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id::text`,
+		r.Subject, r.SubjectEmail, r.IdP, r.Requester, r.Reason, r.Privileged, r.RequestedAt, r.ExpiresAt, s.site.Site)
 	if err != nil {
 		return "", fmt.Errorf("recovery request for %s: %w", r.Subject, err)
 	}
@@ -159,7 +163,7 @@ func (s *Store) CreateRecoveryRequest(ctx context.Context, r RecoveryRequest) (s
 }
 
 const recoveryRequestSelect = `
-	SELECT q.id::text AS id, q.subject, q.subject_email, q.requester, q.reason, q.privileged,
+	SELECT q.id::text AS id, q.subject, q.subject_email, q.idp, q.requester, q.reason, q.privileged,
 	       q.requested_at, q.expires_at, q.site,
 	       COALESCE((SELECT a.approver FROM recovery_mint_approvals a WHERE a.request_id = q.id
 	                  ORDER BY a.approved_at, a.site LIMIT 1), '') AS approver,
@@ -333,15 +337,32 @@ func (s *Store) UseRecoveryRequest(ctx context.Context, id string, requesterIDs 
 	return r, nil
 }
 
-// onApproverList reports whether any of ids is exactly an address on list,
-// ignoring case and surrounding space only.
+// onApproverList reports whether any of ids is exactly an address on list:
+// both ASCII, equal after ASCII lowercasing and trimming, nothing more. A
+// non-ASCII address on either side never matches, because Unicode case
+// folding maps characters such as U+017F (long s) and U+212A (Kelvin) onto
+// ASCII letters.
 func onApproverList(ids, list []string) bool {
 	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || !isASCII(id) {
+			continue
+		}
 		for _, l := range list {
-			if id = strings.TrimSpace(id); id != "" && strings.EqualFold(id, strings.TrimSpace(l)) {
+			l = strings.TrimSpace(l)
+			if isASCII(l) && strings.ToLower(id) == strings.ToLower(l) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }

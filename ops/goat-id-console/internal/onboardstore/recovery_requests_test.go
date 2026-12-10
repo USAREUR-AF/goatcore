@@ -39,6 +39,9 @@ func TestRecoveryApprovalCheck(t *testing.T) {
 		{"privileged: an identity administrator not on the list", &privileged, admin("iam@example.org"), ErrRecoveryApproverNotOnList},
 		{"privileged: a plus-tagged variant of a listed address", &privileged, admin("rb+x@example.org"), ErrRecoveryApproverNotOnList},
 		{"privileged: a lookalike of a listed address (Cyrillic a in the domain)", &privileged, admin("rb@ex\u0430mple.org"), ErrRecoveryApproverNotOnList},
+		{"privileged: the listed address in capitals", &privileged, admin("RB@EXAMPLE.ORG"), nil},
+		{"privileged: a long s (U+017F), which Unicode case folding maps to s", &privileged, RecoveryApprover{IDs: []string{"ops@example.org"}, RebuildApprovers: []string{"op\u017f@example.org"}, RebuildApproversSet: true}, ErrRecoveryApproverNotOnList},
+		{"privileged: a Kelvin sign (U+212A) for k", &privileged, RecoveryApprover{IDs: []string{"\u212aim@example.org"}, RebuildApprovers: []string{"kim@example.org"}, RebuildApproversSet: true}, ErrRecoveryApproverNotOnList},
 		{"privileged: list not configured", &privileged, RecoveryApprover{IDs: []string{"rb@example.org"}, Groups: []string{"PLATFORM-ADMIN"}}, ErrRecoveryApproversUnset},
 		{"privileged: the subject on the list", &privileged, RecoveryApprover{IDs: []string{"subject@example.org"}, RebuildApprovers: []string{"subject@example.org"}, RebuildApproversSet: true}, ErrRecoveryApproverIsParty},
 	} {
@@ -70,7 +73,7 @@ func TestRecoveryRequestApproveThenUseOnce(t *testing.T) {
 	ctx := context.Background()
 	s := openRecoveryRequestStore(t)
 	id, err := s.CreateRecoveryRequest(ctx, RecoveryRequest{Subject: "id-1", SubjectEmail: "subject@example.org",
-		Requester: "sponsor@example.org", Reason: "re-bind", RequestedAt: 100, ExpiresAt: 1000})
+		Requester: "sponsor@example.org", Reason: "re-bind", IdP: "tenant", RequestedAt: 100, ExpiresAt: 1000})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +117,7 @@ func TestRecoveryRequestExpires(t *testing.T) {
 	ctx := context.Background()
 	s := openRecoveryRequestStore(t)
 	id, err := s.CreateRecoveryRequest(ctx, RecoveryRequest{Subject: "id-1", Requester: "sponsor@example.org",
-		Reason: "re-bind", RequestedAt: 100, ExpiresAt: 200})
+		Reason: "re-bind", IdP: "tenant", RequestedAt: 100, ExpiresAt: 200})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +131,7 @@ func TestRecoveryRequestExpires(t *testing.T) {
 	if pending, _ := s.PendingRecoveryRequests(ctx, 200); len(pending) != 0 {
 		t.Fatalf("pending at expiry: %v", pending)
 	}
-	if _, err := s.CreateRecoveryRequest(ctx, RecoveryRequest{Subject: "id-1", Requester: "s@example.org", Reason: "r", RequestedAt: 5, ExpiresAt: 5}); err == nil {
+	if _, err := s.CreateRecoveryRequest(ctx, RecoveryRequest{Subject: "id-1", Requester: "s@example.org", Reason: "r", IdP: "tenant", RequestedAt: 5, ExpiresAt: 5}); err == nil {
 		t.Fatal("a request that expires when it is made was written")
 	}
 }
