@@ -3093,6 +3093,9 @@ export POSTGRES_EXPORTER_SPOCK_DATABASES=""
 # ops/ansible/roles/postgres-encoding-migrate/tasks/preflight.yml, ops/compose/mgmt-host/docker-compose.yml
 export POSTGRES_INITDB_ARGS=""
 
+# docs/design/postgres-18.md, ops/compose/mgmt-host/docker-compose.phase2.yml …
+export POSTGRES_MAJOR=""
+
 # ops/compose/mgmt-host/docker-compose.phase2.yml, ops/compose/mgmt-host/docker-compose.yml …
 export POSTGRES_SPOCK_IMAGE=""
 
