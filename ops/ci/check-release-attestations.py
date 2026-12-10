@@ -186,6 +186,122 @@ def pushed_image_names(text, workflow):
     return names
 
 
+REPRODUCE = "./.github/workflows/_reproduce-binary.yml"
+SPDX = "https://spdx.dev/Document/v2.3"
+# Release workflows whose rebuild-and-compare (ADR 1316) is designed, not built, each
+# with its row in docs/design/reproducible-builds-checked.md section 5. They must still
+# attest and verify before they publish; the reproduce step is required of them once
+# the row is built, and the entry is removed in that change (a test holds every entry
+# to a row still marked Designed).
+REPRODUCE_DESIGNED = {
+    "wg-cp0-release.yml": "2",
+    "goat-pod-api-release.yml": "2",
+    "grant-crypto-sdk-release.yml": "3",
+    "snitch.yml": "7",
+}
+
+
+def needs_of(job):
+    n = (job or {}).get("needs") or []
+    return [n] if isinstance(n, str) else list(n)
+
+
+def requires(job, dep):
+    """True when `job` runs only if `dep` succeeded: GitHub's default for a need,
+    unless the job's if: overrides it (always(), !cancelled(), failure()) without
+    naming needs.<dep>.result == 'success'."""
+    cond = str((job or {}).get("if", ""))
+    if not re.search(r"always\(\)|cancelled\(\)|failure\(\)", cond):
+        return True
+    return bool(re.search(r"needs\.%s\.result\s*==\s*'success'" % re.escape(dep), cond))
+
+
+def required_ancestors(jobs, name):
+    """The jobs `name` cannot run without, through needs it requires to succeed."""
+    seen, todo = set(), [name]
+    while todo:
+        j = todo.pop()
+        for dep in needs_of(jobs.get(j)):
+            if dep in jobs and dep not in seen and requires(jobs.get(j), dep):
+                seen.add(dep)
+                todo.append(dep)
+    return seen
+
+
+def unconditional(step):
+    """An attest step counts only when nothing can switch it off: no step if:, and
+    attest-asset-sbom's attest input left at its default or literally true."""
+    if "if" in step:
+        return False
+    if uses(step, ASSET_SBOM):
+        a = (step.get("with") or {}).get("attest", True)
+        return a is True or str(a).strip().lower() == "true"
+    return True
+
+
+def verify_kinds(step):
+    """For a step running gh attestation verify with --signer-workflow and
+    --source-ref on every call: which predicates it checks ('provenance', 'sbom')."""
+    run = str(step.get("run", ""))
+    calls = [l for l in joined_lines(run) if re.search(r"\bgh\s+attestation\s+verify\b", l)]
+    if not calls or not all("--signer-workflow" in c and "--source-ref" in c for c in calls):
+        return set()
+    kinds = set()
+    if any(SPDX not in c for c in calls):
+        kinds.add("provenance")
+    if SPDX in run:
+        kinds.add("sbom")
+    return kinds
+
+
+def publish_order_problems(name, workflow):
+    """Per job that attaches release files: reproduce -> attest -> verify -> publish,
+    each in a job the publishing job requires, or earlier in its own steps."""
+    jobs = jobs_of(workflow)
+    out = []
+    for pname, pjob in jobs.items():
+        steps = [s for s in (pjob or {}).get("steps") or [] if isinstance(s, dict)]
+        at = next((i for i, s in enumerate(steps) if attaches_release_files(s)), None)
+        if at is None:
+            continue
+        before = {a: [s for s in (jobs[a] or {}).get("steps") or [] if isinstance(s, dict)]
+                  for a in required_ancestors(jobs, pname)}
+        before[pname] = steps[:at]
+        where = f"{name}: job '{pname}' publishes"
+        if name not in REPRODUCE_DESIGNED and not any(
+            str((jobs.get(a) or {}).get("uses", "")) == REPRODUCE for a in before if a != pname
+        ):
+            out.append(f"{where} with no reproduce job ({REPRODUCE}) it requires before it")
+        att = {"provenance": None, "sbom": None}
+        dead = []
+        for jn, js in before.items():
+            for i, s in enumerate(js):
+                kind = "provenance" if uses(s, PROVENANCE) else (
+                    "sbom" if uses(s, ASSET_SBOM) or (uses(s, ATTEST) and (s.get("with") or {}).get("sbom-path")) else None)
+                if not kind or (uses(s, ASSET_SBOM) and falsy((s.get("with") or {}).get("attest", True))):
+                    continue  # attest: false is the SBOM check alone, not an attestation
+                if unconditional(s):
+                    att[kind] = att[kind] or (jn, i)
+                else:
+                    dead.append(f"{where} after a conditional {kind} attestation in '{jn}' "
+                                f"('{s.get('name') or s.get('uses')}'), which counts as none")
+        out += dead
+        for kind, spot in att.items():
+            if spot is None:
+                out.append(f"{where} with no unconditional {kind} attestation before it")
+        def after(spot, jn, i):
+            aj, ai = spot
+            return (jn == aj and i > ai) or (jn != aj and aj in required_ancestors(jobs, jn))
+        for kind, spot in att.items():
+            if spot is None:
+                continue
+            if not any(kind in verify_kinds(s) and after(spot, jn, i)
+                       for jn, js in before.items() for i, s in enumerate(js)):
+                out.append(f"{where} with no gh attestation verify of its {kind} attestation "
+                           "(with --signer-workflow and --source-ref) between attesting and publishing")
+    return out
+
+
 def workflow_problems(name, text):
     """Problems of one workflow file, and the ghcr.io image names it pushes."""
     if name in OUTSIDE:
@@ -203,6 +319,8 @@ def workflow_problems(name, text):
             problems.append(
                 f"{name}: attaches release files without an SBOM step (attest-asset-sbom, or actions/attest with sbom-path)"
             )
+
+    problems += publish_order_problems(name, workflow)
 
     if pushes_ghcr_image(text, workflow) and not any(uses(s, ATTEST_IMAGE) for s in steps):
         problems.append(f"{name}: pushes a ghcr.io image without the attest-image action")
