@@ -29,6 +29,14 @@ func TestClassifyRecoverySubject(t *testing.T) {
 	withPassword.Credentials = map[string]kratos.Credential{"password": {}}
 	withKey := fresh()
 	withKey.Credentials = map[string]kratos.Credential{"webauthn": {EnrolledKeys: 1}}
+	withTOTP := fresh()
+	withTOTP.Credentials = map[string]kratos.Credential{"totp": {}, "webauthn": {}}
+	withLookup := fresh()
+	withLookup.Credentials = map[string]kratos.Credential{"lookup_secret": {}}
+	withUnknown := fresh()
+	withUnknown.Credentials = map[string]kratos.Credential{"saml": {}}
+	withCode := fresh()
+	withCode.Credentials = map[string]kratos.Credential{"code": {}, "webauthn": {}}
 	old := fresh()
 	old.CreatedAt = now.Add(-25 * time.Hour)
 	for _, tc := range []struct {
@@ -40,6 +48,10 @@ func TestClassifyRecoverySubject(t *testing.T) {
 		{"a new identity with only the webauthn placeholder", read(fresh()), true, false, false},
 		{"a password", read(withPassword), false, false, true},
 		{"an enrolled passkey", read(withKey), false, false, true},
+		{"TOTP left after the first factor was removed", read(withTOTP), false, false, true},
+		{"lookup secrets", read(withLookup), false, false, true},
+		{"a credential type the console does not know", read(withUnknown), false, false, true},
+		{"only the code identifier and the webauthn placeholder", read(withCode), true, false, false},
 		{"older than the lifespan, credentials removed", read(old), false, false, true},
 		{"an earlier mint, credentials removed", func() recoverySubjectFacts { f := read(fresh()); f.PriorMints = 1; return f }(), false, false, true},
 		{"mints unread", func() recoverySubjectFacts { f := read(fresh()); f.MintsRead = false; return f }(), false, false, true},
