@@ -292,7 +292,7 @@ type InnerMeshSetup struct {
 
 	// PqMlkemEnabled is the per-goatnet NetBird ML-KEM policy (ADR 1303),
 	// stamped at mint from the `pq_mlkem_enabled` group_var: the goat-client
-	// analogue of `netbird up --enable-pq-mlkem`. ML-KEM replaces Rosenpass;
+	// counterpart of `netbird up --enable-pq-mlkem`. ML-KEM replaces Rosenpass;
 	// a bundle never carries both.
 	PqMlkemEnabled bool `cbor:"pq_mlkem_enabled,omitempty"`
 
