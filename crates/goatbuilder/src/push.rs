@@ -2651,7 +2651,9 @@ mod tests {
                 "inventory/mgmt-hosts.ini",
                 "microscope-deploy.yml",
                 "-e",
-                "target=zagros_dev_hosts"
+                "target=zagros_dev_hosts",
+                "-l",
+                "zagros_dev_hosts"
             ])
         );
         assert_eq!(
@@ -2672,6 +2674,8 @@ mod tests {
                 "microscope-deploy.yml",
                 "-e",
                 "target=zagros_dev_hosts",
+                "-l",
+                "zagros_dev_hosts",
                 "-e",
                 "{\"rollback_preflight_accept\": true}"
             ])
@@ -2697,6 +2701,8 @@ mod tests {
             [
                 "-e",
                 "target=zagros_b_hosts",
+                "-l",
+                "zagros_b_hosts",
                 "-e",
                 "{\"rollback_preflight_accept\": true}",
                 "-e",
@@ -2852,7 +2858,14 @@ mod tests {
         );
         assert_eq!(
             args[1..],
-            ["-e", "target=zagros_hosts", "-e", "@/x/vars.json"]
+            [
+                "-e",
+                "target=zagros_hosts",
+                "-l",
+                "zagros_hosts",
+                "-e",
+                "@/x/vars.json"
+            ]
         );
         // One whose archive carries its play runs the wrapper that imports it, over
         // a play the tree names after it; with no wrapper, none.
