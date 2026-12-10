@@ -5,7 +5,8 @@ name: quality-go
 #
 #   pull_request  changed Go code only: gremlins on the changed lines,
 #                 CRAP of the modules that changed (a new or changed function
-#                 over CRAP 30 fails)
+#                 over CRAP 30 fails), and baseline.json and scopes.tsv no
+#                 looser than the base branch's (quality.py ratchet)
 #   schedule      every scope in ops/quality/go/scopes.tsv, in four shards,
 #                 and CRAP of every module; a score below the baseline or a
 #                 listed function whose CRAP rose fails
@@ -83,6 +84,10 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y -qq pkg-config libpcsclite-dev
       - name: quality.py unit tests
         run: python3 -m unittest ops/quality/go/test_quality.py
+      # The baseline the steps below judge against is the pull request's own,
+      # so it may only improve on the base branch's.
+      - name: The baseline and scopes are no looser than the base branch's
+        run: python3 ops/quality/go/quality.py ratchet --base "origin/$GITHUB_BASE_REF"
       - name: Install gremlins and gocyclo
         run: |
           GOTOOLCHAIN=auto go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"
