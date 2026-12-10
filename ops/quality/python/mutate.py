@@ -35,8 +35,9 @@ every changed file that belongs to a scope. Both write DIR/<scope>.<K>of<N>.json
 counts per file, and each missed mutant with its line and diff. `check` merges
 the shards of each scope and refuses (exit 1) when a scope scores below its
 baseline, the mutants on a change's lines score below the baseline of the
-file's scope, a scope run in shards lacks one, or (with --every-scope) a scope
-has no result. A line marked "# pragma: no mutate" (an equivalent mutant a
+file's scope, a scope run in shards lacks one, (with --every-scope) a scope
+has no result, a scope's tests failed unmutated ("not mutated"), or every mutant
+of a scope with a baseline timed out. A line marked "# pragma: no mutate" (an equivalent mutant a
 person has read) is not mutated. Workers run in hard-linked copies of the tree (`cp -al`, Linux),
 one per worker; every file of the scope is a real copy there.
 """
@@ -406,12 +407,16 @@ def cmd_check(args, config) -> int:
                 print(f"missed {path}:{m['line']} {m['operator']} in {m['in']}\n    "
                       + m["diff"].replace("\n", "\n    "))
         for u in r["unrunnable"]:
-            print(f"{r['scope']}: not mutated: {' '.join(u['files'])}: {u['why']}")
+            # The scope's tests failed before any mutant: nothing was judged. The
+            # job installs every tool the tests need, so this is a broken scope.
+            failures.append(f"{r['scope']}: not mutated: {' '.join(u['files'])}: {u['why']}")
         if r["error"]:
             failures.append(f"{r['scope']}: {r['error']} mutant(s) the workers could not run")
         floor = base.get(r["scope"], {}).get("score")
         what = "the changed lines" if r["lines_only"] else "the scope"
-        if floor is None or r["score"] is None:
+        if floor is not None and r["score"] is None and r["timeout"]:
+            failures.append(f"{r['scope']}: {what}: every mutant timed out ({r['timeout']}), so nothing was scored")
+        elif floor is None or r["score"] is None:
             print(f"{r['scope']}: {what} score {r['score']}, no baseline")
         elif r["score"] < floor:
             failures.append(f"{r['scope']}: {what} score {r['score']:.4f}, below the baseline {floor:.4f}")

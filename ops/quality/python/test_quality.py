@@ -115,10 +115,12 @@ def test_check_passes_a_new_function_the_tests_cover(repo: Path):
 def test_check_holds_a_listed_function_to_its_baseline(repo: Path, capsys):
     commit(repo, "ops/b.py", BRANCHY)
     git(repo, "branch", "-f", "base")
-    commit(repo, "ops/b.py", BRANCHY.replace("return -1", "return -2"))
+    commit(repo, "ops/b.py", BRANCHY.replace("    return -1\n", "    if x == 99:\n        return 99\n    return -1\n"))
     cov = str(coverage_json(repo, {}))
     assert run_crap(repo, "check", "--coverage", cov, "--base", "base",
-                    baseline={"crap": {"ops/b.py::many": 182.0}}) == 0
+                    baseline={"crap": {"ops/b.py::many": 182.0}}) == 1
+    assert run_crap(repo, "check", "--coverage", cov, "--base", "base",
+                    baseline={"crap": {"ops/b.py::many": 300.0}}) == 0
     assert run_crap(repo, "check", "--coverage", cov, "--base", "base",
                     baseline={"crap": {"ops/b.py::many": 100.0}}) == 1
     assert "changed function over 30" in capsys.readouterr().out
@@ -150,21 +152,33 @@ def test_check_leaves_an_unchanged_function_of_a_changed_file_alone(repo: Path):
 def test_check_holds_a_changed_function_of_a_changed_file(repo: Path, capsys):
     commit(repo, "ops/b.py", BRANCHY)
     git(repo, "branch", "-f", "base")
-    commit(repo, "ops/b.py", BRANCHY.replace("return 3", "return 33"))
+    commit(repo, "ops/b.py", BRANCHY.replace("    return -1\n", "    if x == 99:\n        return 99\n    return -1\n"))
     cov = str(coverage_json(repo, {}))
     assert run_crap(repo, "check", "--coverage", cov, "--base", "base",
                     baseline={"crap": {"ops/b.py::many": 50.0}}) == 1
     assert "changed function over 30" in capsys.readouterr().out
 
 
+def test_check_passes_a_listed_function_no_more_complex_than_at_the_base(repo: Path):
+    # a comment or rewording, scored with the change's tests alone, would read higher
+    commit(repo, "ops/b.py", BRANCHY)
+    git(repo, "branch", "-f", "base")
+    commit(repo, "ops/b.py", BRANCHY.replace("    return -1", "    # no match\n    return -1"))
+    cov = str(coverage_json(repo, {}))
+    assert run_crap(repo, "check", "--coverage", cov, "--base", "base",
+                    baseline={"crap": {"ops/b.py::many": 50.0}}) == 0
+    # unlisted, it is still refused
+    assert run_crap(repo, "check", "--coverage", cov, "--base", "base") == 1
+
+
 def test_check_keeps_the_baseline_of_a_renamed_file(repo: Path, capsys):
     commit(repo, "ops/b.py", BRANCHY)
     git(repo, "branch", "-f", "base")
     git(repo, "mv", "ops/b.py", "ops/c.py")
-    commit(repo, "ops/c.py", BRANCHY.replace("return 3", "return 33"))
+    commit(repo, "ops/c.py", BRANCHY.replace("    return -1\n", "    if x == 99:\n        return 99\n    return -1\n"))
     cov = str(coverage_json(repo, {}))
     assert run_crap(repo, "check", "--coverage", cov, "--base", "base",
-                    baseline={"crap": {"ops/b.py::many": 182.0}}) == 0
+                    baseline={"crap": {"ops/b.py::many": 300.0}}) == 0
     assert run_crap(repo, "check", "--coverage", cov, "--base", "base",
                     baseline={"crap": {"ops/b.py::many": 100.0}}) == 1
     assert "new function" not in capsys.readouterr().out
@@ -244,6 +258,17 @@ def test_check_passes_a_scope_at_its_baseline(tmp_path: Path):
 
 def test_check_passes_a_scope_with_no_baseline(tmp_path: Path):
     assert check(tmp_path, [result("new", "0/1", 1, 9)], {}) == 0
+
+
+def test_check_refuses_a_scope_whose_tests_failed_unmutated(tmp_path: Path):
+    r = {**result("s", "0/1", 0, 0), "unrunnable": [{"files": ["ops/a.py"], "why": "the tests fail unmutated"}]}
+    assert check(tmp_path, [r], {}) == 1
+
+
+def test_check_refuses_a_scope_whose_every_mutant_timed_out(tmp_path: Path):
+    r = result("s", "0/1", 0, 0)
+    r["files"]["ops/a.py"]["timeout"] = 12
+    assert check(tmp_path, [r], {"s": {"score": 0.7}}) == 1
 
 
 def test_a_scope_judged_on_part_of_its_shards_is_refused():
@@ -486,10 +511,12 @@ def test_ratchet_refuses_a_looser_config():
     h["scope"]["s"]["tests"] = []
     h["scope"]["t"]["command"] = "true"
     h["scope"]["t"]["commands"]["ops/c.py"] = "true"
+    h["scope"]["s"]["timeout"] = 0.01
     out = " | ".join(ratchet.config_problems(BASE_CONFIG, h))
     for want in ("exclude-operators pattern added: core/Y", "measure.skip entry added: tests/y.py",
                  "file left scope s: ops/b.py", "test left scope s: tests/test_a.py",
-                 "scope t's command no longer starts", "command for ops/c.py no longer starts"):
+                 "scope t's command no longer starts", "command for ops/c.py no longer starts",
+                 "scope s's timeout added or lowered"):
         assert want in out, out
     del h["scope"]["t"]
     assert "scope dropped from quality.toml: t" in ratchet.config_problems(BASE_CONFIG, h)

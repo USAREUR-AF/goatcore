@@ -17,7 +17,10 @@ pull request's tree:
     - an exclude-operators pattern or a measure.skip entry was added;
     - a scope was dropped, or a file left a scope;
     - a scope's tests lost one, or its command (or a file's command) no longer
-      starts with the base's (a test may be added, never taken away).
+      starts with the base's (a test may be added, never taken away);
+    - a scope's timeout was added or lowered.
+A command that keeps the base's and appends a failing step is caught by
+mutate.py check, which refuses a scope whose tests fail unmutated.
 
 No baseline.json at the merge base: nothing to compare with, exit 0.
 
@@ -86,6 +89,9 @@ def config_problems(base: dict, head: dict) -> list[str]:
             out.append(f"test left scope {name}: {t}")
         if "command" in b and not str(h.get("command", "")).startswith(b["command"]):
             out.append(f"scope {name}'s command no longer starts with the base's: {b['command']!r}")
+        bt, ht = b.get("timeout"), h.get("timeout")
+        if ht is not None and (bt is None or ht < bt):
+            out.append(f"scope {name}'s timeout added or lowered: {bt} -> {ht} (a short bound times every mutant out)")
         for f, cmd in sorted((b.get("commands") or {}).items()):
             if not str((h.get("commands") or {}).get(f, "")).startswith(cmd):
                 out.append(f"scope {name}'s command for {f} no longer starts with the base's: {cmd!r}")

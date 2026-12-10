@@ -16,7 +16,9 @@ usage:
 check refuses (exit 1) when, against REF:
   - a function that is new exceeds the threshold;
   - a function whose lines changed exceeds the threshold and either is not in the
-    baseline or scores higher than its baseline entry;
+    baseline, or is more complex than at REF and scores higher than its entry (a
+    listed function no more complex than at REF passes: a comment or a
+    rewording, scored with the change's tests alone, would read higher);
   - with --whole-tree (the weekly run, whose coverage is every test's): any
     function in the baseline scores higher than its entry.
 On a pull request only the functions whose lines changed are judged: the
@@ -130,12 +132,13 @@ def renames(root: Path, base: str) -> dict[str, str]:
     return pairs
 
 
-def base_names(root: Path, base: str, path: str) -> set[str]:
+def base_names(root: Path, base: str, path: str) -> dict[str, int]:
+    """Each function of the file at REF, with its complexity there."""
     try:
         src = git("show", f"{base}:{path}", cwd=root)
-        return {name for name, *_ in functions(src)}
+        return {name: comp for name, _first, _last, comp in functions(src)}
     except (subprocess.CalledProcessError, SyntaxError):
-        return set()
+        return {}
 
 
 def load(path: Path) -> dict:
@@ -196,6 +199,11 @@ def cmd_check(args, scores, _unparsed) -> int:
             was = listed.get(listed_key(key))
             if name not in before:
                 failures.append(f"new function over {args.threshold:g}: {fmt_row(key, e)}")
+            elif was is not None and e["complexity"] <= before[name]:
+                # Listed and no more complex than at REF: its CRAP here comes from the
+                # change's tests alone (a subset), so it says nothing; the weekly
+                # whole-tree run holds it to its entry.
+                continue
             elif was is None or e["crap"] > was:
                 failures.append(f"changed function over {args.threshold:g}: {fmt_row(key, e)}")
     if args.whole_tree:
