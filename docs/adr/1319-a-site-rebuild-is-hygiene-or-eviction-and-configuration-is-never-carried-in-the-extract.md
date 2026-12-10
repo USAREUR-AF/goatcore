@@ -222,7 +222,7 @@ that attaches a new passkey to their existing identity, not a new account.
 **Detail.** For each machine that passes the comb (in eviction mode, every passing machine; in hygiene
 mode, only one whose key failed), the import writes a **re-enrolment intent** (designed, not built):
 the element id, its class, its declared groups, its owner site, the validation record's SHA-256, a
-single-use nonce and an expiry (default 72 hours), signed by the hub's enrolment authority, the portal
+single-use nonce and an expiry of 24 hours, the same lifetime as a person's recovery code, signed by the hub's enrolment authority, the portal
 that mints slot leaves (`mintSlotLeaf`). The console hands the intent to the machine's custodian
 (`slots.enrolled_by` or `peers.user_id`). On the device, which in eviction mode has passed decision 6,
 enrolment generates a new mesh key and a new fabric key and presents the intent with the new public
@@ -312,8 +312,8 @@ time. The separation rules keep ADR 1237 D4's rule that no one approves themselv
 **Plain.** A person signs in with a passkey alone. A new person, or one who has lost every passkey, is
 given a one-time recovery code by their sponsor in person or over a channel outside the goatnet; the code
 signs them in once, for long enough to register a passkey. Every code minted is recorded and the person
-it is for is told; a code for an administrator needs a second person. No flow sets or resets a password,
-and recovery by email is switched off. Passwords that exist today keep working until a check shows every
+it is for is told; a code for anyone who already had an account, and for any administrator, needs a
+second person. No flow sets or resets a password, and recovery by email is off. Passwords that exist today keep working until a check shows every
 active person has a passkey; they are then switched off and the stored hashes are deleted.
 
 **Detail.** Each part below is designed, not built, unless its row says otherwise. Each goatnet turns
@@ -325,9 +325,9 @@ renders `passwordless: false` and the password method on.
 |---|---|
 | Sign-in | Kratos's WebAuthn method runs passwordless (`selfservice.methods.webauthn.config.passwordless: true`), set by the `ory` role variable `ory_kratos_passwordless`, default false. The login page looks the person up by their email identifier and asks for a passkey. Kratos marks each WebAuthn credential passwordless or not at registration (`is_passwordless`), and only a passwordless one signs in alone, so a passkey registered as a second factor before the switch does not count: each person registers one after it |
 | Recovery code | minted by goat-id-console through `POST /admin/recovery/code` with an explicit `expires_in` equal to `ory_recovery_lifespan` (24 hours by default), for one identity, single use. The person it is for registers a passkey with it on the settings page; the console then revokes every session the code opened (`DELETE /admin/identities/{id}/sessions`), so the person signs in again with the new passkey. A code session that has registered no passkey within one hour is revoked the same way |
-| Who may mint, and the record | the person's sponsor, or an identity administrator. Every mint writes a record (minter, subject, time, expiry, reason) to an append-only table that replicates with the identity, and sends the subject a notice at their address of record that a code was minted and by whom. The notice carries no code. For a privileged subject (the privileged tier of `phoenix-import.md` §4) the code is released only after a second person, on `goatnet_rebuild_approvers` and other than the minter and the subject, approves the mint |
+| Who may mint, and the record | the person's sponsor, or an identity administrator. Every mint writes a record (minter, subject, time, expiry, reason, approver) to an append-only table that replicates with the identity, and sends the subject a notice at their address of record that a code was minted and by whom. The notice carries no code. A first enrolment needs only the sponsor. A re-bind (any identity that has signed in before), and any code for a privileged subject (the privileged tier of `phoenix-import.md` §4), is released only after a second person approves the mint: an identity administrator for a routine re-bind, a person on `goatnet_rebuild_approvers` for a privileged subject; never the minter or the subject. One lifetime applies to every code: 24 hours (`ory_recovery_lifespan`) |
 | Handover | in person, or by the sponsor over a channel independent of the goatnet (a call to a number the sponsor holds outside it). The goatnet never sends a code by email. In eviction mode the out-of-band check of decision 4 comes first |
-| Self-service recovery | off. With `ory_kratos_passwordless` on, the identity schema renders the email trait without `recovery.via`, so Kratos holds no recovery address and the self-service recovery page has nothing to send a code to; admin-minted codes, which name the identity id, are unaffected. Before the build, a probe on the deployed image confirms both halves |
+| Self-service recovery | a per-goatnet switch, `ory_self_service_recovery`, off by default and off whenever `ory_kratos_passwordless` is on. Off, the identity schema renders the email trait without `recovery.via`, so Kratos holds no recovery address and the self-service recovery page has nothing to send a code to; admin-minted codes, which name the identity id, are unaffected. In eviction mode it is off regardless of the switch: `goatbuilder import --mode eviction` refuses while the rebuilt site renders a recovery address. Before the build, a probe on the deployed image confirms both halves |
 | Turning passwords off | the overlay sets `ory_kratos_password_enabled: false`. The role refuses it unless `ory_kratos_passwordless` is true, and unless a read at the hub (Kratos admin API, `include_credential=webauthn`) finds zero active identities without a passwordless WebAuthn credential; the refusal lists each such identity. A person missed by that check, or created later without completing enrolment, cannot sign in with a password and returns by a recovery code from their sponsor |
 | The stored hashes | deleted once passwords are off. `public.identity_credentials` replicates to every site (`ory_spock_inclusion_tables`, `ops/ansible/roles/ory-narrow-repset/defaults/main.yml`), so a rebuilt site seeded from the hub would receive them again; the delete therefore runs as a write at each identity's owner site (ADR 1205 D6), of every `password` credential row and its identifiers, and replication carries it to every site. The extract never reads them (ADR 1237 D1) |
 
@@ -346,7 +346,7 @@ hardware key signs in with nothing else. Without it, every person would still ne
 every rebuild (ADR 1237's consequences), so a kept passkey would save the sponsor's check and nothing
 more. A recovery code is then the one way into an account that needs no passkey, so whoever can mint one
 can take the account over; the record, the notice to the holder and the second person for administrators
-make every mint visible and stop one person taking over an administrator alone.
+make every mint visible, and no single person can take over an existing account or an administrator.
 
 ## Changes to ADR 1237
 
@@ -401,7 +401,7 @@ for the sentences below. ADR 1237's accepted reading of D4 (hold and release) st
   the drift report, the ceremony record, the re-enrolment intent, `goatbuilder restore-check`, the
   review page, the TPM attestation path for endpoints; and for decision 11, `ory_kratos_passwordless`,
   `ory_kratos_password_enabled` and the role's passkey check, the recovery-code mint record, notice and
-  second approval, the session revocation after enrolment, the schema without `recovery.via`, and the
+  second approval, `ory_self_service_recovery`, the session revocation after enrolment, the schema without `recovery.via`, and the
   owner-site delete of password credentials.
 - **Every recovery code becomes visible.** Each mint is recorded and its subject told, so a code minted
   without the person's knowledge shows up at once.
