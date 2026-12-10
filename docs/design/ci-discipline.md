@@ -201,17 +201,36 @@ scorecard --local=. --checks=Pinned-Dependencies,Token-Permissions,Dangerous-Wor
 
 ## Code owners on sensitive paths
 
-`CODEOWNERS` gives an owner, the `goat-owners` team, only to the paths where one changed line can hand out
-CI secrets, change what goat builds from, or run code on the machine of whoever opens the tree: `.github/`,
-`CODEOWNERS`, `.claude/`, `AGENTS.md`, `CLAUDE.md`, any `.vscode/`, `ops/upstream/`, `ops/base-images/`,
-`ops/pins/`, every `Cargo.lock`, `go.sum`, `package-lock.json`, `requirements*.txt` and `uv.lock`, and
-every Dockerfile (ADR 1324 decision 2). Every other file has no owner. With the `main`
-ruleset's "require review from code owners" on, a pull request that changes an owned path needs one
-approving review from a member of `goat-owners` who is not its author, and any other pull request merges
-as before; `goat-owners` has more than one member.
+A person reviews only a change that can reach a secret, publishing or signing (ADR 1324 decision 2).
+`CODEOWNERS` gives the `goat-owners` team (four members) these paths and no others:
 
-Status: the `CODEOWNERS` file is built. The ruleset setting that makes its review required is designed, not
-built; until it is on, `CODEOWNERS` only routes review requests for those paths.
+- `CODEOWNERS` and `.github/dependabot.yml`;
+- `ops/upstream/`, the upstream intake tool and its manifests, and `.github/workflows/upstream-pins.yml`,
+  which checks them;
+- `ops/pins/fleet-pins.yaml` and `ops/pins/lite-pins.yaml`, which hold the third-party image digests;
+- the signing and deploy-verification code: `crates/goatbuilder/src/update/`,
+  `crates/goatbuilder/src/provenance_claim.rs`, `.github/actions/attest-image/`;
+- each workflow that runs a job in an environment, reads a secret other than `GITHUB_TOKEN`, asks for
+  `packages: write`, `id-token: write`, `contents: write` or `attestations: write`, runs on
+  `pull_request_target` or `workflow_run`, creates or edits a release, attests, or signs: 46 files today,
+  each named on its own line;
+- `ops/ci/check-sensitive-workflows-owned.py`, the check below.
+
+`CODEOWNERS` matches paths, not contents. `check-sensitive-workflows-owned.py`, run by the
+`sensitive-workflows-owned` job of `upstream-pins.yml` on every pull request and merge group, fails when a workflow that
+does one of the things above has no line of its own in `CODEOWNERS`, and when a line names a workflow that
+no longer exists. A workflow that starts to publish therefore fails until it is listed, and the listing
+needs an owner's review. Every other change under `.github/` is reviewed by the automated reviewer,
+zizmor and actionlint (`workflow-lint.yml`), not by a person.
+
+With the `main` ruleset's "require review from code owners" on and its approval count left at 0, a pull
+request that changes an owned path needs one approving review from a member of `goat-owners` who is not
+its author; any other pull request merges as before. Measured over the 30 days to 10 December 2026, 171 of
+the 2,372 commits merged to `main` touched an owned path, about 5.7 approvals a day.
+
+Status: `CODEOWNERS`, the check and its workflow are built. The ruleset settings are designed, not built:
+"require review from code owners", and `sensitive-workflows-owned` as a required check pinned to the
+GitHub Actions app. The maintainer applies both. Until then `CODEOWNERS` only routes review requests.
 
 ## Which workflows may run on `pull_request_target`
 

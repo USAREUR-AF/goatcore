@@ -1,37 +1,80 @@
-# CODEOWNERS — the sensitive paths (ADR 1324 decision 2,
-# docs/design/upstream-supply-chain-defense.md section 3).
+# CODEOWNERS — the paths where a change can reach a secret, publishing or signing
+# (ADR 1324 decision 2, docs/design/upstream-supply-chain-defense.md section 3).
 #
-# Only these paths have an owner. With the ruleset's "require review from code
-# owners", a change to one of them needs one approving review from a member of
-# goat-owners who is not its author. Every other file has no owner, so an
-# ordinary pull request merges as before. goat-owners has more than one member,
-# so no one person's absence blocks a merge.
+# Only these paths have an owner. When the main ruleset requires review from code
+# owners, a change to one of them needs one approving review from a member of
+# goat-owners who is not its author; goat-owners has four members. Every other file
+# has no owner and an ordinary pull request merges as before. Other changes under
+# .github/ are reviewed by the automated reviewer, zizmor and actionlint.
 #
-# The last matching line wins; every line names the same team.
+# CODEOWNERS matches paths, not contents, so each workflow that uses an environment
+# or a secret, publishes, signs, releases, or runs on pull_request_target or
+# workflow_run is named below. ops/ci/check-sensitive-workflows-owned.py fails CI
+# when such a workflow is missing here, or when a line names a workflow that no
+# longer exists.
 
-# Workflows, actions, Dependabot, this file
-/.github/                           @USAREUR-AF/goat-owners
-/CODEOWNERS                         @USAREUR-AF/goat-owners
+# This file and Dependabot's configuration
+/CODEOWNERS                                                 @USAREUR-AF/goat-owners
+/.github/dependabot.yml                                     @USAREUR-AF/goat-owners
 
-# Agent instructions and configuration, run by whoever opens the tree
-/.claude/                           @USAREUR-AF/goat-owners
-/AGENTS.md                          @USAREUR-AF/goat-owners
-/CLAUDE.md                          @USAREUR-AF/goat-owners
-.vscode/                            @USAREUR-AF/goat-owners
+# The upstream intake tool, its manifests, and the workflow that checks them and this list
+/ops/upstream/                                              @USAREUR-AF/goat-owners
+/.github/workflows/upstream-pins.yml                        @USAREUR-AF/goat-owners
+/ops/ci/check-sensitive-workflows-owned.py                  @USAREUR-AF/goat-owners
 
-# What goat builds from and what it pins
-/ops/upstream/                      @USAREUR-AF/goat-owners
-/ops/base-images/                   @USAREUR-AF/goat-owners
-/ops/pins/                          @USAREUR-AF/goat-owners
+# Image pins: the fleet and lite pin files, which hold the third-party digests
+/ops/pins/fleet-pins.yaml                                   @USAREUR-AF/goat-owners
+/ops/pins/lite-pins.yaml                                    @USAREUR-AF/goat-owners
 
-# Lock files
-Cargo.lock                          @USAREUR-AF/goat-owners
-go.sum                              @USAREUR-AF/goat-owners
-package-lock.json                   @USAREUR-AF/goat-owners
-requirements*.txt                   @USAREUR-AF/goat-owners
-uv.lock                             @USAREUR-AF/goat-owners
+# Signing and deploy-verification code
+/crates/goatbuilder/src/update/                             @USAREUR-AF/goat-owners
+/crates/goatbuilder/src/provenance_claim.rs                 @USAREUR-AF/goat-owners
+/.github/actions/attest-image/                              @USAREUR-AF/goat-owners
 
-# Dockerfiles
-Dockerfile                          @USAREUR-AF/goat-owners
-Dockerfile.*                        @USAREUR-AF/goat-owners
-*.Dockerfile                        @USAREUR-AF/goat-owners
+# Workflows that can reach a secret, publish or sign
+/.github/workflows/_image-build.yml                         @USAREUR-AF/goat-owners
+/.github/workflows/_release-binary.yml                      @USAREUR-AF/goat-owners
+/.github/workflows/admit-audit-image.yml                    @USAREUR-AF/goat-owners
+/.github/workflows/agent-references.yml                     @USAREUR-AF/goat-owners
+/.github/workflows/ansible-collections.yml                  @USAREUR-AF/goat-owners
+/.github/workflows/commit-identity.yml                      @USAREUR-AF/goat-owners
+/.github/workflows/consistency-console-image.yml            @USAREUR-AF/goat-owners
+/.github/workflows/consistency-health-image.yml             @USAREUR-AF/goat-owners
+/.github/workflows/contributor-trust.yml                    @USAREUR-AF/goat-owners
+/.github/workflows/dco.yml                                  @USAREUR-AF/goat-owners
+/.github/workflows/docs-translation-gate.yml                @USAREUR-AF/goat-owners
+/.github/workflows/door-admit-image.yml                     @USAREUR-AF/goat-owners
+/.github/workflows/e2e-canary-image.yml                     @USAREUR-AF/goat-owners
+/.github/workflows/goat-fed-republisher-image.yml           @USAREUR-AF/goat-owners
+/.github/workflows/goat-id-console-image.yml                @USAREUR-AF/goat-owners
+/.github/workflows/goat-pod-api-release.yml                 @USAREUR-AF/goat-owners
+/.github/workflows/goat-relay-image.yml                     @USAREUR-AF/goat-owners
+/.github/workflows/goat-release.yml                         @USAREUR-AF/goat-owners
+/.github/workflows/goat-zenoh-portal-image.yml              @USAREUR-AF/goat-owners
+/.github/workflows/goatbuilder-release.yml                  @USAREUR-AF/goat-owners
+/.github/workflows/grant-crypto-sdk-release.yml             @USAREUR-AF/goat-owners
+/.github/workflows/grant-keyd-image.yml                     @USAREUR-AF/goat-owners
+/.github/workflows/leak-gate-push.yml                       @USAREUR-AF/goat-owners
+/.github/workflows/leak-gate.yml                            @USAREUR-AF/goat-owners
+/.github/workflows/mgmt-host-bootstrap.yml                  @USAREUR-AF/goat-owners
+/.github/workflows/netbird-mgmt-fips-image.yml              @USAREUR-AF/goat-owners
+/.github/workflows/netbird-mgmt.yml                         @USAREUR-AF/goat-owners
+/.github/workflows/netbird-relay-fips-image.yml             @USAREUR-AF/goat-owners
+/.github/workflows/oauth2-proxy-fips-image.yml              @USAREUR-AF/goat-owners
+/.github/workflows/onboard-runner-image.yml                 @USAREUR-AF/goat-owners
+/.github/workflows/ory-consent-image.yml                    @USAREUR-AF/goat-owners
+/.github/workflows/ory-fips-image.yml                       @USAREUR-AF/goat-owners
+/.github/workflows/peering-fixtures.yml                     @USAREUR-AF/goat-owners
+/.github/workflows/postgres-spock.yml                       @USAREUR-AF/goat-owners
+/.github/workflows/rc-validate.yml                          @USAREUR-AF/goat-owners
+/.github/workflows/scorecard.yml                            @USAREUR-AF/goat-owners
+/.github/workflows/signal-federation-probe-image.yml        @USAREUR-AF/goat-owners
+/.github/workflows/signal-server.yml                        @USAREUR-AF/goat-owners
+/.github/workflows/snitch.yml                               @USAREUR-AF/goat-owners
+/.github/workflows/spire-fips-image.yml                     @USAREUR-AF/goat-owners
+/.github/workflows/stable-guard.yml                         @USAREUR-AF/goat-owners
+/.github/workflows/stable.yml                               @USAREUR-AF/goat-owners
+/.github/workflows/traefik-fips-image.yml                   @USAREUR-AF/goat-owners
+/.github/workflows/wg-cp0-release.yml                       @USAREUR-AF/goat-owners
+/.github/workflows/zenoh-pqc-fips-image.yml                 @USAREUR-AF/goat-owners
+/.github/workflows/zenoh-pqc-image.yml                      @USAREUR-AF/goat-owners
