@@ -3341,8 +3341,14 @@ mod tests {
             accepted,
         };
         assert!(
-            !rc(vec![row(LIVE_CHECKS[0], "PASS", ""), row("certificates", "PASS", "")], Vec::new())
-                .allows_change(),
+            !rc(
+                vec![
+                    row(LIVE_CHECKS[0], "PASS", ""),
+                    row("certificates", "PASS", "")
+                ],
+                Vec::new()
+            )
+            .allows_change(),
             "a certificate row does not answer for the live checks that are missing"
         );
         let r = rc(
@@ -3356,8 +3362,14 @@ mod tests {
             r.why_not(&row("host-allocation", "SKIP", "not verified: Y")),
             "host-allocation SKIP is not the SKIP the plan accepted: it reads now: not verified: Y; it was accepted as: not verified: X"
         );
-        assert_eq!(r.why_not(&row("host-allocation", "FAIL", "gone")), "host-allocation FAIL");
-        assert_eq!(r.why_not(&row("edge-ports", "SKIP", "not verified: Y")), "edge-ports SKIP");
+        assert_eq!(
+            r.why_not(&row("host-allocation", "FAIL", "gone")),
+            "host-allocation FAIL"
+        );
+        assert_eq!(
+            r.why_not(&row("edge-ports", "SKIP", "not verified: Y")),
+            "edge-ports SKIP"
+        );
     }
 
     /// FED_PLAN_MAX_AGE_HOURS is a whole number of hours above zero; anything
@@ -3394,12 +3406,20 @@ mod tests {
             check: "host-allocation".into(),
             detail: "not verified: Y".into(),
         }];
-        assert_eq!(unready_at(&p, made, 24), want, "accepted with another detail");
+        assert_eq!(
+            unready_at(&p, made, 24),
+            want,
+            "accepted with another detail"
+        );
         p.accepted = vec![Accepted {
             check: "another-check".into(),
             detail: "not verified: X".into(),
         }];
-        assert_eq!(unready_at(&p, made, 24), want, "the detail accepted for another check");
+        assert_eq!(
+            unready_at(&p, made, 24),
+            want,
+            "the detail accepted for another check"
+        );
         p.accepted = vec![Accepted {
             check: "host-allocation".into(),
             detail: "not verified: X".into(),
@@ -3443,13 +3463,30 @@ mod tests {
             live: false,
         };
         assert_eq!(declared(&repo(), &base).unwrap().0.with, "hello-ally");
-        assert!(declared(&repo(), &PlanOptions { env: Some("zagros"), ..base }).is_ok());
+        assert!(declared(
+            &repo(),
+            &PlanOptions {
+                env: Some("zagros"),
+                ..base
+            }
+        )
+        .is_ok());
         for o in [
-            PlanOptions { with: "velmara", ..base },
-            PlanOptions { env: Some("elsewhere"), ..base },
+            PlanOptions {
+                with: "velmara",
+                ..base
+            },
+            PlanOptions {
+                env: Some("elsewhere"),
+                ..base
+            },
         ] {
-            let e = declared(&repo(), &o).err().expect("not declared");
-            let code = e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone());
+            let Err(e) = declared(&repo(), &o) else {
+                panic!("not declared")
+            };
+            let code = e
+                .downcast_ref::<goat_errors::Coded>()
+                .map(|c| c.code.clone());
             assert_eq!(code.as_deref(), Some("GB-149"), "{e:#}");
         }
     }
@@ -3474,8 +3511,14 @@ mod tests {
         assert_eq!(
             containers(&planned(r.path(), &ws)),
             [
-                ("velmara_edge".to_string(), Some("goat-zenoh-edge-velmara".to_string())),
-                ("velmara_core".to_string(), Some("goat-fed-republisher-velmara".to_string())),
+                (
+                    "velmara_edge".to_string(),
+                    Some("goat-zenoh-edge-velmara".to_string())
+                ),
+                (
+                    "velmara_core".to_string(),
+                    Some("goat-fed-republisher-velmara".to_string())
+                ),
             ]
         );
         crate::federate::runenv::set("FED_COUNTERPARTY_ID", "p9");
@@ -3491,7 +3534,11 @@ mod tests {
         restore("FED_COUNTERPARTY_ID", before);
         let gv = r.path().join("ops/ansible/group_vars/velmara_edge");
         std::fs::create_dir_all(&gv).unwrap();
-        std::fs::write(gv.join("stack.yml"), "goat_zenoh_edge_stack: \"{{ stack_name }}\"\n").unwrap();
+        std::fs::write(
+            gv.join("stack.yml"),
+            "goat_zenoh_edge_stack: \"{{ stack_name }}\"\n",
+        )
+        .unwrap();
         let p = planned(r.path(), &ws);
         let edge = p
             .resources
@@ -3518,19 +3565,40 @@ mod tests {
         );
         let before = crate::federate::runenv::recorded("FED_PLAN_TEST_BOUND");
         crate::federate::runenv::set("FED_PLAN_TEST_BOUND", "from-env");
-        let v = resolve(r.path(), "k", Some("FED_PLAN_TEST_BOUND"), &["velmara_edge"], "no-role", "k");
+        let v = resolve(
+            r.path(),
+            "k",
+            Some("FED_PLAN_TEST_BOUND"),
+            &["velmara_edge"],
+            "no-role",
+            "k",
+        );
         assert_eq!(
             (v.value.as_deref(), v.source.as_str()),
             (Some("from-env"), "$FED_PLAN_TEST_BOUND")
         );
         crate::federate::runenv::set("FED_PLAN_TEST_BOUND", "");
-        let v = resolve(r.path(), "k", Some("FED_PLAN_TEST_BOUND"), &["velmara_edge"], "no-role", "k");
+        let v = resolve(
+            r.path(),
+            "k",
+            Some("FED_PLAN_TEST_BOUND"),
+            &["velmara_edge"],
+            "no-role",
+            "k",
+        );
         assert_eq!(v.value.as_deref(), Some("one"));
         restore("FED_PLAN_TEST_BOUND", before);
         let d = r.path().join("ops/ansible/roles/goat-peering-wg/defaults");
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("main.yml"), "peering_wg_interface: \"wg-{{ n }}\"\n").unwrap();
-        let v = resolve(r.path(), "i", None, &["velmara_edge"], "goat-peering-wg", "peering_wg_interface");
+        let v = resolve(
+            r.path(),
+            "i",
+            None,
+            &["velmara_edge"],
+            "goat-peering-wg",
+            "peering_wg_interface",
+        );
         assert_eq!(v.value, None, "{}", v.source);
     }
 
@@ -3615,7 +3683,14 @@ mod tests {
             let s = std::process::Command::new("git")
                 .arg("-C")
                 .arg(g.path())
-                .args(["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false"])
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.org",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
                 .args(args)
                 .status()
                 .unwrap();
@@ -3653,7 +3728,11 @@ mod tests {
             &w.path().display().to_string(),
             "velmara_edge",
         );
-        let want = if is_root() { "/root/.goat" } else { "/home/op/.goat" };
+        let want = if is_root() {
+            "/root/.goat"
+        } else {
+            "/home/op/.goat"
+        };
         assert!(
             env.contains(&("GOAT_PROFILE_DIR".to_string(), want.to_string())),
             "{env:?}"
@@ -3675,9 +3754,21 @@ mod tests {
             p.self_signed(&key).unwrap().pem()
         };
         let pki = tempfile::tempdir().unwrap();
-        std::fs::write(pki.path().join("a.pem"), cert("current", 1_000_000_000, 4_000_000_000)).unwrap();
-        std::fs::write(pki.path().join("b.crt"), cert("expired", 1_000_000_000, 1_100_000_000)).unwrap();
-        std::fs::write(pki.path().join("c.txt"), cert("ignored", 1_000_000_000, 4_000_000_000)).unwrap();
+        std::fs::write(
+            pki.path().join("a.pem"),
+            cert("current", 1_000_000_000, 4_000_000_000),
+        )
+        .unwrap();
+        std::fs::write(
+            pki.path().join("b.crt"),
+            cert("expired", 1_000_000_000, 1_100_000_000),
+        )
+        .unwrap();
+        std::fs::write(
+            pki.path().join("c.txt"),
+            cert("ignored", 1_000_000_000, 4_000_000_000),
+        )
+        .unwrap();
         std::fs::write(pki.path().join("d.pem"), "not a certificate\n").unwrap();
         let (facts, rows) = certificates(pki.path());
         let files: Vec<&str> = facts.iter().map(|f| f.file.as_str()).collect();
@@ -3713,8 +3804,19 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         std::fs::copy(&path, other.path().join("plan.json")).unwrap();
         let os = other.path().display().to_string();
-        let e = recheck(&repo(), &PlanOptions { mock: None, live: true, work: Some(&os), ..o }).unwrap_err();
-        let code = e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone());
+        let e = recheck(
+            &repo(),
+            &PlanOptions {
+                mock: None,
+                live: true,
+                work: Some(&os),
+                ..o
+            },
+        )
+        .unwrap_err();
+        let code = e
+            .downcast_ref::<goat_errors::Coded>()
+            .map(|c| c.code.clone());
         assert_eq!(code.as_deref(), Some("GB-201"), "{e:#}");
     }
 
@@ -3733,7 +3835,10 @@ mod tests {
             accept,
         };
         let e = run(&repo(), &stage(vec!["host-allocation".into()]), Some(&fx)).unwrap_err();
-        assert!(format!("{e:#}").contains("--accept records into a new plan"), "{e:#}");
+        assert!(
+            format!("{e:#}").contains("--accept records into a new plan"),
+            "{e:#}"
+        );
         let e = run(&repo(), &stage(Vec::new()), Some(&fx)).unwrap_err();
         assert!(format!("{e:#}").contains("--mock reads none"), "{e:#}");
     }
@@ -3757,22 +3862,57 @@ mod tests {
         };
         let r = plan_accepting(&repo(), &o, &[]).unwrap();
         assert!(r.ok, "{:?}", r.checks);
-        for want in ["plan", "version", "agreement", "rendered", "resource", "restart", "acceptance", "readiness", "verdict", "hash"] {
-            assert!(r.checks.iter().any(|c| c.name == want), "{want}: {:?}", r.checks);
+        for want in [
+            "plan",
+            "version",
+            "agreement",
+            "rendered",
+            "resource",
+            "restart",
+            "acceptance",
+            "readiness",
+            "verdict",
+            "hash",
+        ] {
+            assert!(
+                r.checks.iter().any(|c| c.name == want),
+                "{want}: {:?}",
+                r.checks
+            );
         }
         assert!(
-            !r.checks.iter().any(|c| c.name == "accepted" || c.name == "wrote"),
+            !r.checks
+                .iter()
+                .any(|c| c.name == "accepted" || c.name == "wrote"),
             "{:?}",
             r.checks
         );
         let verdict = r.checks.iter().find(|c| c.name == "verdict").unwrap();
-        assert!(verdict.detail.starts_with("READY, 2 check(s) not verified"), "{}", verdict.detail);
+        assert!(
+            verdict.detail.starts_with("READY, 2 check(s) not verified"),
+            "{}",
+            verdict.detail
+        );
         let r = plan_accepting(&repo(), &o, &["host-allocation".to_string()]).unwrap();
-        let a = r.checks.iter().find(|c| c.name == "accepted").expect("an accepted row");
-        assert!(a.detail.starts_with("host-allocation SKIP accepted by the operator"), "{}", a.detail);
-        assert!(!w.path().join("plan.json").exists(), "a mock writes no plan");
+        let a = r
+            .checks
+            .iter()
+            .find(|c| c.name == "accepted")
+            .expect("an accepted row");
+        assert!(
+            a.detail
+                .starts_with("host-allocation SKIP accepted by the operator"),
+            "{}",
+            a.detail
+        );
+        assert!(
+            !w.path().join("plan.json").exists(),
+            "a mock writes no plan"
+        );
         let e = plan_accepting(&repo(), &o, &["slot-anchors".to_string()]).unwrap_err();
-        let code = e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone());
+        let code = e
+            .downcast_ref::<goat_errors::Coded>()
+            .map(|c| c.code.clone());
         assert_eq!(code.as_deref(), Some("GB-189"), "{e:#}");
     }
 

@@ -2134,8 +2134,14 @@ mod tests {
     /// A short ref keeps the first 19 characters of a digest longer than that.
     #[test]
     fn a_short_ref_keeps_19_characters_of_a_longer_digest() {
-        assert_eq!(short("ghcr.io/o/portal:v1@sha256:0123456789ab"), "portal:v1");
-        assert_eq!(short("ghcr.io/o/portal:v1@sha256:0123456789abc"), "portal:v1@sha256:0123456789ab");
+        assert_eq!(
+            short("ghcr.io/o/portal:v1@sha256:0123456789ab"),
+            "portal:v1"
+        );
+        assert_eq!(
+            short("ghcr.io/o/portal:v1@sha256:0123456789abc"),
+            "portal:v1@sha256:0123456789ab"
+        );
     }
 
     /// Each state `diff` and `status` can show has its own words, and the rows
@@ -2154,23 +2160,65 @@ mod tests {
         served_drift.running = "served payload DRIFT: x".into();
         let mut served_unknown = row("goat-get", "g", "h", "served-unknown");
         served_unknown.running = "served payload not read".into();
-        let c = diff_checks("zagros", &[same.clone(), other.clone(), unprovisioned, served_drift, served_unknown.clone()]);
-        assert!(!c[0].ok && c[0].detail.starts_with("pending: record names"), "{:?}", c[0]);
+        let c = diff_checks(
+            "zagros",
+            &[
+                same.clone(),
+                other.clone(),
+                unprovisioned,
+                served_drift,
+                served_unknown.clone(),
+            ],
+        );
+        assert!(
+            !c[0].ok && c[0].detail.starts_with("pending: record names"),
+            "{:?}",
+            c[0]
+        );
         assert_eq!(
             c[0].fix.as_deref(),
             Some("the newest ledger row is action=pending (row ts t1), not a finished deploy: deploy it to record convergence")
         );
-        assert!(!c[1].ok && c[1].detail.starts_with("unknown: the shared ledger's newest row records another image (hydra"), "{:?}", c[1]);
-        assert!(c[2].ok && c[2].detail.starts_with("not provisioned (inventory placeholder: x)"), "{:?}", c[2]);
-        assert!(!c[3].ok && c[3].detail.starts_with("DRIFT: image same"), "{:?}", c[3]);
-        assert!(!c[4].ok && c[4].detail.starts_with("unknown: image same"), "{:?}", c[4]);
+        assert!(
+            !c[1].ok
+                && c[1].detail.starts_with(
+                    "unknown: the shared ledger's newest row records another image (hydra"
+                ),
+            "{:?}",
+            c[1]
+        );
+        assert!(
+            c[2].ok
+                && c[2]
+                    .detail
+                    .starts_with("not provisioned (inventory placeholder: x)"),
+            "{:?}",
+            c[2]
+        );
+        assert!(
+            !c[3].ok && c[3].detail.starts_with("DRIFT: image same"),
+            "{:?}",
+            c[3]
+        );
+        assert!(
+            !c[4].ok && c[4].detail.starts_with("unknown: image same"),
+            "{:?}",
+            c[4]
+        );
         same.action.clear();
-        assert!(unfinished_fix(&same).starts_with("the newest ledger row is action=<none> (row ts t1)"), "{}", unfinished_fix(&same));
+        assert!(
+            unfinished_fix(&same).starts_with("the newest ledger row is action=<none> (row ts t1)"),
+            "{}",
+            unfinished_fix(&same)
+        );
         assert_eq!(
             status_check("zagros", &other).fix.as_deref(),
             Some("the shared ledger's newest row records another image: this component's own ref is not on record")
         );
-        assert_eq!(status_check("zagros", &served_unknown).fix.as_deref(), Some("served payload not read"));
+        assert_eq!(
+            status_check("zagros", &served_unknown).fix.as_deref(),
+            Some("served payload not read")
+        );
     }
 
     /// An unreachable host is a machine: `unreadable` when its read failed,
@@ -2181,7 +2229,10 @@ mod tests {
         let m = machine_of("zagros", &down).expect("an unreachable host is a machine");
         assert_eq!((m.state, m.reason), ("unknown", "unreachable"));
         down.read_failed = true;
-        assert_eq!(machine_of("zagros", &down).map(|m| m.reason), Some("unreadable"));
+        assert_eq!(
+            machine_of("zagros", &down).map(|m| m.reason),
+            Some("unreadable")
+        );
         assert!(machine_of("zagros", &row("portal", "g", "*", "no-coverage")).is_none());
     }
 
@@ -2210,10 +2261,34 @@ mod tests {
     /// groups differ, only the group that drifted is proposed.
     #[test]
     fn adopt_proposes_nothing_in_step_and_only_the_group_that_drifted() {
-        let d = |g: &str, h: &str, r: &str, state: &str| Drift { component: "c".into(), group: g.into(), host: h.into(), declared: "x@sha256:aaaa".into(), running: r.into(), state: state.into(), row_ts: String::new(), action: "deploy".into(), read_failed: false };
-        let (p, c) = proposals("env", &[d("g", "a", "x@sha256:aaaa", "same"), d("g", "b", "x@sha256:aaaa", "same")], None);
+        let d = |g: &str, h: &str, r: &str, state: &str| Drift {
+            component: "c".into(),
+            group: g.into(),
+            host: h.into(),
+            declared: "x@sha256:aaaa".into(),
+            running: r.into(),
+            state: state.into(),
+            row_ts: String::new(),
+            action: "deploy".into(),
+            read_failed: false,
+        };
+        let (p, c) = proposals(
+            "env",
+            &[
+                d("g", "a", "x@sha256:aaaa", "same"),
+                d("g", "b", "x@sha256:aaaa", "same"),
+            ],
+            None,
+        );
         assert!(p.is_empty() && c.is_empty(), "{c:?}");
-        let (p, c) = proposals("env", &[d("g1", "a", "x@sha256:aaaa", "same"), d("g2", "b", "x@sha256:bbbb", "drift")], None);
+        let (p, c) = proposals(
+            "env",
+            &[
+                d("g1", "a", "x@sha256:aaaa", "same"),
+                d("g2", "b", "x@sha256:bbbb", "drift"),
+            ],
+            None,
+        );
         assert!(c.is_empty(), "{c:?}");
         let scopes: Vec<&str> = p.iter().map(|p| p.scope.as_str()).collect();
         assert_eq!(scopes, ["g2"]);
@@ -2228,7 +2303,10 @@ mod tests {
         for verb in ["deploy", "rollback"] {
             let f = d.path().join(format!("{verb}.plan.json"));
             std::fs::write(&f, json!({"schema": "goatbuilder.plan/v1", "verb": verb, "component": "portal", "env": "zagros", "n": 1, "facts": {}}).to_string()).unwrap();
-            let e = apply(d.path(), None, &f).err().map(|e| format!("{e:#}")).unwrap_or_default();
+            let e = apply(d.path(), None, &f)
+                .err()
+                .map(|e| format!("{e:#}"))
+                .unwrap_or_default();
             assert!(!e.contains("cannot be applied here"), "{verb}: {e}");
         }
     }
@@ -2738,7 +2816,8 @@ sys.exit(rc)
     /// Rewrite the stand-in's host table.
     fn set_hosts(repo: &Path, f: impl Fn(&mut serde_json::Value)) {
         let p = repo.join("hosts.json");
-        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         f(&mut v["hosts"]);
         std::fs::write(&p, v.to_string()).unwrap();
     }
@@ -2753,26 +2832,50 @@ sys.exit(rc)
         let w = world();
         let repo = w.path();
         let (rows, _) = collect(repo, "zagros", None).unwrap();
-        let state = |h: &str, c: &str| rows.iter().find(|d| d.host == h && d.component == c).map(|d| d.state.clone());
+        let state = |h: &str, c: &str| {
+            rows.iter()
+                .find(|d| d.host == h && d.component == c)
+                .map(|d| d.state.clone())
+        };
         assert_eq!(state("core-a", "portal").as_deref(), Some("same"));
         assert_eq!(state("core-b", "portal").as_deref(), Some("drift"));
         assert_eq!(state("core-c", "portal").as_deref(), Some("unreachable"));
         assert!(!rows.iter().any(|d| d.host.starts_with('<')), "{rows:?}");
 
         let one = diff(repo, "zagros", None, Some("zagros_hosts")).unwrap();
-        assert!(one.checks.iter().any(|c| c.name == "zagros/core-a/portal"), "{:?}", one.checks);
-        let e = diff(repo, "zagros", None, Some("beta_hosts")).err().expect("not a member");
-        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-003"), "{e:#}");
+        assert!(
+            one.checks.iter().any(|c| c.name == "zagros/core-a/portal"),
+            "{:?}",
+            one.checks
+        );
+        let Err(e) = diff(repo, "zagros", None, Some("beta_hosts")) else {
+            panic!("not a member")
+        };
+        assert_eq!(
+            e.downcast_ref::<goat_errors::Coded>()
+                .map(|c| c.code.as_str()),
+            Some("GB-003"),
+            "{e:#}"
+        );
 
         let d = diff(repo, "zagros", None, None).unwrap();
         for c in ["portal", "herd"] {
-            let at: Vec<usize> = d.checks.iter().enumerate().filter(|(_, x)| x.name.ends_with(&format!("/{c}"))).map(|(i, _)| i).collect();
+            let at: Vec<usize> = d
+                .checks
+                .iter()
+                .enumerate()
+                .filter(|(_, x)| x.name.ends_with(&format!("/{c}")))
+                .map(|(i, _)| i)
+                .collect();
             assert_eq!(at.len(), 7, "{c}: {:?}", d.checks);
             assert_eq!(at[6] - at[0], 6, "{c}'s rows are together: {:?}", d.checks);
         }
         let summary = d.checks.last().unwrap();
         assert!(!summary.ok);
-        assert_eq!(summary.detail, "5 same, 2 drift, 7 unknown across 2 component(s)");
+        assert_eq!(
+            summary.detail,
+            "5 same, 2 drift, 7 unknown across 2 component(s)"
+        );
     }
 
     /// No drift and some hosts unknown is still not agreement; a group where
@@ -2781,14 +2884,22 @@ sys.exit(rc)
     fn unknown_hosts_alone_fail_the_diff_and_a_group_that_all_answered_has_no_placeholder() {
         let w = world();
         let repo = w.path();
-        let at = |r: &str| json!({"ledgers": {"portal": row(r, "deploy"), "herd": row(HERD, "deploy")}});
+        let at =
+            |r: &str| json!({"ledgers": {"portal": row(r, "deploy"), "herd": row(HERD, "deploy")}});
         set_hosts(repo, |h| {
             for x in ["core-a", "core-b", "core-d", "core-e"] {
                 h[x] = at(PORTAL);
             }
         });
-        let summary = diff(repo, "zagros", None, None).unwrap().checks.pop().unwrap();
-        assert!(!summary.ok && summary.detail.starts_with("8 same, 0 drift, 6 unknown"), "{summary:?}");
+        let summary = diff(repo, "zagros", None, None)
+            .unwrap()
+            .checks
+            .pop()
+            .unwrap();
+        assert!(
+            !summary.ok && summary.detail.starts_with("8 same, 0 drift, 6 unknown"),
+            "{summary:?}"
+        );
         set_hosts(repo, |h| {
             for x in ["core-c", "core-f", "core-g"] {
                 h[x] = at(PORTAL);
@@ -2815,11 +2926,22 @@ sys.exit(rc)
             format!("portal_image: \"{PORTAL}\"\nherd_image: \"{HERD}\"\nrelay_image: \"ghcr.io/zagros/relay:v1@sha256:5c6d00000000000000000000000000000000000000000000000000000000dd04\"\n"),
         )
         .unwrap();
-        std::fs::write(p.join("ops/ansible/relay-deploy.yml"), "- name: deploy\n  hosts: \"{{ target }}\"\n").unwrap();
+        std::fs::write(
+            p.join("ops/ansible/relay-deploy.yml"),
+            "- name: deploy\n  hosts: \"{{ target }}\"\n",
+        )
+        .unwrap();
         let d = diff(p, "zagros", None, None).unwrap();
-        let relay: Vec<&Check> = d.checks.iter().filter(|c| c.name.ends_with("/relay")).collect();
+        let relay: Vec<&Check> = d
+            .checks
+            .iter()
+            .filter(|c| c.name.ends_with("/relay"))
+            .collect();
         assert_eq!(relay.len(), 1, "{relay:?}");
-        assert!(relay[0].ok && relay[0].detail.starts_with("no ledger coverage"), "{relay:?}");
+        assert!(
+            relay[0].ok && relay[0].detail.starts_with("no ledger coverage"),
+            "{relay:?}"
+        );
     }
 
     /// `adopt` names the pairs it could not read; with hosts that disagree it
@@ -2830,8 +2952,18 @@ sys.exit(rc)
         let w = world();
         let repo = w.path();
         let r = adopt(repo, "zagros", false).unwrap();
-        assert!(r.checks.iter().any(|c| c.name == "zagros/unread" && c.detail.contains("portal@core-e")), "{:?}", r.checks);
-        assert!(r.checks.last().unwrap().detail.contains("nothing to adopt"), "{:?}", r.checks);
+        assert!(
+            r.checks
+                .iter()
+                .any(|c| c.name == "zagros/unread" && c.detail.contains("portal@core-e")),
+            "{:?}",
+            r.checks
+        );
+        assert!(
+            r.checks.last().unwrap().detail.contains("nothing to adopt"),
+            "{:?}",
+            r.checks
+        );
         set_hosts(repo, |h| {
             for x in ["core-a", "core-b", "core-d", "core-e"] {
                 h[x] = json!({"ledgers": {"portal": row(PORTAL_OLD, "deploy"), "herd": row(HERD, "deploy")}});
@@ -2839,6 +2971,11 @@ sys.exit(rc)
         });
         let r = adopt(repo, "zagros", false).unwrap();
         let last = r.checks.last().unwrap();
-        assert!(last.detail.starts_with("1 declaration(s) proposed; nothing written"), "{}", last.detail);
+        assert!(
+            last.detail
+                .starts_with("1 declaration(s) proposed; nothing written"),
+            "{}",
+            last.detail
+        );
     }
 }
