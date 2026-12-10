@@ -80,23 +80,28 @@ printf '%s\n' "$out" | grep -q 'Verify return code: 0 (ok)'
 check "the server certificate verifies against the CA for $host" $?
 
 # --- Part 3: refusals ----------------------------------------------------------------------
+# refused OUTPUT ACCEPTED_ERE: 0 when s_client did not reach ACCEPTED_ERE and reported a TLS
+# error or alert, 1 otherwise.
+refused() { ! printf '%s\n' "$1" | grep -q -E "$2" && printf '%s\n' "$1" | grep -q -i -E 'alert|:error:'; }
+# Each refusal passes only on its own reason: the server's FATAL for a connection, a TLS
+# error or alert for a handshake. Any other failure (no route, a client error) fails it.
 got="$(row "user=$user sslmode=disable")"
-case "$got" in t\|*|f\|*) r=1 ;; *) r=0 ;; esac
+case "$got" in *"pg_hba.conf rejects connection"*) r=0 ;; *) r=1 ;; esac
 check "sslmode=disable refused" $r "$got"
 got="$(row "user=$user sslmode=verify-full")"
-case "$got" in t\|*) r=1 ;; *) r=0 ;; esac
+case "$got" in *"connection requires a valid client certificate"*) r=0 ;; *) r=1 ;; esac
 check "no client certificate refused" $r "$got"
 got="$(row "user=postgres sslmode=verify-full sslcert=/pki/client.crt sslkey=/pki/client.key")"
-case "$got" in t\|*) r=1 ;; *) r=0 ;; esac
+case "$got" in *"clientcert=verify-full) failed for user \"postgres\""*|*"certificate authentication failed for user \"postgres\""*) r=0 ;; *) r=1 ;; esac
 check "the client certificate presented for the role postgres refused" $r "$got"
 out="$(sc -ciphersuites TLS_CHACHA20_POLY1305_SHA256)"
-printf '%s\n' "$out" | grep -q 'Cipher is TLS_CHACHA20'; r=$(( ! $? ))
+refused "$out" 'Cipher is TLS_CHACHA20'; r=$?
 check "a ChaCha20-Poly1305-only client refused" $r
 out="$(sc -groups X25519)"
-printf '%s\n' "$out" | grep -q -E 'Cipher is TLS_'; r=$(( ! $? ))
+refused "$out" 'Cipher is TLS_'; r=$?
 check "an X25519-only client refused" $r
 out="$(sc -tls1_2)"
-printf '%s\n' "$out" | grep -q -E 'Cipher is [A-Z]'; r=$(( ! $? ))
+refused "$out" 'Cipher is [A-Z]'; r=$?
 check "a TLS 1.2 client refused" $r
 bad="$(client psql "$cs user=$user sslmode=verify-full sslcert=/pki/client.crt sslkey=/pki/client.key" -Atc \
          "select count(*) from pg_stat_ssl s join pg_stat_activity a using (pid) where a.client_addr is not null and (not s.ssl or s.client_dn is null)" 2>&1)"
