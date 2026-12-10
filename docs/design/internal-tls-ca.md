@@ -540,9 +540,10 @@ echo "ceremony complete: root ca/root-cert.pem, leaf state/mgmt-a-cert.pem"
 
 - **Not workload identity.** SPIFFE/SPIRE per
   ADR 0412 is a
-  separate layer for short-lived workload SVIDs, required on every site
-  ([ADR 1302](../adr/1302-every-hop-is-encrypted-and-authenticated-on-a-fips-140-3-validated-module.md)
-  decision 4); workload hops take SPIFFE certificates, and this CA issues a
+  separate layer for short-lived workload SVIDs. ADR 1302 decision 4 makes it
+  required on every site (designed: row 6 of
+  [`validated-encryption-every-hop.md`](validated-encryption-every-hop.md);
+  joining sites run no SPIRE agent today); workload hops take SPIFFE certificates, and this CA issues a
   hop certificate only where SPIRE cannot run.
   This doc covers platform-service TLS (long-lived per-service
   certs).
