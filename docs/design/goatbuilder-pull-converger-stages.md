@@ -133,13 +133,20 @@ and `goatbuilder` must apply the same rule, so the rule lives in neither binary.
 
 | Item | Today (stage 1) | Stage 2 |
 |---|---|---|
-| `accept`, `Refusal`, `Verdict`, `Accepted` | `crates/goatbuilder/src/pull.rs` | `goat_pull::accept` and its types, unchanged in behaviour |
-| `StatusLine`, `read_status`, `STATUS_FORMAT` | `crates/goatbuilder/src/pull.rs` | `goat_pull::status` |
+| `accept`, `Refusal`, `Verdict`, `Accepted` | `crates/goatbuilder/src/pull.rs` | `goat_pull::accept` and its types; the signature check is an argument (below) |
+| `StatusLine`, `read_status`, `STATUS_FORMAT` | `crates/goatbuilder/src/pull.rs` | `goat_pull::StatusLine`, `goat_pull::read_status`, `goat_pull::STATUS_FORMAT` |
 | `converger::Pull` | `crates/goatbuilder/src/pull.rs` | stays in `goatbuilder`, calling `goat_pull` |
 
-`goat-pull` carries everything `accept` calls, so the agent links no `goatbuilder` code.
-Stage 1's unit tests move with the code they test and pass unchanged; `goatbuilder`'s
-`Pull` tests stay where they are.
+`goat_pull::accept` takes the signature check as an argument, `Verify`: given the raw bytes,
+the decoded signature and the CA key, it answers `Verified`, `Failed` or `Unavailable`. A check
+that is `Unavailable` is refused as `Unverified`, never applied. `goatbuilder` passes
+`pull::openssl_verifier`, the `openssl dgst -verify` call `pins --check` makes, so the agent links
+no `goatbuilder` code. Until the agent carries its own check, its binary passes one that answers
+`Unavailable`, so it refuses every intent; its tests pass a fixture check.
+
+The status-line test moves to `goat-pull`, with new tests of the `Verify` argument. The
+acceptance tests that sign with openssl stay in `goatbuilder`, run through `openssl_verifier`,
+and pass unchanged, as do the `Pull` tests.
 
 ### The agent: `goat-pull-agent`
 
@@ -271,7 +278,9 @@ signed intent of a goatnet that pulls, and it is its own change.
 
 | Test | Shows |
 |---|---|
-| `goat-pull`: stage 1's acceptance and status-line tests, moved | The rule and the line format are unchanged by the move |
+| `goat-pull`: `an_unavailable_check_refuses_and_never_applies` | An `Unavailable` check refuses as `Unverified`; the same intent with a verified check is applied |
+| `goat-pull`: `a_failed_check_refuses_before_the_document_is_read`, `the_verifier_gets_the_raw_bytes_the_decoded_signature_and_the_key` | Step 1 runs the caller's check before the document is parsed |
+| `goat-pull`: the status-line test, moved; `goatbuilder`: the openssl acceptance tests | The rule and the line format are unchanged by the move |
 | `a_new_serial_runs_each_component_s_play_and_writes_applied` | One play per component, in name order, with `--connection local`, `--limit`, and `-e <var>=<ref>`; then one `applied` line |
 | `the_same_serial_again_runs_nothing_and_writes_nothing` | C5 |
 | `each_refusal_writes_refused_and_runs_no_play` | `Unverified`, `Malformed`, `OtherGoatnet`, `NotAMember`, `Older`, each with its code; the newest `applied` line stays the record |

@@ -1984,6 +1984,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat-pull"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "goat-errors",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "goat-selfupdate"
 version = "0.1.0"
 dependencies = [
@@ -2004,6 +2016,7 @@ dependencies = [
  "goat-errors",
  "goat-federation",
  "goat-fun",
+ "goat-pull",
  "goat-selfupdate",
  "i18n-embed 0.16.0",
  "i18n-embed-fl 0.10.1",

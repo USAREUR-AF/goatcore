@@ -22,6 +22,8 @@ clap_complete = "4"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 goat-errors = { path = "../goat-errors" }
+# The pull converger's contract, shared with the on-host agent (src/pull.rs).
+goat-pull = { path = "../goat-pull" }
 # `federate init|lint|compose|diff|verify|apply`: the six federation verbs, run
 # in process from the library goat federate also runs (src/federate/verbs.rs).
 # Phase 5 also checks each package's signature under the key read aloud.
