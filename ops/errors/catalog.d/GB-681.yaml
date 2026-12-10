@@ -1,7 +1,7 @@
 code: GB-681
 tool: goatbuilder
 title: goatbuilder import --approve refused the review page or the approver
-what: "A rebuilt site's privileged elements are approved on one signed review page (ADR 1319 decision 10): the approver reads <site>-<UTC time>.review.json and signs <page>.approval.json, naming the page and the extract by SHA-256. goatbuilder import --approve refused: the page is not goat-rebuild-review/v1 of this goatnet and site, is not in the canonical form goatbuilder wrote (it was edited), or names another extract than --extract; the approver (--signer) is not on goatnet_rebuild_approvers, signed the extract, or is a person listed on the page; a --strike names an element not on the page; or the page is approved already."
+what: "A rebuilt site's privileged elements are approved on one signed review page (ADR 1319 decision 10): the approver reads <site>-<UTC time>.review.json and signs <page>.approval.json, naming the page and the extract by SHA-256. goatbuilder import --approve refused: the page is not goat-rebuild-review/v1 of this goatnet and site, is not in canonical form, names another extract than --extract, or differs from the page its validation record gives (it was edited); the validation record it names is missing beside it, has another SHA-256, or does not verify as signed by an approver; the approver (--signer) is not on goatnet_rebuild_approvers, signed the extract, or is a person listed on the page; a --strike names an element not on the page; or the page is approved already."
 causes:
   - "the page was opened and saved in an editor, which changed its bytes"
   - "the approver is the person who took the extract, or is one of the privileged people on the page"

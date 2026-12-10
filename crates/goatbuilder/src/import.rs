@@ -691,7 +691,7 @@ fn approve(
     let page: Value = serde_json::from_slice(&bytes)
         .map_err(|e| r(format!("{} is not JSON: {e}", page_path.display())))?;
     if extract::canonical(&page)?.as_bytes() != bytes.as_slice() {
-        return Err(r(format!("{} is not in canonical form (RFC 8785): it was edited after goatbuilder import wrote it", page_path.display())));
+        return Err(r(format!("{} is not in canonical form (RFC 8785), so it is not the page goatbuilder import wrote", page_path.display())));
     }
     if page["schema"] != REVIEW_SCHEMA || page["goatnet"] != o.env || page["site"] != o.site {
         return Err(r(format!(
@@ -705,6 +705,46 @@ fn approve(
         return Err(r(format!(
             "the page names extract sha256 {}, and --extract is {}",
             page["extract_sha256"], v.sha256
+        )));
+    }
+    // The page is not signed; the validation record it names is. Verify that
+    // record and rebuild the page from it, so the approver signs exactly what
+    // the signed comb found (ADR 1237 D4).
+    let vname = page["validation"].as_str().unwrap_or("");
+    if vname.is_empty() || vname.contains('/') {
+        return Err(r(format!(
+            "{} names no validation record beside it",
+            page_path.display()
+        )));
+    }
+    let vpath = page_path.parent().unwrap_or(Path::new(".")).join(vname);
+    let vbytes = std::fs::read(&vpath).map_err(|e| {
+        r(format!(
+            "cannot read the validation record {} the page names: {e}",
+            vpath.display()
+        ))
+    })?;
+    let vsha = sha256_hex(&vbytes);
+    if page["validation_sha256"].as_str() != Some(vsha.as_str()) {
+        return Err(r(format!(
+            "{} has sha256 {vsha}, and the page names {}",
+            vpath.display(),
+            page["validation_sha256"]
+        )));
+    }
+    let vrec: Value = serde_json::from_slice(&vbytes)
+        .map_err(|e| r(format!("{} is not JSON: {e}", vpath.display())))?;
+    let vsigner = vrec["signer"].as_str().unwrap_or("");
+    let vsig = PathBuf::from(format!("{}.sig", vpath.display()));
+    extract::verify_in(&vpath, &vsig, vsigner, &extract::allowed_signers(approvers, NAMESPACE), NAMESPACE).map_err(|e| {
+        r(format!("the validation record {} does not verify as signed by {vsigner} on goatnet_rebuild_approvers: {e:#}", vpath.display()))
+    })?;
+    if extract::canonical(&review_page(&vrec, &v.doc, vname, &vsha))?.as_bytes() != bytes.as_slice()
+    {
+        return Err(r(format!(
+            "{} differs from the page its signed validation record {} gives: it was edited",
+            page_path.display(),
+            vpath.display()
         )));
     }
     let approver = o.signer.trim();
@@ -1165,47 +1205,79 @@ mod tests {
     #[test]
     fn an_approval_is_signed_names_the_page_and_its_strikes_and_refuses_an_edited_page() {
         let dir = tempfile::tempdir().unwrap();
-        let key = dir.path().join("dee");
-        assert!(std::process::Command::new("ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-C", "dee", "-f"])
-            .arg(&key)
-            .status()
-            .unwrap()
-            .success());
-        let pubkey = std::fs::read_to_string(dir.path().join("dee.pub")).unwrap();
-        let list = vec![(
-            "dee".to_string(),
-            pubkey
-                .split_whitespace()
-                .take(2)
-                .collect::<Vec<_>>()
-                .join(" "),
-        )];
-        let page_file = dir.path().join("zagros-b-1.review.json");
-        let bytes = extract::canonical(&page()).unwrap();
-        std::fs::write(&page_file, &bytes).unwrap();
-        let strike = vec!["c3".to_string()];
+        let keygen = |name: &str| -> (PathBuf, String) {
+            let key = dir.path().join(name);
+            assert!(std::process::Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", name, "-f"])
+                .arg(&key)
+                .status()
+                .unwrap()
+                .success());
+            let pubkey = std::fs::read_to_string(dir.path().join(format!("{name}.pub"))).unwrap();
+            (
+                key,
+                pubkey
+                    .split_whitespace()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )
+        };
+        let (bo_key, bo_pub) = keygen("bo");
+        let (dee_key, dee_pub) = keygen("dee");
+        let list = vec![("bo".to_string(), bo_pub), ("dee".to_string(), dee_pub)];
+        // The import, run by bo: the signed validation record and the page beside it.
         let o = Options {
             env: "zagros",
             site: "zagros-b",
             extract: Path::new("/x/zagros-b-1.extract.json"),
-            signer: "dee",
-            key: &key,
+            signer: "bo",
+            key: &bo_key,
             out: None,
             recent_change_days: 7,
             dormancy_days: 14,
             dry_run: false,
             offline: true,
             via: "mesh",
-            approve: Some(&page_file),
-            strike: &strike,
+            approve: None,
+            strike: &[],
         };
         let v = Verified {
             doc: doc(),
             sha256: "ab".into(),
             drift_count: json!(3),
         };
-        approve(&o, &v, &page_file, &list, Vec::new()).unwrap();
+        let rec = record(&o, &v, comb_of(&doc()), "2026-12-10T00:00:00Z");
+        let vfile = dir.path().join("zagros-b-1.validation.json");
+        let vbytes = extract::canonical(&rec).unwrap();
+        std::fs::write(&vfile, &vbytes).unwrap();
+        extract::sign_in(
+            &vfile,
+            &bo_key,
+            "bo",
+            &extract::allowed_signers(&list, NAMESPACE),
+            NAMESPACE,
+        )
+        .unwrap();
+        let page_file = dir.path().join("zagros-b-1.review.json");
+        let page = review_page(
+            &rec,
+            &doc(),
+            "zagros-b-1.validation.json",
+            &sha256_hex(vbytes.as_bytes()),
+        );
+        let bytes = extract::canonical(&page).unwrap();
+        std::fs::write(&page_file, &bytes).unwrap();
+        // The approval, by dee, striking c3.
+        let strike = vec!["c3".to_string()];
+        let a_o = Options {
+            signer: "dee",
+            key: &dee_key,
+            approve: Some(&page_file),
+            strike: &strike,
+            ..o
+        };
+        approve(&a_o, &v, &page_file, &list, Vec::new()).unwrap();
         let out = dir.path().join("zagros-b-1.review.approval.json");
         let a: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
         assert_eq!(
@@ -1214,40 +1286,90 @@ mod tests {
         );
         assert_eq!(a["struck"], json!(["c3"]));
         assert_eq!(a["approved"], json!(["a1", "f01", "pb1"]));
-        let allowed = extract::allowed_signers(&list, REVIEW_NAMESPACE);
         extract::verify_in(
             &out,
             &PathBuf::from(format!("{}.sig", out.display())),
             "dee",
-            &allowed,
+            &extract::allowed_signers(&list, REVIEW_NAMESPACE),
             REVIEW_NAMESPACE,
         )
         .unwrap();
         let bad = vec!["zz".to_string()];
-        let o2 = Options { strike: &bad, ..o };
-        assert_eq!(
-            code(
-                approve(&o2, &v, &page_file, &list, Vec::new())
-                    .err()
-                    .unwrap()
-            ),
-            "GB-681"
-        );
-        let again = approve(&o, &v, &page_file, &list, Vec::new())
+        let e = approve(
+            &Options {
+                strike: &bad,
+                ..a_o
+            },
+            &v,
+            &page_file,
+            &list,
+            Vec::new(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(code(e), "GB-681");
+        let again = approve(&a_o, &v, &page_file, &list, Vec::new())
             .err()
             .unwrap();
         assert!(
             format!("{again:#}").contains("approved already"),
             "{again:#}"
         );
-        let edited = dir.path().join("zagros-b-2.review.json");
-        std::fs::write(&edited, bytes.replacen("{", "{ ", 1)).unwrap();
-        let o3 = Options {
-            approve: Some(&edited),
-            ..o
-        };
-        let e = approve(&o3, &v, &edited, &list, Vec::new()).err().unwrap();
-        assert!(format!("{e:#}").contains("canonical"), "{e:#}");
+        // A page edited and saved back in canonical form is refused: it is not
+        // the page the signed validation record gives.
+        let mut edited = page.clone();
+        edited["privileged"][0]["tier_reason"] = json!("nothing to see");
+        let edited_file = dir.path().join("zagros-b-2.review.json");
+        std::fs::write(&edited_file, extract::canonical(&edited).unwrap()).unwrap();
+        let e = approve(
+            &Options {
+                approve: Some(&edited_file),
+                ..a_o
+            },
+            &v,
+            &edited_file,
+            &list,
+            Vec::new(),
+        )
+        .err()
+        .unwrap();
+        assert!(format!("{e:#}").contains("differs"), "{e:#}");
+        // A page whose validation record was changed after it was signed is refused.
+        let mut forged = rec.clone();
+        forged["counts"]["held"] = json!(0);
+        let fbytes = extract::canonical(&forged).unwrap();
+        let ffile = dir.path().join("zagros-b-3.validation.json");
+        std::fs::write(&ffile, &fbytes).unwrap();
+        std::fs::copy(
+            format!("{}.sig", vfile.display()),
+            format!("{}.sig", ffile.display()),
+        )
+        .unwrap();
+        let fpage_file = dir.path().join("zagros-b-3.review.json");
+        std::fs::write(
+            &fpage_file,
+            extract::canonical(&review_page(
+                &forged,
+                &doc(),
+                "zagros-b-3.validation.json",
+                &sha256_hex(fbytes.as_bytes()),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let e = approve(
+            &Options {
+                approve: Some(&fpage_file),
+                ..a_o
+            },
+            &v,
+            &fpage_file,
+            &list,
+            Vec::new(),
+        )
+        .err()
+        .unwrap();
+        assert!(format!("{e:#}").contains("does not verify"), "{e:#}");
     }
 
     #[test]
