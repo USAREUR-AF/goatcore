@@ -215,7 +215,7 @@ pub fn our_verifying_key(seed_path: &str) -> Result<String, String> {
     Ok(base64::engine::general_purpose::STANDARD.encode(sk.verifying_key().as_bytes()))
 }
 
-fn squeeze(s: &str) -> String {
+pub(super) fn squeeze(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
@@ -287,7 +287,7 @@ impl Values {
 
 /// A sovereign id as it may appear in the keyring: plain characters only, so
 /// a value from a partner's package can never write a second keyring line.
-fn plain_id(id: &str) -> bool {
+pub(super) fn plain_id(id: &str) -> bool {
     !id.is_empty()
         && id
             .chars()
@@ -296,7 +296,7 @@ fn plain_id(id: &str) -> bool {
 
 /// Whether `package` is signed by `key` (base64): the check compose makes,
 /// made here so a misheard key stops at phase 5 instead of at compose.
-fn signed_by(package: &[u8], key: &str) -> Result<bool, String> {
+pub(super) fn signed_by(package: &[u8], key: &str) -> Result<bool, String> {
     let pkg = goat_federation::package::parse_package(package).map_err(|f| format!("{f:?}"))?;
     let raw = base64::engine::general_purpose::STANDARD
         .decode(squeeze(key).as_bytes())
@@ -346,7 +346,7 @@ pub(in crate::federate) fn distrusted_in(
 /// (0600), then the checked bytes written beside their CA file, synced, and
 /// renamed over it in one step, so their CA file is always one whole set.
 /// The held file is removed last. Returns where the old file is kept.
-fn replace_their_ca(
+pub(super) fn replace_their_ca(
     paths: &Paths,
     from: &[String],
     to: &[String],
@@ -1025,14 +1025,14 @@ pub const ISSUED_AHEAD_DAYS: i64 = 7;
 pub const OLDER_PACKAGE: &str = "GB-308";
 
 /// A package's `issued` date (YYYY-MM-DD), as the parser checked it.
-fn issued(package: &[u8]) -> Option<String> {
+pub(super) fn issued(package: &[u8]) -> Option<String> {
     goat_federation::package::parse_package(package)
         .ok()
         .map(|p| p.issued)
 }
 
 /// The key the keyring binds for `id`, as written by `write_keyring`.
-fn keyring_key(path: &Path, id: &str) -> Option<String> {
+pub(super) fn keyring_key(path: &Path, id: &str) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     text.lines().find_map(|l| {
         squeeze(l)
@@ -1044,7 +1044,12 @@ fn keyring_key(path: &Path, id: &str) -> Option<String> {
 
 /// The members that differ between two packages, as dotted paths
 /// (`transport_offer.public_key`), the signature left out.
-fn changed_members(a: &serde_json::Value, b: &serde_json::Value, at: &str, out: &mut Vec<String>) {
+pub(super) fn changed_members(
+    a: &serde_json::Value,
+    b: &serde_json::Value,
+    at: &str,
+    out: &mut Vec<String>,
+) {
     match (a, b) {
         (serde_json::Value::Object(x), serde_json::Value::Object(y)) => {
             let keys: std::collections::BTreeSet<&String> = x.keys().chain(y.keys()).collect();
@@ -1073,7 +1078,7 @@ fn changed_members(a: &serde_json::Value, b: &serde_json::Value, at: &str, out: 
 }
 
 /// `path` renamed to `<path>.<tag>-<UTC time>`, keeping any earlier copy.
-fn set_aside(path: &Path, tag: &str) -> std::io::Result<std::path::PathBuf> {
+pub(super) fn set_aside(path: &Path, tag: &str) -> std::io::Result<std::path::PathBuf> {
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let name = path
         .file_name()
@@ -1135,7 +1140,7 @@ fn write_staged(path: &Path, body: &[u8]) -> std::io::Result<std::path::PathBuf>
 
 /// Sync `path`'s folder, so a rename in it reaches the disk before anything is
 /// journaled about it.
-fn sync_dir(path: &Path) -> std::io::Result<()> {
+pub(super) fn sync_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::File::open(dir)?.sync_all()?;
@@ -1146,7 +1151,7 @@ fn sync_dir(path: &Path) -> std::io::Result<()> {
 /// Write `body` to `path` (0600) through a file beside it, so a reader sees
 /// the old package or the new one, never part of one. `hook` runs at each
 /// stage (a test injects a failure there).
-fn place(
+pub(super) fn place(
     path: &Path,
     body: &[u8],
     hook: &mut dyn FnMut(Stage) -> std::io::Result<()>,
@@ -1174,7 +1179,7 @@ fn place(
 /// old package is where it was ([`ReplaceError::BeforeRename`]). A failure
 /// after it keeps the copy, and the new package is in place
 /// ([`ReplaceError::AfterRename`]).
-fn replace_counterparty(
+pub(super) fn replace_counterparty(
     path: &Path,
     body: &[u8],
     tag: &str,
@@ -1199,7 +1204,7 @@ fn replace_counterparty(
 
 /// What a failed replacement of the partner's package says, by the state it
 /// left (GB-191 when no package was held, else GB-184).
-fn replace_failed(them: &str, paths: &Paths, held: &Path, e: ReplaceError) -> Step {
+pub(super) fn replace_failed(them: &str, paths: &Paths, held: &Path, e: ReplaceError) -> Step {
     match e {
         ReplaceError::CopyAside(e) if e.kind() == std::io::ErrorKind::NotFound => {
             fail(
@@ -1385,7 +1390,7 @@ pub fn confirmed_ca_set(values: &Values, st: Option<&State>) -> Vec<String> {
 /// The CA a package announces as its next, read only from a v2 package
 /// (`identity.ca_fingerprint_next`; ADR 1242). A v1 package's grammar has no
 /// such member, so a v1 package carrying one names no next CA.
-fn next_ca(pkg: &serde_json::Value) -> Option<String> {
+pub(super) fn next_ca(pkg: &serde_json::Value) -> Option<String> {
     (field(pkg, &["spec"]).as_deref() == Some("federation-package/v2"))
         .then(|| field(pkg, &["identity", "ca_fingerprint_next"]))
         .flatten()
@@ -2409,11 +2414,11 @@ mod tests {
     use super::*;
     use crate::federate::prompt::Scripted;
 
-    struct World {
-        _d: tempfile::TempDir,
-        paths: Paths,
-        their_key: String,
-        their_fp: String,
+    pub(super) struct World {
+        pub(super) _d: tempfile::TempDir,
+        pub(super) paths: Paths,
+        pub(super) their_key: String,
+        pub(super) their_fp: String,
     }
 
     fn vectors() -> std::path::PathBuf {
@@ -2494,14 +2499,14 @@ mod tests {
         canonical(&JVal::Obj(top)).into_bytes()
     }
 
-    fn public_b64(party: &str) -> String {
+    pub(super) fn public_b64(party: &str) -> String {
         std::fs::read_to_string(vectors().join(format!("testkeys/{party}.public.b64")))
             .unwrap()
             .trim()
             .to_string()
     }
 
-    fn world() -> World {
+    pub(super) fn world() -> World {
         let d = tempfile::tempdir().unwrap();
         let w = d.path().display().to_string();
         let mut paths = Paths::new(&w);
@@ -2529,7 +2534,7 @@ mod tests {
         }
     }
 
-    fn surface(values: Values, answers: &[&str]) -> Surface {
+    pub(super) fn surface(values: Values, answers: &[&str]) -> Surface {
         Surface {
             values,
             ask: Some(Box::new(Scripted::new(answers))),
@@ -2537,7 +2542,7 @@ mod tests {
         }
     }
 
-    fn code(step: &Step) -> String {
+    pub(super) fn code(step: &Step) -> String {
         match &step.verdict {
             Verdict::Fail(d) | Verdict::Stop(d) => d.split(':').next().unwrap_or("").to_string(),
             Verdict::Continue => "continue".into(),
@@ -2791,11 +2796,11 @@ mod tests {
     }
 
     /// A transport key other than the vector's: the partner rotated it (K4).
-    const ROTATED: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    pub(super) const ROTATED: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
     /// The world after confirmation 1: their key in the keyring, and the
     /// keys journaled for the package on disk.
-    fn bound() -> (World, State) {
+    pub(super) fn bound() -> (World, State) {
         let w = world();
         let mut st = State::new("xab");
         let mut s = surface(
@@ -2813,7 +2818,7 @@ mod tests {
         (w, st)
     }
 
-    fn previous_copies(w: &World) -> Vec<std::path::PathBuf> {
+    pub(super) fn previous_copies(w: &World) -> Vec<std::path::PathBuf> {
         std::fs::read_dir(&w.paths.work)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -2965,12 +2970,12 @@ mod tests {
 
     /// The code for a package older than the one held (the rule decided on
     /// ADR 1229): refused, never asked about.
-    const OLDER: &str = "GB-308";
+    pub(super) const OLDER: &str = "GB-308";
     /// The vector packages are issued on 2026-09-05.
-    const EARLIER: &str = "2026-09-01";
-    const LATER: &str = "2026-09-20";
+    pub(super) const EARLIER: &str = "2026-09-01";
+    pub(super) const LATER: &str = "2026-09-20";
 
-    fn flag(digest: &str) -> Values {
+    pub(super) fn flag(digest: &str) -> Values {
         Values {
             partner_package: Some(digest.into()),
             ..Default::default()
@@ -3318,7 +3323,7 @@ mod tests {
 
     /// A state as a build before ADR 1229 left it: the keys confirmed, the
     /// package they were given for not recorded.
-    fn bound_before_1229() -> (World, State) {
+    pub(super) fn bound_before_1229() -> (World, State) {
         let (w, mut st) = bound();
         for c in st.confirmations.iter_mut() {
             c.values.remove("partner_package");
@@ -3798,7 +3803,7 @@ mod tests {
         canonical(&JVal::Obj(top)).into_bytes()
     }
 
-    fn pems_of(ders: &[&[u8]]) -> String {
+    pub(super) fn pems_of(ders: &[&[u8]]) -> String {
         ders.iter()
             .map(|d| {
                 format!(
@@ -3811,7 +3816,7 @@ mod tests {
 
     /// The world with xab on v2 announcing a next CA; their CA file holds
     /// `ders`. Returns the world and the next CA's fingerprint.
-    fn world_v2_next(ders: &[&[u8]]) -> (World, String) {
+    pub(super) fn world_v2_next(ders: &[&[u8]]) -> (World, String) {
         let w = world();
         let next = sha256(b"fake-next-ca-der");
         std::fs::write(
@@ -3823,7 +3828,7 @@ mod tests {
         (w, next)
     }
 
-    fn with_fps(w: &World, fps: &[&str]) -> Surface {
+    pub(super) fn with_fps(w: &World, fps: &[&str]) -> Surface {
         surface(
             Values {
                 partner_key: Some(w.their_key.clone()),
@@ -3920,7 +3925,7 @@ mod tests {
     /// held set `held` beside it; the package names `pkg_next` as their next
     /// CA (None: their package is v1 naming `pkg_current` alone). The CA
     /// rotation record goes in a folder outside the working folder.
-    fn world_replacing(
+    pub(super) fn world_replacing(
         on_disk: &[&[u8]],
         held: &[&[u8]],
         pkg_current: &[u8],
@@ -3945,7 +3950,7 @@ mod tests {
         (w, state)
     }
 
-    fn kept_aside(w: &World) -> Vec<std::path::PathBuf> {
+    pub(super) fn kept_aside(w: &World) -> Vec<std::path::PathBuf> {
         std::fs::read_dir(&w.paths.work)
             .unwrap()
             .flatten()
@@ -4216,7 +4221,7 @@ mod tests {
     }
 
     /// Any other combination is GB-319 and nothing moves.
-    fn assert_nothing_moved(w: &World, before: &[u8], step: &Step) {
+    pub(super) fn assert_nothing_moved(w: &World, before: &[u8], step: &Step) {
         assert_eq!(code(step), "GB-319", "{:?}", step.rows);
         assert_eq!(
             std::fs::read(&w.paths.their_ca).unwrap(),
@@ -4548,11 +4553,11 @@ xac=x"}"#[..],
         assert!(incoming_step_opt(&w, &mut s, &mut st).is_none());
     }
 
-    fn incoming_step_opt(w: &World, s: &mut Surface, st: &mut State) -> Option<Step> {
+    pub(super) fn incoming_step_opt(w: &World, s: &mut Surface, st: &mut State) -> Option<Step> {
         incoming(&w.paths, s, st, "r2")
     }
 
-    fn incoming_step(w: &World, s: &mut Surface, st: &mut State) -> Step {
+    pub(super) fn incoming_step(w: &World, s: &mut Surface, st: &mut State) -> Step {
         incoming_step_opt(w, s, st).expect("a new package is offered")
     }
 
@@ -4591,7 +4596,7 @@ xac=x"}"#[..],
         );
     }
 
-    const JUNK_BLOCK: &str =
+    pub(super) const JUNK_BLOCK: &str =
         "-----BEGIN CERTIFICATE-----\n!!!not base64!!!\n-----END CERTIFICATE-----\n";
 
     /// Their CA file holds exactly the set their package names: a certificate
@@ -4780,21 +4785,26 @@ xac=x"}"#[..],
 
     /// The seed of the partner's new signing key in these tests (a fixed,
     /// worthless test value).
-    const NEW_SEED: [u8; 32] = [0x2a; 32];
+    pub(super) const NEW_SEED: [u8; 32] = [0x2a; 32];
     /// Another seed, for a key that is not the one the package is signed by.
-    const OTHER_SEED: [u8; 32] = [0x2b; 32];
-    const REKEY_FILE: &str = "theirs.rekey.json";
-    const REKEY_KEY_FILE: &str = "theirs.rekey.json.key";
-    const REBOUND_KIND: &str = "partner-key-rebound";
+    pub(super) const OTHER_SEED: [u8; 32] = [0x2b; 32];
+    pub(super) const REKEY_FILE: &str = "theirs.rekey.json";
+    pub(super) const REKEY_KEY_FILE: &str = "theirs.rekey.json.key";
+    pub(super) const REBOUND_KIND: &str = "partner-key-rebound";
 
-    fn key_of(seed: &[u8; 32]) -> String {
+    pub(super) fn key_of(seed: &[u8; 32]) -> String {
         let sk = ed25519_dalek::SigningKey::from_bytes(seed);
         base64::engine::general_purpose::STANDARD.encode(sk.verifying_key().as_bytes())
     }
 
     /// `party`'s package with a rotated transport key and `issued` when given,
     /// signed with `seed`.
-    fn signed_with(seed: &[u8; 32], party: &str, fp: &str, issued: Option<&str>) -> Vec<u8> {
+    pub(super) fn signed_with(
+        seed: &[u8; 32],
+        party: &str,
+        fp: &str,
+        issued: Option<&str>,
+    ) -> Vec<u8> {
         use goat_federation::json::{canonical, parse_document, JVal};
         let bytes = package_issued(party, fp, Some(ROTATED), party, issued);
         let JVal::Obj(mut top) = parse_document(&bytes).unwrap().without_member("signature") else {
@@ -4811,7 +4821,7 @@ xac=x"}"#[..],
 
     /// The world after confirmation 1, with `package` saved where the directory
     /// step saves a package under a new key, and `key` beside it.
-    fn rekey_saved(package: &[u8], key: &str) -> (World, State) {
+    pub(super) fn rekey_saved(package: &[u8], key: &str) -> (World, State) {
         let (w, st) = bound();
         std::fs::write(w.paths.work.join(REKEY_FILE), package).unwrap();
         std::fs::write(w.paths.work.join(REKEY_KEY_FILE), format!("{key}\n")).unwrap();
@@ -4820,7 +4830,7 @@ xac=x"}"#[..],
 
     /// The usual case: xab's package under the new key, issued later than the
     /// one held, and its digest.
-    fn rekey_waiting() -> (World, State, Vec<u8>, String) {
+    pub(super) fn rekey_waiting() -> (World, State, Vec<u8>, String) {
         let probe = world();
         let new = signed_with(&NEW_SEED, "xab", &probe.their_fp, Some(LATER));
         let (w, st) = rekey_saved(&new, &key_of(&NEW_SEED));
@@ -4828,7 +4838,7 @@ xac=x"}"#[..],
         (w, st, new, d)
     }
 
-    fn rebind_values(key: Option<String>, digest: Option<String>) -> Values {
+    pub(super) fn rebind_values(key: Option<String>, digest: Option<String>) -> Values {
         Values {
             partner_key: key,
             partner_package: digest,
@@ -4836,7 +4846,7 @@ xac=x"}"#[..],
         }
     }
 
-    fn said(step: &Step) -> String {
+    pub(super) fn said(step: &Step) -> String {
         let mut t: Vec<String> = step
             .rows
             .iter()
@@ -4849,7 +4859,7 @@ xac=x"}"#[..],
     }
 
     /// Nothing placed, the keyring as it was, nothing journaled as a re-binding.
-    fn assert_nothing_rebound(w: &World, st: &State, old: &[u8], why: &str) {
+    pub(super) fn assert_nothing_rebound(w: &World, st: &State, old: &[u8], why: &str) {
         assert_eq!(
             std::fs::read(&w.paths.counterparty).unwrap(),
             old,
