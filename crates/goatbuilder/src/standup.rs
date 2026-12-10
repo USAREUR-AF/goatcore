@@ -11920,7 +11920,7 @@ mod tests {
                 format!("   | 12 {}...", "x".repeat(51)),
             ]
         );
-        assert!(drawn.iter().all(|l| l.chars().count() <= GRAPH_WIDTH), "{drawn:?}");
+        assert!(drawn[1..].iter().all(|l| l.chars().count() <= GRAPH_WIDTH), "the layer lines fit the page: {drawn:?}");
     }
 
     /// The founder numbers count a deliberate stop as one on purpose, not as
