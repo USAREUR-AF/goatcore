@@ -1,6 +1,6 @@
 module github.com/usareur-af/goatcore/ops/goat-zenoh-portal
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/bufbuild/protocompile v0.14.1
