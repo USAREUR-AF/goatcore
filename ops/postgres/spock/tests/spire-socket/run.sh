@@ -31,7 +31,9 @@
 # `local all all trust`, the refusal is checked on IMAGE and the rest runs on a
 # stand-in made from it: the peer rule in place of the trust line, and OS
 # users postgres and root mapped in the pg_ident.conf initdb writes, the
-# shape the image carries for spire_datastore_socket.
+# shape the image carries for spire_datastore_socket. When IMAGE has the peer
+# rule, the refusal is checked on a stand-in with the trust line in its place
+# and the rest runs on IMAGE.
 #
 # Needs ansible-playbook and sudo (the role reads the volume's owner on the host).
 #
@@ -56,7 +58,7 @@ cleanup() {
     fi
   done
   docker rm -f "$P-standin" >/dev/null 2>&1 || true
-  docker rmi "$P-image:standin" >/dev/null 2>&1 || true
+  docker rmi "$P-image:standin" "$P-image:trust" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -101,21 +103,30 @@ if ! docker run --rm --entrypoint getent "$IMAGE" passwd 1000 >/dev/null 2>&1; t
   echo "NOTE $IMAGE has no passwd entry for uid 1000; postgres-a gets one added"
 fi
 
-TRUST_IMAGE=""
-if docker run --rm --entrypoint grep "$IMAGE" -qE '^\s*local\s+all\s+all\s+trust(\s|$)' /etc/postgresql/pg_hba.conf; then
-  TRUST_IMAGE="$IMAGE"
-  docker run --name "$P-standin" -u 0 --entrypoint sh "$IMAGE" -c '
-    set -e
-    sed -i -E "s/^\s*local\s+all\s+all\s+trust(\s.*)?$/local all all peer map=postgres-a-local/" /etc/postgresql/pg_hba.conf
-    printf "%s\n" "postgres-a-local postgres all" "postgres-a-local root all" >> "$(pg_config --sharedir)/pg_ident.conf.sample"'
+standin() { # standin <tag> <script>: IMAGE with <script> run in it as root, its user, entrypoint and cmd kept
+  docker run --name "$P-standin" -u 0 --entrypoint sh "$IMAGE" -c "$2"
   docker commit \
     --change "USER $(docker inspect -f '{{.Config.User}}' "$IMAGE")" \
     --change "ENTRYPOINT $(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" \
     --change "CMD $(docker inspect -f '{{json .Config.Cmd}}' "$IMAGE")" \
-    "$P-standin" "$P-image:standin" >/dev/null
+    "$P-standin" "$P-image:$1" >/dev/null
   docker rm "$P-standin" >/dev/null
+}
+if docker run --rm --entrypoint grep "$IMAGE" -qE '^\s*local\s+all\s+all\s+trust(\s|$)' /etc/postgresql/pg_hba.conf; then
+  TRUST_IMAGE="$IMAGE"
+  standin standin '
+    set -e
+    sed -i -E "s/^\s*local\s+all\s+all\s+trust(\s.*)?$/local all all peer map=postgres-a-local/" /etc/postgresql/pg_hba.conf
+    printf "%s\n" "postgres-a-local postgres all" "postgres-a-local root all" >> "$(pg_config --sharedir)/pg_ident.conf.sample"'
   IMAGE="$P-image:standin"
   echo "NOTE $TRUST_IMAGE has local all all trust; after its refusal the probe runs on a stand-in with the peer rule"
+else
+  standin trust '
+    set -e
+    sed -i -E "s/^\s*local\s+all\s+all\s+peer\s+map=postgres-a-local(\s.*)?$/local all all trust/" /etc/postgresql/pg_hba.conf
+    grep -qx "local all all trust" /etc/postgresql/pg_hba.conf'
+  TRUST_IMAGE="$P-image:trust"
+  echo "NOTE $IMAGE has the peer rule; the refusal is checked on a stand-in with local all all trust in its place"
 fi
 
 derive() { # derive <project> [postgres-a image]
@@ -189,17 +200,15 @@ expect "before the socket-peer block is written" "$(echo "$OUT" | grep -c "spire
 docker compose -f "$WORK/$P-nodeps.json" down -v >/dev/null 2>&1
 
 # --- An image whose pg_hba.conf trusts the socket -----------------------------
-if [ -n "$TRUST_IMAGE" ]; then
-  derive "$P-trust" "$TRUST_IMAGE"
-  docker compose -f "$WORK/$P-trust.json" up -d spire-server >/dev/null 2>&1 || true
-  wait_ready "$P-trust-postgres-a" || true
-  if OUT="$(role_checks "$P-trust-postgres-a")"; then R=0; else R=$?; fi
-  expect "the role refuses an image whose pg_hba.conf has local all all trust" "$R" "2"
-  expect "at the image check, naming the image" \
-    "$(echo "$OUT" | grep -c "pg_hba.conf in postgres-a's image sha256:[0-9a-f]* does not start its local rules" | sed 's/^[1-9][0-9]*$/yes/')" "yes"
-  expect "before spire-server's ident line is written" "$(echo "$OUT" | grep -c "spire-server's line in pg_ident.conf" || true)" "0"
-  docker compose -f "$WORK/$P-trust.json" down -v >/dev/null 2>&1
-fi
+derive "$P-trust" "$TRUST_IMAGE"
+docker compose -f "$WORK/$P-trust.json" up -d spire-server >/dev/null 2>&1 || true
+wait_ready "$P-trust-postgres-a" || true
+if OUT="$(role_checks "$P-trust-postgres-a")"; then R=0; else R=$?; fi
+expect "the role refuses an image whose pg_hba.conf has local all all trust" "$R" "2"
+expect "at the image check, naming the image" \
+  "$(echo "$OUT" | grep -c "pg_hba.conf in postgres-a's image sha256:[0-9a-f]* does not start its local rules" | sed 's/^[1-9][0-9]*$/yes/')" "yes"
+expect "before spire-server's ident line is written" "$(echo "$OUT" | grep -c "spire-server's line in pg_ident.conf" || true)" "0"
+docker compose -f "$WORK/$P-trust.json" down -v >/dev/null 2>&1
 
 derive "$P"
 docker compose -f "$WORK/$P.json" up -d spire-server >/dev/null 2>&1 || true
