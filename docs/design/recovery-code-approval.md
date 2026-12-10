@@ -21,19 +21,48 @@ never the minter or the subject."
 
 ## 2. Which mints need an approval
 
-The console reads the subject from Kratos (`GET /admin/identities/{id}?include_credential=…`) before it
-mints:
+The console reads the subject from Kratos (`GET /admin/identities/{id}?include_credential=…`) and from
+its own store before it mints:
 
 | Subject | Read as | Approval |
 |---|---|---|
-| First enrolment | the identity holds no credential of any type (password, WebAuthn, TOTP, lookup secret). Setting a credential needs a session, so an identity with none has never signed in | none: the sponsor's mint is released at once, as today |
-| Routine re-bind | the identity holds at least one credential, and is not privileged | an identity administrator (`IAM-ADMIN` or `PLATFORM-ADMIN`) |
-| Privileged | the identity's groups hold `PLATFORM-ADMIN` or `IAM-ADMIN` (`phoenix-import.md` §4, first row) | a person on `goatnet_rebuild_approvers` |
+| First enrolment | all three hold: the identity holds no credential of any type (password, WebAuthn, TOTP, lookup secret); `recovery_code_mints` holds no earlier mint for it; and Kratos created it less than `ory_recovery_lifespan` (24 hours) ago (`created_at`) | none: the sponsor's mint is released at once, as today |
+| Routine re-bind | any other subject that is not privileged | an identity administrator (`IAM-ADMIN` or `PLATFORM-ADMIN`) |
+| Privileged | any row of the person rows below | a person on `goatnet_rebuild_approvers` |
 
-A subject the console cannot read (Kratos does not answer, or the groups or credentials are missing from
-the answer) is privileged: the console never lowers the rule for lack of data. The three paths that mint
-right after creating the identity (an administrator's create, an invite's accept, the onboarding
-welcome package) read the subject too; a new identity holds no credential, so they stay as they are.
+**First enrolment cannot be manufactured.** An administrator can delete an identity's credentials
+(`DELETE /admin/identities/{id}/credentials/{type}`), so "no credential" alone would let one
+administrator turn a used account into a first enrolment and mint with no second person. The two other
+conditions are ones no administrator can reset: `recovery_code_mints` is insert-only and replicated, so
+any earlier code for the identity, at any site, shows; and Kratos's `created_at` is set once. Removing
+credentials therefore never lowers the rule. An identity created before the record existed and older
+than 24 hours is a re-bind.
+
+**Privileged** follows `phoenix-import.md` §4's person rows, each read by the console from where it lives:
+
+| §4 row | The console reads |
+|---|---|
+| groups hold `PLATFORM-ADMIN` or `IAM-ADMIN` | `metadata_public.groups` from Kratos |
+| a NetBird user whose role is `admin` or `owner` | the person's NetBird user through the NetBird management API the console already holds for enrolment watching (`NotifyMgmtURL`, `NotifyToken`) |
+| a handle on `goatnet_rebuild_approvers` | `GOATNET_REBUILD_APPROVERS` (§3), compared with the person's handle in the onboarding store |
+| holding an operator key | the person's operator keys in the onboarding store (`operator_keys`) |
+| authorized to sponsor at `iam-admin` or above | the portal registry's `vendors.sponsor_max_tier`, which the console does not read: see below |
+| able to write the hub's overrides (a shell on the hub's management host) | not a property of an identity: see below |
+
+A row the console cannot read for this subject (Kratos or NetBird does not answer, the NetBird API is not
+configured, the groups or credentials are missing from the answer) makes the subject privileged: the
+console never lowers the rule for lack of data.
+
+The last two rows live outside the console's reach. They decide the tier where it matters most, in an
+eviction: the import's comb reads every §4 row, and its re-bind request (§4) carries the comb's tier, so
+a person the comb finds privileged is approved as privileged. Outside a rebuild, the console's tier
+covers the first four rows; a person privileged only by the last two (a sponsor at `iam-admin` who holds
+neither admin group, or a hub shell holder without either) is approved as a routine re-bind, by an
+identity administrator who is neither the requester nor the person.
+
+The three paths that mint right after creating the identity (an administrator's create, an invite's
+accept, the onboarding welcome package) read the subject too; a new identity meets all three first
+enrolment conditions, so they stay as they are.
 
 ## 3. Request, approval, release
 
@@ -78,7 +107,7 @@ release follow §3. A privileged person's check and approval are by two differen
 
 | Step | What | Status |
 |---|---|---|
-| 1 | The subject read and the three cases of §2 | designed, not built |
+| 1 | The subject read and the three cases of §2, with the first enrolment conditions and the privileged rows the console reads | designed, not built |
 | 2 | `recovery_mint_requests`, `recovery_mint_approvals`, `recovery_mint_request_uses`, the decision check and the three routes of §3 | designed, not built |
 | 3 | `GOATNET_REBUILD_APPROVERS` in the console's role and configuration | designed, not built |
 | 4 | The queue page | designed, not built |
