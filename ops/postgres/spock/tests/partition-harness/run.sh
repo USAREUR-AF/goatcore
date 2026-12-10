@@ -66,7 +66,10 @@
 #   skew (site B's database clock runs FAULT_SKEW_SECONDS, default -120, off
 #   the host's: the image is IMAGE with libfaketime added); kill (site B's
 #   database container, or HARNESS_FAULT_SITE's, is killed with SIGKILL and
-#   started again after both sides' island writes, before the heal).
+#   started again after both sides' island writes, before the heal); oneway
+#   (in place of the subscription cut, site A's connections to site B's
+#   database are dropped, so A's writes keep reaching B while B's do not
+#   reach A, until the heal removes the drop).
 #   HARNESS_PLANT (ADR 1322 decision 5, step 3) plants a known defect, so the
 #   nightly run shows it catches one: none (the default); skip-hub-check
 #   (after the hub is named, goat_is_hub_node at both sites says every node is
@@ -804,7 +807,9 @@ run_scenario() { # run_scenario <file>
     source "$f"
     printf '%s\n' "${EXPECT:-}" > "$SCRATCH/expect"
     if declare -F seed >/dev/null; then seed; sync_all; fi
-    if [[ "$MODE" == delay ]]; then rd_delay "$DELAY" "${DBS[@]}"; t0=$(date +%s); else ts_cut "${DBS[@]}"; fi
+    if [[ "$MODE" == delay ]]; then rd_delay "$DELAY" "${DBS[@]}"; t0=$(date +%s)
+    elif [[ "$FAULT" == oneway ]]; then fault_oneway_on
+    else ts_cut "${DBS[@]}"; fi
     if declare -F write_a >/dev/null; then write_a; fi
     if declare -F write_b >/dev/null; then write_b; fi
     if [[ "$FAULT" == kill ]]; then fault_kill "$FAULT_SITE"; fi
@@ -814,6 +819,8 @@ run_scenario() { # run_scenario <file>
         fail "the writes took ${took}s, not inside the ${DELAY}s delay: raise HARNESS_DELAY_SECONDS"
       fi
       rd_clear "${DBS[@]}"
+    elif [[ "$FAULT" == oneway ]]; then
+      fault_oneway_off
     else
       ts_heal "${DBS[@]}"
     fi
@@ -847,6 +854,7 @@ run_scenario() { # run_scenario <file>
     fail "harness error: the scenario's steps exited $rc"
     if [[ "$MODE" == delay ]]; then rd_clear "${DBS[@]}" 2>/dev/null || true; fi
     ts_heal "${DBS[@]}" 2>/dev/null || true
+    if [[ "$FAULT" == oneway ]]; then fault_oneway_off >/dev/null 2>&1 || true; fi
     ts_wait_replicating "${DBS[@]}" || true
     sync_all --all || true
     [[ -f "$LOGDUMP" ]] || dump_logs "$LOGDUMP"
