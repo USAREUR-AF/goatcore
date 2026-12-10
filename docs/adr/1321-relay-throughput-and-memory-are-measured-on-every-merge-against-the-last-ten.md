@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed. Becomes Accepted in the pull request that adds the report-only benchmark job (decision 1) |
+| Status | Accepted (2026-12-10), with the report-only benchmark job: built in `.github/workflows/perf-relay.yml`, `goat-relay/benches/loopback_throughput.rs` and `ops/ci/perf_compare.py`; blocking (decision 5) and the further metrics (decision 6) are designed, not built ([`performance-regression-gates.md`](../design/performance-regression-gates.md)) |
 | Date | 2026-12-10 |
-| Repo scope | goat core: a new workflow `.github/workflows/perf-relay.yml`, a new load driver in `goat-relay/benches/`, a new comparison script in `ops/ci/`, the data branch `perf-results`; design `docs/design/performance-regression-gates.md` (added with the workflow) |
+| Repo scope | goat core: a new workflow `.github/workflows/perf-relay.yml`, a new load driver in `goat-relay/benches/`, a new comparison script in `ops/ci/`, the data branch `perf-results`; design [`performance-regression-gates.md`](../design/performance-regression-gates.md) |
 | Supersedes | [ADR 1012](1012-load-testing-discipline.md) |
 | Superseded by | — |
 | Related | [ADR 1008](1008-soak-testing-discipline.md) (soak testing), [ADR 0709](0709-block-33-relay-rewrite-architecture.md) (goat-relay architecture), [ADR 1013](1013-continuous-architectural-chaos.md) (continuous chaos), [ADR 1314](1314-parsers-an-outside-actor-reaches-are-fuzzed-and-state-machines-property-tested.md) (fuzzing and property tests) |
