@@ -1,0 +1,53 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# postgres-a-connect.yml: each of postgres-a's databases admits only its owner,
+# superusers and the roles that need it (ADR 1323 decision 2;
+# docs/design/validated-encryption-every-hop.md row 5).
+#
+# postgres_a_database_connect (group_vars/all.yml): database -> the roles that
+# keep CONNECT on it. files/postgres-a-connect.py grants CONNECT to each named
+# role that exists, revokes CONNECT and TEMPORARY on the database from PUBLIC,
+# and revokes CREATE on its schema public from PUBLIC. A database not in the
+# map is left as it is.
+#
+# Read only unless postgres_a_connect_apply is true: the run prints what it
+# would grant and revoke. Either way it stops, writing nothing, when a role
+# that is not a superuser has a session open in a named database and would
+# lose CONNECT. Grants are catalog state at each site: Spock replicates
+# neither roles nor grants, so the play runs at every site of a goatnet, and
+# again after a database is added. A rerun changes nothing.
+#
+#   ansible-playbook postgres-a-connect.yml -e target=<group>                # preview
+#   ansible-playbook postgres-a-connect.yml -e target=<group> \
+#     -e postgres_a_connect_apply=true                                       # apply
+
+- name: postgres-a | each database admits only the roles that need it
+  hosts: "{{ target | mandatory }}"
+  gather_facts: false
+  become: true
+  vars:
+    postgres_a_connect_apply: false
+  tasks:
+    - name: postgres-a connect | postgres_a_connect_apply is true or false
+      ansible.builtin.assert:
+        that:
+          - postgres_a_connect_apply is boolean
+          - postgres_a_database_connect is mapping
+        fail_msg: >-
+          {{ inventory_hostname }}: postgres_a_connect_apply must be true or false, and
+          postgres_a_database_connect a mapping of database to roles.
+        quiet: true
+
+    - name: postgres-a connect | grants and revokes ({{ 'apply' if postgres_a_connect_apply else 'preview, nothing written' }})
+      ansible.builtin.script:
+        cmd: >-
+          postgres-a-connect.py {{ postgres_a_container | default('postgres-a') | quote }}
+          {{ {'databases': postgres_a_database_connect, 'apply': postgres_a_connect_apply} | to_json | b64encode }}
+        executable: python3
+      register: _postgres_a_connect
+      changed_when: postgres_a_connect_apply and (_postgres_a_connect.stdout_lines | last | from_json).changed
+
+    - name: postgres-a connect | what the run {{ 'did' if postgres_a_connect_apply else 'would do' }}
+      ansible.builtin.debug:
+        msg: "{{ _postgres_a_connect.stdout_lines | last | from_json }}"

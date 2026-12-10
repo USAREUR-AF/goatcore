@@ -590,3 +590,16 @@ goat_offboard_github_orgs: "usareur-af,USAREUR-AF"
 #     goatnet's group_vars, never in a site's or a host's vars: the guard
 #     refuses a play whose hosts carry different lists. ---
 island_write_classes: []
+
+# postgres-a-connect.yml: each of postgres-a's databases -> the roles that keep
+# CONNECT on it, besides its owner and superusers. Every other role, PUBLIC
+# included, loses CONNECT and TEMPORARY there (ADR 1323 decision 2). A
+# database or role a site does not have is skipped.
+postgres_a_database_connect:
+  postgres: [monitoring]
+  netbird: [monitoring, admit_audit, portal, "{{ spock_mesh_replicator_user | default('replicator') }}"]
+  netbird_idp: [monitoring]
+  netbird_events: [monitoring]
+  kratos: [monitoring, goat_identity_revoker, "{{ spock_mesh_replicator_user | default('replicator') }}"]
+  hydra: [monitoring, "{{ spock_mesh_replicator_user | default('replicator') }}"]
+  spire: [monitoring]
