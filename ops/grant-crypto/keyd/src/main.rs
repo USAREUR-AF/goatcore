@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use grant_crypto::service::{AudienceResolver, KeyService, WriteSuite};
 use grant_keyd::config::Config;
-use grant_keyd::daemon::Daemon;
+use grant_keyd::daemon::{Daemon, FailureStage, SweepOutcome};
 use grant_keyd::directory::AudienceClient;
 use grant_keyd::hybrid;
 use grant_keyd::metrics::{AudienceSource, KeySourceMode, Metrics};
@@ -149,7 +149,8 @@ fn main() -> Result<(), BoxErr> {
     }
     // Authenticates this daemon's own bundles read back from storage after a
     // restart. Without a SPIRE trust bundle there is nothing to check them
-    // against, so nothing is adopted and generations restart at 1 as before.
+    // against, so nothing is adopted, and a release-set whose next generation
+    // storage already holds publishes nothing (its drift gauge climbs).
     let own_bundles = match (&cfg.trust_bundle, &cfg.trust_domain) {
         (Some(b), Some(d)) => Some((
             SvidValidator::new(d.clone(), TrustBundle::load(b)?),
@@ -297,6 +298,16 @@ fn main() -> Result<(), BoxErr> {
         let outcomes = daemon.sweep(&sets);
         for outcome in &outcomes {
             eprintln!("{outcome:?}");
+            // Storage holds a generation this process has not adopted: read it
+            // again next sweep and continue above what it holds.
+            if let SweepOutcome::Failed {
+                release_set,
+                stage: FailureStage::Stored,
+                ..
+            } = outcome
+            {
+                looked_up.remove(release_set);
+            }
         }
         // Recorded on every pass, including an all-Unchanged one: that is the
         // heartbeat `grant_keyd_last_sweep_timestamp_seconds` carries.
