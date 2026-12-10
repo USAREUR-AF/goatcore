@@ -604,8 +604,12 @@ pub fn image_attestation_rows(repo: &Path, component: &str, refs: &[String]) -> 
     };
     let field = |k: &str| pin.get(k).and_then(|v| v.as_str()).map(str::to_string);
     let workflow = field("image_workflow");
-    let repository = field("image_repository").unwrap_or_else(|| "USAREUR-AF/goatcore".into());
-    if !goatbuilder::image_attestation::required(workflow.as_deref(), &repository) {
+    let attesting = crate::update::attesting_repositories();
+    let Some(own) = attesting.first() else {
+        return Vec::new();
+    };
+    let repository = field("image_repository").unwrap_or_else(|| own.to_string());
+    if !goatbuilder::image_attestation::required(workflow.as_deref(), &repository, &attesting) {
         return Vec::new();
     }
     let workflow = workflow.unwrap_or_default();
