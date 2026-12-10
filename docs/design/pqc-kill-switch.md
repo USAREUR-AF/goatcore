@@ -85,7 +85,11 @@ Add the missing lever and make one command flip **both** layers on a node/fleet.
   `--enable-rosenpass=false`; `down`+`up`, never a flagless `up`). `on` and
   `strict` read the client's version first and change nothing on a client older
   than v0.85.0; on a goat-client device (goat-clientd, whose RPC drives
-  Rosenpass only) they change nothing and say so. `--fleet` prints the per-peer plan for both layers. Remote
+  Rosenpass only) they change nothing and say so. `NB_ENABLE_PQ_MLKEM` and
+  `NB_PQ_MLKEM_STRICT` in the NetBird daemon's own environment override the
+  saved setting, so on a host whose daemon sets them the toggle changes the saved
+  value but not the running one; the `netbird status` read-back after the re-up
+  shows which applies. `--fleet` prints the per-peer plan for both layers. Remote
   verify log (`/tmp/goat-pqc-verify.log` on the peer) carries the
   quantum-resistance line plus the written zenoh mode.
 
