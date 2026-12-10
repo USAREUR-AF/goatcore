@@ -331,6 +331,13 @@ class FrontDoor(unittest.TestCase):
         self.assertNotEqual(rc, 0, out)
         self.assertRegex(out, r"spiffe-hydra transports: \S*lan-mgmt-zagros\.yml\.")
 
+    def test_a_lan_front_door_with_the_mutual_tls_rows_beside_the_acme_one_passes(self):
+        # The LAN front door renders these with traefik_backend_mtls and
+        # ory_backend_mtls on (lan-traefik/lan-mgmt-dynamic.yml.j2).
+        lan = MTLS_ROWS.replace("kratos-api", "lan-kratos-api").replace("    hydra:", "    lan-hydra:")
+        rc, out = self.check({"mgmt.yml": MTLS_ROWS, "lan-mgmt-zagros.yml": lan})
+        self.assertEqual(rc, 0, out)
+
     def test_a_lan_front_door_on_https_without_the_transports_is_refused(self):
         lan = MTLS_ROWS.replace("kratos-api", "lan-kratos-api").replace("    hydra:", "    lan-hydra:")
         lan = lan.replace("        serversTransport: spiffe-kratos\n", "").replace("        serversTransport: spiffe-hydra\n", "")

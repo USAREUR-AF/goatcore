@@ -63,7 +63,7 @@
       Files routing to both with them: {{ _ory_front_door_mtls | join(', ') or 'none' }}
       (in {{ ory_backend_mtls_traefik_dynamic_dir }}). Kratos and Hydra would
       refuse every sign-in through it. Deploy the front door with
-      traefik_backend_mtls and ory_backend_mtls on first (traefik-acme.yml; the
-      LAN front door, lan-traefik-routes.yml, has no such rows yet), or turn
+      traefik_backend_mtls and ory_backend_mtls on first (traefik-acme.yml,
+      and lan-traefik-routes.yml where the host runs the LAN front door), or turn
       ory_backend_mtls off. Nothing on the host was changed.
     quiet: true

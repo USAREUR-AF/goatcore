@@ -330,9 +330,9 @@ ory_admin_mfa_required: true
 # (auth_oidc_config_endpoint http://...) and, at this commit, always, because
 # the host-side readers of Hydra below still use plain HTTP (tasks/backend-mtls.yml).
 # Before turning it on, every caller of the public listeners presents a
-# certificate; at this commit these are not built yet:
-#   - the front door's kratos and hydra rows (traefik-acme/mgmt-dynamic.yml.j2);
-#   - the LAN front door's (lan-traefik/lan-mgmt-dynamic.yml.j2);
+# certificate. The front doors' kratos and hydra rows (traefik-acme/
+# mgmt-dynamic.yml.j2, lan-traefik/lan-mgmt-dynamic.yml.j2) are built; these
+# are not built yet:
 #   - NetBird management (row 8);
 #   - the host-side reads of Hydra's discovery document listed in §1.2.
 ory_backend_mtls: false
