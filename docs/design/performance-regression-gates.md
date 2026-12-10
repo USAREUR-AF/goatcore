@@ -54,7 +54,7 @@ Job `measure` has `contents: read`. Job `record` runs only on `main` outside pul
 
 | Rule | Value |
 |---|---|
-| Baseline | median of the last 10 rows with the same runner label, transport, flow count and metric |
+| Baseline | median of the last 10 rows with the same runner label, CPU model, transport, flow count and metric |
 | Throughput regression | below 90% of the baseline |
 | Memory regression | above 115% of the baseline |
 | Fewer than 10 earlier rows | verdict `baseline n/10`, no comparison |
@@ -66,7 +66,20 @@ The margins are constants at the top of `ops/ci/perf_compare.py`; a change to th
 
 Local, on a shared 48-core build host under other load, `--shards 1`, 5 runs of 5 s: 1 flow 5950 to 7522 Mbit/s, 8 flows 4335 to 6680 Mbit/s; relay peak 4812 to 5432 KiB at 1 flow, 8592 to 9136 KiB at 8 flows. The same host with `--shards 2` and 3 runs of 10 s gave 2244 to 6521 Mbit/s for 1 flow, which is why the driver uses one shard.
 
-On `ubuntu-24.04` hosted runners: MEASURED_ON_PR.
+On `ubuntu-24.04` hosted runners, run 48499027270 on this design's pull request, `--shards 1`, 5 runs x 10 s. The relay used kernel TLS on both runners.
+
+| Runner CPU (4 CPUs) | 1 flow, Mbit/s per run | median | 8 flows, Mbit/s per run | median | Relay peak, 8 flows |
+|---|---|---|---|---|---|
+| AMD EPYC 9V74 (attempt 1) | 257.7, 256.1, 4802.7, 232.8, 208.1 | 256.1 | 228.6, 230.7, 224.4, 226.5, 224.4 | 226.5 | 10352-10632 KiB |
+| AMD EPYC 7763 (attempt 2) | 164.4, 183.2, 3182.7, 159.9, 3541.3 | 183.2 | 174.1, 169.9, 167.8, 172.0, 167.8 | 169.9 | 10396-10576 KiB |
+
+What follows from these numbers:
+
+- One runner label runs on more than one CPU model, and the 8-flow medians of the two differ by 25%, more than the margin. The baseline is therefore taken per CPU model as well as per label (§3). The first ten rows of each model build that model's baseline.
+- Within one runner, 8 flows vary by under 3% across runs and peak memory by under 3%: inside the 10% and 15% margins.
+- One flow is bimodal: most runs carry 160 to 260 Mbit/s, and one or two of five carry 3200 to 4800. The median of five keeps the lower group while at most two runs are high; three high runs would move it. This is the relay's behaviour over WebSocket with kernel TLS (the slow, variable single flow also seen in [`relay-same-machine-comparison-2026-11`](../measurements/relay-same-machine-comparison-2026-11/README.md)), and it is the most likely source of a false regression in the report-only period.
+- With kernel TLS on loopback the relay carries about the same at 8 flows as at 1, around 170 to 230 Mbit/s; with user-space TLS on the local host it carried several Gbit/s. The benchmark measures the path the relay takes by default.
+- The `measure` job took 3 min 42 s, 1 min 29 s of it the release build.
 
 ## 5. Blocking (designed)
 
