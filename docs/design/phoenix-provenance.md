@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built in part.** §3, the site a mesh peer enrolled at, is built: `goat_peer_provenance` and its triggers in `ops/postgres/spock/network-serial/netbird.sql`, a `netbird_mgmt` member installed by `spock-mesh-peering`, the backfill in `ops/ansible/roles/spock-mesh-peering/tasks/peer-provenance-backfill.yml`, unit cases in `ops/postgres/spock/tests/network-serial/peer-provenance.sh` and the harness scenario `netbird-c1-peer-provenance-both-sides`. §2, §4 and §5 are designed, not built. It designs the provenance records that [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md) lists under its consequences ("Identities need provenance"). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted; ADR 1319's passkey ceremony record is designed, not built |
+| Status | **Built in part.** §3, the site a mesh peer enrolled at, is built: `goat_peer_provenance` and its triggers in `ops/postgres/spock/network-serial/netbird.sql`, a `netbird_mgmt` member installed by `spock-mesh-peering`, the backfill in `ops/ansible/roles/spock-mesh-peering/tasks/peer-provenance-backfill.yml`, unit cases in `ops/postgres/spock/tests/network-serial/peer-provenance.sh` and the harness scenario `netbird-c1-peer-provenance-both-sides`. §4, a person's last activity at each site, is built: the table in `ops/postgres/spock/identity-seen/kratos.sql`, its trigger and `goat_identity_seen_start()` in `ops/postgres/spock/hub-authority/kratos.sql`, an `ory_narrow` member installed by `ory-narrow-repset`, which turns the trigger on in `tasks/identity-seen.yml`, unit cases in `ops/postgres/spock/tests/hub-authority/identity-seen.sh`, the harness scenario `kratos-c2-identity-seen-both-sides`, and the extract's `last_active`. §2 and §5 are designed, not built. It designs the provenance records that [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md) lists under its consequences ("Identities need provenance"). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted; ADR 1319's passkey ceremony record is designed, not built |
 | Gate | Not a gate row. ADR 1237 is listed under "Fast follow after 1.0" in [`goatbuilder-v1-gate.md`](goatbuilder-v1-gate.md) |
 | Companions | [`phoenix-architecture.md`](phoenix-architecture.md); [`island-mode-write-inventory.md`](island-mode-write-inventory.md) (the write classes every new write below must fit) |
 | Audience | Whoever builds the records below, whoever designs `goatbuilder extract` and `goatbuilder import`, and the reviewer of the island-mode classes they use |
@@ -129,9 +129,11 @@ which machines belong to which site.
 where the person logged in, so the hub sees only logins at the hub. Each site records, once a day at
 most, the date of each person's latest login there, and that small row is replicated.
 
+**Status.** Built, as below, with two differences from the first design. The trigger is created disabled, and `ory-narrow-repset` turns it on with `goat_identity_seen_start()` (which also seeds the rows, in the same transaction) once every peer's `kratos` database has the table: a site that applies a replicated row for a table it lacks stops its subscription, as for `goat_peer_provenance` (§3). And the extract reads no `sessions` (phoenix-site-extract.md §3): on a goatnet of one site, which has no Spock and no table, `last_active` is unrecorded.
+
 **Detail.**
 
-- **Where:** a new table in the `kratos` database:
+- **Where:** a new table in the `kratos` database (`ops/postgres/spock/identity-seen/kratos.sql`):
 
   ```sql
   CREATE TABLE public.goat_identity_seen (
