@@ -5861,7 +5861,10 @@ mod tests {
             );
         }
         assert_eq!(
-            file_diff(&format!("{head}+++ after: z\nchanged: [h]\n"), "/etc/x/config.json5"),
+            file_diff(
+                &format!("{head}+++ after: z\nchanged: [h]\n"),
+                "/etc/x/config.json5"
+            ),
             format!("{want}+++ after: z\n")
         );
     }
@@ -5873,7 +5876,13 @@ mod tests {
     fn a_hunk_counts_its_removed_added_and_marker_lines_apart() {
         use super::LineKind::{Header as H, Hunk as K, Other as O};
         assert_eq!(
-            line_kinds(&["@@ -1,2 +1,1 @@", "-a", "\\ No newline at end of file", "--- before: /c", "+++ after"]),
+            line_kinds(&[
+                "@@ -1,2 +1,1 @@",
+                "-a",
+                "\\ No newline at end of file",
+                "--- before: /c",
+                "+++ after"
+            ]),
             [K, K, K, K, K]
         );
         assert_eq!(
@@ -5884,14 +5893,21 @@ mod tests {
             line_kinds(&["@@ -1,1 +1,1 @@", "+a", "--- before: /c", "+++ after"]),
             [K, K, K, O]
         );
-        assert_eq!(line_kinds(&["--- before: /c", "x", "y", "+++ after"]), [O, O, O, O]);
+        assert_eq!(
+            line_kinds(&["--- before: /c", "x", "y", "+++ after"]),
+            [O, O, O, O]
+        );
         assert_eq!(line_kinds(&["--- before: /c", "+++ after"]), [H, O]);
     }
 
     #[test]
     fn only_the_roles_own_restart_handlers_may_change() {
         assert!(change_allowed("goat-zenoh", "Restart zenoh router", true));
-        assert!(!change_allowed("goat-zenoh", "Render zenoh config.json5 directly (slot-pool mode)", true));
+        assert!(!change_allowed(
+            "goat-zenoh",
+            "Render zenoh config.json5 directly (slot-pool mode)",
+            true
+        ));
         assert!(!change_allowed("other", "Restart zenoh router", true));
     }
 
@@ -5915,7 +5931,10 @@ mod tests {
     fn a_change_under_a_handler_or_play_line_is_read_as_that_ones() {
         let render = "TASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\n--- before: /etc/x/config.json5\n+++ after: /tmp/a\n@@ -1,1 +1,1 @@\n-a\n+b\n\nchanged: [h]\n";
         for (other, name) in [
-            ("RUNNING HANDLER [other : Restart zenoh router] ****\nchanged: [h]\n", "'other : Restart zenoh router'"),
+            (
+                "RUNNING HANDLER [other : Restart zenoh router] ****\nchanged: [h]\n",
+                "'other : Restart zenoh router'",
+            ),
             ("PLAY [second] ****\nchanged: [h]\n", "'second'"),
         ] {
             let e = render_diff(&format!("{render}{other}"), "/etc/x/config.json5").unwrap_err();
@@ -5947,7 +5966,10 @@ mod tests {
         assert!(pem_certs(b"").unwrap_err().contains("no certificate"));
         let crl = format!("{a}-----BEGIN X509 CRL-----\nAAAA\n-----END X509 CRL-----\n");
         let e = pem_certs(crl.as_bytes()).unwrap_err();
-        assert!(e.contains("block 2 is a X509 CRL, not a certificate"), "{e}");
+        assert!(
+            e.contains("block 2 is a X509 CRL, not a certificate"),
+            "{e}"
+        );
     }
 
     /// A `$` written as a YAML escape is refused as one wherever it is, in a
@@ -5956,15 +5978,20 @@ mod tests {
     fn a_dollar_escape_in_a_list_and_a_relative_volume_source_are_refused_as_such() {
         let vol = "      - \"/var/lib/zagros-zenoh/store:/var/lib/zagros-zenoh/store\"\n";
         for text in [
-            RENDERED_COMPOSE.replace(vol, "      - \"/var/lib/zagros-zenoh/\\x24{S}:/var/lib/zagros-zenoh/store\"\n"),
+            RENDERED_COMPOSE.replace(
+                vol,
+                "      - \"/var/lib/zagros-zenoh/\\x24{S}:/var/lib/zagros-zenoh/store\"\n",
+            ),
             RENDERED_COMPOSE.replace("RUST_LOG: \"info\"", "RUST_LOG: \"\\x24{L}\""),
         ] {
             assert!(!text.contains('$'));
             let e = compose_mounts(&text).unwrap_err();
             assert!(e.contains("written as a YAML escape"), "{e}");
         }
-        let e = compose_mounts(&RENDERED_COMPOSE.replace(vol, "      - \"store:/var/lib/zagros-zenoh/store\"\n"))
-            .unwrap_err();
+        let e = compose_mounts(
+            &RENDERED_COMPOSE.replace(vol, "      - \"store:/var/lib/zagros-zenoh/store\"\n"),
+        )
+        .unwrap_err();
         assert!(e.contains("not an absolute path"), "{e}");
     }
 
@@ -5973,7 +6000,10 @@ mod tests {
         assert!(compose_value_ok("goat_zenoh_listen_port", "7447"));
         assert!(!compose_value_ok("goat_zenoh_quic_port", "70000"));
         assert!(compose_value_ok("goat_zenoh_tls_dir", "/etc/x/tls"));
-        assert!(!compose_value_ok("goat_zenoh_config_path", "/etc/x/../config.json5"));
+        assert!(!compose_value_ok(
+            "goat_zenoh_config_path",
+            "/etc/x/../config.json5"
+        ));
         assert!(!compose_value_ok("goat_zenoh_listen_host", "192.0.2.256"));
         assert!(!compose_value_ok("zenoh_router_image", "1234"));
         assert!(compose_value_ok("goat_zenoh_rust_log", "info"));
@@ -5988,7 +6018,10 @@ mod tests {
         let Shape::Map(m) = compose_template_shape("a: b\n").unwrap() else {
             panic!("not a mapping")
         };
-        assert!(matches!(&m[..], [(false, Shape::Lit(_), Shape::Lit(_))]), "{m:?}");
+        assert!(
+            matches!(&m[..], [(false, Shape::Lit(_), Shape::Lit(_))]),
+            "{m:?}"
+        );
     }
 
     /// Admission restarts through the role's core only when the deployment
@@ -5997,12 +6030,17 @@ mod tests {
     fn admission_uses_the_role_core_only_when_the_deployment_names_no_route() {
         let r = checkout(&[INV, GV]);
         let core = |pairs: &[(&str, &str)]| {
-            let m: BTreeMap<String, String> =
-                pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let m: BTreeMap<String, String> = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
             super::super::admit::role_core(r.path(), "xab", move |k| m.get(k).cloned()).unwrap()
         };
         assert_eq!(core(&[]).map(|c| c.group), Some("core_router".to_string()));
-        assert_eq!(core(&[("FED_CORE_PLAY", "  ")]).map(|c| c.group), Some("core_router".to_string()));
+        assert_eq!(
+            core(&[("FED_CORE_PLAY", "  ")]).map(|c| c.group),
+            Some("core_router".to_string())
+        );
         assert!(core(&[("FED_CORE_PLAY", "core.yml")]).is_none());
         assert!(core(&[("FED_CORE_RESTART", "systemctl restart zenoh")]).is_none());
     }
