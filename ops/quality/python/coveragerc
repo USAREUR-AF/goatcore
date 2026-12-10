@@ -11,3 +11,7 @@ omit =
     */conftest.py
     crates/*
     vendor/*
+
+[report]
+# a file a subprocess ran that is gone by report time (a generated plugin) is left out, not an error
+ignore_errors = true
