@@ -106,9 +106,11 @@ every site pins the 18 image.
 
 The step is a goatbuilder verb in the shape of `goatbuilder migrate admin-stores` (one site at a
 time, stopping at the first site that fails with its rollback printed): `goatbuilder migrate
-postgres-18 <env> [--site <site>] [--dry-run]`. Its rollback before step 6 is the old data
-directory, which `pg_upgrade --link` leaves usable until the new cluster first starts, and after
-it, the backup from step 1.
+postgres-18 <env> [--site <site>] [--dry-run]`. Its rollback depends on how far the site got.
+Until step 4 starts the PostgreSQL 18 server, the old cluster is intact: `pg_upgrade --link`
+renames its `global/pg_control` to `pg_control.old`, and renaming it back lets the 16 image start on
+it. Once the 18 server has started, the hard-linked old directory is no longer safe to start, and the
+rollback is a restore of the step-1 backup.
 
 ## 6. Order of work
 
