@@ -85,7 +85,7 @@ jobs:
         run: ops/postgres/spock/tests/contrib-provenance/run.sh
       # ADR 1302 row 5: the TLS form of pg_hba.conf that GOAT_PG_TLS=required serves.
       - name: goat-pg-hba-tls puts every host rule on TLS with a verified client certificate
-        run: ops/postgres/spock/tests/tls/test-hba-tls.sh
+        run: bash ops/postgres/spock/tests/tls/test-hba-tls.sh
 
   reproducible:
     # Build the image twice from this commit with the settings
@@ -298,7 +298,7 @@ jobs:
       # OpenSSL FIPS Provider 3.1.2 with verify-full client certificates, and tls-probe.sh
       # passes; on serves TLS with pg_hba.conf as it is.
       - name: TLS on the validated module (GOAT_PG_TLS)
-        run: IMAGE=postgres-spock:smoke ops/postgres/spock/tests/tls/run.sh
+        run: IMAGE=postgres-spock:smoke bash ops/postgres/spock/tests/tls/run.sh
 
       - name: Two-instance Spock replication
         run: |

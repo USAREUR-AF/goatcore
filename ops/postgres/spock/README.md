@@ -156,7 +156,7 @@ another role, ChaCha20-Poly1305, X25519, TLS 1.2). `tests/tls/run.sh` runs it in
 CI with certificates it makes:
 
 ```
-IMAGE=postgres-spock:smoke ops/postgres/spock/tests/tls/run.sh
+IMAGE=postgres-spock:smoke bash ops/postgres/spock/tests/tls/run.sh
 ```
 
 ## Spock prerequisites encoded in the config

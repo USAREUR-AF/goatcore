@@ -113,7 +113,7 @@ if start required "$PORT" -e GOAT_PG_TLS=required -v "$WORK/tls:/etc/postgresql/
   [ "$n" = 0 ] && ok "no host rule and no rule in error" || bad "no host rule and no rule in error" "$n"
   n="$(sql required "SELECT count(*) FROM pg_hba_file_rules WHERE type = 'hostssl' AND NOT ('clientcert=verify-full' = ANY (coalesce(options, '{}')))")"
   [ "$n" = 0 ] && ok "every hostssl rule has clientcert=verify-full" || bad "every hostssl rule has clientcert=verify-full" "$n"
-  if PGPASSWORD="$PW" "$HERE/tls-probe.sh" --container "$PFX-required" --host localhost --port "$PORT" \
+  if PGPASSWORD="$PW" bash "$HERE/tls-probe.sh" --container "$PFX-required" --host localhost --port "$PORT" \
        --ca "$WORK/client/ca.crt" --cert "$WORK/client/client.crt" --key "$WORK/client/client.key" \
        --user probe_client | sed 's/^/  /'; [ "${PIPESTATUS[0]}" = 0 ]; then ok "tls-probe.sh"; else bad "tls-probe.sh"; fi
 else bad "starts" "$(docker logs "$PFX-required" 2>&1 | tail -5)"; fi
