@@ -133,7 +133,8 @@
       changed_when: false
 
     - name: site-tunnel-watch | first-run report
-      ansible.builtin.command: cat {{ site_tunnel_watch_state_dir }}/last-run.txt
+      ansible.builtin.command:
+        argv: [cat, "{{ site_tunnel_watch_state_dir }}/last-run.txt"]
       register: stw_first
       changed_when: false
 
