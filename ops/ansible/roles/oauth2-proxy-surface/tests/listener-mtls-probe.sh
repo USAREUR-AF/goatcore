@@ -256,7 +256,14 @@ door() { # <svid dir>: the door with the rendered env file; the issuer stands in
         -v "$WORK/etc:/etc/probe:ro" -v "$WORK/$1:/svid:ro" --env-file "$WORK/etc/door.env" \
         -e OAUTH2_PROXY_OIDC_ISSUER_URL=https://issuer -e OAUTH2_PROXY_PROVIDER_CA_FILES=/etc/probe/ca.pem \
         "$O2P_IMAGE" >/dev/null
-    wait_for 60 curl -sf -H "Host: $HOST" "http://127.0.0.1:$(port_of "$TAG-o2p" 4180)/ping"
+    wait_for 60 door_ready
+}
+# Ready when 4443 answers /ping to Traefik's SVID. An image without the
+# client-certificate options turns 4180 off once a certificate is set, so
+# 4443 is the listener every image serves here.
+door_ready() {
+    curl -sfk --cert "$WORK/svid-traefik/svid.0.pem" --key "$WORK/svid-traefik/svid.0.key" \
+        -H "Host: $HOST" "https://127.0.0.1:$(port_of "$TAG-o2p" 4443)/ping"
 }
 door o2p || die "oauth2-proxy did not become ready"
 DP="$(port_of "$TAG-o2p" 4443)"
