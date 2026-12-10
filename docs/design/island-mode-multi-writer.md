@@ -826,8 +826,9 @@ while any site is below version 27 (`spock_mesh_schema_floor`; version 19 is §5
     origin. It keeps, as this site has it, what version 12 lets only the slot's owner site
     change, when the change comes from any other site:
     - `idx` and `slot_id` never change at apply, from any site.
-    - `assignment_id`, `identity_id` and `lifecycle_class` change only from the owner of
-      the slot's stored `idx`; `assigned_to` too, unless it is cleared; `revoked_at` too,
+    - `assignment_id`, `identity_id`, `lifecycle_class` and (version 30) `claimed_site`
+      change only from the owner of the slot's stored `idx`, and `claimed_site` only to
+      empty or to the sender's own site; `assigned_to` too, unless it is cleared; `revoked_at` too,
       unless it is set where it was empty. Clearing a holder or revoking removes
       authority, which version 12 lets any site do.
     - The enrolment record (`enrolled_by`, `node_class`, `autonomy`, `affiliation`,
@@ -979,6 +980,16 @@ while any site is below version 27 (`spock_mesh_schema_floor`; version 19 is §5
   operator actions of [`peer-fault-handling.md`](peer-fault-handling.md) stage 4, and in no
   repset. The replicated `probation` table is unchanged and never holds a peer entry. It
   adds local tables only, so it sets no floor.
+- **Version 30, a slot's claim records the site that made it**
+  ([phoenix-provenance.md](phoenix-provenance.md) §5). `slots.claimed_site`, class 2 with
+  the claim: a write that gives the slot a holder (as version 12 counts a claim) sets it to
+  `portal_site()`, a write that empties `assigned_to` empties it, and nothing else changes
+  it. On this site's own writes the trigger `slots_claimed_site` stamps it and refuses
+  (`GP001`) a value naming another site or a change outside a claim or a free. At apply,
+  `slots_apply` keeps it as this site has it unless the change comes from the slot's owner,
+  takes the owner's value only when it is empty or names the sender, and takes an empty
+  pool row only with it empty. Slots claimed before version 30 keep `''`. It adds a column
+  a row carries, so the floor is 30.
 
 ### 5.3 The tables versions 2 to 4 added: their classes
 

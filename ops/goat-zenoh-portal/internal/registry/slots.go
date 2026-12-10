@@ -278,6 +278,11 @@ func (r *Registry) allocateSlot(ctx context.Context, systemID, identityID string
 	// carries a CN no earlier leaf for this slot had, so none of those match the
 	// subject the fragment renders for it. It is a new assignment, so nothing
 	// collected under an earlier one counts for it.
+	//
+	// The claim records this site as the one that made it, claimed_site
+	// (schema version 30, docs/design/phoenix-provenance.md §5): the slot's
+	// owner can change when the ranges are cut again, the claiming site
+	// cannot. A free empties it (RevokeSlot, RevokeAssignedSlotListing).
 	var assigned struct {
 		Generation   int64  `db:"generation"`
 		AssignmentID string `db:"assignment_id"`
@@ -288,6 +293,7 @@ func (r *Registry) allocateSlot(ctx context.Context, systemID, identityID string
 		    identity_id = NULL,
 		    cert_minted_at = NULL, bundle_token = NULL, bundle_path = NULL, bundle_minted_at = NULL,
 		    collected_at = NULL,
+		    claimed_site = portal_site(),
 		    generation = generation + 1
 		 WHERE slot_id = $3
 		 RETURNING generation, assignment_id`,
@@ -633,7 +639,7 @@ func (r *Registry) RevokeSlot(ctx context.Context, slotID string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	res, err := tx.ExecContext(ctx,
-		`UPDATE slots SET assigned_to = NULL, assigned_at = NULL, revoked_at = $1, generation = generation + 1 WHERE slot_id = $2`,
+		`UPDATE slots SET assigned_to = NULL, assigned_at = NULL, revoked_at = $1, claimed_site = '', generation = generation + 1 WHERE slot_id = $2`,
 		now, slotID)
 	if err != nil {
 		return fmt.Errorf("revoke slot: %w", err)
@@ -677,7 +683,7 @@ func (r *Registry) RevokeAssignedSlotListing(ctx context.Context, slotID string)
 	// The free advances the generation (GHSA-rr3p): the rendered fragment then
 	// names no CN for the slot, and the holder's leaves never match it again.
 	res, err := tx.ExecContext(ctx,
-		`UPDATE slots SET assigned_to = NULL, assigned_at = NULL, revoked_at = $1, generation = generation + 1
+		`UPDATE slots SET assigned_to = NULL, assigned_at = NULL, revoked_at = $1, claimed_site = '', generation = generation + 1
 		 WHERE slot_id = $2 AND assigned_to IS NOT NULL`,
 		now, slotID)
 	if err != nil {
