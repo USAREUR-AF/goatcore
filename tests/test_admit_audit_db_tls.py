@@ -217,18 +217,6 @@ class DbTlsTasks(PlayCase):
         for f in FILES:
             (self.tmp / "svid" / f).write_text("x")
 
-    def test_on_refuses_a_helper_image_not_pinned_by_digest(self):
-        self.with_svid()
-        (self.tmp / "sockets").mkdir()
-        (self.tmp / "sockets" / "agent.sock").write_text("")
-        v = self.vars_(True)
-        v["fabric_health_spiffe_helper_image"] = "ghcr.io/spiffe/spiffe-helper:0.10.1"
-        (self.tmp / "templates").mkdir(exist_ok=True)
-        shutil.copy(ROLE / "templates/admit-audit-spiffe-helper.conf.j2", self.tmp / "templates")
-        out = self.play(v, f"- ansible.builtin.include_tasks: {ROLE / 'tasks/db-tls.yml'}\n", ok=False)
-        self.assertIn("pinned by", out)
-        self.assertEqual(self.docker_calls(), [])
-
     def test_on_refuses_without_the_agent_socket(self):
         self.with_svid()
         out = self.run_tasks(True, ok=False)
@@ -266,6 +254,18 @@ class Deploy(PlayCase):
             self.play({"admit_audit_db_tls": value}, task, ok=False)
         for value in (True, False):
             self.play({"admit_audit_db_tls": value}, task)
+
+    def test_an_unpinned_helper_image_is_refused_before_any_change(self):
+        task = yaml.safe_dump([task_named("Require admit-audit's spiffe-helper image pinned by digest when admit_audit_db_tls")])
+        names = [t.get("name", "") for t in deploy_tasks()]
+        self.assertLess(names.index("Require admit-audit's spiffe-helper image pinned by digest when admit_audit_db_tls"),
+                        names.index("Create the admit_audit PG role, set its password and grant (primary only)"))
+        out = self.play({"admit_audit_db_tls": True, "fabric_health_spiffe_helper_image": "ghcr.io/spiffe/spiffe-helper:0.10.1"},
+                        task, ok=False)
+        self.assertIn("pinned by", out)
+        self.play({"admit_audit_db_tls": True}, task, ok=False)
+        self.play({"admit_audit_db_tls": True, "fabric_health_spiffe_helper_image": HELPER}, task)
+        self.play({"admit_audit_db_tls": False}, task)
 
     def test_env_carries_the_tls_parameters_only_when_on(self):
         block = task_named("Append admit-audit env vars to /opt/mgmt-host/.env")["ansible.builtin.blockinfile"]["block"]
