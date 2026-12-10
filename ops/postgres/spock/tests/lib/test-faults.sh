@@ -125,7 +125,7 @@ else
   if fault_skew_verify >/dev/null; then ok "kill: B restarted keeps its skew"; else fail "kill: B lost its skew on restart"; fi
 
   fault_oneway_on
-  if [[ -n "$(fault_oneway_shown)" ]]; then ok "oneway: the drop is in A's namespace: $(fault_oneway_shown)"; else fail "oneway: no rule in A's namespace"; fi
+  if [[ "$(fault_oneway_shown | wc -l)" -eq 2 ]]; then ok "oneway: both rules are in A's namespace: $(fault_oneway_shown | paste -sd';' -)"; else fail "oneway: want 2 rules in A's namespace, got: $(fault_oneway_shown | paste -sd';' -)"; fi
   q a postgres "INSERT INTO ft VALUES (4, 'a');"
   q b postgres "INSERT INTO ft VALUES (5, 'b');"
   t="$(arrives b 4 30)"
