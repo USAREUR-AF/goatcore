@@ -501,6 +501,7 @@ fn unix_rfc3339(v: &Value) -> Value {
 }
 
 const NO_CREATED_SITE: &str = "no record on main says which site created it (design §5)";
+const NO_PERSON_CREATED_SITE: &str = "no metadata_admin.created_site: created before the store recorded it, or in a goatnet of one site (phoenix-provenance.md §2)";
 
 /// The site's mesh peers from the netbird rows (docs/design/phoenix-provenance.md
 /// §3). Fails closed (GB-651): any live peer with no provenance row is named
@@ -603,7 +604,10 @@ pub fn document(h: &Head, rows: &Rows) -> Result<Value> {
                     "owner_site": s(p, "owner_site"),
                     "sponsor": sponsor,
                     "created_at": s(p, "created_at"),
-                    "created_site": unrecorded(NO_CREATED_SITE),
+                    "created_site": match p.get("created_site").and_then(Value::as_str).filter(|v| !v.is_empty()) {
+                        Some(v) => Value::String(v.to_string()),
+                        None => unrecorded(NO_PERSON_CREATED_SITE),
+                    },
                     "last_active": unrecorded("Kratos sessions do not replicate to the hub (design §2.1, §5)"),
                     "last_credential_change": s(p, "credential_changed_at"),
                     "passkeys": s(p, "passkeys"),
@@ -1327,7 +1331,7 @@ mod tests {
     fn rows() -> Rows {
         Rows {
             kratos: json!([
-                {"id": "b2", "email": "Bo@example.org", "name": {"last": "B", "first": "Bo"}, "groups": ["users"], "public_groups": null, "aff": "x", "org": "o", "owner_site": "zagros_b", "created_at": "2026-01-01T00:00:00Z", "credential_changed_at": "2026-02-01T00:00:00Z", "passkeys": [{"id": "k1", "public_key": "pk1", "is_passwordless": true}]},
+                {"id": "b2", "email": "Bo@example.org", "name": {"last": "B", "first": "Bo"}, "groups": ["users"], "public_groups": null, "aff": "x", "org": "o", "owner_site": "zagros_b", "created_site": "zagros_a", "created_at": "2026-01-01T00:00:00Z", "credential_changed_at": "2026-02-01T00:00:00Z", "passkeys": [{"id": "k1", "public_key": "pk1", "is_passwordless": true}]},
                 {"id": "a1", "email": "al@example.org", "name": "Al", "groups": ["admins"], "public_groups": ["admins"], "aff": null, "org": null, "owner_site": "zagros_b", "created_at": "2026-01-02T00:00:00Z", "credential_changed_at": null, "passkeys": []}
             ]),
             console: json!([{"email": "bo@example.org", "sponsor": "ana"}]),
@@ -1352,6 +1356,7 @@ mod tests {
         assert_eq!(ids, ["a1", "b2"], "sorted by id");
         let (al, bo) = (&d["people"][0]["fields"], &d["people"][1]["fields"]);
         assert_eq!(bo["sponsor"], "ana");
+        assert_eq!(bo["created_site"], "zagros_a", "a transferred person keeps the site that created it");
         assert!(al["sponsor"]["unrecorded"].is_string());
         assert_eq!(al["roles"]["netbird_role"], "admin");
         assert!(bo["roles"]["netbird_role"]["unrecorded"].is_string());
