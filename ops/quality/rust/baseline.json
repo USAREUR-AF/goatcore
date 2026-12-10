@@ -5,6 +5,15 @@
     "cargo-llvm-cov": "0.9.3",
     "rust-code-analysis-cli": "0.0.25"
   },
+  "test_args": {
+    "_why": "cargo test arguments per package for each mutant. goatbuilder and goat-cli run their unit tests only: the integration tests take 640 s per goatbuilder build against 45 s, so a scope score is a lower bound.",
+    "goatbuilder": [
+      "--bins"
+    ],
+    "goat-cli": [
+      "--bins"
+    ]
+  },
   "mutants": {
     "diff_floor": null,
     "scopes": {
