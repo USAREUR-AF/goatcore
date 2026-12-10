@@ -429,6 +429,8 @@ Comb a rebuilt site's extract (ADR 1237 D3/D4): verify its signature and that it
 | `--dry-run` | Verify and comb; write nothing |  |
 | `--offline` | Read nothing at the hub, for the everything-down case (phoenix-import.md §9): the checks that need it are recorded not run |  |
 | `--via <VIA>` | How this machine reaches the hub: mesh, or door (its env door) | `mesh` |
+| `--approve <APPROVE>` | Approve this review page (<site>-<UTC time>.review.json) as --signer: writes and signs <page>.approval.json (ADR 1319 decision 10). The approver is on goatnet_rebuild_approvers, did not sign the extract and is not on the page (GB-681) |  |
+| `--strike <STRIKE>` | With --approve: privileged element ids to strike, comma-separated; they stay held |  |
 
 ## `goatbuilder bundle`
 
