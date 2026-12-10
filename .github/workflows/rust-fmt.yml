@@ -24,6 +24,7 @@ on:
       - '**/.rustfmt.toml'
       - 'ops/ci/check-rust-fmt.sh'
       - '.github/workflows/rust-fmt.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
