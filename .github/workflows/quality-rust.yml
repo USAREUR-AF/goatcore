@@ -130,7 +130,8 @@ jobs:
         env:
           MUTANTS_SHARD: ${{ matrix.shard }}/4
           MUTANTS_JOBS: '2'
-        run: python3 ops/quality/rust/mutants.py diff --base "origin/${{ github.base_ref }}" --out mutants-out
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 ops/quality/rust/mutants.py diff --base "origin/$BASE_REF" --out mutants-out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -179,7 +180,8 @@ jobs:
         env:
           MUTANTS_SHARD: ${{ matrix.shard }}/${{ matrix.of }}
           MUTANTS_JOBS: '2'
-        run: python3 ops/quality/rust/mutants.py scope "${{ matrix.scope }}" --out mutants-out
+          SCOPE: ${{ matrix.scope }}
+        run: python3 ops/quality/rust/mutants.py scope "$SCOPE" --out mutants-out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
