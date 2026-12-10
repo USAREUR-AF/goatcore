@@ -27,7 +27,7 @@ ADR 0303 puts all traffic between peers inside WireGuard, set up by NetBird. The
    - the monitoring hosts' collection from the site's machines (Prometheus scrapes, logs shipped to obs);
    - SSH from the site's break-glass node into the site's machines.
 
-   Each link stays inside the site, admits only its named peer by LAN address in the host firewall, and is authenticated and encrypted on its own: mutual TLS on a validated module for replication and scrapes, SSH keys for SSH. VRRP is unicast to the peer and admitted from the peer's address only. NetBird is never a fallback for these links.
+   Each link stays inside the site, admits only its named peer by LAN address in the host firewall, and is authenticated and encrypted on its own: mutual TLS for replication and scrapes, SSH keys for SSH. ADR 1325 governs the database hop's TLS: OpenSSL 3.5's default provider until a validated module with ML-KEM covers Postgres. Scrapes take mutual TLS on a validated module (ADR 1302, ADR 1305). VRRP is unicast to the peer and admitted from the peer's address only. NetBird is never a fallback for these links.
 
 3. **Exception 2: LAN enrollment** serves enrollment only, to a device that has not yet joined the mesh.
 
@@ -70,7 +70,7 @@ ADR 0303 puts all traffic between peers inside WireGuard, set up by NetBird. The
 
 ## Assessor view (SCA-R)
 
-SC-7 and SC-7(21) are met by the rule and the named exceptions: every exception is confined to the site, to named peers, by host firewall. SC-8 and SC-13 are met on each exception by mutual TLS on a validated module (ADR 1302, ADR 1305), or by SSH for administrator access. SC-37 and AC-17 are met by the break-glass node's out-of-band path (ADR 1114). NIST SP 800-207 §3.4.1 asks for a control plane logically separate from the data plane; SP 800-207A asks for identity checks on top of network location, which each exception carries. Residual risk is a compromised machine on the management VLAN, which still faces mutual TLS or SSH keys on every listener.
+SC-7 and SC-7(21) are met by the rule and the named exceptions: every exception is confined to the site, to named peers, by host firewall. SC-8 and SC-13 are met on each exception by mutual TLS on a validated module (ADR 1302, ADR 1305), or by SSH for administrator access, except the database hop: there SC-8 is met by mutual TLS on OpenSSL 3.5's default provider, and SC-13 is a recorded exception until a validated module with ML-KEM covers Postgres (ADR 1325). SC-37 and AC-17 are met by the break-glass node's out-of-band path (ADR 1114). NIST SP 800-207 §3.4.1 asks for a control plane logically separate from the data plane; SP 800-207A asks for identity checks on top of network location, which each exception carries. Residual risk is a compromised machine on the management VLAN, which still faces mutual TLS or SSH keys on every listener.
 
 ## Trigger conditions for revisit
 
