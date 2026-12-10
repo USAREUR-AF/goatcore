@@ -448,6 +448,23 @@ A router is configured with one JSON5 file — version-controlled, diffable, ren
 
 The ACL is read at start only: a change takes effect on router restart, not on SIGHUP.
 
+### One link per session
+
+**Status:** designed, not built. The router runs one link per session: `transport/unicast/max_links: 1`, which is Zenoh's own default. Today `roles/goat-zenoh/templates/config.json5.j2` sets 50.
+
+The 50 was set for one case. `goat` pins the session ZID of most commands to the slot anchor in the operator's certificate ([ADR 1039](../adr/1039-slot-alias-display-layer.md)), and the template's comment holds that at one link a second session under that ZID, or one whose earlier link the router has not reclaimed yet, fails to open with `MAX_LINKS`. The cap does not change that case. A second session with a ZID the router already holds is refused at either value, because a `goat` client opens one link and never negotiates more. `goat-cli` already handles it on its own side: the pinned commands retry a refused open six times, 500 ms apart (`MAX_LINKS_RETRIES` in `crates/goat-cli/src/cmd/pubsub.rs`), and the commands that hold a session open (`goat sub`, `goat top`, `goat blob`, the read-only views) take a random ZID.
+
+Measured on Zenoh 1.10.2, a router and its clients in one process over TCP:
+
+| Case | Router at 1 | Router at 50 |
+|---|---|---|
+| A second session with the ZID of one that is open | refused | refused |
+| A session reopened right after a clean close, same ZID | opens (1.3 ms) | opens (1.5 ms) |
+| Two routers that each list the other under `connect` | one session; a put reaches the other in 0.2 s | the same |
+| One of those routers restarted | reconnects; a put reaches it in 0.2 s | the same |
+
+The build changes the value in the template, rewrites its comment to state the one-link rule and where the pinned-ZID case is handled, and adds the measurement above as a test of the role's rendered config over mutual TLS. It also measures the case one process cannot show: a client killed without closing, whose link the router keeps until its lease ends (5 s, `transport/link/tx/lease`). Under the pinned ZID the next open is refused until then at either value. The retry budget is 3 s, so the build also sets that budget against the lease, either by raising it past the lease or by shortening the lease on client links.
+
 ---
 
 ## Hierarchical routing — `gateway.south` and regions
