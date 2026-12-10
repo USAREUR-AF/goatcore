@@ -758,7 +758,7 @@ if [ "$PLAY_MODE" = rollback ]; then
     if [ "$DRY" = 1 ]; then
       _vars="$("$PY" -c 'import json,sys; print(json.dumps({sys.argv[1]: "<prior_ref>", "rollback_row_action": "rollback"}))' "$VAR")"
       note "$G: DRY: would read /var/lib/goat/$LEDGER/deploy-history.jsonl on $G, take the one prior_ref its hosts name, and run"
-      note "$G: DRY: (cd ops/ansible && ../scripts/with-aws $AWS_PROFILE_DEPLOY -- ../scripts/ansible-preflight.sh $INV$PLAY_INV $PLAY_WORD ${TARGET_FLAG}$G${ROUTER_VARS[*]:+ ${ROUTER_VARS[*]}} -e '$_vars')"
+      note "$G: DRY: (cd ops/ansible && ../scripts/with-aws $AWS_PROFILE_DEPLOY -- ../scripts/ansible-preflight.sh $INV$PLAY_INV $PLAY_WORD ${TARGET_FLAG}$G${GROUP_LIMIT:+ -l $G}${ROUTER_VARS[*]:+ ${ROUTER_VARS[*]}} -e '$_vars')"
       continue
     fi
     [ "$TRANSPORT_KIND" != door ] || open_door || true
@@ -851,7 +851,7 @@ if [ "$RELEASE_MODE" = rollback ]; then
       RB_PLAY=(-e "$(release_field "$_got" play | "$PY" -c 'import json,sys; print(json.dumps({"release_play": sys.stdin.read().rstrip("\n")}))')")
     fi
     if [ "$DRY" = 1 ]; then
-      note "$G: DRY: (cd ops/ansible && ../scripts/with-aws $AWS_PROFILE_DEPLOY -- ../scripts/ansible-preflight.sh $INV$PLAY_INV $PLAY_WORD ${TARGET_FLAG}$G${ROUTER_VARS[*]:+ ${ROUTER_VARS[*]}} $RB_VARS${RB_PLAY[*]:+ ${RB_PLAY[*]}})"
+      note "$G: DRY: (cd ops/ansible && ../scripts/with-aws $AWS_PROFILE_DEPLOY -- ../scripts/ansible-preflight.sh $INV$PLAY_INV $PLAY_WORD ${TARGET_FLAG}$G${GROUP_LIMIT:+ -l $G}${ROUTER_VARS[*]:+ ${ROUTER_VARS[*]}} $RB_VARS${RB_PLAY[*]:+ ${RB_PLAY[*]}})"
       note "$G: DRY: would read /var/lib/goat/$LEDGER/deploy-history.jsonl on $G and require a rollback row"
       continue
     fi
