@@ -326,6 +326,9 @@ ory_admin_mfa_required: true
 # spiffe-kratos and spiffe-hydra transports, and at least one does
 # (tasks/backend-mtls-front-door.yml, reading the files in
 # ory_backend_mtls_traefik_dynamic_dir).
+# It also refuses it while NetBird management reads Hydra over plain HTTP
+# (auth_oidc_config_endpoint http://...) and, at this commit, always, because
+# the host-side readers of Hydra below still use plain HTTP (tasks/backend-mtls.yml).
 # Before turning it on, every caller of the public listeners presents a
 # certificate; at this commit these are not built yet:
 #   - the front door's kratos and hydra rows (traefik-acme/mgmt-dynamic.yml.j2);

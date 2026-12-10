@@ -20,6 +20,35 @@
     quiet: true
   when: ory_backend_mtls | bool
 
+- name: backend-mtls | NetBird management reads Hydra with a certificate
+  ansible.builtin.assert:
+    that:
+      - auth_oidc_config_endpoint | default('') is not match('http://')
+    fail_msg: >-
+      ory_backend_mtls is on and NetBird management reads Hydra's discovery
+      document over plain HTTP (auth_oidc_config_endpoint is
+      {{ auth_oidc_config_endpoint }}). With the switch on, Hydra's public
+      listener requires a SPIFFE client certificate, so management-a cannot
+      read it and exits. Management presents one only once row 8 of
+      docs/design/validated-encryption-every-hop.md is built. Turn
+      ory_backend_mtls off. Nothing on the host was changed.
+    quiet: true
+  when: ory_backend_mtls | bool
+
+- name: backend-mtls | the host's readers of Hydra present a certificate
+  ansible.builtin.fail:
+    msg: >-
+      ory_backend_mtls is on, and these readers of Hydra's public listener on
+      this host still use plain HTTP to http://127.0.0.1:{{ hydra_public_host_port | default(4444) }}
+      with no client certificate: obs.yml and grafana-oidc-client-at-hub.yml
+      (grafana_oidc_hydra_public), roles/site-oidc-client-at-hub
+      (site_oidc_client_hydra_public) and roles/netbird-dashboard
+      (netbird_dashboard_hydra_public_url). With the switch on, Hydra refuses
+      them. The switch is refused until they present a SPIFFE certificate
+      (docs/design/validated-encryption-every-hop.md §1.2, designed). Turn
+      ory_backend_mtls off. Nothing on the host was changed.
+  when: ory_backend_mtls | bool
+
 - name: backend-mtls | the front door's routes (tasks/backend-mtls-front-door.yml)
   ansible.builtin.include_tasks: backend-mtls-front-door.yml
   when: ory_backend_mtls | bool
