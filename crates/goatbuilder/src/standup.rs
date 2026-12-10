@@ -5831,7 +5831,9 @@ mod tests {
             bundle: None,
             check: false,
         };
-        let dir = repo_root().join("crates/goatbuilder/tests/fixtures/run-graph");
+        // From the crate's own directory, not the repository's: cargo-mutants
+        // copies only the crates/ workspace, and the repository root is not there.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/run-graph");
         for (mode, parallel) in [("max-speed", true), ("sequential", false)] {
             let events = if parallel {
                 graph_events()
