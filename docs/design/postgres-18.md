@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Designed, not built.** The image, its configuration, the paths that name the major version, and the per-site upgrade are designed here. `postgres-spock` runs PostgreSQL 16.15 with Spock 5 today. |
+| Status | **Image built; its CI and the upgrade designed, not built.** The Dockerfile builds the 18 image (`PG_MAJOR=18`), measured on one local amd64 build (section 6, B1). The workflow that builds and publishes it, the paths in the roles and the per-site upgrade are designed, not built. Every goatnet runs PostgreSQL 16.15 with Spock 5 today. |
 | Decided by | [ADR 1325](../adr/INDEX.md) decision 4: the server end of the database hop's hybrid key exchange needs PostgreSQL 18, and the move is its own change with its own migration across every Spock member |
 | Companions | [`postgres-os-refresh.md`](postgres-os-refresh.md) (how the image's packages are pinned), [`pgbackrest.md`](pgbackrest.md), [`spock-mesh-peering.md`](spock-mesh-peering.md), [`island-mode-multi-writer.md`](island-mode-multi-writer.md) |
 | Audience | Whoever builds the image or the upgrade step, and whoever runs the upgrade on a goatnet |
@@ -30,7 +30,8 @@ published beside the 16 image; a goatnet switches by its pin, site by site.
 | Base | `ghcr.io/pgedge/pgedge-postgres:16-spock5-minimal` by digest | `ghcr.io/pgedge/pgedge-postgres:18.7-spock5.0.15-minimal-1`, index `sha256:0084071c1be4617dc07df3080ea25e4a9b9c89b665ceb81a1bcbe17ca4238713` (linux/amd64, linux/arm64) |
 | OpenSSL | system `libssl.so.3`, 3.5.5 | system `libssl.so.3`, 3.5.9 (measured in the base's layers): the default provider has ML-KEM and the hybrid groups |
 | Contrib (`pg_trgm`, `btree_gin`) | `pgedge-postgresql16-contrib` from the `contrib-cache` stage (`ops/postgres/spock/Dockerfile`): the signed RPM taken from a pinned image, its header signature checked against pgEdge's key, `rpm -V`, rebuilt reproducibly | `pgedge-postgresql18-contrib`, by the same stage, taken from pgEdge's own `18.7-spock5.0.15-standard-1` image (index `sha256:5f9247a8016b7bb618a4602483ce9f8a50229af9583693efcb235fc53b8c4b25`), which has it installed. The minimal base does not ship it, and `dnf.pgedge.com` does not answer |
-| pgBackRest | 2.60.1 | 2.60.1 (pgBackRest added PostgreSQL 18 in 2.55.0); backup and restore on 18 are measured in step B |
+| pgBackRest | 2.60.1 | 2.60.1 (pgBackRest added PostgreSQL 18 in 2.55.0). Measured on the 18 image: `stanza-create`, a full backup with WAL archiving, and a restore that started and returned the backed-up rows |
+| OS fixes | Rocky Linux 9.8's, by exact version ([`postgres-os-refresh.md`](postgres-os-refresh.md)) | Rocky Linux 9.9's, by exact version: the 18 base is on 9.9 |
 | Binaries and data | `/usr/pgsql-16`, `/var/lib/pgsql/16/data` | `/usr/pgsql-18`, `/var/lib/pgsql/18/data` |
 
 The Dockerfile takes the major version as one build argument (`PG_MAJOR`, 16 or 18) that selects
@@ -117,5 +118,6 @@ rollback is a restore of the step-1 backup.
 | Step | What | Status |
 |---|---|---|
 | A | This design | written |
-| B | The 18 image beside the 16 image (`PG_MAJOR`), contrib from pgEdge's standard image by the signed-RPM stage, the image tests and the partition harness on 18, the hybrid group measured by ADR 1325's probe against an 18 server | designed, not built |
+| B1 | The Dockerfile builds 18 beside 16 (`PG_MAJOR`): the base, contrib from pgEdge's standard image by the signed-RPM stage, Rocky 9.9's OS fixes; the image tests read the major | built. Measured on one local amd64 build: 16's RUN layers have the same digests as main's; 18 builds reproducibly (two builds without cache, every layer equal); on 18 the smoke checks, `local-ident`, `spire-peer`, `contrib-provenance`, two-instance Spock replication, pgBackRest backup and restore, and SecP256r1MLKEM768 negotiated with `ssl_groups` set pass. arm64 not measured: its contrib RPM pin stays empty until the first arm64 build prints it |
+| B2 | `.github/workflows/postgres-spock.yml` builds, tests and publishes the 18 image beside 16 on both architectures, and runs ADR 1325's probe against it | designed, not built |
 | C | `postgres_major` through the roles, `goatbuilder migrate postgres-18`, measured on the VM tier across two sites | designed, not built |
