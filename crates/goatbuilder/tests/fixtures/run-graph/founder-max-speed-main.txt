@@ -13,7 +13,7 @@ graph: standup alpha, mode max-speed, main stages
 ● │   9  router + SPIRE (2 steps)
 ● │  10  dashboard + sign-in clients (2 steps)
 ● │  11  first login + bootstrap NetBird token
-● │  12  NetBird ACL + services (15 steps, 14 in waves)
+● │  12  NetBird ACL + services (17 steps, 16 in waves)
 ├─╯      renewal joins before 13
 ●    13  acceptance
 ●    14  break-glass node + cross-goatnet surfaces

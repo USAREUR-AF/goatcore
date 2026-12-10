@@ -12,6 +12,6 @@ graph: standup alpha, mode sequential, main stages
 *   9  router + SPIRE (2 steps)
 *  10  dashboard + sign-in clients (2 steps)
 *  11  first login + bootstrap NetBird token
-*  12  NetBird ACL + services (15 steps)
+*  12  NetBird ACL + services (17 steps)
 *  13  acceptance
 *  14  break-glass node + cross-goatnet surfaces

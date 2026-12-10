@@ -48,7 +48,7 @@ graph: standup alpha, mode sequential, detailed
 ●      [internet] register OIDC clients (site-oidc-clients.yml)
 │  11  first login + bootstrap NetBird token
 ●      [internet] first login, admin-promote, the bootstrap NetBird token
-│  12  NetBird ACL + services (15 steps)
+│  12  NetBird ACL + services (17 steps)
 ●      declared NetBird ACL: groups, then policies, then enforce (one play run)
 ●      the live NetBird account holds only the declared ACL for alpha, and no All-group rule
 ●      mint the NetBird service identities this goatnet needs (creates only what is missing)
@@ -64,6 +64,8 @@ graph: standup alpha, mode sequential, detailed
 ●      onboarding intake front desk (public, ADR 1062 stage 1)
 ●      onboard-runner (auto-mint on approval, ADR 1062 stage 3)
 ●      grant-keyd (encryption key distribution)
+●      id-admin console (single-homed admin surface; opt-in via id_admin_console_enabled)
+●      isitup status page (opt-in via isitup_enabled)
 ●      notional pub/sub (synthetic vendors — opt-in via synth_vendors_enabled)
 ●      [internet] dead-man watcher on the goatnet's relay-health box (only where its group declares
 │        deadman_watch_enabled)
