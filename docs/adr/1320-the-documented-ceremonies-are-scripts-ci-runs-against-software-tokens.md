@@ -98,7 +98,8 @@ copy keeps one runnable file and one readable page.
 
 **Publish the image and pin it by digest.** A published image needs a
 release flow, signed provenance and a pin that lags the Dockerfile. Building
-it in the job takes about a minute and always matches the tree. Publishing
+it in the job, with the image build and the ceremony together, took 39
+seconds in the first run, and always matches the tree. Publishing
 is reconsidered when a second workflow needs the image.
 
 **Run against real hardware on a self-hosted runner.** That proves what
@@ -116,7 +117,8 @@ script before running it on the offline workstation.
 **Negative.** Software tokens prove the commands and the key handling, not
 the hardware: PIN retry limits, touch policy, attestation certificates and
 the PIV interface itself are proven only on hardware. The nightly run costs
-one runner for about two minutes. Because the check is not required, a red
+one runner for under a minute (39 seconds for the `run` job in the first
+run). Because the check is not required, a red
 run on a pull request can be merged past; the nightly issue is the backstop.
 
 ## Assessor view (SCA-R)
