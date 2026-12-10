@@ -106,7 +106,16 @@
       },
       "gb-doctor": {
         "files": [
-          "goatbuilder/src/doctor.rs"
+          "goatbuilder/src/doctor.rs",
+          "goatbuilder/src/doctor/checkout.rs",
+          "goatbuilder/src/doctor/contexts.rs",
+          "goatbuilder/src/doctor/secrets.rs",
+          "goatbuilder/src/doctor/site_inputs.rs",
+          "goatbuilder/src/doctor/summary.rs",
+          "goatbuilder/src/doctor/target.rs",
+          "goatbuilder/src/doctor/target_mode.rs",
+          "goatbuilder/src/doctor/task_walk.rs",
+          "goatbuilder/src/doctor/toolchain.rs"
         ],
         "shards": 1,
         "measured_at": "a03203ad18a685b302cc8a6df484b64dec7ce329",
@@ -194,7 +203,7 @@
         "crap": 22732.88
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/target.rs",
         "function": "target",
         "complexity": 139,
         "coverage": 0.0,
@@ -2224,7 +2233,7 @@
         "crap": 119.83
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/summary.rs",
         "function": "summary",
         "complexity": 67,
         "coverage": 0.7812,
@@ -2343,7 +2352,7 @@
         "crap": 110.0
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/toolchain.rs",
         "function": "run_with_deadline",
         "complexity": 10,
         "coverage": 0.0,
@@ -3435,7 +3444,7 @@
         "crap": 64.48
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/toolchain.rs",
         "function": "aws_vault_check",
         "complexity": 12,
         "coverage": 0.2857,
@@ -3484,7 +3493,7 @@
         "crap": 62.07
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/toolchain.rs",
         "function": "aws_rows_skipped",
         "complexity": 10,
         "coverage": 0.2,
@@ -3764,7 +3773,7 @@
         "crap": 56.0
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/target.rs",
         "function": "models_delivering",
         "complexity": 7,
         "coverage": 0.0,
@@ -4093,7 +4102,7 @@
         "crap": 54.07
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/toolchain.rs",
         "function": "op_session_check",
         "complexity": 10,
         "coverage": 0.2391,
@@ -4149,7 +4158,7 @@
         "crap": 52.34
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/secrets.rs",
         "function": "secrets_needed",
         "complexity": 46,
         "coverage": 0.8559,
@@ -4212,7 +4221,7 @@
         "crap": 50.86
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/checkout.rs",
         "function": "reach",
         "complexity": 20,
         "coverage": 0.5758,
@@ -4674,14 +4683,14 @@
         "crap": 42.0
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/contexts.rs",
         "function": "chromium_installed",
         "complexity": 6,
         "coverage": 0.0,
         "crap": 42.0
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/checkout.rs",
         "function": "playbook_check",
         "complexity": 6,
         "coverage": 0.0,
@@ -5017,7 +5026,7 @@
         "crap": 41.24
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/task_walk.rs",
         "function": "eval_when",
         "complexity": 35,
         "coverage": 0.8302,
@@ -5276,7 +5285,7 @@
         "crap": 35.29
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/task_walk.rs",
         "function": "role_default_bindings",
         "complexity": 35,
         "coverage": 0.9545,
@@ -5486,7 +5495,7 @@
         "crap": 32.24
       },
       {
-        "file": "goatbuilder/src/doctor.rs",
+        "file": "goatbuilder/src/doctor/toolchain.rs",
         "function": "aws_ssm_need",
         "complexity": 32,
         "coverage": 0.9692,

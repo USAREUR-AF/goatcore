@@ -92,6 +92,9 @@ def main():
         print("FAIL: rc.sh does not check the console's Playwright toolchain (node_modules / npm ci) before a browser row")
     # goatbuilder's doctor names what the binary shells out to.
     doc = read_text(os.path.join(a.repo, "crates/goatbuilder/src/doctor.rs"))
+    sub = os.path.join(a.repo, "crates/goatbuilder/src/doctor")
+    for f in sorted(os.listdir(sub)) if os.path.isdir(sub) else []:
+        doc += read_text(os.path.join(sub, f))
     doctor_named = set(re.findall(r'\(\s*\n?\s*"([a-z0-9_-]+)",\s*\n?\s*"', doc)) | set(re.findall(r'which\("([a-z0-9_-]+)"\)', doc))
     gb_src = ""
     for f in ("release.rs", "push.rs", "fastlane.rs", "rollback.rs"):
