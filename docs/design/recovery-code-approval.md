@@ -155,6 +155,21 @@ passwordless passkey exists."
    rule of item 4 to each session whose `authentication_methods` include the code recovery method
    (`code_recovery`). It is also the hook's backstop: a session a failed hook call left open ends at
    the sweeper's next pass.
+   *How it is deployed (step 4b2).* The base mgmt-host project (`ops/compose/mgmt-host/docker-compose.yml`)
+   declares the network, `kratos-console-hook`, with `internal: true` and an explicit name and no
+   `ipam` (README "Rollout notes": an ipam change recreates a network on the next `up`). Adding a new
+   network creates it on that `up` without touching `mgmt`; only `kratos`, whose service gains the
+   network in `docker-compose.ory.yml`, is recreated. The console joins it as `external`, the way every
+   other project joins `mgmt`, and only when `id_admin_console_recovery_hook` is on (default off), so a
+   console deployed before the mgmt-host project has been brought up again never fails to start. The
+   token is one secret-store entry, `ory_recovery_hook_token`, written into the mgmt-host
+   environment as `ORY_RECOVERY_HOOK_TOKEN` and into the console's as `RECOVERY_HOOK_TOKEN`; Kratos reads
+   its copy through the environment override of the hook's auth value, so the rendered `kratos.yaml`
+   holds no secret. The `web_hook` is rendered only when `ory_kratos_passwordless` is on and the token is
+   defined. A goatnet turns the hook on in this order: the token in the secret store, `ory-deploy.yml`
+   (network, Kratos hook), then the console with `id_admin_console_recovery_hook: true`; until the
+   last step the hook's calls are refused (the console's route answers 503 with no token, 401 with
+   another) and the sweeper (item 3) ends the sessions instead.
 4. **The rule, judged against the session.** A `code_recovery` session ends when either holds:
    a passwordless WebAuthn credential was added after the session was authenticated (the credential's
    `added_at`, which Kratos stores with it, later than the `completed_at` of the session's
