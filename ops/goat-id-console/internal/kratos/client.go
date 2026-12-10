@@ -114,6 +114,21 @@ func (i Identity) HasSecondFactor() bool {
 	return i.Credentials["webauthn"].EnrolledKeys > 0
 }
 
+// HoldsCredential reports whether the identity holds any credential a person
+// sets after signing in: a password, an OIDC link, or an enrolled second
+// factor (HasSecondFactor). The webauthn placeholder Kratos creates for every
+// identity, and the code method's identifier, do not count. Kratos lists a
+// credential's type without include_credential, so a password shows as its
+// key.
+func (i Identity) HoldsCredential() bool {
+	for _, t := range []string{"password", "oidc"} {
+		if _, ok := i.Credentials[t]; ok {
+			return true
+		}
+	}
+	return i.HasSecondFactor()
+}
+
 type VerifiableAddress struct {
 	ID       string `json:"id,omitempty"`
 	Value    string `json:"value"`
