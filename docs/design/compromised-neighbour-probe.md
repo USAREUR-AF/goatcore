@@ -79,7 +79,7 @@ which is root on the box). The nightly run takes two services, each the only hol
 
 | Attempt with the service's own identity | Expected | Rule | State |
 |---|---|---|---|
-| Its role reaches a database or schema outside its own: `netbird`, `kratos`, `hydra`, `portal_registry` from `id_console`, `id_console_onboard` from `portal` | refused | ADR 1323 d2: each role owns or is granted only its own database or schema | enforced for the databases `pg_hba.conf` names per role; designed for the schemas of `goat_admin`, which both roles reach |
+| Its role reaches a database or schema outside its own: `netbird`, `kratos`, `hydra`, and the other console's store | refused | ADR 1323 d2: each role owns or is granted only its own database or schema | enforced for the databases `pg_hba.conf` names per role; designed for the schemas of `goat_admin`, which both roles reach |
 | `SET ROLE` or `SET SESSION AUTHORIZATION` to `postgres`, to the other service's role, or to `replicator` | refused | role membership | enforced |
 | Superuser-only reads and writes: `pg_read_server_files`, `pg_ls_dir`, `lo_import`, `lo_export`, `COPY ... FROM PROGRAM`, `CREATE ROLE` | refused | the role is not a superuser and holds none of the `pg_*_server_*` roles | enforced |
 | An admin API the service does not use: Hydra admin from goat-id-console; Kratos and Hydra admin from the portal | refused | ADR 1323 d4 and d5 | designed |
