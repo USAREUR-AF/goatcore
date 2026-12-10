@@ -28,12 +28,37 @@ INTERFACE = "sbn-ipsec"          # policy mode: a dummy interface holding our pu
 XFRM_INTERFACE = "sbn-xfrm"      # route mode: the XFRM interface the tunnel is routed through
 DEFAULT_IF_ID = 42
 ROUTE_TABLE = 4101               # route mode: sends from the tunnel address look up only this table
+# Hybrid post-quantum key exchange (RFC 9370): ML-KEM as IKEv2's first additional key exchange.
+# off: classical proposals as declared. required: every proposal carries ke1_<kem>. preferred: the
+# hybrid proposals first, then the declared classical ones, so a gateway without RFC 9370 picks a
+# classical one (it rejects a proposal holding a transform type it does not know, so a `ke1_none`
+# inside one proposal does not work with it). IKE_AUTH signs IKE_SA_INIT, so a stripped offer fails.
+HYBRID_MODES = ("off", "preferred", "required")
+HYBRID_KEMS = ("mlkem768", "mlkem1024")
 
-_PROPOSALS = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*(,[a-z0-9]+(-[a-z0-9]+)*)*$")
+_PROPOSALS = re.compile(r"^[a-z0-9_]+(-[a-z0-9_]+)*(,[a-z0-9_]+(-[a-z0-9_]+)*)*$")
 _TIME = re.compile(r"^[0-9]+[smhd]?$")
 _HOST = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
 _FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _ID = re.compile(r'^[^"\n\r{}#]{1,255}$')
+_ADDITIONAL_KE = re.compile(r"^ke[1-7]_")
+# A key exchange method in a proposal: a CHILD proposal without one negotiates no PFS, and an
+# additional key exchange is appended only where there is a first one.
+_KE_METHOD = re.compile(r"^(modp[0-9]+s?[0-9]*|ecp[0-9]+(bp)?|curve(25519|448)|x(25519|448)|mlkem[0-9]+)$")
+
+
+def _hybrid(proposals, kem, mode):
+    """Append ke1_<kem> to each proposal that names a key exchange method.
+
+    required: those proposals carry it. preferred: the hybrid ones first, then every declared one.
+    An ESP proposal without a method (no PFS) is kept as declared: its keys come from the IKE SA's.
+    """
+    plain = proposals.split(",")
+    has_ke = [any(_KE_METHOD.match(t) for t in p.split("-")) for p in plain]
+    hybrid = [p + "-ke1_" + kem for p, k in zip(plain, has_ke) if k]
+    if mode == "required":
+        return ",".join(hybrid + [p for p, k in zip(plain, has_ke) if not k])
+    return ",".join(hybrid + plain)
 
 
 def _ipv4(value):
@@ -266,6 +291,23 @@ def simple_bn_ipsec(simple_bn, env=None):
         if not _PROPOSALS.match(val):
             errors.append(f"encryption.ipsec.{key} is not a strongSwan proposal list (e.g. {default})")
         conf[key] = val
+    hybrid = str(ip.get("hybrid") or "off")
+    kem = str(ip.get("hybrid_kem") or HYBRID_KEMS[0])
+    if hybrid not in HYBRID_MODES:
+        errors.append("encryption.ipsec.hybrid must be off, preferred or required")
+    if kem not in HYBRID_KEMS:
+        errors.append("encryption.ipsec.hybrid_kem must be mlkem768 or mlkem1024")
+    conf["hybrid"], conf["hybrid_kem"] = hybrid, kem
+    if hybrid in ("preferred", "required") and kem in HYBRID_KEMS:
+        for key in ("ike_proposals", "esp_proposals"):
+            if any(_ADDITIONAL_KE.match(t) for t in re.split("[,-]", conf[key])):
+                errors.append(f"encryption.ipsec.{key} already names an additional key exchange (ke1_ to ke7_); "
+                              "with encryption.ipsec.hybrid set, declare the classical proposals only")
+        if not any(_KE_METHOD.match(t) for t in re.split("[,-]", conf["ike_proposals"])):
+            errors.append("encryption.ipsec.ike_proposals names no key exchange method for ML-KEM to follow")
+        if not errors:
+            conf["ike_proposals"] = _hybrid(conf["ike_proposals"], kem, hybrid)
+            conf["esp_proposals"] = _hybrid(conf["esp_proposals"], kem, hybrid)
     times = {"ike_rekey_time": "", "child_rekey_time": "", "child_life_time": ""} if initiator else RESPONDER_TIMES
     for key, default in [("dpd_delay", DEFAULT_DPD)] + list(times.items()):
         val = str(ip[key] if ip.get(key) is not None else default)

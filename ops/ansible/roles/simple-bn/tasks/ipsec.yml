@@ -17,6 +17,19 @@
       - ansible_facts.distribution_version in ['24.04', '26.04']
     fail_msg: "encryption stage 2 (IPsec) is built for Ubuntu 24.04 and 26.04 boundary hosts; this host is {{ ansible_facts.distribution }} {{ ansible_facts.distribution_version }}"
 
+# Hybrid key exchange (encryption.ipsec.hybrid preferred or required): refused before anything is
+# installed on a release whose archive strongSwan cannot negotiate ML-KEM (24.04 ships 5.9.13).
+- name: simple-bn | ipsec - hybrid - a release whose strongSwan negotiates ML-KEM
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.distribution_version in simple_bn_ipsec_hybrid_releases
+    fail_msg: >-
+      encryption.ipsec.hybrid {{ _sbn_ipsec.conf.hybrid }} needs Ubuntu {{ simple_bn_ipsec_hybrid_releases | join(' or ') }}
+      (strongSwan {{ simple_bn_ipsec_hybrid_min_strongswan }} or later with OpenSSL 3.5); this host is Ubuntu
+      {{ ansible_facts.distribution_version }}. Set encryption.ipsec.hybrid: off, or move the boundary host.
+    quiet: true
+  when: _sbn_ipsec.conf.hybrid != 'off'
+
 - name: simple-bn | ipsec - strongSwan (charon-systemd and swanctl)
   ansible.builtin.apt:
     name: "{{ simple_bn_packages_ipsec }}"
@@ -24,6 +37,47 @@
     update_cache: true
     cache_valid_time: 86400
   become: true
+
+- name: simple-bn | ipsec - hybrid - the installed strongSwan and OpenSSL's ML-KEM
+  when: _sbn_ipsec.conf.hybrid != 'off'
+  block:
+    - name: simple-bn | ipsec - hybrid - strongSwan's version
+      ansible.builtin.command: dpkg-query -W -f=${Version} libstrongswan
+      register: _sbn_hybrid_swver
+      changed_when: false
+
+    - name: simple-bn | ipsec - hybrid - strongSwan is recent enough
+      ansible.builtin.assert:
+        that:
+          - (_sbn_hybrid_swver.stdout | regex_replace('^([0-9.]+).*$', '\\1')) is version(simple_bn_ipsec_hybrid_min_strongswan, '>=')
+        fail_msg: >-
+          encryption.ipsec.hybrid needs strongSwan {{ simple_bn_ipsec_hybrid_min_strongswan }} or later (ML-KEM
+          through the openssl plugin); this host has {{ _sbn_hybrid_swver.stdout }}.
+        quiet: true
+
+    # charon's openssl plugin takes ML-KEM from OpenSSL's providers: with simple_bn_fips, only the
+    # FIPS provider (and base) is loaded, so the FIPS module itself must provide it.
+    - name: simple-bn | ipsec - hybrid - OpenSSL's providers offer the ML-KEM method
+      ansible.builtin.command: openssl list -kem-algorithms
+      environment: "{{ {'OPENSSL_CONF': simple_bn_fips_openssl_conf} if (simple_bn_fips | bool) else {} }}"
+      register: _sbn_hybrid_kems
+      changed_when: false
+      failed_when: false
+
+    - name: simple-bn | ipsec - hybrid - refuse without the ML-KEM method
+      ansible.builtin.assert:
+        that:
+          - _sbn_hybrid_kems.rc == 0
+          - _sbn_hybrid_kems.stdout is search(_sbn_hybrid_ossl ~ ', [A-Z0-9]+ \\} @ ' ~ ('fips' if (simple_bn_fips | bool) else '[a-z]+'))
+        fail_msg: >-
+          {{ ('simple_bn_fips: the FIPS provider on this host does not provide ' ~ _sbn_hybrid_ossl ~ ', so
+          encryption.ipsec.hybrid cannot be validated; set encryption.ipsec.hybrid: off (real data under FIPS stays
+          classical until a validated provider with ML-KEM is measured)')
+          if (simple_bn_fips | bool) else
+          ('encryption.ipsec.hybrid needs ' ~ _sbn_hybrid_ossl ~ ' from OpenSSL 3.5 or later; openssl list -kem-algorithms does not offer it') }}
+        quiet: true
+      vars:
+        _sbn_hybrid_ossl: "{{ 'ML-KEM-' ~ (_sbn_ipsec.conf.hybrid_kem | regex_replace('^mlkem', '')) }}"
 
 - name: simple-bn | ipsec - pubkey - our certificate, our key and the receiver's CA or certificate are on the host
   ansible.builtin.stat:
@@ -206,6 +260,32 @@
   become: true
   when: simple_bn_fips | bool
 
+# The running charon registers the ML-KEM method (from the openssl plugin), so the hybrid proposals
+# load. Checked before the connection is reloaded; a first start has already tried to load it.
+- name: simple-bn | ipsec - hybrid - charon registers the ML-KEM method
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail;
+      swanctl --list-algs 2>/dev/null | grep -q -F '{{ 'ML_KEM_' ~ (_sbn_ipsec.conf.hybrid_kem | regex_replace('^mlkem', '')) }}[openssl]'
+    executable: /bin/bash
+  register: _sbn_hybrid_charon
+  retries: 3
+  delay: 3
+  until: _sbn_hybrid_charon.rc == 0
+  changed_when: false
+  failed_when: false
+  become: true
+  when: _sbn_ipsec.conf.hybrid != 'off'
+
+- name: simple-bn | ipsec - hybrid - refuse when charon cannot use ML-KEM
+  ansible.builtin.assert:
+    that: _sbn_hybrid_charon.rc == 0
+    fail_msg: >-
+      encryption.ipsec.hybrid {{ _sbn_ipsec.conf.hybrid }}: charon does not register
+      ML_KEM_{{ _sbn_ipsec.conf.hybrid_kem | regex_replace('^mlkem', '') }} from its openssl plugin (swanctl --list-algs).
+    quiet: true
+  when: _sbn_ipsec.conf.hybrid != 'off'
+
 - name: simple-bn | ipsec - load the connection (an initiator dials the gateway)
   ansible.builtin.command: swanctl --load-all --noprompt
   become: true
@@ -220,9 +300,10 @@
       set -o pipefail;
       swanctl --list-sas --ike {{ _sbn_ipsec.conf.name }} 2>/dev/null | python3 -c "import re,sys;t=sys.stdin.read();
       ike=re.search(r'#\d+, (\w+), IKEv2',t);child=re.search(r'reqid \d+, (\w+), ([\w-]+)',t);
+      ke=re.search(r'/KE1_(ML_KEM_\d+)',t);
       i=re.search(r'\bin\s+\w+,\s+(\d+) bytes',t);o=re.search(r'\bout\s+\w+,\s+(\d+) bytes',t);
       print('IKE',ike.group(1) if ike else 'none','CHILD',child.group(1)+' '+child.group(2) if child else 'none',
-      'in',i.group(1) if i else 0,'bytes out',o.group(1) if o else 0,'bytes')"
+      'KE1',ke.group(1) if ke else 'none','in',i.group(1) if i else 0,'bytes out',o.group(1) if o else 0,'bytes')"
     executable: /bin/bash
   register: _sbn_ipsec_sas
   retries: 3

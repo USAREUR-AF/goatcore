@@ -32,7 +32,12 @@ Three things fall out of that table, and each changes a decision:
 - **26.04 ships strongSwan 6.0.4**, which is the 6.x that `fips-pqc-path.md` names for the
   `ke1_mlkem768` / `ke1_mlkem1024` hybrid transforms. So the release that gives post-quantum IKE
   natively is the one that has no FIPS packaging — the two arrive out of order, and a node cannot
-  have both from the archive today.
+  have both from the archive today. Measured: 26.04's own `charon-systemd` (6.0.4) with OpenSSL
+  3.5.5 registers ML_KEM_512, ML_KEM_768 and ML_KEM_1024 from its `openssl` plugin (the archive
+  does not package strongSwan's `ml` plugin) and establishes an IKE SA with
+  `ECP_384/KE1_ML_KEM_768`; 24.04's 5.9.13 refuses to load a `ke1_` proposal. The simple-bn
+  role's `encryption.ipsec.hybrid` is therefore built for 26.04 hosts only, and CI negotiates it
+  between 26.04 and 24.04 gateways ([simple-boundary-node.md](simple-boundary-node.md) §4).
 - **`fips` reads `no` on every release measured**, including 22.04, and the reason is not
   visible from `pro status`: Canonical's pricing page states FIPS crypto-modules are included in
   Pro **with 24.04 certification pending**. So `fips-updates` shipping while `fips` does not is a

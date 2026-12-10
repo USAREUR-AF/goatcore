@@ -57,6 +57,11 @@ ROUTE_DECL = dict(RESPONDER_DECL, mode="route", tunnel_cidr="198.51.100.0/30", t
 ROUTE_DECL.pop("remote_ts_env")
 ROUTE_ENV = dict(ENV, gateway="", tunnel_remote="198.51.100.1")
 
+# Hybrid post-quantum key exchange (RFC 9370, ML-KEM after ECP-384): the route-mode responder that
+# requires it, and the initiator that prefers it with mlkem1024.
+HYBRID_DECL = dict(ROUTE_DECL, hybrid="required")
+HYBRID_1024_DECL = dict(PSK_DECL, hybrid="preferred", hybrid_kem="mlkem1024")
+
 
 class Reader(unittest.TestCase):
     def test_stage_0_1_and_2_without_ipsec_want_nothing(self):
@@ -168,6 +173,55 @@ class Reader(unittest.TestCase):
             else:
                 self.assertIn(want, errs, want)
 
+    def test_hybrid_is_off_by_default(self):
+        c = ipsec.simple_bn_ipsec(declaration(**PSK_DECL), ENV)["conf"]
+        self.assertEqual((c["hybrid"], c["hybrid_kem"]), ("off", "mlkem768"))
+        self.assertNotIn("ke1_", c["ike_proposals"] + c["esp_proposals"])
+
+    def test_hybrid_required_puts_ml_kem_in_every_proposal(self):
+        out = ipsec.simple_bn_ipsec(declaration(**HYBRID_DECL), ROUTE_ENV)
+        self.assertEqual(out["errors"], [])
+        c = out["conf"]
+        self.assertEqual(c["ike_proposals"], "aes256gcm16-prfsha384-ecp384-ke1_mlkem768")
+        self.assertEqual(c["esp_proposals"], "aes256gcm16-ecp384-ke1_mlkem768")
+
+    def test_hybrid_preferred_offers_the_classical_proposals_after_the_hybrid_ones(self):
+        out = ipsec.simple_bn_ipsec(declaration(**HYBRID_1024_DECL), ENV)
+        self.assertEqual(out["errors"], [])
+        c = out["conf"]
+        self.assertEqual(c["ike_proposals"], "aes256gcm16-prfsha384-ecp384-ke1_mlkem1024,aes256gcm16-prfsha384-ecp384")
+        self.assertEqual(c["esp_proposals"], "aes256gcm16-ecp384-ke1_mlkem1024,aes256gcm16-ecp384")
+
+    def test_hybrid_follows_a_receivers_declared_proposals(self):
+        decl = dict(PSK_DECL, hybrid="required", ike_proposals="aes256gcm16-prfsha384-ecp384,aes128gcm16-prfsha256-ecp256",
+                    esp_proposals="aes256gcm16,aes256gcm16-modp3072")
+        c = ipsec.simple_bn_ipsec(declaration(**decl), ENV)["conf"]
+        self.assertEqual(c["ike_proposals"], "aes256gcm16-prfsha384-ecp384-ke1_mlkem768,aes128gcm16-prfsha256-ecp256-ke1_mlkem768")
+        # an ESP proposal with no key exchange (no PFS) keeps none: its keys come from the hybrid IKE SA
+        self.assertEqual(c["esp_proposals"], "aes256gcm16-modp3072-ke1_mlkem768,aes256gcm16")
+
+    def test_hybrid_refusals_name_keys(self):
+        cases = [
+            (dict(PSK_DECL, hybrid="yes"), "encryption.ipsec.hybrid must be off, preferred or required"),
+            (dict(PSK_DECL, hybrid="required", hybrid_kem="mlkem512"), "encryption.ipsec.hybrid_kem must be mlkem768 or mlkem1024"),
+            (dict(PSK_DECL, hybrid="preferred", ike_proposals="aes256gcm16-prfsha384-ecp384-ke1_mlkem768"),
+             "encryption.ipsec.ike_proposals already names an additional key exchange"),
+            (dict(PSK_DECL, hybrid="required", esp_proposals="aes256gcm16-ecp384-ke2_mlkem768"),
+             "encryption.ipsec.esp_proposals already names an additional key exchange"),
+            (dict(PSK_DECL, hybrid="required", ike_proposals="aes256gcm16-prfsha384"),
+             "encryption.ipsec.ike_proposals names no key exchange method"),
+        ]
+        for decl, msg in cases:
+            errors = ipsec.simple_bn_ipsec(declaration(**decl), ENV)["errors"]
+            self.assertTrue(any(e.startswith(msg) for e in errors), (decl, errors))
+            self.assertFalse(any(PSK in e for e in errors))
+
+    def test_hybrid_off_leaves_a_declared_additional_exchange_alone(self):
+        decl = dict(PSK_DECL, ike_proposals="aes256gcm16-prfsha384-ecp384-ke1_mlkem768")
+        out = ipsec.simple_bn_ipsec(declaration(**decl), ENV)
+        self.assertEqual(out["errors"], [])
+        self.assertEqual(out["conf"]["ike_proposals"], "aes256gcm16-prfsha384-ecp384-ke1_mlkem768")
+
     def test_ipsec_with_another_stage_is_refused(self):
         out = ipsec.simple_bn_ipsec(declaration(stage=1, **PSK_DECL), ENV)
         self.assertIn("encryption.stage is not 2", " ".join(out["errors"]))
@@ -258,6 +312,23 @@ class Templates(unittest.TestCase):
         nw = self.render("sbn-xfrm.network.j2", _sbn_ipsec=out)
         self.assertIn("Destination=198.51.100.0/30\nScope=link\nTable=4101", nw)
         self.assertNotIn("Gateway=", nw)
+
+    def test_hybrid_connections(self):
+        t = self.swanctl(HYBRID_DECL, ROUTE_ENV)
+        self.assertIn("proposals = aes256gcm16-prfsha384-ecp384-ke1_mlkem768\n", t)
+        self.assertIn("esp_proposals = aes256gcm16-ecp384-ke1_mlkem768\n", t)
+        t = self.swanctl(HYBRID_1024_DECL)
+        self.assertIn("proposals = aes256gcm16-prfsha384-ecp384-ke1_mlkem1024,aes256gcm16-prfsha384-ecp384\n", t)
+
+    def test_hybrid_proposals_pass_the_fips_token_list(self):
+        with open(os.path.join(ROLE, "defaults", "main.yml")) as f:
+            token = re.compile(yaml.safe_load(f)["simple_bn_fips_proposal_token"])
+        for decl, env in ((HYBRID_DECL, ROUTE_ENV), (HYBRID_1024_DECL, ENV)):
+            c = ipsec.simple_bn_ipsec(declaration(**decl), env)["conf"]
+            tokens = re.split("[,-]", c["ike_proposals"] + "," + c["esp_proposals"])
+            self.assertEqual([t for t in tokens if not token.match(t)], [])
+        self.assertFalse(token.match("ke1_mlkem512"))
+        self.assertFalse(token.match("ke1_none"))
 
     def test_policy_mode_netdev_is_a_dummy(self):
         out = ipsec.simple_bn_ipsec(declaration(**PSK_DECL), ENV)
