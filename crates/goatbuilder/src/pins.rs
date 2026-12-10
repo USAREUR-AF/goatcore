@@ -271,7 +271,12 @@ pub fn null_pins_refusal(missing: &[(String, String, String)]) -> String {
     lines.join("\n")
 }
 
-fn check_ref(cname: &str, where_: &str, reference: &Value, allow_mutable: bool) -> Result<()> {
+pub(super) fn check_ref(
+    cname: &str,
+    where_: &str,
+    reference: &Value,
+    allow_mutable: bool,
+) -> Result<()> {
     let r = match reference.as_str() {
         Some(r) if !r.trim().is_empty() => r,
         _ => {
@@ -670,7 +675,7 @@ pub fn redundant_member_deviations(t: &Table, member_of: &[(String, String)]) ->
     out
 }
 
-fn deviations(spec: &Value) -> Map<String, Value> {
+pub(super) fn deviations(spec: &Value) -> Map<String, Value> {
     match get(spec, "deviations") {
         Some(Value::Object(o)) => o.clone(),
         _ => Map::new(),
@@ -869,7 +874,7 @@ pub struct Resolution {
     pub detail: Option<String>,
 }
 
-fn sorted_yml(dir: &Path) -> Vec<PathBuf> {
+pub(super) fn sorted_yml(dir: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|rd| {
             rd.flatten()
@@ -1068,7 +1073,7 @@ pub fn load_caps(p: &Paths) -> Result<Value> {
     Ok(data.unwrap_or_else(|| Value::Object(Map::new())))
 }
 
-fn check_caps(p: &Paths, path: &Path, data: &Value) -> Result<()> {
+pub(super) fn check_caps(p: &Paths, path: &Path, data: &Value) -> Result<()> {
     for section in ["capabilities", "node_shape", "retired"] {
         let rows = match get(data, section) {
             None | Some(Value::Null) => Vec::new(),
@@ -1345,7 +1350,7 @@ pub fn sha256_of_file(path: &Path) -> Result<String> {
     })?))
 }
 
-fn declared_block(scope: &str, dev: &Value) -> Value {
+pub(super) fn declared_block(scope: &str, dev: &Value) -> Value {
     let mut out = Map::new();
     out.insert("scope".into(), Value::String(scope.into()));
     out.insert("reason".into(), Value::String(one_line(get(dev, "reason"))));
@@ -1355,7 +1360,7 @@ fn declared_block(scope: &str, dev: &Value) -> Value {
     Value::Object(out)
 }
 
-fn var_cell(r: &Resolution) -> Value {
+pub(super) fn var_cell(r: &Resolution) -> Value {
     let mut cell = Map::new();
     match r.state {
         "resolved" => {
@@ -1392,13 +1397,13 @@ fn var_cell(r: &Resolution) -> Value {
     Value::Object(cell)
 }
 
-struct Tree {
-    all_scope: BTreeMap<String, (Value, String)>,
-    defaults: BTreeMap<String, Vec<(String, Value)>>,
-    scopes: BTreeMap<String, BTreeMap<String, (Value, String)>>,
+pub(super) struct Tree {
+    pub(super) all_scope: BTreeMap<String, (Value, String)>,
+    pub(super) defaults: BTreeMap<String, Vec<(String, Value)>>,
+    pub(super) scopes: BTreeMap<String, BTreeMap<String, (Value, String)>>,
 }
 
-fn var_row(
+pub(super) fn var_row(
     row: &Value,
     members: &[String],
     goatnet: &str,
@@ -1445,7 +1450,7 @@ fn var_row(
 /// the key tutorial 1 has a founder set (intent.py `DEFAULT_CA_ID_VAR`).
 const DEFAULT_CA_ID_VAR: &str = "goat_ca_id";
 
-fn resolve_ca_id(spec: &Value, members: &[String], tree: &Tree) -> Value {
+pub(super) fn resolve_ca_id(spec: &Value, members: &[String], tree: &Tree) -> Value {
     let var = match get(spec, "ca_id_var") {
         Some(v) if truthy(Some(v)) => py_str(v),
         _ => DEFAULT_CA_ID_VAR.to_string(),
@@ -1679,7 +1684,7 @@ pub fn goatnet_slice(data: &Value, goatnet: &str, scopes: &BTreeSet<String>) -> 
 }
 
 /// The sha256 of the canonical JSON of `goatnet`'s part of the pin table at `path`.
-fn slice_hash(path: &Path, goatnet: &str, scopes: &BTreeSet<String>) -> Result<String> {
+pub(super) fn slice_hash(path: &Path, goatnet: &str, scopes: &BTreeSet<String>) -> Result<String> {
     Ok(sha256_of(
         canonical_json(&goatnet_slice(&read_yaml(path)?, goatnet, scopes)).as_bytes(),
     ))
@@ -1746,7 +1751,7 @@ pub struct Verification {
     pub ran: Option<String>,
 }
 
-fn clean_spki_pem(path: &Path) -> Option<String> {
+pub(super) fn clean_spki_pem(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let mut body = Vec::new();
     let mut inside = false;
@@ -1896,7 +1901,7 @@ pub struct Rendered {
 /// (goatnet, path, text, document, changed-against-the-committed-file)
 pub type RenderedIntent = (String, PathBuf, String, Map<String, Value>, bool);
 
-fn unified_diff(current: &str, text: &str, from: &str, to: &str) -> Vec<String> {
+pub(super) fn unified_diff(current: &str, text: &str, from: &str, to: &str) -> Vec<String> {
     let diff = similar::TextDiff::from_lines(current, text);
     let out = diff
         .unified_diff()
@@ -2234,7 +2239,7 @@ mod tests {
     use goatbuilder::intent::content_hash;
     use goatbuilder::pins_table::apply_opt_in;
 
-    fn over_table(devs: Value, fleet: Value) -> (Table, Vec<(String, String)>) {
+    pub(super) fn over_table(devs: Value, fleet: Value) -> (Table, Vec<(String, String)>) {
         let goatnets =
             serde_json::json!({"zagros": {"members": ["zagros_a_hosts", "zagros_b_hosts"]}});
         let comps =
@@ -2348,7 +2353,7 @@ mod tests {
         }
     }
 
-    const OLD: &str = "ghcr.io/example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    pub(super) const OLD: &str = "ghcr.io/example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const FIX: &str = "ghcr.io/example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const PIN: &str = "ghcr.io/example/app@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
@@ -2417,10 +2422,10 @@ mod tests {
         );
     }
 
-    const REL: &str = "example-org/example-tool@v1.2.0@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+    pub(super) const REL: &str = "example-org/example-tool@v1.2.0@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 
     /// One component in a table with no goatnet: validate() reads only the component.
-    fn release_refusal(comp: Value) -> Option<String> {
+    pub(super) fn release_refusal(comp: Value) -> Option<String> {
         let t = Table {
             goatnets: Map::new(),
             components: json!({"tool": comp}).as_object().unwrap().clone(),
@@ -2433,7 +2438,7 @@ mod tests {
     }
 
     /// "<code> <message>" of a coded refusal.
-    fn coded_text(e: anyhow::Error) -> String {
+    pub(super) fn coded_text(e: anyhow::Error) -> String {
         let code = e
             .downcast_ref::<goat_errors::Coded>()
             .map(|c| c.code.clone())
@@ -2541,7 +2546,7 @@ mod tests {
         assert!(c(json!({"one_host_var": "map_host", "single_homed_role": "A"})).contains("component 'map' declares both `one_host_var:` and `single_homed_role:`; a component runs on one host of each group by one of them"));
     }
 
-    fn release_comp() -> Value {
+    pub(super) fn release_comp() -> Value {
         json!({"var": "tool_release", "artifact_type": "release", "fleet": REL,
                "release": {"checksums": "SHA256SUMS", "files": {"amd64": "tool-linux-amd64", "arm64": "tool-linux-arm64"}, "signer": "https://github.com/example-org/example-tool/.github/workflows/release.yml"}})
     }
@@ -2945,7 +2950,7 @@ mod tests {
 // edited as TEXT, block by block, exactly as rc.sh and fastlane.sh edit it:
 // the component's block is the lines from `  <comp>:` to the next `  <name>:`.
 
-fn component_block(s: &str, comp: &str) -> Option<(usize, usize)> {
+pub(super) fn component_block(s: &str, comp: &str) -> Option<(usize, usize)> {
     let head = format!("  {comp}:\n");
     let start = if s.starts_with(&head) {
         Some(0)
@@ -2963,7 +2968,7 @@ fn component_block(s: &str, comp: &str) -> Option<(usize, usize)> {
 
 /// Drop goatnet `g`'s VALUE deviation (its `      g:` line followed by a
 /// `        value:` line, through the line before the next 6-space key).
-fn drop_value_deviation(block: &str, g: &str) -> String {
+pub(super) fn drop_value_deviation(block: &str, g: &str) -> String {
     let lines: Vec<&str> = block.split_inclusive('\n').collect();
     let key_re = regex::Regex::new(r"^      [A-Za-z0-9_-]+:").unwrap();
     let mut out = String::new();
