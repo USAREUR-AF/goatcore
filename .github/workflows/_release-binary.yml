@@ -317,10 +317,12 @@ jobs:
 
   # One call of actions/attest attests one SBOM, so each binary's SBOM is made and
   # attested in a job of its own; the checksums job collects and verifies them.
+  # reproduce must pass first: nothing is attested that does not rebuild to the
+  # same bytes (ADR 1316 decision 8).
   sbom:
     name: SBOM ${{ matrix.os_label }}-${{ matrix.arch }}, attested (keyless)
-    needs: [plan, build]
-    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    needs: [plan, build, reproduce]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.reproduce.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     strategy:
@@ -466,7 +468,8 @@ jobs:
   # call, so a binary that does not reproduce is never signed or published.
   reproduce:
     needs: [plan, build]
-    # As sbom: a skipped nominator (workflow_dispatch) must not skip this job.
+    # A skipped nominator (workflow_dispatch) must not skip this job, so it asks
+    # for build's result rather than its default success() of every need.
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     strategy:
       fail-fast: false
