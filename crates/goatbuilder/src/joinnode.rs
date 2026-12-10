@@ -10206,7 +10206,7 @@ mod tests {
             keys, want,
             "the catalog's join-node entries are the phases the plan can hold"
         );
-        let source = include_str!("joinnode.rs");
+        let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/joinnode.rs"));
         let mut wrong = Vec::new();
         for e in &entries {
             let n: u32 = e.phase.to_string().parse().unwrap();
