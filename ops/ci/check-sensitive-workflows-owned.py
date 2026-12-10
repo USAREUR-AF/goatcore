@@ -13,6 +13,14 @@ its own in CODEOWNERS:
   - runs on `pull_request_target` or `workflow_run` (base-repository token and secrets)
   - creates, uploads or edits a release, attests, or signs with cosign
 
+For each such workflow, the jobs that hold a secret, a write scope or an environment (every job under
+pull_request_target, workflow_run or a workflow-level write scope) may run only local actions
+(`uses: ./...`, called workflows included) and scripts that CODEOWNERS owns. A script is recognised by a
+path under ops/, .github/, crates/, scripts/, signal-server/, tests/ or tools/ ending in .py, .sh, .bash,
+.rb, .js, .mjs, .ts or .pl. Not recognised, and so left to review: a make target, a path reached through
+`cd dir && ./x` or `working-directory:`, a script with no extension, `python -m module`, and a script
+called by another script (those callees are owned by hand in CODEOWNERS).
+
 A new workflow that gains one of these, or an existing one that does, therefore fails until CODEOWNERS
 names it, and the CODEOWNERS change itself needs a code owner's review. It also fails on a CODEOWNERS
 line for a workflow file that does not exist, so the list does not drift.
@@ -30,7 +38,7 @@ import tempfile
 from pathlib import Path
 
 REASONS = [
-    ("environment", r"^\s+environment:\s*\S"),
+    ("environment", r"^\s*environment:\s*\S"),
     ("packages: write", r"packages:\s*write"),
     ("id-token: write", r"id-token:\s*write"),
     ("contents: write", r"contents:\s*write"),
@@ -68,12 +76,25 @@ def is_owned(path: str, pats: list[str]) -> bool:
     return any(path == p.rstrip("/") or (p.endswith("/") and path.startswith(p)) for p in pats)
 
 
+def strings_of(node) -> list[str]:
+    """Every string value under a loaded job, as written (run: blocks keep their own lines)."""
+    if isinstance(node, str):
+        return [node]
+    if isinstance(node, dict):
+        return [x for k, v in node.items() for x in strings_of(k) + strings_of(v)]
+    if isinstance(node, list):
+        return [x for v in node for x in strings_of(v)]
+    return []
+
+
 def job_texts(text: str) -> list[str]:
     """The text of each job that holds a secret, a write scope, an environment or the base token.
 
     A workflow on pull_request_target or workflow_run gives every job the base repository's token and
-    secrets, and so does a workflow-level write scope; otherwise a job counts when its own text matches
-    a reason. Without PyYAML the whole workflow counts, which only ever asks for more."""
+    secrets, and so does a workflow-level write scope; otherwise a job counts when its own keys and
+    values match a reason. Each job's text is its loaded keys and values joined by newlines, so a run:
+    block is read line by line as written. Without PyYAML the whole workflow counts, which only ever
+    asks for more."""
     try:
         import yaml
     except ImportError:
@@ -84,13 +105,13 @@ def job_texts(text: str) -> list[str]:
         return [text]
     jobs = doc.get("jobs") or {}
     top = {k: v for k, v in doc.items() if k != "jobs"}
-    top_text = yaml.safe_dump(top)
     whole = bool(re.search(r"^\s*(pull_request_target|workflow_run):", text, re.M)) or bool(
         re.search(r":\s*write|write-all", yaml.safe_dump(top.get("permissions") or {})))
     out = []
     for job in jobs.values():
-        jt = yaml.safe_dump(job, width=10_000)
-        if whole or sensitive(jt) or "secrets.GITHUB_TOKEN" in jt and re.search(r"write", jt):
+        jt = yaml.safe_dump({k: v for k, v in job.items() if k in ("permissions", "environment", "secrets")},
+                            width=10_000) + "\n" + "\n".join(strings_of(job))
+        if whole or sensitive(jt):
             out.append(jt)
     return out
 
@@ -158,12 +179,17 @@ def self_test() -> int:
         (t / ".github/workflows/pub.yml").write_text(
             "jobs:\n  b:\n    permissions:\n      packages: write\n    steps:\n      - run: bash ops/build.sh\n"
             "  l:\n    permissions:\n      contents: read\n    steps:\n      - run: bash ops/lint.sh\n")
-        (t / "CODEOWNERS").write_text("/.github/workflows/pub.yml @o\n/.github/workflows/gone.yml @o\n")
+        (t / "ops/scan.sh").write_text("")
+        (t / ".github/workflows/prt.yml").write_text(
+            "on:\n  pull_request_target:\njobs:\n  s:\n    steps:\n      - run: |\n          # scan \u2014 every commit \n"
+            "          bash ops/scan.sh \\\n            --all\n")
+        (t / "CODEOWNERS").write_text("/.github/workflows/pub.yml @o\n/.github/workflows/gone.yml @o\n"
+                                      "/.github/workflows/prt.yml @o\n")
         got = check(t)
-        want = ["sec.yml", "inh.yml", "gone.yml", "ops/build.sh"]
-        if len(got) != 4 or not all(any(w in g for g in got) for w in want) or any(
+        want = ["sec.yml", "inh.yml", "gone.yml", "ops/build.sh", "ops/scan.sh"]
+        if len(got) != 5 or not all(any(w in g for g in got) for w in want) or any(
                 "plain" in g or "tok.yml" in g or "lint.sh" in g for g in got):
-            print("[self-test FAIL] expected refusals for sec.yml, inh.yml, gone.yml and ops/build.sh only, got:", got)
+            print("[self-test FAIL] expected refusals for sec.yml, inh.yml, gone.yml, ops/build.sh and ops/scan.sh only, got:", got)
             return 1
     print("[self-test ok] an unowned sensitive workflow, an unowned script a write-scoped job runs, and a stale line are refused")
     return 0

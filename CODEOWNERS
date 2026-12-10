@@ -47,6 +47,11 @@
 /ops/ci/peering-fixtures.sh                                 @USAREUR-AF/goat-owners
 /ops/ci/ansible-collections.sh                              @USAREUR-AF/goat-owners
 /ops/ci/check-no-agent-references.sh                        @USAREUR-AF/goat-owners
+/ops/ci/check-no-agent-references-in-commits.sh             @USAREUR-AF/goat-owners
+# Scripts that the owned scripts above call
+/ops/ci/check-error-catalog.py                              @USAREUR-AF/goat-owners
+/ops/ci/docker-build-mirror-fallback.sh                     @USAREUR-AF/goat-owners
+/ops/ci/ansible-galaxy-install.sh                           @USAREUR-AF/goat-owners
 
 # Workflows that can reach a secret, publish or sign
 /.github/workflows/_image-build.yml                         @USAREUR-AF/goat-owners
