@@ -736,3 +736,7 @@ portal_store_only: false
 portal_spire_socket_dir: "/run/spire/sockets"
 portal_svid_dir: "/var/lib/goat-zenoh-portal-svid"
 portal_spire_uid: 65532
+# The helper's ceilings, as docker `cpus` and `memory` values. It holds one
+# SVID and polls one Unix socket, so it needs little of either.
+portal_spiffe_helper_cpus_limit: "0.1"
+portal_spiffe_helper_memory_limit: "64m"

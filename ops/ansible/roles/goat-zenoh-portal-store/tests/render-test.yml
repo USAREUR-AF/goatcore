@@ -199,6 +199,8 @@
           - gzrt_helper.user == '65532:65532'
           - gzrt_helper.network_mode == 'none'
           - gzrt_helper.cap_drop == ['ALL']
+          - gzrt_helper.deploy.resources.limits.memory == '64m'
+          - gzrt_helper.deploy.resources.limits.cpus == '0.1'
           - gzrt_helper.image is search('@sha256:1{64}$')
           - "'/run/spire/sockets:/run/spire/sockets:ro' in gzrt_helper.volumes"
           - "'/var/lib/goat-zenoh-portal-svid:/svid' in gzrt_helper.volumes"

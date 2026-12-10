@@ -284,6 +284,11 @@ services:
     user: "{{ portal_spire_uid }}:{{ portal_spire_uid }}"
     command: ["-config", "/etc/spiffe-helper/helper.conf"]
     network_mode: none
+    deploy:
+      resources:
+        limits:
+          cpus: "{{ portal_spiffe_helper_cpus_limit }}"
+          memory: "{{ portal_spiffe_helper_memory_limit }}"
     cap_drop:
       - ALL
     security_opt:
