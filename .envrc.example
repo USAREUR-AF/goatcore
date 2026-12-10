@@ -3999,6 +3999,9 @@ export WG_PEER_ENDPOINT=""
 # ops/ansible/roles/goat-peering-wg/templates/goat-peering-wg-link.sh.j2
 export WG_PEER_KEEPALIVE=""
 
+# ops/ansible/roles/goat-peering-wg/templates/goat-peering-wg-link.sh.j2
+export WG_PEER_PSK_FILE=""
+
 # ops/ci/spock-ceiling-alert-stack.sh, ops/federation-e2e/lib/unit.sh
 export WORK=""
 
