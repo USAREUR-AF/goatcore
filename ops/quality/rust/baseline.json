@@ -362,7 +362,7 @@
         "crap": 2093.37
       },
       {
-        "file": "goat-cli/src/cmd/warrant_membership.rs",
+        "file": "goat-cli/src/cmd/warrant_membership/apply.rs",
         "function": "run_apply",
         "complexity": 44,
         "coverage": 0.0,
@@ -523,7 +523,7 @@
         "crap": 870.0
       },
       {
-        "file": "goat-cli/src/cmd/warrant_membership.rs",
+        "file": "goat-cli/src/cmd/warrant_membership/apply.rs",
         "function": "apply_plan",
         "complexity": 29,
         "coverage": 0.0,
@@ -1118,7 +1118,7 @@
         "crap": 306.0
       },
       {
-        "file": "goat-cli/src/cmd/warrant_membership.rs",
+        "file": "goat-cli/src/cmd/warrant_membership/apply.rs",
         "function": "emit_report",
         "complexity": 17,
         "coverage": 0.0,
@@ -1825,7 +1825,7 @@
         "crap": 156.0
       },
       {
-        "file": "goat-cli/src/cmd/warrant_membership.rs",
+        "file": "goat-cli/src/cmd/warrant_membership/apply.rs",
         "function": "nb_client",
         "complexity": 12,
         "coverage": 0.0,
@@ -2336,7 +2336,7 @@
         "crap": 110.0
       },
       {
-        "file": "goat-cli/src/cmd/warrant_membership.rs",
+        "file": "goat-cli/src/cmd/warrant_membership/pause.rs",
         "function": "run_resume",
         "complexity": 10,
         "coverage": 0.0,
@@ -3701,14 +3701,14 @@
         "crap": 56.0
       },
       {
-        "file": "goat-cli/src/cmd/warrant_membership.rs",
+        "file": "goat-cli/src/cmd/warrant_membership/apply.rs",
         "function": "read_live",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
       },
       {
-        "file": "goat-cli/src/cmd/warrant_membership.rs",
+        "file": "goat-cli/src/cmd/warrant_membership/people.rs",
         "function": "read_ory_privileges",
         "complexity": 7,
         "coverage": 0.0,
@@ -4632,14 +4632,14 @@
         "crap": 42.0
       },
       {
-        "file": "goat-cli/src/cmd/warrant_membership.rs",
+        "file": "goat-cli/src/cmd/warrant_membership/apply.rs",
         "function": "announce_pause",
         "complexity": 6,
         "coverage": 0.0,
         "crap": 42.0
       },
       {
-        "file": "goat-cli/src/cmd/warrant_membership.rs",
+        "file": "goat-cli/src/cmd/warrant_membership/pause.rs",
         "function": "run_pause",
         "complexity": 6,
         "coverage": 0.0,
