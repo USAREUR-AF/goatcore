@@ -116,7 +116,7 @@ which machines belong to which site.
   then the next run of `spock-mesh-peering` at that site writes it. A site with no `netbird_events` database places no peer.
 - **Read by `goatbuilder extract`:** a site's peers are the live `peers` rows whose `goat_peer_provenance`
   row names the site's Spock node (`ops/ansible/files/site-extract/netbird.sql`). The extract fails closed:
-  while any live peer has no row, it refuses (GB-651) and writes nothing, naming each such peer by id and
+  while any live peer has no row, or a row naming a node no longer in `spock.node` (a removed site), it refuses (GB-651) and writes nothing, naming each such peer by id and
   name and the fix, which is to re-enrol the device at its site (the new peer gets a row) or delete the
   peer. No peer is left out of every extract unnoticed. Built.
 - **A goatnet of one site:** with no Spock node there is no site to record, so no row is written. The

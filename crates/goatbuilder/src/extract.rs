@@ -280,7 +280,7 @@ fn mesh_peers(h: &Head, nb: &Value) -> Result<Vec<Value>> {
             if !unplaced.is_empty() {
                 let names: Vec<String> = unplaced.iter().map(|p| format!("{} ({})", p.get("id").and_then(Value::as_str).unwrap_or("?"), p.get("name").and_then(Value::as_str).unwrap_or(""))).collect();
                 let install = if nb.get("provenance").and_then(Value::as_bool) == Some(true) { String::new() } else { "The netbird database where the extract was read has no goat_peer_provenance table: run spock-mesh-peering at every site first, which installs it and places the peers it can from each site's NetBird events. Then: ".to_string() };
-                return Err(coded("GB-651", format!("{} live mesh peer(s) have no goat_peer_provenance row, so no record says which site holds them: {}. Nothing was written. {install}re-enrol each of these devices at its site (its new peer gets a row) or delete the peer, then run again (docs/design/phoenix-provenance.md §3)", unplaced.len(), names.join(", "))));
+                return Err(coded("GB-651", format!("{} live mesh peer(s) have no goat_peer_provenance row, or one naming a node no longer in spock.node, so no site holds them: {}. Nothing was written. {install}re-enrol each of these devices at its site (its new peer gets a row) or delete the peer, then run again (docs/design/phoenix-provenance.md §3)", unplaced.len(), names.join(", "))));
             }
         }
         _ => return Err(coded("GB-652", "site-extract.yml's netbird rows say neither \"spock\" nor \"one-site\" under mesh: the play and this goatbuilder differ".into())),

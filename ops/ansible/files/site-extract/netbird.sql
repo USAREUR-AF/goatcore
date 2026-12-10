@@ -9,7 +9,8 @@
 -- psql variables: ids, a JSON array of the site's people's identity ids;
 -- site, the extracted site's Spock node name. "nodes" lists the Spock nodes
 -- known here, so goatbuilder refuses a site whose node is not one of them
--- rather than find no peers.
+-- rather than find no peers. A peer whose row names a node no longer in
+-- spock.node (a removed site) is unplaced too.
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT to_regclass('spock.local_node') IS NOT NULL AS se_spock,
        to_regclass('public.goat_peer_provenance') IS NOT NULL AS se_prov,
@@ -43,7 +44,9 @@ WITH se_peer AS (
 SELECT coalesce((SELECT jsonb_agg(v.j ORDER BY v.id) FROM se_peer v JOIN public.goat_peer_provenance pp ON pp.peer_id = v.id
                   WHERE pp.created_site = :'site'), '[]'::jsonb) AS se_peers,
        coalesce((SELECT jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name) ORDER BY p.id) FROM public.peers p
-                  WHERE NOT EXISTS (SELECT 1 FROM public.goat_peer_provenance pp WHERE pp.peer_id = p.id)), '[]'::jsonb) AS se_unplaced \gset
+                  WHERE NOT EXISTS (SELECT 1 FROM public.goat_peer_provenance pp
+                                     WHERE pp.peer_id = p.id
+                                       AND pp.created_site IN (SELECT n.node_name::text FROM spock.node n))), '[]'::jsonb) AS se_unplaced \gset
 \else
 SELECT '[]' AS se_peers,
        coalesce((SELECT jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name) ORDER BY p.id) FROM public.peers p), '[]'::jsonb) AS se_unplaced \gset
