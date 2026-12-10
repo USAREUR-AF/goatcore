@@ -21,7 +21,8 @@
 # database, owned by other sites until they run it too).
 #   exit 0  ran
 #   exit 1  refused: the identities without a passwordless passkey, one
-#           `<id> <email>` line each on stdout; nothing was deleted
+#           identity id per line on stdout (no email: it lands in play
+#           output and logs); nothing was deleted
 #   exit 2  the database could not be written or read (stderr says why)
 set -euo pipefail
 pg="${1:-postgres-a}"
@@ -52,7 +53,7 @@ BEGIN
               WHERE i.id = p.identity_id
                 AND NOT public.goat_is_this_node(public.goat_identity_owner(i.metadata_admin::jsonb))';
   END IF;
-  SELECT string_agg(i.id::text || ' ' || coalesce(i.traits ->> 'email', ''), E'\\n' ORDER BY i.id::text)
+  SELECT string_agg(i.id::text, E'\\n' ORDER BY i.id::text)
     INTO gaps
     FROM public.identities i
    WHERE i.state = 'active'

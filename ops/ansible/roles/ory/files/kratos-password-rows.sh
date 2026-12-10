@@ -4,8 +4,9 @@
 # The done check of the password purge (ADR 1319 decision 11): run at the hub,
 # whose kratos database holds every identity's credentials by replication,
 # zero password rows means every hash in the goatnet is gone. Lists each row
-# left, `<identity id> <email> <owner site>` (the owner, from
-# goat_identity_owner where installed, is the site that must run the purge).
+# left, `<identity id> <owner site>` (the owner, from goat_identity_owner where
+# installed, is the site that must run the purge). No email: the list lands in
+# play output and logs.
 #
 #   exit 0  no password row
 #   exit 1  one or more, listed on stdout
@@ -21,7 +22,7 @@ fi
 owner="'-'"
 [ "$has_owner" = t ] && owner="coalesce(public.goat_identity_owner(i.metadata_admin::jsonb), '-')"
 sql="
-SELECT c.identity_id::text || ' ' || coalesce(i.traits ->> 'email', '') || ' ' || $owner
+SELECT c.identity_id::text || ' ' || $owner
   FROM public.identity_credentials c
   JOIN public.identity_credential_types t ON t.id = c.identity_credential_type_id
   JOIN public.identities i ON i.id = c.identity_id

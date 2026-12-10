@@ -160,8 +160,9 @@ INSERT INTO identity_credentials (id, config, identity_credential_type_id, ident
         before = counts()
         rc, out = role_script("kratos-password-purge.sh")
         after = counts()
-        check(rc == 1 and out.endswith(" c1@example.org") and len(out.splitlines()) == 1 and after == before,
-              "a gap: an active identity it would purge with no passwordless passkey makes it refuse and delete nothing",
+        c1 = psql("SELECT id FROM probe WHERE name = 'c1'").strip()
+        check(rc == 1 and out == c1 and after == before,
+              "a gap: an active identity it would purge with no passwordless passkey makes it refuse, delete nothing, and name it by id only",
               f"exit {rc}: {out!r}; {before} -> {after}")
         psql("""INSERT INTO identity_credentials (id, config, identity_credential_type_id, identity_id, created_at, updated_at, nid)
   SELECT gen_random_uuid(), '{"credentials":[{"id":"Bg==","public_key":"Bg==","is_passwordless":true}]}'::jsonb,
@@ -179,8 +180,9 @@ INSERT INTO identity_credentials (id, config, identity_credential_type_id, ident
         check(rc == 0 and "deleted 2" in out and "remaining 1" in out and "password=1" in after and "identifiers=1" in after,
               "two owners: the purge at zagros_a deletes zagros_a's identities' password rows only", f"{out.replace(chr(10), ', ')}; {after}")
         rc, out = role_script("kratos-password-rows.sh")
-        check(rc == 1 and out.endswith(" b1@example.org zagros_b") and len(out.splitlines()) == 1,
-              "two owners: the done check fails and names zagros_b's row and its owner", f"exit {rc}: {out}")
+        b1 = psql("SELECT id FROM probe WHERE name = 'b1'").strip()
+        check(rc == 1 and out == f"{b1} zagros_b",
+              "two owners: the done check fails and names zagros_b's row by identity id and its owner, no email", f"exit {rc}: {out}")
         psql(owner_functions("zagros_b"))
         rc, out = role_script("kratos-password-purge.sh")
         after = counts()
