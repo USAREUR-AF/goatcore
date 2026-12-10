@@ -54,7 +54,7 @@ Job `measure` has `contents: read`. Job `record` runs only on `main` outside pul
 
 | Rule | Value |
 |---|---|
-| Baseline | median of the last 10 rows with the same runner label, CPU model, transport, flow count and metric |
+| Baseline | median of the last 10 rows with the same runner label, CPU model, TLS mode, transport, flow count and metric |
 | Throughput regression | below 90% of the baseline |
 | Memory regression | above 115% of the baseline |
 | Fewer than 10 earlier rows | verdict `baseline n/10`, no comparison |
@@ -75,7 +75,7 @@ On `ubuntu-24.04` hosted runners, run 48499027270 on this design's pull request,
 
 What follows from these numbers:
 
-- One runner label runs on more than one CPU model, and the 8-flow medians of the two differ by 25%, more than the margin. The baseline is therefore taken per CPU model as well as per label (§3). The first ten rows of each model build that model's baseline.
+- One runner label runs on more than one CPU model, and the 8-flow medians of the two differ by 25%, more than the margin. The baseline is therefore taken per CPU model as well as per label (§3), and per TLS mode, since kernel and user-space TLS differ by more than ten times. The first ten rows of each model build that model's baseline.
 - Within one runner, 8 flows vary by under 3% across runs and peak memory by under 3%: inside the 10% and 15% margins.
 - One flow is bimodal: most runs carry 160 to 260 Mbit/s, and one or two of five carry 3200 to 4800. The median of five keeps the lower group while at most two runs are high; three high runs would move it. This is the relay's behaviour over WebSocket with kernel TLS (the slow, variable single flow also seen in [`relay-same-machine-comparison-2026-11`](../measurements/relay-same-machine-comparison-2026-11/README.md)), and it is the most likely source of a false regression in the report-only period.
 - With kernel TLS on loopback the relay carries about the same at 8 flows as at 1, around 170 to 230 Mbit/s; with user-space TLS on the local host it carried several Gbit/s. The benchmark measures the path the relay takes by default.

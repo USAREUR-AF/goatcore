@@ -4,8 +4,9 @@
 Reads the JSON that `goat-relay/benches/loopback_throughput.rs` prints and the
 history file `relay.csv` (kept on the `perf-results` branch), compares each
 metric with the median of the last ten history rows of the same runner label,
-CPU model, transport, flow count and metric (hosted runners of one label run
-on more than one CPU model, and the models differ by more than the margin), and writes:
+CPU model, TLS mode, transport, flow count and metric (hosted runners of one
+label run on more than one CPU model, and the models differ by more than the
+margin; kernel and user-space TLS differ by more than ten times), and writes:
 
 - the new rows, appended to the history file when --append is given;
 - a Markdown table to --summary (the job's GITHUB_STEP_SUMMARY);
@@ -111,6 +112,7 @@ def rows_for(result: dict, history: list[dict], meta: dict) -> list[dict]:
             for r in history
             if r["runner"] == meta["runner"]
             and r["cpu_model"] == meta["cpu_model"]
+            and r["tls_mode"] == result.get("tls_mode", "")
             and r["transport"] == transport
             and r["flows"] == str(flows)
             and r["metric"] == metric
@@ -142,7 +144,7 @@ def summary(rows: list[dict]) -> str:
         "### goat-relay loopback benchmark (ADR 1321, report-only)",
         "",
         f"Runner `{rows[0]['runner']}`, CPU `{rows[0]['cpu_model']}`, TLS `{rows[0]['tls_mode']}`, "
-        f"commit `{rows[0]['commit'][:12]}`. Baseline: median of the last {BASELINE_ROWS} rows of this runner label and CPU model; "
+        f"commit `{rows[0]['commit'][:12]}`. Baseline: median of the last {BASELINE_ROWS} rows of this runner label, CPU model and TLS mode; "
         f"regression: throughput under {THROUGHPUT_FLOOR:.0%} or memory over {MEMORY_CEILING:.0%} of it.",
         "",
         "| Flows | Metric | Value | Baseline | Change | Verdict |",

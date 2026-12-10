@@ -13,10 +13,10 @@ pc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pc)
 
 
-def result(t1=1000.0, t8=4000.0, rss=10000):
+def result(t1=1000.0, t8=4000.0, rss=10000, tls="user"):
     return {
         "transport": "ws-tls",
-        "tls_mode": "user",
+        "tls_mode": tls,
         "results": [
             {"flows": 1, "mbit_s_median": t1, "peak_rss_kib_max": 5000},
             {"flows": 8, "mbit_s_median": t8, "peak_rss_kib_max": rss},
@@ -140,6 +140,13 @@ def test_rows_of_another_cpu_model_are_not_a_baseline(tmp_path):
     hpath, _ = run(tmp_path, result(t8=3000.0), old, cpu="Model B")
     r = by(new_rows(hpath, len(old)), 8, "throughput")
     assert r["baseline"] == "3000.0" and r["verdict"] == "ok"
+
+
+def test_rows_of_another_tls_mode_are_not_a_baseline(tmp_path):
+    # Measured: kernel TLS ~200 Mbit/s on the runner, user-space TLS several Gbit/s locally.
+    old = history(10, t8=200.0)  # history() rows carry tls_mode "user"
+    hpath, _ = run(tmp_path, result(t8=6000.0, tls="kernel"), old)
+    assert by(new_rows(hpath, len(old)), 8, "throughput")["verdict"] == "baseline 0/10"
 
 
 def test_without_append_the_history_is_unchanged(tmp_path):
