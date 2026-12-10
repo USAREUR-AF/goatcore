@@ -76,7 +76,7 @@
           "goatbuilder/src/federate/admit.rs",
           "goatbuilder/src/federate/admit_leaf.rs"
         ],
-        "shards": 1,
+        "shards": 2,
         "measured_at": null,
         "total": null,
         "caught": null,
