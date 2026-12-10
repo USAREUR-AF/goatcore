@@ -15,7 +15,7 @@
     ]
   },
   "mutants": {
-    "diff_floor": null,
+    "diff_floor": 0.5494,
     "scopes": {
       "gb-plan": {
         "files": [

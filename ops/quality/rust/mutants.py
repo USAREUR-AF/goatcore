@@ -207,6 +207,9 @@ def cmd_check(a) -> int:
     show(t)
     m = load()["mutants"]
     floor = m["diff_floor"] if a.diff else m["scopes"][a.scope].get("score")
+    if a.diff and floor is None:
+        print("FAIL: baseline.json has no mutants.diff_floor; `mutants.py record` sets it from the scope scores")
+        return 1
     if t["score"] is None or floor is None:
         return 0
     if t["score"] + 1e-9 < floor:
