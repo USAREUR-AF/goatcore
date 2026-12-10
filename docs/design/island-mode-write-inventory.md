@@ -7,7 +7,7 @@ it is safe only if every write is shaped so the merge after the link returns los
 design sorts writes into five classes, each with a rule. This document lists every place goat
 writes to the portal registry, the id console, NetBird management or Kratos/Hydra, gives each
 one class, names the schema change it needs and the partition-harness scenario that proves it.
-144 write paths fit as follows: 19 in class 1, 32 in class 2, 18 in class 3, 14 in class 4,
+145 write paths fit as follows: 20 in class 1, 32 in class 2, 18 in class 3, 14 in class 4,
 24 in class 5, 6 local-only, and 31 that fit no class as the code stands. §8 names 15 shapes
 that break the model: 12 cover those 31 paths, and 3 more (X2, X4, X14) break paths that are
 otherwise in classes 2 and 3. Each shape has a rule that resolves it. §9 lists what the design
@@ -40,11 +40,11 @@ Counts per store:
 | Store | 1 | 2 | 3 | 4 | 5 | L | X | Total |
 |---|---|---|---|---|---|---|---|---|
 | Portal (§3) | 12 | 18 | 3 | 3 | 7 | 6 | 11 | 60 |
-| Console (§4) | 4 | 12 | 9 | 9 | 3 | 0 | 10 | 47 |
+| Console (§4) | 5 | 12 | 9 | 9 | 3 | 0 | 10 | 48 |
 | NetBird, writes made by goat (§5) | 3 | 0 | 3 | 0 | 7 | 0 | 6 | 19 |
 | Kratos and Hydra, outside the console (§6) | 0 | 2 | 3 | 2 | 4 | 0 | 4 | 15 |
 | Scripts that write SQLite directly (§7) | 0 | 0 | 0 | 0 | 3 | 0 | 0 | 3 |
-| **All** | **19** | **32** | **18** | **14** | **24** | **6** | **31** | **144** |
+| **All** | **20** | **32** | **18** | **14** | **24** | **6** | **31** | **145** |
 
 Eight more scripts open the SQLite files read-only (§7).
 
