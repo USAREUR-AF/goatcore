@@ -46,6 +46,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -397,6 +398,8 @@ def main(argv: list[str]) -> int:
     c.add_argument("--baseline", default=str(DEFAULT_BASELINE))
     c.add_argument("--merged", help="write the merged per-scope results here")
     args = ap.parse_args(argv)
+    # a TERM (a job's time bound) unwinds through Workers.close, so no worker outlives the run
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     config = tomllib.loads(CONFIG.read_text())
     return {"list": cmd_list, "matrix": cmd_matrix, "scope": cmd_scope, "changed": cmd_changed,
             "check": cmd_check}[args.command](args, config)
