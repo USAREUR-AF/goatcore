@@ -37,6 +37,8 @@ func TestRecoveryApprovalCheck(t *testing.T) {
 		{"known only by a handle", routine, admin("someone"), ErrRecoveryApproverUnknown},
 		{"privileged: a rebuild approver", &privileged, admin("RB@example.org"), nil},
 		{"privileged: an identity administrator not on the list", &privileged, admin("iam@example.org"), ErrRecoveryApproverNotOnList},
+		{"privileged: a plus-tagged variant of a listed address", &privileged, admin("rb+x@example.org"), ErrRecoveryApproverNotOnList},
+		{"privileged: a lookalike of a listed address (Cyrillic a in the domain)", &privileged, admin("rb@ex\u0430mple.org"), ErrRecoveryApproverNotOnList},
 		{"privileged: list not configured", &privileged, RecoveryApprover{IDs: []string{"rb@example.org"}, Groups: []string{"PLATFORM-ADMIN"}}, ErrRecoveryApproversUnset},
 		{"privileged: the subject on the list", &privileged, RecoveryApprover{IDs: []string{"subject@example.org"}, RebuildApprovers: []string{"subject@example.org"}, RebuildApproversSet: true}, ErrRecoveryApproverIsParty},
 	} {

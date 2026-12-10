@@ -236,7 +236,10 @@ func RecoveryApprovalCheck(r *RecoveryRequest, a RecoveryApprover) error {
 		if !a.RebuildApproversSet {
 			return ErrRecoveryApproversUnset
 		}
-		if !selfcheck.AnySame(approver, trimNonEmpty(a.RebuildApprovers)) {
+		// Membership grants, so it compares exactly (case-insensitive and
+		// nothing more): the selfcheck fold over-matches on purpose, which is
+		// right for refusing a party and wrong for admitting an approver.
+		if !onApproverList(approver, a.RebuildApprovers) {
 			return ErrRecoveryApproverNotOnList
 		}
 		return nil
@@ -328,4 +331,17 @@ func (s *Store) UseRecoveryRequest(ctx context.Context, id string, requesterIDs 
 	}
 	r.UsedHere = true
 	return r, nil
+}
+
+// onApproverList reports whether any of ids is exactly an address on list,
+// ignoring case and surrounding space only.
+func onApproverList(ids, list []string) bool {
+	for _, id := range ids {
+		for _, l := range list {
+			if id = strings.TrimSpace(id); id != "" && strings.EqualFold(id, strings.TrimSpace(l)) {
+				return true
+			}
+		}
+	}
+	return false
 }
