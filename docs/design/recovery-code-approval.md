@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built in part**: the classification and the facts it reads (§5 steps 1a, 1b), the store's tables and decision check (2a) and the approver list's configuration (3a). It uses the record of every mint, `recovery_code_mints` (`ops/goat-id-console/internal/onboardstore/recovery_mints.go`, inventory C48) |
+| Status | **Built in part**: the classification and the facts it reads (§5 steps 1a, 1b), the store and its decision check (2a), the administrator's request, approval and release routes (2b) and the approver list's configuration (3a). It uses the record of every mint, `recovery_code_mints` (`ops/goat-id-console/internal/onboardstore/recovery_mints.go`, inventory C48) |
 | Decides | how goat-id-console applies ADR 1319 decision 11's second approval |
 | Companions | [`phoenix-import.md`](phoenix-import.md) (§4 tiers, §7 approvals), [`island-mode-write-inventory.md`](island-mode-write-inventory.md) (§4.3a) |
 
@@ -113,7 +113,8 @@ release follow §3. A privileged person's check and approval are by two differen
 | 1a | The classification of §2 from what was read (`classifyRecoverySubject`, `internal/handlers/recovery_subject.go`; `Identity.HoldsCredential`) | built |
 | 1b | Reading the facts (`readRecoverySubjectFacts`, `internal/handlers/recovery_facts.go`): the NetBird user's role, the address against `goatnet_rebuild_approvers`, active operator keys, earlier mints | built |
 | 2a | `recovery_mint_requests`, `recovery_mint_approvals`, `recovery_mint_request_uses` and the decision check, in the store (`internal/onboardstore/recovery_requests.go`, inventory C49 to C51) | built |
-| 2b | The three routes of §3 | designed, not built |
+| 2b | The three routes of §3, for an administrator's recovery link (`POST /users/{id}/recovery-link`, `GET /recovery-requests/{id}`, `POST /recovery-requests/{id}/approve`, `POST /recovery-requests/{id}/mint`; `internal/handlers/recovery_routes.go`), and their write classes | built |
+| 2c | The create-then-mint paths (an administrator's create, an invite's accept, the welcome package) asking instead of minting for a new privileged identity | designed, not built |
 | 3a | `GOATNET_REBUILD_APPROVERS` in the console's configuration (`config.ParseRebuildApprovers`) | built |
 | 3b | The console's role renders it from `goatnet_rebuild_approvers` | designed, not built |
 | 4 | The queue page | designed, not built |
