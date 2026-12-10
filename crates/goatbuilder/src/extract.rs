@@ -270,7 +270,8 @@ fn mesh_peers(h: &Head, nb: &Value) -> Result<Vec<Value>> {
         }
         Some("one-site") => {}
         Some("spock") => {
-            let nodes: Vec<&str> = arr(&s(nb, "nodes")).iter().filter_map(Value::as_str).collect();
+            let nodes = s(nb, "nodes");
+            let nodes: Vec<&str> = arr(&nodes).iter().filter_map(Value::as_str).collect();
             if !nodes.contains(&h.node) {
                 return Err(coded("GB-651", format!("{} names the Spock node {}, which is not a node of the netbird database where the extract was read (nodes: {}), so none of its peers can be chosen. Nothing was written. Correct the site's group_vars so its node name is the one spock-mesh-peering created, then run again", h.site, h.node, nodes.join(", "))));
             }
