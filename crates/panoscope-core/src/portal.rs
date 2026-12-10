@@ -2302,7 +2302,7 @@ impl PortalClient {
     /// or the specific key isn't registered. Used by the decoder to
     /// discover the topic's declared `format: protobuf:<Name>` so it
     /// can resolve the right message from a multi-message `.fds`
-    /// (fixes the DRS-style "first message in FDS != actual wire
+    /// (fixes the "first message in FDS != actual wire
     /// message" failure mode where vendors land their topic with the
     /// dropdown placeholder format and protoc --include_imports puts
     /// a different message first in the descriptor).
@@ -5779,10 +5779,10 @@ mod tests {
     async fn disabled_client_short_circuits_all_calls() {
         let c = PortalClient::new(String::new(), String::new());
         assert!(!c.is_enabled());
-        assert!(matches!(c.list_topics("drs").await, Err(PortalError::Disabled)));
-        assert!(matches!(c.get_topic("drs", 1).await, Err(PortalError::Disabled)));
-        assert!(matches!(c.list_schemas("drs", 1).await, Err(PortalError::Disabled)));
-        assert!(matches!(c.fetch_fds("drs/foo/bar/v1").await, FetchOutcome::Disabled));
+        assert!(matches!(c.list_topics("demo").await, Err(PortalError::Disabled)));
+        assert!(matches!(c.get_topic("demo", 1).await, Err(PortalError::Disabled)));
+        assert!(matches!(c.list_schemas("demo", 1).await, Err(PortalError::Disabled)));
+        assert!(matches!(c.fetch_fds("demo/foo/bar/v1").await, FetchOutcome::Disabled));
     }
 
     #[tokio::test]
