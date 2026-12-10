@@ -325,6 +325,25 @@ fn locked_tick(cfg: &Config, deps: &Deps<'_>, cap: u64, keep: usize) -> Result<T
     Ok(Tick::Applied(a.serial))
 }
 
+/// The play's `-e` argument for one component: `{"<var>": "<reference>"}` as
+/// JSON, so ansible-playbook reads the reference as one value whatever it
+/// holds; in `<var>=<reference>` form it would split on whitespace and read
+/// further variables. A `var` that is not an identifier (letters, digits and
+/// `_`, not starting with a digit) is refused.
+fn extra_vars(component: &str, var: &str, reference: &str) -> std::result::Result<String, String> {
+    let identifier = var
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !identifier {
+        return Err(format!(
+            "{component}: the intent's play variable {var:?} is not an identifier"
+        ));
+    }
+    Ok(serde_json::json!({ var: reference }).to_string())
+}
+
 /// Runs one component's deploy play against this machine. `Err` carries the
 /// line's detail: the component, the exit status and the play's last lines.
 fn run_play(
@@ -340,6 +359,7 @@ fn run_play(
     let var = vars
         .get(component)
         .ok_or_else(|| format!("{component}: the intent names no play variable for it"))?;
+    let extra = extra_vars(component, var, reference)?;
     let out = Command::new(&cfg.ansible.playbook)
         .current_dir(&cfg.ansible.dir)
         .arg("-i")
@@ -350,7 +370,7 @@ fn run_play(
         .arg("local")
         .arg(play)
         .arg("-e")
-        .arg(format!("{var}={reference}"))
+        .arg(extra)
         .output()
         .map_err(|e| {
             format!(
@@ -556,6 +576,24 @@ mod tests {
         }
     }
 
+    /// A reference with whitespace, `=` or quotes reaches the play as one
+    /// value; a play variable that is not an identifier is refused.
+    #[test]
+    fn the_play_variable_is_passed_as_one_json_value() {
+        let reference = "ghcr.io/o/portal:v2 other_var=1 \"x\"";
+        let extra = extra_vars("portal", "portal_image", reference).unwrap();
+        let parsed: BTreeMap<String, String> = serde_json::from_str(&extra).unwrap();
+        assert_eq!(
+            parsed,
+            BTreeMap::from([("portal_image".to_string(), reference.to_string())])
+        );
+        for var in ["", "1st", "portal image", "a=b", "@file", "x-y"] {
+            let e = extra_vars("portal", var, NEW).unwrap_err();
+            assert!(e.contains("is not an identifier"), "{var:?}: {e}");
+        }
+        assert!(extra_vars("portal", "_portal_image2", NEW).is_ok());
+    }
+
     #[test]
     fn a_new_serial_runs_each_component_s_play_and_writes_applied() {
         let w = World::new();
@@ -565,8 +603,8 @@ mod tests {
         assert_eq!(
             w.args(),
             vec![
-                format!("-i {} --limit core1 --connection local portal-deploy.yml -e portal_image={NEW}", inv.display()),
-                format!("-i {} --limit core1 --connection local relay-deploy.yml -e relay_image={RELAY}", inv.display()),
+                format!("-i {} --limit core1 --connection local portal-deploy.yml -e {{\"portal_image\":\"{NEW}\"}}", inv.display()),
+                format!("-i {} --limit core1 --connection local relay-deploy.yml -e {{\"relay_image\":\"{RELAY}\"}}", inv.display()),
             ]
         );
         let lines = w.lines();

@@ -210,10 +210,13 @@ For a component `c` whose cell gives ref `r` and variable `v` (IntentV1 carries 
 component, for example `portal_image`):
 
 ```text
-ansible-playbook -i <inventory> --limit <machine> --connection local <plays[c]> -e <v>=<r>
+ansible-playbook -i <inventory> --limit <machine> --connection local <plays[c]> -e '{"<v>": "<r>"}'
 ```
 
-run from `ansible.dir`, with the exit status and the last lines of output kept for the
+The `-e` value is JSON, so ansible-playbook reads `r` as one value whatever it holds; in
+`<v>=<r>` form it would split on whitespace and read further variables. A `v` that is not an
+identifier (letters, digits and `_`, not starting with a digit) fails the play before it runs.
+The play runs from `ansible.dir`, with the exit status and the last lines of output kept for the
 status line's `detail`. How the `ops/ansible` tree and the images reach the machine is stage 3;
 which secrets the play can resolve on the machine is stage 4.
 
@@ -288,7 +291,8 @@ signed intent of a goatnet that pulls, and it is its own change.
 | `goat-pull`: `an_unavailable_check_refuses_and_never_applies` | An `Unavailable` check refuses as `Unverified`; the same intent with a verified check is applied |
 | `goat-pull`: `a_failed_check_refuses_before_the_document_is_read`, `the_verifier_gets_the_raw_bytes_the_decoded_signature_and_the_key` | Step 1 runs the caller's check before the document is parsed |
 | `goat-pull`: the status-line test, moved; `goatbuilder`: the openssl acceptance tests | The rule and the line format are unchanged by the move |
-| `a_new_serial_runs_each_component_s_play_and_writes_applied` | One play per component, in name order, with `--connection local`, `--limit`, and `-e <var>=<ref>`; then one `applied` line |
+| `a_new_serial_runs_each_component_s_play_and_writes_applied` | One play per component, in name order, with `--connection local`, `--limit`, and `-e '{"<var>": "<ref>"}'`; then one `applied` line |
+| `the_play_variable_is_passed_as_one_json_value` | A ref holding whitespace, `=` and quotes reaches the play as one value; a `var` that is not an identifier is refused |
 | `the_same_serial_again_runs_nothing_and_writes_nothing` | C5 |
 | `each_refusal_writes_refused_and_runs_no_play` | `Unverified`, `Malformed`, `OtherGoatnet`, `NotAMember`, `Older`, each with its code; the newest `applied` line stays the record |
 | `the_same_refusal_on_every_tick_writes_one_line` | A second tick refused with the same serial, code and detail appends nothing; another code appends a line |
