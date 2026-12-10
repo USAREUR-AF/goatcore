@@ -17,7 +17,10 @@ that line's; its ident lines sit in a block of the same name in pg_ident.conf.
 A run touches only the blocks SPEC names. A named block already in a file is
 replaced between its markers where it stands (in pg_hba.conf, while it is
 still above its anchor; otherwise it moves there); a new one is added above
-its anchor, or at the end of pg_ident.conf. A block named with no lines is
+its anchor, or at the end of pg_ident.conf. Blocks one run names with the
+same anchor stand in the order the run names them: a block goes above a later
+one already in the file, and one found below a later one moves above it. A
+block named with no lines is
 taken out of that file. Every other line, every marked block SPEC does not
 name and lines other tasks add included, stays as it is, so several callers
 each keep their own blocks and a rerun adds nothing.
@@ -155,25 +158,37 @@ def find_anchor(lines, block, after=0):
     return next((i for i in range(after, len(lines)) if i not in inside and anchor.search(lines[i])), None)
 
 
+def place(lines, blocks, i):
+    """Where block i's lines go: above its anchor, and above every later block of the
+    same run with the same anchor that is already above it, so blocks named in one
+    run with one anchor stand in the order the run names them."""
+    block = blocks[i]
+    at = find_anchor(lines, block)
+    if at is None:
+        raise Refused(f"hba block {block['name']}: no line matches {block['anchor']!r} to put it above")
+    found = spans(lines)
+    for later in blocks[i + 1:]:
+        there = found.get(later["name"])
+        if later["lines"] and later.get("anchor") == block["anchor"] and there and there[0] < at:
+            at = there[0]
+    return at
+
+
 def render_hba(text, blocks):
     """pg_hba.conf with each named block in place; returns (text, {name: (first, last, anchor) line numbers})."""
     lines = text.splitlines()
     spans(lines)
-    for block in blocks:
+    for i, block in enumerate(blocks):
         name, wanted = block["name"], block["lines"]
         new = [begin(name)] + wanted + [end(name)] if wanted else []
-        at = None
-        if wanted:
-            at = find_anchor(lines, block)
-            if at is None:
-                raise Refused(f"hba block {name}: no line matches {block['anchor']!r} to put it above")
+        at = place(lines, blocks, i) if wanted else None
         here = spans(lines).get(name)
         if here and (not wanted or here[1] < at):
             lines[here[0]:here[1] + 1] = new
             continue
         if here:
             del lines[here[0]:here[1] + 1]
-            at = find_anchor(lines, block)
+            at = place(lines, blocks, i)
         if wanted:
             lines[at:at] = new
     where, found = {}, spans(lines)

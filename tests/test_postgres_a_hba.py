@@ -94,6 +94,36 @@ def with_appended(text):
 
 
 class Render(unittest.TestCase):
+    def socket_block(self, on=True):
+        return {"name": "socket-identity", "anchor": LOCAL_ANCHOR, "types": ["local"],
+                "lines": [SOCKET_LINE] if on else [], "ident_lines": ["goat-socket postgres all"] if on else []}
+
+    def test_a_local_block_added_after_the_socket_identity_block_goes_above_it(self):
+        # pg_hba is first-match: a local line below `local all all peer
+        # map=goat-socket` would never be reached.
+        first, _ = hba.render_hba(IMAGE_HBA, [local_block([]), self.socket_block()])
+        out, _ = hba.render_hba(first, [local_block(LOCAL_LINES), self.socket_block()])
+        lines = out.splitlines()
+        self.assertLess(lines.index(LOCAL_LINES[0]), lines.index(SOCKET_LINE))
+        again, _ = hba.render_hba(out, [local_block(LOCAL_LINES), self.socket_block()])
+        self.assertEqual(again, out)
+
+    def test_a_local_block_found_below_the_socket_identity_block_moves_above_it(self):
+        below, _ = hba.render_hba(IMAGE_HBA, [self.socket_block(), local_block(LOCAL_LINES)])
+        lines = below.splitlines()
+        self.assertGreater(lines.index(LOCAL_LINES[0]), lines.index(SOCKET_LINE))
+        out, _ = hba.render_hba(below, [local_block(LOCAL_LINES), self.socket_block()])
+        lines = out.splitlines()
+        self.assertLess(lines.index(LOCAL_LINES[0]), lines.index(SOCKET_LINE))
+        self.assertEqual(out.count("BEGIN goat local"), 1)
+        self.assertEqual(out.count("BEGIN goat socket-identity"), 1)
+
+    def test_a_run_that_names_only_the_local_block_keeps_it_where_it_stands(self):
+        both, _ = hba.render_hba(IMAGE_HBA, [local_block(LOCAL_LINES), self.socket_block()])
+        out, _ = hba.render_hba(both, [local_block(LOCAL_LINES + ["local kratos kratos scram-sha-256"])])
+        lines = out.splitlines()
+        self.assertLess(lines.index("local kratos kratos scram-sha-256"), lines.index(SOCKET_LINE))
+
     def test_local_block_sits_above_the_first_local_all_all_trust(self):
         out, where = hba.render_hba(IMAGE_HBA, [local_block(LOCAL_LINES)])
         lines = out.splitlines()

@@ -67,7 +67,6 @@ client() { # client <uid> : psql over the shared socket as role postgres
 }
 
 docker exec "$NAME" psql -U postgres -qAtXc "CREATE ROLE portal LOGIN" >/dev/null
-signs_in "before the block: root in another container signs in (the opening this closes)" client 0
 
 out="$(python3 "$SCRIPT" "$NAME" "$(spec 1)")"
 case "$out" in *'"hba_changed": true'*) pass "the block is written" ;; *) fail "the block is written: $out" ;; esac

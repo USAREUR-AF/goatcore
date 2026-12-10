@@ -242,11 +242,9 @@ with no name in the image's `/etc/passwd` is refused; uid 1000 is named
 marker, or the reverse, stops the start with exit 65.
 `bash tests/local-ident/run.sh <image>` checks all of this on a built image.
 
-On a running mgmt host the socket admits less than the image does. The
-writer's default run (`ops/ansible/tasks/postgres-a-hba.yml`, in
-`mgmt-host.yml` and `site-bootstrap.yml`) keeps a `socket-identity` block above
-the image's rule, on this image and on images that still carry
-`local all all trust`:
+On a mgmt host the writer's default run (`ops/ansible/tasks/postgres-a-hba.yml`,
+in `mgmt-host.yml` and `site-bootstrap.yml`) keeps a `socket-identity` block
+above the image's rule:
 
 ```
 # --- BEGIN goat socket-identity ---
@@ -254,16 +252,15 @@ local all all peer map=goat-socket
 # --- END goat socket-identity ---
 ```
 
-with `goat-socket postgres all` in `pg_ident.conf`. Only the OS user postgres
-signs in over the socket, as any role; root is refused, in this container and
-in any other that reaches the socket, and so is every other uid except where a
-line in the writer's `local` block, which sits above, names it. Peer
-authentication sees the caller's uid and nothing else, and containers on one
-host share uids, so a process in another container running as uid 26 would
-pass as postgres: no container that reaches the socket runs as uid 26.
-`docker exec postgres-a ...` runs as postgres, the image's user, so the plays'
-`psql` needs no change. `bash tests/socket-identity/run.sh` checks this on an
-image, including a second container that shares the socket directory.
+with `goat-socket postgres all` in `pg_ident.conf`. Over the socket the OS
+user postgres signs in as any role. Every other uid is refused, root included,
+in this container and in any other that reaches the socket, unless a line in
+the writer's `local` block names it; that block sits above this one. Peer
+authentication sees only the caller's uid, and containers on one host share
+uids, so no container that reaches the socket runs as uid 26.
+`docker exec postgres-a ...` runs as postgres, the image's user.
+`bash tests/socket-identity/run.sh` checks this on an image, including a
+second container that shares the socket directory.
 
 ## Operational notes
 
