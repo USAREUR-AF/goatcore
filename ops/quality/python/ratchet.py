@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """ratchet.py: baseline.json and quality.toml may only tighten against the base branch's.
 
-crap.py and mutate.py judge a pull request against the baseline.json and
-quality.toml in its own tree, so a change could loosen the gate it is judged by.
-This reads both files at merge-base(REF, HEAD) and refuses (exit 1) when, in the
+crap.py and mutate.py judge a tree against the baseline.json and quality.toml
+in that tree, so a change could loosen the numbers it is judged by. No workflow
+runs this: it is a local tool an author or reviewer runs on a change that edits
+either file (quality-python.yml is report-only, nightly and on demand). It reads both files at merge-base(REF, HEAD) and refuses (exit 1) when, in the
 pull request's tree:
 
   baseline.json
