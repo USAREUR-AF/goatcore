@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed. Designed, not built: merging this record changes no workflow and no crate. Each artifact comes under the check in its own pull request, in the order [`reproducible-builds-checked.md`](../design/reproducible-builds-checked.md) §5 gives, and this record becomes Accepted in the first, for `goat` and `goatbuilder` on Linux in `_release-binary.yml`. The release roadmap proposed in goatcore #2936 (`docs/design/release-roadmap.md`, not yet on `main`) places this in goatbuilder 1.2, row 1.2-c |
+| Status | Proposed. Built for `goat` and `goatbuilder` on Linux: `_release-binary.yml` rebuilds each Linux binary in `_reproduce-binary.yml` and signs `SHA256SUMS` only when every rebuild matches. Every other artifact comes under the check in its own pull request, in the order [`reproducible-builds-checked.md`](../design/reproducible-builds-checked.md) §5 gives. The release roadmap proposed in goatcore #2936 (`docs/design/release-roadmap.md`, not yet on `main`) places this in goatbuilder 1.2, row 1.2-c |
 | Date | 2026-12-09 |
 | Repo scope | goat core: `.github/workflows/_release-binary.yml`, a new `.github/workflows/_reproduce-binary.yml`, a new `ops/ci/reproduce/`, the Go and SDK release workflows, `_image-build.yml`; crates `goat-cli`, `goat-errors`, `goatbuilder`; design [`reproducible-builds-checked.md`](../design/reproducible-builds-checked.md) |
 | Supersedes | — |
