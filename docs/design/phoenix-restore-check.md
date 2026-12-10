@@ -29,22 +29,23 @@ in constant memory.
 
 | Refused | How it is recognised |
 |---|---|
-| Executables | an ELF, Mach-O or PE header at the start of the file |
+| Executables | an ELF, Mach-O or PE header at the start of the file; any executable mode bit |
 | Scripts | a `#!` line at the start of the file |
+| Objects that run code when loaded | a Python pickle (protocol 2 to 5) or Java serialization header at the start of the file |
 | Private keys | `-----BEGIN … PRIVATE KEY-----` anywhere in the file (PEM, PKCS#8, OpenSSH) |
 | Certificates | `-----BEGIN … CERTIFICATE-----` anywhere; an OpenSSH certificate type (`*-cert-v01@openssh.com`) |
 | SSH keys and `authorized_keys` | a file named `authorized_keys` or `authorized_keys2`; an SSH public key (`ssh-ed25519 AAAA…`, `ecdsa-sha2-*`, `sk-*`, `ssh-rsa`) anywhere |
 | Container images | an `oci-layout` file; a tar archive (a `docker save` image is one) |
 | Other archives | tar, zip, xz, zstd, 7z, bzip2: not looked inside, so refused; unpack them and check again. gzip is read through, and its content is checked as the file |
-| systemd units | a file named with a unit suffix (`.service`, `.socket`, `.timer`, `.path`, `.mount`, `.automount`, `.swap`, `.target`, `.slice`, `.scope`); an `Exec…=` line |
+| systemd units | a file named with a unit suffix (`.service`, `.socket`, `.timer`, `.path`, `.mount`, `.automount`, `.swap`, `.target`, `.slice`, `.scope`); an `Exec…=` line (`ExecStart`, `ExecStartPre`, `ExecStartPost`, `ExecCondition`, `ExecStop`, `ExecStopPost`, `ExecReload`) |
 | Cron entries | a file named `crontab` or `anacrontab`, or under `cron.d`, `cron.hourly`, `cron.daily`, `cron.weekly`, `cron.monthly` or `crontabs`; an `@reboot`-style line |
 | Not a plain file | a symbolic link, device, pipe or socket; a setuid or setgid file |
-| Unreadable | a file or directory that cannot be read cannot be shown to be data |
+| Unreadable | a file or directory that cannot be read cannot be shown to be data; a directory whose listing fails part-way is refused, since its remaining entries were not checked |
 
 ## 3. Result and exit
 
 Nothing refused: exit 0, and one row saying how many files and bytes were checked. Anything refused:
-GB-674 (exit 1), whose message names each refused path; at a terminal each refused path and its reason
+GB-674 (exit 1), whose message counts the refused paths and the files read and names each refused path; at a terminal each refused path and its reason
 print as a table first. A `<PATH>` that does not exist is a usage error (GB-242).
 
 ## 4. The record

@@ -85,7 +85,7 @@ fn patterns() -> &'static [(Regex, &'static str)] {
                 "an SSH public key (authorized_keys material)",
             ),
             (
-                r(r"(?m)^[ \t]*Exec(?:Start|StartPre|StartPost|Stop|StopPost|Reload)="),
+                r(r"(?m)^[ \t]*Exec(?:Start|StartPre|StartPost|Condition|Stop|StopPost|Reload)="),
                 "a systemd unit (an Exec line)",
             ),
             (
@@ -120,6 +120,12 @@ fn magic(head: &[u8]) -> Option<String> {
         if head.get(at..at + 4) == Some(b"PE\0\0") {
             return Some("a PE (Windows) executable or library".into());
         }
+    }
+    if starts(b"\xac\xed\x00\x05") {
+        return Some("Java serialized objects, which run code when loaded".into());
+    }
+    if head.len() >= 2 && head[0] == 0x80 && (2..=5).contains(&head[1]) {
+        return Some("a Python pickle, which runs code when loaded".into());
     }
     if starts(b"#!") {
         return Some("a script (a #! line)".into());
@@ -268,6 +274,9 @@ fn file(w: &mut Walk, abs: &Path, rel: &Path, meta: &fs::Metadata) {
         if mode & 0o2000 != 0 {
             refuse(w, rel, "setgid");
         }
+        if mode & 0o111 != 0 {
+            refuse(w, rel, "an executable mode bit");
+        }
     }
     if let Some(why) = by_name(rel) {
         refuse(w, rel, why);
@@ -312,11 +321,13 @@ fn walk(w: &mut Walk, root: &Path, rel: &Path) {
             "not a plain file or directory (a device, pipe or socket)",
         );
     }
-    let mut names: Vec<PathBuf> = match fs::read_dir(&abs) {
-        Ok(it) => it
-            .filter_map(|e| e.ok())
-            .map(|e| PathBuf::from(e.file_name()))
-            .collect(),
+    // An entry the listing cannot return leaves the directory unchecked, so
+    // the directory is refused, as an unreadable one is.
+    let mut names: Vec<PathBuf> = match fs::read_dir(&abs).and_then(|it| {
+        it.map(|e| e.map(|e| PathBuf::from(e.file_name())))
+            .collect()
+    }) {
+        Ok(names) => names,
         Err(e) => {
             return refuse(
                 w,
@@ -363,7 +374,7 @@ fn refusal(w: &Walk) -> Option<anyhow::Error> {
         goat_errors::coded(
             REFUSED,
             format!(
-                "the restore holds something other than data: {} of {} files refused ({}). In an eviction rebuild a restore is loaded only when it holds data only (ADR 1319 decision 9)",
+                "the restore holds something other than data: {} paths refused, {} files read ({}). In an eviction rebuild a restore is loaded only when it holds data only (ADR 1319 decision 9)",
                 paths.len(),
                 w.files,
                 paths.join(", ")
@@ -536,6 +547,17 @@ mod tests {
             ("jobs.txt", b"@reboot /usr/bin/true\n".to_vec(), "cron"),
             ("rows.csv.gz", gz(b"#!/bin/sh\n"), "script"),
             ("double.gz", gz(&gz(&gz(b"x"))), "gzip nested"),
+            ("obj.ser", b"\xac\xed\x00\x05sr".to_vec(), "Java serialized"),
+            (
+                "model.pkl",
+                b"\x80\x04\x95\x10\x00".to_vec(),
+                "Python pickle",
+            ),
+            (
+                "units/c.conf",
+                b"[Service]\nExecCondition=/bin/true\n".to_vec(),
+                "systemd unit",
+            ),
         ];
         for (p, b, _) in &cases {
             put(r, p, b);
@@ -552,8 +574,11 @@ mod tests {
         let c = e.downcast_ref::<goat_errors::Coded>().unwrap();
         assert_eq!(c.code, "GB-674");
         assert!(
-            c.message
-                .contains(&format!("{} of {} files", cases.len(), cases.len())),
+            c.message.contains(&format!(
+                "{} paths refused, {} files read",
+                cases.len(),
+                cases.len()
+            )),
             "{}",
             c.message
         );
@@ -587,6 +612,10 @@ mod tests {
         let w = check_files(t.path());
         assert_eq!(why(&w, "link"), vec!["a symbolic link".to_string()]);
         assert_eq!(why(&w, "s.csv"), vec!["setuid".to_string()]);
+        put(t.path(), "x.csv", b"1\n");
+        fs::set_permissions(t.path().join("x.csv"), fs::Permissions::from_mode(0o755)).unwrap();
+        let w = check_files(t.path());
+        assert_eq!(why(&w, "x.csv"), vec!["an executable mode bit".to_string()]);
         assert!(why(&w, "rows.csv").is_empty());
     }
 

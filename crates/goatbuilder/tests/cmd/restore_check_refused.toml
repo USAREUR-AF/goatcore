@@ -8,6 +8,6 @@ FAIL  run.sh          a script (a #! line)
 restore-check: refused (2 checks)
 """
 stderr = """
-goatbuilder: the restore holds something other than data: 2 of 3 files refused (etc/cron.d/job, run.sh). In an eviction rebuild a restore is loaded only when it holds data only (ADR 1319 decision 9)
+goatbuilder: the restore holds something other than data: 2 paths refused, 3 files read (etc/cron.d/job, run.sh). In an eviction rebuild a restore is loaded only when it holds data only (ADR 1319 decision 9)
   (GB-674 — goatbuilder explain GB-674)
 """
