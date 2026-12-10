@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Built (`ops/provenance/goat-ingress`); ASTERIX over UDP only |
-| Design | [`pod-carriage-and-provenance.md`](../design/pod-carriage-and-provenance.md) §3, §7.2, §7.3; [ADR 1251](../adr/1251-every-source-keeps-its-identity-through-a-pod-carriage-rules-provenance-at-entry-and-pod-local-authority.md) |
+| Status | Built (`ops/provenance/goat-ingress`); ASTERIX over UDP only. Boundary mode (SAC/SIC check, rate ceiling, status document) built |
+| Design | [`pod-carriage-and-provenance.md`](../design/pod-carriage-and-provenance.md) §3, §7.2, §7.3; [ADR 1251](../adr/1251-every-source-keeps-its-identity-through-a-pod-carriage-rules-provenance-at-entry-and-pod-local-authority.md); on a simple boundary node [`simple-boundary-node.md`](../design/simple-boundary-node.md) §2a and [ADR 1327](../adr/1327-a-simple-boundary-nodes-link-is-declared-outbound-inbound-or-both-and-inbound-messages-enter-under-the-outside-systems-own-slot.md) |
 
 The adapter brings a keyless source (a radar or legacy feed that holds no goat key) into goat under the source's own slot.
 For each declared source it receives ASTERIX datagrams on one UDP port, accepts only the declared sender, checks the block
@@ -45,9 +45,45 @@ interface = "udp"                            # recorded in prov.via.iface (defau
 sender = "192.0.2.10"                        # the only sender accepted; "192.0.2.10:5000" pins the port too
 format = "asterix:034,048"                   # declared categories; plain "asterix" accepts any
 volatile = false                             # true publishes under volatile/<slot>/... (routed, never stored)
+# Optional on any source:
+# feed = "radar-1"                           # the name the boundary monitor shows; default the slot
+# sac = 7                                    # accept only blocks whose first record's I010 has this SAC
+# sic = 9                                    # ... and this SIC
+# rate = { datagrams_per_s = 50, bytes_per_s = 65536 }   # the ceiling; a burst of one second's allowance passes
 ```
 
 Two sources may not share a listen address.
+
+### On a simple boundary node
+
+The adapter is how a simple boundary node brings an outside system's messages into the fabric
+([`simple-boundary-node.md`](../design/simple-boundary-node.md) §2a). There the `simple-bn` role writes the file, with a
+`[boundary]` table:
+
+```toml
+context = "/run/credentials/simple-bn-ingress.service"
+
+[boundary]
+node = "zagros-sbn"                          # this host, as the monitor shows it
+label = "console"                            # the outside system's label, never its address
+encryption = "wireguard"                     # wireguard (stage 1) or ipsec (stage 2)
+status = "/run/simple-bn/ingress.json"       # goat.boundary-status/v1, read by bn-monitor
+
+[[source]]
+slot = "00112233445566778899aabbccddeeff"
+feed = "console"
+listen = "198.51.100.2:30048"                # the link's tunnel address
+interface = "sbn-console"
+sender = "198.51.100.1"
+format = "asterix:048"
+rate = { datagrams_per_s = 50, bytes_per_s = 65536 }
+```
+
+With `[boundary]` the adapter refuses a wildcard listen address (`0.0.0.0`, `::`) and a source without `rate`, and
+writes the status document every 5 seconds: per source `direction: inbound`, the state (`receiving`, `waiting-for-input`
+after 30 seconds with nothing published, `publish-error`), the totals `received`, `published`, `rejected_source`,
+`rejected_format`, `rate_dropped`, `publish_failed` and `bytes` over 1 minute, 15 minutes, 1 hour, 24 hours and since
+start, and published samples per minute. The document carries no address.
 
 ## Run
 
@@ -59,7 +95,8 @@ target/release/goat-ingress --config /etc/goat-ingress/ingress.toml
 
 `--check` reads the file, loads the adapter's certificate and key, resolves the router and exits. Without it the adapter
 runs until SIGINT or SIGTERM. Logs go to stderr (`RUST_LOG` sets the level; default `goat_ingress=info,zenoh=warn`).
-Every 60 seconds it logs per-source totals: `published`, `wrong_sender`, `lint_dropped`, `failed`. A dropped datagram is
+Every 60 seconds it logs per-source totals: `received`, `published`, `wrong_sender`, `lint_dropped`, `rate_dropped`,
+`failed`. A dropped datagram is
 logged on its 1st, 2nd, 4th, 8th… occurrence, so a flood cannot fill the log.
 
 Under systemd:
@@ -83,11 +120,15 @@ WantedBy=multi-user.target
 
 ## What is dropped
 
+The checks run in this order; a datagram that fails one is dropped and counted, never published, queued or stored.
+
 | Datagram | Result |
 |---|---|
-| From any address (or port, when pinned) other than `sender` | Dropped, counted as `wrong_sender` |
-| Block framing does not hold (short header, LEN below 3, LEN past the end, trailing bytes) | Dropped, counted as `lint_dropped` |
+| From any address (or port, when pinned) other than `sender` | Dropped, counted as `wrong_sender` (`rejected_source` in the status document) |
+| Block framing does not hold (short header, LEN below 3, LEN past the end, trailing bytes) | Dropped, counted as `lint_dropped` (`rejected_format`) |
 | Carries a category not in `format` | Dropped, counted as `lint_dropped` |
+| With `sac` or `sic`: a block whose first record has no I010, or another SAC or SIC | Dropped, counted as `lint_dropped` |
+| With `rate`: over the ceiling | Dropped, counted as `rate_dropped` |
 | Mixes categories | Published as one sample per category, each category's blocks in received order |
 
 ## Check it from a subscriber

@@ -160,10 +160,10 @@ when the signer is a simple boundary node.
 
 | Check | Rule | Counter | Status |
 |---|---|---|---|
-| Tunnel | Inbound needs stage 1 or 2. The adapter listens on the link's tunnel address only (stage 1 the WireGuard address, stage 2 route mode `tunnel_local`); the host firewall admits the port only on the tunnel interface. The role refuses `inbound` or `both` at stage 0. Real data from outside our organization uses stage 2 on a validated module (§4) | — | designed |
+| Tunnel | Inbound needs stage 1 or 2. The adapter listens on the link's tunnel address only (stage 1 the WireGuard address, stage 2 route mode `tunnel_local`); the host firewall admits the port only on the tunnel interface. The role refuses `inbound` or `both` at stage 0. Real data from outside our organization uses stage 2 on a validated module (§4) | — | built in `goat-ingress`: with `[boundary]` it refuses a wildcard listen address; the role's listener and firewall rule designed |
 | Source address | Only the declared sender's inside address, and its port when declared | `rejected_source` | built in `goat-ingress` (`wrong_sender`) |
-| Format | ASTERIX: whole blocks and declared categories; when the link declares `sac` or `sic`, only blocks from that source (I010 of the first record), as the egress relay checks (§3). A format with no built adapter is refused by the role; CoT is designed | `rejected_format` | blocks and categories built in `goat-ingress` (`lint_dropped`); SAC/SIC designed |
-| Rate | A per-link ceiling in datagrams and bytes per second, from the interconnection agreement, required for `inbound` and `both` | `rate_dropped` | designed, owner `goat-owners` |
+| Format | ASTERIX: whole blocks and declared categories; when the link declares `sac` or `sic`, only blocks from that source (I010 of the first record), as the egress relay checks (§3). A format with no built adapter is refused by the role; CoT is designed | `rejected_format` | built in `goat-ingress` (`lint_dropped`), SAC/SIC included |
+| Rate | A per-link ceiling in datagrams and bytes per second, from the interconnection agreement, required for `inbound` and `both`; a burst of one second's allowance passes | `rate_dropped` | built in `goat-ingress` (`rate`); the adapter refuses a boundary source without one |
 
 **What the boundary host may write.** Exactly the keyless slots it is declared adapter for, admitted at the core router
 by the carriage subject `carry-<anchor>` ([ADR 1251](../adr/1251-every-source-keeps-its-identity-through-a-pod-carriage-rules-provenance-at-entry-and-pod-local-authority.md),

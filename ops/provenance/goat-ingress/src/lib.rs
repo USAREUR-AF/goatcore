@@ -14,8 +14,15 @@
 //!
 //! with an `adapter-attested` `prov` in the sample attachment naming the
 //! source slot, the interface, the port and the sender address.
+//!
+//! On a simple boundary node (ADR 1327) the configuration carries a
+//! `[boundary]` table: every source then listens on one declared address (the
+//! link's tunnel address, never a wildcard), declares a rate ceiling, and the
+//! adapter writes a `goat.boundary-status/v1` document for the boundary
+//! monitor (`status`).
 
 pub mod asterix;
+pub mod status;
 
 use goat_provenance::{attach, sign, SignedGrade, Signer, Via};
 use serde::Deserialize;
@@ -24,6 +31,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// The adapter configuration file (TOML).
 #[derive(Deserialize, Debug, Clone)]
@@ -36,12 +44,41 @@ pub struct Config {
     /// Overrides `router_endpoint` from the context's `profile.toml`.
     #[serde(default)]
     pub router: Option<String>,
+    /// Present when the adapter runs on a simple boundary node (ADR 1327).
+    #[serde(default)]
+    pub boundary: Option<Boundary>,
     #[serde(rename = "source", default)]
     pub sources: Vec<SourceConfig>,
 }
 
-/// One keyless source, as declared at its enrollment (§7.3).
+/// The simple boundary node this adapter receives for (ADR 1327). With it, every
+/// source must listen on a specific address and declare a rate ceiling, and the
+/// adapter writes its status document for the boundary monitor.
 #[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Boundary {
+    /// The boundary host's name, shown by the monitor.
+    pub node: String,
+    /// The outside system's label (the link's `receiver.label`), never its address.
+    pub label: String,
+    /// The link's encryption: `wireguard` (stage 1) or `ipsec` (stage 2).
+    pub encryption: String,
+    /// Where the status document is written, e.g. `/run/simple-bn/ingress.json`.
+    pub status: PathBuf,
+}
+
+/// A per-source ceiling, from the interconnection agreement. A burst of up to
+/// one second's allowance is admitted; beyond it datagrams are dropped and
+/// counted as `rate_dropped`.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Rate {
+    pub datagrams_per_s: u32,
+    pub bytes_per_s: u64,
+}
+
+/// One keyless source, as declared at its enrollment (§7.3).
+#[derive(Deserialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct SourceConfig {
     /// The keyless source's slot (32 hex).
@@ -60,6 +97,18 @@ pub struct SourceConfig {
     /// Publish under `volatile/<slot>/…` (routed, never stored, ADR 1032).
     #[serde(default)]
     pub volatile: bool,
+    /// The name the boundary monitor shows for this source; default the slot.
+    #[serde(default)]
+    pub feed: Option<String>,
+    /// Accept only blocks whose first record's I010 carries this SAC.
+    #[serde(default)]
+    pub sac: Option<u8>,
+    /// Accept only blocks whose first record's I010 carries this SIC.
+    #[serde(default)]
+    pub sic: Option<u8>,
+    /// The ceiling; required with `[boundary]`.
+    #[serde(default)]
+    pub rate: Option<Rate>,
 }
 
 fn default_interface() -> String {
@@ -103,10 +152,14 @@ impl Sender {
 #[derive(Debug, Clone)]
 pub struct Source {
     pub slot: String,
+    pub feed: String,
     pub listen: SocketAddr,
     pub interface: String,
     pub sender: Sender,
     pub cats: BTreeSet<u8>,
+    pub sac: Option<u8>,
+    pub sic: Option<u8>,
+    pub rate: Option<Rate>,
     pub volatile: bool,
 }
 
@@ -126,12 +179,21 @@ impl Source {
         if c.interface.trim().is_empty() {
             anyhow::bail!("source {}: interface is empty", c.slot);
         }
+        if let Some(r) = c.rate {
+            if r.datagrams_per_s == 0 || r.bytes_per_s == 0 {
+                anyhow::bail!("source {}: rate ceilings must be above zero", c.slot);
+            }
+        }
         Ok(Self {
             slot: c.slot.clone(),
+            feed: c.feed.clone().unwrap_or_else(|| c.slot.clone()),
             listen,
             interface: c.interface.clone(),
             sender,
             cats,
+            sac: c.sac,
+            sic: c.sic,
+            rate: c.rate,
             volatile: c.volatile,
         })
     }
@@ -166,6 +228,8 @@ impl Config {
     }
 
     /// Check every source; refuse an empty list and two sources on one port.
+    /// With `[boundary]`, also refuse a wildcard listen address (the adapter
+    /// listens on the link's tunnel address only) and a source with no rate.
     pub fn sources(&self) -> anyhow::Result<Vec<Source>> {
         if self.sources.is_empty() {
             anyhow::bail!("no [[source]] declared");
@@ -174,6 +238,21 @@ impl Config {
         let mut out = Vec::new();
         for c in &self.sources {
             let s = Source::from_config(c)?;
+            if self.boundary.is_some() {
+                if s.listen.ip().is_unspecified() {
+                    anyhow::bail!(
+                        "source {}: on a boundary node listen must be the link's tunnel address, not {}",
+                        s.slot,
+                        s.listen.ip()
+                    );
+                }
+                if s.rate.is_none() {
+                    anyhow::bail!(
+                        "source {}: on a boundary node a rate ceiling is required (rate = {{ datagrams_per_s, bytes_per_s }})",
+                        s.slot
+                    );
+                }
+            }
             if let Some(other) = seen.insert(s.listen, s.slot.clone()) {
                 anyhow::bail!("sources {other} and {} both listen on {}", s.slot, s.listen);
             }
@@ -233,17 +312,64 @@ pub struct Outgoing {
 pub enum Dropped {
     WrongSender(SocketAddr),
     Lint(String),
+    OverRate,
     Sign(String),
+}
+
+/// A token bucket per source: up to one second's allowance of datagrams and
+/// bytes, refilled continuously.
+#[derive(Debug, Clone)]
+pub struct RateLimit {
+    rate: Rate,
+    datagrams: f64,
+    bytes: f64,
+    at: Instant,
+}
+
+impl RateLimit {
+    pub fn new(rate: Rate, now: Instant) -> Self {
+        Self {
+            rate,
+            datagrams: rate.datagrams_per_s as f64,
+            bytes: rate.bytes_per_s as f64,
+            at: now,
+        }
+    }
+
+    /// True when a datagram of `len` bytes fits the ceiling at `now`; it is
+    /// then charged. A datagram that does not fit charges nothing.
+    pub fn admit(&mut self, now: Instant, len: usize) -> bool {
+        let dt = now.saturating_duration_since(self.at).as_secs_f64();
+        self.at = now.max(self.at);
+        let (dmax, bmax) = (
+            self.rate.datagrams_per_s as f64,
+            self.rate.bytes_per_s as f64,
+        );
+        self.datagrams = (self.datagrams + dt * dmax).min(dmax);
+        self.bytes = (self.bytes + dt * bmax).min(bmax);
+        let len = len as f64;
+        if self.datagrams >= 1.0 && self.bytes >= len {
+            self.datagrams -= 1.0;
+            self.bytes -= len;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 /// Turn one received datagram into the samples to publish.
 ///
-/// Blocks are grouped by category in order of first appearance; each group is
-/// one sample on that category's key. A datagram carrying one category (the
-/// usual case) is published as received.
+/// The checks run in ADR 1327's order: the declared sender, the format
+/// (framing, declared categories, and the declared SAC/SIC), then the rate
+/// ceiling. Blocks are grouped by category in order of first appearance; each
+/// group is one sample on that category's key. A datagram carrying one
+/// category (the usual case) is published as received.
 pub fn handle_datagram(
     src: &Source,
     signer: &Signer,
+    limit: Option<&mut RateLimit>,
+    now: Instant,
     from: SocketAddr,
     data: &[u8],
 ) -> Result<Vec<Outgoing>, Dropped> {
@@ -251,6 +377,12 @@ pub fn handle_datagram(
         return Err(Dropped::WrongSender(from));
     }
     let groups = asterix::lint_and_group(data, &src.cats).map_err(Dropped::Lint)?;
+    asterix::check_source_id(data, src.sac, src.sic).map_err(Dropped::Lint)?;
+    if let Some(l) = limit {
+        if !l.admit(now, data.len()) {
+            return Err(Dropped::OverRate);
+        }
+    }
     let via = Via {
         iface: src.interface.clone(),
         port: src.listen.port(),
@@ -279,17 +411,34 @@ pub fn handle_datagram(
         .collect()
 }
 
-/// Counters for one source.
+/// Counters for one source. `received` counts every datagram; each one then
+/// lands in exactly one of `wrong_sender`, `lint_dropped`, `rate_dropped`, or
+/// is signed and its samples counted in `published` or `failed`. The `last_*`
+/// fields are Unix times in milliseconds, 0 for never.
 #[derive(Default, Debug)]
 pub struct Stats {
+    pub received: AtomicU64,
     pub published: AtomicU64,
     pub wrong_sender: AtomicU64,
     pub lint_dropped: AtomicU64,
+    pub rate_dropped: AtomicU64,
     pub failed: AtomicU64,
+    pub bytes_published: AtomicU64,
+    pub last_receive_ms: AtomicU64,
+    pub last_publish_ms: AtomicU64,
+    pub last_fail_ms: AtomicU64,
 }
 
 fn note(counter: &AtomicU64) -> u64 {
     counter.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// Now, as Unix time in milliseconds.
+pub fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// Log the 1st, 2nd, 4th, 8th… occurrence so a flood cannot fill the log.
@@ -307,13 +456,23 @@ pub async fn run_source(
     mut stop: tokio::sync::watch::Receiver<bool>,
 ) -> anyhow::Result<()> {
     let mut publishers: HashMap<String, zenoh::pubsub::Publisher<'static>> = HashMap::new();
+    let mut limit = src.rate.map(|r| RateLimit::new(r, Instant::now()));
     let mut buf = vec![0u8; 65535];
     loop {
         let (n, from) = tokio::select! {
             r = sock.recv_from(&mut buf) => r?,
             _ = stop.changed() => return Ok(()),
         };
-        let out = match handle_datagram(&src, &signer, from, &buf[..n]) {
+        note(&stats.received);
+        stats.last_receive_ms.store(unix_ms(), Ordering::Relaxed);
+        let out = match handle_datagram(
+            &src,
+            &signer,
+            limit.as_mut(),
+            Instant::now(),
+            from,
+            &buf[..n],
+        ) {
             Ok(out) => out,
             Err(Dropped::WrongSender(f)) => {
                 let c = note(&stats.wrong_sender);
@@ -329,8 +488,16 @@ pub async fn run_source(
                 }
                 continue;
             }
+            Err(Dropped::OverRate) => {
+                let c = note(&stats.rate_dropped);
+                if worth_logging(c) {
+                    tracing::warn!(slot = %src.slot, len = n, count = c, "dropped, not published: over the declared rate");
+                }
+                continue;
+            }
             Err(Dropped::Sign(why)) => {
                 note(&stats.failed);
+                stats.last_fail_ms.store(unix_ms(), Ordering::Relaxed);
                 tracing::error!(slot = %src.slot, "could not sign: {why}");
                 continue;
             }
@@ -344,12 +511,16 @@ pub async fn run_source(
                 publishers.insert(o.key.clone(), p);
             }
             let p = &publishers[&o.key];
+            let len = o.payload.len() as u64;
             match p.put(o.payload).attachment(o.attachment).await {
                 Ok(()) => {
                     note(&stats.published);
+                    stats.bytes_published.fetch_add(len, Ordering::Relaxed);
+                    stats.last_publish_ms.store(unix_ms(), Ordering::Relaxed);
                 }
                 Err(e) => {
                     let c = note(&stats.failed);
+                    stats.last_fail_ms.store(unix_ms(), Ordering::Relaxed);
                     if worth_logging(c) {
                         tracing::error!(key = %o.key, count = c, "publish failed: {e}");
                     }
@@ -383,7 +554,7 @@ mod tests {
             interface: "udp".into(),
             sender: "192.0.2.10".into(),
             format: "asterix:034,048".into(),
-            volatile: false,
+            ..Default::default()
         };
         let s = Source::from_config(&c).unwrap();
         assert_eq!(
@@ -423,6 +594,111 @@ sender = "192.0.2.11"
         assert!(c.sources().unwrap_err().to_string().contains("both listen"));
     }
 
+    const BOUNDARY: &str = r#"
+context = "/etc/goat-ingress/context"
+[boundary]
+node = "zagros-sbn"
+label = "console"
+encryption = "wireguard"
+status = "/run/simple-bn/ingress.json"
+"#;
+
+    #[test]
+    fn a_boundary_node_refuses_a_wildcard_listen_address() {
+        let text = format!(
+            "{BOUNDARY}[[source]]\nslot = \"00112233445566778899aabbccddeeff\"\nlisten = \"0.0.0.0:30048\"\nsender = \"198.51.100.1\"\nrate = {{ datagrams_per_s = 50, bytes_per_s = 65536 }}\n"
+        );
+        let c: Config = toml::from_str(&text).unwrap();
+        assert!(c
+            .sources()
+            .unwrap_err()
+            .to_string()
+            .contains("tunnel address"));
+    }
+
+    #[test]
+    fn a_boundary_node_refuses_a_source_without_a_rate() {
+        let text = format!(
+            "{BOUNDARY}[[source]]\nslot = \"00112233445566778899aabbccddeeff\"\nlisten = \"198.51.100.2:30048\"\nsender = \"198.51.100.1\"\n"
+        );
+        let c: Config = toml::from_str(&text).unwrap();
+        assert!(c
+            .sources()
+            .unwrap_err()
+            .to_string()
+            .contains("rate ceiling"));
+        let ok = format!("{text}rate = {{ datagrams_per_s = 50, bytes_per_s = 65536 }}\n");
+        let c: Config = toml::from_str(&ok).unwrap();
+        let s = c.sources().unwrap();
+        assert_eq!(
+            s[0].rate,
+            Some(Rate {
+                datagrams_per_s: 50,
+                bytes_per_s: 65536
+            })
+        );
+    }
+
+    #[test]
+    fn without_a_boundary_a_wildcard_and_no_rate_stay_allowed() {
+        let text = "context = \"/c\"\n[[source]]\nslot = \"00112233445566778899aabbccddeeff\"\nlisten = \"0.0.0.0:30048\"\nsender = \"192.0.2.10\"\n";
+        let c: Config = toml::from_str(text).unwrap();
+        assert!(c.sources().is_ok());
+    }
+
+    #[test]
+    fn a_zero_rate_is_refused() {
+        let c = SourceConfig {
+            slot: "00112233445566778899aabbccddeeff".into(),
+            listen: "198.51.100.2:30048".into(),
+            interface: "udp".into(),
+            sender: "198.51.100.1".into(),
+            format: "asterix".into(),
+            rate: Some(Rate {
+                datagrams_per_s: 0,
+                bytes_per_s: 1,
+            }),
+            ..Default::default()
+        };
+        assert!(Source::from_config(&c).is_err());
+    }
+
+    #[test]
+    fn the_rate_limit_admits_one_seconds_allowance_then_refills() {
+        let t0 = Instant::now();
+        let mut l = RateLimit::new(
+            Rate {
+                datagrams_per_s: 3,
+                bytes_per_s: 1000,
+            },
+            t0,
+        );
+        assert!(l.admit(t0, 10));
+        assert!(l.admit(t0, 10));
+        assert!(l.admit(t0, 10));
+        assert!(
+            !l.admit(t0, 10),
+            "a fourth datagram in the same instant is over the ceiling"
+        );
+        let later = t0 + std::time::Duration::from_millis(400);
+        assert!(
+            l.admit(later, 10),
+            "400 ms refills one datagram of three per second"
+        );
+        assert!(!l.admit(later, 10));
+        // Bytes bind too: 1000 bytes per second, 900 used, a 200-byte datagram waits.
+        let mut b = RateLimit::new(
+            Rate {
+                datagrams_per_s: 100,
+                bytes_per_s: 1000,
+            },
+            t0,
+        );
+        assert!(b.admit(t0, 900));
+        assert!(!b.admit(t0, 200));
+        assert!(b.admit(t0 + std::time::Duration::from_millis(100), 200));
+    }
+
     #[test]
     fn router_comes_from_the_context_profile() {
         let dir = std::env::temp_dir().join(format!("goat-ingress-test-{}", std::process::id()));
@@ -435,6 +711,7 @@ sender = "192.0.2.11"
         let c = Config {
             context: dir.clone(),
             router: None,
+            boundary: None,
             sources: vec![],
         };
         assert_eq!(c.router_endpoint().unwrap(), "tls/203.0.113.5:7447");
