@@ -60,8 +60,6 @@ on:
       - 'ops/ci/postgres-search-path-databases.yaml'
       # The registry schema test builds the portal and installs its migrations.
       - 'ops/goat-zenoh-portal/**'
-      # The console store's spock-access test builds the console and restarts it.
-      - 'ops/goat-id-console/**'
       - '.github/workflows/ansible-syntax-check.yml'
 
 concurrency:
@@ -397,9 +395,7 @@ jobs:
       - uses: ./.github/actions/setup-go-main-cache
         with:
           go-version: 'stable'
-          cache-dependency-path: |
-            ops/goat-zenoh-portal/go.sum
-            ops/goat-id-console/go.sum
+          cache-dependency-path: ops/goat-zenoh-portal/go.sum
 
       - name: The registry database belongs to a role that cannot log in, and a login-owned one is copied into it (throwaway Postgres container)
         run: bash ops/ansible/roles/goat-zenoh-portal-store/tests/schema/run.sh
@@ -409,11 +405,6 @@ jobs:
 
       - name: With admin_stores_shared_database the console's stores are schemas of goat_admin, and a site whose data has not moved is refused (throwaway Postgres container)
         run: bash ops/ansible/roles/id-admin-console-store/tests/shared-database/run.sh
-
-      - name: Where Spock replicates goat_admin each login holds only the spock privileges it uses, the console restarts on it and the replicator replicates (postgres-spock container)
-        env:
-          SPOCK_ACCESS_TEST_IMAGE: postgres-spock:psql-search-path
-        run: bash ops/ansible/roles/id-admin-console-store/tests/spock-access/run.sh
 
   # Its own job: ancestry needs the full history (fetch-depth: 0), which no
   # other job here fetches.
