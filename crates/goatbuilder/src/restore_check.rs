@@ -367,6 +367,11 @@ pub fn document(kind: &str, w: &Walk) -> Value {
     })
 }
 
+/// "1 path", "2 paths".
+fn count(n: u64, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
 fn refusal(w: &Walk) -> Option<anyhow::Error> {
     (!w.refused.is_empty()).then(|| {
         let mut paths: Vec<&str> = w.refused.iter().map(|f| f.path.as_str()).collect();
@@ -374,9 +379,9 @@ fn refusal(w: &Walk) -> Option<anyhow::Error> {
         goat_errors::coded(
             REFUSED,
             format!(
-                "the restore holds something other than data: {} paths refused, {} files read ({}). In an eviction rebuild a restore is loaded only when it holds data only (ADR 1319 decision 9)",
-                paths.len(),
-                w.files,
+                "the restore holds something other than data: {} refused, {} read ({}). In an eviction rebuild a restore is loaded only when it holds data only (ADR 1319 decision 9)",
+                count(paths.len() as u64, "path"),
+                count(w.files, "file"),
                 paths.join(", ")
             ),
         )
@@ -404,6 +409,211 @@ fn checks(w: &Walk) -> Vec<Check> {
         .collect()
 }
 
+/// Archive entry types that carry data or the shape of a table, and nothing
+/// that runs. Every other entry type is refused.
+const PG_ALLOWED: &[&str] = &[
+    "TABLE",
+    "TABLE DATA",
+    "SEQUENCE",
+    "SEQUENCE OWNED BY",
+    "SEQUENCE SET",
+    "CONSTRAINT",
+    "FK CONSTRAINT",
+    "INDEX",
+    "DEFAULT",
+    "SCHEMA",
+    "COMMENT",
+    "ENCODING",
+    "STDSTRINGS",
+    "SEARCHPATH",
+    "TYPE",
+    "DOMAIN",
+];
+
+/// Entry types of more than one word, or not in PG_ALLOWED. The longest type
+/// a line starts with is taken, so "TABLE DATA" is not read
+/// as "TABLE" with a schema called DATA.
+const PG_DESCS: &[&str] = &[
+    "MATERIALIZED VIEW DATA",
+    "SEQUENCE OWNED BY",
+    "PUBLICATION TABLES IN SCHEMA",
+    "PUBLICATION TABLE",
+    "MATERIALIZED VIEW",
+    "FOREIGN DATA WRAPPER",
+    "FOREIGN TABLE",
+    "TEXT SEARCH CONFIGURATION",
+    "TEXT SEARCH DICTIONARY",
+    "TEXT SEARCH PARSER",
+    "TEXT SEARCH TEMPLATE",
+    "EVENT TRIGGER",
+    "FK CONSTRAINT",
+    "DEFAULT ACL",
+    "SEQUENCE SET",
+    "SERVER",
+    "USER MAPPING",
+    "SUBSCRIPTION",
+    "PUBLICATION",
+    "TABLE DATA",
+    "BLOB DATA",
+    "LARGE OBJECT",
+    "BLOBS",
+    "BLOB",
+    "OPERATOR",
+    "CONVERSION",
+    "COLLATION",
+    "AGGREGATE",
+    "PROCEDURE",
+    "FUNCTION",
+    "TRIGGER",
+    "POLICY",
+    "RULE",
+    "EXTENSION",
+];
+
+/// The identity tables ADR 1319 decision 9 names: Kratos, NetBird, Hydra and
+/// the portal registry. Their rows come back only through the comb. Matched by
+/// table name in any schema.
+const PG_IDENTITY_TABLES: &[&str] = &[
+    "identities",
+    "identity_credentials",
+    "users",
+    "peers",
+    "setup_keys",
+    "hydra_client",
+    "hydra_jwk",
+    "hydra_oauth2_trusted_jwt_bearer_issuer",
+    "slots",
+    "slot_leaves",
+];
+
+/// One entry of a `pg_restore --list`: its type, schema and name.
+#[derive(Debug, PartialEq, Eq)]
+struct PgEntry {
+    desc: String,
+    schema: String,
+    name: String,
+}
+
+/// Parse one line of `pg_restore --list`: `<id>; <tableoid> <oid> <TYPE>
+/// <schema> <name...> <owner>`. Comment and empty lines are None.
+fn pg_entry(line: &str) -> Option<PgEntry> {
+    // The end is kept: an entry without an owner ends in a space.
+    let line = line.trim_start().trim_end_matches(['\r', '\n']);
+    if line.trim().is_empty() || line.starts_with(';') {
+        return None;
+    }
+    let (_, rest) = line.split_once("; ")?;
+    let mut w = rest.splitn(3, ' ');
+    let (_, _, rest) = (w.next()?, w.next()?, w.next()?);
+    let desc = PG_DESCS
+        .iter()
+        .chain(PG_ALLOWED.iter())
+        .filter(|d| rest == **d || rest.starts_with(&format!("{d} ")))
+        .max_by_key(|d| d.len())
+        .map(|d| d.to_string())
+        .unwrap_or_else(|| rest.split(' ').next().unwrap_or("").to_string());
+    // `<schema> <name...> <owner>`; the owner may be empty, and a name may
+    // hold spaces (a function's argument list).
+    let tail: Vec<&str> = rest[desc.len()..]
+        .trim_start_matches(' ')
+        .split(' ')
+        .collect();
+    let (schema, name) = match tail.len() {
+        0 | 1 => ("-".to_string(), tail.join(" ")),
+        n => (tail[0].to_string(), tail[1..n - 1].join(" ")),
+    };
+    Some(PgEntry { desc, schema, name })
+}
+
+/// Every refused entry of a listing, as (path, why).
+fn pg_refusals(listing: &str) -> (u64, Vec<(String, String)>) {
+    let mut n = 0;
+    let mut out = Vec::new();
+    for e in listing.lines().filter_map(pg_entry) {
+        n += 1;
+        let path = if e.schema == "-" {
+            format!("{} {}", e.desc, e.name)
+        } else {
+            format!("{} {}.{}", e.desc, e.schema, e.name)
+        };
+        if !PG_ALLOWED.contains(&e.desc.as_str()) {
+            out.push((path, format!("a {} entry, which is not data", e.desc)));
+        } else if matches!(e.desc.as_str(), "TABLE" | "TABLE DATA")
+            && PG_IDENTITY_TABLES.contains(&e.name.as_str())
+        {
+            out.push((
+                path,
+                "an identity table, whose rows come back only through the comb (ADR 1319 decision 9)".into(),
+            ));
+        }
+    }
+    (n, out)
+}
+
+/// Check a pg_dump archive (custom format, or a directory-format dump): it
+/// must be listable by `pg_restore --list`, and every entry must be data.
+pub fn check_postgres(path: &Path) -> Walk {
+    let mut w = Walk::default();
+    let rel = PathBuf::from(path.file_name().unwrap_or_default());
+    let meta = match fs::metadata(path) {
+        Ok(m) => m,
+        Err(e) => {
+            refuse(
+                &mut w,
+                &rel,
+                format!("could not be read, so cannot be shown to be data: {e}"),
+            );
+            return w;
+        }
+    };
+    w.files = 1;
+    w.bytes = meta.len();
+    let archive = if meta.is_dir() {
+        path.join("toc.dat")
+    } else {
+        path.to_path_buf()
+    };
+    let mut head = [0u8; 5];
+    let is_archive = fs::File::open(&archive)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && &head == b"PGDMP";
+    if !is_archive {
+        refuse(
+            &mut w,
+            &rel,
+            "not a pg_dump custom-format or directory-format archive: a plain SQL dump can run anything when loaded, so it is refused; make the dump with pg_dump -Fc",
+        );
+        return w;
+    }
+    let out = crate::runner::Cmd::new("pg_restore")
+        .arg("--list")
+        .arg(path)
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            let (_, refused) = pg_refusals(&String::from_utf8_lossy(&o.stdout));
+            for (p, why) in refused {
+                w.refused.push(Finding { path: p, why });
+            }
+        }
+        Ok(o) => refuse(
+            &mut w,
+            &rel,
+            format!(
+                "pg_restore --list could not list it, so it cannot be shown to be data: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+        ),
+        Err(e) => refuse(
+            &mut w,
+            &rel,
+            format!("pg_restore could not be started, so the archive cannot be checked: {e}"),
+        ),
+    }
+    w
+}
+
 pub fn run(o: &Options) -> Result<Report> {
     if fs::symlink_metadata(o.path).is_err() {
         return Err(goat_errors::coded(
@@ -412,7 +622,10 @@ pub fn run(o: &Options) -> Result<Report> {
         )
         .into());
     }
-    let w = check_files(o.path);
+    let w = match o.kind {
+        "postgres" => check_postgres(o.path),
+        _ => check_files(o.path),
+    };
     if o.json {
         println!("{}", extract::canonical(&document(o.kind, &w))?);
     }
@@ -627,5 +840,80 @@ mod tests {
         let w = check_files(&t.path().join("x.sh"));
         assert_eq!(w.files, 1);
         assert_eq!(why(&w, "x.sh"), vec!["a script (a #! line)".to_string()]);
+    }
+
+    /// A `pg_restore --list` of a dump holding tables, rows, sequences,
+    /// constraints and indexes, and nothing that runs.
+    const PG_DATA: &str = ";\n; Archive created at 2026-02-01 09:00:00 UTC\n;     dbname: app\n;\n; Selected TOC Entries:\n;\n3350; 0 0 ENCODING - ENCODING \n3351; 0 0 STDSTRINGS - STDSTRINGS \n3352; 0 0 SEARCHPATH - SEARCHPATH \n6; 2615 16384 SCHEMA - app app\n218; 1259 16385 TABLE app readings app\n219; 1259 16390 SEQUENCE app readings_id_seq app\n3353; 0 0 SEQUENCE OWNED BY app readings_id_seq app\n3200; 2604 16391 DEFAULT app readings id app\n3340; 0 16385 TABLE DATA app readings app\n3354; 0 0 SEQUENCE SET app readings_id_seq app\n3201; 2606 16392 CONSTRAINT app readings readings_pkey app\n3202; 1259 16393 INDEX app readings_at_idx app\n3203; 2606 16394 FK CONSTRAINT app readings readings_site_fkey app\n3355; 0 0 COMMENT app TABLE readings app\n";
+
+    #[test]
+    fn a_listing_of_tables_and_rows_passes() {
+        let (n, refused) = pg_refusals(PG_DATA);
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(n, 14);
+    }
+
+    #[test]
+    fn functions_triggers_grants_extensions_views_and_identity_rows_are_refused() {
+        let listing = format!(
+            "{PG_DATA}217; 1255 16384 FUNCTION app f(integer, text) app\n\
+             3204; 2620 16395 TRIGGER app readings t_audit app\n\
+             3356; 0 0 ACL app TABLE readings app\n\
+             3357; 0 0 DEFAULT ACL app DEFAULT PRIVILEGES FOR TABLES app\n\
+             2; 3079 16400 EXTENSION - pgcrypto \n\
+             220; 1259 16401 VIEW app v app\n\
+             3205; 2618 16402 RULE app readings r app\n\
+             221; 1259 16403 TABLE public identities kratos\n\
+             3341; 0 16403 TABLE DATA public identities kratos\n\
+             3342; 0 16404 TABLE DATA netbird peers netbird\n\
+             3343; 0 16405 TABLE DATA app slot_leaves app\n\
+             3206; 1255 16406 EVENT TRIGGER - on_ddl app\n"
+        );
+        let (_, refused) = pg_refusals(&listing);
+        let paths: Vec<&str> = refused.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "FUNCTION app.f(integer, text)",
+                "TRIGGER app.readings t_audit",
+                "ACL app.TABLE readings",
+                "DEFAULT ACL app.DEFAULT PRIVILEGES FOR TABLES",
+                "EXTENSION pgcrypto",
+                "VIEW app.v",
+                "RULE app.readings r",
+                "TABLE public.identities",
+                "TABLE DATA public.identities",
+                "TABLE DATA netbird.peers",
+                "TABLE DATA app.slot_leaves",
+                "EVENT TRIGGER on_ddl",
+            ]
+        );
+        assert!(
+            refused[0].1.contains("a FUNCTION entry"),
+            "{:?}",
+            refused[0]
+        );
+        assert!(refused[8].1.contains("identity table"), "{:?}", refused[8]);
+    }
+
+    /// A plain SQL dump, or anything that is not a pg_dump archive, is
+    /// refused before pg_restore runs.
+    #[test]
+    fn a_plain_sql_dump_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        put(t.path(), "dump.sql", b"COPY t FROM PROGRAM 'id';\n");
+        let w = check_postgres(&t.path().join("dump.sql"));
+        assert_eq!(w.refused.len(), 1);
+        assert!(
+            w.refused[0].why.contains("plain SQL dump"),
+            "{:?}",
+            w.refused
+        );
+        let w = check_postgres(t.path());
+        assert!(
+            w.refused[0].why.contains("plain SQL dump"),
+            "{:?}",
+            w.refused
+        );
     }
 }
