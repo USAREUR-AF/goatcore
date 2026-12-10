@@ -79,11 +79,11 @@ GitHub keeps at most 10 GB of Actions cache per repository. Past that, it evicts
 Built, not yet required: two jobs beside `rust`, on the same condition as its full mode (`needs.changes.outputs.rust == 'full'`), not in `ci-result`'s `needs`:
 
 - `rust-build` restores the cache `rust` saves on `main` (`Swatinem/rust-cache` with `shared-key: rust`, saving nothing), builds both workspaces, runs their doctests (`cargo test --doc`, which cargo-nextest does not run), the i18n floor check and the tutorials' rehearsals, and archives each workspace's test binaries with `cargo nextest archive`. cargo-nextest comes from its GitHub release, checked against the SHA-256 the workflow pins (`ops/ci/install-cargo-nextest.sh`).
-- `rust-test`, three shards, each downloads the two archives and runs one hash partition of each workspace's tests (`--partition hash:<n>/3`, so a test stays on the same shard from run to run), compiling nothing. The relay workspace skips the source-IP steering test, as `rust` and `goat-relay.yml` do.
+- `rust-test`, three shards, each downloads the two archives and runs one hash partition of each workspace's tests (`--partition hash:<n>/3`, so a test stays on the same shard from run to run), compiling nothing. Each archive is unpacked into its own workspace, so its `target/` is where `rust-build` compiled it: a test names a binary by the path compiled into it (`target/debug/goatbuilder`), and unpacked anywhere else 243 of shard 1's 1,411 tests failed (run 48488441262). Each shard also makes `target/tmp`, the `CARGO_TARGET_TMPDIR` some tests write in, which cargo makes when it builds and the archive does not hold. The relay workspace skips the source-IP steering test, as `rust` and `goat-relay.yml` do.
 
 cargo-nextest runs each test in its own process. Run locally from the archive on main at 3f3e7cd17, the tools workspace's first shard passed every test (1,411 run, 1,411 passed).
 
-When the two jobs have run green on `main`, `ci-result` takes `rust-build` and `rust-test` in place of `rust`, and `rust` keeps only its cache mode (designed, not built). The required checks themselves do not change: the ruleset names `ci-result`.
+They stay out of every required context until they have run green on `main` for a day. Then a separate change has `ci-result` take `rust-build` and `rust-test` in place of `rust`, and `rust` keep only its cache mode (designed, not built). The required checks themselves do not change: the ruleset names `ci-result`.
 
 ## Adding a required gate
 
