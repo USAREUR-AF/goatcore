@@ -46,9 +46,9 @@ jobs:
       - uses: ./.github/actions/setup-go-main-cache
         # zizmor: ignore[cache-poisoning] test-only job; it publishes nothing a restored cache could reach
         with:
-          # Match the patched Go pin in ci.yml. Go 1.27 export data is not
+          # The patched Go release go-vuln.yml uses. Go 1.27 export data is not
           # supported by the current linter.
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache-dependency-path: signal-server/go.sum
 
       - name: Install protoc
