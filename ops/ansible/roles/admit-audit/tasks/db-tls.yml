@@ -23,6 +23,23 @@
     mode: "0700"
   become: true
 
+# The helper runs the goatnet's pinned spiffe-helper, as every other helper
+# does: admit_audit_spiffe_helper_image, else fabric_health_spiffe_helper_image
+# from the SPIRE group_vars. deploy.yml writes it to .env as
+# ADMIT_AUDIT_SPIFFE_HELPER_IMAGE.
+- name: Database TLS | the spiffe-helper image is pinned by digest
+  ansible.builtin.assert:
+    that:
+      - >-
+        (admit_audit_spiffe_helper_image | default(fabric_health_spiffe_helper_image | default(''), true))
+        is search('@sha256:[0-9a-f]{64}$')
+    fail_msg: >-
+      admit_audit_db_tls is true, and its spiffe-helper image must be pinned by
+      digest: set fabric_health_spiffe_helper_image in the SPIRE group_vars, or
+      admit_audit_spiffe_helper_image. Nothing was changed.
+    quiet: true
+  when: admit_audit_db_tls
+
 - name: Database TLS | the SPIRE agent's Workload API socket is on this host
   ansible.builtin.stat:
     path: "{{ admit_audit_spire_socket_dir }}/agent.sock"

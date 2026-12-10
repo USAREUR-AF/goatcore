@@ -168,6 +168,9 @@
       ADMIT_AUDIT_IMAGE={{ admit_audit_image }}
       {% if admit_audit_db_tls %}
       ADMIT_AUDIT_DB_SSL={{ admit_audit_db_ssl_params }}
+      {% if admit_audit_spiffe_helper_image | default(fabric_health_spiffe_helper_image | default(''), true) | length > 0 %}
+      ADMIT_AUDIT_SPIFFE_HELPER_IMAGE={{ admit_audit_spiffe_helper_image | default(fabric_health_spiffe_helper_image, true) }}
+      {% endif %}
       {% endif %}
     mode: "0600"
     create: false

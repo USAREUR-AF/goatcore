@@ -194,9 +194,13 @@ class HelperConfig(PlayCase):
         self.assertEqual(entry["selector"], "docker:label:com.docker.compose.service:admit-audit-spiffe-helper")
 
 
+HELPER = "ghcr.io/spiffe/spiffe-helper:0.10.1@sha256:" + "b" * 64
+
+
 class DbTlsTasks(PlayCase):
     def vars_(self, on):
         return {"admit_audit_db_tls": on, "compose_dir": str(self.tmp / "compose"),
+                "fabric_health_spiffe_helper_image": HELPER,
                 "admit_audit_svid_dir": str(self.tmp / "svid"), "admit_audit_uid": os.getuid(),
                 "admit_audit_spire_socket_dir": str(self.tmp / "sockets"),
                 "_admit_audit_compose_files": ["docker-compose.yml", "docker-compose.admit-audit.yml"]}
@@ -212,6 +216,18 @@ class DbTlsTasks(PlayCase):
         (self.tmp / "svid").mkdir(exist_ok=True)
         for f in FILES:
             (self.tmp / "svid" / f).write_text("x")
+
+    def test_on_refuses_a_helper_image_not_pinned_by_digest(self):
+        self.with_svid()
+        (self.tmp / "sockets").mkdir()
+        (self.tmp / "sockets" / "agent.sock").write_text("")
+        v = self.vars_(True)
+        v["fabric_health_spiffe_helper_image"] = "ghcr.io/spiffe/spiffe-helper:0.10.1"
+        (self.tmp / "templates").mkdir(exist_ok=True)
+        shutil.copy(ROLE / "templates/admit-audit-spiffe-helper.conf.j2", self.tmp / "templates")
+        out = self.play(v, f"- ansible.builtin.include_tasks: {ROLE / 'tasks/db-tls.yml'}\n", ok=False)
+        self.assertIn("pinned by", out)
+        self.assertEqual(self.docker_calls(), [])
 
     def test_on_refuses_without_the_agent_socket(self):
         self.with_svid()
@@ -259,11 +275,12 @@ class Deploy(PlayCase):
         for on in (True, False):
             dest = self.tmp / f"env-{on}"
             self.play({"admit_audit_db_tls": on, "admit_audit_password": "pw", "admit_audit_image": "img",
-                       "admit_audit_db_ssl_params": SSL},
+                       "admit_audit_db_ssl_params": SSL, "fabric_health_spiffe_helper_image": HELPER},
                       f"- ansible.builtin.template:\n    src: {src}\n    dest: {dest}\n")
             rendered[on] = dest.read_text()
         self.assertEqual(rendered[False], "ADMIT_AUDIT_PASSWORD=pw\nADMIT_AUDIT_IMAGE=img\n")
-        self.assertEqual(rendered[True], rendered[False] + f"ADMIT_AUDIT_DB_SSL={SSL}\n")
+        self.assertEqual(rendered[True], rendered[False] + f"ADMIT_AUDIT_DB_SSL={SSL}\n"
+                         f"ADMIT_AUDIT_SPIFFE_HELPER_IMAGE={HELPER}\n")
 
     def test_db_tls_runs_after_env_and_before_admit_audit_comes_up(self):
         names = [t.get("name", "") for t in deploy_tasks()]
