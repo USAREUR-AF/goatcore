@@ -216,6 +216,11 @@ jobs:
           (cd artifacts && sha256sum -c ../SHA256SUMS)
           { echo '```'; cat SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        # cosign 3 writes the Sigstore bundle format even for --bundle with no
+        # --new-bundle-format; the legacy SHA256SUMS.cosign-bundle every released
+        # goat and goatbuilder reads needs cosign 2.
+        with:
+          cosign-release: v2.5.2
         if: env.SIGN == 'true'
       - name: Sign SHA256SUMS, then verify it the way a downloader does
         if: env.SIGN == 'true'
