@@ -54,6 +54,7 @@ QUALIFIED_DEST_SUFFIXES = frozenset({"INFRA"})
 QUALIFIED_SOURCE_SUFFIXES = frozenset({"PLATFORM-ADMIN"})
 # DOWNWARD SERVICE = another scope's MACHINE tier delivering one function
 #           into this scope (qualified SOURCE, tcp or udp on explicit ports,
+#           at most FUNCTION_MAX_PORTS of them,
 #           one direction). Never any-port: a machine gets a function, not
 #           administration. Proposed amendment to ADR 1124, for ADR 1259's
 #           feed delivery from the host site's core node to a scope's consoles.
@@ -105,6 +106,33 @@ def resolve_ref(ref, own_prefix, host_prefix=None, scope_prefixes=None):
 def resolve_refs(refs, own_prefix, host_prefix=None, scope_prefixes=None):
     """Resolve a rule's sources or destinations list."""
     return [resolve_ref(r, own_prefix, host_prefix, scope_prefixes) for r in refs or []]
+
+
+# The most ports one delivered function may span (rule 5a). A function is a
+# named port set; the widest goatcore declares, feed-intake in
+# ops/warrant/port-sets.yaml, is 10 udp ports. A list wider than this is any-port
+# reach by another spelling (1-65535, a port_ranges entry over the whole space).
+FUNCTION_MAX_PORTS = 16
+
+
+def port_count(ports):
+    """The number of ports a rule's `ports` or `port_ranges` names, or None when
+    an entry cannot be read as a port, an `a-b` range or {start, end}."""
+    n = 0
+    for p in ports or []:
+        try:
+            if isinstance(p, dict):
+                a, b = int(p["start"]), int(p.get("end", p["start"]))
+            elif "-" in str(p):
+                a, b = (int(x) for x in str(p).split("-", 1))
+            else:
+                a = b = int(p)
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not 0 <= a <= b <= 65535:
+            return None
+        n += b - a + 1
+    return n
 
 
 def validate_rule(rule, *, template=False):
@@ -186,13 +214,14 @@ def validate_rule(rule, *, template=False):
         #     explicit port list; rule 1 above already refuses it when it is
         #     bidirectional. Anything wider falls through to the refusals.
         if suffix in QUALIFIED_SERVICE_SOURCE_SUFFIXES:
-            if protocol in ("tcp", "udp") and ports:
+            count = port_count(ports)
+            if protocol in ("tcp", "udp") and ports and count is not None and count <= FUNCTION_MAX_PORTS:
                 continue
             errs.append(
                 "rule {!r}: {!r} as a qualified SOURCE must be tcp or udp on an "
-                "explicit port list — a machine tier of another scope delivers "
-                "one function into this scope, never any-port and never "
-                "icmp (ADR 1124).".format(name, ref)
+                "explicit port list of at most {} ports — a machine tier of "
+                "another scope delivers one function into this scope, never "
+                "any-port and never icmp (ADR 1124).".format(name, ref, FUNCTION_MAX_PORTS)
             )
             continue
         if suffix not in QUALIFIED_SOURCE_SUFFIXES:
