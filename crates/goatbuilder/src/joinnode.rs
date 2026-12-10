@@ -1290,7 +1290,18 @@ mod tests {
             keys, want,
             "the catalog's join-node entries are the phases the plan can hold"
         );
-        let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/joinnode.rs"));
+        // The module's source: joinnode.rs and every file under joinnode/.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![dir.join("joinnode.rs")];
+        files.extend(
+            std::fs::read_dir(dir.join("joinnode"))
+                .unwrap()
+                .map(|e| e.unwrap().path()),
+        );
+        let source: String = files
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect();
         let mut wrong = Vec::new();
         for e in &entries {
             let n: u32 = e.phase.to_string().parse().unwrap();

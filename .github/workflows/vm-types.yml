@@ -36,6 +36,7 @@ on:
       - 'ops/ansible/roles/release-file/**'
       - 'ops/scripts/tap-endstate.py'
       - 'crates/goatbuilder/src/joinnode.rs'
+      - 'crates/goatbuilder/src/joinnode/**'
       - 'crates/goatbuilder/src/targets.rs'
       - 'crates/goatbuilder/src/source.rs'
       - 'crates/goatbuilder/src/services.rs'

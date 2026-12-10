@@ -13,7 +13,7 @@ A joining site replicates the founder's NetBird, Spock and Ory databases. Some o
 - **Shared with the founder.** If a joiner gets a fresh value, it looks healthy and cannot take part. NetBird cannot decrypt the replicated rows, which were encrypted with the founder's `DataStoreEncryptionKey`. Spock does not replicate. Kratos and Hydra cannot read the replicated identity data, which was encrypted with the founder's cipher and system secrets.
 - **The site's own.** If a joiner copies one of these, two sites share a credential, and a compromise or a rotation at one site forces a change at the other.
 
-Today `join-node` uses both classes and creates neither. Phase 13 reads `<SITE>_PG_PASS`, `<SITE>_NB_ENCKEY` and `<SITE>_BKP_KEY` from the environment, through the play's env lookup after `with-secrets` has resolved them (`ev_secrets` in `crates/goatbuilder/src/joinnode.rs`). The input listing names them as required (`crates/goatbuilder/src/inputs/joinnode.rs`). A person writes them first. `newsite-secrets.sh` cannot do it for a joiner: it mints every value fresh, and its header warns that a join must reuse the cluster's shared secrets.
+Today `join-node` uses both classes and creates neither. Phase 13 reads `<SITE>_PG_PASS`, `<SITE>_NB_ENCKEY` and `<SITE>_BKP_KEY` from the environment, through the play's env lookup after `with-secrets` has resolved them (`ev_secrets` in `crates/goatbuilder/src/joinnode/converge.rs`). The input listing names them as required (`crates/goatbuilder/src/inputs/joinnode.rs`). A person writes them first. `newsite-secrets.sh` cannot do it for a joiner: it mints every value fresh, and its header warns that a join must reuse the cluster's shared secrets.
 
 ## 2. The two classes
 
@@ -38,7 +38,7 @@ The NetBird API token is not in either class: a joining site has no NetBird API 
 
 A new step in `join-node`'s phase 3 for a joining site's core node (`goatnet_founder: false`, `--class core`). It runs on the operator's machine. It changes the operator's secret store and reference files only, never the node. Phase 3 holds the checks that run before the node changes (the config preflight and the clock); before it, phase 2 only seeds the SSH key. So a missing founder value stops the run before phase 4 changes the node.
 
-`goatbuilder standup` builds a joining site's first core host with the same step in its own phase 3, in place of `newsite-secrets.sh` (`joiner_site_secrets_step` in `crates/goatbuilder/src/joinnode.rs`, called by both commands). **Built**, tested on the plan (`a_joiners_phase_3_takes_the_shared_secrets_from_its_founder` in `crates/goatbuilder/src/standup.rs`), not measured. `standup` refuses a site that declares `goatnet_founder: false` and names no `join_founder_site` before it plans anything (GB-250), as `join-node` does.
+`goatbuilder standup` builds a joining site's first core host with the same step in its own phase 3, in place of `newsite-secrets.sh` (`joiner_site_secrets_step` in `crates/goatbuilder/src/joinnode/preflight.rs`, called by both commands). **Built**, tested on the plan (`a_joiners_phase_3_takes_the_shared_secrets_from_its_founder` in `crates/goatbuilder/src/standup.rs`), not measured. `standup` refuses a site that declares `goatnet_founder: false` and names no `join_founder_site` before it plans anything (GB-250), as `join-node` does.
 
 In order:
 
