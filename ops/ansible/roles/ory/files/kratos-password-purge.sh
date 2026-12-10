@@ -12,9 +12,16 @@
 # database has no Spock node, there is one site and it owns every identity.
 # Each row's identifiers go with it (ON DELETE CASCADE).
 #
+# It deletes nothing while any identity it would purge is active and holds no
+# passwordless WebAuthn credential (the check of files/ory-passkey-gaps.sh, for
+# exactly these identities, in the same transaction as the delete): passwords
+# off would lock that person out, and the hash is their last way in.
+#
 # Prints `deleted <n>` and `remaining <n>` (password rows left in this
 # database, owned by other sites until they run it too).
 #   exit 0  ran
+#   exit 1  refused: the identities without a passwordless passkey, one
+#           `<id> <email>` line each on stdout; nothing was deleted
 #   exit 2  the database could not be written or read (stderr says why)
 set -euo pipefail
 pg="${1:-postgres-a}"
@@ -27,22 +34,40 @@ DECLARE
                      AND to_regprocedure('public.goat_is_this_node(text)') IS NOT NULL
                      AND to_regprocedure('public.goat_local_node()') IS NOT NULL;
   local_node text;
+  gaps text;
   n bigint;
 BEGIN
   IF owner_aware THEN
     EXECUTE 'SELECT public.goat_local_node()' INTO local_node;
   END IF;
+  -- The password rows this site deletes: its own identities' (every one where
+  -- there is no owner record or Spock node).
+  CREATE TEMP TABLE purge_target ON COMMIT DROP AS
+    SELECT c.id AS credential_id, c.identity_id
+      FROM public.identity_credentials c
+      JOIN public.identity_credential_types t ON t.id = c.identity_credential_type_id
+     WHERE t.name = 'password';
   IF owner_aware AND local_node IS NOT NULL THEN
-    EXECUTE 'DELETE FROM public.identity_credentials c
-               USING public.identity_credential_types t, public.identities i
-              WHERE t.id = c.identity_credential_type_id AND t.name = ''password''
-                AND i.id = c.identity_id
-                AND public.goat_is_this_node(public.goat_identity_owner(i.metadata_admin::jsonb))';
-  ELSE
-    DELETE FROM public.identity_credentials c
-     USING public.identity_credential_types t
-     WHERE t.id = c.identity_credential_type_id AND t.name = 'password';
+    EXECUTE 'DELETE FROM purge_target p USING public.identities i
+              WHERE i.id = p.identity_id
+                AND NOT public.goat_is_this_node(public.goat_identity_owner(i.metadata_admin::jsonb))';
   END IF;
+  SELECT string_agg(i.id::text || ' ' || coalesce(i.traits ->> 'email', ''), E'\\n' ORDER BY i.id::text)
+    INTO gaps
+    FROM public.identities i
+   WHERE i.state = 'active'
+     AND i.id IN (SELECT identity_id FROM purge_target)
+     AND NOT EXISTS (
+           SELECT 1
+             FROM public.identity_credentials c
+             JOIN public.identity_credential_types t ON t.id = c.identity_credential_type_id
+            CROSS JOIN LATERAL jsonb_array_elements(coalesce(c.config::jsonb -> 'credentials', '[]'::jsonb)) AS cred
+            WHERE c.identity_id = i.id AND t.name = 'webauthn'
+              AND coalesce((cred ->> 'is_passwordless')::boolean, false));
+  IF gaps IS NOT NULL THEN
+    RAISE EXCEPTION USING MESSAGE = 'passkey gaps' || E'\\n' || gaps;
+  END IF;
+  DELETE FROM public.identity_credentials WHERE id IN (SELECT credential_id FROM purge_target);
   GET DIAGNOSTICS n = ROW_COUNT;
   RAISE NOTICE 'deleted %', n;
 END \$\$;
@@ -50,6 +75,11 @@ SELECT 'remaining ' || count(*) FROM public.identity_credentials c
   JOIN public.identity_credential_types t ON t.id = c.identity_credential_type_id
  WHERE t.name = 'password';"
 if ! out=$(docker exec -u postgres "$pg" psql -U postgres -d kratos -X -v ON_ERROR_STOP=1 -tAq -c "$sql" 2>&1); then
+  if printf '%s\n' "$out" | grep -q 'passkey gaps'; then
+    # the refusal: print the identities, one per line, without psql's prefix
+    printf '%s\n' "$out" | sed -n '/passkey gaps/,$p' | sed '1d; /^CONTEXT:/,$d; s/^ERROR: *//'
+    exit 1
+  fi
   echo "cannot purge password rows in the kratos database of container $pg: $(printf '%s' "$out" | tr '\n' ' ')" >&2
   exit 2
 fi

@@ -8,7 +8,10 @@ files/kratos-password-rows.sh, against it with `docker exec` as the role does:
 
   1. one site: with no hub-authority functions, the purge deletes every
      password row and nothing else, and the done check passes;
-  2. two owners: with goat_local_node, goat_identity_owner and goat_is_this_node
+  2. a gap: an active identity it would purge that holds no passwordless
+     passkey makes it refuse (exit 1, naming the identity) and delete nothing;
+     once that identity holds one, it purges;
+  3. two owners: with goat_local_node, goat_identity_owner and goat_is_this_node
      present (stubbed here as hub-authority/kratos.sql defines their contract),
      the purge at zagros_a deletes zagros_a's identities' password rows only, the
      done check lists zagros_b's with its owner, and the purge at zagros_b
@@ -144,7 +147,31 @@ def main() -> int:
         rc, out = role_script("kratos-password-rows.sh")
         check(rc == 0 and out == "", "one site: the done check passes", f"exit {rc}")
 
-        # 2. two owners
+        # 2. a gap: c1 holds a password only
+        reset()
+        psql("""INSERT INTO probe(name, owner) VALUES ('c1', 'zagros_a');
+INSERT INTO identities (id, schema_id, traits, metadata_admin, created_at, updated_at, nid, state, state_changed_at)
+  SELECT id, 'default', jsonb_build_object('email', 'c1@example.org'), '{}'::jsonb, now(), now(), '""" + NID + """', 'active', now()
+    FROM probe WHERE name = 'c1';
+INSERT INTO identity_credentials (id, config, identity_credential_type_id, identity_id, created_at, updated_at, nid)
+  SELECT gen_random_uuid(), '{"hashed_password":"$2a$12$probe"}'::jsonb,
+         (SELECT id FROM identity_credential_types WHERE name = 'password'), id, now(), now(), '""" + NID + """'
+    FROM probe WHERE name = 'c1';""")
+        before = counts()
+        rc, out = role_script("kratos-password-purge.sh")
+        after = counts()
+        check(rc == 1 and out.endswith(" c1@example.org") and len(out.splitlines()) == 1 and after == before,
+              "a gap: an active identity it would purge with no passwordless passkey makes it refuse and delete nothing",
+              f"exit {rc}: {out!r}; {before} -> {after}")
+        psql("""INSERT INTO identity_credentials (id, config, identity_credential_type_id, identity_id, created_at, updated_at, nid)
+  SELECT gen_random_uuid(), '{"credentials":[{"id":"Bg==","public_key":"Bg==","is_passwordless":true}]}'::jsonb,
+         (SELECT id FROM identity_credential_types WHERE name = 'webauthn'), id, now(), now(), '""" + NID + """'
+    FROM probe WHERE name = 'c1';""")
+        rc, out = role_script("kratos-password-purge.sh")
+        check(rc == 0 and "deleted 4" in out and "remaining 0" in out,
+              "a gap: once that identity holds a passwordless passkey, it purges", out.replace(chr(10), ", "))
+
+        # 3. two owners
         reset()
         psql(owner_functions("zagros_a"))
         rc, out = role_script("kratos-password-purge.sh")
