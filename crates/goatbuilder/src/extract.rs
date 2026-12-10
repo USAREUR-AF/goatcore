@@ -1456,7 +1456,10 @@ mod tests {
         assert_eq!(ids, ["a1", "b2"], "sorted by id");
         let (al, bo) = (&d["people"][0]["fields"], &d["people"][1]["fields"]);
         assert_eq!(bo["sponsor"], "ana");
-        assert_eq!(bo["created_site"], "zagros-c", "a transferred person keeps the site that created it, as its site id");
+        assert_eq!(
+            bo["created_site"], "zagros-c",
+            "a transferred person keeps the site that created it, as its site id"
+        );
         assert!(al["sponsor"]["unrecorded"].is_string());
         assert_eq!(al["roles"]["netbird_role"], "admin");
         assert!(bo["roles"]["netbird_role"]["unrecorded"].is_string());
