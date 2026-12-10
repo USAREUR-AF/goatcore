@@ -50,7 +50,7 @@ If run 1 does not show the saturation at 50 peers, the peer count or offer rate 
 | `pq_mlkem_enabled` | group_vars, read by every enrollment surface that reads `rosenpass_enabled` today | adds `--enable-pq-mlkem` to `netbird up`; sets the management account floor to at least permissive |
 | `pq_mlkem_strict` | same | adds `--pq-mlkem-strict`, and implies `pq_mlkem_enabled`; sets the management floor to strict |
 
-Both default to `false` in `ops/ansible/group_vars/all.yml`; `ops/ansible/group_vars/_examples/mesh-post-quantum.example.yml` shows a goatnet's values. Rosenpass and ML-KEM are never on together: each surface that could emit both refuses.
+Both default to `false` in `ops/ansible/group_vars/all.yml`; `ops/ansible/group_vars/_examples/mesh-post-quantum.example.yml` shows a goatnet's values. A goatnet sets `rosenpass_enabled` or ML-KEM, never both. `mesh-enroll-host.yml`, `ops/preflight-enrollment.sh` and the enrollment bundle refuse both; the operator onboarding bundle and `goat admin onboard` print the flags of each setting, and a NetBird client given both runs ML-KEM and turns Rosenpass off.
 
 | Surface | Reads the settings as | State |
 |---|---|---|
