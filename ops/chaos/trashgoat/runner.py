@@ -36,6 +36,7 @@ CANARY_KEY = "chaos/canary/v1"
 CANARY_HZ = 10
 CANARY_BOUND_S = 1.0
 STORAGE_SLACK = 1024 * 1024
+STORAGE_PER_KEY = 4096
 FIRST_SPEC_ID = 9000
 
 
@@ -154,14 +155,19 @@ def check_no_starvation(sent, received, bound_s=CANARY_BOUND_S):
     return fails, {"canary_sent": len(sent), "canary_missed": len(missed), "canary_worst_s": round(worst, 3)}
 
 
-def check_storage_bounded(before, after, published_bytes, leftover):
-    """Sizes in bytes of the storage directory; leftover: keys get still returns after the cleanse."""
+def check_storage_bounded(before, after, published_bytes, keys, leftover):
+    """Sizes in bytes of the storage directory; keys published; leftover: keys get still returns after the cleanse.
+
+    ADR 1322 decision 3: the bound is the bytes published, plus STORAGE_PER_KEY for each
+    key (RocksDB's own record per key), plus STORAGE_SLACK; RocksDB keeps deleted values
+    until it compacts, so the directory does not shrink at once."""
     fails = []
     growth = after - before
     if leftover:
         fails.append(f"{len(leftover)} keys still returned after the cleanse, first {sorted(leftover)[0]}")
-    if growth > published_bytes + STORAGE_SLACK:
-        fails.append(f"storage grew {growth} bytes, more than the {published_bytes} published plus 1 MiB")
+    if growth > published_bytes + STORAGE_PER_KEY * keys + STORAGE_SLACK:
+        fails.append(f"storage grew {growth} bytes, more than the {published_bytes} published plus "
+                     f"4 KiB for each of {keys} keys plus 1 MiB")
     return fails, {"storage_growth_bytes": growth, "published_bytes": published_bytes, "left_after_cleanse": len(leftover)}
 
 
@@ -285,7 +291,7 @@ def run_scenario(zenoh, session, canary, sc, spec_id, args):
         elif check == "no_starvation":
             f, m = check_no_starvation(*canary.window(start, end))
         elif check == "storage_bounded":
-            f, m = check_storage_bounded(before, after, sum(s for _, s in sc["keys"]), leftover)
+            f, m = check_storage_bounded(before, after, sum(s for _, s in sc["keys"]), len(sc["keys"]), leftover)
         else:
             f, m = check_fabric_up({args.router: running(args.router), args.trashgoat: running(args.trashgoat)},
                                    bool(recv_after))

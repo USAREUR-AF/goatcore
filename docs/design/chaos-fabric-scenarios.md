@@ -26,7 +26,7 @@ The topic pattern is `trashgoat/<name>/v1/{seq}` and the cadence fixes the count
 |---|---|---|---|
 | `no_silent_drop` | `session.get` of each key after the cadence; trashgoat's `publish failed` lines | every key is stored at its published size, or reported as failed | built |
 | `no_starvation` | the canary's publish and arrival times over the scenario's window | every canary sample arrives, each within 1 s | built |
-| `storage_bounded` | `du -sb /var/zenoh` in the router before the scenario and after its cleanse; `session.get` after the cleanse | nothing is returned after the cleanse, and the directory grew by no more than the bytes published plus 1 MiB (RocksDB keeps deleted values until compaction, so the directory does not shrink at once) | built |
+| `storage_bounded` | `du -sb /var/zenoh` in the router before the scenario and after its cleanse; `session.get` after the cleanse | nothing is returned after the cleanse, and the directory grew by no more than the bytes published plus 4 KiB per key plus 1 MiB (RocksDB keeps deleted values until compaction, so the directory does not shrink at once) | built |
 | `fabric_up` | `docker inspect` of both containers; a canary published after the scenario | both run and the canary arrives | built |
 | `audit_sees_every_publish` | the audit subscriber's NDJSON records under `trashgoat/<name>/**` against the keys published | equal counts | designed, not built |
 

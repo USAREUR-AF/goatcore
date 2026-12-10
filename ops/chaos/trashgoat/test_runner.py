@@ -113,11 +113,22 @@ def test_no_starvation():
 
 def test_storage_bounded():
     mib = 1024 * 1024
-    assert runner.check_storage_bounded(1000, 1000 + 12 * mib, 12 * mib, set())[0] == []
-    fails, m = runner.check_storage_bounded(0, 14 * mib, 12 * mib, {"trashgoat/s/v1/0"})
+    assert runner.check_storage_bounded(1000, 1000 + 12 * mib, 12 * mib, 1, set())[0] == []
+    # 6000 keys of 1 KiB: RocksDB's own record per key is allowed for each key.
+    assert runner.check_storage_bounded(0, 7349732, 6144000, 6000, set())[0] == []
+    fails, m = runner.check_storage_bounded(0, 14 * mib, 12 * mib, 1, {"trashgoat/s/v1/0"})
     assert m["storage_growth_bytes"] == 14 * mib
     assert fails[0] == "1 keys still returned after the cleanse, first trashgoat/s/v1/0"
-    assert fails[1].startswith("storage grew 14680064 bytes, more than the 12582912 published plus 1 MiB")
+    assert fails[1] == "storage grew 14680064 bytes, more than the 12582912 published plus 4 KiB for each of 1 keys plus 1 MiB"
+
+
+def test_the_storage_bound_is_the_one_adr_1322_states():
+    adr_dir = os.path.join(HERE, "..", "..", "..", "docs", "adr")
+    adr = next(f for f in os.listdir(adr_dir) if f.startswith("1322-"))
+    text = open(os.path.join(adr_dir, adr), encoding="utf-8").read()
+    assert ("has grown by no more than the bytes the scenario published, plus 4 KiB for each key, plus 1 MiB"
+            in text), "ADR 1322 decision 3's storage bound changed: change runner.py's to match"
+    assert runner.STORAGE_PER_KEY == 4 * 1024 and runner.STORAGE_SLACK == 1024 * 1024
 
 
 def test_fabric_up():
