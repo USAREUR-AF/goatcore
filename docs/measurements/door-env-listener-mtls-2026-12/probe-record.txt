@@ -1,8 +1,8 @@
 # Front door to the authenticated doors on each surface role's own door env (DOOR_ENV): probe record
 
 Probe: ops/ansible/roles/oauth2-proxy-surface/tests/listener-mtls-probe.sh, route mode with DOOR_ENV
-goatcore commit: 6aa5e86aa4b4a83cf1ee2783e10bd1a2721f2d4c for A to G (the pull request's head changes only lines taken when DOOR_API_PATH or DOOR_SKIP_AUTH_PATH is set, which A to G do not set); 13bbe768eddbe1776c1feca8b272eb993e7a01e2 for H to K (the files the probe runs are the same at the pull request's head)
-Target: design row 7, the doors of four surface roles in goatstuff; Traefik -> oauth2-proxy-<surface>'s mutual-TLS listener (:4443) through the route file's own service and serversTransport, the door running the env file its own role renders, lab host cloud-horse (amd64, Docker), jobs hop-traefik-web-door-env-probe-1 (A to G) and hop-traefik-web-panoscope-door-probe-2 (H to K)
+goatcore commit: 6aa5e86aa4b4a83cf1ee2783e10bd1a2721f2d4c for A to G (the pull request's head changes only lines taken when DOOR_API_PATH or DOOR_SKIP_AUTH_PATH is set, which A to G do not set); 13bbe768eddbe1776c1feca8b272eb993e7a01e2 for H to M (the files the probe runs are the same at the pull request's head)
+Target: design row 7, the doors of four surface roles in goatstuff; Traefik -> oauth2-proxy-<surface>'s mutual-TLS listener (:4443) through the route file's own service and serversTransport, the door running the env file its own role renders, lab host cloud-horse (amd64, Docker), jobs hop-traefik-web-door-env-probe-1 (A to G) hop-traefik-web-panoscope-door-probe-2 (H to K) and hop-traefik-web-door-env-control-1 (L, M)
 Route and env files: rendered with ansible-playbook from the goatstuff roles with each door's listener switch on (and off, for the rollback check), client and cookie secrets set to throwaway test values:
   herd (roles/herd, commit 75c80f7), microscope (roles/microscope, commit e251026, its -cli router left out), netvis (roles/netvis, commit 7d212d7), panoscope (roles/panoscope, commit 6c73754)
 Door image: ghcr.io/usareur-af/goat-oauth2-proxy-fips@sha256:07e92b7195a02a1f72ac299aef3020d4a55ee2ffc12030e68629adb390b08370 (fleet pin oauth2-proxy-surface-upstream-mtls)
@@ -17,6 +17,10 @@ upstream that file names, and the issuer gives the signed-in identity the first 
 on the netvis route without DOOR_ENV (oauth2-proxy-surface's env), as a regression check of route mode. H to K run the panoscope door
 with DOOR_API_PATH /api/snapshot and DOOR_SKIP_AUTH_PATH /healthz (lm-17, lm-18): on its own env, whose routes are ^/(ws|api/) and
 ^/healthz$, and on oauth2-proxy-surface's env given the same routes in DOOR_API_ROUTES and DOOR_SKIP_AUTH_ROUTES.
+L and M are negative controls, upstream Traefik, each on panoscope's own env with one line changed, showing the door runs the
+DOOR_ENV file: L admits spiffe://<trust domain>/oauth2-proxy-panoscope-other beside Traefik in OAUTH2_PROXY_TLS_CLIENT_SPIFFE_IDS and
+fails exactly lm-7; M sets OAUTH2_PROXY_API_ROUTES=^/no-such-api/ and fails exactly lm-17. An env without Traefik's ID is refused
+by the render before any part runs.
 
 ## A: herd, DOOR_ENV, upstream Traefik (exit 0)
 door oauth2-proxy-herd at herd.zagros-b.zagros.example.org, trust domain zagros-b.zagros.example.org, route herd-on.yml, env herd-door-on.env, upstream herd:3000
@@ -267,3 +271,53 @@ PASS  group: lm-14 a FIPS client offering SecP256r1MLKEM768 first ends on it
 PASS  group: lm-15 a FIPS client offering only P-384 ends on it (classical floor)
 PASS  rollback: lm-19 with the switch off Traefik reaches the service through the door's 4180 over plain HTTP
 listener-mtls-probe: every part passed
+
+## L: control: panoscope, DOOR_ENV admitting the -other ID beside Traefik, upstream Traefik (exit 1)
+door oauth2-proxy-panoscope at panoscope.zagros-b.zagros.example.org, trust domain zagros-b.zagros.example.org, route panoscope-on.yml, env c1.env, upstream panoscope:8080
+PASS  module: lm-1 the door's oauth2-proxy binary is built with GOFIPS140=v1.0.0-c2097c7c
+PASS  module: lm-2 the door's oauth2-proxy runs with GODEBUG=fips140=only
+PASS  approved: lm-3 a signed-in request through Traefik reaches the service behind the door (HTTP 200)
+PASS  approved: lm-4 the hop carried TLS 1.3 TLS_AES_128_GCM_SHA256
+PASS  approved: lm-5 the door's 4443: TLS 1.3 TLS_AES_256_GCM_SHA384 over P-256 with Traefik's SVID, the door's SVID verified against the SPIRE bundle (ok TLS_AES_256_GCM_SHA384 )
+PASS  refused: lm-6 the door's 4443: no client certificate (alert certificate required alert number 116)
+FAIL  refused: lm-7 the door's 4443: a valid SVID that is not Traefik's (spiffe://zagros-b.zagros.example.org/oauth2-proxy-panoscope-other) was not refused with an alert (ok TLS_AES_256_GCM_SHA384 )
+PASS  refused: lm-8 the door's 4443: TLS 1.3 ChaCha20-Poly1305 only (alert handshake failure alert number 40)
+PASS  refused: lm-9 the door's 4443: TLS 1.2 ChaCha20-Poly1305 only (alert number 70 alert protocol version)
+PASS  refused: lm-10 the door's 4443: X25519 only (alert handshake failure alert number 40)
+PASS  refused: lm-11 the door's 4443: a FIPS client offering only X25519MLKEM768 is refused (remote error: tls: handshake failure)
+PASS  door: lm-16 a request with no session through Traefik is sent to the issuer (HTTP 302)
+PASS  door: lm-17 /api/snapshot with no session answers 401 (api_routes ^/(ws|api/))
+PASS  door: lm-18 /healthz with no session answers 200 (skip_auth_routes ^/healthz$)
+PASS  door: lm-20 a signed-in websocket upgrade through Traefik and the door's 4443 comes back 101
+PASS  refused: lm-12 Traefik refuses a door presenting spiffe://zagros-b.zagros.example.org/oauth2-proxy-panoscope-other (HTTP 500)
+PASS  group: lm-13 Traefik's handshake ended on SecP256r1MLKEM768 after one HelloRetryRequest (offered X25519MLKEM768,SecP256r1MLKEM768,SecP384r1MLKEM1024,X25519,CurveP256,CurveP384,CurveP521)
+PASS  group: lm-14 a FIPS client offering SecP256r1MLKEM768 first ends on it
+PASS  group: lm-15 a FIPS client offering only P-384 ends on it (classical floor)
+PASS  rollback: lm-19 with the switch off Traefik reaches the service through the door's 4180 over plain HTTP
+listener-mtls-probe: 1 part(s) failed
+
+## M: control: panoscope, DOOR_ENV with OAUTH2_PROXY_API_ROUTES=^/no-such-api/, upstream Traefik (exit 1)
+door oauth2-proxy-panoscope at panoscope.zagros-b.zagros.example.org, trust domain zagros-b.zagros.example.org, route panoscope-on.yml, env c2.env, upstream panoscope:8080
+PASS  module: lm-1 the door's oauth2-proxy binary is built with GOFIPS140=v1.0.0-c2097c7c
+PASS  module: lm-2 the door's oauth2-proxy runs with GODEBUG=fips140=only
+PASS  approved: lm-3 a signed-in request through Traefik reaches the service behind the door (HTTP 200)
+PASS  approved: lm-4 the hop carried TLS 1.3 TLS_AES_128_GCM_SHA256
+PASS  approved: lm-5 the door's 4443: TLS 1.3 TLS_AES_256_GCM_SHA384 over P-256 with Traefik's SVID, the door's SVID verified against the SPIRE bundle (ok TLS_AES_256_GCM_SHA384 )
+PASS  refused: lm-6 the door's 4443: no client certificate (alert certificate required alert number 116)
+PASS  refused: lm-7 the door's 4443: a valid SVID that is not Traefik's (spiffe://zagros-b.zagros.example.org/oauth2-proxy-panoscope-other) (alert bad certificate alert number 42)
+PASS  refused: lm-8 the door's 4443: TLS 1.3 ChaCha20-Poly1305 only (alert handshake failure alert number 40)
+PASS  refused: lm-9 the door's 4443: TLS 1.2 ChaCha20-Poly1305 only (alert number 70 alert protocol version)
+PASS  refused: lm-10 the door's 4443: X25519 only (alert handshake failure alert number 40)
+PASS  refused: lm-11 the door's 4443: a FIPS client offering only X25519MLKEM768 is refused (remote error: tls: handshake failure)
+PASS  door: lm-16 a request with no session through Traefik is sent to the issuer (HTTP 302)
+FAIL  door: lm-17 /api/snapshot with no session answered '302 https://issuer/authorize?approval_prompt=force&client_id=panoscope&redirect_uri=https%3A%2F%2Fpanoscope.zagros-b.zagros.example.org%2Foauth2%2Fcallback&response_type=code&scope=openid+profile+email+groups+offline_access&state=fQC93SICdjKdS0XE15gNDD68WQgdqifEq1TzZ4xPzPE%3A%2Fapi%2Fsnapshot', expected 401
+PASS  door: lm-18 /healthz with no session answers 200 (skip_auth_routes ^/healthz$)
+PASS  door: lm-20 a signed-in websocket upgrade through Traefik and the door's 4443 comes back 101
+PASS  refused: lm-12 Traefik refuses a door presenting spiffe://zagros-b.zagros.example.org/oauth2-proxy-panoscope-other (HTTP 500)
+PASS  group: lm-13 Traefik's handshake ended on SecP256r1MLKEM768 after one HelloRetryRequest (offered X25519MLKEM768,SecP256r1MLKEM768,SecP384r1MLKEM1024,X25519,CurveP256,CurveP384,CurveP521)
+PASS  group: lm-14 a FIPS client offering SecP256r1MLKEM768 first ends on it
+PASS  group: lm-15 a FIPS client offering only P-384 ends on it (classical floor)
+PASS  rollback: lm-19 with the switch off Traefik reaches the service through the door's 4180 over plain HTTP
+listener-mtls-probe: 1 part(s) failed
+
+Controls: L failed exactly lm-7 and M exactly lm-17, as expected (job result rc=0).
