@@ -490,7 +490,10 @@ pub fn pem_certs(pem: &[u8]) -> Result<Vec<(String, String)>, String> {
         let c = p
             .parse_x509()
             .map_err(|e| format!("its certificate {} does not parse ({e})", i + 1))?;
-        out.push((super::confirm::sha256(&p.contents), c.subject().to_string()));
+        out.push((
+            crate::federate::confirm::sha256(&p.contents),
+            c.subject().to_string(),
+        ));
     }
     if out.is_empty() {
         return Err("it holds no certificate".into());
@@ -506,8 +509,8 @@ pub fn pem_certs(pem: &[u8]) -> Result<Vec<(String, String)>, String> {
 /// globally or on an endpoint; and a listen or connect endpoint, in the list
 /// or the per-mode form, that is not `tls/` or `quic/`.
 pub fn rendered_root_ca(text: &str) -> Result<String, String> {
-    use super::acl_entries::{Kind, Node};
-    let root = super::acl_entries::parse(text)?;
+    use crate::federate::acl_entries::{Kind, Node};
+    let root = crate::federate::acl_entries::parse(text)?;
     fn walk(n: &Node, path: &str) -> Result<(), String> {
         match &n.kind {
             Kind::Object(m) => {
@@ -854,8 +857,10 @@ pub fn compose_mounts(text: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 /// The role's compose template, as this goatbuilder was built with it.
-const COMPOSE_TEMPLATE: &str =
-    include_str!("../../../../ops/ansible/roles/goat-zenoh/templates/docker-compose.yml.j2");
+const COMPOSE_TEMPLATE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../ops/ansible/roles/goat-zenoh/templates/docker-compose.yml.j2"
+));
 
 /// The form of each value the compose template fills, by the variable that
 /// fills it: a pattern for the whole value, with no quote, line break, space
@@ -1624,7 +1629,7 @@ fn peering_core_addresses(repo: &Path, group: &str) -> BTreeSet<String> {
             continue;
         }
         let text = std::fs::read_to_string(&f).unwrap_or_default();
-        for (g, ms) in super::site_hosts::groups(&text) {
+        for (g, ms) in crate::federate::site_hosts::groups(&text) {
             if g == group {
                 out.extend(ms.into_iter().map(|m| m.addr));
             }
@@ -1650,8 +1655,8 @@ pub fn find(repo: &Path, core_group: &str) -> Result<Option<RoleCore>, String> {
     let looked = "the groups of ops/ansible/inventory/*.ini (not peering-*.ini) whose group_vars set a variable of roles/goat-zenoh/defaults/main.yml";
     // (group, inventory file, its machines' addresses, its group_vars keys)
     let mut cands: Vec<(String, String, BTreeSet<String>, BTreeSet<String>)> = Vec::new();
-    for (file, text) in super::site_hosts::site_inventories(repo) {
-        for (g, ms) in super::site_hosts::groups(&text) {
+    for (file, text) in crate::federate::site_hosts::site_inventories(repo) {
+        for (g, ms) in crate::federate::site_hosts::groups(&text) {
             if ms.is_empty() || cands.iter().any(|(c, ..)| *c == g) {
                 continue;
             }
@@ -1680,7 +1685,7 @@ pub fn find(repo: &Path, core_group: &str) -> Result<Option<RoleCore>, String> {
     let Some((group, inventory, addrs, keys)) = cands.pop() else {
         return Ok(None);
     };
-    let site_id = super::preflight::group_var(repo, &group, "site_id")
+    let site_id = crate::federate::preflight::group_var(repo, &group, "site_id")
         .or_else(|| group.strip_suffix("_hosts").map(String::from))
         .filter(|s| {
             !s.is_empty()
@@ -2181,11 +2186,13 @@ impl RoleCore {
         }
         let site = plain("goat_router_leaf_site")?.unwrap_or_else(|| self.site_id.clone());
         let root = plain("goat_controller_state_dir")?;
-        super::admit_leaf::goat_leaf(repo, file, &site, root.as_deref()).ok_or_else(|| {
-            not(format!(
-                "cannot be resolved: goat_leaf({file}, {site}) failed"
-            ))
-        })
+        crate::federate::admit_leaf::goat_leaf(repo, file, &site, root.as_deref()).ok_or_else(
+            || {
+                not(format!(
+                    "cannot be resolved: goat_leaf({file}, {site}) failed"
+                ))
+            },
+        )
     }
 
     /// A variable as the role resolves it for this group: the group's own
@@ -2198,7 +2205,7 @@ impl RoleCore {
         let keys = group_keys(repo, &self.group);
         let own = |k: &str| match keys.contains(k) {
             true => Some(
-                super::preflight::group_var(repo, &self.group, k)
+                crate::federate::preflight::group_var(repo, &self.group, k)
                     .unwrap_or_else(|| "{{ templated }}".into()),
             ),
             false => default(k),
@@ -2427,7 +2434,7 @@ pub fn fragment_entry(fragment: &str, them: &str, cn: &str) -> Result<Entry, Str
         match rules.get(&id) {
             None => Ok(None),
             Some(k) if k.is_empty() => Ok(None),
-            Some(k) => match k.iter().find(|x| !super::acl_entries::valid_key_expr(x)) {
+            Some(k) => match k.iter().find(|x| !crate::federate::acl_entries::valid_key_expr(x)) {
                 Some(bad) => Err(format!(
                     "the fragment's rule {id} holds the key expression {bad:?}, which the role cannot render unchanged"
                 )),
@@ -2437,7 +2444,7 @@ pub fn fragment_entry(fragment: &str, them: &str, cn: &str) -> Result<Entry, Str
     };
     let republisher_cn = match subjects.get(&format!("fed-rp-{them}")).map(Vec::as_slice) {
         None | Some([]) => None,
-        Some([one]) if super::acl_entries::valid_cn(one) => Some(one.clone()),
+        Some([one]) if crate::federate::acl_entries::valid_cn(one) => Some(one.clone()),
         Some([one]) => {
             return Err(format!(
                 "the fragment's subject fed-rp-{them} names the CN {one:?}, which the role cannot render unchanged"
@@ -2723,13 +2730,15 @@ pub fn peering_cns(text: &str) -> Vec<(String, String)> {
 /// Refused unless `them` and every entry of `text`'s
 /// `zenoh_sovereign_peerings` hold a sovereign id of 2 to 16 of a-z, 0-9 and
 /// '-', every `cn` and `republisher_cn` only A-Z, a-z, 0-9, '.' and '-', and
-/// every key-expression list ([`super::acl_entries::KEY_EXPR_FIELDS`]) is a
+/// every key-expression list ([`crate::federate::acl_entries::KEY_EXPR_FIELDS`]) is a
 /// list of key expressions without space, quote or backslash, which the
 /// template renders raw between quotes:
 /// the rules of a sovereign are found by its id and CN, so another shape
 /// could not be told apart.
 pub fn check_peerings(text: &str, them: &str) -> Result<(), String> {
-    use super::acl_entries::{valid_cn, valid_key_expr, valid_sovereign, KEY_EXPR_FIELDS};
+    use crate::federate::acl_entries::{
+        valid_cn, valid_key_expr, valid_sovereign, KEY_EXPR_FIELDS,
+    };
     if !valid_sovereign(them) {
         return Err(format!(
             "the partner id '{them}' is not 2 to 16 of a-z, 0-9 and '-'"
@@ -3199,7 +3208,10 @@ mod tests {
     /// an entry holding only sovereign and cn, as phases 9 and 10 leave it.
     #[test]
     fn the_whole_entry_is_read_from_the_fragment() {
-        let frag = include_str!("../../tests/fixtures/backout-role-core/org-admitted.json5");
+        let frag = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/backout-role-core/org-admitted.json5"
+        ));
         let e = fragment_entry(frag, "xab", "fed.xab.xaa.01").unwrap();
         let v = |l: &[&str]| Some(l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(
@@ -4998,7 +5010,10 @@ mod tests {
     /// The role's compose file as its template renders it (rendered by
     /// Ansible from `templates/docker-compose.yml.j2` for the synthetic site
     /// zagros, in check mode).
-    const RENDERED_COMPOSE: &str = include_str!("testdata/goat-zenoh-docker-compose.yml");
+    const RENDERED_COMPOSE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/federate/testdata/goat-zenoh-docker-compose.yml"
+    ));
 
     /// The template's own rendered output passes, and gives its mounts.
     #[test]
@@ -5972,7 +5987,7 @@ mod tests {
         let got = pem_certs(both.as_bytes()).unwrap();
         assert_eq!(
             got.iter().map(|(f, _)| f.clone()).collect::<Vec<_>>(),
-            super::super::confirm::pem_fingerprints(both.as_bytes())
+            crate::federate::confirm::pem_fingerprints(both.as_bytes())
         );
         assert!(
             got[0].1.contains("zagros CA one") && got[1].1.contains("zagros CA two"),
@@ -6049,7 +6064,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect();
-            super::super::admit::role_core(r.path(), "xab", move |k| m.get(k).cloned()).unwrap()
+            crate::federate::admit::role_core(r.path(), "xab", move |k| m.get(k).cloned()).unwrap()
         };
         assert_eq!(core(&[]).map(|c| c.group), Some("core_router".to_string()));
         assert_eq!(
