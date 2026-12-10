@@ -9,7 +9,7 @@ name: quality-rust
 # Weekly, when weekly-path-filtered.yml dispatches it on main: every scope
 # baseline.json names, each split into its shards, against its recorded score;
 # and the CRAP of every function baseline.json lists. A pull request's
-# baseline.json may only improve on its base's (mutants.py ratchet).
+# baseline.json may only improve on the one at its merge base (mutants.py ratchet).
 
 on:
   pull_request:
@@ -42,19 +42,15 @@ jobs:
       shards: ${{ steps.p.outputs.shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # the ratchet reads baseline.json at the merge base
       - name: crap.py proves its parsing on fixtures
         run: python3 ops/quality/rust/crap.py --self-test
-      - name: the baseline only improves on the base branch's
+      - name: the baseline only improves on the one at the merge base
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: |
-          git fetch --no-tags --depth=1 origin "$BASE_REF"
-          if git show "FETCH_HEAD:ops/quality/rust/baseline.json" > "$RUNNER_TEMP/base-baseline.json" 2>/dev/null; then
-            python3 ops/quality/rust/mutants.py ratchet "$RUNNER_TEMP/base-baseline.json"
-          else
-            echo "the base branch has no ops/quality/rust/baseline.json: nothing to compare"
-          fi
+        run: python3 ops/quality/rust/mutants.py ratchet --base "origin/$BASE_REF"
       - id: p
         run: |
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"

@@ -48,23 +48,23 @@ class DiffFloor(unittest.TestCase):
 
 
 class Ratchet(unittest.TestCase):
-    """A pull request's baseline.json may only improve on its base's:
-    `mutants.py ratchet` compares the two, since every other check reads the
-    pull request's own copy."""
+    """A pull request's baseline.json may only improve on the one at its merge
+    base: `mutants.py ratchet` compares the two, since every other check reads
+    the pull request's own copy."""
 
     BASE = {
-        "mutants": {"diff_floor": 0.5, "scopes": {"s": {"score": 0.6}}},
-        "crap": {"functions": [{"file": "pkg/src/a.rs", "function": "T::f", "crap": 100.0}]},
+        "mutants": {"diff_floor": 0.5, "scopes": {"s": {"files": ["pkg/src/a.rs"], "shards": 2, "score": 0.6}}},
+        "crap": {"threshold": 30, "functions": [{"file": "pkg/src/a.rs", "function": "T::f", "crap": 100.0}]},
     }
 
-    def found(self, head, src="fn f() {}\n"):
+    def found(self, head, src="fn f() {}\n", touched=frozenset()):
         import tempfile
         m = load_mutants()
         with tempfile.TemporaryDirectory() as d:
             repo = pathlib.Path(d)
             (repo / "crates/pkg/src").mkdir(parents=True)
             (repo / "crates/pkg/src/a.rs").write_text(src)
-            return m.ratchet(json.loads(json.dumps(self.BASE)), head, repo)
+            return m.ratchet(json.loads(json.dumps(self.BASE)), head, repo, touched)
 
     def head(self, **change):
         h = json.loads(json.dumps(self.BASE))
@@ -102,6 +102,21 @@ class Ratchet(unittest.TestCase):
         dropped["crap"]["functions"] = []
         self.assertTrue(self.found(dropped, src="fn f() {}\n"))
         self.assertEqual(self.found(dropped, src="fn g() {}\n"), [])
+
+    def test_a_higher_threshold_or_a_changed_scope_fails(self):
+        self.assertTrue(self.found(self.head(crap__threshold=40)))
+        narrower = self.head()
+        narrower["mutants"]["scopes"]["s"]["files"] = []
+        self.assertTrue(self.found(narrower))
+        remeasured = self.head()
+        remeasured["mutants"]["scopes"]["s"].update(score=0.7, total=10, measured_at="abc")
+        self.assertEqual(self.found(remeasured), [])
+
+    def test_a_row_added_for_a_file_the_change_edits_fails_and_for_another_passes(self):
+        added = self.head()
+        added["crap"]["functions"].append({"file": "pkg/src/b.rs", "function": "g", "crap": 50.0})
+        self.assertTrue(self.found(added, touched=frozenset({"crates/pkg/src/b.rs"})))
+        self.assertEqual(self.found(added, touched=frozenset({"crates/pkg/src/c.rs"})), [])
 
 
 if __name__ == "__main__":
