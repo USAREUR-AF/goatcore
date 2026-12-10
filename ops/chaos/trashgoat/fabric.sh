@@ -20,7 +20,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # Router: ops/pins/fleet-pins.yaml's zenoh-router fleet digest (zenohd 1.10.2,
 # RocksDB backend baked in). trashgoat: goatstuff's image as published by
 # goat-trashgoat-image.yml (built 2026-12-07).
-ROUTER_IMAGE="ghcr.io/usareur-af/zenoh-pqc-fips@sha256:0f5265daf9cafa34e922b3df63026f24aa4f9f569b38e15e6fb5095e2a9588ef"
+ROUTER_IMAGE="ghcr.io/usareur-af/zenoh-pqc-fips@sha256:916ed3e4ae37d08178b0fc7d6eed38b93650ab580e046636414fd48279d763e3"
 TRASHGOAT_IMAGE="ghcr.io/usareur-af/goat-trashgoat@sha256:945d8d6138487d01afc1e2c750eeaef72869c108ffeddcdddb09297c002c166a"
 # goatstuff's audit-subscriber-image.yml (built 2026-12-10).
 AUDIT_IMAGE="ghcr.io/usareur-af/goat-audit-subscriber@sha256:4cfd1d9c28fbda6dae7fc74b97d4b31c99dd96a56a72adbb0b1bc2b3e792a577"

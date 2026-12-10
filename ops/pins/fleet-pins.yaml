@@ -185,9 +185,9 @@ components:
     deploy_playbook: zenoh-deploy.yml
     render_watch:
     - /opt/{{ zenoh_stack }}/docker-compose.yml
-    fleet: ghcr.io/{{ ghcr_org }}/zenoh-pqc-fips@sha256:0f5265daf9cafa34e922b3df63026f24aa4f9f569b38e15e6fb5095e2a9588ef
-    # the commit its sha-e3e36b4 image was built from
-    source_commit: e3e36b4ae21f81ec26c78ac77e67661225006db7
+    fleet: ghcr.io/{{ ghcr_org }}/zenoh-pqc-fips@sha256:916ed3e4ae37d08178b0fc7d6eed38b93650ab580e046636414fd48279d763e3
+    # the commit its sha-1155613 image was built from
+    source_commit: 115561335d498e5c9b87cf0d7aaf7dcab3feef68
   portal:
     owns_state: true
     rollback: restore-required
