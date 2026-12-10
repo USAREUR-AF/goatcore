@@ -855,8 +855,9 @@ jobs:
             ${{ steps.layered.outputs.labels }}
 
       # The PostgreSQL 18 image beside 16: the same tags with the suffix
-      # -pg18. Built from the sources on every run (nothing of 18 is pinned
-      # in ci-image.txt), pushed on a push.
+      # -pg18, built from the sources when the 16 image is (the same
+      # condition), pushed on a push. A run that builds nothing builds no 18
+      # either (tests/ci-image/test_build_path.py holds these paths).
       - name: Docker metadata, PostgreSQL 18
         id: meta18
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
@@ -874,6 +875,7 @@ jobs:
 
       - name: Build and push, PostgreSQL 18
         id: build18
+        if: steps.img.outputs.scope == 'full' || (github.event_name != 'pull_request' && steps.img.outputs.scope == 'overlay' && needs.reproducible.outputs.path == 'source')
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           provenance: false
