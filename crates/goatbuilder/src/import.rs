@@ -14,6 +14,7 @@ use anyhow::Result;
 use serde_json::{json, Value};
 
 use crate::extract::{self, coded, row};
+use crate::standup::{sh_quote, sh_word};
 use crate::{Report, EXIT_REFUSED};
 
 pub const SCHEMA: &str = "goat-rebuild-validation/v1";
@@ -37,6 +38,11 @@ pub struct Options<'a> {
     pub recent_change_days: i64,
     pub dormancy_days: i64,
     pub dry_run: bool,
+    /// Read nothing at the hub (the everything-down case, design §9): the
+    /// checks that need it are recorded not run.
+    pub offline: bool,
+    /// How this machine reaches the hub: mesh, or door.
+    pub via: &'a str,
 }
 
 fn refuse(what: String) -> anyhow::Error {
@@ -182,13 +188,145 @@ pub struct Comb<'a> {
     pub now: chrono::DateTime<chrono::Utc>,
     pub recent_change_days: i64,
     pub dormancy_days: i64,
+    /// The hub's copy of the elements; None with --offline.
+    pub hub: Option<&'a HubRows>,
 }
 
-const HUB_NOT_READ: &str = "reads the hub's stores, which this report-only import does not read yet (phoenix-import.md §5)";
+const HUB_NOT_READ: &str =
+    "needs a read of the hub this import does not make yet (phoenix-import.md §5)";
+const OFFLINE: &str = "--offline: the hub was not read (phoenix-import.md §9)";
 
-fn hub_checks(out: &mut Vec<Value>) {
-    out.push(check("still_enrolled", "not_run", HUB_NOT_READ));
-    out.push(check("not_revoked", "not_run", HUB_NOT_READ));
+/// The hub's copy of the extract's elements, as import-read.yml wrote it; a
+/// store the hub does not carry is null.
+#[derive(Debug, Default)]
+pub struct HubRows {
+    pub kratos: Value,
+    pub netbird: Value,
+    pub portal: Value,
+}
+
+impl HubRows {
+    pub fn read(dir: &Path) -> Result<HubRows> {
+        let f = |name: &str| -> Result<Value> {
+            let p = dir.join(format!("{name}.json"));
+            let t = std::fs::read_to_string(&p)
+                .map_err(|e| refuse(format!("import-read.yml wrote no {}: {e}", p.display())))?;
+            serde_json::from_str(t.trim())
+                .map_err(|e| refuse(format!("{} is not JSON: {e}", p.display())))
+        };
+        Ok(HubRows {
+            kratos: f("kratos")?,
+            netbird: f("netbird")?,
+            portal: f("portal")?,
+        })
+    }
+}
+
+/// still_enrolled and not_revoked from the hub's row of the element in
+/// `store`; `same` names a field the hub's row must hold as the extract does.
+fn hub_checks(
+    c: &Comb,
+    store: &str,
+    id: &Value,
+    same: Option<(&str, &Value)>,
+    out: &mut Vec<Value>,
+) {
+    let Some(h) = c.hub else {
+        out.push(check("still_enrolled", "not_run", OFFLINE));
+        out.push(check("not_revoked", "not_run", OFFLINE));
+        return;
+    };
+    let rows = match store {
+        "kratos" => &h.kratos,
+        "netbird" => &h.netbird,
+        _ => &h.portal,
+    };
+    if rows.is_null() {
+        let why = format!("the hub carries no {store} store");
+        out.push(check("still_enrolled", "unrecorded", why.clone()));
+        out.push(check("not_revoked", "unrecorded", why));
+        return;
+    }
+    let Some(r) = rows
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["id"] == *id))
+    else {
+        out.push(check(
+            "still_enrolled",
+            "fail",
+            format!("the hub's read of {store} has no row for {id}"),
+        ));
+        out.push(check(
+            "not_revoked",
+            "unrecorded",
+            "no row was read".to_string(),
+        ));
+        return;
+    };
+    let present = r["present"].as_bool() == Some(true);
+    match same {
+        _ if !present => out.push(check(
+            "still_enrolled",
+            "fail",
+            format!("the hub's {store} no longer holds {id}"),
+        )),
+        Some((k, want)) if r[k] != *want => out.push(check(
+            "still_enrolled",
+            "fail",
+            format!(
+                "the hub's {store} holds {id} with another {k} than the extract: {} there, {} here",
+                r[k], want
+            ),
+        )),
+        _ => out.push(check(
+            "still_enrolled",
+            "pass",
+            format!(
+                "the hub's {store} holds {id}{}",
+                same.map(|(k, _)| format!(" with the same {k}"))
+                    .unwrap_or_default()
+            ),
+        )),
+    }
+    if store == "portal" {
+        match r["revoked"].as_bool() {
+            Some(false) => out.push(check("not_revoked", "pass", "the slot is not revoked")),
+            Some(true) => out.push(check(
+                "not_revoked",
+                "fail",
+                "the slot is revoked at the hub",
+            )),
+            None => out.push(check(
+                "not_revoked",
+                "unrecorded",
+                "the slot's revocation was not read",
+            )),
+        }
+        return;
+    }
+    match r["standing"].as_array() {
+        None => out.push(check(
+            "not_revoked",
+            "unrecorded",
+            format!("the hub's {store} has no revocation ledger"),
+        )),
+        Some(k) if k.is_empty() => out.push(check(
+            "not_revoked",
+            "pass",
+            "no revocation stands but the import's own hold",
+        )),
+        Some(k) => out.push(check(
+            "not_revoked",
+            "fail",
+            format!(
+                "standing at the hub: {}",
+                k.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )),
+    }
 }
 
 fn person(c: &Comb, doc: &Value, p: &Value) -> Value {
@@ -236,7 +374,7 @@ fn person(c: &Comb, doc: &Value, p: &Value) -> Value {
             ),
         ));
     }
-    hub_checks(&mut checks);
+    hub_checks(c, "kratos", &p["id"], None, &mut checks);
     checks.push(check(
         "within_ceiling",
         "not_run",
@@ -367,7 +505,23 @@ fn machine(c: &Comb, p: &Value) -> Value {
             ),
         ));
     }
-    hub_checks(&mut checks);
+    if kind == "slot" {
+        hub_checks(
+            c,
+            "portal",
+            &p["id"],
+            Some(("serial", &f["fabric_certificate"]["serial"])),
+            &mut checks,
+        );
+    } else {
+        hub_checks(
+            c,
+            "netbird",
+            &p["id"],
+            Some(("key", &f["mesh_key"])),
+            &mut checks,
+        );
+    }
     checks.push(check(
         "within_ceiling",
         "unrecorded",
@@ -444,6 +598,55 @@ pub fn record(o: &Options, v: &Verified, elements: Vec<Value>, taken_at: &str) -
     })
 }
 
+/// The hub's copy of the extract's elements, read by import-read.yml at the
+/// hub's inventory group; returns the rows and the group read.
+fn read_hub(repo: &Path, o: &Options, doc: &Value) -> Result<(HubRows, String)> {
+    let site_group = format!("{}_hosts", o.site.replace('-', "_"));
+    let plain = |g: &str| {
+        crate::joinnode::group_value(repo, g, "goatnet_hub_site")
+            .and_then(|v| v.as_str().map(|t| t.trim().to_string()))
+            .filter(|v| !v.is_empty() && !v.contains("{{"))
+    };
+    let Some(hub) = plain(&site_group).or_else(|| plain("all")) else {
+        return Err(refuse(format!("{} names no hub (goatnet_hub_site in group_vars/{site_group}/ or group_vars/all): the import reads the hub's copy of each element. Name the hub there, or pass --offline when no hub runs (phoenix-import.md §9)", o.site)));
+    };
+    let Some(group) = crate::joinnode::hub_group(repo, &hub) else {
+        return Err(refuse(format!("no inventory group <site_id>_hosts is the hub {hub}, so the hub cannot be read. Correct goatnet_hub_site, or pass --offline")));
+    };
+    let ids = |key: &str, kind: Option<&str>| -> Vec<Value> {
+        doc[key]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter(|e| kind.is_none_or(|k| e["fields"]["kind"] == k))
+                    .map(|e| e["id"].clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let dir = extract::RowsDir::new()?;
+    let vars = json!({
+        "import_read_group": group,
+        "import_read_people": ids("people", None),
+        "import_read_peers": ids("machines", Some("mesh_peer")),
+        "import_read_slots": ids("machines", Some("slot")),
+        "import_read_dest": dir.0.display().to_string(),
+    });
+    let r = repo.display().to_string();
+    let cmd = format!(
+        "cd '{r}/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws {} -- ../scripts/ansible-preflight.sh {} import-read.yml --limit {} -e {}",
+        sh_word(&crate::settings::aws_profile(repo)),
+        crate::joinnode::inventories_of(o.via),
+        sh_word(&group),
+        sh_quote(&vars.to_string()),
+    );
+    let status = extract::bash(repo, &cmd)?;
+    if !status.success() {
+        return Err(refuse(format!("import-read.yml exited {} at {group}: the play's message says why. Nothing was written", status.code().unwrap_or(1))));
+    }
+    Ok((HubRows::read(&dir.0)?, group))
+}
+
 pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     let site_group = format!("{}_hosts", o.site.replace('-', "_"));
     let approvers = extract::approvers(repo, &site_group)?;
@@ -475,6 +678,14 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     if v.doc["signer"].as_str() == Some(o.signer.trim()) {
         checks.push(row("note", true, "the import's signer also signed the extract: they may run the comb, never approve its elements (ADR 1237 D4)".into()));
     }
+    let hub = if o.offline {
+        checks.push(row("hub", true, OFFLINE.into()));
+        None
+    } else {
+        let (h, at) = read_hub(repo, o, &v.doc)?;
+        checks.push(row("hub", true, format!("read at {at} (import-read.yml)")));
+        Some(h)
+    };
     let now = chrono::Utc::now();
     let elements = comb(
         &Comb {
@@ -482,6 +693,7 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
             now,
             recent_change_days: o.recent_change_days,
             dormancy_days: o.dormancy_days,
+            hub: hub.as_ref(),
         },
         &v.doc,
     );
@@ -577,8 +789,98 @@ mod tests {
                 .into(),
             recent_change_days: 7,
             dormancy_days: 14,
+            hub: None,
         };
         comb(&c, d)
+    }
+
+    fn comb_with(d: &Value, hub: &HubRows) -> Vec<Value> {
+        let approvers = vec![(
+            "ana".to_string(),
+            "sk-ssh-ed25519@openssh.com AAAA".to_string(),
+        )];
+        let c = Comb {
+            approvers: &approvers,
+            now: chrono::DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")
+                .unwrap()
+                .into(),
+            recent_change_days: 7,
+            dormancy_days: 14,
+            hub: Some(hub),
+        };
+        comb(&c, d)
+    }
+
+    #[test]
+    fn the_hub_read_decides_still_enrolled_and_not_revoked() {
+        let mut d = doc();
+        d["machines"][0]["fields"]["fabric_certificate"]["serial"] = json!("0a");
+        d["machines"][2]["fields"]["mesh_key"] = json!("wg1=");
+        d["machines"][3]["fields"]["mesh_key"] = json!("wg2=");
+        let hub = HubRows {
+            kratos: json!([
+                {"id": "a1", "present": true, "state": "active", "standing": []},
+                {"id": "b2", "present": true, "state": "inactive", "standing": ["kratos.identity"]},
+                {"id": "c3", "present": false, "state": null, "standing": []}
+            ]),
+            netbird: json!([
+                {"id": "pb1", "present": true, "key": "wg1=", "standing": null},
+                {"id": "pb2", "present": true, "key": "other=", "standing": ["netbird.hold"]}
+            ]),
+            portal: json!([
+                {"id": "f00", "present": true, "revoked": false, "serial": "0a"},
+                {"id": "f01", "present": true, "revoked": true, "serial": "0b"}
+            ]),
+        };
+        let es = comb_with(&d, &hub);
+        let r = |id: &str, name: &str| check_result(find(&es, id), name).to_string();
+        assert_eq!(
+            (r("a1", "still_enrolled"), r("a1", "not_revoked")),
+            ("pass".into(), "pass".into())
+        );
+        assert_eq!(r("b2", "not_revoked"), "fail");
+        assert_eq!(r("c3", "still_enrolled"), "fail");
+        assert_eq!(
+            (r("pb1", "still_enrolled"), r("pb1", "not_revoked")),
+            ("pass".into(), "unrecorded".into())
+        );
+        assert_eq!(
+            (r("pb2", "still_enrolled"), r("pb2", "not_revoked")),
+            ("fail".into(), "fail".into())
+        );
+        assert_eq!(
+            (r("f00", "still_enrolled"), r("f00", "not_revoked")),
+            ("pass".into(), "pass".into())
+        );
+        assert_eq!(
+            (r("f01", "still_enrolled"), r("f01", "not_revoked")),
+            ("fail".into(), "fail".into())
+        );
+        let mut no_portal = HubRows {
+            portal: Value::Null,
+            ..hub
+        };
+        no_portal.kratos = json!([]);
+        let es = comb_with(&d, &no_portal);
+        assert_eq!(
+            check_result(find(&es, "f00"), "still_enrolled"),
+            "unrecorded"
+        );
+        assert_eq!(check_result(find(&es, "a1"), "still_enrolled"), "fail");
+    }
+
+    #[test]
+    fn offline_records_the_hub_checks_not_run() {
+        let es = comb_of(&doc());
+        let c = find(&es, "a1")["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "not_revoked")
+            .unwrap()
+            .clone();
+        assert_eq!(c["result"], "not_run");
+        assert!(c["detail"].as_str().unwrap().contains("--offline"));
     }
 
     fn find<'a>(es: &'a [Value], id: &str) -> &'a Value {
@@ -633,6 +935,8 @@ mod tests {
             recent_change_days: 7,
             dormancy_days: 14,
             dry_run: true,
+            offline: true,
+            via: "mesh",
         };
         let v = verify_extract(&o, &approvers).unwrap();
         assert_eq!(v.drift_count, json!(2));
@@ -734,6 +1038,8 @@ mod tests {
             recent_change_days: 7,
             dormancy_days: 14,
             dry_run: true,
+            offline: true,
+            via: "mesh",
         };
         let v = Verified {
             doc: doc(),

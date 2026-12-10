@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built in part.** Built: the person's hold and release of §2 (ledger kind `kratos.identity.rebuild_hold`, `goat_rebuild_hold_identity` and `goat_rebuild_release_identity` in `ops/postgres/spock/revocation-guard/kratos.sql`); `goatbuilder import` (`crates/goatbuilder/src/import.rs`), report-only: the extract's signature and identity (§3, GB-675), tiers (§4), the checks of §5 the extract alone answers (credentials unexpired, a machine's dormancy, a sponsor recorded; the hub's checks are reported `not_run`), the indicators of §6 the extract carries, and the signed validation record (§8) with `report_only: true`; it holds and releases nothing yet. **Not built:** the hub read, the import's holds and releases, approvals, `--element`, `--evidence`, `--offline`. It designs decisions D3, D4 and D8 of [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted. The parts ADR 1319 adds here (the two rebuild modes, the eviction re-issue, re-enrolment intents and recovery codes, the root-of-trust and data-only checks, and the review page that replaces the per-element approvals of §7) are designed, not built, and are not yet written into this document |
+| Status | **Built in part.** Built: the person's hold and release of §2 (ledger kind `kratos.identity.rebuild_hold`, `goat_rebuild_hold_identity` and `goat_rebuild_release_identity` in `ops/postgres/spock/revocation-guard/kratos.sql`); `goatbuilder import` (`crates/goatbuilder/src/import.rs`), report-only: the extract's signature and identity (§3, GB-675), tiers (§4), the checks of §5 the extract alone answers (credentials unexpired, a machine's dormancy, a sponsor recorded) and, from the hub's copy, still enrolled and not revoked (`import-read.yml`; `--offline` records them not run); a sponsor's presence and ceiling are reported `not_run`, the indicators of §6 the extract carries, and the signed validation record (§8) with `report_only: true`; it holds and releases nothing yet. **Not built:** the hub read, the import's holds and releases, approvals, `--element`, `--evidence`, `--offline`. It designs decisions D3, D4 and D8 of [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted. The parts ADR 1319 adds here (the two rebuild modes, the eviction re-issue, re-enrolment intents and recovery codes, the root-of-trust and data-only checks, and the review page that replaces the per-element approvals of §7) are designed, not built, and are not yet written into this document |
 | Gate | Not a gate row. ADR 1237 is listed under "Fast follow after 1.0" in [`goatbuilder-v1-gate.md`](goatbuilder-v1-gate.md) |
 | Companions | `phoenix-site-extract.md` (slice 1, pull request #2900: the extract the import reads); [`phoenix-reenrolment-intents.md`](phoenix-reenrolment-intents.md) (the intents the import writes for machines it releases, ADR 1319 decision 7); `phoenix-provenance.md` (slice 2, pull request #2908: the provenance records the indicators read); [`island-mode-write-inventory.md`](island-mode-write-inventory.md) |
 | Audience | Whoever builds `goatbuilder import`, the approvers named in `goatnet_rebuild_approvers`, and the reviewer of the sever-and-restore drill |
@@ -29,6 +29,16 @@ and `verdict` (`released`, `held`, `not_created`); the record carries the extrac
 signer and mode, and the drift count from the signed drift report paired with it. A routine element is
 `released` only when every check passed and it has no indicator, so while the hub's checks are `not_run`
 no element is released. `--dry-run` combs and writes nothing.
+
+**Built.** Unless `--offline`, the import first reads the hub's copy of every element with
+`ops/ansible/import-read.yml` at the hub's inventory group (router_role A), one read-only transaction per
+store (`files/import-read/*.sql`): for a person, whether Kratos still holds the identity and every
+revocation kind standing for it (subject the id, or `<id>/...`) other than `kratos.identity.rebuild_hold`;
+for a mesh peer, the same in NetBird with its WireGuard key and every kind but `netbird.rebuild_hold`; for a
+slot, whether it is assigned and not revoked and its current leaf's serial. `still_enrolled` passes when the
+hub holds the element with the extract's key or serial; `not_revoked` passes when nothing stands but the
+import's own hold, and is `unrecorded` where the hub carries no ledger. The sponsor's presence and the
+ceiling check still need reads not built, so while they are `not_run` no routine element is released.
 
 ## 2. How an element comes to exist only on a pass
 
@@ -215,7 +225,7 @@ again, as ADR 1237 lets it. Each other site then joins and imports as in §2, wi
 
 | Item | State |
 |---|---|
-| `goatbuilder import` with `--hold`, `--element`, `--approve`, `--evidence`, `--offline` | designed here, not built |
+| `goatbuilder import` with `--hold`, `--element`, `--approve`, `--evidence`, `--offline` | `--offline` built (the hub read skipped, its checks recorded not run); the others designed here, not built |
 | `goatnet_rebuild_approvers` in each goatnet's configuration | designed (slice 1 §6, here §3); not in any goatnet |
 | The ledger kinds `kratos.identity.rebuild_hold` and `netbird.rebuild_hold`, their guards and re-apply, and the import's hold group beside ADR 1089's probation group | `kratos.identity.rebuild_hold` built (staged; `revocation-guard/kratos-rebuild-hold-remove.sql` before a rollback); `netbird.rebuild_hold` and the hold group designed here (§2), not built |
 | A registry step that advances a slot's generation without minting a leaf | designed here (§2); not built |
