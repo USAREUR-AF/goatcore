@@ -72,20 +72,22 @@ here, so that every consumer gets them.
 
 ## Machine names and their NetBird peer names
 
-A machine's name follows one grammar, recorded in ADR 1267 (machine-name grammar, `ops/identity`,
-generated and CI-checked): one string is the machine handle, its OS hostname, its fabric key segment and
-its record. Its NetBird peer name is `machine-<handle>`.
+A machine enrolled with `goat machine enroll` (ADR 1096) is named by
+[ADR 1261](../adr/1261-systems-are-named-and-placed-when-they-join-and-archived-with-what-brings-them-back.md)
+(Proposed; designed, not built in goatcore): its handle follows one name rule,
+`<kind>-<site>-<function>-<nn>`, and a peer whose mesh name is not its handle is reported with the rename
+to make. Today enrollment checks only the characters of a handle. A goatnet's own built machines are named by
+[ADR 1282](../adr/1282-machine-names-and-labels.md) instead (its section 4).
 
-Resolution already accepts that form: `owned_peer_name` (goat-cli `machine_ssh.rs`) and
-`MatchMachineHandle` (portal `access/graph.go`) match `machine-<handle>` exactly, as well as
-`machine-<handle>-<host>` and the bare handle.
+Resolution accepts each form a machine's peer takes: `owned_peer_name` (goat-cli `machine_ssh.rs`) and
+`MatchMachineHandle` (portal `access/graph.go`) match `machine-<handle>`, `machine-<handle>-<host>` and
+the bare handle.
 
-Enrollment does not produce it yet. The portal names the setup key `machine-<handle>`, and NetBird appends
-`-<hostname>`, so a machine whose hostname equals its handle joins as `machine-<handle>-<handle>`.
-**Proposed:** when the hostname equals the handle, the peer is named `machine-<handle>`, which needs a change
-where the fork composes the peer name from the setup key and the hostname. Until then the documented hand
-rename to `machine-<handle>` (through the NetBird management API, recorded with the machine) keeps
-resolution working.
+Enrollment names the setup key `machine-<handle>`, and NetBird appends `-<hostname>`, so a machine joins
+as `machine-<handle>-<hostname>`. The rename ADR 1261 reports, to the bare handle, is done by hand through
+the NetBird management API and recorded with the machine (`E_MESH_PEER_UNRESOLVED`,
+[goat-cli-error-codes.md](goat-cli-error-codes.md)); naming the peer its handle at enrollment is designed,
+not built.
 
 ## The owner comes from the record, not the roster
 
