@@ -1,4 +1,4 @@
-code: GB-594
+code: GB-597
 tool: goatbuilder
 title: the admin stores migration cannot read or write its journal or the drill record
 what: "goatbuilder migrate admin-stores keeps a journal per goatnet in the state directory (migrate-admin-stores-<env>.json), saying which steps of which sites passed, when the services stopped and when each answered healthy. With --drill it also writes each finished site's downtime into the overlay's drill record, ops/drills/admin-stores-merge/record.json. One of them could not be read or written. A journal that cannot be read stops the run before any site: it says which sites finished, and the run does not guess."
@@ -11,4 +11,4 @@ fixes:
 read: ops/postgres/admin-stores-merge/RUNBOOK.md
 exit: 1
 matches:
-  - "GB-594: "
+  - "GB-597: "
