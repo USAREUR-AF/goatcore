@@ -208,6 +208,15 @@ class Tasks(unittest.TestCase):
             self.assertIn("NetBird management reads Hydra with a certificate", self.failed_task(p.stdout))
             self.assertEqual(sorted(os.listdir(tmp)), ["extra.json", "play.yml"])
 
+    def test_refuses_the_switch_while_the_management_endpoint_is_not_set(self):
+        for extra in ({}, {"auth_oidc_config_endpoint": ""}):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as tmp:
+                p = self.run_include(dict({"ory_backend_mtls": True, "traefik_backend_mtls": True}, **extra), tmp)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("auth_oidc_config_endpoint is not set", p.stdout)
+                self.assertIn("NetBird management reads Hydra with a certificate", self.failed_task(p.stdout))
+                self.assertEqual(sorted(os.listdir(tmp)), ["extra.json", "play.yml"])
+
     def test_refuses_the_switch_while_host_readers_use_plain_http(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = self.run_include({"ory_backend_mtls": True, "traefik_backend_mtls": True,

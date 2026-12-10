@@ -23,11 +23,14 @@
 - name: backend-mtls | NetBird management reads Hydra with a certificate
   ansible.builtin.assert:
     that:
+      - auth_oidc_config_endpoint | default('') | length > 0
       - auth_oidc_config_endpoint | default('') is not match('http://')
     fail_msg: >-
-      ory_backend_mtls is on and NetBird management reads Hydra's discovery
-      document over plain HTTP (auth_oidc_config_endpoint is
-      {{ auth_oidc_config_endpoint }}). With the switch on, Hydra's public
+      ory_backend_mtls is on and {{ ("NetBird management reads Hydra's discovery
+      document over plain HTTP (auth_oidc_config_endpoint is " ~ auth_oidc_config_endpoint ~ ")")
+      if auth_oidc_config_endpoint | default('') | length > 0
+      else "auth_oidc_config_endpoint is not set, so where NetBird management reads Hydra's
+      discovery document from is unknown" }}. With the switch on, Hydra's public
       listener requires a SPIFFE client certificate, so management-a cannot
       read it and exits. Management presents one only once row 8 of
       docs/design/validated-encryption-every-hop.md is built. Turn
