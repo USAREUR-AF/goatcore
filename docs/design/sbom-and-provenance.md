@@ -292,7 +292,8 @@ of the build's commit, the commits between that touch the workflow's `on.push.pa
 lacks. The row is flagged when the build has gone unpinned for 24 hours, or 2 hours when one of those
 commits marks a security property (a Conventional Commit scope `sec` or `security`, or ADR 1302 or ADR
 1305 named in its message). The age runs from the oldest listed run on `main` that carries the first
-such commit, or from the build's run when there is none.
+such commit, or from the build's run when there is none. A run's time is its creation time, which a
+re-run does not move.
 
 | State | Where it shows |
 |---|---|

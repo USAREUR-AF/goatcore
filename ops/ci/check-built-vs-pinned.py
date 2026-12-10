@@ -32,7 +32,8 @@ stayed unpinned for 24 hours, or for 2 hours when one of the missing commits
 marks a security property: a subject whose scope is `sec` or `security`
 (`fix(sec): ...`, `fix(sec-tls): ...`), or a subject or body naming ADR 1302 or
 ADR 1305. Unpinned since: the oldest listed main run whose commit holds the
-first missing commit, or the newest build's run when there is none.
+first missing commit, or the newest build's run when there is none. A run's
+time is when it was created, which a re-run of that run does not move.
 
 Other states, in the job summary only: an image with no attested build among
 the listed runs, and a row that pins no image.
@@ -159,7 +160,7 @@ class GitHub:
         name = Path(workflow).name
         d = self._api(f"repos/{self.repository}/actions/workflows/{name}/runs"
                       f"?branch=main&status=success&per_page={RUNS_PER_WORKFLOW}") or {}
-        return [{"head_sha": r["head_sha"], "time": r["updated_at"], "url": r["html_url"]}
+        return [{"head_sha": r["head_sha"], "time": r["created_at"], "url": r["html_url"]}
                 for r in d.get("workflow_runs", [])]
 
     def attested(self, digest):
