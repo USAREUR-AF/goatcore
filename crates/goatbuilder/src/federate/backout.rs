@@ -33,8 +33,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use serde::Deserialize;
 
-use super::env_or;
 use crate::config;
+use crate::federate::env_or;
 use crate::shared::check as row;
 use crate::{Report, EXIT_NOT_CONVERGED, EXIT_OK, EXIT_REFUSED};
 
@@ -235,7 +235,7 @@ const CORE_ROUTE: [&str; 4] = [
 /// Our core, reached the way the deployment names: what admission placed, on
 /// the driver, and how it restarted the core router.
 pub struct DriverCore {
-    core: super::admit::Core,
+    core: crate::federate::admit::Core,
     tool: PathBuf,
     /// The peering's working folder: phase 8's leaves and admission's backups
     /// are here, and the play admission ran is passed it as fed_work.
@@ -259,9 +259,9 @@ pub fn driver_core(
         return Ok(None);
     }
     // The role core exactly as admission decides it (admit.rs `role_core`).
-    let role = super::admit::role_core(repo, partner, &var)
+    let role = crate::federate::admit::role_core(repo, partner, &var)
         .map_err(|e| anyhow::Error::from(goat_errors::coded("GB-221", format!("{e} (GB-221)"))))?;
-    let core = super::admit::Core::from_vars(repo, partner, env_name, role, &var).map_err(|missing| {
+    let core = crate::federate::admit::Core::from_vars(repo, partner, env_name, role, &var).map_err(|missing| {
         anyhow::Error::from(goat_errors::coded(
             "GB-221",
             format!(
@@ -364,7 +364,7 @@ pub struct CoreLeaf {
     targets: Vec<(PathBuf, PathBuf)>,
     /// The goat-zenoh role core that delivers the leaf to its host, when the
     /// leaf is the one the role reads (`role_leaf`).
-    role: Option<super::admit_role::RoleCore>,
+    role: Option<crate::federate::admit_role::RoleCore>,
 }
 
 /// What a leaf path holds, and what the back-out does with it.
@@ -430,7 +430,7 @@ impl CoreLeaf {
     /// The earliest record of `target` in this peering's admission runs, in
     /// order (admit.rs `publish`). `Ok(None)` when no run recorded it; `Err`
     /// naming the record when the earliest one cannot be read as a backup or
-    /// as an explicit [`super::admit::ABSENT`] of exactly this path. A backup
+    /// as an explicit [`crate::federate::admit::ABSENT`] of exactly this path. A backup
     /// with no record beside it (an older admission) is taken as of a file of
     /// its name.
     fn first_record(&self, target: &Path) -> Result<Option<Record>, String> {
@@ -455,7 +455,7 @@ impl CoreLeaf {
         };
         // The runs in the order they started: the run journal's list, which
         // a clock stepping back or two runs in one second cannot reorder.
-        let journal: Vec<String> = match super::state::State::read(&self.work) {
+        let journal: Vec<String> = match crate::federate::state::State::read(&self.work) {
             Ok(st) => st.map(|s| s.runs.into_iter().map(|r| r.id).collect()).unwrap_or_default(),
             Err(e) => {
                 return Err(format!(
@@ -510,7 +510,7 @@ impl CoreLeaf {
                 } else if rest == side {
                     match read(&p) {
                         Ok((of, _)) if of != target => {}
-                        Ok((_, Some(w))) if w == super::admit::ABSENT => {
+                        Ok((_, Some(w))) if w == crate::federate::admit::ABSENT => {
                             found.push((n, Ok(Record::Absent(p.clone()))))
                         }
                         // A record with a backup is decided beside the backup.
@@ -520,7 +520,7 @@ impl CoreLeaf {
                             Err(format!(
                                 "the admission record {} is neither a backup's nor '{}' ({})",
                                 p.display(),
-                                super::admit::ABSENT,
+                                crate::federate::admit::ABSENT,
                                 w.unwrap_or_else(|| "no second line".into())
                             )),
                         )),
@@ -734,13 +734,15 @@ impl CoreLeaf {
     /// no longer holds this peering's leaf.
     fn take_back(
         &self,
-        backups: &mut Vec<super::admit::Placed>,
+        backups: &mut Vec<crate::federate::admit::Placed>,
         bdir: &Path,
     ) -> Result<(), String> {
         for ((target, _), plan) in self.targets.iter().zip(self.plans()) {
             let r = match plan {
-                Leaf::Restore(bytes, _) => super::admit::publish(&bytes, target, backups, bdir),
-                Leaf::Remove(_) => super::admit::publish(b"", target, backups, bdir)
+                Leaf::Restore(bytes, _) => {
+                    crate::federate::admit::publish(&bytes, target, backups, bdir)
+                }
+                Leaf::Remove(_) => crate::federate::admit::publish(b"", target, backups, bdir)
                     .and_then(|_| std::fs::remove_file(target)),
                 Leaf::Missing | Leaf::Foreign | Leaf::Shared(_) | Leaf::Unknown(_) => Ok(()),
             };
@@ -761,9 +763,9 @@ pub fn role_leaf(
     work: &Path,
     var: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<CoreLeaf>> {
-    let role = super::admit::role_core(repo, partner, &var)
+    let role = crate::federate::admit::role_core(repo, partner, &var)
         .map_err(|e| anyhow::Error::from(goat_errors::coded("GB-221", format!("{e} (GB-221)"))))?;
-    let (cert, key) = super::admit::router_leaf_paths(repo, role.as_ref(), &var);
+    let (cert, key) = crate::federate::admit::router_leaf_paths(repo, role.as_ref(), &var);
     let mut leaf = CoreLeaf::new(work, cert, key);
     leaf.role = role;
     Ok((!leaf.targets.is_empty()).then_some(leaf))
@@ -907,8 +909,8 @@ pub fn driver_apply(
     let mut backups = Vec::new();
     let bdir = dir.join("backup");
     for (bytes, to) in &placed {
-        if let Err(e) = super::admit::publish(bytes, to, &mut backups, &bdir) {
-            let back = super::admit::put_back(&backups);
+        if let Err(e) = crate::federate::admit::publish(bytes, to, &mut backups, &bdir) {
+            let back = crate::federate::admit::put_back(&backups);
             return Err(goat_errors::coded(
                 "GB-224",
                 format!("cannot place {} ({e}); {back} (GB-224)", to.display()),
@@ -918,7 +920,7 @@ pub fn driver_apply(
     }
     // The router leaf, under the same backups: put back, or removed.
     if let Err(e) = dc.leaf.take_back(&mut backups, &bdir) {
-        let back = super::admit::put_back(&backups);
+        let back = crate::federate::admit::put_back(&backups);
         return Err(goat_errors::coded("GB-224", format!("{e}; {back} (GB-224)")).into());
     }
     // The play admission ran is passed the peering's working folder, as
@@ -934,7 +936,7 @@ pub fn driver_apply(
     };
     if let Some(cmd) = dry {
         if !exec(repo, &cmd)? {
-            let back = super::admit::put_back(&backups);
+            let back = crate::federate::admit::put_back(&backups);
             return Err(goat_errors::coded(
                 "GB-224",
                 format!("the core router's dry run failed; {back} (GB-224)"),
@@ -974,9 +976,10 @@ pub fn core_files(repo: &Path, t: &mut Target) -> Result<()> {
     };
     // The role core exactly as admission decides it (admit.rs `role_core`):
     // FED_CORE_GROUP's group when it is set, else <partner>_core's.
-    let Some(core) =
-        super::admit::role_core(repo, &t.partner, |k| crate::federate::runenv::var(k).ok())
-            .map_err(refuse)?
+    let Some(core) = crate::federate::admit::role_core(repo, &t.partner, |k| {
+        crate::federate::runenv::var(k).ok()
+    })
+    .map_err(refuse)?
     else {
         return Ok(());
     };
@@ -985,12 +988,12 @@ pub fn core_files(repo: &Path, t: &mut Target) -> Result<()> {
     // resolves, for any rule of the partner still in it (by its rule ids, and
     // by the CN its entry declares, when one does).
     if core.slot_pool(repo) {
-        let file = super::admit_role::peerings_file(repo, &core.group);
+        let file = crate::federate::admit_role::peerings_file(repo, &core.group);
         let declared = std::fs::read_to_string(&file).unwrap_or_default();
         // Any entry's value the role renders raw stops the back-out (the
         // role's run would render it); the refusal names the file, the
         // entry and the field to correct.
-        super::admit_role::check_peerings(&declared, &t.partner).map_err(|e| {
+        crate::federate::admit_role::check_peerings(&declared, &t.partner).map_err(|e| {
             refuse(format!(
                 "in {}: {e}; correct that field of that entry there, since the role renders it as written",
                 file.display()
@@ -999,7 +1002,7 @@ pub fn core_files(repo: &Path, t: &mut Target) -> Result<()> {
         let cfg = core
             .resolved(repo, "goat_zenoh_config_path")
             .map_err(refuse)?;
-        let cn = super::admit_role::declared_cn(repo, &core.group, &t.partner);
+        let cn = crate::federate::admit_role::declared_cn(repo, &core.group, &t.partner);
         for (k, v) in [
             ("goat_zenoh_config_path", Some(&cfg)),
             ("the partner's CN", cn.as_ref()),
@@ -1057,7 +1060,7 @@ pub fn play_cmd(repo: &Path, t: &Target, extra: &[(&str, String)]) -> String {
     }
     // The inventories the forward path reads (plan::inventory_args): on a site
     // whose inventory allocate renders, the hosts are in peering-<group>.ini.
-    let inventories = super::plan::inventory_args(repo);
+    let inventories = crate::federate::plan::inventory_args(repo);
     format!(
         "cd '{r}/ops/ansible' && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws {aws} -- ../scripts/ansible-preflight.sh {inventories} --limit '{}:{}:peering_forwarders' {e} peering-backout.yml",
         t.edge_group, t.core_group
@@ -1321,9 +1324,13 @@ pub fn slot_recheck(repo: &Path, env: Option<&str>, run: bool) -> (String, bool,
 /// back-out cannot take out, or declared in another of the group's files, is
 /// kept and the back-out does not converge (GB-227). None when no file of
 /// the group lists the partner.
-fn slot_pool_rows(repo: &Path, role: &super::admit_role::RoleCore, partner: &str) -> Vec<Row> {
+fn slot_pool_rows(
+    repo: &Path,
+    role: &crate::federate::admit_role::RoleCore,
+    partner: &str,
+) -> Vec<Row> {
     let shown = |f: &Path| f.strip_prefix(repo).unwrap_or(f).display().to_string();
-    let file = super::admit_role::peerings_file(repo, &role.group);
+    let file = crate::federate::admit_role::peerings_file(repo, &role.group);
     let resource = |f: &Path| {
         format!(
             "zenoh_sovereign_peerings[sovereign={partner}] in {}",
@@ -1337,10 +1344,10 @@ fn slot_pool_rows(repo: &Path, role: &super::admit_role::RoleCore, partner: &str
         action: action.into(),
         note,
     };
-    match super::admit_role::remove_peering(repo, &role.group, partner) {
+    match crate::federate::admit_role::remove_peering(repo, &role.group, partner) {
         Ok(Some(_)) => vec![row(&file, "remove", format!("per-uuid-slot-pool: the goat-zenoh role renders this core's whole access control, {partner}'s rules from this entry; it leaves the list and the role's play on [{}] restarts the router without it", role.group))],
         Err(e) => vec![row(&file, "kept", e)],
-        Ok(None) => match super::admit_role::declaring_file(repo, &role.group, partner) {
+        Ok(None) => match crate::federate::admit_role::declaring_file(repo, &role.group, partner) {
             Some(f) => vec![row(&f, "kept", format!("declared where admission does not write it: remove the entry from {} by review and run the role's play on [{}]", shown(&f), role.group))],
             None => Vec::new(),
         },
@@ -1348,7 +1355,7 @@ fn slot_pool_rows(repo: &Path, role: &super::admit_role::RoleCore, partner: &str
 }
 
 type RoleDrop = (
-    super::admit_role::RoleCore,
+    crate::federate::admit_role::RoleCore,
     Result<(String, String), String>,
 );
 
@@ -1360,7 +1367,7 @@ type RoleDrop = (
 /// defaults. Refused (GB-236) when one does not resolve to a plain value.
 fn store_drop_cmd(
     repo: &Path,
-    role: &super::admit_role::RoleCore,
+    role: &crate::federate::admit_role::RoleCore,
     partner: &str,
 ) -> Result<String, String> {
     let mut extra = format!(" -e goat_zenoh_drop_partner_store='{partner}'");
@@ -1377,7 +1384,7 @@ fn store_drop_cmd(
         }
         extra.push_str(&format!(" -e {key}='{v}'"));
     }
-    let play = super::admit_role::RoleCore {
+    let play = crate::federate::admit_role::RoleCore {
         play: "zenoh-drop-partner-store.yml".into(),
         ..role.clone()
     };
@@ -1565,30 +1572,30 @@ pub fn backout_with(
     // declarations do not resolve (GB-236), is reported and kept.
     let role_drop: Option<RoleDrop> = match &driver {
         Some(_) => None,
-        None => super::admit::role_core(repo, &t.partner, |k| crate::federate::runenv::var(k).ok())
-            .map_err(|e| {
-                anyhow::Error::from(goat_errors::coded("GB-221", format!("{e} (GB-221)")))
-            })?
-            .and_then(|role| {
-                match super::admit_role::remove_peering(repo, &role.group, &t.partner) {
-                    Ok(None) => None,
-                    Ok(Some(text)) => {
-                        let store = store_drop_cmd(repo, &role, &t.partner).map(|c| (text, c));
-                        Some((role, store))
-                    }
-                    Err(e) => Some((role, Err(e))),
+        None => crate::federate::admit::role_core(repo, &t.partner, |k| {
+            crate::federate::runenv::var(k).ok()
+        })
+        .map_err(|e| anyhow::Error::from(goat_errors::coded("GB-221", format!("{e} (GB-221)"))))?
+        .and_then(|role| {
+            match crate::federate::admit_role::remove_peering(repo, &role.group, &t.partner) {
+                Ok(None) => None,
+                Ok(Some(text)) => {
+                    let store = store_drop_cmd(repo, &role, &t.partner).map(|c| (text, c));
+                    Some((role, store))
                 }
-            }),
+                Err(e) => Some((role, Err(e))),
+            }
+        }),
     };
     // A slot-pool role core admits the partner through its
     // zenoh_sovereign_peerings entry alone: the driver surveys that entry.
     let slot_role = match &role_drop {
         Some((role, _)) => Some(role.clone()),
-        None if driver.is_none() => {
-            super::admit::role_core(repo, &t.partner, |k| crate::federate::runenv::var(k).ok())
-                .ok()
-                .flatten()
-        }
+        None if driver.is_none() => crate::federate::admit::role_core(repo, &t.partner, |k| {
+            crate::federate::runenv::var(k).ok()
+        })
+        .ok()
+        .flatten(),
         None => None,
     }
     .filter(|r| r.slot_pool(repo));
@@ -1608,7 +1615,7 @@ pub fn backout_with(
             rows,
         })
     };
-    let drop_cmd = |role: &super::admit_role::RoleCore, check: bool| {
+    let drop_cmd = |role: &crate::federate::admit_role::RoleCore, check: bool| {
         format!(
             "{} -e goat_zenoh_drop_partner_store='{}'",
             role.play_cmd(repo, check),
@@ -1833,7 +1840,7 @@ pub fn backout_with(
         },
     ));
     if let Some((role, plan)) = &role_drop {
-        let file = super::admit_role::peerings_file(repo, &role.group);
+        let file = crate::federate::admit_role::peerings_file(repo, &role.group);
         let shown = file
             .strip_prefix(repo)
             .unwrap_or(&file)
@@ -2128,7 +2135,7 @@ pub fn backout_with(
                     None,
                 )),
                 Err(e) => {
-                    let back = super::admit::put_back(&backups);
+                    let back = crate::federate::admit::put_back(&backups);
                     core_done = false;
                     checks.push(row(
                         "core leaf",
@@ -2150,14 +2157,14 @@ pub fn backout_with(
     // repeats this step.
     if core_done {
         if let Some((role, Ok((text, store_cmd)))) = &role_drop {
-            let file = super::admit_role::peerings_file(repo, &role.group);
+            let file = crate::federate::admit_role::peerings_file(repo, &role.group);
             let shown = file
                 .strip_prefix(repo)
                 .unwrap_or(&file)
                 .display()
                 .to_string();
             let mut backups = Vec::new();
-            let mut done = super::admit::publish(
+            let mut done = crate::federate::admit::publish(
                 text.as_bytes(),
                 &file,
                 &mut backups,
@@ -2204,7 +2211,7 @@ pub fn backout_with(
                     None,
                 )),
                 Err(e) => {
-                    let back = super::admit::put_back(&backups);
+                    let back = crate::federate::admit::put_back(&backups);
                     core_done = false;
                     checks.push(row(
                         "core store",
@@ -2392,7 +2399,10 @@ mod catalog_tests {
     /// names only tools the back-out starts.
     #[test]
     fn the_phase_catalog_describes_backouts_steps() {
-        let source = include_str!("backout.rs");
+        let source = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/federate/backout.rs"
+        ));
         let step = regex::Regex::new(r"(?m)^//!\s+(\d+)\s+([a-z]+)\s").unwrap();
         let documented: std::collections::BTreeSet<(String, String)> = step
             .captures_iter(source)
@@ -3080,7 +3090,7 @@ mod tests {
         assert!(
             cmd.contains(&format!(
                 " {} ",
-                super::super::plan::inventory_args(d.path())
+                crate::federate::plan::inventory_args(d.path())
             )),
             "{cmd}"
         );
@@ -3267,8 +3277,8 @@ mod tests {
         let mut backups = Vec::new();
         journal_run(Path::new(&work), "run-20261112T000000Z-1");
         let bdir = Path::new(&work).join("admission/run-20261112T000000Z-1/backup");
-        super::super::admit::publish(b"CERT-OF-HELLO-ALLY", &cert, &mut backups, &bdir).unwrap();
-        super::super::admit::publish(b"KEY-OF-HELLO-ALLY", &key, &mut backups, &bdir).unwrap();
+        crate::federate::admit::publish(b"CERT-OF-HELLO-ALLY", &cert, &mut backups, &bdir).unwrap();
+        crate::federate::admit::publish(b"KEY-OF-HELLO-ALLY", &key, &mut backups, &bdir).unwrap();
         let w = work.clone();
         let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
         let r2 = ran.clone();
@@ -3607,14 +3617,14 @@ mod tests {
         .iter()
         .map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_string())))
         .collect();
-        super::super::admit_role::set_test_host_vars(Some(Ok(vars)));
-        super::super::admit_role::set_test_inventory_list(Some(
+        crate::federate::admit_role::set_test_host_vars(Some(Ok(vars)));
+        crate::federate::admit_role::set_test_inventory_list(Some(
             serde_json::json!({"core_router": {"hosts": ["xaa-core"]}}),
         ));
         let (ran, _c, _k, r, _d) =
             role_back_out_with(Some(b"THE-LEAF-BEFORE"), Some(before), false, &mode);
-        super::super::admit_role::set_test_host_vars(None);
-        super::super::admit_role::set_test_inventory_list(None);
+        crate::federate::admit_role::set_test_host_vars(None);
+        crate::federate::admit_role::set_test_inventory_list(None);
         let drop: Vec<&String> = ran
             .iter()
             .filter(|c| c.contains("zenoh-drop-partner-store.yml"))
@@ -3723,7 +3733,7 @@ mod tests {
             "zenoh_router_leaf_cert_path: \"/srv/leaves/router-cert.pem\"\nzenoh_router_leaf_key_path: \"/srv/leaves/router-key.pem\"\n",
         )
         .unwrap();
-        let role = super::super::admit::role_core(repo.path(), "xab", |_| None)
+        let role = crate::federate::admit::role_core(repo.path(), "xab", |_| None)
             .unwrap()
             .expect("the role core");
         let work = Path::new("/nonexistent/peerings/xab");
@@ -3742,8 +3752,8 @@ mod tests {
                     .map(|(_, v)| v.to_string())
                     .or_else(|| (k == "FED_SLOT_CHECK").then(|| "skip".into()))
             };
-            let paths = super::super::admit::router_leaf_paths(repo.path(), Some(&role), var);
-            let core = super::super::admit::Core::from_vars(
+            let paths = crate::federate::admit::router_leaf_paths(repo.path(), Some(&role), var);
+            let core = crate::federate::admit::Core::from_vars(
                 repo.path(),
                 "xab",
                 "zagros",
@@ -3907,8 +3917,8 @@ mod tests {
         let mut backups = Vec::new();
         journal_run(&c.work(), "run-20261112T000000Z-1");
         let bdir = c.work().join("admission/run-20261112T000000Z-1/backup");
-        super::super::admit::publish(b"CERT-OF-XAB", &cert, &mut backups, &bdir).unwrap();
-        super::super::admit::publish(b"KEY-OF-XAB", &key, &mut backups, &bdir).unwrap();
+        crate::federate::admit::publish(b"CERT-OF-XAB", &cert, &mut backups, &bdir).unwrap();
+        crate::federate::admit::publish(b"KEY-OF-XAB", &key, &mut backups, &bdir).unwrap();
         c.vars
             .insert("FED_CORE_CERT".into(), cert.display().to_string());
         c.vars
@@ -3955,7 +3965,7 @@ mod tests {
             vars.insert("FED_CORE_ACL_OUT".into(), out.display().to_string());
         }
         // Admission: admit.rs merge_org, then the assembler.
-        let merged = super::super::admit::merge_org(BEFORE_ORG, FRAGMENT, "xab").unwrap();
+        let merged = crate::federate::admit::merge_org(BEFORE_ORG, FRAGMENT, "xab").unwrap();
         std::fs::write(&org, &merged).unwrap();
         if with_seed {
             assemble(
@@ -4156,7 +4166,7 @@ mod tests {
         let mut backups = Vec::new();
         journal_run(&c.work(), "run-20261113T000000Z-1");
         let again = c.work().join("admission/run-20261113T000000Z-1/backup");
-        super::super::admit::publish(
+        crate::federate::admit::publish(
             b"CERT-OF-XAB",
             Path::new(&c.vars["FED_CORE_CERT"]),
             &mut backups,
@@ -4189,7 +4199,7 @@ mod tests {
             (&b"CERT-OF-XAB-2"[..], "FED_CORE_CERT"),
             (&b"KEY-OF-XAB-2"[..], "FED_CORE_KEY"),
         ] {
-            super::super::admit::publish(bytes, Path::new(&c.vars[var]), &mut backups, &again)
+            crate::federate::admit::publish(bytes, Path::new(&c.vars[var]), &mut backups, &again)
                 .unwrap();
         }
         back_out(&c);
@@ -4342,12 +4352,12 @@ mod tests {
             journal_run(&c.work(), run);
             let mut backups = Vec::new();
             let bdir = c.work().join(format!("admission/{run}/backup"));
-            super::super::admit::publish(b"CERT-OF-XAB", &cert, &mut backups, &bdir).unwrap();
-            super::super::admit::publish(b"KEY-OF-XAB", &key, &mut backups, &bdir).unwrap();
+            crate::federate::admit::publish(b"CERT-OF-XAB", &cert, &mut backups, &bdir).unwrap();
+            crate::federate::admit::publish(b"KEY-OF-XAB", &key, &mut backups, &bdir).unwrap();
             backups
         };
         let first = admit_run("run-20261112T000000Z-1");
-        let said = super::super::admit::put_back(&first);
+        let said = crate::federate::admit::put_back(&first);
         assert!(said.starts_with("every file placed is put back"), "{said}");
         assert!(!cert.exists() && !key.exists());
         std::fs::write(&cert, b"ANOTHER-CERT").unwrap();
@@ -4365,12 +4375,12 @@ mod tests {
     /// Record admission run `id` in the peering's run journal, after the
     /// runs already there, as `State::open_run` does.
     fn journal_run(work: &Path, id: &str) {
-        let mut st = super::super::state::State::load(work, "xab").unwrap();
+        let mut st = crate::federate::state::State::load(work, "xab").unwrap();
         if st.runs.iter().all(|r| r.id != id) {
-            st.runs.push(super::super::state::RunEntry {
+            st.runs.push(crate::federate::state::RunEntry {
                 id: id.into(),
                 stage: "federate".into(),
-                started: super::super::state::now(),
+                started: crate::federate::state::now(),
                 ended: String::new(),
                 from: 1,
                 to: 14,
@@ -4409,14 +4419,14 @@ mod tests {
             std::fs::write(pki.join("core-key.pem"), format!("KEY-OF-XAB{n}")).unwrap();
             let mut backups = Vec::new();
             let bdir = c.work().join(format!("admission/{run}/backup"));
-            super::super::admit::publish(
+            crate::federate::admit::publish(
                 format!("CERT-OF-XAB{n}").as_bytes(),
                 &cert,
                 &mut backups,
                 &bdir,
             )
             .unwrap();
-            super::super::admit::publish(
+            crate::federate::admit::publish(
                 format!("KEY-OF-XAB{n}").as_bytes(),
                 &key,
                 &mut backups,
@@ -4843,7 +4853,7 @@ mod tests {
             }
         }
         assert_eq!(
-            super::super::admit::merge_org(&before, &fragment, "xab").unwrap(),
+            crate::federate::admit::merge_org(&before, &fragment, "xab").unwrap(),
             admitted,
             "the fixture is what admission writes"
         );
