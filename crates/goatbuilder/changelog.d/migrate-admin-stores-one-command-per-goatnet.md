@@ -12,4 +12,4 @@ site's rollback; run it again and finished sites are skipped. It prints each
 site's portal and console downtime, and `--drill` writes it into the drill
 record. Every site declares `admin_stores_shared_database: true` and
 `admin_stores_merge_offhost: HOST:DIR` in its group_vars first; `--dry-run`
-shows every step and command and changes nothing.
+shows every step and command and changes nothing (#2400).
