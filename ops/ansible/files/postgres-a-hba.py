@@ -17,7 +17,10 @@ that line's; its ident lines sit in a block of the same name in pg_ident.conf.
 A run touches only the blocks SPEC names. A named block already in a file is
 replaced between its markers where it stands (in pg_hba.conf, while it is
 still above its anchor; otherwise it moves there); a new one is added above
-its anchor, or at the end of pg_ident.conf. A block named with no lines is
+its anchor, or at the end of pg_ident.conf. Blocks one run names with the
+same anchor stand in the order the run names them: a block goes above a later
+one already in the file, and one found below a later one moves above it. A
+block named with no lines is
 taken out of that file. Every other line, every marked block SPEC does not
 name and lines other tasks add included, stays as it is, so several callers
 each keep their own blocks and a rerun adds nothing.
@@ -30,7 +33,9 @@ every start, so no caller may own it.
 Each line is refused, before anything is written, when it is not one of the
 block's types, names `trust`, or is a `local` line for user `all` or
 `postgres` (that would take over the socket login as postgres the roles make
-with docker exec psql).
+with docker exec psql). One such line is allowed: `local <db> <user> peer
+map=<MAP>` where the same block's ident lines map the OS user postgres to every
+role (`<MAP> postgres all`), so the socket login as postgres keeps working.
 An ident line is MAP SYSTEM-USER PG-USER.
 
 A file is written only when its content changes, in place, so its owner and
@@ -73,6 +78,13 @@ def is_rule(line):
     return bool(s) and not s.startswith("#")
 
 
+def postgres_keeps_peer(block, tokens):
+    """A `local ... peer map=MAP` line whose own block maps OS user postgres to every role."""
+    if tokens[0] != "local" or len(tokens) != 5 or tokens[3] != "peer" or not tokens[4].startswith("map="):
+        return False
+    return f"{tokens[4][4:]} postgres all" in [" ".join(l.split()) for l in block["ident_lines"]]
+
+
 def check_hba_line(block, line):
     tokens = line.split()
     if len(tokens) < 4:
@@ -81,7 +93,8 @@ def check_hba_line(block, line):
         raise Refused(f"hba block {block['name']}: {line!r} is not a {' or '.join(block['types'])} line")
     if "trust" in tokens:
         raise Refused(f"hba block {block['name']}: {line!r} names trust")
-    if tokens[0] == "local" and {"all", "postgres"} & set(tokens[2].split(",")):
+    if tokens[0] == "local" and {"all", "postgres"} & set(tokens[2].split(",")) \
+            and not postgres_keeps_peer(block, tokens):
         raise Refused(f"hba block {block['name']}: {line!r} is a local line for user all or postgres, "
                       "the socket login every docker exec psql of the roles uses")
 
@@ -145,25 +158,37 @@ def find_anchor(lines, block, after=0):
     return next((i for i in range(after, len(lines)) if i not in inside and anchor.search(lines[i])), None)
 
 
+def place(lines, blocks, i):
+    """Where block i's lines go: above its anchor, and above every later block of the
+    same run with the same anchor that is already above it, so blocks named in one
+    run with one anchor stand in the order the run names them."""
+    block = blocks[i]
+    at = find_anchor(lines, block)
+    if at is None:
+        raise Refused(f"hba block {block['name']}: no line matches {block['anchor']!r} to put it above")
+    found = spans(lines)
+    for later in blocks[i + 1:]:
+        there = found.get(later["name"])
+        if later["lines"] and later.get("anchor") == block["anchor"] and there and there[0] < at:
+            at = there[0]
+    return at
+
+
 def render_hba(text, blocks):
     """pg_hba.conf with each named block in place; returns (text, {name: (first, last, anchor) line numbers})."""
     lines = text.splitlines()
     spans(lines)
-    for block in blocks:
+    for i, block in enumerate(blocks):
         name, wanted = block["name"], block["lines"]
         new = [begin(name)] + wanted + [end(name)] if wanted else []
-        at = None
-        if wanted:
-            at = find_anchor(lines, block)
-            if at is None:
-                raise Refused(f"hba block {name}: no line matches {block['anchor']!r} to put it above")
+        at = place(lines, blocks, i) if wanted else None
         here = spans(lines).get(name)
         if here and (not wanted or here[1] < at):
             lines[here[0]:here[1] + 1] = new
             continue
         if here:
             del lines[here[0]:here[1] + 1]
-            at = find_anchor(lines, block)
+            at = place(lines, blocks, i)
         if wanted:
             lines[at:at] = new
     where, found = {}, spans(lines)

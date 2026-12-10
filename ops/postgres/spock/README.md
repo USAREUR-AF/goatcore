@@ -242,6 +242,26 @@ with no name in the image's `/etc/passwd` is refused; uid 1000 is named
 marker, or the reverse, stops the start with exit 65.
 `bash tests/local-ident/run.sh <image>` checks all of this on a built image.
 
+On a mgmt host the writer's default run (`ops/ansible/tasks/postgres-a-hba.yml`,
+in `mgmt-host.yml` and `site-bootstrap.yml`) keeps a `socket-identity` block
+above the image's rule:
+
+```
+# --- BEGIN goat socket-identity ---
+local all all peer map=goat-socket
+# --- END goat socket-identity ---
+```
+
+with `goat-socket postgres all` in `pg_ident.conf`. Over the socket the OS
+user postgres signs in as any role. Every other uid is refused, root included,
+in this container and in any other that reaches the socket, unless a line in
+the writer's `local` block names it; that block sits above this one. Peer
+authentication sees only the caller's uid, and containers on one host share
+uids, so no container that reaches the socket runs as uid 26.
+`docker exec postgres-a ...` runs as postgres, the image's user.
+`bash tests/socket-identity/run.sh` checks this on an image, including a
+second container that shares the socket directory.
+
 ## Operational notes
 
 - **Coordinated upgrades**: Netbird AutoMigrate-emitted DDL does not replicate

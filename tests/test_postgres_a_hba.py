@@ -72,6 +72,9 @@ IDENT_LINES = ["goat 1000 spire"]
 IDENT_BASE = "# PostgreSQL User Name Maps\n# MAPNAME SYSTEM-USERNAME PG-USERNAME\n"
 
 
+SOCKET_LINE = "local all all peer map=goat-socket"
+
+
 def local_block(lines, ident_lines=()):
     return {"name": "local", "anchor": LOCAL_ANCHOR, "types": ["local"], "lines": list(lines),
             "ident_lines": list(ident_lines)}
@@ -91,6 +94,36 @@ def with_appended(text):
 
 
 class Render(unittest.TestCase):
+    def socket_block(self, on=True):
+        return {"name": "socket-identity", "anchor": LOCAL_ANCHOR, "types": ["local"],
+                "lines": [SOCKET_LINE] if on else [], "ident_lines": ["goat-socket postgres all"] if on else []}
+
+    def test_a_local_block_added_after_the_socket_identity_block_goes_above_it(self):
+        # pg_hba is first-match: a local line below `local all all peer
+        # map=goat-socket` would never be reached.
+        first, _ = hba.render_hba(IMAGE_HBA, [local_block([]), self.socket_block()])
+        out, _ = hba.render_hba(first, [local_block(LOCAL_LINES), self.socket_block()])
+        lines = out.splitlines()
+        self.assertLess(lines.index(LOCAL_LINES[0]), lines.index(SOCKET_LINE))
+        again, _ = hba.render_hba(out, [local_block(LOCAL_LINES), self.socket_block()])
+        self.assertEqual(again, out)
+
+    def test_a_local_block_found_below_the_socket_identity_block_moves_above_it(self):
+        below, _ = hba.render_hba(IMAGE_HBA, [self.socket_block(), local_block(LOCAL_LINES)])
+        lines = below.splitlines()
+        self.assertGreater(lines.index(LOCAL_LINES[0]), lines.index(SOCKET_LINE))
+        out, _ = hba.render_hba(below, [local_block(LOCAL_LINES), self.socket_block()])
+        lines = out.splitlines()
+        self.assertLess(lines.index(LOCAL_LINES[0]), lines.index(SOCKET_LINE))
+        self.assertEqual(out.count("BEGIN goat local"), 1)
+        self.assertEqual(out.count("BEGIN goat socket-identity"), 1)
+
+    def test_a_run_that_names_only_the_local_block_keeps_it_where_it_stands(self):
+        both, _ = hba.render_hba(IMAGE_HBA, [local_block(LOCAL_LINES), self.socket_block()])
+        out, _ = hba.render_hba(both, [local_block(LOCAL_LINES + ["local kratos kratos scram-sha-256"])])
+        lines = out.splitlines()
+        self.assertLess(lines.index("local kratos kratos scram-sha-256"), lines.index(SOCKET_LINE))
+
     def test_local_block_sits_above_the_first_local_all_all_trust(self):
         out, where = hba.render_hba(IMAGE_HBA, [local_block(LOCAL_LINES)])
         lines = out.splitlines()
@@ -227,6 +260,17 @@ class Refusals(unittest.TestCase):
         for line in ("local all postgres scram-sha-256", "local postgres postgres md5",
                      "local spire spire,postgres peer", "local spire all peer"):
             self.refused({"blocks": [local_block([line])]})
+
+    def test_a_peer_map_line_that_keeps_the_postgres_login_is_accepted(self):
+        # The socket-identity block (tasks/postgres-a-hba.yml): peer for every
+        # role through a map whose own ident lines give OS user postgres every role.
+        block = local_block(["local all all peer map=goat-socket"], ["goat-socket postgres all"])
+        hba.check_spec(hba.normalise({"blocks": [block]}))
+
+    def test_a_peer_map_line_without_the_postgres_mapping_is_refused(self):
+        for ident in ([], ["goat-socket root all"], ["goat-socket postgres portal"], ["other postgres all"]):
+            self.refused({"blocks": [local_block(["local all all peer map=goat-socket"], ident)]})
+        self.refused({"blocks": [local_block(["local all all md5 map=goat-socket"], ["goat-socket postgres all"])]})
 
     def test_reload_needs_no_login(self):
         # pg_ctl signals the postmaster through its pid file, so a block's
@@ -477,7 +521,8 @@ class Task(StandIn):
         self.assertIn("changed=1", self.play(vars_))
         lines = self.hba.read_text().splitlines()
         trust = next(i for i, l in enumerate(lines) if re.match(LOCAL_ANCHOR, l))
-        self.assertEqual(lines[trust - 2], LOCAL_LINES[0])
+        self.assertEqual(lines[trust - 2], SOCKET_LINE)
+        self.assertLess(lines.index(LOCAL_LINES[0]), lines.index(SOCKET_LINE))
         self.assertIn("goat 1000 spire", self.ident.read_text())
         self.assertIn("changed=0", self.play(vars_))
 
@@ -490,7 +535,8 @@ class Task(StandIn):
         self.assertIn("changed=1", self.play(vars_))
         lines = self.hba.read_text().splitlines()
         peer = lines.index("local all all peer map=postgres-a-local")
-        self.assertEqual(lines[peer - 2], LOCAL_LINES[0])
+        self.assertEqual(lines[peer - 2], SOCKET_LINE)
+        self.assertLess(lines.index(LOCAL_LINES[0]), lines.index(SOCKET_LINE))
         self.assertIn("changed=0", self.play(vars_))
 
     def test_another_caller_includes_the_task_with_its_own_blocks(self):
@@ -508,9 +554,15 @@ class Task(StandIn):
         self.assertIn(EXTRA_IDENT[0], self.ident.read_text().splitlines())
         self.assertIn("changed=0", self.play(dict(own, postgres_a_hba_blocks=[])))
 
-    def test_the_task_with_nothing_set_changes_nothing(self):
+    def test_the_task_with_nothing_set_writes_the_socket_identity_block_once(self):
+        vars_ = {"ansible_python_interpreter": sys.executable}
+        self.assertIn("changed=1", self.play(vars_))
+        lines = self.hba.read_text().splitlines()
+        anchor = next(i for i, l in enumerate(lines) if re.match(LOCAL_ANCHOR, l))
+        self.assertEqual(lines[anchor - 2], SOCKET_LINE)
+        self.assertIn("goat-socket postgres all", self.ident.read_text().splitlines())
         before = self.hba.read_text()
-        self.assertIn("changed=0", self.play({"ansible_python_interpreter": sys.executable}))
+        self.assertIn("changed=0", self.play(vars_))
         self.assertEqual(self.hba.read_text(), before)
 
 
