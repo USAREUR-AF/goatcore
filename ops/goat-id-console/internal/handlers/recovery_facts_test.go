@@ -9,6 +9,7 @@ import (
 
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/config"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/kratos"
+	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/onboardstore"
 )
 
 // The NetBird role is read through the management API with the enrolment
@@ -21,6 +22,7 @@ func TestNetbirdUserRole(t *testing.T) {
 			return
 		}
 		_, _ = w.Write([]byte(`[{"email":"owner@example.org","role":"owner"},
+			{"id":"kratos-id-7","email":"","role":"admin"},
 			{"email":"svc@example.org","role":"admin","is_service_user":true},
 			{"email":"user@example.org","role":"user"}]`))
 	}))
@@ -28,24 +30,28 @@ func TestNetbirdUserRole(t *testing.T) {
 	s := &Server{Cfg: &config.Config{NotifyMgmtURL: nb.URL, EnrollWatchToken: "nb-token"}}
 	ctx := context.Background()
 	for _, tc := range []struct {
-		email, role string
-		ok          bool
+		id, email, role string
+		ok              bool
 	}{
-		{"Owner@Example.org", "owner", true},
-		{"user@example.org", "user", true},
-		{"svc@example.org", "", true},
-		{"nobody@example.org", "", true},
+		{"", "Owner@Example.org", "owner", true},
+		{"", "user@example.org", "user", true},
+		{"", "svc@example.org", "", true},
+		{"", "nobody@example.org", "", true},
+		// An admin whose NetBird user has no address is found by its id.
+		{"kratos-id-7", "someone@example.org", "admin", true},
+		// The highest role of every match counts.
+		{"kratos-id-7", "user@example.org", "admin", true},
 	} {
-		if role, ok := s.netbirdUserRole(ctx, tc.email); role != tc.role || ok != tc.ok {
-			t.Fatalf("%s: got %q %v, want %q %v", tc.email, role, ok, tc.role, tc.ok)
+		if role, ok := s.netbirdUserRole(ctx, tc.id, tc.email); role != tc.role || ok != tc.ok {
+			t.Fatalf("%s/%s: got %q %v, want %q %v", tc.id, tc.email, role, ok, tc.role, tc.ok)
 		}
 	}
 	s.Cfg.EnrollWatchToken = "wrong"
-	if _, ok := s.netbirdUserRole(ctx, "owner@example.org"); ok {
+	if _, ok := s.netbirdUserRole(ctx, "", "owner@example.org"); ok {
 		t.Fatal("a refused API call was read")
 	}
 	s.Cfg.EnrollWatchToken = ""
-	if _, ok := s.netbirdUserRole(ctx, "owner@example.org"); ok {
+	if _, ok := s.netbirdUserRole(ctx, "", "owner@example.org"); ok {
 		t.Fatal("an unconfigured API was read")
 	}
 }
@@ -64,5 +70,16 @@ func TestRecoveryFactsUnreadAreFailClosed(t *testing.T) {
 	}
 	if c := classifyRecoverySubject(f, f.Identity.CreatedAt, 24*time.Hour); !c.Privileged || !c.NeedsApproval() {
 		t.Fatalf("class: %+v", c)
+	}
+}
+
+// An active operator key recorded with no address leaves the fact unread.
+func TestAnyKeyWithoutEmail(t *testing.T) {
+	with := []*onboardstore.OperatorKey{{Handle: "a", Email: "a@example.org"}, {Handle: "b"}}
+	if !anyKeyWithoutEmail(with) || anyKeyWithoutEmail(with[:1]) {
+		t.Fatal("anyKeyWithoutEmail")
+	}
+	if !operatorKeyHeldBy(with, "A@example.org") || operatorKeyHeldBy(with, "b@example.org") {
+		t.Fatal("operatorKeyHeldBy")
 	}
 }
