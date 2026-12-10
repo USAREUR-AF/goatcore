@@ -248,6 +248,14 @@ func TestRV7788_MintRecoveryForPlatformAdmin_NoStepUp(t *testing.T) {
 	if rec := r7Post(t, s, asPA2, path+"/mint?idp=tenant", url.Values{}); rec.Code != http.StatusForbidden {
 		t.Fatalf("the approver releasing: %d, want 403", rec.Code)
 	}
+	// The release takes step-up every time, as a direct mint does.
+	rt.stale = true
+	wantStepUpRedirect7788(t, "the requester releasing without a fresh second factor",
+		r7Post(t, s, r7AsPA, path+"/mint?idp=tenant", url.Values{}))
+	if len(rt.mints) != 0 {
+		t.Fatalf("released without step-up: %v", rt.mints)
+	}
+	rt.stale = false
 	if rec := r7Post(t, s, r7AsPA, path+"/mint?idp=tenant", url.Values{}); rec.Code != http.StatusOK || len(rt.mints) != 1 {
 		t.Fatalf("the requester releasing: %d mints=%v", rec.Code, rt.mints)
 	}

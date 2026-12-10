@@ -88,8 +88,9 @@ approves the request. Then the administrator who asked mints the code and hands 
    (`GOATNET_REBUILD_APPROVERS`, comma-separated `handle=email` pairs, set by its role from the goatnet's
    `goatnet_rebuild_approvers`). With that unset, every subject is privileged and every privileged
    approval is refused, with a message naming the variable.
-3. **Release.** `POST /recovery-requests/{id}/mint`, by the requester only, on a request that is approved
-   and not expired, mints the code through `mintRecoveryRecorded` with the approver in the record, writes a
+3. **Release.** `POST /recovery-requests/{id}/mint`, by the requester only, behind step-up every time (as a
+   direct mint), in the identity provider the request recorded, on a request that is approved and not
+   expired, mints the code through `mintRecoveryRecorded` with the approver in the record, writes a
    row of `recovery_mint_request_uses` (request id, site) and shows the code once. A request is used once:
    a second mint at the same site is refused.
 

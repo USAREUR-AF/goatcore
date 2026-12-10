@@ -54,6 +54,7 @@ func (s *Server) requestRecoveryIfNeeded(w http.ResponseWriter, r *http.Request,
 	id, err := s.Onboard.CreateRecoveryRequest(r.Context(), onboardstore.RecoveryRequest{
 		Subject:      target.ID,
 		SubjectEmail: target.Email(),
+		IdP:          idpKey,
 		Requester:    actor.Email,
 		Reason:       reason,
 		Privileged:   class.Privileged,
@@ -143,7 +144,10 @@ func (s *Server) handleRecoveryRequestApprove(w http.ResponseWriter, r *http.Req
 }
 
 // handleRecoveryRequestMint releases an approved code to its requester, once
-// at this site, for an identity this site owns.
+// at this site, for an identity this site owns, in the identity provider the
+// request was made against. It takes step-up every time, as a direct mint
+// does: the release is when the code is handed over, which can be up to a
+// day after the request's own step-up.
 func (s *Server) handleRecoveryRequestMint(w http.ResponseWriter, r *http.Request) {
 	if err := s.validateCSRF(r); err != nil {
 		s.renderError(w, r, 400, err.Error())
@@ -164,6 +168,16 @@ func (s *Server) handleRecoveryRequestMint(w http.ResponseWriter, r *http.Reques
 	req, err := s.Onboard.GetRecoveryRequest(r.Context(), id)
 	if err != nil {
 		s.renderError(w, r, 404, err.Error())
+		return
+	}
+	if req.IdP != idp.Key {
+		s.renderError(w, r, http.StatusConflict, fmt.Sprintf("this request was made against identity provider %q; release it there", req.IdP))
+		return
+	}
+	// Unconditional, as for the direct mint (adminTargetGate's
+	// mint_recovery_link): no policy entry turns it off.
+	if out := s.requireStepUp(w, r, actor, "mint_recovery_link"); out.Handled {
+		s.emitAudit(r, actor, "release_recovery_code", nil, idp.Key, nil, map[string]interface{}{"request": id}, false, "refused", stepUpChallengeAudit)
 		return
 	}
 	target, err := cli.GetIdentity(r.Context(), req.Subject)
