@@ -683,8 +683,9 @@ def settings(copy, repo, openv):
                ["fix the secrets block of ops/goatbuilder/goatbuilder.yaml, or set GOAT_SECRET_STORE"])
     out = {k: v for k, v in (kv.split("=", 1) for kv in r.stdout.split("\0") if "=" in kv) if k not in openv}
     ns = declared(repo, "repo", "image_namespace")
-    if ns.startswith("ghcr.io/") and "GHCR_ORG" not in openv:
-        out["GHCR_ORG"] = ns[len("ghcr.io/"):]
+    registry, _, org = ns.partition("/")
+    if registry == "ghcr.io" and org and "GHCR_ORG" not in openv:
+        out["GHCR_ORG"] = org
     return out
 
 
