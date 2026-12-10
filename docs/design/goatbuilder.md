@@ -569,8 +569,8 @@ the order `environments[].sites` declares them, one site at a time. Per site:
 |---|---|---|
 | 1 preflight | `drive.sh preflight --offhost <admin_stores_merge_offhost>` on the site's admin writer host (the play copies `drive.sh`, `merge.sh` and the drill record there first): the gates, and the host reaches its second host over SSH with no prompt, the directory there is writable and the host has `sha256sum` | nothing has changed |
 | 2 backup | `drive.sh backup --stanza <pgbackrest_stanza> --offhost <admin_stores_merge_offhost>` | nothing has changed |
-| 3 stop | the portal and the ID console containers stop | start them with their deploys |
-| 4 merge | `drive.sh merge` | `drive.sh`'s rollback line (`rollback-merge <store>`) |
+| 3 stop | the portal and the ID console containers stop | set the flag false, then start them with their deploys (the flag is already true, and a deploy onto an empty `goat_admin` is refused, GB-593) |
+| 4 merge | `drive.sh merge` | `drive.sh`'s rollback line (`rollback-merge <store>`), then as step 3 |
 | 5 flag | the site's group_vars read `admin_stores_shared_database: true` | nothing switched yet |
 | 6 deploy | `deploy portal`, then `deploy id-admin-console`, for the site's group: each role runs its store role, then starts its service | point the services back (flag false, their deploys), then `drive.sh rollback-merge` per store |
 | 7 health | the portal's own health check, then the console's `/healthz` | as step 6 |

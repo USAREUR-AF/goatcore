@@ -286,7 +286,7 @@ fn rollback_for(step: &str, site: &Site, env: &str, drive: &[String]) -> Vec<Str
                 lines.push("the old databases are untouched (merge.sh never modifies them)".into());
             }
             if !restart.is_empty() {
-                lines.push(format!("the services are stopped; once the store is rolled back or merged, start them with their deploy at {group} ({restart})"));
+                lines.push(format!("the services are stopped; to start them on their old databases, set {FLAG}: false for {} in group_vars/{group}/, commit it, and run their deploy at {group} ({restart}); or run again to finish the move", site.name));
             }
         }
         "flag" => lines.push(format!("set {FLAG}: true for {} in group_vars/{group}/, commit it, and run again; or roll the merge back on the host: {back}", site.name)),
@@ -501,7 +501,11 @@ fn run_step(exec: &mut dyn Exec, site: &Site, step: &str, j: &mut Journal, path:
         "flag" => exec.flag(site),
         "stop" => {
             let rec = j.sites.entry(name).or_default();
-            rec.stopped_at = Some(exec.now());
+            // A site run again from preflight (after a failed merge or flag check)
+            // keeps the first stop's time: its services have been down since then.
+            if rec.stopped_at.is_none() {
+                rec.stopped_at = Some(exec.now());
+            }
             rec.healthy_at.clear();
             rec.downtime_seconds.clear();
             save_journal(path, j)?;
@@ -982,6 +986,35 @@ mod tests {
         let rec = &load_journal(&j, "dev").unwrap().sites["hub"];
         assert_eq!(rec.stopped_at, Some(t0), "the services were down since the first run's stop");
         assert!(rec.downtime_seconds["console"] > 1000 - t0);
+    }
+
+    #[test]
+    fn a_site_run_again_from_preflight_measures_downtime_from_the_first_stop() {
+        let d = tmp("down-rerun");
+        let j = d.join("j.json");
+        let sites = vec![site("hub", vec![PORTAL, CONSOLE])];
+        let mut f = Fake { fail: vec!["hub:merge".into()], ..Default::default() };
+        assert!(!go(&sites, &mut f, &j, false, None).ok);
+        let t0 = load_journal(&j, "dev").unwrap().sites["hub"].stopped_at.unwrap();
+        let mut f = Fake { clock: Cell::new(1000), ..Default::default() };
+        assert!(go(&sites, &mut f, &j, false, None).ok);
+        assert!(f.ran.contains(&"hub:stop".to_string()), "the site ran again from preflight: {:?}", f.ran);
+        let rec = &load_journal(&j, "dev").unwrap().sites["hub"];
+        assert_eq!(rec.stopped_at, Some(t0), "the services were down since the first run's stop");
+        assert!(rec.downtime_seconds["portal"] > 1000 - t0);
+    }
+
+    #[test]
+    fn a_failed_stop_or_merge_says_to_set_the_flag_false_before_the_services_start() {
+        for step in ["stop", "merge"] {
+            let d = tmp(&format!("rb-{step}"));
+            let mut f = Fake { fail: vec![format!("hub:{step}")], ..Default::default() };
+            let r = go(&three(), &mut f, &d.join("j.json"), false, None);
+            let fix = r.checks.iter().find(|c| c.name == "failed").unwrap().fix.clone().unwrap();
+            let flag = fix.find("admin_stores_shared_database: false").unwrap_or_else(|| panic!("{step}: {fix}"));
+            let deploy = fix.find("goatbuilder deploy").unwrap_or_else(|| panic!("{step}: {fix}"));
+            assert!(flag < deploy, "{step}: the flag goes false before the deploy: {fix}");
+        }
     }
 
     #[test]
