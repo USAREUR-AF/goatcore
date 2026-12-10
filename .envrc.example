@@ -3069,7 +3069,7 @@ export POSTGRES_A_SPIFFE_HELPER_MEMORY_RESERVATION=""
 # ops/compose/mgmt-host/docker-compose.yml
 export POSTGRES_A_SVID_DIR=""
 
-# ops/compose/mgmt-host/docker-compose.yml
+# docs/design/postgres-18.md, ops/compose/mgmt-host/docker-compose.yml
 export POSTGRES_DATA_VOLUME=""
 
 # ops/compose/goat-obs/docker-compose.yml, ops/compose/mgmt-host/docker-compose.obs.yml
