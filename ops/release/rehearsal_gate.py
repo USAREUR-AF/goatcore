@@ -19,24 +19,24 @@
 #       rollback: [sha256:...]      # digests a rollback may put back (allowed too)
 #       evidence: "job name, steps" # what tested it; read by people, not by the gate
 #
-# The rule does not depend on the play. Before any play reaches a member group
-# of a governed goatnet, every component a governing record names must be
-# pinned there, in the group's rendered pins.yml (or by an -e override of the
-# component's image variable), to the record's digest or one of its rollback
-# digests. A member group whose pins.yml does not pin the component does not
-# run it and is not judged. The member groups a run reaches are found as the
-# ladder gate finds them (ladder_gate.py: a member group named in an -e value or
-# a -l term).
+# The rule does not depend on the play. The gate asks Ansible which hosts the
+# run targets and what each host's variables are: it runs ansible-inventory
+# --list with the run's own -i, -l and -e arguments, passed through verbatim
+# (no -i: the ansible.cfg inventory), from the run's directory as playbook dir,
+# so group_vars/all, group and host vars and -e precedence are Ansible's own.
+# For every targeted host in a member group of a governed goatnet, each
+# component the newest governing record names must have its image variable
+# defined there and set to the record's digest or one of its rollback digests.
 #
 # Fails closed:
 #   - `rehearsals: required` with no records directory, or no record in it;
 #   - a record that cannot be read, has an unknown result, or names a goatnet
 #     or component fleet-pins does not declare;
-#   - a run that names no member group while an -i inventory it reads declares a
-#     member group of a governed goatnet: the gate cannot tell which goatnet the
-#     run reaches.
+#   - ansible-inventory failing, or its output unreadable;
+#   - a gated image variable undefined for a targeted host of a governed
+#     goatnet (the play would take a role default the gate cannot see).
 # Passes: no `rehearsals:` key and no records directory (no records configured);
-# a goatnet no passing record governs; listing and check-only runs.
+# a run that targets no host of a governed goatnet; listing and check-only runs.
 #
 # Usage:
 #   rehearsal_gate.py play --repo R -- <ansible-playbook args>
@@ -156,17 +156,6 @@ def governing(records, goatnet):
     return out
 
 
-def rendered(repo, group, var):
-    try:
-        with open(os.path.join(repo, "ops/ansible/group_vars", group, "pins.yml")) as f:
-            for line in f:
-                if line.startswith(var + ":"):
-                    return ladder_gate.digest_of(line.split(":", 1)[1])
-    except FileNotFoundError:
-        pass  # no pins file: the group pins nothing
-    return ""
-
-
 def decide(rec, comp, goatnet, group, digest):
     spec = rec["components"][comp]
     want = spec["digest"]
@@ -186,31 +175,65 @@ def decide(rec, comp, goatnet, group, digest):
                             " (rollback: %s)" % ", ".join(rollback) if rollback else "")))
 
 
-def _inventories(args):
+PASS_FLAGS = {"-i": True, "--inventory": True, "--inventory-file": True,
+              "-l": True, "--limit": True, "-e": True, "--extra-vars": True}
+
+
+def passthrough(args):
+    """The run's -i, -l and -e arguments, verbatim, in order."""
     out = []
-    for i, a in enumerate(args):
-        if a in ("-i", "--inventory", "--inventory-file") and i + 1 < len(args):
-            out.append(args[i + 1])
-        elif a.startswith(("--inventory=", "--inventory-file=")):
-            out.append(a.split("=", 1)[1])
-        elif a.startswith("-i") and len(a) > 2 and not a.startswith("--"):
-            out.append(a[2:])
-    return [p for v in out for p in v.split(",") if p]
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in PASS_FLAGS:
+            out.extend(args[i:i + 2])
+            i += 2
+            continue
+        flag = a.split("=", 1)[0]
+        if a.startswith("--") and "=" in a and flag in PASS_FLAGS:
+            out.append(a)
+        elif not a.startswith("--") and a[:2] in ("-i", "-l", "-e") and len(a) > 2:
+            out.append(a)
+        i += 1
+    return out
 
 
-def _declares(path, groups):
-    """The member groups an inventory file names as a group (INI [group] or YAML key)."""
+def ansible_inventory(args, cwd):
+    import subprocess
+    cmd = ["ansible-inventory", "--playbook-dir", cwd] + passthrough(args) + ["--list"]
     try:
-        with open(path) as f:
-            text = f.read()
-    except OSError:
-        return set()
-    return {g for g in groups
-            if re.search(r"^\s*\[%s(:\w+)?\]\s*$" % re.escape(g), text, re.M)
-            or re.search(r"^\s*%s:\s*$" % re.escape(g), text, re.M)}
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise RecordError("ansible-inventory could not run (%s)" % e)
+    if p.returncode != 0:
+        raise RecordError("ansible-inventory failed (exit %d): %s" % (p.returncode, (p.stderr.strip().splitlines() or [""])[-1]))
+    try:
+        return json.loads(p.stdout)
+    except ValueError:
+        raise RecordError("ansible-inventory printed no JSON")
 
 
-def play_decisions(repo, args):
+def host_groups(inv):
+    """host -> every group it is in, children included."""
+    def hosts_of(g, seen):
+        if g in seen:
+            return set()
+        seen.add(g)
+        node = inv.get(g) or {}
+        out = set(node.get("hosts") or [])
+        for c in node.get("children") or []:
+            out |= hosts_of(c, seen)
+        return out
+    out = {}
+    for g in inv:
+        if g == "_meta":
+            continue
+        for h in hosts_of(g, set()):
+            out.setdefault(h, set()).add(g)
+    return out
+
+
+def play_decisions(repo, args, cwd):
     if any(a in ladder_gate.NON_MUTATING for a in args):
         return []
     pins = ladder_gate.fleet(repo)
@@ -219,36 +242,27 @@ def play_decisions(repo, args):
         return []
     comps = pins.get("components") or {}
     member_of = {m: g for g, spec in (pins.get("goatnets") or {}).items() for m in (spec.get("members") or [])}
-    ev = ladder_gate._extra_vars(args)
-    groups = []
-    for v in list(ev.values()) + ladder_gate._limit_terms(args):
-        for t in re.split(r"[:,]", str(v)):
-            t = t.strip()
-            if t in member_of and t not in groups:
-                groups.append(t)
-    governed = {g for rec in records for g in rec["goatnets"]}
-    if not groups:
-        reachable = {m for m, g in member_of.items() if g in governed}
-        named = set()
-        for inv in _inventories(args):
-            named |= _declares(inv, reachable)
-        if named:
-            return [{"decision": "refuse", "code": CODE, "group": "",
-                     "message": ("%s rehearsal: this run names no member group (-l <group> or -e target=<group>), "
-                                 "and its inventory declares %s, which a rehearsal record governs. Name the group "
-                                 "the run reaches" % (CODE, ", ".join(sorted(named))))}]
-        return []
+    inv = ansible_inventory(args, cwd)
+    hostvars = (inv.get("_meta") or {}).get("hostvars") or {}
     out = []
-    for grp in groups:
-        goatnet = member_of[grp]
-        for comp, rec in sorted(governing(records, goatnet).items()):
-            var = (comps.get(comp) or {}).get("var")
-            if not var:
-                continue
-            digest = ladder_gate.digest_of(str(ev[var])) if var in ev else rendered(repo, grp, var)
-            if not digest:
-                continue  # this group does not pin the component, so it does not run it
-            out.append(decide(rec, comp, goatnet, grp, digest))
+    for host, groups in sorted(host_groups(inv).items()):
+        for grp in sorted(g for g in groups if g in member_of):
+            goatnet = member_of[grp]
+            for comp, rec in sorted(governing(records, goatnet).items()):
+                var = (comps.get(comp) or {}).get("var")
+                if not var:
+                    continue
+                hv = hostvars.get(host) or {}
+                if var not in hv:
+                    out.append({"decision": "refuse", "code": CODE, "component": comp, "goatnet": goatnet,
+                                "group": grp, "host": host,
+                                "message": ("%s rehearsal: %s on %s (%s): %s is not defined in the inventory, so the "
+                                            "play would take a role default the gate cannot judge against %s. "
+                                            "Pin it in the group's pins" % (CODE, comp, host, grp, var, rec["_path"]))})
+                    continue
+                d = decide(rec, comp, goatnet, "%s (%s)" % (host, grp), ladder_gate.digest_of(str(hv[var])))
+                d["host"] = host
+                out.append(d)
     return out
 
 
@@ -261,7 +275,7 @@ def main(argv):
     rest = argv[i + 2:]
     rest = rest[1:] if rest[:1] == ["--"] else rest
     try:
-        ds = play_decisions(repo, rest)
+        ds = play_decisions(repo, rest, os.getcwd())
     except RecordError as e:
         print(json.dumps({"decision": "refuse", "code": CODE, "message": "%s rehearsal: %s" % (CODE, e)}))
         return 2

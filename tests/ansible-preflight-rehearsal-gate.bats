@@ -1,15 +1,18 @@
 #!/usr/bin/env bats
 # SPDX-License-Identifier: Apache-2.0
 #
-# ansible-preflight.sh refuses any run that reaches a member group of a goatnet
-# a passing rehearsal record governs while that group pins a recorded component
-# to a digest the record did not test or roll back to (GB-397), whatever the
-# play. It fails closed on records it cannot trust. The guard is loaded out of
+# ansible-preflight.sh refuses any run that targets a host of a goatnet a
+# passing rehearsal record governs while that host's effective image variable
+# for a recorded component (as ansible-inventory resolves it with the run's -i,
+# -l and -e) is a digest the record did not test or roll back to (GB-397),
+# whatever the play. It fails closed on records it cannot trust and on a gated
+# variable the inventory does not define. The guard is loaded out of
 # the real script so the test cannot drift.
 
 setup() {
   command -v python3 >/dev/null || skip "python3 not installed"
   python3 -c 'import yaml' 2>/dev/null || skip "PyYAML not installed"
+  command -v ansible-inventory >/dev/null || skip "ansible-inventory not installed"
   SCRIPT="$BATS_TEST_DIRNAME/../ops/scripts/ansible-preflight.sh"
   GUARD="$BATS_TEST_TMPDIR/guard.sh"
   sed -n '/^goat_rehearsal_gate() {/,/^}/p' "$SCRIPT" > "$GUARD"
@@ -41,7 +44,8 @@ components:
 YAML
   pins zagros_dev_hosts "$H" "$H3"
   pins zagros_hosts "$E" "$E"
-  printf '[zagros_dev_hosts]\ndev-01 ansible_host=192.0.2.10\n\n[zagros_hosts]\nprod-01 ansible_host=192.0.2.20\n' > "$A/inventory/hosts.ini"
+  pins zagros_dev_b_hosts "$H" "$H3"
+  printf '[zagros_dev_hosts]\ndev-01 ansible_host=192.0.2.10\n\n[zagros_dev_b_hosts]\ndev-b-01 ansible_host=192.0.2.11\n\n[zagros_hosts]\nprod-01 ansible_host=192.0.2.20\n' > "$A/inventory/hosts.ini"
   printf '[relay_hosts]\nrelay-01 ansible_host=192.0.2.30\n' > "$A/inventory/relay.ini"
 }
 
@@ -77,7 +81,7 @@ run_gate() {
   ARGS=(-i inventory/hosts.ini other-deploy.yml -l zagros_dev_hosts)
   run_gate
   [ "$status" -ne 0 ]
-  [[ "$output" == *"GB-397 rehearsal: idp on zagros_dev_hosts is pinned to sha256:$E"* ]]
+  [[ "$output" == *"GB-397 rehearsal: idp on dev-01 (zagros_dev_hosts) is pinned to sha256:$E"* ]]
   [[ "$output" == *"rehearsed sha256:$H"* ]]
   [[ "$output" == *"Nothing was run"* ]]
   [[ "$output" != *passed* ]]
@@ -88,8 +92,8 @@ run_gate() {
   ARGS=(-i inventory/hosts.ini site.yml -e target=zagros_dev_hosts)
   run_gate
   [ "$status" -ne 0 ]
-  [[ "$output" == *"idp on zagros_dev_hosts is pinned to sha256:$E"* ]]
-  [[ "$output" == *"router on zagros_dev_hosts is pinned to sha256:$E"* ]]
+  [[ "$output" == *"idp on dev-01 (zagros_dev_hosts) is pinned to sha256:$E"* ]]
+  [[ "$output" == *"router on dev-01 (zagros_dev_hosts) is pinned to sha256:$E"* ]]
 }
 
 @test "a rollback digest passes, pinned or as an -e override" {
@@ -118,11 +122,22 @@ run_gate() {
   [[ "$output" == *passed* ]]
 }
 
-@test "a member group that does not pin the component is not judged" {
+@test "a gated variable the inventory does not define refuses, naming it (B7)" {
   printf 'other_image: "example/other@sha256:dddd"\n' > "$A/group_vars/zagros_dev_b_hosts/pins.yml"
-  ARGS=(-i inventory/hosts.ini idp-deploy.yml -e target=zagros_dev_b_hosts)
+  ARGS=(-i inventory/hosts.ini idp-deploy.yml -l zagros_dev_b_hosts)
   run_gate
-  [ "$status" -eq 0 ]
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"idp on dev-b-01 (zagros_dev_b_hosts): idp_image is not defined in the inventory"* ]]
+}
+
+@test "group_vars/all supplies the value when the group does not pin it, and is judged (B7)" {
+  printf 'other_image: "example/other@sha256:dddd"\n' > "$A/group_vars/zagros_dev_b_hosts/pins.yml"
+  mkdir -p "$A/group_vars/all"
+  printf 'idp_image: "example/idp@sha256:%s"\nrouter_image: "example/router@sha256:%s"\n' "$E" "$H3" > "$A/group_vars/all/images.yml"
+  ARGS=(-i inventory/hosts.ini idp-deploy.yml -l zagros_dev_b_hosts)
+  run_gate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"idp on dev-b-01 (zagros_dev_b_hosts) is pinned to sha256:$E"* ]]
 }
 
 @test "the newest passing record wins; failed records are ignored" {
@@ -162,17 +177,60 @@ YAML
   [ "$status" -ne 0 ]
 }
 
-@test "a run that names no member group, on an inventory declaring a governed one, refuses" {
+@test "a host-only limit is judged on the host's goatnet" {
+  pins zagros_dev_hosts "$E" "$H3"
   ARGS=(-i inventory/hosts.ini idp-deploy.yml -l dev-01)
   run_gate
   [ "$status" -ne 0 ]
-  [[ "$output" == *"names no member group"*"zagros_dev_hosts"* ]]
+  [[ "$output" == *"idp on dev-01 (zagros_dev_hosts) is pinned to sha256:$E"* ]]
 }
 
-@test "a run that names no member group, on an inventory with none governed, passes" {
-  ARGS=(-i inventory/relay.ini relay.yml -l relay-01)
+@test "a decoy group in -e does not hide the host -l targets (B5)" {
+  pins zagros_dev_hosts "$E" "$H3"
+  ARGS=(-i inventory/hosts.ini idp-deploy.yml -e target=zagros_hosts:dev-01 -l dev-01)
+  run_gate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"dev-01 (zagros_dev_hosts) is pinned to sha256:$E"* ]]
+  ARGS=(-i inventory/hosts.ini idp-deploy.yml -e target=dev-01 -l dev-01 -e fed_edge_group=zagros_hosts)
+  run_gate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"dev-01 (zagros_dev_hosts) is pinned to sha256:$E"* ]]
+}
+
+@test "-e@file and -eVAR= overrides are applied as Ansible applies them (B4)" {
+  printf 'idp_image: "x@sha256:%s"\n' "$E" > "$A/ov.yml"
+  ARGS=(-i inventory/hosts.ini idp-deploy.yml -l zagros_dev_hosts -e@ov.yml)
+  run_gate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"is pinned to sha256:$E"* ]]
+  ARGS=(-i inventory/hosts.ini idp-deploy.yml -l zagros_dev_hosts "-eidp_image=x@sha256:$E")
+  run_gate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"is pinned to sha256:$E"* ]]
+}
+
+@test "an inventory directory, an inline -i list and the ansible.cfg inventory are resolved (B8)" {
+  pins zagros_dev_hosts "$E" "$H3"
+  ARGS=(-i inventory idp-deploy.yml -l dev-01)
+  run_gate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"dev-01 (zagros_dev_hosts) is pinned to sha256:$E"* ]]
+  printf '[defaults]\ninventory = inventory/hosts.ini\n' > "$A/ansible.cfg"
+  ARGS=(idp-deploy.yml -l dev-01)
+  run_gate ANSIBLE_CONFIG="$A/ansible.cfg"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"dev-01 (zagros_dev_hosts) is pinned to sha256:$E"* ]]
+  ARGS=(-i dev-01, idp-deploy.yml)
   run_gate
   [ "$status" -eq 0 ]
+}
+
+@test "a run that targets no host of a governed goatnet passes" {
+  pins zagros_dev_hosts "$E" "$E"
+  ARGS=(-i inventory/hosts.ini idp-deploy.yml -l prod-01)
+  run_gate
+  [ "$status" -eq 0 ]
+  [[ "$output" == *passed* ]]
 }
 
 @test "no rehearsals key and no records directory: no records configured, passes" {

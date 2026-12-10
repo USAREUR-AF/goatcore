@@ -238,23 +238,27 @@ alone the gate passes.
 The rule is about the goatnet, not the play. `ansible-preflight.sh` runs
 `ops/release/rehearsal_gate.py` for every run, right after the ladder gate, so
 `deploy-component.sh`, `goatbuilder deploy` and a direct play all pass through
-it. It finds the member groups the run reaches as the ladder gate does (a member
-group named in an `-e` value or a `-l` term). For each such group of a goatnet a
-passing record governs, every component the newest governing record names must
-be pinned there, in the group's rendered `pins.yml` or by an `-e` override of
-its image variable, to the record's digest or one of its rollback digests,
-whatever play runs. A group whose `pins.yml` does not pin the component does not
-run it and is not judged. Anything else is refused before any host is touched,
-each mismatch named with the pinned and the rehearsed digest.
+it. The gate does not interpret the run's arguments: it passes the run's own
+`-i`, `-l` and `-e` arguments verbatim to `ansible-inventory --list` (no `-i`:
+the `ansible.cfg` inventory), with the run's directory as playbook directory, so
+the hosts it targets and each host's variables come from Ansible, with
+`group_vars/all`, group and host vars and `-e` precedence applied. For every
+targeted host in a member group of a goatnet a passing record governs, each
+component the newest governing record names must have its image variable
+defined and set to the record's digest or one of its rollback digests, whatever
+play runs. Anything else is refused before any host is touched, each mismatch
+named with the host, its group, the pinned and the rehearsed digest.
 
 It fails closed on `rehearsals: required` with the records directory missing or
 empty; on a record that is not YAML, lacks a field, has another `result`, or
-names a goatnet or component `fleet-pins.yaml` does not declare; and on a run
-that names no member group while an `-i` inventory it reads declares a member
-group of a governed goatnet. Neither `GOAT_SKIP_ANSIBLE_PREFLIGHT` nor
-deploy-component's `GOAT_LADDER_CHECKED` skips it; a listing or check-only run is
-not judged. A record stops governing when a reviewed pull request sets its
-result to `retired`. Tests: `tests/ansible-preflight-rehearsal-gate.bats`.
+names a goatnet or component `fleet-pins.yaml` does not declare; on
+`ansible-inventory` failing; and on a gated image variable the inventory does
+not define for a targeted host of a governed goatnet, since the play would take
+a role default the gate cannot see. A run that targets no host of a governed
+goatnet passes. Neither `GOAT_SKIP_ANSIBLE_PREFLIGHT` nor deploy-component's
+`GOAT_LADDER_CHECKED` skips it; a listing or check-only run is not judged. A
+record stops governing when a reviewed pull request sets its result to
+`retired`. Tests: `tests/ansible-preflight-rehearsal-gate.bats`.
 
 ## 6. CI invariants (`graduate.py check`, in the CI of the repository that declares the rungs, unfiltered)
 
