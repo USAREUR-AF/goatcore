@@ -78,15 +78,16 @@ func withListedActions(pattern string, h http.Handler) http.Handler {
 // here and refuses an admin route listed nowhere.
 var routeNotTargetVr6w = map[string]string{ //nolint:gosec // behavior kept as reviewed for disclosure; lint cleanup goatcore#1028
 	// Unauthenticated or infrastructure.
-	"GET /healthz":                   "health check, no data",
-	"GET /healthz/operator-keys":     stackOnlyVr6w + "health check: counts operator keys, acts on no identity",
-	"GET /internal/probation/ready":  "probation readiness probe, no identity",
-	"/internal/probation/auth":       "probation forward-auth check, acts on no identity",
-	"POST /__goat/probation/request": "probation access request from the requester's own session",
-	"GET /static/":                   "static assets",
-	"GET /api/onboard/capabilities":  "unauthenticated capability list, no data",
-	"POST /api/notify":               "token-gated stage notification source, acts on no identity",
-	"GET /docs/onboarding":           "documentation page",
+	"GET /healthz":                               "health check, no data",
+	"GET /healthz/operator-keys":                 stackOnlyVr6w + "health check: counts operator keys, acts on no identity",
+	"GET /internal/probation/ready":              "probation readiness probe, no identity",
+	"/internal/probation/auth":                   "probation forward-auth check, acts on no identity",
+	"POST /__goat/probation/request":             "probation access request from the requester's own session",
+	"GET /static/":                               "static assets",
+	"GET /api/onboard/capabilities":              "unauthenticated capability list, no data",
+	"POST /api/notify":                           "token-gated stage notification source, acts on no identity",
+	"POST /internal/recovery/passkey-registered": "token-gated Kratos settings hook: ends a recovery code's sessions from Kratos's own records, on the two-member network",
+	"GET /docs/onboarding":                       "documentation page",
 	// Public intake and invite redemption.
 	"GET /invites/{token}/accept":      "public redemption; the preset was capped when the invite was minted",
 	"POST /invites/{token}/accept":     "public redemption; the preset was capped when the invite was minted",

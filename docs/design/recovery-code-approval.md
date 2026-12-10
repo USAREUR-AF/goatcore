@@ -146,7 +146,10 @@ passwordless passkey exists."
    the console publishes the route on that network only, not on `mgmt` or the front door. The caller's
    identity is the network's membership and a bearer token Kratos sends in `Authorization`
    (`ory_recovery_hook_token`, from the secret store, compared in constant time); a call without it is
-   refused with 401. No TLS on this hop, per ADR 1323 decision 1.
+   refused with 401. No TLS on this hop, per ADR 1323 decision 1. The console serves the route on its one
+   listener, so it also answers wherever the console does, the front door included; there the bearer
+   is the only gate. A caller holding the token can only make the console apply item 4's rule to an
+   identity, which ends nothing the sweeper would not end within the minute.
 3. **The sweeper.** Every minute the console lists, for each identity with a `recovery_code_mints` row
    younger than the recovery lifespan plus one hour, its active sessions from Kratos, and applies the
    rule of item 4 to each session whose `authentication_methods` include the code recovery method
@@ -176,5 +179,7 @@ What the sweeper reads is the mint record and Kratos's own session record; it ke
 | 4 | The queue page (`GET /recovery-requests`, `recovery_requests.html`; "Recovery requests" in the console's menu) | built |
 | 3c | Every mint sends `expires_in` = `RECOVERY_LIFESPAN` to Kratos (`kratos.Client.MintRecoveryLink`); without it Kratos v1.3.1 gives the code the code method's lifespan | built |
 | 4a | The notice of every mint (§4a), to the current address | built; to the previous address for 30 days after a change: designed, not built |
-| 4b | The hook, its two-member network and token, and the sweeper (§4b) | designed, not built |
+| 4b1 | The console's hook route and the rule of §4b item 4 (`POST /internal/recovery/passkey-registered`, `RECOVERY_HOOK_TOKEN`, `internal/handlers/recovery_sessions.go`; inventory C52) | built |
+| 4b2 | The Kratos `web_hook`, the two-member network `kratos-console-hook` and `ory_recovery_hook_token` in the `ory` and `id-admin-console` roles | designed, not built |
+| 4b3 | The sweeper | designed, not built |
 | 5 | The import's request for a released person (§4) | designed, not built |
