@@ -494,7 +494,7 @@ jobs:
       - name: goat's pg_hba and pg_ident blocks load, match first and do not stack
         env:
           IMAGE: postgres-spock:smoke
-        run: ops/postgres/spock/tests/hba-writer/run.sh
+        run: bash ops/postgres/spock/tests/hba-writer/run.sh
 
   exporter-every-database:
     # The mgmt host's postgres-exporter, run as docker-compose.obs.yml runs it,
