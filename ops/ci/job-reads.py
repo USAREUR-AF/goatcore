@@ -102,25 +102,28 @@ def record() -> int:
         if wd < 0:
             raise OSError(ctypes.get_errno(), f"inotify_add_watch {d}")
         wds[wd] = d
-    out = open(RECORD, "a", encoding="utf-8")
-    signal.signal(signal.SIGTERM, lambda *_: (out.flush(), os._exit(0)))
+    # Each batch of events is appended and closed before the next read, so a
+    # SIGTERM between batches loses nothing.
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     with open(PID, "w") as fh:
         fh.write(f"{os.getpid()} {len(wds)}")
     seen = set()
     while True:
         buf = os.read(fd, 1 << 16)
+        lines = []
         i = 0
         while i < len(buf):
             wd, mask, _cookie, n = struct.unpack_from("iIII", buf, i)
             name = buf[i + 16:i + 16 + n].rstrip(b"\0").decode(errors="replace")
             i += 16 + n
             if mask & IN_Q_OVERFLOW:
-                out.write("OVERFLOW -\n")
+                lines.append("OVERFLOW -\n")
             elif not mask & IN_ISDIR and wd in wds and (wd, name) not in seen:
                 seen.add((wd, name))
-                out.write(f"OPEN {os.path.join(wds[wd], name)}\n")
-        out.flush()
-
+                lines.append(f"OPEN {os.path.join(wds[wd], name)}\n")
+        if lines:
+            with open(RECORD, "a", encoding="utf-8") as out:
+                out.write("".join(lines))
 
 def start() -> int:
     for f in (RECORD, PID):
