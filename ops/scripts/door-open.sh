@@ -13,12 +13,12 @@
 # usage:
 #   ops/scripts/door-open.sh <env>           # open (or reuse) the door, verify, print usage
 #   ops/scripts/door-open.sh <env> --status  # report only; never opens anything
+#   ops/scripts/door-open.sh <env> --close   # close a door this script opened
 #
 # A door is OPEN only when an SSH identification line (SSH-2.0-...) comes back
-# through it within 15 s (BANNER_TIMEOUT): a listening port is not enough. When
+# through it within 15 s (DOOR_BANNER_TIMEOUT): a listening port is not enough. When
 # a fresh door gives no banner, this script closes that session and opens one
 # more, once; a second silent door is refused with GB-006.
-#   ops/scripts/door-open.sh <env> --close   # close a door this script opened
 #
 # envs: whatever env-door.sh accepts .
 set -uo pipefail
