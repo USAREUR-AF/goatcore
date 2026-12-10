@@ -791,9 +791,9 @@ mod tests {
 
     #[test]
     fn filter_is_case_insensitive_substring() {
-        let rows = ["org11x/obs/v1", "drs/tracks"];
+        let rows = ["org11x/obs/v1", "demo/tracks"];
         assert_eq!(filter_indices(rows.iter().copied(), ""), vec![0, 1]);
-        assert_eq!(filter_indices(rows.iter().copied(), "DRS"), vec![1]);
+        assert_eq!(filter_indices(rows.iter().copied(), "DEMO"), vec![1]);
         assert_eq!(filter_indices(rows.iter().copied(), "obs"), vec![0]);
         assert!(filter_indices(rows.iter().copied(), "zzz").is_empty());
     }

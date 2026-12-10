@@ -562,7 +562,7 @@ mod tests {
 
     #[test]
     fn apply_done_and_error_set_status() {
-        let mut st = DiagnoseState::new("vendor=drs".into());
+        let mut st = DiagnoseState::new("vendor=demo".into());
         st.apply(StreamMsg::Done);
         assert!(matches!(st.status, Status::Done));
         st.apply(StreamMsg::Error("boom".into()));

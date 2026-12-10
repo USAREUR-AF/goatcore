@@ -86,7 +86,7 @@ mod tests {
     #[test]
     fn parses_full_event() {
         let line = r#"{
-          "vendor":"drs",
+          "vendor":"demo",
           "key_expr":"org-1/radar1radar/RADAR-EXAMPLE/tracks",
           "ts":"2026-05-26T18:09:46.123Z",
           "src_zid":"abc123",
@@ -95,7 +95,7 @@ mod tests {
           "audit_subscriber_id":"nova-a"
         }"#;
         let e: AuditEvent = serde_json::from_str(line).unwrap();
-        assert_eq!(e.vendor, "drs");
+        assert_eq!(e.vendor, "demo");
         assert_eq!(e.key_expr, "org-1/radar1radar/RADAR-EXAMPLE/tracks");
         assert_eq!(e.payload_len, 412);
         assert!(e.ts_unix_ms().is_some());

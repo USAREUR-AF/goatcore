@@ -100,7 +100,7 @@ mod tests {
     #[test]
     fn sanitize_keeps_safe_ids() {
         assert_eq!(sanitize("default"), "default");
-        assert_eq!(sanitize("DRS-Radar_1"), "drs-radar-1");
+        assert_eq!(sanitize("DEMO-Radar_1"), "demo-radar-1");
         assert_eq!(sanitize("  "), "operator");
         assert_eq!(sanitize(""), "operator");
     }

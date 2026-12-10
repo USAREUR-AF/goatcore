@@ -11,7 +11,7 @@ import (
 //   - bare DELETE → retire (tombstone, slot stays occupied)
 //   - DELETE ?purge=true → hard-delete (slot freed for reuse)
 //
-// The triggering motivation is the DRS team's "topics stay hidden, can't
+// The triggering motivation is a vendor team's "topics stay hidden, can't
 // reuse names" report — retire-only blocked their iteration
 // loop. Both verbs now coexist; retire preserves audit, purge frees names.
 func TestTopicDeleteVsRetire(t *testing.T) {

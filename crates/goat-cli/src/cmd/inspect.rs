@@ -360,15 +360,15 @@ mod tests {
     #[test]
     fn build_url_vendor_target() {
         assert_eq!(
-            build_url("https://stethoscope.x", "vendor=drs").unwrap(),
-            "https://stethoscope.x/api/diagnose?vendor=drs"
+            build_url("https://stethoscope.x", "vendor=demo").unwrap(),
+            "https://stethoscope.x/api/diagnose?vendor=demo"
         );
     }
 
     #[test]
     fn build_url_topic_target_with_slashes_encodes() {
-        let u = build_url("https://x", "topic=drs/radar1/RADAR-EXAMPLE/tracks").unwrap();
-        assert!(u.contains("topic=drs%2Fradar1%2FRADAR-EXAMPLE%2Ftracks"));
+        let u = build_url("https://x", "topic=demo/radar1/RADAR-EXAMPLE/tracks").unwrap();
+        assert!(u.contains("topic=demo%2Fradar1%2FRADAR-EXAMPLE%2Ftracks"));
     }
 
     #[test]
@@ -379,7 +379,7 @@ mod tests {
 
     #[test]
     fn build_url_rejects_missing_equals() {
-        let err = build_url("https://x", "drs").unwrap_err();
+        let err = build_url("https://x", "demo").unwrap_err();
         assert!(err.to_string().contains("vendor"));
     }
 
@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn outcome_decodes_pass_glyph() {
-        let raw = r#"{"check_id":"registration","verdict":"pass","summary":"Vendor 'drs' exists with 3 topics."}"#;
+        let raw = r#"{"check_id":"registration","verdict":"pass","summary":"Vendor 'demo' exists with 3 topics."}"#;
         let o: CheckOutcome = serde_json::from_str(raw).unwrap();
         assert!(render_outcome(&o).starts_with("[✓] registration"));
     }

@@ -850,8 +850,8 @@ mod tests {
         assert_eq!(unknown.alias.as_deref(), Some("ffffffff…/obs/v1"));
         // Empty registry + short non-anchor head → no projection, alias None
         // (consumer falls back to the canonical id).
-        let plain = AliasRegistry::empty().label_key("drs/obs/v1");
-        assert_eq!(plain.id, "drs/obs/v1");
+        let plain = AliasRegistry::empty().label_key("demo/obs/v1");
+        assert_eq!(plain.id, "demo/obs/v1");
         assert_eq!(plain.alias, None);
     }
 

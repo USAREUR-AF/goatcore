@@ -67,8 +67,7 @@ x509-parser = { version = "0.16", features = ["verify"] }
 zenoh = { version = "=1.10.2", default-features = false, features = ["transport_tls", "transport_tcp"] }
 # Dynamic protobuf decode for `goat sub --decode` (Phase D.B). Same
 # crate pair panoscope uses for its Decoded stream view; reuses the
-# select-by-declared-format pattern that closed the DRS-style
-# first-message-fallback class.
+# select-by-declared-format pattern that closed the first-message-fallback class.
 prost-reflect = { version = "0.14", features = ["serde"] }
 prost = "0.13"
 # Phase F.2 — `goat services` reads ops/serve/services.yaml (the SoT

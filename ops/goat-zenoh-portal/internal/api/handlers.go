@@ -1095,7 +1095,7 @@ func (s *Server) updateTopic(w http.ResponseWriter, r *http.Request) {
 		// for this topic and the operator is moving format to
 		// "protobuf:<Name>", reject the PATCH unless <Name> is a
 		// top-level message in the latest .fds. Mirrors the read-side
-		// stethoscope schema-body check and closes the DRS-RCA loop.
+		// stethoscope schema-body check and closes the RCA loop.
 		if verr := s.validateFormatAgainstLatestSchema(r.Context(), id, *req.Format); verr != nil {
 			var fme *decoder.FormatFDSMismatchError
 			if errors.As(verr, &fme) {
