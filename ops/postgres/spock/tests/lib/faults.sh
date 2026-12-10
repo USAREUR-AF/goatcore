@@ -18,6 +18,13 @@
 #          fault_skew_run_args prints given to site B's docker run.
 #   kill   site B's database container gets SIGKILL and is started again
 #          (fault_kill), at the point the caller chooses.
+#   oneway one direction only, in place of the caller's cut: site A's
+#          connections to site B's database (TCP to B's port 5432) are dropped
+#          in A's network namespace (iptables, nft backend), so A's
+#          subscription to B stops, while B's subscription to A, B's
+#          connection to A, keeps replicating A's writes to B. The caller
+#          calls fault_oneway_on where it would cut and fault_oneway_off where
+#          it would heal. Needs iptables, nsenter and passwordless sudo.
 #
 #   fault_valid <class>              0 when <class> is one of the above
 #   fault_skew_image <base> <tag>    builds <tag>: <base> with libfaketime
@@ -25,6 +32,7 @@
 #   fault_skew_verify                B's now() is within 5 s of the setting
 #   fault_loss_on / fault_loss_off   the netem on both sites / removed
 #   fault_kill <site a|b>            SIGKILL, start, wait until it accepts
+#   fault_oneway_on / fault_oneway_off  A's connections to B dropped / allowed
 
 FAULT_LOSS_PCT="${FAULT_LOSS_PCT:-10}"
 FAULT_DELAY_MS="${FAULT_DELAY_MS:-50}"
@@ -35,8 +43,8 @@ FAULT_FAKETIME_LIB=/usr/lib64/libfaketime.so.1
 
 fault_valid() { # fault_valid <class>
   case "$1" in
-    none|loss|skew|kill) return 0 ;;
-    *) echo "fault: '$1' is not none, loss, skew or kill" >&2; return 2 ;;
+    none|loss|skew|kill|oneway) return 0 ;;
+    *) echo "fault: '$1' is not none, loss, skew, kill or oneway" >&2; return 2 ;;
   esac
 }
 
@@ -124,4 +132,26 @@ fault_kill() { # fault_kill <site a|b>
   docker start "$PFX-$1" >/dev/null
   ts_wait_ready "$PFX-$1"
   echo "    fault kill: $PFX-$1 killed (SIGKILL) and started again"
+}
+
+fault_oneway_rule() { # fault_oneway_rule <-A|-D>  adds or deletes the drop in A's namespace
+  local ip
+  ip="$(fault_ip "$PFX-b")"
+  [[ -n "$ip" ]] || { echo "::error::fault oneway: $PFX-b has no address on $NET" >&2; return 1; }
+  fault_ns "$PFX-a" iptables -w "$1" OUTPUT -p tcp -d "$ip" --dport 5432 -j DROP
+}
+
+fault_oneway_on() {
+  fault_oneway_rule -A
+  echo "    fault oneway: site A's connections to site B's database dropped"
+}
+
+fault_oneway_off() {
+  # Every copy of the rule, so a repeated on is undone too.
+  while fault_oneway_rule -D 2>/dev/null; do :; done
+  echo "    fault oneway: site A reaches site B's database again"
+}
+
+fault_oneway_shown() { # prints the drop rule in A's namespace, or nothing
+  fault_ns "$PFX-a" iptables -w -S OUTPUT | grep -- '--dport 5432' || true
 }
