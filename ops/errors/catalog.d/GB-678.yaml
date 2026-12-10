@@ -1,7 +1,7 @@
 code: GB-678
 tool: goatbuilder
 title: a pinned image's attestations do not verify
-what: "goatbuilder deploy, and the preflight that deploy runs first, hold every image whose pin names an image_workflow in an attesting repository (USAREUR-AF/goatcore) to two GitHub artifact attestations of its index digest: a provenance (SLSA v1) and an SBOM (SPDX 2.3), each signed by GitHub Actions for the pin's image_repository, its image_workflow (or _image-build.yml) at refs/heads/main or a tag, and its source_commit. One of them is missing, or does not verify. The row names the image, its digest and which attestation failed and why. Nothing is deployed: a missing attestation is never a reason to deploy unchecked (docs/design/sbom-and-provenance.md section 5)."
+what: "goatbuilder deploy, and the preflight that deploy runs first, hold every image whose pin names an image_workflow in an attesting repository (goatbuilder's own: the repository its release signers name) to two GitHub artifact attestations of its index digest: a provenance (SLSA v1) and an SBOM (SPDX 2.3), each signed by GitHub Actions for the pin's image_repository, its image_workflow (or _image-build.yml) at refs/heads/main or a tag, and its source_commit. One of them is missing, or does not verify. The row names the image, its digest and which attestation failed and why. Nothing is deployed: a missing attestation is never a reason to deploy unchecked (docs/design/sbom-and-provenance.md section 5)."
 causes:
   - "the pinned digest was built before the image workflow attested (before PR-C1/C2), so GitHub holds no attestation for it"
   - "the pin names another image_workflow, image_repository or source_commit than the build of that digest"
