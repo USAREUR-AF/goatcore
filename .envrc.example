@@ -3780,9 +3780,6 @@ export TD_KILL_WAIT=""
 # ops/federation-e2e/units/twodrivers.sh
 export TD_PHASE_14_ONLY=""
 
-# ops/ci/check-test-coverage-wired.py
-export TEST_COVERAGE_ALLOWLIST=""
-
 # ops/snitch/internal/auth/browser_auth_test.go
 export TEST_PG_DSN=""
 
