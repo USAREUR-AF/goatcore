@@ -89,6 +89,12 @@ jobs:
       # against pgEdge's pinned key and nothing else (the pull adds about a minute).
       - name: The contrib cache's provenance check refuses any key but pgEdge's
         run: ops/postgres/spock/tests/contrib-provenance/run.sh
+      # The PostgreSQL 18 image's contrib comes from pgEdge's standard image
+      # (docs/design/postgres-18.md section 2), checked the same way.
+      - name: The 18 contrib cache's provenance check refuses any key but pgEdge's
+        env:
+          PG_MAJOR: '18'
+        run: bash ops/postgres/spock/tests/contrib-provenance/run.sh
 
   reproducible:
     # Build the image twice from this commit with the settings
@@ -97,7 +103,7 @@ jobs:
     # rootfs diff_id to match. On a mismatch the step lists each differing
     # file and how it differs.
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     # What this run compared, and so what the build job publishes on a push:
@@ -175,6 +181,27 @@ jobs:
       - name: Same layers from both builds
         if: steps.img.outputs.scope != 'published'
         run: python3 ops/postgres/spock/tests/reproducible/compare.py "$RUNNER_TEMP/a.tar" "$RUNNER_TEMP/b.tar"
+      # The PostgreSQL 18 image (PG_MAJOR=18) from the same sources, twice, side
+      # b offline from dnf.pgedge.com as above. Only a source build makes it:
+      # no 18 image is published to lay a conf/ or init/ change over.
+      - name: Build the PostgreSQL 18 image twice
+        if: steps.img.outputs.scope != 'published'
+        run: |
+          set -euo pipefail
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          for side in a b; do
+            extra=()
+            if [ "$side" = b ]; then extra=(--add-host dnf.pgedge.com:127.0.0.1); fi
+            docker buildx build --builder repro --platform linux/amd64 --no-cache \
+              --provenance=false --sbom=false --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
+              --build-arg PG_MAJOR=18 \
+              --output "type=oci,dest=$RUNNER_TEMP/$side-18.tar,rewrite-timestamp=true" \
+              "${extra[@]}" ops/postgres/spock
+          done
+      - name: Same layers from both PostgreSQL 18 builds
+        if: steps.img.outputs.scope != 'published'
+        run: python3 ops/postgres/spock/tests/reproducible/compare.py "$RUNNER_TEMP/a-18.tar" "$RUNNER_TEMP/b-18.tar"
       - name: What this run compared
         id: path
         env:
@@ -192,8 +219,15 @@ jobs:
     # preloaded, and init SQL creates the three Netbird databases without
     # aborting. Catches config regressions that the multi-arch build alone
     # wouldn't (a bad config_file path breaks only at runtime).
+    # Once per major (Dockerfile PG_MAJOR; docs/design/postgres-18.md). The
+    # published image (ci-image.txt) is the 16 one, so 18 always builds here.
+    name: smoke-test (PostgreSQL ${{ matrix.pg_major }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_major: ['16', '18']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -201,6 +235,7 @@ jobs:
       # built here only when they changed or the pull failed.
       - name: Published image, when its inputs are unchanged
         id: img
+        if: matrix.pg_major == '16'
         run: ops/postgres/spock/ci-image.sh load postgres-spock:smoke
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -208,22 +243,29 @@ jobs:
 
       - name: Build image (native arch only)
         id: build
-        continue-on-error: true
+        continue-on-error: ${{ matrix.pg_major == '16' }}
         if: steps.img.outputs.pulled != 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ops/postgres/spock
+          build-args: PG_MAJOR=${{ matrix.pg_major }}
           load: true
           tags: postgres-spock:smoke
-          cache-from: type=gha,scope=postgres-spock
-          cache-to: type=gha,mode=max,scope=postgres-spock,ignore-error=true
+          cache-from: type=gha,scope=postgres-spock-${{ matrix.pg_major }}
+          cache-to: type=gha,mode=max,scope=postgres-spock-${{ matrix.pg_major }},ignore-error=true
       # The build did not finish (an outside package source down): when only
       # conf/ or init/ changed, the published image with this change's conf/ and
       # init/ (ci-image.sh overlay, its image id in the log); a change to the
-      # Dockerfile or build/ fails here, by name.
+      # Dockerfile or build/ fails here, by name. 16 only: no 18 image is
+      # published to lay them over.
       - name: The published image with this change's conf/ and init/, when the build did not finish
-        if: steps.img.outputs.pulled != 'true' && steps.build.outcome == 'failure'
+        if: matrix.pg_major == '16' && steps.img.outputs.pulled != 'true' && steps.build.outcome == 'failure'
         run: ops/postgres/spock/ci-image.sh overlay postgres-spock:smoke
+
+      # ADR 1325's server end: 18 negotiates the hybrid group with ssl_groups set.
+      - name: PostgreSQL 18 negotiates SecP256r1MLKEM768 with ssl_groups set
+        if: matrix.pg_major == '18'
+        run: bash ops/postgres/spock/tests/ssl-groups/run.sh postgres-spock:smoke
 
       - name: Verify running container (single-instance config check)
         run: |
@@ -673,6 +715,9 @@ jobs:
       # Empty when this run built nothing: the retag path republishes an
       # image an earlier run built, and this run does not attest it.
       digest: ${{ steps.build.outputs.digest || steps.layered-push.outputs.digest }}
+      # The PostgreSQL 18 image's index, published under the same tags with
+      # the suffix -pg18 (docs/design/postgres-18.md section 2).
+      digest18: ${{ steps.build18.outputs.digest }}
     steps:
       # ghcr requires a lowercase namespace and the usareur-af org owner is
       # mixed-case, so `${{ github.repository_owner }}` alone breaks the push.
@@ -809,6 +854,39 @@ jobs:
             ${{ steps.meta.outputs.labels }}
             ${{ steps.layered.outputs.labels }}
 
+      # The PostgreSQL 18 image beside 16: the same tags with the suffix
+      # -pg18. Built from the sources on every run (nothing of 18 is pinned
+      # in ci-image.txt), pushed on a push.
+      - name: Docker metadata, PostgreSQL 18
+        id: meta18
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.REGISTRY_IMAGE }}
+          flavor: |
+            latest=false
+            suffix=-pg18,onlatest=true
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=sha,format=short,prefix=sha-
+            type=match,pattern=postgres-spock/v(.*),group=1
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build and push, PostgreSQL 18
+        id: build18
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          provenance: false
+          sbom: false
+          context: ops/postgres/spock
+          build-args: PG_MAJOR=18
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta18.outputs.tags }}
+          labels: ${{ steps.meta18.outputs.labels }}
+          cache-from: type=gha,scope=postgres-spock-18
+          cache-to: type=gha,mode=max,scope=postgres-spock-18,ignore-error=true
+
       - name: The image name for the attest job
         id: image
         run: echo "image=$REGISTRY_IMAGE" >> "$GITHUB_OUTPUT"
@@ -820,7 +898,7 @@ jobs:
   # workflow as the signer.
   attest:
     needs: [build]
-    if: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && needs.build.outputs.digest != '' }}
+    if: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && (needs.build.outputs.digest != '' || needs.build.outputs.digest18 != '') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -835,8 +913,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Provenance and per-platform SBOMs, signed and verified
+        if: needs.build.outputs.digest != ''
         uses: ./.github/actions/attest-image
         with:
           image: ${{ needs.build.outputs.image }}
           digest: ${{ needs.build.outputs.digest }}
+          signer-workflow: .github/workflows/postgres-spock.yml
+      - name: Provenance and per-platform SBOMs of the PostgreSQL 18 image, signed and verified
+        if: needs.build.outputs.digest18 != ''
+        uses: ./.github/actions/attest-image
+        with:
+          image: ${{ needs.build.outputs.image }}
+          digest: ${{ needs.build.outputs.digest18 }}
           signer-workflow: .github/workflows/postgres-spock.yml
