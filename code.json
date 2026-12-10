@@ -1,6 +1,6 @@
 {
   "name": "goat",
-  "version": "0.6.1",
+  "version": "0.7.3",
   "description": "A self-hosted data fabric that keeps working when the network around it fails. goat connects people, machines and services across sites into one network, and lets them publish and subscribe to data with access decided by who they are, not where they sit.",
   "status": "Beta",
   "permissions": {
@@ -52,8 +52,8 @@
   ],
   "date": {
     "created": "2026-11-03T08:26:35Z",
-    "lastModified": "2026-11-14T12:41:32Z",
-    "metadataLastUpdated": "2026-11-14T12:50:15Z"
+    "lastModified": "2026-12-10T00:09:35Z",
+    "metadataLastUpdated": "2026-12-10T01:03:59Z"
   },
   "tags": [
     "data-fabric",
