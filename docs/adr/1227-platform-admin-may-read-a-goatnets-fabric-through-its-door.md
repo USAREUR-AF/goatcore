@@ -25,7 +25,7 @@ After a release reaches a goatnet the admin's laptop is not meshed to, the admin
 ## Decision (proposed)
 
 1. **`env-door.sh <goatnet> --forward <ip>:<port>`.** With the door open, this forwards a local port (`<port> + 10000`, or `GOAT_FORWARD_PORT`) to one service on that goatnet's mesh, through the management host. The hop to the door port skips its host key check because that key churns; the outer SSH checks the management host's own key.
-2. **`goat --router <endpoint>`.** This replaces the context's `router_endpoint` for one command and prints a line on stderr saying so. The certificate, key and CA roots still come from the context. Every reader of the router endpoint resolves it through one function, `profile::resolve_router_endpoint`.
+2. **`goat --router <endpoint>`.** This replaces the context's `router_endpoint` for one command and prints a line on stderr saying so. The certificate, key and CA roots still come from the context. Every command that opens a fabric session from this machine resolves its endpoint through one function, `profile::resolve_router_endpoint`. A goatnet's own facts (`Profile::goatnet_endpoints`) never carry the override, so the router endpoint `goat admin onboard` writes into another person's bundle stays that goatnet's own. Router hostname verification is off for every `goat` fabric session already (`verify_name_on_connect: false` in `crates/panoscope-core/src/tls.rs`), so a read through `127.0.0.1` checks what a read over the mesh checks: the certificate chain against the goatnet's CA, in both directions.
 3. **Admin-only, and documented as such.** The feature is described only in `docs/design/env-doors.md`, as a platform-admin workaround. It does not appear in tutorials, onboarding, the goat gym or any person-facing guide, and it is never the answer to "how do I read a goatnet's health".
 4. **Open question for review:** whether `GOAT_ROUTER_ENDPOINT` (the environment variable form) is kept. It lets a shell silently redirect every command; the flag alone does not.
 
@@ -44,7 +44,7 @@ After a release reaches a goatnet the admin's laptop is not meshed to, the admin
 
 - A new global flag that changes where every fabric command connects. A reader of a command's output can no longer assume it came over the mesh; the stderr line is the only marker, and `--json` output does not carry it.
 - A second transport stacked on an existing one: the SSH forward rides the SSM door, so the forward's lifetime is the door's lifetime.
-- One more code path to keep consistent: any future reader of `router_endpoint` that bypasses `resolve_router_endpoint` silently ignores the override.
+- One more boundary to keep: a future command that opens a fabric session and bypasses `resolve_router_endpoint` silently ignores the override, and a reader of a goatnet's own facts must never take it.
 
 ### Fragility
 
@@ -57,7 +57,6 @@ After a release reaches a goatnet the admin's laptop is not meshed to, the admin
 
 - **The mesh stops being the network boundary for the router.** Today, reaching a router requires mesh membership, which the warrant-generated mesh ACL controls. With this, anyone holding the cloud account and an SSH key on the management host can reach the router from anywhere. The router's own certificate check (the client certificate's CN) still decides what may be read. The network-layer check is skipped.
 - **Attribution moves.** Router and mesh logs record the connection as coming from the management host, not from the operator's own peer. Per-peer traffic attribution and peer-demand views no longer show who is reading.
-- **Hostname verification stays off.** The endpoint is an IP address (`127.0.0.1`), so `goat` skips hostname verification of the router's certificate. Contexts whose `router_endpoint` is an IP address already skip it, and this makes that the normal shape for door reads. The certificate chain is still verified against the goatnet's CA in both directions.
 - **Redirection by environment variable.** A `GOAT_ROUTER_ENDPOINT` left set in a shell, or planted, redirects every command. The router at the other end still has to present a certificate from the context's CA, so a redirect cannot impersonate a router without that CA's key. It can make a command fail, or connect to a different goatnet that shares the CA.
 - **Normalizing the door.** Doors were justified as a deploy transport (ADR 1117). Carrying routine reads over them makes the door a standing way into every goatnet's data plane for whoever holds the cloud account. That raises the value of that account and of management-host SSH keys.
 
