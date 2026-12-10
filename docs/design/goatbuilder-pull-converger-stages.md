@@ -227,6 +227,27 @@ describes. The deadline is `interval + jitter + apply`, read per environment fro
 pending in the report, and `deploy` exits 3. With no `poll` entry the deadline is zero and
 `observe_on` reads once, as in stage 1.
 
+### The dry run refuses what `publish` refuses
+
+In stage 1, `plan_with` shows a component that no member group runs in the published intent as a
+row with 0 machines, and the deploy then stops at `Pull::publish` with GB-046. Stage 2 makes the
+dry run give the same answer. The `Converger` trait gains `check_publish(env, component,
+reference)`, which runs `publish`'s checks without recording anything. Its default accepts, so the
+push convergers' plans do not change. `Pull` implements it with the checks `publish` already
+makes, and `publish` calls it first:
+
+- GB-046 when a member group's ref differs from the declared one
+- GB-046 when no member group runs the component
+- GB-383 when the published intent cannot be read, would be refused, or has a serial lower than
+  one published before
+
+`plan_with` shows a refusal as a failing row with the same code and message, so `deploy --dry-run`
+exits as `deploy` would.
+
+The acceptance rule's goatnet check, the other stage 1 review item, is built in stage 1
+(`OtherGoatnet`, step 3). Stage 2's agent takes `goatnet` from its configuration, and
+`each_refusal_writes_refused_and_runs_no_play` covers it.
+
 ### Where a class meets its member group
 
 The agent reads its member group's cells, which IntentV1 already carries, and its configuration
@@ -247,6 +268,7 @@ signed intent of a goatnet that pulls, and it is its own change.
 | `failures_back_off_and_an_applied_line_resets_them` | `interval × 2^failures`, capped at 8 × `interval`, on an injected clock |
 | `a_second_tick_while_one_runs_exits_without_reading` | The state directory lock |
 | `an_unreadable_configuration_or_source_is_coded` | The configuration and source codes; nothing is written to the status file for an unreadable configuration |
+| `goatbuilder`: `the_dry_run_refuses_what_publish_refuses` | A component no member group runs, and one whose declared ref differs from the intent's: `plan_with` gives a failing row with GB-046 and `publish` refuses with the same code and message; a push converger's plan is unchanged |
 | `goatbuilder`: `deploy_converges_as_the_agent_ticks` | `Target::Converger` with `Pull` over the agent's own state directories: deploy publishes, the agent ticks on core1 and core2 with the stand-in play, and `observe_on` reports them converged before the deadline; with core2's tick held back, deploy exits 3 with core2 pending |
 
 The stand-in `ansible-playbook` records its arguments and exits with a status the test sets,
