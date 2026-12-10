@@ -61,6 +61,16 @@ if [ "${1:-}" = "--self-test" ]; then
   fi
   printf 'admit_audit_image: ghcr.io/{{ ghcr_org }}/admit-audit:latest\n' > "$tmp/ops/ansible/roles/fx/defaults/main.yml"
   red "a role default on :latest (the admit-audit shape)"; clean_tree
+  printf 'fx_dex_ref: "ghcr.io/dexidp/dex:v2.41.1"\n' > "$tmp/ops/ansible/roles/fx/defaults/main.yml"
+  red "a role default whose name does not say image but whose value is a floating image"; clean_tree
+  # Zenoh locators share the image shape (<protocol>/<host>:<port>) and are not
+  # images: goatstuff's flashlight and panoscope defaults carry these two.
+  printf 'flashlight_zenoh_endpoint: "tcp/zenoh-router:7447"\npanoscope_zenoh_endpoint: "tls/goat-zenoh-router:7447"\n' \
+    > "$tmp/ops/ansible/roles/fx/defaults/main.yml"
+  if ! ( cd "$tmp" && bash ops/ci/"$(basename "$0")" >/dev/null 2>&1 ); then
+    echo "SELF-TEST FAILED: the guard read a Zenoh locator as a floating image."; exit 1
+  fi
+  clean_tree
   printf 'services:\n  db:\n    image: postgres:16-alpine\n' > "$tmp/ops/ansible/roles/fx/templates/docker-compose.yml.j2"
   red "a literal floating image in a compose template"; clean_tree
   printf 'FROM cgr.dev/chainguard/glibc-dynamic:latest\n' > "$tmp/svc/Dockerfile"
@@ -69,7 +79,7 @@ if [ "${1:-}" = "--self-test" ]; then
   red "a digest-pinned FROM that dependabot never refreshes"; clean_tree
   printf 'ops/ansible/roles/gone/defaults/main.yml gone_image   # fixture\n' > "$tmp/ops/ci/floating-image-pins.allow"
   red "an allow line whose reference no longer exists (the list must shrink)"
-  echo "self-test ok: red on a floating tag in group_vars, role defaults, compose and FROM, on a pin with no refresh, and on a stale allow line; green on digests"
+  echo "self-test ok: red on a floating tag in group_vars, role defaults (by name and by shape), compose and FROM, on a pin with no refresh, and on a stale allow line; green on digests and on Zenoh locators"
   exit 0
 fi
 
