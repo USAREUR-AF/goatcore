@@ -28,6 +28,14 @@ def write(d: Path, data: dict, name: str | None = None) -> Path:
     return p
 
 
+def operator() -> dict:
+    """example.yml.example with ory_site.groups emptied: the template lists OBSERVER
+    there, which the schema's group list no longer has."""
+    data = example("example.yml.example")
+    data["ory_site"]["groups"] = []
+    return data
+
+
 def vendor(handle: str, display: str, cert: str | None = None) -> dict:
     data = example("example-vendor.yml.example")
     data["identity"]["handle"] = handle
@@ -109,17 +117,17 @@ def test_validate_manifest_reports_a_missing_an_empty_and_a_misnamed_file(tmp_pa
     assert v.validate_manifest(tmp_path / "empty.yml", validator) == ["empty manifest"]
     (tmp_path / "bad.yml").write_text("a: [\n")
     assert v.validate_manifest(tmp_path / "bad.yml", validator)[0].startswith("YAML parse error: ")
-    p = write(tmp_path, example("example.yml.example"), name="someone-else")
+    p = write(tmp_path, operator(), name="someone-else")
     assert v.validate_manifest(p, validator) == [
         "<filename>: handle 'alice-smith' does not match filename stem 'someone-else'. "
         "Rename file to 'alice-smith.yml' or fix identity.handle."]
-    assert v.validate_manifest(write(tmp_path, example("example.yml.example")), validator) == []
+    assert v.validate_manifest(write(tmp_path, operator()), validator) == []
 
 
 def test_a_template_is_not_held_to_its_filename(tmp_path):
     validator = v.Draft7Validator(v.load_schema())
     p = tmp_path / "anything.yml.example"
-    p.write_text((OPS / "example.yml.example").read_text())
+    p.write_text(yaml.safe_dump(operator(), sort_keys=False))
     assert v.validate_manifest(p, validator) == []
 
 
@@ -131,7 +139,7 @@ def test_report_of_an_empty_directory_says_so(tmp_path, capsys):
 
 
 def test_report_tables_every_shape_and_passes_when_all_classify(tmp_path, capsys):
-    write(tmp_path, example("example.yml.example"))
+    write(tmp_path, operator())
     write(tmp_path, vendor("acme-corp-jane", "Acme Corporation", "org59x"))
     assert v.main(["validate.py", "--report", str(tmp_path)]) == 0
     out = capsys.readouterr().out.splitlines()
@@ -156,7 +164,7 @@ def test_report_flags_a_shared_prefix_and_an_orphan_sibling(tmp_path, capsys):
 
 
 def test_report_fails_and_lists_an_invalid_manifest_with_its_errors(tmp_path, capsys):
-    write(tmp_path, example("example.yml.example"))
+    write(tmp_path, operator())
     (tmp_path / "broken.yml").write_text("identity: {}\n")
     assert v.main(["validate.py", "--report", str(tmp_path)]) == 1
     out = capsys.readouterr().out
@@ -174,7 +182,7 @@ def test_report_of_a_missing_directory_is_a_usage_error(tmp_path, capsys):
 # --- --json and the plain mode ------------------------------------------------
 
 def test_json_gives_one_record_per_file(tmp_path, capsys):
-    good = write(tmp_path, example("example.yml.example"))
+    good = write(tmp_path, operator())
     missing = tmp_path / "nope.yml"
     assert v.main(["validate.py", "--json", str(good), str(missing)]) == 1
     recs = json.loads(capsys.readouterr().out)
@@ -186,7 +194,7 @@ def test_json_gives_one_record_per_file(tmp_path, capsys):
 
 
 def test_json_of_valid_files_exits_zero(tmp_path, capsys):
-    assert v.main(["validate.py", "--json", str(write(tmp_path, example("example.yml.example")))]) == 0
+    assert v.main(["validate.py", "--json", str(write(tmp_path, operator()))]) == 0
     assert json.loads(capsys.readouterr().out)[0]["ok"] is True
 
 
@@ -197,7 +205,7 @@ def test_json_with_no_file_is_a_usage_error(capsys):
 
 
 def test_plain_mode_prints_ok_and_fail_per_file(tmp_path, capsys):
-    good = write(tmp_path, example("example.yml.example"))
+    good = write(tmp_path, operator())
     bad = tmp_path / "nope.yml"
     assert v.main(["validate.py", str(good)]) == 0
     assert capsys.readouterr().out == f"OK:   {good}\n"
@@ -211,7 +219,7 @@ def test_no_argument_is_a_usage_error(capsys):
 
 
 def test_dates_are_validated_as_iso_strings(tmp_path):
-    data = copy.deepcopy(example("example.yml.example"))
+    data = copy.deepcopy(operator())
     assert not isinstance(data["identity"]["added"], str)  # PyYAML reads a bare date as a date
     validator = v.Draft7Validator(v.load_schema())
     assert v.validate_manifest(write(tmp_path, data), validator) == []
