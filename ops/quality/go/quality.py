@@ -23,8 +23,9 @@ Two subcommands, each fed by files the shell drivers beside it write:
          Only modules measured in this run are judged against the baseline.
 
   ratchet  compares baseline.json and scopes.tsv with the versions at
-         merge-base(REF, HEAD), so a pull request cannot loosen the gate it is
-         judged by. It exits 1 when the CRAP threshold rose, a scope was
+         merge-base(REF, HEAD), so a change cannot loosen the numbers it is
+         judged by. No workflow runs it (quality-go.yml is report-only,
+         nightly and on demand): it is a local tool for an author or reviewer. It exits 1 when the CRAP threshold rose, a scope was
          dropped from the baseline or scopes.tsv (or its module or package
          changed), a scope's score fell, a listed CRAP value rose, or a CRAP
          row was added for a module whose Go code the change touches. A row
