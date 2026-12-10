@@ -178,9 +178,10 @@ selfservice:
     # WebAuthn a second factor after a password, as every goatnet has run it.
     # True lets a person sign in with a passkey alone; the identity schema's
     # `webauthn.identifier` on the email trait is what the passwordless login
-    # looks the person up by. An identity with no credential at all stays
-    # active under either setting (measured against Kratos v1.3.1, see
-    # docs/design/passkey-first-factor.md).
+    # looks the person up by. tests/passwordless-probe/run.sh shows, on the
+    # pinned image, whether an identity with no credential or with only a
+    # password stays active with passwordless on
+    # (docs/design/passkey-first-factor.md §3).
     webauthn:
       enabled: true
       config:

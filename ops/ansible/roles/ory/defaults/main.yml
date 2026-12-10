@@ -145,6 +145,14 @@ ory_kratos_passwordless: false
 # could then sign in.
 ory_kratos_password_enabled: true
 
+# Self-service recovery by email: the identity schema gives the email trait a
+# recovery address, so the recovery page sends a code to it when a courier is
+# configured. On by default, as every goatnet has run it. Off, or whenever
+# ory_kratos_passwordless is true, the schema renders no recovery address:
+# the only way back into an account is a recovery code an administrator mints
+# for the identity id (ADR 1319 decision 11).
+ory_self_service_recovery: true
+
 # Lifespan of the recovery flow AND the recovery `code` method (both rendered
 # into kratos.yaml) — i.e. how long an admin-minted set-password/reset link
 # stays usable. Invitees routinely open the welcome email hours after mint, so

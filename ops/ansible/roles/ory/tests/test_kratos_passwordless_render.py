@@ -7,6 +7,7 @@ passwords on, recovery as ory_recovery_enabled says.
 
 Run: python3 -m unittest ops/ansible/roles/ory/tests/test_kratos_passwordless_render.py
 """
+import json
 import pathlib
 import unittest
 
@@ -15,6 +16,7 @@ import yaml
 
 ROLE = pathlib.Path(__file__).resolve().parents[1]
 TEMPLATE = ROLE / "templates/ory/kratos.yaml.j2"
+SCHEMA = ROLE / "templates/ory/identity-schema.json.j2"
 DEFAULTS = ROLE / "defaults/main.yml"
 
 
@@ -24,14 +26,23 @@ def _bool(value):
     return str(value).strip().lower() in ("true", "yes", "on", "1")
 
 
-def render(**overrides):
+def _render_text(template, **overrides):
     ctx = yaml.safe_load(DEFAULTS.read_text()) or {}
     ctx.update(site_id="alpha", site_dns_zone="zagros.example.org")
     ctx.update(overrides)
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
     env.filters["bool"] = _bool
     env.globals["lookup"] = lambda *a, **k: "placeholder"
-    return yaml.safe_load(env.from_string(TEMPLATE.read_text()).render(**ctx))
+    return env.from_string(template.read_text()).render(**ctx)
+
+
+def render(**overrides):
+    return yaml.safe_load(_render_text(TEMPLATE, **overrides))
+
+
+def email_trait(**overrides):
+    schema = json.loads(_render_text(SCHEMA, **overrides))
+    return schema["properties"]["traits"]["properties"]["email"]["ory.sh/kratos"]
 
 
 def methods(cfg):
@@ -75,6 +86,19 @@ class PasswordlessOn(unittest.TestCase):
         cfg = render(ory_kratos_passwordless="true", ory_kratos_password_enabled="false")
         self.assertIs(methods(cfg)["webauthn"]["config"]["passwordless"], True)
         self.assertIs(methods(cfg)["password"]["enabled"], False)
+
+
+class SelfServiceRecovery(unittest.TestCase):
+    def test_default_keeps_the_recovery_address(self):
+        self.assertEqual(email_trait()["recovery"], {"via": "email"})
+
+    def test_switch_off_drops_the_recovery_address(self):
+        trait = email_trait(ory_self_service_recovery=False)
+        self.assertNotIn("recovery", trait)
+        self.assertEqual(trait["verification"], {"via": "email"})
+
+    def test_passwordless_drops_it_whatever_the_switch(self):
+        self.assertNotIn("recovery", email_trait(ory_kratos_passwordless=True, ory_self_service_recovery=True))
 
 
 if __name__ == "__main__":
