@@ -663,6 +663,14 @@ const RELEASE_SIGNERS: &[Declared] = &[Declared {
     signing_workflow: signature::SIGNING_WORKFLOW,
 }];
 
+/// The repositories of the declared release signers: goatbuilder's own. Their
+/// image workflows attest, so a pinned image built there is held to its
+/// attestations at deploy time (ADR 1324 decision 12), and a pin that names
+/// no `image_repository` names the first of them.
+pub(crate) fn attesting_repositories() -> Vec<&'static str> {
+    RELEASE_SIGNERS.iter().map(|d| d.repo).collect()
+}
+
 /// A release goatbuilder verifies (ADR 1317 decision 4): its tag prefix, the
 /// component name its files start with, and the workflow that is triggered
 /// on its tag, which calls the declared signers' signing workflow. Every
