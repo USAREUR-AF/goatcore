@@ -1,0 +1,16 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# datastore-socket-off.yml: with spire_datastore_socket false, take the
+# socket-peer block out of postgres-a's pg_hba.conf and pg_ident.conf
+# (datastore-socket.yml). Runs after spire-server is up again without the
+# postgres-a-run volume, so a server that still had the socket never meets
+# the image's `local all all trust`. A host that never had the block is left
+# as it is.
+
+- name: spire datastore | take the socket-peer block out
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-a-hba.yml"
+  vars:
+    postgres_a_hba_blocks:
+      - name: socket-peer
+  when: not spire_datastore_socket
