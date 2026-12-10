@@ -508,6 +508,7 @@ if [ "$TEMPLATE" = both ]; then
     else
         fail "both: om-d1 Traefik did not log both transports as already configured (skipped:${skipped:- none})"
     fi
+    printf '%s\n' "$tlog" | grep -E 'already configured|defined multiple times' | sed 's/^/traefik-log: /' | head -6 || true
     twice="$(printf '%s\n' "$tlog" | grep 'defined multiple times' | head -3 || true)"
     [ -z "$twice" ] \
         && pass "both: om-d2 Traefik logs no resource defined twice with different configurations" \
