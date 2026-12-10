@@ -401,6 +401,9 @@ type Config struct {
 	AuditS3SecretKey     string
 	AuditSubscriberID    string // default "site-A"; the role sets it per goatnet
 	AuditTailInterval    string // e.g. "30s"
+	// AuditDuplicateWindow is how long the tailer remembers the audit events
+	// it counted, so a second copy in another object is not counted again.
+	AuditDuplicateWindow string // e.g. "1h"
 	// Replay shares the site endpoint, but never audit bucket credentials.
 	ReplayS3Bucket    string
 	ReplayS3AccessKey string
@@ -569,6 +572,7 @@ func LoadFromFlags(args []string) (*Config, error) {
 	fs.StringVar(&cfg.AuditS3SecretKey, "audit-s3-secret-key", envOr("PORTAL_AUDIT_S3_SECRET_KEY", ""), "S3 secret key for the audit bucket (empty = disable L3/L4)")
 	fs.StringVar(&cfg.AuditSubscriberID, "audit-subscriber-id", envOr("PORTAL_AUDIT_SUBSCRIBER_ID", "site-A"), "Top-level object-key prefix written by the audit-subscriber")
 	fs.StringVar(&cfg.AuditTailInterval, "audit-tail-interval", envOr("PORTAL_AUDIT_TAIL_INTERVAL", "30s"), "Interval between MinIO audit tail pulls")
+	fs.StringVar(&cfg.AuditDuplicateWindow, "audit-duplicate-window", envOr("PORTAL_AUDIT_DUPLICATE_WINDOW", "1h"), "How long the audit tail remembers the events it counted, so a copy in another object counts once")
 	fs.StringVar(&cfg.ReplayS3Bucket, "replay-s3-bucket", envOr("PORTAL_REPLAY_S3_BUCKET", ""), "Separate replay bucket; empty disables V2 payload reads")
 	fs.StringVar(&cfg.ReplayS3AccessKey, "replay-s3-access-key", envOr("PORTAL_REPLAY_S3_ACCESS_KEY", ""), "Replay-only read identity")
 	fs.StringVar(&cfg.ReplayS3SecretKey, "replay-s3-secret-key", envOr("PORTAL_REPLAY_S3_SECRET_KEY", ""), "Replay-only read secret")

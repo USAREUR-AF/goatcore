@@ -2,6 +2,7 @@ package audittail
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
@@ -462,7 +463,8 @@ func metadataFixture(vendor, key, ts, payload string) string {
 	if isHelloWorld(&legacy, vendor) {
 		classification = "onboarding_hello"
 	}
-	return fmt.Sprintf(`{"schema_version":2,"sample_kind":"put","vendor":%q,"key_expr":%q,"ts":%q,"payload_len":%d,"onboarding_classification":%q}`, vendor, key, ts, len(payload), classification)
+	sum := sha256.Sum256([]byte(payload))
+	return fmt.Sprintf(`{"schema_version":2,"sample_kind":"put","vendor":%q,"key_expr":%q,"ts":%q,"payload_hash":"sha256:%x","payload_len":%d,"onboarding_classification":%q}`, vendor, key, ts, sum, len(payload), classification)
 }
 func TestUnknownAndDeleteCannotPromoteOnboarding(t *testing.T) {
 	agg := newObjectAgg()
@@ -471,7 +473,7 @@ func TestUnknownAndDeleteCannotPromoteOnboarding(t *testing.T) {
 		{KeyExpr: "aardwolf/data/v1", SchemaVersion: 1, SampleKind: "unknown"},
 		{KeyExpr: "aardwolf/data/v1", SchemaVersion: 2, SampleKind: "delete", OnboardingClassification: "other"},
 	} {
-		agg.add(&ev, map[string]bool{"aardwolf": true})
+		agg.add(&ev, nil, map[string]bool{"aardwolf": true}, time.Now())
 	}
 	if len(agg.flatten()) != 0 {
 		t.Fatal("unknown/deleted event promoted publication progress")

@@ -53,6 +53,11 @@ type Config struct {
 	SubscriberID string // e.g. "site-A" — also the top-level object-key prefix
 	// PollInterval defaults to 30s when zero.
 	PollInterval time.Duration
+	// DuplicateWindow is how long the tailer remembers the events it counted,
+	// behind the newest event it has applied, so that a second copy of one in
+	// another object is not counted again. Zero takes
+	// registry.DefaultAuditDuplicateWindow.
+	DuplicateWindow time.Duration
 }
 
 // Tailer pulls NDJSON from MinIO and feeds events into the registry.
@@ -302,6 +307,7 @@ func (t *Tailer) processObject(ctx context.Context, key string, vSet map[string]
 	buf := make([]byte, 0, 64*1024)
 	scanner.Buffer(buf, 4*1024*1024)
 	agg := newObjectAgg()
+	now := time.Now()
 	n := 0
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -309,6 +315,7 @@ func (t *Tailer) processObject(ctx context.Context, key string, vSet map[string]
 			continue
 		}
 		var ev auditEvent
+		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(line, &ev); err != nil {
 			if strings.Contains(key, "-v2-") {
 				return 0, fmt.Errorf("malformed V2 audit metadata")
@@ -324,7 +331,6 @@ func (t *Tailer) processObject(ctx context.Context, key string, vSet map[string]
 			if _, version, err := ObjectSource(key, t.cfg.SubscriberID); err != nil || version != 2 {
 				return 0, fmt.Errorf("invalid V2 audit object key")
 			}
-			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(line, &fields); err != nil {
 				return 0, fmt.Errorf("invalid V2 audit metadata")
 			}
@@ -334,14 +340,15 @@ func (t *Tailer) processObject(ctx context.Context, key string, vSet map[string]
 		} else if ev.SchemaVersion != 0 && ev.SchemaVersion != 1 {
 			return 0, fmt.Errorf("unsupported audit schema version")
 		}
-		agg.add(&ev, vSet)
+		agg.add(&ev, fields, vSet, now)
 		n++
 	}
 	if err := scanner.Err(); err != nil {
 		return 0, err
 	}
 	updates := agg.flatten()
-	if err := t.reg.ApplyAuditObject(ctx, t.cfg.SubscriberID, key, updates); err != nil {
+	if err := t.reg.ApplyAuditObject(ctx, t.cfg.SubscriberID, key, updates,
+		registry.AuditDuplicates{Window: t.cfg.DuplicateWindow}); err != nil {
 		return 0, err
 	}
 	return n, nil
@@ -385,8 +392,10 @@ func newObjectAgg() *objectAgg {
 
 // add fingerprints one event and folds it into the aggregate. Skips
 // events whose vendor isn't in vSet (unknown prefixes, retired vendors,
-// or synthetic vendors filtered upstream).
-func (a *objectAgg) add(ev *auditEvent, vSet map[string]bool) {
+// or synthetic vendors filtered upstream). fields is the event's record,
+// field by field, from which its mark is made; now stands in for a time
+// the record does not carry in a form parseTS reads.
+func (a *objectAgg) add(ev *auditEvent, fields map[string]json.RawMessage, vSet map[string]bool, now time.Time) {
 	if ev.SchemaVersion != 2 || ev.SampleKind != "put" {
 		return
 	}
@@ -394,12 +403,13 @@ func (a *objectAgg) add(ev *auditEvent, vSet map[string]bool) {
 	if prefix == "" || !vSet[prefix] {
 		return
 	}
-	ts := parseTS(ev.TS)
-	if ts == 0 {
+	atMillis, ok := parseTSMillis(ev.TS)
+	if !ok {
 		// Same fallback MarkPublish applied per event: an unparseable
 		// timestamp counts as "now".
-		ts = time.Now().Unix()
+		atMillis = now.UnixMilli()
 	}
+	ts := atMillis / 1000
 	u := a.progress[prefix]
 	if u == nil {
 		u = &registry.AuditProgressUpdate{Prefix: prefix}
@@ -421,6 +431,43 @@ func (a *objectAgg) add(ev *auditEvent, vSet map[string]bool) {
 		u.LastTopic = ev.KeyExpr
 	}
 	u.PublishDelta++
+	u.Marks = append(u.Marks, eventMark(fields, ok, atMillis))
+}
+
+// eventMark identifies one publish for registry.ApplyAuditObject, which counts
+// it once however many objects hold it. The fingerprint is the identity the
+// object-store move compares events by (#47): a hash of every field of the
+// record except event_id,
+// which names the object the copy is in, and ts, which two writers can stamp
+// a few milliseconds apart and which is compared apart, within a tolerance. A
+// ts that does not parse stays in the hash and must then be equal.
+//
+// There is no other identity to use. The writer gives an event no id of its
+// own, and two publishes of one payload on one key from one source differ
+// only in ts. Where their times are further apart than the tolerance they
+// count twice; where they are closer, nothing in the record tells them from
+// two copies of one event.
+func eventMark(fields map[string]json.RawMessage, tsParsed bool, atMillis int64) registry.AuditEventMark {
+	id := make(map[string]json.RawMessage, len(fields))
+	for k, v := range fields {
+		id[k] = v
+	}
+	delete(id, "event_id")
+	if tsParsed {
+		delete(id, "ts")
+	}
+	// encoding/json writes map keys sorted and RawMessage values compacted,
+	// so field order and spacing do not change the hash.
+	canon, err := json.Marshal(id)
+	if err != nil {
+		// Every value came out of json.Unmarshal, so this cannot fail; if it
+		// did, an empty record would match only other empty records.
+		canon = nil
+	}
+	sum := sha256.Sum256(canon)
+	m := registry.AuditEventMark{AtMillis: atMillis}
+	copy(m.Fingerprint[:], sum[:16])
+	return m
 }
 
 // flatten returns the aggregates in first-seen order, ready for
@@ -475,8 +522,18 @@ func isHelloWorld(ev *auditEvent, prefix string) bool {
 // parseTS converts the audit-subscriber's ISO-8601 timestamp into Unix
 // seconds. Returns 0 on parse failure (MarkPublish falls back to now).
 func parseTS(s string) int64 {
-	if s == "" {
+	ms, ok := parseTSMillis(s)
+	if !ok {
 		return 0
+	}
+	return ms / 1000
+}
+
+// parseTSMillis is parseTS in Unix milliseconds (the writer's precision), and
+// whether s parsed.
+func parseTSMillis(s string) (int64, bool) {
+	if s == "" {
+		return 0, false
 	}
 	for _, layout := range []string{
 		time.RFC3339Nano,
@@ -485,10 +542,10 @@ func parseTS(s string) int64 {
 		"2006-01-02T15:04:05Z",
 	} {
 		if t, err := time.Parse(layout, s); err == nil {
-			return t.Unix()
+			return t.UnixMilli(), true
 		}
 	}
-	return 0
+	return 0, false
 }
 
 // --- SigV4 (S3 path-style, query-string for ListObjectsV2) ------------

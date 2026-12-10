@@ -409,14 +409,15 @@ func cmdServe(args []string) error {
 		}
 	}
 	tailer := audittail.New(audittail.Config{
-		Endpoint:     cfg.AuditS3Endpoint,
-		CABundle:     cfg.AuditS3CABundle,
-		Bucket:       cfg.AuditS3Bucket,
-		Region:       cfg.AuditS3Region,
-		AccessKey:    cfg.AuditS3AccessKey,
-		SecretKey:    cfg.AuditS3SecretKey,
-		SubscriberID: cfg.AuditSubscriberID,
-		PollInterval: parseInterval(cfg.AuditTailInterval, 30*time.Second),
+		Endpoint:        cfg.AuditS3Endpoint,
+		CABundle:        cfg.AuditS3CABundle,
+		Bucket:          cfg.AuditS3Bucket,
+		Region:          cfg.AuditS3Region,
+		AccessKey:       cfg.AuditS3AccessKey,
+		SecretKey:       cfg.AuditS3SecretKey,
+		SubscriberID:    cfg.AuditSubscriberID,
+		PollInterval:    parseInterval(cfg.AuditTailInterval, 30*time.Second),
+		DuplicateWindow: parseInterval(cfg.AuditDuplicateWindow, registry.DefaultAuditDuplicateWindow),
 	}, reg)
 	tailer.Run(ctx)
 
