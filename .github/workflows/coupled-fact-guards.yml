@@ -130,6 +130,8 @@ on:
       - 'tests/test_scaffold_reference_address.py'
       - 'tests/test_scaffold_joiner_values.py'
       - 'tests/test_traefik_acme_dns_resolvers.py'
+      - 'tests/test_traefik_acme_authority.py'
+      - 'ops/ansible/traefik-acme.yml'
       - 'tests/newsite-secrets.bats'
       - '.github/workflows/**'
       - 'ops/ansible/zenoh-deploy.yml'
@@ -213,6 +215,7 @@ jobs:
           python3 tests/test_scaffold_reference_address.py
           python3 tests/test_scaffold_joiner_values.py
           python3 tests/test_traefik_acme_dns_resolvers.py
+          python3 tests/test_traefik_acme_authority.py
       - name: "self-test: every guard proves RED on a broken fixture first (P6)"
         run: |
           ops/ci/check-partition-render-consistency.sh --self-test

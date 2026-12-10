@@ -67,6 +67,8 @@ def run_wait(log, store=None):
         cmd = task(WAIT)["ansible.builtin.shell"]["cmd"]
         for expr, value in (
             (r"\{\{\s*le_dir\s*\}\}", str(le_dir)),
+            # The store of the default certificate authority (ADR 1278).
+            (r"\{\{\s*acme_store_file\s*\}\}", "acme.json"),
             (r"\{\{\s*public_mgmt_fqdn\s*\|\s*quote\s*\}\}", NAME),
             (r"\{\{\s*_traefik_recreate_at\.stdout\s*\|\s*quote\s*\}\}", SINCE),
         ):

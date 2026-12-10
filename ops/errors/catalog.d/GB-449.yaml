@@ -1,0 +1,14 @@
+code: GB-449
+tool: goatbuilder
+title: a production goatnet names a staging certificate authority
+what: 'A staging authority''s certificates are not trusted by browsers or by clients that verify the public name. A goatnet is production unless its group vars say goatnet_production: false, and traefik-acme.yml refuses a staging authority on a production goatnet before it renders anything.'
+causes:
+- acme_authority was copied from a bench or rehearsal goatnet's group vars
+- the goatnet is rebuilt often and nobody relies on it, and its group vars do not say so
+fixes:
+- set acme_authority to a trusted authority, or remove the line to use the default
+- 'for a goatnet nobody relies on, set goatnet_production: false in group_vars/<site>_hosts/vars.yml'
+read: docs/adr/1278-a-goatnet-names-its-public-certificate-authority-from-a-reviewed-list.md
+exit: 2
+matches:
+- 'GB-449: '

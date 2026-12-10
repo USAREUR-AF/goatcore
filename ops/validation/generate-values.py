@@ -75,6 +75,9 @@ SCALAR_KEYS = {
 # onboard_runner_enabled gates the onboard-runner rows; it was missing here, so
 # `onboard-runner-reaches-mgmt-api` read N/A on every evidence run and the row
 # added for the outage could never have fired.
+# The certificate authorities a goatnet may name for its public certificate
+# (ADR 1278), the list ops/ansible/traefik-acme.yml reads.
+ACME_AUTHORITIES = REPO / "ops/acme/authorities.yaml"
 BOOL_KEYS = ("name_snapshot_enabled", "has_obs_host", "intra_site_pair", "rosenpass_enabled",
              "onboard_runner_enabled", "participates_in_spock", "goatnet_founder",
              "has_breakglass_node", "has_network_jump_node", "luks_tang_unlock",
@@ -211,7 +214,7 @@ def _goatnet_in(f, group):
     return None
 
 
-def generate(env, gv_dir=None, inv_path=None, pins_path=None):
+def generate(env, gv_dir=None, inv_path=None, pins_path=None, acme_path=None):
     group = env.replace("-", "_") + "_hosts"
     gv_dir = Path(gv_dir) if gv_dir else GV / group
     inv_path = Path(inv_path) if inv_path else INV
@@ -719,7 +722,27 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None):
 
     cert_mode = _extract(text, "dashboard_cert_delivery_mode")
     if cert_mode == "acme":
-        values["entrypoint_cert_issuer"] = "Let's Encrypt"
+        # WHICH AUTHORITY SIGNS THE PUBLIC CERTIFICATE. traefik-acme.yml takes it
+        # from the group's acme_authority, a name on the list in
+        # ops/acme/authorities.yaml (the default there when unset), and refuses
+        # any other name, so this does too. The issuer the entrypoint row
+        # expects is that authority's, so the row says which one answered. A
+        # staging authority's certificate is not publicly trusted:
+        # `staging_certificate` is the predicate a row that asserts public trust
+        # of this certificate carries, so it reads N/A with that reason there.
+        import yaml
+        listed = yaml.safe_load((acme_path or ACME_AUTHORITIES).read_text())
+        name = (_extract(text, "acme_authority") or listed["acme_default_authority"]).strip()
+        authority = listed["acme_authorities"].get(name)
+        if authority is None:
+            raise SystemExit(f"generate-values: acme_authority={name!r} in {vars_file} is not one of: "
+                             f"{', '.join(sorted(listed['acme_authorities']))} ({ACME_AUTHORITIES.relative_to(REPO)})")
+        values["public_certificate_authority"] = name
+        values["staging_certificate"] = bool(authority["staging"])
+        # Unset means production: the rule traefik-acme.yml refuses staging by.
+        values["goatnet_production"] = _bool(_extract(text, "goatnet_production") or "true")
+        if authority.get("issuer_contains"):
+            values["entrypoint_cert_issuer"] = authority["issuer_contains"]
     elif cert_mode:
         ca_cn = _extract(text, "internal_ca_cn")
         if ca_cn:

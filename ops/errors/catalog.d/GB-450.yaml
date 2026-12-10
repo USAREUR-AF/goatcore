@@ -1,0 +1,14 @@
+code: GB-450
+tool: goatbuilder
+title: a certificate authority needs external account binding and its two references are empty
+what: Some authorities register a new account only when it is bound to a key id and an HMAC key the authority issued beforehand. A goatnet that names such an authority declares acme_eab_kid and acme_eab_hmac in its group vars as lookups of environment variables its secrets posture supplies. traefik-acme.yml stops before it touches Traefik when either resolves empty, because Traefik would otherwise serve its default certificate for every name.
+causes:
+- acme_eab_kid or acme_eab_hmac is not declared in group_vars/<site>_hosts/vars.yml
+- the environment variable a reference names is not exported in this shell
+fixes:
+- declare both as lookup('env', ...) of the variables your secrets posture supplies, export them, then run the step again
+- obtain the key id and HMAC key from the authority first; an authority may issue them for one registration only
+read: docs/adr/1278-a-goatnet-names-its-public-certificate-authority-from-a-reviewed-list.md
+exit: 2
+matches:
+- 'GB-450: '
