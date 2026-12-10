@@ -137,9 +137,11 @@
 # Read the running Kratos before rendering a config that turns passwords off,
 # and refuse while anyone active would be left out (ADR 1319 decision 11).
 - name: Passwords off | list active identities with no passwordless passkey
-  ansible.builtin.script:
-    cmd: "ory-passkey-gaps.py http://127.0.0.1:{{ kratos_admin_host_port | default(4434) }}"
-    executable: python3
+  ansible.builtin.command:
+    argv: [bash, -s, --, "{{ ory_postgres_container | default('postgres-a') }}"]
+    stdin: "{{ lookup('ansible.builtin.file', '../files/ory-passkey-gaps.sh') }}"
+  # docker on the mgmt host needs root; the play's own become does not decide it.
+  become: true
   register: ory_passkey_gaps
   changed_when: false
   failed_when: false
@@ -150,7 +152,7 @@
     that:
       - ory_passkey_gaps.rc == 0
     fail_msg: |
-      ory_kratos_password_enabled is false, but {{ 'the identities below have no passwordless passkey and could not sign in' if ory_passkey_gaps.rc == 1 else 'the running Kratos could not be read, so nobody was checked' }}:
+      ory_kratos_password_enabled is false, but {{ 'the identities below have no passwordless passkey and could not sign in' if ory_passkey_gaps.rc == 1 else 'the kratos database could not be read, so nobody was checked' }}:
       {{ (ory_passkey_gaps.stdout if ory_passkey_gaps.rc == 1 else ory_passkey_gaps.stderr) | default('') }}
       Give each person a recovery code to register a passkey, or keep passwords
       on. Passwords are turned off on a running goatnet, after enrolment.

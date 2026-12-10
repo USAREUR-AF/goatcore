@@ -15,9 +15,7 @@ on:
       - 'ops/ansible/roles/ory/templates/ory/kratos.yaml.j2'
       - 'ops/ansible/roles/ory/defaults/main.yml'
       - 'ops/ansible/roles/ory/templates/ory/identity-schema.json.j2'
-      - 'ops/ansible/roles/ory/files/ory-passkey-gaps.py'
       - 'ops/ansible/roles/ory/tests/test_kratos_passwordless_render.py'
-      - 'ops/ansible/roles/ory/tests/test_ory_passkey_gaps.py'
       - 'ops/ansible/group_vars/**'
       - 'ops/ci/check-kratos-config-renders.sh'
       - '.github/workflows/kratos-config-render.yml'
@@ -59,11 +57,10 @@ jobs:
       - name: Install render deps
         run: pip install --quiet jinja2 pyyaml
 
-      # The role's defaults render today's sign-in, each passkey variable
-      # renders its keys, and the check before passwords go off lists the
-      # right identities (ADR 1319 decision 11).
-      - name: Tests of the passkey variables and the passwords-off check
-        run: python3 -m unittest ops/ansible/roles/ory/tests/test_kratos_passwordless_render.py ops/ansible/roles/ory/tests/test_ory_passkey_gaps.py
+      # The role's defaults render today's sign-in, and each passkey variable
+      # renders its keys (ADR 1319 decision 11).
+      - name: Render tests of the passkey variables
+        run: python3 -m unittest ops/ansible/roles/ory/tests/test_kratos_passwordless_render.py
 
       # Pull once rather than per-goatnet, so a registry hiccup fails here with
       # a clear message instead of looking like a config rejection.

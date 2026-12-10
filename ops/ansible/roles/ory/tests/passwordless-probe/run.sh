@@ -7,7 +7,7 @@
 # or KRATOS_IMAGE) on a throwaway Postgres, with passkeys as the first factor
 # and passwords off, once with the identity schema's recovery address and once
 # without it, runs probe.py beside each, then the role's own check
-# files/ory-passkey-gaps.py. Needs docker and the postgres:16-alpine and
+# files/ory-passkey-gaps.sh against the probe's database. Needs docker and the postgres:16-alpine and
 # python:3.12-slim images. Touches nothing outside its own network and containers.
 # The database password is 14 bytes or more: the goat FIPS image refuses less.
 set -euo pipefail
@@ -36,9 +36,18 @@ for variant in recovery-address no-recovery-address; do
   echo "== schema with $variant"
   docker run --rm --network "container:$tag" -v "$HERE:/probe:ro" python:3.12-slim \
     python3 -I /probe/probe.py "$([ "$variant" = no-recovery-address ] && echo "$WAIT" || echo 0)" || true
-  # The role's check before passwords go off: both probe identities lack a passkey.
-  rc=0; docker run --rm --network "container:$tag" -v "$HERE/../../files:/files:ro" python:3.12-slim \
-    python3 -I /files/ory-passkey-gaps.py >/dev/null || rc=$?
-  echo "ory-passkey-gaps.py exit: $rc (1 = identities without a passwordless passkey listed)"
+  # The role's check before passwords go off, against this database: both probe identities lack a passkey.
+  rc=0; bash "$HERE/../../files/ory-passkey-gaps.sh" "$tag-pg" || rc=$?
+  echo "ory-passkey-gaps.sh exit: $rc (1 = identities without a passwordless passkey listed above)"
+  # The same read with a passwordless WebAuthn credential added to one of them by SQL, in the
+  # shape Kratos stores (config.credentials[].is_passwordless): that identity drops off the list.
+  docker exec -u postgres "$tag-pg" psql -U postgres -d kratos -X -v ON_ERROR_STOP=1 -tAq -c "
+    INSERT INTO identity_credentials (id, config, identity_credential_type_id, identity_id, nid, created_at, updated_at, version)
+    SELECT gen_random_uuid(), '{\"credentials\":[{\"id\":\"cHJvYmU=\",\"is_passwordless\":true}]}',
+           t.id, i.id, i.nid, now(), now(), 1
+    FROM identities i, identity_credential_types t
+    WHERE i.traits ->> 'email' = 'bare@example.org' AND t.name = 'webauthn'" >/dev/null
+  rc=0; bash "$HERE/../../files/ory-passkey-gaps.sh" "$tag-pg" || rc=$?
+  echo "ory-passkey-gaps.sh exit after a passwordless credential for bare@example.org: $rc"
   cleanup
 done
