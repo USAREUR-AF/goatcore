@@ -412,6 +412,10 @@ def write_outputs(out, rows, known, errors):
         lines.append(f"| {name} | {'FAIL' if fails else 'PASS'} | {'known' if is_known else ''} | {m} | {first} |")
     if new:
         lines += ["", "Not known: " + "; ".join(x.replace("|", "\\|") for x in new)]
+    passed = {n for n, f, _ in rows if not f}
+    stale = sorted(f"{n} ({c})" for n, c in known if n in passed)
+    if stale:
+        lines += ["", "Listed as known but passed (remove their scenarios/known.tsv lines): " + ", ".join(stale)]
     with open(os.path.join(out, "summary.md"), "w", encoding="utf-8") as s:
         s.write("\n".join(lines) + "\n")
     return new

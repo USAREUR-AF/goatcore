@@ -194,6 +194,12 @@ def test_verdict_and_outputs(tmp_path):
     assert runner.verdict([("a", ["storage_bounded: grew"])], known) == []
 
 
+def test_a_known_failure_whose_scenario_passes_is_reported_as_stale(tmp_path):
+    new = runner.write_outputs(str(tmp_path), [("a", [], {})], {("a", "no_silent_drop")}, [])
+    assert new == []
+    assert "Listed as known but passed (remove their scenarios/known.tsv lines): a (no_silent_drop)" in (tmp_path / "summary.md").read_text()
+
+
 def test_known_list_lines_need_three_fields(tmp_path):
     p = tmp_path / "known.tsv"
     p.write_text("# c\na\tstorage_bounded\twhy\n")
