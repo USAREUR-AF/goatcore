@@ -501,6 +501,22 @@
     - name: postgres-spock-only block (gated)
       when: mgmt_stack_profile == 'postgres-spock-only'
       block:
+        # The same refusal as play 1, on this host: a run with --limit <host>
+        # matches no host in play 1 (hosts: localhost) and would skip it there.
+        - name: "postgres_tls is refused on a postgres-spock-only host (this host)"
+          ansible.builtin.assert:
+            that:
+              - _pg_tls is none or (_pg_tls is string and _pg_tls in ['', 'off'])
+            fail_msg: >-
+              postgres_tls is {{ _pg_tls | to_json }} on {{ inventory_hostname }}, a
+              postgres-spock-only host (mgmt_stack_profile). postgres-a's TLS is not
+              built for this host kind: its .env carries no GOAT_PG_TLS and no
+              certificate helper starts. Unset postgres_tls for {{ inventory_hostname }}.
+              Nothing was changed.
+            quiet: true
+          vars:
+            _pg_tls: "{{ postgres_tls | default(none) }}"
+
         - name: require postgres_superuser_password
           ansible.builtin.assert:
             that:
