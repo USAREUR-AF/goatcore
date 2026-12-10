@@ -44,7 +44,9 @@ def org_repos(org: str) -> list[str]:
                                      headers={"Authorization": f"Bearer {token}"} if token else {})
         reach.Calls.api += 1
         batch = json.load(urllib.request.urlopen(req, timeout=30))
-        out += [r["full_name"] for r in batch if not r.get("archived") and not r.get("fork")]
+        # Forks stay in: a fork the organization builds from runs its own workflows
+        # and pins. Archived repositories run nothing.
+        out += [r["full_name"] for r in batch if not r.get("archived")]
         if len(batch) < 100:
             return sorted(out)
         page += 1

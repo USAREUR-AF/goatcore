@@ -66,3 +66,18 @@ def test_a_repository_that_does_not_clone_is_named(tmp_path, monkeypatch):
     out = tmp_path / "out"
     assert mod.main(["--repos", "org/missing", "--out", str(out)]) == 0
     assert json.loads((out / "action-pins.json").read_text())["not_read"] == ["org/missing"]
+
+
+def test_forks_are_listed_and_archived_repositories_are_not(monkeypatch):
+    page = [{"full_name": "org/app"}, {"full_name": "org/fork-of-upstream", "fork": True},
+            {"full_name": "org/old", "archived": True}]
+
+    class Answer:
+        def __init__(self, body):
+            self.body = body
+
+        def read(self):
+            return json.dumps(self.body).encode()
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", lambda req, timeout: Answer(page))
+    assert mod.org_repos("org") == ["org/app", "org/fork-of-upstream"]
