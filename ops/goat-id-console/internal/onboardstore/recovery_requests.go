@@ -125,9 +125,18 @@ var (
 	// requester or the subject, so the two-person rule cannot be shown to hold.
 	ErrRecoveryApproverUnknown = errors.New("refused: this session cannot be compared with the request's requester and subject")
 	ErrRecoveryAlreadyApproved = errors.New("the recovery request is already approved at this site")
-	ErrRecoveryNotApproved     = errors.New("the recovery request has no approval yet")
-	ErrRecoveryNotRequester    = errors.New("refused: only the person who asked for the code may release it")
-	ErrRecoveryAlreadyUsed     = errors.New("the recovery request was already used at this site: ask again")
+	// ErrRecoveryApproverNotAdmin: a routine re-bind is approved by an
+	// identity administrator only.
+	ErrRecoveryApproverNotAdmin = errors.New("refused: a re-bind code is approved by an identity administrator (IAM-ADMIN or PLATFORM-ADMIN)")
+	// ErrRecoveryApproverNotOnList: a privileged subject's code is approved by
+	// a person on goatnet_rebuild_approvers only.
+	ErrRecoveryApproverNotOnList = errors.New("refused: a code for a privileged person is approved by a person on goatnet_rebuild_approvers")
+	// ErrRecoveryApproversUnset: with no approver list configured, no
+	// privileged approval is possible.
+	ErrRecoveryApproversUnset = errors.New("refused: GOATNET_REBUILD_APPROVERS is not set, so no code for a privileged person can be approved")
+	ErrRecoveryNotApproved    = errors.New("the recovery request has no approval yet")
+	ErrRecoveryNotRequester   = errors.New("refused: only the person who asked for the code may release it")
+	ErrRecoveryAlreadyUsed    = errors.New("the recovery request was already used at this site: ask again")
 )
 
 // CreateRecoveryRequest writes a request at this site and returns its id.
@@ -185,16 +194,32 @@ func (s *Store) PendingRecoveryRequests(ctx context.Context, now int64) ([]Recov
 	return out, nil
 }
 
-// RecoveryApprovalCheck is the two-person rule for a recovery request, and the
-// one place that answers whether a person may approve it: the route and the
-// page both call it. approverIDs is every form the session is known by (its
-// address, its identity id).
+// RecoveryApprover is who asks to approve a request: every form the session
+// is known by (its address, its identity id), its groups, and the goatnet's
+// rebuild approvers' addresses (GOATNET_REBUILD_APPROVERS), with whether that
+// list is configured at all.
+type RecoveryApprover struct {
+	IDs                 []string
+	Groups              []string
+	RebuildApprovers    []string
+	RebuildApproversSet bool
+}
+
+// recoveryApproverGroups are the identity administrators' groups.
+var recoveryApproverGroups = []string{"IAM-ADMIN", "PLATFORM-ADMIN"}
+
+// RecoveryApprovalCheck is the one place that answers whether a person may
+// approve a recovery request (docs/design/recovery-code-approval.md §3 step
+// 2); the route and the page both call it.
 //
-//	nil                         a different person, provably
-//	ErrRecoveryApproverIsParty  the approver is the requester or the subject
-//	ErrRecoveryApproverUnknown  they cannot be told apart, so refuse
-func RecoveryApprovalCheck(r *RecoveryRequest, approverIDs []string) error {
-	approver := trimNonEmpty(approverIDs)
+//	nil                           may approve
+//	ErrRecoveryApproverIsParty    the approver is the requester or the subject
+//	ErrRecoveryApproverUnknown    they cannot be told apart, so refuse
+//	ErrRecoveryApproverNotAdmin   routine subject, approver holds no admin group
+//	ErrRecoveryApproversUnset     privileged subject, no approver list configured
+//	ErrRecoveryApproverNotOnList  privileged subject, approver not on the list
+func RecoveryApprovalCheck(r *RecoveryRequest, a RecoveryApprover) error {
+	approver := trimNonEmpty(a.IDs)
 	if len(approver) == 0 {
 		return fmt.Errorf("%w: no approver identity was presented", ErrRecoveryApproverUnknown)
 	}
@@ -207,13 +232,29 @@ func RecoveryApprovalCheck(r *RecoveryRequest, approverIDs []string) error {
 	if !comparableIdentities(approver, trimNonEmpty([]string{r.Requester})) {
 		return fmt.Errorf("%w: the session is known only by %s", ErrRecoveryApproverUnknown, identityDimension(approver))
 	}
-	return nil
+	if r.Privileged {
+		if !a.RebuildApproversSet {
+			return ErrRecoveryApproversUnset
+		}
+		if !selfcheck.AnySame(approver, trimNonEmpty(a.RebuildApprovers)) {
+			return ErrRecoveryApproverNotOnList
+		}
+		return nil
+	}
+	for _, g := range a.Groups {
+		for _, want := range recoveryApproverGroups {
+			if strings.EqualFold(strings.TrimSpace(g), want) {
+				return nil
+			}
+		}
+	}
+	return ErrRecoveryApproverNotAdmin
 }
 
-// ApproveRecoveryRequest records approver's approval at this site, after the
-// two-person rule and the expiry. approver is the name written in the record;
-// approverIDs every form the session is known by.
-func (s *Store) ApproveRecoveryRequest(ctx context.Context, id, approver string, approverIDs []string, now int64) error {
+// ApproveRecoveryRequest records approver's approval at this site, after
+// RecoveryApprovalCheck and the expiry. approver is the name written in the
+// record; a says who they are.
+func (s *Store) ApproveRecoveryRequest(ctx context.Context, id, approver string, a RecoveryApprover, now int64) error {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("approve recovery request: %w", err)
@@ -226,7 +267,8 @@ func (s *Store) ApproveRecoveryRequest(ctx context.Context, id, approver string,
 	if r.ExpiresAt <= now {
 		return ErrRecoveryRequestExpired
 	}
-	if err := RecoveryApprovalCheck(r, append([]string{approver}, approverIDs...)); err != nil {
+	a.IDs = append([]string{approver}, a.IDs...)
+	if err := RecoveryApprovalCheck(r, a); err != nil {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `
@@ -235,7 +277,11 @@ func (s *Store) ApproveRecoveryRequest(ctx context.Context, id, approver string,
 	if err != nil {
 		return fmt.Errorf("approve recovery request %s: %w", id, err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("approve recovery request %s: %w", id, err)
+	}
+	if n == 0 {
 		return ErrRecoveryAlreadyApproved
 	}
 	return tx.Commit()
