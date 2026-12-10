@@ -124,7 +124,8 @@ fn an_obs_member_carries_the_spire_agent_alone_on_both_avenues() {
     for root in [&rust, &py] {
         let at = root.display();
         assert_eq!(vars(&pins(root, OBS)), ["spire_agent_image"], "{at}");
-        let mut core = vars(&pins(root, CORE));
+        let core_pins = pins(root, CORE);
+        let mut core = vars(&core_pins);
         core.sort();
         assert_eq!(
             core,
