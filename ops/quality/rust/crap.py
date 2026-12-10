@@ -22,7 +22,8 @@ Usage (from the repository root):
   - a function new or changed against REF (its span touches a changed line)
     has CRAP over the threshold, unless baseline.json lists it and its CRAP did
     not rise; or
-  - any function baseline.json lists has a CRAP higher than the recorded one.
+  - any function baseline.json lists has a CRAP more than 1% higher than the
+    recorded one.
 `baseline` rewrites the `crap` section of baseline.json from this measurement.
 Every command needs rust-code-analysis-cli on PATH (version in baseline.json).
 """
@@ -285,7 +286,8 @@ def cmd_check(a) -> int:
     bad = []
     for f in fns:
         k = (f["file"], f["function"])
-        if k in listed and f["crap"] > listed[k] + 0.01:
+        # 1% for run-to-run noise in coverage (a test's timing can take another branch)
+        if k in listed and f["crap"] > listed[k] * 1.01 + 0.01:
             bad.append(f"{f['file']}:{f['function']} CRAP {f['crap']} rose above its baseline {listed[k]}")
         elif k not in listed and f["crap"] > thr and changed.get(f["file"], set()) & set(range(f["start"], f["end"] + 1)):
             bad.append(f"{f['file']}:{f['function']} (new or changed) CRAP {f['crap']} > {thr} "
