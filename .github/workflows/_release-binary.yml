@@ -461,7 +461,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # Each Linux binary rebuilt on a fresh runner with its own cargo home and no cache,
+  # Each Linux binary rebuilt on a fresh runner with the same CARGO_HOME path and no cache,
   # and compared byte for byte with the leg's asset (ADR 1316). checksums needs every
   # call, so a binary that does not reproduce is never signed or published.
   reproduce:

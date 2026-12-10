@@ -14,10 +14,11 @@ setup() {
 }
 
 @test "env.sh refuses a checkout other than /tmp/goatcore and sets no flags" {
-  run bash -c 'source "$1" && echo "RUSTFLAGS=${RUSTFLAGS:-}"' _ "$ELSEWHERE/ops/ci/reproduce/env.sh"
+  # The flags are printed after the refusal too, so one exported before the check shows.
+  run bash -c 'source "$1"; rc=$?; echo "RUSTFLAGS=${RUSTFLAGS:-}"; exit "$rc"' _ "$ELSEWHERE/ops/ci/reproduce/env.sh"
   [ "$status" -ne 0 ]
   [[ "$output" == *"builds only from /tmp/goatcore"* ]]
-  [[ "$output" != *"RUSTFLAGS="* ]]
+  [ "${lines[${#lines[@]}-1]}" = "RUSTFLAGS=" ]
 }
 
 @test "env.sh refuses RUSTFLAGS already set: both builds must pass the same flags" {
