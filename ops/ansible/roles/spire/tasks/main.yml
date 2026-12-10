@@ -50,14 +50,18 @@
   # Fail-closed on purpose: an UNSET signal is a refusal, not a default-yes.
   # A default-yes here is how a standby node acquires a second CA silently.
 
+# An agent-only node runs no server, so it needs spire_agent_image alone (a
+# group that carries only the spire-agent component renders no server pin).
 - name: spire | fail loud if images unpinned
   ansible.builtin.fail:
     msg: >-
-      spire: spire_server_image / spire_agent_image still placeholder. Pin
+      spire: {{ 'spire_agent_image' if (spire_agent_only | default(false) | bool)
+      else 'spire_server_image / spire_agent_image' }} still placeholder. Pin
       real SHA digests in group_vars/<site>_hosts/spire.yml (confirm SPIRE
       license posture first — ADR 0412 revisit trigger).
   when: >-
-    (spire_server_image | default('TODO_PIN_unset')) is search('TODO_PIN') or
+    (not (spire_agent_only | default(false) | bool)
+     and (spire_server_image | default('TODO_PIN_unset')) is search('TODO_PIN')) or
     (spire_agent_image | default('TODO_PIN_unset')) is search('TODO_PIN')
 
 # AGENT-ONLY (ADR 0412 Phase B) takes an entirely separate path: no server, no
@@ -681,6 +685,14 @@
   vars:
     rollback_component: spire
     rollback_ref: "{{ spire_server_image }}"
+
+- name: spire | record the agent's deploy in the ledger, after the last step of the co-located path
+  ansible.builtin.include_role:
+    name: rollback-ledger
+    tasks_from: promote
+  vars:
+    rollback_component: spire-agent
+    rollback_ref: "{{ spire_agent_image }}"
 
 - name: spire | summary
   ansible.builtin.debug:

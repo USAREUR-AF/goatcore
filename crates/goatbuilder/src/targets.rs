@@ -294,8 +294,9 @@ pub(crate) struct TargetType {
     #[serde(default)]
     pub may_run: Vec<String>,
     /// Components whose pins the type's own phases read (a builtin or a play
-    /// installs them): its group carries their pins, and neither join-node nor
-    /// `goatbuilder deploy` puts them on a machine as components.
+    /// installs them), or that a play run beside its phases installs (obs's
+    /// agent-only SPIRE agent): its group carries their pins, and neither
+    /// join-node nor `goatbuilder deploy` puts them on a machine as components.
     #[serde(default)]
     pub carries: Vec<String>,
     /// What `doctor --target --live` reads on each machine of the type, beyond

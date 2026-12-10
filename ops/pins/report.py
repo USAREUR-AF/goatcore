@@ -271,8 +271,9 @@ def render(goatnets, components, caps, member_of):
         A("the tail is ratcheted shrink-only by `ops/pins/unmigrated-pins.txt`.")
         A("")
         allow, _ = resolve.load_allowlist()
-        outside = [(m, k, p) for m, k, p in resolve.scan_outside_pins(member_of)
-                   if member_of.get(m) == gn]
+        scanned = resolve.scan_outside_pins(member_of, resolve.load_placement(REPO_ROOT),
+                                            resolve.governed_vars(components))
+        outside = [(m, k, p) for m, k, p in scanned if member_of.get(m) == gn]
         if not outside:
             A("None — every pin in this goatnet's group_vars is governed.")
         else:

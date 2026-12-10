@@ -140,7 +140,17 @@ components:
   (`crates/goatbuilder/tests/tap_may_run_first_bite.rs`). A type's `carries:`
   names components whose pins its own phases read: network-jump's group carries
   the two SPIRE images and herd-connector's and no other
-  (`crates/goatbuilder/tests/network_jump_carries_its_images.rs`).
+  (`crates/goatbuilder/tests/network_jump_carries_its_images.rs`). The obs
+  type's `carries:` names the SPIRE agent, which `spire-agent-deploy.yml` puts
+  on an obs machine agent-only, so an obs group carries `spire_agent_image`
+  alone. A typed member's signed intent records every component its type does
+  not declare as absent there, declared by the placement (scope: the member;
+  reason: the components it carries); every other member's cells are as the
+  table resolves them, so an intent changes only when a typed member is added.
+  In a typed member only a variable of the table counts as a pin outside
+  `pins.yml`: an obs group's own stack images are not ungoverned pins
+  (`crates/goatbuilder/tests/obs_carries_the_spire_agent_alone.rs`,
+  `ops/consistency/python/tests/test_typed_member.py`). Built.
   `goatbuilder diff`, `verify`, `status` and `deploy` read which groups carry a
   component from these files, so each expects the type's components on its
   machines and nothing else. Both avenues render the same bytes

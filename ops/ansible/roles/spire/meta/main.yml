@@ -10,9 +10,13 @@ galaxy_info:
         - jammy
         - noble
 
-# Universal deploy-rollback ledger (ADR 1060).
+# Universal deploy-rollback ledger (ADR 1060): one row per component the run
+# deploys. The server's (spire) only where a server runs; the agent's
+# (spire-agent) on every path, since the co-located path runs an agent too.
+# An agent-only node carries spire_agent_image alone and has no server row.
 dependencies:
   - role: rollback-ledger
+    when: not (spire_agent_only | default(false) | bool)
     vars:
       rollback_component: spire
       rollback_artifact_type: image
@@ -20,4 +24,10 @@ dependencies:
       # Promoted by the role itself at the end of each deploy path (tasks/main.yml,
       # tasks/agent-only.yml): an agent-only node ends its host before the play's
       # handlers run.
+      rollback_promote_mode: explicit
+  - role: rollback-ledger
+    vars:
+      rollback_component: spire-agent
+      rollback_artifact_type: image
+      rollback_ref: "{{ spire_agent_image }}"
       rollback_promote_mode: explicit
