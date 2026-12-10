@@ -194,7 +194,9 @@ job opened a tracked file that no line of its lists matches, and prints the
 lines to add. It sees an open by any process: pytest, ansible-playbook, a
 shell script, `docker build` reading its context, and a container reading a
 bind mount. A directory listing and a test for a file's existence are not
-reads. It also fails on a line that matches no tracked file: three lines of
+reads. If the kernel drops events (an inotify queue overflow; `start` raises
+the queue to 1048576 events) the check fails rather than pass on a partial
+record. It also fails on a line that matches no tracked file: three lines of
 the federation set did (`ops/fabric/`, `ops/goatbuilder/goatbuilder.yaml`,
 `ops/ansible/federation-*.yml`) and are gone. In the merge queue every one of
 the three jobs runs, so a read a pull request adds without its line turns the

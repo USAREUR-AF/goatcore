@@ -23,3 +23,7 @@ crates/goatbuilder/src/federate/*
 .github/workflows/ci.yml
 ops/ci/job-reads.py
 .github/actions/apt-failover/*
+.github/workflows/peering-fixtures.yml
+ops/ci/test-host-firewall-role.sh
+ops/goatbuilder/endstate/edges.py
+ops/identity/sovereign_pkis.py

@@ -17,7 +17,8 @@ its list against the record:
   python3 ops/ci/job-reads.py check LIST [LIST...]
       the job's last step: stops the recorder, and fails when a tracked file
       the job opened matches no line of the lists, printing the lines to add,
-      or when a line matches no tracked file. A directory listing is not a
+      or when a line matches no tracked file, or when the kernel dropped
+      events. A directory listing is not a
       read; a file only tested for existence is not either.
   python3 ops/ci/job-reads.py --self-test
 
@@ -29,6 +30,7 @@ import ctypes
 import fnmatch
 import os
 import re
+import shutil
 import signal
 import struct
 import subprocess
@@ -129,6 +131,11 @@ def start() -> int:
     # whole tree. A refresh a second later, before the recorder starts,
     # records them as clean.
     time.sleep(1)
+    # A deep kernel queue, so a burst of opens is not dropped (an overflow
+    # fails the check). A runner has passwordless sudo; elsewhere this is skipped.
+    if shutil.which("sudo"):
+        subprocess.run(["sudo", "-n", "sysctl", "-q", "fs.inotify.max_queued_events=1048576"],
+                       check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["git", "update-index", "-q", "--really-refresh", "--force-write-index"], check=False)
     proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), "record"], start_new_session=True)
     for _ in range(600):
@@ -162,7 +169,9 @@ def check(names: list[str]) -> int:
     missed, stale = verdict(reads, tracked, lists)
     bad = 0
     if "OVERFLOW -" in record_text:
-        print("::warning title=job-reads::the kernel dropped open events (queue overflow); this record may miss reads")
+        print("REFUSED: the kernel dropped open events (inotify queue overflow), so this record can miss reads.")
+        print("Rerun the job; fs.inotify.max_queued_events was raised at start where sudo allows it.")
+        bad = 1
     if refused:
         print("REFUSED: list lines with a character other than path characters and *:")
         print("\n".join("  " + r for r in refused))
