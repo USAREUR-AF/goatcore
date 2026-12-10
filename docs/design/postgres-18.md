@@ -118,4 +118,5 @@ rollback is a restore of the step-1 backup.
 |---|---|---|
 | A | This design | written |
 | B | The 18 image beside the 16 image (`PG_MAJOR`), contrib from pgEdge's standard image by the signed-RPM stage, the image tests and the partition harness on 18, the hybrid group measured by ADR 1325's probe against an 18 server | designed, not built |
+| C0 | The image deploy (`postgres-spock-deploy.yml`, role `postgres-spock-plan`) refuses a pin whose `PG_MAJOR` differs from the major the host's server reports, before any host moves: an 18 image on a 16 volume would not find the cluster at its `/var/lib/pgsql/18/data` | built |
 | C | `postgres_major` through the roles, `goatbuilder migrate postgres-18`, measured on the VM tier across two sites | designed, not built |

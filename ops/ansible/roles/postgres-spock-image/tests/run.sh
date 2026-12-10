@@ -23,6 +23,7 @@
 #   8  the new image never reports healthy -> the env file restored, postgres-a back up, healthy, on the old image
 #   9  router_role says the reverse of Postgres, a lower recorded as a rollback -> the real primary first; rollback rows
 #  10  a site with one host and the pair flag -> moves alone, no stream required
+#  11  a pin on another PostgreSQL major (pgEdge's 18 base) -> refused in the plan, nothing moved
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -30,6 +31,8 @@ ANS=$(cd "$HERE/../../.." && pwd)
 LOW="ghcr.io/usareur-af/postgres-spock@sha256:631aa34faf92c41dfe2867fc4e7af3e463f64fec6e2bdfc75f833418a9001b4f"
 HIGH="ghcr.io/usareur-af/postgres-spock@sha256:6c37ed66bab3ac2a8c1087b88a29eeff141876125852d2f2a06a0c6c0c499b92"
 BOGUS="ghcr.io/usareur-af/postgres-spock@sha256:$(printf '0%.0s' $(seq 1 64))"
+# PostgreSQL 18 (pgEdge's minimal 18.7 base, which sets PG_MAJOR=18): another major.
+OTHER_MAJOR="ghcr.io/pgedge/pgedge-postgres@sha256:0084071c1be4617dc07df3080ea25e4a9b9c89b665ceb81a1bcbe17ca4238713"
 W=$(mktemp -d)
 NET=pgs-test-net
 pass=0; failn=0
@@ -162,6 +165,12 @@ if ! play "$I" "$BOGUS" && grep -q "cannot pull" "$W/play.log" \
    && [ "$(img pgs-test-a)" = "$HIGH" ] && [ "$(img pgs-test-b)" = "$HIGH" ] \
    && grep -q "^POSTGRES_SPOCK_IMAGE=$HIGH$" "$W/hb/.env" && ! deployed "$W/ledger-b" "$BOGUS"; then
   ok "3 an unpullable pin is refused in the plan; nothing moved"; else bad "3"; fi
+
+# 11 a pin on another PostgreSQL major
+if ! play "$I" "$OTHER_MAJOR" && grep -q "An image move keeps the major" "$W/play.log" \
+   && [ "$(img pgs-test-a)" = "$HIGH" ] && [ "$(img pgs-test-b)" = "$HIGH" ] \
+   && grep -q "^POSTGRES_SPOCK_IMAGE=$HIGH$" "$W/hb/.env" && ! deployed "$W/ledger-a" "$OTHER_MAJOR"; then
+  ok "11 a pin on another PostgreSQL major is refused in the plan; nothing moved"; else bad "11"; fi
 
 # 4 a re-run on the pin
 sa=$(started pgs-test-a); sb=$(started pgs-test-b)
