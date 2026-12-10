@@ -150,6 +150,11 @@ ory_kratos_passwordless: false
 # holds no recovery address and the page has nothing to send a code to.
 # Admin-minted codes name the identity id and are unaffected.
 ory_self_service_recovery: true
+# Password sign-in (ADR 1319 decision 11). false turns it off, and the role
+# refuses that (tasks/password-off-gate.yml) unless ory_kratos_passwordless is
+# true and no active identity lacks a passwordless passkey. The stored hashes
+# are deleted separately, once it is off.
+ory_kratos_password_enabled: true
 
 # --- Courier (SMTP) --------------------------------------------------------
 # The transport for self-service account recovery: the "forgot password" page

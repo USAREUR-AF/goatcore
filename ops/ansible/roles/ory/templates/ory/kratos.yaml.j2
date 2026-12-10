@@ -165,7 +165,10 @@ selfservice:
 
   methods:
     password:
-      enabled: true
+      # ory_kratos_password_enabled (default true): false turns password sign-in
+      # off, refused by tasks/password-off-gate.yml unless passkeys are the first
+      # factor and no active identity lacks a passwordless passkey (ADR 1319).
+      enabled: {{ ory_kratos_password_enabled | default(true) | bool | lower }}
       config:
         haveibeenpwned_enabled: false
         max_breaches: 0
