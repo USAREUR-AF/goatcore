@@ -98,6 +98,7 @@ GitHub keeps at most 10 GB of Actions cache per repository. Past that, it evicts
 |---|---|
 | `ci.yml` `rust`: `Swatinem/rust-cache` with `save-if: github.ref == 'refs/heads/main'`. Pull requests and queue entries restore `main`'s copy, about 1.07 GB, and save none. | built |
 | `ci.yml` `bats-bash32`: `actions/cache/restore`, then `actions/cache/save` on `main` only. | built |
+| `quality-rust.yml` `crap` and `mutants-diff`: the tool binaries (`rust-code-analysis-cli`, `cargo-llvm-cov`, `cargo-mutants`) with `actions/cache/restore`; `crap` saves them on `main` only, and the weekly `mutants-scope` run, dispatched on `main`, saves `cargo-mutants`. | built |
 | `goatbuilder-pr.yml` `macos` and `linux-arm64`: restore on pull requests; save from the nightly run on `main`. | in the pull request that moves the macOS suite to `crates/` changes and nightly |
 | `actions-cache.yml` `rust`, nightly and by `workflow_dispatch`: the job id, toolchain and workspaces of `ci.yml`'s `rust` job, so the same cache key. It restores `main`'s cache, which keeps it from aging out, and rebuilds and saves it when it is gone. | built |
 | `actions-cache.yml` `budget`: `ops/ci/check-actions-cache-budget.py` fails when the repository's usage reaches 8 GB or `main` holds no `v0-rust-rust-` cache, and prints the listed entries by ref. A red nightly run is the warning. | built |

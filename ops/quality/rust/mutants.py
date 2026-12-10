@@ -11,6 +11,12 @@
                                                outputs) and fail when the score is under the floor
   mutants.py record --scope NAME OUT...        write a scope's measured numbers into
                                                baseline.json; refuses a lower score
+  mutants.py ratchet BASE_BASELINE             compare this tree's baseline.json with the
+                                               base branch's (a copy at BASE_BASELINE): fail
+                                               when a scope score or diff_floor is lower,
+                                               a scope is gone, a listed function's CRAP
+                                               is higher, or a listed function is dropped
+                                               while its fn is still in its file
 
 Score = caught / (caught + missed). Timeouts and unviable mutants are counted
 apart and are not in the score. The floor for a scope is its score in
@@ -235,6 +241,42 @@ def cmd_record(a) -> int:
     return 0
 
 
+def ratchet(base: dict, head: dict, repo: Path) -> list[str]:
+    """What head's baseline loosens against base's: the baseline only improves."""
+    out = []
+    bm, hm = base.get("mutants", {}), head.get("mutants", {})
+    if bm.get("diff_floor") is not None and (hm.get("diff_floor") is None or hm["diff_floor"] + 1e-9 < bm["diff_floor"]):
+        out.append(f"mutants.diff_floor {hm.get('diff_floor')} is lower than the base's {bm['diff_floor']}")
+    for name, b in bm.get("scopes", {}).items():
+        h = hm.get("scopes", {}).get(name)
+        if h is None:
+            out.append(f"scope {name} is in the base's baseline and not in this one")
+        elif b.get("score") is not None and (h.get("score") is None or h["score"] + 1e-9 < b["score"]):
+            out.append(f"scope {name}: score {h.get('score')} is lower than the base's {b['score']}")
+    hf = {(f["file"], f["function"]): f for f in head.get("crap", {}).get("functions", [])}
+    for f in base.get("crap", {}).get("functions", []):
+        key = (f["file"], f["function"])
+        h = hf.get(key)
+        if h is None:
+            src = repo / "crates" / f["file"]
+            short = f["function"].split("::")[-1]
+            if src.is_file() and f"fn {short}" in src.read_text(encoding="utf-8", errors="replace"):
+                out.append(f"CRAP: {f['file']}:{f['function']} is dropped from the list while its fn is still in the file")
+        elif h["crap"] > f["crap"] + 1e-6:
+            out.append(f"CRAP: {f['file']}:{f['function']} {h['crap']} is higher than the base's {f['crap']}")
+    return out
+
+
+def cmd_ratchet(a) -> int:
+    base = json.loads(Path(a.base).read_text())
+    found = ratchet(base, load(), ROOT)
+    for line in found:
+        print("FAIL: " + line)
+    if not found:
+        print("ratchet: ok, the baseline is the base's or better")
+    return 1 if found else 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -253,11 +295,13 @@ def main() -> int:
     r = sub.add_parser("record")
     r.add_argument("--scope", required=True)
     r.add_argument("out", nargs="+")
+    t = sub.add_parser("ratchet")
+    t.add_argument("base")
     a = p.parse_args()
     if a.cmd == "scope" and not a.out:
         a.out = f"mutants-{a.name}"
     return {"diff": cmd_diff, "scope": cmd_scope, "scopes": cmd_scopes, "check": cmd_check,
-            "record": cmd_record}[a.cmd](a)
+            "record": cmd_record, "ratchet": cmd_ratchet}[a.cmd](a)
 
 
 if __name__ == "__main__":

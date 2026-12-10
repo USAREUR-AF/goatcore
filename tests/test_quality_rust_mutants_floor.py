@@ -47,5 +47,62 @@ class DiffFloor(unittest.TestCase):
         self.assertEqual(m["diff_floor"], min(scores))
 
 
+class Ratchet(unittest.TestCase):
+    """A pull request's baseline.json may only improve on its base's:
+    `mutants.py ratchet` compares the two, since every other check reads the
+    pull request's own copy."""
+
+    BASE = {
+        "mutants": {"diff_floor": 0.5, "scopes": {"s": {"score": 0.6}}},
+        "crap": {"functions": [{"file": "pkg/src/a.rs", "function": "T::f", "crap": 100.0}]},
+    }
+
+    def found(self, head, src="fn f() {}\n"):
+        import tempfile
+        m = load_mutants()
+        with tempfile.TemporaryDirectory() as d:
+            repo = pathlib.Path(d)
+            (repo / "crates/pkg/src").mkdir(parents=True)
+            (repo / "crates/pkg/src/a.rs").write_text(src)
+            return m.ratchet(json.loads(json.dumps(self.BASE)), head, repo)
+
+    def head(self, **change):
+        h = json.loads(json.dumps(self.BASE))
+        for path, value in change.items():
+            node = h
+            keys = path.split("__")
+            for k in keys[:-1]:
+                node = node[k]
+            node[keys[-1]] = value
+        return h
+
+    def test_the_base_itself_and_a_better_baseline_pass(self):
+        self.assertEqual(self.found(self.head()), [])
+        better = self.head(mutants__diff_floor=0.55)
+        better["mutants"]["scopes"]["s"]["score"] = 0.7
+        better["crap"]["functions"][0]["crap"] = 90.0
+        self.assertEqual(self.found(better), [])
+
+    def test_a_lower_score_or_floor_or_a_missing_scope_fails(self):
+        self.assertTrue(self.found(self.head(mutants__diff_floor=0.4)))
+        low = self.head()
+        low["mutants"]["scopes"]["s"]["score"] = 0.5
+        self.assertTrue(self.found(low))
+        gone = self.head()
+        gone["mutants"]["scopes"] = {}
+        self.assertTrue(self.found(gone))
+
+    def test_a_higher_crap_fails(self):
+        up = self.head()
+        up["crap"]["functions"][0]["crap"] = 101.0
+        self.assertTrue(self.found(up))
+
+    def test_a_dropped_function_fails_while_its_fn_is_in_the_file(self):
+        dropped = self.head()
+        dropped["crap"]["functions"] = []
+        self.assertTrue(self.found(dropped, src="fn f() {}\n"))
+        self.assertEqual(self.found(dropped, src="fn g() {}\n"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

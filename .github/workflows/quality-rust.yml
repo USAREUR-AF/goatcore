@@ -6,8 +6,10 @@ name: quality-rust
 #
 # Pull request: mutants in the changed lines only, in four shards, against the
 # floor in baseline.json; and the CRAP of every new or changed function.
-# Weekly: every scope baseline.json names, each split into its shards, against
-# its recorded score; and the CRAP of every function baseline.json lists.
+# Weekly, when weekly-path-filtered.yml dispatches it on main: every scope
+# baseline.json names, each split into its shards, against its recorded score;
+# and the CRAP of every function baseline.json lists. A pull request's
+# baseline.json may only improve on its base's (mutants.py ratchet).
 
 on:
   pull_request:
@@ -15,8 +17,6 @@ on:
       - 'crates/**/*.rs'
       - 'ops/quality/rust/**'
       - '.github/workflows/quality-rust.yml'
-  schedule:
-    - cron: '41 2 * * 6'
   workflow_dispatch:
 
 permissions:
@@ -44,6 +44,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: crap.py proves its parsing on fixtures
         run: python3 ops/quality/rust/crap.py --self-test
+      - name: the baseline only improves on the base branch's
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_REF"
+          if git show "FETCH_HEAD:ops/quality/rust/baseline.json" > "$RUNNER_TEMP/base-baseline.json" 2>/dev/null; then
+            python3 ops/quality/rust/mutants.py ratchet "$RUNNER_TEMP/base-baseline.json"
+          else
+            echo "the base branch has no ops/quality/rust/baseline.json: nothing to compare"
+          fi
       - id: p
         run: |
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
@@ -71,11 +82,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
         with:
           components: llvm-tools-preview
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Restored everywhere, saved from main only (docs/design/ci-discipline.md, "Actions cache").
+      - id: rca
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/rust-code-analysis-cli
           key: quality-rust-rca-${{ needs.plan.outputs.rca }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - id: llvmcov
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-llvm-cov
           key: quality-rust-llvmcov-${{ needs.plan.outputs.llvmcov }}
@@ -83,6 +97,16 @@ jobs:
         run: |
           command -v rust-code-analysis-cli || cargo install --locked "rust-code-analysis-cli@${{ needs.plan.outputs.rca }}"
           command -v cargo-llvm-cov || cargo install --locked "cargo-llvm-cov@${{ needs.plan.outputs.llvmcov }}"
+      - if: github.ref == 'refs/heads/main' && steps.rca.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/rust-code-analysis-cli
+          key: ${{ steps.rca.outputs.cache-primary-key }}
+      - if: github.ref == 'refs/heads/main' && steps.llvmcov.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-llvm-cov
+          key: ${{ steps.llvmcov.outputs.cache-primary-key }}
       - name: coverage files stay out of the tests' git checkouts
         # Tests that clear a child's environment drop LLVM_PROFILE_FILE, so the
         # instrumented goatbuilder writes default_*.profraw in its working
@@ -120,7 +144,8 @@ jobs:
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@d5e4d57b030548f435d0befec15ff413a2c60eff # 1.100.0
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # A pull request restores main's copy and saves none.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-mutants
           key: quality-rust-mutants-${{ needs.plan.outputs.mutants }}

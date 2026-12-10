@@ -6,9 +6,10 @@
     "rust-code-analysis-cli": "0.0.25"
   },
   "test_args": {
-    "_why": "cargo test arguments per package for each mutant. goatbuilder and goat-cli run their unit tests (--bins): goatbuilder's integration tests take 640 s per run against 45 s for its unit tests on 16 threads. A scope with test_filter runs its module's tests first and retests only the mutants they miss against all unit tests.",
+    "_why": "cargo test arguments per package for each mutant. goat-cli runs its unit tests (--bins); goatbuilder runs its unit tests in the binary and in its library target (--bins --lib: pins_table, ini_inventory, release_pin and the other library modules have their tests there). goatbuilder's integration tests take 640 s per run against 45 s for its unit tests on 16 threads. A scope with test_filter runs its module's tests first and retests only the mutants they miss against all unit tests.",
     "goatbuilder": [
-      "--bins"
+      "--bins",
+      "--lib"
     ],
     "goat-cli": [
       "--bins"
