@@ -437,7 +437,7 @@ The block below is the script, byte for byte.
 `ops/ci/check-ceremony-runbooks.py` refuses a difference, and
 `python3 ops/ci/check-ceremony-runbooks.py --write` copies the script in.
 
-To run it: `go build -o <bin> ./cmd/ca-init ./cmd/cert-sign filippo.io/age/cmd/age-keygen`
+To run it: `GOFIPS140=v1.0.0-c2097c7c go build -o <bin> ./cmd/ca-init ./cmd/cert-sign filippo.io/age/cmd/age-keygen`
 in `ops/enrollment`, put `<bin>` on `PATH`, and run
 `bash ops/ceremonies/ca-cert-signing.sh <empty directory>`.
 

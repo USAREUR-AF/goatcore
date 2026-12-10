@@ -60,7 +60,7 @@ jobs:
           docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -e GOFLAGS=-buildvcs=false \
             goat-ceremony-tokens:ci bash -euo pipefail -c '
               cd /src/ops/enrollment
-              go build -o /opt/ceremony-bin/ ./cmd/ca-init ./cmd/cert-sign filippo.io/age/cmd/age-keygen
+              GOFIPS140=v1.0.0-c2097c7c go build -o /opt/ceremony-bin/ ./cmd/ca-init ./cmd/cert-sign filippo.io/age/cmd/age-keygen
               export PATH="/opt/ceremony-bin:$PATH"
               for ceremony in /src/ops/ceremonies/*.sh; do
                 echo "::group::$ceremony"
