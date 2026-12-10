@@ -33,7 +33,7 @@ inputs:
 # Its NetBird group: TAP, the network tap's, which this type may declare while
 # it declares no relay. INFRA and PLATFORM-ADMIN reach it, and it initiates
 # only to INFRA on the management plane, where decode-and-send's destinations
-# are. The site's rule intents carry those rules.
+# are. The site's rule intents carry those rules (ADR 1298).
 mesh_groups: [TAP]
 may_run: [first-bite]
 phases:
