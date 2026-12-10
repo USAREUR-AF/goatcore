@@ -186,6 +186,23 @@ class Tasks(unittest.TestCase):
         ], dict({"role_path": str(ROLE), "ory_compose_dir": tmp,
                  "ory_backend_mtls_svid_root": tmp + "/svid"}, **extra), tmp)
 
+    def test_refuses_the_switch_while_management_reads_hydra_in_plain_http(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self.run_include({"ory_backend_mtls": True, "traefik_backend_mtls": True,
+                                  "auth_oidc_config_endpoint": "http://hydra:4444/.well-known/openid-configuration"}, tmp)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("NetBird management reads Hydra's discovery", p.stdout)
+            self.assertEqual(sorted(os.listdir(tmp)), ["extra.json", "play.yml"])
+
+    def test_refuses_the_switch_while_host_readers_use_plain_http(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self.run_include({"ory_backend_mtls": True, "traefik_backend_mtls": True,
+                                  "auth_oidc_config_endpoint": "https://hydra:4444/.well-known/openid-configuration"}, tmp)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("readers of Hydra's public listener on", p.stdout)
+            self.assertIn("netbird_dashboard_hydra_public_url", p.stdout)
+            self.assertEqual(sorted(os.listdir(tmp)), ["extra.json", "play.yml"])
+
     def test_refuses_the_switch_without_the_front_doors(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = self.run_include({"ory_backend_mtls": True, "traefik_backend_mtls": False}, tmp)
@@ -292,6 +309,16 @@ class FrontDoor(unittest.TestCase):
     def test_mutual_tls_rows_pass(self):
         rc, out = self.check({"mgmt.yml": MTLS_ROWS, "other.yml": OTHER_ROWS})
         self.assertEqual(rc, 0, out)
+
+    def test_a_plain_row_in_the_same_file_as_mutual_tls_rows_is_refused(self):
+        plain_row = """    kratos-plain:
+      loadBalancer:
+        servers:
+          - url: "http://kratos:4433"
+"""
+        rc, out = self.check({"mgmt.yml": MTLS_ROWS + plain_row})
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("mgmt.yml", out)
 
     def test_a_plain_lan_front_door_beside_mutual_tls_rows_is_refused(self):
         rc, out = self.check({"mgmt.yml": MTLS_ROWS, "lan-mgmt-zagros.yml": PLAIN_ROWS.replace("kratos-api", "lan-kratos-api")})
