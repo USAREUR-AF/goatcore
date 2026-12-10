@@ -421,5 +421,13 @@ if [[ -n "${HUB_DIRECTIVES_TEXTFILE:-}" ]]; then
   install -m 0644 "$tmp" "$HUB_DIRECTIVES_TEXTFILE"; rm -f "$tmp"
 fi
 
-echo "spock-hub-directives: $applied applied, $refused refused, $unconfigured unconfigured, $failed failed, $unknown left pending; $reasserted re-issued, $reassert_failed re-issue(s) failed"
+# The owner's edits that a local revocation correction outlived by commit time
+# (revocation-guard/kratos.sql, goat_owner_edits_reapply): applied here once
+# each, whatever the sites' clocks say.
+owner_edits=0
+if [[ "$(sql kratos "SELECT to_regprocedure('goat_owner_edits_reapply()') IS NOT NULL;" 2>/dev/null)" == t ]]; then
+  owner_edits=$(sql kratos "SELECT goat_owner_edits_reapply();") || { owner_edits=failed; failed=$((failed + 1)); }
+fi
+
+echo "spock-hub-directives: $applied applied, $refused refused, $unconfigured unconfigured, $failed failed, $unknown left pending; $reasserted re-issued, $reassert_failed re-issue(s) failed; $owner_edits owner edit(s) re-applied"
 [[ "$failed" == 0 && "$unconfigured" == 0 ]] || exit 2

@@ -42,3 +42,4 @@ skew	portal-c2-local-rule-ratify-at-a-arrival-lapse-at-b	spock.exception_log / s
 skew	portal-x6-network-admin-remove-at-a-edit-at-b	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
 skew	portal-x8-first-multipub-both-sides	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
 skew	portal-x8-govern-reconcile-both-sides	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time
+skew	kratos-c3-deactivate-at-a-edit-at-b	spock.exception_log / spock.resolutions rows outside the expected set	last update wins reads the skewed commit time; goat_owner_edits_reapply then applies the owner's edit, so the rows agree (issue #3257)

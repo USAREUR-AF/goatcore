@@ -5,8 +5,10 @@
 # portal_registry database's public schema (no HUB_DIRECTIVES_PORTAL_SCHEMA, as
 # before); true, schema portal_registry of goat_admin. A stand-in docker
 # answers each psql as a site whose registry is at FAKE_DB / FAKE_SCHEMA and
-# records every call. For the old layout the calls equal, one for one, those
-# of the script at BASE (default origin/main). A schema that is not a plain
+# records every call. For the old layout the registry's calls (to its database,
+# or naming portal_) equal, one for one, those of the script at BASE (default
+# origin/main); calls the script makes for other databases may change between
+# the two. A schema that is not a plain
 # name is refused before any call. Localhost only. Exit 0 pass, 1 fail.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -66,8 +68,9 @@ check old "re-asserts in the portal_registry database's public schema" \
   called old portal_registry "SELECT public.portal_slot_reassert();"
 check old "says how many slots it re-asserted" grep -q "portal slots re-asserted: 3" "$work/old.out"
 check old "exits 0" grep -qx 0 "$work/old.rc"
-check old "the same calls as $BASE, schema named or not" \
-  bash -c 'cmp -s "$1" "$2" && cmp -s "$1" "$3"' _ "$work/base.calls" "$work/old.calls" "$work/old-unset.calls"
+for n in base old old-unset; do grep -E '^portal_registry'$'\t''|portal_' "$work/$n.calls" > "$work/$n.portal"; done
+check old "the registry's calls equal $BASE's, schema named or not" \
+  bash -c 'test -s "$1" && cmp -s "$1" "$2" && cmp -s "$1" "$3"' _ "$work/base.portal" "$work/old.portal" "$work/old-unset.portal"
 
 # admin_stores_shared_database true.
 run "$SCRIPT" shared goat_admin portal_registry "HUB_DIRECTIVES_PORTAL_DB=goat_admin" "HUB_DIRECTIVES_PORTAL_SCHEMA=portal_registry"
