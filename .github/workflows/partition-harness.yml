@@ -106,9 +106,12 @@ permissions:
 jobs:
   # Three shards, side by side: one run of every scenario took 28 of the job's
   # 32 minutes against a 40-minute limit. run.sh's HARNESS_SHARD gives each
-  # shard every third scenario; tests/partition-harness/test-shards.sh proves
-  # the shards take each scenario exactly once. The checks that are not
-  # scenarios run on shard 0 only.
+  # shard every third scenario. This job takes its shard's scenarios from
+  # shard-list.sh instead, which is the same split except that shard 0 hands
+  # every sixth of its own to shard 1, because the checks that are not
+  # scenarios run on shard 0 only (about 10 of its minutes against about 5 on
+  # the others); tests/partition-harness/test-shards.sh proves the shards take
+  # each scenario exactly once and shard 0 the fewest.
   partition-harness:
     name: partition-harness (${{ matrix.shard }} of 3)
     runs-on: ubuntu-24.04
@@ -187,8 +190,11 @@ jobs:
       - name: Partition harness
         env:
           IMAGE: postgres-spock:harness
-          HARNESS_SHARD: ${{ matrix.shard }}/3
-        run: ops/postgres/spock/tests/partition-harness/run.sh
+          SHARD: ${{ matrix.shard }}/3
+        run: |
+          mapfile -t scenarios < <(ops/postgres/spock/tests/partition-harness/shard-list.sh "$SHARD")
+          (( ${#scenarios[@]} > 0 )) || { echo "::error::shard $SHARD has no scenarios"; exit 1; }
+          ops/postgres/spock/tests/partition-harness/run.sh "${scenarios[@]}"
 
   # Its own job, in parallel with the one above: the scenarios across a cut
   # and the same scenarios inside the delay together run past one job's
