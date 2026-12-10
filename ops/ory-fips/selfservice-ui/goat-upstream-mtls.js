@@ -73,24 +73,29 @@ class Watched {
     this.data = null
     this.warned = false
   }
+  // The stamp and the contents come from one open descriptor, so a file
+  // replaced between the two cannot pair one file's stamp with another's bytes.
   get() {
-    let st
+    let fd
     try {
-      st = fs.statSync(this.path)
+      fd = fs.openSync(this.path, "r")
     } catch (err) {
       return this.keep(err)
     }
-    const stamp = `${st.mtimeMs}:${st.size}`
-    if (stamp !== this.stamp) {
-      try {
-        const data = fs.readFileSync(this.path)
+    try {
+      const st = fs.fstatSync(fd)
+      const stamp = `${st.mtimeMs}:${st.size}`
+      if (stamp !== this.stamp) {
+        const data = fs.readFileSync(fd)
         if (data.length === 0) throw new Error("empty")
         this.data = data
         this.stamp = stamp
         this.warned = false
-      } catch (err) {
-        return this.keep(err)
       }
+    } catch (err) {
+      return this.keep(err)
+    } finally {
+      fs.closeSync(fd)
     }
     return this.data
   }
