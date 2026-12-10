@@ -30,12 +30,12 @@
 #   control   Traefik dialing management without a client certificate gets no
 #             answer from it (HTTP 502)
 #
-# Usage: traefik-mtls-probe.sh MGMT_IMAGE TRAEFIK_IMAGE SPIRE_SERVER_IMAGE SPIRE_AGENT_IMAGE
+# Usage: bash ops/netbird/tests/traefik-mtls-probe.sh MGMT_IMAGE TRAEFIK_IMAGE SPIRE_SERVER_IMAGE SPIRE_AGENT_IMAGE
 # Needs: docker with /dev/net/tun (the peers), openssl 3, curl. Bash 3.2.
 # Exit 0 when every part passes, 1 on a failed part, 2 on bad arguments.
 set -euo pipefail
 
-usage() { echo "usage: traefik-mtls-probe.sh MGMT_IMAGE TRAEFIK_IMAGE SPIRE_SERVER_IMAGE SPIRE_AGENT_IMAGE" >&2; exit 2; }
+usage() { echo "usage: bash ops/netbird/tests/traefik-mtls-probe.sh MGMT_IMAGE TRAEFIK_IMAGE SPIRE_SERVER_IMAGE SPIRE_AGENT_IMAGE" >&2; exit 2; }
 [ "$#" -eq 4 ] || usage
 MGMT_IMAGE="$1"; TRAEFIK_IMAGE="$2"; SERVER_IMAGE="$3"; AGENT_IMAGE="$4"
 

@@ -97,7 +97,7 @@ that build moves.
   rule of `fips-listener-tls.patch`.
 - [`tests/traefik-mtls-probe.sh`](tests/traefik-mtls-probe.sh) — NetBird peers
   through Traefik's SPIFFE `serversTransport` to the `fips` image with the
-  client-certificate rule on, with SPIRE SVIDs (row 7).
+  client-certificate rule on, with SPIRE SVIDs (row 7). Run it with `bash`.
 - [`patches/skip-migrations.patch`](patches/skip-migrations.patch) — unified
   diff against upstream. Defaults preserve upstream behavior (env var unset =
   AutoMigrate runs).
