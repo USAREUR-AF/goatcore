@@ -161,14 +161,20 @@ def tally(outs: list[str]) -> dict:
         mt = p.parent / "missed.txt"
         p2 = Path(*["pass2" if x == "pass1" else x for x in p.parts]) if "pass1" in p.parts else None
         if p2 is not None and p2.exists():
-            # pass 2 retested pass 1's missed mutants against the whole unit-test run
-            d2 = json.loads(p2.read_text())
-            for k in ("caught", "timeout", "unviable"):
-                t[k] += d2.get(k, 0)
-            t["missed"] += d2.get("missed", 0)
-            mt = p2.parent / "missed.txt"
-        else:
-            t["missed"] += d.get("missed", 0)
+            # pass 2 retested pass 1's missed mutants against the whole unit-test
+            # run. Count by name: cargo-mutants can add mutants the name filter
+            # did not select, and a pass 1 mutant pass 2 did not report stays missed.
+            def names(f: Path) -> set[str]:
+                return {x for x in f.read_text().splitlines() if x} if f.exists() else set()
+            first = names(mt)
+            got = {k: names(p2.parent / f"{k}.txt") & first for k in ("caught", "timeout", "unviable")}
+            for k, v in got.items():
+                t[k] += len(v)
+            left = first - set().union(*got.values())
+            t["missed"] += len(left)
+            missed += sorted(left)
+            continue
+        t["missed"] += d.get("missed", 0)
         if mt.exists():
             missed += [line for line in mt.read_text().splitlines() if line]
     tested = t["caught"] + t["missed"]
