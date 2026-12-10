@@ -567,10 +567,10 @@ the order `environments[].sites` declares them, one site at a time. Per site:
 
 | Step | What runs | On failure |
 |---|---|---|
-| 1 preflight | `drive.sh preflight --offhost <admin_stores_merge_offhost>` on the site's admin writer host (the play copies `drive.sh`, `merge.sh` and the drill record there first): the gates, and the host reaches its second host over SSH with no prompt, the directory there is writable and the host has `sha256sum` | nothing has changed |
+| 1 preflight | `drive.sh preflight` on the site's admin writer host (the play copies `drive.sh`, `merge.sh` and the drill record there first) | nothing has changed |
 | 2 backup | `drive.sh backup --stanza <pgbackrest_stanza> --offhost <admin_stores_merge_offhost>` | nothing has changed |
-| 3 stop | the portal and the ID console containers stop | set the flag false, then start them with their deploys (the flag is already true, and a deploy onto an empty `goat_admin` is refused, GB-593) |
-| 4 merge | `drive.sh merge` | `drive.sh`'s rollback line (`rollback-merge <store>`), then as step 3 |
+| 3 stop | the portal and the ID console containers stop | start them with their deploys |
+| 4 merge | `drive.sh merge` | `drive.sh`'s rollback line (`rollback-merge <store>`) |
 | 5 flag | the site's group_vars read `admin_stores_shared_database: true` | nothing switched yet |
 | 6 deploy | `deploy portal`, then `deploy id-admin-console`, for the site's group: each role runs its store role, then starts its service | point the services back (flag false, their deploys), then `drive.sh rollback-merge` per store |
 | 7 health | the portal's own health check, then the console's `/healthz` | as step 6 |
@@ -578,16 +578,10 @@ the order `environments[].sites` declares them, one site at a time. Per site:
 Steps 1 to 4 and 7 run `ops/ansible/admin-stores-migrate.yml` with
 `-e admin_stores_migrate_step=<step>`; `drive.sh` owns the backups, the gates,
 the drill-record gate and the rollback commands, and the verb prints its
-`STOPPED` and `rollback` lines when a step fails (GB-596). A site that does not
+`STOPPED` and `rollback` lines when a step fails (GB-593). A site that does not
 run the portal or the console (the pins' members) has steps 3, 6 and 7 with
 nothing to do. The run stops at the first site that fails; the sites after it
 are not touched.
-
-Before any site moves, every site that starts from step 1 runs its preflight,
-so a site that cannot run (a gate, or a second host it cannot reach) stops the
-run while every site is untouched (GB-596). Each site runs its preflight again
-as its own step 1 once another site has moved; the first site's preflight from
-that pass stands for its step 1.
 
 Before any site, every site must declare `admin_stores_shared_database: true`
 and a plain `admin_stores_merge_offhost: HOST:DIR` in its group_vars, a run that
@@ -604,7 +598,7 @@ The journal `<state_dir>/migrate-admin-stores-<environment>.json` records each
 step of each site. A site whose health step passed is finished and a later run
 skips it. An unfinished site starts again at preflight, except once its deploy
 step has started (its services may already use `goat_admin`): then at that
-step. A journal that cannot be read stops the run (GB-597).
+step. A journal that cannot be read stops the run (GB-594).
 
 Downtime, per site and service: from the start of the stop step to that
 service's passing health check, in seconds. The run prints it, the journal
@@ -612,14 +606,11 @@ keeps it (`stopped_at`, `healthy_at`, `downtime_seconds`), and with `--drill`
 each finished site's figures go into the drill record `drive.sh` reads, under
 `downtime.<site>` (`portal_seconds`, `console_seconds`, `stopped_at`), in the
 overlay checkout the assembled tree names. `--dry-run` prints every site's steps
-and the commands they would run, and runs and writes nothing; a dry run that the
-declarations refuse still prints the plan, below the refusals, and exits 1.
+and the commands they would run, and runs and writes nothing.
 
 Status: built; unit tested on a scripted executor in
-`crates/goatbuilder/src/admin_stores.rs` (site order, every site's preflight
-before any site moves, the stop at the first failure, resume, the dry run,
-downtime and the drill record); the play is tested against a PostgreSQL
-container (`ops/postgres/admin-stores-merge/tests/play-test.sh`). Not run on hosts.
+`crates/goatbuilder/src/admin_stores.rs` (site order, the stop at the first
+failure, resume, the dry run, downtime and the drill record). Not run on hosts.
 
 ### `federate`: which party we are in phases 7, 8, 9 and 14
 

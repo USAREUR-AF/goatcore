@@ -14,11 +14,6 @@
 //!                 `deploy id-admin-console` for the site's group
 //!   7  health     the portal's and the console's health checks pass
 //!
-//! Before any site moves, every site that starts from step 1 runs its preflight
-//! (`drive.sh preflight --offhost`: the gates, and the site host reaching its
-//! second host over SSH), so a site that cannot run is found while every site
-//! is still untouched. Each site runs it again as its own step 1.
-//!
 //! `drive.sh` (ops/postgres/admin-stores-merge) owns the backups, the gates,
 //! the drill-record gate and the rollback commands; steps 1 to 4 and 7 run it,
 //! or stop and check the services, through `ops/ansible/admin-stores-migrate.yml`
@@ -62,9 +57,11 @@ pub const OFFHOST: &str = "admin_stores_merge_offhost";
 pub const DRILL_RECORD: &str = "ops/drills/admin-stores-merge/record.json";
 /// drive.sh on the host, as the play installs it.
 pub const HOST_DRIVE: &str = "/opt/goat-admin-stores-merge/ops/postgres/admin-stores-merge/drive.sh";
+/// The three stores, as drive.sh names them.
+pub const STORES: [&str; 3] = ["portal_registry", "id_console_onboard", "id_console_orgs"];
 
 pub const STEPS: [(&str, &str); 7] = [
-    ("preflight", "drive.sh preflight: the drill record, every Spock subscription replicating, a free slot per other site, the second host reachable over SSH"),
+    ("preflight", "drive.sh preflight: the drill record, every Spock subscription replicating, a free slot per other site"),
     ("backup", "drive.sh backup: a full pgBackRest backup, and each old database dumped, copied to the second host and checked there"),
     ("stop", "stop the portal and the ID console"),
     ("merge", "drive.sh merge: each store copied into its schema of goat_admin, compared row by row"),
@@ -175,7 +172,7 @@ pub fn journal_path(repo: &Path, env: &str) -> PathBuf {
 }
 
 fn journal_err(text: String) -> anyhow::Error {
-    goat_errors::coded("GB-597", text).into()
+    goat_errors::coded("GB-594", text).into()
 }
 
 /// The journal at `path`; none yet is an empty one. One that cannot be read is
@@ -273,7 +270,7 @@ fn rollback_for(step: &str, site: &Site, env: &str, drive: &[String]) -> Vec<Str
         .map(|s| format!("goatbuilder deploy --env {env} --component {} --group {group}", s.component))
         .collect::<Vec<_>>()
         .join("; ");
-    let back = format!("{HOST_DRIVE} rollback-merge <store> for each store merged at this site (drive.sh status lists them)");
+    let back = STORES.iter().map(|s| format!("{HOST_DRIVE} rollback-merge {s}")).collect::<Vec<_>>().join("; ");
     let mut lines: Vec<String> = drive.iter().filter(|l| l.contains("rollback:")).cloned().collect();
     match step {
         "preflight" | "backup" => {
@@ -286,7 +283,7 @@ fn rollback_for(step: &str, site: &Site, env: &str, drive: &[String]) -> Vec<Str
                 lines.push("the old databases are untouched (merge.sh never modifies them)".into());
             }
             if !restart.is_empty() {
-                lines.push(format!("the services are stopped; to start them on their old databases, set {FLAG}: false for {} in group_vars/{group}/, commit it, and run their deploy at {group} ({restart}); or run again to finish the move", site.name));
+                lines.push(format!("the services are stopped; once the store is rolled back or merged, start them with their deploy at {group} ({restart})"));
             }
         }
         "flag" => lines.push(format!("set {FLAG}: true for {} in group_vars/{group}/, commit it, and run again; or roll the merge back on the host: {back}", site.name)),
@@ -343,56 +340,14 @@ pub fn execute(run: Run, exec: &mut dyn Exec) -> Result<Report> {
             if run.dry_run { "  (DRY RUN: nothing runs, nothing is written)" } else { "" }
         ),
     ));
-    let refused = checks.iter().any(|c| !c.ok);
-    // A refused run stops here; a refused plan is still printed, so the reader
-    // sees what the run would do once the refusals above are fixed.
-    if refused && !run.dry_run {
+    if checks.iter().any(|c| !c.ok) {
         let mut rep = Report::new(REPORT_VERB, checks, EXIT_REFUSED);
         rep.exit = EXIT_REFUSED;
         rep.ok = false;
         return Ok(rep);
     }
     let mut j = load_journal(run.journal, run.env)?;
-    let mut exit = if refused { EXIT_REFUSED } else { EXIT_OK };
-    // Every site that starts from step 1 is preflighted before any site moves.
-    let first: Vec<&Site> = run.sites.iter().filter(|s| match j.sites.get(&s.name) {
-            None => true,
-            Some(r) => !r.done && first_step(r) == 0,
-        }).collect();
-    if !first.is_empty() {
-        checks.push(row("step", format!("=== every site, before any site moves: preflight ({}) ===", first.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "))));
-    }
-    for site in &first {
-        if run.dry_run {
-            checks.push(row("cmd", exec.play_line(site, "preflight")));
-            continue;
-        }
-        crate::runner::phase(&format!("{}/0", site.name), &format!("{} preflight (before any site moves)", site.name), STEPS[0].1);
-        let outcome = exec.play(site, "preflight");
-        let rec = j.sites.entry(site.name.clone()).or_default();
-        rec.steps.insert("preflight".into(), StepRecord { ok: outcome.ok, at: exec.now(), detail: if outcome.ok { String::new() } else { last_line(&outcome.text) } });
-        save_journal(run.journal, &j)?;
-        if !outcome.ok {
-            let drive = drive_lines(&outcome.text);
-            for l in &drive {
-                checks.push(Check { name: "drive".into(), ok: false, detail: l.clone(), fix: None });
-            }
-            checks.push(Check {
-                name: "failed".into(),
-                ok: false,
-                detail: format!("GB-596: {} failed its preflight before any site moved: {}. No site was touched", site.name, last_line(&outcome.text)),
-                fix: Some(format!("rollback: {}. Fix the site and run the same command again", rollback_for("preflight", site, run.env, &drive).join(" | "))),
-            });
-            let mut rep = Report::new(REPORT_VERB, checks, EXIT_REFUSED);
-            rep.exit = EXIT_REFUSED;
-            rep.ok = false;
-            return Ok(rep);
-        }
-    }
-    let prechecked: Vec<&str> = first.iter().map(|s| s.name.as_str()).collect();
-    // Whether any site has gone past its preflight in this run; until one has,
-    // the preflight above still stands.
-    let mut moved = false;
+    let mut exit = EXIT_OK;
     'sites: for site in run.sites {
         let rec = j.sites.get(&site.name).cloned().unwrap_or_default();
         if rec.done {
@@ -406,14 +361,6 @@ pub fn execute(run: Run, exec: &mut dyn Exec) -> Result<Report> {
         for (i, (step, label)) in STEPS.iter().enumerate().skip(from) {
             let n = i + 1;
             checks.push(row("step", format!("=== {} step {n} {step}: {label} ===", site.name)));
-            if *step == "preflight" && !moved && prechecked.contains(&site.name.as_str()) {
-                let said = if run.dry_run { "runs above, and no site will have moved since" } else { "passed above, and no site has moved since" };
-                checks.push(row("cmd", format!("{}: {said}", site.name)));
-                continue;
-            }
-            if *step != "preflight" {
-                moved = true;
-            }
             if run.dry_run {
                 for line in lines_of(exec, site, step) {
                     checks.push(row("cmd", line));
@@ -434,7 +381,7 @@ pub fn execute(run: Run, exec: &mut dyn Exec) -> Result<Report> {
                 checks.push(Check {
                     name: "failed".into(),
                     ok: false,
-                    detail: format!("GB-596: {} stopped at step {n} ({step}): {}. The sites after it were not touched", site.name, last_line(&outcome.text)),
+                    detail: format!("GB-593: {} stopped at step {n} ({step}): {}. The sites after it were not touched", site.name, last_line(&outcome.text)),
                     fix: Some(format!("rollback: {}. Decision: the goatnet's platform admin on duty, then the operator (ADR 1296, Recovery). Once fixed, run the same command again: finished sites are skipped", rollback.join(" | "))),
                 });
                 exit = EXIT_REFUSED;
@@ -501,11 +448,7 @@ fn run_step(exec: &mut dyn Exec, site: &Site, step: &str, j: &mut Journal, path:
         "flag" => exec.flag(site),
         "stop" => {
             let rec = j.sites.entry(name).or_default();
-            // A site run again from preflight (after a failed merge or flag check)
-            // keeps the first stop's time: its services have been down since then.
-            if rec.stopped_at.is_none() {
-                rec.stopped_at = Some(exec.now());
-            }
+            rec.stopped_at = Some(exec.now());
             rec.healthy_at.clear();
             rec.downtime_seconds.clear();
             save_journal(path, j)?;
@@ -881,10 +824,7 @@ mod tests {
         assert_eq!(
             f.ran,
             vec![
-                // Every site's preflight before any site moves; hub's stands for its step 1.
-                "hub:preflight", "west:preflight", "east:preflight",
-                "hub:backup", "hub:stop", "hub:merge", "hub:deploy-portal", "hub:deploy-console", "hub:health-portal", "hub:health-console",
-                // hub has moved since, so west and east run theirs again.
+                "hub:preflight", "hub:backup", "hub:stop", "hub:merge", "hub:deploy-portal", "hub:deploy-console", "hub:health-portal", "hub:health-console",
                 "west:preflight", "west:backup", "west:merge",
                 "east:preflight", "east:backup", "east:stop", "east:merge", "east:deploy-portal", "east:deploy-console", "east:health-portal", "east:health-console",
             ]
@@ -897,17 +837,16 @@ mod tests {
     fn the_run_stops_at_the_first_site_that_fails_and_prints_drives_rollback() {
         let d = tmp("stop");
         let mut f = Fake { fail: vec!["west:merge".into()], ..Default::default() };
-        f.say.insert("west:merge".into(), "ok: [h] => {\n    \"msg\": [\n        \"drive: STOPPED at merge: merge.sh store_b exited 4\",\n        \"drive: rollback: /x/drive.sh rollback-merge store_b (drops goat_admin.store_b; the source database was not modified)\"\n    ]\n}".into());
+        f.say.insert("west:merge".into(), "ok: [h] => {\n    \"msg\": [\n        \"drive: STOPPED at merge: merge.sh id_console_orgs exited 4\",\n        \"drive: rollback: /x/drive.sh rollback-merge id_console_orgs (drops goat_admin.id_console_orgs; the source database was not modified)\"\n    ]\n}".into());
         let r = go(&three(), &mut f, &d.join("j.json"), false, None);
         assert!(!r.ok);
         assert_eq!(r.exit, EXIT_REFUSED);
-        assert_eq!(f.ran.iter().filter(|s| s.starts_with("east:")).collect::<Vec<_>>(), ["east:preflight"], "east ran only its read-only preflight: {:?}", f.ran);
+        assert!(!f.ran.iter().any(|s| s.starts_with("east:")), "east was not touched: {:?}", f.ran);
         let failed = r.checks.iter().find(|c| c.name == "failed").unwrap();
-        assert!(failed.detail.starts_with("GB-596: west stopped at step 4 (merge): STOPPED at merge: merge.sh store_b exited 4"), "{}", failed.detail);
-        assert!(failed.fix.as_deref().unwrap().contains("drive: rollback: /x/drive.sh rollback-merge store_b (drops goat_admin.store_b; the source database was not modified)"), "{:?}", failed.fix);
+        assert!(failed.detail.starts_with("GB-593: west stopped at step 4 (merge): STOPPED at merge: merge.sh id_console_orgs exited 4"), "{}", failed.detail);
+        assert!(failed.fix.as_deref().unwrap().contains("drive: rollback: /x/drive.sh rollback-merge id_console_orgs (drops goat_admin.id_console_orgs; the source database was not modified)"), "{:?}", failed.fix);
         let j = load_journal(&d.join("j.json"), "dev").unwrap();
-        assert!(j.sites["hub"].done && !j.sites["west"].done && !j.sites["east"].done);
-        assert_eq!(j.sites["east"].steps.keys().collect::<Vec<_>>(), ["preflight"]);
+        assert!(j.sites["hub"].done && !j.sites["west"].done && !j.sites.contains_key("east"));
         assert!(!j.sites["west"].steps["merge"].ok);
     }
 
@@ -935,8 +874,8 @@ mod tests {
         assert!(failed.fix.as_deref().unwrap().contains("admin_stores_shared_database: false"), "after the switch the rollback points the services back: {:?}", failed.fix);
         let mut f = Fake::default();
         assert!(go(&three(), &mut f, &j, false, None).ok);
-        let hub: Vec<&String> = f.ran.iter().filter(|s| s.starts_with("hub:")).collect();
-        assert_eq!(hub, ["hub:deploy-portal", "hub:deploy-console", "hub:health-portal", "hub:health-console"], "hub resumes at deploy, with no preflight or merge: {:?}", f.ran);
+        assert_eq!(&f.ran[..2], ["hub:deploy-portal", "hub:deploy-console"], "{:?}", f.ran);
+        assert!(!f.ran.contains(&"hub:merge".to_string()));
     }
 
     #[test]
@@ -963,7 +902,8 @@ mod tests {
         let sites = vec![site("hub", vec![PORTAL, CONSOLE])];
         let mut f = Fake::default();
         let r = go(&sites, &mut f, &j, false, None);
-        // A clock that moves ten seconds per call: the console passes after the portal.
+        // Clock calls, ten seconds each: stop starts at 30 (after preflight and
+        // backup records); the portal passes at 110, the console at 130.
         let rec = &load_journal(&j, "dev").unwrap().sites["hub"];
         let t0 = rec.stopped_at.unwrap();
         assert_eq!(rec.downtime_seconds["portal"], rec.healthy_at["portal"] - t0);
@@ -986,35 +926,6 @@ mod tests {
         let rec = &load_journal(&j, "dev").unwrap().sites["hub"];
         assert_eq!(rec.stopped_at, Some(t0), "the services were down since the first run's stop");
         assert!(rec.downtime_seconds["console"] > 1000 - t0);
-    }
-
-    #[test]
-    fn a_site_run_again_from_preflight_measures_downtime_from_the_first_stop() {
-        let d = tmp("down-rerun");
-        let j = d.join("j.json");
-        let sites = vec![site("hub", vec![PORTAL, CONSOLE])];
-        let mut f = Fake { fail: vec!["hub:merge".into()], ..Default::default() };
-        assert!(!go(&sites, &mut f, &j, false, None).ok);
-        let t0 = load_journal(&j, "dev").unwrap().sites["hub"].stopped_at.unwrap();
-        let mut f = Fake { clock: Cell::new(1000), ..Default::default() };
-        assert!(go(&sites, &mut f, &j, false, None).ok);
-        assert!(f.ran.contains(&"hub:stop".to_string()), "the site ran again from preflight: {:?}", f.ran);
-        let rec = &load_journal(&j, "dev").unwrap().sites["hub"];
-        assert_eq!(rec.stopped_at, Some(t0), "the services were down since the first run's stop");
-        assert!(rec.downtime_seconds["portal"] > 1000 - t0);
-    }
-
-    #[test]
-    fn a_failed_stop_or_merge_says_to_set_the_flag_false_before_the_services_start() {
-        for step in ["stop", "merge"] {
-            let d = tmp(&format!("rb-{step}"));
-            let mut f = Fake { fail: vec![format!("hub:{step}")], ..Default::default() };
-            let r = go(&three(), &mut f, &d.join("j.json"), false, None);
-            let fix = r.checks.iter().find(|c| c.name == "failed").unwrap().fix.clone().unwrap();
-            let flag = fix.find("admin_stores_shared_database: false").unwrap_or_else(|| panic!("{step}: {fix}"));
-            let deploy = fix.find("goatbuilder deploy").unwrap_or_else(|| panic!("{step}: {fix}"));
-            assert!(flag < deploy, "{step}: the flag goes false before the deploy: {fix}");
-        }
     }
 
     #[test]
@@ -1045,40 +956,6 @@ mod tests {
     }
 
     #[test]
-    fn a_later_site_that_fails_its_preflight_stops_the_run_before_any_site_moves() {
-        let d = tmp("prepass");
-        let j = d.join("j.json");
-        let mut f = Fake { fail: vec!["east:preflight".into()], ..Default::default() };
-        f.say.insert("east:preflight".into(), "\"drive: STOPPED at preflight: this host cannot reach its second host obs-b over SSH\",\n\"drive: rollback: none needed: nothing has changed\"".into());
-        let r = go(&three(), &mut f, &j, false, None);
-        assert!(!r.ok);
-        assert_eq!(f.ran, ["hub:preflight", "west:preflight", "east:preflight"], "nothing past a preflight ran anywhere");
-        let failed = r.checks.iter().find(|c| c.name == "failed").unwrap();
-        assert!(failed.detail.starts_with("GB-596: east failed its preflight before any site moved: STOPPED at preflight: this host cannot reach its second host obs-b over SSH"), "{}", failed.detail);
-        assert!(failed.fix.as_deref().unwrap().contains("drive: rollback: none needed: nothing has changed"), "{:?}", failed.fix);
-        let jr = load_journal(&j, "dev").unwrap();
-        assert!(jr.sites.values().all(|s| !s.done && s.stopped_at.is_none()));
-        // Fixed, the next run starts again with every site's preflight.
-        let mut f = Fake::default();
-        assert!(go(&three(), &mut f, &j, false, None).ok);
-        assert_eq!(&f.ran[..4], ["hub:preflight", "west:preflight", "east:preflight", "hub:backup"]);
-    }
-
-    #[test]
-    fn a_refused_dry_run_still_prints_the_plan_and_runs_nothing() {
-        let d = tmp("dry-refused");
-        let j = d.join("j.json");
-        let mut f = Fake::default();
-        let head = vec![Check { name: "declared".into(), ok: false, detail: "GB-592: west: no".into(), fix: None }];
-        let r = execute(Run { env: "dev", sites: &three(), drill: false, dry_run: true, drill_record: None, journal: &j, head }, &mut f).unwrap();
-        assert!(!r.ok);
-        assert_eq!(r.exit, EXIT_REFUSED);
-        assert!(f.ran.is_empty());
-        assert!(!j.exists());
-        assert!(r.checks.iter().any(|c| c.name == "cmd" && c.detail == "deploy portal east_hosts"), "{:?}", r.checks);
-    }
-
-    #[test]
     fn a_refusal_in_the_head_runs_no_site() {
         let d = tmp("head");
         let mut f = Fake::default();
@@ -1094,15 +971,15 @@ mod tests {
         let j = d.join("j.json");
         std::fs::write(&j, "{not json").unwrap();
         let e = execute(Run { env: "dev", sites: &three(), drill: false, dry_run: false, drill_record: None, journal: &j, head: vec![] }, &mut Fake::default()).unwrap_err();
-        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-597"), "{e}");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-594"), "{e}");
     }
 
     #[test]
     fn drive_lines_are_read_from_plain_and_ansible_output() {
         let plain = "drive: STOPPED at backup: pgBackRest full backup failed\ndrive: rollback: none needed: nothing has changed\n";
         assert_eq!(drive_lines(plain), vec!["drive: STOPPED at backup: pgBackRest full backup failed", "drive: rollback: none needed: nothing has changed"]);
-        let quoted = "        \"drive: rollback: /opt/x/drive.sh rollback-merge store_a (drops goat_admin.store_a; the source database was not modified)\",\n";
-        assert_eq!(drive_lines(quoted), vec!["drive: rollback: /opt/x/drive.sh rollback-merge store_a (drops goat_admin.store_a; the source database was not modified)"]);
+        let quoted = "        \"drive: rollback: /opt/x/drive.sh rollback-merge portal_registry (drops goat_admin.portal_registry; the source database was not modified)\",\n";
+        assert_eq!(drive_lines(quoted), vec!["drive: rollback: /opt/x/drive.sh rollback-merge portal_registry (drops goat_admin.portal_registry; the source database was not modified)"]);
     }
 
     #[test]

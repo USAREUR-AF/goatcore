@@ -12,8 +12,7 @@
 #   IMAGE=<postgres-spock image> ops/postgres/admin-stores-merge/tests/play-test.sh   (DOCKER=podman for Podman)
 #
 # Cases:
-#   P0  preflight with a second host this host cannot reach: the step fails before anything moves, drive.sh says why
-#   P1  preflight --drill: the tool and the drill record installed, drive.sh's preflight passes, the second host checked
+#   P1  preflight --drill: the tool and the drill record installed, drive.sh's preflight passes
 #   P2  merge before any backup: the step fails, and drive.sh's STOPPED and rollback lines are in the output
 #   P3  backup: drive.sh's backup passes through the play (stanza and off-host from the play's vars)
 #   P4  stop with no services: passes, stops nothing
@@ -36,8 +35,6 @@ WORK=$(mktemp -d); OFF="$WORK/offhost"; mkdir -p "$OFF"
 printf '#!/usr/bin/env bash\ncp "$1" "${2#local:}"\n' > "$WORK/offhost-copy"; chmod +x "$WORK/offhost-copy"
 # shellcheck disable=SC2016  # $2 belongs to the generated script
 printf '#!/usr/bin/env bash\nsha256sum "$2" | cut -d" " -f1\n' > "$WORK/offhost-hash"; chmod +x "$WORK/offhost-hash"
-# shellcheck disable=SC2016  # $2 belongs to the generated script
-printf '#!/usr/bin/env bash\n[[ -d "$2" && -w "$2" ]]\n' > "$WORK/offhost-reach"; chmod +x "$WORK/offhost-reach"
 printf '{"drill_goatnet":"dev","verdict":"not-run"}\n' > "$WORK/record.json"
 pass=0; failn=0
 ok()  { echo "PASS  $1"; pass=$((pass+1)); }
@@ -54,7 +51,7 @@ play() {
     -e admin_stores_migrate_docker="$DOCKER" -e postgres_container_name="$PG" \
     -e admin_stores_migrate_record="$WORK/record.json" -e pgbackrest_stanza=t \
     -e admin_stores_merge_offhost="local:$OFF" \
-    -e "{\"admin_stores_migrate_env\": {\"OFFHOST_COPY\": \"$WORK/offhost-copy\", \"OFFHOST_HASH\": \"$WORK/offhost-hash\", \"OFFHOST_REACH\": \"$WORK/offhost-reach\"}}" \
+    -e "{\"admin_stores_migrate_env\": {\"OFFHOST_COPY\": \"$WORK/offhost-copy\", \"OFFHOST_HASH\": \"$WORK/offhost-hash\"}}" \
     "$@") > "$WORK/out" 2>&1
   echo $?
 }
@@ -75,18 +72,11 @@ for s in portal_registry id_console_onboard id_console_orgs; do
   q "$s" "CREATE TABLE r (id bigserial PRIMARY KEY, v text); INSERT INTO r (v) SELECT 'v' || g FROM generate_series(1, 200) g;" >/dev/null
 done
 
-# P0
-expect "P0 preflight with an unreachable second host -> the step fails" fail preflight -e admin_stores_migrate_drill_goatnet=dev \
-  -e admin_stores_merge_offhost="local:$WORK/nowhere"
-grep -q '"drive: STOPPED at preflight: this host cannot reach its second host local over SSH' "$WORK/out" \
-  && ok "P0b drive.sh's STOPPED line names the second host" || bad "P0b"
-
 # P1
 expect "P1 preflight --drill through the play" 0 preflight -e admin_stores_migrate_drill_goatnet=dev
 [[ -x "$WORK/root/ops/postgres/admin-stores-merge/drive.sh" && -x "$WORK/root/ops/postgres/admin-stores-merge/merge.sh" \
    && -f "$WORK/root/ops/drills/admin-stores-merge/record.json" ]] && ok "P1b drive.sh, merge.sh and the drill record installed" || bad "P1b"
-grep -q "drive: preflight passed" "$WORK/out" && grep -q "drive: second host local:$OFF reachable over SSH" "$WORK/out" \
-  && ok "P1c drive.sh's lines are printed, the second host checked" || bad "P1c"
+grep -q "drive: preflight passed" "$WORK/out" && ok "P1c drive.sh's lines are printed" || bad "P1c"
 
 # P2
 expect "P2 merge before any backup -> the step fails" fail merge
