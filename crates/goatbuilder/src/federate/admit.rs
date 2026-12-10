@@ -3001,7 +3001,7 @@ mod tests {
     /// for it: by digest, by review in a pull request, or at a terminal.
     #[test]
     fn confirmation_2_is_active_only_in_a_deploy_that_asks_for_it() {
-        let active_with = |plan: bool, approve: bool, pr: bool, ask: bool| {
+        let active_with = |plan: bool, approve: bool, pr: bool, ask: bool, by_hand: bool| {
             let mut s = Surface::default();
             s.plan = plan.then(|| super::super::deploy::Approved {
                 repo: PathBuf::new(),
@@ -3014,15 +3014,17 @@ mod tests {
             s.admission = Admission {
                 approve: approve.then(|| "sha256:00".to_string()),
                 review_in_pr: pr,
+                by_hand,
             };
             s.values.ask = ask;
             active(&s)
         };
-        assert!(!active_with(false, true, true, true));
-        assert!(!active_with(true, false, false, false));
-        assert!(active_with(true, true, false, false));
-        assert!(active_with(true, false, true, false));
-        assert!(active_with(true, false, false, true));
+        assert!(!active_with(false, true, true, true, false));
+        assert!(active_with(true, false, false, false, false), "a deploy admits by the command unless --no-confirm");
+        assert!(!active_with(true, false, false, false, true));
+        assert!(active_with(true, true, false, false, true));
+        assert!(active_with(true, false, true, false, true));
+        assert!(active_with(true, false, false, true, true));
     }
 
     #[test]

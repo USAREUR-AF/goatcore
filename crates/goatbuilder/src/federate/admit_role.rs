@@ -5988,7 +5988,7 @@ mod tests {
         let Shape::Map(m) = compose_template_shape("a: b\n").unwrap() else {
             panic!("not a mapping")
         };
-        assert!(matches!(&m[..], [(Shape::Lit(_), Shape::Lit(_))]), "{m:?}");
+        assert!(matches!(&m[..], [(false, Shape::Lit(_), Shape::Lit(_))]), "{m:?}");
     }
 
     /// Admission restarts through the role's core only when the deployment
