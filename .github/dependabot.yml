@@ -20,6 +20,7 @@ updates:
       - /ops/base-images/runtime-shell
       - /ops/base-images/runtime-static
       - /ops/base-images/rust-build
+      - /ops/bootstrap/first-boot/integration-test
       - /ops/ceremonies/image
       - /ops/ci/peering-fixtures
       - /ops/door-admit
@@ -27,7 +28,9 @@ updates:
       - /ops/e2e/host
       - /ops/e2e/vm
       - /ops/goat-id-console
+      - /ops/goat-relay
       - /ops/goat-zenoh-portal
+      - /ops/grant-crypto/keyd
       - /ops/federation-e2e/host
       - /ops/mgmt-host-bootstrap
       - /ops/netbird
@@ -40,6 +43,7 @@ updates:
       - /ops/snitch
       - /ops/spire-fips
       - /ops/traefik-fips
+      - /ops/wg-cp0-mesh-reach
       - /ops/zenoh/loadgen
       - /ops/zenoh/overlay
       - /ops/zenoh/pqc-image
@@ -225,6 +229,7 @@ updates:
   - package-ecosystem: pip
     directories:
       - /ops/ansible
+      - /ops/bootstrap/first-boot/integration-test
       - /ops/goat-zenoh-portal
       - /ops/grant-crypto/sdk/bindings/python
       - /ops/serve

@@ -1,0 +1,2 @@
+# check-jsonschema for first-boot.sh schema validation; requirements.txt is compiled from this file with hashes.
+check-jsonschema

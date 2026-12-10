@@ -50,14 +50,12 @@
 #
 # Used by `ops/goat-relay/docker-compose.yml`'s `tester` service.
 
-ARG RUST_VERSION=1.92
-
 # Base images are build arguments named for their role; the defaults are
 # the public images in ops/base-images/ (docs/design/base-images.md).
 ARG BASE_RUNTIME_CC=cgr.dev/chainguard/glibc-dynamic:latest@sha256:671a621016fb33812136dea6182b1db957996d3c8c618187aaf86abd9b14af53
 
 # --- Stage 1: build the binary ---
-FROM rust:${RUST_VERSION}-bookworm AS builder
+FROM rust:1.92-bookworm@sha256:e90e846de4124376164ddfbaab4b0774c7bdeef5e738866295e5a90a34a307a2 AS builder
 
 WORKDIR /build
 

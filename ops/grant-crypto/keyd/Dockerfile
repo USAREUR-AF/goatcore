@@ -28,8 +28,6 @@
 # mode, so the image cannot exist without a working module; the daemon makes the
 # same check at every start and refuses to run without it.
 
-ARG RUST_VERSION=1.92
-
 # Base images are build arguments named for their role; the defaults are
 # the public images in ops/base-images/ (docs/design/base-images.md).
 ARG BASE_RUNTIME_CC=cgr.dev/chainguard/glibc-dynamic:latest@sha256:671a621016fb33812136dea6182b1db957996d3c8c618187aaf86abd9b14af53
@@ -39,7 +37,7 @@ ARG GO_FIPS_BUILD=golang:1.24-bookworm@sha256:1a6d4452c65dea36aac2e2d606b01b4a02
 
 FROM ${GO_FIPS_BUILD} AS gosrc
 
-FROM rust:${RUST_VERSION}-bookworm AS builder
+FROM rust:1.92-bookworm@sha256:e90e846de4124376164ddfbaab4b0774c7bdeef5e738866295e5a90a34a307a2 AS builder
 RUN apt-get update && apt-get install -y --no-install-recommends \
       cmake perl clang libclang-dev \
     && rm -rf /var/lib/apt/lists/*

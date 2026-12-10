@@ -10,7 +10,7 @@
 #
 # Run:
 #   ./run-test.sh
-FROM ubuntu:24.04
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -32,10 +32,12 @@ RUN ARCH=$(dpkg --print-architecture) \
       -o /usr/local/bin/yq \
     && chmod +x /usr/local/bin/yq
 
-# check-jsonschema for first-boot.sh schema validation.
+# check-jsonschema for first-boot.sh schema validation, hash-pinned in
+# requirements.txt (compiled from requirements.in).
 # Ubuntu 24.04 has PEP 668 marker; --break-system-packages is intentional
 # for this isolated test container.
-RUN pip install --break-system-packages check-jsonschema
+COPY requirements.txt /tmp/check-jsonschema-requirements.txt
+RUN pip install --break-system-packages --require-hashes --no-deps -r /tmp/check-jsonschema-requirements.txt
 
 # Repo will be bind-mounted at /opt/goat/repo by the test driver
 # at run time; pre-create the path so first-boot.sh's REPO_ROOT default
