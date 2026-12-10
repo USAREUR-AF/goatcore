@@ -135,9 +135,11 @@ passwordless passkey exists."
    `selfservice.flows.settings.after.webauthn.hooks`: `POST` to the console's
    `/internal/recovery/passkey-registered` with the body `{"identity_id": "<id>"}` (a Jsonnet body,
    `ctx.identity.id`), response ignored, so a console that does not answer never blocks the person's
-   settings flow. The console checks the body's identity holds a passwordless WebAuthn credential (read
-   from Kratos, never from the body) and, when it does, ends every session of that identity
-   (`DELETE /admin/identities/{id}/sessions`). The person signs in again with the passkey they registered.
+   settings flow. The console reads the identity from Kratos (never trusting the body for anything but
+   the id) and applies the rule of item 4 to each of its `code_recovery` sessions: a session ends
+   (`DELETE /admin/sessions/{id}`, `session/handler.go:77`) when a passwordless WebAuthn credential was
+   added after the code signed it in. A passkey the person already held does not count. The person signs in again with
+   the passkey they registered.
 2. **The hop.** Kratos and the console run on one machine, so the hop is in ADR 1323's same-machine
    category: kernel-isolated, caller identity checked. Kratos and the console share a Docker network
    with `internal: true` that only those two join (decision 5's shape), named `kratos-console-hook`, and
@@ -146,11 +148,18 @@ passwordless passkey exists."
    (`ory_recovery_hook_token`, from the secret store, compared in constant time); a call without it is
    refused with 401. No TLS on this hop, per ADR 1323 decision 1.
 3. **The sweeper.** Every minute the console lists, for each identity with a `recovery_code_mints` row
-   younger than the recovery lifespan plus one hour, its active sessions from Kratos. A session whose
-   `authentication_methods` include the code recovery method (`code_recovery`), authenticated more than
-   one hour ago, on an identity that holds no passwordless WebAuthn credential, is ended. The sweeper is
-   also the hook's backstop: a hook call that failed leaves a session the sweeper ends within the hour.
-   Each ended session is audited (`recovery_session_ended`, with which of the two ended it).
+   younger than the recovery lifespan plus one hour, its active sessions from Kratos, and applies the
+   rule of item 4 to each session whose `authentication_methods` include the code recovery method
+   (`code_recovery`). It is also the hook's backstop: a session a failed hook call left open ends at
+   the sweeper's next pass.
+4. **The rule, judged against the session.** A `code_recovery` session ends when either holds:
+   a passwordless WebAuthn credential was added after the session was authenticated (the credential's
+   `added_at`, which Kratos stores with it, later than the `completed_at` of the session's
+   `code_recovery` authentication method, which Kratos records per method, `session/session.go:327`); or
+   one hour has passed since that `completed_at`. Credentials older than
+   the session never keep it open, so a person who still held a passkey before the code was minted, or a
+   passkey an intruder added earlier, does not exempt the code's session from the hour. Each ended
+   session is audited (`recovery_session_ended`, naming which condition ended it).
 
 What the sweeper reads is the mint record and Kratos's own session record; it keeps no state of its own.
 
