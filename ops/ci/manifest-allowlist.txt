@@ -100,6 +100,7 @@ ops/smoketest/apptests/requirements.txt | @USAREUR-AF/goat-owners | Python: pyte
 
 # --- npm: Playwright test harnesses
 ops/ansible/roles/netbird-dashboard/tests/fixture-e2e/playwright/package.json | @USAREUR-AF/goat-owners | npm: Playwright harness for the NetBird dashboard fixture test
+ops/ansible/roles/netbird-dashboard/tests/fixture-e2e/playwright/package-lock.json | @USAREUR-AF/goat-owners | npm lockfile for the NetBird dashboard fixture Playwright harness
 ops/goat-id-console/web/e2e/package.json | @USAREUR-AF/goat-owners | npm: Playwright harness for the identity console
 ops/goat-id-console/web/e2e/package-lock.json | @USAREUR-AF/goat-owners | npm lockfile for the identity console Playwright harness
 ops/goat-zenoh-portal/web/e2e/package.json | @USAREUR-AF/goat-owners | npm: Playwright harness for the Zenoh portal
