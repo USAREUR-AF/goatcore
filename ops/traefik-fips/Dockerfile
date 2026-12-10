@@ -27,7 +27,7 @@
 # (the entry points bind ports below 1024), CA certificates and tzdata.
 
 # Runtime base through the runtime-shell role (ops/base-images/, ADR 1220).
-ARG BASE_RUNTIME_SHELL=cgr.dev/chainguard/wolfi-base:latest@sha256:8509ee4351a2e501b7f98201f2e2642396e82020c61a589cacdcfe74b9de46c1
+ARG BASE_RUNTIME_SHELL=cgr.dev/chainguard/wolfi-base:latest@sha256:1fd3cdb8fe2043bea347fdd4be67e8191a5c4004a1325266c61ecf1ca2dc91fa
 
 # The Go build stage is the upstream golang image, not the go-build role: the
 # Chainguard Go image carries no lib/fips140 snapshots, so GOFIPS140 cannot
