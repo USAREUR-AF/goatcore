@@ -81,7 +81,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go-main-cache
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache-dependency-path: ops/mgmt-host-bootstrap/go.sum
       - run: go vet ./...
       - name: golangci-lint (Block 50A.3 — strict config)
@@ -107,7 +107,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go-main-cache
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache-dependency-path: ops/mgmt-host-bootstrap/go.sum
 
       - name: Override netbird-mgmt image (workflow_dispatch override)
@@ -277,7 +277,7 @@ jobs:
       - uses: ./.github/actions/setup-go-main-cache
         with:
           # The image's toolchain (Dockerfile build stage).
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           cache-dependency-path: ops/mgmt-host-bootstrap/go.sum
       - name: Build as the image does
         env:

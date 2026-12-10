@@ -33,7 +33,7 @@ if [ -z "$TRAEFIK_IMAGE" ]; then
   TRAEFIK_IMAGE="$(sed -n 's/^traefik_image: *"\(.*\)"$/\1/p' "$HERE/../defaults/main.yml")"
 fi
 [ -n "$TRAEFIK_IMAGE" ] || { echo "pq-groups-probe: no Traefik image (traefik_image not found in defaults)" >&2; exit 2; }
-GO_IMAGE="${GO_IMAGE:-golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0}"
+GO_IMAGE="${GO_IMAGE:-golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff}"
 GOFIPS140_SNAPSHOT="v1.0.0-c2097c7c"
 
 ID="pqgroups-$$"

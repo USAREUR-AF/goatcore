@@ -13,7 +13,7 @@ quick start.
 
 ## Local startup
 
-Prerequisites are Go 1.26.11 (the version declared by `go.mod`) and `curl` for
+Prerequisites are Go 1.26.12 (the version declared by `go.mod`) and `curl` for
 the checks below. The following procedure stays on loopback, uses synthetic
 configuration, and does not need operational credentials.
 
