@@ -71,9 +71,9 @@ Scorecard's CII-Best-Practices check gives 2 as soon as the project is registere
 | test_invocation | Met | `ops/ci/local-gates.sh` runs the gates for a change; CONTRIBUTING.md#gates maps change type to command. |
 | test_most | Met | Each component has its tests; `ops/ci/check-ci-scripts-wired.py` and the coverage-wired workflow check tests are wired into CI. [.github/workflows/test-coverage-wired.yml](../../.github/workflows/test-coverage-wired.yml) |
 | test_continuous_integration | Met | GitHub Actions on every pull request and in the merge queue; required result checks `ci-result`, `contract-gates-result`. |
-| test_policy | Met once [#3301](https://github.com/USAREUR-AF/goatcore/pull/3301) merges | CONTRIBUTING.md: "New functionality comes with its tests" (PR #3301) and "A fix shows its failure on main". [CONTRIBUTING.md#commits](../../CONTRIBUTING.md#commits) |
+| test_policy | Met | CONTRIBUTING.md: "New functionality comes with its tests" (PR #3301) and "A fix shows its failure on main". [CONTRIBUTING.md#commits](../../CONTRIBUTING.md#commits) |
 | tests_are_added | Met | Recent `feat` pull requests add tests in the same change, for example #2753 (acme, 2 test files), #2155 (goatbuilder, 7 test files) and #1238 (goatbuilder, 4 test files). |
-| tests_documented_added | Met once [#3301](https://github.com/USAREUR-AF/goatcore/pull/3301) merges | Same rule, in the instructions for change proposals. |
+| tests_documented_added | Met | Same rule, in the instructions for change proposals. |
 | warnings | Met | `cargo clippy --workspace -- -D warnings`, `go vet`, shellcheck, actionlint, zizmor. [AGENTS.md#before-you-push](../../AGENTS.md#before-you-push) |
 | warnings_fixed | Met | Warnings fail CI (`-D warnings`), so none merge. |
 | warnings_strict | Met | Clippy with `-D warnings` and a workspace `clippy.toml`. [clippy.toml](../../clippy.toml) |
@@ -87,7 +87,7 @@ Scorecard's CII-Best-Practices check gives 2 as soon as the project is registere
 | crypto_published | Met | Only published algorithms: TLS 1.3, WireGuard (Noise), ML-KEM hybrid groups, Ed25519, AES-GCM, SHA-2. |
 | crypto_call | Met | Calls rustls/aws-lc-rs, Go crypto, OpenSSL (FIPS provider) and WireGuard; the project implements no primitives. |
 | crypto_floss | Met | All of those are FLOSS. |
-| crypto_keylength | Met | Defaults use TLS 1.3 groups (X25519, P-256, ML-KEM hybrids), AES-128-GCM or stronger and Ed25519/ECDSA P-256 keys, all at or above NIST's 2030 minimums. Before submitting, confirm that any RSA key a role generates is 2048 bits or more. |
+| crypto_keylength | Met | Defaults use TLS 1.3 groups (X25519, P-256, ML-KEM hybrids), AES-128-GCM or stronger and Ed25519, ECDSA P-256 or RSA keys, all at or above NIST's 2030 minimums. RSA keys the roles generate are 2048 bits, and those the Terraform modules generate are 4096. |
 | crypto_working | Met | No broken algorithm is used for a security purpose. Postgres `md5()` is used only to derive identifiers, not for security. |
 | crypto_weaknesses | Met | The Traefik TLS options set `minVersion: VersionTLS13` ([ops/ansible/roles/traefik/templates/dynamic.yml.j2](../../ops/ansible/roles/traefik/templates/dynamic.yml.j2)), and TLS 1.3 has no CBC or SHA-1 suites. |
 | crypto_pfs | Met | TLS 1.3 and WireGuard both give forward secrecy. |

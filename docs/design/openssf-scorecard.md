@@ -33,7 +33,7 @@ Measured on 10 December 2026 at `main` commit `74738efde`, aggregate **6.6**. Th
 | Branch-Protection | 4 | No required approval and no last-push approval, so tier 2 is incomplete (section below). | [#3306](https://github.com/USAREUR-AF/goatcore/issues/3306) (maintainer) | 8 |
 | Contributors | 6 | Recent contributors belong to 2 organizations; 3 score 10. | none | 6 |
 | Pinned-Dependencies | 7 | Base images, `pip` and `npm` installs not pinned by hash. | [#3303](https://github.com/USAREUR-AF/goatcore/issues/3303), [#3299](https://github.com/USAREUR-AF/goatcore/pull/3299) | 10 |
-| SAST | 7 | CodeQL runs on every pull request, and all 30 pull requests behind the newest 30 commits carried a completed CodeQL code-scanning result. Scorecard counted 6: it reads only the first 30 check suites of a head commit (`checkSuites(first: 30)` in its GitHub client), a pull request here runs 27 to 54 workflows, and the code-scanning suite is created last. | `hadolint.yml` (this change): Scorecard scores SAST 10 when a workflow uses `hadolint/hadolint-action` | 10 |
+| SAST | 7 | CodeQL runs on every pull request, and all 30 pull requests behind the newest 30 commits carried a completed CodeQL code-scanning result. Scorecard counted 6: it reads only the first 30 check suites of a head commit (`checkSuites(first: 30)` in its GitHub client), a pull request here runs 27 to 54 workflows, and the code-scanning suite is created last. | `hadolint.yml` ([#3300](https://github.com/USAREUR-AF/goatcore/pull/3300), merged): Scorecard scores SAST 10 when a workflow uses `hadolint/hadolint-action` | 10 |
 | Signed-Releases | 8 | All 5 latest releases are signed; only the newest (`goatbuilder/v0.18.10`) carries provenance. The score is the mean over the 5. | none needed: each new goatbuilder release carries provenance | 10 after 4 more releases |
 | Token-Permissions | 9 | Some write scopes are wider than Scorecard accepts. | [#3304](https://github.com/USAREUR-AF/goatcore/issues/3304), [#3298](https://github.com/USAREUR-AF/goatcore/pull/3298) | 10 |
 | Binary-Artifacts, CI-Tests, Dangerous-Workflow, Dependency-Update-Tool, Fuzzing, License, Packaging, Security-Policy | 10 | Built. | | 10 |
@@ -178,10 +178,11 @@ Designed, not built ([#3306](https://github.com/USAREUR-AF/goatcore/issues/3306)
 | 2 | pull request required; up to date or a merge queue | 1 each | met |
 | 2 | approval of the most recent push | 1 | not met |
 | 3 (+2) | at least 1 required status check | 1 | met, not counted until tier 2 is complete |
-| 4 (+1) | 2 or more required approvals; code-owner review | 1 each | not met |
+| 4 (+1) | 2 or more required approvals | 1 | not met |
+| 4 | code-owner review | 1 | met (set after `CODEOWNERS` merged in #3253), not counted until tier 2 is complete |
 | 5 (+1) | dismiss stale reviews; rules apply to administrators (no bypass actor on any rule) | 1 each | met |
 
-Today: 3 + 3 x 2/5 = 4.2, reported as 4. Code-owner review alone adds nothing while tier 2 is incomplete. One required approval and last-push approval complete tiers 2 and 3: 8. Two required approvals on every change would give 10 and need two independent reviewers per pull request, so 8 is the target.
+Today: 3 + 3 x 2/5 = 4.2, reported as 4. Code-owner review, now on, adds nothing while tier 2 is incomplete. One required approval and last-push approval complete tiers 2 and 3 and half of tier 4: 8.5, reported as 8. Two required approvals on every change would complete tier 4 and, with tier 5 already met, give 10 and need two independent reviewers per pull request, so 8 is the target.
 
 With these settings every merge needs an approval from someone other than the last pusher, so they follow the reviewer App ([#3305](https://github.com/USAREUR-AF/goatcore/issues/3305)) or approvals by the owners.
 
@@ -201,7 +202,7 @@ gh api 'repos/USAREUR-AF/goatcore/rulesets/rule-suites?ref=main&time_period=day'
 gh api -X DELETE repos/USAREUR-AF/goatcore/rulesets/<id printed by the POST>     # rollback, and the last step once step 2 is done
 ```
 
-Step 2, the two settings in `main-protection`. The command reads the live ruleset and changes only these two fields, so it keeps every other setting, the code-owner setting included. A ruleset `PUT` replaces the whole rules array, which is why it is built from the live read.
+Step 2, the two settings in `main-protection`. The command reads the live ruleset and changes only these two fields, so it keeps every other setting, code-owner review included. A ruleset `PUT` replaces the whole rules array, which is why it is built from the live read.
 
 ```bash
 gh api repos/USAREUR-AF/goatcore/rulesets/26675757 | jq '{name,target,enforcement,conditions,bypass_actors,rules:[.rules[]|{type}+(if .parameters then {parameters} else {} end)]} | (.rules[]|select(.type=="pull_request").parameters) |= (.required_approving_review_count=1 | .require_last_push_approval=true)' | gh api -X PUT repos/USAREUR-AF/goatcore/rulesets/26675757 --input -
