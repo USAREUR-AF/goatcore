@@ -6,8 +6,10 @@
 #                --cert CLIENT.crt --key CLIENT.key --user ROLE [--dbname DB]
 #
 # The client certificate's subject CN is ROLE; the role's password, if it has one, is in
-# PGPASSWORD. The client tools (psql, openssl s_client) run in a container of the server's
-# image on the host network, as the calling user, so nothing is installed on the host.
+# PGPASSWORD, and it is also the password of the role postgres (the check that refuses the
+# certificate for postgres needs the password to pass first). The client tools (psql,
+# openssl s_client) run in a container of the server's image on the host network, as the
+# calling user, so nothing is installed on the host.
 #
 # Part 1, the module: the postmaster maps the OpenSSL FIPS Provider 3.1.2 and no other
 #   fips.so, runs with the postgres-only OpenSSL configuration, and that configuration loads
@@ -91,8 +93,13 @@ check "sslmode=disable refused" $r "$got"
 got="$(row "user=$user sslmode=verify-full")"
 case "$got" in *"connection requires a valid client certificate"*) r=0 ;; *) r=1 ;; esac
 check "no client certificate refused" $r "$got"
+# On a password rule with clientcert=verify-full the server checks the CN after the password,
+# and the client sees only the password failure; the CN mismatch is in the server's log.
+cn_log='certificate validation (clientcert=verify-full) failed for user "postgres": CN mismatch'
+n0="$(docker logs "$container" 2>&1 | grep -c -F "$cn_log")"
 got="$(row "user=postgres sslmode=verify-full sslcert=/pki/client.crt sslkey=/pki/client.key")"
-case "$got" in *"clientcert=verify-full) failed for user \"postgres\""*|*"certificate authentication failed for user \"postgres\""*) r=0 ;; *) r=1 ;; esac
+n1="$(docker logs "$container" 2>&1 | grep -c -F "$cn_log")"
+case "$got" in *"password authentication failed for user \"postgres\""*) [ "$n1" -gt "$n0" ]; r=$? ;; *) r=1 ;; esac
 check "the client certificate presented for the role postgres refused" $r "$got"
 out="$(sc -ciphersuites TLS_CHACHA20_POLY1305_SHA256)"
 refused "$out" 'Cipher is TLS_CHACHA20'; r=$?

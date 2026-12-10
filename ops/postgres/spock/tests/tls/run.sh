@@ -22,7 +22,7 @@ PW=probe-$$
 WORK=$(mktemp -d)
 fail=0
 cleanup() {
-  for c in unset bad nocert required on; do docker rm -f "$PFX-$c" >/dev/null 2>&1; done
+  for c in unset bad nocert required on; do docker rm -fv "$PFX-$c" >/dev/null 2>&1; done
   # server.key belongs to the container's postgres user; remove it as root in a container.
   docker run --rm -u 0 -v "$WORK:/w" --entrypoint rm "$IMAGE" -rf /w/tls >/dev/null 2>&1
   rm -rf "$WORK"
@@ -83,7 +83,15 @@ docker run -d --name "$PFX-nocert" -e POSTGRES_PASSWORD="$PW" -e GOAT_PG_TLS=req
 exited_with nocert 66 && ok "exits 66" || bad "exits 66" "$(docker logs "$PFX-nocert" 2>&1 | tail -2)"
 
 echo "GOAT_PG_TLS=required"
-if start required "$PORT" -e GOAT_PG_TLS=required -v "$WORK/tls:/etc/postgresql/tls:ro"; then
+# The image's pg_hba.conf has no rule for probe_client, and a published port reaches the
+# server from the bridge gateway, not loopback: the source given to goat-pg-hba-tls is the
+# image's file with one host line for probe_client added.
+docker run --rm --entrypoint cat "$IMAGE" /etc/postgresql/pg_hba.conf > "$WORK/pg_hba-source.conf" || exit 2
+echo 'host all probe_client 0.0.0.0/0 scram-sha-256' >> "$WORK/pg_hba-source.conf"
+chmod 0644 "$WORK/pg_hba-source.conf"
+if start required "$PORT" -e GOAT_PG_TLS=required -v "$WORK/tls:/etc/postgresql/tls:ro" \
+     -e GOAT_PG_HBA_SOURCE=/etc/postgresql/pg_hba-source.conf \
+     -v "$WORK/pg_hba-source.conf:/etc/postgresql/pg_hba-source.conf:ro"; then
   sql required "CREATE ROLE probe_client LOGIN PASSWORD '$PW'" >/dev/null
   first="$(sql required "SELECT type || ' ' || coalesce(address, '') || ' ' || auth_method FROM pg_hba_file_rules WHERE type <> 'local' ORDER BY rule_number LIMIT 1")"
   [ "$first" = "hostnossl all reject" ] && ok "first TCP rule rejects connections without TLS" || bad "first TCP rule rejects connections without TLS" "$first"
@@ -95,7 +103,7 @@ if start required "$PORT" -e GOAT_PG_TLS=required -v "$WORK/tls:/etc/postgresql/
        --ca "$WORK/client/ca.crt" --cert "$WORK/client/client.crt" --key "$WORK/client/client.key" \
        --user probe_client | sed 's/^/  /'; [ "${PIPESTATUS[0]}" = 0 ]; then ok "tls-probe.sh"; else bad "tls-probe.sh"; fi
 else bad "starts" "$(docker logs "$PFX-required" 2>&1 | tail -5)"; fi
-docker rm -f "$PFX-required" >/dev/null 2>&1
+docker rm -fv "$PFX-required" >/dev/null 2>&1
 
 echo "GOAT_PG_TLS=on"
 if start on "$PORT" -e GOAT_PG_TLS=on -v "$WORK/tls:/etc/postgresql/tls:ro"; then
