@@ -887,4 +887,134 @@ mod tests {
         assert_eq!(super::super::dangling(&inputs), Vec::<String>::new());
         assert_eq!(render("acl_site"), "derived from join_founder_site (above) by a joiner is governed by its founder's NetBird ACL");
     }
+
+    fn options(profile: Option<&'static str>) -> Options<'static> {
+        Options { ack: "",
+            env: "zagros",
+            site: "zagros-b",
+            profile,
+            from: 1,
+            to: 14,
+            skip_obs: true,
+            obs_only: false,
+            dry_run: true,
+            parallel: false,
+            graph: crate::standup::GraphView::Main, bundle: None, check: false,
+        }
+    }
+
+    fn source_of<'i>(inputs: &'i [Input], name: &str) -> &'i Source {
+        &inputs.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("{name}")).source
+    }
+
+    /// A variable set to an empty value is not set.
+    #[test]
+    fn an_empty_variable_is_not_set() {
+        let env = |k: &str| match k {
+            "A" => Some("v".to_string()),
+            "EMPTY" => Some(String::new()),
+            _ => None,
+        };
+        assert_eq!(set(&env, "A").as_deref(), Some("v"));
+        assert_eq!(set(&env, "EMPTY"), None);
+        assert_eq!(set(&env, "UNSET"), None);
+    }
+
+    /// `inputs` lists what read_site derived for the site.
+    #[test]
+    fn inputs_lists_the_site_read_site_derived() {
+        let repo = crate::testdir::path("goatbuilder-inputs-standup-read-");
+        let o = Options { env: "pasture", site: "pasture", profile: Some("lan"), ..options(None) };
+        let env = |_: &str| None;
+        let got = inputs(&repo, &o, &env).unwrap();
+        let value = |n: &str| got.iter().find(|i| i.name == n).and_then(|i| i.value()).map(str::to_string);
+        assert_eq!(value("site").as_deref(), Some("pasture"));
+        assert_eq!(value("group").as_deref(), Some("pasture_hosts"));
+        assert_eq!(value("profile").as_deref(), Some("lan"));
+    }
+
+    /// A goatlite's profile comes from its lite.internet block, and a goatlite
+    /// grown to the internet names its own AWS profile at its line.
+    #[test]
+    fn a_goatlites_profile_and_aws_profile_name_their_lines_in_goatlite_yaml() {
+        let root = crate::testdir::path("goatbuilder-inputs-standup-lite-");
+        std::fs::write(
+            root.join("goatlite.yaml"),
+            "schema: goatbuilder/v1\npreset: lite\nlite:\n  name: zagros-b\n  host: 192.0.2.50\n  ssh_user: ubuntu\n  admin: a.learner@example.org\n  internet:\n    zone: zagros-b.example.org\n    aws_profile: lite-prof\n",
+        )
+        .unwrap();
+        let mut s = site(false, "internet", true, false, false);
+        s.ansible_pre = "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws lite-prof -- ../scripts/ansible-preflight.sh".into();
+        let env = |_: &str| None;
+        let inputs = site_inputs(&root, &s, &options(None), &env);
+        assert_eq!(source_of(&inputs, "profile").render(), "goatlite.yaml:8 lite.internet");
+        assert_eq!(source_of(&inputs, "aws_profile").render(), "goatlite.yaml:10 lite.internet.aws_profile");
+        assert_eq!(inputs.iter().find(|i| i.name == "aws_profile").and_then(|i| i.value()), Some("lite-prof"));
+    }
+
+    /// A site that is not lite takes its AWS profile from the project's
+    /// settings, whatever the word after with-aws; and its profile is lan by
+    /// default when its dashboard_cert_delivery_mode is set but is not acme.
+    #[test]
+    fn a_full_sites_profile_and_aws_profile_come_from_its_own_declarations() {
+        let mut s = site(false, "lan", false, false, false);
+        s.ansible_pre = "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws other-prof -- ../scripts/ansible-preflight.sh".into();
+        let env = |_: &str| None;
+        let inputs = site_inputs(Path::new("/r"), &s, &options(Some("lan")), &env);
+        assert_eq!(source_of(&inputs, "aws_profile"), &Source::default("default, the profile the AWS tools themselves fall back to"));
+
+        let root = crate::testdir::path("goatbuilder-inputs-standup-mode-");
+        let gv = root.join("ops/ansible/group_vars/zagros_b_hosts");
+        std::fs::create_dir_all(&gv).unwrap();
+        std::fs::write(gv.join("vars.yml"), "dashboard_cert_delivery_mode: file\n").unwrap();
+        let inputs = site_inputs(&root, &site(false, "lan", false, false, false), &options(None), &env);
+        assert_eq!(source_of(&inputs, "profile"), &Source::default("lan, when the site's dashboard_cert_delivery_mode is not acme"));
+    }
+
+    /// A site's own play is listed when it keeps one, else the generic play.
+    #[test]
+    fn a_phase_play_is_the_sites_own_only_when_it_keeps_one() {
+        let env = |_: &str| None;
+        let s = site(false, "lan", false, false, false);
+        let generic = site_inputs(Path::new("/r"), &s, &options(Some("lan")), &env);
+        let play = generic.iter().find(|i| i.name == "rathole_play").unwrap();
+        assert_eq!(play.value(), Some("site-rathole-client.yml"));
+        assert_eq!(play.source, Source::default("site-rathole-client.yml, the generic play (the site keeps no zagros-b-rathole-client.yml)"));
+        let root = crate::testdir::path("goatbuilder-inputs-standup-play-");
+        std::fs::create_dir_all(root.join("ops/ansible")).unwrap();
+        std::fs::write(root.join("ops/ansible/zagros-b-rathole-client.yml"), "- hosts: all\n").unwrap();
+        let own = site_inputs(&root, &s, &options(Some("lan")), &env);
+        assert_eq!(own.iter().find(|i| i.name == "rathole_play").and_then(|i| i.value()), Some("zagros-b-rathole-client.yml"));
+    }
+
+    /// A joining site's NetBird token is its founder's when the founder's is
+    /// set, and only that variable is; its other credentials are its own.
+    #[test]
+    fn a_joiners_netbird_token_is_its_founders_and_no_other_variable_is() {
+        let s = site(true, "lan", false, false, false);
+        let env = |k: &str| (k == "ZAGROS_A_NB_API_TOKEN").then(|| "nbp_founder".to_string());
+        let inputs = site_inputs(Path::new("/r"), &s, &options(Some("lan")), &env);
+        assert_eq!(
+            source_of(&inputs, "ZAGROS_B_NB_API_TOKEN"),
+            &Source::derived(
+                "the founder's ZAGROS_A_NB_API_TOKEN, which a joining site takes (ADR 1274)",
+                "handed to each phase under this name by ops/scripts/standup-phase-run, in its environment only",
+            )
+        );
+        assert!(inputs.iter().find(|i| i.name == "ZAGROS_B_NB_API_TOKEN").unwrap().unset.is_none());
+        assert_eq!(source_of(&inputs, "ZAGROS_B_PG_PASS"), &Source::env("ZAGROS_B_PG_PASS"));
+    }
+
+    /// The posture is asked for a hint only for a value nothing supplies.
+    #[test]
+    fn a_value_already_supplied_asks_the_posture_for_no_hint() {
+        let s = site(false, "lan", false, false, false);
+        let o = options(Some("lan"));
+        let every = |_: &str| Some("v".to_string());
+        let (_, asked) = crate::secrets::probes_of(|| site_inputs(Path::new("/r"), &s, &o, &every));
+        assert!(!asked.iter().any(|p| p.contains(" hint ")), "{asked:?}");
+        let none = |_: &str| -> Option<String> { None };
+        let (_, asked) = crate::secrets::probes_of(|| site_inputs(Path::new("/r"), &s, &o, &none));
+        assert!(asked.iter().any(|p| p.contains(" hint ")), "a missing value is hinted: {asked:?}");
+    }
 }

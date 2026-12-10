@@ -11520,4 +11520,831 @@ mod tests {
             "nothing published"
         );
     }
+
+    /// A stand-in for ops/scripts/standup-phase-run: it runs the planned line in
+    /// bash as the real runner does, with no secrets posture to load.
+    const STAND_IN_RUNNER: &str = "#!/bin/sh\nexec bash -c \"$1\"\n";
+
+    /// A phase number is 1..14; a lettered id from the old numbering is refused
+    /// with the phase it became, in goat-standup.sh's words; anything else is
+    /// refused with the range.
+    #[test]
+    fn a_phase_argument_is_a_whole_phase_or_names_the_phase_it_became() {
+        assert_eq!(phase_arg("1"), Ok(1));
+        assert_eq!(phase_arg("7"), Ok(7));
+        assert_eq!(phase_arg("14"), Ok(LAST_PHASE));
+        let range = Err(format!("want a phase number 1..{LAST_PHASE} (docs/operations/goatnet-standup.md §\"Phase numbers\")"));
+        for v in ["15", "x", "", "-1"] {
+            assert_eq!(phase_arg(v), range, "{v:?}");
+        }
+        let start = Err("phases start at 1 now; the gates are phase 1, the host baseline phase 2".to_string());
+        assert_eq!(phase_arg("0"), start);
+        assert_eq!(phase_arg("0b"), start);
+        assert_eq!(phase_arg("6b"), Err("phase 6b is now part of phase 5".to_string()));
+        for v in ["7a", "7b", "7c"] {
+            assert_eq!(phase_arg(v), Err(format!("phase {v} is now part of phase 6")));
+        }
+        for v in ["9b", "9c"] {
+            assert_eq!(phase_arg(v), Err(format!("phase {v} is now part of phase 7")));
+        }
+        assert_eq!(phase_arg("12m"), Err("the first-login step is now phase 11".to_string()));
+    }
+
+    /// What `--services` says each action does to the component it names.
+    #[test]
+    fn each_teardown_action_says_what_it_does_to_its_component() {
+        assert_eq!(teardown_what("compose-down", "goat-zenoh"), "stop goat-zenoh, volumes kept");
+        assert_eq!(teardown_what("service-stop", "traefik"), "stop traefik in its shared compose project, containers and volumes kept");
+        assert_eq!(teardown_what("systemd-stop", "rathole-client"), "stop and disable rathole-client, unit files kept");
+        assert_eq!(teardown_what("forget-stale", "service tokens"), "clear service tokens the standing control plane proves stale, on the operator machine");
+        assert_eq!(teardown_what("command", "cross-env"), "cross-env on the operator machine");
+    }
+
+    /// A joiner's NetBird token answers to its own name and to its founder's;
+    /// a founder's to its own alone.
+    #[test]
+    fn the_netbird_token_names_are_the_sites_own_and_a_joiners_founders() {
+        assert_eq!(test_site(true).nb_token_names(), ["ZAGROS_NB_API_TOKEN", "ALPHA_NB_API_TOKEN"]);
+        assert_eq!(test_site(false).nb_token_names(), ["ZAGROS_NB_API_TOKEN"]);
+    }
+
+    /// The first host's description, as the inputs list prints it.
+    #[test]
+    fn the_founder_limit_names_the_router_role_and_the_hosts_by_name() {
+        assert_eq!(founder_limit("pasture-b"), "the host declaring router_role=A, else mgmt-pasture-b-01*");
+    }
+
+    /// A `~/` value of plain characters stands as it is, so the shell still
+    /// expands the home directory; only a part that needs quoting is quoted.
+    #[test]
+    fn a_home_relative_word_is_quoted_only_after_the_tilde_and_only_when_it_must_be() {
+        assert_eq!(sh_word("~/.goat/state"), "~/.goat/state");
+        assert_eq!(sh_word("~/a b"), "~/'a b'");
+        assert_eq!(sh_word("default"), "default");
+        assert_eq!(sh_word("a b"), "'a b'");
+        assert_eq!(sh_word(""), "''");
+    }
+
+    /// Before phase 1 renders a goatlite's group_vars, the management name is the
+    /// one the render will write: netbird.<zone>, the zone lite.internet.zone,
+    /// else lite.zone (lower case, no trailing dot), else <name>.lan. Once the
+    /// group_vars exist, their public_mgmt_fqdn is the name.
+    #[test]
+    fn the_management_name_is_the_renders_until_group_vars_name_it() {
+        let t = crate::testdir::path("gb-mgmt-fqdn-");
+        let gv = t.join("vars.yml");
+        let lite = |zone: Option<&str>, internet: Option<&str>| config::Lite {
+            name: "pasture".into(),
+            host: "192.0.2.50".into(),
+            ssh_user: "ubuntu".into(),
+            admin: "admin@example.org".into(),
+            zone: zone.map(String::from),
+            disk_encryption: None,
+            data_disk: None,
+            ssh_pubkey: None,
+            internet: internet.map(|z| config::LiteInternet { zone: z.into(), aws_profile: None, cloudflare_token_ref: None }),
+        };
+        assert_eq!(mgmt_fqdn(&gv, Some(&lite(None, None))), "netbird.pasture.lan");
+        assert_eq!(mgmt_fqdn(&gv, Some(&lite(Some("Home.Example.ORG."), None))), "netbird.home.example.org");
+        assert_eq!(mgmt_fqdn(&gv, Some(&lite(Some("  "), None))), "netbird.pasture.lan", "a blank zone is no zone");
+        assert_eq!(mgmt_fqdn(&gv, Some(&lite(Some("home.example.org"), Some("pasture.example.org")))), "netbird.pasture.example.org");
+        assert_eq!(mgmt_fqdn(&gv, None), "", "a site that is not lite and has no group_vars names none");
+        std::fs::write(&gv, "public_mgmt_fqdn: mgmt.pasture.example.org\n").unwrap();
+        assert_eq!(mgmt_fqdn(&gv, Some(&lite(None, None))), "mgmt.pasture.example.org", "rendered group_vars name it");
+        assert_eq!(mgmt_fqdn(&gv, None), "mgmt.pasture.example.org");
+    }
+
+    /// A goatlite file in its four facts, for the site named `name`.
+    fn four_facts(name: &str) -> String {
+        format!("schema: goatbuilder/v1\npreset: lite\nlite:\n  name: {name}\n  host: 192.0.2.50\n  ssh_user: ubuntu\n  admin: admin@example.org\n")
+    }
+
+    fn code_of<T>(r: Result<T>) -> Option<String> {
+        r.err().and_then(|e| e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.clone()))
+    }
+
+    /// --site wins; left out, a goatlite's name stands in when its lite.name or
+    /// derived environment name is the environment, read from the fixture's
+    /// config on a mock run and from the checkout's goatlite.yaml otherwise;
+    /// anything else still needs --site (GB-243).
+    #[test]
+    fn the_site_is_the_goatlites_name_when_site_is_left_out() {
+        let repo = crate::testdir::path("gb-site-for-");
+        assert_eq!(site_for(&repo, None, "anything", Some("given")).unwrap(), "given");
+        assert_eq!(code_of(site_for(&repo, None, "pasture-b", None)).as_deref(), Some("GB-243"), "no goatlite.yaml");
+        std::fs::write(repo.join("goatlite.yaml"), four_facts("pasture-b")).unwrap();
+        assert_eq!(site_for(&repo, None, "pasture-b", None).unwrap(), "pasture-b");
+        assert_eq!(site_for(&repo, None, "pasture_b", None).unwrap(), "pasture-b", "the derived environment name");
+        let e = site_for(&repo, None, "meadow", None).unwrap_err();
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-243"), "{e}");
+        assert!(e.to_string().contains("goatlite.yaml at the checkout root"), "{e}");
+        // On a mock run the fixture's config answers; the checkout's file is not read.
+        let fx = crate::testdir::path("gb-site-for-fixture-");
+        std::fs::write(fx.join("goatlite.yaml"), four_facts("meadow")).unwrap();
+        let cfg = config::load(&fx.join("goatlite.yaml")).unwrap();
+        assert_eq!(site_for(&repo, Some(&cfg), "meadow", None).unwrap(), "meadow");
+        let e = site_for(&repo, Some(&cfg), "pasture-b", None).unwrap_err();
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-243"), "{e}");
+        assert!(e.to_string().contains("the fixture's goatbuilder.yaml"), "{e}");
+    }
+
+    /// goatlite.yaml is this run's only when it is preset lite and names this
+    /// site; then it is validated in full. Any other file is left alone.
+    #[test]
+    fn only_a_goatlite_that_names_this_site_is_the_runs() {
+        let repo = crate::testdir::path("gb-resolve-lite-");
+        assert!(resolve_lite(&repo, "pasture").unwrap().is_none(), "no file");
+        std::fs::write(repo.join("goatlite.yaml"), four_facts("pasture")).unwrap();
+        assert_eq!(resolve_lite(&repo, "pasture").unwrap().and_then(|c| c.lite).map(|l| l.name).as_deref(), Some("pasture"));
+        assert!(resolve_lite(&repo, "meadow").unwrap().is_none(), "it names another goatnet");
+        std::fs::write(repo.join("goatlite.yaml"), "preset: full\nlite: {name: pasture}\n").unwrap();
+        assert!(resolve_lite(&repo, "pasture").unwrap().is_none(), "not lite: left alone, whatever its state");
+        std::fs::write(repo.join("goatlite.yaml"), "preset: lite\nlite: {name: pasture}\n").unwrap();
+        assert!(resolve_lite(&repo, "pasture").is_err(), "one that names this site and does not validate refuses the run");
+    }
+
+    /// A checkout for read_site with a stand-in secrets posture: the store is
+    /// env-file, and of the names asked for, PASTURE_NB_API_TOKEN is available.
+    fn read_site_tree(vars: Option<&str>, goatlite: Option<&str>) -> crate::testdir::Held<std::path::PathBuf> {
+        let repo = crate::testdir::path("gb-read-site-");
+        std::fs::create_dir_all(repo.join("ops/secrets")).unwrap();
+        std::fs::write(
+            repo.join("ops/secrets/posture.py"),
+            "import sys\nargs = sys.argv[1:]\nif args[:1] == ['store']:\n    print('env-file')\nelif args[:1] == ['available']:\n    for n in args[1:]:\n        if n == 'PASTURE_NB_API_TOKEN':\n            print(n)\nelse:\n    sys.exit(2)\n",
+        )
+        .unwrap();
+        if let Some(text) = vars {
+            std::fs::create_dir_all(repo.join("ops/ansible/group_vars/pasture_hosts")).unwrap();
+            std::fs::write(repo.join("ops/ansible/group_vars/pasture_hosts/vars.yml"), text).unwrap();
+        }
+        if let Some(text) = goatlite {
+            std::fs::write(repo.join("goatlite.yaml"), text).unwrap();
+        }
+        repo
+    }
+
+    fn read_site_options(profile: Option<&'static str>, obs_only: bool) -> Options<'static> {
+        Options { ack: "", env: "pasture", site: "pasture", profile, from: 1, to: 14, skip_obs: false, obs_only, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false }
+    }
+
+    /// What read_site derives from the group_vars and the posture: the profile
+    /// from dashboard_cert_delivery_mode, why there is no obs leg, the fence,
+    /// phase 11's mint on a declared founder under a store copy, and the
+    /// bootstrap token's availability on a LAN site only.
+    #[test]
+    fn read_site_derives_the_profile_the_obs_leg_the_fence_and_phase_11() {
+        let env = SiteEnv { aws_profile: None, home: "/h".into() };
+        let repo = read_site_tree(Some("goatnet_founder: true\ndashboard_cert_delivery_mode: acme\ndashboard_oauth2_proxy_enabled: true\n"), None);
+        let s = read_site_in(&repo, &read_site_options(None, false), &env).unwrap();
+        assert_eq!(s.profile, "internet", "acme is the internet profile");
+        assert!(!s.obs);
+        assert_eq!(s.obs_why, "has_obs_host is not true in group_vars/pasture_hosts/vars.yml");
+        assert!(s.fenced, "the oauth2 fence alone turns the fence on");
+        assert!(s.phase11_mint, "a declared founder under env-file mints at phase 11");
+        assert!(!s.nb_token_available, "an internet founder does not take the LAN token rule");
+        assert!(!s.lite);
+
+        let repo = read_site_tree(Some("has_obs_host: true\ndashboard_cert_delivery_mode: file\n"), None);
+        let s = read_site_in(&repo, &read_site_options(Some("lan"), false), &env).unwrap();
+        assert_eq!(s.profile, "lan");
+        assert!(!s.obs);
+        assert!(s.obs_why.starts_with("has_obs_host: true but no config surface at group_vars/pasture_obs_hosts/"), "{}", s.obs_why);
+        assert!(!s.fenced);
+        assert!(!s.phase11_mint, "a site that does not declare itself the founder keeps the person's step");
+        assert!(s.nb_token_available, "a LAN site whose token the posture has");
+        let e = read_site_in(&repo, &read_site_options(Some("lan"), true), &env).err().expect("--obs-only with no obs leg");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-248"), "{e}");
+        assert!(e.to_string().contains("--obs-only: no obs leg to run"), "{e}");
+    }
+
+    /// A goatlite grown to the internet takes the internet profile and its own
+    /// AWS profile when neither is given, and names its management by the render.
+    #[test]
+    fn a_goatlite_grown_to_the_internet_reads_its_profile_and_aws_profile_from_goatlite_yaml() {
+        let env = SiteEnv { aws_profile: None, home: "/h".into() };
+        let lite = format!("{}  internet:\n    zone: pasture.example.org\n    aws_profile: lite-prof\n", four_facts("pasture"));
+        let repo = read_site_tree(None, Some(lite.as_str()));
+        let s = read_site_in(&repo, &read_site_options(None, false), &env).unwrap();
+        assert!(s.lite);
+        assert_eq!(s.profile, "internet");
+        assert_eq!(s.ansible_pre, "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws lite-prof -- ../scripts/ansible-preflight.sh");
+        assert_eq!(s.mgmt_fqdn, "netbird.pasture.example.org");
+        assert_eq!(s.owner_email, "admin@example.org");
+    }
+
+    /// A joining internet site serves the mesh zone, so one with no zone to
+    /// serve is refused before any phase (GB-280).
+    #[test]
+    fn a_joining_internet_site_with_no_mesh_zone_is_refused() {
+        let env = SiteEnv { aws_profile: None, home: "/h".into() };
+        let repo = read_site_tree(Some("goatnet_founder: false\njoin_founder_site: alpha\n"), None);
+        let e = read_site_in(&repo, &read_site_options(Some("internet"), false), &env).err().expect("refused");
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-280"), "{e}");
+    }
+
+    /// The steps the graph pins to run alone, each with its reason; the others
+    /// are not listed.
+    #[test]
+    fn the_steps_pinned_alone_are_read_with_their_reason() {
+        let repo = crate::testdir::path("gb-alone-steps-");
+        std::fs::create_dir_all(repo.join("ops/goatbuilder")).unwrap();
+        std::fs::write(
+            repo.join("ops/goatbuilder/standup-dag.yaml"),
+            "steps:\n  - {id: a, phase: 12, label: \"first step\", serial: \"it restarts the router\"}\n  - {id: b, phase: 12, label: \"second step\"}\n",
+        )
+        .unwrap();
+        assert_eq!(alone_steps(&repo), vec![("first step".to_string(), "it restarts the router".to_string())]);
+        assert!(alone_steps(Path::new("/nonexistent")).is_empty());
+    }
+
+    /// A chain of needs takes as many waves as it is long, whatever order the
+    /// steps were queued in.
+    #[test]
+    fn a_chain_queued_in_reverse_takes_one_wave_per_link() {
+        let q = |id: &str, n: &[&str]| (id.to_string(), n.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert_eq!(waves(&[q("c", &["b"]), q("b", &["a"]), q("a", &[])]), vec![3, 2, 1]);
+    }
+
+    /// A list wraps only past the page width: a line of exactly GRAPH_WIDTH
+    /// stays one line, a longer one continues under the indent with the
+    /// separator, and a first part too long for the line is never put alone.
+    #[test]
+    fn a_graph_list_wraps_only_past_the_page_width() {
+        let x = |c: &str, n: usize| c.repeat(n);
+        let exact = graph_wrap("ab", 4, &[x("x", 30), x("y", 27)], " | ");
+        assert_eq!(exact, vec![format!("ab{} | {}", x("x", 30), x("y", 27))]);
+        assert_eq!(exact[0].chars().count(), GRAPH_WIDTH);
+        assert_eq!(graph_wrap("ab", 4, &[x("x", 30), x("y", 40)], " | "), vec![format!("ab{}", x("x", 30)), format!("    | {}", x("y", 40))]);
+        assert_eq!(graph_wrap("ab", 4, &[x("z", 70)], " | "), vec![format!("ab{}", x("z", 70))]);
+    }
+
+    const RENEWAL_ACL: &str = "declared NetBird ACL: groups, then policies, then enforce (one play run)";
+    const RENEWAL_BOT: &str = "mint the pubsub-state mirror bot on the obs host's Forgejo";
+
+    /// A plan with two observability legs and the relay's renewal proof, each
+    /// joining before a different phase.
+    fn renewal_events() -> Vec<Event> {
+        let ph = |n: u32, label: &str| Event::Phase(Phase { n, kind: "A", label: label.into(), cmd: "true".into(), stop_after: false });
+        let leg = |leg: &'static str, label: &str| Event::LegStart { leg, label: label.into(), cmd: "true".into(), log: format!("/s/{leg}.log") };
+        vec![
+            ph(1, "config preflight (fail-closed)"),
+            ph(2, "host baseline"),
+            leg("host", "observability host"),
+            ph(5, "mgmt-stack"),
+            ph(5, "account seed"),
+            ph(7, "relay tier"),
+            Event::RenewalStart { label: "relay renewal proof".into(), cmd: "true".into(), log: "/s/r.log".into() },
+            leg("stack", "observability stack"),
+            ph(12, RENEWAL_ACL),
+            ph(12, RENEWAL_BOT),
+            Event::LegJoin { leg: "host", at: 12 },
+            Event::RenewalJoin { at: 13 },
+            ph(13, "acceptance suite"),
+            Event::LegJoin { leg: "stack", at: 14 },
+            ph(14, "cross-goatnet surfaces"),
+        ]
+    }
+
+    fn renewal_options(parallel: bool, graph: GraphView) -> Options<'static> {
+        Options { ack: "", env: "e", site: "z", profile: None, from: 2, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel, graph, bundle: None, check: false }
+    }
+
+    /// Sequential mode joins the renewal proof where it starts, as it does the legs.
+    #[test]
+    fn sequential_joins_the_renewal_proof_where_it_starts() {
+        let kinds: Vec<String> = sequential(renewal_events()).iter().map(|e| match e {
+            Event::Phase(p) => p.n.to_string(),
+            Event::LegStart { leg, .. } => format!("start-{leg}"),
+            Event::LegJoin { leg, .. } => format!("join-{leg}"),
+            Event::RenewalStart { .. } => "start-renewal".into(),
+            Event::RenewalJoin { .. } => "join-renewal".into(),
+            _ => "other".into(),
+        }).collect();
+        assert_eq!(kinds, ["1", "2", "start-host", "join-host", "5", "5", "7", "start-renewal", "join-renewal", "start-stack", "join-stack", "12", "12", "13", "14"]);
+    }
+
+    /// The main stages at maximum speed: only the run's range, each leg and the
+    /// renewal proof joining before its own phase, and a phase's step count
+    /// says "in waves" only when more than one of its steps runs in waves.
+    #[test]
+    fn the_main_drawing_names_each_legs_own_join_and_counts_waves_only_past_one() {
+        let dag = load_dag(&repo_root());
+        let drawn = draw(&renewal_events(), &dag, &[], &renewal_options(true, GraphView::Main), "z");
+        assert_eq!(
+            drawn,
+            [
+                "graph: standup z, mode max-speed, main stages",
+                "  2  host baseline",
+                "     || obs-host: observability host (joins before 12)",
+                "  5  mgmt-stack (2 steps)",
+                "  7  relay tier",
+                "     || renewal: relay renewal proof (joins before 13)",
+                "     || obs-stack: observability stack (joins before 14)",
+                " 12  declared NetBird ACL: groups, t... (2 steps)  <- obs-host",
+                " 13  acceptance suite  <- renewal",
+                " 14  cross-goatnet surfaces  <- obs-stack",
+            ]
+        );
+    }
+
+    /// The graph event holds the renewal proof as a node beside the phases
+    /// from the step before it to the phase it joins before, and only the
+    /// run's range.
+    #[test]
+    fn the_graph_event_holds_the_renewal_proof_and_only_the_runs_range() {
+        let g = graph_event(&renewal_events(), &[], &renewal_options(true, GraphView::Main));
+        let ids: Vec<String> = g["nodes"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap().to_string()).collect();
+        let edges: Vec<String> = g["edges"].as_array().unwrap().iter().map(|e| format!("{}>{}", e[0].as_str().unwrap(), e[1].as_str().unwrap())).collect();
+        let acl = format!("12:{RENEWAL_ACL}");
+        let bot = format!("12:{RENEWAL_BOT}");
+        assert_eq!(ids, ["2:host baseline", "obs-host", "5:mgmt-stack", "5:account seed", "7:relay tier", "renewal", "obs-stack", acl.as_str(), bot.as_str(), "13:acceptance suite", "14:cross-goatnet surfaces"]);
+        let renewal = &g["nodes"][5];
+        assert_eq!((renewal["phase"].as_u64(), renewal["leg"].as_str()), (Some(7), Some("renewal")), "{renewal}");
+        assert_eq!(
+            edges,
+            [
+                "2:host baseline>obs-host".to_string(),
+                "2:host baseline>5:mgmt-stack".to_string(),
+                "5:mgmt-stack>5:account seed".to_string(),
+                "5:account seed>7:relay tier".to_string(),
+                "7:relay tier>renewal".to_string(),
+                "7:relay tier>obs-stack".to_string(),
+                format!("7:relay tier>{acl}"),
+                format!("obs-host>{acl}"),
+                format!("{acl}>{bot}"),
+                format!("{bot}>13:acceptance suite"),
+                "renewal>13:acceptance suite".to_string(),
+                "13:acceptance suite>14:cross-goatnet surfaces".to_string(),
+                "obs-stack>14:cross-goatnet surfaces".to_string(),
+            ]
+        );
+    }
+
+    /// Each leg is needed by the first step at or after the phase it joins
+    /// before: its own join, not another leg's.
+    #[test]
+    fn each_leg_comes_down_after_the_step_its_own_join_precedes() {
+        let ph = |n: u32, label: &str| Event::Phase(Phase { n, kind: "A", label: label.into(), cmd: "true".into(), stop_after: false });
+        let leg = |leg: &'static str, label: &str| Event::LegStart { leg, label: label.into(), cmd: "true".into(), log: "l".into() };
+        let ev = vec![
+            ph(2, "host baseline"),
+            leg("host", "observability host"),
+            ph(5, "mgmt-stack"),
+            leg("stack", "observability stack"),
+            ph(9, "relay tier"),
+            Event::LegJoin { leg: "host", at: 9 },
+            ph(12, "portal"),
+            Event::LegJoin { leg: "stack", at: 12 },
+            ph(14, "cross-goatnet surfaces"),
+        ];
+        let down = down_steps(&ev, &[], &[], &down_options(true, GraphView::Detailed));
+        let needs: Vec<Vec<usize>> = down.iter().map(|d| d.needs.clone()).collect();
+        assert_eq!(needs, vec![vec![], vec![0], vec![0], vec![2], vec![2, 1], vec![4, 3], vec![5]]);
+    }
+
+    /// A layer's stops are cut to the room left after the layer number, and a
+    /// layer wider than the page continues under it.
+    #[test]
+    fn a_wide_teardown_layer_is_cut_to_the_page_and_continues_under_its_number() {
+        let long = "x".repeat(70);
+        let steps = vec![
+            DownStep { n: 12, head: String::new(), label: long.as_str(), leg: None, needs: vec![] },
+            DownStep { n: 12, head: String::new(), label: "b-step", leg: None, needs: vec![] },
+        ];
+        let drawn = draw_teardown(&steps, &[0, 0], &down_options(true, GraphView::Detailed), "zagros");
+        assert_eq!(
+            drawn,
+            vec![
+                "graph: teardown zagros, mode max-speed, detailed, the stand-up's graph reversed".to_string(),
+                "  1  12 b-step".to_string(),
+                format!("   | 12 {}...", "x".repeat(51)),
+            ]
+        );
+        assert!(drawn.iter().all(|l| l.chars().count() <= GRAPH_WIDTH), "{drawn:?}");
+    }
+
+    /// The founder numbers count a deliberate stop as one on purpose, not as
+    /// the operator step or a defect, and one stop reads as one.
+    #[test]
+    fn the_run_evidence_counts_a_deliberate_stop_on_its_own() {
+        let now = chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap().and_hms_opt(10, 10, 0).unwrap();
+        let one = "20270101T100010Z\t1\tgates\t10\t0\tok\n20270101T100500Z\t10\tbot token\t-\t-\tstopped\n";
+        assert_eq!(run_evidence(one, now).unwrap(), "since phase 1: 600s (10 min), phase 11 not recorded; 1 stop (a stop on purpose); slowest phases: 1 10s");
+        let two = format!("{one}20270101T100600Z\t10\tbot token\t-\t-\tstopped\n");
+        assert!(run_evidence(&two, now).unwrap().contains("; 2 stops (2 stops on purpose);"), "{}", run_evidence(&two, now).unwrap());
+    }
+
+    /// A founder's CA id is one value: a group_vars goat_ca_id that differs from
+    /// the manifest's ca.ca_id is refused naming both (GB-617); an agreeing,
+    /// templated or absent one, a file that is not YAML, a joiner, a goatlite and
+    /// a manifest with no CA id are not judged.
+    #[test]
+    fn a_founders_goat_ca_id_must_be_the_ca_its_manifest_names() {
+        let repo = crate::testdir::path("gb-ca-id-");
+        let manifests = repo.join("ops/enrollment/manifests");
+        let gv = repo.join("ops/ansible/group_vars/zagros_hosts");
+        std::fs::create_dir_all(&manifests).unwrap();
+        std::fs::write(manifests.join("zagros-certs.yaml"), "ca:\n  ca_id: zagros-ca-2\n").unwrap();
+        let with = |files: &[(&str, &str)]| {
+            let _ = std::fs::remove_dir_all(&gv);
+            std::fs::create_dir_all(&gv).unwrap();
+            for (name, text) in files {
+                std::fs::write(gv.join(name), text).unwrap();
+            }
+        };
+        let founder = test_site(false);
+        with(&[("vars.yml", "goat_ca_id: zagros-ca-2\n")]);
+        assert!(check_ca_id(&repo, &founder).is_ok(), "agreeing");
+        with(&[("vars.yml", "goat_ca_id: zagros-ca-1\n")]);
+        let e = check_ca_id(&repo, &founder).unwrap_err();
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-617"), "{e}");
+        let text = e.to_string();
+        assert!(text.contains("ops/ansible/group_vars/zagros_hosts/vars.yml sets goat_ca_id: zagros-ca-1") && text.contains("ca.ca_id: zagros-ca-2"), "{text}");
+        with(&[("main.yaml", "goat_ca_id: zagros-ca-1\n")]);
+        assert_eq!(code_of(check_ca_id(&repo, &founder)).as_deref(), Some("GB-617"), "a .yaml file is group_vars too");
+        with(&[("notes.txt", "goat_ca_id: zagros-ca-1\n")]);
+        assert!(check_ca_id(&repo, &founder).is_ok(), "a file that is not YAML is not read");
+        with(&[("vars.yml", "goat_ca_id: \"{{ site_ca_id }}\"\n")]);
+        assert!(check_ca_id(&repo, &founder).is_ok(), "a templated value is Ansible's to resolve");
+        with(&[("vars.yml", "goat_ca_id: zagros-ca-1\n")]);
+        assert!(check_ca_id(&repo, &test_site(true)).is_ok(), "a joiner trusts its founder's CA");
+        assert!(check_ca_id(&repo, &Site { lite: true, ..test_site(false) }).is_ok(), "a goatlite renders its own group_vars");
+        std::fs::write(manifests.join("zagros-certs.yaml"), "ca:\n  ca_id: \"\"\n").unwrap();
+        assert!(check_ca_id(&repo, &founder).is_ok(), "a manifest that names no CA id has nothing to compare");
+    }
+
+    /// A checkout for check_targets: the inventory script, an inventory, and
+    /// the site's group_vars.
+    fn targets_tree(vars: &str, inventory: &str) -> crate::testdir::Held<std::path::PathBuf> {
+        let repo = crate::testdir::path("gb-check-targets-");
+        for d in ["ops/scripts", "ops/ansible/inventory", "ops/ansible/group_vars/pasture_hosts"] {
+            std::fs::create_dir_all(repo.join(d)).unwrap();
+        }
+        std::fs::copy(repo_root().join("ops/scripts/inventory-hosts.py"), repo.join("ops/scripts/inventory-hosts.py")).unwrap();
+        std::fs::write(repo.join("ops/ansible/inventory/mgmt-hosts.ini"), inventory).unwrap();
+        std::fs::write(repo.join("ops/ansible/group_vars/pasture_hosts/vars.yml"), vars).unwrap();
+        repo
+    }
+
+    fn targets_options(from: u32, to: u32, obs_only: bool, dry_run: bool) -> Options<'static> {
+        Options { ack: "", env: "pasture", site: "pasture", profile: Some("lan"), from, to, skip_obs: false, obs_only, dry_run, parallel: false, graph: GraphView::Main, bundle: None, check: false }
+    }
+
+    /// Before phase 1, a run that reaches phase 14 refuses a declared machine
+    /// with a host whose play is not in the tree (GB-377); `--obs-only` builds
+    /// no such machine, and a declared one with no host yet is not built.
+    #[test]
+    fn a_phase_14_machine_with_a_host_and_no_play_is_refused_before_phase_1() {
+        let site = lan_site(false, false);
+        let repo = targets_tree("has_breakglass_node: true\n", "[pasture_breakglass_hosts]\nbg-1 ansible_host=192.0.2.5\n");
+        let e = check_targets(&repo, &site, &targets_options(14, 14, false, false)).unwrap_err();
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-377"), "{e}");
+        assert!(e.to_string().contains("breakglass-nodes.yml"), "{e}");
+        assert!(check_targets(&repo, &site, &targets_options(14, 14, true, false)).is_ok(), "--obs-only builds no phase-14 machine");
+        let no_host = targets_tree("has_breakglass_node: true\n", "");
+        assert!(check_targets(&no_host, &site, &targets_options(14, 14, false, false)).is_ok(), "a declared machine with no host yet is not built");
+    }
+
+    /// A machine phase 14 builds must have its type's inputs before phase 1
+    /// (GB-414); a dry run and an `--obs-only` run do not ask.
+    #[test]
+    fn a_phase_14_machine_without_its_inputs_is_refused_only_by_a_run_that_builds_it() {
+        let site = lan_site(false, false);
+        let repo = targets_tree(
+            "has_breakglass_node: true\nhas_network_jump_node: true\n",
+            "[pasture_breakglass_hosts]\nbg-1 ansible_host=192.0.2.5\n[pasture_network_jump_hosts]\nnj-1 ansible_host=192.0.2.6\n",
+        );
+        assert_eq!(code_of(check_targets(&repo, &site, &targets_options(14, 14, false, false))).as_deref(), Some("GB-414"));
+        assert!(check_targets(&repo, &site, &targets_options(14, 14, false, true)).is_ok(), "a dry run plans");
+        assert!(check_targets(&repo, &site, &targets_options(14, 14, true, false)).is_ok(), "--obs-only builds no phase-14 machine");
+    }
+
+    /// The obs host's plays are asked for only on a site with an obs host and a
+    /// run that reaches one of its legs (phases 2 and 9).
+    #[test]
+    fn the_obs_legs_plays_are_asked_for_only_when_a_leg_runs() {
+        let repo = crate::testdir::path("gb-check-obs-legs-");
+        let mut site = lan_site(false, false);
+        assert!(check_targets(&repo, &site, &targets_options(1, 14, false, false)).is_ok(), "no obs host");
+        site.obs = true;
+        let e = check_targets(&repo, &site, &targets_options(9, 9, false, false)).unwrap_err();
+        assert_eq!(e.downcast_ref::<goat_errors::Coded>().map(|c| c.code.as_str()), Some("GB-377"), "{e}");
+        assert!(check_targets(&repo, &site, &targets_options(3, 8, false, false)).is_ok(), "no leg starts in 3..8");
+    }
+
+    /// Phase 12's waves run in their order through the runner, each wave after
+    /// the one before it; the first wave with a failure is the last, and its
+    /// failed steps are named with their wave.
+    #[test]
+    fn the_waves_run_in_order_and_the_first_failing_wave_is_the_last() {
+        let repo = crate::testdir::path("gb-flush-waves-");
+        crate::test_support::executable(&repo.join("ops/scripts/standup-phase-run"), STAND_IN_RUNNER);
+        let mut site = lan_site(false, false);
+        site.state_dir = repo.join("state").display().to_string();
+        let mk = |id: &str, needs: &[&str], cmd: &str| Queued { id: id.into(), needs: needs.iter().map(|x| x.to_string()).collect(), label: format!("step {id}"), cmd: cmd.into() };
+        let mut q = vec![mk("a", &[], "touch a-ran"), mk("b", &[], "true"), mk("c", &["a", "b"], "test -e a-ran && touch c-ran")];
+        let (mut checks, mut timings) = (Vec::new(), Vec::new());
+        let failed = flush_waves(&repo, &site, &mut RunState::default(), &mut q, &mut checks, &mut timings).unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        assert!(q.is_empty(), "every queued step ran");
+        assert!(repo.join("c-ran").exists(), "the second wave ran, after the first");
+        assert_eq!(timings.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), ["step a", "step b", "step c"]);
+        let heads: Vec<&str> = checks.iter().filter(|c| c.name == "phase").map(|c| c.detail.as_str()).collect();
+        assert_eq!(heads, ["=== Phase 12 wave 1 of 2: a b ===", "=== Phase 12 wave 2 of 2: c ==="]);
+        assert!(!checks.iter().any(|c| c.name == "log"), "a passing step prints no log tail: {checks:?}");
+
+        let mut q = vec![mk("a", &[], "echo boom; exit 3"), mk("b", &[], "true"), mk("c", &["a"], "touch c2-ran")];
+        let mut checks = Vec::new();
+        let failed = flush_waves(&repo, &site, &mut RunState::default(), &mut q, &mut checks, &mut Vec::new()).unwrap();
+        assert_eq!(failed, vec!["a (wave 1 of 2)".to_string()]);
+        assert!(!repo.join("c2-ran").exists(), "no wave starts after a failed one");
+        assert!(checks.iter().any(|c| c.name == "log" && c.detail == "| boom"), "{checks:?}");
+        let rows = std::fs::read_to_string(repo.join("state/standup-pasture-timings.tsv")).unwrap();
+        let a: Vec<&str> = rows.lines().rfind(|l| l.contains("\tstep a\t")).unwrap().split('\t').collect();
+        assert_eq!((a[1], a[4]), ("12", "3"), "{rows}");
+    }
+
+    /// The value of `export NAME="…"` (or '…') that envrc-var.sh prints; None
+    /// when it fails, prints another name, or an empty value.
+    #[test]
+    fn an_envrc_export_is_read_from_envrc_var_sh() {
+        let repo = crate::testdir::path("gb-envrc-export-");
+        crate::test_support::executable(
+            &repo.join("ops/scripts/envrc-var.sh"),
+            r#"#!/bin/sh
+case "$1" in
+  DOUBLE) echo 'export DOUBLE="a value"' ;;
+  SINGLE) echo "export SINGLE='v2'" ;;
+  EMPTY) echo 'export EMPTY=""' ;;
+  OTHER) echo 'export SOMETHING_ELSE="x"' ;;
+  FAILS) echo 'export FAILS="x"'; exit 1 ;;
+esac
+"#,
+        );
+        assert_eq!(envrc_export(&repo, "DOUBLE").as_deref(), Some("a value"));
+        assert_eq!(envrc_export(&repo, "SINGLE").as_deref(), Some("v2"));
+        for name in ["EMPTY", "OTHER", "FAILS", "UNSET"] {
+            assert_eq!(envrc_export(&repo, name), None, "{name}");
+        }
+    }
+
+    /// Resuming past phase 1: a free lock (or this session's) is None; a held
+    /// one is the script's own words, stdout then stderr.
+    #[test]
+    fn a_resume_reads_the_lock_scripts_refusal() {
+        let repo = crate::testdir::path("gb-lock-resume-");
+        std::fs::create_dir_all(repo.join("ops/scripts")).unwrap();
+        std::fs::write(
+            repo.join(crate::lock::SCRIPT),
+            "import sys\nargs = sys.argv[1:]\nif args[2:3] != ['check-groups']:\n    sys.exit(9)\nif args[3] == 'held_hosts':\n    print('held by another operator')\n    sys.stderr.write('GB-510: the goatnet lock is held\\n')\n    sys.exit(3)\n",
+        )
+        .unwrap();
+        assert_eq!(lock_before_resume(&repo, "free_hosts"), None);
+        assert_eq!(lock_before_resume(&repo, "held_hosts").as_deref(), Some("held by another operator\nGB-510: the goatnet lock is held"));
+    }
+
+    /// The tokens a mint step made are read back from its emitter (`--emit-env`,
+    /// NUL-ended records) through the runner; a failed read is an empty list.
+    #[test]
+    fn the_mint_steps_tokens_are_read_back_from_its_emitter() {
+        let repo = crate::testdir::path("gb-minted-tokens-");
+        crate::test_support::executable(&repo.join("ops/scripts/standup-phase-run"), STAND_IN_RUNNER);
+        crate::test_support::executable(
+            &repo.join("ops/scripts/ids"),
+            "#!/bin/sh\n[ \"$1\" = --emit-env ] || exit 7\nprintf 'ZAGROS_PORTAL_NB_SVC_TOKEN=nbp_one\\000ZAGROS_WARRANT_NB_API_TOKEN=nbp_two\\000'\n",
+        );
+        let s = test_site(false);
+        let mint = format!("'{}/ops/scripts/ids' --mint", repo.display());
+        assert_eq!(
+            minted_tokens(&repo, &s, &mint, &RunState::default()),
+            vec![("ZAGROS_PORTAL_NB_SVC_TOKEN".to_string(), "nbp_one".to_string()), ("ZAGROS_WARRANT_NB_API_TOKEN".to_string(), "nbp_two".to_string())]
+        );
+        assert!(minted_tokens(&repo, &s, "false --mint", &RunState::default()).is_empty());
+    }
+
+    /// A resume past the mint loads every stored token in one read, without the
+    /// completeness marker; a refusal is the tool's own words.
+    #[test]
+    fn a_resume_loads_the_stored_tokens_or_says_why_not() {
+        assert_eq!(resume_tokens_command(Path::new("/r"), &test_site(false)), "python3 '/r/ops/scripts/netbird-service-identities.py' zagros --group zagros_hosts --emit-env --require-all");
+        let repo = crate::testdir::path("gb-resumed-tokens-");
+        crate::test_support::executable(&repo.join("ops/scripts/standup-phase-run"), STAND_IN_RUNNER);
+        std::fs::write(
+            repo.join("ops/scripts/netbird-service-identities.py"),
+            r#"import sys
+args = sys.argv[1:]
+if "--emit-env" not in args or "--require-all" not in args:
+    sys.exit(9)
+if args[0] == "zagros":
+    sys.stdout.write("ZAGROS_PORTAL_NB_SVC_TOKEN=nbp_one\0GOAT_EMIT_COMPLETE=1\0")
+else:
+    sys.stderr.write("GB-395: not stored: OTHER_PORTAL_NB_SVC_TOKEN\n")
+    sys.exit(1)
+"#,
+        )
+        .unwrap();
+        assert_eq!(resumed_tokens(&repo, &test_site(false), &RunState::default()), Ok(vec![("ZAGROS_PORTAL_NB_SVC_TOKEN".to_string(), "nbp_one".to_string())]));
+        let other = Site { site: "other".into(), group: "other_hosts".into(), ..test_site(false) };
+        assert_eq!(resumed_tokens(&repo, &other, &RunState::default()), Err("GB-395: not stored: OTHER_PORTAL_NB_SVC_TOKEN".to_string()));
+    }
+
+    /// The secret values a run holds are withheld from its output from then on;
+    /// the trunk commit is not a secret.
+    #[test]
+    fn the_runs_secret_values_are_withheld_from_its_output() {
+        let rs = RunState {
+            trunk: Some("0123456789abcdef".into()),
+            pubsub_token: Some("pubsub-withheld-4b1e9c".into()),
+            minted: vec![("ZAGROS_PORTAL_NB_SVC_TOKEN".into(), "minted-withheld-7d2f0a".into())],
+        };
+        rs.withhold();
+        let w = crate::redact::WITHHELD;
+        assert_eq!(crate::redact::line("token pubsub-withheld-4b1e9c and minted-withheld-7d2f0a"), format!("token {w} and {w}"));
+        assert_eq!(crate::redact::line("trunk 0123456789abcdef"), "trunk 0123456789abcdef");
+    }
+
+    /// A background step handed over for its join: the step itself, once.
+    #[test]
+    fn a_background_step_is_handed_over_for_its_join_once() {
+        let mut c = crate::runner::Cmd::new("sh");
+        c.args(["-c", "sleep 0.2; exit 5"]).stdin(Stdio::null());
+        let mut bg = Background::spawn(c, std::process::id()).unwrap();
+        let mut child = bg.take().expect("the step, for its join");
+        assert_eq!(child.wait().unwrap().code(), Some(5));
+        assert!(bg.take().is_none(), "handed over once");
+    }
+
+    /// A failed step's interpreted row comes from standup's phase catalog; a
+    /// key the catalog does not have has none.
+    #[test]
+    fn a_failed_standup_step_is_interpreted_from_the_phase_catalog() {
+        let row = interpreted("12", None).expect("phase 12 is in standup's catalog");
+        assert_eq!(row.name, "interpreted");
+        assert!(!row.ok);
+        assert!(row.detail.starts_with("No known error in its output."), "{}", row.detail);
+        assert!(interpreted("no-such-step", None).is_none());
+    }
+
+    /// The operator's environment is read once, at the start: GOAT_AWS_PROFILE
+    /// and HOME for the site, FORGEJO_PUBSUB_TOKEN for the run, an empty value
+    /// being none. Each is read in a process of its own (this test binary, run
+    /// on the ignored test below), so no other test's environment is changed.
+    #[test]
+    fn the_operator_environment_is_read_at_the_start_and_an_empty_value_is_none() {
+        let exe = std::env::current_exe().unwrap();
+        for (aws, token, want) in [("acme-prof", "pubsub-token-value", "set"), ("", "", "empty")] {
+            let out = Command::new(&exe)
+                .args(["standup::tests::operator_environment_in_its_own_process", "--exact", "--ignored", "--test-threads=1", "--nocapture"])
+                .env("GOAT_AWS_PROFILE", aws)
+                .env(PUBSUB_TOKEN, token)
+                .env("HOME", "/home/a-test-user")
+                .env("GB_TEST_OPERATOR_ENV", want)
+                .output()
+                .unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            assert!(out.status.success(), "{want}: {said}");
+            assert!(said.contains("test result: ok. 1 passed"), "{want}: the child ran no test: {said}");
+        }
+    }
+
+    /// Run only by the test above, in its own process.
+    #[test]
+    #[ignore = "reads the process environment the test above sets; run in its own process by the_operator_environment_is_read_at_the_start_and_an_empty_value_is_none"]
+    fn operator_environment_in_its_own_process() {
+        if !std::env::args().any(|a| a == "standup::tests::operator_environment_in_its_own_process") {
+            return;
+        }
+        let env = SiteEnv::process();
+        let rs = RunState::from_operator();
+        assert_eq!(env.home, "/home/a-test-user");
+        match std::env::var("GB_TEST_OPERATOR_ENV").as_deref() {
+            Ok("set") => {
+                assert_eq!(env.aws_profile.as_deref(), Some("acme-prof"));
+                assert_eq!(rs, RunState { trunk: None, pubsub_token: Some("pubsub-token-value".into()), minted: Vec::new() });
+            }
+            Ok("empty") => {
+                assert_eq!(env.aws_profile, None);
+                assert_eq!(rs, RunState::default());
+            }
+            other => panic!("GB_TEST_OPERATOR_ENV is {other:?}"),
+        }
+    }
+
+    /// Each stop's result is counted as the host said it: come down, found
+    /// absent, or not reported; side by side too; every stop that passed is
+    /// timed with cause ok.
+    #[test]
+    fn teardown_counts_what_each_host_said_and_times_each_passed_stop_ok() {
+        let t = tempfile::tempdir().unwrap();
+        let state = t.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let stop = |n: u32, c: &str, cmd: &str| (n, format!("{c} step"), c.to_string(), cmd.to_string());
+        let absent = "printf 'nothing to stop' > \"$GOAT_TEARDOWN_RESULT\"";
+        let stopped = "printf stopped > \"$GOAT_TEARDOWN_RESULT\"";
+        let layers = vec![
+            vec![stop(14, "cross-env", absent)],
+            vec![stop(12, "portal", stopped), stop(12, "grant-keyd", "true")],
+            vec![stop(9, "goat-zenoh", "true")],
+            vec![stop(7, "relay", stopped)],
+        ];
+        let (checks, ok) = run_teardown_steps(t.path(), state.to_str().unwrap(), "zagros", "RESUME", &layers).unwrap();
+        assert!(ok, "{checks:?}");
+        let outcome = checks.iter().find(|c| c.name == "outcome").unwrap();
+        assert_eq!(outcome.detail, "2 stop(s) took a component down; 1 found nothing of theirs on the host and wrote no row; 2 ran and reported nothing of the host");
+        assert!(checks.iter().any(|c| c.name == "note" && c.detail.starts_with("cross-env: nothing of it is on the host")), "{checks:?}");
+        let rows = std::fs::read_to_string(state.join("teardown-zagros-timings.tsv")).unwrap();
+        let causes: Vec<&str> = rows.lines().map(|l| l.split('\t').nth(5).unwrap()).collect();
+        assert_eq!(causes, ["ok"; 5], "{rows}");
+    }
+
+    /// The outcome row is there whenever any stop ran to its end, absent ones
+    /// included, and not when none did; a failed stop's row names its code and,
+    /// for an uncatalogued failure, nothing more.
+    #[test]
+    fn a_teardowns_outcome_and_failed_rows_say_exactly_what_happened() {
+        let t = tempfile::tempdir().unwrap();
+        let state = t.path().join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let s = state.to_str().unwrap();
+        let stop = |n: u32, c: &str, cmd: &str| vec![(n, format!("{c} step"), c.to_string(), cmd.to_string())];
+        let detail = |checks: &[Check], name: &str| checks.iter().find(|c| c.name == name).map(|c| c.detail.clone());
+
+        let (checks, ok) = run_teardown_steps(t.path(), s, "zagros", "RESUME", &[stop(7, "relay", "printf 'nothing to stop' > \"$GOAT_TEARDOWN_RESULT\"")]).unwrap();
+        assert!(ok);
+        assert_eq!(detail(&checks, "outcome").as_deref(), Some("0 stop(s) took a component down; 1 found nothing of theirs on the host and wrote no row"));
+
+        let (checks, ok) = run_teardown_steps(t.path(), s, "zagros", "RESUME", &[stop(7, "relay", "echo boom; exit 3")]).unwrap();
+        assert!(!ok);
+        assert_eq!(detail(&checks, "outcome"), None, "no stop ran to its end");
+        assert_eq!(detail(&checks, "failed").as_deref(), Some("teardown of relay FAILED — exit 3 (GB-335); the services before it are down, nothing after it ran"));
+
+        let mut side = stop(12, "comp-a", "exit 4");
+        side.extend(stop(12, "comp-b", "true"));
+        let (checks, ok) = run_teardown_steps(t.path(), s, "zagros", "RESUME", &[side]).unwrap();
+        assert!(!ok);
+        let log = format!("{s}/teardown-zagros-12-comp-a.log");
+        assert_eq!(detail(&checks, "failed"), Some(format!("teardown of comp-a FAILED — exit 4 (GB-335; log: {log}); the other stops beside it ran to their end, no later stop ran")));
+        assert_eq!(detail(&checks, "outcome").as_deref(), Some("0 stop(s) took a component down; 1 ran and reported nothing of the host"));
+    }
+
+    /// A dry run of the rehearsal records nothing, so it needs no actor; it
+    /// plans only the phases in its range.
+    #[test]
+    fn a_mock_dry_run_needs_no_actor_and_keeps_to_its_range() {
+        let mut f = fixture("dry");
+        let dry = |from: u32, to: u32| MockRun { dry_run: true, from, to };
+        let r = mock(&mut f, "dev", "alpha", "", dry(1, u32::MAX)).unwrap();
+        assert!(r.ok && r.exit == EXIT_OK, "{:?}", r.checks);
+        assert_eq!(r.checks.last().unwrap().detail, "DRY: 5 component(s) on 4 machine(s); nothing was published or read");
+        assert!(!f.root.join("declared/publications.jsonl").exists(), "nothing published");
+        let only = mock(&mut f, "dev", "alpha", "", dry(14, 14)).unwrap();
+        let phases: Vec<&str> = only.checks.iter().filter(|c| c.name == "phase").map(|c| c.detail.as_str()).collect();
+        assert_eq!(phases.len(), 1, "{phases:?}");
+        assert!(phases[0].starts_with("=== Phase 14 [breakglass]"), "{phases:?}");
+        let real = mock(&mut f, "dev", "alpha", "A Person", MockRun::ALL).unwrap();
+        assert!(real.ok && real.exit == EXIT_OK);
+    }
+
+    /// The mock teardown refuses a site the fixture does not rehearse, keeps
+    /// to its range, appends nothing on a dry run, and counts what it appends.
+    #[test]
+    fn a_mock_teardown_counts_what_it_appends_and_keeps_to_its_range() {
+        let mut f = fixture("down-count");
+        mock(&mut f, "dev", "alpha", "A Person", MockRun::ALL).unwrap();
+        assert_eq!(code_of(teardown_mock(&mut f, "dev", "beta", MockRun::ALL)).as_deref(), Some("GB-249"), "the right environment, another site");
+        let record = f.root.join("records/dev/alpha-core-1.jsonl");
+        let before = std::fs::read_to_string(&record).unwrap();
+        let dry = teardown_mock(&mut f, "dev", "alpha", MockRun { dry_run: true, from: 1, to: u32::MAX }).unwrap();
+        let would = dry.checks.iter().filter(|c| c.detail == "DRY: would tear down; nothing changed").count();
+        assert!(would > 1, "{:?}", dry.checks);
+        assert_eq!(dry.checks.last().unwrap().detail, format!("DRY: {would} records would be appended; nothing changed"));
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), before, "a dry run appends nothing");
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let only = teardown_mock(&mut f, "dev", "alpha", MockRun { dry_run: false, from: 14, to: 14 }).unwrap();
+        let phases: Vec<&str> = only.checks.iter().filter(|c| c.name == "phase").map(|c| c.detail.as_str()).collect();
+        assert_eq!(phases.len(), 1, "{phases:?}");
+        assert!(phases[0].starts_with("=== Teardown of phase 14 "), "{phases:?}");
+        let n14 = only.checks.iter().filter(|c| c.detail == "torn down; earlier rows kept").count();
+        assert!(n14 > 0);
+        assert!(only.checks.last().unwrap().detail.starts_with(&format!("verified → torn down: {n14} record{} appended in ", plural(n14))), "{}", only.checks.last().unwrap().detail);
+        let down = teardown_mock(&mut f, "dev", "alpha", MockRun::ALL).unwrap();
+        assert!(down.ok && down.exit == EXIT_OK, "{:?}", down.checks);
+        let n = down.checks.iter().filter(|c| c.detail == "torn down; earlier rows kept").count();
+        assert!(n > 1);
+        assert!(down.checks.last().unwrap().detail.starts_with(&format!("verified → torn down: {n} records appended in ")), "{}", down.checks.last().unwrap().detail);
+        assert!(down.checks.iter().any(|c| c.detail == "already torn down — nothing to do (C5)"), "phase 14 came down already");
+    }
+
+    /// A dry full teardown lists the steps that block it, the refused ones
+    /// among them and never a step it keeps on purpose, and refuses nothing.
+    #[test]
+    fn a_dry_full_teardown_lists_what_blocks_it_and_refuses_nothing() {
+        let o = Options { ack: "", env: "zagros_dev", site: "zagros-dev", profile: None, from: 1, to: 14, skip_obs: false, obs_only: false, dry_run: true, parallel: false, graph: GraphView::Main, bundle: None, check: false };
+        let r = teardown(&repo_root(), &o, false).unwrap();
+        let verdict = r.checks.iter().find(|c| c.detail.starts_with("=== Teardown verdict: refused:")).expect("the verdict");
+        assert!(verdict.detail.contains("(refused)"), "{}", verdict.detail);
+        assert!(!verdict.detail.contains("(keep)"), "a step kept on purpose does not block: {}", verdict.detail);
+        assert!(!r.checks.iter().any(|c| c.name == "refused"), "a dry run refuses nothing");
+        assert!(r.ok && r.exit == EXIT_OK);
+    }
 }
