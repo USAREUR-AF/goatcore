@@ -1,8 +1,8 @@
 # One Linux build of a released binary, from a fresh runner, compared with another
 # build of the same commit (ADR 1316, docs/design/reproducible-builds-checked.md §4).
 #
-# The build runs from /tmp/goatcore with its own CARGO_HOME and restores no cache;
-# ops/ci/reproduce/env.sh sets the path remapping both builds use. Called by
+# The build runs from /tmp/goatcore with the release build's CARGO_HOME path and restores
+# no cache; ops/ci/reproduce/env.sh sets the path remapping both builds use. Called by
 # _release-binary.yml once per Linux leg, which signs SHA256SUMS only when every call
 # passes, and by reproduce.yml on pull requests and workflow_dispatch.
 #
@@ -38,9 +38,9 @@ on:
         type: string
         default: ''
       cargo_home:
-        description: "CARGO_HOME for this build"
+        description: "CARGO_HOME for this build: the release build's path, since build scripts and proc macros are compiled without the remapping"
         type: string
-        default: /tmp/reproduce-cargo
+        default: /home/runner/.cargo
 
 permissions:
   contents: read

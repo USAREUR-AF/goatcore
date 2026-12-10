@@ -1,7 +1,7 @@
 # Is the reproduction check itself sound? (ADR 1316, docs/design/reproducible-builds-checked.md §4)
 #
 # - Two clean builds of goat and goatbuilder, amd64 and arm64, from two fresh runners
-#   and two cargo homes, must give the same bytes.
+#   with the same paths, must give the same bytes.
 # - A planted build of goatbuilder, with CARGO_HOME left unremapped, must differ from
 #   its pair and hold the cargo home's path: a compare that always passes fails here.
 #
@@ -40,7 +40,6 @@ jobs:
       package: ${{ matrix.target.package }}
       bin: ${{ matrix.target.bin }}
       arch: ${{ matrix.arch }}
-      cargo_home: /home/runner/.cargo
 
   rebuild:
     needs: [build]
@@ -57,7 +56,6 @@ jobs:
       bin: ${{ matrix.target.bin }}
       arch: ${{ matrix.arch }}
       reference: reproduce-${{ matrix.target.bin }}-linux-${{ matrix.arch }}
-      cargo_home: /home/runner/.cargo
 
   reproduce-planted:
     needs: [build]
