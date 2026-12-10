@@ -33,6 +33,35 @@
 #   - the OpenSSL FIPS Provider 3.1.2 and a postgres-only OpenSSL configuration,
 #     used when GOAT_PG_TLS is on or required (goat-pg-entrypoint below)
 
+# --- contrib package source ----------------------------------------------
+# The contrib RPM comes from one of two stages, chosen by CONTRIB_FROM:
+#   cache   (default) a bridge while dnf.pgedge.com does not serve: the package
+#           is copied out of our last good published image, pinned by digest
+#           below, only after it is tied back to pgEdge. The installed header's
+#           signature is checked against pgEdge's RPM signing key, committed as
+#           build/pgedge-rpm-packages.asc and pinned by its primary fingerprint
+#           (PGEDGE_RPM_KEY_FPR), never against a key in that image's rpmdb
+#           (build/rpm-header-sig.py: rpm 4.16 does not check a signature made
+#           by a signing subkey, which pgEdge uses, so gpg checks it). Then
+#           rpm -V checks every file against the digests in that signed header,
+#           and the package is rebuilt into an RPM with rpmrebuild (EPEL, pinned
+#           below) reproducibly: the main stage installs it only when its sha256
+#           matches the pin. No step reaches dnf.pgedge.com.
+#   pgedge  the pgedge repo the base enables, by exact version-release, with
+#           dnf's own signature check. It replaces the bridge: once
+#           dnf.pgedge.com serves again, CONTRIB_FROM goes back to pgedge, and
+#           the cache stage, its pins, the key file and the side-b offline build
+#           (.github/workflows/postgres-spock.yml) are removed in that change.
+# The key file was exported from pgEdge's base image below (its rpmdb's
+# gpg-pubkey-b212ddac); compare it with https://dnf.pgedge.com/keys/pgedge-rsa.pub
+# when that serves. A new rpmrebuild release, or a new contrib, means new RPM
+# pins: the cache stage prints the header digest when it differs, and
+#   docker buildx build --platform linux/<arch> --target contrib-cache \
+#     --output type=local,dest=<dir> ops/postgres/spock && sha256sum <dir>/rpm/*.rpm
+# gives the RPM's (once per architecture).
+ARG CONTRIB_FROM=cache
+ARG CONTRIB_CACHE_IMAGE=ghcr.io/usareur-af/postgres-spock@sha256:6c37ed66bab3ac2a8c1087b88a29eeff141876125852d2f2a06a0c6c0c499b92
+
 # --- OpenSSL FIPS Provider 3.1.2 (ADR 1302 row 5) ---------------------------
 # Built from OpenSSL's release by the module's security policy (CMVP
 # certificate 4985): Configure enable-fips, make, make install_fips. The same
@@ -68,35 +97,6 @@ RUN set -eu \
  && cp /opt/goat-fips/ssl/fipsmodule.cnf /opt/goat-fips/fips_sect.cnf \
  && echo "module = /opt/goat-fips/lib/ossl-modules/fips.so" >> /opt/goat-fips/fips_sect.cnf \
  && printf 'version=%s\ncmvp_certificate=4985\nsha256=%s\n' "$OSSL_FIPS_VERSION" "$OSSL_FIPS_SHA256" > /opt/goat-fips/RELEASE
-
-# --- contrib package source ----------------------------------------------
-# The contrib RPM comes from one of two stages, chosen by CONTRIB_FROM:
-#   cache   (default) a bridge while dnf.pgedge.com does not serve: the package
-#           is copied out of our last good published image, pinned by digest
-#           below, only after it is tied back to pgEdge. The installed header's
-#           signature is checked against pgEdge's RPM signing key, committed as
-#           build/pgedge-rpm-packages.asc and pinned by its primary fingerprint
-#           (PGEDGE_RPM_KEY_FPR), never against a key in that image's rpmdb
-#           (build/rpm-header-sig.py: rpm 4.16 does not check a signature made
-#           by a signing subkey, which pgEdge uses, so gpg checks it). Then
-#           rpm -V checks every file against the digests in that signed header,
-#           and the package is rebuilt into an RPM with rpmrebuild (EPEL, pinned
-#           below) reproducibly: the main stage installs it only when its sha256
-#           matches the pin. No step reaches dnf.pgedge.com.
-#   pgedge  the pgedge repo the base enables, by exact version-release, with
-#           dnf's own signature check. It replaces the bridge: once
-#           dnf.pgedge.com serves again, CONTRIB_FROM goes back to pgedge, and
-#           the cache stage, its pins, the key file and the side-b offline build
-#           (.github/workflows/postgres-spock.yml) are removed in that change.
-# The key file was exported from pgEdge's base image below (its rpmdb's
-# gpg-pubkey-b212ddac); compare it with https://dnf.pgedge.com/keys/pgedge-rsa.pub
-# when that serves. A new rpmrebuild release, or a new contrib, means new RPM
-# pins: the cache stage prints the header digest when it differs, and
-#   docker buildx build --platform linux/<arch> --target contrib-cache \
-#     --output type=local,dest=<dir> ops/postgres/spock && sha256sum <dir>/rpm/*.rpm
-# gives the RPM's (once per architecture).
-ARG CONTRIB_FROM=cache
-ARG CONTRIB_CACHE_IMAGE=ghcr.io/usareur-af/postgres-spock@sha256:6c37ed66bab3ac2a8c1087b88a29eeff141876125852d2f2a06a0c6c0c499b92
 
 FROM ${CONTRIB_CACHE_IMAGE} AS contrib-cache
 ARG TARGETARCH
