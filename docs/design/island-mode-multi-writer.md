@@ -1109,7 +1109,12 @@ twice.
   slots confirmed (`HARNESS_CONVERGE`); with `HARNESS_CONVERGE_BOUND` set, a scenario over
   it fails. The nightly workflow runs `none`, `loss`, `skew` and `kill`, three shards
   each, with a 120 s bound, writes each job's table to its summary and uploads it.
-  Report-only: no required check, not in `ci-result`. `lib/test-faults.sh` checks that
+  A job fails when a scenario fails with any failure that
+  `partition-harness/chaos-known.tsv` does not list for its fault (every failure of the
+  scenario is read, from `run.sh`'s `HARNESS_FAILS`), or when a scenario it was to run has
+  no result; `chaos-summary.sh` decides, and `test-chaos-summary.sh` tests the verdict. The
+  list holds the 32 `skew` scenarios below whose only failure is the clock-ordered
+  resolution rows. Report-only: no required check, not in `ci-result`. `lib/test-faults.sh` checks that
   each fault takes effect and that the sites still replicate under it. Measured, first
   run (Actions run 48499353650, 126 scenarios per class, 12 jobs, 409 runner-minutes):
   `none` and `loss` pass all 126; mean convergence 2.9 s under `none` (max 5 s) and

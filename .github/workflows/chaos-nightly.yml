@@ -8,7 +8,9 @@ name: chaos-nightly
 # SIGKILL and started again between the island writes and the heal). Each
 # class runs the harness's three shards, so every scenario runs once per
 # class. Report-only: no required check and not in ci-result; each job writes
-# its results and convergence times to the job summary and uploads them.
+# its results and convergence times to the job summary and uploads them. A job
+# fails when a scenario fails in a way partition-harness/chaos-known.tsv does
+# not list for its fault, or when a scenario it was to run has no result.
 # CI only: it starts its own containers and never reaches a goatnet.
 
 on:
@@ -21,6 +23,8 @@ on:
       - 'ops/postgres/spock/tests/lib/faults.sh'
       - 'ops/postgres/spock/tests/lib/test-faults.sh'
       - 'ops/postgres/spock/tests/partition-harness/chaos-summary.sh'
+      - 'ops/postgres/spock/tests/partition-harness/chaos-known.tsv'
+      - 'ops/postgres/spock/tests/partition-harness/test-chaos-summary.sh'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -52,11 +56,16 @@ jobs:
         run: python3 -I -m pip install pyyaml==6.0.2 ansible-core==2.20.11
       - name: The postgres-spock image
         run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
+      - name: The job's verdict reads the known failures as listed (no containers)
+        if: matrix.shard == 0
+        run: bash ops/postgres/spock/tests/partition-harness/test-chaos-summary.sh
       - name: Each fault takes effect and the sites still replicate (faults.sh)
         if: matrix.shard == 0
         env:
           IMAGE: postgres-spock:harness
         run: bash ops/postgres/spock/tests/lib/test-faults.sh
+      # The harness's own exit status is printed; the next step decides the job
+      # from the results, against the failures known under this fault.
       - name: Partition harness under the fault
         id: harness
         env:
@@ -66,11 +75,14 @@ jobs:
           HARNESS_CONVERGE_BOUND: '120'
           RESULTS: ${{ runner.temp }}/chaos/results.tsv
           HARNESS_CONVERGE: ${{ runner.temp }}/chaos/converge.tsv
+          HARNESS_FAILS: ${{ runner.temp }}/chaos/fails.tsv
         run: |
           mkdir -p "$RUNNER_TEMP/chaos"
-          ops/postgres/spock/tests/partition-harness/run.sh
-      - name: Results to the job summary
-        if: always()
+          HARNESS_LIST=1 ops/postgres/spock/tests/partition-harness/run.sh > "$RUNNER_TEMP/chaos/scenarios.txt"
+          rc=0
+          ops/postgres/spock/tests/partition-harness/run.sh || rc=$?
+          echo "partition harness exited $rc; the verdict is the next step's"
+      - name: Results to the job summary, and the verdict
         env:
           FAULT: ${{ matrix.fault }}
           SHARD: ${{ matrix.shard }}

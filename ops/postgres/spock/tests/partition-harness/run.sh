@@ -70,7 +70,9 @@
 #   Every scenario records its convergence time, heal to both sites' slots
 #   confirmed, in HARNESS_CONVERGE (default a file in the run's work
 #   directory: scenario, seconds); with HARNESS_CONVERGE_BOUND=<seconds> set,
-#   a scenario that took longer fails.
+#   a scenario that took longer fails. HARNESS_FAILS, when set, names a file
+#   that gets every failure of every scenario, one per line: scenario, failure
+#   (RESULTS keeps only the first).
 #   HARNESS_SHARD=i/n, with no scenario named, runs every n-th scenario file
 #   starting at the i-th (0-based, in sorted order), so n runs with i = 0..n-1
 #   run each scenario exactly once between them. HARNESS_LIST=1 prints the
@@ -165,6 +167,8 @@ RESULTS="${RESULTS:-$WORK/results.tsv}"
 : > "$RESULTS"
 CONVERGE="${HARNESS_CONVERGE:-$WORK/converge.tsv}"
 : > "$CONVERGE"
+FAILS="${HARNESS_FAILS:-}"
+[[ -z "$FAILS" ]] || : > "$FAILS"
 KRATOS_ADMIN_a="${HARNESS_PORT_KRATOS_A:-24434}"; KRATOS_ADMIN_b="${HARNESS_PORT_KRATOS_B:-24534}"
 HYDRA_ADMIN="${HARNESS_PORT_HYDRA:-24445}"
 SHARED_NID="$(python3 -c 'import yaml,sys; print(yaml.safe_load(open(sys.argv[1]))["ory_shared_nid"])' "$REPO/ops/ansible/roles/ory/defaults/main.yml")"
@@ -831,6 +835,7 @@ run_scenario() { # run_scenario <file>
   reset_to_baseline
   if [[ -s "$FAILF" ]]; then
     printf '%s\tFAIL\t%s\n' "$name" "$(head -1 "$FAILF")" >> "$RESULTS"
+    [[ -z "$FAILS" ]] || awk -v n="$name" '{ print n "\t" $0 }' "$FAILF" >> "$FAILS"
   else
     printf '%s\tPASS\t\n' "$name" >> "$RESULTS"
   fi
