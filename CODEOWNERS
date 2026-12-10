@@ -1,3 +1,37 @@
-# CODEOWNERS — review routing. Branch protection requires one approving review
-# from a code owner; the last matching line wins, so broad rules come first.
-*                                   @USAREUR-AF/goat-owners
+# CODEOWNERS — the sensitive paths (ADR 1324 decision 2,
+# docs/design/upstream-supply-chain-defense.md section 3).
+#
+# Only these paths have an owner. With the ruleset's "require review from code
+# owners", a change to one of them needs one approving review from a member of
+# goat-owners who is not its author. Every other file has no owner, so an
+# ordinary pull request merges as before. goat-owners has more than one member,
+# so no one person's absence blocks a merge.
+#
+# The last matching line wins; every line names the same team.
+
+# Workflows, actions, Dependabot, this file
+/.github/                           @USAREUR-AF/goat-owners
+/CODEOWNERS                         @USAREUR-AF/goat-owners
+
+# Agent instructions and configuration, run by whoever opens the tree
+/.claude/                           @USAREUR-AF/goat-owners
+/AGENTS.md                          @USAREUR-AF/goat-owners
+/CLAUDE.md                          @USAREUR-AF/goat-owners
+.vscode/                            @USAREUR-AF/goat-owners
+
+# What goat builds from and what it pins
+/ops/upstream/                      @USAREUR-AF/goat-owners
+/ops/base-images/                   @USAREUR-AF/goat-owners
+/ops/pins/                          @USAREUR-AF/goat-owners
+
+# Lock files
+Cargo.lock                          @USAREUR-AF/goat-owners
+go.sum                              @USAREUR-AF/goat-owners
+package-lock.json                   @USAREUR-AF/goat-owners
+requirements*.txt                   @USAREUR-AF/goat-owners
+uv.lock                             @USAREUR-AF/goat-owners
+
+# Dockerfiles
+Dockerfile                          @USAREUR-AF/goat-owners
+Dockerfile.*                        @USAREUR-AF/goat-owners
+*.Dockerfile                        @USAREUR-AF/goat-owners

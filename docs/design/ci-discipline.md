@@ -199,6 +199,20 @@ zizmor --min-severity medium .
 scorecard --local=. --checks=Pinned-Dependencies,Token-Permissions,Dangerous-Workflow --show-details
 ```
 
+## Code owners on sensitive paths
+
+`CODEOWNERS` gives an owner, the `goat-owners` team, only to the paths where one changed line can hand out
+CI secrets, change what goat builds from, or run code on the machine of whoever opens the tree: `.github/`,
+`CODEOWNERS`, `.claude/`, `AGENTS.md`, `CLAUDE.md`, any `.vscode/`, `ops/upstream/`, `ops/base-images/`,
+`ops/pins/`, every `Cargo.lock`, `go.sum`, `package-lock.json`, `requirements*.txt` and `uv.lock`, and
+every Dockerfile (ADR 1324 decision 2). Every other file has no owner. With the `main`
+ruleset's "require review from code owners" on, a pull request that changes an owned path needs one
+approving review from a member of `goat-owners` who is not its author, and any other pull request merges
+as before; `goat-owners` has more than one member.
+
+Status: the `CODEOWNERS` file is built. The ruleset setting that makes its review required is designed, not
+built; until it is on, `CODEOWNERS` only routes review requests for those paths.
+
 ## Which workflows may run on `pull_request_target`
 
 Since 2 December 2026, GitHub blocks `pull_request_target` workflows in public repositories unless a GitHub Actions event policy allows them. An organization Actions policy allows the event in every repository of this organization, for these workflow files alone:
