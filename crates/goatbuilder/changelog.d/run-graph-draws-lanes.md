@@ -19,4 +19,4 @@ columns.
 `--graph-charset auto|unicode|ascii` chooses the characters. `auto`, the
 default, draws ASCII when the locale is not UTF-8, NO_COLOR is set or TERM is
 `dumb`. The scripts avenue (`goat-standup.sh`, `standup-dag.py --draw`) draws
-the same bytes. The `--progress json` `graph` event is unchanged.
+the same bytes. The `--progress json` `graph` event is unchanged. (#2796)
