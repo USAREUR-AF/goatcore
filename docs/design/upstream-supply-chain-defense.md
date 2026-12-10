@@ -67,11 +67,11 @@ described in [`ci-discipline.md`](ci-discipline.md).
 
 ### Measured approval load
 
-Over the 30 days to 10 December 2026 (`git log --since=2026-11-10 -- <paths>` on `main`, 2,374 commits):
+Over the 30 days to 10 December 2026 (`git log --since=2026-11-10 -- <paths>` on `main`, 2,376 commits):
 
 | List | Commits that touched it | Approvals a day |
 |---|---|---|
-| This section's list, with whole pin files owned | 190 | about 6.3 |
+| This section's list, with whole pin files owned | 191 | about 6.4 |
 | The first, wider list: all of `.github/`, agent configuration, every lock file and Dockerfile | 631 | about 21 |
 
 ## 4. Sibling artifacts: the functional-equivalence gate

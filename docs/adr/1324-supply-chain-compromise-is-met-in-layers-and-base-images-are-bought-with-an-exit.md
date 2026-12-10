@@ -218,7 +218,7 @@ through, its outbound connections are blocked and logged, and the response is wr
 
 **Negative.** Releases and deploys gain a step: an environment approval, a signature check. A change that
 can reach a secret, publishing or signing needs one approval from someone other than its author; over the
-30 days to 10 December 2026 that would have been about six approvals a day (190 merges). A security fix that cannot be backported waits for the bump report
+30 days to 10 December 2026 that would have been about six approvals a day (191 merges). A security fix that cannot be backported waits for the bump report
 and review. Each deployment runs a registry and keeps its copies current. The second-source build costs
 scheduled CI time. Egress allowlists must be maintained as services change.
 
