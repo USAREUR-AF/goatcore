@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed |
+| Status | Accepted (2026-12-10). Designed |
 | Date | 2026-12-10 |
 | Repo scope | goat core: `ops/ansible/roles/postgres-streaming-replication/`, `ops/postgres/spock/conf/pg_hba.conf`, `ops/ansible/roles/keepalived-mgmt/`, `ops/ansible/roles/obs-host/`, `ops/ansible/roles/goat-zenoh/`, `ops/compose/mgmt-host/docker-compose.yml`, `crates/goatbuilder/` (join-node, obs leg) |
 | Supersedes | — |
