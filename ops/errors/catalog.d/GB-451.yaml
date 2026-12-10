@@ -1,0 +1,14 @@
+code: GB-451
+tool: goatbuilder
+title: a goatnet's fallback certificate authority cannot follow its declared one
+what: A goatnet may declare acme_fallback_authority, a second authority traefik-acme.yml moves to once when the first one's rate limit refuses the request or its directory does not answer. The fallback must be another name from ops/acme/authorities.yaml, must not be a staging authority unless the declared authority is one, and at most one of the two may need external account binding, because a goatnet declares one pair of binding references.
+causes:
+- acme_fallback_authority is misspelled, is a directory URL, or repeats acme_authority
+- a staging authority is declared as the fallback of a trusted one
+- both authorities need external account binding
+fixes:
+- set acme_fallback_authority to another name in ops/acme/authorities.yaml, or remove the line for no fallback
+read: docs/adr/1278-a-goatnet-names-its-public-certificate-authority-from-a-reviewed-list.md
+exit: 2
+matches:
+- 'GB-451: '

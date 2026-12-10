@@ -114,7 +114,7 @@ goatbuilder doctor --env <goatnet>              # secrets:env-file ok; every com
 
 ### The certificate authority for public certificates (row 15)
 
-Status: Proposed ([ADR 1278](../adr/1278-a-goatnet-names-its-public-certificate-authority-from-a-reviewed-list.md)). The named authority, the staging rule and external account binding are built; the fallback is designed, not built.
+Status: Proposed ([ADR 1278](../adr/1278-a-goatnet-names-its-public-certificate-authority-from-a-reviewed-list.md)). Built, not run against a certificate authority: the named authority, the staging rule, external account binding and the fallback.
 
 A goatnet names the authority that signs its public certificate with `acme_authority` in its group's `vars.yml`. The name is one of the entries of `ops/acme/authorities.yaml`: `letsencrypt` (the default when the setting is absent), `letsencrypt-staging`, `google-trust-services` and `google-trust-services-staging`. `traefik-acme.yml` refuses any other name before it renders anything, and a directory URL is not accepted. A goatnet that sets nothing renders the same overlay as before.
 
@@ -126,7 +126,7 @@ An authority that needs external account binding takes its key id and HMAC key f
 
 The choice is visible in two places. The play prints one line naming the authority when it starts and as its last line whenever the authority is not the default; for a staging authority the line begins `STAGING CERTIFICATE`. The acceptance value set carries `public_certificate_authority`, `staging_certificate` and `goatnet_production`; the row `enrollment-entrypoint-cert-identity` expects the issuer text of the declared authority, and the row `relay-cert-system-trust`, which asserts public trust of that certificate, reads N/A with `staging_certificate=true` on a staging goatnet. The stand-up plan's phase 7 label is the same for every authority.
 
-The fallback (designed): a goatnet may also set `acme_fallback_authority`. When the first authority answers with its rate limit, or its directory cannot be fetched, for the whole of the play's wait, the play switches to the fallback once, says so in one line, records the authority in use on the host, and waits again. ADR 1278 gives the rule in full.
+A goatnet may also set `acme_fallback_authority`, a second name from the list. When the first authority refuses the goatnet's name with its rate limit, or its directory cannot be fetched from the management host after the play's whole wait, the play switches to the fallback once: it renders the overlay for the fallback, recreates Traefik once, records the authority in use in `/opt/mgmt-host/letsencrypt/authority-in-use`, prints a `SWITCHED CERTIFICATE AUTHORITY` line, and waits again. Later runs start on the recorded fallback and say so; `-e acme_return_to_declared_authority=true` goes back. The acceptance row `public-certificate-authority-in-use` names the authority in use. A goatnet with no fallback behaves as before.
 
 ## Status and next
 

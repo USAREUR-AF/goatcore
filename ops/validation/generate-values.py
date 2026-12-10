@@ -721,6 +721,9 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None, acme_path=None):
             values["acceptance_known_person_email"] = m.group(1)
 
     cert_mode = _extract(text, "dashboard_cert_delivery_mode")
+    # Empty unless an ACME goatnet declares a fallback authority below; the
+    # entrypoint row's expect_issuer_or must resolve on every site.
+    values["entrypoint_cert_fallback_issuer"] = ""
     if cert_mode == "acme":
         # WHICH AUTHORITY SIGNS THE PUBLIC CERTIFICATE. traefik-acme.yml takes it
         # from the group's acme_authority, a name on the list in
@@ -743,6 +746,17 @@ def generate(env, gv_dir=None, inv_path=None, pins_path=None, acme_path=None):
         values["goatnet_production"] = _bool(_extract(text, "goatnet_production") or "true")
         if authority.get("issuer_contains"):
             values["entrypoint_cert_issuer"] = authority["issuer_contains"]
+        # The declared fallback (ADR 1278 decision 5): "none" when the goatnet
+        # declares none. Its issuer is accepted in place of the declared
+        # authority's, because a goatnet that moved to its fallback serves the
+        # fallback's certificate; the row's line names the one that matched.
+        fallback = (_extract(text, "acme_fallback_authority") or "").strip()
+        if fallback and fallback not in listed["acme_authorities"]:
+            raise SystemExit(f"generate-values: acme_fallback_authority={fallback!r} in {vars_file} is not one of: "
+                             f"{', '.join(sorted(listed['acme_authorities']))} ({ACME_AUTHORITIES.relative_to(REPO)})")
+        values["public_certificate_fallback_authority"] = fallback or "none"
+        values["entrypoint_cert_fallback_issuer"] = (
+            listed["acme_authorities"][fallback].get("issuer_contains", "") if fallback else "")
     elif cert_mode:
         ca_cn = _extract(text, "internal_ca_cn")
         if ca_cn:

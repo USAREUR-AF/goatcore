@@ -166,18 +166,42 @@
     #
     # These are play vars under names no group declares; the group's own
     # settings are read, never shadowed.
-    acme_authority_name: "{{ acme_authority | default(acme_default_authority) }}"
+    #
+    # The fallback (ADR 1278 decision 5). A goatnet may also declare
+    # `acme_fallback_authority`, a second name from the list. Traefik asks one
+    # directory per resolver and does not move to another by itself, so the
+    # move is this play's: once per run, only for the two causes a second
+    # authority can cure (the first one's rate limit, or its directory out of
+    # reach from this host), and never back. The authority in use is written
+    # to {{ acme_in_use_file }} on the host, and a later run starts on it, so
+    # a goatnet that moved does not go back to the first authority, and does
+    # not wait out its budget again, on every run. Going back is asked for:
+    # `-e acme_return_to_declared_authority=true`.
+    #
+    # acme_authority_name is the authority this run is using. It starts as the
+    # declared one; the two set_fact tasks that move it (start on the recorded
+    # fallback, switch to the fallback) outrank this play var.
+    acme_declared_name: "{{ acme_authority | default(acme_default_authority) }}"
+    acme_fallback_name: "{{ acme_fallback_authority | default('', true) }}"
+    acme_in_use_file: "{{ le_dir }}/authority-in-use"
+    acme_authority_name: "{{ acme_declared_name }}"
     acme_authority_entry: "{{ acme_authorities[acme_authority_name] }}"
     acme_ca_server: "{{ acme_authority_entry.directory }}"
     acme_store_file: "{{ acme_authority_entry.store_file }}"
     acme_is_staging: "{{ acme_authority_entry.staging | bool }}"
     acme_needs_eab: "{{ acme_authority_entry.external_account_binding | bool }}"
+    acme_any_needs_eab: >-
+      {{ (acme_authorities[acme_declared_name].external_account_binding | bool)
+         or (acme_fallback_name | length > 0 and acme_fallback_name in acme_authorities
+             and (acme_authorities[acme_fallback_name].external_account_binding | bool)) }}
     acme_eab_kid_value: "{{ acme_eab_kid | default('', true) }}"
     acme_eab_hmac_value: "{{ acme_eab_hmac | default('', true) }}"
     acme_authority_notice: >-
       {{ 'STAGING CERTIFICATE' if acme_is_staging else 'PUBLIC CERTIFICATE AUTHORITY' }}:
       {{ inventory_hostname }} takes its public certificate from
-      {{ acme_authority_name }} ({{ acme_ca_server }}), declared as acme_authority.
+      {{ acme_authority_name }} ({{ acme_ca_server }}),
+      {{ 'declared as acme_authority' if acme_authority_name == acme_declared_name
+         else 'the declared fallback of ' ~ acme_declared_name }}.
       {{ 'Browsers, and clients that verify the public name, do not trust it.' if acme_is_staging else '' }}
       Stored in {{ le_dir }}/{{ acme_store_file }}; no other authority's store is touched.
     # The certificate this host's Traefik serves for SNI {{ item }}: exit 0
@@ -202,8 +226,8 @@
     - name: Pre-flight | acme_authority names an authority on the list
       ansible.builtin.assert:
         that:
-          - acme_authority_name is string
-          - acme_authority_name in acme_authorities
+          - acme_declared_name is string
+          - acme_declared_name in acme_authorities
         fail_msg: >-
           GB-448: acme_authority={{ acme_authority | default('UNDEFINED') }} is
           not a certificate authority this play knows. Set it in the target
@@ -245,12 +269,65 @@
           acme_eab_kid: "{{ '{{' }} lookup('env', 'ACME_EAB_KID_<SITE>') {{ '}}' }}",
           and export them in this shell. Never write the values in group vars.
         quiet: true
-      when: acme_needs_eab | bool
+      when: acme_any_needs_eab | bool
+
+    # A fallback that is not on the list, that is the declared authority again,
+    # or that is a staging authority behind a trusted one, would move a goatnet
+    # somewhere nobody chose. A goatnet declares one pair of binding
+    # references, so at most one of its two authorities may need binding.
+    - name: Pre-flight | acme_fallback_authority is a second authority on the list
+      ansible.builtin.assert:
+        that:
+          - acme_fallback_name is string
+          - acme_fallback_name in acme_authorities
+          - acme_fallback_name != acme_declared_name
+          - not (acme_authorities[acme_fallback_name].staging | bool) or (acme_authorities[acme_declared_name].staging | bool)
+          - not ((acme_authorities[acme_fallback_name].external_account_binding | bool) and (acme_authorities[acme_declared_name].external_account_binding | bool))
+        fail_msg: >-
+          GB-451: acme_fallback_authority={{ acme_fallback_authority | default('UNDEFINED') }}
+          cannot be the fallback of acme_authority={{ acme_declared_name }}. A
+          fallback is another name from ops/acme/authorities.yaml
+          ({{ acme_authorities | list | sort | join(', ') }}), is not a staging
+          authority unless the declared one is, and at most one of the two
+          needs external account binding. Remove the line for no fallback.
+        quiet: true
+      when: acme_fallback_name | length > 0
+
+    - name: Pre-flight | going back to the declared authority was asked for
+      ansible.builtin.file:
+        path: "{{ acme_in_use_file }}"
+        state: absent
+      when: acme_return_to_declared_authority | default(false) | bool
+
+    - name: Pre-flight | read the authority this host recorded as in use
+      ansible.builtin.command:
+        argv: [cat, "{{ acme_in_use_file }}"]
+      register: _acme_recorded
+      changed_when: false
+      failed_when: false
+
+    # Only the declared fallback is honored. A record naming anything else is
+    # from an earlier declaration and this run starts on the declared authority.
+    - name: Pre-flight | start on the fallback when this host already moved to it
+      ansible.builtin.set_fact:
+        acme_authority_name: "{{ acme_fallback_name }}"
+      when:
+        - acme_fallback_name | length > 0
+        - (_acme_recorded.stdout | default('') | trim) == acme_fallback_name
+
+    - name: Pre-flight | say so when this host is on its fallback authority
+      ansible.builtin.debug:
+        msg: >-
+          ON FALLBACK AUTHORITY: {{ inventory_hostname }} moved from
+          {{ acme_declared_name }} to {{ acme_fallback_name }} in an earlier run
+          ({{ acme_in_use_file }}) and stays on it. To go back, run this play
+          with -e acme_return_to_declared_authority=true.
+      when: acme_authority_name != acme_declared_name
 
     - name: Pre-flight | say which authority when it is not the default
       ansible.builtin.debug:
         msg: "{{ acme_authority_notice }}"
-      when: acme_authority_name != acme_default_authority
+      when: acme_authority_name != acme_default_authority or acme_authority_name != acme_declared_name
 
     # #390: ACME routes the public_mgmt_fqdn hostname family, while Ory
     # issuers and redirects use site_dns_zone. LAN plays never enter this
@@ -634,7 +711,7 @@
       loop_control:
         label: "{{ item.key }}"
       no_log: true
-      when: acme_needs_eab | bool
+      when: acme_any_needs_eab | bool
 
     - name: Inject CLOUDFLARE_DNS_API_TOKEN into /opt/mgmt-host/.env
       diff: false
@@ -855,11 +932,22 @@
       failed_when: false
 
     # The repair in 6b cannot help a refused order, and its restart of
-    # Traefik would place one more order against the same limit.
+    # Traefik would place one more order against the same limit. A goatnet
+    # with a declared fallback it has not moved to yet goes on to 6c instead.
     - name: Fail when the certificate authority refused the order with a rate limit
       ansible.builtin.fail:
         msg: "{{ _acme_ready.stderr_lines | select('match', '^GB-446: ') | list | last }}"
-      when: _acme_ready.rc | default(0) == 3
+      when:
+        - _acme_ready.rc | default(0) == 3
+        - not ((acme_fallback_name | length > 0) and (acme_authority_name == acme_declared_name))
+
+    # Decided here, once, as facts: the fallback block in 6c changes
+    # acme_authority_name, and a condition that read it live would turn false
+    # half-way through that block.
+    - name: Fallback | whether this run may move to a declared fallback authority
+      ansible.builtin.set_fact:
+        _acme_may_switch: "{{ (acme_fallback_name | length > 0) and (acme_authority_name == acme_declared_name) }}"
+        _acme_refused: "{{ (_acme_ready.rc | default(0)) == 3 }}"
 
     - name: Show Traefik logs (last 50 lines) for the audit trail
       ansible.builtin.command:
@@ -912,8 +1000,16 @@
         _acme_default: "{{ _served.results | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list }}"
 
     - name: Served certificate | repair a stale DNS-01 record once
-      when: _acme_default | length > 0
+      when:
+        - _acme_default | length > 0
+        # A refused order on its way to the fallback is not repaired: the
+        # restart would place one more order against the same limit.
+        - not ((_acme_refused | bool) and (_acme_may_switch | bool))
       block:
+        - name: Served certificate | the repair ran
+          ansible.builtin.set_fact:
+            _acme_repaired: true
+
         # cf-acme-challenge-clean.py speaks the Cloudflare API only; an Azure
         # DNS site goes straight to the restart and the re-check.
         - name: Served certificate | delete stale _acme-challenge TXT records (Cloudflare API, controller)
@@ -949,6 +1045,101 @@
           delay: 10
           until: _served_after.rc == 0
 
+    # =====================================================================
+    # 6c. The fallback authority (ADR 1278 decision 5): one switch, for one of
+    #     two causes, recorded.
+    #
+    #     Reached only when a declared name is still on Traefik's default
+    #     certificate, a fallback is declared, and this run is not already on
+    #     it. The cause must be one a second authority can cure: the wait in
+    #     step 6 saw the first authority refuse this name with its rate limit
+    #     (GB-446), or the first authority's directory does not answer from
+    #     this host. Anything else (a DNS token without rights, a name that
+    #     does not resolve) would fail the same way at a second authority, so
+    #     the play fails below as it always did.
+    # =====================================================================
+    - name: Fallback | names still on the default certificate
+      ansible.builtin.set_fact:
+        _acme_unserved: >-
+          {{ (_served_after.results | rejectattr('rc', 'equalto', 0) | map(attribute='item') | list)
+             if (_acme_repaired | default(false) | bool) else _acme_default }}
+
+    - name: Fallback | move to the declared fallback authority once
+      when:
+        - _acme_unserved | length > 0
+        - _acme_may_switch | bool
+      block:
+        - name: Fallback | ask the first authority's directory from this host
+          ansible.builtin.uri:
+            url: "{{ acme_ca_server }}"
+            method: GET
+            status_code: 200
+            timeout: 15
+          register: _acme_directory
+          retries: 3
+          delay: 10
+          until: _acme_directory.status | default(0) == 200
+          failed_when: false
+
+        - name: Fallback | the cause, when it is one a second authority cures
+          ansible.builtin.set_fact:
+            _acme_switch_cause: >-
+              {{ 'its rate limit refused the request'
+                 if (_acme_refused | bool)
+                 else ('its directory did not answer from this host'
+                       if (_acme_directory.status | default(0)) != 200 else '') }}
+
+        - name: Fallback | switch, record it, and wait once more
+          when: _acme_switch_cause | length > 0
+          block:
+            - name: Fallback | this run now uses the fallback authority
+              ansible.builtin.set_fact:
+                acme_authority_name: "{{ acme_fallback_name }}"
+                _acme_switched: true
+
+            - name: Fallback | render docker-compose.acme.yml for the fallback authority
+              ansible.builtin.template:
+                src: traefik-acme/docker-compose.acme.yml.j2
+                dest: "{{ compose_dir }}/docker-compose.acme.yml"
+                owner: root
+                group: root
+                mode: "0640"
+
+            - name: Fallback | recreate Traefik once on the fallback authority
+              ansible.builtin.command:
+                cmd: docker compose -f docker-compose.yml -f docker-compose.acme.yml up -d --no-deps --force-recreate traefik
+                chdir: "{{ compose_dir }}"
+              changed_when: true
+
+            - name: Fallback | record the authority in use on the host
+              ansible.builtin.copy:
+                content: "{{ acme_fallback_name }}\n"
+                dest: "{{ acme_in_use_file }}"
+                owner: root
+                group: root
+                mode: "0644"
+
+            - name: Fallback | say that this host switched
+              ansible.builtin.debug:
+                msg: >-
+                  SWITCHED CERTIFICATE AUTHORITY: {{ inventory_hostname }} moved
+                  from {{ acme_declared_name }} to {{ acme_fallback_name }} because
+                  {{ _acme_switch_cause }}. Recorded in {{ acme_in_use_file }};
+                  later runs stay on {{ acme_fallback_name }}. To go back, run this
+                  play with -e acme_return_to_declared_authority=true.
+
+            - name: Fallback | read each name's certificate from the fallback authority
+              ansible.builtin.shell:
+                cmd: "{{ _served_cert_check }}"
+                executable: /bin/bash
+              loop: "{{ _acme_unserved }}"
+              register: _served_fallback
+              changed_when: false
+              failed_when: false
+              retries: 30
+              delay: 10
+              until: _served_fallback.rc == 0
+
     - name: Served certificate | every declared name is served with its own certificate
       ansible.builtin.assert:
         that:
@@ -960,11 +1151,14 @@
           Stale-record clean-up: {{ (_acme_clean.stdout_lines | default(['not run'])) | join('; ') }}.
           Read the Traefik log above for the ACME error for that name (token
           scope Zone:Read + DNS:Edit on its zone, the name's DNS, the Let's
-          Encrypt rate limit).
+          Encrypt rate limit). Authority in use: {{ acme_authority_name }}
+          (declared {{ acme_declared_name }}, fallback
+          {{ acme_fallback_name | default('none', true) }}).
         success_msg: "{{ inventory_hostname }}: {{ _acme_names | join(', ') }} served with their own certificates"
       vars:
         _acme_still: >-
-          {{ (_served_after.results | default([]) if _acme_default | length > 0 else [])
+          {{ (_served_fallback.results if (_acme_switched | default(false) | bool)
+              else (_served_after.results if (_acme_repaired | default(false) | bool) else _served.results))
              | rejectattr('rc', 'equalto', 0) | list }}
 
     # =====================================================================
@@ -1006,4 +1200,4 @@
     - name: Summary | which authority signed the public certificate
       ansible.builtin.debug:
         msg: "{{ acme_authority_notice }}"
-      when: acme_authority_name != acme_default_authority
+      when: acme_authority_name != acme_default_authority or acme_authority_name != acme_declared_name
