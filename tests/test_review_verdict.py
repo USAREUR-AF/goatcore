@@ -81,16 +81,21 @@ def test_pages_reads_every_page():
 class FakeApi:
     """The GitHub endpoints main() calls, with every POST recorded."""
 
-    def __init__(self, pr_head, runs, statuses, state="open"):
+    def __init__(self, pr_head, runs, statuses, state="open", pr_author="author", commit_authors=("author",)):
         self.pr_head, self.runs, self.statuses, self.state = pr_head, runs, statuses, state
+        self.pr_author, self.commit_authors = pr_author, list(commit_authors)
         self.posts = []
 
     def __call__(self, path, tok, method="GET", body=None):
         if method == "POST":
             self.posts.append((path, body))
             return {}
+        if path.split("?")[0].endswith("/commits") and "/pulls/" in path:
+            page = int(path.rsplit("page=", 1)[1]) if "page=" in path else 1
+            chunk = self.commit_authors[(page - 1) * 100:page * 100]
+            return [{"author": None if a is None else {"login": a}} for a in chunk]
         if "/pulls/" in path:
-            return {"state": self.state, "head": {"sha": self.pr_head}}
+            return {"state": self.state, "head": {"sha": self.pr_head}, "user": {"login": self.pr_author}}
         if "/check-runs" in path:
             return {"check_runs": self.runs}
         if "/statuses" in path:
@@ -99,26 +104,38 @@ class FakeApi:
 
 
 @pytest.fixture
+def reviewers(tmp_path):
+    f = tmp_path / "reviewers.txt"
+    f.write_text("# allowlist\nreviewer-a\nReviewer-B  # mixed case is one login\n")
+    return f
+
+
+@pytest.fixture
 def fake(monkeypatch):
-    def make(**kw):
+    def make(actor="reviewer-a", **kw):
         f = FakeApi(**kw)
         monkeypatch.setattr(rv, "api", f)
         monkeypatch.setenv("GITHUB_TOKEN", "t")
+        monkeypatch.setenv("GITHUB_ACTOR", actor)
         return f
     return make
 
 
-def test_main_posts_success_for_a_pass_on_a_green_head(fake):
+def write(reviewers, *extra):
+    return rv.main(["write", "7", *extra, "--head", HEAD, "--repo", "o/r", "--reviewers", str(reviewers)])
+
+
+def test_main_posts_success_for_a_pass_and_records_the_actor(fake, reviewers):
     f = fake(pr_head=HEAD, runs=[run("rust")], statuses=[st("leak-gate", "success")])
-    assert rv.main(["write", "7", "PASS", "--head", HEAD, "--by", "lane-x", "--repo", "o/r"]) == 0
+    assert write(reviewers, "PASS") == 0
     assert f.posts == [(f"/repos/o/r/statuses/{HEAD}",
-                        {"state": "success", "context": "review-verdict", "description": "PASS by lane-x"})]
+                        {"state": "success", "context": "review-verdict", "description": "PASS by reviewer-a"})]
 
 
-def test_main_posts_failure_for_a_fix(fake):
+def test_main_posts_failure_for_a_fix(fake, reviewers):
     f = fake(pr_head=HEAD, runs=[run("rust", status="in_progress", conclusion=None)], statuses=[])
-    assert rv.main(["write", "7", "FIX", "--head", HEAD, "--by", "lane-x", "--repo", "o/r"]) == 0
-    assert f.posts[0][1]["state"] == "failure"
+    assert write(reviewers, "FIX") == 0
+    assert f.posts[0][1] == {"state": "failure", "context": "review-verdict", "description": "FIX by reviewer-a"}
 
 
 @pytest.mark.parametrize("kw,code", [
@@ -126,21 +143,50 @@ def test_main_posts_failure_for_a_fix(fake):
     (dict(pr_head=OTHER, runs=[], statuses=[]), 3),
     (dict(pr_head=HEAD, runs=[], statuses=[], state="closed"), 3),
 ])
-def test_main_posts_nothing_when_it_refuses(fake, kw, code):
+def test_main_posts_nothing_when_it_refuses(fake, reviewers, kw, code):
     f = fake(**kw)
-    assert rv.main(["write", "7", "PASS", "--head", HEAD, "--by", "lane-x", "--repo", "o/r"]) == code
+    assert write(reviewers, "PASS") == code
     assert f.posts == []
 
 
-def test_dry_run_posts_nothing(fake):
+@pytest.mark.parametrize("actor,kw,why", [
+    ("someone-else", {}, "not on the reviewers allowlist"),
+    ("reviewer-a", {"pr_author": "reviewer-a"}, "opened this pull request"),
+    ("Reviewer-A", {"pr_author": "reviewer-a"}, "opened this pull request"),
+    ("reviewer-b", {"commit_authors": ("author", "Reviewer-B")}, "wrote a commit on this head"),
+    ("reviewer-a", {"commit_authors": ("author", None)}, "no GitHub author"),
+])
+@pytest.mark.parametrize("verdict", ["PASS", "FIX"])
+def test_a_writer_who_is_not_allowed_or_wrote_the_change_is_refused(fake, reviewers, capsys, actor, kw, why, verdict):
+    f = fake(actor=actor, pr_head=HEAD, runs=[], statuses=[], **kw)
+    assert write(reviewers, verdict) == 5
+    assert why in capsys.readouterr().err
+    assert f.posts == []
+
+
+def test_an_empty_allowlist_refuses_every_writer(fake, tmp_path):
+    empty = tmp_path / "reviewers.txt"
+    empty.write_text("# nobody yet\n")
     f = fake(pr_head=HEAD, runs=[], statuses=[])
-    assert rv.main(["write", "7", "PASS", "--head", HEAD, "--by", "lane-x", "--repo", "o/r", "--dry-run"]) == 0
+    assert write(empty, "PASS") == 5
     assert f.posts == []
 
 
-def test_a_short_head_is_a_usage_error(fake):
+def test_a_pull_request_with_more_commits_than_the_api_lists_is_refused(fake, reviewers):
+    f = fake(pr_head=HEAD, runs=[], statuses=[], commit_authors=["author"] * rv.COMMITS_CAP)
+    assert write(reviewers, "PASS") == 5
+    assert f.posts == []
+
+
+def test_dry_run_posts_nothing(fake, reviewers):
+    f = fake(pr_head=HEAD, runs=[], statuses=[])
+    assert write(reviewers, "PASS", "--dry-run") == 0
+    assert f.posts == []
+
+
+def test_a_short_head_is_a_usage_error(fake, reviewers):
     fake(pr_head=HEAD, runs=[], statuses=[])
-    assert rv.main(["write", "7", "PASS", "--head", "abc1234", "--by", "lane-x", "--repo", "o/r"]) == 2
+    assert rv.main(["write", "7", "PASS", "--head", "abc1234", "--repo", "o/r", "--reviewers", str(reviewers)]) == 2
 
 
 def test_merge_group_posts_success_on_the_queue_commit(fake, monkeypatch):
@@ -152,8 +198,17 @@ def test_merge_group_posts_success_on_the_queue_commit(fake, monkeypatch):
                          "description": "decided on the pull request's head"})]
 
 
-@pytest.mark.parametrize("by", ["", "two words", "x" * 41, "lane;rm", "_underscore-first"])
-def test_a_reviewer_name_that_is_not_a_lane_or_login_is_a_usage_error(fake, by):
-    f = fake(pr_head=HEAD, runs=[], statuses=[])
-    assert rv.main(["write", "7", "PASS", "--head", HEAD, "--by", by, "--repo", "o/r"]) == 2
-    assert f.posts == []
+def test_the_shipped_allowlist_parses():
+    assert isinstance(rv.read_reviewers(rv.REVIEWERS), set)
+
+
+def test_the_verdict_job_runs_only_on_main_and_takes_no_writer_input():
+    import yaml
+    wf = yaml.safe_load((ROOT / ".github/workflows/review-verdict.yml").read_text())
+    job = wf["jobs"]["verdict"]
+    assert "github.ref == 'refs/heads/main'" in job["if"]
+    assert "github.event_name == 'workflow_dispatch'" in job["if"]
+    on = wf.get("on", wf.get(True))
+    assert set(on["workflow_dispatch"]["inputs"]) == {"pr", "verdict", "head"}
+    run_line = job["steps"][-1]["run"]
+    assert "--by" not in run_line and "--reviewers" not in run_line

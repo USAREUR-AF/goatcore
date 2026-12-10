@@ -3,12 +3,15 @@
 #
 # review-verdict: the commit status a cross-review leaves on the head it reviewed.
 #
-# workflow_dispatch is the review step: the reviewer names the pull request, the
-# verdict, the full sha of the head they reviewed and their lane, and the job
+# workflow_dispatch on main is the review step: the reviewer names the pull
+# request, the verdict and the full sha of the head they reviewed, and the job
 # posts `review-verdict` on that head (success for PASS, failure for FIX) with
-# this workflow's token. ops/ci/review-verdict.py refuses, posting nothing,
-# when that head is no longer the pull request's, and refuses a PASS while any
-# check on the head is red or pending.
+# this workflow's token. The writer is the run's actor, who must be on
+# .github/review-verdict/reviewers.txt and must not be the pull request's or
+# any of its commits' author. ops/ci/review-verdict.py refuses, posting
+# nothing, when that head is no longer the pull request's, refuses a PASS
+# while any check on the head is red or pending, and refuses a writer who is
+# not allowed. The job runs only on main.
 #
 # merge_group: the queue admits a pull request only when its required statuses
 # passed on its head, so on the queue's own commit this job posts success.
@@ -32,10 +35,6 @@ on:
         description: "Full sha of the head that was reviewed"
         required: true
         type: string
-      by:
-        description: "The reviewer's lane or login"
-        required: true
-        type: string
   merge_group:
 
 permissions:
@@ -44,7 +43,9 @@ permissions:
 jobs:
   verdict:
     name: review-verdict (post)
-    if: github.event_name == 'workflow_dispatch'
+    # Only main's copy of this workflow and of the script and allowlist may post
+    # a verdict: a dispatch with --ref <branch> runs that branch's files.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -55,7 +56,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: ops/ci/review-verdict.py
+          sparse-checkout: |
+            ops/ci/review-verdict.py
+            .github/review-verdict/reviewers.txt
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: post the verdict on the reviewed head
@@ -64,8 +67,8 @@ jobs:
           PR: ${{ inputs.pr }}
           VERDICT: ${{ inputs.verdict }}
           HEAD_SHA: ${{ inputs.head }}
-          BY: ${{ inputs.by }}
-        run: python3 ops/ci/review-verdict.py write "$PR" "$VERDICT" --head "$HEAD_SHA" --by "$BY"
+        # The writer is github.actor (GITHUB_ACTOR), checked against the allowlist.
+        run: python3 ops/ci/review-verdict.py write "$PR" "$VERDICT" --head "$HEAD_SHA"
 
   merge-group:
     name: review-verdict (merge queue)

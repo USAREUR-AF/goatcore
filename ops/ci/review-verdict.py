@@ -7,14 +7,19 @@ A reviewer posts it at the end of a review, naming the head they reviewed,
 through the workflow (its token writes the status, so a ruleset can require
 the status from GitHub Actions alone):
 
-    gh workflow run review-verdict.yml -f pr=<n> -f verdict=PASS -f head=<sha> -f by=<lane>
+    gh workflow run review-verdict.yml --ref main -f pr=<n> -f verdict=PASS -f head=<sha>
 
-The workflow runs:
+The workflow runs only on main (a branch copy cannot be dispatched to post a
+verdict) and runs:
 
-    python3 ops/ci/review-verdict.py write <pr> PASS --head <sha> --by <lane>
-    python3 ops/ci/review-verdict.py write <pr> FIX  --head <sha> --by <lane>
+    python3 ops/ci/review-verdict.py write <pr> PASS --head <sha>
+    python3 ops/ci/review-verdict.py write <pr> FIX  --head <sha>
 
-which a person with a token that may write commit statuses can also run.
+The writer is the run's actor (GITHUB_ACTOR; outside a workflow, the token's
+own login), never a name typed in. It must be on the allowlist
+.github/review-verdict/reviewers.txt as main holds it, and must not be the
+pull request's author or the author of any commit on it. The status
+description records it: "PASS by <login>".
 
 It posts the commit status `review-verdict` on that head: `success` for PASS,
 `failure` for FIX. A push makes a new head with no status, so a verdict is
@@ -25,7 +30,9 @@ It refuses, and posts nothing, when:
     longer the one that would merge), exit 3;
   - for PASS: any check run or commit status on that head is red or still
     pending, exit 4 (the PASS would vouch for a head that is not green yet).
-    Its own earlier `review-verdict` status is not counted.
+    Its own earlier `review-verdict` status is not counted;
+  - the writer is not on the allowlist, opened the pull request, or wrote a
+    commit on it (or a commit's author has no GitHub login), exit 5.
 A FIX is written whatever the checks say.
 
     python3 ops/ci/review-verdict.py merge-group
@@ -44,6 +51,7 @@ import json
 import os
 import re
 import subprocess
+from pathlib import Path
 import sys
 import urllib.error
 import urllib.request
@@ -137,6 +145,46 @@ def decide(pr_head: str, named_head: str, verdict: str, check_runs: list, status
     return 0, "ok"
 
 
+REVIEWERS = Path(__file__).resolve().parents[2] / ".github" / "review-verdict" / "reviewers.txt"
+COMMITS_CAP = 250  # GET /pulls/{n}/commits returns at most this many
+
+
+def read_reviewers(path: Path) -> set[str]:
+    """The logins in the allowlist: one per line, `#` starts a comment."""
+    out = set()
+    for line in path.read_text().splitlines():
+        login = line.split("#", 1)[0].strip()
+        if login:
+            out.add(login.lower())
+    return out
+
+
+def writer_refusal(actor: str, reviewers: set[str], pr_author: str, commit_authors: list) -> str | None:
+    """Why `actor` may not write the verdict, or None.
+
+    The writer is on the reviewers allowlist and wrote nothing under review:
+    not the pull request's author, and not the author of any commit on its
+    head. A commit whose author has no GitHub login cannot be cleared, so it
+    refuses too.
+    """
+    a = actor.lower()
+    if a not in reviewers:
+        return f"{actor} is not on the reviewers allowlist ({REVIEWERS.relative_to(REVIEWERS.parents[2])})"
+    if a == (pr_author or "").lower():
+        return f"{actor} opened this pull request; a review is someone else's"
+    for login in commit_authors:
+        if login is None:
+            return "a commit on the head has no GitHub author, so the writer cannot be shown not to be its author"
+        if a == login.lower():
+            return f"{actor} wrote a commit on this head; a review is someone else's"
+    return None
+
+
+def actor_login(tok: str) -> str:
+    """The writer: GITHUB_ACTOR in a workflow, else the token's own login."""
+    return os.environ.get("GITHUB_ACTOR") or api("/user", tok)["login"]
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -144,7 +192,8 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("pr", type=int)
     w.add_argument("verdict", choices=["PASS", "FIX"])
     w.add_argument("--head", required=True, help="the full sha of the head that was reviewed")
-    w.add_argument("--by", required=True, help="the reviewer's lane or name")
+    w.add_argument("--reviewers", type=Path, default=REVIEWERS,
+                   help="the allowlist of logins that may write a verdict")
     w.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "USAREUR-AF/goatcore"))
     w.add_argument("--dry-run", action="store_true")
     m = sub.add_parser("merge-group", help="the merge queue's half (the workflow runs it)")
@@ -170,13 +219,29 @@ def main(argv: list[str] | None = None) -> int:
         if not re.fullmatch(r"[0-9a-f]{40}", a.head):
             print("review-verdict: --head must be the full 40-character sha", file=sys.stderr)
             return 2
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}", a.by):
-            print("review-verdict: --by must be a lane or login: letters, digits, . _ -", file=sys.stderr)
+        try:
+            reviewers = read_reviewers(a.reviewers)
+        except OSError as e:
+            print(f"review-verdict: cannot read the reviewers allowlist: {e}", file=sys.stderr)
+            return 2
+        actor = actor_login(tok)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?", actor):
+            print(f"review-verdict: {actor!r} is not a GitHub login", file=sys.stderr)
             return 2
         pr = api(f"/repos/{a.repo}/pulls/{a.pr}", tok)
         if pr.get("state") != "open":
             print(f"review-verdict: refused: #{a.pr} is {pr.get('state')}", file=sys.stderr)
             return 3
+        commits = pages(f"/repos/{a.repo}/pulls/{a.pr}/commits", tok, "")
+        if len(commits) >= COMMITS_CAP:
+            print(f"review-verdict: refused: #{a.pr} has {COMMITS_CAP} or more commits, more than "
+                  "the API lists, so its authors cannot all be read", file=sys.stderr)
+            return 5
+        why = writer_refusal(actor, reviewers, (pr.get("user") or {}).get("login", ""),
+                             [(c.get("author") or {}).get("login") for c in commits])
+        if why:
+            print(f"review-verdict: #{a.pr}: refused: {why}", file=sys.stderr)
+            return 5
         runs = pages(f"/repos/{a.repo}/commits/{a.head}/check-runs", tok, "check_runs")
         statuses = pages(f"/repos/{a.repo}/commits/{a.head}/statuses", tok, "")
         code, msg = decide(pr["head"]["sha"], a.head, a.verdict, runs, statuses)
@@ -185,7 +250,7 @@ def main(argv: list[str] | None = None) -> int:
             return code
         state = "success" if a.verdict == "PASS" else "failure"
         body = {"state": state, "context": CONTEXT,
-                "description": f"{a.verdict} by {a.by}"[:140]}
+                "description": f"{a.verdict} by {actor}"[:140]}
         if not a.dry_run:
             api(f"/repos/{a.repo}/statuses/{a.head}", tok, "POST", body)
         print(f"review-verdict: #{a.pr} {a.head}: {state} ({body['description']})"

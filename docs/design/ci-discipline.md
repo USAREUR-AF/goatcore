@@ -251,15 +251,22 @@ The `ops-ci-guards` job in `ci.yml` runs on every pull request and on every push
 
 A cross-review leaves its verdict on the head it reviewed as the commit status `review-verdict`: `success` for PASS, `failure` for FIX. Because a commit status belongs to one commit, a push after the review makes a new head with no verdict, and the pull request needs a new review before it can merge.
 
-The review step is a manual run of `.github/workflows/review-verdict.yml`:
+The review step is a manual run of `.github/workflows/review-verdict.yml` on `main`:
 
 ```
-gh workflow run review-verdict.yml -f pr=<n> -f verdict=PASS -f head=<full sha> -f by=<lane>
+gh workflow run review-verdict.yml --ref main -f pr=<n> -f verdict=PASS -f head=<full sha>
 ```
 
-Its `verdict` job runs `ops/ci/review-verdict.py write`, which reads the pull request and every check run and commit status on the named head, and posts with the workflow's token. It refuses and posts nothing (exit 3) when the named head is not the pull request's head, or the pull request is closed. It refuses a PASS (exit 4) while any check run on the head is not completed with success, neutral or skipped, or any other commit status's newest state is not success. A FIX is posted whatever the checks say. Its `merge-group` job posts success on the merge queue's commit, as `commit-identity` does. Built: the script, its tests (`tests/test_review_verdict.py`) and the workflow. Measured: the script's decisions read against live pull requests, with `--dry-run`. The workflow's own posting runs once the file is on `main`, since GitHub dispatches only a workflow already on the default branch; not yet measured.
+Its `verdict` job runs only when the run's ref is `refs/heads/main`, so a dispatch with `--ref <branch>` cannot run a branch's copy of the workflow, the script or the allowlist. It runs `ops/ci/review-verdict.py write`, which reads the pull request, its commits, and every check run and commit status on the named head, and posts with the workflow's token. The writer is the run's actor (`github.actor`), not a name typed into the run. The writer must be on `.github/review-verdict/reviewers.txt` as `main` holds it. The writer must not be the pull request's author or the author of any commit on it; a commit whose author has no GitHub login, or a pull request with more commits than the API lists (250), is refused for the same reason. The status description records the writer: `PASS by <login>`.
 
-A person whose token may write commit statuses can run the script directly. A token that lacks that permission gets HTTP 403 from the statuses API; that is why the workflow, with its own `statuses: write`, is the review step.
+It refuses and posts nothing:
+- exit 3: the named head is not the pull request's head, or the pull request is closed;
+- exit 4: a PASS while any check run on the head is not completed with success, neutral or skipped, or any other commit status's newest state is not success (a FIX is posted whatever the checks say);
+- exit 5: the writer is not on the allowlist, or wrote what is under review.
+
+The allowlist ships empty: until the maintainer names the reviewers in it, every verdict is refused. Its `merge-group` job posts success on the merge queue's commit, as `commit-identity` does. Built: the script, its tests (`tests/test_review_verdict.py`), the allowlist file and the workflow. Measured: the script's head and check decisions read against live pull requests, with `--dry-run`. The workflow's own posting runs once the file is on `main`, since GitHub dispatches only a workflow already on the default branch; not yet measured.
+
+A person whose token may write commit statuses can run the script directly; the writer is then the token's own login, under the same rules. A token that lacks that permission gets HTTP 403 from the statuses API; that is why the workflow, with its own `statuses: write`, is the review step.
 
 Requiring the status is a ruleset change, made by an organization admin: add `review-verdict` to the `main-protection` ruleset's required status checks, with GitHub Actions as its only allowed source, so that a status a person posts with their own token does not satisfy it. Designed, not built.
 
