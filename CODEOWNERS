@@ -92,6 +92,7 @@
 /.github/workflows/peering-fixtures.yml                     @USAREUR-AF/goat-owners
 /.github/workflows/postgres-spock.yml                       @USAREUR-AF/goat-owners
 /.github/workflows/rc-validate.yml                          @USAREUR-AF/goat-owners
+/.github/workflows/release-attestations.yml                 @USAREUR-AF/goat-owners
 /.github/workflows/scorecard.yml                            @USAREUR-AF/goat-owners
 /.github/workflows/signal-federation-probe-image.yml        @USAREUR-AF/goat-owners
 /.github/workflows/signal-server.yml                        @USAREUR-AF/goat-owners
