@@ -1,38 +1,24 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Universal deploy-rollback coverage ratchet (ADR 1060), fail-closed.
+# Universal deploy-rollback coverage (ADR 1060), fail-closed.
 #
 # Every DEPLOYING ansible role (one whose tasks reference a container-deploy
-# primitive) must EITHER declare a meta-dependency on `rollback-ledger` in
-# its meta/main.yml OR appear in ops/ci/rollback-coverage-allowlist.txt (the
-# shrinking Phase-C migration list). A new deploying role is on neither, so
-# the build fails until it carries the ledger dependency — coverage can only
-# grow.
+# primitive) declares a meta-dependency on `rollback-ledger` in its
+# meta/main.yml. Phase C migrated every deploying role, so there are no
+# exceptions: a new deploying role fails the build until it carries the
+# ledger dependency.
 #
-# Three checks:
-#   1. Every deploying role is covered OR allowlisted.
-#   2. Every allowlist entry is still a deploying role (no stale rows).
-#   3. The allowlist length is <= ROLLBACK_COVERAGE_BASELINE (only shrinks;
-#      Phase C lowers the baseline as it migrates roles).
-#
-# Mirrors ops/ci/check-vendor-surface-ratchet.sh. Whole-tree (not diff-scoped)
-# so it holds on every PR. References: docs/design/universal-deploy-rollback.md.
+# Whole-tree (not diff-scoped) so it holds on every PR.
+# References: docs/design/universal-deploy-rollback.md.
 set -euo pipefail
 
 ROOT="${1:-.}"
 ROLES_DIR="$ROOT/ops/ansible/roles"
-ALLOWLIST="$ROOT/ops/ci/rollback-coverage-allowlist.txt"
-
-# Baseline = 0 after the Phase C fan-out (all 55 deploying roles covered;
-# pilots goat-zenoh-portal + panoscope migrated). Lower this as Phase C
-# migrates roles. The allowlist may never exceed it.
-ROLLBACK_COVERAGE_BASELINE=0
 
 note() { echo "$*"; }
 
 [ -d "$ROLES_DIR" ] || { echo "FAIL: no roles dir at $ROLES_DIR"; exit 1; }
-[ -f "$ALLOWLIST" ] || { echo "FAIL: no allowlist at $ALLOWLIST"; exit 1; }
 
 # The deploying-role universe = (A) ∪ (B):
 #   (A) roles whose tasks/ OR handlers/ reference a container-deploy primitive.
@@ -61,13 +47,6 @@ deploying_roles() {
   } | sort -u
 }
 
-# Read allowlist (strip comments/blanks).
-ALLOW=()
-while IFS= read -r a; do
-  ALLOW+=("$a")
-done < <(command grep -vE '^\s*(#|$)' "$ALLOWLIST" | sed 's/[[:space:]]//g' | sort -u)
-is_allowlisted() { local r="$1"; (( ${#ALLOW[@]} > 0 )) || return 1; for a in "${ALLOW[@]}"; do [ "$a" = "$r" ] && return 0; done; return 1; }
-
 # A role is covered if its meta/main.yml names the rollback-ledger dependency.
 is_covered() {
   local meta="$ROLES_DIR/$1/meta/main.yml"
@@ -81,52 +60,25 @@ while IFS= read -r r; do
   DEPLOYING+=("$r")
 done < <(deploying_roles)
 
-# 1. Every deploying role covered or allowlisted.
+# Every deploying role covered.
 uncovered=()
 if (( ${#DEPLOYING[@]} > 0 )); then
   for r in "${DEPLOYING[@]}"; do
     if is_covered "$r"; then continue; fi
-    if is_allowlisted "$r"; then continue; fi
     uncovered+=("$r")
   done
 fi
 if [ "${#uncovered[@]}" -gt 0 ]; then
-  note "FAIL: deploying role(s) with neither a rollback-ledger meta-dependency nor an allowlist entry:"
+  note "FAIL: deploying role(s) with no rollback-ledger meta-dependency:"
   for r in "${uncovered[@]}"; do note "  - $r"; done
   note "  Add to roles/<role>/meta/main.yml:"
   note "    dependencies:"
   note "      - role: rollback-ledger"
   note "        vars: { rollback_component: <role>, rollback_artifact_type: image, rollback_ref: \"{{ <role>_image }}\" }"
-  note "  (or, transitionally, add the role to $ALLOWLIST). See docs/design/universal-deploy-rollback.md."
-  fail=1
-fi
-
-# 2. No stale allowlist rows (must still be deploying roles).
-stale=()
-if (( ${#ALLOW[@]} > 0 )); then
-  for a in "${ALLOW[@]}"; do
-    found=0
-    if (( ${#DEPLOYING[@]} > 0 )); then
-      for r in "${DEPLOYING[@]}"; do [ "$r" = "$a" ] && { found=1; break; }; done
-    fi
-    [ "$found" -eq 0 ] && stale+=("$a")
-  done
-fi
-if [ "${#stale[@]}" -gt 0 ]; then
-  note "FAIL: allowlist entries that are no longer deploying roles (remove them):"
-  for a in "${stale[@]}"; do note "  - $a"; done
-  fail=1
-fi
-
-# 3. Allowlist length only shrinks.
-allow_len="${#ALLOW[@]}"
-if [ "$allow_len" -gt "$ROLLBACK_COVERAGE_BASELINE" ]; then
-  note "FAIL: allowlist has $allow_len rows; baseline is $ROLLBACK_COVERAGE_BASELINE (must only shrink)."
-  note "  A deploying role was added to the allowlist instead of being covered. See ADR 1060."
+  note "  See docs/design/universal-deploy-rollback.md."
   fail=1
 fi
 
 if [ "$fail" -ne 0 ]; then exit 1; fi
 
-covered=$(( ${#DEPLOYING[@]} - allow_len ))
-note "ok: rollback coverage — ${#DEPLOYING[@]} deploying roles, ${covered} covered, ${allow_len}/${ROLLBACK_COVERAGE_BASELINE} allowlisted (shrinking)."
+note "ok: rollback coverage — ${#DEPLOYING[@]} deploying roles, ${#DEPLOYING[@]} covered."

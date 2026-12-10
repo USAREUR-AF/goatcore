@@ -160,7 +160,6 @@
   "ops/ci/check-standup-golden-path.py::main": 38.6,
   "ops/ci/check-standup-golden-path.py::run_checks": 471.1,
   "ops/ci/check-test-coverage-wired.py::harvest_test_steps": 36.6,
-  "ops/ci/check-test-coverage-wired.py::load_allowlist": 31.3,
   "ops/ci/check-test-coverage-wired.py::main": 231.0,
   "ops/ci/check-test-coverage-wired.py::modules_with_tests": 31.9,
   "ops/ci/check-threat-model.py::check": 48.3,
