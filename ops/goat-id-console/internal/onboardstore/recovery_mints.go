@@ -110,3 +110,16 @@ func (s *Store) RecoveryMintsFor(ctx context.Context, subject string) ([]Recover
 	}
 	return out, nil
 }
+
+// RecentRecoveryMintSubjects lists the identities with a recovery code minted
+// at or after since (Unix seconds), from every site whose rows have
+// replicated here: the people whose code sessions the sweeper reads.
+func (s *Store) RecentRecoveryMintSubjects(ctx context.Context, since int64) ([]string, error) {
+	var out []string
+	err := s.db.SelectContext(ctx, &out, `
+		SELECT DISTINCT subject FROM recovery_code_mints WHERE minted_at >= $1 ORDER BY subject`, since)
+	if err != nil {
+		return nil, fmt.Errorf("recent recovery mints: %w", err)
+	}
+	return out, nil
+}

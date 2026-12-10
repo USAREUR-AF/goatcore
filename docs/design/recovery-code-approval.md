@@ -181,5 +181,5 @@ What the sweeper reads is the mint record and Kratos's own session record; it ke
 | 4a | The notice of every mint (§4a), to the current address | built; to the previous address for 30 days after a change: designed, not built |
 | 4b1 | The console's hook route and the rule of §4b item 4 (`POST /internal/recovery/passkey-registered`, `RECOVERY_HOOK_TOKEN`, `internal/handlers/recovery_sessions.go`; inventory C52) | built |
 | 4b2 | The Kratos `web_hook`, the two-member network `kratos-console-hook` and `ory_recovery_hook_token` in the `ory` and `id-admin-console` roles | designed, not built |
-| 4b3 | The sweeper | designed, not built |
+| 4b3 | The sweeper (`Server.SweepRecoverySessions`, every minute from `cmd/console`, at every site) | built |
 | 5 | The import's request for a released person (§4) | designed, not built |
