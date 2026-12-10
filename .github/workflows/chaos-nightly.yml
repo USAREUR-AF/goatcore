@@ -25,7 +25,8 @@ name: chaos-nightly
 # defect. The harness runs scenarios/kratos-c2-platform-admin-grant-hub-only.sh
 # (TM-state-5, ADR 1205 D10: only the hub makes a platform admin) with
 # HARNESS_PLANT=skip-hub-check, the hub check answering yes for every node.
-# The job passes only when that scenario fails.
+# The job passes only when that scenario fails on its PLATFORM-ADMIN checks
+# (site A applied site B's grant) and its steps hit no harness error.
 # CI only: it starts its own containers and never reaches a goatnet.
 
 on:
@@ -221,9 +222,19 @@ jobs:
           ops/postgres/spock/tests/partition-harness/run.sh kratos-c2-platform-admin-grant-hub-only || rc=$?
           echo "partition harness exited $rc"
           st="$(awk -F'\t' '$1 == "kratos-c2-platform-admin-grant-hub-only" { print $2 }' "$RESULTS")"
-          if [ "$st" = FAIL ]; then
-            echo "planted defect (admission without the hub check): caught, the hub-only scenario failed" >> "$GITHUB_STEP_SUMMARY"
+          touch "$HARNESS_FAILS"
+          # Caught means the planted failure itself: site A applied a PLATFORM-ADMIN
+          # grant that site B made. A scenario that failed for another reason, its
+          # steps exiting on an error (a container, a timeout, a fixture), is not.
+          d10="$(grep -c "a: [XW]'s groups when B's [A-Z]* arrives: got '[^']*PLATFORM-ADMIN" "$HARNESS_FAILS" || true)"
+          other="$(grep -c 'harness error' "$HARNESS_FAILS" || true)"
+          if [ "$st" = FAIL ] && [ "$d10" -gt 0 ] && [ "$other" -eq 0 ]; then
+            echo "planted defect (admission without the hub check): caught, site A applied site B's PLATFORM-ADMIN grant ($d10 check(s))" >> "$GITHUB_STEP_SUMMARY"
             sed 's/^/    /' "$HARNESS_FAILS" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$st" = FAIL ]; then
+            echo "planted defect (admission without the hub check): the hub-only scenario failed for another reason (PLATFORM-ADMIN checks failed: $d10, harness errors: $other)" >> "$GITHUB_STEP_SUMMARY"
+            sed 's/^/    /' "$HARNESS_FAILS" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           else
             echo "planted defect (admission without the hub check): NOT caught, the hub-only scenario reported '${st:-no result}'" >> "$GITHUB_STEP_SUMMARY"
             exit 1
