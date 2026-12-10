@@ -1133,13 +1133,21 @@ mod catalog_tests {
     /// names only tools the back-out starts.
     #[test]
     fn the_phase_catalog_describes_backouts_steps() {
-        let source = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/src/federate/backout.rs"
-        ));
+        // The module's source: backout.rs and every file under backout/.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/federate");
+        let mut files = vec![dir.join("backout.rs")];
+        files.extend(
+            std::fs::read_dir(dir.join("backout"))
+                .unwrap()
+                .map(|e| e.unwrap().path()),
+        );
+        let source: String = files
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect();
         let step = regex::Regex::new(r"(?m)^//!\s+(\d+)\s+([a-z]+)\s").unwrap();
         let documented: std::collections::BTreeSet<(String, String)> = step
-            .captures_iter(source)
+            .captures_iter(&source)
             .map(|c| (c[1].to_string(), c[2].to_string()))
             .collect();
         assert_eq!(
