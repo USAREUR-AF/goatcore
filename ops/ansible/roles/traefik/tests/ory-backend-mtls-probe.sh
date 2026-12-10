@@ -328,7 +328,7 @@ ready() { # <container> <port> <path>: the listener answers <path> to Traefik's 
     p="$(port_of "$1" "$2")"; [ -n "$p" ] || return 1
     curl -sfk --cert "$WORK/svid-traefik/svid.0.pem" --key "$WORK/svid-traefik/svid.0.key" "https://127.0.0.1:$p$3"
 }
-start_ory() { # <svid dir>: Kratos and Hydra with that directory as their SVID files
+start_ory() { # <kratos svid dir> <hydra svid dir>: each program with its own SVID files
     if [ -z "$CONTROL" ]; then
         k_auth=(-e GOAT_TLS_CLIENT_CA_FILE=/etc/goat-svid/bundle.pem -e "GOAT_TLS_CLIENT_SPIFFE_IDS=$KRATOS_CLIENTS")
         h_auth=(-e GOAT_TLS_CLIENT_CA_FILE=/etc/goat-svid/bundle.pem -e "GOAT_TLS_CLIENT_SPIFFE_IDS=$HYDRA_CLIENTS")
@@ -338,10 +338,10 @@ start_ory() { # <svid dir>: Kratos and Hydra with that directory as their SVID f
     ory_run "$KRATOS_IMAGE" "$KRATOS_DSN" -d --name "$TAG-kratos" --network-alias kratos-real \
         -p 127.0.0.1::4433 -v "$WORK/$1:/etc/goat-svid:ro" "${k_auth[@]}" -- serve -c /etc/config/kratos.yaml >/dev/null
     ory_run "$HYDRA_IMAGE" "$HYDRA_DSN" -d --name "$TAG-hydra" --network-alias hydra-real \
-        -p 127.0.0.1::4444 -v "$WORK/$1:/etc/goat-svid:ro" "${h_auth[@]}" -- serve -c /etc/config/hydra.yaml all >/dev/null
+        -p 127.0.0.1::4444 -v "$WORK/$2:/etc/goat-svid:ro" "${h_auth[@]}" -- serve -c /etc/config/hydra.yaml all >/dev/null
     wait_for 90 ready "$TAG-kratos" 4433 /health/ready && wait_for 90 ready "$TAG-hydra" 4444 /health/ready
 }
-start_ory kratos || die "Kratos or Hydra did not become ready"
+start_ory kratos hydra || die "Kratos or Hydra did not become ready"
 KP="$(port_of "$TAG-kratos" 4433)"
 HP="$(port_of "$TAG-hydra" 4444)"
 # hoptap answers for kratos and hydra, the names Traefik dials, and relays to
@@ -382,6 +382,11 @@ tls() { # <port> <svid dir or none> <openssl s_client args...>: "ok <cipher> <gr
         printf 'noalert %s\n' "$(printf '%s\n' "$out" | grep -i -m1 -E 'error|refused|errno' || echo 'no alert')"
     fi
 }
+server_id() { # <port>: the URI SAN of the certificate the listener presents
+    printf '' | openssl s_client -connect "127.0.0.1:$1" -cert "$WORK/svid-traefik/svid.0.pem" \
+        -key "$WORK/svid-traefik/svid.0.key" -tls1_3 -groups P-256 2>/dev/null \
+        | openssl x509 -noout -ext subjectAltName 2>/dev/null | grep -o 'URI:spiffe://[^, ]*' | sed 's/^URI://' | head -1
+}
 tap_of() { docker logs "$TAG-tap-$1" 2>/dev/null | grep '"tls":true' | tail -1 || true; }
 field() { printf '%s' "$2" | sed -n "s/.*\"$1\":\"\\([^\"]*\\)\".*/\\1/p"; }
 
@@ -413,8 +418,10 @@ listener() { # <k|h> <name> <container> <port> <published port> <spiffe id> <hos
         *) fail "approved: om-${k}4 the hop carried no TLS 1.3 AES-GCM handshake (${tap:-no TLS connection})" ;;
     esac
     got="$(tls "$pub" svid-traefik -tls1_3 -ciphersuites TLS_AES_256_GCM_SHA384 -groups P-256)"
+    sid="$(server_id "$pub")"
+    [ "$sid" = "$id" ] || got="$got; listener presents ${sid:-no SPIFFE ID}, expected $id"
     case "$got" in
-        "ok TLS_AES_256_GCM_SHA384"*) pass "approved: om-${k}5 $name's $port: TLS 1.3 TLS_AES_256_GCM_SHA384 over P-256 with Traefik's SVID, $name's SVID verified against the SPIRE bundle" ;;
+        "ok TLS_AES_256_GCM_SHA384") pass "approved: om-${k}5 $name's $port: TLS 1.3 TLS_AES_256_GCM_SHA384 over P-256 with Traefik's SVID, $name's SVID ($id) verified against the SPIRE bundle" ;;
         *) fail "approved: om-${k}5 $name's $port did not complete TLS 1.3 AES-256-GCM over P-256 with Traefik's SVID ($got)" ;;
     esac
 
@@ -466,7 +473,7 @@ listener h hydra "$TAG-hydra" 4444 "$HP" "$HYDRA_ID" "$HYDRA_HOST" /.well-known/
 
 # --- refused at Traefik: both listeners with another SPIFFE ID -----------------
 docker rm -f "$TAG-kratos" "$TAG-hydra" >/dev/null
-start_ory other || die "Kratos or Hydra with the other SVID did not start"
+start_ory other other || die "Kratos or Hydra with the other SVID did not start"
 for pair in "k $KRATOS_HOST /health/ready kratos" "h $HYDRA_HOST /.well-known/openid-configuration hydra"; do
     set -- $pair
     got="$(request "$2" "$3")"
