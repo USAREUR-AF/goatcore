@@ -290,3 +290,27 @@ YAML
   [ "$status" -ne 0 ]
   [[ "$output" == *"broken.yaml: a record needs recorded"* ]]
 }
+
+@test "a driver-named group limits the judged hosts when the run has no -l" {
+  pins zagros_dev_hosts "$E" "$H3"
+  ARGS=(-i inventory/hosts.ini idp-deploy.yml -e target=zagros_hosts)
+  run_gate GOAT_REHEARSAL_GROUP=zagros_hosts
+  [ "$status" -eq 0 ]
+  run_gate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"dev-01 (zagros_dev_hosts) is pinned to sha256:$E"* ]]
+}
+
+@test "the run's own -l wins over the driver-named group" {
+  pins zagros_dev_hosts "$E" "$H3"
+  ARGS=(-i inventory/hosts.ini idp-deploy.yml -e target=zagros_hosts -l dev-01)
+  run_gate GOAT_REHEARSAL_GROUP=zagros_hosts
+  [ "$status" -ne 0 ]
+}
+
+@test "deploy-component.sh names the group on every play it runs" {
+  DC="$BATS_TEST_DIRNAME/../ops/scripts/deploy-component.sh"
+  plays=$(grep -cE '^[[:space:]]+\.\./scripts/ansible-preflight\.sh \$INV' "$DC")
+  named=$(grep -c 'GOAT_REHEARSAL_GROUP="\$G" ../scripts/with-aws' "$DC")
+  [ "$plays" -eq "$named" ]
+}

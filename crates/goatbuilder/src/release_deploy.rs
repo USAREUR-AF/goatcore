@@ -642,6 +642,7 @@ pub(crate) fn rollback(
         }
         let args = push::deploy_args(repo, &inv, &r.play, &r.target_flag, g, None, &extra);
         let mut cmd = push::ansible_cmd(repo, "preflight", &args);
+        cmd.env(push::REHEARSAL_GROUP_ENV, g);
         if dry_run {
             checks.push(row(format!("{g}: DRY: {}", cmd.line_from(repo))));
             checks.push(row(format!("{g}: DRY: would read /var/lib/goat/{}/deploy-history.jsonl on {g} and require a rollback row", c.ledger)));

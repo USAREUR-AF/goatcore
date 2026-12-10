@@ -785,7 +785,7 @@ print(short(sys.argv[1]))" "$TARGET")"
     _vars="$("$PY" -c 'import json,sys; print(json.dumps({sys.argv[1]: sys.argv[2], "rollback_row_action": "rollback"}))' "$VAR" "$TARGET")"
     LOG="$LOGDIR/goat-rollback-$COMP-$G-$TS.log"
     # shellcheck disable=SC2086 # INV is words; the names in it hold no space
-    ( cd "$REPO/ops/ansible" && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws "$AWS_PROFILE_DEPLOY" -- \
+    ( cd "$REPO/ops/ansible" && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES GOAT_REHEARSAL_GROUP="$G" ../scripts/with-aws "$AWS_PROFILE_DEPLOY" -- \
         ../scripts/ansible-preflight.sh $INV$PLAY_INV "$PLAY_WORD" ${TARGET_FLAG}"$G" ${ROUTER_VARS[@]+"${ROUTER_VARS[@]}"} -e "$_vars" ) > "$LOG" 2>&1 && PLAY_RC=0 || PLAY_RC=$?
     RECAP="$(grep -A8 'PLAY RECAP' "$LOG" | grep -E 'ok=' || true)"
     if [ -n "$RECAP" ]; then printf '%s\n' "$RECAP" | while IFS= read -r l; do note "$G: $l"; done; fi
@@ -856,7 +856,7 @@ if [ "$RELEASE_MODE" = rollback ]; then
     # The rows before the play: a rollback row that was there already is not this run's.
     BEFORE="$(ansible_read "$G" "tail -n 1 /var/lib/goat/$LEDGER/deploy-history.jsonl 2>/dev/null || echo NO_LEDGER" -o 2>/dev/null || true)"
     # shellcheck disable=SC2086 # INV and RB_VARS are words; the names in them hold no space
-    ( cd "$REPO/ops/ansible" && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws "$AWS_PROFILE_DEPLOY" -- \
+    ( cd "$REPO/ops/ansible" && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES GOAT_REHEARSAL_GROUP="$G" ../scripts/with-aws "$AWS_PROFILE_DEPLOY" -- \
         ../scripts/ansible-preflight.sh $INV$PLAY_INV "$PLAY_WORD" ${TARGET_FLAG}"$G" ${ROUTER_VARS[@]+"${ROUTER_VARS[@]}"} $RB_VARS ${RB_PLAY[@]+"${RB_PLAY[@]}"} ) > "$LOG" 2>&1 && PLAY_RC=0 || PLAY_RC=$?
     RECAP="$(grep -A8 'PLAY RECAP' "$LOG" | grep -E 'ok=' || true)"
     if [ -z "$RECAP" ] && grep -q 'skipping: no hosts matched' "$LOG"; then
@@ -938,7 +938,7 @@ for G in $MEMBERS; do
       [ "$TRANSPORT_KIND" != door ] || open_door || note "$G: door to $NAME did not re-open; trying the play anyway"
       run_play() {
         # shellcheck disable=SC2086 # INV and PLAY_INV are words; the names in them hold no space
-        ( cd "$REPO/ops/ansible" && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws "$AWS_PROFILE_DEPLOY" -- \
+        ( cd "$REPO/ops/ansible" && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES GOAT_REHEARSAL_GROUP="$G" ../scripts/with-aws "$AWS_PROFILE_DEPLOY" -- \
             ../scripts/ansible-preflight.sh $INV$PLAY_INV "$PLAY_WORD" ${TARGET_FLAG}"$G" ${ROUTER_VARS[@]+"${ROUTER_VARS[@]}"} ${EXTRA_VARS[@]+"${EXTRA_VARS[@]}"} ${LIMIT[@]+"${LIMIT[@]}"} ) > "$1" 2>&1 \
           && DEPLOY_RC=0 || DEPLOY_RC=$?
       }
@@ -982,7 +982,7 @@ for G in $MEMBERS; do
         else
           note "$G: then $THEN_PLAY, for $COMP's router"
           # shellcheck disable=SC2086 # INV is words; the names in it hold no space
-          ( cd "$REPO/ops/ansible" && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws "$AWS_PROFILE_DEPLOY" -- \
+          ( cd "$REPO/ops/ansible" && OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES GOAT_REHEARSAL_GROUP="$G" ../scripts/with-aws "$AWS_PROFILE_DEPLOY" -- \
               ../scripts/ansible-preflight.sh $INV "$THEN_PLAY" -e "target=$G" ${LIMIT[@]+"${LIMIT[@]}"} ) > "$THEN_LOG" 2>&1 && THEN_RC=0 || THEN_RC=$?
           THEN_RECAP="$(grep -A8 'PLAY RECAP' "$THEN_LOG" | grep -E 'ok=' || true)"
           printf '%s\n' "$THEN_RECAP" | sed 's/^/      /'

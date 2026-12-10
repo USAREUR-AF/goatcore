@@ -242,7 +242,12 @@ it. The gate does not interpret the run's arguments: it passes the run's own
 `-i`, `-l` and `-e` arguments verbatim to `ansible-inventory --list` (no `-i`:
 the `ansible.cfg` inventory), with the run's directory as playbook directory, so
 the hosts it targets and each host's variables come from Ansible, with
-`group_vars/all`, group and host vars and `-e` precedence applied. For every
+`group_vars/all`, group and host vars and `-e` precedence applied. A run with no
+`-l` of its own is limited to `GOAT_REHEARSAL_GROUP` when set: `deploy-component.sh`
+and `goatbuilder deploy`, `rollback` and the release-file path set it to the
+member group the play runs on (the play targets that group through `-e`), so an
+out-of-line pin on one goatnet does not refuse deploys to another. Without
+either, every inventory host is judged. For every
 targeted host in a member group of a goatnet a passing record governs, each
 component the newest governing record names must have its image variable
 defined and set to the record's digest or one of its rollback digests, whatever
