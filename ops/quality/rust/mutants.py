@@ -59,7 +59,7 @@ def tmpdir_with_repo_links() -> str:
     return d
 
 
-def run_mutants(extra: list[str], out: Path) -> int:
+def run_mutants(extra: list[str], out: Path, shard: bool = True) -> int:
     want = load()["tools"]["cargo-mutants"]
     have = subprocess.run(["cargo", "mutants", "--version"], capture_output=True, text=True).stdout.split()
     if have[-1:] != [want]:
@@ -69,8 +69,8 @@ def run_mutants(extra: list[str], out: Path) -> int:
     jobs = min(int(os.environ.get("MUTANTS_JOBS", "4")), 16)
     args = ["cargo", "mutants", "--dir", str(CRATES), "-o", str(out), "-j", str(jobs),
             "--timeout-multiplier", os.environ.get("MUTANTS_TIMEOUT_MULTIPLIER", "3"),
-            "--cargo-arg=--locked", "--no-times"]
-    if os.environ.get("MUTANTS_SHARD"):
+            "--cargo-arg=--locked"]
+    if shard and os.environ.get("MUTANTS_SHARD"):
         args += ["--shard", os.environ["MUTANTS_SHARD"]]
     out.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, TMPDIR=tmpdir_with_repo_links())
@@ -132,7 +132,8 @@ def cmd_scope(a) -> int:
     rerun = ["--re", "|".join(re.escape(n) for n in names)]
     for f in scopes[a.name]["files"]:
         rerun += ["-f", f]
-    return run_mutants(rerun + ["-p", pkg, *test_args(pkg)], out / "pass2")
+    # pass 1 was the shard; pass 2 retests all of its missed mutants
+    return run_mutants(rerun + ["-p", pkg, *test_args(pkg)], out / "pass2", shard=False)
 
 
 def cmd_scopes(_a) -> int:
