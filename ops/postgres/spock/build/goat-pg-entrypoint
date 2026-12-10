@@ -8,7 +8,7 @@
 #             with the certificate in GOAT_PG_TLS_DIR; pg_hba.conf is used as it is.
 #   required  as on, and the server reads the TLS form of its pg_hba.conf (goat-pg-hba-tls):
 #             every TCP connection is TLS with a client certificate whose subject CN
-#             verify-full checks against the role, directly or through a pg_ident map.
+#             verify-full checks against the role name.
 #
 # GOAT_PG_TLS_DIR (default /etc/postgresql/tls) holds server.crt (with the name clients dial
 # in its subjectAltName), server.key (owned by postgres, mode 0600) and ca.crt (the bundle

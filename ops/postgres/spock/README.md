@@ -131,9 +131,10 @@ module loads, which runs its self-tests, before the server starts.
 | `ca.crt` | the bundle that verifies client certificates: the site's SPIRE trust bundle |
 
 Each client connects with `sslmode=verify-full` and its own certificate.
-`clientcert=verify-full` checks the certificate's subject CN against the database
-role the client logs in as, directly or through the rule's `pg_ident.conf` map,
-after the role's password.
+On a rule with a password method, `clientcert=verify-full` checks the
+certificate's subject CN against the name of the database role the client logs in
+as, after the role's password; Postgres accepts no `pg_ident.conf` map there. A
+rule with the `cert` method takes a `map=`, which maps a CN to a role.
 
 With `required`, `goat-pg-hba-tls` writes `/run/postgresql/pg_hba-tls.conf` from
 `GOAT_PG_HBA_SOURCE` (default `/etc/postgresql/pg_hba.conf`), and the server reads
