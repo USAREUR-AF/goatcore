@@ -380,7 +380,7 @@ fn absorb_ory_page(index: &mut OryPrivilegeIndex, body: &str) -> anyhow::Result<
 /// Read every Ory identity once and retain only the email hash and login-group
 /// set needed by the quarantine gate. Raw identity data never reaches output.
 pub(crate) async fn read_ory_privileges(
-    cfg: &super::super::admin::OryEnvConfig,
+    cfg: &crate::cmd::admin::OryEnvConfig,
 ) -> anyhow::Result<OryPrivilegeIndex> {
     const PAGE_SIZE: usize = 250;
     const SAFETY_CAP: usize = 5000;
@@ -392,7 +392,7 @@ pub(crate) async fn read_ory_privileges(
              '{}/admin/identities?page={page}&per_page={PAGE_SIZE}'",
             cfg.kratos_admin_url
         );
-        let (code, body) = super::super::admin::run_ssh_curl(cfg, &query, None).await?;
+        let (code, body) = crate::cmd::admin::run_ssh_curl(cfg, &query, None).await?;
         if code != 200 {
             anyhow::bail!("Ory identity lookup page {page} returned HTTP {code}");
         }
@@ -812,7 +812,7 @@ pub fn membership_path(scope: &str) -> Option<PathBuf> {
 /// outside a checkout.
 fn membership_root() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
-    let root = super::super::admin::discover_repo_root(&cwd)?;
+    let root = crate::cmd::admin::discover_repo_root(&cwd)?;
     Some(root.join(MEMBERSHIP_DIR))
 }
 
@@ -2559,7 +2559,7 @@ async fn apply_plan(nb: &NetbirdClient, plan: &Plan) -> Applied {
     let mut ops = 0;
     let res: anyhow::Result<()> = async {
         for (name, ids) in &adds {
-            let groups = nb.list_groups().await.map_err(super::super::members::map_nb_err)?;
+            let groups = nb.list_groups().await.map_err(crate::cmd::members::map_nb_err)?;
             let g = groups
                 .iter()
                 .find(|g| &g.name == name)
@@ -2568,8 +2568,8 @@ async fn apply_plan(nb: &NetbirdClient, plan: &Plan) -> Applied {
             set.extend(ids.iter().cloned());
             nb.update_group_peers(&g.id, &g.name, &set.into_iter().collect::<Vec<_>>())
                 .await
-                .map_err(super::super::members::map_nb_err)?;
-            let verify = nb.list_groups().await.map_err(super::super::members::map_nb_err)?;
+                .map_err(crate::cmd::members::map_nb_err)?;
+            let verify = nb.list_groups().await.map_err(crate::cmd::members::map_nb_err)?;
             let have: BTreeSet<&str> = verify
                 .iter()
                 .find(|v| &v.name == name)
@@ -2581,16 +2581,16 @@ async fn apply_plan(nb: &NetbirdClient, plan: &Plan) -> Applied {
             ops += ids.len();
         }
         for (name, ids) in &removes {
-            let groups = nb.list_groups().await.map_err(super::super::members::map_nb_err)?;
+            let groups = nb.list_groups().await.map_err(crate::cmd::members::map_nb_err)?;
             let Some(g) = groups.iter().find(|g| &g.name == name) else { continue };
             let keep: Vec<String> =
                 g.peers.iter().map(|p| p.id.clone()).filter(|id| !ids.contains(id)).collect();
             nb.update_group_peers(&g.id, &g.name, &keep)
                 .await
-                .map_err(super::super::members::map_nb_err)?;
+                .map_err(crate::cmd::members::map_nb_err)?;
             ops += ids.len();
         }
-        let after = nb.list_groups().await.map_err(super::super::members::map_nb_err)?;
+        let after = nb.list_groups().await.map_err(crate::cmd::members::map_nb_err)?;
         for (name, ids) in &removes {
             if let Some(g) = after.iter().find(|g| &g.name == name) {
                 if let Some(left) = g.peers.iter().find(|p| ids.contains(&p.id)) {
@@ -2620,7 +2620,7 @@ impl Live {
 }
 
 async fn read_live(nb: &NetbirdClient) -> anyhow::Result<Live> {
-    use super::super::members::{covered_group_ids, map_nb_err};
+    use crate::cmd::members::{covered_group_ids, map_nb_err};
     let peers = nb.list_peers().await.map_err(map_nb_err)?;
     let groups = nb.list_groups().await.map_err(map_nb_err)?;
     let policies = nb.list_policies().await.map_err(map_nb_err)?;
@@ -2650,11 +2650,8 @@ pub async fn run_apply(ctx: &crate::cmd::Ctx, a: ApplyArgs) -> anyhow::Result<()
     }
     let decl = load_decl(&a.file, &a.scope)?;
     let prefix = scope_prefix(&a.scope);
-    let tax = super::super::acl::declaration(
-        &ctx.profile,
-        a.acl_declaration.as_deref(),
-        "warrant apply",
-    )?;
+    let tax =
+        crate::cmd::acl::declaration(&ctx.profile, a.acl_declaration.as_deref(), "warrant apply")?;
     if let Ok(m) = tax.model(&a.scope) {
         if m.prefix != prefix {
             anyhow::bail!(
@@ -2704,7 +2701,7 @@ pub async fn run_apply(ctx: &crate::cmd::Ctx, a: ApplyArgs) -> anyhow::Result<()
         .any(|p| guarded_ids.contains(&p.id) && panoscope_core::peername::rest(&p.name).is_some());
     let ory = if needs_ory {
         Some(
-            match super::super::admin::native_ory_config_for(Some(&a.scope), &ctx.profile) {
+            match crate::cmd::admin::native_ory_config_for(Some(&a.scope), &ctx.profile) {
                 Some(cfg) => read_ory_privileges(&cfg).await,
                 None => Err(anyhow::anyhow!(
                     "no Ory admin configuration for scope `{}`",
