@@ -24,7 +24,7 @@ def result(t1=1000.0, t8=4000.0, rss=10000):
     }
 
 
-def run(tmp_path, res, history_rows=None, append=True, runner="ubuntu-24.04"):
+def run(tmp_path, res, history_rows=None, append=True, runner="ubuntu-24.04", cpu="Example CPU"):
     rpath = tmp_path / "result.json"
     rpath.write_text(json.dumps(res))
     hpath = tmp_path / "relay.csv"
@@ -36,7 +36,7 @@ def run(tmp_path, res, history_rows=None, append=True, runner="ubuntu-24.04"):
     spath = tmp_path / "summary.md"
     args = [
         "--result", str(rpath), "--history", str(hpath), "--commit", "a" * 40,
-        "--trigger", "push", "--runner", runner, "--cpu-model", "Example CPU",
+        "--trigger", "push", "--runner", runner, "--cpu-model", cpu,
         "--summary", str(spath),
     ]
     if append:
@@ -45,9 +45,9 @@ def run(tmp_path, res, history_rows=None, append=True, runner="ubuntu-24.04"):
     return hpath, spath
 
 
-def history(n, t1=1000.0, t8=4000.0, rss=10000, runner="ubuntu-24.04"):
+def history(n, t1=1000.0, t8=4000.0, rss=10000, runner="ubuntu-24.04", cpu="Example CPU"):
     meta = {"utc": "2026-12-10T00:00:00Z", "commit": "b" * 40, "trigger": "push",
-            "runner": runner, "cpu_model": "Example CPU"}
+            "runner": runner, "cpu_model": cpu}
     rows = []
     for _ in range(n):
         rows += pc.rows_for(result(t1, t8, rss), [], meta)
@@ -129,6 +129,17 @@ def test_rows_of_another_runner_label_are_not_a_baseline(tmp_path):
     old = history(10, runner="ubuntu-24.04-arm")
     hpath, _ = run(tmp_path, result(t8=1.0), old)
     assert by(new_rows(hpath, len(old)), 8, "throughput")["verdict"] == "baseline 0/10"
+
+
+def test_rows_of_another_cpu_model_are_not_a_baseline(tmp_path):
+    # Measured: one label ran on two EPYC models whose 8-flow medians differ by 25%.
+    old = history(10, t8=4000.0, cpu="Model A") + history(3, t8=3000.0, cpu="Model B")
+    hpath, _ = run(tmp_path, result(t8=3000.0), old, cpu="Model B")
+    assert by(new_rows(hpath, len(old)), 8, "throughput")["verdict"] == "baseline 3/10"
+    old += history(7, t8=3000.0, cpu="Model B")
+    hpath, _ = run(tmp_path, result(t8=3000.0), old, cpu="Model B")
+    r = by(new_rows(hpath, len(old)), 8, "throughput")
+    assert r["baseline"] == "3000.0" and r["verdict"] == "ok"
 
 
 def test_without_append_the_history_is_unchanged(tmp_path):
