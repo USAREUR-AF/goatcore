@@ -1150,7 +1150,7 @@ twice.
 | The same person or org created at two sites while cut off | Class 4 queue; admin resolves with offboard or org merge |
 | `postgres-a` becomes the single dependency for admin | Precondition: F-581 disk and WAL-archive guards, live prod standby (#1953) |
 | Every schema change needs coordinating across sites | Additive migrations only; coordinated-upgrade pattern |
-| Clock drift on a cut-off site | No class orders by timestamp: reinstatements name the revokes they cancel, and `network_serial` converges on the highest value any site served (inventory X15); class 4 goes to a human |
+| Clock drift on a cut-off site | Revocation and serials do not order by timestamp: reinstatements name the revokes they cancel, and `network_serial` converges on the highest value any site served (inventory X15); class 4 goes to a human. One class-1 value collision does order by commit time: a schema version uploaded at two sites while cut off keeps the upload whose commit is later by its own site's clock (inventory P22, Spock's last update wins), and the other is in the resolution queue to upload again as a new version |
 | Spock fails its operational bar | `ha-multi-site.md` §17 fallback (streaming replication, one writer) |
 | A site is cut off longer than its peers' slot cap (`max_slot_wal_keep_size`), so its slots are lost and it cannot catch up | The site rebuild ([`../operations/spock-site-rebuild.md`](../operations/spock-site-rebuild.md)): the rows only that site wrote are exported and accepted before its tables are copied again from the founder, then written back, so they reach the others. Built; measured on three lab containers (`ops/postgres/spock/tests/site-rebuild/run.sh`), not on a live goatnet |
 
