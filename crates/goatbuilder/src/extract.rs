@@ -686,6 +686,7 @@ pub fn drift_document(
     declared_at: Value,
 ) -> Result<Value> {
     let declared = declared_of(rows)?;
+    let unread = drift::unread_tables(&rows.netbird_config).map_err(|e| coded("GB-652", e))?;
     let lines = drift::lines(
         &declared,
         &rows.netbird_config,
@@ -704,6 +705,8 @@ pub fn drift_document(
         "declared_at": declared_at,
         "acl_site": declared.acl_site,
         "drift_count": lines.len(),
+        "unread_tables": unread,
+        "policy_rules_compared": false,
         "lines": lines,
     }))
 }
@@ -871,6 +874,7 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
         return Ok(Report::new("extract", checks, EXIT_REFUSED));
     }
     let rows = Rows::read(&dir.0)?;
+    drift::unread_tables(&rows.netbird_config).map_err(|e| coded("GB-652", e))?;
     let now = chrono::Utc::now();
     let taken_at = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
     let head = Head {
@@ -1330,7 +1334,7 @@ mod tests {
             netbird: json!({"mesh": "spock", "provenance": true, "nodes": ["zagros", "zagros_b"], "liveness": "peers", "unplaced": [], "peers": [{"id": "pb1", "name": "bo-laptop", "user_id": "b2", "key": "wgkey=", "created_at": "2026-03-01T00:00:00Z", "last_login": "2026-03-02T00:00:00Z", "last_seen": "2026-03-03T00:00:00Z", "groups": ["zagros-b-users"]}], "roles": [{"id": "a1", "role": "admin"}], "service_users": [{"id": "s1", "service_user_name": "deploy"}]}),
             portal: json!([{"slot_id": "f00", "node_class": "SENSOR", "enrolled_by": "", "assigned_at": 1767225600, "workloads": "", "leaf": {"serial": "0a", "generation": 2, "not_after": 1798761600}}]),
             hydra: json!([{"id": "portal-zagros-b", "scope": "openid", "redirect_uris": "[\"https://portal.example.org/cb\"]"}]),
-            netbird_config: json!({"groups": [{"id": "g-all", "name": "All", "issued": "api"}, {"id": "g-b", "name": "zagros-b-users", "issued": "api"}, {"id": "g-x", "name": "by-hand", "issued": "api"}], "policies": [{"id": "pol-1", "name": "Default", "enabled": true}, {"id": "pol-2", "name": "all → infra", "enabled": true}], "routes": [{"id": "r-1", "name": "lan", "network": "\"192.0.2.0/24\"", "domains": "[]"}], "setup_keys": [{"id": "k-1", "name": "peer-bo", "revoked": false, "auto_groups": "[\"g-x\"]"}, {"id": "k-2", "name": "old", "revoked": true, "auto_groups": "[\"g-x\"]"}], "dns_settings": [{"id": "acct", "disabled_management_groups": "[]"}]}),
+            netbird_config: json!({"groups": [{"id": "g-all", "name": "All", "issued": "api"}, {"id": "g-b", "name": "zagros-b-users", "issued": "api"}, {"id": "g-x", "name": "by-hand", "issued": "api"}], "policies": [{"id": "pol-1", "name": "Default", "enabled": true}, {"id": "pol-2", "name": "all → infra", "enabled": true}], "routes": [{"id": "r-1", "name": "lan", "network": "\"192.0.2.0/24\"", "domains": "[]"}], "setup_keys": [{"id": "k-1", "name": "peer-bo", "revoked": false, "auto_groups": "[\"g-x\"]"}, {"id": "k-2", "name": "old", "revoked": true, "auto_groups": "[\"g-x\"]"}], "dns_settings": [{"id": "acct", "disabled_management_groups": "[]"}], "absent": ["zones", "records"]}),
             declared: json!({"acl_site": "zagros", "in_taxonomy": true, "groups": ["zagros-b-users"], "policies": ["all → infra"], "name_server_groups": ["zagros-b-mesh-dns"]}),
         }
     }
@@ -1599,6 +1603,27 @@ mod tests {
             .unwrap()
             .contains("by-hand"));
         canonical(&dr).unwrap();
+    }
+
+    #[test]
+    fn an_absent_core_table_is_refused_and_an_absent_optional_one_is_listed_unread() {
+        let dr = drift_document(&head(), &rows(), "x.extract.json", "00", json!("c0ffee")).unwrap();
+        assert_eq!(dr["unread_tables"], json!(["zones", "records"]));
+        assert_eq!(dr["policy_rules_compared"], false);
+        for absent in [json!(["policies"]), json!(["policy_rules", "zones"])] {
+            let mut r = rows();
+            r.netbird_config["absent"] = absent;
+            assert_eq!(
+                code(drift_document(&head(), &r, "x", "00", json!("c"))),
+                "GB-652"
+            );
+        }
+        let mut r = rows();
+        r.netbird_config.as_object_mut().unwrap().remove("absent");
+        assert_eq!(
+            code(drift_document(&head(), &r, "x", "00", json!("c"))),
+            "GB-652"
+        );
     }
 
     #[test]

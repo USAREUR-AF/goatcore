@@ -47,6 +47,41 @@ impl Declared {
     }
 }
 
+/// Tables every NetBird this deploys has; one absent means the read reached
+/// another database or schema, so no drift count is claimed over it.
+pub const CORE_TABLES: &[&str] = &[
+    "accounts",
+    "groups",
+    "policies",
+    "policy_rules",
+    "setup_keys",
+];
+
+/// The settings tables the read could not find. An absent core table is an
+/// error naming them; any other absent table (one an older NetBird lacks) is
+/// returned, and the report lists it as unread.
+pub fn unread_tables(config: &Value) -> Result<Vec<String>, String> {
+    let Some(absent) = config.get("absent").and_then(Value::as_array) else {
+        return Err("netbird-config.sql's rows name no \"absent\" list: the play and this goatbuilder differ".into());
+    };
+    let absent: Vec<String> = absent
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let core: Vec<&String> = absent
+        .iter()
+        .filter(|t| CORE_TABLES.contains(&t.as_str()))
+        .collect();
+    if !core.is_empty() {
+        return Err(format!(
+            "the netbird database read has no {} table: the read reached another database or schema, so no drift can be counted over it. Nothing was written. Check spock_mesh_postgres_container and the netbird database at the read site",
+            core.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok(absent)
+}
+
 /// NetBird keeps several list columns as JSON text; read either form.
 fn list(v: Option<&Value>) -> Vec<String> {
     let parsed;
@@ -128,9 +163,14 @@ pub fn lines(d: &Declared, config: &Value, peers: &[Value]) -> Vec<Value> {
             ));
         }
     }
+    let issued_elsewhere: BTreeSet<String> = groups
+        .iter()
+        .filter(|g| !is_setting_group(g))
+        .map(|g| text(g, "name"))
+        .collect();
     for p in peers {
         for g in list(p.get("groups")) {
-            if g != "All" && !d.groups.contains(&g) {
+            if !issued_elsewhere.contains(&g) && g != "All" && !d.groups.contains(&g) {
                 out.push(line("group_membership", &text(p, "id"), &g, format!("peer {} is in a group not declared in {taxonomy}; the membership is not carried", text(p, "name"))));
             }
         }
@@ -183,6 +223,18 @@ pub fn lines(d: &Declared, config: &Value, peers: &[Value]) -> Vec<Value> {
     }
     for k in rows("setup_keys") {
         if truthy(k.get("revoked")) {
+            continue;
+        }
+        let raw = k.get("auto_groups");
+        let readable = match raw {
+            Some(Value::String(t)) => serde_json::from_str::<Value>(t)
+                .map(|v| v.is_array())
+                .unwrap_or(false),
+            Some(v) => v.is_array() || v.is_null(),
+            None => true,
+        };
+        if !readable {
+            out.push(line("setup_key", &text(&k, "id"), &text(&k, "name"), "an unrevoked setup key whose auto_groups cannot be read: the groups it puts its peers in are unknown".into()));
             continue;
         }
         let undeclared: Vec<String> = list(k.get("auto_groups"))
@@ -278,6 +330,21 @@ mod tests {
                 ("posture_check", "os-version")
             ]
             .map(|(a, b)| (a.to_string(), b.to_string()))
+        );
+    }
+
+    #[test]
+    fn an_unreadable_key_is_a_line_and_an_issued_groups_membership_is_not() {
+        let c = json!({
+            "groups": [{"id": "j", "name": "idp-team", "issued": "jwt"}],
+            "setup_keys": [{"id": "k", "name": "bad", "revoked": false, "auto_groups": "not json"}]
+        });
+        let peers = [json!({"id": "p1", "name": "laptop", "groups": ["idp-team"]})];
+        let l = lines(&declared(), &c, &peers);
+        assert_eq!(l.len(), 1);
+        assert_eq!(
+            (l[0]["kind"].as_str(), l[0]["id"].as_str()),
+            (Some("setup_key"), Some("k"))
         );
     }
 

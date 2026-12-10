@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built in part.** `goatbuilder extract` (`crates/goatbuilder/src/extract.rs`, `ops/ansible/site-extract.yml`, `ops/ansible/files/site-extract/*.sql`) is built for people (§2.1), machines, both slots and mesh peers (§2.2), processes (§2.3), the exclusions (§3), the file (§4) with the rebuild's mode signed into it (ADR 1319 decision 1; GB-672) and each passkey's `is_passwordless`, the signature (§6), with `--at-site`, and the drift report beside it (§4.1, ADR 1319 decision 5). It refuses (GB-651) while any live mesh peer has no provenance row ([`phoenix-provenance.md`](phoenix-provenance.md) §3). **Not built:** the `created_site` and last-activity records of §5 for people, slots and processes. It designs decisions D1 and D2 of [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted. |
+| Status | **Built in part.** `goatbuilder extract` (`crates/goatbuilder/src/extract.rs`, `ops/ansible/site-extract.yml`, `ops/ansible/files/site-extract/*.sql`) is built for people (§2.1), machines, both slots and mesh peers (§2.2), processes (§2.3), the exclusions (§3), the file (§4) with the rebuild's mode signed into it (ADR 1319 decision 1; GB-672) and each passkey's `is_passwordless`, the signature (§6), with `--at-site`, and the drift report beside it (§4.1, ADR 1319 decision 5), which compares policies by name: comparing their rules is designed, not built. It refuses (GB-651) while any live mesh peer has no provenance row ([`phoenix-provenance.md`](phoenix-provenance.md) §3). **Not built:** the `created_site` and last-activity records of §5 for people, slots and processes. It designs decisions D1 and D2 of [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted. |
 | Gate | Not a gate row. ADR 1237 is listed under "Fast follow after 1.0" in [`goatbuilder-v1-gate.md`](goatbuilder-v1-gate.md) |
 | Companions | [`phoenix-architecture.md`](phoenix-architecture.md) (the phoenix-native discipline, ADR 0208); [`island-mode-write-inventory.md`](island-mode-write-inventory.md) (every write to the admin stores, and which tables replicate) |
 | Audience | Whoever builds `goatbuilder extract`, whoever designs `goatbuilder import` and its checks (ADR 1237 D4), and the reviewer of the sever-and-restore drill |
@@ -179,7 +179,7 @@ same byte form (§4), and signs it the same way (§6):
   "extract": "<the extract's file name>", "extract_sha256": "<hex>",
   "declared_at": "<commit of the tree goatbuilder ran from>",
   "acl_site": "<the taxonomy and matrix entry read>",
-  "drift_count": 0,
+  "drift_count": 0, "unread_tables": [], "policy_rules_compared": false,
   "lines": [ { "kind": "...", "id": "...", "name": "...", "detail": "..." } ]
 }
 ```
@@ -196,6 +196,15 @@ transaction. The declared side is what the same tree's deploy applies:
 | `route`, `network`, `network_router`, `network_resource`, `posture_check`, `dns_zone`, `dns_record` | `routes`, `networks`, `network_routers`, `network_resources`, `posture_checks`, `zones`, `records` | always: no playbook on `main` writes one | nothing on `main` |
 | `setup_key` | `setup_keys`: `id`, `name`, `revoked`, `auto_groups` (never `key`) | it is not revoked and puts its peers in an undeclared group | as for `group` |
 | `dns_setting` | `accounts.dns_settings_disabled_management_groups` | it names any group | nothing on `main` |
+
+Two limits, stated in the report itself. A policy is compared by its name only: `policy_rules` content
+(sources, destinations, ports, protocol, action, enabled) is not compared with the matrix, so a declared
+policy whose rules were widened gives no line; `"policy_rules_compared": false` says so, and a drift count
+of zero does not yet mean the site holds exactly its declared state (ADR 1319 decision 5): comparing rules
+is designed, not built. A table the read cannot find is named: when a core table (`accounts`, `groups`,
+`policies`, `policy_rules`, `setup_keys`) is absent the read reached another database or schema, and the
+extract refuses (GB-652) and writes nothing; any other absent table (one an older NetBird lacks) is listed
+under `unread_tables`, and no count is claimed over it.
 
 The other replicated `netbird` tables are identities, their credentials or goat's own records, never
 settings: `peers`, `group_peers`, `users`, `personal_access_tokens`, `user_invites`, `account_onboardings`,

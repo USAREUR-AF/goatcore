@@ -65,6 +65,7 @@ CREATE TABLE group_peers (group_id text, peer_id text);
 INSERT INTO groups VALUES ('g-all', 'All', 'api'), ('g-b', 'zagros-b-users', 'api'), ('g-jwt', 'idp-team', 'jwt');
 CREATE TABLE policies (id text PRIMARY KEY, name text, enabled boolean);
 INSERT INTO policies VALUES ('pol-1', 'Default', true);
+CREATE TABLE policy_rules (id text PRIMARY KEY, policy_id text);
 CREATE TABLE routes (id text PRIMARY KEY, net_id text, description text, network text, domains text);
 INSERT INTO routes VALUES ('r-1', 'lan', 'by hand', '"192.0.2.0/24"', '[]');
 CREATE TABLE accounts (id text PRIMARY KEY, dns_settings_disabled_management_groups text);
@@ -186,6 +187,10 @@ class SiteExtractReads(unittest.TestCase):
         self.assertEqual(c["dns_settings"], [{"id": "acct", "disabled_management_groups": "[]"}])
         for k in ("posture_checks", "networks", "network_routers", "network_resources", "name_server_groups", "zones", "records"):
             self.assertEqual(c[k], [], f"{k}: no such table here")
+        # Each table the read could not find is named, so goatbuilder can
+        # refuse a missing core table and list the others as unread.
+        self.assertEqual(c["absent"], ["name_server_groups", "network_resources", "network_routers", "networks",
+                                       "posture_checks", "records", "zones"])
 
     def test_a_longer_site_id_that_ends_in_this_one_keeps_its_clients(self):
         _, r = self.read(exclude=())

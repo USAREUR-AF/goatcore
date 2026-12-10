@@ -1,7 +1,8 @@
 -- goatbuilder extract: NetBird's replicated settings, for the drift report
 -- (ADR 1319 decision 5, docs/design/phoenix-site-extract.md §4.1). Named columns
 -- only, as every read of the extract (design §3): names, groups and ids, never
--- setup_keys.key. A table this NetBird does not have reads as an empty list.
+-- setup_keys.key. A table this NetBird does not have reads as an empty list and
+-- is named under "absent"; goatbuilder refuses when a core table is absent.
 -- A list column NetBird keeps as JSON text is passed as that text.
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT to_regclass('public.groups') IS NOT NULL AS se_t_groups,
@@ -75,5 +76,10 @@ SELECT jsonb_build_object('groups', :'se_groups'::jsonb,
        'zones', :'se_zones'::jsonb,
        'records', :'se_records'::jsonb,
        'setup_keys', :'se_keys'::jsonb,
-       'dns_settings', :'se_dns'::jsonb);
+       'dns_settings', :'se_dns'::jsonb,
+       'absent', (SELECT coalesce(jsonb_agg(t ORDER BY t), '[]'::jsonb)
+                    FROM unnest(ARRAY['groups', 'policies', 'policy_rules', 'posture_checks', 'routes', 'networks',
+                                      'network_routers', 'network_resources', 'name_server_groups', 'zones',
+                                      'records', 'setup_keys', 'accounts']) t
+                   WHERE to_regclass('public.' || t) IS NULL));
 COMMIT;
