@@ -26,7 +26,7 @@ its own store before it mints:
 
 | Subject | Read as | Approval |
 |---|---|---|
-| First enrolment, not privileged | all three hold: the identity holds no credential of any type (password, WebAuthn, TOTP, lookup secret); `recovery_code_mints` holds no earlier mint for it; and Kratos created it less than `ory_recovery_lifespan` (24 hours) ago (`created_at`) | none: the sponsor's mint is released at once, as today |
+| First enrolment, not privileged | all three hold: the identity holds no credential of any type, a type the console does not know included, other than the two Kratos makes on its own (the WebAuthn placeholder with no enrolled key, and the code method's identifier); `recovery_code_mints` holds no earlier mint for it; and Kratos created it less than `ory_recovery_lifespan` (24 hours) ago (`created_at`) | none: the sponsor's mint is released at once, as today |
 | Routine re-bind | any other subject that is not privileged | an identity administrator (`IAM-ADMIN` or `PLATFORM-ADMIN`) |
 | Privileged | any row of the person rows below, first enrolment or not ("any code for a privileged subject") | a person on `goatnet_rebuild_approvers` |
 
