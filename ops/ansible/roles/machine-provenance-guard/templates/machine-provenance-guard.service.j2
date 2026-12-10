@@ -10,7 +10,6 @@
 [Unit]
 Description=Audit gear-class peers against the mint's custody registry (ADR 1130), and live machines against the inventory
 Documentation=https://github.com/usareur-af/goatcore/blob/main/docs/design/live-state-guard-scheduling.md
-Documentation=https://github.com/usareur-af/goatcore/blob/main/docs/design/machine-provenance-guard-scheduling.md
 # Deliberately NOT After=docker.service. This reads the management API and the
 # portal over the network; ordering it behind docker would make a docker restart
 # look like an audit failure. The portal being a container on this host is
