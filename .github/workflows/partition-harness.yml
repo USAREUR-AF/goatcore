@@ -57,6 +57,17 @@ on:
   # attests a delay scenario for the G3 record (ops/ci/island-g3-record.py),
   # which takes this pull_request filter as the paths that decide a run.
   workflow_dispatch:
+    inputs:
+      # 18 runs the partition-harness job on the PostgreSQL 18 image
+      # (docs/design/postgres-18.md step B), built from this ref's sources with
+      # PG_MAJOR=18. The delay jobs stay on the pinned image: a step before a
+      # HARNESS_MODE: delay step may only prepare the harness
+      # (ops/ci/island-g3-record.py PRE_USES, PRE_RUNS).
+      pg_major:
+        description: PostgreSQL major of the image the scenarios run on
+        type: choice
+        options: ['16', '18']
+        default: '16'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -108,6 +119,11 @@ jobs:
       # whose build does not finish fails here, by name.
       - name: The postgres-spock image
         run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
+      # A dispatch with pg_major 18: the same tag, rebuilt from the sources on
+      # PostgreSQL 18 (Dockerfile PG_MAJOR), so every step below runs on it.
+      - name: The postgres-spock image on PostgreSQL 18, when dispatched with pg_major 18
+        if: github.event_name == 'workflow_dispatch' && inputs.pg_major == '18'
+        run: docker build --build-arg PG_MAJOR=18 -t postgres-spock:harness ops/postgres/spock
       - name: Platform-admin guard unit cases (ADR 1205 D10)
         if: matrix.shard == 0
         env:
