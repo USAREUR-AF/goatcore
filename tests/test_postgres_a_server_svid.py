@@ -30,6 +30,8 @@ Checked:
     off), an unknown value, and on or required without postgres_tls_name;
   - both .env writers carry GOAT_PG_TLS and the helper's memory keys; off
     after on also removes the OpenSSL configuration (ADR 1325) from /svid.
+  - site-bootstrap.yml's postgres-spock-only profile refuses postgres_tls
+    other than unset, empty or off, first in its block, naming the host.
 
 Run: python3 -m pytest tests/test_postgres_a_server_svid.py
 """
@@ -430,3 +432,30 @@ class EnvWriters(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpockOnlyHost(PlayCase):
+    """site-bootstrap.yml's postgres-spock-only profile carries no GOAT_PG_TLS
+    and starts no helper, so it refuses postgres_tls rather than ignore it."""
+
+    def refusal(self):
+        plays = yaml.safe_load((ANSIBLE / "site-bootstrap.yml").read_text())
+        [play] = [p for p in plays if "postgres-spock only" in p["name"]]
+        [block] = [t for t in play["tasks"] if "block" in t]
+        names = [t["name"] for t in block["block"]]
+        self.assertEqual(names[0], "refuse postgres_tls on a postgres-spock-only host")
+        return block["block"][0]
+
+    def run_refusal(self, value, ok):
+        v = {} if value is None else {"postgres_tls": value}
+        return self.play(v, yaml.safe_dump([self.refusal()]), ok=ok)
+
+    def test_unset_empty_and_off_pass(self):
+        for value in (None, "", "off"):
+            self.run_refusal(value, ok=True)
+
+    def test_on_required_and_booleans_are_refused_naming_the_host(self):
+        for value in ("on", "required", True, False):
+            out = self.run_refusal(value, ok=False)
+            self.assertIn("not built", out)
+            self.assertIn("localhost, a postgres-spock-only host", out)
