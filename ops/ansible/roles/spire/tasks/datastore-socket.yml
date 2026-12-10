@@ -16,13 +16,19 @@
 # that the volume is owned by postgres (postgres_a_uid, 26: a volume takes the
 # owner of the first container that mounts it, and a root-owned one stops
 # postgres-a from starting; read on the host, so it is answered either way),
-# and that postgres-a's image has a passwd entry for spire-server's uid (peer
-# authentication looks the uid up there). Then the
-# socket-peer block (tasks/postgres-a-hba.yml) puts
-# `local all all peer map=postgres-a-local` above the image's
-# `local all all trust`, so a container on the socket logs in only as the role
-# the map gives its OS user: postgres and root as any role (docker exec psql),
-# spire-server as the spire role.
+# that postgres-a's image has a passwd entry for spire-server's uid (peer
+# authentication looks the uid up there), and that the image's own
+# pg_hba.conf has no `local ... trust` rule and starts its `local` rules with
+# `local all all peer map=postgres-a-local`. That file comes back whenever
+# postgres-a is recreated, before any play runs again, so with a trust rule
+# in it every uid in spire-server, which keeps the socket mounted, could log
+# in as any role until the next run; the check reads the file from the image
+# the container runs and from the pinned postgres_spock_image, and the
+# server's loaded rules must start the same way. Then the socket-peer block
+# (tasks/postgres-a-hba.yml) maps spire-server's passwd name to the spire role
+# in pg_ident.conf, so a container on the socket logs in only as the role the
+# map gives its OS user: spire-server as the spire role, and postgres and root
+# as the image's own lines in the map allow.
 #
 # A connection string of the deployment's own (spire_datastore_connection_string)
 # must name postgres-a or a socket, or carry sslmode=verify-full: a datastore on
@@ -152,16 +158,80 @@
           postgres-spock image that carries the entry. Nothing was changed.
         quiet: true
 
-    - name: spire datastore | the socket-peer block in pg_hba.conf and pg_ident.conf
+    - name: spire datastore | the image postgres-a runs
+      ansible.builtin.command:
+        argv: [docker, inspect, -f, "{% raw %}{{.Image}}{% endraw %}",
+               "{{ postgres_a_container | default('postgres-a') }}"]
+      register: _spire_pg_image
+      changed_when: false
+      check_mode: false
+
+    - name: spire datastore | pg_hba.conf as the image ships it
+      ansible.builtin.command:
+        argv: [docker, run, --rm, --entrypoint, cat, "{{ item }}", /etc/postgresql/pg_hba.conf]
+      loop: >-
+        {{ [_spire_pg_image.stdout | trim]
+           + ([postgres_spock_image] if postgres_spock_image | default('') | length > 0 else []) }}
+      register: _spire_pg_baseline
+      changed_when: false
+      check_mode: false
+
+    - name: spire datastore | the image's pg_hba.conf gives the socket no trust
+      vars:
+        _local_rules: >-
+          {{ item.stdout_lines | map('regex_replace', '#.*$', '') | map('trim')
+             | select('match', 'local\s') | map('regex_replace', '\s+', ' ') | list }}
+      ansible.builtin.assert:
+        that:
+          - _local_rules | select('search', '(^| )trust( |$)') | list | length == 0
+          - _local_rules[:1] == ['local all all peer map=postgres-a-local']
+        fail_msg: >-
+          {{ inventory_hostname }}: the pg_hba.conf in postgres-a's image
+          {{ item.item }} does not start its local rules with
+          `local all all peer map=postgres-a-local`, or has a local trust rule
+          (its local rules: {{ _local_rules | to_json }}). A recreated
+          postgres-a starts from that file, so every uid in spire-server could
+          log in as any role until the next run. spire_datastore_socket needs
+          the postgres-spock image whose pg_hba.conf has the peer rule in place
+          of `local all all trust`. Nothing was changed.
+        quiet: true
+      loop: "{{ _spire_pg_baseline.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: spire datastore | the first local rule postgres-a has loaded
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ postgres_a_container | default('postgres-a') }}"
+          - psql
+          - -U
+          - postgres
+          - -XAtc
+          - >-
+            SELECT array_to_string(database, ',') || ' ' || array_to_string(user_name, ',')
+            || ' ' || auth_method || ' ' || coalesce(array_to_string(options, ' '), '')
+            FROM pg_hba_file_rules WHERE type = 'local' AND error IS NULL
+            ORDER BY line_number LIMIT 1
+      register: _spire_pg_live_local
+      changed_when: false
+      check_mode: false
+
+    - name: spire datastore | postgres-a's loaded rules start the socket with the peer rule
+      ansible.builtin.assert:
+        that: (_spire_pg_live_local.stdout | trim) == 'all all peer map=postgres-a-local'
+        fail_msg: >-
+          {{ inventory_hostname }}: postgres-a's first loaded local rule is
+          `{{ _spire_pg_live_local.stdout | trim }}`, not
+          `all all peer map=postgres-a-local`. Its pg_hba.conf has a local
+          rule above the image's peer rule. Nothing was changed.
+        quiet: true
+
+    - name: spire datastore | spire-server's line in pg_ident.conf
       ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-a-hba.yml"
       vars:
         postgres_a_hba_blocks:
           - name: socket-peer
-            anchor: '^\s*local\s+all\s+all\s+trust(\s|$)'
-            types: [local]
-            lines:
-              - "local all all peer map=postgres-a-local"
             ident_lines:
-              - "postgres-a-local postgres all"
-              - "postgres-a-local root all"
               - "postgres-a-local {{ (_spire_pg_passwd.stdout | trim).split(':')[0] }} {{ spire_db_user }}"

@@ -14,10 +14,13 @@ Checked:
     and starts after postgres-a is healthy; `docker compose config` both ways;
   - server.conf: off renders the TCP connection string as before, on the socket
     one with no password; .env.spire names postgres-a-run only when on;
-  - the tasks on: the socket-peer block with spire-server's passwd name, after
-    the mount, owner and passwd checks; each check refuses before anything is
+  - the tasks on: the socket-peer block, spire-server's passwd name mapped to
+    the spire role in pg_ident.conf, after the mount, owner, passwd, image
+    pg_hba.conf and loaded-rule checks; each check refuses before anything is
     written (no mount, another volume, a root-owned or missing volume
-    directory, read on the host, no passwd entry);
+    directory, read on the host, no passwd entry, an image pg_hba.conf, running
+    or pinned, with a local trust rule or without the peer rule first, loaded
+    rules that start with another local rule);
   - a non-boolean switch is refused; off runs no docker command;
   - a connection string of the deployment's own: refused with the switch on,
     and refused for another host unless it carries sslmode=verify-full;
@@ -49,24 +52,37 @@ SPIRE_COMPOSE = ROOT / "ops/compose/mgmt-host/docker-compose.spire.yml"
 TCP_DSN = "dbname=spire user=spire password=${SPIRE_DB_PASSWORD} host=postgres-a port=5432 sslmode=disable"
 SOCKET_DSN = "dbname=spire user=spire host=/run/postgresql sslmode=disable"
 PASSWD = "spire-server:x:1000:61000::/nonexistent:/usr/sbin/nologin"
-BLOCK = {
-    "name": "socket-peer",
-    "anchor": r"^\s*local\s+all\s+all\s+trust(\s|$)",
-    "types": ["local"],
-    "lines": ["local all all peer map=postgres-a-local"],
-    "ident_lines": ["postgres-a-local postgres all", "postgres-a-local root all",
-                    "postgres-a-local spire-server spire"],
-}
+BLOCK = {"name": "socket-peer", "ident_lines": ["postgres-a-local spire-server spire"]}
+RUNNING_IMAGE = "sha256:" + "b" * 64
+PIN = "ghcr.io/usareur-af/postgres-spock@sha256:" + "c" * 64
+# The image's pg_hba.conf: the peer rule in place of `local all all trust`.
+PEER_BASELINE = textwrap.dedent("""\
+    # TYPE  DATABASE  USER  ADDRESS  METHOD
+    local    all   all                 peer map=postgres-a-local  # the socket
+    host     all   all   127.0.0.1/32  scram-sha-256
+    """)
+TRUST_BASELINE = textwrap.dedent("""\
+    local    all   all                 trust
+    host     all   all   127.0.0.1/32  scram-sha-256
+    """)
+LIVE = "all all peer map=postgres-a-local"
 
-# Stand-in docker: records argv, answers the three questions the tasks ask.
+# Stand-in docker: records argv, answers the questions the tasks ask.
 FAKE_DOCKER = textwrap.dedent("""\
     #!/usr/bin/env python3
     import json, os, sys
     a = sys.argv[1:]
     with open(os.environ["FAKE_DOCKER_LOG"], "a") as log:
         log.write(json.dumps(a) + "\\n")
-    if a[:1] == ["inspect"]:
+    if a[:3] == ["inspect", "-f", "{{.Image}}"]:
+        print(os.environ["FAKE_IMAGE"])
+    elif a[:1] == ["inspect"]:
         print(os.environ.get("FAKE_MOUNT", ""))
+    elif a[:4] == ["run", "--rm", "--entrypoint", "cat"]:
+        baselines = json.loads(os.environ["FAKE_BASELINES"])
+        sys.stdout.write(baselines.get(a[4], baselines["*"]))
+    elif a[:3] == ["exec", "postgres-a", "psql"]:
+        print(os.environ["FAKE_LIVE"])
     elif a[:2] == ["volume", "inspect"]:
         print(os.environ["FAKE_MOUNTPOINT"])
     elif a[:4] == ["exec", "postgres-a", "getent", "passwd"]:
@@ -226,7 +242,9 @@ class PlayCase(unittest.TestCase):
         env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}",
                    FAKE_DOCKER_LOG=str(self.log), ANSIBLE_NOCOLOR="1",
                    FAKE_MOUNT=fake.get("mount", "volume mgmt-host_postgres-a-run"),
-                   FAKE_MOUNTPOINT=fake.get("mountpoint", str(self.tmp)), FAKE_PASSWD=fake.get("passwd", PASSWD))
+                   FAKE_MOUNTPOINT=fake.get("mountpoint", str(self.tmp)), FAKE_PASSWD=fake.get("passwd", PASSWD),
+                   FAKE_IMAGE=RUNNING_IMAGE, FAKE_LIVE=fake.get("live", LIVE),
+                   FAKE_BASELINES=json.dumps(fake.get("baselines", {"*": PEER_BASELINE})))
         r = subprocess.run(["ansible-playbook", "-i", "localhost,", str(self.tmp / "play.yml")],
                            env=env, capture_output=True, text=True)
         if ok:
@@ -246,16 +264,26 @@ class SocketOn(PlayCase):
     def test_writes_the_block_with_the_passwd_name_after_the_checks(self):
         self.play({"spire_datastore_socket": True}, "datastore-socket.yml")
         self.assertEqual(self.blocks(), [BLOCK])
-        self.assertEqual([c[:2] for c in self.calls()],
-                         [["inspect", "-f"], ["volume", "inspect"], ["exec", "postgres-a"]])
-        self.assertEqual(self.calls()[0][-1], "postgres-a")
-        self.assertEqual(self.calls()[1][-1], "mgmt-host_postgres-a-run")
-        self.assertEqual(self.calls()[2], ["exec", "postgres-a", "getent", "passwd", "1000"])
+        calls = self.calls()
+        self.assertEqual([c[:3] for c in calls],
+                         [["inspect", "-f", calls[0][2]], ["volume", "inspect", "-f"],
+                          ["exec", "postgres-a", "getent"], ["inspect", "-f", "{{.Image}}"],
+                          ["run", "--rm", "--entrypoint"], ["exec", "postgres-a", "psql"]])
+        self.assertEqual(calls[0][-1], "postgres-a")
+        self.assertEqual(calls[1][-1], "mgmt-host_postgres-a-run")
+        self.assertEqual(calls[2], ["exec", "postgres-a", "getent", "passwd", "1000"])
+        self.assertEqual(calls[4], ["run", "--rm", "--entrypoint", "cat", RUNNING_IMAGE,
+                                    "/etc/postgresql/pg_hba.conf"])
+
+    def test_the_pinned_image_is_read_too(self):
+        self.play({"spire_datastore_socket": True, "postgres_spock_image": PIN}, "datastore-socket.yml")
+        self.assertEqual([c[4] for c in self.calls() if c[:1] == ["run"]], [RUNNING_IMAGE, PIN])
+        self.assertEqual(self.blocks(), [BLOCK])
 
     def test_the_block_names_the_user_the_image_gives_the_uid(self):
         self.play({"spire_datastore_socket": True}, "datastore-socket.yml",
                   passwd="spiresrv:x:1000:61000::/nonexistent:/usr/sbin/nologin")
-        self.assertEqual(self.blocks()[0]["ident_lines"][2], "postgres-a-local spiresrv spire")
+        self.assertEqual(self.blocks()[0]["ident_lines"], ["postgres-a-local spiresrv spire"])
 
     def test_each_check_refuses_before_anything_is_written(self):
         cases = {
@@ -266,6 +294,8 @@ class SocketOn(PlayCase):
             "the volume's directory is missing": {"mountpoint": "/nonexistent/postgres-a-run"},
             "no passwd entry": {"passwd": ""},
             "a passwd entry for another uid": {"passwd": "other:x:1001:1001::/:/sbin/nologin"},
+            "the image's pg_hba.conf trusts the socket": {"baselines": {"*": TRUST_BASELINE}},
+            "the loaded rules start with another local rule": {"live": "all all trust"},
         }
         for what, fake in cases.items():
             with self.subTest(what):
@@ -280,6 +310,37 @@ class SocketOn(PlayCase):
         self.assertIn("spire-server was not started with it", out)
         # Refused before postgres-a is asked anything.
         self.assertNotIn("getent", json.dumps(self.calls()))
+
+    def test_an_image_whose_pg_hba_trusts_the_socket_is_refused_naming_it(self):
+        cases = {
+            "trust first": TRUST_BASELINE,
+            "trust after the peer rule": PEER_BASELINE + "local all all trust\n",
+            "trust for one database": "local spire all trust\n" + PEER_BASELINE,
+            "another local rule first": "local all all md5\n" + PEER_BASELINE,
+            "no local rule": "host all all 127.0.0.1/32 scram-sha-256\n",
+            "peer without the map": PEER_BASELINE.replace(" map=postgres-a-local", ""),
+        }
+        for what, baseline in cases.items():
+            with self.subTest(what):
+                self.record.unlink(missing_ok=True)
+                out = self.play({"spire_datastore_socket": True}, "datastore-socket.yml", ok=False,
+                                baselines={"*": baseline})
+                self.assertIn(f"image {RUNNING_IMAGE}", out)
+                self.assertIn("could log in as any role", out)
+                self.assertIsNone(self.blocks())
+                self.assertNotIn("psql", json.dumps(self.calls()))
+
+    def test_a_pin_that_trusts_the_socket_is_refused_when_the_running_image_does_not(self):
+        out = self.play({"spire_datastore_socket": True, "postgres_spock_image": PIN}, "datastore-socket.yml",
+                        ok=False, baselines={"*": PEER_BASELINE, PIN: TRUST_BASELINE})
+        self.assertIn(f"image {PIN}", out)
+        self.assertIsNone(self.blocks())
+
+    def test_loaded_rules_that_start_elsewhere_are_refused(self):
+        out = self.play({"spire_datastore_socket": True}, "datastore-socket.yml", ok=False,
+                        live="spire spire-server md5")
+        self.assertIn("first loaded local rule is `spire spire-server md5`", out)
+        self.assertIsNone(self.blocks())
 
     def test_no_passwd_entry_names_the_image_requirement(self):
         out = self.play({"spire_datastore_socket": True}, "datastore-socket.yml", ok=False, passwd="")

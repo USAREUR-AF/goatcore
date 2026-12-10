@@ -12,16 +12,26 @@
 #     postgres-a cannot start on it, and the role's tasks (datastore-socket.yml,
 #     run with ansible-playbook) refuse it at the volume owner check, before
 #     the socket-peer block;
+#   - an image whose pg_hba.conf has `local all all trust`: the role refuses
+#     it at the image check, naming it, before spire-server's ident line;
 #   - on the volume postgres-a created, the role's tasks write the socket-peer
-#     block (through ops/ansible/files/postgres-a-hba.py): postgres (uid 26) and root log in as
+#     block (through ops/ansible/files/postgres-a-hba.py), spire-server's line
+#     in pg_ident.conf; the image's `local all all peer map=postgres-a-local`
+#     is the first local rule loaded; postgres (uid 26) and root log in as
 #     postgres over the socket, spire-server's uid logs in as spire and is
 #     refused as postgres, and an OS user the map does not name is refused;
+#   - postgres-a recreated, before any play runs again: spire-server's uid is
+#     still refused as postgres;
 #   - spire-server, configured with the role's socket connection string, is
 #     healthy, and its session in pg_stat_activity is user spire over the socket.
 #
 # When IMAGE has no passwd entry for uid 1000, postgres-a gets a copy of the
 # image's /etc/passwd with spire-server:x:1000:61000 added, the entry the
-# image carries for spire_datastore_socket.
+# image carries for spire_datastore_socket. When IMAGE's pg_hba.conf still has
+# `local all all trust`, the refusal is checked on IMAGE and the rest runs on a
+# stand-in made from it: the peer rule in place of the trust line, and OS
+# users postgres and root mapped in the pg_ident.conf initdb writes, the
+# shape the image carries for spire_datastore_socket.
 #
 # Needs ansible-playbook and sudo (the role reads the volume's owner on the host).
 #
@@ -40,11 +50,13 @@ PG="$P-postgres-a"
 SPIRE="$P-spire-server"
 
 cleanup() {
-  for proj in "$P" "$P-nodeps"; do
+  for proj in "$P" "$P-nodeps" "$P-trust"; do
     if [ -f "$WORK/$proj.json" ]; then
       docker compose -f "$WORK/$proj.json" down -v --remove-orphans >/dev/null 2>&1 || true
     fi
   done
+  docker rm -f "$P-standin" >/dev/null 2>&1 || true
+  docker rmi "$P-image:standin" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -89,15 +101,39 @@ if ! docker run --rm --entrypoint getent "$IMAGE" passwd 1000 >/dev/null 2>&1; t
   echo "NOTE $IMAGE has no passwd entry for uid 1000; postgres-a gets one added"
 fi
 
-derive() { # derive <project>
+TRUST_IMAGE=""
+if docker run --rm --entrypoint grep "$IMAGE" -qE '^\s*local\s+all\s+all\s+trust(\s|$)' /etc/postgresql/pg_hba.conf; then
+  TRUST_IMAGE="$IMAGE"
+  docker run --name "$P-standin" -u 0 --entrypoint sh "$IMAGE" -c '
+    set -e
+    sed -i -E "s/^\s*local\s+all\s+all\s+trust(\s.*)?$/local all all peer map=postgres-a-local/" /etc/postgresql/pg_hba.conf
+    printf "%s\n" "postgres-a-local postgres all" "postgres-a-local root all" >> "$(pg_config --sharedir)/pg_ident.conf.sample"'
+  docker commit \
+    --change "USER $(docker inspect -f '{{.Config.User}}' "$IMAGE")" \
+    --change "ENTRYPOINT $(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" \
+    --change "CMD $(docker inspect -f '{{json .Config.Cmd}}' "$IMAGE")" \
+    "$P-standin" "$P-image:standin" >/dev/null
+  docker rm "$P-standin" >/dev/null
+  IMAGE="$P-image:standin"
+  echo "NOTE $TRUST_IMAGE has local all all trust; after its refusal the probe runs on a stand-in with the peer rule"
+fi
+
+derive() { # derive <project> [postgres-a image]
   env -i PATH="$PATH" HOME="${HOME:-/tmp}" \
-    POSTGRES_SUPERUSER_PASSWORD=probe-superuser-password POSTGRES_SPOCK_IMAGE="$IMAGE" \
+    POSTGRES_SUPERUSER_PASSWORD=probe-superuser-password POSTGRES_SPOCK_IMAGE="${2:-$IMAGE}" \
     SIGNAL_SERVER_IMAGE="$IMAGE" MGMT_HOST_BOOTSTRAP_IMAGE="$IMAGE" SPIRE_DB_PASSWORD=unused \
     SPIRE_DATASTORE_SOCKET_VOLUME=postgres-a-run \
     docker compose --project-directory "$WORK" -p "$1" \
       -f "$ROOT/ops/compose/mgmt-host/docker-compose.yml" \
       -f "$ROOT/ops/compose/mgmt-host/docker-compose.spire.yml" config --format json 2>/dev/null |
     python3 "$HERE/derive.py" "$1" "$WORK/server.conf" ${PASSWD_ARG:+"$PASSWD_ARG"} > "$WORK/$1.json"
+}
+wait_ready() { # wait_ready <postgres-a container>
+  for _ in $(seq 1 60); do
+    if docker exec "$1" psql -U postgres -tAXc 'SELECT 1' >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  return 1
 }
 volume_owner() { # volume_owner <project>
   docker run --rm -v "$1_postgres-a-run:/v" --entrypoint stat "$IMAGE" -c %u /v
@@ -149,16 +185,26 @@ if OUT="$(role_checks "$P-nodeps-postgres-a")"; then R=0; else R=$?; fi
 expect "the role refuses it" "$R" "2"
 expect "by the volume owner check, naming uid 0" \
   "$(echo "$OUT" | grep -c 'postgres-a-run volume .* is owned by uid 0, not 26' | sed 's/^[1-9][0-9]*$/yes/')" "yes"
-expect "before the socket-peer block is written" "$(echo "$OUT" | grep -c 'socket-peer block' || true)" "0"
+expect "before the socket-peer block is written" "$(echo "$OUT" | grep -c "spire-server's line in pg_ident.conf" || true)" "0"
 docker compose -f "$WORK/$P-nodeps.json" down -v >/dev/null 2>&1
+
+# --- An image whose pg_hba.conf trusts the socket -----------------------------
+if [ -n "$TRUST_IMAGE" ]; then
+  derive "$P-trust" "$TRUST_IMAGE"
+  docker compose -f "$WORK/$P-trust.json" up -d spire-server >/dev/null 2>&1 || true
+  wait_ready "$P-trust-postgres-a" || true
+  if OUT="$(role_checks "$P-trust-postgres-a")"; then R=0; else R=$?; fi
+  expect "the role refuses an image whose pg_hba.conf has local all all trust" "$R" "2"
+  expect "at the image check, naming the image" \
+    "$(echo "$OUT" | grep -c "pg_hba.conf in postgres-a's image sha256:[0-9a-f]* does not start its local rules" | sed 's/^[1-9][0-9]*$/yes/')" "yes"
+  expect "before spire-server's ident line is written" "$(echo "$OUT" | grep -c "spire-server's line in pg_ident.conf" || true)" "0"
+  docker compose -f "$WORK/$P-trust.json" down -v >/dev/null 2>&1
+fi
 
 derive "$P"
 docker compose -f "$WORK/$P.json" up -d spire-server >/dev/null 2>&1 || true
 expect "up spire-server starts postgres-a first: the volume is owned by uid 26" "$(volume_owner "$P")" "26"
-for _ in $(seq 1 60); do
-  if docker exec "$PG" psql -U postgres -tAXc 'SELECT 1' >/dev/null 2>&1; then break; fi
-  sleep 1
-done
+wait_ready "$PG" || true
 
 q() { docker exec "$PG" psql -U postgres -d postgres -tAXq -c "$1"; }
 q "CREATE ROLE spire LOGIN" >/dev/null
@@ -170,8 +216,10 @@ expect "the role's checks pass and its tasks run" "$R" "0"
 [ "$R" = 0 ] || echo "$OUT" | tail -20
 HBA="$(q 'SHOW hba_file')"
 IDENT="$(q 'SHOW ident_file')"
-expect "the socket-peer block is in pg_hba.conf" \
-  "$(docker exec "$PG" grep -cxF 'local all all peer map=postgres-a-local' "$HBA")" "1"
+expect "the image's peer rule is the first local rule loaded" \
+  "$(q "SELECT array_to_string(database, ',') || ' ' || array_to_string(user_name, ',') || ' ' || auth_method || ' ' || array_to_string(options, ' ') FROM pg_hba_file_rules WHERE type = 'local' ORDER BY line_number LIMIT 1")" \
+  "all all peer map=postgres-a-local"
+expect "the role adds no line to pg_hba.conf" "$(docker exec "$PG" grep -c 'goat socket-peer' "$HBA" || true)" "0"
 expect "its ident line names spire-server" \
   "$(docker exec "$PG" grep -cxF 'postgres-a-local spire-server spire' "$IDENT")" "1"
 
@@ -199,6 +247,13 @@ expect "spire-server's uid is refused as postgres" "$(on_volume 1000 postgres)" 
   'Peer authentication failed for user "postgres"'
 expect "an OS user the map does not name (daemon, uid 2) is refused as postgres" "$(on_volume 2 postgres)" \
   'Peer authentication failed for user "postgres"'
+
+# --- postgres-a recreated: the image's pg_hba.conf comes back ----------------
+docker compose -f "$WORK/$P.json" up -d --no-deps --force-recreate postgres-a >/dev/null 2>&1
+wait_ready "$PG" || true
+expect "postgres-a recreated: spire-server's uid is still refused as postgres" "$(on_volume 1000 postgres)" \
+  'Peer authentication failed for user "postgres"'
+expect "postgres-a recreated: root still logs in as postgres" "$(in_pg 0 postgres)" "ok postgres"
 
 # --- spire-server on the socket ---------------------------------------------
 docker restart "$SPIRE" >/dev/null
