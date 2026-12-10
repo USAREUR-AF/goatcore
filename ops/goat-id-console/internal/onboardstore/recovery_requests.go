@@ -350,7 +350,8 @@ func onApproverList(ids, list []string) bool {
 		}
 		for _, l := range list {
 			l = strings.TrimSpace(l)
-			if isASCII(l) && strings.ToLower(id) == strings.ToLower(l) {
+			// Both are ASCII here, so EqualFold folds ASCII case only.
+			if isASCII(l) && strings.EqualFold(id, l) {
 				return true
 			}
 		}
