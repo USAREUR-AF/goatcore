@@ -225,3 +225,140 @@ def test_the_committed_config_parses_and_names_existing_files():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# --- measure.py ---------------------------------------------------------------
+
+measure = load("measure")
+
+MODULE = "def add(a, b):\n    if a > b:\n        return a + b\n    return b + a\n"
+PYTEST_TEST = ("import importlib.util, pathlib\n"
+               "p = pathlib.Path(__file__).resolve().parents[1] / 'ops' / 'calc.py'\n"
+               "s = importlib.util.spec_from_file_location('calc', p)\n"
+               "calc = importlib.util.module_from_spec(s); s.loader.exec_module(calc)\n"
+               "def test_add():\n    assert calc.add(3, 2) == 5\n")
+SCRIPT_TEST = ("import importlib.util, pathlib, sys\n"
+               "p = pathlib.Path(__file__).resolve().parents[1] / 'ops' / 'calc.py'\n"
+               "s = importlib.util.spec_from_file_location('calc', p)\n"
+               "calc = importlib.util.module_from_spec(s); s.loader.exec_module(calc)\n"
+               "sys.exit(0 if calc.add(1, 2) == 3 else 1)\n")
+
+
+@pytest.fixture
+def calc_repo(repo: Path) -> Path:
+    (repo / "tests").mkdir()
+    commit(repo, "ops/calc.py", MODULE)
+    commit(repo, "tests/test_calc.py", PYTEST_TEST)
+    commit(repo, "tests/test_calc_script.py", SCRIPT_TEST)
+    return repo
+
+
+def test_root_of_groups_test_files_as_ci_runs_them():
+    assert measure.root_of("tests/test_x.py") == "tests"
+    assert measure.root_of("ops/ci/test_x.py") == "ops/ci"
+    assert measure.root_of("ops/federation/standup/test_x.py") == "ops/federation"
+    assert measure.root_of("goat-relay/test_x.py") == "goat-relay"
+
+
+def test_changed_tests_finds_the_files_that_name_a_changed_source(calc_repo: Path):
+    commit(calc_repo, "ops/calc.py", MODULE + "\n\ndef sub(a, b):\n    return a - b\n")
+    tests, selftests = measure.changed_tests(calc_repo, "base")
+    assert tests == ["tests/test_calc.py", "tests/test_calc_script.py"]
+    assert selftests == []
+
+
+def test_changed_tests_takes_a_changed_test_file_itself(calc_repo: Path):
+    git(calc_repo, "branch", "-f", "base")
+    commit(calc_repo, "tests/test_calc.py", PYTEST_TEST + "\n")
+    assert measure.changed_tests(calc_repo, "base") == (["tests/test_calc.py"], [])
+
+
+def test_run_measures_pytest_and_script_tests_into_one_report(calc_repo: Path):
+    out = calc_repo / "cov.json"
+    assert measure.run(calc_repo, ["tests/test_calc.py", "tests/test_calc_script.py"], [], out, 1) == 0
+    rec = json.loads(out.read_text())["files"]["ops/calc.py"]
+    assert sorted(rec["executed_lines"]) == [1, 2, 3, 4]
+    assert rec["missing_lines"] == []
+
+
+def test_run_with_no_test_writes_an_empty_report(calc_repo: Path):
+    out = calc_repo / "cov.json"
+    assert measure.run(calc_repo, [], [], out, 1) == 0
+    assert json.loads(out.read_text()) == {"files": {}}
+
+
+def test_measure_main_needs_a_base_for_changed(calc_repo: Path):
+    with pytest.raises(SystemExit):
+        measure.main(["changed", "--out", str(calc_repo / "c.json"), "--root", str(calc_repo)])
+
+
+# --- mutate.py, end to end on a two-function module ----------------------------
+
+def scope_for(_repo: Path) -> dict:
+    return {"files": ["ops/calc.py"], "tests": ["tests/test_calc.py"]}
+
+
+def test_changed_lines_in_mutate_reads_new_side_hunks(calc_repo: Path):
+    git(calc_repo, "branch", "-f", "base")
+    commit(calc_repo, "ops/calc.py", MODULE.replace("return b + a", "return a + b"))
+    assert mutate.changed_lines(calc_repo, "base") == {"ops/calc.py": {4}}
+
+
+def test_scope_run_counts_caught_and_missed_mutants(calc_repo: Path):
+    r = mutate.run_scope(calc_repo, "calc", scope_for(calc_repo), ["ops/calc.py"], 2, [], None, (0, 1))
+    c = r["files"]["ops/calc.py"]
+    assert c["caught"] > 0 and c["missed"] > 0
+    assert r["caught"] + r["missed"] + r["timeout"] + r["unviable"] == r["sessions"][0]["mutants"]
+    assert r["error"] == 0 and r["unrunnable"] == []
+    # 3 > 2 takes the first branch: making `>` into `>=` changes nothing the test sees
+    assert any(m["operator"] == "core/ReplaceComparisonOperator_Gt_GtE" for m in c["missed_mutants"])
+
+
+def test_excluded_operators_and_shards_cut_the_mutants(calc_repo: Path):
+    full = mutate.run_scope(calc_repo, "calc", scope_for(calc_repo), ["ops/calc.py"], 2, [], None, (0, 1))
+    n = full["sessions"][0]["mutants"]
+    import re
+    cut = mutate.run_scope(calc_repo, "calc", scope_for(calc_repo), ["ops/calc.py"], 2,
+                           [re.compile("core/ReplaceBinaryOperator_")], None, (0, 1))
+    assert 0 < cut["sessions"][0]["mutants"] < n
+    halves = [mutate.run_scope(calc_repo, "calc", scope_for(calc_repo), ["ops/calc.py"], 2, [], None, (k, 2))
+              for k in (0, 1)]
+    assert sum(h["sessions"][0]["mutants"] for h in halves) == n
+
+
+def test_changed_mutates_only_the_changed_lines(calc_repo: Path, tmp_path: Path):
+    git(calc_repo, "branch", "-f", "base")
+    commit(calc_repo, "ops/calc.py", MODULE.replace("return b + a", "return a + b"))
+    import argparse
+    out = tmp_path / "out"
+    args = argparse.Namespace(root=str(calc_repo), base="base", workers=2, out=str(out))
+    assert mutate.cmd_changed(args, {"scope": {"calc": scope_for(calc_repo)}}) == 0
+    r = json.loads((out / "calc.0of1.json").read_text())
+    assert r["lines_only"] is True
+    assert {m["line"] for m in r["files"]["ops/calc.py"]["missed_mutants"]} <= {4}
+    assert r["sessions"][0]["mutants"] > 0
+    assert r["caught"] == 0  # the test never reaches line 4: every mutant there is missed
+
+
+def test_a_scope_whose_tests_fail_unmutated_stops(calc_repo: Path):
+    with pytest.raises(SystemExit):
+        mutate.run_scope(calc_repo, "calc", {"files": ["ops/calc.py"], "command": "false"},
+                         ["ops/calc.py"], 1, [], None, (0, 1))
+
+
+def test_one_unrunnable_file_of_a_per_file_scope_is_listed_not_fatal(calc_repo: Path):
+    commit(calc_repo, "ops/other.py", SIMPLE)
+    s = {"files": ["ops/calc.py", "ops/other.py"],
+         "commands": {"ops/calc.py": "python3 -m pytest -x -q tests/test_calc.py", "ops/other.py": "false"}}
+    r = mutate.run_scope(calc_repo, "calc", s, s["files"], 1, [], None, (0, 1))
+    assert [u["files"] for u in r["unrunnable"]] == [["ops/other.py"]]
+    assert r["files"]["ops/calc.py"]["caught"] > 0
+
+
+def test_matrix_and_list_name_every_scope_shard(capsys):
+    config = {"scope": {"a": {"files": ["x"]}, "b": {"files": ["y"], "shards": 2}}}
+    assert mutate.cmd_matrix(None, config) == 0
+    assert json.loads(capsys.readouterr().out) == [
+        {"scope": "a", "shard": "0/1"}, {"scope": "b", "shard": "0/2"}, {"scope": "b", "shard": "1/2"}]
+    assert mutate.cmd_list(None, config) == 0
+    assert capsys.readouterr().out == "a: 1 files, 1 shard(s)\nb: 1 files, 2 shard(s)\n"
