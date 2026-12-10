@@ -119,7 +119,7 @@ pub const VIAS: [&str; 3] = ["mesh", "door", "usb"];
 /// last win silently. `usb` reaches the goatnet's hosts over the mesh; the
 /// node's own line, over the Android debug bridge, is added for the phases
 /// before it has a mesh address (`usb_base`).
-fn inventories(via: &str, typed: &str) -> String {
+pub(super) fn inventories(via: &str, typed: &str) -> String {
     let over = match via {
         "door" => "inventory/doors-groupvars.ini",
         _ => "inventory/mgmt-hosts-mesh.ini",
@@ -132,7 +132,7 @@ fn inventories(via: &str, typed: &str) -> String {
 /// transport's override, so the node's own line there (its LAN or
 /// out-of-band address) wins, and the goatnet's other hosts are still reached
 /// by the transport.
-fn declared_inventories(via: &str, typed: &str) -> String {
+pub(super) fn declared_inventories(via: &str, typed: &str) -> String {
     let over = match via {
         "door" => "inventory/doors-groupvars.ini",
         _ => "inventory/mgmt-hosts-mesh.ini",
@@ -147,7 +147,7 @@ fn declared_inventories(via: &str, typed: &str) -> String {
 /// would win over the node's LAN address and the first play would fail on a
 /// host name nothing resolves. Phase 10 writes the line with the enrolled
 /// address (`standup-mesh-record.py --add-missing`).
-fn mesh_placeholder(repo: &Path, node: &str) -> Option<String> {
+pub(super) fn mesh_placeholder(repo: &Path, node: &str) -> Option<String> {
     let rel = "inventory/mgmt-hosts-mesh.ini";
     let (group, t, a) = mesh_line(repo, node)?;
     if usable_address(&a) {
@@ -192,7 +192,7 @@ fn mesh_line(repo: &Path, node: &str) -> Option<(String, String, String)> {
 /// 10 records in the mesh inventory. Before that address is recorded (a dry
 /// run, or a node not yet enrolled), the line names where it comes from.
 /// None when the plan deploys no dashboard.
-fn dashboard_sign_in(repo: &Path, o: &Options, phases: &[Phase]) -> Option<String> {
+pub(super) fn dashboard_sign_in(repo: &Path, o: &Options, phases: &[Phase]) -> Option<String> {
     if !phases
         .iter()
         .any(|p| p.n == 13 && p.cmd.contains("dashboard-deploy.yml"))
@@ -228,7 +228,7 @@ fn usable_address(a: &str) -> bool {
 /// it is enrolled, and why a run is refused without one (GB-432): the type's
 /// inventory gives the node none, gives it one that is not an address, gives
 /// it one --address contradicts, or gives it the node's own mesh address.
-fn declared_reach(
+pub(super) fn declared_reach(
     repo: &Path,
     target: &TargetType,
     o: &Options,
@@ -259,7 +259,7 @@ fn declared_reach(
 
 /// The step that opens the env door, printed first in a `--via door` plan and
 /// run before the first phase (door-open.sh reuses a door already open).
-fn door_open_cmd(repo: &Path, env: &str) -> String {
+pub(super) fn door_open_cmd(repo: &Path, env: &str) -> String {
     format!("'{}/ops/scripts/door-open.sh' {env}", repo.display())
 }
 
@@ -284,7 +284,7 @@ pub(crate) fn usb_base(repo: &Path, site: &str, node: &str) -> String {
 /// The step that writes the node's SSH configuration and inventory line,
 /// printed first in a `--via usb` plan and run before the first phase (it
 /// writes the same two files every time).
-fn usb_setup_cmd(repo: &Path, o: &Options) -> String {
+pub(super) fn usb_setup_cmd(repo: &Path, o: &Options) -> String {
     format!(
         "'{}/ops/scripts/phone-node-ssh.sh' --write {} --node {}",
         repo.display(),
@@ -315,15 +315,15 @@ fn env_lookups(cmd: &str) -> std::collections::BTreeSet<String> {
 
 /// What the secrets posture answers for [`secret_lookup_refusal`]; each is
 /// asked only when a phase reads a name this environment does not hold.
-struct PostureProbe<'a> {
+pub(super) struct PostureProbe<'a> {
     /// The declared store, or `None` when the posture could not answer.
-    store: &'a dyn Fn() -> Option<String>,
+    pub(super) store: &'a dyn Fn() -> Option<String>,
     /// goatbuilder already runs under ops/scripts/with-secrets.
-    resolved: bool,
+    pub(super) resolved: bool,
     /// Which of the names have a value or a reference under the posture.
-    available: &'a dyn Fn(&[String]) -> std::collections::HashSet<String>,
+    pub(super) available: &'a dyn Fn(&[String]) -> std::collections::HashSet<String>,
     /// How to supply the names under the posture, in its own words.
-    hint: &'a dyn Fn(&[String]) -> String,
+    pub(super) hint: &'a dyn Fn(&[String]) -> String,
 }
 
 /// GB-478 for the first phase in `from..=to` that passes a name to its play
@@ -335,7 +335,7 @@ struct PostureProbe<'a> {
 /// the fix: run goatbuilder under ops/scripts/with-secrets (`rerun`, prefixed).
 /// Under with-secrets already, or the `env` store, a missing name is one the
 /// posture lacks.
-fn secret_lookup_refusal(
+pub(super) fn secret_lookup_refusal(
     phases: &[Phase],
     from: u32,
     to: u32,
@@ -401,7 +401,7 @@ fn secret_lookup_refusal(
 /// or `${NAME}`, a variable `get` does not hold: bash runs each phase with
 /// `-u`, so that phase would stop on `NAME: unbound variable` before its
 /// program starts, partway through the node. A manual phase runs nothing.
-fn unset_variable_refusal(
+pub(super) fn unset_variable_refusal(
     phases: &[Phase],
     from: u32,
     to: u32,
@@ -435,7 +435,7 @@ fn unset_variable_refusal(
 }
 
 /// The probe a real run starts before any phase: can the python3 on PATH import yaml (GB-610).
-fn yaml_probe() -> Cmd {
+pub(super) fn yaml_probe() -> Cmd {
     let mut c = Cmd::new("python3");
     // The caller's directory leaves sys.path first (`-c` puts it there), so a
     // stray yaml.py there neither passes the probe nor runs. PYTHONPATH and user
@@ -448,7 +448,7 @@ fn yaml_probe() -> Cmd {
 /// with the `python3` on PATH, when that `python3` cannot import yaml. The
 /// scripts need PyYAML; a run would otherwise stop at that phase partway
 /// through the node. `other` is an interpreter that can, when one was found.
-fn python_refusal(
+pub(super) fn python_refusal(
     phases: &[Phase],
     from: u32,
     to: u32,
@@ -494,12 +494,12 @@ fn activation_line(python: &str) -> Option<String> {
 }
 
 /// What a plan prints where `--address` is left out and nothing declares the node's address.
-const NO_ADDRESS: &str = "<the node's LAN address>";
+pub(super) const NO_ADDRESS: &str = "<the node's LAN address>";
 
 /// GB-242 for a run without `--address`: only when a phase in range reaches
 /// the node at its LAN address (phases before 12, and phase 14 through the
 /// env door). A resume from phase 12 on reaches it at its mesh address.
-fn address_refusal(phases: &[Phase], from: u32, to: u32) -> Option<anyhow::Error> {
+pub(super) fn address_refusal(phases: &[Phase], from: u32, to: u32) -> Option<anyhow::Error> {
     let ph = phases
         .iter()
         .find(|p| p.n >= from && p.n <= to && p.cmd.contains(NO_ADDRESS))?;
@@ -538,7 +538,7 @@ fn admin_roster_declared(repo: &Path) -> bool {
 /// (`have`) and no group_vars or host_vars file sets admin_authorized_keys.
 /// The baseline asserts the roster only after its upgrades, about a hundred
 /// tasks into the node; this refuses before phase 1 changes anything.
-fn admin_roster_refusal(
+pub(super) fn admin_roster_refusal(
     repo: &Path,
     phases: &[Phase],
     from: u32,
@@ -626,7 +626,7 @@ pub(crate) fn operator_ssh_warning_from(config: &str, node: &str, addrs: &[&str]
 /// Exits 0 only when every `fatal:` in an ansible log falls under the
 /// wireguard-kmod task that verifies wt0 (the check that cannot pass before the
 /// node is enrolled, roles/wireguard-kmod/tasks/main.yml), and there is one.
-const WT0_ABSENT_ONLY: &str = "awk '/^TASK \\[/{t=$0} /^fatal:/{n++; if (t !~ /verify wt0 is kernelspace wireguard/) bad=1} END{exit !(n>0 && !bad)}'";
+pub(super) const WT0_ABSENT_ONLY: &str = "awk '/^TASK \\[/{t=$0} /^fatal:/{n++; if (t !~ /verify wt0 is kernelspace wireguard/) bad=1} END{exit !(n>0 && !bad)}'";
 
 /// The admin stores' database (`admin_stores_database`, goat_admin unless the
 /// site's vars.yml names another) when the site's vars.yml replicates it: an
@@ -635,7 +635,7 @@ const WT0_ABSENT_ONLY: &str = "awk '/^TASK \\[/{t=$0} /^fatal:/{n++; if (t !~ /v
 /// store are deployed, so join-node leaves it out of seed-and-replicate's
 /// wiring (`spock_mesh_skip_databases`) and seeds and wires it among the admin
 /// surfaces. A name that is not a plain database name is not read.
-fn admin_database_replicated(gv: &Path) -> Option<String> {
+pub(super) fn admin_database_replicated(gv: &Path) -> Option<String> {
     let doc: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(gv).ok()?).ok()?;
     let db = doc
         .get("admin_stores_database")
@@ -664,7 +664,7 @@ fn admin_database_replicated(gv: &Path) -> Option<String> {
 /// founder's block and no accepted rule in it has INFRA among both its sources
 /// and its destinations. `None` when the rule is there, or when the checkout
 /// declares no matrix for the founder (nothing to judge).
-fn founder_infra_reach_missing(repo: &Path, founder: &str) -> Option<String> {
+pub(super) fn founder_infra_reach_missing(repo: &Path, founder: &str) -> Option<String> {
     let rel = "ops/ansible/netbird_acl_matrix.yml";
     // Read as Ansible reads it (a repeated key keeps its last value); a file that
     // is not YAML is said so, never taken as "nothing to judge".
@@ -704,7 +704,7 @@ fn founder_infra_reach_missing(repo: &Path, founder: &str) -> Option<String> {
 /// alone (NETBIRD_MANAGEMENT_CA_PEM), as mesh-enroll-host.yml gives it to the
 /// NetBird client alone. Empty where the site is ACME, `netbird_api_ca` is
 /// public, or the checkout holds no root.
-fn preflight_ca(repo: &Path, gv: &Path, ca_site: &str) -> String {
+pub(super) fn preflight_ca(repo: &Path, gv: &Path, ca_site: &str) -> String {
     let root = format!("ops/enrollment/ca/{ca_site}/root-cert.pem");
     if gv_matches(gv, "dashboard_cert_delivery_mode", "acme")
         || gv_matches(gv, "netbird_api_ca", "public")
@@ -742,7 +742,7 @@ pub(crate) fn site_is_joiner(repo: &Path, site: &str) -> bool {
     )
 }
 
-fn declares_joiner(file: &Path) -> bool {
+pub(super) fn declares_joiner(file: &Path) -> bool {
     let Some(doc) = std::fs::read_to_string(file)
         .ok()
         .and_then(|t| crate::ansible_yaml::parse(&t).ok())
@@ -771,7 +771,7 @@ fn ansible_bool(v: &serde_yaml::Value) -> bool {
 /// `TBD_` before any `#` on its line. A comment that names TBD_ (the scaffold's
 /// header, standup-config-preflight.py) is prose, not a value, and every
 /// tutorial joiner copies it from the founder's files.
-const TBD_VALUE: &str = "'^[^#]*TBD_'";
+pub(super) const TBD_VALUE: &str = "'^[^#]*TBD_'";
 
 /// The address a LAN founder's zone gives its enrolment name: the founder's
 /// `lan_dns_zone` and the line for `enrol_dns` in ops/dns/<founder>/<zone>.hosts,
@@ -779,7 +779,7 @@ const TBD_VALUE: &str = "'^[^#]*TBD_'";
 /// is not yet a client of that name server, so phase 9 writes the name into the
 /// machine's hosts file before the preflight reaches it. None for a founder
 /// with no LAN zone (an internet founder's name is in public DNS).
-fn founder_enrol_address(
+pub(super) fn founder_enrol_address(
     repo: &Path,
     founder_site: &str,
     founder_group: &str,
@@ -801,7 +801,7 @@ fn founder_enrol_address(
 
 /// The services stage-service-leaves.yml stages a leaf for (its
 /// `service_leaf_map`). A test holds this list in step with the play.
-const STAGED_SERVICES: [&str; 11] = [
+pub(super) const STAGED_SERVICES: [&str; 11] = [
     "fabric-health",
     "mesh-health",
     "presence-health",
@@ -877,7 +877,7 @@ pub(crate) fn leaves(repo: &Path, site: &str) -> Result<Leaves> {
 ///
 /// Returns whether the federation steps run, and with them the joiner's
 /// front door (traefik-acme.yml); false when the site declares it off.
-fn signal_federation(
+pub(super) fn signal_federation(
     ev: &mut Vec<Phase>,
     repo: &Path,
     gv: &Path,
@@ -997,7 +997,7 @@ fn group_raw(repo: &Path, group: &str, key: &str) -> Option<String> {
 /// `group_vars/all`, else the role default `<site_id>.<site_dns_zone>`, the
 /// zone falling back to the founder's group as join-node's does. `None` when
 /// it is templated or cannot be derived: nothing is refused on a guess.
-fn spire_trust_domain_of(
+pub(super) fn spire_trust_domain_of(
     repo: &Path,
     group: &str,
     founder_group: &str,
@@ -1062,7 +1062,7 @@ fn goatnet_rows(repo: &Path, site: &str) -> Result<Vec<(String, Vec<String>, &'s
 /// goatnet would be joined with none of them. So where the founder's group is
 /// a member of a goatnet and the site's is not a member of that same goatnet,
 /// the join is refused before any phase (GB-582), naming the row to add.
-fn refuse_off_the_goatnet(
+pub(super) fn refuse_off_the_goatnet(
     repo: &Path,
     site: &str,
     site_group: &str,
@@ -1089,7 +1089,7 @@ fn refuse_off_the_goatnet(
 /// founder's trust domain, and the two sites could not federate. That is a
 /// name set for the whole goatnet (in `group_vars/all`, or the same name in
 /// both sites' groups), and the join is refused before any phase (GB-464).
-fn refuse_shared_spire_trust_domain(
+pub(super) fn refuse_shared_spire_trust_domain(
     repo: &Path,
     site: &str,
     site_group: &str,
@@ -1254,7 +1254,7 @@ fn site_spire_federation_carried(
 /// in its order, each with its router_role as Ansible takes it:
 /// `host_vars/<host>.yml` over its inventory line, over the group's
 /// group_vars, over `group_vars/all`.
-fn site_group_hosts(repo: &Path, group: &str) -> Vec<(String, Option<String>)> {
+pub(super) fn site_group_hosts(repo: &Path, group: &str) -> Vec<(String, Option<String>)> {
     let a = repo.join("ops/ansible");
     let Ok(text) = std::fs::read_to_string(a.join("inventory/mgmt-hosts.ini")) else {
         return Vec::new();
@@ -1301,7 +1301,7 @@ fn site_group_hosts(repo: &Path, group: &str) -> Vec<(String, Option<String>)> {
 /// The router_role A host beside `node` when `node` is the second core of its
 /// site, its streaming standby: `node`'s own router_role is B and exactly one
 /// other host of `site_group` is A ([`site_group_hosts`]). None otherwise.
-fn standby_primary(repo: &Path, site_group: &str, node: &str) -> Option<String> {
+pub(super) fn standby_primary(repo: &Path, site_group: &str, node: &str) -> Option<String> {
     let hosts = site_group_hosts(repo, site_group);
     let role =
         |r: &Option<String>, want: &str| r.as_deref().is_some_and(|r| r.eq_ignore_ascii_case(want));
@@ -1331,7 +1331,7 @@ fn site_port(repo: &Path, site_group: &str, key: &str, default: Option<String>) 
 
 /// What the gate before a joining site's SPIRE step says its datastore
 /// password is for.
-const SITE_SPIRE_DB_FOR: &str = "the site's own SPIRE server keeps its registration entries and CA journal in a spire database on the site's Postgres, under this role password";
+pub(super) const SITE_SPIRE_DB_FOR: &str = "the site's own SPIRE server keeps its registration entries and CA journal in a spire database on the site's Postgres, under this role password";
 
 /// Phase 13's SPIRE step for a joining site's core node (gate row I3, ADR
 /// 1164). The site runs its own SPIRE server and agent under its own trust
@@ -1342,7 +1342,7 @@ const SITE_SPIRE_DB_FOR: &str = "the site's own SPIRE server keeps its registrat
 /// not judged when the router's stack name cannot be read); a gate before it
 /// refuses an unset or unresolved datastore password (GB-466).
 #[allow(clippy::too_many_arguments)]
-fn site_spire(
+pub(super) fn site_spire(
     ev: &mut Vec<Phase>,
     repo: &Path,
     site: &str,
@@ -1638,7 +1638,7 @@ pub(crate) fn spire_agent_values(
 /// outside 100.64.0.0/10 and no line for it in the mesh inventory, as on a
 /// goatlite) cannot be reached by a mesh rule: on the LAN path the policy is
 /// not read, and the run checks again that the mesh inventory names it nowhere.
-fn site_spire_agent(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
+pub(super) fn site_spire_agent(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     let Converge {
         r,
         site_group,
@@ -1709,7 +1709,7 @@ fn site_spire_agent(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
 
 /// The A step that installs the agent-only SPIRE node on `node`.
 #[allow(clippy::too_many_arguments)]
-fn spire_agent_step(
+pub(super) fn spire_agent_step(
     r: &str,
     pre: &str,
     inv: &str,
@@ -1926,7 +1926,7 @@ fn group_raw_bool(repo: &Path, group: &str, key: &str) -> Option<bool> {
 /// both sites' group_vars declare the federation with each other; not judged
 /// when either trust domain cannot be read.
 #[allow(clippy::too_many_arguments)]
-fn site_spire_federation(
+pub(super) fn site_spire_federation(
     ev: &mut Vec<Phase>,
     repo: &Path,
     site: &str,
@@ -2144,7 +2144,7 @@ fn keyd_pinned_digest(repo: &Path, site_group: &str) -> Option<String> {
 /// that does not know `standby` refuses the config, so the step runs only
 /// when the group pins one that does (`ops/goatbuilder/image-features.yaml`);
 /// otherwise a SKIP line names the image to pin, and the join continues.
-fn key_service(
+pub(super) fn key_service(
     ev: &mut Vec<Phase>,
     repo: &Path,
     site: &str,
@@ -2409,7 +2409,7 @@ fn lan_dns_at_founder(cx: &Converge, ev: &mut Vec<Phase>, lan: &LanZone) -> Resu
 /// then judges the hub, as the `*-at-hub` steps are judged. With no hub named,
 /// or one that no `<site_id>_hosts` group is, the node's run writes the group
 /// through the founder's management.
-fn mesh_dns(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
+pub(super) fn mesh_dns(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     let Converge {
         repo,
         gv,
@@ -2607,7 +2607,7 @@ pub(crate) fn declared_hub(repo: &Path, site_group: &str) -> Option<(String, Str
 /// names it as not built. The hub is [`goatnet_hub`]'s: every site group
 /// names the same hub, and join-node refuses an inventory that disagrees
 /// (GB-513).
-fn single_host_obs(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
+pub(super) fn single_host_obs(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     let Converge {
         r,
         gv,
@@ -2697,7 +2697,7 @@ fn single_host_obs(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
 /// hub play's own checks, check only, so an audience or site_id another site's
 /// host holds, a hub with no single admin writer, or a hub that does not
 /// answer stops the run (GB-476) before the node changes.
-fn read_only_dashboard(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
+pub(super) fn read_only_dashboard(cx: &Converge, ev: &mut Vec<Phase>) -> Result<()> {
     let Converge {
         repo,
         r,
@@ -2851,7 +2851,7 @@ pub(crate) fn hub_group(repo: &Path, hub: &str) -> Option<String> {
 /// join-node refuses an inventory that disagrees (GB-513, naming each file
 /// and its value). `Ok(None)` when nothing names a hub; the caller says what
 /// that leaves undone. `Some((hub, hub's group))` otherwise.
-fn goatnet_hub(cx: &Converge, what: &str) -> Result<Option<(String, String)>> {
+pub(super) fn goatnet_hub(cx: &Converge, what: &str) -> Result<Option<(String, String)>> {
     let Converge {
         repo,
         site_group,
@@ -3108,18 +3108,18 @@ fn goatnet_hub(cx: &Converge, what: &str) -> Result<Option<(String, String)>> {
 
 /// What phase 13's built-in steps work with: the steps of a type file whose
 /// logic is goatbuilder's own (targets::BUILTINS).
-struct Converge<'a> {
-    repo: &'a Path,
-    r: &'a str,
-    o: &'a Options<'a>,
-    gv: &'a Path,
-    site_group: &'a str,
-    group: &'a str,
-    upper: &'a str,
-    founder_site: &'a str,
-    founder_group: &'a str,
-    pre: &'a str,
-    inv: &'a str,
+pub(super) struct Converge<'a> {
+    pub(super) repo: &'a Path,
+    pub(super) r: &'a str,
+    pub(super) o: &'a Options<'a>,
+    pub(super) gv: &'a Path,
+    pub(super) site_group: &'a str,
+    pub(super) group: &'a str,
+    pub(super) upper: &'a str,
+    pub(super) founder_site: &'a str,
+    pub(super) founder_group: &'a str,
+    pub(super) pre: &'a str,
+    pub(super) inv: &'a str,
 }
 
 /// The label of a LAN site's front door step.
@@ -3142,7 +3142,7 @@ const CONSOLE_DNS_AFTER_LAN_DNS: &str = "[site services] the identity console's 
 /// - this run plans the console's own Traefik run after the front door and no
 ///   lan-coredns: the front door leaves the question to that run.
 /// - otherwise the front door is the only run of the play, and it asks.
-fn defer_front_door_console_dns(ev: &mut Vec<Phase>, node: &str) {
+pub(super) fn defer_front_door_console_dns(ev: &mut Vec<Phase>, node: &str) {
     let Some(door) = ev
         .iter()
         .position(|p| p.n == 13 && p.label == FRONT_DOOR_LAN)
@@ -3191,7 +3191,7 @@ fn defer_front_door_console_dns(ev: &mut Vec<Phase>, node: &str) {
 }
 
 /// One of phase 13's steps.
-fn p13(kind: &'static str, label: &str, cmd: String) -> Phase {
+pub(super) fn p13(kind: &'static str, label: &str, cmd: String) -> Phase {
     Phase {
         n: 13,
         kind,
@@ -3203,7 +3203,7 @@ fn p13(kind: &'static str, label: &str, cmd: String) -> Phase {
 
 impl Converge<'_> {
     /// The steps a type file names `name`, in their order.
-    fn builtin(&self, name: &str, ev: &mut Vec<Phase>) -> Result<()> {
+    pub(super) fn builtin(&self, name: &str, ev: &mut Vec<Phase>) -> Result<()> {
         let Converge {
             repo,
             gv,
@@ -4450,7 +4450,7 @@ const UNREACHED_GROUPS: &[&str] = &["NETWORK-JUMP"];
 /// no group, so it reaches nothing until it is placed, then waits until the
 /// declaration has put it in exactly these groups, and refuses if it has not
 /// (GB-456; ADR 1275 Decision 4).
-const PLACED_GROUPS: &[&str] = &["PEERING-EDGE"];
+pub(super) const PLACED_GROUPS: &[&str] = &["PEERING-EDGE"];
 
 /// Why a type's declared group cannot be minted at `site`: not a node-class
 /// tier a type may declare, not in the site's taxonomy (so the ACL step never
@@ -4587,7 +4587,7 @@ fn infra_reaches_on_ssh(rule: &serde_yaml::Value, to: &str) -> bool {
 /// `site`; empty when they can (or when it declares none). A class that takes
 /// the founder peer's groups (core, phone) declares none: a declaration there
 /// is refused rather than left unread.
-fn declared_groups_problems(
+pub(super) fn declared_groups_problems(
     repo: &Path,
     site: &str,
     class: &str,
@@ -4698,7 +4698,7 @@ fn names_as_reachable(rule: &serde_yaml::Value, group: &str) -> bool {
 /// ops/ansible/netbird_acl_taxonomy.yml, read as Ansible reads it), as the ACL
 /// plays name them; the site's name upper-cased when the taxonomy has no entry
 /// for it. A taxonomy that is not YAML is an error, never the fallback.
-fn taxonomy_prefix(repo: &Path, site: &str) -> Result<String, String> {
+pub(super) fn taxonomy_prefix(repo: &Path, site: &str) -> Result<String, String> {
     let doc = crate::ansible_yaml::read(repo, "ops/ansible/netbird_acl_taxonomy.yml")?;
     Ok(doc
         .and_then(|d| {
@@ -4713,7 +4713,7 @@ fn taxonomy_prefix(repo: &Path, site: &str) -> Result<String, String> {
 
 /// GB-440: a core joined to the founder's own site, which declares no standby;
 /// GB-645 (`joiner`): a joining site's B core beside its A host, likewise.
-fn standby_refusal(site: &str, site_group: &str, node: &str, joiner: bool) -> String {
+pub(super) fn standby_refusal(site: &str, site_group: &str, node: &str, joiner: bool) -> String {
     if joiner {
         return format!("GB-645: {node} is the second core of {site}, a joining site, beside its router_role A host: the site's streaming standby, which its group_vars (group_vars/{site_group}) do not declare: intra_site_pair: true, with the values the postgres-streaming-replication role's README lists, and spock_node_name, the name of the Spock node the A host runs. Without it {node} would come up as a second primary with its own NetBird database. Declare the pair, or give {node} router_role A at a site of its own. Nothing was changed.");
     }
@@ -4774,7 +4774,7 @@ pub(crate) fn node_login(
     node_declared_login(repo, target, site, node).or_else(|| crate::settings::ssh_user(repo))
 }
 
-fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
+pub(super) fn plan(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
     let targets = targets::load(repo)?;
     let target = targets.require(o.class)?;
     let converged = targets.converged(target)?;
@@ -5636,7 +5636,7 @@ pub(crate) fn inventories_of(via: &str) -> String {
 /// The environment, site and class are declared, the class is a type this
 /// checkout has, it accepts the machine's family, where that is declared, and
 /// the machine declares what its type requires (a tap's mode).
-fn declared(repo: &Path, o: &Options) -> Result<()> {
+pub(super) fn declared(repo: &Path, o: &Options) -> Result<()> {
     let cfg = config::load(&repo.join("ops/goatbuilder/goatbuilder.yaml"))?;
     let Some(env) = cfg.environments.iter().find(|e| e.name == o.env) else {
         return Err(goat_errors::coded(
@@ -5706,7 +5706,11 @@ fn declared(repo: &Path, o: &Options) -> Result<()> {
 /// public`, or certificates not delivered as files). Every missing one is
 /// named at once, at the run's first phase, before the node changes, for a run
 /// that reaches enrolment. An obs machine is GB-454's.
-fn class_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result<Option<String>> {
+pub(super) fn class_site_facts(
+    repo: &Path,
+    t: &targets::TargetType,
+    o: &Options,
+) -> Result<Option<String>> {
     // Judged only for a run that enrols the machine (phases 9 and 10): one that
     // stops before them reads neither fact, and one resumed after them has enrolled.
     if matches!(o.class, "phone" | "obs") || o.to < 9 || o.from > 10 {
@@ -5774,7 +5778,7 @@ fn class_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result
 /// and the task that would fail hides its output (no_log). Judged for a run
 /// that reaches phase 13; every missing one is named at once, before the node
 /// changes. A machine that resolves spire_trust_domain itself needs neither.
-fn spire_trust_domain_facts(
+pub(super) fn spire_trust_domain_facts(
     repo: &Path,
     t: &targets::TargetType,
     o: &Options,
@@ -5862,7 +5866,7 @@ fn obs_site_facts(repo: &Path, t: &targets::TargetType, o: &Options) -> Result<(
 
 /// What the node declares about its disk encryption, for phase 5 and GB-481.
 #[derive(Debug, PartialEq)]
-enum NodeLuks {
+pub(super) enum NodeLuks {
     /// It declares at least one LUKS entry: phase 5 runs mgmt-host-luks.yml.
     Entries,
     /// It declares none, and `luks_volumes_mgmt_host: []` (where) excludes it.
@@ -5886,7 +5890,7 @@ const LUKS_LISTS: [&str; 3] = [
     "luks_volumes_mgmt_host",
 ];
 
-fn node_luks(
+pub(super) fn node_luks(
     repo: &Path,
     targets: &Targets,
     t: &TargetType,
@@ -6023,7 +6027,7 @@ pub fn reseed(repo: &Path, o: &Options) -> Result<Report> {
 }
 
 /// The end-state model's script, relative to the checkout.
-const MODEL: &str = "ops/goatbuilder/endstate/endstate.py";
+pub(super) const MODEL: &str = "ops/goatbuilder/endstate/endstate.py";
 
 /// The end-state model's services at `site` (`endstate.py model <site>`),
 /// or why the model could not be read: the script is not in the checkout,
@@ -6077,7 +6081,7 @@ pub(crate) fn model_services(
 /// The health publishers join-node deploys at a joining site's core node, in
 /// the order it runs them, each with its play. The service names are the
 /// end-state catalog's (ops/goatbuilder/endstate/catalog.yaml).
-const PUBLISHERS: [(&str, &str); 9] = [
+pub(super) const PUBLISHERS: [(&str, &str); 9] = [
     ("fabric-health", "fabric-health-deploy.yml"),
     ("mesh-health", "mesh-health-deploy.yml"),
     ("peer-health", "peer-health-deploy.yml"),
@@ -6092,7 +6096,7 @@ const PUBLISHERS: [(&str, &str); 9] = [
 /// The site's own object store and audit writer join-node deploys at a
 /// joining site's core node (gate row I3, #725), in the order it runs them:
 /// the audit subscriber writes into MinIO. End-state catalog names.
-const SITE_STORAGE: [(&str, &str); 2] = [
+pub(super) const SITE_STORAGE: [(&str, &str); 2] = [
     ("minio", "minio-bootstrap.yml"),
     ("audit-subscriber", "audit-subscriber-deploy.yml"),
 ];
@@ -6105,7 +6109,7 @@ const SITE_STORAGE: [(&str, &str); 2] = [
 /// own sign-in name, `oauth2.<site_id>.<zone>`, to the node's address there
 /// (GB-584). A site_id or zone given as a template is not resolved here; the
 /// play stays the judge of those.
-fn lan_zone_file(
+pub(super) fn lan_zone_file(
     repo: &Path,
     site: &str,
     site_group: &str,
@@ -6173,14 +6177,14 @@ fn has_var(repo: &Path, group: &str, key: &str) -> bool {
 /// write no identity client and need nothing only the founder or the hub
 /// has (gate row I3), in the order it runs them: the LAN DNS first of the
 /// three. End-state catalog names.
-const SITE_SERVICES: [(&str, &str); 3] = [
+pub(super) const SITE_SERVICES: [(&str, &str); 3] = [
     ("lan-coredns", "lan-coredns-deploy.yml"),
     ("goat-docs", "goat-docs-deploy.yml"),
     ("goat-logship", "goat-logship-deploy.yml"),
 ];
 
 /// The secrets ledger entry of a `SITE_SERVICES` service: its name.
-fn site_service_ledger(name: &str) -> &'static str {
+pub(super) fn site_service_ledger(name: &str) -> &'static str {
     match name {
         "lan-coredns" => "lan-coredns",
         "goat-docs" => "goat-docs",
@@ -6194,7 +6198,7 @@ fn site_service_ledger(name: &str) -> &'static str {
 /// compliance proxy, whose play writes no client), and the variable the play
 /// takes the client id from. Each one's client is written at the hub first
 /// (`OIDC_HUB_PLAY`).
-const OIDC_SURFACES: [(&str, &str, &str, &str); 4] = [
+pub(super) const OIDC_SURFACES: [(&str, &str, &str, &str); 4] = [
     (
         "isitup",
         "isitup-deploy.yml",
@@ -6222,20 +6226,20 @@ const OIDC_SURFACES: [(&str, &str, &str, &str); 4] = [
 ];
 
 /// The play that writes an OIDC-gated surface's client at the goatnet's hub.
-const OIDC_HUB_PLAY: &str = "site-oidc-client-at-hub.yml";
+pub(super) const OIDC_HUB_PLAY: &str = "site-oidc-client-at-hub.yml";
 
 /// The id console's client at the hub (an admin surface, `ADMIN_SURFACES`):
 /// its surface name in the hub play's table, the switch that leaves
 /// id-admin-console-deploy.yml's client step to the hub, and the variable the
 /// console's sign-in proxy takes the client id from.
-const ID_CONSOLE_AT_HUB: (&str, &str, &str) = (
+pub(super) const ID_CONSOLE_AT_HUB: (&str, &str, &str) = (
     "id-console",
     "id_admin_console_oidc_client_at_hub",
     "id_admin_console_oauth2_proxy_oidc_client_id",
 );
 
 /// What compliance-proxy-deploy.yml reads from the environment by fixed name.
-const COMPLIANCE_PROXY_ENV: [&str; 6] = [
+pub(super) const COMPLIANCE_PROXY_ENV: [&str; 6] = [
     "COMPLIANCE_PROXY_OIDC_CLIENT_SECRET",
     "COMPLIANCE_PROXY_COOKIE_SECRET",
     "COMPLIANCE_FUNCTION_URL_HOST",
@@ -6245,7 +6249,7 @@ const COMPLIANCE_PROXY_ENV: [&str; 6] = [
 ];
 
 /// An OIDC-gated surface's ledger name, as the end-state catalog gives it.
-fn oidc_ledger(name: &str) -> &'static str {
+pub(super) fn oidc_ledger(name: &str) -> &'static str {
     match name {
         "isitup" => "isitup",
         "consistency-console" => "consistency-console",
@@ -6262,9 +6266,9 @@ fn oidc_ledger(name: &str) -> &'static str {
 /// End-state catalog names.
 /// The play that seeds a joiner's replicated admin stores' database from the
 /// founder (`admin_surfaces`).
-const ADMIN_DB_SEED_PLAY: &str = "site-seed-admin-stores-from-peer.yml";
+pub(super) const ADMIN_DB_SEED_PLAY: &str = "site-seed-admin-stores-from-peer.yml";
 
-const ADMIN_SURFACES: [(&str, &str); 3] = [
+pub(super) const ADMIN_SURFACES: [(&str, &str); 3] = [
     ("portal", "portal-deploy.yml"),
     ("id-admin-console", "id-admin-console-deploy.yml"),
     ("onboard-runner", "onboard-runner-deploy.yml"),
@@ -6272,10 +6276,10 @@ const ADMIN_SURFACES: [(&str, &str); 3] = [
 
 /// The admin surfaces whose plays provision a Postgres database as the
 /// superuser, and so take `postgres_superuser_password`.
-const ADMIN_SURFACES_READING_PG: [&str; 2] = ["portal", "id-admin-console"];
+pub(super) const ADMIN_SURFACES_READING_PG: [&str; 2] = ["portal", "id-admin-console"];
 
 /// An admin surface's ledger name, as the end-state catalog gives it.
-fn admin_ledger(name: &str) -> &'static str {
+pub(super) fn admin_ledger(name: &str) -> &'static str {
     match name {
         "portal" => "goat-zenoh-portal",
         "id-admin-console" => "id-admin-console",
@@ -6291,7 +6295,7 @@ const G3_RECORD: &str = "ops/ansible/files/island-write-class-g3.json";
 /// (a vars file, repo-relative), is recorded as passed in [`G3_RECORD`]: the
 /// admin-write guard refuses the admin surfaces otherwise. Only a value of
 /// exactly `true` passes a class; no record passes none.
-fn g3_passed(repo: &Path, at: &str) -> Result<()> {
+pub(super) fn g3_passed(repo: &Path, at: &str) -> Result<()> {
     let listed: Vec<String> = crate::ansible_yaml::read(repo, at)
         .map_err(|e| {
             goat_errors::coded(
@@ -6347,7 +6351,7 @@ fn g3_passed(repo: &Path, at: &str) -> Result<()> {
 /// end-state model marks present at the site, never one marked absent or left
 /// undecided. A present one whose play is not in the checkout is refused here
 /// (GB-288). `Ok(Err(why))` is a model that could not be read.
-fn declared_publishers(
+pub(super) fn declared_publishers(
     repo: &Path,
     site: &str,
 ) -> Result<std::result::Result<Vec<(&'static str, &'static str)>, String>> {
@@ -6562,7 +6566,7 @@ fn unbuilt(
 /// what is missing; the run does not stop for it, and no list is guessed.
 /// With the run's plan, each declared service it does not build follows
 /// (`unbuilt`).
-fn not_run(repo: &Path, o: &Options, phases: Option<&[Phase]>) -> Vec<Check> {
+pub(super) fn not_run(repo: &Path, o: &Options, phases: Option<&[Phase]>) -> Vec<Check> {
     let site = o.site;
     let shown = format!("{MODEL} model {site}");
     let mut rows = vec![row("not-run-heading", format!("What {site} does not run yet: each gap the end-state model names, with the gate row that closes it, each service the site turns off, and each declared service this run does not build ({shown})"))];
@@ -6639,7 +6643,7 @@ fn not_run(repo: &Path, o: &Options, phases: Option<&[Phase]>) -> Vec<Check> {
 }
 
 /// The refusal for a play phase 13 runs that this tree does not have (GB-377).
-fn missing_play(repo: &Path, o: &Options) -> Result<Option<anyhow::Error>> {
+pub(super) fn missing_play(repo: &Path, o: &Options) -> Result<Option<anyhow::Error>> {
     let targets: Targets = targets::load(repo)?;
     let t = targets.converged(targets.require(o.class)?)?;
     let joiner = declares_joiner(
@@ -6668,7 +6672,7 @@ fn missing_play(repo: &Path, o: &Options) -> Result<Option<anyhow::Error>> {
 /// GB-421 for a service the type lists whose rollout needs an acknowledgement
 /// that this run was not given: before phase 1, not at phase 13 once the node
 /// has changed.
-fn unacked_service(repo: &Path, o: &Options) -> Result<Option<anyhow::Error>> {
+pub(super) fn unacked_service(repo: &Path, o: &Options) -> Result<Option<anyhow::Error>> {
     let targets: Targets = targets::load(repo)?;
     let t = targets.require(o.class)?;
     let group = t.group(o.site);
@@ -6709,7 +6713,7 @@ fn phase_bash(repo: &Path, cmd: &str, trunk: Option<&str>) -> Cmd {
     bash
 }
 
-fn execute(repo: &Path, o: &Options) -> Result<Report> {
+pub(super) fn execute(repo: &Path, o: &Options) -> Result<Report> {
     if !VIAS.contains(&o.via) {
         return Err(goat_errors::coded("GB-242", format!("--via '{}' is not a transport; known: {} (mesh = this machine is on the goatnet's mesh; door = through its env door, docs/design/env-doors.md)", o.via, VIAS.join(", "))).into());
     }
@@ -7102,7 +7106,7 @@ mod tests {
     /// The plan from phase 1 on: what each of these tests reads as the
     /// first phase is the first that touches the node; phase 0, the
     /// read-only goatnet readiness check, comes before it in every plan.
-    fn plan1(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
+    pub(super) fn plan1(repo: &Path, o: &Options) -> Result<Vec<Phase>> {
         let mut ph = plan(repo, o)?;
         ph.retain(|p| p.n != 0);
         Ok(ph)
@@ -7111,7 +7115,7 @@ mod tests {
     use super::*;
     use std::process::Command;
 
-    fn repo() -> std::path::PathBuf {
+    pub(super) fn repo() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
@@ -7293,7 +7297,7 @@ mod tests {
         assert!(admin_roster_refusal(t.path(), &ph, 0, 99, &|_: &str| None).is_none());
     }
 
-    fn opts<'a>(site: &'a str, class: &'a str, env: &'a str) -> Options<'a> {
+    pub(super) fn opts<'a>(site: &'a str, class: &'a str, env: &'a str) -> Options<'a> {
         Options {
             ack: "",
             env,
@@ -10326,12 +10330,12 @@ mod tests {
     /// Whether a phase's command names `what`, read without the checkout's
     /// path: every command starts by changing into the checkout, and a check of
     /// what the command does must not depend on where the checkout lives.
-    fn names(t: &tempfile::TempDir, cmd: &str, what: &str) -> bool {
+    pub(super) fn names(t: &tempfile::TempDir, cmd: &str, what: &str) -> bool {
         cmd.replace(&*t.path().to_string_lossy(), "<checkout>")
             .contains(what)
     }
 
-    fn joiner_checkout() -> tempfile::TempDir {
+    pub(super) fn joiner_checkout() -> tempfile::TempDir {
         // Its path carries a group name, P2P: a check of what a phase's command
         // says reads the command, never where the checkout happens to live (a
         // random temp-dir name can hold any three letters).
@@ -11054,13 +11058,13 @@ mod tests {
         assert_eq!(refused().0, "GB-483");
     }
 
-    fn host_vars(t: &tempfile::TempDir, body: &str) {
+    pub(super) fn host_vars(t: &tempfile::TempDir, body: &str) {
         let hv = t.path().join("ops/ansible/host_vars");
         std::fs::create_dir_all(&hv).unwrap();
         std::fs::write(hv.join("node-x.yml"), body).unwrap();
     }
 
-    const LUKS_NODE: &str = "luks_installer_partitions:\n  - {name: root, device: /dev/nvme0n1p3, expected_vg: ubuntu-vg, unlock_class: tpm2, passphrase: \"{{ lookup('env', 'ZAGROS_B_CORE_A_LUKS_PASS') }}\"}\nluks_encrypted_lvs:\n  - {name: docker-data, vg: ubuntu-vg, mount_point: /opt/docker-data}\n";
+    pub(super) const LUKS_NODE: &str = "luks_installer_partitions:\n  - {name: root, device: /dev/nvme0n1p3, expected_vg: ubuntu-vg, unlock_class: tpm2, passphrase: \"{{ lookup('env', 'ZAGROS_B_CORE_A_LUKS_PASS') }}\"}\nluks_encrypted_lvs:\n  - {name: docker-data, vg: ubuntu-vg, mount_point: /opt/docker-data}\n";
 
     /// Gate row C1: with a site bundle, its package mirror is the node's first
     /// apt source, ahead of every phase-5 step that installs a package (the site
@@ -13323,7 +13327,7 @@ mod tests {
         out
     }
 
-    fn fake_model(repo: &Path, services: &str) {
+    pub(super) fn fake_model(repo: &Path, services: &str) {
         let d = repo.join("ops/goatbuilder/endstate");
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(
@@ -14115,7 +14119,7 @@ mod tests {
     /// The goatnet's hub is the founder, zagros: its group declares its
     /// site_id and names itself the hub, and the checkout has the play that
     /// writes a joining site's id console client there.
-    fn console_hub_at_founder(repo: &Path) {
+    pub(super) fn console_hub_at_founder(repo: &Path) {
         let a = repo.join("ops/ansible");
         std::fs::write(
             a.join("group_vars/zagros_hosts/vars.yml"),
@@ -14133,7 +14137,7 @@ mod tests {
     /// The gate G3 record the admin-write guard reads
     /// (`ops/ansible/files/island-write-class-g3.json`), with `passed` the
     /// classes that have passed.
-    fn g3_record(repo: &Path, passed: &[&str]) {
+    pub(super) fn g3_record(repo: &Path, passed: &[&str]) {
         let map: serde_json::Map<String, serde_json::Value> = ["1", "2", "3", "4", "5"]
             .iter()
             .map(|c| (c.to_string(), serde_json::Value::Bool(passed.contains(c))))
@@ -14518,7 +14522,7 @@ mod tests {
     }
 
     /// The not-run rows a joiner's plan prints for `node`, the heading left out.
-    fn not_run_rows(repo: &Path, o: &Options) -> Vec<String> {
+    pub(super) fn not_run_rows(repo: &Path, o: &Options) -> Vec<String> {
         let ph = plan(repo, o).unwrap();
         not_run(repo, o, Some(&ph))
             .into_iter()
