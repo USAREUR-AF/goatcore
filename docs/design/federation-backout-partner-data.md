@@ -124,8 +124,8 @@ adds that partner to a list, and the list makes the core render storage for
 data received from partners.
 
 - Phase 10 writes the partner's entry into the role's `zenoh_sovereign_peerings`
-  (`merge_peerings` in `crates/goatbuilder/src/federate/admit_role.rs`, line 360,
-  into the file `peerings_file` names, line 349).
+  (`merge_peerings` in `crates/goatbuilder/src/federate/admit_role/peerings.rs`,
+  into the file `peerings_file` names).
 - While that list is not empty, the core's configuration template renders two
   kinds of store (`ops/ansible/roles/goat-zenoh/templates/config.json5.j2`,
   lines 324 to 363):
