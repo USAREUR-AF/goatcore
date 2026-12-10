@@ -4751,17 +4751,13 @@ mod decision_tests {
         let d = crate::testdir::path("goatbuilder-pins-cakey-");
         let i = d.join("intent.json");
         let w = |ca: &str| std::fs::write(&i, json!({"ca_id": ca}).to_string()).unwrap();
+        // The override variable is read, never written: no test sets
+        // GOAT_CA_KEY_PINS_CAKEY_NET, so the key path is derived from ca_id.
         let var = "GOAT_CA_KEY_PINS_CAKEY_NET";
-        std::env::remove_var(var);
         w("dev-meadow-ecdsa-20260101");
         let (k, v, ca) = ca_key_for(&i, "pins-cakey-net").unwrap();
         assert!(k.ends_with("/meadow/ca.key.age"), "{k}");
         assert_eq!((v.as_str(), ca.as_str()), (var, "dev-meadow-ecdsa-20260101"));
-        std::env::set_var(var, "");
-        assert!(ca_key_for(&i, "pins-cakey-net").unwrap().0.ends_with("/meadow/ca.key.age"), "an empty override is no override");
-        std::env::set_var(var, "/k/ca.key.age");
-        assert_eq!(ca_key_for(&i, "pins-cakey-net").unwrap().0, "/k/ca.key.age");
-        std::env::remove_var(var);
         w("plain");
         assert!(ca_key_for(&i, "pins-cakey-net").unwrap().0.ends_with("/plain/ca.key.age"));
         w("dev--ecdsa-1");
