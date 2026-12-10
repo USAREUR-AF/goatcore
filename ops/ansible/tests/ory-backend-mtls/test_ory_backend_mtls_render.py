@@ -189,12 +189,23 @@ class Tasks(unittest.TestCase):
         ], dict({"role_path": str(ROLE), "ory_compose_dir": tmp,
                  "ory_backend_mtls_svid_root": tmp + "/svid"}, **extra), tmp)
 
+    def failed_task(self, out):
+        """The name of the task the play stopped on: the last TASK header
+        before the first fatal line."""
+        lines = out.splitlines()
+        fatal = next((i for i, l in enumerate(lines) if l.startswith("fatal:")), None)
+        self.assertIsNotNone(fatal, "the play has no fatal line:\n" + out)
+        names = [l for l in lines[:fatal] if l.startswith("TASK [")]
+        self.assertTrue(names, "no TASK header before the fatal line:\n" + out)
+        return names[-1]
+
     def test_refuses_the_switch_while_management_reads_hydra_in_plain_http(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = self.run_include({"ory_backend_mtls": True, "traefik_backend_mtls": True,
                                   "auth_oidc_config_endpoint": "http://hydra:4444/.well-known/openid-configuration"}, tmp)
             self.assertNotEqual(p.returncode, 0)
             self.assertIn("NetBird management reads Hydra's discovery", p.stdout)
+            self.assertIn("NetBird management reads Hydra with a certificate", self.failed_task(p.stdout))
             self.assertEqual(sorted(os.listdir(tmp)), ["extra.json", "play.yml"])
 
     def test_refuses_the_switch_while_host_readers_use_plain_http(self):
@@ -204,6 +215,7 @@ class Tasks(unittest.TestCase):
             self.assertNotEqual(p.returncode, 0)
             self.assertIn("readers of Hydra's public listener on", p.stdout)
             self.assertIn("netbird_dashboard_hydra_public_url", p.stdout)
+            self.assertIn("the host's readers of Hydra present a certificate", self.failed_task(p.stdout))
             self.assertEqual(sorted(os.listdir(tmp)), ["extra.json", "play.yml"])
 
     def test_refuses_the_switch_without_the_front_doors(self):
