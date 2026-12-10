@@ -3,12 +3,15 @@
 """Boundary monitor: a small read-only page over the status files a boundary node writes.
 
 Reads every *.json in --status-dir (schema goat.boundary-status/v1), one per boundary
-service on this node, and serves:
+service on this node, and serves them. The sender writes the outbound feeds; on an inbound
+link goat-ingress writes its own document beside it, each feed with direction "inbound"
+(ADR 1327). Routes:
   GET /                      the page (refreshes itself every 5 s)
   GET /api/v1/status         the status documents as JSON (/api/status is the same)
   GET /api/v1/feeds/<feed>   one feed
   GET /api/v1/feedback       what the receiver has told us (goat.bn-feedback/v1)
-  GET /api/v1/health         200 when every feed is sending (a relay with no receiver: holding), 503 with the problems
+  GET /api/v1/health         200 when every outbound feed is sending (a relay with no receiver: holding) and every
+                             inbound feed is receiving, 503 with the problems
   GET /api/v1/modifications  per feed: what arrives, what the receiver gets, and what this node changed
   GET /api/v1/sim-status     per feed: real or simulated as declared out of band, and whether the SIM bit agrees
   GET /api/v1/openapi.json   the OpenAPI 3 description of the five above
@@ -51,7 +54,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{color:var(--mute);margin-bottom:16px}
 .hd{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
 .name{font-weight:650;font-size:15px}.ids{color:var(--mute);font-size:12px}
 .badge{font-size:12px;padding:2px 8px;border-radius:99px;color:#fff;white-space:nowrap}
-.s-sending,.s-holding{background:var(--ok)}.s-stalled,.s-starting,.s-reconnecting,.s-waiting-for-input{background:var(--warn)}.s-receiver-refusing,.s-send-error,.s-stopped{background:var(--bad)}
+.s-sending,.s-holding,.s-receiving{background:var(--ok)}.s-stalled,.s-starting,.s-reconnecting,.s-waiting-for-input{background:var(--warn)}.s-receiver-refusing,.s-send-error,.s-publish-error,.s-stopped{background:var(--bad)}
 table{width:100%;border-collapse:collapse;margin-top:8px;font-variant-numeric:tabular-nums}
 th,td{text-align:right;padding:3px 4px;border-bottom:1px solid var(--line)}th:first-child,td:first-child{text-align:left;color:var(--mute);font-weight:500}
 th{color:var(--mute);font-weight:500;font-size:12px}
@@ -90,6 +93,18 @@ function idpanel(f){const id=f.identity;if(!id)return"";
  const ss=f.sim_status;const simrow=ss?`<div><b>Sim / real</b>${esc(String(ss.declared??"").toUpperCase())} · ${ss.basis==="operator"?"declared by "+esc(ss.set_by||"?")+" "+ago(ss.set_at)+(ss.note?" · "+esc(ss.note):""):"from the profile"}${ss.source_can_simulate&&!ss.source_marks_simulation?" · the source can run a simulation without marking it":""}${ss.agrees===false?'<br><span class="err">SIM bit '+(ss.sim_bit_sent?"set":"clear")+" does not match the declaration</span>":""}</div>`:"";
  return `<div class="ident ident-${esc(id.data_class)} chk-${esc(id.check)}"><div><b>Data</b><span class="cls">${cls}</span></div>
  <div><b>Declared</b>${exp}</div><div><b>Seen</b>${seen}</div><div><b>Check</b>${chk}${id.problems.length?'<br><span class="err">'+id.problems.map(esc).join('<br>')+'</span>':''}</div>${simrow}</div>`}
+// An inbound feed (goat-ingress, ADR 1327): what the outside system sent, what was refused and why, what reached the fabric.
+function incard(f,col){const rows=[["Received","received"],["Published","published"],["Wrong sender","rejected_source"],["Wrong format","rejected_format"],["Over rate","rate_dropped"],["Publish failed","publish_failed"],["Bytes","bytes"]];
+ const rate=f.rate?` · ceiling ${esc(f.rate.datagrams_per_s)}/s, ${esc(f.rate.bytes_per_s)} B/s`:"";
+ const w=f.windows||{},t=f.totals||{};
+ return `<div class="card" style="--c:${col}"><div class="hd"><div><div class="name">${esc(f.title)}</div>
+ <div class="ids">inbound · port ${esc(f.port)} · SAC ${esc(f.sac??'any')} · SIC ${esc(f.sic??'any')} · ${(f.categories||[]).map(esc).join(", ")}${rate}</div></div>
+ <span class="badge s-${esc(f.state)}">${esc(f.state)}</span></div>
+ <table><tr><th></th>${W.map(x=>`<th>${x}</th>`).join("")}<th>total</th></tr>
+ ${rows.map(([l,k])=>`<tr><td>${l}</td>${W.map(x=>`<td>${fmt((w[x]||{})[k]||0)}</td>`).join("")}<td>${fmt(t[k]||0)}</td></tr>`).join("")}</table>
+ ${spark(f.per_minute||[],col)}
+ <div class="ack">Last receive ${ago(f.last_receive)} · last publish ${ago(f.last_publish)} · published as received, under the outside system's own slot
+ ${f.last_error?`<br><span class="err">Last error: ${esc(f.last_error)}</span>`:""}</div></div>`}
 async function tick(){try{const r=await fetch("api/status",{cache:"no-store"});const docs=await r.json();
  document.getElementById("sub").textContent="Updated "+new Date().toLocaleTimeString()+" · "+docs.length+" boundary service(s) on this node";
  let html="";docs.forEach(d=>{
@@ -97,6 +112,7 @@ async function tick(){try{const r=await fetch("api/status",{cache:"no-store"});c
   <div><b>Receiver</b>${esc(d.receiver.label)}</div><div><b>Transport</b>${esc(d.receiver.transport)} · ${esc(d.receiver.format)}</div><div><b>Encryption</b>${esc(d.receiver.encryption)}</div>
   ${d.stale?'<div class="err"><b>Status file</b>stale: service not writing</div>':""}</div>${fbpanel(d.feedback)}<div class="grid">`;
   d.feeds.forEach((f,i)=>{const col=`var(--f${i%4})`;
+   if(f.direction==="inbound"){html+=incard(f,col);return}
    const rows=f.relay?[["From the sender","received"],["Wrong sender","rejected_source"],["Malformed","rejected_format"],["Held (no receiver)","held"],["Forwarded","datagrams"],["Bytes","bytes"],["Send errors","send_errors"],["Refused","refused"]]
     :[["Datagrams","datagrams"],["Detections","detections"],["Tracks","tracks"],["Service msgs","cat034"],["Bytes","bytes"],["Send errors","send_errors"],["Refused","refused"],["Dropped","dropped"]];
    html+=`<div class="card" style="--c:${col}"><div class="hd"><div><div class="name">${esc(f.title)}</div>
@@ -142,6 +158,25 @@ _FEEDBACK_EXAMPLE = {"schema": "goat.bn-feedback/v1", "last_heard": 1795124010.2
                      "status": {"receiving": True, "decoding": True, "positions_set": True},
                      "request": None, "acks": {"53": {"received": 58, "window_s": 60, "we_sent_in_window": 60}},
                      "port": 40099}
+_INBOUND_EXAMPLE = {
+    "feed": "console", "direction": "inbound", "title": "console", "slot": "00112233445566778899aabbccddeeff",
+    "key": "00112233445566778899aabbccddeeff/stream/asterix/*/raw/v1", "port": 30048, "sac": 7, "sic": 9,
+    "categories": ["CAT048"], "rate": {"datagrams_per_s": 50, "bytes_per_s": 65536},
+    "state": "receiving", "last_receive": 1795124017.1, "last_publish": 1795124017.1, "last_error": None,
+    "totals": {"received": 7240, "published": 7228, "rejected_source": 3, "rejected_format": 9, "rate_dropped": 0,
+               "publish_failed": 0, "bytes": 412000},
+    "windows": {"1m": {"received": 60, "published": 60, "rejected_source": 0, "rejected_format": 0, "rate_dropped": 0,
+                       "publish_failed": 0, "bytes": 3420}},
+    "per_minute": [[29918731, 60], [29918732, 60]],
+    "modifications": {"source": "received from the outside system", "input": [], "output": [], "changes": [],
+                      "unchanged": True},
+}
+_INBOUND_STATUS_EXAMPLE = {"schema": "goat.boundary-status/v1", "kind": "simple-bn", "node": "boundary-host-a",
+                           "service": "goat-ingress",
+                           "receiver": {"label": "partner-dev", "transport": "udp", "format": "ASTERIX",
+                                        "encryption": "wireguard"},
+                           "started": 1795109569.7, "now": 1795124017.6, "uptime_s": 14448, "stale": False,
+                           "feeds": [_INBOUND_EXAMPLE]}
 _STATUS_EXAMPLE = [{"schema": "goat.boundary-status/v1", "kind": "simple-bn", "node": "boundary-host-a",
                     "service": "simple-bn-sender",
                     "receiver": {"label": "partner-dev", "transport": "udp", "format": "ASTERIX CAT034/CAT048",
@@ -176,9 +211,12 @@ OPENAPI = {
                            "`stale` is true when the service has not written for 30 s; its feeds then read `stopped`. "
                            "On an egress relay (`input: relay`) each feed also carries `relay` and counts what the "
                            "inside sender sent (`received`), what was refused (`rejected_source`, `rejected_format`), "
-                           "what was held because no receiver is declared (`held`) and what was forwarded (`datagrams`).",
+                           "what was held because no receiver is declared (`held`) and what was forwarded (`datagrams`). "
+                           "An inbound feed (`direction: inbound`, written by goat-ingress) counts `received`, "
+                           "`published`, `rejected_source`, `rejected_format`, `rate_dropped` and `publish_failed`, and "
+                           "reads `receiving`, `waiting-for-input` (nothing published for 30 s) or `publish-error`.",
             "responses": {"200": {"description": "The status documents",
-                                  "content": {_J: {"example": _STATUS_EXAMPLE}}}}}},
+                                  "content": {_J: {"example": _STATUS_EXAMPLE + [_INBOUND_STATUS_EXAMPLE]}}}}}},
         "/api/v1/feeds/{feed}": {"get": {
             "summary": "One feed", "operationId": "feed",
             "parameters": [{"name": "feed", "in": "path", "required": True, "schema": {"type": "string"},
@@ -216,10 +254,10 @@ OPENAPI = {
             "responses": {"200": {"description": "One entry per feed",
                                   "content": {_J: {"example": _MOD_EXAMPLE}}}}}},
         "/api/v1/health": {"get": {
-            "summary": "Is every feed sending?", "operationId": "health",
-            "description": "For scripts and probes: 200 when every feed of every service is sending (for an "
-                           "egress relay with no receiver declared: holding what the inside sender sends) and the "
-                           "status files are fresh, 503 otherwise with the problems.",
+            "summary": "Is every feed sending or receiving?", "operationId": "health",
+            "description": "For scripts and probes: 200 when every outbound feed of every service is sending (for "
+                           "an egress relay with no receiver declared: holding what the inside sender sends), every "
+                           "inbound feed is receiving, and the status files are fresh; 503 otherwise with the problems.",
             "responses": {"200": {"description": "Healthy", "content": {_J: {"example": {"ok": True, "problems": []}}}},
                           "503": {"description": "A feed is not sending, or a status file is stale",
                                   "content": {_J: {"example": {"ok": False,
@@ -240,6 +278,17 @@ DOCS = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <script>SwaggerUIBundle({url:"/api/v1/openapi.json",dom_id:"#ui",tryItOutEnabled:true,
  displayRequestDuration:true,defaultModelsExpandDepth:-1,docExpansion:"list"});</script>
 </body></html>"""
+
+
+# The states in which a feed is healthy, by direction (a feed without one is outbound).
+HEALTHY = {"outbound": ("sending", "holding"), "inbound": ("receiving",)}
+
+
+def problems(docs):
+    """Every feed not in a healthy state for its direction, and every stale document."""
+    bad = [f"{d.get('node')}/{f['feed']}:{f['state']}" for d in docs for f in d.get("feeds", [])
+           if f["state"] not in HEALTHY.get(f.get("direction", "outbound"), ())]
+    return bad + [f"{d.get('node')}:stale" for d in docs if d.get("stale")]
 
 
 def load(status_dir):
@@ -357,11 +406,9 @@ def main():
             elif path in ("/api/status", "/api/v1/status"):
                 self._send(200, "application/json", json.dumps(load(a.status_dir)))
             elif path == "/api/v1/health":
-                # 200 when every feed of every service is sending (or, for a relay with no receiver
-                # declared, holding what it receives) and the status files are fresh; 503 otherwise.
+                # 200 when every feed is healthy for its direction and the status files are fresh; 503 otherwise.
                 docs = load(a.status_dir)
-                bad = [f"{d.get('node')}/{f['feed']}:{f['state']}" for d in docs for f in d.get("feeds", [])
-                       if f["state"] not in ("sending", "holding")] + [f"{d.get('node')}:stale" for d in docs if d.get("stale")]
+                bad = problems(docs)
                 ok = bool(docs) and not bad
                 self._send(200 if ok else 503, "application/json", json.dumps({"ok": ok, "problems": bad or ([] if docs else ["no status"])}))
             elif path.startswith("/api/v1/feeds/"):
