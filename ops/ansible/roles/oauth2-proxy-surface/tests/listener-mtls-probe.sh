@@ -158,6 +158,12 @@ TRAEFIK_ID="spiffe://$TD/traefik"
 OTHER_ID="spiffe://$TD/oauth2-proxy-$NAME-other"
 echo "door $DOOR_HOST at $HOST, trust domain $TD${ROUTE_FILE:+, route $(basename "$ROUTE_FILE")}${DOOR_ENV:+, env $(basename "$DOOR_ENV"), upstream $UP_HOST:$UP_PORT}"
 grep -q '^OAUTH2_PROXY_HTTPS_ADDRESS=0.0.0.0:4443$' "$WORK/etc/door.env" || die "the rendered env file serves no 4443"
+# the door's api and skip-auth routes, from DOOR_*_ROUTES or, with DOOR_ENV, from the door's own env file
+API_ROUTES="$(sed -n 's/^OAUTH2_PROXY_API_ROUTES=//p' "$WORK/etc/door.env")"
+SKIP_AUTH_ROUTES="$(sed -n 's/^OAUTH2_PROXY_SKIP_AUTH_ROUTES=//p' "$WORK/etc/door.env")"
+[ -z "$DOOR_API_PATH" ] || [ -n "$API_ROUTES" ] || die "DOOR_API_PATH is set but the door's env has no OAUTH2_PROXY_API_ROUTES"
+[ -z "$DOOR_SKIP_AUTH_PATH" ] || [ -n "$SKIP_AUTH_ROUTES" ] \
+    || die "DOOR_SKIP_AUTH_PATH is set but the door's env has no OAUTH2_PROXY_SKIP_AUTH_ROUTES"
 grep -q "url: https://$DOOR_HOST:4443" "$WORK/etc/dynamic.yml" || die "the rendered Traefik service does not dial 4443"
 cp "$WORK/etc/dynamic.yml" "$WORK/traefik/dynamic.yml"
 CLIENT_ID="$(sed -n 's/^OAUTH2_PROXY_CLIENT_ID=//p' "$WORK/etc/door.env")"
@@ -443,14 +449,14 @@ esac
 if [ -n "$DOOR_API_PATH" ]; then
     got="$(nosession "$DOOR_API_PATH")"
     case "$got" in
-        "401 "*) pass "door: lm-17 $DOOR_API_PATH with no session answers 401 (api_routes $DOOR_API_ROUTES)" ;;
+        "401 "*) pass "door: lm-17 $DOOR_API_PATH with no session answers 401 (api_routes $API_ROUTES)" ;;
         *) fail "door: lm-17 $DOOR_API_PATH with no session answered '$got', expected 401" ;;
     esac
 fi
 if [ -n "$DOOR_SKIP_AUTH_PATH" ]; then
     got="$(nosession "$DOOR_SKIP_AUTH_PATH")"
     case "$got" in
-        "200 "*) pass "door: lm-18 $DOOR_SKIP_AUTH_PATH with no session answers 200 (skip_auth_routes $DOOR_SKIP_AUTH_ROUTES)" ;;
+        "200 "*) pass "door: lm-18 $DOOR_SKIP_AUTH_PATH with no session answers 200 (skip_auth_routes $SKIP_AUTH_ROUTES)" ;;
         *) fail "door: lm-18 $DOOR_SKIP_AUTH_PATH with no session answered '$got', expected 200" ;;
     esac
 fi
