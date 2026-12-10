@@ -17,6 +17,10 @@ hex = "0.4"
 # name snapshots and enrollment bundles with (crates/goat-cli).
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 base64 = "0.22"
+# The provider the console's and the meter's router links use (src/tls.rs):
+# aws-lc-rs, SecP256r1MLKEM768 first (ADR 1305 decision 5 step 2). The
+# zenoh-resolved rustls 0.23.x.
+rustls = { version = "0.23", default-features = false, features = ["std", "aws-lc-rs", "tls12", "logging"] }
 
 [dev-dependencies]
 # The shared golden corpus runner. Cases are YAML, generations are JSON — both

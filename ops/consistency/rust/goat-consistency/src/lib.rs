@@ -26,6 +26,7 @@ pub mod grading;
 pub mod grammar;
 pub mod intent;
 pub mod project;
+pub mod tls;
 pub mod verify;
 
 pub use diff::{diff_intents, CrossEnvReport, EnvIntent};
