@@ -99,7 +99,7 @@ Every other place either matches it or fails CI.
 | `patches` | Each carried patch: `file`, `finding`, `purpose`, `upstream_pr` or `upstream_issue`, `fixed_in` (first release containing the fix, or null). `bump` names every patch whose `fixed_in` is reached. `patch_dirs` makes an unlisted patch file fail `check` |
 | `moves_with` | What follows the server up the ladder, in order |
 | `candidate_suite` | The workflow that tests a candidate |
-| `adoption` | Written by `bump`: `version`, `published` (upstream's date), `adopted` (the bump's date), and `fast_path` (an advisory id) when the release was taken early. See §3.1 |
+| `adoption` | Written by `bump`: `version`, `published` (upstream's date), `published_from` (the GitHub release, or `--published` by hand), `adopted` (the bump's date, UTC), and `fast_path` (an advisory id) when the release was taken early. See §3.1 |
 
 A line carrying `upstream-pin: allow` is skipped by every rule; use it for a historical
 mention, never for a pin. `<name>.private.yaml`, present only in an assembled tree, is merged
@@ -116,7 +116,9 @@ them. An urgent security fix normally does not wait: it is backported.
 **Detail.** `bump` reads the upstream GitHub release of the version (tag `v<version>` or
 `<version>`) and refuses it when it was published less than 7 days ago, printing the first date
 it will take it. A dependency with no GitHub release for the version (AWS-LC FIPS's crate)
-passes `--published YYYY-MM-DD` read from its registry. When the bump sets `source_ref`, the
+passes `--published YYYY-MM-DD` read from its registry; `bump` refuses `--published` when upstream has a
+GitHub release for the version and the dates disagree, and the `adoption` record says where the date came
+from (`published_from`). Dates are compared in UTC, the calendar of GitHub's `published_at`. When the bump sets `source_ref`, the
 commit must be the release tag's commit or an ancestor of it in the upstream repository; a
 commit reachable only from a fork is refused.
 
@@ -131,8 +133,9 @@ The fast path for a security fix, in order of preference:
    ADR 1324 decision 2 makes a code owner's review required for `ops/upstream/`.
 
 `bump` writes the `adoption` record on every bump. `check`, which runs in CI, refuses a
-manifest whose record names another version (a version edited by hand) or records an age under
-7 days with no fast path. A manifest gets its first record at its next bump.
+manifest with no record, a record that names another version (a version edited by hand), or a
+recorded age under 7 days with no fast path. The four manifests at the versions they held when
+the minimum age began (`PRE_GATE` in `upstream.py`) may lack a record until their next bump.
 
 ## 4. Candidate suites
 

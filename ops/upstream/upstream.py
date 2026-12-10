@@ -91,6 +91,10 @@ except ImportError:  # pragma: no cover
 
 ALLOW_MARKERS = ("upstream-pin: allow", "zenoh-pin-lint: allow")
 MIN_AGE_DAYS = 7
+# The versions of record when the minimum age began (ADR 1324). A manifest at one of
+# these versions may lack an adoption record; any other version needs the record
+# bump writes. Delete a line when its dependency is next bumped.
+PRE_GATE = {"aws-lc-fips": "0.13.11", "netbird": "0.85.0", "ory": "1.3.1", "zenoh": "1.10.2"}
 ADVISORY = re.compile(r"^(GHSA(-[23456789cfghjmpqrvwx]{4}){3}|CVE-\d{4}-\d{4,}|RUSTSEC-\d{4}-\d{4}|GO-\d{4}-\d{4,})$")
 SKIP_DIRS = {".git", "node_modules", "target", ".venv", "__pycache__", ".claude"}
 DEPS_DIR = Path("ops/upstream/deps")
@@ -417,9 +421,12 @@ def run_check(root: Path, m: dict) -> Report:
 def check_adoption(m: dict, rep: Report) -> None:
     """The manifest's `adoption` record, when present, is for its version and kept the minimum age."""
     a = m.get("adoption")
-    if a is None:
-        return
     path = m["_path"]
+    if a is None:
+        if PRE_GATE.get(m["name"]) != m["version"]:
+            rep.failures.append(Hit(path, 0, "no adoption record", "a record written by bump",
+                                    "adoption record (bump writes it; only the versions in PRE_GATE predate it)"))
+        return
     if not isinstance(a, dict):
         rep.failures.append(Hit(path, 0, repr(a), "a mapping", "adoption record"))
         return
@@ -484,6 +491,11 @@ def set_manifest_value(text: str, key: str, value: str, top: bool) -> str:
     return new
 
 
+def utc_today() -> datetime.date:
+    """Today in UTC, the calendar GitHub's published_at dates are in."""
+    return datetime.datetime.now(datetime.timezone.utc).date()
+
+
 def set_adoption(text: str, record: dict) -> str:
     """Replace or add the top-level `adoption:` block, just after `version:`."""
     block = "adoption:\n" + "".join(
@@ -530,20 +542,25 @@ def adoption_gate(m: dict, new: str, sets: dict, args, today: datetime.date) -> 
         print(f"--fast-path takes an advisory id (GHSA-..., CVE-..., RUSTSEC-..., GO-...), not {fast!r}")
         return None
     rel = None
-    if getattr(args, "published", None):
-        published = datetime.date.fromisoformat(args.published)
-    else:
-        try:
-            rel = release_of(up, new)
-        except urllib.error.URLError as e:
-            print(f"could not read the upstream release of {new} ({e}); retry, or pass "
-                  "--published YYYY-MM-DD from the upstream release page")
-            return None
-        if rel is None:
-            print(f"no upstream GitHub release found for {new}; pass --published YYYY-MM-DD, "
-                  "the date upstream published it")
-            return None
+    by_hand = getattr(args, "published", None)
+    try:
+        rel = release_of(up, new)
+    except urllib.error.URLError as e:
+        print(f"could not read the upstream release of {new} ({e}); retry when upstream answers")
+        return None
+    if rel is not None:
         published = rel["published"]
+        if by_hand and datetime.date.fromisoformat(by_hand) != published:
+            print(f"--published {by_hand} disagrees with the upstream GitHub release of {new}, "
+                  f"published {published}; drop --published")
+            return None
+        by_hand = None
+    elif by_hand:
+        published = datetime.date.fromisoformat(by_hand)
+    else:
+        print(f"no upstream GitHub release found for {new}; pass --published YYYY-MM-DD, "
+              "the date upstream published it, read from its registry (recorded in the manifest)")
+        return None
     age = (today - published).days
     if age < MIN_AGE_DAYS and not fast:
         print(f"{m['name']} {new} was published {published} ({age} day(s) ago); the minimum age is "
@@ -560,15 +577,16 @@ def adoption_gate(m: dict, new: str, sets: dict, args, today: datetime.date) -> 
             print(f"source_ref {sets['source_ref']} is not {rel['tag']}'s commit or an ancestor of it "
                   f"in {up['github']} (compare status {status!r}); a commit outside the release is refused")
             return None
-    return {"version": new, "published": published.isoformat(), "adopted": today.isoformat(),
-            "fast_path": fast}
+    return {"version": new, "published": published.isoformat(),
+            "published_from": "--published, by hand" if by_hand else "upstream GitHub release",
+            "adopted": today.isoformat(), "fast_path": fast}
 
 
 def cmd_bump(root, args):
     m = load_manifest(root, args.name)
     old, new = m["version"], args.version.lstrip("v")
     sets = dict(s.split("=", 1) for s in args.set or [])
-    adoption = adoption_gate(m, new, sets, args, datetime.date.today())
+    adoption = adoption_gate(m, new, sets, args, utc_today())
     if adoption is None:
         return 1
     if "series" in m["facts"] and "series" not in sets:
@@ -791,6 +809,14 @@ def cmd_watch(root, args):
 # self-test: every rule kind must go red on a broken fixture
 
 def cmd_self_test(root, args):
+    PRE_GATE["foo"] = "1.2.0"  # the fixture starts at a version that predates the record
+    try:
+        return _self_test()
+    finally:
+        PRE_GATE.pop("foo", None)
+
+
+def _self_test():
     with tempfile.TemporaryDirectory() as td:
         t = Path(td)
         (t / DEPS_DIR).mkdir(parents=True)
@@ -850,8 +876,8 @@ def cmd_self_test(root, args):
             print("[self-test FAIL] clean fixture does not pass:",
                   [(h.path, h.what) for h in run_check(t, load_manifest(t, "foo")).failures])
             return 1
-        young = (datetime.date.today() - datetime.timedelta(days=MIN_AGE_DAYS - 1)).isoformat()
-        old_enough = (datetime.date.today() - datetime.timedelta(days=MIN_AGE_DAYS)).isoformat()
+        young = (utc_today() - datetime.timedelta(days=MIN_AGE_DAYS - 1)).isoformat()
+        old_enough = (utc_today() - datetime.timedelta(days=MIN_AGE_DAYS)).isoformat()
         ns = argparse.Namespace(name="foo", version="1.3.0", set=["digest=sha256:ccc"], dry_run=False,
                                 force=False, lockfiles=False, fast_path=None, published=young)
         before = (t / DEPS_DIR / "foo.yaml").read_text()
@@ -878,6 +904,13 @@ def cmd_self_test(root, args):
         mf.write_text(bumped.replace(f'published: "{old_enough}"', f'published: "{young}"'))
         if not any(h.what.startswith("adoption age") for h in run_check(t, load_manifest(t, "foo")).failures):
             print("[self-test FAIL] check took an adoption record younger than the minimum age")
+            return 1
+        mf.write_text(re.sub(r"(?m)^adoption:\n(?:[ \t]+.*\n)*", "", bumped))
+        if not any(h.what.startswith("adoption record (bump") for h in run_check(t, load_manifest(t, "foo")).failures):
+            print("[self-test FAIL] check took a manifest past its pre-gate version with no adoption record")
+            return 1
+        if "published_from" not in bumped:
+            print("[self-test FAIL] the adoption record does not say where the publish date came from")
             return 1
         mf.write_text(bumped.replace('version: "1.3.0"', 'version: "1.4.0"', 1))
         if not any(h.what.startswith("adoption record is for another") for h in
