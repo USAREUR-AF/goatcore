@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""mutants.py: mutation testing of the crates/ workspace with cargo-mutants.
+
+  mutants.py diff [--base REF] [--out DIR]     mutants in the lines changed against REF
+                                               (default origin/main): the pull-request run
+  mutants.py scope NAME [--out DIR]            every mutant in a scope that baseline.json names:
+                                               the scheduled run, one scope per job
+  mutants.py scopes                            the scope names and their files
+  mutants.py check (--scope NAME | --diff) OUT...
+                                               sum the outcomes of OUT (one or more shard
+                                               outputs) and fail when the score is under the floor
+  mutants.py record --scope NAME OUT...        write a scope's measured numbers into
+                                               baseline.json; refuses a lower score
+
+Score = caught / (caught + missed). Timeouts and unviable mutants are counted
+apart and are not in the score. The floor for a scope is its score in
+baseline.json; for a diff run it is `mutants.diff_floor`.
+
+Environment for `diff` and `scope`: MUTANTS_JOBS (parallel builds, default 4,
+at most 16), MUTANTS_SHARD (`k/n`, run only shard k of n), MUTANTS_TIMEOUT_MULTIPLIER
+(default 3). Needs cargo-mutants on PATH at the version baseline.json names.
+
+The crates under crates/ read files from the rest of the repository
+(`include_str!("../../../ops/...")`, the `../vendor` patch). cargo-mutants
+builds each mutant in a copy of crates/ made under TMPDIR, so this script sets
+TMPDIR to a directory that links every other top-level entry of the
+repository: `../` from the copy then reads as it does from crates/.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+CRATES = ROOT / "crates"
+BASELINE = ROOT / "ops/quality/rust/baseline.json"
+
+
+def load() -> dict:
+    return json.loads(BASELINE.read_text())
+
+
+def tmpdir_with_repo_links() -> str:
+    d = tempfile.mkdtemp(prefix="goat-mutants-")
+    for e in ROOT.iterdir():
+        if e.name not in ("crates", ".git"):
+            os.symlink(e, os.path.join(d, e.name))
+    return d
+
+
+def run_mutants(extra: list[str], out: Path) -> int:
+    want = load()["tools"]["cargo-mutants"]
+    have = subprocess.run(["cargo", "mutants", "--version"], capture_output=True, text=True).stdout.split()
+    if have[-1:] != [want]:
+        print(f"cargo-mutants {want} is needed (baseline.json), found {' '.join(have) or 'none'}:"
+              f" cargo install --locked cargo-mutants@{want}", file=sys.stderr)
+        return 2
+    jobs = min(int(os.environ.get("MUTANTS_JOBS", "4")), 16)
+    args = ["cargo", "mutants", "--dir", str(CRATES), "-o", str(out), "-j", str(jobs),
+            "--timeout-multiplier", os.environ.get("MUTANTS_TIMEOUT_MULTIPLIER", "3"),
+            "--cargo-arg=--locked", "--no-times"]
+    if os.environ.get("MUTANTS_SHARD"):
+        args += ["--shard", os.environ["MUTANTS_SHARD"]]
+    env = dict(os.environ, TMPDIR=tmpdir_with_repo_links())
+    print("+", " ".join(args + extra), flush=True)
+    rc = subprocess.run(args + extra, env=env).returncode
+    shutil.rmtree(env["TMPDIR"], ignore_errors=True)
+    # cargo-mutants: 0 all caught, 2 some missed, 3 some timed out, 4 baseline failed
+    return 0 if rc in (0, 2, 3) else rc
+
+
+def cmd_diff(a) -> int:
+    diff = subprocess.run(["git", "-C", str(ROOT), "diff", "--relative=crates", f"{a.base}...HEAD", "--", "crates/*.rs"],
+                          check=True, capture_output=True, text=True).stdout
+    if not diff.strip():
+        print(f"no Rust change under crates/ against {a.base}")
+        return 0
+    with tempfile.NamedTemporaryFile("w", suffix=".diff", delete=False) as f:
+        f.write(diff)
+    return run_mutants(["--in-diff", f.name], Path(a.out))
+
+
+def cmd_scope(a) -> int:
+    scopes = load()["mutants"]["scopes"]
+    if a.name not in scopes:
+        print(f"no scope {a.name}; scopes: {', '.join(scopes)}", file=sys.stderr)
+        return 2
+    extra = []
+    for f in scopes[a.name]["files"]:
+        extra += ["-f", f]
+    for f in scopes[a.name].get("exclude", []):
+        extra += ["-e", f]
+    for r in scopes[a.name].get("re", []):
+        extra += ["--re", r]
+    return run_mutants(extra, Path(a.out))
+
+
+def cmd_scopes(_a) -> int:
+    for name, s in load()["mutants"]["scopes"].items():
+        print(f"{name:24} {' '.join(s['files'])}")
+    return 0
+
+
+def tally(outs: list[str]) -> dict:
+    t = {"total": 0, "caught": 0, "missed": 0, "timeout": 0, "unviable": 0}
+    missed: list[str] = []
+    for o in outs:
+        p = Path(o)
+        p = next((c for c in (p / "mutants.out/outcomes.json", p / "outcomes.json") if c.exists()), None)
+        if p is None:
+            print(f"no outcomes.json under {o}", file=sys.stderr)
+            continue
+        d = json.loads(p.read_text())
+        t["total"] += d.get("total_mutants", 0)
+        for k in ("caught", "missed", "timeout", "unviable"):
+            t[k] += d.get(k, 0)
+        mt = p.parent / "missed.txt"
+        if mt.exists():
+            missed += [line for line in mt.read_text().splitlines() if line]
+    tested = t["caught"] + t["missed"]
+    t["score"] = round(t["caught"] / tested, 4) if tested else None
+    t["missed_mutants"] = sorted(missed)
+    return t
+
+
+def show(t: dict) -> None:
+    s = "n/a" if t["score"] is None else f"{t['score']:.2%}"
+    print(f"mutants {t['total']}: caught {t['caught']}, missed {t['missed']}, timeout {t['timeout']},"
+          f" unviable {t['unviable']}; score {s}")
+    for m in t["missed_mutants"]:
+        print("  missed:", m)
+
+
+def cmd_check(a) -> int:
+    t = tally(a.out)
+    show(t)
+    m = load()["mutants"]
+    floor = m["diff_floor"] if a.diff else m["scopes"][a.scope].get("score")
+    if t["score"] is None or floor is None:
+        return 0
+    if t["score"] + 1e-9 < floor:
+        print(f"FAIL: score {t['score']:.2%} is under the floor {floor:.2%}: add the assertion that kills"
+              " each missed mutant above")
+        return 1
+    return 0
+
+
+def cmd_record(a) -> int:
+    t = tally(a.out)
+    show(t)
+    b = load()
+    s = b["mutants"]["scopes"][a.scope]
+    if s.get("score") is not None and t["score"] is not None and t["score"] + 1e-9 < s["score"]:
+        print(f"refused: {t['score']:.2%} is lower than the recorded {s['score']:.2%}")
+        return 1
+    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    s.update({k: t[k] for k in ("total", "caught", "missed", "timeout", "unviable", "score")}, measured_at=head)
+    scores = [x["score"] for x in b["mutants"]["scopes"].values() if x.get("score") is not None]
+    b["mutants"]["diff_floor"] = min(scores) if scores else None
+    BASELINE.write_text(json.dumps(b, indent=2) + "\n")
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    d = sub.add_parser("diff")
+    d.add_argument("--base", default=os.environ.get("BASE_REF", "origin/main"))
+    d.add_argument("--out", default="mutants-diff")
+    s = sub.add_parser("scope")
+    s.add_argument("name")
+    s.add_argument("--out")
+    sub.add_parser("scopes")
+    c = sub.add_parser("check")
+    g = c.add_mutually_exclusive_group(required=True)
+    g.add_argument("--scope")
+    g.add_argument("--diff", action="store_true")
+    c.add_argument("out", nargs="+")
+    r = sub.add_parser("record")
+    r.add_argument("--scope", required=True)
+    r.add_argument("out", nargs="+")
+    a = p.parse_args()
+    if a.cmd == "scope" and not a.out:
+        a.out = f"mutants-{a.name}"
+    return {"diff": cmd_diff, "scope": cmd_scope, "scopes": cmd_scopes, "check": cmd_check,
+            "record": cmd_record}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

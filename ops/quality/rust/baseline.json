@@ -1,0 +1,143 @@
+{
+  "tools": {
+    "rust": "1.100.0",
+    "cargo-mutants": "27.1.0",
+    "cargo-llvm-cov": "0.9.3",
+    "rust-code-analysis-cli": "0.0.25"
+  },
+  "mutants": {
+    "diff_floor": null,
+    "scopes": {
+      "gb-plan": {
+        "files": [
+          "goatbuilder/src/inspect.rs",
+          "goatbuilder/src/federate/plan.rs"
+        ],
+        "shards": 1,
+        "measured_at": null,
+        "total": null,
+        "caught": null,
+        "missed": null,
+        "timeout": null,
+        "unviable": null,
+        "score": null
+      },
+      "gb-standup": {
+        "files": [
+          "goatbuilder/src/standup.rs",
+          "goatbuilder/src/inputs/standup.rs"
+        ],
+        "shards": 1,
+        "measured_at": null,
+        "total": null,
+        "caught": null,
+        "missed": null,
+        "timeout": null,
+        "unviable": null,
+        "score": null
+      },
+      "gb-joinnode": {
+        "files": [
+          "goatbuilder/src/joinnode.rs",
+          "goatbuilder/src/inputs/joinnode.rs"
+        ],
+        "shards": 1,
+        "measured_at": null,
+        "total": null,
+        "caught": null,
+        "missed": null,
+        "timeout": null,
+        "unviable": null,
+        "score": null
+      },
+      "gb-federate-admit": {
+        "files": [
+          "goatbuilder/src/federate/admit_role.rs",
+          "goatbuilder/src/federate/admit.rs",
+          "goatbuilder/src/federate/admit_leaf.rs"
+        ],
+        "shards": 1,
+        "measured_at": null,
+        "total": null,
+        "caught": null,
+        "missed": null,
+        "timeout": null,
+        "unviable": null,
+        "score": null
+      },
+      "gb-pins": {
+        "files": [
+          "goatbuilder/src/pins.rs"
+        ],
+        "shards": 1,
+        "measured_at": null,
+        "total": null,
+        "caught": null,
+        "missed": null,
+        "timeout": null,
+        "unviable": null,
+        "score": null
+      },
+      "gb-doctor": {
+        "files": [
+          "goatbuilder/src/doctor.rs"
+        ],
+        "shards": 1,
+        "measured_at": null,
+        "total": null,
+        "caught": null,
+        "missed": null,
+        "timeout": null,
+        "unviable": null,
+        "score": null
+      },
+      "goat-errors": {
+        "files": [
+          "goat-errors/src/**"
+        ],
+        "shards": 1,
+        "measured_at": null,
+        "total": null,
+        "caught": null,
+        "missed": null,
+        "timeout": null,
+        "unviable": null,
+        "score": null
+      },
+      "goat-cli-admin-policy": {
+        "files": [
+          "goat-cli/src/cmd/admin.rs"
+        ],
+        "re": [
+          "\\b(admin_may_proceed|ensure_admin_capability|has_operator_signal|role_ttl_days|check_ttl_override|vet_pubkey_before_send|effective_handset_limit|clean_group_list|queue_ls_effective_status|queue_ls_retain)\\b"
+        ],
+        "shards": 1,
+        "measured_at": null,
+        "total": null,
+        "caught": null,
+        "missed": null,
+        "timeout": null,
+        "unviable": null,
+        "score": null
+      },
+      "panoscope-core": {
+        "files": [
+          "panoscope-core/src/**"
+        ],
+        "shards": 1,
+        "measured_at": null,
+        "total": null,
+        "caught": null,
+        "missed": null,
+        "timeout": null,
+        "unviable": null,
+        "score": null
+      }
+    }
+  },
+  "crap": {
+    "threshold": 30,
+    "measured_at": null,
+    "functions": []
+  }
+}
