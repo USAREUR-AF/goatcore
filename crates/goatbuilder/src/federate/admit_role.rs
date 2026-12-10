@@ -228,6 +228,11 @@ pub const ADMIT_TASKS: &[(&str, &str, TaskClass)] = &[
     ),
     (
         "goat-zenoh",
+        "Pre-flight | the data router listens on its NetBird address",
+        TaskClass::Read,
+    ),
+    (
+        "goat-zenoh",
         "Pre-flight | every fabric-wide read grant is a complete, reviewable line",
         TaskClass::Read,
     ),
