@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Designed, not built.** No part of this document is in code. |
+| Status | **Designed; the probe script and its expectations are built.** `ops/e2e/neighbour-probe/probe.py` and `expected.yaml` are built and tested against stand-in listeners (`tests/test_neighbour_probe.py`); the image, the nightly job and the first run on a built site are designed, not built (§5) |
 | Decides nothing | It measures [ADR 1323](../adr/1323-hops-on-one-machine-are-kernel-isolated-and-check-the-callers-identity.md) against a running site. ADR 1323 names the threat: "a compromised neighbour: a container on the same bridge that can reach, read or impersonate another service" |
 | Companions | [`validated-encryption-every-hop.md`](validated-encryption-every-hop.md) (each hop's category and build row); [`../security/threat-model.md`](../security/threat-model.md) |
 | Audience | Whoever builds the probe, the reviewer of a hop's move under ADR 1323, and an assessor asking what a foothold on one machine reaches |
@@ -101,7 +101,10 @@ Report-only first. A run:
   again, which is a regression;
 - **reports open** an attempt whose rule is **designed** and comes back `reached`: the door the design
   shuts is not shut yet. This is the expected state until each hop moves;
-- **reports newly shut** a designed row that comes back `refused`, so its state can move to enforced.
+- **reports newly shut** a designed row that comes back `refused`, so its state can move to enforced;
+- **reports unsettled** an HTTP attempt that gets a 404: it did not reach the door it names (a path that
+  is wrong for this site), so it says nothing about that door and never counts as held. The row is
+  checked and fixed.
 
 Each run writes `neighbour-probe-<UTC date>.json`: the goatnet (`zagros`), the commit, and per attempt
 the target, the result, the evidence and the row's state. The record is the run's artifact and its job
@@ -113,7 +116,8 @@ shows no flaky row.
 
 | Part | Status |
 |---|---|
-| The probe script and image (`ops/e2e/neighbour-probe/`), its attempt list and `expected.yaml`, both profiles | designed, not built |
+| The probe script, its attempt kinds (TCP, HTTP, the Docker API on a Unix socket, Postgres with trust, cleartext, MD5 and SCRAM-SHA-256 logins and statements after login, files), `expected.yaml` with both profiles, and the record with the verdicts of §4 | built: `ops/e2e/neighbour-probe/probe.py` (standard library only), `expected.yaml`, `probe.py --render` to fill a site's values; tested in `tests/test_neighbour_probe.py` against stand-in listeners, a fake Postgres included |
+| The probe's image, and the endpoint paths in `expected.yaml` confirmed on a built site (the first run's `unsettled` rows) | designed, not built |
 | The nightly job that builds the goatlite as `founder-join` does and runs the probe before teardown | designed, not built |
 | The record, the job summary and the report-only verdict | designed, not built |
 | A check that each `expected.yaml` row names a rule this repository holds (an ADR decision or a file) | designed, not built |
