@@ -12,7 +12,7 @@ name: _image-build
 #     ubuntu-24.04-arm (the fleet runs x86 mini PCs and Tegra Orins)
 #   - on pull_request, and on any ref other than main or a tag (a
 #     workflow_dispatch on a branch): builds only, pushes nothing
-#     (ADR 1323 decision 1). An image under goat's name comes from main or a
+#     (ADR 1324 decision 1). An image under goat's name comes from main or a
 #     release tag; a goatbuilder deploy that checks provenance refuses any
 #     other (decision 12).
 #   - on main or a tag: pushes each arch by digest, then combines them into one
