@@ -889,7 +889,8 @@ mod tests {
     }
 
     fn options(profile: Option<&'static str>) -> Options<'static> {
-        Options { ack: "",
+        Options {
+            ack: "",
             env: "zagros",
             site: "zagros-b",
             profile,
@@ -899,12 +900,18 @@ mod tests {
             obs_only: false,
             dry_run: true,
             parallel: false,
-            graph: crate::standup::GraphView::Main, bundle: None, check: false,
+            graph: crate::standup::GraphView::Main,
+            bundle: None,
+            check: false,
         }
     }
 
     fn source_of<'i>(inputs: &'i [Input], name: &str) -> &'i Source {
-        &inputs.iter().find(|i| i.name == name).unwrap_or_else(|| panic!("{name}")).source
+        &inputs
+            .iter()
+            .find(|i| i.name == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .source
     }
 
     /// A variable set to an empty value is not set.
@@ -924,10 +931,20 @@ mod tests {
     #[test]
     fn inputs_lists_the_site_read_site_derived() {
         let repo = crate::testdir::path("goatbuilder-inputs-standup-read-");
-        let o = Options { env: "pasture", site: "pasture", profile: Some("lan"), ..options(None) };
+        let o = Options {
+            env: "pasture",
+            site: "pasture",
+            profile: Some("lan"),
+            ..options(None)
+        };
         let env = |_: &str| None;
         let got = inputs(&repo, &o, &env).unwrap();
-        let value = |n: &str| got.iter().find(|i| i.name == n).and_then(|i| i.value()).map(str::to_string);
+        let value = |n: &str| {
+            got.iter()
+                .find(|i| i.name == n)
+                .and_then(|i| i.value())
+                .map(str::to_string)
+        };
         assert_eq!(value("site").as_deref(), Some("pasture"));
         assert_eq!(value("group").as_deref(), Some("pasture_hosts"));
         assert_eq!(value("profile").as_deref(), Some("lan"));
@@ -947,9 +964,21 @@ mod tests {
         s.ansible_pre = "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws lite-prof -- ../scripts/ansible-preflight.sh".into();
         let env = |_: &str| None;
         let inputs = site_inputs(&root, &s, &options(None), &env);
-        assert_eq!(source_of(&inputs, "profile").render(), "goatlite.yaml:8 lite.internet");
-        assert_eq!(source_of(&inputs, "aws_profile").render(), "goatlite.yaml:10 lite.internet.aws_profile");
-        assert_eq!(inputs.iter().find(|i| i.name == "aws_profile").and_then(|i| i.value()), Some("lite-prof"));
+        assert_eq!(
+            source_of(&inputs, "profile").render(),
+            "goatlite.yaml:8 lite.internet"
+        );
+        assert_eq!(
+            source_of(&inputs, "aws_profile").render(),
+            "goatlite.yaml:10 lite.internet.aws_profile"
+        );
+        assert_eq!(
+            inputs
+                .iter()
+                .find(|i| i.name == "aws_profile")
+                .and_then(|i| i.value()),
+            Some("lite-prof")
+        );
     }
 
     /// A site that is not lite takes its AWS profile from the project's
@@ -961,14 +990,25 @@ mod tests {
         s.ansible_pre = "OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES ../scripts/with-aws other-prof -- ../scripts/ansible-preflight.sh".into();
         let env = |_: &str| None;
         let inputs = site_inputs(Path::new("/r"), &s, &options(Some("lan")), &env);
-        assert_eq!(source_of(&inputs, "aws_profile"), &Source::default("default, the profile the AWS tools themselves fall back to"));
+        assert_eq!(
+            source_of(&inputs, "aws_profile"),
+            &Source::default("default, the profile the AWS tools themselves fall back to")
+        );
 
         let root = crate::testdir::path("goatbuilder-inputs-standup-mode-");
         let gv = root.join("ops/ansible/group_vars/zagros_b_hosts");
         std::fs::create_dir_all(&gv).unwrap();
         std::fs::write(gv.join("vars.yml"), "dashboard_cert_delivery_mode: file\n").unwrap();
-        let inputs = site_inputs(&root, &site(false, "lan", false, false, false), &options(None), &env);
-        assert_eq!(source_of(&inputs, "profile"), &Source::default("lan, when the site's dashboard_cert_delivery_mode is not acme"));
+        let inputs = site_inputs(
+            &root,
+            &site(false, "lan", false, false, false),
+            &options(None),
+            &env,
+        );
+        assert_eq!(
+            source_of(&inputs, "profile"),
+            &Source::default("lan, when the site's dashboard_cert_delivery_mode is not acme")
+        );
     }
 
     /// A site's own play is listed when it keeps one, else the generic play.
@@ -982,9 +1022,18 @@ mod tests {
         assert_eq!(play.source, Source::default("site-rathole-client.yml, the generic play (the site keeps no zagros-b-rathole-client.yml)"));
         let root = crate::testdir::path("goatbuilder-inputs-standup-play-");
         std::fs::create_dir_all(root.join("ops/ansible")).unwrap();
-        std::fs::write(root.join("ops/ansible/zagros-b-rathole-client.yml"), "- hosts: all\n").unwrap();
+        std::fs::write(
+            root.join("ops/ansible/zagros-b-rathole-client.yml"),
+            "- hosts: all\n",
+        )
+        .unwrap();
         let own = site_inputs(&root, &s, &options(Some("lan")), &env);
-        assert_eq!(own.iter().find(|i| i.name == "rathole_play").and_then(|i| i.value()), Some("zagros-b-rathole-client.yml"));
+        assert_eq!(
+            own.iter()
+                .find(|i| i.name == "rathole_play")
+                .and_then(|i| i.value()),
+            Some("zagros-b-rathole-client.yml")
+        );
     }
 
     /// A joining site's NetBird token is its founder's when the founder's is
@@ -1001,8 +1050,16 @@ mod tests {
                 "handed to each phase under this name by ops/scripts/standup-phase-run, in its environment only",
             )
         );
-        assert!(inputs.iter().find(|i| i.name == "ZAGROS_B_NB_API_TOKEN").unwrap().unset.is_none());
-        assert_eq!(source_of(&inputs, "ZAGROS_B_PG_PASS"), &Source::env("ZAGROS_B_PG_PASS"));
+        assert!(inputs
+            .iter()
+            .find(|i| i.name == "ZAGROS_B_NB_API_TOKEN")
+            .unwrap()
+            .unset
+            .is_none());
+        assert_eq!(
+            source_of(&inputs, "ZAGROS_B_PG_PASS"),
+            &Source::env("ZAGROS_B_PG_PASS")
+        );
     }
 
     /// The posture is asked for a hint only for a value nothing supplies.
@@ -1015,6 +1072,9 @@ mod tests {
         assert!(!asked.iter().any(|p| p.contains(" hint ")), "{asked:?}");
         let none = |_: &str| -> Option<String> { None };
         let (_, asked) = crate::secrets::probes_of(|| site_inputs(Path::new("/r"), &s, &o, &none));
-        assert!(asked.iter().any(|p| p.contains(" hint ")), "a missing value is hinted: {asked:?}");
+        assert!(
+            asked.iter().any(|p| p.contains(" hint ")),
+            "a missing value is hinted: {asked:?}"
+        );
     }
 }
