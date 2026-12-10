@@ -77,7 +77,10 @@ jobs:
           done
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -tAc "SHOW track_commit_timestamp" | grep -qx on
       - name: Install the PC/SC headers enrollment builds against
-        run: sudo apt-get update -q && sudo apt-get install -y -q pkg-config libpcsclite-dev
+        timeout-minutes: 5
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y -qq pkg-config libpcsclite-dev
       - name: quality.py unit tests
         run: python3 -m unittest ops/quality/go/test_quality.py
       - name: Install gremlins and gocyclo
@@ -105,7 +108,10 @@ jobs:
           go-version-file: ops/goat-id-console/go.mod
           cache: false
       - name: Install the PC/SC headers enrollment builds against
-        run: sudo apt-get update -q && sudo apt-get install -y -q pkg-config libpcsclite-dev
+        timeout-minutes: 5
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y -qq pkg-config libpcsclite-dev
       - name: Install gremlins
         run: GOTOOLCHAIN=auto go install "github.com/go-gremlins/gremlins/cmd/gremlins@${GREMLINS_VERSION}"
       - name: Mutation testing
@@ -154,7 +160,10 @@ jobs:
           done
           docker exec "${{ job.services.postgres.id }}" psql -U postgres -tAc "SHOW track_commit_timestamp" | grep -qx on
       - name: Install the PC/SC headers enrollment builds against
-        run: sudo apt-get update -q && sudo apt-get install -y -q pkg-config libpcsclite-dev
+        timeout-minutes: 5
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y -qq pkg-config libpcsclite-dev
       - name: Install gocyclo
         run: go install "github.com/fzipp/gocyclo/cmd/gocyclo@${GOCYCLO_VERSION}"
       - name: CRAP of every module
