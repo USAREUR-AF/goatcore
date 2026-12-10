@@ -18,7 +18,7 @@ name: signal-federation-probe-image
 #   - linux/arm64 on ubuntu-24.04-arm (GitHub-hosted arm64 runner)
 #
 # Native per-arch rather than QEMU because the Dockerfile compiles Go in-image
-# (`go build` in a cgr.dev/chainguard/go stage) without cross-compiling via
+# (`go build` in its golang:1.26.11 build stage) without cross-compiling via
 # GOARCH, so an emulated arm64 build would run the whole Go toolchain under
 # QEMU. Both site tiers need it: the x86 mgmt-hosts and the Tegra arm64 Thors.
 #
@@ -96,9 +96,10 @@ jobs:
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - uses: ./.github/actions/setup-go-main-cache
         # zizmor: ignore[cache-poisoning] test-only job; it publishes nothing a restored cache could reach
         with:
+          # The image's toolchain (Dockerfile build stage).
           go-version: '1.26.11'
           cache-dependency-path: ops/signal-federation-probe/go.sum
       - name: Build as the image build does
