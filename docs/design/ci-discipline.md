@@ -132,7 +132,7 @@ An end-to-end workflow builds each binary it tests once, in a build job, and han
 | `deploy-e2e.yml` | `build`: goatbuilder and goat in debug, for the hermetic and release-file jobs and the goat suite | built |
 | `partition-harness.yml` | none: each job's `ops/postgres/spock/ci-image.sh ensure` pulls the published postgres-spock image while its inputs are unchanged and builds only when they changed | not a per-job build |
 
-The arm64 VM types run on GitHub's arm64 runner (`ubuntu-24.04-arm`), so the VM's architecture is the runner's: `ops/e2e/vm/vm.sh` runs it under KVM where the runner has a usable `/dev/kvm`, and emulated where it has none; each run record's `accel` says which.
+The arm64 VM types run on GitHub's arm64 runner (`ubuntu-24.04-arm`), so the VM's architecture is the runner's: `ops/e2e/vm/vm.sh` runs it under KVM where the runner has a usable `/dev/kvm`, and emulated where it has none, as on that runner today (no `/dev/kvm`, `ops/e2e/vm/README.md`); each run record's `accel` says which.
 
 ## Rules for writing a workflow
 
