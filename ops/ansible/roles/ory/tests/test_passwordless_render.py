@@ -59,6 +59,11 @@ class Passwordless(unittest.TestCase):
         self.assertIs(cfg["selfservice"]["flows"]["recovery"]["enabled"], True)
         self.assertEqual(email["recovery"], {"via": "email"})
 
+    def test_password_off_renders_the_password_method_off(self):
+        cfg, _ = rendered(ory_kratos_passwordless=True, ory_kratos_password_enabled=False)
+        self.assertIs(cfg["selfservice"]["methods"]["password"]["enabled"], False)
+        self.assertIs(cfg["selfservice"]["methods"]["webauthn"]["config"]["passwordless"], True)
+
 
 if __name__ == "__main__":
     unittest.main()

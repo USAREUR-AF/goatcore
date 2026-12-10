@@ -16,6 +16,9 @@ on:
       - 'ops/ansible/roles/ory/templates/ory/identity-schema.json.j2'
       - 'ops/ansible/roles/ory/tests/passwordless_probe.py'
       - 'ops/ansible/roles/ory/tests/test_passwordless_render.py'
+      - 'ops/ansible/roles/ory/tests/password_off_probe.py'
+      - 'ops/ansible/roles/ory/files/kratos-passkey-gaps.sql'
+      - 'ops/ansible/roles/ory/tasks/password-off-gate.yml'
       - 'ops/ansible/roles/ory/defaults/main.yml'
       - 'ops/ansible/group_vars/**'
       - 'ops/ci/check-kratos-config-renders.sh'
@@ -85,3 +88,6 @@ jobs:
       # credential-less person in, and no recovery address means no recovery mail.
       - name: Passkeys as the first factor, on the role's pinned Kratos image
         run: python3 ops/ansible/roles/ory/tests/passwordless_probe.py
+      # The read that gates ory_kratos_password_enabled: false, on the pinned image's schema.
+      - name: Turning passwords off is refused while anyone lacks a passwordless passkey
+        run: python3 ops/ansible/roles/ory/tests/password_off_probe.py
