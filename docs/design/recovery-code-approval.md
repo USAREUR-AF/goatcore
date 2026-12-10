@@ -146,7 +146,10 @@ passwordless passkey exists."
    the console publishes the route on that network only, not on `mgmt` or the front door. The caller's
    identity is the network's membership and a bearer token Kratos sends in `Authorization`
    (`ory_recovery_hook_token`, from the secret store, compared in constant time); a call without it is
-   refused with 401. No TLS on this hop, per ADR 1323 decision 1.
+   refused with 401. No TLS on this hop, per ADR 1323 decision 1. The console serves the route on its one
+   listener, so it also answers wherever the console does, the front door included; there the bearer
+   is the only gate. A caller holding the token can only make the console apply item 4's rule to an
+   identity, which ends nothing the sweeper would not end within the minute.
 3. **The sweeper.** Every minute the console lists, for each identity with a `recovery_code_mints` row
    younger than the recovery lifespan plus one hour, its active sessions from Kratos, and applies the
    rule of item 4 to each session whose `authentication_methods` include the code recovery method
