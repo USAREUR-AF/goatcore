@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Stage 1 **built** (`crates/goatbuilder/src/pull.rs`), tested offline; stages 2 to 4 **designed**. `converger: pull-agent` is still refused on real hosts with GB-307 |
+| Status | Stage 1 **built** (`crates/goatbuilder/src/pull.rs`) and stage 2 **built** (`crates/goat-pull`, `crates/goat-pull-agent`), both tested offline; stages 3 and 4 **designed**. `converger: pull-agent` is still refused on real hosts with GB-307 |
 | Decisions this builds on | [ADR 1109](../adr/1109-fleet-management-dimension-and-pull-convergence.md) D6 and D7 (Accepted 2026-11-24). [ADR 1198](../adr/1198-goatbuilder-config-driven-deploy-release-cli.md) (Accepted) item 5 and its rejected alternative "Build the pull agent and registry chain into `goatbuilder`" |
 | Design | [goatbuilder-pull-converger-options.md](goatbuilder-pull-converger-options.md) (option A, decided 15 Nov); [goatbuilder.md](goatbuilder.md), "The converger interface"; the gate's "Fast follow after 1.0" ([goatbuilder-v1-gate.md](goatbuilder-v1-gate.md)) |
 
