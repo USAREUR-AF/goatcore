@@ -88,7 +88,7 @@ RUN CGO_ENABLED=1 GOOS=linux \
  && go version -m /build/netbird-mgmt | grep -qx '	build	GOFIPS140=v1.0.0-c2097c7c'
 
 # --- Stage 2: minimal runtime (matches upstream management/Dockerfile) ---
-FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c AS runtime-base
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime-base
 # Same-release security fixes; preserve the application and its module graph.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
