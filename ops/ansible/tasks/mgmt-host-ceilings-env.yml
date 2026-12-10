@@ -75,6 +75,11 @@
     - { key: POSTGRES_EXPORTER_MEMORY, var: mgmt_postgres_exporter_memory }
     - { key: POSTGRES_EXPORTER_MEMORY_RESERVATION, var: mgmt_postgres_exporter_memory_reservation }
     - { key: MGMT_HOST_BOOTSTRAP_IMAGE, var: mgmt_host_bootstrap_image }
+    - { key: POSTGRES_A_SPIFFE_HELPER_MEMORY, var: mgmt_postgres_a_spiffe_helper_memory }
+    - { key: POSTGRES_A_SPIFFE_HELPER_MEMORY_RESERVATION, var: mgmt_postgres_a_spiffe_helper_memory_reservation }
+    # postgres-a's TLS switch (design row 5): mgmt-host.yml renders it too,
+    # so a play that recreates postgres-a keeps the host's postgres_tls.
+    - { key: GOAT_PG_TLS, var: postgres_tls }
   loop_control:
     label: "{{ item.key }}"
 

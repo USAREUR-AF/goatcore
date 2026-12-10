@@ -1,0 +1,27 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# postgres-a's registration entry (docs/design/validated-encryption-every-hop.md
+# row 5), added to spire_registration_entries on a host whose postgres_tls_name
+# is set: the host that runs postgres-a, under this host's agent.
+#
+# libpq's verify-full compares the host a client dials with the server
+# certificate's DNS names, so the entry carries every name a client dials:
+# postgres_tls_name first (the SVID's CN; replication peers dial it), then
+# postgres-a (clients on the compose network). The selector matches the
+# postgres-a-spiffe-helper compose service (ops/compose/mgmt-host), which writes
+# the SVID for postgres-a. Inert until that helper runs (postgres_tls on or
+# required). Imported by main.yml before entries.yml.
+
+- name: spire | add postgres-a's entry (postgres_tls_name)
+  ansible.builtin.set_fact:
+    spire_registration_entries: >-
+      {{ spire_registration_entries + [{
+           'spiffe_id': 'postgres-a',
+           'cn_dns_name': postgres_tls_name,
+           'extra_dns_names': ['postgres-a'],
+           'selector': 'docker:label:com.docker.compose.service:postgres-a-spiffe-helper',
+           'x509_svid_ttl_seconds': spire_default_svid_ttl_seconds}] }}
+  when:
+    - postgres_tls_name | default('', true) | string | length > 0
+    - spire_registration_entries | selectattr('spiffe_id', 'equalto', 'postgres-a') | list | length == 0
