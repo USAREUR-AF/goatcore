@@ -1,22 +1,16 @@
 name: quality-python
 
 # Mutation testing (cosmic-ray) and CRAP scores for goatcore's Python, with the
-# tools in ops/quality/python. On a pull request: the tests that bear on the
-# changed .py files run under coverage, a new or changed function over the CRAP
-# threshold is refused, and the mutants on the changed lines of a file in a
-# mutation scope must score at least that scope's baseline; baseline.json and
-# quality.toml may only tighten against the base branch's (ratchet.py). Weekly
-# (the weekly-path-filtered dispatch): every test under coverage, the CRAP
-# report, and every scope in full, sharded. Not a required check.
+# tools in ops/quality/python. Report-only: it runs nightly and on demand, never
+# on a pull request, is in no ci-result and fails no pull request
+# (docs/design/ci-discipline.md, "Mutation and CRAP reports"). A run puts every
+# test under coverage, writes the CRAP report and fails when a baseline entry
+# rose, and runs every mutation scope in full, sharded, failing when a scope
+# falls below its baseline; the failed run is the report.
 
 on:
-  pull_request:
-    paths:
-      - '**/*.py'
-      - 'ops/quality/python/**'
-      - '.github/workflows/quality-python.yml'
-  # The weekly run is ops/ci/weekly-path-filtered.py's Monday dispatch of every
-  # path-filtered workflow; a schedule here as well ran the full set twice.
+  schedule:
+    - cron: '17 3 * * *'   # nightly, 03:17 UTC
   workflow_dispatch:
 
 permissions:
@@ -24,55 +18,13 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 env:
   PYTHONDONTWRITEBYTECODE: '1'
 
 jobs:
-  changed:
-    if: github.event_name == 'pull_request'
-    name: CRAP and mutation on the change
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.12'
-      - name: tools and test dependencies
-        timeout-minutes: 8
-        run: python3 -m pip install -q -r ops/quality/python/requirements.txt pyyaml jsonschema ansible-core jinja2 yamllint
-      - name: the tools' own tests
-        run: python3 -m pytest -q ops/quality/python
-      # The steps below judge the change against the baseline.json and quality.toml
-      # in its own tree, so those may only tighten against the base branch's.
-      - name: baseline.json and quality.toml are no looser than the base branch's
-        run: python3 ops/quality/python/ratchet.py --base "origin/$GITHUB_BASE_REF"
-      - name: the change's tests under coverage
-        timeout-minutes: 20
-        run: python3 ops/quality/python/measure.py changed --base "origin/$GITHUB_BASE_REF" --out "$RUNNER_TEMP/coverage.json" -n 4
-      - name: CRAP of new and changed functions
-        run: python3 ops/quality/python/crap.py check --coverage "$RUNNER_TEMP/coverage.json" --base "origin/$GITHUB_BASE_REF"
-      - name: mutants on the changed lines
-        timeout-minutes: 25
-        run: |
-          python3 ops/quality/python/mutate.py changed --base "origin/$GITHUB_BASE_REF" --workers 4 --out "$RUNNER_TEMP/mutation"
-          python3 ops/quality/python/mutate.py check --results "$RUNNER_TEMP/mutation"
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: quality-python-change
-          path: |
-            ${{ runner.temp }}/mutation
-            ${{ runner.temp }}/coverage.json
-          if-no-files-found: ignore
-          retention-days: 14
-
   crap-full:
-    if: github.event_name != 'pull_request'
     name: CRAP report, every test
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -84,6 +36,8 @@ jobs:
       - name: tools and test dependencies
         timeout-minutes: 8
         run: python3 -m pip install -q -r ops/quality/python/requirements.txt pyyaml jsonschema ansible-core jinja2 yamllint
+      - name: the tools' own tests
+        run: python3 -m pytest -q ops/quality/python
       - name: every test under coverage
         # 23 min on 16 cores (measured); about four times that on 4
         timeout-minutes: 100
@@ -103,7 +57,6 @@ jobs:
           retention-days: 30
 
   plan:
-    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:

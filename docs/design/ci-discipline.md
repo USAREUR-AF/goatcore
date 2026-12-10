@@ -305,6 +305,7 @@ It reads the title, the body and the changed paths from the event and from git, 
 | Language | Workflow | Schedule | Baseline | Scripts |
 |---|---|---|---|---|
 | Go | `quality-go.yml`: `mutation-full` (four shards) and `crap-full` | nightly 03:47 UTC | `ops/quality/go/baseline.json` (scopes in `scopes.tsv`) | `ops/quality/go/` (`mutate.sh`, gremlins; `crap.sh`, gocyclo and coverage; `quality.py` scoring, tested by `test_quality.py` in `crap-full`) |
+| Python | `quality-python.yml`: `crap-full` (every test under coverage), `mutation` (every scope, sharded) and `mutation-check` | nightly 03:17 UTC | `ops/quality/python/baseline.json` (scopes in `quality.toml`) | `ops/quality/python/` (`measure.py`, `crap.py`, radon and coverage; `mutate.py`, cosmic-ray; their tests in `crap-full`) |
 
 ## Ephemeral self-hosted runners
 
