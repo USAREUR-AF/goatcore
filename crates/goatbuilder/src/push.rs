@@ -956,6 +956,13 @@ pub(crate) fn deploy_args(
         Some((flag, value)) => {
             args.push(flag.to_string());
             args.push(format!("{value}{g}"));
+            // A play targeted by -e is also limited to the group: the same hosts,
+            // and the limit the rehearsal gate in ansible-preflight.sh resolves
+            // the run's hosts with (ops/release/rehearsal_gate.py). A --node
+            // run's own -l comes after this one and narrows it to the machine.
+            if flag == "-e" {
+                args.extend(["-l".to_string(), g.to_string()]);
+            }
         }
         None => args.push(format!("{target_flag}{g}")),
     }
@@ -978,11 +985,6 @@ pub(crate) fn deploy_args(
     }
     args
 }
-
-/// The member group a deploy play runs on, for the rehearsal gate in
-/// ansible-preflight.sh (ops/release/rehearsal_gate.py): it judges the hosts of
-/// this group, not every host of the inventory, when the play names no `-l`.
-pub(crate) const REHEARSAL_GROUP_ENV: &str = "GOAT_REHEARSAL_GROUP";
 
 /// The data router's deploy play.
 pub(crate) const ZENOH_PLAY: &str = "zenoh-deploy.yml";
@@ -1613,7 +1615,6 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
                     format!("deploying {}", render_ref(w)),
                 ));
                 let mut cmd = ansible_cmd(repo, "preflight", &args);
-                cmd.env(REHEARSAL_GROUP_ENV, g);
                 if let Some(roles) = crate::source::roles_path(repo, &r.play) {
                     cmd.env("ANSIBLE_ROLES_PATH", roles);
                 }
@@ -1720,7 +1721,6 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
                         format!("then {then_name}, for {}'s router", p.component),
                     ));
                     let mut cmd = ansible_cmd(repo, "preflight", &args);
-                    cmd.env(REHEARSAL_GROUP_ENV, g);
                     if !trunk.is_empty() {
                         cmd.env(crate::fresh::TRUNK_ENV, &trunk);
                     }

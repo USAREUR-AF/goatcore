@@ -291,26 +291,25 @@ YAML
   [[ "$output" == *"broken.yaml: a record needs recorded"* ]]
 }
 
-@test "a driver-named group limits the judged hosts when the run has no -l" {
+@test "an exported variable never narrows a run with no -l (B9)" {
   pins zagros_dev_hosts "$E" "$H3"
-  ARGS=(-i inventory/hosts.ini idp-deploy.yml -e target=zagros_hosts)
+  ARGS=(-i inventory/hosts.ini idp-deploy.yml -e target=zagros_dev_hosts)
   run_gate GOAT_REHEARSAL_GROUP=zagros_hosts
-  [ "$status" -eq 0 ]
-  run_gate
   [ "$status" -ne 0 ]
   [[ "$output" == *"dev-01 (zagros_dev_hosts) is pinned to sha256:$E"* ]]
 }
 
-@test "the run's own -l wins over the driver-named group" {
+@test "a run limited to another goatnet's group is not refused for this one's pin" {
   pins zagros_dev_hosts "$E" "$H3"
-  ARGS=(-i inventory/hosts.ini idp-deploy.yml -e target=zagros_hosts -l dev-01)
-  run_gate GOAT_REHEARSAL_GROUP=zagros_hosts
-  [ "$status" -ne 0 ]
+  ARGS=(-i inventory/hosts.ini idp-deploy.yml -e target=zagros_hosts -l zagros_hosts)
+  run_gate
+  [ "$status" -eq 0 ]
 }
 
-@test "deploy-component.sh names the group on every play it runs" {
+@test "deploy-component.sh limits every -e-targeted play to its group" {
   DC="$BATS_TEST_DIRNAME/../ops/scripts/deploy-component.sh"
-  plays=$(grep -cE '^[[:space:]]+\.\./scripts/ansible-preflight\.sh \$INV' "$DC")
-  named=$(grep -c 'GOAT_REHEARSAL_GROUP="\$G" ../scripts/with-aws' "$DC")
-  [ "$plays" -eq "$named" ]
+  grep -q '^GROUP_LIMIT=""; \[ -n "\$HOSTS_VAR" \] && GROUP_LIMIT=1$' "$DC"
+  [ "$(grep -cE '^[[:space:]]+\.\./scripts/ansible-preflight\.sh \$INV\$PLAY_INV "\$PLAY_WORD" \$\{TARGET_FLAG\}"\$G" \$\{GROUP_LIMIT:\+-l "\$G"\}' "$DC")" -eq 2 ]
+  grep -q 'elif \[ -n "\$GROUP_LIMIT" \]; then LIMIT=(-l "\$G"); fi' "$DC"
+  grep -q '\${LIMIT\[@\]-"-l" "\$G"}' "$DC"
 }

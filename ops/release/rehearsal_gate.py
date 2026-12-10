@@ -24,10 +24,9 @@
 # --list with the run's own -i, -l and -e arguments, passed through verbatim
 # (no -i: the ansible.cfg inventory), from the run's directory as playbook dir,
 # so group_vars/all, group and host vars and -e precedence are Ansible's own.
-# A run with no -l is limited to GOAT_REHEARSAL_GROUP when it is set:
-# deploy-component.sh and goatbuilder set it to the member group the play runs
-# on (the play itself targets it through -e). Without either, every inventory
-# host is judged.
+# A run with no -l is judged on every host its inventory resolves; the
+# limit is only ever the run's own -l (deploy-component.sh and goatbuilder pass
+# -l <group> with their -e target), never anything from the environment.
 # For every targeted host in a member group of a governed goatnet, each
 # component the newest governing record names must have its image variable
 # defined there and set to the record's digest or one of its rollback digests.
@@ -202,27 +201,9 @@ def passthrough(args):
     return out
 
 
-def limited(args):
-    """Whether the run passes its own -l."""
-    for i, a in enumerate(args):
-        if a in ("-l", "--limit") or a.startswith("--limit="):
-            return True
-        if a.startswith("-l") and not a.startswith("--") and len(a) > 2:
-            # an attached -lPATTERN, unless it is the value of the flag before it
-            if i == 0 or args[i - 1] not in PASS_FLAGS:
-                return True
-    return False
-
-
 def ansible_inventory(args, cwd):
     import subprocess
     passed = passthrough(args)
-    has_limit = limited(args)
-    group = os.environ.get("GOAT_REHEARSAL_GROUP", "").strip()
-    if group and not has_limit:
-        # deploy-component.sh and goatbuilder name the member group they run on;
-        # the play targets it through -e, so the gate judges that group's hosts.
-        passed += ["-l", group]
     cmd = ["ansible-inventory", "--playbook-dir", cwd] + passed + ["--list"]
     try:
         p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=300)
@@ -231,9 +212,10 @@ def ansible_inventory(args, cwd):
     if p.returncode != 0:
         raise RecordError("ansible-inventory failed (exit %d): %s" % (p.returncode, (p.stderr.strip().splitlines() or [""])[-1]))
     try:
-        return json.loads(p.stdout)
+        inv = json.loads(p.stdout)
     except ValueError:
         raise RecordError("ansible-inventory printed no JSON")
+    return inv
 
 
 def host_groups(inv):
