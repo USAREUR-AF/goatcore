@@ -57,7 +57,7 @@ cleanup() {
       docker compose -f "$WORK/$proj.json" down -v --remove-orphans >/dev/null 2>&1 || true
     fi
   done
-  docker rm -f "$P-standin" >/dev/null 2>&1 || true
+  docker rm -fv "$P-standin" >/dev/null 2>&1 || true
   docker rmi "$P-image:standin" "$P-image:trust" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -110,7 +110,7 @@ standin() { # standin <tag> <script>: IMAGE with <script> run in it as root, its
     --change "ENTRYPOINT $(docker inspect -f '{{json .Config.Entrypoint}}' "$IMAGE")" \
     --change "CMD $(docker inspect -f '{{json .Config.Cmd}}' "$IMAGE")" \
     "$P-standin" "$P-image:$1" >/dev/null
-  docker rm "$P-standin" >/dev/null
+  docker rm -v "$P-standin" >/dev/null
 }
 if docker run --rm --entrypoint grep "$IMAGE" -qE '^\s*local\s+all\s+all\s+trust(\s|$)' /etc/postgresql/pg_hba.conf; then
   TRUST_IMAGE="$IMAGE"
