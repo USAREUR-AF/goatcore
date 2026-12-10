@@ -85,7 +85,9 @@ streaming standby behind keepalived, and pgBackRest. For a site `S`:
 1. **Preconditions.** DDL replication is off for the window. Every other site has applied
    everything `S` committed (each logical slot on `S` confirmed past `S`'s current LSN). A
    pgBackRest backup of `S` completes. `max_slot_wal_keep_size` on the other sites covers the
-   window, since their slots for `S` hold WAL while `S` is down.
+   window, since their slots for `S` hold WAL while `S` is down. The Docker volume filesystem on
+   `S`'s primary has free space of at least the cluster's size (`pg_database_size` summed) plus
+   the slot WAL cap, for the copy step 4 makes.
 2. **Record `S`'s replication origins** (`spock.subscription` joined with
    `pg_replication_origin_status`): `pg_upgrade` does not carry them over.
 3. **Stop applying at `S`.** Disable `S`'s own subscriptions, and drop every other site's
@@ -96,8 +98,9 @@ streaming standby behind keepalived, and pgBackRest. For a site `S`:
    image) mounted read-only: `initdb` the 18 cluster with the old cluster's encoding, locale and
    checksum setting; `pg_upgrade --check`, then `pg_upgrade --copy`, with the new cluster's server
    started on the image's configuration (Spock needs `track_commit_timestamp = on` to start).
-   Then start `postgres-a` from the 18 image on `pgdata-a-18`: `POSTGRES_MAJOR=18` selects both the
-   mount path and the volume in the compose file.
+   Then start `postgres-a` from the 18 image on `pgdata-a-18`. `POSTGRES_MAJOR=18` selects the
+   mount path in the compose file (C1, built); selecting the volume `pgdata-a-18` by the same value
+   is part of C2 (designed, not built).
 5. **Standby.** A standby cannot follow a major-version change: rebuild it from the upgraded
    primary with `pg_basebackup` (the 18 client image), then confirm it streams.
 6. **Rejoin.** Restore `S`'s replication origins from step 2, recreate every other site's
@@ -112,8 +115,8 @@ every site pins the 18 image.
 **Why `--copy` into a new volume, not `--link`.** `--link` hard-links the old cluster's files
 into the new one, and a hard link cannot cross mount points; the compose file mounts the data
 volume itself at the data directory, so the 18 cluster has no place on the same mount without
-changing the 16 layout. `--copy` needs free disk equal to the cluster's size (the step-1
-preconditions check it) and takes longer, and in return the 16 volume is never written by the
+changing the 16 layout. `--copy` needs free disk equal to the cluster's size (checked in step 1)
+and takes longer, and in return the 16 volume is never written by the
 upgrade.
 
 Measured on one local amd64 host (the 18 image built from `PG_MAJOR=18`, `/usr/pgsql-16` copied
