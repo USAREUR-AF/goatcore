@@ -229,6 +229,8 @@ func TestClassifyShape(t *testing.T) {
 		{"browse with no org", map[string]any{"netbird": groupsOf("OBSERVER")}, "browse", "OBSERVER-only (—)"},
 		{"browse with zenoh is unclassifiable", map[string]any{"netbird": groupsOf("OBSERVER"), "zenoh": map[string]any{"enabled": true}},
 			"unclassifiable", "auto_groups=[OBSERVER] vendor_block=false zenoh=true"},
+		{"observer with a vendor block and zenoh", map[string]any{"netbird": groupsOf("OBSERVER"), "vendor": org, "zenoh": map[string]any{"enabled": true}},
+			"unclassifiable", "auto_groups=[OBSERVER] vendor_block=true zenoh=true"},
 		{"observer and developer without a vendor block", map[string]any{"netbird": groupsOf("OBSERVER", "DEVELOPER")},
 			"unclassifiable", "auto_groups=[DEVELOPER OBSERVER] vendor_block=false zenoh=false"},
 		{"observer with operator and a vendor block", map[string]any{"netbird": groupsOf("OBSERVER", "OPERATOR"), "vendor": org},
