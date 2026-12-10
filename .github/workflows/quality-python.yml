@@ -44,6 +44,8 @@ jobs:
       - name: tools and test dependencies
         timeout-minutes: 8
         run: python3 -m pip install -q -r ops/quality/python/requirements.txt pyyaml jsonschema ansible-core jinja2 yamllint
+      - name: the tools' own tests
+        run: python3 -m pytest -q ops/quality/python
       - name: the change's tests under coverage
         timeout-minutes: 20
         run: python3 ops/quality/python/measure.py changed --base "origin/$GITHUB_BASE_REF" --out "$RUNNER_TEMP/coverage.json" -n 4
