@@ -6,11 +6,13 @@
 // It is built with GOFIPS140 and runs with GODEBUG=fips140=only, so the hop
 // from oauth2-proxy to the issuer is in the Go Cryptographic Module at both
 // ends. It approves every authorization request for one identity, the email
-// given by -email; it is a test fixture and holds no user store.
+// given by -email; it is a test fixture and holds no user store. With -groups,
+// that identity's ID token and userinfo carry a groups claim, for a door that
+// admits only listed groups (OAUTH2_PROXY_ALLOWED_GROUPS).
 //
 // Usage: oidcissuer -addr :8443 -issuer https://issuer:8443 -cert c.pem -key k.pem
 //
-//	-client-id <id> -client-secret-file <file> -email <email>
+//	-client-id <id> -client-secret-file <file> -email <email> [-groups <g1,g2>]
 package main
 
 import (
@@ -45,6 +47,7 @@ type issuer struct {
 	clientID     string
 	clientSecret string
 	email        string
+	groups       []string
 	key          *rsa.PrivateKey
 	kid          string
 
@@ -173,6 +176,9 @@ func (s *issuer) token(w http.ResponseWriter, r *http.Request) {
 		"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
 		"email": s.email, "email_verified": true,
 	}
+	if len(s.groups) > 0 {
+		claims["groups"] = s.groups
+	}
 	if g.nonce != "" {
 		claims["nonce"] = g.nonce
 	}
@@ -199,7 +205,11 @@ func (s *issuer) userinfo(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown access token", http.StatusUnauthorized)
 		return
 	}
-	writeJSON(w, map[string]any{"sub": "probe-subject", "email": s.email, "email_verified": true})
+	info := map[string]any{"sub": "probe-subject", "email": s.email, "email_verified": true}
+	if len(s.groups) > 0 {
+		info["groups"] = s.groups
+	}
+	writeJSON(w, info)
 }
 
 func main() {
@@ -210,9 +220,10 @@ func main() {
 	clientID := flag.String("client-id", "", "the one client this issuer serves")
 	secretFile := flag.String("client-secret-file", "", "file holding that client's secret")
 	email := flag.String("email", "", "email of the identity every sign-in approves")
+	groups := flag.String("groups", "", "comma-separated groups claim of that identity (optional)")
 	flag.Parse()
 	if *issuerURL == "" || *certFile == "" || *keyFile == "" || *clientID == "" || *secretFile == "" || *email == "" {
-		fmt.Fprintln(os.Stderr, "usage: oidcissuer -issuer <url> -cert <pem> -key <pem> -client-id <id> -client-secret-file <file> -email <email> [-addr :8443]")
+		fmt.Fprintln(os.Stderr, "usage: oidcissuer -issuer <url> -cert <pem> -key <pem> -client-id <id> -client-secret-file <file> -email <email> [-groups <g1,g2>] [-addr :8443]")
 		os.Exit(2)
 	}
 	if !fips140.Enabled() {
@@ -232,6 +243,11 @@ func main() {
 		clientSecret: string(secret), email: *email,
 		key: key, kid: randomString()[:8],
 		codes: map[string]grant{}, tokens: map[string]bool{},
+	}
+	for _, g := range strings.Split(*groups, ",") {
+		if g = strings.TrimSpace(g); g != "" {
+			s.groups = append(s.groups, g)
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", s.discovery)

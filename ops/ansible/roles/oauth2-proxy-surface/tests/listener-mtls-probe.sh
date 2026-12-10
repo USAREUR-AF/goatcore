@@ -12,7 +12,7 @@
 # unix:uid:0). An OIDC issuer in FIPS mode stands in for Hydra
 # (ops/oauth2-proxy-fips/tests/oidcissuer). oauth2-proxy runs with the env file
 # the oauth2-proxy-surface role renders with oauth2_proxy_surface_listener_mtls
-# on; Traefik runs the admit door's service and serversTransport as
+# on, or with DOOR_ENV the surface role's own door env; Traefik runs the admit door's service and serversTransport as
 # traefik-acme/mgmt-dynamic.yml.j2 renders them with traefik_backend_mtls and
 # admit_door_listener_mtls on, or the route file's service and serversTransport
 # unchanged, its router moved to the plain entry point web
@@ -51,6 +51,12 @@
 #   ROUTE_FILE_OFF       the same route rendered with the switch off (needs ROUTE_FILE)
 #   DOOR_API_ROUTES      the door's api_routes regex, and DOOR_API_PATH a path it matches
 #   DOOR_SKIP_AUTH_ROUTES the door's skip_auth_routes regex, and DOOR_SKIP_AUTH_PATH a path it matches
+#   DOOR_ENV             the surface role's own door env file, rendered with its listener
+#                        switch on (needs ROUTE_FILE): the door runs it in place of
+#                        oauth2-proxy-surface's render, its upstream answered by the
+#                        stand-in service and its first allowed group given to the
+#                        signed-in identity; DOOR_API_PATH and DOOR_SKIP_AUTH_PATH then
+#                        test the routes the file carries (no DOOR_*_ROUTES)
 # Needs: docker, openssl 3, curl, python3 with ansible-playbook, jinja2 and
 # pyyaml. Bash 3.2. Exit 0 when every check passes, 1 on a failed check, 2 on
 # bad arguments.
@@ -67,15 +73,20 @@ GO_IMAGE="${GO_IMAGE:-$(sed -n 's/^FROM \(golang:[^ ]*\) AS gobuild$/\1/p' "$REP
 [ -n "$GO_IMAGE" ] || { echo "FATAL no gobuild image in ops/oauth2-proxy-fips/Dockerfile" >&2; exit 2; }
 MODULE="v1.0.0-c2097c7c"
 
-ROUTE_FILE="${ROUTE_FILE:-}"; ROUTE_FILE_OFF="${ROUTE_FILE_OFF:-}"
+ROUTE_FILE="${ROUTE_FILE:-}"; ROUTE_FILE_OFF="${ROUTE_FILE_OFF:-}"; DOOR_ENV="${DOOR_ENV:-}"
 DOOR_API_PATH="${DOOR_API_PATH:-}"; DOOR_SKIP_AUTH_PATH="${DOOR_SKIP_AUTH_PATH:-}"
 [ -z "$ROUTE_FILE" ] || [ -f "$ROUTE_FILE" ] || { echo "ROUTE_FILE $ROUTE_FILE is not a file" >&2; exit 2; }
 [ -z "$ROUTE_FILE_OFF" ] || { [ -n "$ROUTE_FILE" ] && [ -f "$ROUTE_FILE_OFF" ]; } \
     || { echo "ROUTE_FILE_OFF needs ROUTE_FILE and must be a file" >&2; exit 2; }
-[ -z "$DOOR_API_PATH" ] || [ -n "${DOOR_API_ROUTES:-}" ] || { echo "DOOR_API_PATH needs DOOR_API_ROUTES" >&2; exit 2; }
-[ -z "$DOOR_SKIP_AUTH_PATH" ] || [ -n "${DOOR_SKIP_AUTH_ROUTES:-}" ] \
-    || { echo "DOOR_SKIP_AUTH_PATH needs DOOR_SKIP_AUTH_ROUTES" >&2; exit 2; }
-export DOOR_API_ROUTES DOOR_SKIP_AUTH_ROUTES
+[ -z "$DOOR_ENV" ] || { [ -n "$ROUTE_FILE" ] && [ -f "$DOOR_ENV" ]; } \
+    || { echo "DOOR_ENV needs ROUTE_FILE and must be a file" >&2; exit 2; }
+[ -z "$DOOR_ENV" ] || [ -z "${DOOR_API_ROUTES:-}${DOOR_SKIP_AUTH_ROUTES:-}" ] \
+    || { echo "DOOR_ENV carries the door's own routes: no DOOR_API_ROUTES or DOOR_SKIP_AUTH_ROUTES" >&2; exit 2; }
+[ -z "$DOOR_API_PATH" ] || [ -n "${DOOR_API_ROUTES:-}$DOOR_ENV" ] \
+    || { echo "DOOR_API_PATH needs DOOR_API_ROUTES or DOOR_ENV" >&2; exit 2; }
+[ -z "$DOOR_SKIP_AUTH_PATH" ] || [ -n "${DOOR_SKIP_AUTH_ROUTES:-}$DOOR_ENV" ] \
+    || { echo "DOOR_SKIP_AUTH_PATH needs DOOR_SKIP_AUTH_ROUTES or DOOR_ENV" >&2; exit 2; }
+export DOOR_API_ROUTES DOOR_SKIP_AUTH_ROUTES DOOR_ENV
 EMAIL="probe@example.org"
 SERVER_SOCK="/tmp/spire-server/private/api.sock"
 AGENT_SOCK_DIR="/run/spire/sockets"
@@ -136,12 +147,16 @@ fi
 HOST="$(sed -n 's/^HOST=//p' "$WORK/etc/route.vars")"
 NAME="$(sed -n 's/^NAME=//p' "$WORK/etc/route.vars")"
 TD="$(sed -n 's/^TD=//p' "$WORK/etc/route.vars")"
+UP_HOST="$(sed -n 's/^UP_HOST=//p' "$WORK/etc/route.vars")"
+UP_PORT="$(sed -n 's/^UP_PORT=//p' "$WORK/etc/route.vars")"
+GROUPS_CLAIM="$(sed -n 's/^GROUPS=//p' "$WORK/etc/route.vars")"
 [ -n "$HOST" ] && [ -n "$NAME" ] && [ -n "$TD" ] || die "the render named no host, door or trust domain"
+[ -n "$UP_HOST" ] && [ -n "$UP_PORT" ] || die "the render named no upstream"
 DOOR_HOST="oauth2-proxy-$NAME"
 DOOR_ID="spiffe://$TD/$DOOR_HOST"
 TRAEFIK_ID="spiffe://$TD/traefik"
 OTHER_ID="spiffe://$TD/oauth2-proxy-$NAME-other"
-echo "door $DOOR_HOST at $HOST, trust domain $TD${ROUTE_FILE:+, route $(basename "$ROUTE_FILE")}"
+echo "door $DOOR_HOST at $HOST, trust domain $TD${ROUTE_FILE:+, route $(basename "$ROUTE_FILE")}${DOOR_ENV:+, env $(basename "$DOOR_ENV"), upstream $UP_HOST:$UP_PORT}"
 grep -q '^OAUTH2_PROXY_HTTPS_ADDRESS=0.0.0.0:4443$' "$WORK/etc/door.env" || die "the rendered env file serves no 4443"
 grep -q "url: https://$DOOR_HOST:4443" "$WORK/etc/dynamic.yml" || die "the rendered Traefik service does not dial 4443"
 cp "$WORK/etc/dynamic.yml" "$WORK/traefik/dynamic.yml"
@@ -277,12 +292,13 @@ done
 chmod 0644 "$WORK"/o2p/* "$WORK"/o2p-other/* "$WORK"/traefik/dynamic.yml
 
 # --- the service, the issuer, the door, the tap, Traefik ----------------------
-docker run -d --name "$TAG-svc" --network "$NET" --network-alias svc -v "$WORK/bin:/b:ro" \
-    "$GO_IMAGE" /b/hoptap -echo :9000 >/dev/null
+docker run -d --name "$TAG-svc" --network "$NET" --network-alias "$UP_HOST" -v "$WORK/bin:/b:ro" \
+    "$GO_IMAGE" /b/hoptap -echo ":$UP_PORT" >/dev/null
 docker run -d --name "$TAG-issuer" --network "$NET" --network-alias issuer -p 127.0.0.1::443 \
     -v "$WORK/etc:/e:ro" -v "$WORK/bin:/b:ro" -e GODEBUG=fips140=only \
     "$GO_IMAGE" /b/oidcissuer -addr :443 -issuer https://issuer -cert /e/issuer.crt -key /e/issuer.key \
-    -client-id "$CLIENT_ID" -client-secret-file /e/client-secret -email "$EMAIL" >/dev/null
+    -client-id "$CLIENT_ID" -client-secret-file /e/client-secret -email "$EMAIL" \
+    ${GROUPS_CLAIM:+-groups "$GROUPS_CLAIM"} >/dev/null
 IP="$(port_of "$TAG-issuer" 443)"
 [ -n "$IP" ] || die "no published port for the issuer"
 wait_for 60 curl -sf --cacert "$WORK/etc/ca.pem" --connect-to "issuer:443:127.0.0.1:$IP" \
