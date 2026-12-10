@@ -202,6 +202,11 @@ restore_subs() { # restore_subs <provider node>
   # create are one transaction, and the provider's DSN is read inside it, so
   # the replicator's password never leaves the server. An enabled
   # subscription is left as it is. Names match as in set_subs.
+  # The new subscription's slot is created on the provider by the apply worker
+  # after this transaction commits, so a write the node makes between the
+  # restore and that slot is never applied here either, and nothing records
+  # it. The rejoin rule: the restored node takes no writes until every
+  # subscription re-created here reads replicating in spock.sub_show_status().
   local db sub n=0 kept=0 c
   for db in $HUB_DIRECTIVES_DBS; do
     c=$(spock_sql "$db" "SELECT count(*) FROM spock.subscription s JOIN spock.node n ON n.node_id = s.sub_origin
