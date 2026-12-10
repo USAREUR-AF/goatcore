@@ -54,3 +54,26 @@ func TestRecoveryMintNeedsSubjectMinterAndReason(t *testing.T) {
 		}
 	}
 }
+
+// The sweeper reads each identity with a recent mint once.
+func TestRecentRecoveryMintSubjects(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(pgtest.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	for _, m := range []RecoveryMint{
+		{Subject: "old", Minter: "m", MintedAt: 10, ExpiresAt: 20, Reason: "r"},
+		{Subject: "new", Minter: "m", MintedAt: 100, ExpiresAt: 200, Reason: "r"},
+		{Subject: "new", Minter: "m", MintedAt: 150, ExpiresAt: 250, Reason: "r"},
+	} {
+		if _, err := s.RecordRecoveryMint(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.RecentRecoveryMintSubjects(ctx, 100)
+	if err != nil || len(got) != 1 || got[0] != "new" {
+		t.Fatalf("got %v, %v", got, err)
+	}
+}
