@@ -121,6 +121,19 @@ A check whose failure is turned into a pass says nothing, and reads as a clean r
 | `trivy-advisory.yml` | `continue-on-error` on the job: a scan that errored or a report that could not be read showed green | Findings stay advisory (`ops/scripts/trivy-scan.py` exits 0 and reports them; an unpullable curated image is a warning). A scan or report error exits 1 and fails the job |
 | `enrollment.yml`, golangci-lint with the strict config | `continue-on-error` on the step: it printed 34 findings and failed on every run, shown green | On a pull request it reports only findings in the changed lines (`only-new-issues`) and fails on them, so the debt cannot grow; the 34 are paid down in their own changes |
 
+## One build job per end-to-end workflow
+
+An end-to-end workflow builds each binary it tests once, in a build job, and hands it to the jobs that run it as an artifact (`actions/upload-artifact`, `actions/download-artifact`, kept one day). A job that runs a scenario installs no Rust toolchain, restores no cargo cache and runs no `cargo build`. An artifact keeps no file mode, so each consumer marks the binaries executable. The build is release where a binary leaves the runner or the checkout (a debug goatbuilder reads its message catalogs from the checkout path it was built in), debug where every job that runs it checks out to that same path.
+
+| Workflow | Build job | Status |
+|---|---|---|
+| `federation-e2e.yml` | builds goat, goatbuilder and the host image once ([ci-results-follow-inputs.md](ci-results-follow-inputs.md), rule 2) | built |
+| `vm-types.yml` | `build` (amd64): goat and goatbuilder in release, for every amd64 VM type and fed-peering; `build-arm64`: goatbuilder in release on `ubuntu-24.04-arm`, for the arm64 types | built |
+| `deploy-e2e.yml` | `build`: goatbuilder and goat in debug, for the hermetic and release-file jobs and the goat suite | built |
+| `partition-harness.yml` | none: each job's `ops/postgres/spock/ci-image.sh ensure` pulls the published postgres-spock image while its inputs are unchanged and builds only when they changed | not a per-job build |
+
+The arm64 VM types run on GitHub's arm64 runner (`ubuntu-24.04-arm`), so the VM's architecture is the runner's: `ops/e2e/vm/vm.sh` runs it under KVM where the runner has a usable `/dev/kvm`, and emulated where it has none; each run record's `accel` says which.
+
 ## Rules for writing a workflow
 
 A new workflow, and every line you add to an existing one, follows these four rules ([ADR 1246](../adr/1246-workflows-pin-actions-and-start-read-only-releases-carry-signatures-and-provenance.md)). OpenSSF Scorecard reads each of them; [openssf-scorecard.md](openssf-scorecard.md) has the result per check.
