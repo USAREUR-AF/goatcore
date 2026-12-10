@@ -64,7 +64,7 @@ jobs:
       - uses: ./.github/actions/setup-go-main-cache
         if: matrix.arch == 'amd64'
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.4'
           cache-dependency-path: ops/mgmt-host-bootstrap/go.sum
       - name: Management end to end on the fips image (service user, REST API)
         if: matrix.arch == 'amd64'

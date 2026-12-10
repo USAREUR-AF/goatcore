@@ -181,7 +181,7 @@ jobs:
       - uses: ./.github/actions/setup-go-main-cache
         # zizmor: ignore[cache-poisoning] test-only job; it publishes nothing a restored cache could reach
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.4'
           cache-dependency-path: ops/mgmt-host-bootstrap/go.sum
 
       - name: The service-user command against the built image

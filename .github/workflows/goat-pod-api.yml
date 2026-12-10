@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go-main-cache
         with:
-          go-version: '1.26.11'
+          go-version: '1.27.4'
           # go.* not go.sum: the module has no dependencies and no go.sum.
           cache-dependency-path: ops/goat-pod-api/go.*
       - run: test -z "$(gofmt -l .)"
@@ -49,7 +49,7 @@ jobs:
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.12.1
+          version: v2.16.0
           working-directory: ops/goat-pod-api
           args: --config=${{ github.workspace }}/.golangci.yml
       - name: Tests on the Go Cryptographic Module, fips140=only
