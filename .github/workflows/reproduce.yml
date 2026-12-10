@@ -57,6 +57,7 @@ jobs:
       bin: ${{ matrix.target.bin }}
       arch: ${{ matrix.arch }}
       reference: reproduce-${{ matrix.target.bin }}-linux-${{ matrix.arch }}
+      cargo_home: /home/runner/.cargo
 
   reproduce-planted:
     needs: [build]
