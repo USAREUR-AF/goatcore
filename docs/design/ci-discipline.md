@@ -219,13 +219,21 @@ Only code counts. Comments, Python docstrings, Markdown and text files, data fil
 
 The list is shrink-only. Wiring a listed file makes its line stale, and the check refuses until the line is removed. A new script that nothing runs fails on its own pull request.
 
+## python-tests in shards
+
+**Status:** built, not yet required. `ci.yml` job `python-tests-shards` runs the same tests as `python-tests` in three jobs, `python-tests (shard 1 of 3)` to `(shard 3 of 3)`, beside the single job. It is not a need of `ci-result`, so it decides nothing yet: it runs beside `python-tests` for a day of real runs to compare times, then a later change makes it the job `ci-result` needs and removes `python-tests`.
+
+Each shard collects the whole suite (`pytest --collect-only`, about 4 s) and runs only its own test files: `ops/ci/pytest-shard.py` deals whole files, largest first by test count, to the shard holding the fewest tests so far, so a file's fixtures run once and every collected file is in exactly one shard (`tests/test_pytest_shard.py`). Each shard runs its files with `pytest -n auto`. The CA mint step runs in shard 1 and the two far-end files, which must not share a host with other tests, in shard 2, each once.
+
+Measured before (`python-tests`, ten successful CI runs on 10 Dec 2026): the job took 17.6 to 26.9 minutes, of which the pytest step 16.6 to 25.8 and dependencies about a minute.
+
 ## Ephemeral self-hosted runners
 
 The slowest jobs can run on a self-hosted runner pool instead of GitHub-hosted runners. The pool gives each job a fresh machine that is created for that job, takes it with a single-use runner registration, and is deleted when the job ends. Nothing is left on a machine between jobs, and a runner holds no credential beyond that registration.
 
 | Part | Where |
 |---|---|
-| Opt in | A job sets `runs-on` to the one canonical expression in `ops/ci/check-self-hosted-jobs.py`. Today: `python-tests` in `ci.yml`, the one job measured faster on the pool than on a GitHub-hosted runner. `rust`, `go` and `python-and-ansible` measured slower on the pool and stay GitHub-hosted |
+| Opt in | A job sets `runs-on` to the one canonical expression in `ops/ci/check-self-hosted-jobs.py`. Today: `python-tests` in `ci.yml`, the one job measured faster on the pool than on a GitHub-hosted runner, and its shards `python-tests-shards` ("python-tests in shards"). `rust`, `go` and `python-and-ansible` measured slower on the pool and stay GitHub-hosted |
 | Which machine | The pool, labels `self-hosted` and the value of the repository variable `GOAT_CI_POOL`, for push, merge group, manual and scheduled runs and for pull requests whose branch is in this repository. A pull request from a fork always runs on `ubuntu-24.04`, and fork pull requests also wait for a maintainer's approval (repository setting: approval for all outside contributors) |
 | Kill switch | Delete the repository variable `GOAT_CI_POOL` (or set it empty): every opted-in job goes back to `ubuntu-24.04` on its next run. No workflow edit |
 | Runner group | An organization runner group that admits this repository only |
