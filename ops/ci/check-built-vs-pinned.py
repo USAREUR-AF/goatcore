@@ -13,19 +13,29 @@ it with the pin:
   3. a build counts once this repository holds an attestation for that digest
      (one API call); the first such run is the newest attested build.
 
-The pin is current when its digest or its source_commit is the newest build's.
-Otherwise the commits between source_commit and the newest build's commit that
-touch the workflow's `on.push.paths` (all commits when it has none) are what
-the pin is missing. A newer build is flagged when it has stayed unpinned for
-24 hours, or for 2 hours when one of those commits marks a security property:
-a subject whose scope is `sec` or `security` (`fix(sec): ...`, `fix(sec-tls): ...`),
-or a subject or body naming ADR 1302 or ADR 1305. Unpinned since: the oldest listed main run whose commit
-holds the first such commit, or the newest build's run when none is listed.
+The pin is current only when its digest is the newest build's digest. The
+pin's source_commit is its own claim about that image, so it never makes a pin
+current; it only describes the difference and dates it:
+
+  - commits: commits from source_commit to the newest build's commit touch the
+    workflow's `on.push.paths` (all commits when it has none); they are what
+    the pin is missing;
+  - rebuild: none of them do;
+  - claims-newest: source_commit is the newest build's commit, but the digest
+    is another image (flagged at once);
+  - claims-ahead, claims-off-main: source_commit is past the newest build, or
+    off main's line to it;
+  - no-source-commit: the row names none.
+
+A pin whose digest is not the newest build's is flagged when that build has
+stayed unpinned for 24 hours, or for 2 hours when one of the missing commits
+marks a security property: a subject whose scope is `sec` or `security`
+(`fix(sec): ...`, `fix(sec-tls): ...`), or a subject or body naming ADR 1302 or
+ADR 1305. Unpinned since: the oldest listed main run whose commit holds the
+first missing commit, or the newest build's run when there is none.
 
 Other states, in the job summary only: an image with no attested build among
-the listed runs, a pin built from a commit main has since passed with no change
-to the workflow's paths (a rebuild), a pin ahead of main's newest build, a pin
-on a commit off main, and a row that pins no image.
+the listed runs, and a row that pins no image.
 
 Report-only. It writes a Markdown table (--summary, the job summary), and with
 --issue it keeps one issue in this repository: opened or reopened and rewritten
@@ -216,7 +226,7 @@ def evaluate(pins, source, git, read_workflow, now, repository=pins_rules.THIS_R
         wf = str(row["image_workflow"])
         res = {"component": name, "workflow": wf, "image": None, "pinned_digest": None,
                "pinned_commit": row.get("source_commit"), "newest": None, "commits": [],
-               "security": False, "since": None, "state": None}
+               "security": False, "since": None, "state": None, "detail": None}
         out.append(res)
         m = FLEET.match(str(row.get("fleet") or ""))
         if row.get("fleet") is None:
@@ -237,21 +247,23 @@ def evaluate(pins, source, git, read_workflow, now, repository=pins_rules.THIS_R
         if not new:
             res["state"] = "no-attested-build"
             continue
-        if new["digest"] == res["pinned_digest"] or (src and new["commit"] == src):
+        # Only the digest proves which image a pin runs; source_commit is the pin's own
+        # claim about it, so it describes a difference and never settles one.
+        if new["digest"] == res["pinned_digest"]:
             res["state"] = "current"
             continue
-        if src and git.has(src) and git.has(new["commit"]):
+        if src and new["commit"] == src:
+            res["detail"] = "claims-newest"
+        elif src and git.has(src) and git.has(new["commit"]):
             if git.is_ancestor(new["commit"], src):
-                res["state"] = "pinned-ahead"
-                continue
-            if not git.is_ancestor(src, new["commit"]):
-                res["state"] = "pinned-off-main"
-                continue
-            res["commits"] = git.commits(src, new["commit"], pathspecs(read_workflow(wf)))
-            if not res["commits"]:
-                res["state"] = "rebuild"
-                continue
-        # No usable source_commit: the digest differs, so the newest build is unpinned.
+                res["detail"] = "claims-ahead"
+            elif not git.is_ancestor(src, new["commit"]):
+                res["detail"] = "claims-off-main"
+            else:
+                res["commits"] = git.commits(src, new["commit"], pathspecs(read_workflow(wf)))
+                res["detail"] = "commits" if res["commits"] else "rebuild"
+        else:
+            res["detail"] = "no-source-commit"
 
         def since(commit):
             held = [utc(r["time"]) for r in runs if r["head_sha"] == commit or git.is_ancestor(commit, r["head_sha"])]
@@ -261,7 +273,7 @@ def evaluate(pins, source, git, read_workflow, now, repository=pins_rules.THIS_R
         sec = next((c for c in res["commits"] if security_marked(c)), None)
         res["security"] = sec is not None
         res["since"] = since(first) if first else new["time"]
-        flagged = now - res["since"] >= dt.timedelta(hours=HOURS_PLAIN)
+        flagged = res["detail"] == "claims-newest" or now - res["since"] >= dt.timedelta(hours=HOURS_PLAIN)
         if sec is not None:
             flagged = flagged or now - since(sec["sha"]) >= dt.timedelta(hours=HOURS_SECURITY)
         res["state"] = "unpinned" if flagged else "unpinned-recent"
@@ -269,15 +281,26 @@ def evaluate(pins, source, git, read_workflow, now, repository=pins_rules.THIS_R
 
 
 STATE_TEXT = {
-    "current": "pinned to the newest attested build",
-    "unpinned": "FLAGGED: a newer attested build is not pinned",
-    "unpinned-recent": "a newer attested build, inside its window",
+    "current": "pinned to the newest attested build (same digest)",
+    "unpinned": "FLAGGED: the pinned digest is not the newest attested build's",
+    "unpinned-recent": "the pinned digest is not the newest attested build's, inside its window",
     "no-attested-build": "no attested build on main among the listed runs",
-    "rebuild": "newer build changes none of the workflow's paths",
-    "pinned-ahead": "pin is newer than main's newest attested build",
-    "pinned-off-main": "pinned commit is not on main's line to the newest build",
     "no-pin": "pins no image",
 }
+
+DETAIL_TEXT = {
+    "commits": "commits since the pin's source_commit touch the workflow's paths",
+    "rebuild": "no commit since the pin's source_commit touches the workflow's paths (a rebuild)",
+    "claims-newest": "source_commit names the newest build's commit, but the digest is another image",
+    "claims-ahead": "source_commit is ahead of the newest build, but the digest is not that build's",
+    "claims-off-main": "source_commit is not on main's line to the newest build",
+    "no-source-commit": "the row names no source_commit",
+}
+
+
+def state_text(r):
+    text = STATE_TEXT[r["state"]]
+    return f"{text}: {DETAIL_TEXT[r['detail']]}" if r.get("detail") else text
 
 
 def short_digest(d):
@@ -297,7 +320,7 @@ def summary(results, source):
         newest = f"[{short(new['commit'])}]({new['url']}) `{short_digest(new['digest'])}`" if new else "-"
         pinned = f"{short(r['pinned_commit'])} `{short_digest(r['pinned_digest'])}`" if r["pinned_digest"] else "-"
         since = stamp(r["since"]) + (" (security)" if r["security"] else "") if r["since"] else "-"
-        lines.append(f"| {r['component']} | {r['image'] or '-'} | {pinned} | {newest} | {since} | {STATE_TEXT[r['state']]} |")
+        lines.append(f"| {r['component']} | {r['image'] or '-'} | {pinned} | {newest} | {since} | {state_text(r)} |")
     lines += ["", f"GitHub API calls: {source.calls}. Registry reads: {source.registry_calls}."]
     return "\n".join(lines) + "\n"
 
@@ -314,6 +337,8 @@ def issue_body(flagged, now):
                 f"- Pinned: `{r['pinned_digest']}`, built from {r['pinned_commit'] or 'an unrecorded commit'}",
                 f"- Newest: `{new['digest']}`, built from {new['commit']} ({new['url']})",
                 f"- Unpinned since {stamp(r['since'])}" + (", carries a security-marked commit" if r["security"] else ""),
+                f"- {DETAIL_TEXT[r['detail']]}" + (" (flagged at once: the pin's commit and digest disagree)"
+                                                   if r["detail"] == "claims-newest" else ""),
                 ""]
         if r["commits"]:
             out.append(f"Commits between that touch `{r['workflow']}`'s paths:")

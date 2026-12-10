@@ -183,19 +183,50 @@ class Cases(unittest.TestCase):
         self.assertEqual(r["newest"]["commit"], a)
         self.assertEqual([x["sha"] for x in r["commits"]], [a])
 
-    def test_rebuild_with_no_change_to_the_paths_is_quiet(self):
-        c = self.repo.commit("docs/other.md", "docs: unrelated")
+    def test_rebuild_with_no_change_to_the_paths_is_dated_from_the_build(self):
+        self.repo.commit("docs/other.md", "docs: unrelated")
         self.repo.commit("ops/portal/README.md", "docs(portal): the README the paths exclude")
         head = git(self.repo.path, "rev-parse", "HEAD")
-        fx = built(head, NEWER, T0 + dt.timedelta(hours=2))
-        r = self.one(self.repo.evaluate(pins(self.repo.pin), fx, T0 + dt.timedelta(days=10)))
-        self.assertEqual(r["state"], "rebuild", c)
+        at = T0 + dt.timedelta(hours=2)
+        fx = built(head, NEWER, at)
+        r = self.one(self.repo.evaluate(pins(self.repo.pin), fx, at + dt.timedelta(hours=23)))
+        self.assertEqual((r["state"], r["detail"]), ("unpinned-recent", "rebuild"))
+        r = self.one(self.repo.evaluate(pins(self.repo.pin), fx, at + dt.timedelta(hours=25)))
+        self.assertEqual((r["state"], r["detail"]), ("unpinned", "rebuild"))
 
-    def test_pin_ahead_of_the_newest_build_is_quiet(self):
+    def test_a_source_commit_ahead_of_the_build_does_not_make_the_pin_current(self):
         c = self.repo.commit("ops/portal/handler.go", "feat(portal): a new handler")
         fx = built(self.repo.pin, NEWER, T0)
         r = self.one(self.repo.evaluate(pins(c), fx, T0 + dt.timedelta(days=10)))
-        self.assertEqual(r["state"], "pinned-ahead")
+        self.assertEqual((r["state"], r["detail"]), ("unpinned", "claims-ahead"))
+
+    # The laptop coordinator's case: the pin kept an old digest while its tag and
+    # source_commit moved to the newest build. Only the digest proves the image.
+    def test_old_digest_with_the_newest_builds_commit_is_flagged_at_once(self):
+        c = self.repo.commit("ops/portal/handler.go", "feat(portal): a new handler")
+        at = T0 + dt.timedelta(hours=1)
+        fx = built(c, NEWER, at)
+        moved = pins(c, fleet=f"ghcr.io/{{{{ ghcr_org }}}}/goat-zenoh-portal:sha-{c[:7]}@{PINNED}")
+        r = self.one(self.repo.evaluate(moved, fx, at + dt.timedelta(minutes=5)))
+        self.assertEqual((r["state"], r["detail"]), ("unpinned", "claims-newest"))
+        body = mod.issue_body([r], at)
+        self.assertIn(PINNED, body)
+        self.assertIn(NEWER, body)
+        self.assertIn("flagged at once", body)
+
+    def test_old_digest_with_a_source_commit_moved_past_the_changes_is_not_current(self):
+        a = self.repo.commit("ops/portal/handler.go", "feat(portal): a new handler")
+        b = self.repo.commit("docs/other.md", "docs: unrelated")
+        at = T0 + dt.timedelta(hours=3)
+        fx = built(b, NEWER, at)
+        r = self.one(self.repo.evaluate(pins(a), fx, at + dt.timedelta(hours=25)))
+        self.assertEqual((r["state"], r["detail"]), ("unpinned", "rebuild"))
+
+    def test_same_digest_is_current_whatever_source_commit_says(self):
+        c = self.repo.commit("ops/portal/handler.go", "feat(portal): a new handler")
+        fx = built(c, PINNED, T0 + dt.timedelta(hours=1))
+        r = self.one(self.repo.evaluate(pins(self.repo.pin), fx, T0 + dt.timedelta(days=30)))
+        self.assertEqual(r["state"], "current")
 
     def test_rows_it_does_not_judge(self):
         p = pins(self.repo.pin, fleet=None)

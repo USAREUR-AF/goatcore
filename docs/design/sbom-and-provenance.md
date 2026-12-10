@@ -285,21 +285,22 @@ row's rules. Designed: the check reads deviations in its own follow-up change af
 `.github/workflows/built-vs-pinned.yml` (built). For each row whose image this repository builds and
 that pins an image, it takes the image workflow's successful runs on `main`, newest first; reads the
 image's `sha-<short>` tag for each run from the registry; and takes the first index digest that this
-repository holds an attestation for as the newest attested build. The pin is current when its digest or
-its `source_commit` is that build's. Otherwise the commits from `source_commit` to the build's commit that
-touch the workflow's `on.push.paths` are what the pin lacks, and the row is flagged when that build has
-gone unpinned for 24 hours, or 2 hours when one of those commits marks a security property (a Conventional
-Commit scope `sec` or `security`, or ADR 1302 or ADR 1305 named in its message). The age runs from the
-oldest listed run on `main` that carries the first such commit.
+repository holds an attestation for as the newest attested build. The pin is current only when its digest
+is that build's digest. Its `source_commit` is the pin's own claim about which commit it was built from, so
+it never makes a pin current: it describes the difference and dates it. When `source_commit` is an ancestor
+of the build's commit, the commits between that touch the workflow's `on.push.paths` are what the pin
+lacks. The row is flagged when the build has gone unpinned for 24 hours, or 2 hours when one of those
+commits marks a security property (a Conventional Commit scope `sec` or `security`, or ADR 1302 or ADR
+1305 named in its message). The age runs from the oldest listed run on `main` that carries the first
+such commit, or from the build's run when there is none.
 
 | State | Where it shows |
 |---|---|
-| pin is the newest attested build | job summary |
-| newer attested build, inside its 24 h or 2 h window | job summary |
-| newer attested build, past its window | job summary and the tracking issue, with pinned and newest digest and commit, and the commits between |
+| pinned digest is the newest attested build's | job summary |
+| pinned digest differs, inside its 24 h or 2 h window | job summary, with what `source_commit` says: commits between, a rebuild with no path change, a commit ahead of the build or off `main`'s line to it, or none named |
+| pinned digest differs, past its window | job summary and the tracking issue, with pinned and newest digest and commit, and the commits between |
+| `source_commit` names the newest build's commit but the digest is another image | flagged at once: job summary and the tracking issue |
 | no attested build among the listed runs | job summary |
-| newer build, but no commit between touches the workflow's paths (a rebuild) | job summary |
-| pin ahead of `main`'s newest attested build, or on a commit off `main`'s line to it | job summary |
 
 The job keeps one issue, found by its title: opened (or reopened) and rewritten while any row is flagged,
 closed when none is. It runs on no pull request and fails only when it cannot read the pins file, the
@@ -359,7 +360,7 @@ Measured for PR-B2 (relay job `hop-admin-sbom-b2-probe-1`, `main` at `1be0cabd`;
 | `syft scan file:` on the C ABI tarball (both libraries, header, `INSTALL.txt`) | the same 81 crates, read from the shared library inside it |
 | `syft scan file:` on the source tarball as the workflow builds it (`git archive`, re-rooted to `grant-crypto/`) | 121 crates from `sdk/Cargo.lock`, 1 Go module from `sdk/bindings/go/go.mod`, 2 npm packages from `sdk/bindings/ts/package-lock.json` |
 
-Measured for built-vs-pinned (`check-built-vs-pinned.py` without `--issue`, `main` at `6909bf11`):
+Measured for built-vs-pinned (`check-built-vs-pinned.py` without `--issue`, digest comparison, `main` at `e4809ab2`):
 
 | What | Result |
 |---|---|
