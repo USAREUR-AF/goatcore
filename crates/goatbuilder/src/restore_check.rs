@@ -435,6 +435,8 @@ const PG_ALLOWED: &[&str] = &[
 /// as "TABLE" with a schema called DATA.
 const PG_DESCS: &[&str] = &[
     "MATERIALIZED VIEW DATA",
+    "TABLE ATTACH",
+    "INDEX ATTACH",
     "SEQUENCE OWNED BY",
     "PUBLICATION TABLES IN SCHEMA",
     "PUBLICATION TABLE",
@@ -484,6 +486,7 @@ const PG_IDENTITY_TABLES: &[&str] = &[
     "hydra_oauth2_trusted_jwt_bearer_issuer",
     "slots",
     "slot_leaves",
+    "goat_revocations",
 ];
 
 /// One entry of a `pg_restore --list`: its type, schema and name.
@@ -550,6 +553,260 @@ fn pg_refusals(listing: &str) -> (u64, Vec<(String, String)>) {
     (n, out)
 }
 
+/// Session settings pg_dump writes at the top of its script.
+const PG_SETTINGS: &[&str] = &[
+    "statement_timeout",
+    "lock_timeout",
+    "idle_in_transaction_session_timeout",
+    "transaction_timeout",
+    "client_encoding",
+    "standard_conforming_strings",
+    "check_function_bodies",
+    "xmloption",
+    "client_min_messages",
+    "row_security",
+    "default_tablespace",
+    "default_table_access_method",
+    "default_with_oids",
+];
+
+/// Names that may stand before a `(` in a statement: type modifiers
+/// (`numeric(10,2)`), and the functions a table of data needs for its
+/// defaults and sequences. Any other call is refused, since a function called
+/// by a default, a check or an index runs when the restore loads.
+const PG_CALLS: &[&str] = &[
+    "varchar",
+    "varying",
+    "character",
+    "char",
+    "bpchar",
+    "numeric",
+    "decimal",
+    "timestamp",
+    "timestamptz",
+    "time",
+    "timetz",
+    "interval",
+    "bit",
+    "varbit",
+    "float",
+    "nextval",
+    "now",
+    "gen_random_uuid",
+];
+
+/// The statement shapes pg_dump writes for tables and their rows. A statement
+/// of any other shape is refused.
+fn pg_statement_shapes() -> &'static [Regex] {
+    static P: OnceLock<Vec<Regex>> = OnceLock::new();
+    P.get_or_init(|| {
+        let id = r#"(?:[A-Za-z_][A-Za-z0-9_$]*|q)"#;
+        let name = format!(r"{id}(?:\.{id})?");
+        let alter = format!(r"(?s)^ALTER TABLE (?:ONLY )?{name} ");
+        [
+            format!(r"(?s)^CREATE SCHEMA {id}$"),
+            format!(r"(?s)^CREATE (?:UNLOGGED )?TABLE {name} \(.*\)$"),
+            format!(r"(?s)^CREATE SEQUENCE {name}(?: AS [a-z]+)?(?: (?:START WITH|INCREMENT BY|MINVALUE|MAXVALUE|CACHE) -?\d+| NO MINVALUE| NO MAXVALUE| NO CYCLE| CYCLE)*$"),
+            format!(r"(?s)^ALTER SEQUENCE {name} OWNED BY {name}\.{id}$"),
+            format!(r"{alter}ALTER COLUMN {id} SET DEFAULT .*$"),
+            format!(r"{alter}ADD CONSTRAINT {id} (?:PRIMARY KEY|UNIQUE|FOREIGN KEY) .*$"),
+            format!(r"(?s)^CREATE (?:UNIQUE )?INDEX {id} ON (?:ONLY )?{name} USING [a-z]+ \(.*\)$"),
+            r"(?s)^COMMENT ON (?:TABLE|COLUMN|SCHEMA|SEQUENCE|INDEX|TYPE|DOMAIN|CONSTRAINT) .* IS ''$".to_string(),
+            format!(r"(?s)^CREATE TYPE {name} AS (?:ENUM )?\(.*\)$"),
+            format!(r"(?s)^CREATE DOMAIN {name} AS .*$"),
+            format!(r"(?s)^COPY {name} \([^()]*\) FROM stdin$"),
+            r"^SELECT pg_catalog\.setval\('', \d+, (?:true|false)\)$".to_string(),
+            r"^SELECT pg_catalog\.set_config\('', '', false\)$".to_string(),
+        ]
+        .iter()
+        .map(|s| Regex::new(s).expect("static regex"))
+        .collect()
+    })
+}
+
+/// Why one statement of a rendered pg_dump script is not data, or None.
+/// `s` has its string literals emptied (`''`) and its quoted identifiers
+/// replaced by `q`, so neither can hide or fake a keyword or a call.
+fn pg_statement_refusal(s: &str) -> Option<String> {
+    static CALL: OnceLock<Regex> = OnceLock::new();
+    static WORD: OnceLock<Regex> = OnceLock::new();
+    let call = CALL.get_or_init(|| {
+        Regex::new(r"(REFERENCES )?([A-Za-z_][A-Za-z0-9_$]*(?:\.[A-Za-z_][A-Za-z0-9_$]*)?|q)\(")
+            .expect("static regex")
+    });
+    let word = WORD
+        .get_or_init(|| Regex::new(r"(?i)\b(CHECK|GENERATED|PROGRAM)\b").expect("static regex"));
+    if let Some(set) = s.strip_prefix("SET ") {
+        let name = set.split([' ', '=']).next().unwrap_or("");
+        return (!PG_SETTINGS.contains(&name))
+            .then(|| format!("sets {name}, which a data dump does not"));
+    }
+    if !pg_statement_shapes()
+        .iter()
+        .any(|r| r.is_match(s.as_bytes()))
+    {
+        return Some("a statement that is not one of the table, row or sequence statements pg_dump writes for data".into());
+    }
+    if let Some(m) = word.find(s.as_bytes()) {
+        return Some(format!(
+            "holds {}, which runs code when the restore loads",
+            String::from_utf8_lossy(m.as_bytes()).to_uppercase()
+        ));
+    }
+    for c in call.captures_iter(s.as_bytes()) {
+        if c.get(1).is_some() {
+            continue;
+        }
+        let f = String::from_utf8_lossy(&c[2]).to_lowercase();
+        let last = f.rsplit('.').next().unwrap_or("");
+        let ours = f == last || f.starts_with("pg_catalog.");
+        let setter = s.starts_with("SELECT pg_catalog.set");
+        if !(ours && PG_CALLS.contains(&last)) && !setter {
+            return Some(format!("calls {f}(), which runs when the restore loads"));
+        }
+    }
+    None
+}
+
+/// Split a pg_dump script into statements, with string literals emptied,
+/// quoted identifiers replaced by `q`, comments dropped and COPY data skipped.
+/// Refuses (Err) a dollar-quoted body, which a data dump never holds.
+#[derive(Default)]
+struct PgSplit {
+    stmt: String,
+    quote: Option<char>,
+    in_copy: bool,
+    out: Vec<String>,
+}
+
+impl PgSplit {
+    fn line(&mut self, line: &str) -> Result<(), String> {
+        if self.in_copy {
+            if line == "\\." {
+                self.in_copy = false;
+            }
+            return Ok(());
+        }
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            match self.quote {
+                Some(q) => {
+                    if c == q {
+                        if chars.peek() == Some(&q) {
+                            chars.next();
+                        } else {
+                            self.quote = None;
+                            self.stmt.push_str(if q == '\'' { "'" } else { "q" });
+                        }
+                    }
+                }
+                None => {
+                    match c {
+                        '\'' => {
+                            // An E'' string's backslashes could hide a quote; refuse.
+                            if self.stmt.ends_with(['E', 'e']) {
+                                return Err("an escaped string (E'...'), which pg_dump does not write for data".into());
+                            }
+                            self.quote = Some('\'');
+                            self.stmt.push('\'');
+                        }
+                        '"' => self.quote = Some('"'),
+                        '$' => return Err("a dollar-quoted body, which only code has".into()),
+                        '-' if chars.peek() == Some(&'-') => break,
+                        ';' => {
+                            let s = self.stmt.split_whitespace().collect::<Vec<_>>().join(" ");
+                            self.stmt.clear();
+                            if !s.is_empty() {
+                                if s.starts_with("COPY ") && s.ends_with(" FROM stdin") {
+                                    self.in_copy = true;
+                                }
+                                self.out.push(s);
+                            }
+                            if self.in_copy {
+                                return Ok(());
+                            }
+                        }
+                        _ => self.stmt.push(c),
+                    }
+                }
+            }
+        }
+        // A line break between words is a space; inside a string literal it is
+        // part of the (emptied) literal.
+        if self.quote.is_none() {
+            self.stmt.push(' ');
+        }
+        Ok(())
+    }
+}
+
+/// Every refused statement of a rendered pg_dump script, as (path, why):
+/// the script is the SQL pg_restore would run, whatever the archive's labels
+/// say.
+fn pg_script_refusals(script: impl io::BufRead) -> io::Result<Vec<(String, String)>> {
+    let mut split = PgSplit::default();
+    let mut out = Vec::new();
+    let mut n = 0usize;
+    let mut stopped = false;
+    for line in script.lines() {
+        let line = line?;
+        // After a refusal that stops the split, the rest is read and dropped,
+        // so pg_restore is never left blocked on a full pipe.
+        if stopped {
+            continue;
+        }
+        if let Err(why) = split.line(&line) {
+            out.push((format!("SQL statement {}", n + split.out.len() + 1), why));
+            stopped = true;
+            continue;
+        }
+        for s in split.out.drain(..) {
+            n += 1;
+            if let Some(why) = pg_statement_refusal(&s) {
+                let shown: String = s.chars().take(60).collect();
+                out.push((format!("SQL statement {n} ({shown})"), why));
+            }
+        }
+    }
+    if !stopped && (split.quote.is_some() || split.in_copy || !split.stmt.trim().is_empty()) {
+        out.push((
+            "SQL script".into(),
+            "ends inside a statement, a string or COPY data".into(),
+        ));
+    }
+    Ok(out)
+}
+
+/// Render the archive's script with pg_restore and refuse each statement that
+/// is not data, streaming it (a dump's rows can be large).
+fn pg_script(path: &Path, w: &mut Walk) -> Result<(), String> {
+    let mut child = crate::runner::Cmd::new("pg_restore")
+        .args(["--no-owner", "--no-privileges"])
+        .arg(path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            format!("pg_restore could not be started, so the archive cannot be checked: {e}")
+        })?;
+    let stdout = child.stdout.take().ok_or("pg_restore gave no output")?;
+    let refused = pg_script_refusals(io::BufReader::new(stdout))
+        .map_err(|e| format!("pg_restore's script could not be read: {e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("pg_restore did not finish: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "pg_restore could not write the archive's script, so it cannot be shown to be data: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    for (path, why) in refused {
+        w.refused.push(Finding { path, why });
+    }
+    Ok(())
+}
+
 /// Check a pg_dump archive (custom format, or a directory-format dump): it
 /// must be listable by `pg_restore --list`, and every entry must be data.
 pub fn check_postgres(path: &Path) -> Walk {
@@ -595,6 +852,11 @@ pub fn check_postgres(path: &Path) -> Walk {
             let (_, refused) = pg_refusals(&String::from_utf8_lossy(&o.stdout));
             for (p, why) in refused {
                 w.refused.push(Finding { path: p, why });
+            }
+            // The labels come from the archive too: check the SQL pg_restore
+            // would run. With no database it writes the script and runs nothing.
+            if let Err(why) = pg_script(path, &mut w) {
+                refuse(&mut w, &rel, why);
             }
         }
         Ok(o) => refuse(
@@ -914,6 +1176,82 @@ mod tests {
             w.refused[0].why.contains("plain SQL dump"),
             "{:?}",
             w.refused
+        );
+    }
+
+    /// A pg_dump script of a table, its sequence, rows, keys, an index and a
+    /// comment, as `pg_restore --no-owner --no-privileges` writes it.
+    const PG_SCRIPT: &str = "--\n-- PostgreSQL database dump\n--\n\nSET statement_timeout = 0;\nSET client_encoding = 'UTF8';\nSET standard_conforming_strings = on;\nSELECT pg_catalog.set_config('search_path', '', false);\nSET check_function_bodies = false;\nSET client_min_messages = warning;\n\nCREATE SCHEMA app;\n\nSET default_tablespace = '';\nSET default_table_access_method = heap;\n\nCREATE TABLE app.readings (\n    id bigint NOT NULL,\n    site text NOT NULL,\n    \"check\" text DEFAULT 'a; CHECK (lo_export(1))'::text,\n    at timestamp with time zone DEFAULT now() NOT NULL,\n    value numeric(10,2),\n    note character varying(200)\n);\n\nCREATE SEQUENCE app.readings_id_seq\n    START WITH 1\n    INCREMENT BY 1\n    NO MINVALUE\n    NO MAXVALUE\n    CACHE 1;\n\nALTER SEQUENCE app.readings_id_seq OWNED BY app.readings.id;\n\nALTER TABLE ONLY app.readings ALTER COLUMN id SET DEFAULT nextval('app.readings_id_seq'::regclass);\n\nCOPY app.readings (id, site, \"check\", at, value, note) FROM stdin;\n1\tzagros\tCHECK (x)\t2026-01-01 00:00:00+00\t1.50\tlower(x); $$\n\\.\n\nSELECT pg_catalog.setval('app.readings_id_seq', 1, true);\n\nALTER TABLE ONLY app.readings\n    ADD CONSTRAINT readings_pkey PRIMARY KEY (id);\n\nCREATE INDEX readings_at_idx ON app.readings USING btree (at);\n\nALTER TABLE ONLY app.readings\n    ADD CONSTRAINT readings_site_fkey FOREIGN KEY (site) REFERENCES app.sites(name);\n\nCOMMENT ON TABLE app.readings IS 'one reading;\nper site, made by lower(x)';\n\n--\n-- PostgreSQL database dump complete\n--\n";
+
+    fn script(extra: &str) -> Vec<(String, String)> {
+        pg_script_refusals(io::Cursor::new(format!("{PG_SCRIPT}{extra}"))).unwrap()
+    }
+
+    /// Strings, quoted identifiers, comments and COPY rows hide nothing and
+    /// fake nothing: the data script passes.
+    #[test]
+    fn a_data_script_passes() {
+        assert_eq!(script(""), Vec::<(String, String)>::new());
+    }
+
+    /// The SQL is what runs, whatever the archive's labels say: code in any
+    /// statement is refused.
+    #[test]
+    fn code_in_the_script_is_refused_whatever_its_label() {
+        for (extra, want) in [
+            ("CREATE TABLE app.t (\n    x integer,\n    CONSTRAINT c CHECK ((x > 0))\n);\n", "holds CHECK"),
+            ("CREATE TABLE app.t (\n    x integer CHECK ((lo_export(lo_from_bytea(0, '\\x00'), '/tmp/x') > 0))\n);\n", "holds CHECK"),
+            ("CREATE TABLE app.t (\n    x integer DEFAULT pg_read_file('/etc/shadow')::integer\n);\n", "calls pg_read_file()"),
+            ("CREATE TABLE app.t (\n    x integer GENERATED ALWAYS AS ((y * 2)) STORED\n);\n", "holds GENERATED"),
+            ("ALTER TABLE ONLY app.t ALTER COLUMN x SET DEFAULT app.f();\n", "calls app.f()"),
+            ("CREATE INDEX t_idx ON app.t USING btree (lower(name));\n", "calls lower()"),
+            ("ALTER TABLE ONLY app.t\n    ADD CONSTRAINT t_x CHECK ((x > 0));\n", "not one of the table"),
+            ("CREATE DOMAIN app.d AS integer CONSTRAINT d_check CHECK ((VALUE > 0));\n", "holds CHECK"),
+            ("COPY app.t (x) FROM PROGRAM 'id';\n", "not one of the table"),
+            ("COPY app.t (x) FROM '/etc/passwd';\n", "not one of the table"),
+            ("CREATE FUNCTION app.f() RETURNS integer\n    LANGUAGE sql\n    AS 'SELECT 1';\n", "not one of the table"),
+            ("CREATE TRIGGER t AFTER INSERT ON app.t FOR EACH ROW EXECUTE FUNCTION app.f();\n", "not one of the table"),
+            ("GRANT ALL ON TABLE app.t TO PUBLIC;\n", "not one of the table"),
+            ("SET session_replication_role = replica;\n", "sets session_replication_role"),
+            ("SELECT app.f();\n", "not one of the table"),
+            ("CREATE TABLE pg_catalog.x (\n    y integer DEFAULT pg_catalog.pg_terminate_backend(1)\n);\n", "calls pg_catalog.pg_terminate_backend()"),
+            ("CREATE TABLE app.t (\n    y integer DEFAULT \"lower\"(1)\n);\n", "calls q()"),
+            ("DO $$ BEGIN PERFORM 1; END $$;\n", "dollar-quoted"),
+            ("CREATE TABLE app.t (\n    y text DEFAULT E'\\\\'\n);\n", "escaped string"),
+            ("ALTER TABLE ONLY app.parent ATTACH PARTITION app.child FOR VALUES IN (1);\n", "not one of the table"),
+            ("CREATE TABLE app.t (\n    y text\n", "ends inside a statement"),
+        ] {
+            let got = script(extra);
+            assert!(got.iter().any(|(_, w)| w.contains(want)), "{extra:?}: want {want}: {got:?}");
+        }
+    }
+
+    /// After a statement that stops the split, the rest of the script is still
+    /// read, so pg_restore is never left blocked on a full pipe.
+    #[test]
+    fn the_script_is_read_to_its_end_after_a_refusal() {
+        let mut rest = String::from("DO $$ x $$;\n");
+        for _ in 0..10_000 {
+            rest.push_str("CREATE SCHEMA s;\n");
+        }
+        let mut r = io::Cursor::new(format!("{PG_SCRIPT}{rest}"));
+        let got = pg_script_refusals(&mut r).unwrap();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(r.position() as usize, r.get_ref().len());
+    }
+
+    #[test]
+    fn partition_attach_entries_are_refused() {
+        let (_, refused) = pg_refusals(&format!(
+            "{PG_DATA}3207; 0 0 TABLE ATTACH app readings_2026 app\n3208; 0 0 INDEX ATTACH app readings_2026_pkey app\n"
+        ));
+        let paths: Vec<&str> = refused.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "TABLE ATTACH app.readings_2026",
+                "INDEX ATTACH app.readings_2026_pkey"
+            ]
         );
     }
 }

@@ -46,15 +46,38 @@ in constant memory.
 
 `<PATH>` is a `pg_dump` archive in custom format (`pg_dump -Fc`, a file) or directory format (a directory
 holding `toc.dat`). Anything else, a plain SQL dump included, is refused before anything runs: a plain dump
-is SQL, and SQL can do anything when it is loaded (`COPY … PROGRAM`, functions, grants). The archive is
-listed with `pg_restore --list`, which reads its table of contents and runs nothing; `pg_restore` must be
-on `PATH`, and an archive it cannot list is refused.
+is SQL, and SQL can do anything when it is loaded. `pg_restore` must be on `PATH`; an archive it cannot
+list, or whose script it cannot write, is refused. The check makes two passes, both with `pg_restore`
+and no database, so nothing in the archive runs.
+
+**The table of contents** (`pg_restore --list`). Each entry is judged by its type:
 
 | Entry types | Outcome |
 |---|---|
-| `TABLE`, `TABLE DATA`, `SEQUENCE`, `SEQUENCE OWNED BY`, `SEQUENCE SET`, `CONSTRAINT`, `FK CONSTRAINT`, `INDEX`, `DEFAULT`, `SCHEMA`, `TYPE`, `DOMAIN`, `COMMENT`, and the `ENCODING`, `STDSTRINGS` and `SEARCHPATH` settings | data, or the shape of a table: pass |
-| everything else: `FUNCTION`, `PROCEDURE`, `AGGREGATE`, `TRIGGER`, `EVENT TRIGGER`, `RULE`, `POLICY`, `ACL`, `DEFAULT ACL`, `EXTENSION`, `VIEW`, `MATERIALIZED VIEW`, foreign tables and servers, publications, subscriptions, large objects | refused, named `<TYPE> <schema>.<name>` |
-| `TABLE` or `TABLE DATA` of an identity table: `identities`, `identity_credentials` (Kratos), `users`, `peers`, `setup_keys` (NetBird), `hydra_client`, `hydra_jwk`, `hydra_oauth2_trusted_jwt_bearer_issuer` (Hydra), `slots`, `slot_leaves` (the portal registry) | refused: identity returns only through the comb. Matched by table name in any schema, so an application table with one of these names is refused too |
+| `TABLE`, `TABLE DATA`, `SEQUENCE`, `SEQUENCE OWNED BY`, `SEQUENCE SET`, `CONSTRAINT`, `FK CONSTRAINT`, `INDEX`, `DEFAULT`, `SCHEMA`, `TYPE`, `DOMAIN`, `COMMENT`, and the `ENCODING`, `STDSTRINGS` and `SEARCHPATH` settings | pass to the second pass |
+| everything else: `FUNCTION`, `PROCEDURE`, `AGGREGATE`, `TRIGGER`, `EVENT TRIGGER`, `RULE`, `POLICY`, `ACL`, `DEFAULT ACL`, `EXTENSION`, `VIEW`, `MATERIALIZED VIEW`, `TABLE ATTACH`, `INDEX ATTACH`, foreign tables and servers, publications, subscriptions, large objects | refused, named `<TYPE> <schema>.<name>` |
+| `TABLE` or `TABLE DATA` of an identity table: `identities`, `identity_credentials` (Kratos), `users`, `peers`, `setup_keys` (NetBird), `hydra_client`, `hydra_jwk`, `hydra_oauth2_trusted_jwt_bearer_issuer` (Hydra), `slots`, `slot_leaves` (the portal registry), and goat's `goat_revocations` ledger | refused: identity returns only through the comb, and an old revocation ledger could undo revocations made since. Matched by table name in any schema, so an application table with one of these names is refused too |
+
+**The script** (`pg_restore --no-owner --no-privileges <PATH>`, read as it streams). The labels above
+come from the archive too, and `pg_restore` runs each entry's SQL whatever its label says; an honest
+entry's SQL can also hold expressions that run as rows load (a `CHECK`, a column default, an index
+expression). So the SQL itself is checked, statement by statement, with string literals emptied and
+quoted identifiers masked first so neither can hide or fake a word:
+
+| Rule | Refused |
+|---|---|
+| Only the statements `pg_dump` writes for tables and their rows: `CREATE SCHEMA`, `CREATE TABLE`, `CREATE SEQUENCE`, `ALTER SEQUENCE … OWNED BY`, `ALTER TABLE … ALTER COLUMN … SET DEFAULT`, `ALTER TABLE … ADD CONSTRAINT` with `PRIMARY KEY`, `UNIQUE` or `FOREIGN KEY`, `CREATE [UNIQUE] INDEX`, `COMMENT ON`, `CREATE TYPE`, `CREATE DOMAIN`, `COPY … FROM stdin`, `pg_catalog.setval`, the `search_path` `set_config`, and `SET` of the session settings `pg_dump` writes | any other statement: functions, triggers, grants, `COPY … PROGRAM` or from a file, `DO`, a `SELECT` of anything else, an `ATTACH PARTITION` |
+| No expression that runs code | `CHECK`, `GENERATED`, `PROGRAM`, and any call other than `nextval`, `now` and `gen_random_uuid` (unqualified or in `pg_catalog`) or a type modifier such as `numeric(10,2)`. A column list after `REFERENCES` is not a call |
+| Nothing a data dump does not hold | a dollar-quoted body; an `E'…'` string; a script that ends inside a statement, a string or `COPY` rows |
+
+`COPY` rows are data and are not read. A table with a `CHECK` constraint, a generated column or an
+expression index is refused even when `pg_dump` wrote it honestly: its definition runs code, so its data
+comes back by recreating that table from the release's own schema and loading only the rows.
+
+**Loading.** Each restore design that loads a checked archive does so with `pg_restore --no-owner
+--no-privileges` as a role that is not a superuser and holds none of `pg_read_server_files`,
+`pg_write_server_files` and `pg_execute_server_program`, so a gap in the check above cannot reach the
+server's files or programs. That rule is designed, not built: no restore design calls the check yet (§6).
 
 ## 4. Result and exit
 
