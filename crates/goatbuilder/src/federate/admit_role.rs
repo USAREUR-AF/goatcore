@@ -99,7 +99,7 @@ pub fn file_diff(output: &str, path: &str) -> String {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum LineKind {
+pub(super) enum LineKind {
     /// A hunk's `@@` line, or one of the lines its header counts.
     Hunk,
     /// Ansible's `--- before: <path>` line, followed by `+++ after`.
@@ -112,7 +112,7 @@ enum LineKind {
 /// line "-- before: x" next to an added "++ after: y" prints as a header
 /// pair), so only a `--- before` / `+++ after` pair outside them starts a
 /// file's diff.
-fn line_kinds(all: &[&str]) -> Vec<LineKind> {
+pub(super) fn line_kinds(all: &[&str]) -> Vec<LineKind> {
     let at = regex::Regex::new(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@").expect("regex");
     let mut owed = (0usize, 0usize);
     all.iter()
@@ -175,7 +175,7 @@ pub const ADMIT_TAG: &str = "zenoh-admit";
 pub const ADMIT_PLAY: &str = "zenoh-deploy.yml";
 /// A door's inventory: the door's group variables over the site's groups,
 /// with no machine of its own ([`RoleCore::inventory_args`]).
-const DOOR_INVENTORY: &str = "inventory/doors-groupvars.ini";
+pub(super) const DOOR_INVENTORY: &str = "inventory/doors-groupvars.ini";
 
 /// What a task of the subset may do to the core host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,7 +359,7 @@ pub const RESTART_HANDLERS: &[&str] = &[
 
 /// Whether a task or handler (`role : name` banner) may report a change in
 /// admission's runs: the render, the leaf, and the restart handlers.
-fn change_allowed(role: &str, name: &str, handler: bool) -> bool {
+pub(super) fn change_allowed(role: &str, name: &str, handler: bool) -> bool {
     if handler {
         return role == "goat-zenoh" && RESTART_HANDLERS.contains(&name);
     }
@@ -1347,7 +1347,7 @@ pub fn yaml_indicator(text: &str) -> Option<(&'static str, String)> {
 
 /// Whether an absolute path is already in the form Compose cleans it to:
 /// no '.' or '..' segment, no '//', and no trailing '/'.
-fn clean_path(p: &str) -> bool {
+pub(super) fn clean_path(p: &str) -> bool {
     p.len() > 1
         && p.starts_with('/')
         && !p.ends_with('/')
@@ -2953,7 +2953,7 @@ fn replace_list_block(text: &str, block: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    fn checkout(files: &[(&str, &str)]) -> tempfile::TempDir {
+    pub(super) fn checkout(files: &[(&str, &str)]) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         let base: &[(&str, &str)] = &[
             ("ops/ansible/roles/goat-zenoh/defaults/main.yml", "zenoh_router_image: \"x\"\nzenoh_sovereign_peerings: []\n"),
@@ -2968,11 +2968,11 @@ mod tests {
         d
     }
 
-    const INV: (&str, &str) = (
+    pub(super) const INV: (&str, &str) = (
         "ops/ansible/inventory/core-router.ini",
         "[core_router]\nzagros-core ansible_host=192.0.2.10 ansible_user=goat\n",
     );
-    const GV: (&str, &str) = (
+    pub(super) const GV: (&str, &str) = (
         "ops/ansible/group_vars/core_router/zenoh.yml",
         "zenoh_router_image: \"ghcr.io/example-org/zenoh@sha256:00\"\nsite_id: zagros\n",
     );
@@ -4165,15 +4165,15 @@ mod tests {
     /// role), and each meta dependency read from a role's meta file, as
     /// (role, dependency).
     #[derive(Default)]
-    struct Walk {
-        tasks: Vec<(String, serde_yaml::Value, BTreeSet<String>)>,
-        handlers: Vec<(String, serde_yaml::Value)>,
-        metas: BTreeSet<(String, String)>,
+    pub(super) struct Walk {
+        pub(super) tasks: Vec<(String, serde_yaml::Value, BTreeSet<String>)>,
+        pub(super) handlers: Vec<(String, serde_yaml::Value)>,
+        pub(super) metas: BTreeSet<(String, String)>,
     }
 
     /// Every task `play` (under `root`) runs, with its role and the tags it
     /// carries, directly or inherited ([`walk_play`]).
-    fn play_tasks_in(
+    pub(super) fn play_tasks_in(
         root: &Path,
         play: &str,
     ) -> Vec<(String, serde_yaml::Value, BTreeSet<String>)> {
@@ -4204,7 +4204,7 @@ mod tests {
     /// handlers of every role reached and of every play. An import is
     /// looked for beside the file that names it first, then in the role's
     /// tasks folder; an include the other way round.
-    fn walk_play(root: &Path, play: &str) -> Walk {
+    pub(super) fn walk_play(root: &Path, play: &str) -> Walk {
         // A file the walk reads holds no YAML anchor, alias, merge key or
         // explicit key, in block or flow style: serde_yaml and Ansible's
         // loader would not read them alike.
@@ -4518,7 +4518,7 @@ mod tests {
         );
     }
 
-    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+    pub(super) fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         for (rel, text) in files {
             let f = d.path().join(rel);
