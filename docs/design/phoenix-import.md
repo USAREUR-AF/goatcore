@@ -56,6 +56,14 @@ release would undo it. With the import's own kinds:
 - the guards treat an element as revoked while **any** of its kinds stands, so the release turns an element
   back on only when nothing else holds it.
 
+A person who must not come back is offboarded through the ledger while held: `goat_revoke_identity` writes
+their own `kratos.identity` row, which stands after the release. A deactivation through the Kratos admin API
+cannot do that: the held identity is already `inactive`, so the write changes nothing and records nothing,
+and the database cannot tell it from an admin's save of the held row. The ID console's state change (web
+and `/api/users/state`, which `goat admin deactivate` and the platform-admin revoke use) and goat-cli's
+offboard without `GOAT_KRATOS_REVOKER_DSN` therefore refuse to deactivate an identity Kratos already holds
+inactive, naming the ledger path. Built.
+
 Every hold row's `actor` is `phoenix-import-hold:<extract SHA-256>`, and every release row's is
 `phoenix-import:<validation record SHA-256>` (§8). The two kinds are added expand-only, staged until every
 peer's copy of the ledger accepts them, by the rollout the ledger already uses for a new kind

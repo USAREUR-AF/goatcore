@@ -1326,6 +1326,16 @@ def main():
         assert sql(R, f"SELECT goat_rebuild_release_identity('{HELD}','{RELEASE}');") == "t"
         print("PASS each hold is its own event: a release names only the holds it saw", flush=True)
 
+        # The limit the console and goat-cli guard (phoenix-import.md §2): a
+        # deactivation written over a held, already inactive identity records
+        # no offboard, so the release frees it. Those paths refuse it and send
+        # the decision through goat_revoke_identity instead.
+        sql(R, f"SELECT goat_rebuild_hold_identity('{HELD}','{HOLD}');")
+        sql(R, f"UPDATE identities SET state='inactive' WHERE id='{HELD}';")
+        assert offboards(HELD) == "0", "an inactive-over-inactive write was recorded as an offboard"
+        assert sql(R, f"SELECT goat_rebuild_release_identity('{HELD}','{RELEASE}');") == "t"
+        print("PASS a deactivation written over a held identity records nothing (the API paths refuse it)", flush=True)
+
         sql(R, (GUARDS / "kratos-rebuild-hold-remove.sql").read_text())
         check(R, "NOT goat_revocation_kind_live('kratos.identity.rebuild_hold') "
                  "AND to_regprocedure('goat_rebuild_hold_identity(uuid,text)') IS NULL",
