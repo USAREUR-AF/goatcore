@@ -5,7 +5,8 @@
 # Env (from /etc/goat/site-tunnel-watch.env):
 #   STW_PEERS         space-separated NetBird peer names (FQDN first label)
 #   STW_TEXTFILE_DIR  node_exporter textfile directory
-#   STW_STATE_DIR     keeps the first-seen-down time per peer across runs
+#   STW_STATE_DIR     keeps the first-seen-down time per peer across runs, and
+#                     last-run.txt, the last run's report (also in the journal)
 #
 # Metrics:
 #   goat_site_peer_tunnel_connected{peer}            1 connected, 0 not
@@ -29,6 +30,8 @@ tmp=$(mktemp "$dir/.site_tunnel_watch.XXXXXX")
   echo "# TYPE goat_site_peer_tunnel_down_seconds gauge"
 } > "$tmp"
 rc=0
+report=$(mktemp "$state/.last-run.XXXXXX")
+echo "site-tunnel-watch $(date -u -d "@$now" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)" > "$report"
 for p in $peers; do
   st=$(printf '%s' "$json" | python3 -c '
 import json,sys
@@ -47,10 +50,12 @@ else: print("absent")' "$p")
   fi
   echo "goat_site_peer_tunnel_connected{peer=\"$p\",status=\"$st\"} $up" >> "$tmp"
   echo "goat_site_peer_tunnel_down_seconds{peer=\"$p\"} $down" >> "$tmp"
-  echo "site-tunnel-watch: $p $st down_s=$down"
+  echo "site-tunnel-watch: $p $st down_s=$down" | tee -a "$report"
 done
 echo "# TYPE goat_site_tunnel_watch_last_run_timestamp_seconds gauge" >> "$tmp"
 echo "goat_site_tunnel_watch_last_run_timestamp_seconds $now" >> "$tmp"
 chmod 0644 "$tmp"
 mv -f "$tmp" "$dir/site_tunnel_watch.prom"
+chmod 0644 "$report"
+mv -f "$report" "$state/last-run.txt"
 exit $rc

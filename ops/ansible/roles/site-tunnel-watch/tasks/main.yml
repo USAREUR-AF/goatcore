@@ -62,7 +62,11 @@
       loop:
         - /etc/goat
         - "{{ site_tunnel_watch_state_dir }}"
-        - "{{ site_tunnel_watch_textfile_dir }}"
+
+    - name: site-tunnel-watch | node-exporter textfile directory
+      ansible.builtin.include_tasks: "../../../tasks/node-exporter-textfile-dir.yml"
+      vars:
+        textfile_dir_path: "{{ site_tunnel_watch_textfile_dir }}"
 
     - name: site-tunnel-watch | install the script
       ansible.builtin.copy:
@@ -120,16 +124,17 @@
         state: started
         daemon_reload: true
 
-    - name: site-tunnel-watch | first run
-      ansible.builtin.command: /usr/local/bin/site-tunnel-watch.sh
-      environment:
-        STW_PEERS: "{{ site_tunnel_watch_peers | join(' ') }}"
-        STW_TEXTFILE_DIR: "{{ site_tunnel_watch_textfile_dir }}"
-        STW_STATE_DIR: "{{ site_tunnel_watch_state_dir }}"
+    # The first run goes through the unit, confinement included, so a unit
+    # that cannot read netbird status fails here and not at its first timer.
+    # The unit succeeds on 0 and 1 (a peer without a tunnel: the guard
+    # working); 2 (netbird status unreadable) fails it.
+    - name: site-tunnel-watch | first run, through the unit
+      ansible.builtin.command: systemctl start site-tunnel-watch.service
+      changed_when: false
+
+    - name: site-tunnel-watch | first-run report
+      ansible.builtin.command: cat {{ site_tunnel_watch_state_dir }}/last-run.txt
       register: stw_first
-      # 1 = a peer without a tunnel was found: the guard working. 2 = netbird
-      # status unreadable: a real failure.
-      failed_when: stw_first.rc not in [0, 1]
       changed_when: false
 
     - name: site-tunnel-watch | first-run verdict

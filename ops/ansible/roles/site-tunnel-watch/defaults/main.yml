@@ -10,6 +10,6 @@ site_tunnel_watch_peers: []
 # node_exporter's textfile directory on this host. Differs per goatnet; the
 # role refuses to install without it.
 site_tunnel_watch_textfile_dir: ""
-site_tunnel_watch_oncalendar: "*:0/5"
+site_tunnel_watch_oncalendar: "*:2/10"
 site_tunnel_watch_state_dir: "/var/lib/site-tunnel-watch"
 site_tunnel_watch_rules_dir: "/opt/{{ site_id }}-obs/prometheus/rules"
