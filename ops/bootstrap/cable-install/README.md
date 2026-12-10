@@ -6,9 +6,9 @@ KVM, monitor or keyboard.
 
 | You have | Run on the helper | Result | Status |
 |---|---|---|---|
-| A board already on a baseline this builder installed | `./cable-install.sh <hostname>` | wiped; plain LVM root (6 to 11 minutes) | run on a ZimaBoard 2 (16 GB) |
-| Same, encrypted | `CABLE_MODE=luks ./cable-install.sh <hostname>` | wiped; LUKS2 root unlocked by the TPM at boot (about 14 minutes) | run on a ZimaBoard 2 (16 GB); unattended unlock held across first boot and a reboot |
-| A factory board on ZimaOS 1.5.0 | `HOSTNAME_NEW=<hostname> ./from-zimaos.sh <board-ip>` | plain LVM root | WIP: its commands worked by hand; not yet run as one script |
+| A board already on a baseline this builder installed | `bash cable-install.sh <hostname>` | wiped; plain LVM root (6 to 11 minutes) | run on a ZimaBoard 2 (16 GB) |
+| Same, encrypted | `CABLE_MODE=luks bash cable-install.sh <hostname>` | wiped; LUKS2 root unlocked by the TPM at boot (about 14 minutes) | run on a ZimaBoard 2 (16 GB); unattended unlock held across first boot and a reboot |
+| A factory board on ZimaOS 1.5.0 | `HOSTNAME_NEW=<hostname> bash from-zimaos.sh <board-ip>` | plain LVM root | WIP: its commands worked by hand; not yet run as one script |
 
 Why this exists: a ZimaBoard 2's video is mini-DisplayPort only, so an HDMI KVM captures nothing,
 and its firmware boots the internal disk before USB. Every install is blind. The builder

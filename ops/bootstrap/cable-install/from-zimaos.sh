@@ -4,7 +4,7 @@
 # Run on the helper machine after helper/ is set up and the board has a DHCP address.
 # Status: WIP, not for production use — gate: this script run once, as one script, on a factory board.
 # (Its commands were run by hand on a factory board and worked; cable-install.sh is the proven part.)
-#   HOSTNAME_NEW=<name> [CABLE_USER=goat] ./from-zimaos.sh <board-ip>
+#   HOSTNAME_NEW=<name> [CABLE_USER=goat] bash from-zimaos.sh <board-ip>
 set -euo pipefail
 IP="${1:?usage: HOSTNAME_NEW=<name> from-zimaos.sh <board-ip>}"; cd "$(dirname "$0")"; umask 077
 ISO=${ISO:-www/ubuntu.iso}        # README step 4: the stock ISO, verified against SHA256SUMS
