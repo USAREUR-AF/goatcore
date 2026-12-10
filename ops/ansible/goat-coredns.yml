@@ -78,7 +78,7 @@
     netbird_api_token: "{{ lookup('env', netbird_api_token_envvar) }}"
     # The mgmt API is fronted at the public apex (stays public for enrollment +
     # API even when service hostnames move mesh-only).
-    netbird_api: "https://{{ site_dns_zone }}/api"
+    netbird_api: "{{ goat_coredns_netbird_api | default('https://' ~ site_dns_zone ~ '/api') }}"
     netbird_nameserver_group_name: "{{ site_id }}-mesh-dns"
     # The site whose CoreDNS replicas the group serves, as its description and
     # the run's summary name it. The play's own site, except when the hub

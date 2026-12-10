@@ -67,6 +67,10 @@ pub struct Lite {
     pub ssh_pubkey: Option<String>,
     #[serde(default)]
     pub internet: Option<LiteInternet>,
+    /// A LAN goatlite's own NetBird address (docs/design/lan-front-door.md): with it the
+    /// render writes the mesh zone and phase 12 serves it; the renderer's to validate.
+    #[serde(default)]
+    pub mesh_ip: Option<String>,
 }
 
 impl Lite {

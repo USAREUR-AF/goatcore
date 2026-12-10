@@ -125,7 +125,8 @@ leaves:
     uri_sans: ["urn:goat:zagros-b:operator"]
 
   # --- LAN mgmt-identity + dashboard (file-mode TLS; lan-traefik-routes.yml,
-  # dashboard-deploy.yml). Minted once, pre-enrol: the SAN is the LAN address.
+  # dashboard-deploy.yml). Its address SANs are mesh_ip_a and, with lite.mesh_ip,
+  # the LAN address.
   - name: mgmt-identity
     cn: netbird.zagros.lan
     eku: serverAuth

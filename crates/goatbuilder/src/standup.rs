@@ -173,6 +173,9 @@ pub(crate) struct Site {
     /// names this site. Phase 1 renders the config surface first, phase 4 mints
     /// the CA when the manifest's root is missing, the profile is LAN, no obs host.
     pub(crate) lite: bool,
+    /// A LAN goatlite that names its mesh address (lite.mesh_ip): phase 1 renders
+    /// ops/dns/<site>/mesh-hosts and phase 12 serves it (mesh CoreDNS).
+    pub(crate) lite_mesh_ip: bool,
     /// `<UPPER>_NB_API_TOKEN` is available under the declared secrets posture,
     /// so a LAN site needs no phase-11 first-login step.
     pub(crate) nb_token_available: bool,
@@ -738,6 +741,10 @@ fn read_site_in(repo: &Path, o: &Options, env: &SiteEnv) -> Result<Site> {
         obs,
         obs_why,
         lite,
+        lite_mesh_ip: lite_cfg
+            .as_ref()
+            .and_then(|c| c.lite.as_ref())
+            .is_some_and(|l| l.internet.is_none() && l.mesh_ip.as_deref().is_some_and(|m| !m.trim().is_empty())),
         nb_token_available: false,
         phase11_mint,
     };
@@ -1535,6 +1542,14 @@ fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
             }
             (None, _) => ev.push(p(12, "A", "[internet] mesh CoreDNS (only if this site has a mesh zone)".into(), format!("cd '{r}' && python3 ops/dns/generate-mesh-hosts.py && {{ if [ -f ops/dns/{site}/mesh-hosts ]; then cd ops/ansible && {pre} {inv} goat-coredns.yml --limit {g}; else echo '    no ops/dns/{site}/mesh-hosts — this site declares no mesh zone; skipping mesh CoreDNS'; fi; }}"))),
         }
+    }
+    // A goatlite that names its mesh address (lite.mesh_ip, docs/design/lan-front-door.md):
+    // goatlite-render.py writes ops/dns/<site>/mesh-hosts, and goat-coredns.yml serves it
+    // on mesh_ip_a:5353 and creates or updates the site's nameserver group to point there.
+    // The zone is the render's, not the service registry's, and the box resolves its
+    // zone from its hosts file, so the registry check and the resolved route stay off.
+    if !internet && !s.joiner && s.lite_mesh_ip {
+        ev.push(p(12, "A", format!("[lan] mesh CoreDNS from ops/dns/{site}/mesh-hosts (a goatlite that names lite.mesh_ip), and the site's nameserver group pointed at it"), format!("cd '{r}/ops/ansible' && {pre} {inv} goat-coredns.yml --limit {g} -e skip_zone_registry_check=true -e mesh_coredns_host_zone_route_enabled=false")));
     }
     // The admin surfaces through the pins, as phase 14 plans a type's services:
     // a component the site's member of a fleet-pins.yaml goatnet declares absent
@@ -6986,6 +7001,7 @@ mod tests {
             obs_why: String::new(),
             group_vars_exists: true,
             lite: false,
+            lite_mesh_ip: false,
             nb_token_available: false,
             phase11_mint: false,
             mesh_dns: None,
@@ -7098,6 +7114,7 @@ mod tests {
             obs_why: String::new(),
             group_vars_exists: true,
             lite: false,
+            lite_mesh_ip: false,
             nb_token_available: false,
             phase11_mint: false,
             mesh_dns: None,
@@ -9599,6 +9616,53 @@ mod tests {
         crate::testdir::Held::with(dst, f)
     }
 
+    /// A goatlite that names lite.mesh_ip plans mesh CoreDNS in phase 12; one that does
+    /// not plans none, whatever zone files the checkout holds (lan-front-door.md).
+    #[test]
+    fn a_goatlite_with_lite_mesh_ip_plans_mesh_coredns() {
+        let o = Options {
+            ack: "",
+            env: "pasture",
+            site: "pasture",
+            profile: Some("lan"),
+            from: 1,
+            to: 14,
+            skip_obs: true,
+            obs_only: false,
+            dry_run: true,
+            parallel: false,
+            graph: GraphView::Main,
+            bundle: None,
+            check: false,
+        };
+        let step = "[lan] mesh CoreDNS from ops/dns/pasture/mesh-hosts (a goatlite that names lite.mesh_ip), and the site's nameserver group pointed at it";
+        let with = Site {
+            lite_mesh_ip: true,
+            ..lan_site(true, false)
+        };
+        let ev = plan(
+            Path::new("/nonexistent"),
+            &with,
+            &o,
+            "goatbuilder standup pasture --site pasture",
+        );
+        let ph = phases_of(&ev);
+        let got: Vec<_> = ph.iter().filter(|p| p.label == step).collect();
+        assert_eq!(got.len(), 1, "one mesh CoreDNS step");
+        assert_eq!((got[0].n, got[0].kind), (12, "A"));
+        assert_eq!(
+            got[0].cmd,
+            format!("cd '/r/ops/ansible' && PRE {INV} goat-coredns.yml --limit pasture_hosts -e skip_zone_registry_check=true -e mesh_coredns_host_zone_route_enabled=false")
+        );
+        let without = plan(
+            Path::new("/nonexistent"),
+            &lan_site(true, false),
+            &o,
+            "goatbuilder standup pasture --site pasture",
+        );
+        assert!(!phases_of(&without).iter().any(|p| p.label == step));
+    }
+
     /// A site as read_site would build it for a LAN run, lite or not, with no
     /// group_vars on disk — the plan is pure in the Site.
     fn lan_site(lite: bool, nb_token_available: bool) -> Site {
@@ -9625,6 +9689,7 @@ mod tests {
             obs_why: String::new(),
             group_vars_exists: false,
             lite,
+            lite_mesh_ip: false,
             nb_token_available,
             phase11_mint: false,
             mesh_dns: None,

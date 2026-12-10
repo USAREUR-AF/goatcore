@@ -14,9 +14,10 @@ joined the mesh. NetBird's management and signal gRPC services are both the
 enrollment endpoint and, after it, the peer's control channel; they stay off the
 mesh because a control plane cannot ride the mesh it manages.
 
-Status: **built** (the routers, the switch, the refusal and their render tests);
-**not measured** on a running goatnet. A goatlite, and a site scaffolded from
-the example site, carries `lan_front_door_full_surface: true` (below).
+Status: **built** (the routers, the switch, the refusal, a goatlite's render of
+both and their tests); **not measured** on a running goatnet. A goatlite carries
+`lan_front_door_full_surface: true` until it names the box's mesh address in
+`lite.mesh_ip` (below).
 
 ## What the LAN reaches
 
@@ -60,8 +61,7 @@ From the code at the pins, read for every request the enrollment makes:
 | selfservice-ui | `oryd/kratos-selfservice-ui-node` v1.3.1: `src/index.ts`, `src/routes/*.ts`, `public/`, the views' asset links, and `@ory/elements-markup` 0.5.0's `dist/` | the page routes and every static file the pages load; the goat image (`ops/ory-consent/`) patches handlers and one view, and adds no route |
 
 A request trace of an enrollment through this door (the VM founder harness,
-`ops/e2e/vm/founder.sh`, run with the switch off) is designed, not built: it
-needs the DNS change below first.
+`ops/e2e/vm/founder.sh`, with `lite.mesh_ip` set) is designed, not built.
 
 ## The full-surface switch
 
@@ -69,29 +69,45 @@ needs the DNS change below first.
 and leaves the apex's other paths open, so every router admits the LAN. The
 enrollment routers are the same with or without it.
 
-A goatlite sets it (`ops/scripts/goatlite-render.py`, LAN profile), and so does
-the example site `group_vars/_examples/zagros_hosts` that new LAN sites are
-scaffolded from: a goatlite's zone answers every name with the box's LAN
-address, which is also its `mesh_ip_a`.
+The goatlite render (`ops/scripts/goatlite-render.py`, LAN profile) sets it
+when `goatlite.yaml` names no `lite.mesh_ip`, and the example site
+`group_vars/_examples/zagros_hosts` carries it.
 
 Without the switch, enrolled machines reach everything but enrollment at the
 host's mesh address, so `lan-traefik-routes.yml` requires `mesh_ip_a` to be a
 NetBird address (`100.64.0.0/10`) and otherwise stops with GB-679 before it
 changes anything.
 
-## What the enrollment-only door needs on a goatlite
+## A goatlite serving enrollment only
 
-Designed, not built:
+A goatlite serves enrollment only once `lite.mesh_ip` in `goatlite.yaml` names the
+box's own NetBird address; the box has one only after it enrolls on its own
+mesh. With it, the render (`ops/scripts/goatlite-render.py`) writes:
 
-1. The LAN zone answers the box's mesh address for every name that is not an
-   enrollment name (all but `netbird.<zone>`, `auth.<site>` and `oauth2.<site>`),
-   and `mesh_ip_a` holds that address. The address exists only once the box has
-   enrolled on its own mesh.
-2. The first administrator signs in to the dashboard (phase 11) from a machine
-   already enrolled on the goatnet's mesh, so that machine's enrollment comes
-   before phase 11.
+| What | With `lite.mesh_ip` |
+|---|---|
+| `mesh_ip_a` | the box's mesh address |
+| `lan_front_door_full_surface` | absent: the LAN front door serves enrollment only |
+| LAN zone (`ops/dns/<name>/<zone>.hosts`, served by lan-coredns) | for devices before they enroll: the box's own name, `netbird.<zone>`, `auth.<name>.<zone>` and `oauth2.<name>.<zone>` at the LAN address; every other name at the mesh address |
+| mesh zone (`ops/dns/<name>/mesh-hosts`, mesh CoreDNS on `mesh_ip_a`, port 5353) | for enrolled machines: every service name at the mesh address; `netbird.<zone>` at the LAN address, where NetBird's management and signal stay |
+| the goatnet's nameserver group | mesh CoreDNS: `goat-netbird-account-init.yml` seeds it at `mesh_ip_a:5353`, and `goat-coredns.yml` creates it or updates an existing one (`goat_coredns_netbird_api`, the management API at `mgmt.<name>.<zone>`, reached through the mesh) |
+| data router | listens on the mesh address alone (no `goat_zenoh_listen_lan_host`, ADR 1328); its leaf names the mesh address, and the goat contexts dial it there (`ops/scripts/create-founder-identity.sh` repoints an installed context) |
+| mgmt-identity leaf | names the mesh address and the LAN address, where the front door serves enrollment |
 
-With both, a goatlite drops the switch.
+An enrolled machine resolves every name through the mesh zone, so the dashboard
+and every sign-in path it uses (discovery, keys, userinfo, sessions, logout)
+arrive from its mesh address, which every router admits. Both standup drivers
+(`goat-standup.sh`, `goatbuilder standup`) run `goat-coredns.yml` in phase 12 for
+a goatlite whose `goatlite.yaml` names `lite.mesh_ip`.
+
+`lite.mesh_ip` must lie in NetBird's range, and a goatlite grown to the internet
+takes `lite.internet.mesh_ip` instead; the render and the goatbuilder schema
+refuse anything else. The steps (remove any hosts-file pin, enroll the box with
+`mesh-enroll-host.yml`, set `lite.mesh_ip`, move the two leaves aside, run the
+standup again from phase 1, sign in from an enrolled machine) are section 9 of
+`docs/tutorials/00-goatlite.md`. Status: the render, the plan step and their tests
+are **built** (`tests/test_goatlite_render_mesh_ip.py`); the steps are **not
+measured** on a goatlite.
 
 ## Tests
 

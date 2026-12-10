@@ -234,7 +234,7 @@ GROUP="${SITE//-/_}_hosts"
 # file that names another goatnet, means "not lite" and changes nothing; a file that
 # cannot be read as YAML refuses the run, and so does one that names this site and
 # does not validate (ops/goatbuilder/validate.py).
-LITE=0; LITE_INTERNET_AWS=""
+LITE=0; LITE_INTERNET_AWS=""; LITE_MESH_IP=""
 if [ -f "$REPO/goatlite.yaml" ]; then
   lite_rc=0
   lite_name="$(python3 - "$REPO/goatlite.yaml" <<'PY'
@@ -258,16 +258,19 @@ if isinstance(d, dict) and d.get("preset") == "lite":
     print(str(lite.get("admin", "")).strip())
     inet = lite.get("internet")
     print(str((inet.get("aws_profile") or lite.get("name", "")) if isinstance(inet, dict) else "").strip())
+    # the fourth: a LAN goatlite's own NetBird address (lite.mesh_ip), empty otherwise
+    print(str(lite.get("mesh_ip") or "").strip() if not isinstance(inet, dict) else "")
 PY
 )" || lite_rc=$?
   [ "$lite_rc" = 0 ] || { echo "goat-standup: refusing to plan: fix $REPO/goatlite.yaml (or move it aside), then re-run" >&2; exit 2; }
   lite_admin="$(printf '%s\n' "$lite_name" | sed -n 2p)"
   lite_aws="$(printf '%s\n' "$lite_name" | sed -n 3p)"
+  lite_mesh_ip="$(printf '%s\n' "$lite_name" | sed -n 4p)"
   lite_name="$(printf '%s\n' "$lite_name" | sed -n 1p)"
   if [ -n "$lite_name" ] && [ "$lite_name" = "$SITE" ]; then
     python3 "$REPO/ops/goatbuilder/validate.py" "$REPO/goatlite.yaml" >&2 \
       || { echo "goat-standup: goatlite.yaml does not validate; fix it, then re-run" >&2; exit 2; }
-    LITE=1; LITE_INTERNET_AWS="$lite_aws"
+    LITE=1; LITE_INTERNET_AWS="$lite_aws"; LITE_MESH_IP="$lite_mesh_ip"
   fi
 fi
 
@@ -1838,6 +1841,19 @@ step 12 A "[internet, joiner] mesh CoreDNS: a replica of the goatnet's zone ($ME
 elif [ "$PROFILE" = internet ]; then
 step 12 A "[internet] mesh CoreDNS (only if this site has a mesh zone)" \
   "cd '$REPO' && python3 ops/dns/generate-mesh-hosts.py && { if [ -f ops/dns/$SITE/mesh-hosts ]; then cd ops/ansible && $ANSIBLE_PRE ${INV[*]} goat-coredns.yml --limit $GROUP; else echo '    no ops/dns/$SITE/mesh-hosts — this site declares no mesh zone; skipping mesh CoreDNS'; fi; }"
+fi
+
+# Phase 12. [lan] Mesh CoreDNS for a goatlite that names its mesh address
+#      (lite.mesh_ip, docs/design/lan-front-door.md): goatlite-render.py writes
+#      ops/dns/<site>/mesh-hosts, and goat-coredns.yml serves it on
+#      mesh_ip_a:5353 and creates or updates the site's nameserver group to point
+#      there. lan-coredns keeps the LAN zone for devices before they enrol.
+#      The zone is the render's, not the service registry's, and the box resolves
+#      its zone from its hosts file, so the registry check and the resolved route
+#      stay off. Planned from goatlite.yaml's lite.mesh_ip alone.
+if [ "$PROFILE" != internet ] && [ "$JOINER" = 0 ] && [ -n "$LITE_MESH_IP" ]; then
+step 12 A "[lan] mesh CoreDNS from ops/dns/$SITE/mesh-hosts (a goatlite that names lite.mesh_ip), and the site's nameserver group pointed at it" \
+  "cd '$REPO/ops/ansible' && $ANSIBLE_PRE ${INV[*]} goat-coredns.yml --limit $GROUP -e skip_zone_registry_check=true -e mesh_coredns_host_zone_route_enabled=false"
 fi
 
 # Phase 12. goat-zenoh-portal — the registry, certificate minting and the grant rows
