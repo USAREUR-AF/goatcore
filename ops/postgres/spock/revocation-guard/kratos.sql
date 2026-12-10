@@ -447,12 +447,31 @@ REVOKE ALL ON FUNCTION goat_origin_node(integer) FROM PUBLIC;
 CREATE OR REPLACE FUNCTION goat_owner_edits_reapply() RETURNS integer
 LANGUAGE plpgsql SET search_path = pg_catalog, public AS $$
 DECLARE
-  r record; remote public.identities; kept public.identities; here public.identities;
-  owner text; node text; cols text; rcols text; n integer := 0;
+  r record; remote public.identities; here public.identities;
+  owner text; node text; cols text; rcols text; same_sql text; same boolean; n integer := 0;
   rj jsonb;
   repair boolean := to_regprocedure('spock.repair_mode(boolean)') IS NOT NULL;
 BEGIN
   IF to_regclass('spock.resolutions') IS NULL THEN RETURN 0; END IF;
+  -- The columns re-applied: every column of the owner's row, as this Kratos
+  -- has them, but id and the two the guard sets (state, state_changed_at). A
+  -- jsonb column is taken from the tuple as jsonb, so the owner's JSON null
+  -- stays the JSON null its Kratos wrote (jsonb_populate_record would make it
+  -- SQL NULL); every other column through jsonb_populate_record. same_sql
+  -- tests that this site's row still holds, in each of those columns, what
+  -- Spock kept; for a jsonb column SQL NULL and JSON null count as one.
+  SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum),
+         string_agg(CASE WHEN a.atttypid = 'jsonb'::regtype
+                         THEN format('($1 -> %L)', a.attname)
+                         ELSE 'x.' || quote_ident(a.attname) END, ', ' ORDER BY a.attnum),
+         string_agg(CASE WHEN a.atttypid = 'jsonb'::regtype
+                         THEN format('coalesce(t.%1$I, ''null''::jsonb) IS NOT DISTINCT FROM coalesce($1 -> %2$L, ''null''::jsonb)', a.attname, a.attname)
+                         ELSE format('t.%1$I IS NOT DISTINCT FROM x.%1$I', a.attname) END, ' AND ' ORDER BY a.attnum)
+    INTO cols, rcols, same_sql
+    FROM pg_attribute a
+   WHERE a.attrelid = 'public.identities'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+     AND a.attname NOT IN ('id', 'state', 'state_changed_at');
+  same_sql := format('SELECT %s FROM public.identities t, jsonb_populate_record(NULL::public.identities, $1) x WHERE t.id = $2', same_sql);
   FOR r IN EXECUTE
     'SELECT x.id, x.node_name::text AS node_name, x.remote_origin, x.local_tuple, x.remote_tuple
        FROM spock.resolutions x
@@ -465,16 +484,15 @@ BEGIN
   LOOP
     INSERT INTO public.goat_owner_edits_applied (resolution_id, node_name) VALUES (r.id, r.node_name);
     remote := jsonb_populate_record(NULL::public.identities, r.remote_tuple::jsonb);
-    kept   := jsonb_populate_record(NULL::public.identities, r.local_tuple::jsonb);
     IF remote.id IS NULL OR NOT goat_identity_held(remote.id::text) THEN CONTINUE; END IF;
     SELECT * INTO here FROM public.identities WHERE id = remote.id;
-    -- This site's row must still be the row Spock kept: a later change that
-    -- arrived in order is never overwritten by an earlier one.
-    IF NOT FOUND OR here.traits IS DISTINCT FROM kept.traits
-       OR here.metadata_public IS DISTINCT FROM kept.metadata_public
-       OR here.metadata_admin IS DISTINCT FROM kept.metadata_admin THEN
-      CONTINUE;
-    END IF;
+    -- This site's row must still be the row Spock kept, in every column the
+    -- re-apply writes: a later change that arrived in order (Kratos sets
+    -- updated_at and available_aal when a factor is added) is never
+    -- overwritten by an earlier one.
+    IF NOT FOUND THEN CONTINUE; END IF;
+    EXECUTE same_sql INTO same USING r.local_tuple::jsonb, remote.id;
+    IF same IS NOT TRUE THEN CONTINUE; END IF;
     owner := nullif(here.metadata_admin ->> 'owner_site', '');
     IF owner IS NULL AND to_regprocedure('goat_identity_owner(jsonb)') IS NOT NULL THEN
       EXECUTE 'SELECT goat_identity_owner($1)' INTO owner USING here.metadata_admin;
@@ -490,20 +508,7 @@ BEGIN
     -- they do for every change that arrives from the owner, and the ALWAYS
     -- triggers (the guard below) still run.
     PERFORM set_config('session_replication_role', 'replica', true);
-    -- Every column of the owner's row, as this Kratos has them, but id and
-    -- the two the guard sets (state, state_changed_at). A jsonb column is
-    -- taken from the tuple as jsonb, so the owner's JSON null stays the JSON
-    -- null its Kratos wrote (jsonb_populate_record would make it SQL NULL);
-    -- every other column through jsonb_populate_record.
     rj := r.remote_tuple::jsonb;
-    SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY a.attnum),
-           string_agg(CASE WHEN a.atttypid = 'jsonb'::regtype
-                           THEN format('($1 -> %L)', a.attname)
-                           ELSE 'x.' || quote_ident(a.attname) END, ', ' ORDER BY a.attnum)
-      INTO cols, rcols
-      FROM pg_attribute a
-     WHERE a.attrelid = 'public.identities'::regclass AND a.attnum > 0 AND NOT a.attisdropped
-       AND a.attname NOT IN ('id', 'state', 'state_changed_at');
     EXECUTE format('UPDATE public.identities t SET (%s) = (SELECT %s FROM jsonb_populate_record(NULL::public.identities, $1) x) WHERE t.id = $2',
                    cols, rcols)
       USING rj, remote.id;
