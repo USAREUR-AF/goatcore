@@ -49,8 +49,6 @@ pub use goatbuilder::release_pin::{is_digest, is_release_ref, is_release_signer}
 pub(crate) use goatbuilder::release_pin::{pin_repository_is_signers, signer_repository};
 // The intent artifact as text, its canonical form, hash, read and render,
 // lives in the library target, so the fuzz crate links it (src/intent.rs).
-#[cfg(test)]
-use goatbuilder::intent::content_hash;
 pub use goatbuilder::intent::{
     canonical_json, parse_committed, render_intent, self_consistent, sha256_of,
 };
@@ -2233,6 +2231,7 @@ pub fn render_all(repo: &Path) -> Result<Rendered> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use goatbuilder::intent::content_hash;
     use goatbuilder::pins_table::apply_opt_in;
 
     fn over_table(devs: Value, fleet: Value) -> (Table, Vec<(String, String)>) {
@@ -3449,6 +3448,7 @@ mod lite_tests {
     //! The lite sidecar's merge rules (ADR 1213) — the same cases as
     //! ops/consistency/python/tests/test_lite_sidecar.py, same words.
     use super::*;
+    use goatbuilder::intent::content_hash;
 
     const D: &str = "@sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
