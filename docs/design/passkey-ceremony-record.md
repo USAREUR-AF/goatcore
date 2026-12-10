@@ -20,6 +20,12 @@ goatnet's declared list and the backup-eligible flag was clear; the ceremony is 
 record. This document designs the first two and the time; the passwordless flag and the hub match are read
 from Kratos's own credential by the extract (`phoenix-site-extract.md` §2.1).
 
+Decision 4 keeps these keys because an intruder in the site's stores cannot have copied or added one. The
+record therefore takes nothing on the site's word. The witness signs the ceremony with their own FIDO2 key,
+which never leaves them, and the import checks that signature against the goatnet's configuration, not
+against any database. It also verifies the attestation again from the hub's copy of the credential. A row
+an intruder inserts or alters carries no valid signature, so the import drops that passkey.
+
 ## 2. What Kratos stores today, and what it does not collect
 
 **Plain.** Kratos already keeps the attestation and the authenticator's model id for every passkey, but it
@@ -71,8 +77,14 @@ registered, and records the ceremony. The console checks the attestation before 
    statement's AAGUID, and the authenticator data's backup-eligible flag clear;
 3. refuses, writing nothing, when any check fails, when the format is `none`, or when the AAGUID is not on
    the goatnet's declared list (§3.4), and names the check that failed;
-4. writes the record (§3.3) with the witness's identity handle, never the person's own: the console refuses
-   a witness recording a ceremony for themselves.
+4. builds the ceremony statement, a JSON object in RFC 8785 form: `goatnet`, `identity_id`, `credential_id`,
+   `aaguid`, `attestation_sha256`, `witness` and `recorded_at` (the console's clock at this step);
+5. has the witness sign it on their own workstation with their FIDO2 SSH key,
+   `ssh-keygen -Y sign -f <witness's FIDO2 key> -n goat-passkey-ceremony <statement file>`, and verifies the
+   signature against the allowed-signers file built from `goatnet_rebuild_approvers`
+   (`phoenix-import.md` §3): the witness must be a rebuild approver, and the console refuses a witness
+   recording a ceremony for themselves;
+6. writes the record (§3.3), statement and signature included, only after every check above has passed.
 
 The console verifies from what Kratos stored, so no second WebAuthn registration path exists in goat.
 
@@ -92,8 +104,13 @@ the hub with the identity and the extract reads both in one place.
 | `attestation_sha256` | SHA-256 of the stored attestation object, so a later read can tell the record still describes the same credential |
 | `mds_blob_serial` | the serial number of the MDS3 blob the chain was verified against |
 | `backup_eligible` | false, always (a true value is refused in §3.2) |
-| `witness` | the witness's identity handle |
+| `witness` | the witness's approver handle |
 | `recorded_at` | the time of the ceremony |
+| `statement` | the signed statement of §3.2 step 4, byte for byte |
+| `signature` | the witness's `ssh-keygen -Y sign` signature over `statement`, namespace `goat-passkey-ceremony` |
+
+The columns other than `statement` and `signature` exist for reading and for the console. The import reads
+only the signed statement and the hub's own credential (§3.5).
 
 Insert-only: no update; a row is deleted only with its identity. It is added to
 `ory_spock_inclusion_tables.kratos` (`roles/ory-narrow-repset/defaults/main.yml:79-89`), and the insert is
@@ -108,7 +125,7 @@ metadata at deploy time; nothing about either is compiled into the console.
 
 **Detail.** `goatnet_passkey_models`, a list of AAGUIDs with a display name each, in the goatnet's
 configuration, mounted into the console. The MDS3 blob (a JWS signed under the FIDO Alliance root) is a
-deploy-time file, `goatnet_fido_mds_blob`, read and its signature and `nextUpdate` checked when the console
+deploy-time file, `goatnet_fido_mds_blob`, which the import also reads, read and its signature and `nextUpdate` checked when the console
 starts; the console refuses to record a ceremony with no blob or an expired one. A site with no outside
 reach records ceremonies against the blob it was deployed with.
 
@@ -118,12 +135,24 @@ reach records ceremonies against the blob it was deployed with.
 passkey only when decision 4's conditions all hold.
 
 **Detail.** `goat-site-extract/v1`'s per-passkey entry (`phoenix-site-extract.md` §2.1, today `id` and
-`public_key`) gains `is_passwordless` and, where a row exists, `ceremony`: the §3.3 columns except
-`identity_id`. The import's machine checks for a person in eviction mode (`phoenix-import.md` §5) keep a
-passkey when `ceremony` is present, its `aaguid` is still on `goatnet_passkey_models`, `recorded_at` is
-older than `compromised_since`, `is_passwordless` is true, `attestation_sha256` matches the hub's credential,
-and the id and public key match the hub's record; the validation record (§8) carries the verdict per
-passkey. A privileged person re-binds whatever this says (ADR 1319 decision 4).
+`public_key`) gains `is_passwordless` and, where a row exists, `ceremony`: the row's `statement` and
+`signature`. For a person in eviction mode (`phoenix-import.md` §5), the import keeps a passkey only when all
+of these hold:
+
+| Check | Read from |
+|---|---|
+| `ssh-keygen -Y verify -n goat-passkey-ceremony` passes for `statement` and `signature` against the allowed-signers file from `goatnet_rebuild_approvers`, and the signer is not the person | the goatnet's configuration, never a database |
+| The statement's `goatnet`, `identity_id`, `credential_id` and `attestation_sha256` match the hub's identity and its stored credential | the hub |
+| The attestation, verified again from the hub's stored credential (attestation object, client data hash, authenticator data), chains to the MDS3 root for its AAGUID; that AAGUID is on `goatnet_passkey_models`; backup-eligible is clear | the hub's credential, the MDS3 blob and model list in the configuration (§3.4) |
+| The statement's `recorded_at` is earlier than `compromised_since` | the signed statement |
+| `is_passwordless` is true, and the id and public key match the hub's record | the hub |
+
+The row's own `aaguid`, `attestation_format` and `recorded_at` columns are not read. A passkey with no
+`ceremony`, or one that fails any check, is dropped and its holder re-binds. Each check is one row named
+`passkey_ceremony` in the person's `checks[]` in the validation record (§8), with the credential id and the
+failed check in its detail. A failed check drops that passkey and never holds the person. The time is the
+witness's signed word: the witness is a rebuild approver, trusted as approvals are (`phoenix-import.md` §7).
+A privileged person re-binds whatever this says (ADR 1319 decision 4).
 
 ## 4. Order of work
 
@@ -131,5 +160,5 @@ passkey. A privileged person re-binds whatever this says (ADR 1319 decision 4).
 |---|---|---|
 | 1 | Kratos image patch and `ory_kratos_passkey_attestation` (§3.1) | designed, not built |
 | 2 | `goat_passkey_ceremony`, its owner rule and its repset entry (§3.3) | designed, not built |
-| 3 | `goatnet_passkey_models`, the MDS3 blob and the console's checks and action (§3.2, §3.4) | designed, not built |
-| 4 | The extract's `is_passwordless` and `ceremony` fields, and the import's check (§3.5) | designed, not built |
+| 3 | `goatnet_passkey_models`, the MDS3 blob, and the console's checks, signed statement and action (§3.2, §3.4) | designed, not built |
+| 4 | The extract's `is_passwordless` and `ceremony` fields, and the import's checks, signature and attestation re-verification (§3.5) | designed, not built |
