@@ -356,9 +356,16 @@ class FrontDoor(unittest.TestCase):
         self.assertRegex(out, r"spiffe-hydra transports: \S*lan-mgmt-zagros\.yml\.")
 
     def test_a_lan_front_door_with_the_mutual_tls_rows_beside_the_acme_one_passes(self):
-        # The LAN front door renders these with traefik_backend_mtls and
-        # ory_backend_mtls on (lan-traefik/lan-mgmt-dynamic.yml.j2).
-        lan = MTLS_ROWS.replace("kratos-api", "lan-kratos-api").replace("    hydra:", "    lan-hydra:")
+        # The LAN front door as lan-traefik/lan-mgmt-dynamic.yml.j2 renders it
+        # with traefik_backend_mtls and ory_backend_mtls on.
+        lan = render(ANSIBLE / "templates/lan-traefik/lan-mgmt-dynamic.yml.j2", {
+            "traefik_backend_mtls": True, "ory_backend_mtls": True,
+            "lan_allowlist_cidr": "100.64.0.0/10", "mgmt_docker_network_subnet": "172.30.0.0/24",
+            "public_mgmt_fqdn": "mgmt.zagros.example.org", "tls_root": "/etc/traefik/tls",
+            "id_admin_console_enabled": True})
+        services = yaml.safe_load(lan)["http"]["services"]
+        self.assertEqual(services["lan-kratos-api"]["loadBalancer"]["serversTransport"], "spiffe-kratos")
+        self.assertEqual(services["lan-hydra"]["loadBalancer"]["serversTransport"], "spiffe-hydra")
         rc, out = self.check({"mgmt.yml": MTLS_ROWS, "lan-mgmt-zagros.yml": lan})
         self.assertEqual(rc, 0, out)
 
