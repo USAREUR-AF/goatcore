@@ -81,8 +81,9 @@ on:
       - 'ops/ansible/filter_plugins/**'
       - 'tests/ansible_filter_plugins/test_acl_scope.py'
       - '.github/workflows/netbird-acl-parity.yml'
+      - 'ops/ci/pip/requirements-ansible-ci.in'
+      - 'ops/ci/pip/requirements-ansible-ci.txt'
       - 'ops/ci/pip/requirements-ci-python.in'
-      - 'ops/ci/pip/requirements-ci-python.txt'
 
 concurrency:
   group: netbird-acl-parity-${{ github.ref }}
