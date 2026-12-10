@@ -54,7 +54,9 @@ print(base64.b64encode(json.dumps({"blocks": [{
   "name": name, "anchor": anchor, "types": [kind],
   "lines": [line] if line else [], "ident_lines": [ident] if ident else []}]}).encode()).decode())' "$@"
 }
-LOCAL_ANCHOR='^\s*local\s+all\s+all\s+trust(\s|$)'
+# The role's anchor (tasks/postgres-a-hba.yml): the image's trust line, or the
+# peer rule an image built from #3014 on carries in its place.
+LOCAL_ANCHOR='^\s*local\s+all\s+all\s+(trust|peer\s+map=postgres-a-local)(\s|$)'
 writer() { python3 "$SCRIPT" "$NAME" "$(spec local "$LOCAL_ANCHOR" local "$1" "$2")"; }
 other() { python3 "$SCRIPT" "$NAME" "$(spec other '^\s*host\s+all\s+all\s' host "$1" "$2")"; }
 as_os_user() { # as_os_user <uid> -> ok, or the first line of the refusal
