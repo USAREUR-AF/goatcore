@@ -9,3 +9,7 @@ reason = "grant-crypto uses AWS-LC only through aws-lc-rs, which exposes no X.50
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0043"
 reason = "grant-crypto uses AWS-LC only for AES-256-GCM, never AES-CCM."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0620"
+reason = "The affected AVX-512 backend of curve25519-dalek 4.1.3 builds only with --cfg curve25519_dalek_backend=\"unstable_avx512\" on a nightly toolchain; no build here sets that cfg and the workspace builds with a pinned stable toolchain."
