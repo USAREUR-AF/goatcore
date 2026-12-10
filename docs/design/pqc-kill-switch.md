@@ -46,10 +46,10 @@ Two facts shape the whole design:
 
 ### Tier 0 — what exists (use it now)
 
-- **Mesh on-demand:** `goat client pqc off` (this host, no token) and
-  `goat admin pqc off --peer <sel> | --fleet` already flip rosenpass at runtime,
-  per-peer, no re-enrollment. Rosenpass is off on every goatnet; the same
-  commands driving ML-KEM (ADR 1303 decision 3) are designed, not built.
+- **Mesh on-demand:** `goat client pqc on|strict|off` (this host, no token) and
+  `goat admin pqc on|strict|off --peer <sel> | --fleet` flip NetBird ML-KEM at
+  runtime, per-peer, no re-enrollment, with Rosenpass set `false` in every state
+  (ADR 1303 decision 3); a client older than v0.85.0 is left unchanged. Built.
 - **Zenoh coarse lever:** flipping the *router* image to the upstream (ring) build
   transparently pulls every PQ-capable client down to X25519 via negotiation — no
   client change. This is the fleet-wide emergency brake, but at **image-pin
