@@ -20,9 +20,9 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 
-use super::prompt::{self, groups};
-use super::run::{Paths, Surface};
-use super::state::State;
+use crate::federate::prompt::{self, groups};
+use crate::federate::run::{Paths, Surface};
+use crate::federate::state::State;
 use crate::Check;
 
 /// What a confirmation step decided.
@@ -40,7 +40,7 @@ pub struct Step {
     pub verdict: Verdict,
 }
 
-pub(super) fn ok(name: &str, detail: impl Into<String>) -> Check {
+pub(in crate::federate) fn ok(name: &str, detail: impl Into<String>) -> Check {
     Check {
         name: name.into(),
         ok: true,
@@ -49,7 +49,11 @@ pub(super) fn ok(name: &str, detail: impl Into<String>) -> Check {
     }
 }
 
-pub(super) fn fail(code: &str, detail: impl Into<String>, fix: impl Into<String>) -> Step {
+pub(in crate::federate) fn fail(
+    code: &str,
+    detail: impl Into<String>,
+    fix: impl Into<String>,
+) -> Step {
     let d = format!("{code}: {}", detail.into());
     Step {
         rows: vec![Check {
@@ -308,14 +312,14 @@ fn signed_by(package: &[u8], key: &str) -> Result<bool, String> {
 /// there, if any. A message without its code when it cannot be used.
 fn replacement_record(
     paths: &Paths,
-) -> std::result::Result<Option<(PathBuf, super::ca_rotation::Record)>, String> {
+) -> std::result::Result<Option<(PathBuf, crate::federate::ca_rotation::Record)>, String> {
     let strip = |e: anyhow::Error| format!("{e:#}").trim_start_matches("GB-319: ").to_string();
     let Some(p) = paths.ca_rotation.as_ref() else {
         return Err("no place is set for the peering's CA rotation record (FED_CA_ROTATION_RECORD), where a replaced CA set is recorded".into());
     };
-    let p = super::ca_rotation::record_path(Path::new(""), "", "", Some(p), &paths.work)
+    let p = crate::federate::ca_rotation::record_path(Path::new(""), "", "", Some(p), &paths.work)
         .map_err(strip)?;
-    match super::ca_rotation::read(&p).map_err(strip)? {
+    match crate::federate::ca_rotation::read(&p).map_err(strip)? {
         Some(r) => Ok(Some((p, r))),
         None => Ok(None),
     }
@@ -325,7 +329,7 @@ fn replacement_record(
 /// distrusted (a CA this peering distrusted is never trusted again), read by
 /// phase 5 on its normal path and its fast path (`keys_unchanged`) and by
 /// admission. No place for the record, or no record there: none. A message without its code when the record cannot be read.
-pub(super) fn distrusted_in(
+pub(in crate::federate) fn distrusted_in(
     paths: &Paths,
     set: &[String],
 ) -> std::result::Result<Option<String>, String> {
@@ -359,11 +363,12 @@ fn replace_their_ca(
         )
         .into());
     };
-    let p = super::ca_rotation::record_path(Path::new(""), "", "", Some(place), &paths.work)?;
+    let p =
+        crate::federate::ca_rotation::record_path(Path::new(""), "", "", Some(place), &paths.work)?;
     // A peering with no rotation of ours under way gets a record that says so.
-    let mut r = super::ca_rotation::read(&p)?
-        .unwrap_or_else(|| super::ca_rotation::Record::new("retired", our_fp));
-    let at = super::state::now();
+    let mut r = crate::federate::ca_rotation::read(&p)?
+        .unwrap_or_else(|| crate::federate::ca_rotation::Record::new("retired", our_fp));
+    let at = crate::federate::state::now();
     let stamp: String = at.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let mut kept = paths
         .their_ca
@@ -376,7 +381,7 @@ fn replace_their_ca(
             .with_file_name(format!("theirs-ca.pem.replaced-{stamp}-{n}"));
     }
     r.replaced_partner_set(from, to, &kept.display().to_string(), &at);
-    super::ca_rotation::write(&p, &r)?;
+    crate::federate::ca_rotation::write(&p, &r)?;
     let moved = |what: &str, e: std::io::Error| {
         anyhow::Error::from(goat_errors::coded(
             "GB-319",
@@ -832,7 +837,7 @@ pub fn exchange(
     // Recorded with what it was given for: their half and their CA as they
     // arrived (a new package is a new question on the next run).
     let ca_bytes = std::fs::read(&paths.their_ca).unwrap_or_default();
-    let bound = super::state::digest(&[
+    let bound = crate::federate::state::digest(&[
         ("theirs", theirs_bytes.as_slice()),
         ("theirs-ca", ca_bytes.as_slice()),
     ]);
@@ -3990,7 +3995,7 @@ mod tests {
             std::fs::metadata(&aside[0]).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        let r = super::super::ca_rotation::read(w.paths.ca_rotation.as_ref().unwrap())
+        let r = crate::federate::ca_rotation::read(w.paths.ca_rotation.as_ref().unwrap())
             .unwrap()
             .expect("a record");
         let e = r
@@ -4272,9 +4277,9 @@ mod tests {
             Some(b"fake-next-ca-der"),
         );
         let next = sha256(b"fake-next-ca-der");
-        let mut r = super::super::ca_rotation::Record::new("retired", &sha256(b"our-ca-der"));
+        let mut r = crate::federate::ca_rotation::Record::new("retired", &sha256(b"our-ca-der"));
         r.distrust_partner(&next, "2026-11-15T00:00:00Z");
-        super::super::ca_rotation::write(w.paths.ca_rotation.as_ref().unwrap(), &r).unwrap();
+        crate::federate::ca_rotation::write(w.paths.ca_rotation.as_ref().unwrap(), &r).unwrap();
         let before = std::fs::read(&w.paths.their_ca).unwrap();
         let mut st = State::new("xab");
         let step = exchange(
@@ -4439,9 +4444,9 @@ mod tests {
             "a block that is not a certificate"
         );
         std::fs::write(&w.paths.their_ca, &good).unwrap();
-        let mut r = super::super::ca_rotation::Record::new("retired", &sha256(b"our-ca-der"));
+        let mut r = crate::federate::ca_rotation::Record::new("retired", &sha256(b"our-ca-der"));
         r.distrust_partner(&w.their_fp, "2026-11-15T00:00:00Z");
-        super::super::ca_rotation::write(&rec, &r).unwrap();
+        crate::federate::ca_rotation::write(&rec, &r).unwrap();
         assert!(!keys_unchanged(&w.paths, &st), "a CA the record distrusts");
     }
 
@@ -4646,9 +4651,9 @@ xac=x"}"#[..],
         let state = tempfile::tempdir().unwrap();
         let rec = state.path().join("xaa-ca/xab-ca-rotation.json");
         w.paths.ca_rotation = Some(rec.clone());
-        let mut r = super::super::ca_rotation::Record::new("retired", &sha256(b"our-ca-der"));
+        let mut r = crate::federate::ca_rotation::Record::new("retired", &sha256(b"our-ca-der"));
         r.distrust_partner(&w.their_fp, "2026-11-15T00:00:00Z");
-        super::super::ca_rotation::write(&rec, &r).unwrap();
+        crate::federate::ca_rotation::write(&rec, &r).unwrap();
         let mut st = State::new("xab");
         let step = exchange(
             &w.paths,
