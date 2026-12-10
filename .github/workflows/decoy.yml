@@ -10,6 +10,9 @@ on:
       - 'ops/ansible/roles/decoy/**'
       - 'ops/ansible/decoy-deploy.yml'
       - '.github/workflows/decoy.yml'
+      - 'ops/ci/pip/requirements-ansible-ci.in'
+      - 'ops/ci/pip/requirements-ansible-ci.txt'
+      - 'ops/ci/pip/requirements-ci-python.in'
   workflow_dispatch:
 
 permissions:

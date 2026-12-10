@@ -33,11 +33,15 @@ on:
       - 'ops/ci/check-drill-log-coded.py'
       - 'ops/ci/test_check_drill_log_coded.py'
       - '.github/workflows/error-catalog.yml'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
   push:
     branches: [main]
     paths:
       - 'ops/errors/**'
       - 'crates/goat-errors/**'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
 
 permissions:
   contents: read

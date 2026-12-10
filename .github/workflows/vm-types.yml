@@ -43,6 +43,8 @@ on:
       - 'ops/federation-e2e/live.sh'
       - 'ops/federation-e2e/live-host.sh'
       - '.github/workflows/vm-types.yml'
+      - 'ops/ci/pip/requirements-ansible-2.20-ci.in'
+      - 'ops/ci/pip/requirements-ansible-2.20-ci.txt'
   schedule:
     - cron: '43 2 * * *'
   workflow_dispatch:

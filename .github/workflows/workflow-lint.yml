@@ -12,12 +12,16 @@ on:
       - ".github/**"
       - "ops/ci/check-action-pins-reachable.py"
       - "ops/ci/test_check_action_pins_reachable.py"
+      - "ops/ci/pip/requirements-ci-python.in"
+      - "ops/ci/pip/requirements-ci-python.txt"
   push:
     branches: [main]
     paths:
       - ".github/**"
       - "ops/ci/check-action-pins-reachable.py"
       - "ops/ci/test_check_action_pins_reachable.py"
+      - "ops/ci/pip/requirements-ci-python.in"
+      - "ops/ci/pip/requirements-ci-python.txt"
   workflow_dispatch:
 
 permissions:

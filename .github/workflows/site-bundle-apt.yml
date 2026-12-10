@@ -21,6 +21,10 @@ on:
       - 'ops/ansible/standup-bundle-sources.yml'
       - 'tests/test_standup_bundle_sources.py'
       - '.github/workflows/site-bundle-apt.yml'
+      - 'ops/ci/pip/requirements-ansible-ci.in'
+      - 'ops/ci/pip/requirements-ansible-ci.txt'
+      - 'ops/ci/pip/requirements-ci-python.in'
+      - 'ops/ci/pip/requirements-ci-python.txt'
   workflow_dispatch:
 
 permissions:

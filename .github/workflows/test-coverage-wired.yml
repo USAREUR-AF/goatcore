@@ -30,6 +30,8 @@ on:
       - '.github/workflows/**'
       - 'ops/ci/check-test-coverage-wired.py'
       - 'ops/ci/test-coverage-wired-allowlist.txt'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
 # Supersede in-flight runs for the same ref; never cancel on main.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

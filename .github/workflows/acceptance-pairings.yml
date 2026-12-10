@@ -19,6 +19,8 @@ on:
       - 'tests/test_assay_checkpoint_3_signal_federation.py'
       - 'ops/validation/signal-federation-proven.py'
       - '.github/workflows/acceptance-pairings.yml'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
   push:
     branches: [main]
     paths:
@@ -28,6 +30,8 @@ on:
       - 'tests/test_simple_boundary_acceptance_rows.py'
       - 'tests/test_assay_checkpoint_3_signal_federation.py'
       - 'ops/validation/signal-federation-proven.py'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}

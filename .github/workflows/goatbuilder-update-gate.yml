@@ -13,6 +13,8 @@ on:
       - '.github/workflows/_release-binary.yml'
       - '.github/workflows/goatbuilder-release.yml'
       - '.github/workflows/goatbuilder-update-gate.yml'
+      - 'ops/ci/pip/requirements-ci-python.in'
+      - 'ops/ci/pip/requirements-ci-python.txt'
   workflow_dispatch:
 permissions:
   contents: read

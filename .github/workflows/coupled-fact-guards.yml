@@ -165,6 +165,10 @@ on:
       - '**/*compose*.yml'
       - '**/*compose*.yaml'
       - '**/*compose*.j2'
+      - 'ops/ci/pip/requirements-ansible-2.21.3.in'
+      - 'ops/ci/pip/requirements-ansible-2.21.3.txt'
+      - 'ops/ci/pip/requirements-ci-python.in'
+      - 'ops/ci/pip/requirements-ci-python.txt'
   # push: on main REMOVED — this workflow is a guard, not a publisher. It
   # already gates the pull request, and a squash merge puts the reviewed diff
   # on main unchanged, so re-running it there re-verifies a commit whose answer

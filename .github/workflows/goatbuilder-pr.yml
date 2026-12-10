@@ -166,6 +166,12 @@ jobs:
             ops/tutorials/**
             ops/ansible/*.yml
             ops/ci/changed-paths.py
+            ops/ci/pip/requirements-ci-python.in
+            ops/ci/pip/requirements-ci-python.txt
+            ops/ci/pip/requirements-ci-python-cryptography.in
+            ops/ci/pip/requirements-ci-python-cryptography.txt
+            ops/ci/pip/requirements-yq.in
+            ops/ci/pip/requirements-yq.txt
         run: python3 ops/ci/changed-paths.py
 
   # A pull request that changes only documents no gate here reads, beyond the

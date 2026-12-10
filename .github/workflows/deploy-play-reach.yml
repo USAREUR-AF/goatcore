@@ -22,6 +22,8 @@ on:
       - 'ops/pins/lite-pins.yaml'
       - 'ops/goatbuilder/targets/**'
       - 'crates/goatbuilder/src/**'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
   workflow_dispatch:
 
 permissions:

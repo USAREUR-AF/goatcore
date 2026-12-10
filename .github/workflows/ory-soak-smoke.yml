@@ -40,6 +40,8 @@ on:
       - 'ops/postgres/spock/Dockerfile'
       - 'ops/postgres/spock/init/**'
       - '.github/workflows/ory-soak-smoke.yml'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
   schedule:
     # Saturday 04:17 UTC — after mgmt-host-bootstrap-cron at 03:17 UTC,
     # before any human-attended weekend work.

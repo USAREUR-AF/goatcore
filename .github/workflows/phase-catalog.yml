@@ -20,6 +20,8 @@ on:
       - 'docs/reference/goatbuilder/10-sites.md'
       - 'ops/ci/check-phase-catalog.py'
       - '.github/workflows/phase-catalog.yml'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
   push:
     branches: [main]
     paths:
@@ -27,6 +29,8 @@ on:
       - 'docs/operations/sovereign-federation-runbook.md'
       - 'docs/operations/goatnet-standup.md'
       - 'docs/reference/goatbuilder/10-sites.md'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
 
 permissions:
   contents: read

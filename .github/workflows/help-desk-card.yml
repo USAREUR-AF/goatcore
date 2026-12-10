@@ -17,6 +17,8 @@ on:
       - 'ops/scripts/help-desk-qr.py'
       - 'ops/scripts/test_help_desk_qr.py'
       - '.github/workflows/help-desk-card.yml'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

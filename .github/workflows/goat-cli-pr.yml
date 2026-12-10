@@ -61,6 +61,8 @@ jobs:
             ops/postgres/spock/revocation-guard/kratos.sql
             ops/postgres/spock/tests/revoke-identity-role/**
             ops/ci/changed-paths.py
+            ops/ci/pip/requirements-pyyaml.in
+            ops/ci/pip/requirements-pyyaml.txt
         run: python3 ops/ci/changed-paths.py
 
   host:

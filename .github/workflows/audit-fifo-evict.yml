@@ -10,6 +10,8 @@ on:
       - 'tests/test_audit_fifo_evict.py'
       - 'tests/audit_fifo_*'
       - '.github/workflows/audit-fifo-evict.yml'
+      - 'ops/ci/pip/requirements-ci-python.in'
+      - 'ops/ci/pip/requirements-ci-python.txt'
   workflow_dispatch:
 permissions:
   contents: read

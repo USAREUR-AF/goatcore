@@ -36,6 +36,12 @@ on:
       - 'ops/ansible/roles/relay-health/templates/ntfy-server.yml.j2'
       - 'ops/compose/relay-health-standalone/docker-compose.public.yml'
       - '.github/workflows/zero-saas-recipes.yml'
+      - 'ops/ci/pip/requirements-ansible-2.20.11.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.11.txt'
+      - 'ops/ci/pip/requirements-ansible-2.20.11-ci.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.11-ci.txt'
+      - 'ops/ci/pip/requirements-ci-python.in'
+      - 'ops/ci/pip/requirements-ci-python.txt'
 
 permissions:
   contents: read

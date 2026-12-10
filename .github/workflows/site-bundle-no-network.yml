@@ -18,6 +18,8 @@ on:
       - 'ops/ci/check-roles-install-offline.py'
       - 'tests/test_roles_install_offline.py'
       - '.github/workflows/site-bundle-no-network.yml'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
   workflow_dispatch:
 
 permissions:

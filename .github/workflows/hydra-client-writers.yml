@@ -19,6 +19,8 @@ on:
       - 'ops/ci/check-hydra-client-writers.py'
       - 'ops/ci/test_check_hydra_client_writers.py'
       - '.github/workflows/hydra-client-writers.yml'
+      - 'ops/ci/pip/requirements-ci-python.in'
+      - 'ops/ci/pip/requirements-ci-python.txt'
   push:
     branches: [main]
     paths:
@@ -26,6 +28,8 @@ on:
       - 'ops/ci/check-hydra-client-writers.py'
       - 'ops/ci/test_check_hydra_client_writers.py'
       - '.github/workflows/hydra-client-writers.yml'
+      - 'ops/ci/pip/requirements-ci-python.in'
+      - 'ops/ci/pip/requirements-ci-python.txt'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

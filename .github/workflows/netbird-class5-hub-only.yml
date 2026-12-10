@@ -27,6 +27,9 @@ on:
       - 'tests/test_netbird_role_realign_hub_only.py'
       - 'ops/scripts/test_external_service_finish.py'
       - '.github/workflows/netbird-class5-hub-only.yml'
+      - 'ops/ci/pip/requirements-ansible-2.20.11-ci.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.11-ci.txt'
+      - 'ops/ci/pip/requirements-ci-python.in'
   workflow_dispatch:
 
 permissions:

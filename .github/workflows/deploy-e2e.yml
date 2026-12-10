@@ -79,6 +79,8 @@ jobs:
             !**/*.md
             docs/operations/goatbuilder-first-run.md
             ops/ci/changed-paths.py
+            ops/ci/pip/requirements-pyyaml.in
+            ops/ci/pip/requirements-pyyaml.txt
         run: python3 ops/ci/changed-paths.py
 
   gates:

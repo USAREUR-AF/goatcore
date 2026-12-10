@@ -8,6 +8,8 @@ on:
       - 'ops/ansible/site-seed-from-peer.yml'
       - 'ops/ansible/templates/seed-from-peer-*'
       - '.github/workflows/postgres-spock.yml'
+      - 'ops/ci/pip/requirements-ansible-2.20.3.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.3.txt'
     tags: ['postgres-spock/v*']
   pull_request:
     paths:
@@ -39,6 +41,8 @@ on:
       - 'ops/scripts/test_sever_list.py'
       - 'ops/ansible/sever-list.yml'
       - '.github/workflows/postgres-spock.yml'
+      - 'ops/ci/pip/requirements-ansible-2.20.3.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.3.txt'
   workflow_dispatch:
 
 # Supersede in-flight runs for the same ref. A push during review used to

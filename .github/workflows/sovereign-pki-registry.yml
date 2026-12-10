@@ -31,6 +31,8 @@ on:
       - 'ops/ansible/roles/icam-mtls-proxy/**'
       - 'ops/ci/check-sovereign-pkis.py'
       - '.github/workflows/sovereign-pki-registry.yml'
+      - 'ops/ci/pip/requirements-jsonnet.in'
+      - 'ops/ci/pip/requirements-jsonnet.txt'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

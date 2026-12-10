@@ -18,12 +18,16 @@ on:
       - 'ops/ci/ansible-collections/Dockerfile'
       - 'ops/ci/ansible-collections.sh'
       - '.github/workflows/ansible-collections.yml'
+      - 'ops/ci/pip/requirements-ansible-2.20.3.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.3.txt'
   pull_request:
     paths:
       - 'ops/ansible/requirements.yml'
       - 'ops/ci/ansible-collections/Dockerfile'
       - 'ops/ci/ansible-collections.sh'
       - '.github/workflows/ansible-collections.yml'
+      - 'ops/ci/pip/requirements-ansible-2.20.3.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.3.txt'
   workflow_dispatch:
 
 concurrency:

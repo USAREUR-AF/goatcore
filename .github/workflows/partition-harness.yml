@@ -51,6 +51,11 @@ on:
       - 'docs/design/island-mode-write-inventory.md'
       - '.github/workflows/partition-harness.yml'
       - '**/.gitattributes'
+      - 'ops/ci/pip/requirements-ansible-2.20.11-ci.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.11-ci.txt'
+      - 'ops/ci/pip/requirements-ci-python.in'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
   # A run on main can attest a delay scenario for the G3 record
   # (ops/ci/island-g3-record.py), which reads this filter: keep both the same.
   push:
@@ -94,6 +99,11 @@ on:
       - 'docs/design/island-mode-write-inventory.md'
       - '.github/workflows/partition-harness.yml'
       - '**/.gitattributes'
+      - 'ops/ci/pip/requirements-ansible-2.20.11-ci.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.11-ci.txt'
+      - 'ops/ci/pip/requirements-ci-python.in'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
   workflow_dispatch:
 
 concurrency:

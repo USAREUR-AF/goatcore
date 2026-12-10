@@ -18,6 +18,8 @@ on:
       - 'ops/ansible/group_vars/all/**'
       - 'ops/ci/check-image-pins-arm64.py'
       - '.github/workflows/image-pins-arm64.yml'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
   push:
     branches: [main]
     paths:
@@ -29,6 +31,8 @@ on:
       - 'ops/ansible/group_vars/all/**'
       - 'ops/ci/check-image-pins-arm64.py'
       - '.github/workflows/image-pins-arm64.yml'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
   schedule:
     - cron: '17 5 * * 1'
   workflow_dispatch:

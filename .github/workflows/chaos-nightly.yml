@@ -43,6 +43,9 @@ on:
       - 'ops/postgres/spock/tests/partition-harness/test-chaos-summary.sh'
       - 'ops/chaos/trashgoat/**'
       - 'ops/postgres/spock/tests/partition-revoke/run.sh'
+      - 'ops/ci/pip/requirements-ansible-2.20.11-ci.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.11-ci.txt'
+      - 'ops/ci/pip/requirements-ci-python.in'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

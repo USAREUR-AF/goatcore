@@ -14,12 +14,16 @@ on:
       - 'ops/postgres/admin-stores-merge/**'
       - 'ops/ansible/admin-stores-migrate.yml'
       - '.github/workflows/admin-stores-merge.yml'
+      - 'ops/ci/pip/requirements-ansible-2.20.3.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.3.txt'
   push:
     branches: [main]
     paths:
       - 'ops/postgres/admin-stores-merge/**'
       - 'ops/ansible/admin-stores-migrate.yml'
       - '.github/workflows/admin-stores-merge.yml'
+      - 'ops/ci/pip/requirements-ansible-2.20.3.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.3.txt'
   workflow_dispatch:
 
 concurrency:

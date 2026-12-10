@@ -24,6 +24,8 @@ on:
       - 'crates/panoscope-core/src/peername.rs'
       - 'ops/ansible/operator-onboard.yml'
       - '.github/workflows/peer-name-grammar.yml'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
 
 permissions:
   contents: read

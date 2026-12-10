@@ -70,6 +70,8 @@ on:
       - 'ops/goat-zenoh-portal/internal/access/coalition.go'
       - 'ops/ansible/roles/ory/templates/ory/identity-schema.json.j2'
       - '.github/workflows/roster-registry.yml'
+      - 'ops/ci/pip/requirements-ci-python.in'
+      - 'ops/ci/pip/requirements-ci-python.txt'
 
 # Supersede in-flight runs for the same ref. A push during review used to
 # leave the previous run going to completion, so a branch pushed three

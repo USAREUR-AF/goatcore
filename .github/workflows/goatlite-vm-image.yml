@@ -33,6 +33,8 @@ on:
       - 'ops/scripts/standup-image-pull.sh'
       - 'ops/scripts/goatlite-render.py'
       - '.github/workflows/goatlite-vm-image.yml'
+      - 'ops/ci/pip/requirements-goatlite.in'
+      - 'ops/ci/pip/requirements-goatlite.txt'
   pull_request:
     paths:
       - 'ops/vm-image/**'
@@ -47,6 +49,8 @@ on:
       - 'ops/scripts/standup-image-pull.sh'
       - 'ops/scripts/goatlite-render.py'
       - '.github/workflows/goatlite-vm-image.yml'
+      - 'ops/ci/pip/requirements-goatlite.in'
+      - 'ops/ci/pip/requirements-goatlite.txt'
 
 permissions:
   contents: read

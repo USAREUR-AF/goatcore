@@ -27,6 +27,8 @@ on:
       - 'ops/ci/check-hydra-client-invariants.py'
       - 'ops/ci/test_hydra_client_invariants.py'
       - '.github/workflows/netbird-dashboard-e2e.yml'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
   workflow_dispatch:
   schedule:
     # Sundays 02:30 UTC — catch upstream image drift weekly.

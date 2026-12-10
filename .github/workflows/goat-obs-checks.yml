@@ -98,6 +98,10 @@ on:
       - 'ops/ansible/group_vars/**'
       - 'ops/ansible/roles/node-exporter/templates/link-capacity.prom.j2'
       - '.github/workflows/goat-obs-checks.yml'
+      - 'ops/ci/pip/requirements-ci-python.in'
+      - 'ops/ci/pip/requirements-ci-python.txt'
+      - 'ops/ci/pip/requirements-pyyaml.in'
+      - 'ops/ci/pip/requirements-pyyaml.txt'
   workflow_dispatch:
 
 permissions:
