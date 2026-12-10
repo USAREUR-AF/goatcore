@@ -18,6 +18,8 @@
                                                is higher, a listed function's CRAP is higher, a
                                                listed function is dropped while its fn is still in
                                                its file, or a row is added for a file the change edits
+                                               (a local tool for an author or reviewer; no
+                                               workflow runs it, quality-rust.yml is report-only)
 
 Score = caught / (caught + missed). Timeouts and unviable mutants are counted
 apart and are not in the score. The floor for a scope is its score in
