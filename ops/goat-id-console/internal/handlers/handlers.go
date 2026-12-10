@@ -542,6 +542,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /users/{id}/rotate-credential", admin(s.handleUserRotateCredential))
 	mux.HandleFunc("POST /users/{id}/delete", admin(s.adminTargetGate("delete_identity", false, s.handleUserDelete)))
 	mux.HandleFunc("POST /users/{id}/recovery-link", admin(s.adminTargetGate("mint_recovery_link", true, s.handleUserMintRecovery)))
+	mux.HandleFunc("GET /recovery-requests/{id}", admin(s.handleRecoveryRequest))
+	mux.HandleFunc("POST /recovery-requests/{id}/approve", admin(s.handleRecoveryRequestApprove))
+	mux.HandleFunc("POST /recovery-requests/{id}/mint", admin(s.handleRecoveryRequestMint))
 	mux.HandleFunc("POST /users/{id}/email-reference", admin(s.handleUserEmailReference))
 	mux.HandleFunc("POST /users/{id}/state", admin(s.adminTargetGate("patch_state", false, s.handleUserPatchState)))
 
@@ -1075,6 +1078,11 @@ type pageVars struct {
 	IdentityID   string
 	RecoveryLink string
 	RecoveryCode string
+	// recovery request page (recovery_routes.go)
+	RecoveryRequest   *onboardstore.RecoveryRequest
+	RecoveryApproveBy string
+	CanApprove        bool
+	CanRelease        bool
 	// new-user form
 	SuggestedGroups string
 	// GroupOptions is the valid login-group vocabulary (group-permissions.yml)
@@ -2273,6 +2281,9 @@ func (s *Server) handleUserMintRecovery(w http.ResponseWriter, r *http.Request) 
 			s.emitAudit(r, actor, "mint_recovery_link", target, idp.Key, nil, nil, false, "refused", stepUpChallengeAudit)
 			return
 		}
+	}
+	if s.requestRecoveryIfNeeded(w, r, cli, target, actor, idp.Key, mintReasonAdmin) {
+		return
 	}
 	rl, err := s.mintRecoveryRecorded(r.Context(), cli, id, actor.Email, mintReasonAdmin)
 	if err != nil {

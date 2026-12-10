@@ -56,6 +56,9 @@ func tcIdent(id, email string, groups ...string) map[string]interface{} {
 		"id": id, "state": "active",
 		"traits":          map[string]interface{}{"email": email, "name": email},
 		"metadata_public": map[string]interface{}{"groups": gi},
+		// A new identity: no credential and created now, so a recovery link
+		// for a non-admin is a first enrolment (recovery-code-approval.md §2).
+		"created_at": time.Now().UTC().Format(time.RFC3339),
 	}
 }
 
@@ -182,6 +185,7 @@ func tcServer(t *testing.T) (*Server, *tcKratos) {
 	s.Permissions.Groups = append(s.Permissions.Groups, permissions.Group{Name: "VIEWER"}, permissions.Group{Name: "DEVELOPER"})
 	s.Permissions.StepUpRequired = append(s.Permissions.StepUpRequired,
 		"mint_recovery_link", "reset_2fa", "grant_PLATFORM-ADMIN", "revoke_PLATFORM-ADMIN", "delete_identity")
+	withRecoveryFacts(t, s)
 	return s, rt
 }
 
