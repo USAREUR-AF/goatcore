@@ -25,10 +25,10 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
   merge_group:
 
+# Read-only at the top; the one job holds the writes it needs (rule W3).
 permissions:
   contents: read
   issues: read
-  pull-requests: write   # to remove a stale security-reviewed label and to add the community label
 
 # Runs for one pull request queue behind each other instead of cancelling.
 # Opening a pull request with a label fires `opened` and `labeled` a second
@@ -48,6 +48,10 @@ jobs:
     # security-reviewed: a skipped run of a required check counts as passed.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write   # to remove a stale security-reviewed label and to add the community label
     steps:
       # The base branch's tip, not the pull request's base commit: a pull
       # request opened before the check merged has a base without it. A
