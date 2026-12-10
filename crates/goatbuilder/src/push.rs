@@ -1259,6 +1259,34 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
     // runs every check that touches no host, prints each refusal as a FAIL row,
     // goes on to print the whole plan, and exits 1 (refused) at the end.
     let mut would_refuse: Vec<String> = Vec::new();
+    // Each deployed digest's attestations (ADR 1324 decision 12): a digest
+    // whose provenance or SBOM does not verify under its pin, or whose
+    // attestations could not be read, is not deployed. Before any host.
+    if !o.verify_only {
+        let r = resolve(repo, o.component, o.goatnet, o.only_group)?;
+        let refs: Vec<String> = r
+            .members
+            .iter()
+            .filter_map(|g| want(repo, g, &r.var))
+            .collect();
+        for row in crate::preflight::image_attestation_rows(repo, o.component, &refs) {
+            let held = row.ok;
+            let detail = row.detail.clone();
+            checks.push(row);
+            if !held {
+                if o.dry_run {
+                    would_refuse.push("image-attestations".into());
+                } else {
+                    checks.push(refused(
+                        &format!("{name}/image-attestations"),
+                        detail,
+                        "see goatbuilder explain GB-678 (or GB-679 when the attestations could not be read)",
+                    ));
+                    return Ok((Report::new("deploy", checks, EXIT_REFUSED), graded));
+                }
+            }
+        }
+    }
     let ladder_judged = !o.verify_only && o.ladder != crate::ladder::Mode::NotJudged;
     if ladder_judged {
         let r = resolve(repo, o.component, o.goatnet, o.only_group)?;
@@ -1377,34 +1405,6 @@ pub(crate) fn deploy_graded(repo: &Path, o: &Options) -> Result<(Report, Vec<cra
                 return Ok((Report::new("deploy", checks, EXIT_REFUSED), graded));
             }
             would_refuse.push("digest".into());
-        }
-    }
-    // Each deployed digest's attestations (ADR 1324 decision 12): a digest
-    // whose provenance or SBOM does not verify under its pin, or whose
-    // attestations could not be read, is not deployed. Before any host.
-    if !o.verify_only {
-        let r = resolve(repo, o.component, o.goatnet, o.only_group)?;
-        let refs: Vec<String> = r
-            .members
-            .iter()
-            .filter_map(|g| want(repo, g, &r.var))
-            .collect();
-        for row in crate::preflight::image_attestation_rows(repo, o.component, &refs) {
-            let held = row.ok;
-            let detail = row.detail.clone();
-            checks.push(row);
-            if !held {
-                if o.dry_run {
-                    would_refuse.push("image-attestations".into());
-                } else {
-                    checks.push(refused(
-                        &format!("{name}/image-attestations"),
-                        detail,
-                        "see goatbuilder explain GB-678 (or GB-679 when the attestations could not be read)",
-                    ));
-                    return Ok((Report::new("deploy", checks, EXIT_REFUSED), graded));
-                }
-            }
         }
     }
     // The goatnet's signed intent (GB-383), as `pins --check` verifies it: offline,
