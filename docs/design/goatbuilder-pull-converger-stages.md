@@ -160,7 +160,9 @@ be read; then it exits 1, and systemd records the unit as failed.
    nearest registry that answers).
 3. `goat_pull::accept(raw, sig, ca_key, goatnet, last, member)`.
 4. On a refusal: append a `refused` line whose `detail` is the refusal, run nothing, and exit 0.
-   The machine keeps running what it last applied.
+   The machine keeps running what it last applied. When the newest line is already `refused`
+   with the same serial and code, the tick appends nothing, so an intent refused on every tick
+   writes one line and not one per interval.
 5. On `AlreadyApplied`: write nothing and exit 0 (C5: fetching the same intent twice does
    nothing the second time).
 6. On `Apply`: for each component in the member group's refs, in name order, run the
@@ -210,6 +212,15 @@ ADR 1081). The state directory keeps the count of consecutive failed ticks; a ti
 without reading the intent until `interval × 2^failures`, capped at 8 × `interval`, has passed
 since the last failure. An `applied` line resets the count. A refusal does not count as a
 failure: the agent ran nothing.
+
+### Keeping the status file bounded
+
+A `refused` line is written once per serial and refusal (step 4), and back-off spaces `failed`
+lines at least 8 × `interval` apart once failures repeat. To keep `status.jsonl` bounded over
+months, a tick that finds it over 1 MiB rewrites it before appending, under the state directory
+lock. The rewrite keeps the newest `applied` line and the newest 1000 lines, writes them to a new
+file in the state directory and renames it over the old one. `Pull` reads the newest `applied`
+line and the newest line, and the rewrite keeps both.
 
 ### Codes
 
@@ -264,6 +275,8 @@ signed intent of a goatnet that pulls, and it is its own change.
 | `a_new_serial_runs_each_component_s_play_and_writes_applied` | One play per component, in name order, with `--connection local`, `--limit`, and `-e <var>=<ref>`; then one `applied` line |
 | `the_same_serial_again_runs_nothing_and_writes_nothing` | C5 |
 | `each_refusal_writes_refused_and_runs_no_play` | `Unverified`, `Malformed`, `OtherGoatnet`, `NotAMember`, `Older`, each with its code; the newest `applied` line stays the record |
+| `the_same_refusal_on_every_tick_writes_one_line` | A second tick refused with the same serial and code appends nothing; a new serial or another code appends a line |
+| `a_status_file_over_its_cap_keeps_the_newest_applied_line` | Over 1 MiB, the rewrite keeps the newest `applied` line and the newest 1000 lines; `read_record` and `observe_on` read the same before and after |
 | `a_failed_play_writes_failed_and_the_next_tick_runs_again` | The failed component and exit status in `detail`; the next tick reruns the whole intent |
 | `failures_back_off_and_an_applied_line_resets_them` | `interval × 2^failures`, capped at 8 × `interval`, on an injected clock |
 | `a_second_tick_while_one_runs_exits_without_reading` | The state directory lock |
