@@ -27,7 +27,7 @@ Post-quantum key exchange decides the database hop. `postgres-a` serves TLS on t
 ## Decision
 
 1. **Hops are in one of two categories.**
-   - **Same machine: kernel-isolated, caller identity checked.** Both ends run on one machine (one host, VM or pod), only the two ends can reach the hop's path, and the server checks which service is calling. Such a hop needs no TLS and makes no cryptographic claim.
+   - **Same machine: kernel-isolated, caller identity checked.** Both ends run on one machine (one host, VM or pod), only the two ends can reach the hop's path, and the server checks which service is calling. Such a hop needs no TLS and makes no cryptographic claim; it may still carry TLS, and the services of decision 4 keep theirs.
    - **Leaves the machine: mutual TLS with a post-quantum key exchange, on a validated module.** Unchanged from ADR 1302 and ADR 1305. WireGuard stays the mesh layer and is never counted as the hop's encryption.
 
 2. **A web service reaches the database on its machine through the Unix socket.** `postgres-a`'s socket directory is mounted into each client on the machine that needs it. Each service logs in as its own Postgres role, by SCRAM-SHA-256 or peer authentication, and that role owns or is granted only its own database or schema. `pg_hba.conf` names each `local` database and role pair; a service role has no `host` line, so no service reaches the database over the container network. The superuser has no TCP line except from the mesh, for replication tooling that needs it.
@@ -36,7 +36,7 @@ Post-quantum key exchange decides the database hop. `postgres-a` serves TLS on t
 
 4. **A service that takes a person's identity from the front door keeps mutual TLS to it.** Kratos, Hydra, goat-id-console and the admit door's sign-in and door-admit trust identity headers or front-door calls; their front-door hops stay the mutual TLS already built (design row 7) or move to a Unix socket only the front door can open. ADR 1302 decision 5 stands: identity comes from the TLS peer, a socket only the front door holds, or a signed token, never from a header alone.
 
-5. **The front door reaches every other web service over a network of its own.** Each such service joins a Docker network with `internal: true` that only it and the front door join, and publishes no port. The network's membership is the caller's identity. Mutual TLS on these hops is optional.
+5. **The front door reaches every other web service over a network of its own.** Each such service joins a Docker network with `internal: true` that only it and the front door join, and publishes no port. The network's membership is the caller's identity. Mutual TLS on these hops is optional. An `internal: true` network has no route off the machine, so a backend that needs egress also joins a network of its own that carries only that egress (its own bridge, not `mgmt`); Prometheus and any sidecar join the backend's internal network as further named members, each listed in the service's compose file, and the hop from each counts in this category only while every member is named there.
 
 6. **A hop's category is shown where hops are shown.** The design doc's hop rows and the goatdocs security page show a same-machine hop as "same machine: kernel-isolated, caller identity checked", in place of "not yet".
 
