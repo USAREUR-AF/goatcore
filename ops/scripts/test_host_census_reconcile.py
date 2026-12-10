@@ -75,6 +75,41 @@ class Compare(unittest.TestCase):
         self.assertEqual((v["peers_judged"], v["peers_not_judged"]), (4, 1))
         self.assertEqual(v["declared_off_mesh"], ["obs-zagros-a-01"])
 
+    def test_a_peer_wearing_a_declared_name_at_another_address_is_not_that_host(self):
+        impostor = peer("p-x", "mgmt-zagros-a-01", "100.127.7.7", INFRA, hostname="mgmt-zagros-a-01")
+        v = census.compare(DECLARED, PEERS + [impostor], INFRA, None)
+        found = {u["id"]: u for u in v["undeclared_mesh_peers"]}
+        self.assertEqual(sorted(found), ["p-c-01", "p-x"])
+        self.assertIn("mgmt-zagros-a-01", found["p-x"]["reason"])
+        self.assertEqual(found["p-c-01"]["reason"], "no inventory record")
+
+    def test_two_live_peers_matching_one_declared_host_are_both_named(self):
+        # obs-zagros-a-01 has no address in the inventory, so it is matched by name.
+        twins = [peer("p-o-1", "obs-zagros-a-01", "100.127.1.20", INFRA),
+                 peer("p-o-2", "obs-zagros-a-01", "100.127.1.21", INFRA)]
+        v = census.compare(DECLARED, PEERS + twins, INFRA, None)
+        found = {u["id"]: u for u in v["undeclared_mesh_peers"]}
+        self.assertEqual(sorted(found), ["p-c-01", "p-o-1", "p-o-2"])
+        for pid in ("p-o-1", "p-o-2"):
+            self.assertIn("2 live peers matching declared host obs-zagros-a-01", found[pid]["reason"])
+
+    def test_two_peers_with_one_name_are_two_metric_series(self):
+        twins = [peer("p-o-1", "obs-zagros-a-01", "100.127.1.20", INFRA),
+                 peer("p-o-2", "obs-zagros-a-01", "100.127.1.21", INFRA)]
+        text = census.prom_lines(census.compare(DECLARED, PEERS + twins, INFRA, None), "")
+        series = [l.rsplit(" ", 1)[0] for l in text.splitlines()
+                  if l.startswith("machine_provenance_guard_undeclared_machine{")]
+        self.assertEqual(len(series), len(set(series)))
+        self.assertEqual(len(series), 3)
+
+    def test_one_peer_named_and_one_at_the_address_of_a_host_are_both_named(self):
+        # The real host renamed on the box answers at its declared address; another
+        # machine wears its name elsewhere: the address wins, the other is named.
+        renamed = peer("p-a-01", "ubuntu", "100.127.1.10", INFRA)
+        wearer = peer("p-y", "mgmt-zagros-a-01", "100.127.1.99", INFRA)
+        v = census.compare(DECLARED, [renamed, wearer], INFRA, None)
+        self.assertEqual([u["id"] for u in v["undeclared_mesh_peers"]], ["p-y"])
+
     def test_spock_not_read_is_not_a_clean_spock_leg(self):
         v = census.compare(DECLARED, PEERS, INFRA, None)
         self.assertFalse(v["spock_read"])
@@ -85,7 +120,7 @@ class Compare(unittest.TestCase):
         text = census.prom_lines(v, DECLARED["rendered_from"]["rendered_at"])
         self.assertIn('machine_provenance_guard_undeclared{kind="mesh_peer"} 1', text)
         self.assertIn('machine_provenance_guard_undeclared{kind="spock_node"} 1', text)
-        self.assertIn('machine_provenance_guard_undeclared_machine{kind="mesh_peer",name="mgmt-zagros-c-01"} 1', text)
+        self.assertIn('machine_provenance_guard_undeclared_machine{kind="mesh_peer",name="mgmt-zagros-c-01",id="p-c-01"} 1', text)
         self.assertIn('machine_provenance_guard_undeclared_machine{kind="spock_node",name="zagros_c",databases="netbird"} 1', text)
         self.assertIn("machine_provenance_guard_census_not_judged_peers 1", text)
         self.assertIn("machine_provenance_guard_census_declared_rendered_timestamp_seconds 1796374800", text)
@@ -225,7 +260,7 @@ class Check(unittest.TestCase):
         self.assertIn("no peer on the mesh is in ZAGROS-NOSUCH-INFRA", err)
         self.assertFalse(json.loads(self.report.read_text())["read"])
 
-    def test_missing_url_or_token_is_gb_675_and_nothing_is_compiled_in(self):
+    def test_missing_url_or_token_is_gb_677_and_nothing_is_compiled_in(self):
         rc, _, err = self.run_check(env={"PATH": self.env["PATH"]})
         self.assertEqual(rc, 2)
         self.assertIn("GB-677", err)
@@ -235,7 +270,7 @@ class Check(unittest.TestCase):
         source = (HERE / "host-census-reconcile.py").read_text()
         self.assertNotIn("netbird.{", source)
 
-    def test_spock_db_without_host_is_gb_675(self):
+    def test_spock_db_without_host_is_gb_677(self):
         with FakeNetBird(PEERS) as nb:
             rc, _, err = self.run_check("--spock-db", "netbird", url=nb.url)
         self.assertEqual(rc, 2)

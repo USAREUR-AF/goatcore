@@ -22,7 +22,7 @@ func TestHoldsPage_CensusBand(t *testing.T) {
 	findings := `{"schema":"goat.census-report/v1","goatnet":"zagros","checked_at":"2099-01-01T00:00:00Z","read":true,
 	  "declared_from":{"commit":"0123456789abcdef0123","ref":"origin/main","rendered_at":"2026-12-04T09:00:00Z"},
 	  "infra_group":"ZAGROS-INFRA","peers_judged":4,"peers_not_judged":31,
-	  "undeclared_mesh_peers":[{"name":"mgmt-zagros-c-01","ip":"100.127.3.10","id":"p-c-01"}],
+	  "undeclared_mesh_peers":[{"name":"mgmt-zagros-c-01","ip":"100.127.3.10","id":"p-c-01","reason":"no inventory record"}],
 	  "spock_read":true,"spock_databases":["netbird"],
 	  "undeclared_spock_nodes":[{"node":"zagros_c","databases":["netbird"]}]}`
 	clean := `{"schema":"goat.census-report/v1","goatnet":"zagros","checked_at":"2099-01-01T00:00:00Z","read":true,
@@ -40,7 +40,7 @@ func TestHoldsPage_CensusBand(t *testing.T) {
 		notWant []string
 	}{
 		{"findings", func(t *testing.T) string { return report(t, findings) },
-			[]string{`id="census-findings"`, "2 live machines are on this goatnet with no record in the inventory on main",
+			[]string{`id="census-findings"`, "2 live machines are on this goatnet that no record in the inventory on main accounts for", "no inventory record",
 				"mgmt-zagros-c-01", "100.127.3.10", "<code>zagros_c</code>", "<code>0123456789ab</code> on origin/main at 2026-12-04T09:00:00Z",
 				"31 peers outside it not judged"},
 			[]string{`id="census-clean"`, `id="census-stale"`}},

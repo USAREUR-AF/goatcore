@@ -25,6 +25,10 @@ type CensusPeer struct {
 	Name string `json:"name"`
 	IP   string `json:"ip"`
 	ID   string `json:"id"`
+	// Reason says why the peer is not the declared host: no inventory
+	// record, a declared name at another mesh address, or one of several
+	// live peers matching one declared host.
+	Reason string `json:"reason"`
 }
 
 // CensusNode is one undeclared Spock node and the databases it is in.

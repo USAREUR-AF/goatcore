@@ -29,11 +29,11 @@
   {{else if eq .State "unread"}}
     <div class="banner error" id="census-unread">The last census, at {{.CheckedAtText}}, read nothing — {{.Detail}}. This says nothing about the machines on the goatnet; it is not a clean result.</div>
   {{else if eq .State "findings"}}
-    <div class="banner error" id="census-findings">{{if .Stale}}As of {{.CheckedAtText}}: {{end}}{{.Undeclared}} live machine{{if ne .Undeclared 1}}s are{{else}} is{{end}} on this goatnet with no record in the inventory on main. Merge the inventory change that declares each one and run machine-provenance-guard.yml again from main, or remove the machine.</div>
+    <div class="banner error" id="census-findings">{{if .Stale}}As of {{.CheckedAtText}}: {{end}}{{.Undeclared}} live machine{{if ne .Undeclared 1}}s are{{else}} is{{end}} on this goatnet that no record in the inventory on main accounts for (each row says why). Merge the inventory change that declares each one and run machine-provenance-guard.yml again from main, or remove the machine.</div>
     {{if .Report.Peers}}
     <table class="census-peers" id="census-peers">
-      <thead><tr><th>Mesh peer ({{.Report.InfraGroup}})</th><th>Mesh address</th><th>Peer ID</th></tr></thead>
-      <tbody>{{range .Report.Peers}}<tr><td>{{.Name}}</td><td><code>{{.IP}}</code></td><td><code class="muted">{{.ID}}</code></td></tr>{{end}}</tbody>
+      <thead><tr><th>Mesh peer ({{.Report.InfraGroup}})</th><th>Mesh address</th><th>Peer ID</th><th>Why</th></tr></thead>
+      <tbody>{{range .Report.Peers}}<tr><td>{{.Name}}</td><td><code>{{.IP}}</code></td><td><code class="muted">{{.ID}}</code></td><td>{{.Reason}}</td></tr>{{end}}</tbody>
     </table>
     {{end}}
     {{if .Report.Nodes}}

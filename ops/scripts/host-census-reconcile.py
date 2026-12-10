@@ -175,21 +175,6 @@ def load_declared(path):
     return doc
 
 
-def declared_index(doc):
-    """{label: host name} for every name and address a declared host carries."""
-    idx = {}
-    for h in doc["hosts"]:
-        name = h.get("name") or ""
-        if not name:
-            continue
-        idx.setdefault(label(name), name)
-        for a in h.get("addresses") or []:
-            # An address is matched as given when it is an IP, and by its first
-            # label when it is a DNS name.
-            idx.setdefault(a if is_ip(a) else label(a), name)
-    return idx
-
-
 # ---------------------------------------------------------------------------
 # The live side
 # ---------------------------------------------------------------------------
@@ -208,7 +193,10 @@ def read_mesh(api_url, token):
 
 def read_spock_nodes(host, port, user, db):
     """node_name of every row of spock.node in one database, via psql."""
-    env = dict(os.environ, PGCONNECT_TIMEOUT=os.environ.get("PGCONNECT_TIMEOUT", "10"))
+    # psql-search-path: not postgres — the replicator login (-U user) reads spock.node; PGOPTIONS is set anyway
+    env = dict(os.environ, PGCONNECT_TIMEOUT=os.environ.get("PGCONNECT_TIMEOUT", "10"),
+               PGOPTIONS="-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table"
+                         " -c standard_conforming_strings=on -c role=none")
     out = subprocess.run(
         ["psql", "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1",
          "-h", host, "-p", str(port), "-U", user, "-d", db, "-c", SPOCK_QUERY],
@@ -239,10 +227,41 @@ def peer_candidates(p):
     return cands
 
 
+def match_host(doc, p):
+    """(declared host, reason) for one live peer.
+
+    A peer's names (name, hostname, dns_label) are what the peer or an operator
+    says it is; its mesh address is what the management server assigned. Where
+    the inventory gives a declared host an address, only that address makes a
+    peer that host: a peer that wears the host's name at another address is an
+    impostor, not the host. A host with no address in the inventory is matched
+    by name. reason is empty when the peer is declared.
+    """
+    ip = (p.get("ip") or "").strip()
+    names = {label(p.get(k) or "") for k in ("name", "hostname", "dns_label")} - {""}
+    claimed = None
+    for h in doc["hosts"]:
+        hname = h.get("name") or ""
+        if not hname:
+            continue
+        addrs = h.get("addresses") or []
+        ips = {a for a in addrs if is_ip(a)}
+        if ip and ip in ips:
+            return hname, ""
+        labels = {label(hname)} | {label(a) for a in addrs if not is_ip(a)}
+        if names & labels:
+            if not ips:
+                return hname, ""
+            claimed = claimed or hname
+    if claimed:
+        return None, f"wears the name of declared host {claimed} at a mesh address the inventory does not give it"
+    return None, "no inventory record"
+
+
 def compare(doc, peers, infra_group, spock):
     """The verdict as a dict. spock is {db: [node_name]} or None when not read."""
-    idx = declared_index(doc)
     judged, undeclared, not_judged, seen = 0, [], 0, set()
+    by_host = {}
     for p in peers:
         groups = [g.get("name", "") for g in (p.get("groups") or [])]
         cands = peer_candidates(p)
@@ -251,12 +270,23 @@ def compare(doc, peers, infra_group, spock):
             not_judged += 1
             continue
         judged += 1
-        if not any(c in idx for c in cands):
-            undeclared.append({
-                "name": p.get("name") or p.get("dns_label") or p.get("hostname") or p.get("id", ""),
-                "ip": p.get("ip", ""),
-                "id": p.get("id", ""),
-            })
+        entry = {
+            "name": p.get("name") or p.get("dns_label") or p.get("hostname") or p.get("id", ""),
+            "ip": p.get("ip", ""),
+            "id": p.get("id", ""),
+        }
+        host, reason = match_host(doc, p)
+        if host is None:
+            undeclared.append(dict(entry, reason=reason))
+        else:
+            by_host.setdefault(host, []).append(entry)
+    # One declared host is one machine: two live peers that both match it
+    # cannot both be it, and nothing here can tell which one is.
+    for host, ps in sorted(by_host.items()):
+        if len(ps) > 1:
+            others = ", ".join(sorted(e["name"] for e in ps))
+            for e in ps:
+                undeclared.append(dict(e, reason=f"one of {len(ps)} live peers matching declared host {host} ({others})"))
     absent = sorted(
         h["name"] for h in doc["hosts"]
         if h.get("name") and label(h["name"]) not in seen
@@ -297,11 +327,12 @@ def prom_lines(v, rendered_at):
     if v["spock_read"]:
         out.append(f'machine_provenance_guard_undeclared{{kind="spock_node"}} {len(v["undeclared_spock_nodes"])}')
     out += [
-        "# HELP machine_provenance_guard_undeclared_machine One series per live machine with no inventory record on main.",
+        "# HELP machine_provenance_guard_undeclared_machine One series per live machine not matched to an inventory record on main.",
         "# TYPE machine_provenance_guard_undeclared_machine gauge",
     ]
     for u in v["undeclared_mesh_peers"]:
-        out.append(f'machine_provenance_guard_undeclared_machine{{kind="mesh_peer",name="{prom_escape(u["name"])}"}} 1')
+        out.append(f'machine_provenance_guard_undeclared_machine{{kind="mesh_peer",name="{prom_escape(u["name"])}",'
+                   f'id="{prom_escape(u["id"])}"}} 1')
     for n in v["undeclared_spock_nodes"]:
         out.append(f'machine_provenance_guard_undeclared_machine{{kind="spock_node",name="{prom_escape(n["node"])}",'
                    f'databases="{prom_escape(",".join(n["databases"]))}"}} 1')
@@ -447,9 +478,9 @@ def check(argv):
         print(f"census {a.goatnet}: spock.node read in {', '.join(sorted(spock))}; "
               f"{len(doc['spock_nodes'])} Spock node(s) declared")
     if v["undeclared_mesh_peers"]:
-        print(f"\nUNDECLARED: on the mesh in {infra_group}, no inventory record ({len(v['undeclared_mesh_peers'])}):")
+        print(f"\nUNDECLARED: on the mesh in {infra_group}, not matched to an inventory record ({len(v['undeclared_mesh_peers'])}):")
         for u in v["undeclared_mesh_peers"]:
-            print(f"  {u['name']}   (ip {u['ip'] or '?'}, peer id {u['id'] or '?'})")
+            print(f"  {u['name']}   (ip {u['ip'] or '?'}, peer id {u['id'] or '?'}): {u['reason']}")
     if v["undeclared_spock_nodes"]:
         print(f"\nUNDECLARED: Spock nodes no declared site names ({len(v['undeclared_spock_nodes'])}):")
         for n in v["undeclared_spock_nodes"]:

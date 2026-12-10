@@ -181,7 +181,7 @@ The census asks whether every live machine of a goatnet is declared in the inven
 
 | Leg | Live side | Declared side | Finding |
 |---|---|---|---|
-| Mesh | every peer in the goatnet's infra group, `<GOATNET>-INFRA` (ADR 1158), from `GET /api/peers` | each inventory host's name and `ansible_host` | an infra peer none of whose names (`name`, `hostname`, `dns_label`, first label) or mesh address is a declared host |
+| Mesh | every peer in the goatnet's infra group, `<GOATNET>-INFRA` (ADR 1158), from `GET /api/peers` | each inventory host's name and `ansible_host` | an infra peer that is not a declared host: where the inventory gives a host a mesh address, only a peer at that address is that host, and a peer wearing the host's name (`name`, `hostname`, `dns_label`, first label) at another address is named as an impostor; a host with no address is matched by name; and two or more live peers matching one declared host are all named, since one host is one machine |
 | Spock | `SELECT node_name FROM spock.node` in each Spock database of the guard's site, as the replicator login | each Spock site's node name, derived as that site derives its own | a node name no declared site has |
 
 Peers outside the infra group, people's devices and gear, are counted as not judged in the report, the metrics and the band. The gear leg and the access reconciliation cover them.
