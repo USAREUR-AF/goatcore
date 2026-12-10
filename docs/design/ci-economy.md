@@ -44,13 +44,24 @@ Mean minutes per pull request, largest workflows:
 ## Changes
 
 1. **`ci.yml` on pull requests, job by job.** Today the `changes` job sets `rust=full`, `bats` and the `python-tests` condition from one question, whether any path is not a document. On a pull request each job gets its own input class: `rust` when `crates/`, a toolchain file, `docs/tutorials/` or `ops/tutorials/` changed; `python-tests` when Python, a test file or a file those tests read changed; `bats-bash32` when a shell script, a Bats file or `ops/ci/` changed. `ci.yml` itself sets every class. In `merge_group` nothing changes: every job runs. On the sample this saves 20.5 minutes per pull request (`rust` 13.2, `python-tests` 4.0, `bats-bash32` 3.4).
-2. **Inside a job, the affected part.** `rust` on a pull request tests the changed crates and the crates that depend on them (`cargo test -p`), not `--workspace`; the queue keeps `--workspace`. Not measured yet: the next `ci-minutes.py` run after change 1 gives the base for it.
-3. **Push to `main`.** `ci.yml`'s push run (7 minutes: `go-vuln`, `ops-ci-guards`, the badge) and `contract-gates.yml`'s (3) test a commit the queue already tested. `partition-harness.yml`'s push run (25) attests the delay runs `island-g3-record` reads, and `codeql.yml`'s (11) analyzes the default branch: both are push work by the rule above and stay.
+2. **Inside `rust`, the affected crates.** On a pull request `rust` tests the changed crates of `crates/` and the crates that depend on them (`cargo test -p`), not `--workspace`; a change to `crates/Cargo.toml`, `Cargo.lock`, a toolchain file or `ci.yml` tests the workspace; the queue keeps `--workspace`. Measured on merge-queue run 48280361153: the `rust` job took 22.7 minutes, 16.4 of them running the tests of `crates/`, and 14.5 of those were `goatbuilder`'s. `goatbuilder` depends on `goat-errors`, `goat-federation`, `goat-fun` and `goat-selfupdate`, so a change to any of them still runs its tests; only `goat-cli` and `panoscope-core` changes skip them. On the sample this saves 2.0 minutes per pull request beyond change 1.
+3. **`goatbuilder`'s tests once per pull request.** `goatbuilder-pr.yml` runs `cargo test -p goatbuilder` on its binaries and 36 named test targets on every pull request its `paths` filter matches (`crates/goatbuilder/`, `crates/Cargo.toml` and more); `ci.yml`'s `rust` runs them again in `--workspace`. On a pull request `rust` skips the targets `goatbuilder-pr.yml` runs (the list is read from that workflow, so the two cannot drift); the queue keeps the whole workspace. On the sample this saves up to 6.9 minutes per pull request (the upper bound: the per-target split of the 14.5 minutes is not measured).
+4. **Push to `main`.** `ci.yml`'s push run (7 minutes: `go-vuln`, `ops-ci-guards`, the badge) and `contract-gates.yml`'s (3) test a commit the queue already tested. `partition-harness.yml`'s push run (25) attests the delay runs `island-g3-record` reads, and `codeql.yml`'s (11) analyzes the default branch: both are push work by the rule above and stay.
 
 ## Projection
 
-On the sample: 486 minutes per merged pull request, less 20.5 (change 1) and up to 10 (change 3), gives about 455. Change 2 is not measured. Halving the minutes per merged pull request is not reached by these changes; the rule above, not the target, decides what runs where.
+On the sample, runner-minutes per merged pull request:
+
+| Change | Saves | Total |
+|---|---:|---:|
+| Today | | 486 |
+| 1. `ci.yml` jobs by their own inputs | 20.5 | 466 |
+| 2. `cargo test -p` on the affected crates | 2.0 | 464 |
+| 3. `goatbuilder`'s tests once | up to 6.9 | 457 |
+| 4. Push runs that only test | up to 10 | 447 |
+
+That is 8% fewer minutes per merged pull request. Halving them is not reachable under the rule above: the rest of the minutes are the full set in the merge queue and the heavy suites on pull requests whose inputs they read, both kept on purpose.
 
 ## Order
 
-`ci.yml` and `ansible-syntax-check.yml` are also changed by open pull requests #2552, #2569 and #2618; changes 1 and 2 follow them. Each change is measured with `ci-minutes.py` on the next 20 merged pull requests.
+`ci.yml` and `ansible-syntax-check.yml` are also changed by open pull requests #2552, #2569 and #2618; changes 1 to 3 follow them. Each change is measured with `ci-minutes.py` on the next 20 merged pull requests.
