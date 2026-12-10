@@ -43,9 +43,9 @@ than 24 hours is a re-bind.
 | §4 row | The console reads |
 |---|---|
 | groups hold `PLATFORM-ADMIN` or `IAM-ADMIN` | `metadata_public.groups` from Kratos |
-| a NetBird user whose role is `admin` or `owner` | the person's NetBird user, matched by address, through the NetBird management API the console already holds for enrolment watching (`NOTIFY_MGMT_URL`, `ENROLL_WATCH_NB_TOKEN`); a service user never matches |
+| a NetBird user whose role is `admin` or `owner` | the person's NetBird user, matched by its id (the Kratos identity id, as `netbird-admin-reconcile` links them) or else by address, the highest role of every match counting, through the NetBird management API the console already holds for enrolment watching (`NOTIFY_MGMT_URL`, `ENROLL_WATCH_NB_TOKEN`); a service user never matches |
 | a handle on `goatnet_rebuild_approvers` | `GOATNET_REBUILD_APPROVERS` (§3), whose entries carry each approver's sign-in address, compared with the person's |
-| holding an operator key | an active operator key whose address is the person's, in the onboarding store (`operator_keys`) |
+| holding an operator key | an active operator key whose address is the person's, in the onboarding store (`operator_keys`); an active key recorded with no address leaves this row unread |
 | authorized to sponsor at `iam-admin` or above | the portal registry's `vendors.sponsor_max_tier`, which the console does not read: see below |
 | able to write the hub's overrides (a shell on the hub's management host) | not a property of an identity: see below |
 

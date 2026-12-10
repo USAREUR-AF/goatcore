@@ -36,7 +36,9 @@ func (s *Server) readRecoverySubjectFacts(ctx context.Context, cli *kratos.Clien
 		return f
 	}
 	if s.Cfg != nil && s.Cfg.RebuildApproversSet && s.Onboard != nil {
-		if keys, err := s.Onboard.ActiveOperatorKeys(ctx, ""); err == nil {
+		// An active key recorded with no address cannot be attributed to
+		// anyone, so its holder might be this person: the fact stays unread.
+		if keys, err := s.Onboard.ActiveOperatorKeys(ctx, ""); err == nil && !anyKeyWithoutEmail(keys) {
 			f.HandleRead = true
 			for _, a := range s.Cfg.RebuildApprovers {
 				if selfcheck.Same(a.Email, email) {
@@ -46,10 +48,19 @@ func (s *Server) readRecoverySubjectFacts(ctx context.Context, cli *kratos.Clien
 			f.OperatorKey = operatorKeyHeldBy(keys, email)
 		}
 	}
-	if role, ok := s.netbirdUserRole(ctx, email); ok {
+	if role, ok := s.netbirdUserRole(ctx, f.Identity.ID, email); ok {
 		f.NetBirdRole, f.NetBirdRead = role, true
 	}
 	return f
+}
+
+func anyKeyWithoutEmail(keys []*onboardstore.OperatorKey) bool {
+	for _, k := range keys {
+		if strings.TrimSpace(k.Email) == "" {
+			return true
+		}
+	}
+	return false
 }
 
 func operatorKeyHeldBy(keys []*onboardstore.OperatorKey, email string) bool {
@@ -61,11 +72,13 @@ func operatorKeyHeldBy(keys []*onboardstore.OperatorKey, email string) bool {
 	return false
 }
 
-// netbirdUserRole is the role of the NetBird user whose email is email ("" when
-// there is none), through the NetBird management API the console holds for
-// enrolment watching. ok is false when the API is not configured or did not
-// answer.
-func (s *Server) netbirdUserRole(ctx context.Context, email string) (role string, ok bool) {
+// netbirdUserRole is the role of the person's NetBird user ("" when they have
+// none), through the NetBird management API the console holds for enrolment
+// watching. The user is matched by its id, which is the Kratos identity id
+// (as netbird-admin-reconcile matches it), or else by its address; the
+// highest role of every match counts. ok is false when the API is not
+// configured or did not answer.
+func (s *Server) netbirdUserRole(ctx context.Context, identityID, email string) (role string, ok bool) {
 	if s.Cfg == nil || s.Cfg.NotifyMgmtURL == "" || s.Cfg.EnrollWatchToken == "" {
 		return "", false
 	}
@@ -86,6 +99,7 @@ func (s *Server) netbirdUserRole(ctx context.Context, email string) (role string
 		return "", false
 	}
 	var users []struct {
+		ID            string `json:"id"`
 		Email         string `json:"email"`
 		Role          string `json:"role"`
 		IsServiceUser bool   `json:"is_service_user"`
@@ -94,11 +108,16 @@ func (s *Server) netbirdUserRole(ctx context.Context, email string) (role string
 		return "", false
 	}
 	for _, u := range users {
-		if !u.IsServiceUser && selfcheck.Same(u.Email, email) {
-			return u.Role, true
+		if u.IsServiceUser {
+			continue
+		}
+		if (identityID != "" && u.ID == identityID) || selfcheck.Same(u.Email, email) {
+			if netbirdRoleRank(u.Role) > netbirdRoleRank(role) {
+				role = u.Role
+			}
 		}
 	}
-	return "", true
+	return role, true
 }
 
 // netbirdHTTP is the client for the NetBird management API; tests replace it.
@@ -107,4 +126,19 @@ func (s *Server) netbirdHTTP() *http.Client {
 		return s.NetBirdHTTP
 	}
 	return &http.Client{Timeout: 15 * time.Second}
+}
+
+// netbirdRoleRank orders NetBird roles, so the highest match counts.
+func netbirdRoleRank(r string) int {
+	switch r {
+	case "owner":
+		return 4
+	case "admin":
+		return 3
+	case "auditor":
+		return 2
+	case "user":
+		return 1
+	}
+	return 0
 }
