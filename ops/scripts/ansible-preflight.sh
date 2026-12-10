@@ -569,7 +569,7 @@ goat_lock_gate "$@"
 # secret-store settings and references, the route's own settings, and the names
 # the copy's route files read), so no other variable reaches the run.
 goat_exec_ansible() {
-  if [ "${ONE_ROLE:-}" = one-role ]; then
+  if [ "$ONE_ROLE" = one-role ]; then
     local keep=() kv
     while IFS= read -r -d '' kv; do keep+=("$kv"); done < <(python3 -I "$SCRIPT_DIR/lib/one_role.py" env --repo "$REPO_ROOT")
     if [ "${#keep[@]}" -eq 0 ]; then
