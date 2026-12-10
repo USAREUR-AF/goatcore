@@ -57,15 +57,16 @@ building unchanged until no goatnet pins it.
 **Plain:** every path and image that names PostgreSQL 16 takes the major from one variable, so a
 site on 18 and a site on 16 run from the same roles.
 
-**Detail.** One group variable, `postgres_major` (16 or 18), feeds:
+**Detail.** One group variable, `postgres_major` (16 or 18, `ops/ansible/group_vars/all.yml`), feeds the places below; a command that runs inside the container (the failover script's promote) reads the container's own `PGDATA` instead:
 
-| Place | Today |
+| Place | Where |
 |---|---|
-| `postgres_container_data_path` | `ops/ansible/roles/postgres-streaming-replication/defaults/main.yml:157` |
-| `pgbackrest_pg1_path` | `ops/ansible/roles/pgbackrest/defaults/main.yml:31` |
-| `postgres_encoding_migrate_pgdata` | `ops/ansible/roles/postgres-encoding-migrate/defaults/main.yml:59` |
-| the promote command in the failover script | `ops/ansible/roles/keepalived-mgmt/templates/keepalived-mgmt-notify-master.sh.j2:21` |
-| `postgres_basebackup_client_image` (its major must match the server's) | `ops/ansible/roles/postgres-streaming-replication/defaults/main.yml:28`, a digest-pinned `postgres:18-alpine` beside the 16 one |
+| `postgres_container_data_path` | `ops/ansible/roles/postgres-streaming-replication/defaults/main.yml:160` |
+| `pgbackrest_pg1_path` | `ops/ansible/roles/pgbackrest/defaults/main.yml:33` |
+| `postgres_encoding_migrate_pgdata` | `ops/ansible/roles/postgres-encoding-migrate/defaults/main.yml:60` |
+| the promote command in the failover script | `ops/ansible/roles/keepalived-mgmt/templates/keepalived-mgmt-notify-master.sh.j2:23` |
+| `postgres_basebackup_client_image` (its major must match the server's) | `ops/ansible/roles/postgres-streaming-replication/defaults/main.yml:31`, from a digest-pinned image per major (16 and 18) |
+| the volume mount of `postgres-a` (and `postgres-b`) | `ops/compose/mgmt-host/docker-compose.yml`, `docker-compose.phase2.yml`: `${POSTGRES_MAJOR:-16}`, rendered into `.env` by `mgmt-host.yml` and `site-bootstrap.yml` |
 | the image's own tests | `ops/postgres/spock/tests/local-ident/run.sh`, `tests/contrib-provenance/run.sh`, `ops/ansible/roles/postgres-spock-image/tests/run.sh` |
 
 The pin a site deploys stays `postgres_spock_image` in `ops/pins/fleet-pins.yaml`; a site on 18
@@ -119,4 +120,5 @@ rollback is a restore of the step-1 backup.
 | A | This design | written |
 | B | The 18 image beside the 16 image (`PG_MAJOR`), contrib from pgEdge's standard image by the signed-RPM stage, the image tests and the partition harness on 18, the hybrid group measured by ADR 1325's probe against an 18 server | designed, not built |
 | C0 | The image deploy (`postgres-spock-deploy.yml`, role `postgres-spock-plan`) refuses a pin whose `PG_MAJOR` differs from the major the host's server reports, before any host moves: an 18 image on a 16 volume would not find the cluster at its `/var/lib/pgsql/18/data` | built |
-| C | `postgres_major` through the roles, `goatbuilder migrate postgres-18`, measured on the VM tier across two sites | designed, not built |
+| C1 | `postgres_major` (group_vars/all.yml, 16) through the roles: the data path in `postgres-streaming-replication`, `pgbackrest` and `postgres-encoding-migrate`, the basebackup client image per major (`postgres:18-alpine` pinned by digest beside 16's), `POSTGRES_MAJOR` in the rendered `.env` and the compose volume mount. The failover script's promote reads the container's own `PGDATA` | built |
+| C2 | `goatbuilder migrate postgres-18`, measured on the VM tier across two sites | designed, not built |

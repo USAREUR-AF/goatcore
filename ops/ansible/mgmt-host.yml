@@ -586,6 +586,7 @@
               {% if postgres_spock_image is defined and postgres_spock_image %}
               POSTGRES_SPOCK_IMAGE={{ postgres_spock_image }}
               {% endif %}
+              POSTGRES_MAJOR={{ postgres_major | default(16) }}
               {% if netbird_mgmt_image is defined and netbird_mgmt_image %}
               NETBIRD_MGMT_IMAGE={{ netbird_mgmt_image }}
               {% endif %}
