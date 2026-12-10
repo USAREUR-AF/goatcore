@@ -227,6 +227,8 @@ Each shard collects the whole suite (`pytest --collect-only`, about 4 s) and run
 
 Measured before (`python-tests`, ten successful CI runs on 10 Dec 2026): the job took 17.6 to 26.9 minutes, of which the pytest step 16.6 to 25.8 and dependencies about a minute.
 
+Measured side by side on one commit (CI run 48487845865, all four jobs started together): `python-tests` took 22m39s (pytest 19m26s); the shards took 8m27s, 10m09s and 15m33s (pytest 5m21s, 7m13s and 12m41s), so the python result arrives 7m06s sooner, and runner time rises from 22.7 to 34.2 minutes because each shard installs the dependencies (about 2m40s each). The shards ran exactly the single job's tests: 1267 + 1271 + 1264 = 3802 passed, 13 + 6 + 13 = 32 skipped and 291 + 160 + 207 = 658 subtests passed, against 3802, 32 and 658. Dealing files by test count leaves shard 3 at 2.4 times shard 1's pytest time; splitting by measured file time is for the change that makes the shards required.
+
 ## Ephemeral self-hosted runners
 
 The slowest jobs can run on a self-hosted runner pool instead of GitHub-hosted runners. The pool gives each job a fresh machine that is created for that job, takes it with a single-use runner registration, and is deleted when the job ends. Nothing is left on a machine between jobs, and a runner holds no credential beyond that registration.
