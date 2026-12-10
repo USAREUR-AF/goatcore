@@ -25,6 +25,7 @@ updates:
       - /ops/door-admit
       - /ops/e2e/canary
       - /ops/e2e/host
+      - /ops/e2e/neighbour-probe
       - /ops/e2e/vm
       - /ops/goat-id-console
       - /ops/goat-zenoh-portal
