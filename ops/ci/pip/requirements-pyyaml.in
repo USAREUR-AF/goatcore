@@ -1,0 +1,2 @@
+# PyYAML alone, for the CI steps that read YAML and nothing else.
+pyyaml==6.0.2

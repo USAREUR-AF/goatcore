@@ -1,0 +1,5 @@
+# ansible-core in the 2.16 to 2.20 range vm-types.yml accepts, with PyYAML, JSON Schema and jmespath.
+ansible-core>=2.16,<2.21
+pyyaml
+jsonschema
+jmespath

@@ -43,6 +43,8 @@ on:
       - 'ops/federation-e2e/live.sh'
       - 'ops/federation-e2e/live-host.sh'
       - '.github/workflows/vm-types.yml'
+      - 'ops/ci/pip/requirements-ansible-2.20-ci.in'
+      - 'ops/ci/pip/requirements-ansible-2.20-ci.txt'
   schedule:
     - cron: '43 2 * * *'
   workflow_dispatch:
@@ -178,7 +180,7 @@ jobs:
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -qq
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils ubuntu-cloudimage-keyring gpgv openssh-client tang jose socat curl
-          python3 -m pip install --quiet --retries 5 --timeout 30 pyyaml jsonschema jmespath 'ansible-core>=2.16,<2.21'
+          python3 -m pip install --quiet --retries 5 --timeout 30 --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20-ci.txt
           ops/ci/ansible-collections.sh install
           if [ -e /dev/kvm ]; then sudo chmod 0666 /dev/kvm; fi
       - name: goat and goatbuilder, from the build job
@@ -228,7 +230,7 @@ jobs:
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -qq
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils ubuntu-cloudimage-keyring gpgv openssh-client
-          python3 -m pip install --quiet --retries 5 --timeout 30 pyyaml jsonschema jmespath 'ansible-core>=2.16,<2.21'
+          python3 -m pip install --quiet --retries 5 --timeout 30 --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20-ci.txt
           ops/ci/ansible-collections.sh install
           if [ -e /dev/kvm ]; then sudo chmod 0666 /dev/kvm; fi
       # The pinned digest names a multi-platform index. Docker's classic image
@@ -304,7 +306,7 @@ jobs:
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 update -qq
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 install -y -qq --no-install-recommends qemu-system-arm qemu-efi-aarch64 ipxe-qemu qemu-utils cloud-image-utils ubuntu-cloudimage-keyring gpgv openssh-client
-          python3 -m pip install --quiet --retries 5 --timeout 30 pyyaml jsonschema jmespath 'ansible-core>=2.16,<2.21'
+          python3 -m pip install --quiet --retries 5 --timeout 30 --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20-ci.txt
           ops/ci/ansible-collections.sh install
           if [ -e /dev/kvm ]; then sudo chmod 0666 /dev/kvm; fi
       - name: goatbuilder, from the arm64 build job

@@ -79,6 +79,20 @@ signal-server/go.mod | @USAREUR-AF/goat-owners | Go service: federated signal se
 
 # --- Python (ADR 0112)
 ops/ansible/requirements.txt | @USAREUR-AF/goat-owners | Python: boto3 and botocore, which the community.aws aws_ssm connection imports on the operator machine; goatbuilder doctor names them
+ops/bootstrap/first-boot/integration-test/requirements.txt | @USAREUR-AF/goat-owners | Python: hash-pinned check-jsonschema for the first-boot integration test image
+ops/ci/pip/requirements-ansible-2.20-ci.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core in the 2.16 to 2.20 range with PyYAML, JSON Schema and jmespath (vm-types.yml)
+ops/ci/pip/requirements-ansible-2.20.11.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.20.11 alone (zero-saas-recipes.yml)
+ops/ci/pip/requirements-ansible-2.20.11-ci.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.20.11 with the light CI set, jmespath and yamllint
+ops/ci/pip/requirements-ansible-2.20.3.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.20.3 and requests for the Spock and collection jobs
+ops/ci/pip/requirements-ansible-2.21.3.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.21.3 for the alert-rule render (coupled-fact-guards.yml)
+ops/ci/pip/requirements-ansible-ci.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, the newest ansible-core with the light CI set and yamllint, for jobs that name no Ansible version
+ops/ci/pip/requirements-ci-python.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, the light CI set: PyYAML, Jinja, JSON Schema and pytest
+ops/ci/pip/requirements-ci-python-cryptography.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, the light CI set plus cryptography (goatbuilder-pr.yml)
+ops/ci/pip/requirements-goatlite.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ansible-core 2.20.11, PyYAML, JSON Schema and jmespath for the goatlite VM image and laptop provisioning
+ops/ci/pip/requirements-jsonnet.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, PyYAML, Jinja and jsonnet for the sovereign PKI registry render
+ops/ci/pip/requirements-pyyaml.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, PyYAML alone
+ops/ci/pip/requirements-quality-python.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, ops/quality/python tools with the CI set the suites under test import (quality-python.yml)
+ops/ci/pip/requirements-yq.txt | @USAREUR-AF/goat-owners | Python: hash-pinned CI install set, python-yq for goatbuilder-pr.yml
 ops/goat-zenoh-portal/requirements-spec-lint.txt | @USAREUR-AF/goat-owners | Python: hash-pinned OpenAPI spec lint for the portal
 ops/grant-crypto/sdk/bindings/python/pyproject.toml | @USAREUR-AF/goat-owners | Python binding of the grant-crypto SDK (ADR 1106)
 ops/serve/requirements.txt | @USAREUR-AF/goat-owners | Python: PyYAML for the hosted-services generator
@@ -86,6 +100,7 @@ ops/smoketest/apptests/requirements.txt | @USAREUR-AF/goat-owners | Python: pyte
 
 # --- npm: Playwright test harnesses
 ops/ansible/roles/netbird-dashboard/tests/fixture-e2e/playwright/package.json | @USAREUR-AF/goat-owners | npm: Playwright harness for the NetBird dashboard fixture test
+ops/ansible/roles/netbird-dashboard/tests/fixture-e2e/playwright/package-lock.json | @USAREUR-AF/goat-owners | npm lockfile for the NetBird dashboard fixture Playwright harness
 ops/goat-id-console/web/e2e/package.json | @USAREUR-AF/goat-owners | npm: Playwright harness for the identity console
 ops/goat-id-console/web/e2e/package-lock.json | @USAREUR-AF/goat-owners | npm lockfile for the identity console Playwright harness
 ops/goat-zenoh-portal/web/e2e/package.json | @USAREUR-AF/goat-owners | npm: Playwright harness for the Zenoh portal

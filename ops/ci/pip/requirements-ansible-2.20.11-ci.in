@@ -1,0 +1,5 @@
+# ansible-core 2.20.11 with the light CI set, jmespath and yamllint.
+ansible-core==2.20.11
+-r requirements-ci-python.in
+jmespath
+yamllint

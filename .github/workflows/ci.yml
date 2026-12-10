@@ -803,7 +803,7 @@ jobs:
         run: |
           command -v curl
           command -v openssl
-          python3 -m pip install -q pyyaml jsonschema pytest ansible-core
+          python3 -m pip install -q --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-ci.txt
       - name: federation standup tests
         env:
           SHARD: ${{ matrix.shard }}
@@ -845,7 +845,7 @@ jobs:
           python-version: '3.12'
       - name: deps
         timeout-minutes: 5
-        run: python3 -m pip install -q pyyaml ansible-core pytest
+        run: python3 -m pip install -q --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-ci.txt
       - name: fixture image build failures stay visible
         run: python3 ops/ci/test_peering_build_failures.py
       - name: the fixture images build from the ubuntu release the apt cache holds, by digest
@@ -909,7 +909,7 @@ jobs:
       - name: deps
         timeout-minutes: 5
         run: |
-          python3 -m pip install -q pyyaml pytest ansible-core
+          python3 -m pip install -q --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-ci.txt
           sudo apt-get install -y -q nftables
       - name: the baseline renders, and the override contract refuses what it must
         run: python3 -m pytest -q ops/ansible/roles/goat-host-firewall/tests/test_render.py ops/ansible/roles/goat-host-firewall/tests/test_play_vars.py
@@ -987,7 +987,7 @@ jobs:
           # jsonschema: rc.sh refuses without it before the refusals rc-assembled-tree.bats checks.
           # ansible-core: the rehearsal gate asks ansible-inventory for each host's pins
           # (ansible-preflight-rehearsal-gate.bats).
-          pip install yamllint PyYAML jsonschema ansible-core==2.20.11
+          pip install --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.11-ci.txt
           bash ops/ci/install-bats.sh "$RUNNER_TEMP/goat-ci-bats" /bin/bash
           echo "$RUNNER_TEMP/goat-ci-bash32/bin" >> "$GITHUB_PATH"
           echo "$RUNNER_TEMP/goat-ci-bats/bin" >> "$GITHUB_PATH"
@@ -1086,7 +1086,7 @@ jobs:
           python-version: '3.12'
       - name: deps
         timeout-minutes: 5
-        run: python3 -m pip install -q pyyaml jinja2
+        run: python3 -m pip install -q --require-hashes --no-deps -r ops/ci/pip/requirements-ci-python.txt
       - name: every netbird client version pinned has both release digests in netbird-client-pin
         run: python3 ops/ci/check-netbird-client-digests.py
       - name: check-ci-scripts-wired --self-test

@@ -1,0 +1,5 @@
+# What goatlite-vm-image.yml and ops/vm-image/zero-saas/laptop-provision.sh install for the goatlite tutorial.
+ansible-core==2.20.11
+pyyaml
+jsonschema
+jmespath

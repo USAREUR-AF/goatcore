@@ -71,7 +71,7 @@ say "Python, Ansible and the collections"
 python3 -m venv "$HOME/.venvs/goatlite"
 # shellcheck disable=SC1091
 . "$HOME/.venvs/goatlite/bin/activate"
-python3 -m pip install -q pyyaml jsonschema jmespath 'ansible-core==2.20.11'
+python3 -m pip install -q --require-hashes --no-deps -r ops/ci/pip/requirements-goatlite.txt
 ansible-galaxy collection install -r ops/ansible/requirements.yml >/dev/null
 
 say "the browser for the acceptance checks"

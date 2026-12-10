@@ -166,6 +166,12 @@ jobs:
             ops/tutorials/**
             ops/ansible/*.yml
             ops/ci/changed-paths.py
+            ops/ci/pip/requirements-ci-python.in
+            ops/ci/pip/requirements-ci-python.txt
+            ops/ci/pip/requirements-ci-python-cryptography.in
+            ops/ci/pip/requirements-ci-python-cryptography.txt
+            ops/ci/pip/requirements-yq.in
+            ops/ci/pip/requirements-yq.txt
         run: python3 ops/ci/changed-paths.py
 
   # A pull request that changes only documents no gate here reads, beyond the
@@ -271,7 +277,7 @@ jobs:
         run: cargo clippy --locked -p goatbuilder -p goat-federation -p goat-fun -p goat-selfupdate -p goat-pull -p goat-pull-agent --all-targets -- -D warnings
       - name: Install the Python the pins and promote flows render with
         if: env.FULL == 'true'
-        run: pip install --quiet pyyaml jsonschema cryptography
+        run: pip install --quiet --require-hashes --no-deps -r "$GITHUB_WORKSPACE/ops/ci/pip/requirements-ci-python-cryptography.txt"
       - name: cryptsetup and mtools, which make the LUKS2 header and the card tests/small_computer_live.rs and tests/image_rpi5.rs read
         if: env.FULL == 'true'
         timeout-minutes: 5
@@ -375,7 +381,7 @@ jobs:
         timeout-minutes: 8   # an apt mirror stall has no timeout of its own
         run: |
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y -qq jq >/dev/null
-          pip install --quiet yq   # the jq-wrapping yq the script side reads the in-repo ledger with
+          pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-yq.txt   # the jq-wrapping yq the script side reads the in-repo ledger with
           # The gate ignores only goatbuilder's `(GB-NNN — goatbuilder explain GB-NNN)` line; a real difference still fails.
           ops/goatbuilder/parity-rollback.sh --self-test
           # No host is reachable from a runner, and the gate pins that no-reach path:
@@ -625,7 +631,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the Python the pins and promote flows render with
-        run: python3 -m pip install --quiet --break-system-packages pyyaml jsonschema || python3 -m pip install --quiet pyyaml jsonschema
+        run: python3 -m pip install --quiet --break-system-packages --require-hashes --no-deps -r "$GITHUB_WORKSPACE/ops/ci/pip/requirements-ci-python.txt" || python3 -m pip install --quiet --require-hashes --no-deps -r "$GITHUB_WORKSPACE/ops/ci/pip/requirements-ci-python.txt"
       - name: Mark the time before the tests, for the state-directory guard
         run: touch "$RUNNER_TEMP/goatbuilder-tests-start"
       - name: cargo test
@@ -720,7 +726,7 @@ jobs:
           restore-keys: |
             target-goatbuilder-pr-arm64-
       - name: Install the Python the pins and promote flows render with
-        run: python3 -m pip install --quiet --break-system-packages pyyaml jsonschema || python3 -m pip install --quiet pyyaml jsonschema
+        run: python3 -m pip install --quiet --break-system-packages --require-hashes --no-deps -r "$GITHUB_WORKSPACE/ops/ci/pip/requirements-ci-python.txt" || python3 -m pip install --quiet --require-hashes --no-deps -r "$GITHUB_WORKSPACE/ops/ci/pip/requirements-ci-python.txt"
       - name: Restore the released goatbuilder binaries the upgrade test runs
         id: upgrade-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

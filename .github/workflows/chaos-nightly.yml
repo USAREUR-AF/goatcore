@@ -43,6 +43,9 @@ on:
       - 'ops/postgres/spock/tests/partition-harness/test-chaos-summary.sh'
       - 'ops/chaos/trashgoat/**'
       - 'ops/postgres/spock/tests/partition-revoke/run.sh'
+      - 'ops/ci/pip/requirements-ansible-2.20.11-ci.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.11-ci.txt'
+      - 'ops/ci/pip/requirements-ci-python.in'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -71,7 +74,7 @@ jobs:
       # ansible-core runs the ory role's and a Hydra client role's real tasks in
       # the class 5 refusal scenarios (*-off-hub-refused), as partition-harness.yml.
       - name: Install PyYAML and ansible-core
-        run: python3 -I -m pip install pyyaml==6.0.2 ansible-core==2.20.11
+        run: python3 -I -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.11-ci.txt
       - name: The postgres-spock image
         run: ops/postgres/spock/ci-image.sh ensure postgres-spock:harness
       - name: The job's verdict reads the known failures as listed (no containers)

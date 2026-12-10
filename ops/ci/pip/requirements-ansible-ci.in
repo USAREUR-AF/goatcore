@@ -1,0 +1,4 @@
+# The newest ansible-core with the light CI set and yamllint, for jobs that name no Ansible version.
+ansible-core
+-r requirements-ci-python.in
+yamllint

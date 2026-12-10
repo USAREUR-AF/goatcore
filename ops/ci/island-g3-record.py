@@ -37,6 +37,7 @@ tasks/assert-admin-write-host.yml and `goatbuilder join-node` read it (GB-475).
                                   GITHUB_REPOSITORY set, as CI checks it)
     island-g3-record.py --explain what holds each class back
 """
+import hashlib
 import json
 import os
 import re
@@ -206,9 +207,15 @@ PRE_USES = {
     "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0": ({"python-version": "3.12"}, None),
 }
 PRE_RUNS = {
-    "python3 -I -m pip install pyyaml==6.0.2",
+    "python3 -I -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-pyyaml.txt",
     "python3 ops/postgres/spock/tests/partition-harness/harness.py coverage /dev/null || true",
     f"ops/postgres/spock/ci-image.sh ensure {DELAY_IMAGE}",
+}
+# A file a PRE_RUNS command reads, held by its sha256: a change to what the
+# command installs edits this table on purpose, as a change to the command
+# edits PRE_RUNS. The command text alone would let the file change unseen.
+PRE_RUN_FILES = {
+    "ops/ci/pip/requirements-pyyaml.txt": "afdbab4475f159cd46b2a7a595c4a6137e76a2999044d958580fcb7c6f8b4c7a",
 }
 PRE_USES_KEYS = {"name", "id", "if", "uses", "with"}
 PRE_RUN_KEYS = {"name", "id", "run"}
@@ -552,6 +559,15 @@ def pre_step_refusal(step):
     run = step.get("run")
     if not isinstance(run, str) or run.strip() not in PRE_RUNS:
         return f"runs {run!r}"
+    for rel, want in PRE_RUN_FILES.items():
+        if rel in run:
+            try:
+                got = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
+            except OSError as e:
+                return f"reads {rel}, which cannot be read ({e})"
+            if got != want:
+                return (f"reads {rel}, whose sha256 is {got}, not the {want} "
+                        f"{Path(__file__).name} holds (PRE_RUN_FILES)")
     return None
 
 

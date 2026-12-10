@@ -8,7 +8,7 @@ COPY internal/ internal/
 RUN CGO_ENABLED=0 go build -o /smoketest ./cmd/smoketest
 
 # Stage 2 — Runtime
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-pip python3-venv ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -20,9 +20,10 @@ COPY apptests/ /app/apptests/
 COPY services.yaml /app/services.yaml
 # -r apptests/requirements.txt, not bare `pip install pytest requests`: the bare
 # form resolved both from PyPI at build time, so the pinned versions in that file
-# never reached the image and its CVE pins were decorative.
+# never reached the image and its CVE pins were decorative. The file is compiled
+# with hashes from apptests/requirements.in, so pip refuses any other download.
 RUN python3 -m venv /app/venv \
- && /app/venv/bin/pip install --no-cache-dir -r /app/apptests/requirements.txt
+ && /app/venv/bin/pip install --no-cache-dir --require-hashes --no-deps -r /app/apptests/requirements.txt
 WORKDIR /app
 EXPOSE 8080
 CMD ["smoketest", "serve", "--addr", ":8080", "--results-file", "/app/results/results.jsonl", "--catalogue", "/app/services.yaml", "--dashboard-dir", "/app/dashboard/dist"]

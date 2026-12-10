@@ -110,7 +110,7 @@ jobs:
       # one the release workflows sign with (read from .github/workflows).
       - name: every documented cosign identity is a release signer's
         run: |
-          pip install --quiet pyyaml
+          pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-pyyaml.txt
           python3 ops/ci/check-doc-signer-identity.py --self-test
           python3 ops/ci/check-doc-signer-identity.py
 

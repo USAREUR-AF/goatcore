@@ -27,3 +27,4 @@ ops/ci/job-reads.py
 ops/ci/test-host-firewall-role.sh
 ops/goatbuilder/endstate/edges.py
 ops/identity/sovereign_pkis.py
+ops/ci/pip/requirements-ansible-ci.txt

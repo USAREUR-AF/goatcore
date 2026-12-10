@@ -1,0 +1,4 @@
+# PyYAML, Jinja and jsonnet for the sovereign PKI registry render.
+pyyaml==6.0.2
+jinja2==3.1.6
+jsonnet

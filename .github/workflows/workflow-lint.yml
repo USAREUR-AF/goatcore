@@ -12,12 +12,16 @@ on:
       - ".github/**"
       - "ops/ci/check-action-pins-reachable.py"
       - "ops/ci/test_check_action_pins_reachable.py"
+      - "ops/ci/pip/requirements-ci-python.in"
+      - "ops/ci/pip/requirements-ci-python.txt"
   push:
     branches: [main]
     paths:
       - ".github/**"
       - "ops/ci/check-action-pins-reachable.py"
       - "ops/ci/test_check_action_pins_reachable.py"
+      - "ops/ci/pip/requirements-ci-python.in"
+      - "ops/ci/pip/requirements-ci-python.txt"
   workflow_dispatch:
 
 permissions:
@@ -74,7 +78,7 @@ jobs:
           persist-credentials: false
       - name: the check's own tests (an orphaned, a tag, a default-branch and a fork-only commit)
         run: |
-          python3 -m pip install -q pytest
+          python3 -m pip install -q --require-hashes --no-deps -r ops/ci/pip/requirements-ci-python.txt
           python3 -m pytest -q ops/ci/test_check_action_pins_reachable.py
       - name: every action pinned by commit is reachable from a tag or the default branch
         env:
