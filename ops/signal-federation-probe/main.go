@@ -174,6 +174,11 @@ func runCanary() int {
 }
 
 func main() {
+	if err := fipsCheck(); err != nil {
+		fmt.Fprintf(os.Stderr, "signal-federation-probe: refusing to start: %v\n", err)
+		os.Exit(2)
+	}
+	fmt.Fprintf(os.Stderr, "signal-federation-probe: %s\n", fipsState())
 	flag.Parse()
 	if *remoteKey == "" {
 		fmt.Fprintln(os.Stderr, "FATAL: --remote-key is required")

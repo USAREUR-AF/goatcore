@@ -36,6 +36,7 @@ updates:
       - /ops/onboard-runner
       - /ops/ory-fips
       - /ops/postgres/spock
+      - /ops/signal-federation-probe
       - /ops/smoketest
       - /ops/snitch
       - /ops/spire-fips
