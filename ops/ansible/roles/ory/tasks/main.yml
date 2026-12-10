@@ -39,6 +39,16 @@
       so a forgotten override fails here instead of silently rendering
       another instance's URLs into this instance's identity plane.
 
+- name: Refuse passwords off while passkeys are not a first factor (ADR 1319 decision 11)
+  ansible.builtin.assert:
+    that:
+      - (ory_kratos_password_enabled | bool) or (ory_kratos_passwordless | bool)
+    fail_msg: |
+      ory_kratos_password_enabled is false but ory_kratos_passwordless is not
+      true. Kratos would then offer no first factor and nobody could sign in.
+      Set ory_kratos_passwordless: true first, enrol every person's passkey,
+      then turn passwords off.
+
 - name: Require secrets
   ansible.builtin.assert:
     that:
