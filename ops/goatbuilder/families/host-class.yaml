@@ -79,3 +79,23 @@ models:
       - "kernel WireGuard: wireguard.ko and its lib/crypto modules, with nft_ct, nft_fib, tcp_bbr, sch_fq and xt_TCPMSS, built out of tree for the exact tegra kernel (wireguard-kmod role)"
     builder: ops/bootstrap/build-image-orin.sh
     directions: docs/operations/thor-flash.md
+
+  zimaboard-2:
+    name: ZimaBoard 2 (Intel N150)
+    arch: amd64
+    firmware: "as delivered: it boots the internal eMMC before USB, and its mini-DisplayPort video shows nothing on an HDMI KVM, so nothing is set in firmware"
+    boot_media: "none: the bootloader on the eMMC starts the Ubuntu installer, which pulls the ISO and the autoinstall seed from a helper machine on one Ethernet cable"
+    os:
+      image: "Ubuntu 24.04 live-server amd64 with an autoinstall seed, installed to the eMMC (cable-install)"
+      ubuntu:
+        "24.04": measured
+        "26.04": not built
+    encryption:
+      scope: root
+      unlock: [tpm2]
+      recovery: [ssh-passphrase]
+    extras:
+      - "a helper machine on the board's first port, serving the ISO and the seed on its own point-to-point cable network"
+      - "dropbear in the initramfs with the helper's key list, the remote way in when the TPM does not release the key"
+    builder: ops/bootstrap/cable-install/cable-install.sh
+    directions: ops/bootstrap/cable-install/README.md
