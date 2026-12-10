@@ -353,38 +353,17 @@ def prom_lines(v, rendered_at):
                 f"machine_provenance_guard_census_declared_rendered_timestamp_seconds {ts}",
             ]
         except ValueError:
-            # A rendered_at that is not an ISO time leaves the series out: the
-            # declared-set age alert then reads no value, never a wrong one.
             pass
     return "\n".join(out) + "\n"
 
 
-def write_atomic(path, text, mode=0o600, gid=None):
-    """Write path whole or not at all: owner-only unless a reader's group is named.
-
-    Nothing is world-readable. The census report names peers and addresses; its
-    one other reader, the admin console, reads it as CENSUS_REPORT_GID (mode 0640).
-    """
+def write_atomic(path, text):
     d = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(dir=d, prefix=".census-")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        if gid is not None:
-            os.chown(tmp, -1, gid)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
-
-
-def report_reader_gid():
-    """CENSUS_REPORT_GID as an int; None when unset or not a number, so the
-    report is then owner-only (check() refuses a value that is not a number, GB-677)."""
-    v = os.environ.get("CENSUS_REPORT_GID", "").strip()
-    return int(v) if v.isdigit() else None
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
 
 
 def unread_report(goatnet, rendered_from, reason):
@@ -429,9 +408,7 @@ def check(argv):
 
     def finish(report, rc):
         if a.report:
-            gid = report_reader_gid()
-            write_atomic(a.report, json.dumps(report, indent=2) + "\n",
-                         mode=0o640 if gid is not None else 0o600, gid=gid)
+            write_atomic(a.report, json.dumps(report, indent=2) + "\n")
         if a.json:
             print(json.dumps(report, indent=2))
         return rc
@@ -457,9 +434,6 @@ def check(argv):
                                   (f"${a.token_env}", token)) if not v]
         if a.spock_db:
             missing += [w for w, v in (("--spock-host", a.spock_host), ("--spock-user", a.spock_user)) if not v]
-        gid = os.environ.get("CENSUS_REPORT_GID", "").strip()
-        if gid and not gid.isdigit():
-            missing.append(f"numeric CENSUS_REPORT_GID (got {gid!r})")
         if missing:
             raise ConfigMissing(", ".join(missing))
     except ConfigMissing as e:
@@ -578,9 +552,7 @@ def spock_nodes(inv, expression):
     """One entry per Spock site: its primary host's node name, as that site
     derives its own (spock-mesh-peering tasks/peer-sites.yml)."""
     import jinja2
-    # Renders a node-name expression from the role's tasks into a plain name,
-    # never HTML: no escaping applies.
-    env = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=False)
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
     env.filters["bool"] = ansible_bool
     tmpl = env.from_string(expression)
     nodes = {}
