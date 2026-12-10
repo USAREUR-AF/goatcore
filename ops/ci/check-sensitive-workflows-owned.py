@@ -35,7 +35,8 @@ REASONS = [
     ("id-token: write", r"id-token:\s*write"),
     ("contents: write", r"contents:\s*write"),
     ("attestations: write", r"attestations:\s*write"),
-    ("a secret", r"\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)[A-Za-z_]"),
+    ("a secret", r"\$\{\{\s*secrets\.(?!GITHUB_TOKEN\b)[A-Za-z_]|secrets\[|toJSON\(\s*secrets\s*\)|secrets:\s*inherit"),
+    ("write-all", r"permissions:\s*write-all"),
     ("pull_request_target", r"^\s*pull_request_target:"),
     ("workflow_run", r"^\s*workflow_run:"),
     ("a release", r"gh release (create|upload|edit)|action-gh-release"),
@@ -46,6 +47,63 @@ REASONS = [
 
 def sensitive(text: str) -> list[str]:
     return [name for name, rx in REASONS if re.search(rx, text, re.M)]
+
+
+SCRIPT = re.compile(r"(?<![\w./-])\.?/?((?:ops|\.github|crates|scripts|signal-server|tests|tools)/[\w./-]+\.(?:py|sh|bash|rb|js|mjs|ts|pl))\b")
+LOCAL_USES = re.compile(r"uses:\s*\./([^\s@#'\"]+)")
+
+
+def patterns(codeowners: str) -> list[str]:
+    out = []
+    for line in codeowners.splitlines():
+        line = line.split("#", 1)[0].strip()
+        parts = line.split()
+        if len(parts) >= 2 and parts[0].startswith("/"):
+            out.append(parts[0][1:])
+    return out
+
+
+def is_owned(path: str, pats: list[str]) -> bool:
+    path = path.rstrip("/")
+    return any(path == p.rstrip("/") or (p.endswith("/") and path.startswith(p)) for p in pats)
+
+
+def job_texts(text: str) -> list[str]:
+    """The text of each job that holds a secret, a write scope, an environment or the base token.
+
+    A workflow on pull_request_target or workflow_run gives every job the base repository's token and
+    secrets, and so does a workflow-level write scope; otherwise a job counts when its own text matches
+    a reason. Without PyYAML the whole workflow counts, which only ever asks for more."""
+    try:
+        import yaml
+    except ImportError:
+        return [text]
+    try:
+        doc = yaml.safe_load(text) or {}
+    except yaml.YAMLError:
+        return [text]
+    jobs = doc.get("jobs") or {}
+    top = {k: v for k, v in doc.items() if k != "jobs"}
+    top_text = yaml.safe_dump(top)
+    whole = bool(re.search(r"^\s*(pull_request_target|workflow_run):", text, re.M)) or bool(
+        re.search(r":\s*write|write-all", yaml.safe_dump(top.get("permissions") or {})))
+    out = []
+    for job in jobs.values():
+        jt = yaml.safe_dump(job, width=10_000)
+        if whole or sensitive(jt) or "secrets.GITHUB_TOKEN" in jt and re.search(r"write", jt):
+            out.append(jt)
+    return out
+
+
+def runs_unowned(repo: Path, text: str, pats: list[str], tracked: set[str]) -> list[str]:
+    found = set()
+    for jt in job_texts(text):
+        for m in LOCAL_USES.finditer(jt):
+            found.add(m.group(1).rstrip("/"))
+        for m in SCRIPT.finditer(jt):
+            if m.group(1) in tracked:
+                found.add(m.group(1))
+    return sorted(f for f in found if not is_owned(f, pats))
 
 
 def owned_paths(codeowners: str) -> set[str]:
@@ -70,6 +128,15 @@ def check(repo: Path) -> list[str]:
         why = sensitive(p.read_text(errors="replace"))
         if why and rel not in owned:
             problems.append(f"{rel}: uses {', '.join(why)}; add `/{rel} @USAREUR-AF/goat-owners` to CODEOWNERS")
+    pats = patterns(co.read_text()) if co.exists() else []
+    tracked = {p.relative_to(repo).as_posix() for p in repo.rglob("*") if p.is_file() and ".git" not in p.parts}
+    for p in wf:
+        rel = p.relative_to(repo).as_posix()
+        if rel not in owned:
+            continue
+        for f in runs_unowned(repo, p.read_text(errors="replace"), pats, tracked):
+            problems.append(f"{rel}: a job that holds a secret or a write scope runs /{f}, which CODEOWNERS "
+                            "does not own; add it to CODEOWNERS")
     present = {p.relative_to(repo).as_posix() for p in wf}
     for rel in sorted(owned - present):
         problems.append(f"CODEOWNERS names /{rel}, which does not exist; remove the line")
@@ -84,13 +151,21 @@ def self_test() -> int:
         (t / ".github/workflows/pub.yml").write_text("jobs:\n  b:\n    permissions:\n      packages: write\n")
         (t / ".github/workflows/sec.yml").write_text("env:\n  X: ${{ secrets.TOKEN }}\n")
         (t / ".github/workflows/tok.yml").write_text("env:\n  X: ${{ secrets.GITHUB_TOKEN }}\n")
+        (t / ".github/workflows/inh.yml").write_text("jobs:\n  c:\n    uses: ./.github/workflows/x.yml\n    secrets: inherit\n")
+        (t / "ops").mkdir()
+        (t / "ops/build.sh").write_text("")
+        (t / "ops/lint.sh").write_text("")
+        (t / ".github/workflows/pub.yml").write_text(
+            "jobs:\n  b:\n    permissions:\n      packages: write\n    steps:\n      - run: bash ops/build.sh\n"
+            "  l:\n    permissions:\n      contents: read\n    steps:\n      - run: bash ops/lint.sh\n")
         (t / "CODEOWNERS").write_text("/.github/workflows/pub.yml @o\n/.github/workflows/gone.yml @o\n")
         got = check(t)
-        want = ["sec.yml", "gone.yml"]
-        if len(got) != 2 or not all(any(w in g for g in got) for w in want) or any("plain" in g or "tok.yml" in g for g in got):
-            print("[self-test FAIL] expected refusals for sec.yml and gone.yml only, got:", got)
+        want = ["sec.yml", "inh.yml", "gone.yml", "ops/build.sh"]
+        if len(got) != 4 or not all(any(w in g for g in got) for w in want) or any(
+                "plain" in g or "tok.yml" in g or "lint.sh" in g for g in got):
+            print("[self-test FAIL] expected refusals for sec.yml, inh.yml, gone.yml and ops/build.sh only, got:", got)
             return 1
-    print("[self-test ok] an unowned sensitive workflow and a stale CODEOWNERS line are refused")
+    print("[self-test ok] an unowned sensitive workflow, an unowned script a write-scoped job runs, and a stale line are refused")
     return 0
 
 

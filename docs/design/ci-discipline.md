@@ -214,19 +214,24 @@ A person reviews only a change that can reach a secret, publishing or signing (A
   `packages: write`, `id-token: write`, `contents: write` or `attestations: write`, runs on
   `pull_request_target` or `workflow_run`, creates or edits a release, attests, or signs: 46 files today,
   each named on its own line;
+- the code a job holding a secret or a write scope runs: all of `.github/actions/`, the scripts of the
+  `pull_request_target` checks (`.github/leak-gate/`, `.github/dco/`, `.github/contributor-trust/`), and
+  each script such a job calls, named one by one;
 - `ops/ci/check-sensitive-workflows-owned.py`, the check below.
 
 `CODEOWNERS` matches paths, not contents. `check-sensitive-workflows-owned.py`, run by the
 `sensitive-workflows-owned` job of `upstream-pins.yml` on every pull request and merge group, fails when a workflow that
-does one of the things above has no line of its own in `CODEOWNERS`, and when a line names a workflow that
-no longer exists. A workflow that starts to publish therefore fails until it is listed, and the listing
+does one of the things above has no line of its own in `CODEOWNERS`; when a job of such a workflow that
+holds a secret, a write scope or an environment (every job, under `pull_request_target`, `workflow_run` or
+a workflow-level write scope) runs a local action or a script that `CODEOWNERS` does not own; and when a
+line names a workflow that no longer exists. A workflow that starts to publish therefore fails until it is listed, and the listing
 needs an owner's review. Every other change under `.github/` is reviewed by the automated reviewer,
 zizmor and actionlint (`workflow-lint.yml`), not by a person.
 
 With the `main` ruleset's "require review from code owners" on and its approval count left at 0, a pull
 request that changes an owned path needs one approving review from a member of `goat-owners` who is not
-its author; any other pull request merges as before. Measured over the 30 days to 10 December 2026, 171 of
-the 2,372 commits merged to `main` touched an owned path, about 5.7 approvals a day.
+its author; any other pull request merges as before. Measured over the 30 days to 10 December 2026, 180 of
+the 2,372 commits merged to `main` touched an owned path, about 6.0 approvals a day.
 
 Status: `CODEOWNERS`, the check and its workflow are built. The ruleset settings are designed, not built:
 "require review from code owners", and `sensitive-workflows-owned` as a required check pinned to the

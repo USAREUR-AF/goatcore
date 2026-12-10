@@ -10,8 +10,9 @@
 # CODEOWNERS matches paths, not contents, so each workflow that uses an environment
 # or a secret, publishes, signs, releases, or runs on pull_request_target or
 # workflow_run is named below. ops/ci/check-sensitive-workflows-owned.py fails CI
-# when such a workflow is missing here, or when a line names a workflow that no
-# longer exists.
+# when such a workflow is missing here, when such a workflow runs a local action or
+# script from a job holding a secret or a write scope and that code is not owned,
+# or when a line names a workflow that no longer exists.
 
 # This file and Dependabot's configuration
 /CODEOWNERS                                                 @USAREUR-AF/goat-owners
@@ -29,7 +30,23 @@
 # Signing and deploy-verification code
 /crates/goatbuilder/src/update/                             @USAREUR-AF/goat-owners
 /crates/goatbuilder/src/provenance_claim.rs                 @USAREUR-AF/goat-owners
-/.github/actions/attest-image/                              @USAREUR-AF/goat-owners
+
+# Code that a job holding a secret or a write scope runs: every local action, the
+# pull_request_target checks' scripts, and each script such a job calls. The check
+# below fails when a workflow listed here runs an unowned one from such a job.
+/.github/actions/                                           @USAREUR-AF/goat-owners
+/.github/leak-gate/                                         @USAREUR-AF/goat-owners
+/.github/dco/                                               @USAREUR-AF/goat-owners
+/.github/contributor-trust/                                 @USAREUR-AF/goat-owners
+/ops/base-images/base-images.py                             @USAREUR-AF/goat-owners
+/ops/release/stable.py                                      @USAREUR-AF/goat-owners
+/ops/scripts/translate-ftl.py                               @USAREUR-AF/goat-owners
+/ops/postgres/spock/ci-image.sh                             @USAREUR-AF/goat-owners
+/ops/zenoh/pqc-image/smoke-fips.sh                          @USAREUR-AF/goat-owners
+/ops/ory-consent/tests/verify-patched.sh                    @USAREUR-AF/goat-owners
+/ops/ci/peering-fixtures.sh                                 @USAREUR-AF/goat-owners
+/ops/ci/ansible-collections.sh                              @USAREUR-AF/goat-owners
+/ops/ci/check-no-agent-references.sh                        @USAREUR-AF/goat-owners
 
 # Workflows that can reach a secret, publish or sign
 /.github/workflows/_image-build.yml                         @USAREUR-AF/goat-owners
