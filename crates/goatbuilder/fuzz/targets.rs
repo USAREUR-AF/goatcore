@@ -598,11 +598,7 @@ pub fn inclusion_proof(data: &[u8]) {
     };
     let (index, size) = (word(0), word(8));
     let rest = data.get(16..).unwrap_or_default();
-    let hashes: Vec<[u8; 32]> = rest
-        .chunks_exact(32)
-        .take(70)
-        .map(|c| c.try_into().unwrap())
-        .collect();
+    let hashes: Vec<[u8; 32]> = rest.as_chunks::<32>().0.iter().take(70).copied().collect();
     let body = &rest[hashes.len() * 32..];
     let raw = Inclusion {
         index,
