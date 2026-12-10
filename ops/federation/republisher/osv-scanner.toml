@@ -28,4 +28,4 @@ reason = "lz4_flex 0.10.0 comes in through zenoh-transport, which requires =0.10
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2023-0071"
-reason = "rsa 0.9.10 comes in through zenoh-transport, which makes an RSA key only for public-key authentication or when its own transport/unicast/max_links is above 1; every binary built from this lock file builds its Zenoh config in code and sets neither, and no fixed 0.9 release exists."
+reason = "rsa 0.9.10 comes in through zenoh-transport, which makes an RSA key only for public-key authentication or a multilink session; no goat Zenoh configuration enables either, and no fixed 0.9 release exists."
