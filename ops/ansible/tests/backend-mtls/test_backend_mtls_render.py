@@ -45,6 +45,18 @@ SITE_VARS = {
     "dynamic_dir": "/etc/traefik/dynamic",
     "acme_email": "acme@example.org",
 }
+def default_authority_vars():
+    """The variables traefik-acme.yml sets from ops/acme/authorities.yaml for a goatnet
+    that names no authority (ADR 1278): the overlay template reads them."""
+    listed = yaml.safe_load((ANSIBLE.parent.parent / "ops/acme/authorities.yaml").read_text())
+    name = listed["acme_default_authority"]
+    entry = listed["acme_authorities"][name]
+    return {"acme_authority_name": name, "acme_default_authority": name,
+            "acme_ca_server": entry["directory"], "acme_store_file": entry["store_file"],
+            "acme_needs_eab": entry["external_account_binding"]}
+
+
+SITE_VARS.update(default_authority_vars())
 TD = "spiffe://zagros-b.zagros.example.org"
 
 
