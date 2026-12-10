@@ -237,6 +237,193 @@ fn date(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
 }
 
+/// Whether a YAML file's top level is a mapping. `read_yaml` reads any other
+/// top level (a list, a scalar, an empty file) as an empty mapping, which
+/// would pass for a record with no fields.
+fn top_is_mapping(p: &Path) -> bool {
+    std::fs::read_to_string(p)
+        .ok()
+        .and_then(|t| serde_yaml::from_str::<serde_yaml::Value>(&t).ok())
+        .is_some_and(|v| v.is_mapping())
+}
+
+/// What a record or set file reads as when it parses as YAML but is not a
+/// mapping: an error that C2 and C7 report, never an empty record.
+const NOT_A_MAPPING: &str = "not a YAML mapping of fields";
+
+// --- the ladder, typed --------------------------------------------------------------------
+//
+// ops/release/ladder.yaml as the tool accepts it. Every level refuses a key it
+// does not name: a misspelled `gates:` would otherwise read as a hop with no
+// gates, and that hop would graduate on nothing, operator-ack included.
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LadderTop {
+    #[serde(default)]
+    rungs: Option<Vec<Value>>,
+    #[serde(default)]
+    hops: Option<Vec<Value>>,
+    #[serde(default)]
+    class_overrides: Option<Map<String, Value>>,
+    #[serde(default)]
+    legacy_skew_allowlist: Option<Map<String, Value>>,
+    /// `rehearsals: required` turns on ops/release/rehearsal_gate.py; this tool
+    /// only accepts the key.
+    #[serde(default)]
+    #[allow(dead_code)]
+    rehearsals: Option<Value>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rung {
+    pub name: String,
+    #[serde(default)]
+    pub goatnet: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    /// Prose for the reader of ladder.yaml.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub role: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Hop {
+    pub from: String,
+    pub to: String,
+    /// Read from the document by C10 and readiness (`live_hop`).
+    #[allow(dead_code)]
+    pub status: Option<String>,
+    pub gates: Vec<Gate>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HopDoc {
+    from: String,
+    to: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    gates: Option<Vec<Value>>,
+}
+
+/// One gate of a hop: `- soak` or `- {id: soak, min_days: 1}`.
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gate {
+    pub id: String,
+    #[serde(default)]
+    pub min_days: Option<i64>,
+    #[serde(default)]
+    pub max_memory_fraction: Option<f64>,
+    /// Read from the document by `runtime_health_settings`.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub require_memory_limit: Option<bool>,
+    /// Read from the document by C10.
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub records_opened_from: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClassOverride {
+    #[serde(default)]
+    pub class: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowRow {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct Ladder {
+    pub rungs: Vec<Rung>,
+    pub hops: Vec<Hop>,
+    /// In file order, as C1 reports them.
+    pub class_overrides: Vec<(String, ClassOverride)>,
+    pub legacy_skew_allowlist: Vec<(String, AllowRow)>,
+}
+
+fn typed<T: serde::de::DeserializeOwned>(v: &Value, at: &str) -> std::result::Result<T, String> {
+    serde_json::from_value(v.clone()).map_err(|e| format!("ladder.yaml {at}: {e}"))
+}
+
+/// The ladder as typed structs, or the first thing wrong with it, located.
+pub fn parse_ladder(v: &Value) -> std::result::Result<Ladder, String> {
+    let top: LadderTop =
+        serde_json::from_value(v.clone()).map_err(|e| format!("ladder.yaml: {e}"))?;
+    let mut ladder = Ladder::default();
+    for (i, r) in top.rungs.unwrap_or_default().iter().enumerate() {
+        ladder.rungs.push(typed(r, &format!("rungs[{i}]"))?);
+    }
+    for (i, h) in top.hops.unwrap_or_default().iter().enumerate() {
+        let at = match (
+            get(h, "from").and_then(|x| x.as_str()),
+            get(h, "to").and_then(|x| x.as_str()),
+        ) {
+            (Some(f), Some(t)) => format!("hops[{i}] ({f}->{t})"),
+            _ => format!("hops[{i}]"),
+        };
+        let doc: HopDoc = typed(h, &at)?;
+        let mut gates = Vec::new();
+        for (j, g) in doc.gates.unwrap_or_default().iter().enumerate() {
+            let gate = match g {
+                Value::String(id) => Gate {
+                    id: id.clone(),
+                    ..Gate::default()
+                },
+                Value::Object(_) => typed(g, &format!("{at} gates[{j}]"))?,
+                _ => {
+                    return Err(format!(
+                        "ladder.yaml {at} gates[{j}]: a gate is an id or a mapping with `id:`"
+                    ))
+                }
+            };
+            if !KNOWN_GATES.contains(&gate.id.as_str()) {
+                return Err(format!(
+                    "ladder.yaml {at} gates[{j}]: unknown gate id {} (known: {})",
+                    py_repr(Some(&json!(gate.id))),
+                    KNOWN_GATES.join(", ")
+                ));
+            }
+            gates.push(gate);
+        }
+        ladder.hops.push(Hop {
+            from: doc.from,
+            to: doc.to,
+            status: doc.status,
+            gates,
+        });
+    }
+    for (name, o) in top.class_overrides.unwrap_or_default() {
+        let row = typed(&o, &format!("class_overrides.{name}"))?;
+        ladder.class_overrides.push((name, row));
+    }
+    for (name, o) in top.legacy_skew_allowlist.unwrap_or_default() {
+        let row = if o.is_null() {
+            AllowRow::default()
+        } else {
+            typed(&o, &format!("legacy_skew_allowlist.{name}"))?
+        };
+        ladder.legacy_skew_allowlist.push((name, row));
+    }
+    Ok(ladder)
+}
+
+fn ladder_problem(v: &Value) -> Option<String> {
+    parse_ladder(v).err()
+}
+
 impl Tree {
     pub fn new(repo: &Path) -> Self {
         Tree {
@@ -262,9 +449,16 @@ impl Tree {
             .to_string()
     }
 
-    /// (ladder, rungs, live rungs)
+    /// (ladder, rungs, live rungs). A ladder that does not parse as
+    /// [`LadderFile`] is refused before anything reads it.
     pub fn load_ladder(&self) -> Result<(Value, Vec<Value>, Vec<Value>)> {
         let ladder = read_yaml(&self.ladder_path())?;
+        if !top_is_mapping(&self.ladder_path()) {
+            return Err(die("ladder.yaml is not a YAML mapping"));
+        }
+        if let Some(problem) = ladder_problem(&ladder) {
+            return Err(die(problem));
+        }
         let rungs: Vec<Value> = get(&ladder, "rungs")
             .and_then(|r| r.as_array())
             .cloned()
@@ -305,7 +499,7 @@ impl Tree {
 
     fn read_record(&self, p: &Path) -> Record {
         match read_yaml(p) {
-            Ok(Value::Object(doc)) => Record {
+            Ok(Value::Object(doc)) if !doc.is_empty() || top_is_mapping(p) => Record {
                 path: p.to_path_buf(),
                 doc,
                 error: None,
@@ -313,7 +507,7 @@ impl Tree {
             Ok(_) => Record {
                 path: p.to_path_buf(),
                 doc: Map::new(),
-                error: None,
+                error: Some(NOT_A_MAPPING.into()),
             },
             Err(e) => Record {
                 path: p.to_path_buf(),
@@ -598,11 +792,22 @@ fn gate_failures(rec: &Record, hop: &Value, today: NaiveDate) -> Result<Vec<Stri
                     fails.push("evidence.preprod_convergence is empty (name the goat health consistency band / console render / M-doc)".to_string());
                 }
             }
-            "validation-evidence" if !rec.evidence("validation") => {
-                fails.push("evidence.validation is empty".to_string());
+            "validation-evidence" => {
+                if !rec.evidence("validation") {
+                    fails.push("evidence.validation is empty".to_string());
+                }
             }
             "runtime-health" => fails.extend(runtime_health_failures(rec, hop, &g)),
-            _ => {}
+            // supplied at graduate time with --ack (needs_ack)
+            "operator-ack" => {}
+            other => {
+                return Err(die(format!(
+                    "unknown gate id {} on hop {}->{} — a gate this tool cannot evaluate is never passed",
+                    py_repr(Some(&json!(other))),
+                    py_opt(get(hop, "from")),
+                    py_opt(get(hop, "to"))
+                )))
+            }
         }
     }
     Ok(fails)
@@ -1142,6 +1347,24 @@ fn cmd_open(t: &Tree, component: &str, reference: &str, reason: &str, o: &mut Ou
     Ok(0)
 }
 
+/// Graduation runs only on a tree `promote check` passes: the record it marks
+/// and the fold it prints are reviewed against the same invariants CI holds
+/// the PR to. Prints the check's own lines and returns true when it fails.
+fn refused_by_check(t: &Tree, verb: &str, o: &mut Out) -> Result<bool> {
+    let (failures, ..) = check_failures(t)?;
+    if failures.is_empty() {
+        return Ok(false);
+    }
+    o.err(format!(
+        "{verb}: REFUSING — `promote check` fails on this tree ({} failure(s)); graduation runs only on a tree it passes:",
+        failures.len()
+    ));
+    for f in failures {
+        o.err(format!("  {f}"));
+    }
+    Ok(true)
+}
+
 /// `graduate <component> --ack NAME`. `from_set` is the set path's internal call.
 /// `override_runtime_health` is `--override-runtime-health REASON`.
 pub fn cmd_graduate(
@@ -1191,6 +1414,9 @@ pub fn cmd_graduate(
             o.err("  or take this component out of the set (edit the file, in a reviewed PR) if it genuinely moves alone.");
             return Ok(1);
         }
+    }
+    if refused_by_check(t, "graduate", o)? {
+        return Ok(1);
     }
     if let Some(reason) = override_runtime_health {
         let reason = reason.trim();
@@ -1273,6 +1499,9 @@ fn cmd_graduate_set(t: &Tree, name: &str, ack: Option<&str>, o: &mut Out) -> Res
             py_repr(Some(&json!(name))),
             py_repr(doc.get("state"))
         )));
+    }
+    if refused_by_check(t, "graduate-set", o)? {
+        return Ok(1);
     }
     let (pre, _prod) = preprod_prod(&live)?;
     let hop = hop_preprod_prod(&ladder)?;
@@ -1481,58 +1710,47 @@ pub fn check_failures(t: &Tree) -> Result<(Vec<String>, usize, usize, usize, usi
         .and_then(|g| g.as_object())
         .map(|m| m.keys().cloned().collect())
         .unwrap_or_default();
-    for r in &live {
-        if !goatnets.contains(&rung_goatnet(r)) {
+    // load_ladder refused a ladder that does not parse; unknown gate ids among it.
+    let typed_ladder = parse_ladder(&ladder).map_err(die)?;
+    for r in typed_ladder
+        .rungs
+        .iter()
+        .filter(|r| r.status.as_deref() == Some("live"))
+    {
+        if !r.goatnet.as_ref().is_some_and(|g| goatnets.contains(g)) {
             failures.push(format!(
                 "C1: live rung {} names goatnet {} not present in fleet-pins.yaml",
-                py_repr(get(r, "name")),
-                py_repr(get(r, "goatnet"))
+                py_repr(Some(&json!(r.name))),
+                py_repr(r.goatnet.as_ref().map(|g| json!(g)).as_ref())
             ));
         }
     }
-    for h in get(&ladder, "hops")
-        .and_then(|h| h.as_array())
-        .cloned()
-        .unwrap_or_default()
-    {
-        for g in gates(&h) {
-            let gid = gate_id(&g);
-            if !KNOWN_GATES.contains(&gid.as_str()) {
-                failures.push(format!(
-                    "C1: unknown gate id {}",
-                    py_repr(Some(&json!(gid)))
-                ));
+    for h in &typed_ladder.hops {
+        for g in h.gates.iter().filter(|g| g.id == "runtime-health") {
+            let hop_name = format!("{}->{}", h.from, h.to);
+            let frac = g
+                .max_memory_fraction
+                .unwrap_or(RUNTIME_HEALTH_MAX_MEMORY_FRACTION);
+            if !(frac > 0.0 && frac <= 1.0) {
+                failures.push(format!("C1: hop {hop_name} runtime-health max_memory_fraction must be a number in (0, 1]"));
             }
-            if gid == "runtime-health" && g.is_object() {
-                let hop_name = format!("{}->{}", py_opt(get(&h, "from")), py_opt(get(&h, "to")));
-                let frac = get(&g, "max_memory_fraction")
-                    .cloned()
-                    .unwrap_or_else(|| json!(RUNTIME_HEALTH_MAX_MEMORY_FRACTION));
-                if !frac.as_f64().map(|f| f > 0.0 && f <= 1.0).unwrap_or(false) {
-                    failures.push(format!("C1: hop {hop_name} runtime-health max_memory_fraction must be a number in (0, 1]"));
-                }
-                let md = get(&g, "min_days").cloned().unwrap_or_else(|| json!(1));
-                if !md.as_i64().map(|d| d >= 1).unwrap_or(false) {
-                    failures.push(format!("C1: hop {hop_name} runtime-health min_days must be a whole number of days >= 1"));
-                }
+            if g.min_days.unwrap_or(1) < 1 {
+                failures.push(format!("C1: hop {hop_name} runtime-health min_days must be a whole number of days >= 1"));
             }
         }
     }
-    if let Some(Value::Object(ov)) = get(&ladder, "class_overrides") {
-        for (name, o) in ov {
-            if !CLASSES.contains(&s_of(get(o, "class")).unwrap_or_default().as_str()) {
-                failures.push(format!("C1: class_overrides.{name} has unknown class"));
-            }
-            if !get(o, "reason").map(truthy).unwrap_or(false) {
-                failures.push(format!("C1: class_overrides.{name} missing reason"));
-            }
+    let filled = |s: &Option<String>| s.as_deref().is_some_and(|s| !s.is_empty());
+    for (name, o) in &typed_ladder.class_overrides {
+        if !CLASSES.contains(&o.class.as_deref().unwrap_or_default()) {
+            failures.push(format!("C1: class_overrides.{name} has unknown class"));
+        }
+        if !filled(&o.reason) {
+            failures.push(format!("C1: class_overrides.{name} missing reason"));
         }
     }
-    if let Some(Value::Object(al)) = get(&ladder, "legacy_skew_allowlist") {
-        for (name, row) in al {
-            if !get(row, "reason").map(truthy).unwrap_or(false) {
-                failures.push(format!("C1: legacy_skew_allowlist.{name} missing reason"));
-            }
+    for (name, row) in &typed_ladder.legacy_skew_allowlist {
+        if !filled(&row.reason) {
+            failures.push(format!("C1: legacy_skew_allowlist.{name} missing reason"));
         }
     }
     // C2 — records
@@ -4144,6 +4362,161 @@ mod driver_tests {
         w("20260903-cccccccccccc.yaml", "component: comp\nclass: ladder\ncandidate_ref: 'r@sha256:c'\nstate: candidate\nopened: '2026-09-03'\n");
         w("20260804-dddddddddddd.yaml", "component: comp\nclass: ladder\ncandidate_ref: 'r@sha256:d'\nstate: graduated\nopened: '2026-08-04'\n");
         d
+    }
+
+    const OLD: &str = "r@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const NEW: &str = "r@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const RUNGS: &str = "rungs:\n  - {name: dev, goatnet: zagros_dev, status: live, role: r}\n  - {name: preprod, goatnet: zagros, status: live}\n  - {name: prod, goatnet: zagros_prod, status: live}\n";
+    const PROD_HOP: &str = "hops:\n  - from: preprod\n    to: prod\n    status: live\n    gates:\n      - id: candidate-record\n      - {id: soak, min_days: 1}\n      - validation-evidence\n      - id: operator-ack\n";
+
+    /// A tree with one candidate on preprod, every gate met but the ack, and
+    /// `promote check` clean.
+    fn ready_tree(name: &str, hops: &str) -> crate::testdir::Held<PathBuf> {
+        let d = crate::testdir::path(&format!("goatbuilder-promote-{name}-"));
+        let recs = d.join("ops/release/records/comp");
+        std::fs::create_dir_all(&recs).unwrap();
+        std::fs::create_dir_all(d.join("ops/pins")).unwrap();
+        std::fs::write(d.join("ops/release/ladder.yaml"), format!("{RUNGS}{hops}")).unwrap();
+        std::fs::write(d.join("ops/pins/fleet-pins.yaml"), format!("goatnets:\n  zagros_dev: {{members: [m1]}}\n  zagros: {{members: [m2]}}\n  zagros_prod: {{members: [m3]}}\ncomponents:\n  comp:\n    var: comp_image\n    fleet: \"{OLD}\"\n    deviations:\n      zagros:\n        value: \"{NEW}\"\n        reason: rc\n")).unwrap();
+        std::fs::write(recs.join("20260901-bbbbbbbbbbbb.yaml"), format!("component: comp\nclass: ladder\ncandidate_ref: '{NEW}'\nprevious_fleet_ref: '{OLD}'\nstate: candidate\nopened: '2026-09-01'\nevidence:\n  validation: rows PASS\n  preprod_convergence: console\n")).unwrap();
+        d
+    }
+
+    fn graduate(d: &Path) -> (Vec<String>, i32) {
+        call(
+            d,
+            &Sub::Graduate {
+                component: "comp".into(),
+                ack: Some("A Person".into()),
+                override_runtime_health: None,
+            },
+        )
+    }
+
+    #[test]
+    fn a_well_formed_ladder_parses_and_its_candidate_graduates() {
+        let d = ready_tree("ladder-ok", PROD_HOP);
+        let (_, code) = call(&d, &Sub::Check);
+        assert_eq!(code, 0);
+        let (lines, code) = graduate(&d);
+        assert_eq!(code, 0, "{lines:?}");
+        assert!(
+            lines.iter().any(|l| l.starts_with("record graduated: ")),
+            "{lines:?}"
+        );
+    }
+
+    /// A misspelled `gates:` read as a hop with no gates, so the hop graduated
+    /// on nothing and dropped the operator ack. It is refused, by name and place.
+    #[test]
+    fn a_misspelled_gates_key_is_refused() {
+        let d = ready_tree("ladder-gats", &PROD_HOP.replace("    gates:", "    gats:"));
+        let err = Tree::new(&d).load_ladder().unwrap_err().to_string();
+        assert!(
+            err.contains("ladder.yaml hops[0] (preprod->prod): unknown field `gats`"),
+            "{err}"
+        );
+        let (lines, code) = call(&d, &Sub::Check);
+        assert_eq!(code, 1);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("C1 FAIL: ladder.yaml unreadable") && l.contains("`gats`")),
+            "{lines:?}"
+        );
+        let (lines, code) = graduate(&d);
+        assert_eq!(code, 1);
+        assert!(
+            !lines.iter().any(|l| l.starts_with("record graduated")),
+            "{lines:?}"
+        );
+        // and at every other level
+        for (from, to, field) in [
+            ("rungs:\n", "rungz:\n", "`rungz`"),
+            ("status: live, role: r", "staus: live, role: r", "`staus`"),
+            (
+                "{id: soak, min_days: 1}",
+                "{id: soak, min_day: 1}",
+                "`min_day`",
+            ),
+        ] {
+            let d = ready_tree("ladder-typo", PROD_HOP);
+            let p = d.join("ops/release/ladder.yaml");
+            let text = std::fs::read_to_string(&p).unwrap().replacen(from, to, 1);
+            std::fs::write(&p, text).unwrap();
+            let err = Tree::new(&d).load_ladder().unwrap_err().to_string();
+            assert!(err.contains(&format!("unknown field {field}")), "{err}");
+        }
+    }
+
+    /// An unknown gate id was skipped, so it passed. It is refused when the
+    /// ladder loads, and gate_failures refuses one it is handed directly.
+    #[test]
+    fn an_unknown_gate_id_is_refused() {
+        let d = ready_tree("ladder-sok", &PROD_HOP.replace("{id: soak,", "{id: sok,"));
+        let err = Tree::new(&d).load_ladder().unwrap_err().to_string();
+        assert!(
+            err.contains("ladder.yaml hops[0] (preprod->prod) gates[1]: unknown gate id 'sok'"),
+            "{err}"
+        );
+        let (lines, code) = graduate(&d);
+        assert_eq!(code, 1, "{lines:?}");
+        let hop = json!({"from": "preprod", "to": "prod", "gates": [{"id": "sok"}]});
+        let rec = Record {
+            path: PathBuf::from("r.yaml"),
+            doc: Map::new(),
+            error: None,
+        };
+        let err = gate_failures(&rec, &hop, NaiveDate::from_ymd_opt(2026, 9, 9).unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("unknown gate id 'sok' on hop preprod->prod"),
+            "{err}"
+        );
+    }
+
+    /// A record that is YAML but not a mapping read as an empty record with no
+    /// error. It is an error: C2 names it.
+    #[test]
+    fn a_non_mapping_record_is_an_error_check_names() {
+        let d = ready_tree("record-list", PROD_HOP);
+        let p = d.join("ops/release/records/comp/20260902-cccccccccccc.yaml");
+        std::fs::write(&p, "- component: comp\n- state: candidate\n").unwrap();
+        let recs = Tree::new(&d).load_records();
+        let bad = recs.iter().find(|r| r.path == p).unwrap();
+        assert_eq!(bad.error.as_deref(), Some(NOT_A_MAPPING));
+        let (failures, ..) = check_failures(&Tree::new(&d)).unwrap();
+        assert!(failures.iter().any(|f| f == "C2: ops/release/records/comp/20260902-cccccccccccc.yaml unparseable: not a YAML mapping of fields"), "{failures:?}");
+    }
+
+    /// graduate runs the check `promote check` runs, and refuses on its lines.
+    #[test]
+    fn graduate_refuses_a_tree_check_refuses() {
+        let d = ready_tree("grad-c6", PROD_HOP);
+        // an open record for a ref preprod no longer runs: C6
+        std::fs::write(
+            d.join("ops/release/records/comp/20260801-aaaaaaaaaaaa.yaml"),
+            format!("component: comp\nclass: ladder\ncandidate_ref: 'r@sha256:{}'\nstate: candidate\nopened: '2026-08-01'\n", "c".repeat(64)),
+        )
+        .unwrap();
+        let (lines, code) = graduate(&d);
+        assert_eq!(code, 1, "{lines:?}");
+        assert!(
+            lines[0].starts_with(
+                "graduate: REFUSING — `promote check` fails on this tree (1 failure(s))"
+            ),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1]
+                .starts_with("  C6: ops/release/records/comp/20260801-aaaaaaaaaaaa.yaml is open"),
+            "{lines:?}"
+        );
+        let text =
+            std::fs::read_to_string(d.join("ops/release/records/comp/20260901-bbbbbbbbbbbb.yaml"))
+                .unwrap();
+        assert!(text.contains("state: candidate"), "{text}");
     }
 
     #[test]

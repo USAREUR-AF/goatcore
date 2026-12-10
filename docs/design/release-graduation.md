@@ -156,6 +156,21 @@ preprod must pass the gate for dev. `graduate --override-runtime-health REASON
 --ack NAME` records an override and proceeds; for a dev override, or a set
 member, the same block is written into the record in the PR.
 
+**The ladder's shape is checked before any gate is read** (built). Both tools
+parse `ladder.yaml` against one fixed shape: top level `rungs`, `hops`,
+`class_overrides`, `legacy_skew_allowlist`, `rehearsals`; a rung `name`,
+`goatnet`, `status`, `role`; a hop `from`, `to`, `status`, `gates`; a gate an id
+or a mapping of `id`, `min_days`, `max_memory_fraction`, `require_memory_limit`,
+`records_opened_from`; a `class_overrides` row `class`, `reason`; an allowlist
+row `reason`. A key outside it, a value of the wrong type, or a gate id that is
+not one of the six ids in the table above refuses every command that reads the ladder, naming
+the place (`ladder.yaml hops[1] (preprod->prod): unknown field `gats``), and
+`check` fails C1 with that line. A misspelled `gates:` therefore cannot read as
+a hop with no gates. goatbuilder parses into typed structs with serde's
+`deny_unknown_fields` (`crates/goatbuilder/src/promote.rs`); `graduate.py`
+checks the same shape and prints the same words. A gate id that reaches the
+gate evaluation without passing that parse is refused there too, never skipped.
+
 Evidence gates are **presence** checks: the tool requires the record to name
 evidence; it cannot verify the evidence is true. That signature is the
 operator's. The dev→preprod hop (planned) carries record + validation gates
@@ -169,7 +184,7 @@ only — soak and ack weight belongs at the prod boundary.
 |---|---|
 | `status` | cross-rung matrix per component, graded: `aligned` / `candidate` / `hotfix-backfill-owed` / `env-local` / `legacy-declared` / `UNDECLARED-SKEW`; every adjacent hop (dev→preprod, preprod→prod) is graded and the component carries its worst hop, so a deviation on the middle rung alone is seen; lists open records, and every member deviation off its rung's value (ADR 1256) |
 | `open <c> --ref --reason` | writes the candidate record; **prints** the exact preprod deviation edit |
-| `graduate <c> --ack` | verifies every hop gate, marks the record graduated, **prints** the fold-to-fleet edit; with no ladder candidate open it closes the component's open hotfix record instead — a fastlane's backfill. `--override-runtime-health REASON` writes the override (§3) and graduates past a failing runtime-health gate |
+| `graduate <c> --ack` | runs `check` (§6) first and refuses, printing its failures, on a tree it fails (`graduate-set` does the same); then verifies every hop gate, marks the record graduated, **prints** the fold-to-fleet edit; with no ladder candidate open it closes the component's open hotfix record instead — a fastlane's backfill. `--override-runtime-health REASON` writes the override (§3) and graduates past a failing runtime-health gate |
 | `hotfix <c> --ref --reason --ack` | writes the hotfix record; prints the prod deviation edit, and names every prod member whose own deviation would keep it off the hotfix, with its two ways out: delete the deviation, or keep it with `over:` set to the hotfix ref (ADR 1256; `generate-pins.py --check` refuses until each is decided) |
 | `check` | CI invariants C1–C10 (§6); C9 fails an open hotfix record older than three days with no validation evidence |
 
@@ -269,8 +284,10 @@ record stops governing when a reviewed pull request sets its result to
 
 ## 6. CI invariants (`graduate.py check`, in the CI of the repository that declares the rungs, unfiltered)
 
-C1 ladder well-formed, rungs name real goatnets, gates/classes known, every
-override and allowlist row carries a reason · C2 records parse, name real
+C1 ladder well-formed (the shape in §4, refused before anything else runs),
+rungs name real goatnets, gates/classes known, every override and allowlist row
+carries a reason · C2 records parse as YAML mappings (a list, a scalar or an
+empty file is unparseable, never an empty record), name real
 components, digest-pinned refs, hotfix ⇒ ack, a `soak_waiver:` carries a reason
 and an explicit `by` (`null` allowed, absent not), a `runtime_health_override:`
 names a non-empty `by` and `reason` per rung · C3 preprod-ahead skew ⇒ open
