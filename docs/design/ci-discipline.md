@@ -72,6 +72,19 @@ GitHub keeps at most 10 GB of Actions cache per repository. Past that, it evicts
 - On merge-queue run 48292436473, `rust` logged `No cache found` and built cold. Afterwards the queue branch held its own 1.07 GB copy, which no other ref can read. `bats-bash32` missed and saved on the queue branch.
 - On pull-request run 48307597178, while `main` held its copy, `rust` logged a full match on `v0-rust-rust-Linux-x64-e198e085-ceee65fc`, and every `go-vuln` job hit its `setup-go` key.
 
+## The rust job in shards
+
+`ci.yml`'s `rust` job builds both Rust workspaces and runs their tests in one runner. On pull requests it takes 19 to 30 minutes (median about 25, eight successful runs on 2026-12-10), and nearly all of it is the tools workspace's tests: in run 48482591868 its build took 1 min 10 s, compiling its tests 2 min 23 s, and running them about 25 minutes.
+
+Built, not yet required: two jobs beside `rust`, on the same condition as its full mode (`needs.changes.outputs.rust == 'full'`), not in `ci-result`'s `needs`:
+
+- `rust-build` restores the cache `rust` saves on `main` (`Swatinem/rust-cache` with `shared-key: rust`, saving nothing), builds both workspaces, runs their doctests (`cargo test --doc`, which cargo-nextest does not run), the i18n floor check and the tutorials' rehearsals, and archives each workspace's test binaries with `cargo nextest archive`. cargo-nextest comes from its GitHub release, checked against the SHA-256 the workflow pins (`ops/ci/install-cargo-nextest.sh`).
+- `rust-test`, three shards, each downloads the two archives and runs one hash partition of each workspace's tests (`--partition hash:<n>/3`, so a test stays on the same shard from run to run), compiling nothing. The relay workspace skips the source-IP steering test, as `rust` and `goat-relay.yml` do.
+
+cargo-nextest runs each test in its own process. Run locally from the archive on main at 3f3e7cd17, the tools workspace's first shard passed every test (1,411 run, 1,411 passed).
+
+When the two jobs have run green on `main`, `ci-result` takes `rust-build` and `rust-test` in place of `rust`, and `rust` keeps only its cache mode (designed, not built). The required checks themselves do not change: the ruleset names `ci-result`.
+
 ## Adding a required gate
 
 A new required gate is proven by a tagless clone and a `workflow_dispatch` run before its pull request merges. A check the ruleset requires holds every queue entry, so a gate that passes only in its author's checkout stops the whole queue.
