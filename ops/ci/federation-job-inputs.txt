@@ -24,3 +24,4 @@ crates/goatbuilder/src/federate/*
 crates/goat-federation/*
 .github/workflows/ci.yml
 ops/ci/job-reads.py
+ops/ci/pip/requirements-ansible-ci.txt
