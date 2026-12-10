@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Proposed. Designed, not built: the two modes, the drift report, the eviction re-issue, the passkey ceremony record, the re-enrolment intents and links, the root-of-trust check, the data-only check and the privileged review page. Built parts it reuses: `goatbuilder extract` (in part) and the release checks of ADRs 1252, 1316 and 1317 (in part) |
+| Status | Proposed. Designed, not built: passkeys as the first factor (decision 11), the two modes, the drift report, the eviction re-issue, the passkey ceremony record, the re-enrolment intents and links, the root-of-trust check, the data-only check and the privileged review page. Built parts it reuses: `goatbuilder extract` (in part) and the release checks of ADRs 1252, 1316 and 1317 (in part) |
 | Date | 2026-12-10 |
 | Deciders | maintainer |
 | Repo scope | goat core (goatbuilder `extract` and `import`, the identity, mesh and workload-identity planes, the portal registry) |
@@ -13,14 +13,16 @@
 
 ## TL;DR (for a layperson)
 
-A site can be rebuilt for two different reasons, and the rebuild now says which. A **hygiene rebuild** is
-routine upkeep: the site is rebuilt from nothing, its people, machines and services come back after the
-usual checks, and they keep the passkeys and machine keys that pass those checks, so nobody notices much.
-An **eviction rebuild** follows a suspected break-in: only the list of who belongs and what role they
-hold comes back. Every key, certificate and service identity is made new, every device must prove it is
-clean before it rejoins, and people sign in again through their sponsor, except someone whose hardware
-security key was registered in a witnessed ceremony, who keeps it. Administrators always go through
-their sponsor. In both modes, settings such as network groups, access rules, routes and DNS are never
+People sign in to a goatnet with a passkey alone, and no password needs to exist: a person without a
+passkey gets a one-time code from their sponsor and registers one. A site can be rebuilt for two
+different reasons, and the rebuild now says which. A **hygiene rebuild** is routine upkeep: the site is
+rebuilt from nothing, its people, machines and services come back after the usual checks, and they keep
+the passkeys and machine keys that pass those checks, so people sign in as they did before. An **eviction
+rebuild** follows a suspected break-in: only the list of who belongs and what role they hold comes back.
+Every key, certificate and service identity is made new, and every device must prove it is clean before
+it rejoins. A person whose hardware security key was registered in a witnessed ceremony keeps it and
+signs straight back in with it; everyone else gets a new one-time code from their sponsor, after the
+sponsor has checked who they are outside the goatnet. Administrators always go through that check. In both modes, settings such as network groups, access rules, routes and DNS are never
 copied from the old site: they are applied again from the goatnet's written configuration, and anything
 the old site had that the configuration does not is listed in a report and stays out until someone
 changes the configuration on purpose.
@@ -117,9 +119,10 @@ is replaced and the record of membership is the only thing trusted.
 ### 4 — In eviction mode a person keeps a hardware passkey registered in a recorded ceremony; everyone else re-binds through their sponsor
 
 **Plain.** A person whose hardware security key was registered in a witnessed enrolment, with its maker's
-attestation checked and recorded at that time, keeps that key and signs in as before. Any other passkey
-is dropped, and the person re-binds: their sponsor confirms them over a channel outside the goatnet and
-hands them a re-enrolment link. Privileged people always re-bind, whatever key they hold.
+attestation checked and recorded at that time, keeps that key and signs in with it alone, as every person
+does once passkeys are the first factor (decision 11). Any other passkey is dropped, and the person
+re-binds: their sponsor confirms them over a channel outside the goatnet and hands them a one-time
+re-enrolment code, with which they register a new passkey. Privileged people always re-bind, whatever key they hold.
 
 **Detail.** A passkey is kept in eviction mode only when all of these hold:
 
@@ -146,7 +149,8 @@ eviction rebuild therefore needs at least two people on that list.
 
 **Reason.** A hardware authenticator whose key cannot leave it, registered in a ceremony that predates
 the compromise, is the one credential an intruder in the site's stores cannot have copied or added.
-Keeping it lets most people sign straight back in. A passkey added later could have been added by the
+Because a passkey is a first factor (decision 11), keeping it lets its holder sign straight back in, with
+no code, no sponsor and no password. A passkey added later could have been added by the
 intruder through a session they held, and a synced passkey lives in an account outside the goatnet.
 Privileged people re-bind anyway, because the cost of one wrong administrator is the whole goatnet and
 the number of them is small.
@@ -224,8 +228,9 @@ enrolment generates a new mesh key and a new fabric key and presents the intent 
 halves; the portal mints a leaf at the slot's new generation and the mesh admits the new peer into the
 intent's groups.
 
-For a person, the link is a single-use Kratos recovery flow for the carried identity id, valid for the
-same window, after which the person registers a new passkey. In eviction mode the link is released only
+For a person, the link is a single-use Kratos recovery code for the carried identity id
+(`POST /admin/recovery/code`), valid for the same window. The code signs the person in once and opens the
+settings page, where they register a new passkey; no password is set at any point (decision 11). In eviction mode the link is released only
 after the out-of-band check of decision 4 is recorded, and it is handed over by the sponsor or approver
 who made the check, never sent to an address held in the old site's stores.
 
@@ -302,6 +307,38 @@ everything-down case the hub's page lists every element of the hub's extract, ro
 created the same week by the same sponsor) is visible, and one sitting avoids approvals drifting apart in
 time. The separation rules keep ADR 1237 D4's rule that no one approves themselves or their own extract.
 
+### 11 — Passkeys are the first factor on every goatnet, and no password needs to exist
+
+**Plain.** A person signs in with a passkey alone. Enrolment gives a new person a one-time code that
+signs them in once so they can register a passkey; a person who loses every passkey re-binds through
+their sponsor the same way. No flow sets or resets a password. Passwords that exist today keep working
+until every person on the goatnet has a passkey, and are then switched off.
+
+**Detail.**
+
+| Part | Decision | State |
+|---|---|---|
+| Sign-in | Kratos's WebAuthn method runs passwordless (`selfservice.methods.webauthn.config.passwordless: true`); the login page looks the person up by their email identifier and asks for a passkey | designed, not built: an `ory` role variable `ory_kratos_passwordless`, default false. Today `kratos.yaml.j2` renders `passwordless: false` |
+| Enrolment | an identity is created without a password; the sponsor or an administrator mints a single-use recovery code for it (`POST /admin/recovery/code`, the recovery flow with the `code` strategy, which `ory_kratos_passwordless` turns on), and the person registers a passkey on the settings page | the flow: measured against Kratos v1.3.1 (below); its role wiring, bootstrap administrators and console onboarding without a password: designed, not built |
+| Recovery | the sponsor re-bind: an out-of-band check by the sponsor (or, failing them, a person on `goatnet_rebuild_approvers`), then a recovery code handed over by that person. Self-service recovery by email is not a recovery path, since control of a mailbox would then be control of the account | designed, not built; the console's recovery-code button is built |
+| Existing passwords | the password method stays on while people register passkeys (`ory_kratos_password_enabled`, default true). Once every person on the goatnet has a passkey its overlay turns passwords off; Kratos then accepts none, and the role refuses passwords off unless passkeys are a first factor. The stored hashes are never read by an extract and never carried by a rebuild (ADR 1237 D1), so the first rebuild of each site removes them | designed, not built: the role variable `ory_kratos_password_enabled`, default true, and the role's refusal of passwords off without passkeys; removing the hashes without a rebuild |
+| Rollout | each goatnet turns it on in its own overlay, and the change climbs the release ladder from the dev goatnet upward; no goatnet's sign-in changes before its overlay sets the variable | — |
+
+The template comment in `kratos.yaml.j2` recorded that passwordless mode deactivated fresh password-only
+identities within minutes. Measured on 2026-12-10 against `oryd/kratos:v1.3.1` alone, with WebAuthn
+passwordless on and the role's identity schema shape: an identity with no credential and an identity with
+only a password both stayed active past five minutes; the browser login flow offered WebAuthn on the
+identifier; an admin recovery code signed a credential-less identity in, and its settings flow offered
+passkey registration, with no password group when the password method was off. Each goatnet checks its
+imported identities' state after its first role run with the variable on.
+
+**Reason.** A password is the credential an intruder can phish, reuse or set through a compromised
+mailbox; a passkey is bound to the goatnet's sign-in origin and its private key stays on the device. With
+a passkey as the first factor, the fast path of decision 4 means what it says: the holder of a kept
+hardware key signs in with nothing else. Without it, every person would still need a new password after
+every rebuild (ADR 1237's consequences), so a kept passkey would save the sponsor's check and nothing
+more.
+
 ## Changes to ADR 1237
 
 ADR 1237 is not rewritten. Its D2, D3 and D7 stand unchanged, and so do D1, D4, D5, D6 and D8 except
@@ -317,6 +354,7 @@ for the sentences below. ADR 1237's accepted reading of D4 (hold and release) st
 | D5, first sentence | "A site severed under ADR 1205 D4 returns by D2 to D4" | A severed site returns by an eviction rebuild (decision 1) through D2 to D4 |
 | D6, first bullet | "Application data, audit records and stores are restored, if at all, by their own retention and offload designs." | In eviction mode each such restore passes the data-only check of decision 9 first |
 | D8, "Rolling, the default" | "Rolling, the default: one site at a time, while the goatnet keeps running." | Not used for an eviction whose scope includes the hub; that environment is rebuilt in the everything-down order (decision 1) |
+| Consequences, first bullet | "People with only a password set a new one. No password or hash is carried, so after a rebuild such a person uses the recovery flow." | Such a person receives a recovery code and registers a passkey; no password is set (decision 11). Once the goatnet has turned passwords off, nobody has only a password |
 | Consequences, first bullet | "A person with a passkey keeps it if the comb passes." | Hygiene mode. In eviction mode, decision 4 |
 | Consequences, second bullet | "A machine may need to re-enrol. It keeps its key only when the comb validates it against the hub's record; otherwise it enrols again." | Hygiene mode. In eviction mode every machine re-enrols with a new key (decisions 3, 6 and 7) |
 
@@ -326,6 +364,7 @@ for the sentences below. ADR 1237's accepted reading of D4 (hold and release) st
 |---|---|
 | Carry every passkey that matches the hub's record, in eviction mode too | An intruder holding a session could register a passkey of their own, which then matches the hub's record; a synced passkey's private key lives in an account outside the goatnet |
 | Drop every passkey in eviction mode, attested hardware keys included | Every person waits on a sponsor's out-of-band check, which for a large site turns an eviction into days, while a hardware key registered in a witnessed ceremony before the compromise cannot have been copied or added by the intruder |
+| Keep the password as the first factor and the passkey as a second factor | Every person needs a new password after every rebuild, because no password is carried; a kept hardware key then saves only the sponsor's check, and a phishable, reusable credential stays the way in |
 | Carry configuration (groups, policies, routes, DNS) in the extract | Makes the extract a second source of configuration with no review, and carries back any rule or route the intruder added; the declared configuration already rebuilds it |
 | One mode, always eviction | Routine rebuilds become too costly to run, so the rebuild path stops being exercised (ADR 0208) |
 | One mode, always hygiene | Leaves every key inside a compromised scope valid after the rebuild |
@@ -337,9 +376,11 @@ for the sentences below. ADR 1237's accepted reading of D4 (hold and release) st
   and every privileged person, re-binds through a sponsor or approver. Every device is reinstalled or
   attested, and network gear is reflashed or listed.
 - **A hardware-key enrolment ceremony becomes worth running for everyone.** Its record is what lets a
-  person keep their key through an eviction. Kratos's WebAuthn configuration
-  (`ops/ansible/roles/ory/templates/ory/kratos.yaml.j2`, `passwordless: false`) gains the attestation
-  request and the ceremony record step.
+  person keep their key through an eviction. The enrolment step gains the attestation request and the
+  ceremony record.
+- **Sign-in changes on each goatnet that turns decision 11 on.** People sign in with a passkey and are
+  enrolled by a one-time code. Until a goatnet's overlay sets `ory_kratos_passwordless`, its sign-in is
+  unchanged: WebAuthn remains a second factor after a password, as `kratos.yaml.j2` has rendered it.
 - **Drift becomes visible.** Each rebuild reports its drift count; a hand-made group or rule that nobody
   declared disappears at the next rebuild of either mode unless it is added to the configuration.
 - **`goatnet_rebuild_approvers` needs at least two people** for an eviction rebuild.
@@ -358,8 +399,8 @@ for the sentences below. ADR 1237's accepted reading of D4 (hold and release) st
 | CP-10 System Recovery and Reconstitution | Reconstitution to the declared state, with a mode that matches the event; the drill of ADR 1237 D7 exercises it |
 | IR-4 Incident Handling | Eviction mode is the eradication and recovery step for a suspected compromise of a site |
 | AC-2 Account Management | Every account is combed at reconstitution (ADR 1237 D4); in eviction mode every account re-binds or keeps only a ceremony-registered authenticator |
-| IA-2 Identification and Authentication (Organizational Users) | Privileged users re-establish multi-factor authentication after an out-of-band identity check |
-| IA-5 Authenticator Management | Authenticators inside the scope are changed on suspected compromise; the ceremony record ties each kept authenticator to verified attestation at issue |
+| IA-2 Identification and Authentication (Organizational Users) | Sign-in is by a passkey, a device-bound authenticator unlocked by the person (decision 11), meeting IA-2(1) and IA-2(2) where the authenticator verifies the user; privileged users re-establish it after an out-of-band identity check |
+| IA-5 Authenticator Management | No password-based authenticator once a goatnet turns passwords off (IA-5(1) then has nothing to govern); authenticators inside the scope are changed on suspected compromise; the ceremony record ties each kept authenticator to verified attestation at issue |
 | SI-7 Software, Firmware, and Information Integrity | Release signatures, reproduction and provenance checked before the rebuild; endpoints reinstalled or attested by measured boot; firmware reflashed from verified images; restores checked for data only |
 | CM-2 Baseline Configuration, CM-3 Configuration Change Control | Configuration is re-applied from the declared baseline only, and anything outside it returns only through a reviewed change; the drift count measures the distance from baseline |
 | SR-11 Component Authenticity | Hardware authenticators are accepted only with attestation to a declared model; firmware images by digest or vendor signature |
@@ -370,6 +411,9 @@ record and the signed review page, and check that every element present on the s
 verdict and every accepted risk a named approver.
 
 ## Trigger conditions for revisit
+
+- A goatnet that turns decision 11 on finds imported identities going inactive, or a surface that cannot
+  complete a passkey sign-in.
 
 - An eviction drill or a real eviction shows the sponsor re-binding takes longer than the site can be out
   of service.
