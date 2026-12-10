@@ -20,6 +20,10 @@
     quiet: true
   when: ory_backend_mtls | bool
 
+- name: backend-mtls | the front door's routes (tasks/backend-mtls-front-door.yml)
+  ansible.builtin.include_tasks: backend-mtls-front-door.yml
+  when: ory_backend_mtls | bool
+
 - name: backend-mtls | the trust domain
   ansible.builtin.set_fact:
     _ory_trust_domain: "{{ spire_trust_domain if spire_trust_domain is defined else (site_id | mandatory) ~ '.' ~ (site_dns_zone | mandatory) }}"
