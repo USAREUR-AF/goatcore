@@ -1,0 +1,62 @@
+# zizmor with its online audits, nightly on main (pin safety P2). Pull requests run
+# zizmor too (workflow-lint.yml), but a pin can go bad with no change here: upstream
+# rebuilds a branch and the pinned commit is left on none (impostor-commit), or a tag
+# moves (ref-version-mismatch). Only the online audits see that, so they run every night
+# against main. A failure opens one issue, or comments on it if it is already open; the
+# title never changes, so there is never a new issue per run.
+name: zizmor-nightly
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: zizmor-nightly
+  cancel-in-progress: false
+jobs:
+  zizmor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    env:
+      ZIZMOR_VERSION: 1.33.1
+      ISSUE_TITLE: "zizmor's online audits fail on main"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: zizmor, online audits
+        id: zizmor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          pipx run --spec "zizmor==${ZIZMOR_VERSION}" zizmor --min-severity medium . > "$RUNNER_TEMP/zizmor.txt" 2>&1
+          rc=$?
+          cat "$RUNNER_TEMP/zizmor.txt"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: open or update the one issue
+        if: steps.zizmor.outputs.rc != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "zizmor ${ZIZMOR_VERSION} with its online audits found problems on main ($(git rev-parse --short HEAD)), run $RUN_URL:"
+            echo
+            echo '```'
+            tail -n 80 "$RUNNER_TEMP/zizmor.txt"
+            echo '```'
+          } > "$RUNNER_TEMP/body.md"
+          n=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$ISSUE_TITLE\" in:title" --json number,title \
+                --jq '[.[] | select(.title == env.ISSUE_TITLE)][0].number // empty')
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/body.md"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$ISSUE_TITLE" --body-file "$RUNNER_TEMP/body.md"
+          fi
+          exit 1

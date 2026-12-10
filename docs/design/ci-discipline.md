@@ -138,6 +138,8 @@ Status of the rules on `main`:
 | `actionlint` | a workflow syntax or expression error, and a shellcheck warning or error in a `run:` step (style and info notes are not gated) | built |
 | `zizmor` | a finding of medium severity or above: an unpinned action (W1), a workflow with no `permissions` (W2) or a write scope it does not use (W3), template injection, a `pull_request_target` or `issue_comment` trigger (W4), a cache restored into a job whose output is published | built |
 
+`.github/workflows/zizmor-nightly.yml` runs zizmor with its online audits on `main` every night, so a pin that goes bad with no change here (upstream rebuilds a branch and leaves the pinned commit on none, or moves a tag) is found the next morning. A failure opens one issue, "zizmor's online audits fail on main", or comments on it while it is open; it never opens a second one. Built.
+
 An accepted zizmor finding carries its reason where it is accepted. A rule accepted for the whole repository is disabled in `.github/zizmor.yml` with the reason beside it: `artipacked` (no step uploads the checkout or `.git`) and `secrets-inherit` (every caller passes secrets to the in-repository `_image-build.yml`). A single accepted finding is marked on its line with `# zizmor: ignore[<rule>] <reason>`, as on each `pull_request_target` trigger in the table below. A job whose output is published (a release asset, a released library) restores no build cache.
 
 `.github/workflows/dependency-review.yml` fails a pull request that adds a dependency with a high or critical advisory. It runs when a manifest, a lock file or a workflow changes. Built.
