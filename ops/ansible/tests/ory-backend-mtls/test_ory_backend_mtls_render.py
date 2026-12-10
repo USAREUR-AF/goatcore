@@ -11,6 +11,7 @@ Run: python3 ops/ansible/tests/ory-backend-mtls/test_ory_backend_mtls_render.py
 """
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -122,11 +123,17 @@ class Overlay(unittest.TestCase):
             for f in ("docker-compose.yml", "docker-compose.ory.yml"):
                 shutil.copy(COMPOSE_DIR / f, Path(tmp) / f)
             (Path(tmp) / "docker-compose.ory-mtls.yml").write_text(self.text)
+            # Interpolated, with a stand-in for each variable the base files
+            # require (${VAR:?...}): --no-interpolate leaves ${VAR:-default}
+            # in volume specs, which older Compose releases cannot split.
+            required = sorted(set(re.findall(r"\$\{([A-Z0-9_]+):?\?",
+                                             "".join((COMPOSE_DIR / f).read_text() for f in
+                                                     ("docker-compose.yml", "docker-compose.ory.yml")))))
+            (Path(tmp) / "stand-in.env").write_text("".join("%s=stand-in\n" % v for v in required))
             env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONFIG")}
-            p = subprocess.run(["docker", "compose", "--env-file", "/dev/null",
+            p = subprocess.run(["docker", "compose", "--env-file", "stand-in.env",
                                 "-f", "docker-compose.yml", "-f", "docker-compose.ory.yml",
-                                "-f", "docker-compose.ory-mtls.yml", "config", "--format", "json",
-                                "--no-interpolate"],
+                                "-f", "docker-compose.ory-mtls.yml", "config", "--format", "json"],
                                capture_output=True, text=True, cwd=tmp, env=env)
             self.assertEqual(p.returncode, 0, p.stderr)
             merged = json.loads(p.stdout)["services"]
@@ -223,6 +230,104 @@ class Declarations(unittest.TestCase):
         text = WATCH.read_text()
         self.assertLess(text.index("docker-compose.ory.yml \\"), text.index("docker-compose.ory-mtls.yml \\"))
         self.assertLess(text.index("docker-compose.ory-mtls.yml \\"), text.index("docker-compose.obs.yml \\"))
+
+
+FRONT_DOOR = ROLE / "tasks/backend-mtls-front-door.yml"
+
+PLAIN_ROWS = """http:
+  services:
+    kratos-api:
+      loadBalancer:
+        servers:
+          - url: "http://kratos:4433"
+    hydra:
+      loadBalancer:
+        servers:
+          - url: "http://hydra:4444"
+"""
+MTLS_ROWS = """http:
+  services:
+    kratos-api:
+      loadBalancer:
+        servers:
+          - url: "https://kratos:4433"
+        serversTransport: spiffe-kratos
+    hydra:
+      loadBalancer:
+        servers:
+          - url: "https://hydra:4444"
+        serversTransport: spiffe-hydra
+"""
+OTHER_ROWS = """http:
+  services:
+    dashboard:
+      loadBalancer:
+        servers:
+          - url: "http://dashboard:80"
+"""
+
+
+@unittest.skipUnless(HAVE_ANSIBLE, "ansible-playbook is not on PATH")
+class FrontDoor(unittest.TestCase):
+    """The switch is refused until a front door on the host dials Kratos and
+    Hydra over mutual TLS, and while any still dials them in plain text."""
+
+    def check(self, files, make_dir=True):
+        with tempfile.TemporaryDirectory() as tmp:
+            dyn = Path(tmp) / "dynamic"
+            if make_dir:
+                dyn.mkdir()
+                for name, text in files.items():
+                    (dyn / name).write_text(text)
+            p = playbook([{"ansible.builtin.include_tasks": str(FRONT_DOOR)}],
+                         {"ory_backend_mtls": True, "ory_backend_mtls_traefik_dynamic_dir": str(dyn)}, tmp)
+            return p.returncode, p.stdout + p.stderr
+
+    def test_the_rows_main_renders_today_are_refused(self):
+        rc, out = self.check({"mgmt.yml": PLAIN_ROWS})
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("does not reach Kratos and Hydra over mutual TLS", out)
+        self.assertRegex(out, r"spiffe-hydra transports: \S*mgmt\.yml")
+
+    def test_mutual_tls_rows_pass(self):
+        rc, out = self.check({"mgmt.yml": MTLS_ROWS, "other.yml": OTHER_ROWS})
+        self.assertEqual(rc, 0, out)
+
+    def test_a_plain_lan_front_door_beside_mutual_tls_rows_is_refused(self):
+        rc, out = self.check({"mgmt.yml": MTLS_ROWS, "lan-mgmt-zagros.yml": PLAIN_ROWS.replace("kratos-api", "lan-kratos-api")})
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("lan-mgmt-zagros.yml", out)
+
+    def test_mains_lan_front_door_beside_mutual_tls_rows_is_refused(self):
+        lan = (ANSIBLE / "templates/lan-traefik/lan-mgmt-dynamic.yml.j2").read_text()
+        rc, out = self.check({"mgmt.yml": MTLS_ROWS, "lan-mgmt-zagros.yml": lan})
+        self.assertNotEqual(rc, 0, out)
+        self.assertRegex(out, r"spiffe-hydra transports: \S*lan-mgmt-zagros\.yml\.")
+
+    def test_a_lan_front_door_on_https_without_the_transports_is_refused(self):
+        lan = MTLS_ROWS.replace("kratos-api", "lan-kratos-api").replace("    hydra:", "    lan-hydra:")
+        lan = lan.replace("        serversTransport: spiffe-kratos\n", "").replace("        serversTransport: spiffe-hydra\n", "")
+        rc, out = self.check({"mgmt.yml": MTLS_ROWS, "lan-mgmt-zagros.yml": lan})
+        self.assertNotEqual(rc, 0, out)
+        self.assertRegex(out, r"spiffe-hydra transports: \S*lan-mgmt-zagros\.yml\.")
+
+    def test_https_without_the_spiffe_transports_is_refused(self):
+        rc, out = self.check({"mgmt.yml": MTLS_ROWS.replace("        serversTransport: spiffe-hydra\n", "")})
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("Files routing to both with them: none", out)
+
+    def test_no_front_door_is_refused(self):
+        for files, make_dir in (({"other.yml": OTHER_ROWS}, True), ({}, True), ({}, False)):
+            with self.subTest(files=sorted(files), make_dir=make_dir):
+                rc, out = self.check(files, make_dir)
+                self.assertNotEqual(rc, 0, out)
+                self.assertIn("does not reach Kratos and Hydra over mutual TLS", out)
+
+    def test_the_role_runs_it_only_with_the_switch_on(self):
+        tasks = yaml.safe_load((ROLE / "tasks/backend-mtls.yml").read_text())
+        inc = [t for t in tasks if t.get("ansible.builtin.include_tasks") == "backend-mtls-front-door.yml"]
+        self.assertEqual(len(inc), 1)
+        self.assertEqual(inc[0]["when"], "ory_backend_mtls | bool")
 
 
 if __name__ == "__main__":

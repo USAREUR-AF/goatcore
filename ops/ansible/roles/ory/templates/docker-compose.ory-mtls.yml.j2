@@ -47,7 +47,7 @@ services:
       KRATOS_PUBLIC_URL: "https://kratos:4433"
       # ops/ory-fips/selfservice-ui/goat-upstream-mtls.js: presents the UI's
       # SVID to kratos:4433 and accepts only Kratos's SPIFFE ID. The admin URLs
-      # (kratos:4434, hydra:4445) stay plain HTTP.
+      # stay as the base file sets them.
       NODE_OPTIONS: "--require /goat/goat-upstream-mtls.js"
       GOAT_TLS_UPSTREAM_CERT_FILE: /etc/goat-svid/svid.pem
       GOAT_TLS_UPSTREAM_KEY_FILE: /etc/goat-svid/svid-key.pem
