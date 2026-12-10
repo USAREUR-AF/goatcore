@@ -158,7 +158,7 @@ pub fn work_belongs_to(work: &str, partner: &str) -> Result<(), String> {
 }
 
 /// A path or group name that may sit inside single quotes in a `bash -c` line.
-fn plain(s: &str) -> bool {
+pub(super) fn plain(s: &str) -> bool {
     !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "._/:@+,~=-".contains(c))
@@ -235,12 +235,12 @@ const CORE_ROUTE: [&str; 4] = [
 /// Our core, reached the way the deployment names: what admission placed, on
 /// the driver, and how it restarted the core router.
 pub struct DriverCore {
-    core: crate::federate::admit::Core,
+    pub(super) core: crate::federate::admit::Core,
     tool: PathBuf,
     /// The peering's working folder: phase 8's leaves and admission's backups
     /// are here, and the play admission ran is passed it as fed_work.
     work: PathBuf,
-    leaf: CoreLeaf,
+    pub(super) leaf: CoreLeaf,
 }
 
 /// The deployment's own route to our core, read with `var` the way admission
@@ -364,7 +364,7 @@ pub struct CoreLeaf {
     targets: Vec<(PathBuf, PathBuf)>,
     /// The goat-zenoh role core that delivers the leaf to its host, when the
     /// leaf is the one the role reads (`role_leaf`).
-    role: Option<crate::federate::admit_role::RoleCore>,
+    pub(super) role: Option<crate::federate::admit_role::RoleCore>,
 }
 
 /// What a leaf path holds, and what the back-out does with it.
@@ -399,7 +399,7 @@ enum Record {
 }
 
 impl CoreLeaf {
-    fn new(work: &Path, cert: Option<PathBuf>, key: Option<PathBuf>) -> CoreLeaf {
+    pub(super) fn new(work: &Path, cert: Option<PathBuf>, key: Option<PathBuf>) -> CoreLeaf {
         let pki = work.join("pki");
         CoreLeaf {
             work: work.to_path_buf(),
@@ -413,7 +413,7 @@ impl CoreLeaf {
 
     /// How many leaf paths go back to what was there, and how many are
     /// removed.
-    fn counts(&self) -> (usize, usize) {
+    pub(super) fn counts(&self) -> (usize, usize) {
         let plans = self.plans();
         (
             plans
@@ -690,7 +690,7 @@ impl CoreLeaf {
     }
 
     /// One survey row per leaf path.
-    fn rows(&self) -> Vec<Row> {
+    pub(super) fn rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
         for ((target, ours), plan) in self.targets.iter().zip(self.plans()) {
             let t = target.display().to_string();
@@ -732,7 +732,7 @@ impl CoreLeaf {
     /// Put each leaf path back, or remove it, keeping what was there in
     /// `backups` (in `bdir`). Run again, it changes nothing: a path put back
     /// no longer holds this peering's leaf.
-    fn take_back(
+    pub(super) fn take_back(
         &self,
         backups: &mut Vec<crate::federate::admit::Placed>,
         bdir: &Path,
@@ -1324,7 +1324,7 @@ pub fn slot_recheck(repo: &Path, env: Option<&str>, run: bool) -> (String, bool,
 /// back-out cannot take out, or declared in another of the group's files, is
 /// kept and the back-out does not converge (GB-227). None when no file of
 /// the group lists the partner.
-fn slot_pool_rows(
+pub(super) fn slot_pool_rows(
     repo: &Path,
     role: &crate::federate::admit_role::RoleCore,
     partner: &str,
@@ -1354,7 +1354,7 @@ fn slot_pool_rows(
     }
 }
 
-type RoleDrop = (
+pub(super) type RoleDrop = (
     crate::federate::admit_role::RoleCore,
     Result<(String, String), String>,
 );
@@ -1365,7 +1365,7 @@ type RoleDrop = (
 /// configuration paths and its stack name are passed as the role resolves
 /// them, since the play reads the task file by path and not the role's
 /// defaults. Refused (GB-236) when one does not resolve to a plain value.
-fn store_drop_cmd(
+pub(super) fn store_drop_cmd(
     repo: &Path,
     role: &crate::federate::admit_role::RoleCore,
     partner: &str,
@@ -2442,7 +2442,7 @@ mod catalog_tests {
 mod tests {
     use super::*;
 
-    fn opts(partner: &str) -> Options<'_> {
+    pub(super) fn opts(partner: &str) -> Options<'_> {
         Options {
             partner,
             env: None,
@@ -2456,7 +2456,11 @@ mod tests {
         }
     }
 
-    fn rec(host: &str, peering: &str, rows: &[(&str, &str, &str, &str, &str)]) -> HostRecord {
+    pub(super) fn rec(
+        host: &str,
+        peering: &str,
+        rows: &[(&str, &str, &str, &str, &str)],
+    ) -> HostRecord {
         HostRecord {
             host: host.into(),
             peering: peering.into(),
@@ -3171,7 +3175,7 @@ mod tests {
     /// A core admitted through the goat-zenoh role keeps its files where the
     /// role's group resolves them; the back-out must read those, the files
     /// admission wrote, not paths from the peering core group's own vars.
-    fn role_core_checkout() -> tempfile::TempDir {
+    pub(super) fn role_core_checkout() -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         for (rel, text) in [
             ("ops/ansible/roles/goat-zenoh/defaults/main.yml", "zenoh_router_image: \"x\"\nzenoh_stack: \"{{ site_id }}-zenoh\"\ngoat_zenoh_config_path: \"/etc/{{ zenoh_stack }}/config.json5\"\ngoat_zenoh_acl_seed_path: \"/etc/{{ zenoh_stack }}/config.seed.json5\"\ngoat_zenoh_acl_org_path: \"/etc/{{ zenoh_stack }}/acl-org-fragment.json5\"\ngoat_zenoh_tls_dir: \"/etc/{{ zenoh_stack }}/tls\"\ngoat_zenoh_storage_path: \"/var/lib/{{ zenoh_stack }}/rocksdb\"\nzenoh_sovereign_peerings: []\n"),
@@ -3875,16 +3879,16 @@ mod tests {
     /// follows the same route: it surveys those files, places the candidate,
     /// dry-runs and restarts the way admission did, and the files are what they
     /// were before the peering, byte for byte.
-    struct RouteCase {
-        dir: tempfile::TempDir,
-        vars: BTreeMap<String, String>,
+    pub(super) struct RouteCase {
+        pub(super) dir: tempfile::TempDir,
+        pub(super) vars: BTreeMap<String, String>,
         before_org: String,
         before_live: Option<String>,
-        repo: PathBuf,
+        pub(super) repo: PathBuf,
     }
 
     impl RouteCase {
-        fn work(&self) -> PathBuf {
+        pub(super) fn work(&self) -> PathBuf {
             self.dir.path().join("peerings/xab")
         }
     }
@@ -3892,7 +3896,7 @@ mod tests {
     /// Admission placing our core router's leaf (FED_CORE_CERT/KEY) from
     /// phase 8's pki/core.pem and core-key.pem, with a backup of what was at
     /// each path before, as admit.rs `publish` keeps it.
-    fn place_leaf(c: &mut RouteCase, prior: Option<&[u8]>) {
+    pub(super) fn place_leaf(c: &mut RouteCase, prior: Option<&[u8]>) {
         let leaves = c.dir.path().join("leaves");
         std::fs::create_dir_all(&leaves).unwrap();
         if let Some(p) = prior {
@@ -3929,7 +3933,7 @@ mod tests {
     const BEFORE_ORG: &str = "##ACL-ORG-REGION storages\n##ACL-ORG-REGION write-rules\n      { id: \"vendor-a\", messages: [\"put\"], flows: [\"ingress\"], permission: \"allow\", key_exprs: [\"vendor/a/**\"] },\n##ACL-ORG-REGION subjects\n##ACL-ORG-REGION policies\n";
     const FRAGMENT: &str = "##ACL-ORG-REGION storages\n##ACL-ORG-REGION write-rules\n      {\n        id: \"fed-w-xab\",\n        messages: [\"put\", \"delete\"],\n        flows: [\"ingress\"],\n        permission: \"allow\",\n        key_exprs: [\n          \"from/xab/**\",\n        ],\n      },\n##ACL-ORG-REGION subjects\n      {\n        id: \"fed-xab\",\n        cert_common_names: [\"fed.xab.xaa.01\"],\n      },\n##ACL-ORG-REGION policies\n      { rules: [\"fed-w-xab\"], subjects: [\"fed-xab\"] },\n";
 
-    fn real() -> PathBuf {
+    pub(super) fn real() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
@@ -3948,7 +3952,7 @@ mod tests {
     }
 
     /// A core admitted xab on the driver's files, as admission writes them.
-    fn admitted(with_seed: bool, route: &[(&str, &str)]) -> RouteCase {
+    pub(super) fn admitted(with_seed: bool, route: &[(&str, &str)]) -> RouteCase {
         let dir = tempfile::tempdir().unwrap();
         let org = dir.path().join("org.json5");
         std::fs::write(&org, BEFORE_ORG).unwrap();
@@ -3990,7 +3994,7 @@ mod tests {
         }
     }
 
-    fn back_out(c: &RouteCase) -> Vec<String> {
+    pub(super) fn back_out(c: &RouteCase) -> Vec<String> {
         let var = |k: &str| c.vars.get(k).cloned();
         let core = driver_core(&c.repo, "xab", "zagros", &c.work(), var)
             .unwrap()
@@ -4211,7 +4215,7 @@ mod tests {
     }
 
     /// The `core leaf` rows a survey of `c` gives, by path.
-    fn leaf_rows(c: &RouteCase) -> BTreeMap<String, Row> {
+    pub(super) fn leaf_rows(c: &RouteCase) -> BTreeMap<String, Row> {
         let var = |k: &str| c.vars.get(k).cloned();
         let core = driver_core(&c.repo, "xab", "zagros", &c.work(), var)
             .unwrap()
