@@ -14,9 +14,10 @@
 # and every block it does not name stays as it is, so each caller keeps its
 # own. Unset: the `local` block below (an empty list names no block).
 # postgres_a_hba_local_lines (list, default empty): the `local` block's
-# pg_hba `local` lines, above the first line matching `local all all trust`,
-# so they match before it. A line naming trust, or for database all and user
-# all, is refused.
+# pg_hba `local` lines, above the image's first `local` rule for every
+# database and user (`local all all trust`, or on an image that has replaced
+# it, `local all all peer map=postgres-a-local`), so they match before it. A
+# line naming trust, or for database all and user all, is refused.
 # postgres_a_ident_lines (list, default empty): the `local` block's
 # pg_ident.conf lines.
 #
@@ -36,7 +37,7 @@
       postgres-a-hba.py {{ postgres_a_container | default('postgres-a') | quote }}
       {{ {'blocks': postgres_a_hba_blocks
                     | default([{'name': 'local',
-                                'anchor': '^\s*local\s+all\s+all\s+trust(\s|$)',
+                                'anchor': '^\s*local\s+all\s+all\s+(trust|peer\s+map=postgres-a-local)(\s|$)',
                                 'types': ['local'],
                                 'lines': postgres_a_hba_local_lines | default([], true),
                                 'ident_lines': postgres_a_ident_lines | default([], true)}])}

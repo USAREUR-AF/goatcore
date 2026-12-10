@@ -34,6 +34,7 @@ Checked:
 Run: python3 -m pytest tests/test_postgres_a_hba.py
 """
 import base64
+import re
 import importlib.util
 import json
 import os
@@ -51,7 +52,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANSIBLE = ROOT / "ops/ansible"
 SCRIPT = ANSIBLE / "files/postgres-a-hba.py"
 IMAGE_HBA = (ROOT / "ops/postgres/spock/conf/pg_hba.conf").read_text()
-LOCAL_ANCHOR = r"^\s*local\s+all\s+all\s+trust(\s|$)"
+LOCAL_ANCHOR = r"^\s*local\s+all\s+all\s+(trust|peer\s+map=postgres-a-local)(\s|$)"
 EXTRA_ANCHOR = r"^\s*host\s+all\s+monitoring\s"
 
 spec = importlib.util.spec_from_file_location("postgres_a_hba", SCRIPT)
@@ -93,7 +94,7 @@ class Render(unittest.TestCase):
     def test_local_block_sits_above_the_first_local_all_all_trust(self):
         out, where = hba.render_hba(IMAGE_HBA, [local_block(LOCAL_LINES)])
         lines = out.splitlines()
-        trust = next(i for i, l in enumerate(lines) if l.startswith("local") and l.split()[3] == "trust")
+        trust = next(i for i, l in enumerate(lines) if re.match(LOCAL_ANCHOR, l))
         self.assertEqual(lines[trust - 3:trust],
                          ["# --- BEGIN goat local ---", LOCAL_LINES[0], "# --- END goat local ---"])
         first, last, anchor_at = where["local"]
@@ -252,6 +253,16 @@ class Refusals(unittest.TestCase):
 
     def test_duplicate_block_names_are_refused(self):
         self.refused({"blocks": [local_block([]), local_block([])]})
+
+    def test_the_image_entrypoints_block_name_is_refused(self):
+        self.refused({"blocks": [{"name": "postgres-a-local", "ident_lines": ["postgres-a-local spire spire"]}]})
+        self.refused({"blocks": [{"name": "postgres-a-local"}]})
+
+    def test_a_run_leaves_the_image_entrypoints_ident_block(self):
+        image = begin_end("postgres-a-local", ["postgres-a-local postgres all", "postgres-a-local root all"])
+        out = hba.render_ident(image, [local_block([], IDENT_LINES)])
+        self.assertTrue(out.startswith(image))
+        self.assertEqual(hba.render_ident(out, [local_block([], [])]), image)
 
     def test_hba_lines_with_no_anchor_are_refused(self):
         self.refused({"blocks": [{"name": "bare", "lines": ["local spire spire peer"]}]})
@@ -413,8 +424,8 @@ class Script(StandIn):
         # 'local spire spire' passes the field-count refusal only with a
         # fourth field; the stand-in rejects nothing that has four, so make the
         # anchor's own line short to see the check fire.
-        self.hba.write_text(IMAGE_HBA.replace("local    all              all                          trust",
-                                              "local    all              all                          trust\nlocal broken"))
+        anchor = next(l for l in IMAGE_HBA.splitlines() if re.match(LOCAL_ANCHOR, l))
+        self.hba.write_text(IMAGE_HBA.replace(anchor, anchor + "\nlocal broken", 1))
         before_hba, before_ident = self.hba.read_text(), self.ident.read_text()
         err = self.run_script({"blocks": [local_block(LOCAL_LINES, IDENT_LINES)]}, ok=False)
         self.assertIn("invalid", err)
@@ -465,9 +476,21 @@ class Task(StandIn):
                  "ansible_python_interpreter": sys.executable}
         self.assertIn("changed=1", self.play(vars_))
         lines = self.hba.read_text().splitlines()
-        trust = next(i for i, l in enumerate(lines) if l.split()[:4] == ["local", "all", "all", "trust"])
+        trust = next(i for i, l in enumerate(lines) if re.match(LOCAL_ANCHOR, l))
         self.assertEqual(lines[trust - 2], LOCAL_LINES[0])
         self.assertIn("goat 1000 spire", self.ident.read_text())
+        self.assertIn("changed=0", self.play(vars_))
+
+    def test_on_an_image_with_the_peer_rule_the_local_block_goes_above_it(self):
+        text = self.hba.read_text()
+        trust = next(l for l in text.splitlines() if re.match(LOCAL_ANCHOR, l))
+        self.hba.write_text(text.replace(trust, "local all all peer map=postgres-a-local", 1))
+        vars_ = {"postgres_a_hba_local_lines": LOCAL_LINES, "postgres_a_ident_lines": IDENT_LINES,
+                 "ansible_python_interpreter": sys.executable}
+        self.assertIn("changed=1", self.play(vars_))
+        lines = self.hba.read_text().splitlines()
+        peer = lines.index("local all all peer map=postgres-a-local")
+        self.assertEqual(lines[peer - 2], LOCAL_LINES[0])
         self.assertIn("changed=0", self.play(vars_))
 
     def test_another_caller_includes_the_task_with_its_own_blocks(self):

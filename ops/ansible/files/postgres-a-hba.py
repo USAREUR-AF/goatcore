@@ -22,10 +22,15 @@ taken out of that file. Every other line, every marked block SPEC does not
 name and lines other tasks add included, stays as it is, so several callers
 each keep their own blocks and a rerun adds nothing.
 
+The block name postgres-a-local is refused: the postgres-spock image's
+entrypoint keeps a block of that name in pg_ident.conf (the map its
+`local all all peer map=postgres-a-local` rule reads) and writes it back on
+every start, so no caller may own it.
+
 Each line is refused, before anything is written, when it is not one of the
-block's types, names `trust`, or is a `local` line for database `all` and user
-`all` (that would take over the socket connections the roles make with
-docker exec psql).
+block's types, names `trust`, or is a `local` line for user `all` or
+`postgres` (that would take over the socket login as postgres the roles make
+with docker exec psql).
 An ident line is MAP SYSTEM-USER PG-USER.
 
 A file is written only when its content changes, in place, so its owner and
@@ -47,6 +52,8 @@ import subprocess
 import sys
 
 MARKER = re.compile(r"# --- (BEGIN|END) goat ([a-z0-9-]+) ---")
+# Blocks the postgres-spock image's entrypoint owns (build/goat-pg-local-ident).
+IMAGE_BLOCKS = ("postgres-a-local",)
 
 
 class Refused(Exception):
@@ -97,6 +104,8 @@ def check_spec(blocks):
     for block in blocks:
         if not re.fullmatch(r"[a-z0-9-]+", block["name"]):
             raise Refused(f"block name {block['name']!r}: lower-case letters, digits and - only")
+        if block["name"] in IMAGE_BLOCKS:
+            raise Refused(f"block name {block['name']!r}: the postgres-spock entrypoint owns that block")
         if block["lines"] and not (block.get("anchor") and block.get("types")):
             raise Refused(f"hba block {block['name']}: lines need an anchor and types")
         for line in block["lines"]:
