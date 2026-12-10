@@ -98,9 +98,9 @@ streaming standby behind keepalived, and pgBackRest. For a site `S`:
    image) mounted read-only: `initdb` the 18 cluster with the old cluster's encoding, locale and
    checksum setting; `pg_upgrade --check`, then `pg_upgrade --copy`, with the new cluster's server
    started on the image's configuration (Spock needs `track_commit_timestamp = on` to start).
-   Then start `postgres-a` from the 18 image on `pgdata-a-18`. `POSTGRES_MAJOR=18` selects the
-   mount path in the compose file (C1, built); selecting the volume `pgdata-a-18` by the same value
-   is part of C2 (designed, not built).
+   Then start `postgres-a` from the 18 image on `pgdata-a-18`: with `postgres_major: 18` the
+   rendered `.env` carries `POSTGRES_MAJOR=18` and `POSTGRES_DATA_VOLUME=pgdata-a-18`, and the
+   compose file mounts that volume at the 18 path (C1).
 5. **Standby.** A standby cannot follow a major-version change: rebuild it from the upgraded
    primary with `pg_basebackup` (the 18 client image), then confirm it streams.
 6. **Rejoin.** Restore `S`'s replication origins from step 2, recreate every other site's
