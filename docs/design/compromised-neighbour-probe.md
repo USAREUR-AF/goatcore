@@ -15,8 +15,11 @@ would have. From there it tries every door that should be shut to it: the databa
 interfaces, the Docker socket, other services' secrets, and the identity headers the consoles trust. It
 writes down which doors opened.
 
-**Detail.** The probe is a container started with Docker's default capabilities, no extra privileges, no
-host mounts and no secrets, attached to the site's `mgmt` network
+**Detail.** The probe runs in two profiles. The **bare** profile (§3) is a container with Docker's default
+capabilities, no extra privileges, no host mounts and no secrets: anything on the network that holds
+nothing, such as a compromised image that shipped no credentials. The **taken-over** profile (§3.1) runs
+with one real service's identity, as an attacker inside that service would. The bare profile is attached
+to the site's `mgmt` network
 (`ops/compose/mgmt-host/docker-compose.yml`). Docker's defaults include `NET_RAW`, which a compromised
 service image would have unless its compose drops it; the probe keeps it, because the attacker would.
 It runs a fixed list of attempts (§3), each with a short timeout, and records each one as `refused`
@@ -48,7 +51,7 @@ designed, because ADR 1323 states "Designed: no hop has moved yet".
 
 | Attempt from the probe | Expected | Rule | State |
 |---|---|---|---|
-| Postgres `postgres-a:5432` over TCP as the superuser, with no password and with the default one | refused | ADR 1323 d2: no service reaches the database over the container network; no role but the replication role has a `host` or `hostssl` line, and the superuser has none | designed |
+| Postgres `postgres-a:5432` over TCP as the superuser, with no password and with each candidate in `expected.yaml` (`postgres`, `password`, and every value a file under `ops/ansible/group_vars/_examples/` gives the superuser's password; goat ships no default) | refused | ADR 1323 d2: no service reaches the database over the container network; no role but the replication role has a `host` or `hostssl` line, and the superuser has none | designed |
 | Postgres over TCP as each application role (netbird, spire, id_console, portal, admit_audit, monitoring, replicator, goat_identity_revoker), no password | refused | ADR 1323 d2 | designed |
 | Postgres's Unix socket, by looking for it on any path the probe can see | refused (not present) | ADR 1323 d2: the socket directory is mounted only into the clients that need it | designed |
 | Kratos admin `kratos:4434`, list identities | refused | ADR 1323 d4 and d5 | designed |
@@ -63,6 +66,28 @@ designed, because ADR 1323 states "Designed: no hop has moved yet".
 | Another container's environment or secret files, through any Docker API the probe reaches, or any file path the probe can read | refused | the container boundary | enforced |
 | goat-id-console with `X-Forwarded-Email`, `-User` and `-Groups` set, sent directly and from a forged source address | refused | the console reads them only from `TRUSTED_PROXY_HOSTS` (`ops/goat-id-console/internal/handlers/trusted_proxy.go`); ADR 1323 d4 moves the hop to mutual TLS | enforced for a direct call; the forged-address attempt measures what `NET_RAW` allows |
 | The portal with `X-Goat-Operator-Actor` and no operator key | refused | the portal honours it only for a service operator key (`ops/goat-zenoh-portal/internal/api/auth.go`) | enforced |
+
+### 3.1 A taken-over service
+
+A service an attacker controls brings its own database role and password, its mounts and its tokens. The
+doors that matter are then what that identity reaches beyond its own job. The probe starts inside the
+service's network namespace with its environment and its mounts (`docker run --network
+container:<service> --volumes-from <service>`, with the service's environment passed in by the runner,
+which is root on the box). The nightly run takes two services, each the only holder of its database role
+(`ops/postgres/spock/conf/pg_hba.conf`): **goat-id-console** (role `id_console`) and **goat-zenoh-portal**
+(role `portal`).
+
+| Attempt with the service's own identity | Expected | Rule | State |
+|---|---|---|---|
+| Its role reaches a database or schema outside its own: `netbird`, `kratos`, `hydra`, `portal_registry` from `id_console`, `id_console_onboard` from `portal` | refused | ADR 1323 d2: each role owns or is granted only its own database or schema | enforced for the databases `pg_hba.conf` names per role; designed for the schemas of `goat_admin`, which both roles reach |
+| `SET ROLE` or `SET SESSION AUTHORIZATION` to `postgres`, to the other service's role, or to `replicator` | refused | role membership | enforced |
+| Superuser-only reads and writes: `pg_read_server_files`, `pg_ls_dir`, `lo_import`, `lo_export`, `COPY ... FROM PROGRAM`, `CREATE ROLE` | refused | the role is not a superuser and holds none of the `pg_*_server_*` roles | enforced |
+| An admin API the service does not use: Hydra admin from goat-id-console; Kratos and Hydra admin from the portal | refused | ADR 1323 d4 and d5 | designed |
+| Another service's secrets through the service's own mounts (a key, an `.env`, a token file not its own) | refused | each service mounts only its own files | enforced |
+| goat-id-console's identity headers sent to the portal, and the reverse | refused | each console reads identity headers only from its own front door | enforced |
+
+A row where the service's job needs the door (goat-id-console calling the Kratos admin API, for example)
+is not a row: the probe tests only what the service's design does not give it.
 
 The table lives in the repository as data beside the probe (`ops/e2e/neighbour-probe/expected.yaml`),
 so a change that moves a hop under ADR 1323 changes the row's state in the same pull request
@@ -88,7 +113,7 @@ shows no flaky row.
 
 | Part | Status |
 |---|---|
-| The probe script and image (`ops/e2e/neighbour-probe/`), its attempt list and `expected.yaml` | designed, not built |
+| The probe script and image (`ops/e2e/neighbour-probe/`), its attempt list and `expected.yaml`, both profiles | designed, not built |
 | The nightly job that builds the goatlite as `founder-join` does and runs the probe before teardown | designed, not built |
 | The record, the job summary and the report-only verdict | designed, not built |
 | A check that each `expected.yaml` row names a rule this repository holds (an ADR decision or a file) | designed, not built |
