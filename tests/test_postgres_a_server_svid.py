@@ -216,12 +216,12 @@ class Compose(unittest.TestCase):
         self.assertEqual(h["network_mode"], "none")
         self.assertEqual(h["cap_drop"], ["ALL"])
         self.assertIn("@sha256:", h["image"])
-        self.assertIn("/opt/docker-data/postgres-a-svid:/svid", h["volumes"])
+        self.assertIn("${POSTGRES_A_SVID_DIR:-/opt/docker-data/postgres-a-svid}:/svid", h["volumes"])
         self.assertIn("/run/spire/sockets:/run/spire/sockets:ro", h["volumes"])
 
     def test_postgres_a_reads_the_helper_files_read_only(self):
         pg = self.services["postgres-a"]
-        self.assertIn("/opt/docker-data/postgres-a-svid:/svid:ro", pg["volumes"])
+        self.assertIn("${POSTGRES_A_SVID_DIR:-/opt/docker-data/postgres-a-svid}:/svid:ro", pg["volumes"])
         self.assertEqual(pg["environment"]["GOAT_PG_TLS"], "${GOAT_PG_TLS:-}")
         self.assertEqual(pg["environment"]["GOAT_PG_TLS_DIR"], "/svid")
         self.assertNotIn("depends_on", pg)

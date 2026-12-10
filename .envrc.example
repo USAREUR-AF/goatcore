@@ -2940,6 +2940,9 @@ export POSTGRES_A_SPIFFE_HELPER_MEMORY=""
 # ops/compose/mgmt-host/docker-compose.yml
 export POSTGRES_A_SPIFFE_HELPER_MEMORY_RESERVATION=""
 
+# ops/compose/mgmt-host/docker-compose.yml
+export POSTGRES_A_SVID_DIR=""
+
 # ops/compose/goat-obs/docker-compose.yml, ops/compose/mgmt-host/docker-compose.obs.yml
 export POSTGRES_EXPORTER_MEMORY=""
 

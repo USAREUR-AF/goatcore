@@ -99,6 +99,18 @@
     mode: "0600"
     create: true
 
+- name: Write the host directory postgres-a's certificate files live in to .env
+  diff: false
+  ansible.builtin.lineinfile:
+    path: "{{ compose_dir }}/.env"
+    regexp: "^POSTGRES_A_SVID_DIR="
+    line: "POSTGRES_A_SVID_DIR={{ postgres_tls_svid_dir | default('/opt/docker-data/postgres-a-svid', true) }}"
+    state: present
+    owner: root
+    group: root
+    mode: "0600"
+    create: true
+
 # Postgres memory settings, as arguments on postgres-a's command line. Unset,
 # the image's baked config applies (shared_buffers 768MB, max_connections 300).
 - name: Write postgres-a's memory settings to .env, or remove them when unset

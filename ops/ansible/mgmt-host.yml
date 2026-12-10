@@ -642,6 +642,9 @@
               {# rendered, so unsetting postgres_tls turns TLS off again.      #}
               {# tasks/mgmt-host-ceilings-env.yml writes the same key.         #}
               GOAT_PG_TLS={{ postgres_tls | default('', true) }}
+              {# The host directory postgres-a and its helper mount as /svid; #}
+              {# tasks/postgres-a-tls.yml writes and watches the same one.     #}
+              POSTGRES_A_SVID_DIR={{ postgres_tls_svid_dir | default('/opt/docker-data/postgres-a-svid', true) }}
               {% if postgres_a_spiffe_helper_image | default(fabric_health_spiffe_helper_image | default(''), true) | length > 0 %}
               POSTGRES_A_SPIFFE_HELPER_IMAGE={{ postgres_a_spiffe_helper_image | default(fabric_health_spiffe_helper_image, true) }}
               {% endif %}
