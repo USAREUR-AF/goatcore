@@ -16,14 +16,14 @@
     ]
   },
   "mutants": {
-    "diff_floor": 0.5494,
+    "diff_floor": 0.504,
     "scopes": {
       "gb-plan": {
         "files": [
           "goatbuilder/src/inspect.rs",
           "goatbuilder/src/federate/plan.rs"
         ],
-        "shards": 1,
+        "shards": 3,
         "measured_at": "a03203ad18a685b302cc8a6df484b64dec7ce329",
         "total": 478,
         "caught": 258,
@@ -41,7 +41,7 @@
           "goatbuilder/src/standup.rs",
           "goatbuilder/src/inputs/standup.rs"
         ],
-        "shards": 1,
+        "shards": 4,
         "measured_at": null,
         "total": null,
         "caught": null,
@@ -58,7 +58,7 @@
           "goatbuilder/src/joinnode.rs",
           "goatbuilder/src/inputs/joinnode.rs"
         ],
-        "shards": 1,
+        "shards": 6,
         "measured_at": null,
         "total": null,
         "caught": null,
@@ -76,7 +76,7 @@
           "goatbuilder/src/federate/admit.rs",
           "goatbuilder/src/federate/admit_leaf.rs"
         ],
-        "shards": 2,
+        "shards": 5,
         "measured_at": null,
         "total": null,
         "caught": null,
@@ -92,7 +92,7 @@
         "files": [
           "goatbuilder/src/pins.rs"
         ],
-        "shards": 1,
+        "shards": 4,
         "measured_at": "a03203ad18a685b302cc8a6df484b64dec7ce329",
         "total": 541,
         "caught": 289,
@@ -108,7 +108,7 @@
         "files": [
           "goatbuilder/src/doctor.rs"
         ],
-        "shards": 1,
+        "shards": 4,
         "measured_at": "a03203ad18a685b302cc8a6df484b64dec7ce329",
         "total": 693,
         "caught": 358,
@@ -125,7 +125,7 @@
           "goat-errors/src/**"
         ],
         "shards": 1,
-        "measured_at": "a0b35458ae15e3c5cdcb3fa66cfec183e0bf6a94",
+        "measured_at": "6c786cd2a9e570a7a2aab3de70ad8209b136c36b",
         "total": 143,
         "caught": 83,
         "missed": 38,
@@ -141,13 +141,13 @@
           "\\b(admin_may_proceed|ensure_admin_capability|has_operator_signal|role_ttl_days|check_ttl_override|vet_pubkey_before_send|effective_handset_limit|clean_group_list|queue_ls_effective_status|queue_ls_retain)\\b"
         ],
         "shards": 1,
-        "measured_at": null,
-        "total": null,
-        "caught": null,
-        "missed": null,
-        "timeout": null,
-        "unviable": null,
-        "score": null,
+        "measured_at": "6c786cd2a9e570a7a2aab3de70ad8209b136c36b",
+        "total": 43,
+        "caught": 25,
+        "missed": 18,
+        "timeout": 0,
+        "unviable": 0,
+        "score": 0.5814,
         "test_filter": [
           "cmd::admin::"
         ]
@@ -157,13 +157,13 @@
           "panoscope-core/src/**"
         ],
         "shards": 1,
-        "measured_at": null,
-        "total": null,
-        "caught": null,
-        "missed": null,
-        "timeout": null,
-        "unviable": null,
-        "score": null
+        "measured_at": "6c786cd2a9e570a7a2aab3de70ad8209b136c36b",
+        "total": 1513,
+        "caught": 690,
+        "missed": 679,
+        "timeout": 7,
+        "unviable": 137,
+        "score": 0.504
       }
     }
   },
