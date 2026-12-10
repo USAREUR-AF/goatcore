@@ -286,8 +286,13 @@ def tls_identity(params) -> Verdict:
         checks.append((f"CN~{cn}", f"CN={cn}" in cert_text or f"CN = {cn}" in cert_text))
     for san in _aslist(params.get("expect_san_ip")) + _aslist(params.get("expect_san")):
         checks.append((f"SAN~{san}", san in cert_text))
+    # expect_issuer_or: an issuer accepted in place of expect_issuer, for a
+    # goatnet that declares a fallback certificate authority (ADR 1278). The
+    # line names the one that matched, which is the authority that issued.
+    alternatives = [a for a in _aslist(params.get("expect_issuer_or")) if str(a).strip()]
     for iss in _aslist(params.get("expect_issuer")):
-        checks.append((f"issuer~{iss}", iss in cert_text))
+        matched = next((x for x in [iss] + alternatives if x in cert_text), None)
+        checks.append((f"issuer~{matched or iss}", matched is not None))
     for bad in _aslist(params.get("refuse_cn")):
         checks.append((f"refuse~{bad}", bad not in cert_text))
     # Trust, as the system would judge it: chain, hostname AND expiry. This is

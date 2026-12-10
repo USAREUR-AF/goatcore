@@ -85,9 +85,26 @@ tests:
     # that names another authority with acme_authority (ADR 1278) expects that
     # authority's issuer text, so this row's line says which authority
     # answered, and fails if the certificate served is from a different one.
-    params: {host: "{{ public_mgmt_fqdn }}", port: 8443, expect_issuer: "{{ entrypoint_cert_issuer }}", refuse_cn: "TRAEFIK DEFAULT CERT"}
+    # A goatnet that declares acme_fallback_authority may be serving the
+    # fallback's certificate: expect_issuer_or accepts that issuer too, and the
+    # line names the one that matched.
+    params: {host: "{{ public_mgmt_fqdn }}", port: 8443, expect_issuer: "{{ entrypoint_cert_issuer }}",
+             expect_issuer_or: "{{ entrypoint_cert_fallback_issuer }}", refuse_cn: "TRAEFIK DEFAULT CERT"}
     requires: [traefik]
     caught_would_have: "row 40 — enrollment entrypoint served traefik.default; netbird refused; forced re-enroll cascade"
+  # Which certificate authority this host's Traefik is using (ADR 1278). The
+  # play records a move to the declared fallback in authority-in-use; without
+  # that file the host is on the declared authority. The line names the
+  # authority, and the row fails when the record names one the goatnet
+  # declares neither as its authority nor as its fallback.
+  - id: public-certificate-authority-in-use
+    applies_when: {public_certificate_authority: true, goatlite: false}   # ACME goatnets; a goatlite has no public certificate
+    aspect: mgmt-stack/public-certificate
+    probe: cmd-assert
+    params: {host: "{{ orin_a }}", cmd: "sh -c 'a=$(cat /opt/mgmt-host/letsencrypt/authority-in-use 2>/dev/null || echo {{ public_certificate_authority }}); case $a in {{ public_certificate_authority }}|{{ public_certificate_fallback_authority }}) echo authority in use: $a, declared {{ public_certificate_authority }}, fallback {{ public_certificate_fallback_authority }};; *) echo authority in use: $a, which this goatnet does not declare; exit 1;; esac'",
+             expect: "authority in use: ", timeout: 20}
+    requires: [traefik]
+    caught_would_have: "a goatnet on its fallback authority, or on one it no longer declares, with nothing in the acceptance saying so"
   - id: oidc-dashboard-login-flow
     aspect: identity/netbird-oidc
     probe: oidc-flow

@@ -125,31 +125,44 @@ fallback therefore has to be something the play does.
    drivers and in the recorded plans.
 
 5. **The fallback is a declared second authority the play switches to once.**
-   Designed, not built in this change. A goatnet sets
-   `acme_fallback_authority: <name>` from the same list. A goatnet that does
-   not set it behaves exactly as today.
-   - The play waits for the first authority as it does now. It switches only
-     when, after the whole wait and the existing stale-record repair, a
-     declared name is still served with Traefik's default certificate **and**
-     one of two causes is seen: Traefik's log carries the ACME rate-limit error
-     (`urn:ietf:params:acme:error:rateLimited`, RFC 8555 section 6.7), or the
-     management host cannot fetch the first authority's directory URL. Any
-     other failure (a DNS token without rights, a name that does not resolve)
-     fails the play as today, because a second authority would fail the same
-     way.
+   A goatnet sets `acme_fallback_authority: <name>` from the same list. A
+   goatnet that does not set it behaves exactly as today. The fallback must be
+   another name on the list, must not be a staging authority unless the
+   declared one is, and at most one of the two may need external account
+   binding, because a goatnet declares one pair of references (GB-451).
+   - The play switches only when a declared name is still served with
+     Traefik's default certificate **and** one of two causes is seen. The
+     first: the play's wait saw the first authority refuse this name with its
+     rate limit (the detection of GB-446, which reads the ACME error
+     `urn:ietf:params:acme:error:rateLimited` for this name in the log of the
+     Traefik this run created). The play then goes to the switch instead of
+     failing with GB-446, and skips the stale-record repair, whose restart
+     would place one more order against the same limit. The second: after the
+     whole wait and the repair, the management host cannot fetch the first
+     authority's directory URL. Any other failure (a DNS token without rights,
+     a name that does not resolve) fails the play as today, because a second
+     authority would fail the same way.
    - The switch is one step: render the overlay for the fallback authority,
-     recreate Traefik once, print one `SWITCHED` line naming both authorities
-     and the cause, write the name of the authority in use to
-     `/opt/mgmt-host/letsencrypt/authority-in-use`, and wait again. There is
-     at most one switch per run and none back.
-   - A later run reads that file and starts on the authority in use, so a
-     switched goatnet does not go back to the first authority, and does not
-     wait out its budget again, on every run. Returning is an explicit choice:
-     a run with `-e acme_return_to_declared_authority=true`.
-   - The acceptance reports the authority in use from that file, and fails
-     when it is neither the declared authority nor the declared fallback.
-   - A fallback authority must not be a staging authority unless the first
-     one is.
+     recreate Traefik once, write the name of the authority in use to
+     `/opt/mgmt-host/letsencrypt/authority-in-use`, print one
+     `SWITCHED CERTIFICATE AUTHORITY` line naming both authorities and the
+     cause, and wait again. There is at most one switch per run and none back.
+   - A later run reads that file and starts on the authority in use, with an
+     `ON FALLBACK AUTHORITY` line, so a switched goatnet does not go back to
+     the first authority, and does not wait out its budget again, on every
+     run. A record that names anything other than the declared fallback is
+     ignored. Returning is an explicit choice: a run with
+     `-e acme_return_to_declared_authority=true`.
+   - The acceptance row `public-certificate-authority-in-use` reads that file
+     on the management host, names the authority in use, and fails when it is
+     neither the declared authority nor the declared fallback. The row
+     `enrollment-entrypoint-cert-identity` accepts the fallback's issuer text
+     in place of the declared authority's and names the one that matched. The
+     value set carries `public_certificate_fallback_authority` (`none` when
+     there is none).
+   - The card proxy role copies its certificate from the declared authority's
+     store. On a goatnet that has moved to its fallback, that copy is not
+     moved by this change.
 
 6. **The recommended fallback authority is Google Trust Services**, on the
    facts that could be read (all from
