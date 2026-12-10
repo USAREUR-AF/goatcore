@@ -2716,7 +2716,7 @@ def driver_pull_meets_staged_copy_checks():
           "admit_by_role: does not declare through role_peerings_declared")
 
     # admit_by_role renders each partner's whole entry from its reviewed fragment, as
-    # goatbuilder's phase 10 writes it (admit_role.rs fragment_entry, #2677), so the staged
+    # goatbuilder's phase 10 writes it (admit_role/peerings.rs fragment_entry, #2677), so the staged
     # copy of a reviewed admission is the reviewed document.
     body = read_text(eng).split("admit_by_role() {", 1)[-1].split("\n}\n", 1)[0]
     py = re.search(r"<<'PY'[^\n]*\n(.*?)\nPY\n", body, re.S)

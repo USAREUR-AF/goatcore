@@ -806,7 +806,7 @@ for t in sys.argv[2:]:
     m = re.search(r'id:\s*"fed-%s",\s*cert_common_names:\s*\["([^"]+)"\]' % re.escape(t), text)
     if not m:
         sys.exit(f"no subject fed-{t} in {p}")
-    # The whole entry, as goatbuilder's phase 10 writes it (admit_role.rs fragment_entry):
+    # The whole entry, as goatbuilder's phase 10 writes it (admit_role/peerings.rs fragment_entry):
     # the subject's CN, the release rules and our republisher's subject and rule, each
     # from the fragment, a rule with no key expressions left out.
     rules, subjects = {}, {}

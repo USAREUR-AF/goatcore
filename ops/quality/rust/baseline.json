@@ -73,6 +73,12 @@
       "gb-federate-admit": {
         "files": [
           "goatbuilder/src/federate/admit_role.rs",
+          "goatbuilder/src/federate/admit_role/compose.rs",
+          "goatbuilder/src/federate/admit_role/diff.rs",
+          "goatbuilder/src/federate/admit_role/peerings.rs",
+          "goatbuilder/src/federate/admit_role/results.rs",
+          "goatbuilder/src/federate/admit_role/role_core.rs",
+          "goatbuilder/src/federate/admit_role/tasks.rs",
           "goatbuilder/src/federate/admit.rs",
           "goatbuilder/src/federate/admit_leaf.rs"
         ],
@@ -964,7 +970,7 @@
         "crap": 420.0
       },
       {
-        "file": "goatbuilder/src/federate/admit_role.rs",
+        "file": "goatbuilder/src/federate/admit_role/role_core.rs",
         "function": "RoleCore::resolved_list",
         "complexity": 20,
         "coverage": 0.0,
@@ -2749,7 +2755,7 @@
         "crap": 79.18
       },
       {
-        "file": "goatbuilder/src/federate/admit_role.rs",
+        "file": "goatbuilder/src/federate/admit_role/compose.rs",
         "function": "shape_matches",
         "complexity": 69,
         "coverage": 0.8712,
@@ -3071,7 +3077,7 @@
         "crap": 72.0
       },
       {
-        "file": "goatbuilder/src/federate/admit_role.rs",
+        "file": "goatbuilder/src/federate/admit_role/tasks.rs",
         "function": "pem_certs",
         "complexity": 8,
         "coverage": 0.0,
@@ -3379,7 +3385,7 @@
         "crap": 71.41
       },
       {
-        "file": "goatbuilder/src/federate/admit_role.rs",
+        "file": "goatbuilder/src/federate/admit_role/compose.rs",
         "function": "compose_mounts",
         "complexity": 69,
         "coverage": 0.9357,
@@ -4184,7 +4190,7 @@
         "crap": 51.28
       },
       {
-        "file": "goatbuilder/src/federate/admit_role.rs",
+        "file": "goatbuilder/src/federate/admit_role/peerings.rs",
         "function": "merge_peerings",
         "complexity": 49,
         "coverage": 0.902,
@@ -4366,7 +4372,7 @@
         "crap": 46.36
       },
       {
-        "file": "goatbuilder/src/federate/admit_role.rs",
+        "file": "goatbuilder/src/federate/admit_role/results.rs",
         "function": "yaml_indicator",
         "complexity": 46,
         "coverage": 0.9531,
@@ -4471,7 +4477,7 @@
         "crap": 44.42
       },
       {
-        "file": "goatbuilder/src/federate/admit_role.rs",
+        "file": "goatbuilder/src/federate/admit_role/tasks.rs",
         "function": "rendered_root_ca",
         "complexity": 42,
         "coverage": 0.9024,
@@ -5192,7 +5198,7 @@
         "crap": 37.44
       },
       {
-        "file": "goatbuilder/src/federate/admit_role.rs",
+        "file": "goatbuilder/src/federate/admit_role/compose.rs",
         "function": "compose_template_shape",
         "complexity": 37,
         "coverage": 0.9405,
@@ -5318,7 +5324,7 @@
         "crap": 34.83
       },
       {
-        "file": "goatbuilder/src/federate/admit_role.rs",
+        "file": "goatbuilder/src/federate/admit_role/peerings.rs",
         "function": "fragment_entry",
         "complexity": 28,
         "coverage": 0.7963,
@@ -5528,7 +5534,7 @@
         "crap": 31.36
       },
       {
-        "file": "goatbuilder/src/federate/admit_role.rs",
+        "file": "goatbuilder/src/federate/admit_role/tasks.rs",
         "function": "render_diff",
         "complexity": 31,
         "coverage": 0.9294,
