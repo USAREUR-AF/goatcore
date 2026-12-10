@@ -71,8 +71,12 @@ ops/postgres/spock/
 │   └── pg_hba.conf          same; Ansible renders site-specific replicator
 │                            lines between the BEGIN/END markers at deploy time
 ├── build/
-│   └── goat-pg-local-ident  the entrypoint: keeps the socket's map lines in
-│                            $PGDATA/pg_ident.conf, then runs the base entrypoint
+│   ├── goat-pg-entrypoint   the image's entrypoint: TLS as GOAT_PG_TLS selects
+│   ├── goat-pg-hba-tls      writes the TLS form of a pg_hba.conf
+│   ├── goat-pg-local-ident  the entrypoint: keeps the socket's map lines in
+│   │                        $PGDATA/pg_ident.conf, then runs the base entrypoint
+│   ├── openssl-fips.cnf     the server's OpenSSL configuration: FIPS module only
+│   └── pin-install-time.py  build-time: package install times
 ├── init/
 │   ├── 00-verify-config.sql fails fast if wal_level/spock preload missing
 │   ├── 01-databases.sql     CREATE DATABASE netbird, netbird_idp, netbird_events
@@ -95,6 +99,63 @@ docker run -d --name pg-a \
 The `init/00-verify-config.sql` script will abort startup if you forget the
 `-c config_file=...` and end up with the initdb-default `postgresql.conf`
 (which has `wal_level=replica`).
+
+## TLS on the validated module
+
+The image serves TLS on the OpenSSL FIPS Provider 3.1.2, CMVP certificate 4985
+([ADR 1302](../../../docs/adr/1302-every-hop-is-encrypted-and-authenticated-on-a-fips-140-3-validated-module.md)
+decision 3; [validated-encryption-every-hop.md](../../../docs/design/validated-encryption-every-hop.md)
+row 5). The module is built in the image from OpenSSL's release by its security
+policy (`enable-fips`, `make`, `make install_fips`), and the base image's OpenSSL
+loads it. `GOAT_PG_TLS` selects what the server does:
+
+| `GOAT_PG_TLS` | The server |
+|---|---|
+| unset or `off` | starts as the base image's entrypoint starts it; nothing is added |
+| `on` | serves TLS 1.3 on the module, with `pg_hba.conf` as it is |
+| `required` | as `on`, and reads the TLS form of its `pg_hba.conf`: every TCP connection is TLS with a client certificate checked by `clientcert=verify-full` |
+
+With `on` or `required`, the server and every process it starts run with
+`OPENSSL_CONF=/opt/goat-fips/openssl.cnf`: only the `fips` and `base` providers,
+`default_properties = fips=yes`, TLS 1.3 with `TLS_AES_256_GCM_SHA384` or
+`TLS_AES_128_GCM_SHA256`, and ECDHE on P-256 or P-384. A command run with
+`docker exec` keeps the system configuration. The entrypoint checks that the
+module loads, which runs its self-tests, before the server starts.
+
+`GOAT_PG_TLS_DIR` (default `/etc/postgresql/tls`) holds three files:
+
+| File | What |
+|---|---|
+| `server.crt` | the server's certificate, with the name its clients dial in its subjectAltName |
+| `server.key` | its key, owned by `postgres`, mode 0600 |
+| `ca.crt` | the bundle that verifies client certificates: the site's SPIRE trust bundle |
+
+Each client connects with `sslmode=verify-full` and its own certificate.
+`clientcert=verify-full` checks the certificate's subject CN against the database
+role the client logs in as, directly or through the rule's `pg_ident.conf` map,
+after the role's password.
+
+With `required`, `goat-pg-hba-tls` writes `/run/postgresql/pg_hba-tls.conf` from
+`GOAT_PG_HBA_SOURCE` (default `/etc/postgresql/pg_hba.conf`), and the server reads
+it as its `hba_file`. Its first rule rejects every TCP connection without TLS;
+each `host` rule becomes `hostssl` with `clientcert=verify-full`; `local` rules
+are kept, since a Unix socket inside the container is not a network hop. A source
+with a `hostnossl`, `hostgssenc`, `hostnogssenc` or `include` line is refused.
+
+The entrypoint exits 64 when `GOAT_PG_TLS` is not `off`, `on` or `required`, 66
+when a file in `GOAT_PG_TLS_DIR` is missing or unreadable, 70 when the module does
+not load, and 65 when `goat-pg-hba-tls` refuses the source.
+
+`tests/tls/tls-probe.sh` is the hop's probe (ADR 1302 decision 10), against any
+running container of the image: the module mapped in the postmaster, an approved
+handshake (TLS 1.3, AES-256-GCM, P-256, the client's DN in `pg_stat_ssl`), and the
+refusals (`sslmode=disable`, no client certificate, the certificate presented for
+another role, ChaCha20-Poly1305, X25519, TLS 1.2). `tests/tls/run.sh` runs it in
+CI with certificates it makes:
+
+```
+IMAGE=postgres-spock:smoke ops/postgres/spock/tests/tls/run.sh
+```
 
 ## Spock prerequisites encoded in the config
 
