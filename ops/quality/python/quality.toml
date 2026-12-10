@@ -1,7 +1,9 @@
 # Scopes and settings for ops/quality/python (measure.py, mutate.py, crap.py).
 # A scope is a set of source files and the tests that carry them; mutate.py's
 # docstring gives the three ways to name the tests. `shards` splits the weekly
-# run of a scope into that many jobs, each under two hours on a 4-core runner.
+# run of a scope into that many jobs, each under two hours on a 4-core runner
+# (measured on 16 workers: endstate 2890 s, federation-directory 1813 s; a
+# 4-core runner takes about four times as long).
 
 [measure]
 pythonpath = ["ops/consistency/python"]
@@ -38,6 +40,7 @@ files = ["ops/operators/gen-roster.py"]
 command = "for t in ops/operators/test_gen_roster_*.py; do python3 \"$t\" || exit 1; done"
 
 [scope.federation-directory]
+shards = 2
 files = ["ops/federation/standup/directory.py", "ops/federation/standup/directory_withdraw.py"]
 tests = ["tests/test_fed_directory.py", "ops/federation/standup/test_directory_withdraw.py"]
 
@@ -59,6 +62,7 @@ tests = [
 ]
 
 [scope.endstate]
+shards = 3
 files = ["ops/goatbuilder/endstate/endstate.py"]
 tests = [
   "tests/test_endstate_absent_reason.py",

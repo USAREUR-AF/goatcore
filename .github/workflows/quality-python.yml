@@ -70,7 +70,7 @@ jobs:
     if: github.event_name != 'pull_request'
     name: CRAP report, every test
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -80,7 +80,8 @@ jobs:
         timeout-minutes: 8
         run: python3 -m pip install -q -r ops/quality/python/requirements.txt pyyaml jsonschema ansible-core jinja2 yamllint
       - name: every test under coverage
-        timeout-minutes: 70
+        # 23 min on 16 cores (measured); about four times that on 4
+        timeout-minutes: 100
         run: python3 ops/quality/python/measure.py all --out "$RUNNER_TEMP/coverage.json" -n 4
       - name: top offenders, and no baseline entry rose
         run: |
