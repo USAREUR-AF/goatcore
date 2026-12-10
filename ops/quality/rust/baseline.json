@@ -23,13 +23,13 @@
           "goatbuilder/src/federate/plan.rs"
         ],
         "shards": 1,
-        "measured_at": null,
-        "total": null,
-        "caught": null,
-        "missed": null,
-        "timeout": null,
-        "unviable": null,
-        "score": null,
+        "measured_at": "a03203ad18a685b302cc8a6df484b64dec7ce329",
+        "total": 478,
+        "caught": 258,
+        "missed": 132,
+        "timeout": 0,
+        "unviable": 88,
+        "score": 0.6615,
         "test_filter": [
           "inspect::",
           "federate::plan::"
@@ -92,13 +92,13 @@
           "goatbuilder/src/pins.rs"
         ],
         "shards": 1,
-        "measured_at": null,
-        "total": null,
-        "caught": null,
-        "missed": null,
-        "timeout": null,
-        "unviable": null,
-        "score": null,
+        "measured_at": "a03203ad18a685b302cc8a6df484b64dec7ce329",
+        "total": 541,
+        "caught": 289,
+        "missed": 237,
+        "timeout": 5,
+        "unviable": 10,
+        "score": 0.5494,
         "test_filter": [
           "pins::"
         ]
@@ -108,13 +108,13 @@
           "goatbuilder/src/doctor.rs"
         ],
         "shards": 1,
-        "measured_at": null,
-        "total": null,
-        "caught": null,
-        "missed": null,
-        "timeout": null,
-        "unviable": null,
-        "score": null,
+        "measured_at": "a03203ad18a685b302cc8a6df484b64dec7ce329",
+        "total": 693,
+        "caught": 358,
+        "missed": 293,
+        "timeout": 0,
+        "unviable": 42,
+        "score": 0.5499,
         "test_filter": [
           "doctor::"
         ]
