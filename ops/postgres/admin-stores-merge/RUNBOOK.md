@@ -6,6 +6,14 @@ What this does: moves `portal_registry`, `id_console_onboard` and
 Every step goes through `drive.sh`, which refuses a step whose backups, drill
 record or gates are missing, and prints the rollback when it stops.
 
+A whole goatnet runs steps 1 to 4 on every site with one command,
+`goatbuilder migrate admin-stores <environment>` (`--drill` for the drill,
+`--dry-run` to see each site's steps and commands): it stops at the first site
+that fails and prints that site's rollback from `drive.sh`, and a re-run skips
+finished sites ([goatbuilder.md](../../../docs/design/goatbuilder.md),
+"migrate admin-stores"). The steps below are what it runs, and the recovery
+when it stops.
+
 Who decides when it stops: the goatnet's platform admin on duty, then the
 operator. Any stop (exit 5) halts the rollout at this site until one of them
 decides.
