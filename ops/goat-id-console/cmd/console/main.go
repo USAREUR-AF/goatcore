@@ -189,6 +189,29 @@ func run() error {
 		slog.Info("enrollment watcher disabled (no ENROLL_WATCH_NB_TOKEN); proposals stay at `onboarded`")
 	}
 
+	// Recovery-code session sweep (docs/design/recovery-code-approval.md §4b
+	// item 3): every minute, end the sessions a recovery code opened that a
+	// passkey added after them, or an hour, has closed. At every site, because
+	// Kratos sessions do not replicate; it reads the replicated mint record and
+	// this site's Kratos, and keeps no state.
+	slog.Info("recovery session sweep armed", slog.Duration("every", time.Minute))
+	go func() {
+		t := time.NewTicker(time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if n, err := srv.SweepRecoverySessions(ctx); err != nil {
+					slog.Warn("recovery session sweep failed", slog.Any("error", err))
+				} else if n > 0 {
+					slog.Info("recovery session sweep pass", slog.Int("ended", n))
+				}
+			}
+		}
+	}()
+
 	// Stale-invite sweep: file revoked/expired invites into the folded archive
 	// once they have been dead for InviteArchiveAfter (7d default).
 	//

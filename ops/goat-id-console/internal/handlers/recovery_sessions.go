@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -133,4 +136,35 @@ func (s *Server) handlePasskeyRegistered(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// SweepRecoverySessions is §4b item 3: for every identity with a code minted
+// within the recovery lifespan plus an hour, it ends the code sessions the
+// rule names. It keeps no state; the mint record and Kratos are its inputs.
+// A failure for one identity is logged and the sweep goes on to the next.
+func (s *Server) SweepRecoverySessions(ctx context.Context) (int, error) {
+	if s.Onboard == nil {
+		return 0, errNoMintRecord
+	}
+	cli := s.Kratos["tenant"]
+	if cli == nil {
+		return 0, errors.New("no tenant identity provider")
+	}
+	since := time.Now().Add(-(s.recoveryLifespan() + recoverySessionHour)).Unix()
+	subjects, err := s.Onboard.RecentRecoveryMintSubjects(ctx, since)
+	if err != nil {
+		return 0, err
+	}
+	// The audit trail keys events to a request; the sweep has none of its own.
+	r := (&http.Request{Header: http.Header{}}).WithContext(ctx)
+	total := 0
+	for _, id := range subjects {
+		n, err := s.endRecoverySessions(r, cli, id, "<recovery-session-sweeper>")
+		if err != nil {
+			slog.WarnContext(ctx, "recovery session sweep: identity skipped", slog.String("identity", id), slog.Any("error", err))
+			continue
+		}
+		total += n
+	}
+	return total, nil
 }

@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +14,7 @@ import (
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/audit"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/config"
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/kratos"
+	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/onboardstore"
 )
 
 func TestRecoverySessionsToEnd(t *testing.T) {
@@ -99,5 +102,54 @@ func TestPasskeyRegisteredHook(t *testing.T) {
 	s.Cfg.RecoveryHookToken = ""
 	if c := post("Bearer hook-token", `{"identity_id":"id-1"}`); c != http.StatusServiceUnavailable {
 		t.Fatalf("unconfigured: %d", c)
+	}
+}
+
+// With no store to read the mints from, the sweep refuses rather than
+// reporting nothing ended.
+func TestSweepRecoverySessionsNeedsTheStore(t *testing.T) {
+	s := &Server{Cfg: &config.Config{}}
+	if _, err := s.SweepRecoverySessions(context.Background()); !errors.Is(err, errNoMintRecord) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// The sweep ends a code session an hour old for an identity with a recent
+// mint, and nothing for one without.
+func TestSweepRecoverySessions(t *testing.T) {
+	codeAt := time.Now().Add(-61 * time.Minute).UTC().Format(time.RFC3339)
+	var mu sync.Mutex
+	var deleted []string
+	kr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/admin/identities/") && strings.HasSuffix(r.URL.Path, "/sessions"):
+			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/admin/identities/"), "/sessions")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"id": id + "-code", "active": true,
+				"authentication_methods": []map[string]any{{"method": "code_recovery", "completed_at": codeAt}}}})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/admin/identities/"):
+			_, _ = w.Write([]byte(`{"id":"x","traits":{"email":"u@example.org"}}`))
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/admin/sessions/"):
+			mu.Lock()
+			deleted = append(deleted, strings.TrimPrefix(r.URL.Path, "/admin/sessions/"))
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer kr.Close()
+	s := newOnboardTestServer(t)
+	s.Kratos = map[string]*kratos.Client{"tenant": kratos.NewClient(kr.URL)}
+	now := time.Now()
+	if _, err := s.Onboard.RecordRecoveryMint(context.Background(), onboardstore.RecoveryMint{Subject: "recent", Minter: "m", MintedAt: now.Add(-70 * time.Minute).Unix(), ExpiresAt: now.Add(23 * time.Hour).Unix(), Reason: "r"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Onboard.RecordRecoveryMint(context.Background(), onboardstore.RecoveryMint{Subject: "long-ago", Minter: "m", MintedAt: now.Add(-72 * time.Hour).Unix(), ExpiresAt: now.Add(-48 * time.Hour).Unix(), Reason: "r"}); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.SweepRecoverySessions(context.Background())
+	if err != nil || n != 1 || strings.Join(deleted, ",") != "recent-code" {
+		t.Fatalf("ended %d (%v), deleted %v", n, err, deleted)
 	}
 }
