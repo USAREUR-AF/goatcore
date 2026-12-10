@@ -300,6 +300,7 @@ def main(argv):
     q.add_argument("--record", required=True, help="directory for preflight.json")
     q.add_argument("--vars", required=True, help="the goatnet's group_vars file with goatnet_rebuild_approvers")
     a = ap.parse_args(argv)
+    r = listed = None
     try:
         drill = load_drill(a.drill)
         if a.cmd == "preflight":
