@@ -26,6 +26,7 @@ pub mod grading;
 pub mod grammar;
 pub mod intent;
 pub mod project;
+#[cfg(feature = "router-tls")]
 pub mod tls;
 pub mod verify;
 
