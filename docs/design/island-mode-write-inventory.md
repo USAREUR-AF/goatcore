@@ -228,6 +228,14 @@ The console's admin invites were a process map (`internal/store/invites.go`, `Me
 | C39 | `POST /invites/{token}/accept` pub (`candidate_invites.go:57`) → `GetForAccept`, then `AdminInvites.MarkUsed` `admin_invites.go:254`, then Kratos `CreateIdentity` and the recovery mint | `MarkUsed` takes the invite in one `UPDATE … RETURNING` that holds every condition, before the identity is created, and the identity is built from the row it took, so one site creates one identity per token (built). Two sites that each take the token while cut off each create one: each accept also writes an insert-only `admin_invite_uses` row for its site in the same transaction; the rows replicate, so after heal `value_collisions` lists the invite under its id as one queue entry at every site (`valuecollisions.go`, built) | **4** | — | `console-c4-admin-invite-accept-both-sides` |
 | C40 | `POST /invites/{token}/revoke` ag, the path naming the invite's id (`handlers.go:2586`) → `AdminInvites.Revoke` `admin_invites.go:303` | `admin_invites.revoked_at` and, where the database holds the ledger, a `goat_revocations` row of kind `console.invite` for the id; every read takes the revocation from the ledger (built). An accept at another site while cut off leaves the identity it made; after heal `value_collisions` lists that accept at every site, with its site and address, for an admin to review: the identity is kept and queued, never removed (built) | **3** | — | `console-c3-admin-invite-revoke-vs-accept` |
 
+### 4.3a Recovery code mint record (`internal/onboardstore/recovery_mints.go`)
+
+Every recovery code the console mints is recorded (ADR 1319 decision 11): one row of `recovery_code_mints` per mint, with the subject identity, the minter, the time, the expiry Kratos returned, the reason, the approver and the minting site. The four places that mint (`handlers.go`, `candidate_invites.go`, `onboard_welcome.go`) go through `mintRecoveryRecorded` (`internal/handlers/recovery_mint.go`), which shows no code whose record was not written. The table is insert-only, made by every `Open` of the store and replicated with its other tables (`onboardstore.ReplicatedTables`).
+
+| # | Route → method | Today | Class | Change | Scenario |
+|---|---|---|---|---|---|
+| C48 | every recovery-code mint → `Store.RecordRecoveryMint` `recovery_mints.go` | `recovery_code_mints` row with a random id, stamped with the minting site; insert-only (built) | **1** | — | not built |
+
 ### 4.4 Kratos admin writes from the console (`internal/kratos/client.go`)
 
 Replicated Kratos tables are listed in §6.
