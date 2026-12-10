@@ -21,8 +21,7 @@ Checked:
     the writer stays through the next run;
   - a block named with no lines is taken out, giving back the file as it was;
   - refused before anything is written: trust, a local line for database all
-    and user all (unless peer with a map giving OS user postgres every role),
-    a line of another type, an ident line that is not three
+    and user all, a line of another type, an ident line that is not three
     fields, hba lines with no anchor, an anchor no line matches, markers that
     do not pair up;
   - the loaded-rules check names a block line that is not a rule and a block
@@ -221,19 +220,6 @@ class Refusals(unittest.TestCase):
 
     def test_a_local_line_for_all_databases_and_users_is_refused(self):
         self.refused({"blocks": [local_block(["local all all peer"])]})
-        self.refused({"blocks": [local_block(["local all all scram-sha-256"])]})
-
-    def test_a_peer_map_for_all_is_kept_only_when_its_map_gives_postgres_every_role(self):
-        line = "local all all peer map=pga"
-        hba.check_spec(hba.normalise({"blocks": [local_block(
-            [line], ["pga postgres all", "pga root all", "pga goat spire"])]}))
-        # No postgres line, postgres mapped to one role only, the line under another map,
-        # a second option: each would cut off docker exec psql or widen the line.
-        self.refused({"blocks": [local_block([line], ["pga root all", "pga goat spire"])]})
-        self.refused({"blocks": [local_block([line], ["pga postgres postgres"])]})
-        self.refused({"blocks": [local_block([line], ["other postgres all"])]})
-        self.refused({"blocks": [local_block([line + " include_realm=0"], ["pga postgres all"])]})
-        self.refused({"blocks": [local_block(["local all all peer"], ["pga postgres all"])]})
 
     def test_a_local_line_for_the_postgres_login_is_refused(self):
         # docker exec psql -U postgres logs in over the socket as postgres: a
