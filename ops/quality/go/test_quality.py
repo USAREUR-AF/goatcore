@@ -112,5 +112,49 @@ class Score(unittest.TestCase):
             self.assertEqual(quality.main(["score", "--results", str(d / "res"), "--baseline", str(b)]), 0)
 
 
+class Ratchet(unittest.TestCase):
+    BASE = {"crap_threshold": 30, "scopes": {"s": {"score": 0.8}, "t": {"score": 0.5}},
+            "crap": {"m/p.go:Big": 60.0, "n/q.go:Old": 40.0}}
+    SCOPES = {"s": ("m", "./p"), "t": ("n", "./q")}
+
+    def judge(self, head=None, scopes=None, touched=frozenset()):
+        h = json.loads(json.dumps(self.BASE)) if head is None else head
+        return quality.ratchet(self.BASE, h, self.SCOPES, dict(self.SCOPES) if scopes is None else scopes, set(touched))
+
+    def test_the_same_or_better_passes(self):
+        self.assertEqual(self.judge(), [])
+        better = {"crap_threshold": 25, "scopes": {"s": {"score": 0.9}, "t": {"score": 0.5}, "new": {"score": 0.1}},
+                  "crap": {"m/p.go:Big": 50.0}}
+        self.assertEqual(self.judge(better, touched={"m"}), [])
+
+    def test_a_lowered_score_or_dropped_scope_is_refused(self):
+        h = json.loads(json.dumps(self.BASE))
+        h["scopes"]["s"]["score"] = 0.7
+        del h["scopes"]["t"]
+        out = self.judge(h)
+        self.assertTrue(any("score lowered: s" in p for p in out), out)
+        self.assertTrue(any("dropped from the baseline: t" in p for p in out), out)
+
+    def test_a_dropped_or_changed_scopes_row_is_refused(self):
+        out = self.judge(scopes={"s": ("m", "./other")})
+        self.assertTrue(any("changed in scopes.tsv: s" in p for p in out), out)
+        self.assertTrue(any("dropped from scopes.tsv: t" in p for p in out), out)
+
+    def test_a_raised_crap_row_or_threshold_is_refused(self):
+        h = json.loads(json.dumps(self.BASE))
+        h["crap"]["m/p.go:Big"] = 61.0
+        h["crap_threshold"] = 40
+        out = self.judge(h)
+        self.assertTrue(any("CRAP raised: m/p.go:Big" in p for p in out), out)
+        self.assertTrue(any("crap_threshold rose" in p for p in out), out)
+
+    def test_a_new_crap_row_is_allowed_only_where_the_change_leaves_the_module_alone(self):
+        h = json.loads(json.dumps(self.BASE))
+        h["crap"]["m/p.go:New"] = 45.0
+        self.assertEqual(self.judge(h, touched={"n"}), [])
+        out = self.judge(h, touched={"m"})
+        self.assertTrue(any("module this change touches: m/p.go:New" in p for p in out), out)
+
+
 if __name__ == "__main__":
     unittest.main()

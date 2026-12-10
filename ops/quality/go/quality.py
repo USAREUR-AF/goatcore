@@ -22,11 +22,21 @@ Two subcommands, each fed by files the shell drivers beside it write:
            - a listed function's CRAP rose above its baseline value.
          Only modules measured in this run are judged against the baseline.
 
+  ratchet  compares baseline.json and scopes.tsv with the versions at
+         merge-base(REF, HEAD), so a pull request cannot loosen the gate it is
+         judged by. It exits 1 when the CRAP threshold rose, a scope was
+         dropped from the baseline or scopes.tsv (or its module or package
+         changed), a scope's score fell, a listed CRAP value rose, or a CRAP
+         row was added for a module whose Go code the change touches. A row
+         added for a module the change leaves alone records main's code (a
+         re-measure) and is allowed.
+
 --write records the measured numbers in the baseline instead of judging them.
 
 Usage:
-  quality.py score --results DIR [--baseline FILE] [--write]
-  quality.py crap  --data DIR [--base REF] [--baseline FILE] [--top N] [--write]
+  quality.py score   --results DIR [--baseline FILE] [--write]
+  quality.py crap    --data DIR [--base REF] [--baseline FILE] [--top N] [--write]
+  quality.py ratchet --base REF [--root DIR]
 """
 
 from __future__ import annotations
@@ -258,6 +268,79 @@ def cmd_crap(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
+# ---------------------------------------------------------------- ratchet
+
+SCOPES_TSV = HERE / "scopes.tsv"
+
+
+def parse_scopes(text: str) -> dict[str, tuple[str, ...]]:
+    """scopes.tsv: scope -> the rest of its row."""
+    out: dict[str, tuple[str, ...]] = {}
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        out[cols[0]] = tuple(c.strip() for c in cols[1:])
+    return out
+
+
+def ratchet(base: dict, head: dict, base_scopes: dict, head_scopes: dict, touched_modules: set[str]) -> list[str]:
+    """Why the head's baseline and scopes are looser than the base's; empty when they are not."""
+    problems: list[str] = []
+    bt, ht = base.get("crap_threshold", 30), head.get("crap_threshold", 30)
+    if ht > bt + EPSILON:
+        problems.append(f"crap_threshold rose: {bt} -> {ht}")
+    for name, row in base_scopes.items():
+        if name not in head_scopes:
+            problems.append(f"scope dropped from scopes.tsv: {name}")
+        elif head_scopes[name] != row:
+            problems.append(f"scope changed in scopes.tsv: {name} {row} -> {head_scopes[name]}")
+    bs, hs = base.get("scopes", {}), head.get("scopes", {})
+    for name, entry in bs.items():
+        floor = (entry or {}).get("score")
+        if name not in hs:
+            problems.append(f"scope dropped from the baseline: {name}")
+            continue
+        now = (hs[name] or {}).get("score")
+        if floor is not None and (now is None or now + EPSILON < floor):
+            problems.append(f"score lowered: {name} {floor} -> {now}")
+    bc, hc = base.get("crap", {}), head.get("crap", {})
+    for key, value in hc.items():
+        if key in bc:
+            if value > bc[key] + EPSILON:
+                problems.append(f"CRAP raised: {key} {bc[key]} -> {value}")
+        elif any(key.startswith(m + "/") for m in touched_modules):
+            problems.append(f"CRAP row added for a module this change touches: {key} {value}")
+    return problems
+
+
+def git_show(root: Path, ref: str, path: Path) -> str | None:
+    rel = path.resolve().relative_to(root.resolve()).as_posix()
+    r = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{rel}"], capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def cmd_ratchet(args: argparse.Namespace) -> int:
+    root = Path(args.root)
+    mb = subprocess.run(["git", "-C", str(root), "merge-base", args.base, "HEAD"],
+                        check=True, capture_output=True, text=True).stdout.strip()
+    base_text = git_show(root, mb, DEFAULT_BASELINE)
+    if base_text is None:
+        print(f"ratchet: {mb[:9]} has no baseline.json: nothing to compare with")
+        return 0
+    base = json.loads(base_text)
+    head = load_baseline(DEFAULT_BASELINE)
+    base_scopes = parse_scopes(git_show(root, mb, SCOPES_TSV) or "")
+    head_scopes = parse_scopes(SCOPES_TSV.read_text()) if SCOPES_TSV.exists() else {}
+    modules = {str(m.parent.relative_to(root)) for m in root.glob("**/go.mod") if "/vendor/" not in str(m)}
+    touched = {m for m in modules for f in changed_lines(root, args.base) if f.startswith(m + "/")}
+    problems = ratchet(base, head, base_scopes, head_scopes, touched)
+    for p in problems:
+        print(p)
+    print(f"ratchet: baseline and scopes against {mb[:9]}: {'refused' if problems else 'no looser'}")
+    return 1 if problems else 0
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -273,8 +356,11 @@ def main(argv: list[str]) -> int:
     c.add_argument("--baseline", type=Path, default=DEFAULT_BASELINE)
     c.add_argument("--top", type=int, default=15)
     c.add_argument("--write", action="store_true")
+    r = sub.add_parser("ratchet")
+    r.add_argument("--base", required=True)
+    r.add_argument("--root", default=str(HERE.parents[2]))
     args = ap.parse_args(argv)
-    return cmd_score(args) if args.cmd == "score" else cmd_crap(args)
+    return {"score": cmd_score, "crap": cmd_crap, "ratchet": cmd_ratchet}[args.cmd](args)
 
 
 if __name__ == "__main__":
