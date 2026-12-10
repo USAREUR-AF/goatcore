@@ -1160,7 +1160,7 @@
         "crap": 306.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/onboarding.rs",
         "function": "PortalClient::check_identity_reinstatement",
         "complexity": 17,
         "coverage": 0.0,
@@ -2182,14 +2182,14 @@
         "crap": 132.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/grants.rs",
         "function": "PortalClient::govern_admins",
         "complexity": 11,
         "coverage": 0.0,
         "crap": 132.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/grants.rs",
         "function": "PortalClient::recipient_cert",
         "complexity": 11,
         "coverage": 0.0,
@@ -2441,7 +2441,7 @@
         "crap": 104.22
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/onboarding.rs",
         "function": "PortalClient::onboard_org",
         "complexity": 11,
         "coverage": 0.0909,
@@ -2651,28 +2651,28 @@
         "crap": 90.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/access.rs",
         "function": "PortalClient::access_get",
         "complexity": 9,
         "coverage": 0.0,
         "crap": 90.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/topics.rs",
         "function": "PortalClient::decoded_samples",
         "complexity": 9,
         "coverage": 0.0,
         "crap": 90.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/grants.rs",
         "function": "PortalClient::list_multipub_topics",
         "complexity": 9,
         "coverage": 0.0,
         "crap": 90.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/topics.rs",
         "function": "PortalClient::render_schema",
         "complexity": 9,
         "coverage": 0.0,
@@ -3246,119 +3246,119 @@
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/topics.rs",
         "function": "PortalClient::create_topic",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/topics.rs",
         "function": "PortalClient::delete_topic",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/topics.rs",
         "function": "PortalClient::export_topics",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/vendors.rs",
         "function": "PortalClient::fetch_data_roles",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/topics.rs",
         "function": "PortalClient::import_topics",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/vendors.rs",
         "function": "PortalClient::list_aliases",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/vendors.rs",
         "function": "PortalClient::list_envelopes",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/onboarding.rs",
         "function": "PortalClient::list_invites",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/org_registry.rs",
         "function": "PortalClient::org_registry_list",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/access.rs",
         "function": "PortalClient::probation_decide",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/keys.rs",
         "function": "PortalClient::reconcile_operator_keys",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/repo_access.rs",
         "function": "PortalClient::repo_access_get",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/repo_access.rs",
         "function": "PortalClient::repo_access_set",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/vendors.rs",
         "function": "PortalClient::rotate_vendor",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/machines.rs",
         "function": "PortalClient::set_machine_grant",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/onboarding.rs",
         "function": "PortalClient::set_sponsorship",
         "complexity": 8,
         "coverage": 0.0,
         "crap": 72.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/topics.rs",
         "function": "PortalClient::upload_schema",
         "complexity": 8,
         "coverage": 0.0,
@@ -3498,7 +3498,7 @@
         "crap": 61.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/topics.rs",
         "function": "PortalClient::list_topics",
         "complexity": 9,
         "coverage": 0.15,
@@ -3981,84 +3981,84 @@
         "crap": 56.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/access.rs",
         "function": "PortalClient::access_peers",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/grants.rs",
         "function": "PortalClient::audience",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/grants.rs",
         "function": "PortalClient::copublish_grants_export",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/grants.rs",
         "function": "PortalClient::create_copublish_grant",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/grants.rs",
         "function": "PortalClient::create_grant",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/grants.rs",
         "function": "PortalClient::create_multipub_topic",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/vendors.rs",
         "function": "PortalClient::delete_vendor",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/grants.rs",
         "function": "PortalClient::nominate_govern_admin",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/org_registry.rs",
         "function": "PortalClient::org_registry_post",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/access.rs",
         "function": "PortalClient::probation_hold",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/machines.rs",
         "function": "PortalClient::revoke_machine",
         "complexity": 7,
         "coverage": 0.0,
         "crap": 56.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/onboarding.rs",
         "function": "PortalClient::stamp_slot_identity",
         "complexity": 7,
         "coverage": 0.0,
@@ -4324,7 +4324,7 @@
         "crap": 47.32
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/topics.rs",
         "function": "PortalClient::get_topic",
         "complexity": 8,
         "coverage": 0.15,
@@ -4415,7 +4415,7 @@
         "crap": 45.61
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/vendors.rs",
         "function": "PortalClient::download_bundle",
         "complexity": 10,
         "coverage": 0.2917,
@@ -4926,42 +4926,42 @@
         "crap": 42.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/onboarding.rs",
         "function": "PortalClient::activate_reinstated_identity",
         "complexity": 6,
         "coverage": 0.0,
         "crap": 42.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/topics.rs",
         "function": "PortalClient::find_topic_by_key",
         "complexity": 6,
         "coverage": 0.0,
         "crap": 42.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/onboarding.rs",
         "function": "PortalClient::register_minted_proposal",
         "complexity": 6,
         "coverage": 0.0,
         "crap": 42.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/grants.rs",
         "function": "PortalClient::remove_govern_admin",
         "complexity": 6,
         "coverage": 0.0,
         "crap": 42.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/grants.rs",
         "function": "PortalClient::revoke_grant",
         "complexity": 6,
         "coverage": 0.0,
         "crap": 42.0
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/onboarding.rs",
         "function": "PortalClient::revoke_invite",
         "complexity": 6,
         "coverage": 0.0,
@@ -5059,7 +5059,7 @@
         "crap": 39.6
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/topics.rs",
         "function": "PortalClient::list_schemas",
         "complexity": 9,
         "coverage": 0.28,
@@ -5346,7 +5346,7 @@
         "crap": 33.86
       },
       {
-        "file": "panoscope-core/src/portal.rs",
+        "file": "panoscope-core/src/portal/topics.rs",
         "function": "PortalClient::fetch_fds",
         "complexity": 7,
         "coverage": 0.1818,
