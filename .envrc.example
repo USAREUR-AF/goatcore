@@ -783,6 +783,9 @@ export CENSUS_GOATNET=""
 # ops/ansible/roles/machine-provenance-guard/files/machine-provenance-guard.sh
 export CENSUS_INFRA_GROUP=""
 
+# ops/scripts/host-census-reconcile.py
+export CENSUS_REPORT_GID=""
+
 # ops/goat-id-console/internal/config/config.go
 export CENSUS_REPORT_PATH=""
 
