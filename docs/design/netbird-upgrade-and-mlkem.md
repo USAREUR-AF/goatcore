@@ -2,7 +2,7 @@
 
 Decision: [ADR 1303](../adr/1303-the-mesh-takes-netbirds-hybrid-ml-kem-key-after-an-upgrade-and-a-50-peer-load-test.md) (Accepted 2026-12-10; each goatnet's rollout follows the ladder and its own per-peer probe, not goatbuilder 1.0). Tracking: [goatcore #2699](https://github.com/USAREUR-AF/goatcore/issues/2699), which links every pull request. Upstream: [netbirdio/netbird#7098](https://github.com/netbirdio/netbird/pull/7098), watch row 5 of [`upstream-netbird-wireguard-watch.md`](upstream-netbird-wireguard-watch.md).
 
-Status: built in part, measured in part. The version of record is v0.85.0; the development goatnet's management and signal server run it with ML-KEM off (a pin change in that goatnet's overlay, step 3). The ML-KEM settings are built on every enrollment surface but the onboarding console, and the load test is measured (steps 2 to 4). No goatnet has ML-KEM on (step 5, not built).
+Status: built in part, measured in part. The version of record is v0.85.0; the development goatnet's management and signal server run it with ML-KEM off (a pin change in that goatnet's overlay, step 3). The ML-KEM settings are built on every enrollment surface, and the load test is measured (steps 2 to 4). No goatnet has ML-KEM on (step 5, not built).
 
 ## What exists today
 
