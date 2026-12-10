@@ -1,6 +1,8 @@
 # The compromised-neighbour probe's image (docs/design/compromised-neighbour-probe.md §2):
-# probe.py and a Python to run it, nothing else. Built on the CI runner by
-# ops/e2e/neighbour-probe/run-founder.sh and loaded onto the goatlite under test.
+# probe.py and a Python to run it, nothing else. Built on the CI runner with
+# ops/e2e/neighbour-probe as its context (goatlite-vm-image.yml, job neighbour-probe) and
+# loaded onto the goatlite under test by ops/e2e/neighbour-probe/run-founder.sh. It sits in
+# ops/e2e/vm/, whose pinned bases Dependabot already refreshes (.github/dependabot.yml).
 # The base is pinned by digest, the ubuntu:24.04 release the CI apt cache holds packages for.
 FROM ubuntu:noble-20261024.1@sha256:fe81560990fae86dc4743202b2cb4d3df98d0bcf949173cecef15ce1127ef852
 ARG UBUNTU_MIRROR=

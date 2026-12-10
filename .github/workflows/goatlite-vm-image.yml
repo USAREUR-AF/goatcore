@@ -254,7 +254,7 @@ jobs:
       - name: The probe's image
         run: |
           . ops/ci/docker-build-mirror-fallback.sh
-          build_with_mirror_fallback -t goat-neighbour-probe:ci ops/e2e/neighbour-probe
+          build_with_mirror_fallback -t goat-neighbour-probe:ci -f ops/e2e/vm/neighbour-probe.Dockerfile ops/e2e/neighbour-probe
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: goatlite-ubuntu-24.04-amd64
