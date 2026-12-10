@@ -123,7 +123,7 @@ A check whose failure is turned into a pass says nothing, and reads as a clean r
 
 ## One build job per end-to-end workflow
 
-An end-to-end workflow builds each binary it tests once, in a build job, and hands it to the jobs that run it as an artifact (`actions/upload-artifact`, `actions/download-artifact`, kept one day). A job that runs a scenario installs no Rust toolchain, restores no cargo cache and runs no `cargo build`. An artifact keeps no file mode, so each consumer marks the binaries executable. The build is release where a binary leaves the runner or the checkout (a debug goatbuilder reads its message catalogs from the checkout path it was built in), debug where every job that runs it checks out to that same path.
+An end-to-end workflow builds each binary it tests once, in a build job, and hands it to the jobs that run it as an artifact (`actions/upload-artifact`, `actions/download-artifact`, kept one day). A job that runs a scenario installs no Rust toolchain, restores no cargo cache and runs no `cargo build`. An artifact keeps no file mode, so each consumer marks the binaries executable. The build job's cargo cache is restored everywhere and saved from main only, as in "Actions cache" above. The build is release where a binary leaves the runner or the checkout (a debug goatbuilder reads its message catalogs from the checkout path it was built in), debug where every job that runs it checks out to that same path.
 
 | Workflow | Build job | Status |
 |---|---|---|
