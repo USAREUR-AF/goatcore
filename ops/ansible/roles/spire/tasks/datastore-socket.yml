@@ -42,6 +42,25 @@
       not {{ spire_datastore_socket | to_json }}.
     quiet: true
 
+# postgres_tls 'required' makes every TCP connection to postgres-a TLS with a
+# client certificate (design row 5). The default TCP datastore connection is
+# sslmode=disable, so postgres-a would refuse SPIRE, the server that issues
+# postgres-a's own certificate. Refused here, before anything is rendered:
+# 'required' needs the socket, or a connection string with sslmode=verify-full.
+- name: spire datastore | postgres_tls required needs the socket or a verify-full connection
+  ansible.builtin.assert:
+    that: >-
+      (postgres_tls | default('', true) | string) != 'required'
+      or spire_datastore_socket
+      or ((spire_datastore_connection_string | default('') | string) is search('(^|[\\s?&])sslmode=verify-full($|[\\s&])'))
+    fail_msg: >-
+      {{ inventory_hostname }}: postgres_tls is 'required', so postgres-a refuses any TCP
+      connection without TLS and a client certificate, and SPIRE's datastore connection
+      is TCP with sslmode=disable. Set spire_datastore_socket true (postgres-a's Unix
+      socket with peer authentication), or a spire_datastore_connection_string with
+      sslmode=verify-full, or keep postgres_tls 'on'. Nothing was changed.
+    quiet: true
+
 - name: spire datastore | a connection string of the deployment's own
   when: spire_datastore_connection_string is defined
   vars:

@@ -370,6 +370,35 @@ class SocketOff(PlayCase):
         self.assertIsNone(self.blocks())
 
 
+class RequiredTls(PlayCase):
+    """postgres_tls 'required' refuses TCP without TLS and a client certificate,
+    so SPIRE's default TCP datastore (sslmode=disable) would be locked out."""
+
+    def test_required_with_the_default_tcp_connection_is_refused(self):
+        out = self.play({"spire_datastore_socket": False, "postgres_tls": "required"},
+                        "datastore-socket.yml", ok=False)
+        self.assertIn("postgres_tls is 'required'", out)
+        self.assertEqual(self.calls(), [])
+        self.assertIsNone(self.blocks())
+
+    def test_required_with_a_plain_connection_string_is_refused(self):
+        self.play({"spire_datastore_socket": False, "postgres_tls": "required",
+                   "spire_datastore_connection_string": "dbname=spire user=spire host=postgres-a sslmode=disable"},
+                  "datastore-socket.yml", ok=False)
+
+    def test_required_passes_with_verify_full(self):
+        for dsn in ("dbname=spire user=spire host=postgres-a sslmode=verify-full sslrootcert=/x",
+                    "postgres://spire@postgres-a:5432/spire?sslmode=verify-full"):
+            with self.subTest(dsn):
+                self.play({"spire_datastore_socket": False, "postgres_tls": "required",
+                           "spire_datastore_connection_string": dsn}, "datastore-socket.yml")
+
+    def test_on_and_off_leave_the_tcp_connection_alone(self):
+        for value in ("on", "off", ""):
+            with self.subTest(value):
+                self.play({"spire_datastore_socket": False, "postgres_tls": value}, "datastore-socket.yml")
+
+
 class OwnConnectionString(PlayCase):
     def test_another_host_needs_verify_full(self):
         refused = [
