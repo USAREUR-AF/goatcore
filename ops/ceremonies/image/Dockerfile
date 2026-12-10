@@ -3,7 +3,7 @@
 # toolchain the enrollment commands build with, and libpcsclite-dev the PIV
 # code they link, so each run builds ca-init and cert-sign from the tree it
 # checks. Built in the job that uses it; never pushed.
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       softhsm2 opensc swtpm swtpm-tools tpm2-tools openssl libpcsclite-dev \

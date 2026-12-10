@@ -30,7 +30,7 @@
 ARG NETBIRD_REF=1cbd780bbed539a0e8bd2f62b201110f9f81ba8c  # upstream v0.85.0
 
 # --- Stage 1: build the patched binary natively ---
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS source
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS source
 ARG NETBIRD_REF
 
 RUN apt-get update \

@@ -40,7 +40,7 @@
 # (server-tls-groups.patch, fips140-only.patch, upstream-mtls.patch,
 # listener-mtls.patch). The dependencies are vendored
 # so that the go-redis source the second patches is the source that is built. Upstream builds v7.6.0 with Go 1.21; this builds
-# it with Go 1.26.11, the first Go whose crypto/tls has SecP256r1MLKEM768.
+# it with Go 1.27.4; crypto/tls has SecP256r1MLKEM768 from Go 1.26.11 on.
 # Upstream builds without cgo too. `go mod edit -godebug default=go1.26` drops
 # the compatibility settings the go 1.21 go.mod would otherwise default to
 # (among them tlsmlkem=0), and keeps tlssecpmlkem at its Go 1.26 default, on.
@@ -95,7 +95,7 @@ ARG BASE_RUNTIME_STATIC=cgr.dev/chainguard/static:latest@sha256:fc42af33e643f20d
 # The Go build stage is the upstream golang image, not the go-build role: the
 # Chainguard Go image carries no lib/fips140 snapshots, so GOFIPS140 cannot
 # select the validated module there.
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS gobuild
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS gobuild
 ENV CGO_ENABLED=0 \
     GOFIPS140=v1.0.0-c2097c7c \
     GOTOOLCHAIN=local \
