@@ -39,6 +39,10 @@ The crates under crates/ read files from the rest of the repository
 builds each mutant in a copy of crates/ made under TMPDIR, so this script sets
 TMPDIR to a directory that links every other top-level entry of the
 repository: `../` from the copy then reads as it does from crates/.
+
+That directory, and the crate copies in it, is removed however the run ends: a
+normal exit, an error, SIGINT or SIGTERM. On a signal cargo-mutants is stopped
+first, then the directory goes and the script exits 128 + the signal number.
 """
 
 from __future__ import annotations
@@ -48,6 +52,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -62,19 +67,53 @@ def load() -> dict:
     return json.loads(BASELINE.read_text())
 
 
+class Terminated(BaseException):
+    """SIGTERM, raised where the script is so every `finally` runs."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def _raise_terminated(signum, _frame):
+    raise Terminated(signum)
+
+
 def tmpdir_with_repo_links() -> str:
     d = tempfile.mkdtemp(prefix="goat-mutants-")
-    for e in ROOT.iterdir():
-        if e.name != "crates":
-            os.symlink(e, os.path.join(d, e.name))
-    # cargo-mutants runs cargo through $CARGO. This wrapper gives cargo, and so
-    # the tests, the caller's TMPDIR back: a test's temporary folder must not
-    # sit beside the repository links (a .git above it changes what it sees).
-    w = os.path.join(d, ".cargo-with-caller-tmpdir")
-    with open(w, "w") as f:
-        f.write('#!/bin/sh\nTMPDIR="$GOAT_MUTANTS_CALLER_TMPDIR" exec "$GOAT_MUTANTS_CARGO" "$@"\n')
-    os.chmod(w, 0o700)
+    try:
+        for e in ROOT.iterdir():
+            if e.name != "crates":
+                os.symlink(e, os.path.join(d, e.name))
+        # cargo-mutants runs cargo through $CARGO. This wrapper gives cargo, and so
+        # the tests, the caller's TMPDIR back: a test's temporary folder must not
+        # sit beside the repository links (a .git above it changes what it sees).
+        w = os.path.join(d, ".cargo-with-caller-tmpdir")
+        with open(w, "w") as f:
+            f.write('#!/bin/sh\nTMPDIR="$GOAT_MUTANTS_CALLER_TMPDIR" exec "$GOAT_MUTANTS_CARGO" "$@"\n')
+        os.chmod(w, 0o700)
+    except BaseException:
+        shutil.rmtree(d, ignore_errors=True)
+        raise
     return d
+
+
+def run_stopping_on_exit(args: list[str], env: dict) -> int:
+    """Run args to the end. Interrupted (an error or a signal raised while
+    waiting), stop the child first so it writes nothing more: SIGTERM, which
+    cargo-mutants answers by stopping its builds and tests, then SIGKILL after
+    60 s."""
+    with subprocess.Popen(args, env=env) as proc:
+        try:
+            return proc.wait()
+        except BaseException:
+            proc.terminate()
+            try:
+                proc.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            raise
 
 
 def run_mutants(extra: list[str], out: Path, shard: bool = True) -> int:
@@ -94,14 +133,16 @@ def run_mutants(extra: list[str], out: Path, shard: bool = True) -> int:
     # at most 16 threads in all: the parallel builds share them
     per = str(max(1, 16 // jobs))
     links = tmpdir_with_repo_links()
-    env = dict(os.environ, TMPDIR=links, CARGO_BUILD_JOBS=per,
-               RUST_TEST_THREADS=os.environ.get("RUST_TEST_THREADS", per),
-               CARGO=os.path.join(links, ".cargo-with-caller-tmpdir"),
-               GOAT_MUTANTS_CARGO=shutil.which("cargo") or "cargo",
-               GOAT_MUTANTS_CALLER_TMPDIR=os.environ.get("TMPDIR", tempfile.gettempdir()))
-    print("+", " ".join(args + extra), flush=True)
-    rc = subprocess.run(args + extra, env=env).returncode
-    shutil.rmtree(links, ignore_errors=True)
+    try:
+        env = dict(os.environ, TMPDIR=links, CARGO_BUILD_JOBS=per,
+                   RUST_TEST_THREADS=os.environ.get("RUST_TEST_THREADS", per),
+                   CARGO=os.path.join(links, ".cargo-with-caller-tmpdir"),
+                   GOAT_MUTANTS_CARGO=shutil.which("cargo") or "cargo",
+                   GOAT_MUTANTS_CALLER_TMPDIR=os.environ.get("TMPDIR", tempfile.gettempdir()))
+        print("+", " ".join(args + extra), flush=True)
+        rc = run_stopping_on_exit(args + extra, env)
+    finally:
+        shutil.rmtree(links, ignore_errors=True)
     # cargo-mutants: 0 all caught, 2 some missed, 3 some timed out, 4 baseline failed
     return 0 if rc in (0, 2, 3) else rc
 
@@ -123,7 +164,10 @@ def cmd_diff(a) -> int:
             continue
         with tempfile.NamedTemporaryFile("w", suffix=".diff", delete=False) as f:
             f.write(diff)
-        rc = run_mutants(["--in-diff", f.name, "-p", pkg, *test_args(pkg)], Path(a.out) / pkg) or rc
+        try:
+            rc = run_mutants(["--in-diff", f.name, "-p", pkg, *test_args(pkg)], Path(a.out) / pkg) or rc
+        finally:
+            os.unlink(f.name)
     return rc
 
 
@@ -338,8 +382,14 @@ def main() -> int:
     a = p.parse_args()
     if a.cmd == "scope" and not a.out:
         a.out = f"mutants-{a.name}"
-    return {"diff": cmd_diff, "scope": cmd_scope, "scopes": cmd_scopes, "check": cmd_check,
-            "record": cmd_record, "ratchet": cmd_ratchet}[a.cmd](a)
+    signal.signal(signal.SIGTERM, _raise_terminated)
+    try:
+        return {"diff": cmd_diff, "scope": cmd_scope, "scopes": cmd_scopes, "check": cmd_check,
+                "record": cmd_record, "ratchet": cmd_ratchet}[a.cmd](a)
+    except KeyboardInterrupt:
+        return 128 + signal.SIGINT
+    except Terminated as t:
+        return 128 + t.signum
 
 
 if __name__ == "__main__":
