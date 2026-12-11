@@ -546,6 +546,8 @@
               {% if postgres_spock_image is defined and postgres_spock_image %}
               POSTGRES_SPOCK_IMAGE={{ postgres_spock_image }}
               {% endif %}
+              POSTGRES_MAJOR={{ postgres_major | default(16) }}
+              POSTGRES_DATA_VOLUME={{ 'pgdata-a' if (postgres_major | default(16) | int) == 16 else 'pgdata-a-' ~ postgres_major }}
               {# postgres-a's memory, as mgmt-host.yml renders it; unset -> the  #}
               {# compose defaults (2G, 512M) and the image's config (768MB, 300).#}
               {% if mgmt_postgres_memory | default('') | string | length > 0 %}
