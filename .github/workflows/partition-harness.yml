@@ -104,22 +104,24 @@ permissions:
   contents: read
 
 jobs:
-  # Three shards, side by side: one run of every scenario took 28 of the job's
-  # 32 minutes against a 40-minute limit. run.sh's HARNESS_SHARD gives each
-  # shard every third scenario. This job takes its shard's scenarios from
+  # Four shards, side by side, against a 40-minute limit: the scenarios take
+  # about 83 minutes of shard time, and each shard spends about 5 minutes
+  # before its first scenario (the image, the two sites); with three shards a
+  # slow runner took a shard past the limit. run.sh's HARNESS_SHARD gives each
+  # shard every fourth scenario. This job takes its shard's scenarios from
   # shard-list.sh instead, which is the same split except that shard 0 hands
-  # every sixth of its own to shard 1, because the checks that are not
-  # scenarios run on shard 0 only (about 10 of its minutes against about 5 on
-  # the others); tests/partition-harness/test-shards.sh proves the shards take
-  # each scenario exactly once and shard 0 the fewest.
+  # every sixth of its own to the other shards in turn, because the checks
+  # that are not scenarios run on shard 0 only (about 4 of its minutes);
+  # tests/partition-harness/test-shards.sh proves the shards take each
+  # scenario exactly once and shard 0 the fewest.
   partition-harness:
-    name: partition-harness (${{ matrix.shard }} of 3)
+    name: partition-harness (${{ matrix.shard }} of 4)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2]
+        shard: [0, 1, 2, 3]
     permissions:
       contents: read
     steps:
@@ -190,7 +192,7 @@ jobs:
       - name: Partition harness
         env:
           IMAGE: postgres-spock:harness
-          SHARD: ${{ matrix.shard }}/3
+          SHARD: ${{ matrix.shard }}/4
         run: |
           scenarios=()
           while IFS= read -r s; do scenarios+=("$s"); done < <(ops/postgres/spock/tests/partition-harness/shard-list.sh "$SHARD")
