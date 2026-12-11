@@ -80,7 +80,10 @@ impl GradedRow {
         let mut scope = Map::new();
         scope.insert(
             "goatnet".into(),
-            self.goatnet.clone().map(Value::String).unwrap_or(Value::Null),
+            self.goatnet
+                .clone()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
         );
         scope.insert(
             "columns".into(),
@@ -140,7 +143,10 @@ fn python_str(v: &Value) -> String {
 
 fn cell_text(cell: &Value) -> String {
     match cell_state(cell) {
-        "resolved" => cell.get("value").map(python_str).unwrap_or_else(|| "None".into()),
+        "resolved" => cell
+            .get("value")
+            .map(python_str)
+            .unwrap_or_else(|| "None".into()),
         "absent" => "absent".to_string(),
         state => match cell.get("detail") {
             Some(d) if !matches!(d, Value::Null) => format!("{} ({})", state, python_str(d)),
@@ -163,7 +169,10 @@ where
         // Nothing was observed. Absence of signal is never green.
         return Ok("indeterminate".to_string());
     }
-    let lifted: Vec<&str> = cells.iter().filter_map(|c| state_grade(cell_state(c))).collect();
+    let lifted: Vec<&str> = cells
+        .iter()
+        .filter_map(|c| state_grade(cell_state(c)))
+        .collect();
     let mut verdict = if !lifted.is_empty() {
         g.worst(&lifted)?
     } else {
@@ -173,7 +182,11 @@ where
         } else {
             let distinct: std::collections::BTreeSet<&String> =
                 keys.iter().map(|k| k.as_ref().unwrap()).collect();
-            if distinct.len() <= 1 { "match".into() } else { "SKEW".into() }
+            if distinct.len() <= 1 {
+                "match".into()
+            } else {
+                "SKEW".into()
+            }
         }
     };
     // A declaration turns a difference the tree cannot decide into a difference
@@ -270,7 +283,8 @@ pub fn grade_row(
         };
         let member = offender(&verdict, &cells).unwrap_or_default();
         let env = goatnet.unwrap_or("").replace('_', "-");
-        remediation = Some(g.pointer(&kind, &[("name", name), ("member", &member), ("env", &env)])?);
+        remediation =
+            Some(g.pointer(&kind, &[("name", name), ("member", &member), ("env", &env)])?);
     }
 
     Ok(GradedRow {
@@ -352,7 +366,10 @@ pub fn account_for(
     now: i64,
     observed_serial: Option<i64>,
 ) -> Value {
-    let current = intent.get("content_hash").and_then(|v| v.as_str()).unwrap_or("");
+    let current = intent
+        .get("content_hash")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let serial = intent.get("serial").cloned().unwrap_or(Value::Null);
     let empty = Vec::new();
     let tail: Vec<&Value> = intent
@@ -418,7 +435,10 @@ pub fn account_for(
         .collect();
     serials.sort_unstable();
     let (where_, note) = if serials.is_empty() {
-        ("nor a history tail (this generation carries none)".to_string(), String::new())
+        (
+            "nor a history tail (this generation carries none)".to_string(),
+            String::new(),
+        )
     } else {
         let lo = serials[0];
         let hi = serials[serials.len() - 1];
@@ -495,7 +515,11 @@ pub fn account_for_render(record: &Value) -> Value {
     let path = get("path");
 
     if recorded.is_empty() {
-        let reason = if note.is_empty() { "no reason recorded" } else { note };
+        let reason = if note.is_empty() {
+            "no reason recorded"
+        } else {
+            note
+        };
         return serde_json::json!({
             "state": "unreadable",
             "detail": format!(
@@ -554,12 +578,20 @@ fn cells_of(value: Option<&Value>) -> BTreeMap<String, Value> {
 /// only the artifact uses. Components and capabilities are graded; `node_shape`
 /// is NOT, because ADR 1084 makes a federated goatnet's nodes deliberately
 /// unequal in role and comparing them would manufacture skew.
-pub fn grade_intent(intent: &Value, vantage: &str, g: &Grammar) -> Result<Vec<GradedRow>, GrammarError> {
+pub fn grade_intent(
+    intent: &Value,
+    vantage: &str,
+    g: &Grammar,
+) -> Result<Vec<GradedRow>, GrammarError> {
     let goatnet = intent.get("goatnet").and_then(|v| v.as_str());
     let members: Vec<String> = intent
         .get("members")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default();
     let mut rows = Vec::new();
 

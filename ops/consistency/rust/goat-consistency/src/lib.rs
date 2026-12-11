@@ -31,7 +31,9 @@ pub mod tls;
 pub mod verify;
 
 pub use diff::{diff_intents, CrossEnvReport, EnvIntent};
-pub use grading::{account_for, account_for_render, grade_cells, grade_intent, grade_row, GradedRow};
+pub use grading::{
+    account_for, account_for_render, grade_cells, grade_intent, grade_row, GradedRow,
+};
 pub use grammar::{Grammar, GrammarError, Remediation};
 pub use intent::{parse_utc_stamp, utc_date};
 pub use project::{

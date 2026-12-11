@@ -79,8 +79,13 @@ pub fn self_consistent(doc: &Value) -> bool {
 /// the same refusal `goat_consistency.grading._parse_stamp` makes.
 pub fn parse_utc_stamp(text: &str) -> Option<i64> {
     let b = text.as_bytes();
-    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':'
-        || b[16] != b':' || b[19] != b'Z'
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
     {
         return None;
     }
@@ -154,6 +159,9 @@ mod tests {
     #[test]
     fn canonical_json_sorts_keys_and_ends_with_one_newline() {
         let v: Value = serde_json::json!({"b": 1, "a": {"d": [], "c": {}}});
-        assert_eq!(canonical_json(&v), "{\n  \"a\": {\n    \"c\": {},\n    \"d\": []\n  },\n  \"b\": 1\n}\n");
+        assert_eq!(
+            canonical_json(&v),
+            "{\n  \"a\": {\n    \"c\": {},\n    \"d\": []\n  },\n  \"b\": 1\n}\n"
+        );
     }
 }

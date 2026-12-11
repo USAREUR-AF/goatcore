@@ -130,7 +130,10 @@ pub struct NodeProjection {
 /// depending on which checkout deploys. The digest is org-independent and is
 /// the actual identity of the artifact.
 fn digest_of(reference: &str) -> Option<&str> {
-    reference.split_once('@').map(|(_, d)| d).filter(|d| !d.is_empty())
+    reference
+        .split_once('@')
+        .map(|(_, d)| d)
+        .filter(|d| !d.is_empty())
 }
 
 /// The IntentV1 cell for one component in one member column, reduced to
@@ -195,9 +198,13 @@ fn observed_cell(observed: &ObservedComponent) -> Value {
     }
 }
 
-fn flatten(row: &GradedRow, artifact_type: &str, observed: &str, expected: &str, g: &Grammar)
-    -> Result<ProjectedRow, GrammarError>
-{
+fn flatten(
+    row: &GradedRow,
+    artifact_type: &str,
+    observed: &str,
+    expected: &str,
+    g: &Grammar,
+) -> Result<ProjectedRow, GrammarError> {
     Ok(ProjectedRow {
         subject: row.subject.clone(),
         name: row.name.clone(),
@@ -255,7 +262,14 @@ fn coverage_row(gap: Gap<'_>, g: &Grammar) -> Result<ProjectedRow, GrammarError>
     // `declared: false`: the grade's own pointer is discarded below in favour
     // of the coverage one.
     let row = grade_row(
-        gap.subject, gap.name, cells, gap.goatnet, "live", false, Some(gap.artifact_type), g,
+        gap.subject,
+        gap.name,
+        cells,
+        gap.goatnet,
+        "live",
+        false,
+        Some(gap.artifact_type),
+        g,
     )?;
     let mut flat = flatten(&row, gap.artifact_type, "", "", g)?;
     flat.coverage = gap.coverage.to_string();
@@ -326,7 +340,12 @@ pub fn project_node(
     } else {
         // Pass the node's own serial so a node AHEAD of this reader is named as
         // a stale reader rather than an unexplainable node (opposite fixes).
-        account_for(intent, &node.intent_content_hash, now, Some(node.intent_serial as i64))
+        account_for(
+            intent,
+            &node.intent_content_hash,
+            now,
+            Some(node.intent_serial as i64),
+        )
     };
     let behind_by = gen_cell
         .get("generation")
@@ -355,27 +374,45 @@ pub fn project_node(
     // rather than emit one with no pointer, which is exactly the "a grade that
     // needs a pointer and has none must not ship" shape §6.3 specifies.
     let gen_row = grade_row(
-        "generation", "intent", gen_cells, goatnet, "live", false, Some("forward-only"), g,
+        "generation",
+        "intent",
+        gen_cells,
+        goatnet,
+        "live",
+        false,
+        Some("forward-only"),
+        g,
     )?;
     rows.push(flatten(
         &gen_row,
         "forward-only",
         &node.intent_content_hash,
-        intent.get("content_hash").and_then(|v| v.as_str()).unwrap_or(""),
+        intent
+            .get("content_hash")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
         g,
     )?);
 
     // -- component rows: governed AND observed -------------------------------
-    let by_ledger: BTreeMap<&str, &ObservedComponent> =
-        node.components.iter().map(|c| (c.component.as_str(), c)).collect();
+    let by_ledger: BTreeMap<&str, &ObservedComponent> = node
+        .components
+        .iter()
+        .map(|c| (c.component.as_str(), c))
+        .collect();
     let empty = Vec::new();
-    let governed = intent.get("components").and_then(|v| v.as_array()).unwrap_or(&empty);
+    let governed = intent
+        .get("components")
+        .and_then(|v| v.as_array())
+        .unwrap_or(&empty);
     let mut components_governed = 0usize;
     let mut components_observed = 0usize;
 
     for component in governed {
         let expected = expected_cell(
-            component.get("members").and_then(|m| m.get(&node.member_group)),
+            component
+                .get("members")
+                .and_then(|m| m.get(&node.member_group)),
         );
         // A component the goatnet declares this member does not run is not a
         // row: `absent` is a declared answer, not a gap.
@@ -431,8 +468,16 @@ pub fn project_node(
 
         let observed_v = observed_cell(observed);
         let mut cells = BTreeMap::new();
-        let expected_text = expected.get("value").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let observed_text = observed_v.get("value").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let expected_text = expected
+            .get("value")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let observed_text = observed_v
+            .get("value")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         cells.insert(node.member_group.clone(), expected);
         cells.insert(node.host_id.clone(), observed_v);
         let artifact_type = component
@@ -450,7 +495,13 @@ pub fn project_node(
             Some(&artifact_type),
             g,
         )?;
-        rows.push(flatten(&row, &artifact_type, &observed_text, &expected_text, g)?);
+        rows.push(flatten(
+            &row,
+            &artifact_type,
+            &observed_text,
+            &expected_text,
+            g,
+        )?);
     }
 
     // -- render rows: the CF-4 watch-set (declared join, converge baseline) --
@@ -471,7 +522,9 @@ pub fn project_node(
     let mut renders_observed = 0usize;
     for component in governed {
         let expected = expected_cell(
-            component.get("members").and_then(|m| m.get(&node.member_group)),
+            component
+                .get("members")
+                .and_then(|m| m.get(&node.member_group)),
         );
         if expected.get("state").and_then(|v| v.as_str()) == Some("absent") {
             continue;
@@ -488,8 +541,13 @@ pub fn project_node(
         // component with no ledger home (`ledger_component: null`) has nowhere
         // to record renders; the generator refuses that combination, and this
         // guard keeps the reader honest against an older artifact.
-        let Some(key) = ledger_key(component) else { continue };
-        let comp_name = component.get("name").and_then(|v| v.as_str()).unwrap_or(key);
+        let Some(key) = ledger_key(component) else {
+            continue;
+        };
+        let comp_name = component
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(key);
         renders_declared += watch.len();
 
         let mut recs: Vec<&ObservedRender> =
@@ -509,7 +567,16 @@ pub fn project_node(
             });
             let mut cells = BTreeMap::new();
             cells.insert(node.host_id.clone(), cell);
-            let row = grade_row("render", comp_name, cells, goatnet, "live", false, Some("render"), g)?;
+            let row = grade_row(
+                "render",
+                comp_name,
+                cells,
+                goatnet,
+                "live",
+                false,
+                Some("render"),
+                g,
+            )?;
             // A declared watch-set with nothing recorded is the SAME shape as a
             // ledger-covered component with no tip: an instrument exists and the
             // node has not reported through it. Marking it `silent` (ADR 1125)
@@ -535,8 +602,23 @@ pub fn project_node(
             let mut cells = BTreeMap::new();
             cells.insert(node.host_id.clone(), cell);
             let name = format!("{comp_name}:{}", rec.path);
-            let row = grade_row("render", &name, cells, goatnet, "live", false, Some("render"), g)?;
-            rows.push(flatten(&row, "render", &rec.sha256, &rec.recorded_sha256, g)?);
+            let row = grade_row(
+                "render",
+                &name,
+                cells,
+                goatnet,
+                "live",
+                false,
+                Some("render"),
+                g,
+            )?;
+            rows.push(flatten(
+                &row,
+                "render",
+                &rec.sha256,
+                &rec.recorded_sha256,
+                g,
+            )?);
         }
 
         if recs.len() < watch.len() {
@@ -550,7 +632,16 @@ pub fn project_node(
             });
             let mut cells = BTreeMap::new();
             cells.insert(node.host_id.clone(), cell);
-            let row = grade_row("render", comp_name, cells, goatnet, "live", false, Some("render"), g)?;
+            let row = grade_row(
+                "render",
+                comp_name,
+                cells,
+                goatnet,
+                "live",
+                false,
+                Some("render"),
+                g,
+            )?;
             let mut flat = flatten(&row, "render", "", "", g)?;
             // Partially recorded is still a gap in what can be seen — the
             // recorded paths above are graded on their own merits, and this row
@@ -581,8 +672,11 @@ pub fn project_node(
     // uninstrumented components stop showing green until the gaps are declared
     // or closed. Making the fleet look worse is the deliverable — the gaps were
     // always there, and only their invisibility is new-ly gone.
-    let graded: Vec<&str> =
-        rows.iter().filter(|r| r.coverage == COVERAGE_OBSERVED).map(|r| r.grade.as_str()).collect();
+    let graded: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.coverage == COVERAGE_OBSERVED)
+        .map(|r| r.grade.as_str())
+        .collect();
     let coverage_gaps = rows.len() - graded.len();
     let grade = g.worst(&graded)?;
     // The colour is the sync grade's colour with ONE floor: a gap may not let
@@ -674,7 +768,11 @@ pub fn project_goatnet(
     let Some(intent) = intent else {
         return Ok(GoatnetProjection {
             goatnet: String::new(),
-            overall_color: if nodes.is_empty() { "unmetered".into() } else { "idle".into() },
+            overall_color: if nodes.is_empty() {
+                "unmetered".into()
+            } else {
+                "idle".into()
+            },
             current_serial: 0,
             current_content_hash: String::new(),
             nodes_expected: 0,
@@ -718,15 +816,21 @@ pub fn project_goatnet(
     let governed_members: Vec<String> = intent
         .get("members")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default();
     let nodes_expected = governed_members.len() as u32;
     // A governed member no node claims. Reported by NAME rather than left to
     // the reader's subtraction: `nodes_reporting` of `nodes_expected` says how
     // many are missing and never which, and every failure in the F-324 class
     // was a specific host nobody looked at.
-    let claimed: std::collections::BTreeSet<&str> =
-        projections.iter().map(|p| p.member_group.as_str()).collect();
+    let claimed: std::collections::BTreeSet<&str> = projections
+        .iter()
+        .map(|p| p.member_group.as_str())
+        .collect();
     let unreported_members: Vec<String> = governed_members
         .iter()
         .filter(|m| !claimed.contains(m.as_str()))
@@ -734,7 +838,11 @@ pub fn project_goatnet(
         .collect();
 
     Ok(GoatnetProjection {
-        goatnet: intent.get("goatnet").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        goatnet: intent
+            .get("goatnet")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
         overall_color: overall_color(&colors).to_string(),
         current_serial: intent.get("serial").and_then(|v| v.as_u64()).unwrap_or(0),
         current_content_hash: intent
@@ -802,7 +910,10 @@ mod tests {
     }
 
     fn row<'a>(p: &'a NodeProjection, name: &str) -> &'a ProjectedRow {
-        p.rows.iter().find(|r| r.name == name).unwrap_or_else(|| panic!("no row named {name}"))
+        p.rows
+            .iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("no row named {name}"))
     }
 
     #[test]
@@ -822,7 +933,10 @@ mod tests {
 
         let no_inst = row(&p, "playbook-deployed");
         assert_eq!(no_inst.coverage, COVERAGE_NO_INSTRUMENT);
-        assert_eq!(no_inst.grade, "indeterminate", "nothing to read is never match");
+        assert_eq!(
+            no_inst.grade, "indeterminate",
+            "nothing to read is never match"
+        );
         assert_ne!(no_inst.color, "green", "coverage gaps are never green");
 
         let silent = row(&p, "never-ran");
@@ -839,20 +953,34 @@ mod tests {
         let (i, n) = (intent(), node());
         let p = project_node(&i, &n, 1_785_801_600, &grammar()).unwrap();
 
-        let no_inst = row(&p, "playbook-deployed").remediation.as_ref().expect("a pointer");
+        let no_inst = row(&p, "playbook-deployed")
+            .remediation
+            .as_ref()
+            .expect("a pointer");
         assert_eq!(no_inst.kind, "instrument");
-        assert!(no_inst.pointer.contains("ledger_component"), "{}", no_inst.pointer);
-        assert!(no_inst.pointer.contains("playbook-deployed"), "the pointer names the subject");
+        assert!(
+            no_inst.pointer.contains("ledger_component"),
+            "{}",
+            no_inst.pointer
+        );
+        assert!(
+            no_inst.pointer.contains("playbook-deployed"),
+            "the pointer names the subject"
+        );
 
         // A node that simply has not reported IS the re-run case, and keeps it.
-        let silent = row(&p, "never-ran").remediation.as_ref().expect("a pointer");
+        let silent = row(&p, "never-ran")
+            .remediation
+            .as_ref()
+            .expect("a pointer");
         assert_eq!(silent.kind, "reconverge");
 
         // Every coverage state the grammar declares resolves to a known kind —
         // an unknown state fails loud rather than emitting a pointerless row.
         let g = grammar();
         for state in g.coverage_states() {
-            g.coverage_remediation(state).expect("a declared state resolves");
+            g.coverage_remediation(state)
+                .expect("a declared state resolves");
         }
         assert!(g.coverage_remediation("invented").is_err());
     }
@@ -860,8 +988,13 @@ mod tests {
     #[test]
     fn a_governed_member_no_node_claims_is_named_not_left_to_subtraction() {
         let (i, n) = (intent(), node());
-        let p = project_goatnet(Some(&i), std::slice::from_ref(&n), 1_785_801_600, &grammar())
-            .unwrap();
+        let p = project_goatnet(
+            Some(&i),
+            std::slice::from_ref(&n),
+            1_785_801_600,
+            &grammar(),
+        )
+        .unwrap();
         assert_eq!(p.nodes_expected, 2);
         assert_eq!(p.nodes_reporting, 1);
         assert_eq!(
