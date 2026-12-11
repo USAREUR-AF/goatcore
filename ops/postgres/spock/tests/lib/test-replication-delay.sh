@@ -4,7 +4,8 @@
 # both ways, and clearing it restores prompt replication (gate row I6).
 #
 # Part 1 needs no Docker: a delay that is not a whole number of seconds, or
-# with no database named, is refused before anything is changed.
+# with no database named, is refused before anything is changed; and a settle
+# wait that times out names the site and the database.
 # Part 2 needs Linux Docker and IMAGE (CI passes the postgres-spock image it
 # builds): two sites, one replicated table, both subscriptions as two-site.sh
 # creates them. With no delay a row crosses at once. With a delay of
@@ -16,7 +17,9 @@
 #     each, since neither has seen the other's (the case a write path is
 #     measured for).
 # Cleared, a row crosses at once again; cleared while a change is still held,
-# it is applied once, with no exception.
+# it is applied once, with no exception. A settle that cannot finish (one
+# subscription off) names the site and the database and hands them to the
+# caller's sync_diag within RD_SETTLE_MARGIN, and settles once it is back on.
 # Without IMAGE or Docker, part 2 is reported as skipped.
 #
 # Usage: ops/postgres/spock/tests/lib/test-replication-delay.sh
@@ -46,6 +49,24 @@ rc=0; rd_delay 5 2>/dev/null || rc=$?
 if [[ $rc -eq 2 && $calls -eq 0 ]]; then ok "no database named is refused (exit 2), no SQL run"; else fail "no database: exit $rc, $calls SQL call(s)"; fi
 rc=0; rd_sub c 2>/dev/null || rc=$?
 if [[ $rc -eq 2 ]]; then ok "a site other than a or b is refused"; else fail "site c: exit $rc"; fi
+# A settle wait that times out at b: rd_settle names b and the database with
+# the limit it set (the delay + RD_SETTLE_MARGIN, 90 unless set), hands them
+# to the caller's sync_diag, or prints the line itself when there is none.
+q() {
+  case "$3" in
+    *sub_apply_delay*) echo 15 ;;
+    *wait_slot_confirm_lsn*) [[ "$1" == a ]] || { echo "ERROR:  canceling statement due to statement timeout" >&2; return 1; } ;;
+  esac
+}
+want="rd_settle: the wait for site b's slots to confirm in database kratos did not finish in 22s (the 15s delay + 7s)"
+sync_diag() { echo "sync_diag $1 $2 | $3"; }
+rc=0; out="$(RD_SETTLE_MARGIN=7 rd_settle kratos 2>&1)" || rc=$?
+if [[ $rc -eq 1 && "$out" == *"sync_diag b kratos | $want"* ]]; then ok "a settle timeout at b names b and kratos to sync_diag (exit 1)"; else fail "settle timeout with sync_diag: exit $rc, output: $out"; fi
+unset -f sync_diag
+rc=0; out="$(RD_SETTLE_MARGIN=7 rd_settle kratos 2>&1)" || rc=$?
+if [[ $rc -eq 1 && "$out" == *"::error::$want"* ]]; then ok "without sync_diag the timeout line is printed itself (exit 1)"; else fail "settle timeout without sync_diag: exit $rc, output: $out"; fi
+rc=0; out="$(rd_settle kratos 2>&1)" || rc=$?
+if [[ $rc -eq 1 && "$out" == *"did not finish in 105s (the 15s delay + 90s)"* ]]; then ok "the margin is 90s unless RD_SETTLE_MARGIN is set"; else fail "default margin: exit $rc, output: $out"; fi
 # shellcheck source=two-site.sh
 source "$HERE/two-site.sh"
 
@@ -123,6 +144,35 @@ else
     ok "cleared with a change still held: applied once, no exception at b"
   else
     fail "cleared with a change still held: row 30 at b: $(q b postgres "SELECT count(*) FROM rd_t WHERE id = 30;"), exception_log rows $before -> $after"
+  fi
+
+  # A settle that cannot finish: a's subscription off, so b's slot never
+  # confirms b's newest change. rd_settle stops at the margin, names b and
+  # the database to sync_diag, and settles once the subscription is back on.
+  q a postgres "SELECT spock.sub_disable('sub_b_to_a', immediate := true);" >/dev/null
+  q b postgres "INSERT INTO rd_t VALUES (40, 'b');"
+  diag_args=""
+  sync_diag() { diag_args="$1 $2"; echo "$3" >&2; }
+  errf="$(mktemp)"
+  t0=$SECONDS; rc=0
+  RD_SETTLE_MARGIN=3 rd_settle postgres 2> "$errf" || rc=$?
+  took=$((SECONDS - t0))
+  if [[ $rc -eq 1 && "$diag_args" == "b postgres" && $took -le 20 ]] \
+      && grep -qF "the wait for site b's slots to confirm in database postgres did not finish in 3s" "$errf" \
+      && grep -qF "statement timeout" "$errf"; then
+    ok "a settle that cannot finish stops after ${took}s, naming site b and database postgres to sync_diag"
+  else
+    fail "settle that cannot finish: exit $rc after ${took}s, sync_diag got '$diag_args', stderr: $(tr '\n' ' ' < "$errf")"
+  fi
+  rm -f "$errf"
+  unset -f sync_diag
+  q a postgres "SELECT spock.sub_enable('sub_b_to_a', immediate := true);" >/dev/null
+  ts_wait_replicating postgres
+  rc=0; rd_settle postgres || rc=$?
+  if [[ $rc -eq 0 && "$(q a postgres "SELECT count(*) FROM rd_t WHERE id = 40;")" == 1 ]]; then
+    ok "subscription back on: the settle finishes and b's row is at a"
+  else
+    fail "subscription back on: settle exit $rc, row 40 at a: $(q a postgres "SELECT count(*) FROM rd_t WHERE id = 40;")"
   fi
 fi
 

@@ -25,7 +25,12 @@
 #
 #   rd_delay <seconds> <db>...   both directions late by <seconds> (0 = none)
 #   rd_settle <db>...            wait until each site has applied the other's
-#                                changes, the held ones included
+#                                changes, the held ones included: at most the
+#                                delay plus RD_SETTLE_MARGIN seconds (90) a
+#                                site; past that it names the site and the
+#                                database, runs the caller's sync_diag
+#                                <site> <db> <what failed> if there is one,
+#                                and returns 1
 #   rd_clear <db>...             settle, then no delay, as the sites were created
 #   rd_get <site a|b> <db>       the apply delay the site's subscription holds now
 
@@ -56,14 +61,18 @@ rd_delay() { # rd_delay <seconds> <db>...
 }
 
 rd_settle() { # rd_settle <db>...
-  local db s secs t
+  local db s secs t limit what margin="${RD_SETTLE_MARGIN:-90}"
   for db in "$@"; do
     secs=0
     for s in a b; do
       t="$(rd_get "$s" "$db")"; [[ "$t" -gt "$secs" ]] && secs="$t"
     done
+    limit=$((secs + margin))
     for s in a b; do
-      q "$s" "$db" "SET statement_timeout = '$((secs + 90))s'; SELECT spock.wait_slot_confirm_lsn(NULL, NULL);" >/dev/null
+      q "$s" "$db" "SET statement_timeout = '${limit}s'; SELECT spock.wait_slot_confirm_lsn(NULL, NULL);" >/dev/null && continue
+      what="rd_settle: the wait for site $s's slots to confirm in database $db did not finish in ${limit}s (the ${secs}s delay + ${margin}s)"
+      if declare -F sync_diag >/dev/null; then sync_diag "$s" "$db" "$what"; else echo "::error::$what" >&2; fi
+      return 1
     done
   done
 }
