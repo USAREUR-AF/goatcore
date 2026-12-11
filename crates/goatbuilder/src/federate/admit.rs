@@ -3567,7 +3567,11 @@ sys.exit(1 if "FAIL" in text else 0)
         const ORG: &str = "##ACL-ORG-REGION storages\n##ACL-ORG-REGION write-rules\n      { id: \"vendor-a\" },\n##ACL-ORG-REGION subjects\n##ACL-ORG-REGION policies\n";
         // Assembled with concat! so the banner is not a literal: the credential
         // scan in tests/build.bats reads every tracked file (as in ca.rs).
-        const KEY: &str = concat!("-----BEGIN ", "PRIVATE KEY-----\nAAAA\n-----END ", "PRIVATE KEY-----\n");
+        const KEY: &str = concat!(
+            "-----BEGIN ",
+            "PRIVATE KEY-----\nAAAA\n-----END ",
+            "PRIVATE KEY-----\n"
+        );
 
         /// One peering with xab at phase 10, in a folder holding `repo` (the
         /// checkout), `work`, `host` (the stand-in core host) and whatever a
