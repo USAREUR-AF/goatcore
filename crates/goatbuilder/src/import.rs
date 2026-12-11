@@ -390,12 +390,33 @@ fn person(c: &Comb, doc: &Value, p: &Value) -> Value {
         "not_run",
         format!("the sponsor's cap (vendors.sponsor_max_tier) {HUB_NOT_READ}"),
     ));
-    if is_unrecorded(&f["last_active"]) {
-        checks.push(check(
+    // last_active is the UTC date of the person's latest login at any site
+    // (goat_identity_seen, phoenix-provenance.md §4).
+    match f["last_active"]
+        .as_str()
+        .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+    {
+        Some(d) if (c.now.date_naive() - d).num_days() <= c.dormancy_days => {
+            checks.push(check("dormancy", "pass", format!("last active {d}")))
+        }
+        Some(d) => {
+            checks.push(check(
+                "dormancy",
+                "fail",
+                format!("last active {d}, more than {} days ago", c.dormancy_days),
+            ));
+            indicators.push(indicator(
+                "dormant",
+                format!("unused for more than {} days", c.dormancy_days),
+            ));
+        }
+        None => checks.push(check(
             "dormancy",
             "unrecorded",
-            "last activity at other sites is not recorded at the hub (phoenix-site-extract.md §5)",
-        ));
+            f["last_active"]["unrecorded"]
+                .as_str()
+                .unwrap_or("the extract records no last activity as a date"),
+        )),
     }
     if let Some(o) = f["owner_site"].as_str() {
         if o != site && !o.is_empty() {
@@ -1023,9 +1044,9 @@ mod tests {
             "read_at": "zagros", "taken_at": "2026-12-09T00:00:00Z", "signer": "ana", "mode": "hygiene",
             "people": [
                 {"id": "a1", "fields": {"handle": "al@example.org", "roles": {"groups": ["ZAGROS-PLATFORM-ADMIN"], "metadata_groups": [], "netbird_role": "user"},
-                  "owner_site": "zagros-b", "sponsor": "ana", "last_active": {"unrecorded": "x"}, "last_credential_change": "2026-12-05T00:00:00Z"}},
+                  "owner_site": "zagros-b", "sponsor": "ana", "last_active": "2026-11-26", "last_credential_change": "2026-12-05T00:00:00Z"}},
                 {"id": "b2", "fields": {"handle": "bo@example.org", "roles": {"groups": ["users"], "metadata_groups": null, "netbird_role": "user"},
-                  "owner_site": "zagros", "sponsor": {"unrecorded": "x"}, "last_active": {"unrecorded": "x"}, "last_credential_change": "2026-01-01T00:00:00Z"}},
+                  "owner_site": "zagros", "sponsor": {"unrecorded": "x"}, "last_active": "2026-11-25", "last_credential_change": "2026-01-01T00:00:00Z"}},
                 {"id": "c3", "fields": {"handle": "cy@example.org", "roles": {"groups": {"unrecorded": "x"}, "netbird_role": "owner"}, "sponsor": "ana"}}
             ],
             "machines": [
@@ -1509,6 +1530,10 @@ mod tests {
         );
         assert_eq!(check_result(find(&es, "pb1"), "dormancy"), "pass");
         assert_eq!(check_result(find(&es, "pb2"), "dormancy"), "fail");
+        // A person's last active date, 14 days before now: within; 15: dormant.
+        assert_eq!(check_result(find(&es, "a1"), "dormancy"), "pass");
+        assert_eq!(check_result(find(&es, "b2"), "dormancy"), "fail");
+        assert_eq!(check_result(find(&es, "c3"), "dormancy"), "unrecorded");
         assert_eq!(
             check_result(find(&es, "b2"), "declared_or_sponsored"),
             "unrecorded"
@@ -1523,7 +1548,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(names("a1"), ["recent_change"]);
-        assert_eq!(names("b2"), ["no_sponsor", "owner_site"]);
+        assert_eq!(names("b2"), ["no_sponsor", "dormant", "owner_site"]);
         assert_eq!(names("pb2"), ["dormant"]);
         // Report-only: the hub checks did not run, so no element is released.
         assert!(es.iter().all(|e| e["verdict"] != "released"));
