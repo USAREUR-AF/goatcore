@@ -3,8 +3,10 @@
 # postgres-a's OpenSSL configuration when postgres_tls is on or required
 # (ADR 1325): the system configuration of the postgres-spock image, with the
 # TLS key-exchange groups set to the hybrid SecP256r1MLKEM768 first, then
-# P-256 and P-384. Every other setting (providers, cipher suites, protocol
-# versions, signature algorithms) stays the image's crypto policy.
+# P-256 and P-384, and the TLS 1.3 cipher suites to the two AES-GCM suites
+# (ChaCha20-Poly1305 is not offered, ADR 1302 decision 1). Every other setting
+# (providers, protocol versions, signature algorithms) stays the image's
+# crypto policy.
 #
 # tasks/postgres-a-tls.yml copies it into postgres-a's /svid directory, and
 # the image's entrypoint (ops/postgres/spock/build/goat-pg-local-ident) sets
@@ -20,7 +22,8 @@
 
 .include /etc/pki/tls/openssl.cnf
 
-# Opened again after the system file, so this Groups line replaces the one
-# the system file's crypto policy sets in the same section.
+# Opened again after the system file, so these lines replace the ones the
+# system file's crypto policy sets in the same section.
 [ crypto_policy ]
 Groups = SecP256r1MLKEM768:secp256r1:secp384r1
+Ciphersuites = TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256

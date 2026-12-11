@@ -613,6 +613,22 @@ class Task(StandIn):
         self.assertIn(EXTRA_IDENT[0], self.ident.read_text().splitlines())
         self.assertIn("changed=0", self.play(dict(own, postgres_a_hba_blocks=[])))
 
+    def test_required_keeps_the_tls_block_above_the_first_host_rule_and_on_takes_it_out(self):
+        base = {"ansible_python_interpreter": sys.executable}
+        self.assertIn("changed=1", self.play(dict(base, postgres_tls="required")))
+        lines = self.hba.read_text().splitlines()
+        reject = lines.index("hostnossl all all all reject")
+        self.assertEqual(lines[reject - 1], "# --- BEGIN goat tls-required ---")
+        self.assertEqual(lines[reject + 1], "hostnossl replication all all reject")
+        first_host = next(i for i, l in enumerate(lines)
+                          if re.match(r"^\s*host(ssl|nossl|gssenc|nogssenc)?\s", l) and i != reject)
+        self.assertLess(reject, first_host)
+        self.assertIn("changed=0", self.play(dict(base, postgres_tls="required")))
+        self.assertIn("changed=1", self.play(dict(base, postgres_tls="on")))
+        self.assertNotIn("tls-required", self.hba.read_text())
+        self.assertNotIn("hostnossl all all all reject", self.hba.read_text())
+        self.assertNotIn("hostnossl replication all all reject", self.hba.read_text())
+
     def test_the_task_with_nothing_set_writes_the_socket_identity_block_once(self):
         vars_ = {"ansible_python_interpreter": sys.executable}
         self.assertIn("changed=1", self.play(vars_))
