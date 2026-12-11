@@ -1561,6 +1561,53 @@ mod tests {
     }
 
     #[test]
+    fn the_import_comb_finds_a_hyphenated_sites_people_its_own() {
+        // import.rs compares a person's owner_site with the extract's site id;
+        // at zagros-b (Spock node zagros_b) the node name would mark everyone.
+        let approvers = vec![(
+            "ana".to_string(),
+            "sk-ssh-ed25519@openssh.com AAAA".to_string(),
+        )];
+        let c = crate::import::Comb {
+            approvers: &approvers,
+            now: chrono::DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")
+                .unwrap()
+                .into(),
+            recent_change_days: 7,
+            dormancy_days: 14,
+            hub: None,
+        };
+        let owner_site_flags = |d: &Value| -> Vec<String> {
+            crate::import::comb(&c, d)
+                .iter()
+                .filter(|e| {
+                    e["indicators"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|i| i["name"] == "owner_site")
+                })
+                .map(|e| e["id"].as_str().unwrap_or("").to_string())
+                .collect()
+        };
+        let mut d = document(&head(), &rows()).unwrap();
+        assert_eq!(d["site"], "zagros-b");
+        assert!(
+            owner_site_flags(&d).is_empty(),
+            "{:?}",
+            owner_site_flags(&d)
+        );
+        for p in d["people"].as_array_mut().unwrap() {
+            p["fields"]["owner_site"] = json!("zagros_b");
+        }
+        assert_eq!(
+            owner_site_flags(&d).len(),
+            2,
+            "the node name is not the site id"
+        );
+    }
+
+    #[test]
     fn a_sites_mesh_peers_are_carried_with_the_site_that_created_them() {
         let d = document(&head(), &rows()).unwrap();
         let p = d["machines"]
