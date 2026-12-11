@@ -386,11 +386,13 @@ The slowest jobs can run on a self-hosted runner pool instead of GitHub-hosted r
 
 | Part | Where |
 |---|---|
-| Opt in | A job sets `runs-on` to the one canonical expression in `ops/ci/check-self-hosted-jobs.py`. Today: `python-tests` in `ci.yml`, the one job measured faster on the pool than on a GitHub-hosted runner, and its shards `python-tests-shards` ("python-tests in shards"). `rust`, `go` and `python-and-ansible` measured slower on the pool and stay GitHub-hosted |
+| Opt in | A job sets `runs-on` to the one canonical expression in `ops/ci/check-self-hosted-jobs.py`. Today: `python-tests` in `ci.yml` only. Its shards (`python-tests-shards`, "python-tests in shards") stay GitHub-hosted, so a merge group sends one job to the pool, not four. `rust`, `go` and `python-and-ansible` measured slower on the pool and stay GitHub-hosted |
 | Which machine | The pool, labels `self-hosted` and the value of the repository variable `GOAT_CI_POOL`, for push, merge group, manual and scheduled runs. Every pull request runs on `ubuntu-24.04`, from a fork or from a branch in this repository: pull requests start about twice as many `ci.yml` runs as merge groups and pushes together (941 against 518 on 10 Dec 2026), more than a small pool serves without making jobs wait. Fork pull requests also wait for a maintainer's approval (repository setting: approval for all outside contributors) |
 | Kill switch | Delete the repository variable `GOAT_CI_POOL` (or set it empty): every opted-in job goes back to `ubuntu-24.04` on its next run. No workflow edit |
 | Runner group | An organization runner group that admits this repository only |
 | Who provides machines | The pool's operator, outside this repository. This repository holds no address, account or credential of it |
+
+Measured on 11 Dec 2026, one pool machine (an 8 vCPU spot VM) per job: the `python-tests` pytest step took 788 s against a GitHub-hosted median of about 1540 s, and the job waited about 2 minutes for its machine to start. The merge queue runs many groups at once: over 24 hours, 523 merge-group runs of `ci.yml`, a median of 5 in flight and a peak of 32, with more than 6 in flight for 43% of minutes (an upper bound on pool demand: it counts runs that skip `python-tests`). Each opted-in job takes one pool machine per merge group, so a merge group sends one job to the pool, and the pool needs about as many machines as merge groups run at once. A pool smaller than the merge queue's concurrency leaves jobs waiting for a machine; the pool's size is the operator's.
 
 `ops/ci/check-self-hosted-jobs.py` refuses, for any job whose `runs-on` mentions `self-hosted` or `GOAT_CI_POOL`:
 
