@@ -16,8 +16,9 @@
 -- On this site's own writes slots_claimed_site stamps it, so a claim made
 -- outside allocateSlot records it too, and refuses (GP001) a value that names
 -- another site or a change outside a claim or a free. At another site's
--- apply (portal_slot_apply, as version 25 with the column added) a change
--- from a site that does not own the slot keeps this site's value, an owner's
+-- apply (portal_slot_apply, as version 25 with the column added) a free from
+-- any site empties it, as version 12 lets any site free a slot; any other
+-- change from a site that does not own the slot keeps this site's value, an owner's
 -- value naming a site other than the sender is kept out, and an unassigned
 -- row from any site is taken only with no claiming site; each is recorded in
 -- portal_apply_refused.
@@ -122,12 +123,18 @@ BEGIN
       NEW.assigned_to := OLD.assigned_to;  -- clearing it removes authority; a holder is the owner's to name
       v_refused := true;
     END IF;
-    IF (NEW.assignment_id, NEW.identity_id, NEW.lifecycle_class, NEW.claimed_site)
-       IS DISTINCT FROM (OLD.assignment_id, OLD.identity_id, OLD.lifecycle_class, OLD.claimed_site) THEN
+    IF (NEW.assignment_id, NEW.identity_id, NEW.lifecycle_class)
+       IS DISTINCT FROM (OLD.assignment_id, OLD.identity_id, OLD.lifecycle_class) THEN
       NEW.assignment_id   := OLD.assignment_id;
       NEW.identity_id     := OLD.identity_id;
       NEW.lifecycle_class := OLD.lifecycle_class;
-      NEW.claimed_site    := OLD.claimed_site;
+      v_refused := true;
+    END IF;
+    -- Version 30: any site may free a slot (version 12), and a free empties
+    -- the claiming site with assigned_to; any other change of it is the owner's.
+    IF NEW.claimed_site IS DISTINCT FROM OLD.claimed_site
+       AND NOT (NEW.assigned_to IS NULL AND NEW.claimed_site = '') THEN
+      NEW.claimed_site := OLD.claimed_site;
       v_refused := true;
     END IF;
     IF NEW.revoked_at IS DISTINCT FROM OLD.revoked_at AND NOT (OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL) THEN

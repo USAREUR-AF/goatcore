@@ -181,8 +181,8 @@ claim. The claim records its site.
 - **Replication:** `slots` is already in `spock_mesh_portal_registry_tables`. A row that carries the column
   cannot be applied at a site whose table lacks it, so the portal registry's floor in `spock_mesh_schema_floor` is 30.
 - **Class:** part of the claim, which is class 2 (a claim updates a row its range owner holds). No new write
-  path. At apply, `slots_apply` takes the column only from the slot's owner, and only empty or naming the
-  sender.
+  path. At apply, `slots_apply` takes a free's empty value from any site, as version 12 lets any site free
+  a slot; any other value only from the slot's owner, and only empty or naming the sender.
 - **A portal with no site name** (a one-site goatnet) records `''`, as people and peers there record none.
 - **Slots claimed before this change:** `''`, shown as unrecorded.
 
@@ -193,7 +193,7 @@ claim. The claim records its site.
 | `created_site` (people) | `ops/postgres/spock/hub-authority/kratos.sql` | `ory-narrow-repset` | no | `ops/postgres/spock/tests/hub-authority/unit.sh`: stamped at insert, kept on update, ignored when an insert names another site; a partition-harness scenario that the value written at site A arrives unchanged at B |
 | `goat_peer_provenance` | `ops/postgres/spock/network-serial/netbird.sql` | `spock-mesh-peering` | yes, netbird | a partition-harness scenario: a device enrols at A and at B while cut apart; after the link returns both rows exist with their own site names |
 | `goat_identity_seen` | `ops/postgres/spock/hub-authority/kratos.sql` | `ory-narrow-repset` | yes, kratos | unit: a login writes one row per day; a partition-harness scenario: logins at A and B while cut apart; the hub reads both dates after the link returns |
-| `slots.claimed_site` | built: `ops/goat-zenoh-portal/internal/registry/migrations/0030_slot_claimed_site.sql` | the portal at start | no | built: `slot_claimed_site_test.go`: the claim sets it, a free empties it, a one-site portal records none, a write outside a claim or a free is refused, and apply takes it only from the owner as itself |
+| `slots.claimed_site` | built: `ops/goat-zenoh-portal/internal/registry/migrations/0030_slot_claimed_site.sql` | the portal at start | no | built: `slot_claimed_site_test.go`: the claim sets it, a free empties it, a one-site portal records none, a write outside a claim or a free is refused, apply takes it only from the owner as itself, and a free from any site empties it at apply |
 
 The two new tables change two replication sets. Each set change follows the ADR 1084 rule already in
 `spock-mesh-peering`: membership is added table by table with `synchronize_data := false`, after every

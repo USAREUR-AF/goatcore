@@ -828,7 +828,8 @@ while any site is below version 27 (`spock_mesh_schema_floor`; version 19 is §5
     - `idx` and `slot_id` never change at apply, from any site.
     - `assignment_id`, `identity_id`, `lifecycle_class` and (version 30) `claimed_site`
       change only from the owner of the slot's stored `idx`, and `claimed_site` only to
-      empty or to the sender's own site; `assigned_to` too, unless it is cleared; `revoked_at` too,
+      empty or to the sender's own site, except that a free from any site empties
+      `claimed_site`; `assigned_to` too, unless it is cleared; `revoked_at` too,
       unless it is set where it was empty. Clearing a holder or revoking removes
       authority, which version 12 lets any site do.
     - The enrolment record (`enrolled_by`, `node_class`, `autonomy`, `affiliation`,
@@ -986,8 +987,9 @@ while any site is below version 27 (`spock_mesh_schema_floor`; version 19 is §5
   `portal_site()`, a write that empties `assigned_to` empties it, and nothing else changes
   it. On this site's own writes the trigger `slots_claimed_site` stamps it and refuses
   (`GP001`) a value naming another site or a change outside a claim or a free. At apply,
-  `slots_apply` keeps it as this site has it unless the change comes from the slot's owner,
-  takes the owner's value only when it is empty or names the sender, and takes an empty
+  `slots_apply` takes a free's empty value from any site, keeps any other change as this
+  site has it unless it comes from the slot's owner, takes the owner's value only when it
+  is empty or names the sender, and takes an empty
   pool row only with it empty. Slots claimed before version 30 keep `''`. It adds a column
   a row carries, so the floor is 30.
 
