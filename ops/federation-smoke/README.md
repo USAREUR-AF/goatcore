@@ -90,7 +90,7 @@ the routers hold the previous generation's key material and every handshake fail
 ./gen-cas.sh
 
 # Either the image this repo already pins (see roles/goat-zenoh/defaults/main.yml):
-export ZENOH_IMAGE='ghcr.io/<org>/zenoh-pqc@sha256:2331b1489a8e3503184267399b6765ece02e7b4fcefcaaff722bf2edc3ba0af0'
+export ZENOH_IMAGE='ghcr.io/<org>/zenoh-pqc@sha256:9fb150ceb2a6cf1166aed1a33a9ce78f487a337eb1c97269fb324d366771f0fe'
 # …or pin your own upstream digest:
 #   docker buildx imagetools inspect eclipse/zenoh:1.9.0 --format '{{.Manifest.Digest}}'
 #   export ZENOH_IMAGE="eclipse/zenoh@sha256:<that digest>"
