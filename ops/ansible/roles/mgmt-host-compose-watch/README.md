@@ -34,6 +34,10 @@ mgmt-host service) exits unexpectedly, the watcher detects within
 - If `docker compose ps` itself fails (transient docker daemon issue),
   logs WARN and retries on next poll.
 - SIGTERM-clean for systemd stop.
+- Each `docker compose` call reads `/opt/mgmt-host/.env` afresh, in a
+  subshell. Compose takes a variable from the shell before `.env`, so a
+  value held from the watcher's start would outrank a later edit: a revive
+  after an image change in `.env` would start the old image.
 
 ## Pausing it for a planned stop
 
@@ -61,6 +65,12 @@ its `post_tasks`. It used to be in the play's `roles:`, which Ansible runs
 before the play's tasks, so the watcher started first. On a joiner's
 re-initialisation it then started the old `postgres-a` from the old compose
 file, on the emptied volume, and initdb ran without the founder's encoding.
+
+`coordinated-upgrade.yml` pauses it the same way, with the reason
+`coordinated-upgrade`, on every site before it stops management, and clears
+that pause on each site once that site's management is up again. Unpaused,
+the watcher would start a stopped management-a within one poll, without the
+migration marker and before that site's turn.
 
 A deploy that fails between the two keeps the pause, on purpose: reviving
 into a half-changed stack is worse. The block's rescue prints, before the play

@@ -56,6 +56,9 @@
 # Safety:
 #   - Aborts on first failure. Mid-procedure failures leave sites stopped;
 #     manual intervention required.
+#   - mgmt-host-compose-watch is paused on every site before the stop and
+#     resumed on each once its management is up; a failed run leaves it paused
+#     where the site is still stopped (/run/mgmt-host-compose-watch.paused).
 #   - Spock down-migrations are NOT supported; schema changes are forward
 #     only. Rollback means re-running with the prior target_image (which
 #     might fail if new schema columns are NOT NULL with no default).
@@ -90,6 +93,22 @@
     - name: Record current image
       ansible.builtin.debug:
         msg: "{{ inventory_hostname }} currently running: {{ current_image.stdout | default('NOT RUNNING') }}"
+
+    - name: Pause mgmt-host-compose-watch for the upgrade (unless another pause is set)
+      # The watcher revives any exited service of /opt/mgmt-host. Left running, it
+      # would start management-a again within one poll of the stop below: without
+      # the migration marker, before this site's turn. This play clears its own
+      # pause on each site once that site's management is up; a run that fails
+      # in between leaves it, as it leaves the site stopped.
+      ansible.builtin.shell: |
+        f=/run/mgmt-host-compose-watch.paused
+        if [ -e "$f" ]; then
+          echo "kept: $f already says $(head -c 200 "$f" | tr -d '\n')"
+        else
+          echo coordinated-upgrade > "$f" && echo "paused: $f"
+        fi
+      register: _upgrade_pause
+      changed_when: "'paused:' in _upgrade_pause.stdout"
 
     - name: Stop management-a container
       ansible.builtin.command:
@@ -166,6 +185,16 @@
       ansible.builtin.file:
         path: /opt/mgmt-host/management-a/marker/migrations.allow
         state: absent
+
+    - name: Clear this upgrade's pause of mgmt-host-compose-watch
+      # Only the pause this play wrote, so another procedure's pause is kept.
+      ansible.builtin.shell: |
+        f=/run/mgmt-host-compose-watch.paused
+        if [ "$(tr -d '[:space:]' < "$f" 2>/dev/null)" = coordinated-upgrade ]; then
+          rm -f "$f" && echo "cleared $f"
+        fi
+      register: _upgrade_unpause
+      changed_when: "'cleared' in _upgrade_unpause.stdout"
 
 # ============================================================================
 # Phase 4: verify Spock replication is healthy before starting peer sites
@@ -274,6 +303,16 @@
       ansible.builtin.file:
         path: /opt/mgmt-host/management-a/marker/migrations.allow
         state: absent
+
+    - name: Clear this upgrade's pause of mgmt-host-compose-watch
+      # Only the pause this play wrote, so another procedure's pause is kept.
+      ansible.builtin.shell: |
+        f=/run/mgmt-host-compose-watch.paused
+        if [ "$(tr -d '[:space:]' < "$f" 2>/dev/null)" = coordinated-upgrade ]; then
+          rm -f "$f" && echo "cleared $f"
+        fi
+      register: _upgrade_unpause
+      changed_when: "'cleared' in _upgrade_unpause.stdout"
 
     - name: Wait until this site's Spock subscriptions replicate again
       # With this site's schema now current, rows from the migrator apply

@@ -118,5 +118,43 @@ class SyntaxCheck(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
+
+PAUSE = "/run/mgmt-host-compose-watch.paused"
+
+
+def shell(task):
+    return str(task.get("ansible.builtin.shell") or "")
+
+
+class PausesTheWatcher(unittest.TestCase):
+    """mgmt-host-compose-watch revives an exited service within one poll. Unpaused, it would
+    start a stopped management-a without the migration marker, before that site's turn."""
+
+    def test_every_site_pauses_the_watcher_before_management_stops(self):
+        stop = [p for p in plays() if p.get("hosts") == "mgmt_hosts"
+                and any("stop management-a" in str((t.get("ansible.builtin.command") or {}).get("cmd", ""))
+                        for t in p.get("tasks") or [])]
+        self.assertEqual(len(stop), 1, "one play stops management on every site")
+        tasks = stop[0]["tasks"]
+        i_pause = [i for i, t in enumerate(tasks) if PAUSE in shell(t) and "> \"$f\"" in shell(t)]
+        i_stop = [i for i, t in enumerate(tasks)
+                  if "stop management-a" in str((t.get("ansible.builtin.command") or {}).get("cmd", ""))]
+        self.assertTrue(i_pause, "the stop play writes the pause file")
+        self.assertLess(i_pause[0], i_stop[0], "the pause is written before the stop")
+        self.assertIn("if [ -e", shell(tasks[i_pause[0]]), "another procedure's pause is kept")
+
+    def test_each_site_clears_only_its_own_pause_after_management_is_up(self):
+        for p in plays():
+            tasks = p.get("tasks") or []
+            o = [kind(t) for t in tasks]
+            if "start" not in o:
+                continue
+            i_wait = o.index("wait")
+            i_clear = [i for i, t in enumerate(tasks) if PAUSE in shell(t) and "rm -f" in shell(t)]
+            self.assertTrue(i_clear, f"{p['name']}: clears the pause")
+            self.assertGreater(i_clear[0], i_wait, f"{p['name']}: clears it after management is up")
+            self.assertIn("= coordinated-upgrade ]", shell(tasks[i_clear[0]]),
+                          f"{p['name']}: clears only the pause this play wrote")
+
 if __name__ == "__main__":
     sys.exit(unittest.main(verbosity=2))
