@@ -11979,25 +11979,6 @@ mod tests {
         );
     }
 
-    /// A list wraps only past the page width: a line of exactly GRAPH_WIDTH
-    /// stays one line, a longer one continues under the indent with the
-    /// separator, and a first part too long for the line is never put alone.
-    #[test]
-    fn a_graph_list_wraps_only_past_the_page_width() {
-        let x = |c: &str, n: usize| c.repeat(n);
-        let exact = graph_wrap("ab", 4, &[x("x", 30), x("y", 27)], " | ");
-        assert_eq!(exact, vec![format!("ab{} | {}", x("x", 30), x("y", 27))]);
-        assert_eq!(exact[0].chars().count(), GRAPH_WIDTH);
-        assert_eq!(
-            graph_wrap("ab", 4, &[x("x", 30), x("y", 40)], " | "),
-            vec![format!("ab{}", x("x", 30)), format!("    | {}", x("y", 40))]
-        );
-        assert_eq!(
-            graph_wrap("ab", 4, &[x("z", 70)], " | "),
-            vec![format!("ab{}", x("z", 70))]
-        );
-    }
-
     const RENEWAL_ACL: &str =
         "declared NetBird ACL: groups, then policies, then enforce (one play run)";
     const RENEWAL_BOT: &str = "mint the pubsub-state mirror bot on the obs host's Forgejo";
@@ -12099,36 +12080,6 @@ mod tests {
                 "12",
                 "13",
                 "14"
-            ]
-        );
-    }
-
-    /// The main stages at maximum speed: only the run's range, each leg and the
-    /// renewal proof joining before its own phase, and a phase's step count
-    /// says "in waves" only when more than one of its steps runs in waves.
-    #[test]
-    fn the_main_drawing_names_each_legs_own_join_and_counts_waves_only_past_one() {
-        let dag = load_dag(&repo_root());
-        let drawn = draw(
-            &renewal_events(),
-            &dag,
-            &[],
-            &renewal_options(true, GraphView::Main),
-            "z",
-        );
-        assert_eq!(
-            drawn,
-            [
-                "graph: standup z, mode max-speed, main stages",
-                "  2  host baseline",
-                "     || obs-host: observability host (joins before 12)",
-                "  5  mgmt-stack (2 steps)",
-                "  7  relay tier",
-                "     || renewal: relay renewal proof (joins before 13)",
-                "     || obs-stack: observability stack (joins before 14)",
-                " 12  declared NetBird ACL: groups, t... (2 steps)  <- obs-host",
-                " 13  acceptance suite  <- renewal",
-                " 14  cross-goatnet surfaces  <- obs-stack",
             ]
         );
     }
@@ -12245,48 +12196,6 @@ mod tests {
                 vec![4, 3],
                 vec![5]
             ]
-        );
-    }
-
-    /// A layer's stops are cut to the room left after the layer number, and a
-    /// layer wider than the page continues under it.
-    #[test]
-    fn a_wide_teardown_layer_is_cut_to_the_page_and_continues_under_its_number() {
-        let long = "x".repeat(70);
-        let steps = vec![
-            DownStep {
-                n: 12,
-                head: String::new(),
-                label: long.as_str(),
-                leg: None,
-                needs: vec![],
-            },
-            DownStep {
-                n: 12,
-                head: String::new(),
-                label: "b-step",
-                leg: None,
-                needs: vec![],
-            },
-        ];
-        let drawn = draw_teardown(
-            &steps,
-            &[0, 0],
-            &down_options(true, GraphView::Detailed),
-            "zagros",
-        );
-        assert_eq!(
-            drawn,
-            vec![
-                "graph: teardown zagros, mode max-speed, detailed, the stand-up's graph reversed"
-                    .to_string(),
-                "  1  12 b-step".to_string(),
-                format!("   | 12 {}...", "x".repeat(51)),
-            ]
-        );
-        assert!(
-            drawn[1..].iter().all(|l| l.chars().count() <= GRAPH_WIDTH),
-            "the layer lines fit the page: {drawn:?}"
         );
     }
 

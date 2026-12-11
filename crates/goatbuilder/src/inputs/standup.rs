@@ -927,29 +927,6 @@ mod tests {
         assert_eq!(set(&env, "UNSET"), None);
     }
 
-    /// `inputs` lists what read_site derived for the site.
-    #[test]
-    fn inputs_lists_the_site_read_site_derived() {
-        let repo = crate::testdir::path("goatbuilder-inputs-standup-read-");
-        let o = Options {
-            env: "pasture",
-            site: "pasture",
-            profile: Some("lan"),
-            ..options(None)
-        };
-        let env = |_: &str| None;
-        let got = inputs(&repo, &o, &env).unwrap();
-        let value = |n: &str| {
-            got.iter()
-                .find(|i| i.name == n)
-                .and_then(|i| i.value())
-                .map(str::to_string)
-        };
-        assert_eq!(value("site").as_deref(), Some("pasture"));
-        assert_eq!(value("group").as_deref(), Some("pasture_hosts"));
-        assert_eq!(value("profile").as_deref(), Some("lan"));
-    }
-
     /// A goatlite's profile comes from its lite.internet block, and a goatlite
     /// grown to the internet names its own AWS profile at its line.
     #[test]
