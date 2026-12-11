@@ -136,6 +136,7 @@ class Refusals(unittest.TestCase):
             "no datagram ceiling": {"rate": {"bytes_per_s": 65536}},
             "no byte ceiling": {"rate": {"datagrams_per_s": 50}},
             "a zero ceiling": {"rate": {"datagrams_per_s": 0, "bytes_per_s": 65536}},
+            "a byte ceiling below one datagram": {"rate": {"datagrams_per_s": 50, "bytes_per_s": 65534}},
             "a format with no adapter": {"format": "cot"},
             "a slot that is not 32 hex": {"source_slot": "console"},
             "a privileged port": {"port": 80},

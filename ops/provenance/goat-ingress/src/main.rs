@@ -50,7 +50,8 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("adapter identity: {e}"))?;
     let router = config.router_endpoint()?;
     for s in &sources {
-        // On a boundary node the outside system's address is secret-class: never logged.
+        // On a boundary node the declared sender's address is not logged. A datagram from any other
+        // address is still logged with its source when dropped (wrong sender).
         let sender = if config.boundary.is_some() {
             "(declared, not logged)".to_string()
         } else {

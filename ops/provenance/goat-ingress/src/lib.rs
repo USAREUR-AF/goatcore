@@ -67,6 +67,9 @@ pub struct Boundary {
     pub status: PathBuf,
 }
 
+/// The smallest byte ceiling: one largest UDP datagram.
+pub const MIN_BYTES_PER_S: u64 = 65535;
+
 /// A per-source ceiling, from the interconnection agreement. A burst of up to
 /// one second's allowance is admitted; beyond it datagrams are dropped and
 /// counted as `rate_dropped`.
@@ -180,8 +183,16 @@ impl Source {
             anyhow::bail!("source {}: interface is empty", c.slot);
         }
         if let Some(r) = c.rate {
-            if r.datagrams_per_s == 0 || r.bytes_per_s == 0 {
-                anyhow::bail!("source {}: rate ceilings must be above zero", c.slot);
+            if r.datagrams_per_s == 0 {
+                anyhow::bail!("source {}: rate.datagrams_per_s must be above zero", c.slot);
+            }
+            // The bucket holds one second of bytes; below the largest UDP datagram a large
+            // datagram could never pass.
+            if r.bytes_per_s < MIN_BYTES_PER_S {
+                anyhow::bail!(
+                    "source {}: rate.bytes_per_s must be at least {MIN_BYTES_PER_S} (one largest datagram)",
+                    c.slot
+                );
             }
         }
         Ok(Self {
@@ -644,6 +655,26 @@ status = "/run/simple-bn/ingress.json"
         let text = "context = \"/c\"\n[[source]]\nslot = \"00112233445566778899aabbccddeeff\"\nlisten = \"0.0.0.0:30048\"\nsender = \"192.0.2.10\"\n";
         let c: Config = toml::from_str(text).unwrap();
         assert!(c.sources().is_ok());
+    }
+
+    #[test]
+    fn a_byte_ceiling_below_one_largest_datagram_is_refused() {
+        let c = SourceConfig {
+            slot: "00112233445566778899aabbccddeeff".into(),
+            listen: "198.51.100.2:30048".into(),
+            interface: "udp".into(),
+            sender: "198.51.100.1".into(),
+            format: "asterix".into(),
+            rate: Some(Rate {
+                datagrams_per_s: 50,
+                bytes_per_s: MIN_BYTES_PER_S - 1,
+            }),
+            ..Default::default()
+        };
+        assert!(Source::from_config(&c)
+            .unwrap_err()
+            .to_string()
+            .contains("at least 65535"));
     }
 
     #[test]

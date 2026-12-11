@@ -79,7 +79,8 @@ format = "asterix:048"
 rate = { datagrams_per_s = 50, bytes_per_s = 65536 }
 ```
 
-With `[boundary]` the adapter refuses a wildcard listen address (`0.0.0.0`, `::`) and a source without `rate`, and
+With `[boundary]` the adapter refuses a wildcard listen address (`0.0.0.0`, `::`) and a source without `rate`. Any
+`rate` needs `bytes_per_s` of at least 65535, one largest datagram, or a large datagram could never pass. The adapter
 writes the status document every 5 seconds: per source `direction: inbound`, the state (`receiving`, `waiting-for-input`
 after 30 seconds with nothing published, `publish-error`), the totals `received`, `published`, `rejected_source`,
 `rejected_format`, `rate_dropped`, `publish_failed` and `bytes` over 1 minute, 15 minutes, 1 hour, 24 hours and since
