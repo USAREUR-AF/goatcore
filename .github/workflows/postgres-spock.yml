@@ -8,8 +8,8 @@ on:
       - 'ops/ansible/site-seed-from-peer.yml'
       - 'ops/ansible/templates/seed-from-peer-*'
       - '.github/workflows/postgres-spock.yml'
-      - 'ops/ci/pip/requirements-ansible-2.20.3.in'
-      - 'ops/ci/pip/requirements-ansible-2.20.3.txt'
+      - 'ops/ci/pip/requirements-ansible-2.20.12.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.12.txt'
     tags: ['postgres-spock/v*']
   pull_request:
     paths:
@@ -41,8 +41,8 @@ on:
       - 'ops/scripts/test_sever_list.py'
       - 'ops/ansible/sever-list.yml'
       - '.github/workflows/postgres-spock.yml'
-      - 'ops/ci/pip/requirements-ansible-2.20.3.in'
-      - 'ops/ci/pip/requirements-ansible-2.20.3.txt'
+      - 'ops/ci/pip/requirements-ansible-2.20.12.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.12.txt'
   workflow_dispatch:
 
 # Supersede in-flight runs for the same ref. A push during review used to
@@ -71,7 +71,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the pinned Ansible test runner
-        run: python3 -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.3.txt
+        run: python3 -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.12.txt
       - name: Exercise actual two-site ledger reconciliation tasks
         run: python3 ops/postgres/spock/tests/revocation-rollout/test_ansible_bootstrap.py
       - name: Seed retry preserves ledger rows and trigger modes
@@ -632,7 +632,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install the pinned Ansible test runner
-        run: python3 -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.3.txt
+        run: python3 -m pip install --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.12.txt
       # The published image when its inputs are unchanged (ops/postgres/spock/ci-image.sh);
       # built here only when they changed or the pull failed.
       - name: Published image, when its inputs are unchanged
