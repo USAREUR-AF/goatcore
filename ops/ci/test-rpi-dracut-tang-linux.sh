@@ -5,7 +5,8 @@
 #
 # Runs inside an ubuntu:26.04 container (docker), so nothing on the machine
 # running it changes: it installs dracut, clevis-dracut, cryptsetup and a
-# kernel (the raspi kernel on arm64, the generic kernel elsewhere), writes the
+# kernel (the raspi kernel on arm64, the generic kernel elsewhere: the image and
+# modules packages its metapackage names, without its firmware), writes the
 # step's dracut configuration beside a LUKS root's, builds the initramfs for
 # that kernel, and checks with lsinitrd that it holds clevis, its Tang pin,
 # curl, the network and the agent that answers systemd-cryptsetup's prompt.
@@ -45,8 +46,13 @@ install_packages() {
     stage "apt sources: $(awk '/^URIs:/ {print $2}' "$sources" | sort -u | tr '\n' ' ')"
     apt-get update -qq >/tmp/apt.log 2>&1 || return 1
     stage "apt-get update"
+    # The kernel the metapackage names, not the metapackage: it also pulls
+    # linux-firmware, microcode and extra module packages (914 MB on amd64
+    # against 206 MB without them), which the initramfs check does not read.
+    kver_pkg=$(apt-cache depends "$kpkg" | awk '/Depends: linux-image-[0-9]/ {sub("linux-image-", "", $2); print $2; exit}')
+    [ -n "$kver_pkg" ] || { echo "$kpkg names no linux-image package" >>/tmp/apt.log; return 1; }
     apt-get install -y -q --no-install-recommends dracut-core cryptsetup-bin systemd-cryptsetup dmsetup \
-        clevis clevis-luks clevis-dracut "$kpkg" >>/tmp/apt.log 2>&1 || return 1
+        clevis clevis-luks clevis-dracut "linux-image-$kver_pkg" "linux-modules-$kver_pkg" >>/tmp/apt.log 2>&1 || return 1
     stage "apt-get install: $(grep -m1 '^Need to get' /tmp/apt.log || echo 'download size not printed')"
 }
 if [ -n "${UBUNTU_MIRROR:-}" ] && [ -f "$sources" ]; then
