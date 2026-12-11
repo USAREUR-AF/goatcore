@@ -14,7 +14,8 @@ usage() { echo "usage: $0 i/n, with 0 <= i < n" >&2; exit 2; }
 [[ "${1:-}" =~ ^([0-9]+)/([1-9][0-9]*)$ ]] || usage
 i="${BASH_REMATCH[1]}"; n="${BASH_REMATCH[2]}"
 (( i < n )) || usage
-mapfile -t all < <(env -u HARNESS_SHARD HARNESS_LIST=1 "$HERE/run.sh")
+all=()
+while IFS= read -r f; do all+=("$f"); done < <(env -u HARNESS_SHARD HARNESS_LIST=1 "$HERE/run.sh")
 (( ${#all[@]} > 0 )) || { echo "shard-list: run.sh lists no scenarios" >&2; exit 1; }
 taken0=0
 for k in "${!all[@]}"; do

@@ -192,7 +192,8 @@ jobs:
           IMAGE: postgres-spock:harness
           SHARD: ${{ matrix.shard }}/3
         run: |
-          mapfile -t scenarios < <(ops/postgres/spock/tests/partition-harness/shard-list.sh "$SHARD")
+          scenarios=()
+          while IFS= read -r s; do scenarios+=("$s"); done < <(ops/postgres/spock/tests/partition-harness/shard-list.sh "$SHARD")
           (( ${#scenarios[@]} > 0 )) || { echo "::error::shard $SHARD has no scenarios"; exit 1; }
           ops/postgres/spock/tests/partition-harness/run.sh "${scenarios[@]}"
 
