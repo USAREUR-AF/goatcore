@@ -81,6 +81,11 @@
           "type": "array",
           "items": {"type": "string", "pattern": "^[A-Za-z0-9.:-]+$"}
         },
+        "mesh_ip": {
+          "description": "A LAN goatlite's own NetBird address, set once the box has enrolled on its mesh (docs/tutorials/00-goatlite.md). With it the LAN front door serves enrollment only: the zone answers every name but the enrollment names with this address, and mesh_ip_a is it. Read by the renderer; unset, the render sets lan_front_door_full_surface.",
+          "type": "string",
+          "pattern": "^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9]{1,3}\\.[0-9]{1,3}$"
+        },
         "internet": {
           "description": "Growing out of lite (goatlite.md §6): the public zone and the cloud accounts an internet-enrollable goatnet needs. ops/scripts/goatlite-render.py renders the internet surface from it; the standup's profile becomes internet.",
           "type": "object",

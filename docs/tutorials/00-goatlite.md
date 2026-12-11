@@ -458,6 +458,40 @@ goat --context pasture pub founder/hello/v1 --payload 'first message on pasture'
 
 The subscriber prints the message and stops. `--confirm` reads the value back from the router's storage, where a goatlite keeps everything written under `founder/**`, and the publisher prints `confirm: ✓ landed`.
 
+## 9. Serve only enrolment on the LAN
+
+With `lite.mesh_ip` in `goatlite.yaml`, the box's own NetBird address, the LAN serves only what a new device needs to enrol, and the dashboard, the rest of sign-in and every other service are reached through NetBird ([lan-front-door.md](../design/lan-front-door.md)). Every command runs on your laptop, from the checkout, with the environment active, and your laptop is enrolled (section 6). Status: designed, the render and the standup plan built; not measured on a goatlite.
+
+1. **Remove the hosts-file pin** from section 5, if you added one: from here your laptop resolves the zone through the mesh.
+
+2. **Enrol the box on its own mesh.** A single-use key is made on the box and used there:
+
+   ```bash
+   cd ops/ansible && ansible-playbook -i inventory/mgmt-hosts.ini mesh-enroll-host.yml -e target=pasture_hosts -e mesh_enrollment_url=https://netbird.pasture.lan:443 -e mesh_ips_out=$HOME/.goat/state/standup-pasture-mesh-ips.json; cd ../..
+   ```
+
+   The file it writes holds the box's mesh address, the one `netbird status` shows on the box.
+
+3. **Name it in `goatlite.yaml`,** in the `lite:` block: `mesh_ip: 100.x.y.z`, the address from step 2.
+
+4. **Move the router and mgmt-identity certificates aside,** so the next run mints the router's with the mesh address and the mgmt-identity's with the mesh address and the LAN address: move `router-cert.pem`, `router-key.pem`, `mgmt-identity-cert.pem` and `mgmt-identity-key.pem` out of `~/.goat/state/pasture-leaves/`.
+
+5. **Run the standup again from the start:**
+
+   ```bash
+   goatbuilder standup pasture --site pasture --from 1
+   ```
+
+   The render writes the box's mesh address as `mesh_ip_a`, leaves out `lan_front_door_full_surface`, and writes two zones. The LAN zone, for devices before they enrol, answers `netbird.pasture.lan`, `auth.pasture.pasture.lan` and `oauth2.pasture.pasture.lan` with the LAN address and every other name with the mesh address. The mesh zone, `ops/dns/pasture/mesh-hosts`, answers every service name with the mesh address and `netbird.pasture.lan` with the LAN address. Phase 4 mints the two certificates. Phase 12 serves the mesh zone on the box's mesh address, port 5353, and points the goatnet's nameserver group at it, so every enrolled machine resolves through it.
+
+6. **Point your goat context at the mesh address.** The data router listens there alone from phase 9 of step 5 on, so `goat` cannot reach it until this step repoints the context; a run that stops between phases 1 and 9 is finished by resuming it. An operator context (`pasture-operator`) is repointed with `--operator`:
+
+   ```bash
+   ops/scripts/create-founder-identity.sh pasture
+   ```
+
+7. **Sign in from your laptop.** `https://dashboard.pasture.pasture.lan` and its sign-in at `auth.` and `oauth2.` resolve to the box's mesh address and open through the mesh.
+
 ## When something fails
 
 Every command in this section runs on your laptop. Every error `goat` and `goatbuilder` print says what happened, the likely cause, what to do and where to read. Paste any error, or its code, back in:

@@ -144,9 +144,8 @@ lan_bind_ip: "192.0.2.10"
 lan_coredns_host_zone_route_enabled: true
 # lan-coredns serves zagros.lan on :53; consumed by goat-netbird-account-init's nameserver seed.
 mesh_coredns_port: 53
-# The LAN front door serves every route on the LAN (lan_front_door_full_surface,
-# docs/design/lan-front-door.md): the zone answers every name with the box's LAN
-# address, which is also mesh_ip_a below.
+# lite.mesh_ip switches the LAN front door to enrolment only
+# (docs/design/lan-front-door.md); without it this is set.
 lan_front_door_full_surface: true
 
 # -- Traefik TLS (internal-CA file certs; no ACME anywhere) -------------------
@@ -210,8 +209,8 @@ relay_secret: "{{ lookup('env', 'ZAGROS_RELAY_SECRET') }}"
 relay_credentials_ttl: "24h"
 
 # -- Mesh --------------------------------------------------------------------
-# The host enrols on its own mesh; services bind the LAN address (the router
-# cert's SAN is this address — a LAN site never re-mints it, goatnet-standup.md phase 8).
+# The box's LAN address until lite.mesh_ip names its mesh address; the router
+# cert names it.
 install_netbird_daemon: true
 # The NetBird client the host baseline installs (netbird-client-pin), here and on every
 # machine that joins this site with a copy of this file.

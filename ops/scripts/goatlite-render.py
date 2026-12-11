@@ -31,7 +31,7 @@ internet-enrollable surface instead of the LAN one — the same files, with the 
 zone, ACME, relays and the relay tunnel in vars.yml, plus:
   terraform-<name>/main.tf                        the relays, their DNS and the SSM bucket   (whole file)
   ops/ansible/inventory/relay-tls-posture.sh      the goatnet's relay TLS posture, le-dns01 (marker block)
-  ops/dns/<name>/mesh-hosts                       the mesh CoreDNS zone, once lite.internet.mesh_ip is set
+  ops/dns/<name>/mesh-hosts                       the mesh CoreDNS zone, once lite.mesh_ip or lite.internet.mesh_ip is set
   .envrc.local.d/goatlite-<name>.refs             the Cloudflare token reference, under a reference store
 and no LAN DNS zone. The rendered internet values are checked before the run ends
 (internet_problems); `--verify` runs that check alone.
@@ -188,8 +188,21 @@ def load_config(path: Path, site: str) -> dict:
     if not nts_sources and not time_sources:
         raise Refuse("lite.nts_sources is empty and lite.time_sources declares no LAN time server: "
                      "the box would have no time source (declare one in lite.time_sources)")
+    mesh_ip = lite.get("mesh_ip")
+    if mesh_ip is not None:
+        if internet is not None:
+            raise Refuse("lite.mesh_ip is for a LAN goatlite; a goatlite grown to the internet takes "
+                         "lite.internet.mesh_ip")
+        mesh_ip = str(mesh_ip).strip()
+        try:
+            in_mesh = ipaddress.IPv4Address(mesh_ip) in ipaddress.ip_network("100.64.0.0/10")
+        except ValueError:
+            in_mesh = False
+        if not in_mesh:
+            raise Refuse(f"lite.mesh_ip {mesh_ip!r} must be the box's own NetBird address, the one "
+                         "`netbird status` shows on the box once it has enrolled on its mesh")
     unknown = set(lite) - {"name", "host", "ssh_user", "admin", "zone", "disk_encryption", "data_disk", "ssh_pubkey",
-                           "internet", "image_registry", "time_sources", "nts_sources"}
+                           "internet", "image_registry", "time_sources", "nts_sources", "mesh_ip"}
     if unknown:
         raise Refuse(f"lite: unknown key(s) {', '.join(sorted(unknown))}")
     try:
@@ -199,7 +212,7 @@ def load_config(path: Path, site: str) -> dict:
     return {"name": name, "host": host, "user": user, "admin": admin, "zone": zone,
             "disk_encryption": enc, "data_disk": disk, "host_is_ip": is_ip, "ssh_pubkey": pubkey_path,
             "image_registry": registry, "time_sources": time_sources, "nts_sources": nts_sources,
-            "internet": internet}
+            "internet": internet, "mesh_ip": mesh_ip}
 
 
 def load_internet(block, name: str, admin: str, lan_zone: str) -> dict:
@@ -438,10 +451,17 @@ luks_fido2_with_pin: false"""
     else:
         # The goat contexts dial goatlite_host; a peer site's router dials
         # mesh_ip_a, which phase 8 or join-node records as the mesh address.
-        listen_comment = ("# The router listens on its mesh address (mesh_ip_a, the LAN address until\n"
-                          "# phase 8 or join-node records a mesh address) and on goatlite_host, where the\n"
-                          "# goat contexts dial it.\n")
-        lan_listen = 'goat_zenoh_listen_lan_host: "{{ goatlite_host }}"\n'
+        if f["mesh_ip"]:
+            # ADR 1328 decision 4: a goatlite on its own mesh keeps no LAN listener; the
+            # goat contexts dial mesh_ip_a (ops/scripts/create-founder-identity.sh).
+            listen_comment = ("# The router listens on its mesh address (mesh_ip_a, lite.mesh_ip) alone;\n"
+                              "# the goat contexts dial it there.\n")
+            lan_listen = ""
+        else:
+            listen_comment = ("# The router listens on its mesh address (mesh_ip_a, the LAN address until\n"
+                              "# phase 8 or join-node records a mesh address) and on goatlite_host, where the\n"
+                              "# goat contexts dial it.\n")
+            lan_listen = 'goat_zenoh_listen_lan_host: "{{ goatlite_host }}"\n'
     if inet:
         head = f"""# {n} — a goatlite goatnet grown to the internet (ADR 1213, docs/design/goatlite.md §6):
 # ONE box, enrollable from anywhere through its own relays, stood up by
@@ -547,6 +567,25 @@ install_netbird_daemon: true
     else:
         dns_server = """# The LAN name server phase 10 brings up; no relay fleet to watch on a goatlite.
 lan_coredns_enabled: true"""
+        if f["mesh_ip"]:
+            mesh_dns = ("# Enrolled peers resolve {zone} through mesh CoreDNS on mesh_ip_a:5353\n"
+                        "# (goat-coredns.yml, ops/dns/{n}/mesh-hosts), the nameserver group\n"
+                        "# goat-netbird-account-init.yml seeds and goat-coredns.yml keeps; lan-coredns\n"
+                        "# serves the LAN zone on :53 for devices before they enrol.\n"
+                        "mesh_coredns_port: 5353\n"
+                        "goat_coredns_netbird_api: \"https://mgmt.{{{{ site_id }}}}.{{{{ site_dns_zone }}}}/api\"\n"
+                        ).format(zone=f["zone"], n=f["name"])
+        else:
+            mesh_dns = ("# lan-coredns serves {zone} on :53; consumed by goat-netbird-account-init's nameserver seed.\n"
+                        "mesh_coredns_port: 53\n").format(zone=f["zone"])
+        if f["mesh_ip"]:
+            front_door = ("# With lite.mesh_ip the LAN front door serves enrolment only\n"
+                          "# (docs/design/lan-front-door.md): the LAN zone answers the enrolment names\n"
+                          "# with the box's LAN address and every other name with mesh_ip_a below.\n")
+        else:
+            front_door = ("# lite.mesh_ip switches the LAN front door to enrolment only\n"
+                          "# (docs/design/lan-front-door.md); without it this is set.\n"
+                          "lan_front_door_full_surface: true\n")
         dns_tls = f"""# -- DNS zone (LAN CoreDNS authoritative — no public DNS) ---------------------
 # FQDNs render <svc>.{n}.{zone}; the enrolment apex netbird.{zone} and the
 # wildcard both resolve to the host via the {zone} CoreDNS zone.
@@ -564,19 +603,20 @@ lan_bind_ip: "{zone_address(f)}"
 # The box resolves its own zone: the lan-coredns role writes the zone's names
 # into its hosts file, so tools on the box use the site's names.
 lan_coredns_host_zone_route_enabled: true
-# lan-coredns serves {zone} on :53; consumed by goat-netbird-account-init's nameserver seed.
-mesh_coredns_port: 53
-# The LAN front door serves every route on the LAN (lan_front_door_full_surface,
-# docs/design/lan-front-door.md): the zone answers every name with the box's LAN
-# address, which is also mesh_ip_a below.
-lan_front_door_full_surface: true
-
+{mesh_dns}{front_door}
 # -- Traefik TLS (internal-CA file certs; no ACME anywhere) -------------------
 traefik_services: []
 mgmt_dynamic_cert_mode: file
 mgmt_dynamic_include_grafana: false
 dashboard_cert_delivery_mode: file"""
         oidc_clients = ""
+        lan_mesh_comment = (
+            "# The box's own NetBird address (lite.mesh_ip). The router leaf names it, and the\n"
+            "# mgmt-identity leaf names it and the LAN address; re-mint both after setting it\n"
+            "# (docs/tutorials/00-goatlite.md, serving only enrolment on the LAN)."
+            if f["mesh_ip"] else
+            "# The box's LAN address until lite.mesh_ip names its mesh address; the router\n"
+            "# cert names it.")
         relay_mesh = f"""# -- Signal / STUN / relay posture (LAN-only) ---------------------------------
 signal_proto: https
 stun_host: "{{{{ goatlite_host }}}}"
@@ -585,11 +625,10 @@ relay_secret: "{{{{ lookup('env', '{up}_RELAY_SECRET') }}}}"
 relay_credentials_ttl: "24h"
 
 # -- Mesh --------------------------------------------------------------------
-# The host enrols on its own mesh; services bind the LAN address (the router
-# cert's SAN is this address — a LAN site never re-mints it, goatnet-standup.md phase 8).
+{lan_mesh_comment}
 install_netbird_daemon: true
 {nb_pin}
-mesh_ip_a: "{host}\""""
+mesh_ip_a: "{f['mesh_ip'] or host}\""""
         resolver, mesh_mw = "", "lan-mesh-allowlist@file"
         svc_tls = "# File-provider TLS for the per-service dynamic routers (no ACME resolver here)."
     return f"""{HEADER}
@@ -889,30 +928,48 @@ def zone_address(f: dict) -> str:
                      f"DNS zone needs its address: set lite.host to the box's IP address ({e})")
 
 
+# The service names a device reaches before it has a mesh address: the sign-in
+# service and the OAuth2 server of NetBird's SSO enrolment. With the enrolment apex
+# and the box's own name they stay at the LAN address when lite.mesh_ip is set.
+ENROLMENT_SERVICES = ("auth", "oauth2")
+
+
 def zone_hosts(f: dict) -> str:
     n, zone = f["name"], f["zone"]
     ip = zone_address(f)
+    mesh = f.get("mesh_ip")
     node = f"mgmt-{n}-01"
     lines = [HEADER,
              f"# LAN zone for {zone}, consumed by the lan-coredns role through CoreDNS's hosts plugin.",
-             "# Every name resolves to the one host.",
+             ("# The enrolment names resolve to the box's LAN address, every other name to its\n"
+              "# mesh address (lite.mesh_ip): the LAN front door serves enrolment only." if mesh else
+              "# Every name resolves to the one host."),
              "",
              f"{ip}    {node} {node}.{zone}",
              f"{ip}    netbird.{zone}"]
-    lines += [f"{ip}    {svc}.{n}.{zone}" for svc in ZONE_SERVICES]
+    lines += [f"{ip if (svc in ENROLMENT_SERVICES or not mesh) else mesh}    {svc}.{n}.{zone}"
+              for svc in ZONE_SERVICES]
     return "\n".join(lines) + "\n"
 
 
 def mesh_hosts(f: dict) -> str:
-    """The mesh CoreDNS zone of a goatlite grown to the internet (goat-coredns.yml reads
-    ops/dns/<site>/mesh-hosts): the apex and every service name at the box's mesh
-    address, so enrolled peers reach the box over the mesh. Needs lite.internet.mesh_ip."""
-    n, sz, ip = f["name"], f["site_zone"], f["internet"]["mesh_ip"]
+    """The mesh CoreDNS zone (goat-coredns.yml reads ops/dns/<site>/mesh-hosts), so
+    enrolled peers reach the box over the mesh. Grown to the internet (lite.internet.mesh_ip):
+    the apex and every service name at the box's mesh address. A LAN goatlite
+    (lite.mesh_ip): every service name at the mesh address, and the enrolment apex at the
+    LAN address, where NetBird's management and signal stay for every peer."""
+    n, sz = f["name"], f["site_zone"]
+    if f.get("internet"):
+        ip = apex_ip = f["internet"]["mesh_ip"]
+        source = "lite.internet.mesh_ip"
+    else:
+        ip, apex_ip = f["mesh_ip"], zone_address(f)
+        source = "lite.mesh_ip; the enrolment apex at the LAN address"
     lines = [HEADER,
              f"# Mesh zone for {sz}, served by goat-coredns.yml on the box's mesh address.",
-             "# Every name resolves to the one host's mesh IP (lite.internet.mesh_ip).",
+             f"# Every service name resolves to the one host's mesh IP ({source}).",
              "",
-             f"{ip}  {f['apex']}"]
+             f"{apex_ip}  {f['apex']}"]
     lines += [f"{ip}  {svc}.{n}.{sz}" for svc in ZONE_SERVICES]
     return "\n".join(lines) + "\n"
 
@@ -1147,7 +1204,7 @@ def audit_subscriber_yml(f: dict) -> str:
 ---
 # audit-subscriber on {n} (essential tier — the ADR 0811 tier-2 write path into MinIO).
 audit_subscriber_id: "{n}-A"
-# mesh_ip_a is the LAN address on a goatlite (services LAN-bound).
+# mesh_ip_a: the box's address (its mesh address with lite.mesh_ip).
 audit_subscriber_s3_endpoint: "http://{{{{ mesh_ip_a }}}}:9000"
 audit_subscriber_s3_bucket: "audit-integrity"
 audit_subscriber_s3_region: "us-east-1"
@@ -1193,9 +1250,16 @@ def manifest_yaml(f: dict) -> str:
     uri_sans: ["urn:goat:{n}:operator:founder"]
 """
         return head + body.rstrip("\n") + "\n" + founder
+    # With lite.mesh_ip, mesh_ip_a is the mesh address: the router names it alone (it
+    # listens there alone, ADR 1328), and the mgmt-identity leaf names the LAN address
+    # too, where the LAN front door serves enrolment.
+    lan_san = f"\n      - {zone_address(f)}" if f.get("mesh_ip") else ""
+    if lan_san:
+        body = body.replace("# resolves to mesh_ip_a = the LAN address", "# resolves to mesh_ip_a = lite.mesh_ip")
     lan_leaves = f"""
   # --- LAN mgmt-identity + dashboard (file-mode TLS; lan-traefik-routes.yml,
-  # dashboard-deploy.yml). Minted once, pre-enrol: the SAN is the LAN address.
+  # dashboard-deploy.yml). Its address SANs are mesh_ip_a and, with lite.mesh_ip,
+  # the LAN address.
   - name: mgmt-identity
     cn: netbird.{zone}
     eku: serverAuth
@@ -1208,7 +1272,7 @@ def manifest_yaml(f: dict) -> str:
       - admin.auth.{n}.{zone}
       - oauth2.{n}.{zone}
       - portal.{n}.{zone}
-      - TBD_{up}_MESH_IP_A
+      - TBD_{up}_MESH_IP_A{lan_san}
   - name: dashboard-a
     cn: dashboard.{n}.{zone}
     eku: serverAuth
@@ -2218,6 +2282,11 @@ def render(f: dict, check: bool) -> Report:
         cloudflare_ref(f, rep, check)
     else:
         whole_file(lan_zone, zone_hosts(f), rep, check)
+        mesh = REPO / "ops/dns" / f["name"] / "mesh-hosts"
+        if f["mesh_ip"]:
+            whole_file(mesh, mesh_hosts(f), rep, check)
+        else:
+            generated_remove(mesh, rep, check, "removed (no lite.mesh_ip: enrolled peers resolve the LAN zone)")
     whole_file(gv / "spire.yml", spire_yml(f), rep, check)
     whole_file(gv / "fabric-health.yml", fabric_health_yml(f), rep, check)
     whole_file(gv / "grant-keyd.yml", grant_keyd_yml(f), rep, check)

@@ -8,7 +8,7 @@
 ---
 # audit-subscriber on zagros (essential tier — the ADR 0811 tier-2 write path into MinIO).
 audit_subscriber_id: "zagros-A"
-# mesh_ip_a is the LAN address on a goatlite (services LAN-bound).
+# mesh_ip_a: the box's address (its mesh address with lite.mesh_ip).
 audit_subscriber_s3_endpoint: "http://{{ mesh_ip_a }}:9000"
 audit_subscriber_s3_bucket: "audit-integrity"
 audit_subscriber_s3_region: "us-east-1"

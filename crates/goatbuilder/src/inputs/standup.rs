@@ -653,6 +653,7 @@ mod tests {
                 "$OWNER_EMAIL".into()
             },
             lite,
+            lite_mesh_ip: false,
             nb_token_available: false,
             phase11_mint: false,
             mesh_dns: (joiner && profile == "internet").then(|| crate::joinnode::MeshDns {

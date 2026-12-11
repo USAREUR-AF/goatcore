@@ -149,6 +149,14 @@ class MinimalShape(unittest.TestCase):
             c = goatlite(); c["lite"][key] = bad
             self.assertTrue(any(f"lite/{key}" in p for p in validate.errors_for(c)), (key, bad))
 
+    def test_goatlite_mesh_ip_validates(self):
+        # A LAN goatlite names the box's NetBird address to serve only enrollment on the LAN.
+        c = goatlite()
+        c["lite"]["mesh_ip"] = "100.80.1.2"
+        self.assertEqual(validate.errors_for(c), [])
+        c["lite"]["mesh_ip"] = "192.0.2.10"
+        self.assertTrue(any("lite/mesh_ip" in p for p in validate.errors_for(c)))
+
     def test_every_lite_key_the_renderer_accepts_is_in_the_schema(self):
         # goatbuilder refuses a lite: key its schema does not declare before the renderer
         # runs, so a key the renderer reads but the schema lacks can never be used.
