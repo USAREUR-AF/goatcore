@@ -24,3 +24,4 @@ deploy-e2e.yml          # deploy-e2e-result reports on every pull request and on
 federation-e2e.yml      # federation-e2e-result reports on every pull request and on the queue's commit; its changes job decides whether the federation jobs run
 goat-cli-pr.yml         # goat-cli-pr-result reports on every pull request and on the queue's commit; its changes job decides whether the CLI jobs run
 goatbuilder-pr.yml      # goatbuilder-pr-result reports on every pull request and on the queue's commit; its changes job decides whether the goatbuilder jobs run
+frontdoor-networks.yml # a compose file anywhere can join a per-service network or mgmt; the check is a sub-second Python scan

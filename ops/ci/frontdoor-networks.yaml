@@ -1,0 +1,438 @@
+# The container networks of a site's management host, and who joins each.
+#
+# Hop 2 of validated-encryption-every-hop.md, ADR 1323 decision 5: the front
+# door (Traefik) reaches each web service over a network that only the two of
+# them join, and the service publishes no port. Network membership is the
+# caller's identity, so every member is named here and in the service's
+# compose file. A service that calls another service gets a network for that
+# pair alone; a database client gets one with postgres-a; a service that
+# reaches off the machine gets a bridge of its own that carries only that.
+#
+# A network whose state is `declared` is listed ahead of its compose
+# declaration and its members.
+#
+# ops/ci/check-frontdoor-networks.py holds every compose file it scans to this
+# list: a service may join only the networks that name it, may publish only the
+# ports `published` names, and every network but an egress bridge is
+# `internal: true`, on the subnet given here.
+#
+# Kinds:
+#   fd-<unit>      the front door and one web service (with its sign-in
+#                  sidecar, which is part of the same unit)
+#   pair-<a>--<b>  one service calling another
+#   db-<client>    a database client and postgres-a
+#   egress-<svc>   one service's way off the machine (not internal)
+#
+# Every subnet is a /28 inside `range`. Every address in the range belongs to a
+# container on the host: tasks/mgmt-network-subnet.yml refuses a host that
+# routes any part of it anywhere but its own Docker bridges.
+
+range: 192.168.240.0/20
+
+networks:
+  # ---- front door to each web service ----
+  fd-signal-a:
+    subnet: 192.168.240.0/28
+    state: declared
+    members: [traefik, signal-a]
+  fd-management-a:
+    subnet: 192.168.240.16/28
+    state: declared
+    members: [traefik, management-a]
+  fd-kratos:
+    subnet: 192.168.240.32/28
+    state: declared
+    members: [traefik, kratos]
+  fd-hydra:
+    subnet: 192.168.240.48/28
+    state: declared
+    members: [traefik, hydra]
+  fd-selfservice-ui:
+    subnet: 192.168.240.64/28
+    state: declared
+    members: [traefik, selfservice-ui]
+  fd-dashboard:
+    subnet: 192.168.240.80/28
+    state: declared
+    members: [traefik, oauth2-proxy-dashboard, dashboard]
+  fd-dashboard-admin:
+    subnet: 192.168.240.96/28
+    state: declared
+    members: [traefik, oauth2-proxy-dashboard-admin, dashboard-admin]
+  fd-goat-id-console:
+    subnet: 192.168.240.112/28
+    state: declared
+    members: [traefik, oauth2-proxy-id-console, goat-id-console]
+  fd-relay-health:
+    subnet: 192.168.240.128/28
+    state: declared
+    members: [traefik, oauth2-proxy-relay-health, relay-health]
+  fd-relay-metrics-ingest:
+    subnet: 192.168.240.144/28
+    state: declared
+    members: [traefik, relay-metrics-ingest]
+  fd-compliance:
+    subnet: 192.168.240.160/28
+    state: declared
+    members: [traefik, oauth2-proxy-compliance]
+  fd-isitup:
+    subnet: 192.168.240.176/28
+    state: declared
+    members: [traefik, oauth2-proxy-isitup, isitup]
+
+  # ---- one service calling another ----
+  pair-federation-proxy--signal-a:
+    subnet: 192.168.241.0/28
+    state: declared
+    members: [signal-a, federation-proxy]
+    call: signal-a forwards federation traffic to federation-proxy:10001
+  pair-hydra--kratos:
+    subnet: 192.168.241.16/28
+    state: declared
+    members: [kratos, hydra]
+    call: kratos reaches Hydra's admin API (hydra:4445) as the OAuth2 login provider
+  pair-hydra--management-a:
+    subnet: 192.168.241.32/28
+    state: declared
+    members: [management-a, hydra]
+    call: management-a reads the site Hydra's discovery document (hydra:4444)
+  pair-kratos--selfservice-ui:
+    subnet: 192.168.241.48/28
+    state: declared
+    members: [selfservice-ui, kratos]
+    call: the sign-in pages call Kratos's public and admin APIs (kratos:4433, kratos:4434)
+  pair-hydra--selfservice-ui:
+    subnet: 192.168.241.64/28
+    state: declared
+    members: [selfservice-ui, hydra]
+    call: the sign-in pages accept login and consent on Hydra's admin API (hydra:4445)
+  pair-goat-id-console--kratos:
+    subnet: 192.168.241.80/28
+    state: declared
+    members: [goat-id-console, kratos]
+    call: the identity console manages identities on Kratos's admin API (kratos:4434)
+  pair-goat-id-console--onboard-runner:
+    subnet: 192.168.241.224/28
+    state: declared
+    members: [onboard-runner, goat-id-console]
+    call: the onboard runner posts to the console's onboarding listener (goat-id-console:8080, :9443)
+  pair-kratos--onboard-runner:
+    subnet: 192.168.241.240/28
+    state: declared
+    members: [onboard-runner, kratos]
+    call: the onboard runner reads identities on Kratos's admin API (kratos:4434)
+  pair-goat-id-console--goat-zenoh-portal:
+    subnet: 192.168.242.96/28
+    state: declared
+    members: [goat-id-console, goat-zenoh-portal]
+    call: the identity console calls the portal's internal API (goat-zenoh-portal:8090)
+  pair-goat-zenoh-portal--kratos:
+    subnet: 192.168.242.112/28
+    state: declared
+    members: [goat-zenoh-portal, kratos]
+    call: the portal reads identities on Kratos's admin API (kratos:4434) where portal_kratos_admin_url is set
+  pair-aws-sigv4-proxy-compliance--oauth2-proxy-compliance:
+    subnet: 192.168.241.96/28
+    state: declared
+    members: [oauth2-proxy-compliance, aws-sigv4-proxy-compliance]
+    call: the compliance door's sign-in forwards to the signing proxy (aws-sigv4-proxy-compliance:8080)
+  pair-alertmanager--relay-health:
+    subnet: 192.168.241.112/28
+    state: declared
+    members: [relay-health, alertmanager]
+    call: relay-health reads alerts from Alertmanager (alertmanager:9093)
+  pair-alertmanager--prometheus:
+    subnet: 192.168.241.128/28
+    state: declared
+    members: [prometheus, alertmanager]
+    call: Prometheus sends alerts to and scrapes Alertmanager
+  pair-prometheus--signal-a:
+    subnet: 192.168.241.144/28
+    state: declared
+    members: [prometheus, signal-a]
+    call: Prometheus scrapes signal-a:9090
+  pair-postgres-exporter--prometheus:
+    subnet: 192.168.241.160/28
+    state: declared
+    members: [prometheus, postgres-exporter]
+    call: Prometheus scrapes postgres-exporter:9187
+  pair-node-exporter--prometheus:
+    subnet: 192.168.241.176/28
+    state: declared
+    members: [prometheus, node-exporter]
+    call: Prometheus scrapes node-exporter:9100
+  pair-prometheus--traefik:
+    subnet: 192.168.241.192/28
+    state: declared
+    members: [prometheus, traefik]
+    call: Prometheus scrapes the front door's metrics (traefik:8082)
+  pair-admit-audit--prometheus:
+    subnet: 192.168.241.208/28
+    state: declared
+    members: [prometheus, admit-audit]
+    call: Prometheus scrapes admit-audit:9124
+
+  # ---- database clients ----
+  db-management-a:
+    subnet: 192.168.242.0/28
+    state: declared
+    members: [postgres-a, management-a, mgmt-host-bootstrap]
+    call: NetBird management and its one-shot account tool use the netbird database
+  db-kratos:
+    subnet: 192.168.242.16/28
+    state: declared
+    members: [postgres-a, kratos, kratos-migrate]
+  db-hydra:
+    subnet: 192.168.242.32/28
+    state: declared
+    members: [postgres-a, hydra, hydra-migrate]
+  db-goat-id-console:
+    subnet: 192.168.242.48/28
+    state: declared
+    members: [postgres-a, goat-id-console]
+  db-admit-audit:
+    subnet: 192.168.242.64/28
+    state: declared
+    members: [postgres-a, admit-audit]
+  db-postgres-exporter:
+    subnet: 192.168.242.80/28
+    state: declared
+    members: [postgres-a, postgres-exporter]
+
+  # ---- each service's own way off the machine ----
+  egress-signal-a:
+    subnet: 192.168.243.16/28
+    state: declared
+    egress: true
+    members: [signal-a]
+    call: signal federation with peer sites, and the published signal and metrics ports
+  egress-federation-proxy:
+    subnet: 192.168.243.32/28
+    state: declared
+    egress: true
+    members: [federation-proxy]
+    call: the peer's mesh address and its relay-tunnelled route
+  egress-management-a:
+    subnet: 192.168.243.48/28
+    state: declared
+    egress: true
+    members: [management-a]
+    call: the sign-in names through the host (host-gateway), and a founder site's Hydra at a joiner
+  egress-kratos:
+    subnet: 192.168.243.64/28
+    state: declared
+    egress: true
+    members: [kratos]
+    call: mail to the SMTP relay, and upstream identity providers
+  egress-oauth2-proxy-dashboard:
+    subnet: 192.168.243.80/28
+    state: declared
+    egress: true
+    members: [oauth2-proxy-dashboard]
+    call: the OIDC issuer by its public name
+  egress-oauth2-proxy-dashboard-admin:
+    subnet: 192.168.243.96/28
+    state: declared
+    egress: true
+    members: [oauth2-proxy-dashboard-admin]
+    call: the OIDC issuer by its public name
+  egress-oauth2-proxy-id-console:
+    subnet: 192.168.243.112/28
+    state: declared
+    egress: true
+    members: [oauth2-proxy-id-console]
+    call: the OIDC issuer by its public name
+  egress-oauth2-proxy-relay-health:
+    subnet: 192.168.243.128/28
+    state: declared
+    egress: true
+    members: [oauth2-proxy-relay-health]
+    call: the OIDC issuer by its public name
+  egress-oauth2-proxy-compliance:
+    subnet: 192.168.243.144/28
+    state: declared
+    egress: true
+    members: [oauth2-proxy-compliance]
+    call: the OIDC issuer by its public name
+  egress-oauth2-proxy-isitup:
+    subnet: 192.168.243.160/28
+    state: declared
+    egress: true
+    members: [oauth2-proxy-isitup]
+    call: the OIDC issuer by its public name
+  egress-goat-id-console:
+    subnet: 192.168.243.176/28
+    state: declared
+    egress: true
+    members: [goat-id-console]
+    call: the site's own public names through the host (host-gateway) and outbound mail
+  egress-aws-sigv4-proxy-compliance:
+    subnet: 192.168.243.192/28
+    state: declared
+    egress: true
+    members: [aws-sigv4-proxy-compliance]
+    call: the compliance function's URL
+  egress-spire-server:
+    subnet: 192.168.244.0/28
+    state: declared
+    egress: true
+    members: [spire-server]
+    call: the published agent port, which agents on other hosts dial
+  egress-alertmanager:
+    subnet: 192.168.244.32/28
+    state: declared
+    egress: true
+    members: [alertmanager]
+    call: delivery to the receivers a deployment configures
+  egress-hydra:
+    subnet: 192.168.244.64/28
+    state: declared
+    egress: true
+    members: [hydra]
+    call: carries the loopback admin and public ports host-side tools use (Docker publishes no port on an internal network)
+  egress-admit-audit:
+    subnet: 192.168.244.80/28
+    state: declared
+    egress: true
+    members: [admit-audit]
+    call: carries the loopback metrics port host-side checks read
+
+
+# The shared network every service on the host joins today. A service leaves
+# it when it moves onto the networks above; the list only shrinks. The front
+# door stays on it to serve the services a deployment adds beside goatcore's
+# own, and postgres-a for database clients that reach it over TCP.
+mgmt:
+  members: [traefik, postgres-a]
+  not_yet_moved:
+    - admit-audit
+    - alertmanager
+    - aws-sigv4-proxy-compliance
+    - dashboard
+    - dashboard-admin
+    - federation-proxy
+    - hydra
+    - hydra-migrate
+    - isitup
+    - kratos
+    - kratos-migrate
+    - management-a
+    - mgmt-host-bootstrap
+    - node-exporter
+    - oauth2-proxy-compliance
+    - oauth2-proxy-dashboard
+    - oauth2-proxy-dashboard-admin
+    - oauth2-proxy-id-console
+    - oauth2-proxy-isitup
+    - oauth2-proxy-relay-health
+    - postgres-b
+    - postgres-exporter
+    - prometheus
+    - relay-health
+    - relay-metrics-ingest
+    - selfservice-ui
+    - signal-a
+    - signal-b
+    - spire-agent
+    - spire-server
+
+# Ports a service publishes on the host, each with the reason. A port not here
+# fails the check. A container cannot reach the host's loopback, so a
+# 127.0.0.1 port is no path between services; each is a host-side tool's way in
+# and closes when its service moves.
+published:
+  traefik:
+    - port: "0.0.0.0:443:443"
+      why: the front door
+    - port: "127.0.0.1:8443:8443"
+      why: the enrollment entrypoint the relay tunnel delivers to
+    - port: "${TRAEFIK_METRICS_BIND:-127.0.0.1}:8082:8082"
+      why: front-door metrics for an observability host on another machine
+  postgres-a:
+    - port: "5432:5432"
+      why: replication with the other sites (ADR 1323 decision 3)
+  signal-a:
+    - port: "10000:10000"
+      why: peers and peer sites dial signal directly
+    - port: "9090:9090"
+      why: the peer site's Prometheus scrapes signal
+  node-exporter:
+    - port: "9100:9100"
+      why: the peer site's Prometheus scrapes this host
+  spire-server:
+    - port: "${SPIRE_SERVER_BIND:-127.0.0.1}:${SPIRE_SERVER_HOST_PORT:-8081}:8081"
+      why: SPIRE agents on the site's other hosts
+  kratos:
+    - port: "127.0.0.1:${KRATOS_PUBLIC_HOST_PORT:-4433}:4433"
+      why: host-side sign-in checks on the loopback
+    - port: "127.0.0.1:${KRATOS_ADMIN_HOST_PORT:-4434}:4434"
+      why: the goat CLI and the operator plays reach the admin API on the host's loopback over SSH
+  hydra:
+    - port: "127.0.0.1:${HYDRA_PUBLIC_HOST_PORT:-4444}:4444"
+      why: host-side OIDC checks
+    - port: "127.0.0.1:${HYDRA_ADMIN_HOST_PORT:-4445}:4445"
+      why: the OIDC client plays register clients on the admin API from the host's loopback
+  management-a:
+    - port: "127.0.0.1:${MGMT_CONTAINER_HOST_PORT:-8080}:80"
+      why: the relay plays' host-side bridge and checks
+  selfservice-ui:
+    - port: "127.0.0.1:${SELFSERVICE_UI_HOST_PORT:-3001}:3000"
+      why: loopback debugging
+  dashboard:
+    - port: "127.0.0.1:${DASHBOARD_HOST_PORT:-3000}:80"
+      why: loopback debugging
+  dashboard-admin:
+    - port: "127.0.0.1:${DASHBOARD_ADMIN_HOST_PORT:-3002}:80"
+      why: loopback debugging
+  oauth2-proxy-dashboard:
+    - port: "127.0.0.1:${DASHBOARD_OAUTH2_PROXY_HOST_PORT:-4181}:4180"
+      why: loopback debugging
+  oauth2-proxy-dashboard-admin:
+    - port: "127.0.0.1:${DASHBOARD_ADMIN_OAUTH2_PROXY_HOST_PORT:-4184}:4180"
+      why: loopback debugging
+  oauth2-proxy-id-console:
+    - port: "127.0.0.1:${ID_ADMIN_CONSOLE_OAUTH2_PROXY_HOST_PORT:-4182}:4180"
+      why: loopback debugging
+  oauth2-proxy-relay-health:
+    - port: "127.0.0.1:${RELAY_HEALTH_OAUTH2_PROXY_HOST_PORT:-4183}:4180"
+      why: loopback debugging
+  prometheus:
+    - port: "127.0.0.1:9092:9090"
+      why: the bootstrap and observability plays read targets and alerts
+  alertmanager:
+    - port: "127.0.0.1:9093:9093"
+      why: the observability play's readiness check
+  postgres-exporter:
+    - port: "127.0.0.1:9187:9187"
+      why: loopback debugging
+  admit-audit:
+    - port: "127.0.0.1:9124:9124"
+      why: the admit-audit play's metrics check
+  postgres-b:
+    - port: "127.0.0.1:5433:5432"
+      why: the one-host multi-master validation overlay, never on a goatnet
+  signal-b:
+    - port: "127.0.0.1:10010:10000"
+      why: the one-host multi-master validation overlay, never on a goatnet
+    - port: "127.0.0.1:9091:9090"
+      why: the one-host multi-master validation overlay, never on a goatnet
+
+# Compose files outside ops/compose/mgmt-host whose services still join mgmt.
+# The check fails on a file that joins mgmt and is not listed here. The list
+# only shrinks.
+files_not_yet_moved:
+  - ops/ansible/roles/audit-subscriber/templates/docker-compose.yml.j2
+  - ops/ansible/roles/consistency-console/templates/docker-compose.yml.j2
+  - ops/ansible/roles/door-admit/templates/docker-compose.yml.j2
+  - ops/ansible/roles/fabric-health/templates/docker-compose.yml.j2
+  - ops/ansible/roles/goat-docs/templates/docker-compose.yml.j2
+  - ops/ansible/roles/goat-get/templates/docker-compose.yml.j2
+  - ops/ansible/roles/goat-zenoh-portal/templates/docker-compose.yml.j2
+  - ops/ansible/roles/grant-keyd/templates/docker-compose.yml.j2
+  - ops/ansible/roles/id-admin-console/templates/docker-compose.id-admin-console.yml.j2
+  - ops/ansible/roles/intake-mesh-advisory/templates/docker-compose.yml.j2
+  - ops/ansible/roles/oauth2-proxy-surface/templates/docker-compose.yml.j2
+  - ops/ansible/roles/onboard-intake-collector/templates/docker-compose.yml.j2
+  - ops/ansible/roles/onboard-runner/templates/docker-compose.yml.j2
+  - ops/ansible/roles/smtp-sink/templates/docker-compose.yml.j2
+  - ops/compose/goat-obs/docker-compose.yml
