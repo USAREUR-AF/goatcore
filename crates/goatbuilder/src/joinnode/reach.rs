@@ -322,4 +322,168 @@ mod tests {
             }
         }
     }
+
+    /// An address goes into a command as it is only when it is an IP address
+    /// or a host name: never empty, never an option (`-o...`), at most 253
+    /// characters, and only letters, digits, `.`, `:` and `-`.
+    #[test]
+    fn only_an_ip_address_or_a_host_name_is_a_usable_address() {
+        for a in [
+            "192.0.2.30",
+            "2001:db8::1",
+            "node-x.zagros.example.org",
+            "a",
+        ] {
+            assert!(usable_address(a), "{a}");
+        }
+        let longest = format!("{}.org", "a".repeat(249));
+        assert_eq!(longest.len(), 253);
+        assert!(usable_address(&longest));
+        for a in [
+            "",
+            "-oProxyCommand=sh",
+            "node x",
+            "node;reboot",
+            "node_x",
+            "TBD_ZAGROS_B_MESH_IP_A",
+            "nöde",
+        ] {
+            assert!(!usable_address(a), "{a:?}");
+        }
+        assert!(
+            !usable_address(&format!("{}.org", "a".repeat(250))),
+            "254 characters"
+        );
+    }
+
+    /// A type reached at its declared address loads its own inventory last,
+    /// after the transport's override; the door and the mesh each name theirs.
+    #[test]
+    fn a_declared_address_inventory_is_loaded_after_the_transports() {
+        assert_eq!(
+            declared_inventories("door", " -i inventory/zagros-b-network-jump.ini"),
+            "-i inventory/mgmt-hosts.ini -i inventory/doors-groupvars.ini -i inventory/zagros-b-network-jump.ini"
+        );
+        assert_eq!(
+            declared_inventories("mesh", " -i inventory/zagros-b-network-jump.ini"),
+            "-i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini -i inventory/zagros-b-network-jump.ini"
+        );
+        assert_eq!(
+            inventories("door", " -i t.ini"),
+            "-i inventory/mgmt-hosts.ini -i t.ini -i inventory/doors-groupvars.ini"
+        );
+        assert_eq!(
+            inventories("usb", ""),
+            "-i inventory/mgmt-hosts.ini -i inventory/mgmt-hosts-mesh.ini"
+        );
+    }
+
+    /// GB-432: a network-jump machine is reached after enrolment at the
+    /// address its type's inventory declares for it. That address is used
+    /// when it is an address, agrees with --address and is not the node's
+    /// mesh address; every other case is refused, naming why.
+    #[test]
+    fn a_declared_address_is_used_only_when_it_is_usable_and_agreed() {
+        let t = joiner_checkout();
+        let types = targets::load(t.path()).unwrap();
+        let nj = types.require("network-jump").unwrap();
+        let group = nj.group("zagros-b");
+        let inv = t
+            .path()
+            .join("ops/ansible")
+            .join(nj.inventory("zagros-b").unwrap());
+        let o = opts("zagros-b", "network-jump", "zagros");
+        let reach = |o: &Options| declared_reach(t.path(), nj, o);
+
+        let e = reach(&o).unwrap_err();
+        assert!(
+            e.starts_with("GB-432: --class network-jump")
+                && e.contains("declares none for node-x")
+                && e.contains("`node-x ansible_host=<its LAN or out-of-band address>`"),
+            "{e}"
+        );
+
+        std::fs::write(&inv, format!("[{group}]\nnode-x ansible_host=192.0.2.30\n")).unwrap();
+        assert_eq!(reach(&o).as_deref(), Ok("192.0.2.30"));
+        let same = Options {
+            address: Some("192.0.2.30"),
+            ..opts("zagros-b", "network-jump", "zagros")
+        };
+        assert_eq!(reach(&same).as_deref(), Ok("192.0.2.30"));
+        let other = Options {
+            address: Some("192.0.2.31"),
+            ..opts("zagros-b", "network-jump", "zagros")
+        };
+        let e = reach(&other).unwrap_err();
+        assert!(
+            e.starts_with("GB-432: --address 192.0.2.31 is not the address")
+                && e.contains("(192.0.2.30)"),
+            "{e}"
+        );
+
+        // The mesh inventory records another address for the node: still its own.
+        let mesh = t.path().join("ops/ansible/inventory/mgmt-hosts-mesh.ini");
+        std::fs::write(
+            &mesh,
+            format!("[{group}]\nnode-x ansible_host=100.127.0.21\n"),
+        )
+        .unwrap();
+        assert_eq!(reach(&o).as_deref(), Ok("192.0.2.30"));
+        // It records the same one: that is the mesh, never the declared address.
+        std::fs::write(
+            &mesh,
+            format!("[{group}]\nnode-x ansible_host=192.0.2.30\n"),
+        )
+        .unwrap();
+        let e = reach(&o).unwrap_err();
+        assert!(
+            e.contains("the address the mesh inventory records for it"),
+            "{e}"
+        );
+
+        std::fs::write(
+            &inv,
+            format!("[{group}]\nnode-x ansible_host=-oProxyCommand=sh\n"),
+        )
+        .unwrap();
+        let e = reach(&o).unwrap_err();
+        assert!(
+            e.contains("which is not an IP address or a host name"),
+            "{e}"
+        );
+
+        // A type with no inventory of its own declares no address at all.
+        let core = types.require("core").unwrap();
+        let e = declared_reach(t.path(), core, &opts("zagros-b", "core", "zagros")).unwrap_err();
+        assert!(
+            e.contains("its type declares no inventory to declare it in"),
+            "{e}"
+        );
+    }
+
+    /// The USB transport's files live in the state directory under the
+    /// site's and node's names, and the setup step writes them there.
+    #[test]
+    fn the_usb_files_are_named_for_the_site_and_node_in_the_state_directory() {
+        let t = joiner_checkout();
+        let base = usb_base(t.path(), "zagros-b", "node-x");
+        assert_eq!(
+            base,
+            format!(
+                "{}/join-node-zagros-b-node-x-usb",
+                crate::settings::state_dir_abs(t.path())
+            )
+        );
+        let o = Options {
+            via: "usb",
+            ..opts("zagros-b", "phone", "zagros")
+        };
+        assert_eq!(
+            usb_setup_cmd(t.path(), &o),
+            format!(
+                "'{}/ops/scripts/phone-node-ssh.sh' --write '{base}' --node node-x",
+                t.path().display()
+            )
+        );
+    }
 }
