@@ -10,8 +10,9 @@ with the reason.
 
 Every `owner_site` and `created_site` in the file is now a site id (`zagros-b`), so the two
 compare. A person's `owner_site`, which Kratos records as a Spock node name (`zagros_b`), is
-reported as the site id whose group_vars name that node. A node that no site's group_vars name
-is unrecorded, and the reason names the node.
+reported as the site id whose group_vars name that node. A node that no site's group_vars name,
+or that two sites' group_vars name, is unrecorded, and the reason names the node; `goatbuilder
+import` still marks that person with the `owner_site` indicator, giving the reason.
 
 This fixes `goatbuilder import` at a site whose id has a hyphen: it compares a person's
 `owner_site` with the extract's site id, so with the node name it marked every person of

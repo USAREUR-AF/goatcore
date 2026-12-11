@@ -521,7 +521,8 @@ const NO_CLAIMED_SITE_COLUMN: &str = "the portal registry is below version 30, w
 /// Spock node name its store recorded: the site id whose group_vars name that
 /// node, so that an owner site and a created site compare (design §5).
 /// Unrecorded, saying `none`, when the store recorded no node; unrecorded,
-/// naming the node, when no site or more than one site is that node.
+/// with the node under `node`, when no site or more than one site is that
+/// node, so the import can still tell a recorded owner from none.
 fn site_field(h: &Head, node: Option<&str>, none: &str) -> Value {
     let Some(node) = node.filter(|n| !n.is_empty()) else {
         return unrecorded(none);
@@ -535,16 +536,15 @@ fn site_field(h: &Head, node: Option<&str>, none: &str) -> Value {
         .filter(|(n, _)| *n == node)
         .map(|(_, id)| *id)
         .collect();
-    match ids[..] {
-        [id] => Value::String(id.to_string()),
-        [] => unrecorded(&format!(
-            "recorded as Spock node {node}, which no site's group_vars name"
-        )),
-        _ => unrecorded(&format!(
+    let why = match ids[..] {
+        [id] => return Value::String(id.to_string()),
+        [] => format!("recorded as Spock node {node}, which no site's group_vars name"),
+        _ => format!(
             "recorded as Spock node {node}, which the group_vars of sites {} all name",
             ids.join(", ")
-        )),
-    }
+        ),
+    };
+    json!({ "unrecorded": why, "node": node })
 }
 
 /// The site's mesh peers from the netbird rows (docs/design/phoenix-provenance.md
@@ -1604,6 +1604,67 @@ mod tests {
             owner_site_flags(&d).len(),
             2,
             "the node name is not the site id"
+        );
+    }
+
+    #[test]
+    fn the_import_comb_flags_an_owner_site_no_single_site_is() {
+        // A person's owner_site naming a node no site, or two sites, name is
+        // unrecorded as a site id; the comb still flags it as not this site's.
+        let approvers = vec![(
+            "ana".to_string(),
+            "sk-ssh-ed25519@openssh.com AAAA".to_string(),
+        )];
+        let c = crate::import::Comb {
+            approvers: &approvers,
+            now: chrono::DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")
+                .unwrap()
+                .into(),
+            recent_change_days: 7,
+            dormancy_days: 14,
+            hub: None,
+        };
+        let h = Head {
+            sites: &[
+                ("zagros", "zagros"),
+                ("zagros_b", "zagros-b"),
+                ("zagros_y", "zagros-y"),
+                ("zagros_y", "zagros-z"),
+            ],
+            ..head()
+        };
+        let mut r = rows();
+        r.kratos[0]["owner_site"] = json!("zagros_x");
+        r.kratos[1]["owner_site"] = json!("zagros_y");
+        let d = document(&h, &r).unwrap();
+        let flags: Vec<(String, String)> = crate::import::comb(&c, &d)
+            .iter()
+            .filter_map(|e| {
+                let i = e["indicators"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|i| i["name"] == "owner_site")?;
+                Some((
+                    e["id"].as_str().unwrap_or("").to_string(),
+                    i["detail"].as_str().unwrap_or("").to_string(),
+                ))
+            })
+            .collect();
+        assert_eq!(flags.len(), 2, "{flags:?}");
+        assert!(
+            flags
+                .iter()
+                .any(|(_, w)| w.contains("Spock node zagros_x")
+                    && w.contains("no site's group_vars")),
+            "{flags:?}"
+        );
+        assert!(
+            flags
+                .iter()
+                .any(|(_, w)| w.contains("Spock node zagros_y")
+                    && w.contains("zagros-y, zagros-z")),
+            "{flags:?}"
         );
     }
 

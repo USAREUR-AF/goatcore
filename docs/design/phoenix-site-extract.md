@@ -162,7 +162,8 @@ Built. The keys under `fields`: a person has `handle`, `name`, `roles` (`groups`
 site id, so the two compare: a store that records a site by its Spock node name (a person's `owner_site`, a
 slot's `claimed_site`) is reported as the site id whose group_vars name that node
 (`site_field` in `crates/goatbuilder/src/extract.rs`); a node no site names, or more than one site names, is
-unrecorded, naming the node. A person onboarded by more than one
+unrecorded, with the node under `node`. `goatbuilder import` gives a person whose `owner_site` names such a
+node the `owner_site` indicator with that reason, since an owner that is no single site is not this site. A person onboarded by more than one
 console proposal lists every sponsor. A store the read host does not carry (no ID console) leaves its
 fields unrecorded; no portal registry means no slots. `tests/test_site_extract_reads.py` runs the reads
 and the play against a Postgres holding a value in every column of §3 and fails if one appears.

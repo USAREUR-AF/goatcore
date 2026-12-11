@@ -401,6 +401,15 @@ fn person(c: &Comb, doc: &Value, p: &Value) -> Value {
         if o != site && !o.is_empty() {
             indicators.push(indicator("owner_site", format!("owned by {o}, not {site}")));
         }
+    } else if f["owner_site"]["node"].is_string() {
+        // A recorded owner that maps to no single site is not this site's.
+        indicators.push(indicator(
+            "owner_site",
+            format!(
+                "owned by no single site, not {site}: {}",
+                f["owner_site"]["unrecorded"].as_str().unwrap_or("")
+            ),
+        ));
     }
     if let (Some(t), Some(taken)) = (
         time_of(&f["last_credential_change"]),
