@@ -18,31 +18,15 @@ use serde_json::json;
 
 use crate::converger::Converger;
 use crate::push;
+use crate::shared::{ok, refused};
 use crate::verbs::{self, Fixture};
 use crate::{Check, Report, EXIT_NOT_CONVERGED, EXIT_REFUSED};
-
-fn ok(name: &str, detail: String) -> Check {
-    Check {
-        name: name.to_string(),
-        ok: true,
-        detail,
-        fix: None,
-    }
-}
 fn not_ok(name: &str, detail: String) -> Check {
     Check {
         name: name.to_string(),
         ok: false,
         detail,
         fix: None,
-    }
-}
-fn refused(name: &str, detail: String, fix: &str) -> Check {
-    Check {
-        name: name.to_string(),
-        ok: false,
-        detail,
-        fix: Some(fix.to_string()),
     }
 }
 

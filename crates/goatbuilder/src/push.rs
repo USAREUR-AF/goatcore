@@ -30,6 +30,7 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::doctor::{resolve_target_mode, secrets_needed};
+use crate::shared::{ok, refused};
 use crate::{Check, Report, EXIT_NOT_CONVERGED, EXIT_REFUSED};
 
 /// What the pins say about one component on one goatnet.
@@ -826,29 +827,12 @@ fn secret_names(secrets: &BTreeMap<String, String>) -> Vec<String> {
         .into_iter()
         .collect()
 }
-
-fn ok(name: &str, detail: String) -> Check {
-    Check {
-        name: name.to_string(),
-        ok: true,
-        detail,
-        fix: None,
-    }
-}
 fn not_done(name: &str, detail: String) -> Check {
     Check {
         name: name.to_string(),
         ok: false,
         detail,
         fix: None,
-    }
-}
-fn refused(name: &str, detail: String, fix: &str) -> Check {
-    Check {
-        name: name.to_string(),
-        ok: false,
-        detail,
-        fix: Some(fix.to_string()),
     }
 }
 

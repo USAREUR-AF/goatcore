@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::config::{self, Component};
+use crate::shared::{ok, refused};
 use crate::{Check, Report, EXIT_REFUSED};
 
 pub fn run(
@@ -2645,7 +2646,7 @@ fn aws_ssm_need(
     if need.connection.is_none() {
         need.connection = sites.iter().find_map(|site| {
             let gv = repo.join("ops/ansible/group_vars").join(format!("{}_hosts", site.replace('-', "_"))).join("vars.yml");
-            crate::standup::gv_matches(&gv, "dashboard_cert_delivery_mode", "acme").then(|| {
+            crate::shared::gv_matches(&gv, "dashboard_cert_delivery_mode", "acme").then(|| {
                 format!("site {site} is an internet site (dashboard_cert_delivery_mode: acme), so its standup writes a relay inventory with generate-relays.sh that connects over aws_ssm")
             })
         });
@@ -4430,24 +4431,6 @@ fn targets_refused(e: &anyhow::Error) -> Check {
             &format!("goatbuilder explain {}; {build}", c.code),
         ),
         None => refused("targets", format!("{e:#}"), &build),
-    }
-}
-
-fn ok(name: &str, detail: String) -> Check {
-    Check {
-        name: name.to_string(),
-        ok: true,
-        detail,
-        fix: None,
-    }
-}
-
-fn refused(name: &str, detail: String, fix: &str) -> Check {
-    Check {
-        name: name.to_string(),
-        ok: false,
-        detail,
-        fix: Some(fix.to_string()),
     }
 }
 

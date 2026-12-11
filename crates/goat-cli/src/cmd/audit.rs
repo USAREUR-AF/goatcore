@@ -19,6 +19,7 @@
 // / get).
 
 use crate::profile::Profile;
+use crate::text::truncate;
 use clap::{Args, Subcommand};
 use prost::Message as _;
 use std::io::Write as _;
@@ -778,16 +779,6 @@ fn actor_cell(actor: &str) -> String {
 /// collide with an onboarded operator handle: the manifest schema caps a
 /// handle at 32 characters, and `kratos-<uuid>` is 43.
 pub(crate) const SESSION_ACTOR_PREFIX: &str = "kratos-";
-
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
-        t.push('…');
-        t
-    }
-}
 
 // Re-export the open-timeout constant so a future caller can reference the same
 // budget; silences dead-code on the const while keeping it documented.

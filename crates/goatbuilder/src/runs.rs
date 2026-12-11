@@ -16,6 +16,7 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::runner::Finished;
+use crate::shared::ok as row;
 use crate::{Check, Report, EXIT_OK, EXIT_REFUSED};
 
 /// The record's schema; the version changes when a field changes meaning.
@@ -234,15 +235,6 @@ fn find(state: &Path, which: &str) -> Result<(String, serde_json::Value)> {
             ),
         )
         .into()),
-    }
-}
-
-fn row(name: &str, detail: String) -> Check {
-    Check {
-        name: name.to_string(),
-        ok: true,
-        detail,
-        fix: None,
     }
 }
 

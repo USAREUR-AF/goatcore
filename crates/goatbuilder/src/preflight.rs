@@ -41,6 +41,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde::Serialize;
 
+use crate::shared::ok;
 use crate::{Check, Report, EXIT_NOT_CONVERGED};
 
 /// The allowed values of the declared `rollback:` fact.
@@ -757,15 +758,6 @@ fn pull_probe(reference: &str) -> Option<bool> {
     match docker {
         Ok(s) => Some(s.success()),
         Err(_) => None, // docker not installed: UNKNOWN, never a false fail.
-    }
-}
-
-fn ok(name: &str, detail: String) -> Check {
-    Check {
-        name: name.to_string(),
-        ok: true,
-        detail,
-        fix: None,
     }
 }
 fn fail(name: &str, detail: String, fix: Option<String>) -> Check {

@@ -83,6 +83,7 @@ pub mod site_values;
 pub mod state;
 pub mod status;
 pub mod switches;
+use crate::shared::ok as row;
 pub use admit::Admission;
 pub use confirm::Values;
 pub use run::Surface;
@@ -151,15 +152,6 @@ fn shell_words(words: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
-}
-
-fn row(name: &str, detail: String) -> Check {
-    Check {
-        name: name.into(),
-        ok: true,
-        detail,
-        fix: None,
-    }
 }
 
 pub(crate) fn env_or(name: &str, default: String) -> String {

@@ -36,6 +36,7 @@ use anyhow::Result;
 use crate::config;
 use crate::joinnode::Options;
 use crate::runner::Cmd;
+use crate::shared::ok as row;
 use crate::standup::{sh_quote, sh_word};
 use crate::targets;
 use crate::{Check, Report, EXIT_OK, EXIT_REFUSED};
@@ -68,15 +69,6 @@ fn yaml_value(file: &Path, key: &str) -> String {
             })
         })
         .unwrap_or_default()
-}
-
-fn row(name: &str, detail: String) -> Check {
-    Check {
-        name: name.into(),
-        ok: true,
-        detail,
-        fix: None,
-    }
 }
 
 pub fn journal_path(repo: &Path, site: &str, node: &str) -> String {

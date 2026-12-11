@@ -46,6 +46,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::shared::ok;
 use crate::{Check, OutputFormat, Report, EXIT_NOT_CONVERGED, EXIT_OK, EXIT_REFUSED};
 
 /// version.json and the `.sha256` are a few bytes: each request is capped whole.
@@ -239,15 +240,6 @@ fn latest(agent: &ureq::Agent, base: &str, total: Duration) -> std::result::Resu
         .filter(|s| !s.is_empty())
         .map(String::from)
         .ok_or_else(|| format!("{url} names no version"))
-}
-
-pub(crate) fn ok(name: &str, detail: String) -> Check {
-    Check {
-        name: name.into(),
-        ok: true,
-        detail,
-        fix: None,
-    }
 }
 
 fn unread(text: String) -> anyhow::Error {

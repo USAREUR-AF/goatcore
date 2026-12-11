@@ -40,7 +40,7 @@ pub struct Step {
     pub verdict: Verdict,
 }
 
-fn ok(name: &str, detail: impl Into<String>) -> Check {
+pub(super) fn ok(name: &str, detail: impl Into<String>) -> Check {
     Check {
         name: name.into(),
         ok: true,
@@ -49,7 +49,7 @@ fn ok(name: &str, detail: impl Into<String>) -> Check {
     }
 }
 
-fn fail(code: &str, detail: impl Into<String>, fix: impl Into<String>) -> Step {
+pub(super) fn fail(code: &str, detail: impl Into<String>, fix: impl Into<String>) -> Step {
     let d = format!("{code}: {}", detail.into());
     Step {
         rows: vec![Check {

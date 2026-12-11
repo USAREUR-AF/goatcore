@@ -1221,10 +1221,6 @@ pub const SERVICES_FILE: &str = "services.yaml";
 /// Designated writer target for person grant/absent entries
 /// (`members move --write-entry`, `platform-admin --write-entry`).
 pub const PEOPLE_FILE: &str = "people.yaml";
-/// Hand-maintained INFRA entries. No tool writes it; named so the four
-/// targets live in one place.
-#[allow(dead_code)]
-pub const SUBSTRATE_FILE: &str = "substrate.yaml";
 
 /// The fragment a NEW entry of this form goes into (§4.1 layout). A peer that
 /// already has an entry is edited where it is, whatever this says.

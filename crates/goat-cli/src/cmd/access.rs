@@ -11,6 +11,7 @@
 // access at all.
 
 use crate::output::{with_spinner, OutputContext};
+use crate::text::truncate as trunc;
 use clap::Subcommand;
 use panoscope_core::portal::{
     AccessTopic, AccessWho, AccessWhy, PortalClient, PortalError, Probation, ProbationHold,
@@ -1899,16 +1900,6 @@ fn probation_marker(held: &std::collections::HashMap<String, Probation>, id: &st
         Some(p) if p.expired => format!(" · PROBATION ⚠ expired {}", fmt_unix(p.cure_by)),
         Some(p) => format!(" · PROBATION cure-by {}", fmt_unix(p.cure_by)),
         None => String::new(),
-    }
-}
-
-fn trunc(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
-        out.push('…');
-        out
     }
 }
 

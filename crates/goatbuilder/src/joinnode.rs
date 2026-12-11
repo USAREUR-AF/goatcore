@@ -77,6 +77,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::config;
+use crate::shared::{gv_first, gv_matches, ok as row};
 use crate::standup::{sh_quote, sh_word};
 use crate::targets::{self, TargetType, Targets, Values};
 use crate::{Check, Report, EXIT_OK, EXIT_REFUSED};
@@ -622,15 +623,6 @@ pub(crate) fn operator_ssh_warning_from(config: &str, node: &str, addrs: &[&str]
     })
 }
 
-fn row(name: &str, detail: String) -> Check {
-    Check {
-        name: name.into(),
-        ok: true,
-        detail,
-        fix: None,
-    }
-}
-
 /// Exits 0 only when every `fatal:` in an ansible log falls under the
 /// wireguard-kmod task that verifies wt0 (the check that cannot pass before the
 /// node is enrolled, roles/wireguard-kmod/tasks/main.yml), and there is one.
@@ -660,20 +652,6 @@ fn admin_database_replicated(gv: &Path) -> Option<String> {
         .iter()
         .any(|e| e.get("name").and_then(|n| n.as_str()) == Some(db.as_str()));
     named.then_some(db)
-}
-
-fn gv_matches(file: &Path, key: &str, value: &str) -> bool {
-    std::fs::read_to_string(file)
-        .map(|t| {
-            t.lines().any(|l| {
-                l.trim_start()
-                    .strip_prefix(key)
-                    .and_then(|r| r.strip_prefix(':'))
-                    .map(|v| v.trim_start().starts_with(value))
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false)
 }
 
 /// Whether the group's vars.yml declares a joiner, as site-bootstrap reads it:
@@ -787,25 +765,6 @@ fn ansible_bool(v: &serde_yaml::Value) -> bool {
         }
         _ => false,
     }
-}
-
-fn gv_first(file: &Path, key: &str) -> String {
-    std::fs::read_to_string(file)
-        .ok()
-        .and_then(|t| {
-            t.lines().find_map(|l| {
-                l.trim_start()
-                    .strip_prefix(key)
-                    .and_then(|r| r.strip_prefix(':'))
-                    .map(|v| {
-                        v.split_whitespace()
-                            .next()
-                            .unwrap_or("")
-                            .replace(['"', '\''], "")
-                    })
-            })
-        })
-        .unwrap_or_default()
 }
 
 /// Phase 12's pattern for a value left undecided in the node's group_vars: a

@@ -70,6 +70,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use super::confirm::{fail, ok};
 use super::confirm::{
     pem_fingerprints, pem_fingerprints_strict, pem_reencoded, sha256, Step, Verdict,
 };
@@ -80,28 +81,6 @@ use crate::Check;
 
 const REGIONS: [&str; 4] = ["storages", "write-rules", "subjects", "policies"];
 const HDR: &str = "##ACL-ORG-REGION ";
-
-fn ok(name: &str, detail: impl Into<String>) -> Check {
-    Check {
-        name: name.into(),
-        ok: true,
-        detail: detail.into(),
-        fix: None,
-    }
-}
-
-fn fail(code: &str, detail: impl Into<String>, fix: impl Into<String>) -> Step {
-    let d = format!("{code}: {}", detail.into());
-    Step {
-        rows: vec![Check {
-            name: "failed".into(),
-            ok: false,
-            detail: d.clone(),
-            fix: Some(fix.into()),
-        }],
-        verdict: Verdict::Fail(d),
-    }
-}
 
 fn env(name: &str) -> Option<String> {
     crate::federate::runenv::var(name)

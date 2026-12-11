@@ -18,6 +18,7 @@ use std::path::Path;
 use anyhow::Result;
 use serde_json::Value;
 
+use crate::shared::ok as row;
 use crate::{config, Check, Report, EXIT_REFUSED};
 
 /// The file a goatlite is declared in, at the checkout root.
@@ -313,15 +314,6 @@ fn handed_over_already(target: &Path) -> Report {
         },
     ));
     Report::new("grow", checks, EXIT_REFUSED)
-}
-
-fn row(name: &str, detail: String) -> Check {
-    Check {
-        name: name.into(),
-        ok: true,
-        detail,
-        fix: None,
-    }
 }
 
 /// Write through a file beside the target and a rename, so a failed write leaves
