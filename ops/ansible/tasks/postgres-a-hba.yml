@@ -20,6 +20,20 @@
 # line naming trust, or for database all and user all, is refused.
 # postgres_a_ident_lines (list, default empty): the `local` block's
 # pg_ident.conf lines.
+# postgres_a_socket_clients (list, default empty; group_vars/all.yml): the
+# services on this machine that reach postgres-a through its Unix socket
+# (ADR 1323 decision 2), each {name, database, role, uid}: the container's
+# name, a database and the role it signs in to and as, and the uid its
+# container runs as; a service that reads several databases has one entry
+# per database, with the same name, role and uid. Each gives the `local`
+# block one line,
+# `local <database> <role> scram-sha-256`, after postgres_a_hba_local_lines.
+# The run refuses, before anything is written, an entry without those four
+# keys, a uid of 0 or postgres_a_uid (26: the OS user postgres, whom the
+# socket-identity rule admits as any role), a role of postgres, replicator or
+# all, a database that pg_hba reads as a keyword (all, sameuser, samerole,
+# samegroup, replication), a name and database given twice, and one name
+# with two roles or two uids.
 # Unset, the run also keeps the `socket-identity` block, below the `local`
 # block and above the image's rule: `local all all peer map=goat-socket`, with
 # `goat-socket postgres all` in pg_ident.conf. Over the socket only the OS user
@@ -39,6 +53,38 @@
 # Requires: postgres-a running and ready. Include after the task that waits for
 # it, in every play that brings it up.
 
+- name: postgres-a pg_hba | each socket client is a service with its own role, database and uid
+  vars:
+    _clients: "{{ postgres_a_socket_clients | default([], true) }}"
+  ansible.builtin.assert:
+    that:
+      - _clients is sequence and _clients is not string
+      - _clients | reject('mapping') | list | length == 0
+      - _clients | selectattr('name', 'undefined') | list | length == 0
+      - _clients | selectattr('database', 'undefined') | list | length == 0
+      - _clients | selectattr('role', 'undefined') | list | length == 0
+      - _clients | selectattr('uid', 'undefined') | list | length == 0
+      - _clients | map(attribute='uid') | map('string') | reject('match', '^[0-9]+$') | list | length == 0
+      - _clients | map(attribute='uid') | map('int') | select('in', [0, postgres_a_uid | default(26) | int]) | list | length == 0
+      - _clients | map(attribute='role') | map('string') | select('in', ['postgres', 'replicator', 'all']) | list | length == 0
+      - _clients | map(attribute='database') | map('string') | select('in', ['all', 'sameuser', 'samerole', 'samegroup', 'replication']) | list | length == 0
+      - (_clients | map(attribute='role') | map('string') | reject('match', '^[a-z_][a-z0-9_]*$') | list
+         + _clients | map(attribute='database') | map('string') | reject('match', '^[a-z_][a-z0-9_]*$') | list) | length == 0
+      - _clients | map(attribute='name') | zip(_clients | map(attribute='database')) | map('join', ' ') | unique | list | length == _clients | length
+      - _clients | map(attribute='name') | unique | list | length
+        == _clients | map(attribute='name') | zip(_clients | map(attribute='role'), _clients | map(attribute='uid') | map('string'))
+           | map('join', ' ') | unique | list | length
+    fail_msg: >-
+      {{ inventory_hostname }}: postgres_a_socket_clients must be a list of
+      {name, database, role, uid}, each uid a number other than 0 and
+      {{ postgres_a_uid | default(26) }} (uid 0 is root; uid {{ postgres_a_uid | default(26) }} is the OS user
+      postgres, who signs in over the socket as any role), each role other than
+      postgres, replicator and all, each database other than the pg_hba
+      keywords all, sameuser, samerole, samegroup and replication, each name
+      and database once, and one role and one uid per name. Given: {{ _clients | to_json }}. Nothing was changed.
+    quiet: true
+  when: postgres_a_hba_blocks is not defined
+
 - name: postgres-a pg_hba | goat's blocks in pg_hba.conf and pg_ident.conf
   ansible.builtin.script:
     cmd: >-
@@ -47,7 +93,11 @@
                     | default([{'name': 'local',
                                 'anchor': '^\s*local\s+all\s+all\s+(trust|peer\s+map=postgres-a-local)(\s|$)',
                                 'types': ['local'],
-                                'lines': postgres_a_hba_local_lines | default([], true),
+                                'lines': postgres_a_hba_local_lines | default([], true)
+                                         + (postgres_a_socket_clients | default([], true) | map(attribute='database')
+                                            | zip(postgres_a_socket_clients | default([], true) | map(attribute='role'))
+                                            | map('join', ' ') | map('regex_replace', '^', 'local ')
+                                            | map('regex_replace', '$', ' scram-sha-256') | list),
                                 'ident_lines': postgres_a_ident_lines | default([], true)},
                                {'name': 'socket-identity',
                                 'anchor': '^\s*local\s+all\s+all\s+(trust|peer\s+map=postgres-a-local)(\s|$)',

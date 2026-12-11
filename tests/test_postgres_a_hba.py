@@ -497,7 +497,7 @@ class Task(StandIn):
                 self.fail("GOAT_TEST_REQUIRE_ANSIBLE=1 but ansible-playbook is not on PATH")
             self.skipTest("ansible-playbook is required")
 
-    def play(self, vars_):
+    def play(self, vars_, ok=True):
         play = self.tmp / "play" / "play.yml"
         play.parent.mkdir(exist_ok=True)
         (play.parent / "files").mkdir(exist_ok=True)
@@ -512,8 +512,67 @@ class Task(StandIn):
             """))
         r = subprocess.run(["ansible-playbook", "-i", "localhost,", str(play)],
                            env=self.env, capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        if ok:
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        else:
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
         return r.stdout
+
+    def test_socket_clients_get_password_lines_above_the_socket_identity_rule(self):
+        clients = [{"name": "postgres-exporter", "database": "netbird", "role": "monitoring", "uid": 65534},
+                   {"name": "goat-zenoh-portal", "database": "portal", "role": "portal", "uid": 1001}]
+        vars_ = {"ansible_python_interpreter": sys.executable}
+        self.play(vars_)                       # the socket-identity block first, alone
+        self.assertIn("changed=1", self.play(dict(vars_, postgres_a_socket_clients=clients)))
+        lines = self.hba.read_text().splitlines()
+        want = ["local netbird monitoring scram-sha-256", "local portal portal scram-sha-256"]
+        at = [lines.index(w) for w in want]
+        self.assertEqual(at, sorted(at))
+        self.assertLess(max(at), lines.index(SOCKET_LINE))
+        self.assertIn("changed=0", self.play(dict(vars_, postgres_a_socket_clients=clients)))
+        # The local block's own lines come first.
+        self.play(dict(vars_, postgres_a_socket_clients=clients, postgres_a_hba_local_lines=LOCAL_LINES))
+        lines = self.hba.read_text().splitlines()
+        self.assertLess(lines.index(LOCAL_LINES[0]), lines.index(want[0]))
+
+    def test_a_socket_client_that_reads_several_databases_has_an_entry_for_each(self):
+        exporter = {"name": "postgres-exporter", "role": "monitoring", "uid": 65534}
+        clients = [dict(exporter, database=d) for d in ("netbird", "kratos", "hydra")]
+        self.play({"ansible_python_interpreter": sys.executable, "postgres_a_socket_clients": clients})
+        lines = self.hba.read_text().splitlines()
+        for d in ("netbird", "kratos", "hydra"):
+            self.assertIn(f"local {d} monitoring scram-sha-256", lines)
+
+    def test_socket_clients_the_task_refuses(self):
+        good = {"name": "x", "database": "netbird", "role": "monitoring", "uid": 1000}
+        cases = {
+            "uid 0": [dict(good, uid=0)],
+            "uid 26": [dict(good, uid=26)],
+            "uid as text 26": [dict(good, uid="26")],
+            "uid not a number": [dict(good, uid="nobody")],
+            "role postgres": [dict(good, role="postgres")],
+            "role replicator": [dict(good, role="replicator")],
+            "role all": [dict(good, role="all")],
+            "database all": [dict(good, database="all")],
+            "database sameuser": [dict(good, database="sameuser")],
+            "database samerole": [dict(good, database="samerole")],
+            "database samegroup": [dict(good, database="samegroup")],
+            "database replication": [dict(good, database="replication")],
+            "two roles in one field": [dict(good, role="monitoring,portal")],
+            "no uid": [{k: v for k, v in good.items() if k != "uid"}],
+            "no database": [{k: v for k, v in good.items() if k != "database"}],
+            "a name and database twice": [good, dict(good)],
+            "one name with two roles": [good, dict(good, database="kratos", role="portal")],
+            "one name with two uids": [good, dict(good, database="kratos", uid=1001)],
+            "not a list": "monitoring",
+        }
+        before = self.hba.read_text()
+        for what, clients in cases.items():
+            with self.subTest(what):
+                out = self.play({"ansible_python_interpreter": sys.executable,
+                                 "postgres_a_socket_clients": clients}, ok=False)
+                self.assertIn("Nothing was changed", out)
+                self.assertEqual(self.hba.read_text(), before)
 
     def test_the_task_places_the_blocks_and_a_rerun_is_ok_not_changed(self):
         vars_ = {"postgres_a_hba_local_lines": LOCAL_LINES, "postgres_a_ident_lines": IDENT_LINES,

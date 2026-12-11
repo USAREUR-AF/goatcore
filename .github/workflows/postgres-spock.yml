@@ -505,6 +505,17 @@ jobs:
         env:
           IMAGE: postgres-spock:smoke
         run: bash ops/postgres/spock/tests/socket-identity/run.sh
+      # postgres_a_socket_clients in tasks/postgres-a-hba.yml's local block: a
+      # client container on the socket signs in as its own role with its own
+      # password and as nothing else; uid 0 and 26 are refused.
+      - name: Socket clients sign in as their own role only
+        env:
+          IMAGE: postgres-spock:smoke
+        run: bash ops/postgres/spock/tests/socket-clients/run.sh
+      - name: Socket clients sign in as their own role only, on the earlier published image
+        env:
+          IMAGE: ghcr.io/usareur-af/postgres-spock@sha256:038f12f0e5339b2722754c06273a2277fcc4e4e17056c8afd2f52f28ed16e56c
+        run: bash ops/postgres/spock/tests/socket-clients/run.sh
       # goat's marked blocks in the server's hba_file and ident_file
       # (ops/ansible/files/postgres-a-hba.py), on the same image.
       - name: goat's pg_hba and pg_ident blocks load, match first and do not stack

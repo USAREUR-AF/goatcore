@@ -603,3 +603,12 @@ postgres_a_database_connect:
   kratos: [monitoring, goat_identity_revoker, "{{ spock_mesh_replicator_user | default('replicator') }}"]
   hydra: [monitoring, "{{ spock_mesh_replicator_user | default('replicator') }}"]
   spire: [monitoring]
+
+# Services on a mgmt host that reach postgres-a through its Unix socket (ADR
+# 1323 decision 2), each {name, database, role, uid}. Each gets
+# `local <database> <role> scram-sha-256` in the `local` block of
+# tasks/postgres-a-hba.yml, above the socket-identity rule. A client's
+# container mounts the postgres-a-run volume read-only at /run/postgresql, runs
+# as the uid given (never 0 or 26), and names host=/run/postgresql in its
+# connection string.
+postgres_a_socket_clients: []
