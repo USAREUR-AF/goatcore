@@ -33,6 +33,12 @@
 #                            With admit_audit_db_tls the role sets
 #                            sslmode=verify-full and the SVID files in /svid
 #                            (docs/design/validated-encryption-every-hop.md row 5)
+#   ADMIT_AUDIT_DB_SOCKET_PARAM — &host=/run/postgresql with admit_audit_db_socket
+#                            (ADR 1323 decision 2); unset keeps the DSN's host
+#   ADMIT_AUDIT_DB_SOCKET_VOLUME — the volume admit-audit mounts read only at
+#                            /run/postgresql: postgres-a's socket directory with
+#                            admit_audit_db_socket; unset is an empty volume of
+#                            admit-audit's own
 
 services:
 
@@ -50,6 +56,9 @@ services:
       - NET_RAW
     container_name: admit-audit
     restart: unless-stopped
+    # The image's distroless nonroot user, named here so the uid Postgres's
+    # socket sees is fixed (admit_audit_uid; never 0 or 26).
+    user: "65532:65532"
     # Bulkhead — cgroup limits per failure-isolation.md §10.
     deploy:
       resources:
@@ -62,7 +71,9 @@ services:
       postgres-a:
         condition: service_healthy
     environment:
-      ADMIT_AUDIT_DSN: "postgres://admit_audit:${ADMIT_AUDIT_PASSWORD:?set ADMIT_AUDIT_PASSWORD in .env}@postgres-a:5432/netbird?${ADMIT_AUDIT_DB_SSL:-sslmode=disable}"
+      # A host= parameter (ADMIT_AUDIT_DB_SOCKET_PARAM) takes the place of the
+      # URL's host: pgx then connects over the Unix socket in that directory.
+      ADMIT_AUDIT_DSN: "postgres://admit_audit:${ADMIT_AUDIT_PASSWORD:?set ADMIT_AUDIT_PASSWORD in .env}@postgres-a:5432/netbird?${ADMIT_AUDIT_DB_SSL:-sslmode=disable}${ADMIT_AUDIT_DB_SOCKET_PARAM:-}"
       SITE_NAME: ${SITE_NAME:?set SITE_NAME in .env}
     command:
       - --listen=0.0.0.0:9124
@@ -78,6 +89,9 @@ services:
     # only when ADMIT_AUDIT_DB_SSL names the files.
     volumes:
       - /opt/docker-data/admit-audit-svid:/svid:ro
+      # postgres-a's socket directory with admit_audit_db_socket, else an empty
+      # volume of its own; read only either way.
+      - ${ADMIT_AUDIT_DB_SOCKET_VOLUME:-admit-audit-run}:/run/postgresql:ro
 
   # admit-audit's database client certificate from this site's SPIRE (design
   # row 5). Fetches and renews admit-audit's X509-SVID from the SPIRE agent's
@@ -110,3 +124,6 @@ services:
       - /run/spire/sockets:/run/spire/sockets:ro
       - ./admit-audit-spiffe-helper.conf:/etc/spiffe-helper/helper.conf:ro
       - /opt/docker-data/admit-audit-svid:/svid
+
+volumes:
+  admit-audit-run:

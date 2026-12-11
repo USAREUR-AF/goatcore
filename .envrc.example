@@ -547,6 +547,12 @@ export ACL_SITE=""
 export ACTION_PINS_URL=""
 
 # ops/compose/mgmt-host/docker-compose.admit-audit.yml
+export ADMIT_AUDIT_DB_SOCKET_PARAM=""
+
+# ops/compose/mgmt-host/docker-compose.admit-audit.yml
+export ADMIT_AUDIT_DB_SOCKET_VOLUME=""
+
+# ops/compose/mgmt-host/docker-compose.admit-audit.yml
 export ADMIT_AUDIT_DB_SSL=""
 
 # ops/compose/mgmt-host/docker-compose.admit-audit.yml

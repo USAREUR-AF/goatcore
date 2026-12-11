@@ -1,0 +1,13 @@
+---
+# admit-audit on postgres-a's Unix socket (ADR 1323 decision 2;
+# roles/admit-audit, admit_audit_db_socket).
+#
+# A deployment has one postgres_a_socket_clients list in its group_vars;
+# admit-audit's entry goes into it beside the other clients'. admit-audit reads
+# one database, netbird, as admit_audit. 65532 is the uid the admit-audit
+# container runs as (admit_audit_uid). Not with admit_audit_db_tls.
+
+admit_audit_db_socket: true
+
+postgres_a_socket_clients:
+  - {name: admit-audit, database: netbird, role: admit_audit, uid: 65532}

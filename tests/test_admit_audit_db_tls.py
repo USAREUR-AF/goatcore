@@ -124,7 +124,8 @@ class Overlay(unittest.TestCase):
     def test_admit_audit_reads_the_svid_read_only_and_tls_from_env(self):
         a = self.services["admit-audit"]
         self.assertIn("/opt/docker-data/admit-audit-svid:/svid:ro", a["volumes"])
-        self.assertTrue(a["environment"]["ADMIT_AUDIT_DSN"].endswith("/netbird?${ADMIT_AUDIT_DB_SSL:-sslmode=disable}"))
+        self.assertTrue(a["environment"]["ADMIT_AUDIT_DSN"].endswith(
+            "/netbird?${ADMIT_AUDIT_DB_SSL:-sslmode=disable}${ADMIT_AUDIT_DB_SOCKET_PARAM:-}"))
 
     def test_role_paths_match_the_overlay(self):
         defaults = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
@@ -274,7 +275,8 @@ class Deploy(PlayCase):
         rendered = {}
         for on in (True, False):
             dest = self.tmp / f"env-{on}"
-            self.play({"admit_audit_db_tls": on, "admit_audit_password": "pw", "admit_audit_image": "img",
+            self.play({"admit_audit_db_tls": on, "admit_audit_db_socket": False,
+                       "admit_audit_password": "pw", "admit_audit_image": "img",
                        "admit_audit_db_ssl_params": SSL, "fabric_health_spiffe_helper_image": HELPER},
                       f"- ansible.builtin.template:\n    src: {src}\n    dest: {dest}\n")
             rendered[on] = dest.read_text()
