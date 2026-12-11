@@ -3468,4 +3468,1033 @@ else:
         );
         no_machine();
     }
+
+    // ---- Phase 10 run whole (mutation testing, scope gb-federate-admit):
+    // ---- a stand-in peering whose core is reached through stand-in commands.
+
+    #[cfg(unix)]
+    mod phase_10 {
+        use super::*;
+
+        /// `ops/scripts/with-aws` for a checkout beside a stand-in core host
+        /// (`@HOST@`): module calls read and write files under it as the core
+        /// host's `/`; the role's play is logged to `plays.log` and prints
+        /// `dry-run.txt` (with extra variables, before approval),
+        /// `dry-run-placed.txt` else `dry-run.txt` (after placing), or
+        /// `restart.txt` (the restart, which then copies `restart-host/` over
+        /// the host and `inspect-after.json` over `inspect.json`). `docker
+        /// inspect` prints `inspect.json`.
+        const FAKE_HOST: &str = r#"#!/usr/bin/env python3
+import json, os, shutil, sys
+host = "@HOST@"
+top = os.path.dirname(host)
+a = sys.argv[sys.argv.index("--") + 1:]
+def text(name):
+    p = os.path.join(top, name)
+    return open(p).read() if os.path.exists(p) else ""
+if a[0].endswith("ansible-preflight.sh"):
+    with open(os.path.join(top, "plays.log"), "a") as f:
+        f.write(" ".join(a) + "\n")
+    if "--check" not in a:
+        sys.stdout.write(text("restart.txt"))
+        if os.path.isdir(os.path.join(top, "restart-host")):
+            shutil.copytree(os.path.join(top, "restart-host"), host, dirs_exist_ok=True)
+        if os.path.exists(os.path.join(top, "inspect-after.json")):
+            shutil.copyfile(os.path.join(top, "inspect-after.json"), os.path.join(top, "inspect.json"))
+    elif any(x.startswith("@") for x in a):
+        sys.stdout.write(text("dry-run.txt"))
+    else:
+        sys.stdout.write(text("dry-run-placed.txt") or text("dry-run.txt"))
+    sys.exit(0)
+mod = a[a.index("-m") + 1]
+args = json.loads(a[a.index("-a") + 1])
+if mod == "ansible.builtin.fetch":
+    src = host + args["src"]
+    if not os.path.isfile(src):
+        print("zagros-core | FAILED! => {}")
+        sys.exit(2)
+    shutil.copyfile(src, args["dest"])
+    print("zagros-core | CHANGED => {}")
+elif mod == "ansible.builtin.copy":
+    dst = host + args["dest"]
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copyfile(args["src"], dst)
+    print("zagros-core | CHANGED => {}")
+elif mod == "ansible.builtin.command":
+    print("zagros-core | CHANGED | rc=0 >>")
+    sys.stdout.write(text("inspect.json"))
+elif mod == "ansible.builtin.stat":
+    p = host + args["path"]
+    st = {"exists": os.path.lexists(p)}
+    if st["exists"]:
+        st["islnk"] = os.path.islink(p)
+    print("zagros-core | SUCCESS => " + json.dumps({"stat": st}))
+elif mod == "ansible.builtin.find":
+    files = []
+    for d, dirs, names in os.walk(host + args["paths"]):
+        for n in dirs + names:
+            q = os.path.join(d, n)
+            if os.path.islink(q):
+                files.append({"path": q[len(host):]})
+    print("zagros-core | SUCCESS => " + json.dumps({"matched": len(files), "files": files}))
+else:
+    sys.exit(3)
+"#;
+
+        /// `ops/scripts/sync-slot-anchors.py`: the registry named `same`
+        /// matches, `differs` does not (exit 1), any other cannot be read
+        /// (exit 2); `slot-host/` beside the checkout is copied over the core
+        /// host first (something changing the core between the dry run and
+        /// the restart).
+        const SLOT_SCRIPT: &str = r#"import os, shutil, sys
+db = sys.argv[sys.argv.index("--db") + 1]
+top = os.path.dirname(os.getcwd())
+if os.path.isdir(os.path.join(top, "slot-host")):
+    shutil.copytree(os.path.join(top, "slot-host"), os.path.join(top, "host"), dirs_exist_ok=True)
+sys.exit({"same": 0, "differs": 1}.get(db, 2))
+"#;
+
+        /// `roles/goat-zenoh/files/acl-assemble.py`: the core configuration
+        /// is the seed; a seed holding FAIL fails.
+        const ASSEMBLE: &str = r#"import sys
+a = sys.argv
+text = open(a[a.index("--seed") + 1]).read()
+open(a[a.index("--out") + 1], "w").write(text)
+sys.exit(1 if "FAIL" in text else 0)
+"#;
+
+        /// Our core's org fragment before admission: another vendor's rule.
+        const ORG: &str = "##ACL-ORG-REGION storages\n##ACL-ORG-REGION write-rules\n      { id: \"vendor-a\" },\n##ACL-ORG-REGION subjects\n##ACL-ORG-REGION policies\n";
+        const KEY: &str = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n";
+
+        /// One peering with xab at phase 10, in a folder holding `repo` (the
+        /// checkout), `work`, `host` (the stand-in core host) and whatever a
+        /// test adds: our half, the agreement (confirmed at phase 6), their
+        /// CA file and the agreed fragment.
+        struct Peering {
+            d: tempfile::TempDir,
+            paths: Paths,
+            st: State,
+            runs: u32,
+        }
+
+        impl Peering {
+            fn new() -> Peering {
+                Peering::with_agreement(|_| {})
+            }
+
+            /// The agreement as `edit` leaves it.
+            fn with_agreement(edit: impl FnOnce(&mut serde_json::Value)) -> Peering {
+                use std::os::unix::fs::PermissionsExt;
+                // Nothing of an earlier peering's settings on this thread.
+                for k in [
+                    "FED_CORE_ACL_ORG",
+                    "FED_CORE_ACL_SEED",
+                    "FED_CORE_ACL_OUT",
+                    "FED_CORE_CERT",
+                    "FED_CORE_KEY",
+                    "FED_CORE_RESTART",
+                    "FED_CORE_DRY_RUN",
+                    "FED_SLOT_REGISTRY_DB",
+                ] {
+                    crate::federate::runenv::unset(k);
+                }
+                let d = tempfile::tempdir().unwrap();
+                let at = |rel: &str| d.path().join(rel);
+                std::fs::create_dir_all(at("host/etc")).unwrap();
+                let put = |rel: &str, text: &[u8]| {
+                    let f = at(rel);
+                    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+                    std::fs::write(f, text).unwrap();
+                };
+                put(
+                    "repo/ops/scripts/with-aws",
+                    FAKE_HOST
+                        .replace("@HOST@", &at("host").display().to_string())
+                        .as_bytes(),
+                );
+                std::fs::set_permissions(
+                    at("repo/ops/scripts/with-aws"),
+                    std::fs::Permissions::from_mode(0o755),
+                )
+                .unwrap();
+                put(
+                    "repo/ops/scripts/sync-slot-anchors.py",
+                    SLOT_SCRIPT.as_bytes(),
+                );
+                put(
+                    "repo/ops/ansible/roles/goat-zenoh/files/acl-assemble.py",
+                    ASSEMBLE.as_bytes(),
+                );
+                let theirs = ca("xab current CA");
+                let fp = pem_fingerprints(theirs.as_bytes())[0].clone();
+                let mut ag = serde_json::json!({"spec": "federation-agreement/v1", "parties": [
+                    {"sovereign_id": "xaa", "ca_fingerprint": sha256(b"ours")},
+                    {"sovereign_id": "xab", "ca_fingerprint": fp},
+                ]});
+                edit(&mut ag);
+                let ag = serde_json::to_vec(&ag).unwrap();
+                put("work/agreement.json", &ag);
+                put("work/ours.canonical.json", br#"{"sovereign_id": "xaa"}"#);
+                put("work/theirs-ca.pem", theirs.as_bytes());
+                put(
+                    "work/applied/ops/federation/acl/xab-fragment.json5",
+                    FRAG.as_bytes(),
+                );
+                std::fs::create_dir_all(at("work/pki")).unwrap();
+                let paths = Paths::new(&at("work").display().to_string());
+                let mut st = State::new("xab");
+                st.confirm(
+                    "r0",
+                    6,
+                    "agreement",
+                    "terminal",
+                    &sha256(&ag),
+                    BTreeMap::new(),
+                );
+                Peering {
+                    d,
+                    paths,
+                    st,
+                    runs: 0,
+                }
+            }
+
+            fn at(&self, rel: &str) -> PathBuf {
+                self.d.path().join(rel)
+            }
+
+            fn put(&self, rel: &str, text: impl AsRef<[u8]>) {
+                let f = self.at(rel);
+                std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+                std::fs::write(f, text).unwrap();
+            }
+
+            /// A file's text; empty when it is not there.
+            fn read(&self, rel: &str) -> String {
+                std::fs::read_to_string(self.at(rel)).unwrap_or_default()
+            }
+
+            fn lines(&self, rel: &str) -> usize {
+                self.read(rel).lines().count()
+            }
+
+            /// Their CA goes for the edge router to `edge/partner-ca.pem`.
+            fn edge_ca_path(&self) {
+                self.put(
+                    "repo/ops/ansible/group_vars/xab_edge/vars.yml",
+                    format!(
+                        "goat_zenoh_edge_partner_ca_path: {}\n",
+                        self.at("edge/partner-ca.pem").display()
+                    ),
+                );
+            }
+
+            /// A core of the deployment's own: its org fragment in
+            /// `core/org.json5`, restarted by a command that counts its runs
+            /// in `restarts.log`, dry run `dry_run`, and their CA for the
+            /// edge router at `edge/partner-ca.pem`.
+            fn own_core(&self, dry_run: &str) {
+                self.put("core/org.json5", ORG);
+                crate::federate::runenv::set(
+                    "FED_CORE_ACL_ORG",
+                    self.at("core/org.json5").display().to_string(),
+                );
+                crate::federate::runenv::set(
+                    "FED_CORE_RESTART",
+                    format!("echo restarted >> {}", self.at("restarts.log").display()),
+                );
+                crate::federate::runenv::set("FED_CORE_DRY_RUN", dry_run);
+                self.edge_ca_path();
+            }
+
+            fn run(&mut self, s: &mut Surface) -> Step {
+                self.runs += 1;
+                admit(
+                    &self.at("repo"),
+                    &self.paths,
+                    "xab",
+                    "zagros",
+                    "xab_edge",
+                    s,
+                    &mut self.st,
+                    &format!("r{}", self.runs),
+                )
+            }
+
+            /// A run without a terminal and without an approval: the summary
+            /// and the digest it shows.
+            fn shown(&mut self) -> (Step, String) {
+                let step = self.run(&mut Surface::default());
+                let digest = regex::Regex::new(r"Approval digest:\s+(\S+)")
+                    .unwrap()
+                    .captures(row(&step, "admission"))
+                    .map(|c| c[1].to_string())
+                    .unwrap_or_default();
+                (step, digest)
+            }
+
+            /// A run approved by the digest the run before it shows.
+            fn approved(&mut self) -> Step {
+                let (_, digest) = self.shown();
+                assert!(!digest.is_empty(), "no digest shown");
+                self.run(&mut approving(&digest))
+            }
+        }
+
+        fn approving(digest: &str) -> Surface {
+            Surface {
+                admission: Admission {
+                    approve: Some(digest.to_string()),
+                    ..Admission::default()
+                },
+                ..Surface::default()
+            }
+        }
+
+        fn with_plan(hash: &str) -> Surface {
+            Surface {
+                plan: Some(super::super::super::deploy::Approved {
+                    repo: PathBuf::new(),
+                    peering: "xab".into(),
+                    path: PathBuf::new(),
+                    hash: hash.into(),
+                    how: "flag".into(),
+                    resources: Vec::new(),
+                }),
+                ..Surface::default()
+            }
+        }
+
+        fn at_a_terminal(answer: &str, confirm: bool) -> Surface {
+            let mut s = Surface {
+                ask: Some(Box::new(super::super::super::prompt::Scripted::new(&[
+                    answer,
+                ]))),
+                ..Surface::default()
+            };
+            s.values.ask = confirm;
+            s
+        }
+
+        /// The step's outcome: `continue`, or the stop or failure it names.
+        fn outcome(s: &Step) -> String {
+            match &s.verdict {
+                Verdict::Continue => "continue".into(),
+                Verdict::Stop(d) => format!("stop {d}"),
+                Verdict::Fail(d) => format!("fail {d}"),
+            }
+        }
+
+        /// The detail of the step's first row named `name`, else empty.
+        fn row<'a>(s: &'a Step, name: &str) -> &'a str {
+            s.rows
+                .iter()
+                .find(|r| r.name == name)
+                .map(|r| r.detail.as_str())
+                .unwrap_or("")
+        }
+
+        fn placed(st: &State) -> Option<&super::super::super::state::Confirmation> {
+            st.confirmations
+                .iter()
+                .find(|c| c.kind == PLACED && c.phase == 10)
+        }
+
+        // ---- A core of the deployment's own (FED_CORE_ACL_ORG, FED_CORE_RESTART).
+
+        /// Approved by its digest, admission merges the partner into our
+        /// org fragment, assembles the core configuration, places our core's
+        /// certificate and key and their CA, dry-runs and restarts once; the
+        /// key is never staged. A later run of the same admission, under
+        /// another plan, places and restarts nothing; one whose target was
+        /// changed by hand is shown for approval again.
+        #[test]
+        fn an_approved_admission_places_every_file_restarts_once_and_is_not_done_twice() {
+            let mut p = Peering::new();
+            p.own_core(&format!("echo dry >> {}", p.at("dry.log").display()));
+            p.put("core/seed.json5", "{ seed: 1 }\n");
+            for (k, rel) in [
+                ("FED_CORE_ACL_SEED", "core/seed.json5"),
+                ("FED_CORE_ACL_OUT", "core/config.json5"),
+                ("FED_CORE_CERT", "core/core.pem"),
+                ("FED_CORE_KEY", "core/core-key.pem"),
+            ] {
+                crate::federate::runenv::set(k, p.at(rel).display().to_string());
+            }
+            let core_cert = ca("zagros core");
+            p.put("work/pki/core.pem", &core_cert);
+            p.put("work/pki/core-key.pem", KEY);
+
+            let (shown, digest) = p.shown();
+            let o = outcome(&shown);
+            assert!(o.contains("GB-630") && o.contains(&digest), "{o}");
+            let sum = row(&shown, "admission");
+            assert!(
+                sum.contains("What our core will admit for xab")
+                    && sum.contains("from/xab/**")
+                    && !sum.contains("  Plan:  "),
+                "{sum}"
+            );
+            assert_eq!(
+                p.read("core/org.json5"),
+                ORG,
+                "nothing placed before approval"
+            );
+            assert_eq!(p.lines("restarts.log"), 0);
+
+            let done = p.run(&mut approving(&digest));
+            assert_eq!(outcome(&done), "continue", "{:?}", done.rows);
+            assert!(row(&done, "confirm").contains("admission approved (flag)"));
+            let org = p.read("core/org.json5");
+            assert!(
+                org.contains("vendor-a")
+                    && org.contains("BEGIN peering xab")
+                    && org.contains("fed-w-xab"),
+                "{org}"
+            );
+            assert_eq!(p.read("core/config.json5"), "{ seed: 1 }\n");
+            assert_eq!(p.read("core/core.pem"), core_cert);
+            assert_eq!(p.read("core/core-key.pem"), KEY);
+            assert_eq!(
+                std::fs::read(p.at("edge/partner-ca.pem")).unwrap(),
+                pem_reencoded(p.read("work/theirs-ca.pem").as_bytes()).unwrap()
+            );
+            let staged = p.at("work/admission/r2/staged");
+            assert!(staged.join("core.pem").is_file());
+            assert!(
+                !staged.join("core-key.pem").exists(),
+                "the key is never staged"
+            );
+            assert_eq!((p.lines("dry.log"), p.lines("restarts.log")), (1, 1));
+            assert_eq!(placed(&p.st).map(|c| c.how.as_str()), Some("restarted"));
+
+            // The same admission under a new plan: nothing placed, nothing restarted.
+            let again = p.run(&mut with_plan("sha256:another-plan"));
+            assert_eq!(outcome(&again), "continue");
+            assert!(row(&again, "unchanged").contains("nothing placed, nothing restarted"));
+            assert_eq!(p.lines("restarts.log"), 1);
+
+            // A target changed by hand is shown for approval again.
+            p.put("core/core.pem", "changed by hand");
+            let (changed, _) = p.shown();
+            assert!(
+                outcome(&changed).contains("GB-630"),
+                "{}",
+                outcome(&changed)
+            );
+            assert_eq!(p.lines("restarts.log"), 1);
+        }
+
+        /// Without FED_CORE_CERT nothing of ours is placed, so no core
+        /// certificate is needed; their CA goes to the edge router by the
+        /// role (goat_zenoh_edge_install_certs) with no path named.
+        #[test]
+        fn without_a_core_certificate_to_place_none_is_needed_and_the_role_installs_their_ca() {
+            let mut p = Peering::new();
+            p.own_core("skip");
+            p.put(
+                "repo/ops/ansible/group_vars/xab_edge/vars.yml",
+                "goat_zenoh_edge_install_certs: true\n",
+            );
+            let done = p.approved();
+            assert_eq!(outcome(&done), "continue", "{:?}", done.rows);
+            assert!(row(&done, "dry-run").contains("SKIP"));
+            assert_eq!(p.lines("restarts.log"), 1);
+        }
+
+        /// What the agreement, the files and the edge group's settings must
+        /// say before anything is staged, each refused with what is wrong.
+        #[test]
+        fn inputs_that_do_not_say_what_to_admit_are_refused_before_anything_is_placed() {
+            let refused = |p: &mut Peering| {
+                let (s, _) = p.shown();
+                assert_eq!(p.read("core/org.json5"), ORG);
+                outcome(&s)
+            };
+            let mut p =
+                Peering::with_agreement(|a| a["parties"][1]["sovereign_id"] = "xa b".into());
+            p.own_core("skip");
+            let o = refused(&mut p);
+            assert!(o.contains("an id that is not plain"), "{o}");
+
+            let mut p = Peering::with_agreement(|a| {
+                a["parties"][1]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("ca_fingerprint");
+            });
+            p.own_core("skip");
+            let o = refused(&mut p);
+            assert!(o.contains("names no CA fingerprint for xab"), "{o}");
+
+            // A key file that is a certificate is not a key.
+            let mut p = Peering::new();
+            p.own_core("skip");
+            crate::federate::runenv::set(
+                "FED_CORE_KEY",
+                p.at("core/core-key.pem").display().to_string(),
+            );
+            p.put("work/pki/core-key.pem", ca("not a key"));
+            let o = refused(&mut p);
+            assert!(o.contains("is not a PEM private key"), "{o}");
+
+            // FED_CORE_CERT names a certificate phase 8 did not mint.
+            let mut p = Peering::new();
+            p.own_core("skip");
+            crate::federate::runenv::set(
+                "FED_CORE_CERT",
+                p.at("core/core.pem").display().to_string(),
+            );
+            let o = refused(&mut p);
+            assert!(o.contains("is missing or is not a PEM certificate"), "{o}");
+
+            // Nothing says where their CA goes for the edge router.
+            let mut p = Peering::new();
+            p.own_core("skip");
+            std::fs::remove_file(p.at("repo/ops/ansible/group_vars/xab_edge/vars.yml")).unwrap();
+            let o = refused(&mut p);
+            assert!(o.contains("nothing says where their CA goes"), "{o}");
+
+            // An assembled core configuration that comes out empty.
+            let mut p = Peering::new();
+            p.own_core("skip");
+            p.put("core/seed.json5", "");
+            crate::federate::runenv::set(
+                "FED_CORE_ACL_SEED",
+                p.at("core/seed.json5").display().to_string(),
+            );
+            crate::federate::runenv::set(
+                "FED_CORE_ACL_OUT",
+                p.at("core/config.json5").display().to_string(),
+            );
+            let o = refused(&mut p);
+            assert!(
+                o.contains("could not assemble the core configuration"),
+                "{o}"
+            );
+        }
+
+        /// The ways a person decides: a digest that is not the one shown is
+        /// refused; review in a pull request writes the summary and changes
+        /// nothing; at a terminal with --confirm, yes approves and pr reviews;
+        /// a terminal without --confirm is not asked.
+        #[test]
+        fn an_admission_is_approved_only_by_its_digest_or_a_yes_at_a_terminal_that_was_asked() {
+            let mut p = Peering::new();
+            p.own_core("skip");
+            let wrong = p.run(&mut approving("sha256:00"));
+            assert!(
+                outcome(&wrong).contains("is not the digest of what would be admitted now"),
+                "{}",
+                outcome(&wrong)
+            );
+
+            let mut s = Surface {
+                admission: Admission {
+                    review_in_pr: true,
+                    ..Admission::default()
+                },
+                ..Surface::default()
+            };
+            let review = p.run(&mut s);
+            assert!(
+                outcome(&review).contains("GB-197: admission written for review"),
+                "{}",
+                outcome(&review)
+            );
+            let md = p.read("work/admission/review.md");
+            assert!(
+                md.contains("What our core will admit for xab")
+                    && md.contains("--approve-admission sha256:")
+                    && md.ends_with("--yes\n"),
+                "{md}"
+            );
+
+            let unasked = p.run(&mut at_a_terminal("yes", false));
+            assert!(
+                outcome(&unasked).contains("GB-630"),
+                "{}",
+                outcome(&unasked)
+            );
+
+            let pr = p.run(&mut at_a_terminal("pr", true));
+            assert!(
+                outcome(&pr).contains("GB-197: admission written for review"),
+                "{}",
+                outcome(&pr)
+            );
+
+            let no = p.run(&mut at_a_terminal("no", true));
+            assert!(
+                outcome(&no).contains("was not approved"),
+                "{}",
+                outcome(&no)
+            );
+            assert_eq!(
+                (p.read("core/org.json5").as_str(), p.lines("restarts.log")),
+                (ORG, 0)
+            );
+
+            let yes = p.run(&mut at_a_terminal("yes", true));
+            assert_eq!(outcome(&yes), "continue", "{:?}", yes.rows);
+            assert!(row(&yes, "confirm").contains("admission approved (terminal)"));
+            assert_eq!(p.lines("restarts.log"), 1);
+        }
+
+        /// An agreement digest never compared with the partner: without a
+        /// terminal and an approval, the run shows the summary and names the
+        /// phase 6 command first, with --yes as there is no terminal.
+        #[test]
+        fn an_unconfirmed_agreement_is_named_first_with_the_command_that_confirms_it() {
+            let mut p = Peering::new();
+            p.own_core("skip");
+            p.st.confirmations.clear();
+            let s = p.run(&mut Surface::default());
+            assert!(
+                outcome(&s).contains("has not been confirmed with the partner"),
+                "{}",
+                outcome(&s)
+            );
+            assert!(s.rows[0]
+                .detail
+                .contains("What our core will admit for xab"));
+            let fix = s.rows[1].fix.as_deref().unwrap_or_default();
+            assert!(
+                fix.contains("--from 6 --to 6 --agreement-digest sha256:")
+                    && fix.ends_with(" --yes"),
+                "{fix}"
+            );
+        }
+
+        /// The summary names the plan a deploy executes.
+        #[test]
+        fn the_summary_names_the_plan_it_was_made_under() {
+            let mut p = Peering::new();
+            p.own_core("skip");
+            let s = p.run(&mut with_plan("sha256:the-plan"));
+            assert!(row(&s, "admission").contains("  Plan:              sha256:the-plan\n"));
+        }
+
+        /// The slot list is checked against the registry just before the
+        /// restart: one that differs, or a registry that cannot be read,
+        /// stops it and puts every file back.
+        #[test]
+        fn a_slot_list_that_is_not_the_registrys_stops_the_restart_and_puts_every_file_back() {
+            for (db, want) in [
+                (
+                    "differs",
+                    "the committed slot list differs from the registry",
+                ),
+                ("unreadable", "the slot registry could not be read (exit 2)"),
+            ] {
+                let mut p = Peering::new();
+                p.own_core("skip");
+                crate::federate::runenv::set("FED_SLOT_REGISTRY_DB", db);
+                let s = p.approved();
+                let o = outcome(&s);
+                assert!(
+                    o.contains(want) && o.contains("every file placed is put back"),
+                    "{o}"
+                );
+                assert_eq!(
+                    (p.read("core/org.json5").as_str(), p.lines("restarts.log")),
+                    (ORG, 0)
+                );
+            }
+            let mut p = Peering::new();
+            p.own_core("skip");
+            crate::federate::runenv::set("FED_SLOT_REGISTRY_DB", "same");
+            let s = p.approved();
+            assert_eq!(outcome(&s), "continue", "{:?}", s.rows);
+            assert!(row(&s, "slots").contains("matches the registry"));
+            assert_eq!(p.lines("restarts.log"), 1);
+        }
+
+        // ---- The journal's record of a restart owed to phase 12.
+
+        #[test]
+        fn an_owed_restart_is_read_from_the_journal_until_phase_12_checks_it() {
+            let values = |before: &str| {
+                BTreeMap::from([
+                    (
+                        "inspect".to_string(),
+                        "docker inspect zagros-zenoh-router".to_string(),
+                    ),
+                    ("container".to_string(), "zagros-zenoh-router".to_string()),
+                    ("before_id".to_string(), before.to_string()),
+                    (
+                        "before_started".to_string(),
+                        "2026-12-05T23:00:00Z".to_string(),
+                    ),
+                    ("partner".to_string(), "xab".to_string()),
+                ])
+            };
+            let mut st = State::new("xab");
+            assert!(owed_core_from_journal(&st).is_none());
+            // The same word in another record, or in another phase's, is not it.
+            st.confirm(
+                "r1",
+                10,
+                "admission",
+                RESTART_OWED_HOW,
+                "sha256:a",
+                values("c1"),
+            );
+            st.confirm("r1", 9, PLACED, RESTART_OWED_HOW, "sha256:p", values("c1"));
+            assert!(owed_core_from_journal(&st).is_none());
+            // Placed and restarted: nothing is owed.
+            st.confirm("r1", 10, PLACED, "restarted", "sha256:p", values("c1"));
+            assert!(owed_core_from_journal(&st).is_none());
+
+            st.confirm("r1", 10, PLACED, RESTART_OWED_HOW, "sha256:p", values("c1"));
+            let o = owed_core_from_journal(&st).expect("the owed restart");
+            assert_eq!(
+                (
+                    o.inspect.as_str(),
+                    o.container.as_str(),
+                    o.placed.as_str(),
+                    o.partner.as_str()
+                ),
+                (
+                    "docker inspect zagros-zenoh-router",
+                    "zagros-zenoh-router",
+                    "sha256:p",
+                    "xab"
+                )
+            );
+            assert_eq!(
+                o.before,
+                Some(("c1".to_string(), "2026-12-05T23:00:00Z".to_string(), true))
+            );
+            // No router before the admission: none to tell the new one from.
+            st.confirm("r1", 10, PLACED, RESTART_OWED_HOW, "sha256:p", values(""));
+            assert_eq!(owed_core_from_journal(&st).unwrap().before, None);
+
+            owed_core_done(&mut st, "r2", &o);
+            assert!(owed_core_from_journal(&st).is_none());
+            let c = st
+                .confirmed(PLACED, 10, "sha256:p")
+                .expect("placed and restarted");
+            assert_eq!(c.how, "restarted");
+            assert_eq!(c.values.get("partner").map(String::as_str), Some("xab"));
+        }
+
+        // ---- A goat-zenoh role core, found from the checkout's declarations.
+
+        /// The role's checkout: its defaults, play and fleet pin, the core
+        /// group [core_router] holding `machines`, its group_vars (site
+        /// zagros) with `more` lines.
+        fn role_checkout(p: &Peering, machines: &[&str], more: &str) {
+            p.put("repo/ops/ansible/roles/goat-zenoh/defaults/main.yml", "zenoh_router_image: \"x\"\nzenoh_stack: \"{{ site_id }}-zenoh\"\ngoat_zenoh_config_path: \"/etc/{{ zenoh_stack }}/config.json5\"\ngoat_zenoh_acl_org_path: \"/etc/{{ zenoh_stack }}/acl-org-fragment.json5\"\ngoat_zenoh_tls_dir: \"/etc/{{ zenoh_stack }}/tls\"\nzenoh_sovereign_peerings: []\n");
+            p.put(
+                "repo/ops/ansible/zenoh-deploy.yml",
+                "- hosts: \"{{ target | mandatory }}\"\n",
+            );
+            p.put("repo/ops/pins/fleet-pins.yaml", "components:\n  zenoh-router:\n    var: zenoh_router_image\n    ledger_component: zagros-zenoh\n    deploy_playbook: zenoh-deploy.yml\n");
+            let hosts: String = machines
+                .iter()
+                .enumerate()
+                .map(|(i, m)| format!("{m} ansible_host=192.0.2.{}\n", 10 + i))
+                .collect();
+            p.put(
+                "repo/ops/ansible/inventory/core-router.ini",
+                format!("[core_router]\n{hosts}"),
+            );
+            p.put(
+                "repo/ops/ansible/group_vars/core_router/zenoh.yml",
+                format!("zenoh_router_image: \"ghcr.io/example-org/zenoh@sha256:00\"\nsite_id: zagros\n{more}"),
+            );
+            p.edge_ca_path();
+            super::super::super::admit_role::set_test_inventory_list(Some(
+                serde_json::json!({"core_router": {"hosts": machines}}),
+            ));
+        }
+
+        /// A role core that keeps an org fragment on its host: admission
+        /// fetches it, merges the partner in and shows where it goes back.
+        #[cfg(unix)]
+        #[test]
+        fn a_role_core_s_org_fragment_is_fetched_from_its_host_and_merged() {
+            let mut p = Peering::new();
+            machine(&[("zenoh_stack", "zagros-zenoh".into())]);
+            role_checkout(&p, &["zagros-core"], "");
+            p.put("host/etc/zagros-zenoh/acl-org-fragment.json5", ORG);
+            let (s, _) = p.shown();
+            assert!(outcome(&s).contains("GB-630"), "{}", outcome(&s));
+            assert!(
+                row(&s, "admission").contains("acl-org-fragment.json5  ->  /etc/zagros-zenoh/acl-org-fragment.json5 on [core_router]"),
+                "{}",
+                row(&s, "admission")
+            );
+            let staged = p.read("work/admission/r1/staged/acl-org-fragment.json5");
+            assert!(
+                staged.contains("vendor-a") && staged.contains("BEGIN peering xab"),
+                "{staged}"
+            );
+            no_machine();
+        }
+
+        /// One org fragment is placed on one machine: a core group of two
+        /// is refused.
+        #[cfg(unix)]
+        #[test]
+        fn a_role_core_of_two_machines_is_refused_its_one_org_fragment() {
+            let mut p = Peering::new();
+            machine(&[("zenoh_stack", "zagros-zenoh".into())]);
+            role_checkout(&p, &["zagros-core-1", "zagros-core-2"], "");
+            p.put("host/etc/zagros-zenoh/acl-org-fragment.json5", ORG);
+            let (s, _) = p.shown();
+            let o = outcome(&s);
+            assert!(
+                o.contains("holds 2 machines, and admission places one org fragment"),
+                "{o}"
+            );
+            no_machine();
+        }
+
+        // ---- A slot-pool role core: the role renders the whole configuration.
+
+        /// The live configuration on the core: this partner's entries, and
+        /// the CA bundle it loads (line 11 is the partner's rule's key).
+        const LIVE_TLS: &str = r#"{
+  transport: { link: { tls: { root_ca_certificate: "/etc/zagros-zenoh/tls/ca-root-cert.pem", enable_mtls: true } } },
+  listen: { endpoints: ["tls/0.0.0.0:7447"] },
+  access_control: {
+    rules: [
+      {
+        id: "sovereign-xab-r",
+        messages: ["put"],
+        flows: ["egress"],
+        permission: "allow",
+        key_exprs: ["from/xaa/rel-a/**"],
+      },
+    ],
+    subjects: [
+      { id: "sovereign-xab", cert_common_names: ["fed.xab.xaa.01"] },
+    ],
+    policies: [
+      { rules: ["sovereign-xab-r"], subjects: ["sovereign-xab"] },
+    ],
+  },
+}
+"#;
+
+        const NO_CHANGE: &str = "PLAY [core_router] ****\n\nTASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\nok: [zagros-core]\n\nPLAY RECAP ****\n";
+
+        const RESTARTED: &str = "PLAY [core_router] ****\n\nTASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\nok: [zagros-core]\n\nRUNNING HANDLER [goat-zenoh : Restart zenoh router] ****\nchanged: [zagros-core]\n\nRUNNING HANDLER [goat-zenoh : Wait for zenoh router after restart] ****\nok: [zagros-core]\n\nPLAY RECAP ****\n";
+
+        fn inspect(id: &str, started: &str) -> String {
+            format!(r#"[{{"Id": "{id}", "State": {{"StartedAt": "{started}", "Running": true}}}}]"#)
+        }
+
+        /// A slot-pool role core whose router runs as container c1 and is
+        /// recreated as c2 by the restart; the role reads our router leaf
+        /// from `leaves/`, and the group already declares this partner.
+        #[cfg(unix)]
+        fn slot_pool_core() -> Peering {
+            let p = Peering::new();
+            let (cert, key) = (
+                p.at("leaves/router-cert.pem"),
+                p.at("leaves/router-key.pem"),
+            );
+            role_checkout(
+                &p,
+                &["zagros-core"],
+                &format!(
+                    "zenoh_router_leaf_cert_path: {}\nzenoh_router_leaf_key_path: {}\n",
+                    cert.display(),
+                    key.display()
+                ),
+            );
+            p.put(
+                "repo/ops/ansible/group_vars/core_router/peerings.yml",
+                PEERINGS,
+            );
+            machine(&[
+                (
+                    "zenoh_identity_model",
+                    super::super::super::admit_role::SLOT_POOL.into(),
+                ),
+                ("zenoh_stack", "zagros-zenoh".into()),
+                ("goat_zenoh_tls_dir", "/etc/zagros-zenoh/tls".into()),
+                (
+                    "goat_zenoh_compose_path",
+                    "/opt/zagros-zenoh/docker-compose.yml".into(),
+                ),
+                ("goat_zenoh_config_path", CFG.into()),
+                (
+                    "zenoh_router_leaf_cert_path",
+                    cert.display().to_string().into(),
+                ),
+                (
+                    "zenoh_router_leaf_key_path",
+                    key.display().to_string().into(),
+                ),
+            ]);
+            p.put(&format!("host{CFG}"), LIVE_TLS);
+            p.put(&format!("host{BUNDLE}"), ca("zagros CA"));
+            p.put("host/opt/zagros-zenoh/docker-compose.yml", COMPOSE);
+            p.put("dry-run.txt", NO_CHANGE);
+            p.put("restart.txt", RESTARTED);
+            p.put("inspect.json", inspect("c1", "2026-12-05T23:00:00Z"));
+            p.put("inspect-after.json", inspect("c2", "2026-12-05T23:01:00Z"));
+            p.put("work/pki/core.pem", ca("zagros core"));
+            p.put("work/pki/core-key.pem", KEY);
+            p
+        }
+
+        /// On a slot-pool core the summary shows the role's dry run and the
+        /// CA bundle; approved, admission restarts through the role's
+        /// admission subset and checks the router is a new container, running
+        /// what was approved.
+        #[cfg(unix)]
+        #[test]
+        fn a_slot_pool_core_restarts_through_the_roles_subset_and_runs_what_was_approved() {
+            let mut p = slot_pool_core();
+            let (s, digest) = p.shown();
+            assert!(outcome(&s).contains("GB-630"), "{}", outcome(&s));
+            let sum = row(&s, "admission");
+            assert!(
+                sum.contains("per-uuid-slot-pool mode")
+                    && sum.contains("xab's entries as /etc/zagros-zenoh/config.json5 will hold them")
+                    && sum.contains("The CA bundle our core loads at the restart, /etc/zagros-zenoh/tls/ca-root-cert.pem"),
+                "{sum}"
+            );
+            let done = p.run(&mut approving(&digest));
+            assert_eq!(outcome(&done), "continue", "{:?}", done.rows);
+            assert!(row(&done, "dry-run").contains("exactly as approved"));
+            assert!(row(&done, "restart").contains("our core router restarted through"));
+            assert!(row(&done, "router").contains("is a new one (c2"));
+            for r in ["live", "trust", "compose"] {
+                assert!(!row(&done, r).is_empty(), "no {r} row: {:?}", done.rows);
+            }
+            let plays = p.read("plays.log");
+            let restart = plays.lines().last().unwrap_or_default();
+            assert!(
+                !restart.contains("--check")
+                    && restart.contains("-e goat_zenoh_admit_restart=true --tags zenoh-admit")
+                    && !restart.contains("goat_zenoh_restart_owed"),
+                "{plays}"
+            );
+            assert_eq!(placed(&p.st).map(|c| c.how.as_str()), Some("restarted"));
+            assert!(owed_core_from_journal(&p.st).is_none());
+            no_machine();
+        }
+
+        /// A run that goes on through phase 12 owes the restart: the role's
+        /// subset runs with the restart owed, and the journal names the
+        /// router and its container before, for phase 12's check.
+        #[cfg(unix)]
+        #[test]
+        fn a_restart_owed_to_phase_12_is_placed_and_journaled_not_done() {
+            let mut p = slot_pool_core();
+            let (_, digest) = p.shown();
+            let mut s = approving(&digest);
+            s.owe_core_restart = true;
+            let done = p.run(&mut s);
+            assert_eq!(outcome(&done), "continue", "{:?}", done.rows);
+            assert!(row(&done, "restart").contains("owed to phase 12"));
+            assert!(row(&done, "router").is_empty());
+            let plays = p.read("plays.log");
+            assert!(
+                plays.lines().last().unwrap_or_default().contains("-e goat_zenoh_admit_restart=true -e goat_zenoh_restart_owed=true --tags zenoh-admit"),
+                "{plays}"
+            );
+            let o = owed_core_from_journal(&p.st).expect("the restart is owed");
+            assert_eq!(o.container, "zagros-zenoh-router");
+            assert_eq!(
+                o.before,
+                Some(("c1".to_string(), "2026-12-05T23:00:00Z".to_string(), true))
+            );
+            no_machine();
+        }
+
+        /// What the core holds is held to what was approved at each step:
+        /// the dry run after placing, the live configuration and the CA
+        /// bundle just before the restart (each puts every file back), and
+        /// the router container and the CA bundle after it.
+        #[cfg(unix)]
+        #[test]
+        fn a_core_that_is_not_what_was_approved_stops_the_admission_where_it_is_found() {
+            let other_bundle = ca("another CA");
+            type SetUp = Box<dyn Fn(&Peering)>;
+            fn set_up(f: impl Fn(&Peering) + 'static) -> SetUp {
+                Box::new(f)
+            }
+            let cases: Vec<(&str, SetUp, &str, bool)> = vec![
+                (
+                    "the dry run after placing renders xab's entries otherwise",
+                    set_up(|p: &Peering| {
+                        p.put("dry-run-placed.txt", format!("PLAY [core_router] ****\n\nTASK [goat-zenoh : Render zenoh config.json5 directly (slot-pool mode)] ****\n--- before: {CFG}\n+++ after: /tmp/x/config.json5.j2\n@@ -11,1 +11,1 @@\n-        key_exprs: [\"from/xaa/rel-a/**\"],\n+        key_exprs: [\"from/xaa/rel-b/**\"],\n\nchanged: [zagros-core]\n\nPLAY RECAP ****\n"));
+                    }),
+                    "otherwise than the dry run that was approved",
+                    false,
+                ),
+                (
+                    "the live configuration changes before the restart",
+                    set_up(|p: &Peering| {
+                        crate::federate::runenv::set("FED_SLOT_REGISTRY_DB", "same");
+                        p.put(&format!("slot-host{CFG}"), format!("{LIVE_TLS}// changed\n"));
+                    }),
+                    "is not the one the dry run after placing read",
+                    false,
+                ),
+                (
+                    "the CA bundle changes before the restart",
+                    set_up({
+                        let b = other_bundle.clone();
+                        move |p: &Peering| {
+                            crate::federate::runenv::set("FED_SLOT_REGISTRY_DB", "same");
+                            p.put(&format!("slot-host{BUNDLE}"), &b);
+                        }
+                    }),
+                    "the CA bundle /etc/zagros-zenoh/tls/ca-root-cert.pem on the core host is not the one approved",
+                    false,
+                ),
+                (
+                    "the restart does not recreate the router",
+                    set_up(|p: &Peering| {
+                        std::fs::remove_file(p.at("inspect-after.json")).unwrap();
+                    }),
+                    "was not recreated by the restart (still c1",
+                    true,
+                ),
+                (
+                    "the restart changes the CA bundle",
+                    set_up({
+                        let b = other_bundle.clone();
+                        move |p: &Peering| p.put(&format!("restart-host{BUNDLE}"), &b)
+                    }),
+                    "the CA bundle /etc/zagros-zenoh/tls/ca-root-cert.pem it loads is not the one approved",
+                    true,
+                ),
+            ];
+            for (what, prepare, want, restarted) in cases {
+                let mut p = slot_pool_core();
+                prepare(&p);
+                let s = p.approved();
+                let o = outcome(&s);
+                assert!(o.contains(want), "{what}: {o}");
+                let restarts = p
+                    .read("plays.log")
+                    .lines()
+                    .filter(|l| !l.contains("--check"))
+                    .count();
+                if restarted {
+                    assert!(o.contains("GB-196") && restarts == 1, "{what}: {o}");
+                } else {
+                    assert!(
+                        o.contains("every file placed is put back") && restarts == 0,
+                        "{what}: {o}"
+                    );
+                    assert!(
+                        !p.at("leaves/router-cert.pem").exists(),
+                        "{what}: the leaf is put back"
+                    );
+                }
+            }
+            no_machine();
+        }
+    }
 }
