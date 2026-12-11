@@ -14,8 +14,7 @@ bad() { echo "FAIL  $1"; failn=$((failn+1)); sed 's/^/      /' "$W/out"; }
 if python3 "$HERE/rollback-coverage-argv.py" --self-test > "$W/out" 2>&1; then ok "the argv scanner's self-test"; else bad "the argv scanner's self-test"; fi
 
 # A fixture tree: one role whose only deploy primitive is a block-list argv.
-mkdir -p "$W/tree/ops/ci" "$W/tree/ops/ansible/roles/listform/tasks" "$W/tree/ops/ansible/roles/listform/meta"
-: > "$W/tree/ops/ci/rollback-coverage-allowlist.txt"
+mkdir -p "$W/tree/ops/ansible/roles/listform/tasks" "$W/tree/ops/ansible/roles/listform/meta"
 cat > "$W/tree/ops/ansible/roles/listform/tasks/main.yml" <<'YAML'
 ---
 - name: listform | recreate the service alone

@@ -8,11 +8,8 @@ name: test-coverage-wired
 # builds the container but never invokes `cargo test`/`go test`, or no workflow
 # at all). A suite that runs nowhere looks like coverage and provides none.
 #
-# This guard freezes the current unwired set in
-# ops/ci/test-coverage-wired-allowlist.txt (shrink-only) and fails a NEW module
-# that ships tests with no workflow to run them. It does NOT fix the existing
-# gap — that is separate per-module work. Wiring a module up makes its allowlist
-# line stale and the guard fails ("remove this line"), so the set only shrinks.
+# This guard fails any module that ships tests with no workflow to run them.
+# Every module is wired today, so it has no exception list.
 #
 # Doctrine P6: the guard proves itself RED on a planted violation (--self-test)
 # before its verdict on the real tree is trusted.
@@ -29,7 +26,6 @@ on:
       # a workflow change can wire or unwire a suite
       - '.github/workflows/**'
       - 'ops/ci/check-test-coverage-wired.py'
-      - 'ops/ci/test-coverage-wired-allowlist.txt'
 # Supersede in-flight runs for the same ref; never cancel on main.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

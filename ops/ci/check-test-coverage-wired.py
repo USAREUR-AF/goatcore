@@ -11,13 +11,8 @@
 # unit whose suite is wired into no `go test` / `cargo test` / `cargo nextest`
 # step in any .github/workflows/ file.
 #
-# This guard does NOT fix those 20. Fixing them is per-module work (each needs
-# a real workflow step, sometimes CGO deps or a service container). What this
-# guard does is make the gap VISIBLE and NON-GROWING: the current unwired set
-# is frozen in ops/ci/test-coverage-wired-allowlist.txt, and a NEW module that
-# ships tests with no workflow to run them fails this guard on its own PR. The
-# allowlist is shrink-only — wire a module up and its line must be removed or
-# the guard fails ("you wired it — remove this line").
+# Every one of them is now wired, so the guard has no exceptions: a module that
+# ships tests with no workflow step to run them fails it on its own PR.
 #
 # WHAT COUNTS AS "WIRED". A workflow step whose `run:` contains go test /
 # cargo test / cargo nextest, and whose command or working-directory NAMES the
@@ -28,14 +23,12 @@
 # count — only steps that actually execute tests.
 #
 # Usage:
-#   check-test-coverage-wired.py                 # gate the tree, honor allowlist
+#   check-test-coverage-wired.py                 # gate the tree
 #   check-test-coverage-wired.py --list          # show every module + verdict
 #   check-test-coverage-wired.py --self-test     # prove red-first, then green
 #
-# Exit 0 = every test-bearing module is either wired or on the shrink-only
-#          allowlist, and no allowlisted module has since been wired.
-# Exit 1 = a test-bearing module runs nowhere and is not allowlisted, OR an
-#          allowlisted module is now wired (remove its stale line).
+# Exit 0 = every test-bearing module is wired.
+# Exit 1 = a test-bearing module runs nowhere.
 
 import os
 import re
@@ -277,20 +270,6 @@ def is_wired(kind, mdir, root, contexts, dir_roots, packages, go_all=None):
     return False
 
 
-# ---------------------------------------------------------------------------
-# Allowlist (shrink-only)
-# ---------------------------------------------------------------------------
-def load_allowlist(path):
-    entries = set()
-    if path and os.path.exists(path):
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if line and not line.startswith("#"):
-                    entries.add(line)
-    return entries
-
-
 def compute(root):
     go_dirs, rust_dirs = find_modules(root)
     go_has, rust_has = modules_with_tests(root, go_dirs, rust_dirs)
@@ -314,62 +293,31 @@ def compute(root):
 def main():
     args = sys.argv[1:]
     root = repo_root()
-    allow_path = os.environ.get(
-        "TEST_COVERAGE_ALLOWLIST",
-        os.path.join(root, "ops", "ci", "test-coverage-wired-allowlist.txt"),
-    )
 
     if "--self-test" in args:
         return self_test(root)
 
     wired, unwired, _ = compute(root)
-    allow = load_allowlist(allow_path)
-    unwired_keys = {m for _, m in unwired}
 
     if "--list" in args:
         for kind, m in wired:
             print(f"  wired    {kind:4} {m}")
         for kind, m in unwired:
-            tag = "ALLOWED" if m in allow else "UNWIRED"
-            print(f"  {tag:8} {kind:4} {m}")
+            print(f"  UNWIRED  {kind:4} {m}")
 
-    fail = 0
-    new_unwired = sorted(m for _, m in unwired if m not in allow)
-    if new_unwired:
-        fail = 1
+    if unwired:
         print()
-        print("FAIL: these modules have tests that NO workflow runs, and are not")
-        print("      on the shrink-only allowlist:")
-        for m in new_unwired:
+        print("FAIL: these modules have tests that NO workflow runs:")
+        for _, m in unwired:
             print(f"        {m}")
         print()
         print("      A test that runs nowhere is worse than no test — it looks like")
         print("      coverage and provides none. Wire the module into a")
         print("      `go test` / `cargo test` / `cargo nextest` step in a")
         print("      .github/workflows/ file that names its path or package.")
-        print(f"      Do NOT paper over it by adding a line to {os.path.relpath(allow_path, root)}")
-        print("      unless it is a genuinely-sequenced known-gap; a NEW module")
-        print("      must be wired, not allowlisted.")
-
-    stale = sorted(a for a in allow if a not in unwired_keys)
-    if stale:
-        fail = 1
-        print()
-        print(f"FAIL: these entries in {os.path.relpath(allow_path, root)} are stale —")
-        print("      the module is now wired into a workflow (or no longer has tests).")
-        print("      The allowlist is shrink-only: remove each line.")
-        for a in stale:
-            print(f"        {a}")
-
-    if fail:
         return 1
 
-    allowed_live = sorted(m for _, m in unwired if m in allow)
-    print(
-        f"OK: {len(wired)} test-bearing module(s) wired; "
-        f"{len(allowed_live)} on the shrink-only allowlist (known unwired); "
-        "0 new unwired."
-    )
+    print(f"OK: {len(wired)} test-bearing module(s) wired; 0 unwired.")
     return 0
 
 
@@ -409,7 +357,7 @@ def self_test(root):
         if "ops/orphan-mod" not in unwired_names:
             print("  self-test FAIL: orphan module not detected as unwired")
             ok = False
-        # with empty allowlist the orphan must make the gate fail
+        # the orphan must make the gate fail
         if not unwired_names:
             print("  self-test FAIL: expected at least one unwired module")
             ok = False
@@ -439,7 +387,7 @@ def self_test(root):
             ok = False
         if ok:
             print("OK: self-test — wired detected wired, orphan detected UNWIRED")
-            print("    (with an empty allowlist the orphan fails the gate; red-first holds)")
+            print("    (the orphan fails the gate; red-first holds)")
             return 0
         return 1
     finally:
