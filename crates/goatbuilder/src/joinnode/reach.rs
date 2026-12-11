@@ -486,4 +486,97 @@ mod tests {
             )
         );
     }
+
+    /// GB-606: a mesh inventory line that gives the node a value that is not
+    /// an address, before it is enrolled, is named; an address, quoted either
+    /// way, or no line at all is not.
+    #[test]
+    fn a_placeholder_mesh_line_is_named_and_an_address_is_not() {
+        let t = joiner_checkout();
+        let mesh = t.path().join("ops/ansible/inventory/mgmt-hosts-mesh.ini");
+        assert_eq!(mesh_placeholder(t.path(), "node-x"), None, "no file");
+        std::fs::write(
+            &mesh,
+            "[zagros_b_hosts]\nnode-x ansible_host=TBD_ZAGROS_B_MESH_IP_A\n",
+        )
+        .unwrap();
+        let e = mesh_placeholder(t.path(), "node-x").expect("a placeholder");
+        assert!(
+            e.starts_with("GB-606: ops/ansible/inventory/mgmt-hosts-mesh.ini")
+                && e.contains(
+                    "`node-x ansible_host=TBD_ZAGROS_B_MESH_IP_A` under [zagros_b_hosts]"
+                )
+                && e.contains("\"TBD_ZAGROS_B_MESH_IP_A\" is not an address"),
+            "{e}"
+        );
+        for line in [
+            "node-x ansible_host=100.127.0.21",
+            "node-x ansible_host='100.127.0.21'",
+            "node-x ansible_host=\"100.127.0.21\"",
+        ] {
+            std::fs::write(&mesh, format!("[zagros_b_hosts]\n{line}\n")).unwrap();
+            assert_eq!(mesh_placeholder(t.path(), "node-x"), None, "{line}");
+        }
+        std::fs::write(&mesh, "[zagros_b_hosts]\nnode-y ansible_host=TBD\n").unwrap();
+        assert_eq!(
+            mesh_placeholder(t.path(), "node-x"),
+            None,
+            "another node's line"
+        );
+    }
+
+    /// A joiner whose plan deploys its read-only dashboard ends with the
+    /// sign-in step: the dashboard's name, the founder's login, and the
+    /// /etc/hosts line at the node's mesh IP address once one is recorded.
+    /// A host name in the mesh inventory is not an IP address for that line.
+    #[test]
+    fn the_dashboard_sign_in_pins_the_names_at_the_nodes_mesh_ip() {
+        let t = joiner_checkout();
+        let o = opts("zagros-b", "core", "zagros");
+        let phase = |n: u32, cmd: &str| Phase {
+            n,
+            kind: "A",
+            label: format!("phase {n}"),
+            cmd: cmd.into(),
+            writes: vec![],
+        };
+        let deploy = [phase(13, "ansible-playbook dashboard-deploy.yml")];
+        assert_eq!(
+            dashboard_sign_in(t.path(), &o, &[phase(13, "ansible-playbook other.yml")]),
+            None
+        );
+        assert_eq!(
+            dashboard_sign_in(
+                t.path(),
+                &o,
+                &[phase(12, "ansible-playbook dashboard-deploy.yml")]
+            ),
+            None
+        );
+        let names = "dashboard.zagros-b.zagros.example.org mgmt.zagros-b.zagros.example.org oauth2.zagros-b.zagros.example.org auth.zagros-b.zagros.example.org";
+        let s = dashboard_sign_in(t.path(), &o, &deploy).expect("a sign-in step");
+        assert!(
+            s.starts_with("sign in to zagros-b's NetBird dashboard at https://dashboard.zagros-b.zagros.example.org/ with the login you use at zagros:")
+                && s.ends_with(&format!("'<node-x's mesh address, which phase 10 records in ops/ansible/inventory/mgmt-hosts-mesh.ini> {names}'")),
+            "{s}"
+        );
+        let mesh = t.path().join("ops/ansible/inventory/mgmt-hosts-mesh.ini");
+        std::fs::write(
+            &mesh,
+            "[zagros_b_hosts]\nnode-x ansible_host=100.127.0.21\n",
+        )
+        .unwrap();
+        let s = dashboard_sign_in(t.path(), &o, &deploy).unwrap();
+        assert!(s.ends_with(&format!("'100.127.0.21 {names}'")), "{s}");
+        std::fs::write(
+            &mesh,
+            "[zagros_b_hosts]\nnode-x ansible_host=node-x.mesh.example.org\n",
+        )
+        .unwrap();
+        let s = dashboard_sign_in(t.path(), &o, &deploy).unwrap();
+        assert!(
+            s.contains("'<node-x's mesh address"),
+            "a host name is no IP address: {s}"
+        );
+    }
 }
