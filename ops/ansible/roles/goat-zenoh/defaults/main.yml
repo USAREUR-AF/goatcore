@@ -402,6 +402,17 @@ zenoh_slot_reload_prompt_burst: 4
 # A restart that takes longer than this fails the run (retried by the timer).
 zenoh_slot_reload_timeout_s: 300
 goat_zenoh_slot_reload_path: "/usr/local/sbin/{{ zenoh_stack }}-slot-fragment-reload"
+# Reload by signal: a router image labelled org.goat.zenohd.acl-reload=sighup
+# (zenoh-pqc and zenoh-pqc-fips built with patches/zenohd-acl-reload-sighup.patch)
+# gets SIGHUP instead of the recreate described above and applies the new
+# access_control to every live session within zenoh_slot_reload_min_gap_s of any
+# change; no session drops. A signal the router does not confirm in its log
+# falls back to a recreate; any other image is recreated as above.
+# The router reads its config's directory (goat_zenoh_config_dir, mounted at
+# /etc/zenoh/host) and GOAT_ZENOH_ACL_RELOAD_FILE names config.json5 there, so a
+# SIGHUP sees the file the portal last wrote. false drops both and forces the
+# recreate path even for a labelled image. Needs config.json5 as the file name.
+goat_zenoh_acl_reload_signal: true
 
 # Lazy slot-pool storage.
 # Default false = the historical pre-cut (one rocksdb store per POOL slot).
@@ -583,6 +594,9 @@ zenoh_copublish_grants: {}
 
 # ---- Compose --------------------------------------------------------------
 goat_zenoh_config_path: "/etc/{{ zenoh_stack }}/config.json5"
+# Its directory, mounted read-only at /etc/zenoh/host when
+# goat_zenoh_acl_reload_signal is on: the SIGHUP reload reads the config there.
+goat_zenoh_config_dir: "{{ goat_zenoh_config_path | dirname }}"
 goat_zenoh_compose_path: "/opt/{{ zenoh_stack }}/docker-compose.yml"
 
 # ---- F-258 seed/org split (per-vendor mode only) --------------------------

@@ -2,12 +2,25 @@
 """slot-fragment-reload — load the portal's slot fragment into the router (GHSA-rr3p).
 
 The portal splices the router's slot subjects (the slot fragment, rendered from
-its registry) into the live config.json5 on every slot change. zenohd 1.9 reads
-access_control only at start: a live admin-space update is refused ("updating
-config is only supported for keys starting with `plugins/`",
-zenoh/src/api/config.rs:272 in 1.9.0) and SIGHUP is a no-op (F-156). So the
-change reaches the wire only when the router is recreated. This runs on the
-router host (systemd .path unit on the config, plus a timer) and recreates it:
+its registry) into the live config.json5 on every slot change. This runs on the
+router host (systemd .path unit on the config, plus a timer) and makes the
+router load it, one of two ways:
+
+  - signal (--reload auto, the router image carries the label
+    org.goat.zenohd.acl-reload=sighup and the container sets
+    GOAT_ZENOH_ACL_RELOAD_FILE): `docker kill -s HUP`. zenohd re-reads
+    access_control from the file that variable names and applies it to every
+    live session
+    (ops/zenoh/pqc-image/patches/zenohd-acl-reload-sighup.patch); no session
+    drops. The load counts only when the router logs "SIGHUP: access_control
+    reloaded" after the signal. Any other outcome (a refusal, no line within
+    --settle seconds) falls back to a recreate, so a revocation still lands.
+    Every change, addition or removal, loads after --min-gap.
+  - recreate (an image without the label, a container without the variable, or
+    --reload recreate): run --restart,
+    which recreates the router and drops every session. Timed as below.
+
+When it recreates:
 
   - a change that REMOVES a leaf CN from any subject (revoke, rotate,
     reassignment, a co-publish grant revoked or expired, a carrier taken off a
@@ -43,6 +56,7 @@ waiting for its window or retried. The portal role uses it after a deploy
 0 may only have deferred the load.
 
 usage: slot-fragment-reload.py --config PATH --restart CMD --container NAME
+                               [--reload auto|recreate]
                                [--interval S] [--min-gap S] [--settle S]
        slot-fragment-reload.py --config PATH --check
 """
@@ -57,6 +71,13 @@ import time
 BEGIN = "      // BEGIN: slot subjects"
 END = "      // END: slot subjects"
 HEAD = "      // slot fragment sha256:"
+# The router image declares that its zenohd reloads access_control on SIGHUP.
+# An image without it must never get the signal: SIGHUP's default action ends
+# the process.
+RELOAD_LABEL = "org.goat.zenohd.acl-reload"
+RELOAD_FILE_ENV = "GOAT_ZENOH_ACL_RELOAD_FILE"
+RELOADED_LINE = "SIGHUP: access_control reloaded"
+REFUSED_MARK = "SIGHUP:"
 # (subject id, leaf CN) pairs: a CN that leaves ONE subject (a co-publish
 # grant revoked or expired while the slot keeps its holder, so the CN stays on
 # slot-<anchor>) is a revocation too (GHSA-rr3p review r9 F1). A carry-<anchor>
@@ -123,6 +144,42 @@ def inspect(container):
     return parts[0], parts[1], parts[2] == "true"
 
 
+def signal_capable(container):
+    """True when the running router's image carries RELOAD_LABEL=sighup and the
+    container names its reload file (RELOAD_FILE_ENV). Without that file the
+    router would re-read its own config bind mount, which keeps the inode it
+    was started with: the portal replaces config.json5 by rename, so the router
+    would reload the old list and report success."""
+    fmt = f'{{{{index .Config.Labels "{RELOAD_LABEL}"}}}}|{{{{range .Config.Env}}}}{{{{println .}}}}{{{{end}}}}'
+    r = subprocess.run(["docker", "inspect", "-f", fmt, container], capture_output=True, text=True)
+    if r.returncode != 0:
+        return False
+    label, _, env = r.stdout.partition("|")
+    named = any(line.startswith(RELOAD_FILE_ENV + "=") and len(line) > len(RELOAD_FILE_ENV) + 1
+                for line in env.splitlines())
+    return label.strip() == "sighup" and named
+
+
+def signal_reload(container, settle):
+    """SIGHUP the router and wait up to `settle` seconds for its verdict.
+    (True, line) when it reloaded; (False, reason) otherwise."""
+    since = f"{time.time() - 0.5:.3f}"
+    r = subprocess.run(["docker", "kill", "-s", "HUP", container], capture_output=True, text=True)
+    if r.returncode != 0:
+        return False, f"docker kill -s HUP exited {r.returncode}: {r.stderr.strip()}"
+    deadline = time.time() + max(settle, 1)
+    while True:
+        logs = subprocess.run(["docker", "logs", "--since", since, container], capture_output=True, text=True)
+        for line in (logs.stdout + logs.stderr).splitlines():
+            if RELOADED_LINE in line:
+                return True, line.strip()
+            if REFUSED_MARK in line:
+                return False, line.strip()
+        if time.time() >= deadline:
+            return False, f"no SIGHUP verdict in the router log within {settle}s"
+        time.sleep(0.5)
+
+
 def read_reloads(path):
     try:
         with open(path, encoding="utf-8") as fh:
@@ -144,6 +201,8 @@ def main(argv):
     ap.add_argument("--config", required=True)
     ap.add_argument("--restart", help="shell command that recreates the router")
     ap.add_argument("--container")
+    ap.add_argument("--reload", choices=["auto", "recreate"], default="auto",
+                    help="auto: signal a router whose image carries the reload label, else recreate")
     ap.add_argument("--check", action="store_true",
                     help="restart nothing: exit 0 when the config's fragment is loaded, 3 when it is owed")
     ap.add_argument("--interval", type=int, default=300)
@@ -185,17 +244,33 @@ def main(argv):
     removed = leaf_cns(loaded) - leaf_cns(desired) if loaded is not None else {"(unknown loaded state)"}
     added = leaf_cns(desired) - leaf_cns(loaded)
     now = time.time()
+    since = now - last
+    if since < 0:
+        since = float(max(a.min_gap, a.interval))
+
+    if a.reload == "auto" and signal_capable(a.container):
+        # A signal reload drops no session, so nothing is batched or throttled.
+        if since < a.min_gap:
+            print(f"pending: {len(added)} CN(s) to add, {len(removed)} to remove; next load in "
+                  f"{int(a.min_gap - since)}s (signal)")
+            return 0
+        print(f"reloading by signal: {len(added)} CN(s) added, {len(removed)} removed")
+        ok, detail = signal_reload(a.container, a.settle)
+        if ok:
+            atomic_write(loaded_path, desired)
+            print(f"reloaded: {detail}")
+            return 0
+        # The recreate below then runs under the same batching and prompt-burst
+        # rules as for an image without the reload label.
+        print(f"signal reload not confirmed ({detail}); recreating instead", file=sys.stderr)
     # A stamp in the future means the clock was stepped back since it was
     # written: it says nothing about the last interval, so it does not count
     # (GHSA-rr3p review r3 F3).
     recent = [t for t in read_reloads(reloads_path) if 0 <= now - t < a.interval]
     prompt = bool(removed) and len(recent) < a.prompt_burst
     wait = a.min_gap if prompt else a.interval
-    since = now - last
-    if since < 0:
-        # The load record is newer than the clock (a backwards step): treat it
-        # as old rather than wait out the step with a revocation pending.
-        since = float(wait)
+    # A load record newer than the clock (a backwards step) was already treated
+    # as old above, rather than waiting out the step with a revocation pending.
     if since < wait:
         kind = "revocation" if prompt else ("revocation, throttled" if removed else "batched")
         print(f"pending: {len(added)} CN(s) to add, {len(removed)} to remove; next load in {int(wait - since)}s ({kind})")

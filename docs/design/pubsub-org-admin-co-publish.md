@@ -75,7 +75,7 @@ Creating the multi-publisher topic itself is likewise gated to `data.govern.org:
 
 Materialize both from the portal's authoritative registry: `goat access co-publish export` (`GET /api/access/co-publish-grants`) yields the grant map, and the multipub-topic list yields the store list. The registry stays authoritative; the operator captures the snapshot into group_vars at deploy time (v1 seam; auto-export is the named next step, mirroring the topic-budget crawler's resolver-fetch).
 
-**Hard constraints:** F-156 (no live reload — takes effect on router restart; ledger the render), F-177 (ungranted keys denied **silently** — verify a grant by presence at a subscriber and an ungranted key by absence, never an error), F-258 (ZAGROS-only; nova-a's hybrid ACL is a separate migration). CI: `render-check.py` asserts a copub target is always a `multipub/` key, that a single-owner anchor is **never** a copub target, and that the default (no multi-publisher topics) render stays byte-identical.
+**Hard constraints:** a grant takes effect when the router loads the render: SIGHUP on a `zenoh-pqc` router (zenoh-pqc-tls.md §8a), a restart on any other (F-156); ledger the render, F-177 (ungranted keys denied **silently** — verify a grant by presence at a subscriber and an ungranted key by absence, never an error), F-258 (ZAGROS-only; nova-a's hybrid ACL is a separate migration). CI: `render-check.py` asserts a copub target is always a `multipub/` key, that a single-owner anchor is **never** a copub target, and that the default (no multi-publisher topics) render stays byte-identical.
 
 ## 6. The registry objects (currently-is, never a cert stamp)
 

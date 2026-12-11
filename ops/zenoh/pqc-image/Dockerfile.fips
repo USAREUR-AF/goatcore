@@ -163,6 +163,15 @@ RUN cd /src/zenoh && git apply /tmp/zenohd-adminspace-reply-under-tables-lock.pa
 COPY patches/zenohd-link-tls-stream-mutex.patch /tmp/
 RUN cd /src/zenoh && git apply /tmp/zenohd-link-tls-stream-mutex.patch
 
+# Access-list reload without a restart: on SIGHUP zenohd re-reads
+# access_control from its --config file and applies it to every live session;
+# nothing else in the file is reloaded. A file that does not parse, or an ACL
+# the enforcer refuses, is logged and the running list stays. The admin space
+# still refuses writes to access_control. The role's slot-fragment watcher sends
+# the signal (goat_zenoh_acl_reload_signal). Touches the zenoh crate and zenohd.
+COPY patches/zenohd-acl-reload-sighup.patch /tmp/
+RUN cd /src/zenoh && git apply /tmp/zenohd-acl-reload-sighup.patch
+
 # Matched-pair build: router binary + both plugin cdylibs, one toolchain,
 # one workspace, one lockfile.
 RUN cd /src/zenoh && cargo build --release \
@@ -225,6 +234,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /out/fips-libs/ /usr/local/lib/
 RUN ldconfig
 COPY --from=builder /src/zenoh/target/release/zenohd /zenohd
+# Read by the role's slot-fragment watcher: this zenohd reloads access_control
+# on SIGHUP (patches/zenohd-acl-reload-sighup.patch), so the watcher signals it
+# instead of recreating it. Remove the label if that patch is dropped.
+LABEL org.goat.zenohd.acl-reload="sighup"
 COPY --from=builder /src/zenoh/target/release/libzenoh_plugin_rest.so /
 COPY --from=builder /src/zenoh/target/release/libzenoh_plugin_storage_manager.so /
 COPY --from=builder /src/rocksdb-backend/target/release/libzenoh_backend_rocksdb.so /opt/zenoh/plugins-baked/

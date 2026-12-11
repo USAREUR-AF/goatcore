@@ -95,8 +95,8 @@ consistent with this fabric's wide-open reads and strictly less sensitive than t
 data itself. Deliberately **not** `@/*/router/**`, which would expose
 `@/*/router/config/**` (the live ACL ruleset + storage config) and `metrics` /
 `linkstate`. The `*` matches the ZID chunk (router-ZID-agnostic, multi-router-safe);
-the verbatim `@` chunk still pins it to the admin space. Reload is a **router
-restart**, not SIGHUP (F-156).
+the verbatim `@` chunk still pins it to the admin space. Reload is a SIGHUP on a
+`zenoh-pqc` router (zenoh-pqc-tls.md §8a) and a router restart on any other (F-156).
 
 **2. Reader** — `ops/panoscope/src/zenoh_client.rs`. `process_admin_reply`
 routes census reply keys through `parse_router_resource_key` (extracts role +

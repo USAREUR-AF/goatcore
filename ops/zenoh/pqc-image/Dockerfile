@@ -1,5 +1,5 @@
 # zenoh-pqc router image — upstream eclipse/zenoh:1.10.2 with /zenohd rebuilt
-# from the same 1.10.2 source tag with three patches:
+# from the same 1.10.2 source tag with these patches:
 #  1. patches/zenohd-pqc-aws-lc-rs.patch — installs the aws-lc-rs rustls
 #     CryptoProvider (X25519MLKEM768 hybrid key exchange, preferred, with
 #     SecP256r1MLKEM768 accepted next, ADR 1305) as the
@@ -9,6 +9,11 @@
 #  2. patches/zenohd-f253-accept-throttle.patch — throttles the TLS accept loop
 #     only on genuine listener-level (fd) errors, not per-connection handshake
 #     failures (goat F-253). This one touches the zenoh-link-tls LIBRARY crate.
+#  3. patches/zenohd-acl-reload-sighup.patch — SIGHUP re-reads access_control
+#     from the file GOAT_ZENOH_ACL_RELOAD_FILE names (else --config) and applies
+#     it to live sessions (ADR 1025's slot fragment reaches the wire without a
+#     recreate).
+# plus the admin-space and link-tls fixes below.
 #
 # Plugin-ABI discipline: the runtime stage IS the
 # digest-pinned upstream image, so libzenoh_plugin_rest.so and
@@ -65,6 +70,15 @@ RUN cd /src/zenoh && git apply /tmp/zenohd-adminspace-reply-under-tables-lock.pa
 COPY patches/zenohd-link-tls-stream-mutex.patch /tmp/
 RUN cd /src/zenoh && git apply /tmp/zenohd-link-tls-stream-mutex.patch
 
+# Access-list reload without a restart: on SIGHUP zenohd re-reads
+# access_control from its --config file and applies it to every live session;
+# nothing else in the file is reloaded. A file that does not parse, or an ACL
+# the enforcer refuses, is logged and the running list stays. The admin space
+# still refuses writes to access_control. The role's slot-fragment watcher sends
+# the signal (goat_zenoh_acl_reload_signal). Touches the zenoh crate and zenohd.
+COPY patches/zenohd-acl-reload-sighup.patch /tmp/
+RUN cd /src/zenoh && git apply /tmp/zenohd-acl-reload-sighup.patch
+
 # Dynamic musl (upstream ships a dynamically-linked musl zenohd — a static
 # binary could not dlopen the plugin .so's).
 ENV RUSTFLAGS="-C target-feature=-crt-static"
@@ -75,3 +89,7 @@ FROM ${UPSTREAM_IMAGE} AS runtime
 
 # The single delta vs upstream.
 COPY --from=builder /src/zenoh/target/release/zenohd /zenohd
+# Read by the role's slot-fragment watcher: this zenohd reloads access_control
+# on SIGHUP (patches/zenohd-acl-reload-sighup.patch), so the watcher signals it
+# instead of recreating it. Remove the label if that patch is dropped.
+LABEL org.goat.zenohd.acl-reload="sighup"

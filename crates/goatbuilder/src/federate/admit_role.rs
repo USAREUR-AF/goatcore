@@ -653,10 +653,14 @@ pub const COMPOSE_COMMAND: [&str; 2] = ["--config", "/etc/zenoh/config.json5"];
 pub const COMPOSE_ENVIRONMENT: [&str; 2] = ["RUST_LOG", "ZENOH_RUNTIME"];
 
 /// The environment variables the template sets only under a condition,
-/// after [`COMPOSE_ENVIRONMENT`]: `GOAT_ZENOH_KX_PQ_ONLY` when the role's
-/// `goat_zenoh_kx_pq_only` is on (ADR 1305 decision 5 step 3). Its value is
-/// the template's literal, which [`compose_shape`] holds it to.
-pub const COMPOSE_ENVIRONMENT_OPTIONAL: [&str; 1] = ["GOAT_ZENOH_KX_PQ_ONLY"];
+/// after [`COMPOSE_ENVIRONMENT`] and in this order, each present or not:
+/// `GOAT_ZENOH_KX_PQ_ONLY` when the role's `goat_zenoh_kx_pq_only` is on
+/// (ADR 1305 decision 5 step 3), and `GOAT_ZENOH_ACL_RELOAD_FILE` when its
+/// `goat_zenoh_acl_reload_signal` is on (the file a SIGHUP reloads the access
+/// list from). Each value is the template's literal, which [`compose_shape`]
+/// holds it to.
+pub const COMPOSE_ENVIRONMENT_OPTIONAL: [&str; 2] =
+    ["GOAT_ZENOH_KX_PQ_ONLY", "GOAT_ZENOH_ACL_RELOAD_FILE"];
 
 /// The volumes of a compose file's one service, as (host source, container
 /// target), once the file is shown to have the template's shape and no
@@ -768,9 +772,18 @@ pub fn compose_mounts(text: &str) -> Result<Vec<(String, String)>, String> {
         .chain(COMPOSE_ENVIRONMENT_OPTIONAL.iter())
         .copied()
         .collect();
-    if keys != COMPOSE_ENVIRONMENT && keys != with_optional {
+    // The template's keys, then any of the conditional ones in their order.
+    let in_order = keys.len() >= COMPOSE_ENVIRONMENT.len()
+        && keys[..COMPOSE_ENVIRONMENT.len()] == COMPOSE_ENVIRONMENT
+        && {
+            let mut opt = COMPOSE_ENVIRONMENT_OPTIONAL.iter();
+            keys[COMPOSE_ENVIRONMENT.len()..]
+                .iter()
+                .all(|k| opt.any(|o| o == k))
+        };
+    if !in_order {
         return Err(format!(
-            "its environment sets {keys:?}, not the template's {COMPOSE_ENVIRONMENT:?} (or {with_optional:?})"
+            "its environment sets {keys:?}, not the template's {COMPOSE_ENVIRONMENT:?} (then any of {COMPOSE_ENVIRONMENT_OPTIONAL:?}, in that order; all: {with_optional:?})"
         ));
     }
     for (k, v) in env {
@@ -881,6 +894,7 @@ fn compose_form(var: &str) -> Option<&'static str> {
             r"[1-9][0-9]{0,4}"
         }
         "goat_zenoh_config_path"
+        | "goat_zenoh_config_dir"
         | "goat_zenoh_plugin_dir"
         | "goat_zenoh_tls_dir"
         | "goat_zenoh_storage_path" => r"/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*",
@@ -900,6 +914,7 @@ fn compose_value_ok(var: &str, v: &str) -> bool {
             v.parse::<u16>().is_ok()
         }
         "goat_zenoh_config_path"
+        | "goat_zenoh_config_dir"
         | "goat_zenoh_plugin_dir"
         | "goat_zenoh_tls_dir"
         | "goat_zenoh_storage_path" => clean_path(v),
@@ -5535,19 +5550,45 @@ mod tests {
             "      - \"192.0.2.11:7447:7447\"\n",
             "      - \"192.0.2.11:7447:7447\"\n      - \"192.0.2.11:7448:7448/udp\"\n",
         );
-        assert_eq!(compose_mounts(&quic).map(|m| m.len()), Ok(4));
+        assert_eq!(compose_mounts(&quic).map(|m| m.len()), Ok(5));
         // The loopback publish and a LAN goatlite's LAN publish pass; a second
         // fabric port that is not the template's does not.
         let fabric = "      - \"192.0.2.11:7447:7447\"\n";
         let more = |extra: &str| c.replace(fabric, &format!("{fabric}{extra}"));
         let lan = more("      - \"127.0.0.1:7447:7447\"\n      - \"198.51.100.7:7447:7447\"\n");
-        assert_eq!(compose_mounts(&lan).map(|m| m.len()), Ok(4));
+        assert_eq!(compose_mounts(&lan).map(|m| m.len()), Ok(5));
         assert!(compose_mounts(&more("      - \"0.0.0.0:7448:7448\"\n")).is_err());
         let fips = c.replace(
             "      - \"/opt/zagros-zenoh/plugins:/opt/zenoh/plugins:ro\"\n",
             "",
         );
-        assert_eq!(compose_mounts(&fips).map(|m| m.len()), Ok(3));
+        assert_eq!(compose_mounts(&fips).map(|m| m.len()), Ok(4));
+        // Without goat_zenoh_acl_reload_signal: no reload file, no folder mount.
+        let reload_env = "      GOAT_ZENOH_ACL_RELOAD_FILE: \"/etc/zenoh/host/config.json5\"\n";
+        let folder = "      - \"/etc/zagros-zenoh:/etc/zenoh/host:ro\"\n";
+        assert!(c.contains(reload_env) && c.contains(folder));
+        let no_reload = c.replace(reload_env, "").replace(folder, "");
+        assert_eq!(compose_mounts(&no_reload).map(|m| m.len()), Ok(4));
+        // The reload file is the template's literal, and the folder a clean path.
+        for (to, what) in [
+            (
+                c.replace(
+                    reload_env,
+                    "      GOAT_ZENOH_ACL_RELOAD_FILE: \"/etc/zenoh/config.json5\"\n",
+                ),
+                "GOAT_ZENOH_ACL_RELOAD_FILE",
+            ),
+            (
+                c.replace(
+                    folder,
+                    "      - \"/etc/zagros-zenoh/.:/etc/zenoh/host:ro\"\n",
+                ),
+                "/etc/zagros-zenoh/.",
+            ),
+        ] {
+            let e = compose_mounts(&to).expect_err(what);
+            assert!(e.contains(what), "{what}: {e}");
+        }
     }
 
     /// The template is read as its tree: every variable it fills has a
@@ -5568,8 +5609,9 @@ mod tests {
             }
         }
         // The loopback and LAN fabric ports, the QUIC port and its LAN
-        // twin, the plugin folder and GOAT_ZENOH_KX_PQ_ONLY.
-        assert_eq!(optional(&s), 6, "{s:?}");
+        // twin, the plugin folder, GOAT_ZENOH_KX_PQ_ONLY, and
+        // GOAT_ZENOH_ACL_RELOAD_FILE with the configuration folder's mount.
+        assert_eq!(optional(&s), 8, "{s:?}");
         assert!(compose_template_shape("a: {% for x in y %}\n").is_err());
         assert!(compose_template_shape("a: \"{{ undeclared_var }}\"\n").is_err());
         // A conditional entry is a NAME: "value" with no variable, indented.
