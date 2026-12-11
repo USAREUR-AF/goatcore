@@ -23,7 +23,9 @@
 
 Score = caught / (caught + missed). Timeouts and unviable mutants are counted
 apart and are not in the score. The floor for a scope is its score in
-baseline.json; for a diff run it is `mutants.diff_floor`.
+baseline.json; for a diff run it is `mutants.diff_floor`, the lowest score among
+the scopes at or over it: a scope first measured under the floor keeps its own
+score as its floor and does not lower the floor of every diff (`record`).
 
 Each mutant is tested with `cargo test -p <package>` and the package's
 arguments from baseline.json `test_args`.
@@ -228,6 +230,15 @@ def cmd_check(a) -> int:
     return 0
 
 
+def next_floor(floor: float | None, scores: list[float]) -> float | None:
+    """diff_floor after a record: the lowest score among the scopes at or over the
+    current floor. A scope under it, which can only have entered under it (record
+    refuses a lower score), neither lowers the floor every diff is held to nor
+    holds it down; its own score is its floor. No floor yet: the lowest score."""
+    kept = [x for x in scores if floor is None or x + 1e-9 >= floor]
+    return min(kept) if kept else floor
+
+
 def cmd_record(a) -> int:
     t = tally(a.out)
     show(t)
@@ -239,7 +250,7 @@ def cmd_record(a) -> int:
     head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     s.update({k: t[k] for k in ("total", "caught", "missed", "timeout", "unviable", "score")}, measured_at=head)
     scores = [x["score"] for x in b["mutants"]["scopes"].values() if x.get("score") is not None]
-    b["mutants"]["diff_floor"] = min(scores) if scores else None
+    b["mutants"]["diff_floor"] = next_floor(b["mutants"].get("diff_floor"), scores)
     BASELINE.write_text(json.dumps(b, indent=2) + "\n")
     return 0
 

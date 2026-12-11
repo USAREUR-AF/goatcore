@@ -1,7 +1,8 @@
 """The pull-request mutation check compares the diff's score with
 mutants.diff_floor in ops/quality/rust/baseline.json. A baseline without that
 floor must fail the check, not let every diff pass, and the committed baseline
-carries the floor `mutants.py record` would write: the lowest recorded scope score."""
+carries the floor `mutants.py record` would write: the lowest recorded scope score
+at or over it."""
 import argparse
 import contextlib
 import importlib.util
@@ -40,11 +41,59 @@ class DiffFloor(unittest.TestCase):
         self.assertEqual(self.check(0.75, 0.75)[0], 0)
         self.assertEqual(self.check(0.5, 0.75)[0], 0)
 
-    def test_the_committed_diff_floor_is_the_lowest_recorded_scope_score(self):
+    def test_the_committed_diff_floor_is_the_lowest_recorded_scope_score_at_or_over_it(self):
         m = json.loads((ROOT / "ops/quality/rust/baseline.json").read_text())["mutants"]
         scores = [s["score"] for s in m["scopes"].values() if s.get("score") is not None]
         self.assertTrue(scores)
-        self.assertEqual(m["diff_floor"], min(scores))
+        self.assertIn(m["diff_floor"], scores)
+        self.assertEqual(m["diff_floor"], load_mutants().next_floor(m["diff_floor"], scores))
+
+
+class Record(unittest.TestCase):
+    """`mutants.py record` writes a scope's measured numbers and the diff floor.
+    A scope first measured under the floor keeps its own score as its floor and
+    does not lower the floor every diff is held to."""
+
+    def record(self, scopes, diff_floor, scope, score):
+        import tempfile
+        m = load_mutants()
+        m.tally = lambda outs: {"total": 10, "caught": 5, "missed": 5, "timeout": 0, "unviable": 0,
+                                "score": score, "missed_mutants": []}
+        with tempfile.TemporaryDirectory() as d:
+            m.BASELINE = pathlib.Path(d) / "baseline.json"
+            m.BASELINE.write_text(json.dumps({"mutants": {"diff_floor": diff_floor, "scopes": {
+                name: {"files": [f"pkg/src/{name}.rs"], "shards": 1, "score": s} for name, s in scopes.items()}}}))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                rc = m.cmd_record(argparse.Namespace(scope=scope, out=["unused"]))
+            return rc, json.loads(m.BASELINE.read_text())["mutants"], out.getvalue()
+
+    def test_a_new_scope_under_the_floor_keeps_its_own_score_and_leaves_the_floor(self):
+        rc, b, _ = self.record({"pins": 0.5494, "plan": 0.66, "new": None}, 0.5494, "new", 0.527)
+        self.assertEqual(rc, 0)
+        self.assertEqual(b["diff_floor"], 0.5494)
+        self.assertEqual(b["scopes"]["new"]["score"], 0.527)
+
+    def test_a_scope_under_the_floor_does_not_hold_it_down_when_the_lowest_one_rises(self):
+        rc, b, _ = self.record({"pins": 0.5494, "plan": 0.66, "low": 0.527}, 0.5494, "pins", 0.70)
+        self.assertEqual(rc, 0)
+        self.assertEqual(b["diff_floor"], 0.66)
+
+    def test_a_new_scope_over_the_floor_and_a_first_floor(self):
+        self.assertEqual(self.record({"pins": 0.5494, "new": None}, 0.5494, "new", 0.9)[1]["diff_floor"], 0.5494)
+        self.assertEqual(self.record({"a": None, "b": 0.7}, None, "a", 0.6)[1]["diff_floor"], 0.6)
+
+    def test_an_existing_scope_measured_lower_is_refused_and_fails_its_check(self):
+        rc, b, out = self.record({"pins": 0.5494, "plan": 0.66}, 0.5494, "plan", 0.60)
+        self.assertEqual(rc, 1)
+        self.assertIn("lower than the recorded", out)
+        self.assertEqual(b["scopes"]["plan"]["score"], 0.66)
+        self.assertEqual(b["diff_floor"], 0.5494)
+        m = load_mutants()
+        m.load = lambda: {"mutants": {"diff_floor": 0.5494, "scopes": {"plan": {"score": 0.66}}}}
+        m.tally = lambda outs: {"total": 10, "caught": 6, "missed": 4, "timeout": 0, "unviable": 0,
+                                "score": 0.60, "missed_mutants": []}
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(m.cmd_check(argparse.Namespace(diff=False, scope="plan", out=["unused"])), 1)
 
 
 class Ratchet(unittest.TestCase):
