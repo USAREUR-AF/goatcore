@@ -110,7 +110,7 @@ class ThenOverlay(unittest.TestCase):
         # taxonomy, never one of goatcore's reserved tiers or a tier of people.
         line = next(l for l in self.helper.splitlines() if "type: example-overlay" in l and "printf" in l)
         self.assertIn("mesh_groups: [EXAMPLE-OVERLAY]", line)
-        j = (ROOT / "crates/goatbuilder/src/joinnode.rs").read_text()
+        j = (ROOT / "crates/goatbuilder/src/joinnode/declared_groups.rs").read_text()
         for const in ("RESERVED_GROUPS", "PERSON_TIERS"):
             listed = re.search(r"const %s: &\[&str\] = &\[([^\]]*)\];" % const, j).group(1)
             self.assertNotIn('"EXAMPLE-OVERLAY"', listed, const)
