@@ -473,4 +473,7 @@ If a pending change passes its end date before review, ratification returns
 `local_rule_expired`. The org lead can let the change lapse from Pod Rules
 Waiting or use `goat carriage lapse <id>`. A refused write in the queue can
 offer to refresh current state. Gatepost and `goat pod` show the pod's own
-recovery from the `what`, `why`, and `fix` refusal envelope.
+recovery from the `what`, `why`, and `fix` refusal envelope. When the pod
+returns a conflict without a remedy, Gatepost asks the operator to refresh
+the pod's rules. For other refusals without a remedy, its fallback asks the
+operator to review the current pod state, with sign-in guidance for 401 and 403.
