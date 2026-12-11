@@ -27,8 +27,8 @@ on:
       - 'ops/ansible/postgres-encoding-migrate.yml'
       - 'ops/ansible/spock-mesh-wire.yml'
       - '.github/workflows/postgres-encoding-migrate.yml'
-      - 'ops/ci/pip/requirements-ansible-2.20.3.in'
-      - 'ops/ci/pip/requirements-ansible-2.20.3.txt'
+      - 'ops/ci/pip/requirements-ansible-2.20.12.in'
+      - 'ops/ci/pip/requirements-ansible-2.20.12.txt'
   # No push to main: the pull request ran this test on the same change, and the
   # job publishes nothing. The weekly path-filtered run starts it on main.
   workflow_dispatch:
@@ -55,7 +55,7 @@ jobs:
       - name: ansible-core and the collections the roles use
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.3.txt
+          python3 -m pip install --quiet --require-hashes --no-deps -r ops/ci/pip/requirements-ansible-2.20.12.txt
           # The collections every other job installs: the image this repository
           # publishes, by digest (ops/ci/ansible-collections.sh); Galaxy only when
           # ops/ansible/requirements.yml changed.

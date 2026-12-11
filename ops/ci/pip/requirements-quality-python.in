@@ -1,3 +1,8 @@
-# ops/quality/python's pinned tools with the CI set the suites under test import.
--r ../../quality/python/requirements.txt
+# ops/quality/python's pinned tools (mutation and CRAP measurement, quality-python.yml) with the CI set the suites under test import.
+cosmic-ray==8.9.0
+coverage==7.18.0
+pytest==9.2.0
+pytest-cov==7.1.0
+pytest-xdist==3.8.0
+radon==6.0.1
 -r requirements-ansible-ci.in
