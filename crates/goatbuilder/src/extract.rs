@@ -169,11 +169,11 @@ pub struct Plan {
     pub mode: Mode,
 }
 
-fn coded(code: &str, what: String) -> anyhow::Error {
+pub(crate) fn coded(code: &str, what: String) -> anyhow::Error {
     goat_errors::coded(code, what).into()
 }
 
-fn row(name: &str, ok: bool, detail: String) -> Check {
+pub(crate) fn row(name: &str, ok: bool, detail: String) -> Check {
     Check {
         name: name.to_string(),
         ok,
@@ -248,7 +248,7 @@ fn longer_site_endings(repo: &Path, declared: &[String], site: &str) -> Vec<Stri
 }
 
 /// `type base64` of a public key line, or None when the line is not one.
-fn key_words(line: &str) -> Option<(String, String)> {
+pub(crate) fn key_words(line: &str) -> Option<(String, String)> {
     let mut w = line.split_whitespace();
     let (t, b) = (w.next()?, w.next()?);
     (!b.is_empty()).then(|| (t.to_string(), b.to_string()))
@@ -288,7 +288,7 @@ pub(crate) fn approvers(repo: &Path, site_group: &str) -> Result<Vec<(String, St
 
 /// The public half of --key: the file itself when it is a public key, else
 /// `<key>.pub`, else what `ssh-keygen -y` derives from it.
-fn public_key(key: &Path) -> Result<String> {
+pub(crate) fn public_key(key: &Path) -> Result<String> {
     let read = |p: &Path| {
         std::fs::read_to_string(p)
             .ok()
@@ -373,17 +373,7 @@ pub fn plan(repo: &Path, o: &Options) -> Result<Plan> {
             ),
         ));
     }
-    let allowed_signers: String = list
-        .iter()
-        .map(|(h, k)| {
-            format!(
-                "{h} namespaces=\"{NAMESPACE}\" {}\n",
-                key_words(k)
-                    .map(|(t, b)| format!("{t} {b}"))
-                    .unwrap_or_default()
-            )
-        })
-        .collect();
+    let allowed_signers = allowed_signers(&list, NAMESPACE);
 
     // The NetBird ACL taxonomy and matrix are keyed by the founder's site: a
     // joiner's join_founder_site, else the site itself (standup's acl_site).
@@ -755,10 +745,10 @@ pub fn canonical(v: &Value) -> Result<String> {
 }
 
 /// A private directory for the rows, removed when dropped.
-struct RowsDir(PathBuf);
+pub(crate) struct RowsDir(pub(crate) PathBuf);
 
 impl RowsDir {
-    fn new() -> Result<RowsDir> {
+    pub(crate) fn new() -> Result<RowsDir> {
         use std::os::unix::fs::DirBuilderExt;
         let n = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
         let p =
@@ -777,7 +767,7 @@ impl Drop for RowsDir {
     }
 }
 
-fn bash(repo: &Path, cmd: &str) -> Result<std::process::ExitStatus> {
+pub(crate) fn bash(repo: &Path, cmd: &str) -> Result<std::process::ExitStatus> {
     crate::runner::Cmd::new("bash")
         .args(["-euo", "pipefail", "-c", cmd])
         .current_dir(repo)
@@ -785,11 +775,37 @@ fn bash(repo: &Path, cmd: &str) -> Result<std::process::ExitStatus> {
         .map_err(|e| coded("GB-320", format!("could not start bash: {e}")))
 }
 
+/// An ssh-keygen allowed-signers file: one line per approver, for namespace `ns`.
+pub(crate) fn allowed_signers(list: &[(String, String)], ns: &str) -> String {
+    list.iter()
+        .map(|(h, k)| {
+            format!(
+                "{h} namespaces=\"{ns}\" {}\n",
+                key_words(k)
+                    .map(|(t, b)| format!("{t} {b}"))
+                    .unwrap_or_default()
+            )
+        })
+        .collect()
+}
+
 /// Sign `file` with `key` and check the signature against the approvers.
 fn sign(file: &Path, key: &Path, signer: &str, allowed: &str) -> Result<PathBuf> {
+    sign_in(file, key, signer, allowed, NAMESPACE)
+}
+
+/// Sign `file` with `key` in namespace `ns`, then check the signature
+/// against `allowed` (an allowed-signers file's text).
+pub(crate) fn sign_in(
+    file: &Path,
+    key: &Path,
+    signer: &str,
+    allowed: &str,
+    ns: &str,
+) -> Result<PathBuf> {
     let sig = PathBuf::from(format!("{}.sig", file.display()));
     let st = crate::runner::Cmd::new("ssh-keygen")
-        .args(["-Y", "sign", "-n", NAMESPACE, "-f"])
+        .args(["-Y", "sign", "-n", ns, "-f"])
         .arg(key)
         .arg(file)
         .status()
@@ -797,6 +813,17 @@ fn sign(file: &Path, key: &Path, signer: &str, allowed: &str) -> Result<PathBuf>
     if !st.success() || !sig.is_file() {
         return Err(coded("GB-652", format!("ssh-keygen -Y sign exited {} for {}: touch the hardware key when it asks, then run again", st.code().unwrap_or(1), file.display())));
     }
+    verify_in(file, &sig, signer, allowed, ns).map(|()| sig)
+}
+
+/// Check `sig` over `file` for `signer` in namespace `ns` against `allowed`.
+pub(crate) fn verify_in(
+    file: &Path,
+    sig: &Path,
+    signer: &str,
+    allowed: &str,
+    ns: &str,
+) -> Result<()> {
     let allowed_file = PathBuf::from(format!("{}.allowed_signers", sig.display()));
     std::fs::write(&allowed_file, allowed).map_err(|e| {
         coded(
@@ -811,14 +838,14 @@ fn sign(file: &Path, key: &Path, signer: &str, allowed: &str) -> Result<PathBuf>
             "sh",
             &allowed_file.display().to_string(),
             signer,
-            NAMESPACE,
+            ns,
             &sig.display().to_string(),
             &file.display().to_string(),
         ])
         .output();
     let _ = std::fs::remove_file(&allowed_file);
     match out {
-        Ok(o) if o.status.success() => Ok(sig),
+        Ok(o) if o.status.success() => Ok(()),
         Ok(o) => Err(coded(
             "GB-652",
             format!(

@@ -1,0 +1,107 @@
+---
+# import-read.yml — read the hub's copy of each element of a rebuilt site's
+# extract for `goatbuilder import` (docs/design/phoenix-import.md §5): whether
+# each person, mesh peer and portal slot is still enrolled, and every
+# revocation that stands for it other than the import's own holds.
+# Read-only: each store is read in one REPEATABLE READ READ ONLY transaction
+# (files/import-read/*.sql), named columns only, on the primary Postgres
+# (router_role A) of the hub's group. The rows are written on the controller
+# under import_read_dest, one JSON file per store, mode 0600; goatbuilder
+# reads them and removes the directory. A store the host does not carry (no
+# portal registry) is written as null.
+#
+# Vars (set by goatbuilder import):
+#   import_read_group   the hub's inventory group
+#   import_read_people  the extract's identity ids (a list)
+#   import_read_peers   the extract's mesh peer ids (a list)
+#   import_read_slots   the extract's slot ids (a list)
+#   import_read_dest    an absolute directory on the controller
+- name: "import-read: the hub's copy of a rebuilt site's elements (phoenix-import.md §5)"
+  hosts: "{{ import_read_group | default('__no_import_group__') }}"
+  gather_facts: false
+  become: true
+  vars:
+    _ir_primary: "{{ (router_role | default('A')) | upper == 'A' }}"
+    _ir_container: "{{ spock_mesh_postgres_container | default('postgres-a') }}"
+    _ir_shared: "{{ admin_stores_shared_database | default(false) | bool }}"
+    _ir_admin_db: "{{ admin_stores_database | default('goat_admin') }}"
+    _ir_portal_db: "{{ _ir_admin_db if _ir_shared else (portal_db_name | default('portal_registry')) }}"
+    _ir_portal_schema: "{{ (portal_db_schema | default('portal_registry')) if _ir_shared else 'public' }}"
+    _ir_psql:
+      - docker
+      - exec
+      - -i
+      - -u
+      - postgres
+      - -e
+      - PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none
+      - "{{ _ir_container }}"
+      - psql
+      - -X
+      - -qAt
+      - -v
+      - ON_ERROR_STOP=1
+  tasks:
+    - name: "import-read | the values goatbuilder gives"
+      ansible.builtin.assert:
+        that:
+          - import_read_dest | default('') is match('^/')
+          - import_read_people is defined and import_read_peers is defined and import_read_slots is defined
+        fail_msg: "GB-675: import-read.yml is run by goatbuilder import, which sets import_read_group, _people, _peers, _slots and _dest"
+
+    - name: "import-read | one host of the group is the one the stores are read at (router_role A)"
+      run_once: true
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | map('extract', hostvars) | map(attribute='router_role', default='A') | map('upper') | select('equalto', 'A') | list | length > 0
+        fail_msg: "GB-675: no host of {{ import_read_group }} has router_role A (or none), so nothing would be read. Give the hub's database host router_role A, then run again"
+
+    - name: "import-read | people (kratos)"
+      when: _ir_primary
+      ansible.builtin.command:
+        argv: "{{ _ir_psql + ['-d', 'kratos', '-v', 'ids=' ~ (import_read_people | to_json), '-f', '-'] }}"
+        stdin: "{{ lookup('ansible.builtin.file', 'files/import-read/kratos.sql') }}"
+      register: ir_kratos
+      changed_when: false
+
+    - name: "import-read | mesh peers (netbird)"
+      when: _ir_primary
+      ansible.builtin.command:
+        argv: "{{ _ir_psql + ['-d', 'netbird', '-v', 'ids=' ~ (import_read_peers | to_json), '-f', '-'] }}"
+        stdin: "{{ lookup('ansible.builtin.file', 'files/import-read/netbird.sql') }}"
+      register: ir_netbird
+      changed_when: false
+
+    - name: "import-read | does the portal registry exist here"
+      when: _ir_primary
+      ansible.builtin.command:
+        argv: "{{ _ir_psql + ['-d', _ir_portal_db, '-c', \"SELECT to_regclass('\" ~ _ir_portal_schema ~ \".slot_leaves') IS NOT NULL\"] }}"
+      register: ir_portal_here
+      changed_when: false
+      failed_when: false
+
+    - name: "import-read | machine slots (portal registry)"
+      when: _ir_primary and ir_portal_here.rc == 0 and ir_portal_here.stdout | trim == 't'
+      ansible.builtin.command:
+        argv: "{{ _ir_psql + ['-d', _ir_portal_db, '-v', 'schema=' ~ _ir_portal_schema, '-v', 'ids=' ~ (import_read_slots | to_json), '-f', '-'] }}"
+        stdin: "{{ lookup('ansible.builtin.file', 'files/import-read/portal.sql') }}"
+      register: ir_portal
+      changed_when: false
+
+    - name: "import-read | the rows, on the controller"
+      when: _ir_primary
+      delegate_to: localhost
+      become: false
+      diff: false
+      ansible.builtin.copy:
+        dest: "{{ import_read_dest }}/{{ item.key }}.json"
+        content: "{{ item.value }}\n"
+        mode: "0600"
+      loop: "{{ _ir_rows | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
+      vars:
+        _ir_rows:
+          kratos: "{{ ir_kratos.stdout | trim }}"
+          netbird: "{{ ir_netbird.stdout | trim }}"
+          portal: "{{ (ir_portal.stdout | trim) if (ir_portal.stdout is defined) else 'null' }}"

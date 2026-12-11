@@ -1,0 +1,15 @@
+code: GB-675
+tool: goatbuilder
+title: goatbuilder import cannot use the extract it was given
+what: "goatbuilder import combs only an extract it can trust (docs/design/phoenix-import.md §3): one signed by a person on goatnet_rebuild_approvers, of the goatnet and site named on the command line, and read at the hub. It refused this one, or could not write or sign the validation record: the extract or its .sig is missing or does not verify, its schema is not goat-site-extract/v1, it names another goatnet or site, its source is site (a site's own extract is evidence only, ADR 1237 D2), the import's --signer is not an approver, or --key is not the FIDO2 key listed for them."
+causes:
+  - "the extract was copied without its .sig, or edited after it was signed"
+  - "the extract was taken with --at-site, or for another site"
+  - "goatnet_rebuild_approvers changed since the extract was signed, or names the signer with another key"
+fixes:
+  - "goatbuilder extract <env> --site <site> --signer <handle> --key <path> --mode hygiene"
+  - "goatbuilder import <env> --site <site> --extract <site>-<time>.extract.json --signer <handle> --key <path>"
+read: docs/design/phoenix-import.md
+exit: 2
+matches:
+  - "GB-675: "
