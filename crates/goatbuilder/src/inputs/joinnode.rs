@@ -737,4 +737,151 @@ mod tests {
         assert!(pass.secret && pass.value().is_none());
         assert!(!serde_json::to_string(&inputs).unwrap().contains("hunter2"));
     }
+
+    fn opts<'a>(class: &'a str, via: &'a str, address: Option<&'a str>) -> Options<'a> {
+        Options {
+            ack: "",
+            env: "zagros",
+            site: "zagros-b",
+            node: "mgmt-zagros-b-02",
+            class,
+            address,
+            pass_var: None,
+            via,
+            from: 1,
+            to: 15,
+            parallel: false,
+            graph: crate::standup::GraphView::Main,
+            dry_run: true,
+            bundle: None,
+        }
+    }
+
+    fn names(inputs: &[Input]) -> Vec<&str> {
+        inputs.iter().map(|i| i.name.as_str()).collect()
+    }
+
+    /// A joiner's core node (and a phone, which converges as one) is the one
+    /// that takes the certificate and mesh DNS steps and reads the founder's
+    /// API token; an obs node of the same joiner, and any node of a founding
+    /// site, does not. The agent-only SPIRE values are a network-jump
+    /// machine's alone.
+    #[test]
+    fn the_joiner_core_steps_and_the_spire_agent_list_only_their_own_nodes() {
+        let none = |_: &str| None;
+        let core_only = [
+            "leaf_src_dir",
+            "mesh_dns_zone_dir_name",
+            "netbird_nameserver_group_name",
+            "mesh_dns_api_token_var",
+            "ZAGROS_A_NB_API_TOKEN",
+            "ZAGROS_B_SPIRE_DB_PASS",
+        ];
+        let agent = [
+            "spire_agent_server_port",
+            "spire_agent_site_id",
+            "spire_mesh_addresses_inventory",
+        ];
+        let joiner = checkout(true);
+        let founder = checkout(false);
+        let at = |repo: &Path, class: &str| {
+            inputs(repo, &opts(class, "mesh", Some("192.0.2.30")), &none)
+        };
+        let core = at(&joiner, "core");
+        for n in core_only {
+            assert!(names(&core).contains(&n), "a joiner's core node: {n}");
+        }
+        for (what, i) in [
+            ("a joiner's obs node", at(&joiner, "obs")),
+            ("a founder's core node", at(&founder, "core")),
+        ] {
+            for n in core_only {
+                assert!(!names(&i).contains(&n), "{what}: {n}");
+            }
+        }
+        let nj = at(&joiner, "network-jump");
+        for n in agent {
+            assert!(names(&nj).contains(&n), "a network-jump machine: {n}");
+            assert!(!names(&core).contains(&n), "a core node: {n}");
+        }
+    }
+
+    /// The address is asked for unless the run reaches the node over USB; a
+    /// phone node reads no first-login password, any other node its site's.
+    #[test]
+    fn the_address_and_the_password_variable_are_asked_only_where_used() {
+        let repo = checkout(true);
+        let none = |_: &str| None;
+        let mesh = inputs(&repo, &opts("core", "mesh", None), &none);
+        let address = mesh
+            .iter()
+            .find(|i| i.name == "address")
+            .expect("asked for");
+        assert!(address.value().is_none() && address.unset.is_some());
+        let pass = mesh
+            .iter()
+            .find(|i| i.name == "pass_var")
+            .expect("pass_var");
+        assert_eq!(pass.value(), Some("ZAGROS_B_NODE_PASS"));
+        let usb = inputs(&repo, &opts("phone", "usb", None), &none);
+        assert!(!names(&usb).contains(&"address"), "over USB");
+        assert!(!names(&usb).contains(&"pass_var"), "a phone node");
+        let given = inputs(&repo, &opts("phone", "usb", Some("192.0.2.30")), &none);
+        let a = given.iter().find(|i| i.name == "address").unwrap();
+        assert_eq!(a.value(), Some("192.0.2.30"));
+    }
+
+    /// A variable the phases read from the environment counts as set only
+    /// when it is set to something: an empty value is unset, with its hint.
+    #[test]
+    fn an_empty_environment_value_is_unset() {
+        let repo = checkout(true);
+        let o = opts("core", "mesh", Some("192.0.2.30"));
+        let owner = |v: &'static str| {
+            let env = move |k: &str| (k == "OWNER_EMAIL").then(|| v.to_string());
+            inputs(&repo, &o, &env)
+                .into_iter()
+                .find(|i| i.name == "OWNER_EMAIL")
+                .unwrap()
+        };
+        let set = owner("ops@example.org");
+        assert_eq!(set.value(), Some("ops@example.org"));
+        assert!(set.unset.is_none());
+        let empty = owner("");
+        assert_eq!(empty.value(), None);
+        assert!(
+            empty
+                .unset
+                .as_deref()
+                .is_some_and(|h| h.contains("export OWNER_EMAIL")),
+            "{:?}",
+            empty.unset
+        );
+    }
+
+    /// A site value is read as its text whatever its YAML type: a number, a
+    /// boolean `intra_site_pair: true`. With no such line, no intra-site
+    /// pair is listed.
+    #[test]
+    fn a_site_value_is_read_as_its_text_whatever_its_yaml_type() {
+        let repo = checkout(true);
+        let none = |_: &str| None;
+        let o = opts("core", "mesh", Some("192.0.2.30"));
+        assert!(!names(&inputs(&repo, &o, &none)).contains(&"intra_site_pair"));
+        let vars = repo.join("ops/ansible/group_vars/zagros_b_hosts/vars.yml");
+        let text = std::fs::read_to_string(&vars).unwrap();
+        std::fs::write(
+            &vars,
+            text.replace(
+                "site_enrollment_dns: mesh.zagros.example.org",
+                "site_enrollment_dns: 1234",
+            ) + "intra_site_pair: true\n",
+        )
+        .unwrap();
+        let i = inputs(&repo, &o, &none);
+        let value = |n: &str| i.iter().find(|x| x.name == n).and_then(|x| x.value());
+        assert_eq!(value("intra_site_pair"), Some("true"));
+        assert_eq!(value("site_enrollment_dns"), Some("1234"));
+        assert_eq!(value("NETBIRD_MANAGEMENT_URL"), Some("https://1234"));
+    }
 }
