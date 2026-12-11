@@ -19,6 +19,9 @@ files:
   - path: ops/ansible/roles/goat-zenoh-portal-store/tests/render-test.yml
     class: follows-flag
     why: renders the DSN with the flag false (the old database, byte for byte) and true (goat_admin)
+  - path: tests/test_portal_db_socket.py
+    class: follows-flag
+    why: portal_db_socket's checks and renders with the flag false (the old database) and true (goat_admin); a stand-in docker
   - path: ops/ansible/roles/goat-zenoh-portal-store/tests/shared-database/run.sh
     class: follows-flag
     why: the role with the flag true, on a new site, a refused one and one merge.sh moved; one run with it false

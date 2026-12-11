@@ -1,7 +1,9 @@
 ---
 # Run by goat-zenoh-portal before it renders anything (ADR 1165 step A).
 #
-# 1. The gate: image store label, declared store and host marker agree.
+# 1. The gate: image store label, declared store and host marker agree; with
+#    portal_db_socket, postgres-a's socket volume and the portal's password
+#    lines on it (tasks/db-socket.yml).
 # 2. Postgres database: always on a host with no rows yet (a new goatnet
 #    starting on Postgres), otherwise whenever the deployer supplied the
 #    superuser password, which re-asserts the pg_hba line after a postgres-a
@@ -18,6 +20,12 @@
 
 - name: goat-zenoh-portal-store | gate
   ansible.builtin.include_tasks: gate.yml
+
+- name: goat-zenoh-portal-store | postgres-a's socket for the portal (portal_db_socket)
+  ansible.builtin.include_tasks: db-socket.yml
+  when:
+    - portal_store == 'postgres'
+    - portal_db_socket | bool
 
 - name: goat-zenoh-portal-store | the shared database needs the installer
   ansible.builtin.assert:

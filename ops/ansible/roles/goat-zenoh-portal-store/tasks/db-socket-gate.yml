@@ -1,0 +1,40 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# db-socket-gate.yml: portal_db_socket's own checks (defaults/main.yml), run
+# by tasks/gate.yml before anything changes. No docker: render-test.yml and
+# socket-gate-test.yml run it on localhost.
+
+# portal_db_socket: the portal's DSNs name postgres-a's Unix socket. The
+# password lines it signs in by come from postgres_a_socket_clients
+# (tasks/postgres-a-hba.yml), so the list must name the portal once per
+# database it reads, with its role and the uid it runs as.
+- name: goat-zenoh-portal-store | gate — the socket switch
+  vars:
+    _want: >-
+      {{ [portal_db_socket_client_name] | product(portal_db_socket_databases, [portal_db_user], [portal_db_socket_uid | string])
+         | map("join", " ") | list }}
+    _have: >-
+      {{ (postgres_a_socket_clients | default([], true))
+         | map(attribute='name') | zip(
+             (postgres_a_socket_clients | default([], true)) | map(attribute='database'),
+             (postgres_a_socket_clients | default([], true)) | map(attribute='role'),
+             (postgres_a_socket_clients | default([], true)) | map(attribute='uid') | map('string'))
+         | map('join', ' ') | list }}
+  ansible.builtin.assert:
+    that:
+      - portal_db_socket | string | lower in ['true', 'false']
+      - not (portal_db_socket | bool) or portal_store == 'postgres'
+      - not (portal_db_socket | bool) or not (portal_db_tls | bool)
+      - not (portal_db_socket | bool) or (portal_db_socket_uid | string) is match('^[0-9]+$')
+      - not (portal_db_socket | bool) or (portal_db_socket_uid | int) not in [0, postgres_a_uid | default(26) | int]
+      - not (portal_db_socket | bool) or (_want | difference(_have) | length == 0)
+    fail_msg: >-
+      portal_db_socket is {{ portal_db_socket | to_json }}: it must be true or
+      false, and true needs portal_store postgres (it is {{ portal_store }}),
+      portal_db_tls false (it is {{ portal_db_tls | to_json }}), a numeric
+      portal_db_socket_uid other than 0 and {{ postgres_a_uid | default(26) }}
+      (it is {{ portal_db_socket_uid | to_json }}), and postgres_a_socket_clients
+      entries {name, database, role, uid} for each database the portal reads:
+      {{ _want | difference(_have) | to_json }} missing. Nothing was changed.
+    quiet: true

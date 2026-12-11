@@ -138,10 +138,38 @@ portal_db_ssl_params: >-
       ~ '&sslkey=' ~ portal_db_tls_key_file
       ~ '&sslrootcert=' ~ portal_db_tls_root_file)
      if (portal_db_tls | bool) else 'sslmode=disable' }}
+# The database hop on the portal's own machine (ADR 1323 decision 2;
+# docs/design/validated-encryption-every-hop.md row 5). True: the registry DSN
+# and the NetBird ledger DSN name postgres-a's Unix socket
+# (host=/run/postgresql) and sign in as portal_db_user with its password
+# (scram-sha-256); the portal mounts postgres-a's socket volume read only and
+# runs as portal_db_socket_uid. Needs portal_store postgres, refused with
+# portal_db_tls, and refused unless postgres_a_socket_clients (group_vars,
+# tasks/postgres-a-hba.yml) lists the portal once per database it reads, with
+# this role and uid (tasks/gate.yml), and postgres-a has loaded those lines
+# (tasks/db-socket.yml). False (the default): both DSNs are unchanged.
+portal_db_socket: false
+portal_db_socket_dir: /run/postgresql
+# The portal image's user (ops/goat-zenoh-portal/Dockerfile USER); never 0 or 26.
+portal_db_socket_uid: 65532
+# The name postgres_a_socket_clients gives the portal.
+portal_db_socket_client_name: goat-zenoh-portal
+# postgres-a's socket volume as docker names it; tasks/db-socket.yml reads it
+# from postgres-a's mount at /run/postgresql.
+portal_db_socket_volume: ""
+# Where both DSNs reach postgres-a: its name and port over the network, or the
+# socket directory as the host parameter.
+portal_db_addr: "{{ '' if (portal_db_socket | bool) else (portal_db_host ~ ':' ~ portal_db_port) }}"
+portal_db_socket_param: "{{ ('host=' ~ portal_db_socket_dir ~ '&') if (portal_db_socket | bool) else '' }}"
+# The databases the portal signs in to: the registry's, and NetBird's with the
+# revocation ledger on.
+portal_db_socket_databases: >-
+  {{ [portal_db_database]
+     + ([portal_netbird_db_name] if (portal_netbird_ledger_enabled | bool) else []) }}
 # In the shared database the schema travels in the DSN (pgx passes
 # search_path to the server as a session setting).
 portal_db_dsn: >-
-  postgres://{{ portal_db_user }}:{{ portal_db_password_url }}@{{ portal_db_host }}:{{ portal_db_port }}/{{ portal_db_database }}?{{ portal_db_ssl_params }}{{
+  postgres://{{ portal_db_user }}:{{ portal_db_password_url }}@{{ portal_db_addr }}/{{ portal_db_database }}?{{ portal_db_socket_param }}{{ portal_db_ssl_params }}{{
   ('&search_path=' ~ portal_db_schema) if (admin_stores_shared_database | bool) else '' }}
 
 # Rule X5 (docs/design/island-mode-write-inventory.md): the portal records a
@@ -156,8 +184,8 @@ portal_db_dsn: >-
 portal_netbird_ledger_enabled: false
 portal_netbird_db_name: netbird
 portal_netbird_ledger_dsn: >-
-  {{ ('postgres://' ~ portal_db_user ~ ':' ~ portal_db_password_url ~ '@' ~ portal_db_host ~ ':'
-      ~ portal_db_port ~ '/' ~ portal_netbird_db_name ~ '?' ~ portal_db_ssl_params)
+  {{ ('postgres://' ~ portal_db_user ~ ':' ~ portal_db_password_url ~ '@' ~ portal_db_addr
+      ~ '/' ~ portal_netbird_db_name ~ '?' ~ portal_db_socket_param ~ portal_db_ssl_params)
      if (portal_store == 'postgres' and portal_netbird_ledger_enabled | bool) else '' }}
 
 # --- Cutover archive (docs/design/island-mode-multi-writer.md §5) -------------

@@ -11,6 +11,11 @@ services:
     cap_drop:
       - NET_RAW
     restart: unless-stopped
+{% if portal_db_socket | default(false) | bool %}
+    # The uid postgres_a_socket_clients names for the portal
+    # (portal_db_socket, goat-zenoh-portal-store).
+    user: "{{ portal_db_socket_uid }}:{{ portal_db_socket_uid }}"
+{% endif %}
     env_file: ./.env
 {% if lookup('env', portal_netbird_api_token_envvar) | length > 0 and portal_netbird_host_addr | length > 0 %}
     # NetBird management API name -> the host's traefik (portal_netbird_host_addr).
@@ -143,6 +148,11 @@ services:
       # database connections present the certificate and verify postgres-a
       # against the bundle (portal_db_tls, goat-zenoh-portal-store).
       - "{{ portal_svid_dir }}:/svid:ro"
+{% endif %}
+{% if portal_db_socket | default(false) | bool %}
+      # postgres-a's Unix socket, read only: both DSNs sign in over it as the
+      # portal's own role (portal_db_socket, goat-zenoh-portal-store).
+      - "postgres-a-socket:{{ portal_db_socket_dir }}:ro"
 {% endif %}
 {% if _portal_carriage_configured | default(false) | bool %}
       # ADR 1251 carriage signer: read-only over the data-dir mount.
@@ -338,6 +348,14 @@ services:
           cpus: "{{ portal_problem_pages_cpus_limit }}"
           memory: "{{ portal_problem_pages_memory_limit }}"
 
+{% endif %}
+{% if portal_db_socket | default(false) | bool %}
+volumes:
+  # postgres-a's socket directory, the volume postgres-a's own compose project
+  # created; its name is read from postgres-a's mount (tasks/db-socket.yml).
+  postgres-a-socket:
+    external: true
+    name: "{{ portal_db_socket_volume }}"
 {% endif %}
 networks:
   portal:
