@@ -1,4 +1,4 @@
-import { portalErrorLines, readResponse, request, showRequestError } from "/app.js";
+import { clearPortalFieldErrors, portalErrorLines, readResponse, request, showPortalFormError, showRequestError } from "/app.js";
 // goat-zenoh-portal — vendor topics screen.
 import { api, escapeHTML, hasAuth, lexicon } from "/app.js";
 
@@ -161,15 +161,6 @@ async function refreshTopics() {
   }
 }
 
-function clearPortalFieldErrors(form) {
-  for (const message of form.querySelectorAll(".portal-field-error")) {
-    const input = document.getElementById(message.dataset.control);
-    input.removeAttribute("aria-invalid");
-    input.removeAttribute("aria-describedby");
-    message.remove();
-  }
-}
-
 function showTopicCreateError(form, out, error, key, format) {
   const fields = new Map([
     ["key_pattern", "t-key"],
@@ -199,37 +190,6 @@ function showTopicCreateError(form, out, error, key, format) {
     link.textContent = "Open topic in Inspector";
     out.append("\n", link);
   }
-}
-
-function showPortalFormError(form, out, error, fields, fallbackRecovery, summary = error.message) {
-  const lines = portalErrorLines(error, { includeFields: false, fallbackRecovery });
-  lines[0] = "Error: " + summary;
-  let firstInvalid;
-  for (const violation of error.fieldErrors || []) {
-    const controlId = fields.get(violation.field);
-    const input = controlId && document.getElementById(controlId);
-    if (!input || input.form !== form) {
-      lines.push(`${violation.field}: ${violation.message}`);
-      continue;
-    }
-    const existing = document.getElementById(`${input.id}-error`);
-    if (existing) {
-      existing.textContent += ` ${violation.message}`;
-      continue;
-    }
-    const message = document.createElement("span");
-    message.id = `${input.id}-error`;
-    message.dataset.control = input.id;
-    message.className = "error portal-field-error";
-    message.textContent = violation.message;
-    input.closest("label").after(message);
-    input.setAttribute("aria-invalid", "true");
-    input.setAttribute("aria-describedby", message.id);
-    firstInvalid ||= input;
-  }
-  out.classList.add("error");
-  out.textContent = lines.join("\n");
-  firstInvalid?.focus();
 }
 
 async function createTopic(e) {

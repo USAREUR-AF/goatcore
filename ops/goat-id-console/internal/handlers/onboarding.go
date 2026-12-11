@@ -1351,7 +1351,11 @@ func (s *Server) handleOnboardingDecide(w http.ResponseWriter, r *http.Request) 
 				}
 			}
 		}
-		s.renderError(w, r, decideErrStatus(err), fmt.Sprintf("onboarding %s failed: %v", action, err))
+		status, problem, recovery := decisionRefusal(err)
+		s.renderStatus(w, r, "error", &pageVars{
+			Title: http.StatusText(status), Message: problem.Message,
+			ErrorCode: problem.Code, ErrorRecovery: recovery.Message,
+		}, status)
 		return
 	}
 	s.emitAuditWithInviteToken(r, actor, "onboard_"+action, id, "", auditBefore,
@@ -1516,7 +1520,8 @@ type decideError struct {
 	// code is a stable machine token for the cases a caller must branch
 	// on. Branching on msg couples control flow to prose: a copy-edit to
 	// the operator-facing wording would silently change behavior.
-	code string
+	code     string
+	recovery *onboardRecovery
 }
 
 func (e *decideError) Error() string { return e.msg }
@@ -1529,7 +1534,7 @@ const codeNotOwner = "not_owner"
 // not own the proposal.
 func notOwnerDecideError(owner string) *decideError {
 	return &decideError{status: http.StatusConflict, code: codeNotOwner,
-		msg: "another site owns this proposal (" + ownerLabel(owner) + "); decide it there"}
+		msg: "The site that owns this request must record its decision. Owning site: " + ownerLabel(owner) + "."}
 }
 
 // decideStoreError maps a store error from a decision write: a row another
@@ -1537,17 +1542,9 @@ func notOwnerDecideError(owner string) *decideError {
 func decideStoreError(err error, msg string) *decideError {
 	if errors.Is(err, onboardstore.ErrNotOwnerSite) {
 		return &decideError{status: http.StatusConflict, code: codeNotOwner,
-			msg: "another site owns this proposal; decide it there"}
+			msg: "The site that owns this request must record its decision."}
 	}
 	return &decideError{status: http.StatusInternalServerError, msg: msg}
-}
-
-func decideErrStatus(err error) int {
-	var de *decideError
-	if errors.As(err, &de) {
-		return de.status
-	}
-	return 502
 }
 
 // decideProposal applies one two-gate decision to a proposal on the local store,
@@ -1951,8 +1948,12 @@ func (s *Server) decideProposal(r *http.Request, id, action, decidedBy, note, re
 		s.notifyCandidateRejected(r, p, note)
 		return onboardstore.ProposalRejected, nil
 	case "approve":
+		if p.Status == onboardstore.ProposalProposed {
+			return "", &decideError{status: http.StatusConflict, msg: "This request is still waiting for sponsor approval.",
+				recovery: &onboardRecovery{Action: "get_sponsor_approval", Message: "Ask a sponsor to approve the request before recording the admin decision."}}
+		}
 		if p.Status != onboardstore.ProposalSponsorApproved {
-			return "", &decideError{status: http.StatusConflict, msg: fmt.Sprintf("proposal is %q, not sponsor-approved — a sponsor must vouch for it first", p.Status)}
+			return "", &decideError{status: http.StatusConflict, msg: "This request is no longer waiting for an admin decision."}
 		}
 		if derr := s.approvalCeiling(r, p, decidedBy); derr != nil {
 			return "", derr
