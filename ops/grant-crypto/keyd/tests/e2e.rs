@@ -63,6 +63,13 @@ fn daemon_publishes_a_bundle_the_declared_member_opens() {
         })
         .wait()
         .expect("subscribe");
+    // The fabric's `keys/**` storage, holding nothing yet: the daemon asks it
+    // before each rotation and publishes only once it has answered.
+    let _storage = consumer
+        .declare_queryable("keys/**")
+        .callback(|_query| {})
+        .wait()
+        .expect("declare storage");
 
     // A cert directory: the declared member `coalition-air/a` (secret retained), and
     // an outsider that is NOT declared.
@@ -192,6 +199,13 @@ fn daemon_publishes_with_validated_svids() {
         })
         .wait()
         .expect("subscribe");
+    // The fabric's `keys/**` storage, holding nothing yet: the daemon asks it
+    // before each rotation and publishes only once it has answered.
+    let _storage = consumer
+        .declare_queryable("keys/**")
+        .callback(|_query| {})
+        .wait()
+        .expect("declare storage");
 
     // The daemon over the validated-SVID source.
     let validator = SvidValidator::new(domain, bundle);

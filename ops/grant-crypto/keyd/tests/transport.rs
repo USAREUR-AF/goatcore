@@ -11,10 +11,11 @@
 //! Run: `cargo test -p grant-keyd --test transport` with a router-capable build.
 
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use grant_crypto::service::{AudienceResolver, KeyService, Member, ServiceError, WriteSuite};
 use grant_crypto::{unwrap_dek, verify_bundle, KeyBundle};
+use grant_keyd::daemon::{Daemon, FailureStage, SweepOutcome};
 use grant_keyd::publisher::ZenohBundlePublisher;
 use p256::ecdsa::SigningKey;
 use p256::elliptic_curve::Generate;
@@ -142,23 +143,122 @@ fn bundle_survives_a_live_router_and_the_read_cut_holds() {
     let _ = consumer.close().wait();
 }
 
+// The deployed shape for the storage questions: a router whose `keys/**`
+// queryable is its own (router-local, as the storage plugin's is), and
+// grant-keyd's session in client mode dialling it.
+fn router_listen(port: u16) -> Config {
+    let mut c = Config::default();
+    c.insert_json5("mode", r#""router""#).unwrap();
+    c.insert_json5("listen/endpoints", &format!(r#"["tcp/127.0.0.1:{port}"]"#))
+        .unwrap();
+    c.insert_json5("scouting/multicast/enabled", "false")
+        .unwrap();
+    c
+}
+fn client_connect(port: u16) -> Config {
+    let mut c = Config::default();
+    c.insert_json5("mode", r#""client""#).unwrap();
+    c.insert_json5("connect/endpoints", &format!(r#"["tcp/127.0.0.1:{port}"]"#))
+        .unwrap();
+    c.insert_json5("scouting/multicast/enabled", "false")
+        .unwrap();
+    c
+}
+
 #[test]
 fn holds_answers_whether_storage_has_the_topic() {
     let port: u16 = 47452;
-    // A queryable standing in for the router's `keys/**` storage: it answers for
-    // generation 1 of one release-set and nothing else.
-    let storage = zenoh::open(peer_listen(port)).wait().expect("open storage");
-    let _q = storage
-        .declare_queryable("keys/rs/1")
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    // Stands in for the `keys/**` storage: it holds generation 1 of one
+    // release-set and answers every other key with nothing.
+    let _q = router
+        .declare_queryable("keys/**")
         .callback(|query| {
-            let _ = query.reply("keys/rs/1", b"stored".to_vec()).wait();
+            if query.key_expr().as_str() == "keys/rs/1" {
+                let _ = query.reply("keys/rs/1", b"stored".to_vec()).wait();
+            }
         })
         .wait()
         .expect("declare queryable");
-    let publisher = ZenohBundlePublisher::connect(peer_connect(port)).expect("connect");
+    let publisher = ZenohBundlePublisher::connect(client_connect(port)).expect("connect");
     std::thread::sleep(Duration::from_millis(1500));
 
     assert!(publisher.holds("keys/rs/1").expect("ask storage"));
     assert!(!publisher.holds("keys/rs/2").expect("ask storage"));
     assert!(!publisher.holds("keys/other/1").expect("ask storage"));
+}
+
+#[test]
+fn with_no_storage_answering_nothing_is_published() {
+    let port: u16 = 47453;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let (tx, rx) = mpsc::channel::<String>();
+    let _sub = router
+        .declare_subscriber("keys/**")
+        .callback(move |sample| {
+            let _ = tx.send(sample.key_expr().as_str().to_string());
+        })
+        .wait()
+        .expect("declare subscriber");
+    let publisher = ZenohBundlePublisher::connect(client_connect(port)).expect("connect");
+    std::thread::sleep(Duration::from_millis(1500));
+
+    // No queryable for keys/** is routed: no answer is not evidence of a free
+    // generation, so the question fails rather than answering "free".
+    let e = publisher
+        .holds("keys/rs/1")
+        .expect_err("no storage must not read as free");
+    assert!(e.to_string().contains("no storage answers"), "{e}");
+
+    let svc =
+        KeyService::new(SigningKey::generate(), "key-service").with_write_suite(WriteSuite::V1);
+    let resolver = FixedAudience(vec![recipient("coalition-air/a").member]);
+    let mut daemon = Daemon::new(svc, resolver, publisher);
+    let out = daemon.sweep(&["rs".to_string()]);
+    assert!(
+        matches!(
+            &out[0],
+            SweepOutcome::Failed {
+                stage: FailureStage::Rotate,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+    assert!(
+        rx.recv_timeout(Duration::from_secs(2)).is_err(),
+        "nothing may be put on keys/** when storage cannot be asked"
+    );
+}
+
+#[test]
+fn storage_slower_than_the_deadline_is_not_read_as_free() {
+    let port: u16 = 47454;
+    let router = zenoh::open(router_listen(port))
+        .wait()
+        .expect("open router");
+    let _q = router
+        .declare_queryable("keys/**")
+        .callback(|query| {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                drop(query);
+            });
+        })
+        .wait()
+        .expect("declare queryable");
+    let publisher = ZenohBundlePublisher::connect(client_connect(port)).expect("connect");
+    std::thread::sleep(Duration::from_millis(1500));
+
+    let asked = Instant::now();
+    let answer = publisher.holds_within("keys/rs/1", Duration::from_secs(1));
+    let took = asked.elapsed();
+    let e = answer.expect_err(&format!(
+        "a query that did not finish must not read as free (answered after {took:?})"
+    ));
+    assert!(e.to_string().contains("did not finish"), "{e}");
 }

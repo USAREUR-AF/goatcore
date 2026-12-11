@@ -11,20 +11,36 @@
 //! Synchronous by construction: Zenoh 1.x's `.wait()` API runs the session without
 //! an async runtime, matching the daemon's simple poll-and-publish loop.
 
+use std::time::{Duration, Instant};
+
 use grant_crypto::service::{BundlePublisher, ServiceError};
 
 use crate::daemon::GenerationStore;
+use zenoh::query::{Querier, QueryTarget};
 use zenoh::{Session, Wait};
+
+/// How long [`ZenohBundlePublisher::holds`] waits for storage to finish answering.
+pub const STORAGE_ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A `BundlePublisher` backed by a live Zenoh session.
 pub struct ZenohBundlePublisher {
     session: Session,
+    /// Declared on `keys/**` for the session's lifetime. Its matching status
+    /// says whether any queryable for the key space (the router's storage) is
+    /// routed to this session; a querier declared per question could ask
+    /// before the router's answer to its interest arrives.
+    storage: Querier<'static>,
 }
 
 impl ZenohBundlePublisher {
     /// Wrap an already-open session (the daemon shares one session for its lifetime).
-    pub fn new(session: Session) -> Self {
-        Self { session }
+    pub fn new(session: Session) -> Result<Self, ServiceError> {
+        let storage = session
+            .declare_querier("keys/**")
+            .target(QueryTarget::All)
+            .wait()
+            .map_err(|e| ServiceError::Publish(format!("declare querier keys/**: {e}")))?;
+        Ok(Self { session, storage })
     }
 
     /// Open a session from a Zenoh config and wrap it. On the fleet this config
@@ -34,7 +50,7 @@ impl ZenohBundlePublisher {
         let session = zenoh::open(config)
             .wait()
             .map_err(|e| ServiceError::Publish(format!("open session: {e}")))?;
-        Ok(Self::new(session))
+        Self::new(session)
     }
 
     /// The bundles the fabric's `keys/**` storage holds for `rs`, as raw
@@ -56,20 +72,54 @@ impl ZenohBundlePublisher {
         Ok(out)
     }
 
-    /// Whether storage answers for exactly `topic`. Any reply counts, whatever
-    /// its payload: the question is whether a put would replace something.
+    /// Whether storage holds a bundle on exactly `topic`, waiting up to
+    /// [`STORAGE_ANSWER_TIMEOUT`].
     pub fn holds(&self, topic: &str) -> Result<bool, ServiceError> {
+        self.holds_within(topic, STORAGE_ANSWER_TIMEOUT)
+    }
+
+    /// Whether storage holds a bundle on exactly `topic`. `Ok(false)` only when
+    /// a queryable for the key space is routed to this session and the query
+    /// finished within `timeout` with no reply. `Err` when none is routed (no
+    /// storage answering), when the query did not finish within `timeout`, or
+    /// when storage answered with an error: in each of those, no answer is not
+    /// evidence that the topic is free.
+    pub fn holds_within(&self, topic: &str, timeout: Duration) -> Result<bool, ServiceError> {
+        let routed = self
+            .storage
+            .matching_status()
+            .wait()
+            .map_err(|e| ServiceError::Publish(format!("matching status keys/**: {e}")))?
+            .matching();
+        if !routed {
+            return Err(ServiceError::Publish(format!(
+                "no storage answers for {topic}: no queryable for keys/** is routed to this session"
+            )));
+        }
+        // The daemon waits on its own deadline; zenoh's query timeout sits a
+        // second later. A query that finishes before the deadline therefore
+        // finished because every routed queryable sent its final, never because
+        // zenoh gave up on it.
+        let deadline = Instant::now() + timeout;
         let replies = self
             .session
             .get(topic.to_string())
+            .target(QueryTarget::All)
+            .timeout(timeout + Duration::from_secs(1))
             .wait()
             .map_err(|e| ServiceError::Publish(format!("get {topic}: {e}")))?;
-        while let Ok(Some(reply)) = replies.recv_timeout(std::time::Duration::from_secs(10)) {
-            if reply.result().is_ok() {
-                return Ok(true);
-            }
+        match replies.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Some(reply)) => match reply.result() {
+                Ok(_) => Ok(true),
+                Err(e) => Err(ServiceError::Publish(format!(
+                    "get {topic}: storage answered with an error: {e:?}"
+                ))),
+            },
+            Err(_) => Ok(false),
+            Ok(None) => Err(ServiceError::Publish(format!(
+                "get {topic}: storage did not finish answering within {timeout:?}"
+            ))),
         }
-        Ok(false)
     }
 
     /// Close the session, flushing any in-flight publications.

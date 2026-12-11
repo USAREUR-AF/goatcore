@@ -50,7 +50,9 @@ Design: `grant-keyed-encryption.md`
   A new generation never replaces a stored one: before each rotation the daemon asks
   storage for `keys/<release-set>/<next generation>`, and when storage answers, it
   publishes nothing, reads the release-set's stored bundles again on the next sweep
-  and continues above them. A storage it cannot ask publishes nothing either.
+  and continues above them. The daemon reads no answer as "free" only when a
+  storage queryable for `keys/**` is routed to its session and the query finished
+  within 10 s; with no storage routed, or no finished answer, it publishes nothing.
 - **`main` (the `grant-keyd` binary)** — loads config, loads the P-256 signing key,
   opens one Zenoh session, sweeps. `--once` = a single sweep (manual kick / change-
   driven); otherwise polls.
