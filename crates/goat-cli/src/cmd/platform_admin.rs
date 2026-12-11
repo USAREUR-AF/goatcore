@@ -45,6 +45,8 @@ use panoscope_core::portal::{OperatorKeyRow, PortalClient, Proposal, SshKey, Ven
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
+use crate::text::truncate;
+
 const PLATFORM_ADMIN: &str = "PLATFORM-ADMIN";
 /// Legacy name of PLATFORM-ADMIN, still accepted by some gates.
 const LEGACY_ADMIN: &str = "ADMINS";
@@ -2920,14 +2922,6 @@ fn print_results(t: &Target, dir: Direction, results: &[StepResult], after: &Sna
     }
 }
 
-fn truncate(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        format!("{}…", s.chars().take(n - 1).collect::<String>())
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Tests — the pure planning core.
 // ---------------------------------------------------------------------------
@@ -2935,6 +2929,14 @@ fn truncate(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn truncate_to_a_zero_limit_leaves_only_the_ellipsis() {
+        assert_eq!(truncate("abc", 0), "…");
+        assert_eq!(truncate("abc", 1), "…");
+        assert_eq!(truncate("abc", 3), "abc");
+        assert_eq!(truncate("abcd", 3), "ab…");
+    }
 
     // A full revoke runs every Ory step: when the group change fails and
     // cannot be confirmed, the login is still deactivated, and the step
