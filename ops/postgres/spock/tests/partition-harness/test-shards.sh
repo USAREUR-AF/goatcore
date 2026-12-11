@@ -15,6 +15,21 @@ for n in 1 2 3 4 7; do
   got="$(for ((i = 0; i < n; i++)); do HARNESS_SHARD="$i/$n" HARNESS_LIST=1 "$HERE/run.sh"; done | sort)"
   if [[ "$got" == "$all" ]]; then ok "$n shard(s): each of $total scenarios exactly once"; else bad "$n shard(s): the union is not every scenario exactly once"; fi
 done
+# shard-list.sh, the split partition-harness.yml runs: every scenario exactly
+# once, and shard 0, which also runs the checks that are not scenarios, takes
+# the fewest of CI's three shards.
+names="$(sed 's#^scenarios/##; s#\.sh$##' <<< "$all")"
+for n in 1 2 3 4 7; do
+  got="$(for ((i = 0; i < n; i++)); do "$HERE/shard-list.sh" "$i/$n"; done | sort)"
+  if [[ "$got" == "$names" ]]; then ok "shard-list.sh, $n shard(s): each of $total scenarios exactly once"; else bad "shard-list.sh, $n shard(s): the union is not every scenario exactly once"; fi
+done
+c0="$("$HERE/shard-list.sh" 0/3 | wc -l | tr -d ' ')"
+c1="$("$HERE/shard-list.sh" 1/3 | wc -l | tr -d ' ')"
+c2="$("$HERE/shard-list.sh" 2/3 | wc -l | tr -d ' ')"
+if (( c0 < c1 && c0 < c2 )); then ok "shard-list.sh, 3 shards: shard 0 takes the fewest ($c0, against $c1 and $c2)"; else bad "shard-list.sh, 3 shards: shard 0 takes $c0, not fewer than $c1 and $c2"; fi
+for wrong in 3/3 x/2 1 2/0 -1/2 ""; do
+  if "$HERE/shard-list.sh" "$wrong" >/dev/null 2>&1; then bad "shard-list.sh '$wrong' accepted"; else ok "shard-list.sh '$wrong' refused"; fi
+done
 if [[ "$(HARNESS_LIST=1 "$HERE/run.sh" netbird-c1-setup-key-both-sides)" == "scenarios/netbird-c1-setup-key-both-sides.sh" ]]; then ok "a named scenario is the selection"; else bad "a named scenario is not the selection"; fi
 cut_only="$(HARNESS_CUT_ONLY=1 "$HERE/run.sh")"
 # No scenario declares CUT_ONLY today, so run.sh's reader is checked on two

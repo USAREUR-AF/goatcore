@@ -64,6 +64,15 @@ admin_stores_build() { # in the background while the sites come up; writes $STOR
     -v "$HERE/netbird-api-standin/main.go:/standin.go:ro" -v "$WORK:/out" "$go_image" \
     sh -ec 'mkdir -p /tmp/s && grep -v "^//go:build ignore" /standin.go > /tmp/s/main.go &&
             cd /tmp/s && go build -o /out/netbird-api-standin main.go' >/dev/null
+  # The console's own store code, for writes whose route is not built
+  # (console-store/main.go), with the console module's build image.
+  go_image="$(awk '$1 == "FROM" && $3 == "AS" && $4 == "build" { print $2; exit }' "$REPO/ops/goat-id-console/Dockerfile")"
+  [[ -n "$go_image" ]] || { echo "::error::no build stage image in $REPO/ops/goat-id-console/Dockerfile"; return 1; }
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CGO_ENABLED=0 -e GOWORK=off \
+    -v "$REPO/ops/goat-id-console:/src:ro" -v "$HERE/console-store/main.go:/helper.go:ro" -v "$WORK:/out" "$go_image" \
+    sh -ec 'cp -r /src /tmp/m && mkdir -p /tmp/m/cmd/harness-console &&
+            grep -v "^//go:build ignore" /helper.go > /tmp/m/cmd/harness-console/main.go &&
+            cd /tmp/m && go build -o /out/harness-console ./cmd/harness-console' >/dev/null
   if [[ -z "${CONSOLE_IMAGE:-}" ]]; then
     CONSOLE_IMAGE="goat-id-console:partition-harness-$PFX"
     docker build -q -t "$CONSOLE_IMAGE" "$REPO/ops/goat-id-console" >/dev/null
@@ -212,6 +221,12 @@ live_peer() { # live_peer <peer id> <group> ...   the peer as NetBird management
 }
 reg() { q "$1" portal_registry "$2"; }
 cdb() { q "$1" id_console_onboard "$2"; }
+con_store() { # con_store <site> <command> [arg ...]   the console's own store code at that site (console-store/main.go)
+  local s="$1" c="$2"; shift 2
+  docker run --rm --network "$NET" --user "$(id -u):$(id -g)" -v "$WORK/harness-console:/usr/local/bin/harness-console:ro" \
+    --entrypoint /usr/local/bin/harness-console "$IMAGE" \
+    "$c" "host=$PFX-$s user=postgres password=$PW dbname=id_console_onboard sslmode=disable" "site_$s" "$CONSOLE_HUB" "$@"
+}
 now_s() { date +%s; }
 
 reg_org() { # reg_org <site> <prefix>   an approved org, as CreateVendor then ApproveVendor leave it
