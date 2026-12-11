@@ -103,7 +103,7 @@ SSH_CM_DIR="$(mktemp -d /tmp/fedcm.XXXXXX)"
 printf 'commit %s\npasture %s\nmeadow %s\nstarted %s\n' "$COMMIT" "$H_pasture" "$H_meadow" "$(date -u +%FT%TZ)" > "$RECORD/run.txt"
 
 # The same digests run.sh pins.
-ZENOH_IMAGE="ghcr.io/usareur-af/zenoh-pqc@sha256:2331b1489a8e3503184267399b6765ece02e7b4fcefcaaff722bf2edc3ba0af0"
+ZENOH_IMAGE="ghcr.io/usareur-af/zenoh-pqc@sha256:9fb150ceb2a6cf1166aed1a33a9ce78f487a337eb1c97269fb324d366771f0fe"
 SPIRE_IMAGE="$(python3 -c 'import sys, yaml; print(str(((yaml.safe_load(open(sys.argv[1])).get("components") or {}).get("spire") or {}).get("fleet") or "").replace("{{ ghcr_org }}", "usareur-af"))' "$REPO/ops/pins/fleet-pins.yaml" 2>/dev/null || true)"
 [[ "$SPIRE_IMAGE" =~ ^ghcr\.io/(spiffe/spire-server|usareur-af/goat-spire-server-fips):[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]] || die "ops/pins/fleet-pins.yaml declares no digest-pinned SPIRE image (components.spire.fleet)"
 # The outbound republisher: the published image of record, components.goat-fed-republisher.
