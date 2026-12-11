@@ -2,9 +2,14 @@
 //! `goat-ingress --config <file> --check`: validate the file and the
 //! adapter's identity, then exit.
 //!
+//! The fabric session is a zenoh client over TLS with the adapter's own
+//! certificate and key (mutual TLS); the router's grants decide what it may
+//! write.
+//!
 //! Operator page: docs/operations/ingress-adapter.md.
 
-use goat_ingress::{run_source, Config, Stats};
+use goat_ingress::status::{self, History, Snapshot};
+use goat_ingress::{run_source, unix_ms, Config, Stats};
 use goat_provenance::{publish_cert, Signer};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -45,9 +50,15 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("adapter identity: {e}"))?;
     let router = config.router_endpoint()?;
     for s in &sources {
+        // On a boundary node the outside system's address is secret-class: never logged.
+        let sender = if config.boundary.is_some() {
+            "(declared, not logged)".to_string()
+        } else {
+            format!("{:?}", s.sender)
+        };
         tracing::info!(
-            source = %s.slot, listen = %s.listen, sender = ?s.sender,
-            key = %s.key_pattern(),
+            source = %s.slot, listen = %s.listen, sender = %sender,
+            key = %s.key_pattern(), sac = ?s.sac, sic = ?s.sic, rate = ?s.rate,
             "declared source"
         );
     }
@@ -88,6 +99,7 @@ async fn main() -> anyhow::Result<()> {
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut tasks = Vec::new();
     let mut all_stats = Vec::new();
+    let declared = sources.clone();
     for s in sources {
         let sock = tokio::net::UdpSocket::bind(s.listen)
             .await
@@ -105,21 +117,42 @@ async fn main() -> anyhow::Result<()> {
         )));
     }
 
-    let mut tick = tokio::time::interval(Duration::from_secs(60));
-    tick.tick().await;
+    // The boundary monitor's document every 5 s (with [boundary]); totals in the log every 60 s.
+    let started = unix_ms();
+    let mut histories: Vec<History> = declared.iter().map(|_| History::default()).collect();
+    let mut tick = tokio::time::interval(Duration::from_secs(5));
+    let mut ticks: u64 = 0;
     loop {
         tokio::select! {
             _ = shutdown_signal() => break,
             _ = tick.tick() => {
-                for (slot, st) in &all_stats {
-                    tracing::info!(
-                        source = %slot,
-                        published = st.published.load(Ordering::Relaxed),
-                        wrong_sender = st.wrong_sender.load(Ordering::Relaxed),
-                        lint_dropped = st.lint_dropped.load(Ordering::Relaxed),
-                        failed = st.failed.load(Ordering::Relaxed),
-                        "totals"
-                    );
+                ticks += 1;
+                if let Some(b) = &config.boundary {
+                    let now = unix_ms();
+                    let snaps: Vec<Snapshot> = all_stats.iter().map(|(_, st)| Snapshot::of(st)).collect();
+                    for (h, s) in histories.iter_mut().zip(&snaps) {
+                        h.record(now / 60_000, *s);
+                    }
+                    let feeds: Vec<_> = declared.iter().zip(&snaps).zip(&histories)
+                        .map(|((src, snap), h)| (src, *snap, h)).collect();
+                    let doc = status::document(b, started, now, &feeds);
+                    if let Err(e) = status::write(&b.status, &doc) {
+                        tracing::error!("write {}: {e}", b.status.display());
+                    }
+                }
+                if ticks % 12 == 1 {
+                    for (slot, st) in &all_stats {
+                        tracing::info!(
+                            source = %slot,
+                            received = st.received.load(Ordering::Relaxed),
+                            published = st.published.load(Ordering::Relaxed),
+                            wrong_sender = st.wrong_sender.load(Ordering::Relaxed),
+                            lint_dropped = st.lint_dropped.load(Ordering::Relaxed),
+                            rate_dropped = st.rate_dropped.load(Ordering::Relaxed),
+                            failed = st.failed.load(Ordering::Relaxed),
+                            "totals"
+                        );
+                    }
                 }
             }
         }

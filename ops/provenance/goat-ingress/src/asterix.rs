@@ -94,6 +94,41 @@ pub fn lint_and_group(
     Ok(groups)
 }
 
+/// When a SAC or SIC is declared, every block's first record must carry it in
+/// I010 (FRN 1, the first two octets after the FSPEC), as the egress relay
+/// checks (`ops/simple-bn/simple_bn_sender.py`, `asterix_check`). Call after
+/// `lint_and_group`, which has checked the framing.
+pub fn check_source_id(payload: &[u8], sac: Option<u8>, sic: Option<u8>) -> Result<(), String> {
+    if sac.is_none() && sic.is_none() {
+        return Ok(());
+    }
+    for (cat, start, len) in blocks(payload)? {
+        let end = start + len;
+        let mut j = start + 3;
+        if j >= end || payload[j] & 0x80 == 0 {
+            return Err(format!(
+                "block CAT{cat:03} at offset {start} has no I010 data source identifier"
+            ));
+        }
+        while j < end && payload[j] & 0x01 != 0 {
+            j += 1;
+        }
+        j += 1;
+        if j + 2 > end {
+            return Err(format!(
+                "block CAT{cat:03} at offset {start} ends inside I010"
+            ));
+        }
+        let (got_sac, got_sic) = (payload[j], payload[j + 1]);
+        if sac.is_some_and(|s| s != got_sac) || sic.is_some_and(|s| s != got_sic) {
+            return Err(format!(
+                "block CAT{cat:03} at offset {start} is from SAC {got_sac} SIC {got_sic}, not the declared source"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,6 +179,32 @@ mod tests {
         assert!(lint_and_group(&f, &decl)
             .unwrap_err()
             .contains("category 62"));
+    }
+
+    #[test]
+    fn source_id_is_checked_only_when_declared() {
+        // FSPEC 0x80 (I010 only), SAC 7, SIC 9.
+        let ok = block(48, &[0x80, 7, 9]);
+        assert!(check_source_id(&ok, None, None).is_ok());
+        assert!(check_source_id(&ok, Some(7), Some(9)).is_ok());
+        assert!(check_source_id(&ok, Some(7), None).is_ok());
+        assert!(check_source_id(&ok, Some(8), None)
+            .unwrap_err()
+            .contains("SAC 7 SIC 9"));
+        assert!(check_source_id(&ok, None, Some(10)).is_err());
+        // Two-octet FSPEC (FX set) before I010.
+        let long = block(48, &[0x81, 0x40, 7, 9]);
+        assert!(check_source_id(&long, Some(7), Some(9)).is_ok());
+        // No I010 at all, and a record cut off inside I010.
+        assert!(check_source_id(&block(48, &[0x40, 1]), Some(7), None)
+            .unwrap_err()
+            .contains("no I010"));
+        assert!(check_source_id(&block(48, &[0x80, 7]), Some(7), None)
+            .unwrap_err()
+            .contains("inside I010"));
+        // Every block is checked, not only the first.
+        let mixed = [block(34, &[0x80, 7, 9]), block(48, &[0x80, 7, 3])].concat();
+        assert!(check_source_id(&mixed, Some(7), Some(9)).is_err());
     }
 
     #[test]

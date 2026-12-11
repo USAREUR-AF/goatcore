@@ -3,12 +3,14 @@
 //! out, and every sample is graded by the same verifier `goat sub
 //! --provenance` uses. Keys and certificates are generated per run.
 
-use goat_ingress::{run_source, Source, SourceConfig, Stats};
+use goat_ingress::{
+    handle_datagram, run_source, Dropped, Rate, RateLimit, Source, SourceConfig, Stats,
+};
 use goat_provenance::{cert_key, Grade, Signer, TrustRoots, Verifier, Via};
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair, PKCS_ECDSA_P256_SHA256};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ADAPTER: &str = "fedcba9876543210fedcba9876543210";
 const KEYLESS: &str = "00112233445566778899aabbccddeeff";
@@ -78,7 +80,7 @@ async fn frames_from_the_declared_sender_are_published_attested_and_others_are_d
         // the same loopback address is a different sender.
         sender: sender.local_addr().unwrap().to_string(),
         format: "asterix:034,048".into(),
-        volatile: false,
+        ..Default::default()
     })
     .unwrap();
 
@@ -162,6 +164,135 @@ async fn frames_from_the_declared_sender_are_published_attested_and_others_are_d
     assert_eq!(stats.published.load(Ordering::Relaxed), 3);
     assert_eq!(stats.wrong_sender.load(Ordering::Relaxed), 1);
     assert_eq!(stats.lint_dropped.load(Ordering::Relaxed), 2);
+
+    stop_tx.send(true).unwrap();
+    task.await.unwrap().unwrap();
+    session.close().await.unwrap();
+}
+
+/// A boundary link's source (ADR 1327): tunnel address, one sender, CAT048
+/// from SAC 7 SIC 9 only, three datagrams per second.
+fn boundary_source(listen: &str, sender: &str) -> Source {
+    Source::from_config(&SourceConfig {
+        slot: KEYLESS.into(),
+        listen: listen.into(),
+        interface: "sbn-console".into(),
+        sender: sender.into(),
+        format: "asterix:048".into(),
+        feed: Some("console".into()),
+        sac: Some(7),
+        sic: Some(9),
+        rate: Some(Rate {
+            datagrams_per_s: 3,
+            bytes_per_s: 65536,
+        }),
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+/// A CAT048 block whose first record carries I010 = SAC/SIC.
+fn cat48_from(sac: u8, sic: u8) -> Vec<u8> {
+    block(48, &[0x80, sac, sic])
+}
+
+#[test]
+fn wrong_sender_wrong_format_and_over_rate_are_refused_in_that_order() {
+    let (signer, _) = pki();
+    let src = boundary_source("198.51.100.2:30048", "198.51.100.1");
+    let t0 = Instant::now();
+    let mut limit = RateLimit::new(src.rate.unwrap(), t0);
+    let declared: std::net::SocketAddr = "198.51.100.1:40000".parse().unwrap();
+    let stranger: std::net::SocketAddr = "198.51.100.9:40000".parse().unwrap();
+    let good = cat48_from(7, 9);
+
+    // Wrong sender, even with a good frame: refused before anything else, and no rate is spent.
+    assert_eq!(
+        handle_datagram(&src, &signer, Some(&mut limit), t0, stranger, &good).unwrap_err(),
+        Dropped::WrongSender(stranger)
+    );
+    // Wrong format: an undeclared category, a broken frame, another radar's SAC, another SIC.
+    for bad in [
+        block(62, &[0x80, 7, 9]),
+        vec![48, 0, 9, 1],
+        cat48_from(8, 9),
+        cat48_from(7, 10),
+        block(48, &[0x40, 1]),
+    ] {
+        assert!(
+            matches!(
+                handle_datagram(&src, &signer, Some(&mut limit), t0, declared, &bad),
+                Err(Dropped::Lint(_))
+            ),
+            "{bad:?} must be refused as the wrong format"
+        );
+    }
+    // The three refusals above spent none of the ceiling: three good frames pass, the fourth is over.
+    for _ in 0..3 {
+        let out = handle_datagram(&src, &signer, Some(&mut limit), t0, declared, &good).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].payload, good);
+        assert_eq!(out[0].key, format!("{KEYLESS}/stream/asterix/048/raw/v1"));
+    }
+    assert_eq!(
+        handle_datagram(&src, &signer, Some(&mut limit), t0, declared, &good).unwrap_err(),
+        Dropped::OverRate
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn over_rate_datagrams_are_counted_and_never_published() {
+    let (signer, _) = pki();
+    let session = local_session().await;
+    let sender = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let adapter_sock = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let listen = adapter_sock.local_addr().unwrap();
+    let src = boundary_source(
+        &listen.to_string(),
+        &sender.local_addr().unwrap().to_string(),
+    );
+    let sub = session
+        .declare_subscriber(format!("{KEYLESS}/stream/asterix/**"))
+        .await
+        .unwrap();
+    let stats = Arc::new(Stats::default());
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(run_source(
+        session.clone(),
+        Arc::new(signer),
+        src,
+        adapter_sock,
+        stats.clone(),
+        stop_rx,
+    ));
+
+    const SENT: u64 = 12;
+    for _ in 0..SENT {
+        sender.send_to(&cat48_from(7, 9), listen).await.unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while stats.received.load(Ordering::Relaxed) < SENT && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let published = stats.published.load(Ordering::Relaxed);
+    let over = stats.rate_dropped.load(Ordering::Relaxed);
+    assert_eq!(stats.received.load(Ordering::Relaxed), SENT);
+    assert_eq!(published + over, SENT);
+    // One second's allowance is three; a slow runner may refill one or two more, never all twelve.
+    assert!((3..=5).contains(&published), "published {published}");
+    assert!(over >= SENT - 5, "rate_dropped {over}");
+
+    let mut got = 0;
+    while tokio::time::timeout(Duration::from_millis(500), sub.recv_async())
+        .await
+        .is_ok()
+    {
+        got += 1;
+    }
+    assert_eq!(
+        got, published,
+        "exactly the admitted frames reach the fabric"
+    );
 
     stop_tx.send(true).unwrap();
     task.await.unwrap().unwrap();
