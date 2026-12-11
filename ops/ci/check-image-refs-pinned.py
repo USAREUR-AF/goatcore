@@ -52,6 +52,9 @@ DIGEST = "@sha256:"
 # A role default whose name does not say "image" but whose value is an image
 # reference with a tag (`icam_mtls_proxy_dex_ref: "ghcr.io/dexidp/dex:v2.41.1"`).
 IMAGE_SHAPED = re.compile(r"^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+:[A-Za-z0-9._-]+$")
+# A Zenoh locator (`tcp/zenoh-router:7447`) has the same shape: <protocol>/<host>:<port>.
+# Its first segment is a Zenoh transport, never a registry, so the shape test skips it.
+ZENOH_LOCATOR = re.compile(r"^(tcp|tls|udp|quic)/")
 # A reviewed public copy of a file (ops/oss/export.py swaps it in for the
 # original on export) is judged as the original it replaces: it shares the
 # original's allow line and its dependabot directory, and adds neither.
@@ -123,7 +126,7 @@ def role_defaults():
             m = re.match(r"^([a-z0-9_]*image[a-z0-9_]*):\s*(.*)$", ln)
             if not m:
                 m = re.match(r"^([a-z0-9_]+):\s*(.*)$", ln)
-                if not m or not IMAGE_SHAPED.match(clean(m.group(2))):
+                if not m or not IMAGE_SHAPED.match(clean(m.group(2))) or ZENOH_LOCATOR.match(clean(m.group(2))):
                     continue
             if NOT_A_REF.search(m.group(1)):
                 continue
