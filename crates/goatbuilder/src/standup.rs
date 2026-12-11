@@ -11642,6 +11642,7 @@ mod tests {
                 aws_profile: None,
                 cloudflare_token_ref: None,
             }),
+            mesh_ip: None,
         };
         assert_eq!(
             mgmt_fqdn(&gv, Some(&lite(None, None))),
