@@ -103,3 +103,23 @@ invoke_delete() {
     grep -qx 'docker' "$COMMAND_LOG"
   done
 }
+
+@test "a vendor added by add-vendor.sh and then deleted leaves no storage stanza behind" {
+  # add-vendor.sh writes the storage key quoted ("<vendor>": {, F-155); the
+  # delete must strip that form as well as the unquoted one older fragments hold.
+  printf '##ACL-ORG-REGION write-rules\n##ACL-ORG-REGION subjects\n##ACL-ORG-REGION policies\n##ACL-ORG-REGION storages\n' > "$FIXTURE/org"
+  cp "$FIXTURE/org" "$FIXTURE/org.before"
+  printf '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do [ "$1" = --out ] && : > "$2"; shift; done\n' > "$FIXTURE/bin/assemble"
+  run "${BASH_UNDER_TEST:-/bin/bash}" "$REPO_ROOT/ops/ansible/roles/goat-zenoh/files/add-vendor.sh" \
+    --vendor acme --seed "$FIXTURE/seed" --org "$FIXTURE/org" --config "$FIXTURE/live" \
+    --assembler "$FIXTURE/bin/assemble" --storage-parent "$FIXTURE/storage" --no-reload
+  [ "$status" -eq 0 ]
+  grep -qF '"acme": {' "$FIXTURE/org"
+  run "${BASH_UNDER_TEST:-/bin/bash}" "$REPO_ROOT/ops/ansible/roles/goat-zenoh/files/delete-vendor.sh" \
+    --vendor acme --storage-parent "$FIXTURE/storage" --seed "$FIXTURE/seed" \
+    --org "$FIXTURE/org" --config "$FIXTURE/live" --assembler "$FIXTURE/bin/assemble"
+  [ "$status" -eq 0 ]
+  run grep -F 'acme' "$FIXTURE/org"
+  [ "$status" -eq 1 ]
+  cmp "$FIXTURE/org.before" "$FIXTURE/org"
+}

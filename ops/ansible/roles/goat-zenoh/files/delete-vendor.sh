@@ -175,9 +175,10 @@ text = re.sub(
 text = re.sub(
     r'(?m)^      \{\n        rules: \["trial-peer-w-' + ve + r'"[^]]*\],\n        subjects: \["vendor-' + ve + r'"\],\n      \},\n',
     "", text)
-# storage <v>: { ... }, — 8-space indent (nested in storages: object).
+# storage "<v>": { ... }, — 8-space indent (nested in storages: object). The
+# key is quoted (add-vendor.sh, acl.go; F-155); older fragments hold it bare.
 text = re.sub(
-    r'(?m)^        ' + ve + r': \{\n(?:          [^\n]*\n)*?        \},\n',
+    r'(?m)^        "?' + ve + r'"?: \{\n(?:          [^\n]*\n)*?        \},\n',
     "", text)
 
 path.write_text(text)
