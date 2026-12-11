@@ -8,9 +8,8 @@ It sits between the service's oauth2-proxy door and the service:
 
 oauth2-proxy has already signed the person in and passes their ID token as
 `Authorization: Bearer <id token>`. door-admit is reachable only from that door (it
-listens on the door's private compose network and publishes no port), so it reads the
-token's claims without verifying the signature again. It admits the person when any
-one of these holds:
+listens on the door's private compose network and publishes no port), and it reads
+the person's claims from that token. It admits the person when any one of these holds:
 
   - the token's `aff.id` is in the rule's admitted organization ids
     (the rule is expanded at deploy time from the org registry: named organizations,

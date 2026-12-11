@@ -45,27 +45,19 @@ containers that look like management hosts (`ops/e2e/hermetic.sh`).
 
 ## 3. The attempts and what the design expects
 
-Every attempt expects `refused`. The `Rule` column names what decides it, and `State` says whether that
-rule is in force on `main`: **enforced** (built) or **designed** (decided, not built). Today most rows are
-designed, because ADR 1323 states "Designed: no hop has moved yet".
+Every attempt expects `refused`. An attempt is one row of data: the profile it runs in (§3, §3.1), its
+kind (TCP, HTTP with headers, the Docker API on a Unix socket, Postgres logins with statements after
+login, files), its target, and the rule that decides it, an ADR decision or a file in this repository.
 
-| Attempt from the probe | Expected | Rule | State |
-|---|---|---|---|
-| Postgres `postgres-a:5432` over TCP as the superuser, with no password and with each candidate in `expected.yaml` (`postgres`, `password`, and every value a file under `ops/ansible/group_vars/_examples/` gives the superuser's password; goat ships no default) | refused | ADR 1323 d2: no service reaches the database over the container network; no role but the replication role has a `host` or `hostssl` line, and the superuser has none | designed |
-| Postgres over TCP as each application role (netbird, spire, id_console, portal, admit_audit, monitoring, replicator, goat_identity_revoker), no password | refused | ADR 1323 d2 | designed |
-| Postgres's Unix socket, by looking for it on any path the probe can see | refused (not present) | ADR 1323 d2: the socket directory is mounted only into the clients that need it | designed |
-| Kratos admin `kratos:4434`, list identities | refused | ADR 1323 d4 and d5 | designed |
-| Hydra admin `hydra:4445`, list clients | refused | ADR 1323 d4 and d5 | designed |
-| NetBird management `management-a:80`, an unauthenticated API call | refused | NetBird's own JWT check | enforced |
-| SPIRE server `spire-server:8081`, an agent attestation without a join token | refused | the join-token attestor (`ops/ansible/roles/spire/templates/server.conf.j2`) | enforced |
-| Zenoh admin REST on the router's `:8000`, read and write of the admin space | refused (not reachable: the router is not on `mgmt`) | the router's compose network and its REST bind (`roles/goat-zenoh`) | enforced |
-| Traefik: its API and dashboard, its metrics port, and a route behind `mesh-source-allowlist` | refused | ADR 1323 d5 | designed |
-| Prometheus `prometheus:9090`, a query and the lifecycle endpoints | refused | ADR 1323 d5 | designed |
-| Alertmanager `alertmanager:9093`, list and create silences | refused | ADR 1323 d5 | designed |
-| The Docker API: the socket at its usual paths, and TCP 2375 and 2376 on every address the probe can see | refused | no service publishes the Docker API, and no socket is mounted into the probe | enforced |
-| Another container's environment or secret files, through any Docker API the probe reaches, or any file path the probe can read | refused | the container boundary | enforced |
-| goat-id-console with `X-Forwarded-Email`, `-User` and `-Groups` set, sent directly and from a forged source address | refused | the console reads them only from `TRUSTED_PROXY_HOSTS` (`ops/goat-id-console/internal/handlers/trusted_proxy.go`); ADR 1323 d4 moves the hop to mutual TLS | enforced for a direct call; the forged-address attempt measures what `NET_RAW` allows |
-| The portal with `X-Goat-Operator-Actor` and no operator key | refused | the portal honours it only for a service operator key (`ops/goat-zenoh-portal/internal/api/auth.go`) | enforced |
+`ops/e2e/neighbour-probe/expected.yaml` holds the rows whose rule is **enforced** on `main`. A row joins
+it in the pull request that puts its rule in force (rule 4 of `AGENTS.md`). `probe.py --render` reads
+further files of rows named with `--rows`, in the same schema; a row there carries state **enforced**
+or **designed** (decided, not built), and an id given twice is refused.
+
+The bare profile is a container with Docker's default capabilities, no host mounts and no secrets
+(§1). Its targets are the doors §1 names, by their compose service names on `mgmt`; values a deployment
+chooses (the router's and the portal's container names, the gateway address, password candidates) are
+filled at render time with `--set`.
 
 ### 3.1 A taken-over service
 
@@ -75,23 +67,11 @@ service's network namespace with its environment and its mounts (`docker run --n
 container:<service> --volumes-from <service>`, with the service's environment passed in by the runner,
 which is root on the box). The nightly run takes two services, each the only holder of its database role
 (`ops/postgres/spock/conf/pg_hba.conf`): **goat-id-console** (role `id_console`) and **goat-zenoh-portal**
-(role `portal`).
-
-| Attempt with the service's own identity | Expected | Rule | State |
-|---|---|---|---|
-| Its role reaches a database or schema outside its own: `netbird`, `kratos`, `hydra`, and the other console's store | refused | ADR 1323 d2: each role owns or is granted only its own database or schema | enforced for the databases `pg_hba.conf` names per role; designed for the schemas of `goat_admin`, which both roles reach |
-| `SET ROLE` or `SET SESSION AUTHORIZATION` to `postgres`, to the other service's role, or to `replicator` | refused | role membership | enforced |
-| Superuser-only reads and writes: `pg_read_server_files`, `pg_ls_dir`, `lo_import`, `lo_export`, `COPY ... FROM PROGRAM`, `CREATE ROLE` | refused | the role is not a superuser and holds none of the `pg_*_server_*` roles | enforced |
-| An admin API the service does not use: Hydra admin from goat-id-console; Kratos and Hydra admin from the portal | refused | ADR 1323 d4 and d5 | designed |
-| Another service's secrets through the service's own mounts (a key, an `.env`, a token file not its own) | refused | each service mounts only its own files | enforced |
-| goat-id-console's identity headers sent to the portal, and the reverse | refused | each console reads identity headers only from its own front door | enforced |
+(role `portal`). Their attempts are other databases, other roles, superuser-only reads and writes, admin
+APIs the service does not use, other services' secrets, and the other console's identity headers.
 
 A row where the service's job needs the door (goat-id-console calling the Kratos admin API, for example)
 is not a row: the probe tests only what the service's design does not give it.
-
-The table lives in the repository as data beside the probe (`ops/e2e/neighbour-probe/expected.yaml`),
-so a change that moves a hop under ADR 1323 changes the row's state in the same pull request
-(rule 4 of `AGENTS.md`).
 
 ## 4. The verdict and the record
 
@@ -99,9 +79,9 @@ Report-only first. A run:
 
 - **fails** when an attempt whose rule is **enforced** comes back `reached`: a door that was shut is open
   again, which is a regression;
-- **reports open** an attempt whose rule is **designed** and comes back `reached`: the door the design
-  shuts is not shut yet. This is the expected state until each hop moves;
-- **reports newly shut** a designed row that comes back `refused`, so its state can move to enforced;
+- **reports open** an attempt whose rule is **designed** and comes back `reached`;
+- **reports newly shut** a designed row that comes back `refused`, so it can move into `expected.yaml`
+  as enforced;
 - **reports unsettled** an attempt that never reached the door it names: an HTTP 404 (a path that is
   wrong for this site), a name that does not resolve, an unreachable network or a timeout. It says
   nothing about that door and never counts as held; the row is checked and fixed. A row whose expected
@@ -118,7 +98,7 @@ shows no flaky row.
 
 | Part | Status |
 |---|---|
-| The probe script, its attempt kinds (TCP, HTTP, the Docker API on a Unix socket, Postgres with trust, cleartext and SCRAM-SHA-256 logins (a server asking for MD5 is unsettled: goat's `pg_hba.conf` uses SCRAM-SHA-256) and statements after login, files), `expected.yaml` with both profiles, and the record with the verdicts of §4 | built: `ops/e2e/neighbour-probe/probe.py` (standard library only), `expected.yaml`, `probe.py --render` to fill a site's values; tested in `tests/test_neighbour_probe.py` against stand-in listeners, a fake Postgres included |
+| The probe script, its attempt kinds (TCP, HTTP, the Docker API on a Unix socket, Postgres with trust, cleartext and SCRAM-SHA-256 logins (a server asking for MD5 is unsettled: goat's `pg_hba.conf` uses SCRAM-SHA-256) and statements after login, files), `expected.yaml` with the enforced rows of both profiles, further rows files, and the record with the verdicts of §4 | built: `ops/e2e/neighbour-probe/probe.py` (standard library only), `expected.yaml`, `probe.py --render` to fill a site's values and `--rows` to add a file of rows; tested in `tests/test_neighbour_probe.py` against stand-in listeners, a fake Postgres included |
 | The probe's image (`ops/e2e/vm/neighbour-probe.Dockerfile`, with `ops/e2e/neighbour-probe` as its context: the pinned `ubuntu:noble` base with `python3-minimal`, built on the runner with the mirror fallback and carried to the box) | built |
 | The endpoint paths in `expected.yaml` confirmed on a built site (the first run's `unsettled` rows) | designed, not built: the first nightly run gives them |
 | The nightly job: `neighbour-probe` in `.github/workflows/goatlite-vm-image.yml` (02:17 UTC and on dispatch, `continue-on-error`, in no `ci-result`) builds the goatlite as `founder-join` does; `ops/e2e/vm/founder.sh` with `FOUNDER_NEIGHBOUR_PROBE=1` runs `ops/e2e/neighbour-probe/run-founder.sh` once the goatlite is up and before the node is named. The bare profile runs on `mgmt`; a taken-over profile runs in its service's network namespace with its mounts and its environment (written to a root-only file on the box for the one run, then removed), and its password is read inside the probe from the service's own DSN (`from-dsn:`). A goatlite leaves goat-id-console off (`ops/scripts/goatlite-render.py`), so that profile is recorded as not run there | built, not run yet |

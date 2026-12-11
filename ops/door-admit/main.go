@@ -15,8 +15,8 @@
 //
 // Encryption (ADR 1302; docs/design/validated-encryption-every-hop.md): the listener
 // is mutual TLS on the Go Cryptographic Module and admits only the door's
-// oauth2-proxy by its SPIFFE ID, which is what lets door-admit read the token's
-// claims without verifying its signature again (decision 5). An https upstream is
+// oauth2-proxy by its SPIFFE ID, so the identity it acts on comes from that
+// authenticated peer (decision 5). An https upstream is
 // verified against the SPIRE bundle and the upstream's SPIFFE ID, with door-admit's
 // SVID as the client certificate. --plain-listen serves the same check over plain
 // HTTP, for a door whose oauth2-proxy does not reach it over TLS yet; it is off unless
