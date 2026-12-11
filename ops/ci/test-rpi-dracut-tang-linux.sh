@@ -50,7 +50,7 @@ install_packages() {
     # linux-firmware, microcode and extra module packages (914 MB on amd64
     # against 206 MB without them), which the initramfs check does not read.
     kver_pkg=$(apt-cache depends "$kpkg" | awk '/Depends: linux-image-[0-9]/ {sub("linux-image-", "", $2); print $2; exit}')
-    [ -n "$kver_pkg" ] || { echo "FAIL: $kpkg names no linux-image package" >&2; exit 2; }
+    [ -n "$kver_pkg" ] || { echo "$kpkg names no linux-image package" >>/tmp/apt.log; return 1; }
     apt-get install -y -q --no-install-recommends dracut-core cryptsetup-bin systemd-cryptsetup dmsetup \
         clevis clevis-luks clevis-dracut "linux-image-$kver_pkg" "linux-modules-$kver_pkg" >>/tmp/apt.log 2>&1 || return 1
     stage "apt-get install: $(grep -m1 '^Need to get' /tmp/apt.log || echo 'download size not printed')"
