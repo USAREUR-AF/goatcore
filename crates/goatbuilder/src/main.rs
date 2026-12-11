@@ -876,6 +876,21 @@ pub enum Cmd {
         /// How this machine reaches the hub: mesh, or door (its env door).
         #[arg(long, default_value = "mesh", value_parser = ["mesh", "door"])]
         via: String,
+        /// Approve this review page (<site>-<UTC time>.review.json) as --signer:
+        /// writes and signs <page>.approval.json (ADR 1319 decision 10). The
+        /// approver is on goatnet_rebuild_approvers, did not sign the extract and
+        /// is not on the page (GB-681).
+        #[arg(long, value_name = "REVIEW")]
+        approve: Option<PathBuf>,
+        /// With --approve: privileged element ids to strike, comma-separated; they
+        /// stay held.
+        #[arg(
+            long,
+            value_name = "ID,...",
+            value_delimiter = ',',
+            requires = "approve"
+        )]
+        strike: Vec<String>,
     },
     /// Build a site's bundle (ADR 1277, docs/design/site-bundle.md): every image
     /// the site's pins name, copied by digest with crane into one OCI layout, and
@@ -2571,9 +2586,9 @@ fn main() {
             &repo,
             &extract::Options { env, site, signer, key, out: out.as_deref(), at_site: *at_site, via, dry_run: *dry_run, mode, scope, compromised_since: compromised_since.as_deref() },
         ),
-        Cmd::Import { env, site, extract, signer, key, out, recent_change_days, dormancy_days, dry_run, offline, via } => import::run(
+        Cmd::Import { env, site, extract, signer, key, out, recent_change_days, dormancy_days, dry_run, offline, via, approve, strike } => import::run(
             &repo,
-            &import::Options { env, site, extract, signer, key, out: out.as_deref(), recent_change_days: *recent_change_days, dormancy_days: *dormancy_days, dry_run: *dry_run, offline: *offline, via },
+            &import::Options { env, site, extract, signer, key, out: out.as_deref(), recent_change_days: *recent_change_days, dormancy_days: *dormancy_days, dry_run: *dry_run, offline: *offline, via, approve: approve.as_deref(), strike },
         ),
         Cmd::AdmitSite { env, site, reason, expires, ack, via, dry_run } => {
             if !cli.yes && !*dry_run && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {

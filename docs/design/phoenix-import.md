@@ -183,6 +183,23 @@ The 7-day window is the import's default and a flag (`--recent-change-days`).
 
 ## 7. Approvals
 
+**Built: the one-page review of ADR 1319 decision 10, which replaces the per-element signatures below.**
+`goatbuilder import` writes, beside the validation record, `<site>-<UTC time>.review.json`
+(`goat-rebuild-review/v1`, RFC 8785 bytes): every privileged element with its tier reason, checks and
+indicators (a person with their handle), the drift count, the extract's and the validation record's SHA-256,
+and, for an eviction, the sections the later checks fill (passkey ceremonies, endpoints, accepted risks,
+root of trust; empty until those are built). One approver signs the whole page:
+`goatbuilder import <env> --site <site> --extract <file> --signer <approver> --key <path> --approve <page>
+[--strike <id>,...]` checks that the page is canonical, of this goatnet and site, and names this extract; that
+the validation record it names, beside it, has that SHA-256 and verifies as signed by an approver; and that the
+page is exactly the one that record gives (the page is rebuilt from it), so an edited page is refused;
+that the approver is on `goatnet_rebuild_approvers`, did not sign the extract and is no person on the page
+(by handle, or by an email handle's part before `@`); and that each struck id is on the page. It writes
+`<page>.approval.json` (`goat-rebuild-approval/v1`: the page's SHA-256, the extract's, the approver, the
+approved ids and the struck ones, which stay held) and signs it `-n goat-rebuild-review`. An approval is
+never overwritten. Refusals are GB-681. Not built: the second page for an approver who is on the first,
+and the release that reads the approval (P2c).
+
 A privileged element is released only with an approval by a person on `goatnet_rebuild_approvers` who is
 neither the element itself nor the extract's signer (ADR 1237 D4). The import prints, for each such element,
 its fields, its check results and its indicators, and the approver signs:
@@ -225,7 +242,7 @@ again, as ADR 1237 lets it. Each other site then joins and imports as in §2, wi
 
 | Item | State |
 |---|---|
-| `goatbuilder import` with `--hold`, `--element`, `--approve`, `--evidence`, `--offline` | `--offline` built (the hub read skipped, its checks recorded not run); the others designed here, not built |
+| `goatbuilder import` with `--hold`, `--element`, `--approve`, `--evidence`, `--offline` | `--offline` built (the hub read skipped, its checks recorded not run); `--approve` built as the one-page review of ADR 1319 decision 10 (§7); the others designed here, not built |
 | `goatnet_rebuild_approvers` in each goatnet's configuration | designed (slice 1 §6, here §3); not in any goatnet |
 | The ledger kinds `kratos.identity.rebuild_hold` and `netbird.rebuild_hold`, their guards and re-apply, and the import's hold group beside ADR 1089's probation group | `kratos.identity.rebuild_hold` built (staged; `revocation-guard/kratos-rebuild-hold-remove.sql` before a rollback); `netbird.rebuild_hold` and the hold group designed here (§2), not built |
 | A registry step that advances a slot's generation without minting a leaf | designed here (§2); not built |
