@@ -102,6 +102,7 @@
         mode: "0600"
       register: _olr_env
       no_log: true
+      diff: false
 
     - name: obs-log-receiver | the helper first
       ansible.builtin.command:

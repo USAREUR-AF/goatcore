@@ -39,3 +39,7 @@ services:
       - "{{ obs_log_receiver_spire_socket_dir }}:/run/spire/sockets:ro"
       - "{{ obs_log_receiver_compose_dir }}/spiffe-helper.conf:/etc/spiffe-helper/helper.conf:ro"
       - "{{ obs_log_receiver_svid_dir }}:/svid"
+    deploy:
+      resources:
+        limits:
+          memory: "{{ obs_log_receiver_spiffe_helper_memory_limit }}"

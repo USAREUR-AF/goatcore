@@ -353,7 +353,7 @@ export ONBOARD_RUNNER_PORTAL_KEY=""  # SECRET
 # ops/observability/wide-events/spike/run-spike.sh
 export OPENOBSERVE_PASS=""  # SECRET
 
-# ops/ansible/roles/otel-collector/defaults/main.yml
+# ops/ansible/roles/obs-log-receiver/defaults/main.yml, ops/ansible/roles/otel-collector/defaults/main.yml
 export OPENOBSERVE_ROOT_PASSWORD=""  # SECRET
 
 # ops/snitch/install-probe-darwin.sh, ops/snitch/internal/server/install.sh
@@ -2889,7 +2889,7 @@ export ONBOARD_MTLS_SERVER_ID=""
 # ops/goat-id-console/internal/config/config.go, ops/goat-id-console/internal/handlers/admin_operator_key.go …
 export ONBOARD_SERVICE_OPERATOR_HANDLES=""
 
-# ops/ansible/roles/otel-collector/defaults/main.yml
+# ops/ansible/roles/obs-log-receiver/defaults/main.yml, ops/ansible/roles/otel-collector/defaults/main.yml
 export OPENOBSERVE_ROOT_EMAIL=""
 
 # ops/observability/wide-events/spike/run-spike.sh

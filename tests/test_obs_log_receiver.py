@@ -20,7 +20,9 @@ Checked:
 Run: python3 -m pytest tests/test_obs_log_receiver.py (needs docker, openssl and
 ansible-playbook; skipped without them unless GOAT_TEST_REQUIRE_DOCKER=1).
 """
+import grp
 import os
+import pwd
 from pathlib import Path
 import shutil
 import subprocess
@@ -113,7 +115,11 @@ class Render(unittest.TestCase):
                                "obs_log_receiver_listen_addr": "192.0.2.20",
                                "fabric_health_spiffe_helper_image": "ghcr.io/spiffe/spiffe-helper@sha256:" + "1" * 64,
                                "obs_log_receiver_openobserve_user": "u",
-                               "obs_log_receiver_openobserve_password": "p", **extra},
+                               "obs_log_receiver_openobserve_password": "p",
+                               # The role's rollback-ledger entry, written where the test may.
+                               "rollback_ledger_dir": str(self.tmp / "ledger"),
+                               "rollback_ledger_owner": pwd.getpwuid(os.getuid()).pw_name,
+                               "rollback_ledger_group": grp.getgrgid(os.getgid()).gr_name, **extra},
                       "roles": [{"role": str(ROLE)}]}], self.tmp)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn(words, r.stdout)

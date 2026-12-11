@@ -8,4 +8,10 @@ galaxy_info:
   platforms:
     - name: Ubuntu
       versions: [jammy, noble]
-dependencies: []
+dependencies:
+  - role: rollback-ledger
+    when: obs_log_receiver_enabled | default(false) | bool
+    vars:
+      rollback_component: obs-log-receiver
+      rollback_artifact_type: image
+      rollback_ref: "{{ obs_log_receiver_vector_image }}"

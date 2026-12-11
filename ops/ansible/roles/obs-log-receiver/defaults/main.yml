@@ -49,3 +49,4 @@ obs_log_receiver_data_dir: /opt/docker-data/obs-log-receiver
 # senders instead of dropping.
 obs_log_receiver_buffer_max_bytes: 1073741824
 obs_log_receiver_memory_limit: 512M
+obs_log_receiver_spiffe_helper_memory_limit: 512M

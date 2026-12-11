@@ -376,6 +376,6 @@ The groups are ADR 1302's inventory. A group is validated when the probes for bo
 | Services to object storage | MinIO clients; MinIO | row 10 |
 | SPIRE agent to server | SPIRE | row 8 (built, measured in CI) |
 | Monitoring inside the goatnet | Prometheus and its targets, Grafana's data sources, the collector | row 10 |
-| Site machines' logs to the monitoring hosts, on the site LAN ([ADR 1331](../adr/1331-logs-reach-the-monitoring-hosts-over-the-site-lan-vector-to-vector-with-mutual-tls-on-spiffe-certificates.md)) | goat-logship; the obs hosts' log receiver | mutual TLS on SPIFFE certificates: `tests/test_obs_log_receiver.py`; neither end is on a validated module (Vector row above) |
+| Site machines' logs to the monitoring hosts, on the site LAN | goat-logship; the obs hosts' log receiver | mutual TLS on SPIFFE certificates ([ADR 1331](../adr/1331-logs-reach-the-monitoring-hosts-over-the-site-lan-vector-to-vector-with-mutual-tls-on-spiffe-certificates.md)): `tests/test_obs_log_receiver.py`; neither end is on a validated module (Vector row above) |
 | Monitoring to outside paging, mail and log services | Alertmanager, Vector; the outside service | none; the outside end is not goat's |
 | Boundary host to its receiver and to the data router | strongSwan, the monitors; the router | rows 2 and 13; the ESP data path is the kernel's (row 2) |
