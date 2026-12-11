@@ -103,13 +103,13 @@
           "goatbuilder/src/federate/admit_leaf.rs"
         ],
         "shards": 2,
-        "measured_at": null,
-        "total": null,
-        "caught": null,
-        "missed": null,
-        "timeout": null,
-        "unviable": null,
-        "score": null,
+        "measured_at": "5f73092a2a2dc4851a020e02d3bf065ae0392399",
+        "total": 811,
+        "caught": 627,
+        "missed": 156,
+        "timeout": 6,
+        "unviable": 22,
+        "score": 0.8008,
         "test_filter": [
           "federate::admit"
         ]
