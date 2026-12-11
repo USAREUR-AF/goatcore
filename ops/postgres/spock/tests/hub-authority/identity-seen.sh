@@ -45,11 +45,12 @@ load() { # load <file>
   || docker exec "$C" psql -U postgres -v ON_ERROR_STOP=1 -q -c "CREATE DATABASE kratos;"
 q "CREATE EXTENSION IF NOT EXISTS spock;"
 q "CREATE TABLE identities (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), metadata_public jsonb);"
+load "$GUARD"   # installs before Kratos has made public.sessions
 q "CREATE TABLE sessions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), identity_id uuid NOT NULL,
-     issued_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz, authenticated_at timestamptz);"
+     issued_at timestamp NOT NULL, expires_at timestamp, authenticated_at timestamp);"   # UTC without zone, as Kratos
 q "CREATE ROLE kratos_app LOGIN PASSWORD 'unit-not-secret'; GRANT USAGE ON SCHEMA public TO kratos_app;
    GRANT SELECT, INSERT, UPDATE, DELETE ON sessions TO kratos_app;"
-load "$GUARD"   # the guard installs before the table exists (hub-authority-deploy.yml)
+load "$GUARD"   # and before goat_identity_seen exists (hub-authority-deploy.yml)
 load "$TABLE"
 load "$TABLE"   # a second install keeps everything as it is
 load "$GUARD"
@@ -82,12 +83,12 @@ S=33333333-3333-4333-8333-333333333333
 echo "== created disabled; installs keep its state"
 check "the trigger after install" "$(state)" D
 node zagros_b_kratos
-login "$P" '2026-12-01 09:00+00'
+login "$P" '2026-12-01 09:00'
 check "a login while it is off writes nothing" "$(q "SELECT count(*) FROM goat_identity_seen;")" 0
 
 echo "== goat_identity_seen_start(): seed from this site's sessions, then on"
-login "$P" '2026-12-03 09:00+00'
-login "$R" '2026-11-20 09:00+00'
+login "$P" '2026-12-03 09:00'
+login "$R" '2026-11-20 09:00'
 check "start at zagros_b" "$(q "SELECT goat_identity_seen_start();")" started
 check "the trigger after start" "$(state)" O
 check "seed: the latest session of P" "$(seen "$P" zagros_b)" 2026-12-03
@@ -97,29 +98,32 @@ load "$GUARD"
 check "a re-install keeps it on" "$(state)" O
 
 echo "== the record trigger"
-login "$S" '2026-12-05 10:00+00'
+login "$S" '2026-12-05 10:00'
 check "a first login of S" "$(seen "$S" zagros_b)" 2026-12-05
 before=$(q "SELECT xmin FROM goat_identity_seen WHERE identity_id = '$S';")
-login "$S" '2026-12-05 18:00+00'
+login "$S" '2026-12-05 18:00'
 check "a second login the same day writes no new row version" \
   "$(q "SELECT xmin FROM goat_identity_seen WHERE identity_id = '$S';")" "$before"
-login "$S" '2026-12-04 10:00+00'
+login "$S" '2026-12-04 10:00'
 check "an earlier date never moves it back" "$(seen "$S" zagros_b)" 2026-12-05
-login "$S" '2026-12-07 08:00+00'
+login "$S" '2026-12-07 08:00'
 check "a later day moves it on" "$(seen "$S" zagros_b)" 2026-12-07
+W=66666666-6666-4666-8666-666666666666
+as_kratos "SET TimeZone = 'Pacific/Kiritimati'; INSERT INTO sessions (identity_id, issued_at) VALUES ('$W', '2026-12-09 23:30');" >/dev/null
+check "the date is the UTC date whatever the session's TimeZone" "$(seen "$W" zagros_b)" 2026-12-09
 check "the Kratos role cannot read the table" \
   "$(as_kratos "SELECT count(*) FROM goat_identity_seen;" 2>&1 | grep -c 'permission denied')" 1
 
 echo "== another site's row is kept as it came"
 q "SET session_replication_role = replica; INSERT INTO goat_identity_seen VALUES ('$S', 'zagros_a', '2026-12-09');" >/dev/null
-login "$S" '2026-12-08 08:00+00'
+login "$S" '2026-12-08 08:00'
 check "this site's row" "$(seen "$S" zagros_b)" 2026-12-08
 check "zagros_a's row is untouched" "$(seen "$S" zagros_a)" 2026-12-09
 
 echo "== a goatnet of one site: no node, no row, the login still succeeds"
 node ''
 U=44444444-4444-4444-8444-444444444444
-login "$U" '2026-12-08 08:00+00'
+login "$U" '2026-12-08 08:00'
 check "the login's session" "$(q "SELECT count(*) FROM sessions WHERE identity_id = '$U';")" 1
 check "no row for U" "$(q "SELECT count(*) FROM goat_identity_seen WHERE identity_id = '$U';")" 0
 q "ALTER TABLE sessions DISABLE TRIGGER goat_identity_seen_record;" >/dev/null
@@ -129,7 +133,7 @@ check "no seed with no node" "$(q "SELECT count(*) FROM goat_identity_seen WHERE
 echo "== the apply of a replicated session does not fire it"
 node zagros_b_kratos
 V=55555555-5555-4555-8555-555555555555
-q "SET session_replication_role = replica; INSERT INTO sessions (identity_id, issued_at) VALUES ('$V', '2026-12-08 08:00+00');" >/dev/null
+q "SET session_replication_role = replica; INSERT INTO sessions (identity_id, issued_at) VALUES ('$V', '2026-12-08 08:00');" >/dev/null
 check "no row for a session the apply wrote" "$(q "SELECT count(*) FROM goat_identity_seen WHERE identity_id = '$V';")" 0
 
 if (( fails > 0 )); then

@@ -1352,7 +1352,7 @@ END $$;
 DO $$
 BEGIN
   IF to_regclass('public.sessions') IS NULL
-     OR (SELECT count(*) FROM pg_attribute WHERE attrelid = 'public.sessions'::regclass AND NOT attisdropped
+     OR (SELECT count(*) FROM pg_attribute WHERE attrelid = to_regclass('public.sessions') AND NOT attisdropped
            AND attname IN ('identity_id', 'issued_at')) < 2 THEN
     RETURN;
   END IF;
@@ -1360,7 +1360,9 @@ BEGIN
   -- Runs as the installer: the role Kratos logs in as needs no right on the
   -- table. A goatnet of one site has no Spock node and writes nothing; there a
   -- NULL site would fail the insert and with it the login. A later login on
-  -- the same day writes nothing, so nothing replicates.
+  -- the same day writes nothing, so nothing replicates. Kratos stores
+  -- issued_at as UTC without zone, so its date is the UTC date at any
+  -- session TimeZone.
   CREATE OR REPLACE FUNCTION goat_identity_seen_record() RETURNS trigger
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $f$
   DECLARE
