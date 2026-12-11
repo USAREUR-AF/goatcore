@@ -405,9 +405,9 @@ documents for the node it runs on, visible only from inside the goatnet.
   `tunnel_local`), port 8740. The tunnel has one peer, the receiver, so only they reach it, and only through the tunnel;
   nothing is opened on the public address. The documents carry feed names, states and counts and no addresses. The role
   refuses `receiver: true` without a tunnel address, and removes the unit when it is not declared. The receiver reads
-  `/api/v1/health` (200 when every feed is sending; 503 naming each feed that is not, `waiting-for-input` meaning
-  nothing is arriving from upstream) and `/api/v1/status` (per feed: `received` from upstream, `datagrams` forwarded to
-  them).
+  `/api/v1/health` (200 when every outbound feed is sending and every inbound feed receiving; 503 naming each feed that
+  is not, `waiting-for-input` meaning nothing is arriving) and `/api/v1/status` (per feed: `received` from upstream,
+  `datagrams` forwarded to them; for an inbound feed, what they sent and what was published).
 - **Visibility:** the mesh ACL is the outer gate. For a named audience, publish the monitor as an external service
   with `door: admit` and `host_class: INFRA` ([ADR 1254](../adr/1254-external-service-admit-door-sign-in-and-admission-by-organization-nation-group-or-email.md),
   [`external-service-golden-path.md`](external-service-golden-path.md) §"Door `admit`"). goat then signs people in and
@@ -424,12 +424,13 @@ documents for the node it runs on, visible only from inside the goatnet.
 - **The node header shows:** service uptime, the receiver's label (never its address), transport and format, and the
   encryption stage.
 - **Colours tell feeds apart:** each feed card takes its own colour, used for its top rule and its chart.
-- **Inbound feeds (designed, not built; §2a).** A feed carries `direction` (`outbound` when absent). An inbound feed card
-  shows received, published, `rejected_source`, `rejected_format`, `rate_dropped`, `publish_failed` and the last receive,
-  and its state is `receiving`, `waiting-for-input` (nothing for 30 s), `publish-error` or `stopped`. `/api/v1/health`
-  answers 503 naming an inbound feed that is not `receiving`; `/api/v1/modifications` shows `unchanged` for it. The
-  receiver's view (`monitor.receiver`) shows the outside system the same counts. `goat-ingress` writes the document
-  beside the sender's.
+- **Inbound feeds (built; §2a).** A feed carries `direction` (`outbound` when absent). An inbound feed card
+  shows received, published, `rejected_source`, `rejected_format`, `rate_dropped`, `publish_failed` and bytes over the
+  same windows, the declared port, SAC/SIC, categories and rate ceiling, and the last receive and publish. Its state is
+  `receiving`, `waiting-for-input` (nothing published for 30 s), `publish-error` or `stopped`. `/api/v1/health` answers
+  503 naming an inbound feed that is not `receiving`; `/api/v1/modifications` shows `unchanged` for it. The receiver's
+  view (`monitor.receiver`) serves the same documents, so the outside system sees the same counts. `goat-ingress`
+  writes the document beside the sender's (`ops/simple-bn/tests/test_monitor_inbound.py`).
 
 **Schema `goat.boundary-status/v1`.** The status file is the contract between any boundary service and the monitor.
 
