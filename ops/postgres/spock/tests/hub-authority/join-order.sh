@@ -8,6 +8,8 @@
 #
 #   1. site_two is the hub's first peer: neither side has a subscription in
 #      netbird, so the join is not checked (ADR 1311) and passes unadmitted.
+#      Run again once both subscriptions exist, it still passes: the hub
+#      already subscribes from site_two.
 #   2. site_three joins once the hub has a peer: refused (GB-646) until
 #      admit-site.yml writes its admit_site at the hub and the hub's applier
 #      records it applied; then it passes.
@@ -125,6 +127,21 @@ cat > "$WORK/join-check.yml" <<'EOF'
         name: spock-mesh-peering
         tasks_from: join-check.yml
 EOF
+# The same check, then what its query at the hub answered, refused or not.
+sed -e '/^  tasks:$/,$d' "$WORK/join-check.yml" > "$WORK/peer-answer.yml"
+cat >> "$WORK/peer-answer.yml" <<'EOF2'
+  tasks:
+    - name: The join check, and the hub's answer
+      block:
+        - name: The join check
+          ansible.builtin.include_role:
+            name: spock-mesh-peering
+            tasks_from: join-check.yml
+      always:
+        - name: The hub's answer
+          ansible.builtin.debug:
+            msg: "peer answer: {{ spock_mesh_join_remote.results[0].stdout | default('none') }}"
+EOF2
 HUB_SITE=site_hub   # goatnet_hub_site for the plays; empty is a goatnet that names no hub
 play() { # play <log> <playbook> [ansible-playbook args...]
   local log="$1" pb="$2"; shift 2
@@ -165,13 +182,27 @@ apply_at_hub() {
   HUB_DIRECTIVES_ENV_FILE="$WORK/directives-hub.env" bash "$APPLIER" | sed "s/^/      [hub] /"
 }
 authorized() { q hub "SELECT goat_hub_authorized('$1');"; }
+# What the join check's query at the hub answered for <site>, as the role
+# registered it: "<count>|t" or "<count>|f", whether the hub has <site>'s
+# subscription. The stand-in docker of spock-mesh-peering's tests/join-check
+# refuses any other shape.
+peer_answer() { # peer_answer <site>
+  local log="$WORK/peer-answer-$1-$RANDOM.log"
+  play "$log" peer-answer.yml -e joiner="$1" || true
+  sed -n 's/^ *"msg": "peer answer: \(.*\)"$/\1/p' "$log"
+}
 sub_status() { q hub "SELECT status FROM spock.sub_show_status() WHERE subscription_name = '$1';" | tr -d '[:space:]'; }
 
 echo "1. the hub's first peer"
 join two pass "site_two, first join, not admitted"
 subscribe two
+# join-node phase 13 runs site_two's Spock wiring again once the hub subscribes
+# from it: the hub already has that subscription, so it is not checked there.
+expect_eq "the join check's answer at the hub for site_two" "$(peer_answer two)" "1|t"
+join two pass "site_two again, the hub already subscribing from it, not admitted"
 
 echo "2. a site joins once the hub has a peer"
+expect_eq "the join check's answer at the hub for site_three" "$(peer_answer three)" "1|f"
 join three refused "site_three, not admitted"
 expires="$(q hub "SELECT to_char((now() + interval '1 day') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"+00:00\"');")"
 rc=0

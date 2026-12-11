@@ -4,7 +4,8 @@
 #   this site's subscriptions and the peers it has none from: FAKE_SUBS_<container>,
 #     "<count>|<node> <node>..." (default "0|");
 #   a peer's subscriptions and whether it has one from this site:
-#     FAKE_SUBS_<container>, "<count>|t" or "<count>|f" (default "0|f");
+#     FAKE_SUBS_<container>, "<count>|t" or "<count>|f" (default "0|f"), the
+#     shape join-order.sh proves the real query answers; any other is refused;
 #   goat_hub_authorized: true for the nodes FAKE_AUTH_<container> lists
 #     (space-separated); the array form prints those it does not list.
 # Each authorization read goes to $FAKE_LOG as "<container> <nodes>".
@@ -30,7 +31,12 @@ elif [[ "$sql" =~ goat_hub_authorized\(\'([a-z0-9_]+)\'\) ]]; then
 elif [[ "$sql" == *"string_agg(n,"* ]]; then
   echo "${!subs_var:-0|}"
 elif [[ "$sql" == *"EXISTS (SELECT 1 FROM spock.subscription"* ]]; then
-  echo "${!subs_var:-0|f}"
+  # The shape the real query answers (ops/postgres/spock/tests/hub-authority/join-order.sh
+  # checks it on real Spock); a case written in any other shape is refused.
+  ans="${!subs_var:-0|f}"
+  [[ "$sql" == *"THEN 't' ELSE 'f' END"* ]] || { echo "stand-in docker: the peer query no longer spells t and f: $sql" >&2; exit 1; }
+  [[ "$ans" =~ ^[0-9]+\|[tf]$ ]] || { echo "stand-in docker: $subs_var='$ans' is not <count>|t or <count>|f" >&2; exit 1; }
+  echo "$ans"
 else
   echo "stand-in docker: no answer for: $sql" >&2
   exit 1
