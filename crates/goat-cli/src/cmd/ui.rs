@@ -6,7 +6,7 @@
 //   - LIVE     — panoscope's `/api/snapshot` (what's actually flowing).
 // They join on the topic key, and the high-value signal is the *mismatch*
 // between the two facets — `declared ✓ + live ✗` (registered but idle) and
-// `live ✓ + declared ✗` (publishing but never declared — the DRS/F-162
+// `live ✓ + declared ✗` (publishing but never declared — the F-162
 // shape). Both are invisible in either single surface; the merged roster
 // promotes them to a glanceable column.
 //

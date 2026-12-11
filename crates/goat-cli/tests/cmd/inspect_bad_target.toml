@@ -2,8 +2,8 @@
 # specific hint naming the expected shape (`vendor=` / `topic=` /
 # `system=`) before any network IO fires.
 bin.name = "goat"
-args = ["inspect", "drs", "--endpoint", "https://stethoscope.invalid"]
+args = ["inspect", "demo", "--endpoint", "https://stethoscope.invalid"]
 status.code = 1
 stderr = """
-error: target must be `vendor=<prefix>` | `topic=<key>` | `system=<name>`; got `drs`
+error: target must be `vendor=<prefix>` | `topic=<key>` | `system=<name>`; got `demo`
 """

@@ -34,7 +34,7 @@ func buildFDSWithMessages(t *testing.T, messages ...string) []byte {
 	return b
 }
 
-// TestSchema_UploadRejectsFormatFDSMismatch closes the DRS-RCA loop at
+// TestSchema_UploadRejectsFormatFDSMismatch closes the RCA loop at
 // the write boundary: topic declared `protobuf:Track`, vendor uploads
 // a .fds containing only Status + SoftwareVersion → portal returns 422
 // with a structured `format_mismatch` error code carrying the suggested

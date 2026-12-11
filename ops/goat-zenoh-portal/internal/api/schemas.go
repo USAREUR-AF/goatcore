@@ -187,7 +187,7 @@ func (s *Server) uploadSchema(w http.ResponseWriter, r *http.Request) {
 	// crates/stethoscope-checks: a topic that declares a schema-bound
 	// format must upload a body that actually declares that symbol.
 	// Without this gate a vendor can land a permanently-FAIL'ing schema
-	// row that only stethoscope surfaces after the fact (the DRS-RCA
+	// row that only stethoscope surfaces after the fact (the RCA
 	// shape). protobuf-source has already been compiled to protobuf-fds
 	// above, so only two persisted kinds reach here.
 	switch format {

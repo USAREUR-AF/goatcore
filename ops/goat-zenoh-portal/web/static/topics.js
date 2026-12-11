@@ -35,7 +35,7 @@ async function initTopics() {
   // is selected. The dropdown value is the bare "protobuf:" prefix — the
   // message name comes from this field, so a vendor can't submit the old
   // "protobuf:MyMessage" placeholder by leaving the dropdown at a default
-  // (the DRS / F-162 footgun).
+  // (the F-162 footgun).
   const formatSel = document.getElementById("t-format");
   formatSel.addEventListener("change", () => {
     const isProto = formatSel.value.startsWith("protobuf:");
