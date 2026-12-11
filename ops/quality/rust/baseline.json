@@ -199,13 +199,13 @@
           "panoscope-core/src/**"
         ],
         "shards": 1,
-        "measured_at": null,
-        "total": null,
-        "caught": null,
-        "missed": null,
-        "timeout": null,
-        "unviable": null,
-        "score": null
+        "measured_at": "5f73092a2a2dc4851a020e02d3bf065ae0392399",
+        "total": 1513,
+        "caught": 722,
+        "missed": 647,
+        "timeout": 7,
+        "unviable": 137,
+        "score": 0.5274
       }
     }
   },
