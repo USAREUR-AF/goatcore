@@ -396,6 +396,11 @@ fn person(c: &Comb, doc: &Value, p: &Value) -> Value {
         .as_str()
         .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
     {
+        Some(d) if d > c.now.date_naive() => checks.push(check(
+            "dormancy",
+            "fail",
+            format!("last active {d}, after today"),
+        )),
         Some(d) if (c.now.date_naive() - d).num_days() <= c.dormancy_days => {
             checks.push(check("dormancy", "pass", format!("last active {d}")))
         }
@@ -1534,6 +1539,12 @@ mod tests {
         assert_eq!(check_result(find(&es, "a1"), "dormancy"), "pass");
         assert_eq!(check_result(find(&es, "b2"), "dormancy"), "fail");
         assert_eq!(check_result(find(&es, "c3"), "dormancy"), "unrecorded");
+        let mut ahead = doc();
+        ahead["people"][2]["fields"]["last_active"] = json!("2026-12-11");
+        assert_eq!(
+            check_result(find(&comb_of(&ahead), "c3"), "dormancy"),
+            "fail"
+        );
         assert_eq!(
             check_result(find(&es, "b2"), "declared_or_sponsored"),
             "unrecorded"
