@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built in part.** §3, the site a mesh peer enrolled at, is built: `goat_peer_provenance` and its triggers in `ops/postgres/spock/network-serial/netbird.sql`, a `netbird_mgmt` member installed by `spock-mesh-peering`, the backfill in `ops/ansible/roles/spock-mesh-peering/tasks/peer-provenance-backfill.yml`, unit cases in `ops/postgres/spock/tests/network-serial/peer-provenance.sh` and the harness scenario `netbird-c1-peer-provenance-both-sides`. §5, the site that claimed a portal slot, is built: `slots.claimed_site` in `ops/goat-zenoh-portal/internal/registry/migrations/0030_slot_claimed_site.sql`, written by `allocateSlot`, with unit cases in `slot_claimed_site_test.go`; the extract does not read it yet. §2 and §4 are designed, not built. It designs the provenance records that [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md) lists under its consequences ("Identities need provenance"). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted; ADR 1319's passkey ceremony record is designed, not built |
+| Status | **Built in part.** §3, the site a mesh peer enrolled at, is built: `goat_peer_provenance` and its triggers in `ops/postgres/spock/network-serial/netbird.sql`, a `netbird_mgmt` member installed by `spock-mesh-peering`, the backfill in `ops/ansible/roles/spock-mesh-peering/tasks/peer-provenance-backfill.yml`, unit cases in `ops/postgres/spock/tests/network-serial/peer-provenance.sh` and the harness scenario `netbird-c1-peer-provenance-both-sides`. §5, the site that claimed a portal slot, is built: `slots.claimed_site` in `ops/goat-zenoh-portal/internal/registry/migrations/0030_slot_claimed_site.sql`, written by `allocateSlot`, with unit cases in `slot_claimed_site_test.go`, and read by `goatbuilder extract` as the slot's `created_site`. §2 and §4 are designed, not built. It designs the provenance records that [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md) lists under its consequences ("Identities need provenance"). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted; ADR 1319's passkey ceremony record is designed, not built |
 | Gate | Not a gate row. ADR 1237 is listed under "Fast follow after 1.0" in [`goatbuilder-v1-gate.md`](goatbuilder-v1-gate.md) |
 | Companions | [`phoenix-architecture.md`](phoenix-architecture.md); [`island-mode-write-inventory.md`](island-mode-write-inventory.md) (the write classes every new write below must fit) |
 | Audience | Whoever builds the records below, whoever designs `goatbuilder extract` and `goatbuilder import`, and the reviewer of the island-mode classes they use |
@@ -185,6 +185,10 @@ claim. The claim records its site.
   a slot; any other value only from the slot's owner, and only empty or naming the sender.
 - **A portal with no site name** (a one-site goatnet) records `''`, as people and peers there record none.
 - **Slots claimed before this change:** `''`, shown as unrecorded.
+- **Read by `goatbuilder extract`:** `ops/ansible/files/site-extract/portal.sql` reads it as
+  `to_jsonb(s)->>'claimed_site'`, so a registry below version 30 reads null. The extract reports the slot's
+  `created_site` as the site id whose group_vars name that Spock node, as it reports every site field
+  ([`phoenix-site-extract.md`](phoenix-site-extract.md) §4); `''` or null is unrecorded, with the reason. Built.
 
 ## 6. What each record needs
 

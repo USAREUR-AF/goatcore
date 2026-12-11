@@ -167,6 +167,9 @@ pub struct Plan {
     pub cmd: String,
     /// The rebuild's mode, signed into the file.
     pub mode: Mode,
+    /// Each site's Spock node name and its site id, from group_vars: how a
+    /// site a store recorded by node name is reported (`site_field`).
+    pub sites: Vec<(String, String)>,
 }
 
 pub(crate) fn coded(code: &str, what: String) -> anyhow::Error {
@@ -236,6 +239,23 @@ fn site_ids(repo: &Path, declared: &[String]) -> Vec<String> {
         }
     }
     ids.into_iter().collect()
+}
+
+/// Each site's Spock node name, derived as spock-mesh-peering derives it, and
+/// its site id: one pair per site id with a `<site>_hosts` group_vars file.
+fn site_nodes(repo: &Path, declared: &[String]) -> Vec<(String, String)> {
+    site_ids(repo, declared)
+        .into_iter()
+        .filter_map(|id| {
+            let us = id.replace('-', "_");
+            let vars = repo
+                .join("ops/ansible/group_vars")
+                .join(format!("{us}_hosts"))
+                .join("vars.yml");
+            vars.is_file()
+                .then(|| (crate::joinnode::spock_node_name(&vars, &us), id))
+        })
+        .collect()
 }
 
 fn longer_site_endings(repo: &Path, declared: &[String], site: &str) -> Vec<String> {
@@ -408,6 +428,7 @@ pub fn plan(repo: &Path, o: &Options) -> Result<Plan> {
         allowed_signers,
         cmd,
         mode,
+        sites: site_nodes(repo, &sites),
     })
 }
 
@@ -466,6 +487,8 @@ pub struct Head<'a> {
     pub node: &'a str,
     /// The rebuild's mode (ADR 1319 decision 1).
     pub mode: &'a Mode,
+    /// Each site's Spock node name and its site id (`Plan::sites`).
+    pub sites: &'a [(&'a str, &'a str)],
 }
 
 fn unrecorded(why: &str) -> Value {
@@ -491,6 +514,38 @@ fn unix_rfc3339(v: &Value) -> Value {
 }
 
 const NO_CREATED_SITE: &str = "no record on main says which site created it (design §5)";
+const NO_CLAIMED_SITE: &str = "slots.claimed_site is empty: claimed before portal registry version 30, or at a portal with no site (a goatnet of one site)";
+const NO_CLAIMED_SITE_COLUMN: &str = "the portal registry is below version 30, which records the site that claimed a slot (phoenix-provenance.md §5)";
+
+/// A site field the extract reports (`owner_site`, `created_site`) from the
+/// Spock node name its store recorded: the site id whose group_vars name that
+/// node, so that an owner site and a created site compare (design §5).
+/// Unrecorded, saying `none`, when the store recorded no node; unrecorded,
+/// naming the node, when no site or more than one site is that node.
+fn site_field(h: &Head, node: Option<&str>, none: &str) -> Value {
+    let Some(node) = node.filter(|n| !n.is_empty()) else {
+        return unrecorded(none);
+    };
+    if node == h.node {
+        return Value::String(h.site.to_string());
+    }
+    let ids: Vec<&str> = h
+        .sites
+        .iter()
+        .filter(|(n, _)| *n == node)
+        .map(|(_, id)| *id)
+        .collect();
+    match ids[..] {
+        [id] => Value::String(id.to_string()),
+        [] => unrecorded(&format!(
+            "recorded as Spock node {node}, which no site's group_vars name"
+        )),
+        _ => unrecorded(&format!(
+            "recorded as Spock node {node}, which the group_vars of sites {} all name",
+            ids.join(", ")
+        )),
+    }
+}
 
 /// The site's mesh peers from the netbird rows (docs/design/phoenix-provenance.md
 /// §3). Fails closed (GB-651): any live peer with no provenance row is named
@@ -590,7 +645,7 @@ pub fn document(h: &Head, rows: &Rows) -> Result<Value> {
                     "name": s(p, "name"),
                     "roles": { "groups": s(p, "groups"), "metadata_groups": s(p, "public_groups"), "netbird_role": netbird_role },
                     "affiliation": { "aff": s(p, "aff"), "org": s(p, "org") },
-                    "owner_site": s(p, "owner_site"),
+                    "owner_site": site_field(h, p.get("owner_site").and_then(Value::as_str), "kratos.sql gave no owner_site"),
                     "sponsor": sponsor,
                     "created_at": s(p, "created_at"),
                     "created_site": unrecorded(NO_CREATED_SITE),
@@ -617,7 +672,11 @@ pub fn document(h: &Head, rows: &Rows) -> Result<Value> {
                     "owner_site": h.site,
                     "sponsor": sponsor,
                     "created_at": unix_rfc3339(&s(m, "assigned_at")),
-                    "created_site": unrecorded(NO_CREATED_SITE),
+                    "created_site": site_field(
+                        h,
+                        m.get("claimed_site").and_then(Value::as_str),
+                        if m.get("claimed_site").is_none_or(Value::is_null) { NO_CLAIMED_SITE_COLUMN } else { NO_CLAIMED_SITE },
+                    ),
                     "fabric_certificate": leaf,
                     "workloads": s(m, "workloads"),
                 }
@@ -904,6 +963,11 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
     drift::unread_tables(&rows.netbird_config).map_err(|e| coded("GB-652", e))?;
     let now = chrono::Utc::now();
     let taken_at = now.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let sites: Vec<(&str, &str)> = p
+        .sites
+        .iter()
+        .map(|(n, id)| (n.as_str(), id.as_str()))
+        .collect();
     let head = Head {
         goatnet: o.env,
         site: o.site,
@@ -915,6 +979,7 @@ pub fn run(repo: &Path, o: &Options) -> Result<Report> {
         is_hub: p.node == p.hub,
         node: &p.node,
         mode: &p.mode,
+        sites: &sites,
     };
     let doc = document(&head, &rows)?;
     let bytes = canonical(&doc)?;
@@ -1118,6 +1183,13 @@ mod tests {
             "{}",
             p.cmd
         );
+        for pair in [("zagros", "zagros"), ("zagros_b", "zagros-b")] {
+            assert!(
+                p.sites.contains(&(pair.0.to_string(), pair.1.to_string())),
+                "each site's Spock node and site id: {:?}",
+                p.sites
+            );
+        }
         assert!(
             p.allowed_signers
                 .contains(&format!("ana namespaces=\"goat-site-extract\" {SK}\n")),
@@ -1200,6 +1272,11 @@ mod tests {
             is_hub: false,
             node: "zagros_b",
             mode: &HYGIENE,
+            sites: &[
+                ("zagros", "zagros"),
+                ("zagros_b", "zagros-b"),
+                ("zagros_c", "zagros-c"),
+            ],
         }
     }
 
@@ -1410,6 +1487,77 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("no ID console"));
+    }
+
+    #[test]
+    fn a_slot_and_a_person_report_sites_by_site_id_not_spock_node() {
+        let slot_site = |claimed: Option<Value>| {
+            let mut r = rows();
+            match claimed {
+                Some(v) => r.portal[0]["claimed_site"] = v,
+                None => drop(r.portal[0].as_object_mut().unwrap().remove("claimed_site")),
+            }
+            document(&head(), &r).unwrap()["machines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["fields"]["kind"] == "slot")
+                .unwrap()["fields"]["created_site"]
+                .clone()
+        };
+        assert_eq!(
+            slot_site(Some(json!("zagros_b"))),
+            "zagros-b",
+            "this site's node"
+        );
+        assert_eq!(
+            slot_site(Some(json!("zagros"))),
+            "zagros",
+            "another site's node"
+        );
+        let why = |v: Value| v["unrecorded"].as_str().unwrap_or_default().to_string();
+        assert!(
+            why(slot_site(Some(json!("zagros_x")))).contains("Spock node zagros_x"),
+            "a node no site names"
+        );
+        assert!(
+            why(slot_site(Some(json!("")))).contains("claimed_site is empty"),
+            "claimed before version 30, or one site"
+        );
+        assert!(
+            why(slot_site(None)).contains("below version 30"),
+            "a registry with no claimed_site column"
+        );
+        assert!(why(slot_site(Some(Value::Null))).contains("below version 30"));
+        let h = Head {
+            sites: &[
+                ("zagros", "zagros"),
+                ("zagros_x", "zagros-x"),
+                ("zagros_x", "zagros-y"),
+            ],
+            ..head()
+        };
+        let mut r = rows();
+        r.portal[0]["claimed_site"] = json!("zagros_x");
+        let d = document(&h, &r).unwrap();
+        let f = &d["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["fields"]["kind"] == "slot")
+            .unwrap()["fields"];
+        assert!(
+            why(f["created_site"].clone()).contains("zagros-x, zagros-y"),
+            "{f}"
+        );
+        assert_eq!(f["owner_site"], "zagros-b");
+        let d = document(&head(), &rows()).unwrap();
+        for p in d["people"].as_array().unwrap() {
+            assert_eq!(
+                p["fields"]["owner_site"], "zagros-b",
+                "a person's owner_site, recorded as node zagros_b"
+            );
+        }
     }
 
     #[test]

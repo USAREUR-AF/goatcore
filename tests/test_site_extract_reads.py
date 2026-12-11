@@ -90,6 +90,17 @@ INSERT INTO slots VALUES ('slot-b', 150, 'cam-1', 1767225600, 'SENSOR', 'ana', '
   ('slot-c', 350, 'c-1', 1767225600, 'SENSOR', 'dee', '', NULL, NULL),
   ('slot-overlap', 455, 'o-1', 1767225600, 'SENSOR', 'dee', '', NULL, NULL);
 INSERT INTO slot_leaves VALUES ('slot-b', 1, 'old', 1, 1767225700), ('slot-b', 2, '0a', 1798761600, NULL);
+-- Registry version 30: the site that claimed the slot, by its Spock node.
+ALTER TABLE slots ADD COLUMN claimed_site text NOT NULL DEFAULT '';
+UPDATE slots SET claimed_site = 'zagros_b' WHERE slot_id = 'slot-b';
+-- A registry below version 30 has no claimed_site column.
+CREATE SCHEMA below30;
+CREATE TABLE below30.slots (slot_id text PRIMARY KEY, idx bigint, assigned_to text, assigned_at bigint, node_class text,
+  enrolled_by text, workloads text);
+CREATE TABLE below30.slot_leaves (LIKE slot_leaves);
+CREATE TABLE below30.slot_ranges (LIKE slot_ranges);
+INSERT INTO below30.slot_ranges VALUES ('zagros_b', 100, 199);
+INSERT INTO below30.slots VALUES ('slot-old', 120, 'cam-9', 1767225600, 'SENSOR', 'ana', '');
 """,
     "hydra": f"""
 CREATE TABLE hydra_client (id text PRIMARY KEY, client_secret text, scope text, redirect_uris text);
@@ -173,7 +184,12 @@ class SiteExtractReads(unittest.TestCase):
         self.assertEqual(r["netbird"]["service_users"], [{"id": "svc-1", "service_user_name": "deploy"}])
         self.assertEqual([m["slot_id"] for m in r["portal"]], ["slot-b"])
         self.assertEqual(r["portal"][0]["leaf"], {"serial": "0a", "generation": 2, "not_after": 1798761600})
+        self.assertEqual(r["portal"][0]["claimed_site"], "zagros_b", "the claiming site's Spock node (registry version 30)")
         self.assertEqual([c["id"] for c in r["hydra"]], ["portal-zagros-b"])
+
+    def test_a_registry_below_version_30_reads_no_claimed_site(self):
+        got = json.loads(psql("portal_registry", (SQL / "portal.sql").read_text(), schema="below30", site="zagros_b", hub="zagros"))
+        self.assertEqual([(m["slot_id"], m["claimed_site"]) for m in got], [("slot-old", None)])
 
     def test_the_settings_are_read_by_name_and_a_missing_table_is_empty(self):
         _, r = self.read()
