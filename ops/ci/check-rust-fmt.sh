@@ -18,33 +18,27 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-# Packages not checked here yet, each with the pull request that formats it.
-# Remove a name once that pull request has merged.
-#   goat-relay-protocol: #3083
-#   goat-relay: #3084
-#   goat-consistency-console: #3085
-#   goat-consistency-health: #3086
-#   goat-consistency: #3087
-#   relay-auth-probe: #3088
-#   tls-handshake-bench: #3090
-SKIP=" goat-relay-protocol goat-relay goat-consistency-console goat-consistency-health goat-consistency relay-auth-probe tls-handshake-bench "
-
 bad=0
 checked=0
 for manifest in $(git ls-files '*Cargo.toml' | grep -v '^vendor/'); do
   name=$(sed -n '/^\[package\]/,/^\[/s/^name *= *"\([^"]*\)".*/\1/p' "$manifest" | head -n 1)
   [ -n "$name" ] || continue
-  case "$SKIP" in *" $name "*) continue ;; esac
   dir=$(dirname "$manifest")
   checked=$((checked + 1))
-  if ! (cd "$dir" && cargo fmt --check -p "$name" >/dev/null 2>&1); then
-    echo "::error file=$manifest::$name is not formatted: (cd $dir && cargo +1.100.0 fmt -p $name)"
+  # rustfmt writes the diff to stdout; cargo's own errors go to stderr.
+  if ! err=$(cd "$dir" && cargo fmt --check -p "$name" 2>&1 >/dev/null); then
+    if [ -n "$err" ]; then
+      echo "::error file=$manifest::cargo fmt could not check $name"
+      printf '%s\n' "$err"
+    else
+      echo "::error file=$manifest::$name is not formatted: (cd $dir && cargo +1.100.0 fmt -p $name)"
+    fi
     bad=$((bad + 1))
   fi
 done
 
 if [ "$bad" -ne 0 ]; then
-  echo "check-rust-fmt: $bad of $checked packages are not formatted"
+  echo "check-rust-fmt: $bad of $checked packages failed the check"
   exit 1
 fi
 echo "check-rust-fmt: ok, $checked packages formatted"
