@@ -1581,7 +1581,7 @@ export FIXTURE_ACCOUNT=""
 # ops/offboard/test_plugins.py
 export FIXTURE_AWS=""
 
-# crates/goatbuilder/src/doctor.rs
+# crates/goatbuilder/src/doctor/secrets.rs
 export FIXTURE_CLIENT=""
 
 # ops/scripts/test_offboard_subject.py
