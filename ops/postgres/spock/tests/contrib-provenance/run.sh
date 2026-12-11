@@ -3,16 +3,19 @@
 # cache image's contrib header with pgEdge's pinned key, and refuses another
 # key, another primary fingerprint, an absent package, and a header region or
 # signature changed by one byte (so a gpg failure on content is propagated). Reads the cache image,
-# the key's fingerprint and the package version from the Dockerfile.
+# the key's fingerprint and the package version from the Dockerfile, for the
+# major in PG_MAJOR (16 or 18, default 16).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 spock=$(cd "$here/../.." && pwd)
 df="$spock/Dockerfile"
 arg() { sed -n "s/^ARG $1=//p" "$df" | head -1; }
-image=$(arg CONTRIB_CACHE_IMAGE)
+major="${PG_MAJOR:-16}"
+image=$(arg "CONTRIB_CACHE_IMAGE_$major")
 fpr=$(arg PGEDGE_RPM_KEY_FPR)
-pkg="pgedge-postgresql16-contrib-$(arg POSTGRES_CONTRIB_VERSION)-$(arg PGEDGE_CONTRIB_RELEASE)"
-[ -n "$image" ] && [ -n "$fpr" ] || { echo "contrib-provenance: Dockerfile lacks CONTRIB_CACHE_IMAGE or PGEDGE_RPM_KEY_FPR"; exit 1; }
+version=$(arg "POSTGRES_CONTRIB_VERSION_$major")
+pkg="pgedge-postgresql$major-contrib-$version-$(arg PGEDGE_CONTRIB_RELEASE)"
+[ -n "$image" ] && [ -n "$fpr" ] && [ -n "$version" ] || { echo "contrib-provenance: Dockerfile lacks CONTRIB_CACHE_IMAGE_$major, POSTGRES_CONTRIB_VERSION_$major or PGEDGE_RPM_KEY_FPR"; exit 1; }
 docker run --rm -u 0 -v "$spock/build:/b:ro" --entrypoint bash "$image" -c '
 set -u
 pkg=$1; fpr=$2; fails=0

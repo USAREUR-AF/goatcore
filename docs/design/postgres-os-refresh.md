@@ -37,8 +37,12 @@ Dockerfile can fail at `dnf install`:
   and imported into a throwaway rpm database, so the image's keyring does not change.
 - Once Rocky Linux ships a newer point release, its live mirror serves only that
   release's packages. The same-release fixes therefore come from Rocky's archive of
-  the base's own release (`ROCKY_RELEASE`, 9.8), with signature checks against the
+  the base's own release (`ROCKY_URL_16`, 9.8), with signature checks against the
   Rocky key the base already holds. The pinned versions are unchanged.
+- The PostgreSQL 18 image (`PG_MAJOR=18`, [`postgres-18.md`](postgres-18.md)) sits on
+  Rocky Linux 9.9 and has its own list of exact versions, from 9.9 only
+  (`ROCKY_URL_18`). 9.9 is the current release, so its fixes come from the live
+  mirror; when 9.10 ships, `ROCKY_URL_18` moves to the archive.
 
 Before a pgBackRest bump, read the release notes of every version in between for the
 commands the roles run. From 2.58.0 to 2.60.1 two changes touch this deployment, and
