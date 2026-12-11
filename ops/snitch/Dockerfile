@@ -5,7 +5,7 @@
 # Windows operator laptop) can download a working probe binary from the
 # collector at /bin/snitch?os=<goos>&arch=<goarch>. CGO_ENABLED=0 across
 # all targets — pure Go, no native deps.
-FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS build
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS build
 WORKDIR /src
 # The Go Cryptographic Module v1.0.0 (CMVP certificate 5247), for the server and the six
 # probe binaries; cmd/snitch/fips.go sets fips140=only.
