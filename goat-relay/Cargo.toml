@@ -36,7 +36,7 @@ ring = "0.17"
 # Message::Binary(frame.to_vec()). At 100 Mbps single-flow ≈ 14k allocs/sec
 # eliminated. tokio-tungstenite 0.26 is API-compatible apart from the
 # Vec→Bytes flip in Message::Binary; tracked as part of Block 33C readiness.
-tokio-tungstenite = "0.26"
+tokio-tungstenite = "0.30"
 # QUIC transport per ADR 0709 D9. RFC 9221 datagrams (NOT streams) per
 # spec §2; quinn exposes Connection::send_datagram / read_datagram.
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring", "log"] }
