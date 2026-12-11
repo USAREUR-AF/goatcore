@@ -15,9 +15,12 @@ SCRIPT = ROOT / "ops/e2e/vm/types/scapegoat.sh"
 
 
 def host_vars(arch, family=None, run_host=None):
+    # The first line of HOST_VARS, cut in the shell, not by `| head -1`: bash's printf
+    # writes a line at a time, and under pipefail a head that has exited after the first
+    # line ends printf's next write with SIGPIPE, exit 141.
     env = "" if family is None else f"VM_FAMILY={family}; "
     env += "" if run_host is None else f"RUN_HOST={run_host}; "
-    script = f"set -euo pipefail\nHERE={ROOT / 'ops/e2e/vm'}; NODE=vm-node-1; SITE=zagros; VM_ARCH={arch}; {env}\n. {ROOT / 'ops/e2e/vm/vm.sh'}; . {SCRIPT}\nprintf '%s\\n' \"$HOST_VARS\" | head -1\n"
+    script = f"set -euo pipefail\nHERE={ROOT / 'ops/e2e/vm'}; NODE=vm-node-1; SITE=zagros; VM_ARCH={arch}; {env}\n. {ROOT / 'ops/e2e/vm/vm.sh'}; . {SCRIPT}\nprintf '%s\\n' \"${{HOST_VARS%%$'\\n'*}}\"\n"
     p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
     return p.returncode, p.stdout.strip(), p.stderr
 
