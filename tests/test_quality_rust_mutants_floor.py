@@ -82,6 +82,12 @@ class Record(unittest.TestCase):
         self.assertEqual(self.record({"pins": 0.5494, "new": None}, 0.5494, "new", 0.9)[1]["diff_floor"], 0.5494)
         self.assertEqual(self.record({"a": None, "b": 0.7}, None, "a", 0.6)[1]["diff_floor"], 0.6)
 
+    def test_every_scope_under_the_floor_leaves_the_floor(self):
+        rc, b, _ = self.record({"new": None}, 0.5494, "new", 0.527)
+        self.assertEqual(rc, 0)
+        self.assertEqual(b["diff_floor"], 0.5494)
+        self.assertEqual(b["scopes"]["new"]["score"], 0.527)
+
     def test_an_existing_scope_measured_lower_is_refused_and_fails_its_check(self):
         rc, b, out = self.record({"pins": 0.5494, "plan": 0.66}, 0.5494, "plan", 0.60)
         self.assertEqual(rc, 1)
