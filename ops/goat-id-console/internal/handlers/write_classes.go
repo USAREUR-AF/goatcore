@@ -70,8 +70,8 @@ func noWrite(why string) routeClass             { return routeClass{none: true, 
 // decisionActions is the action segment of the browser decision routes.
 var (
 	proposalActions = map[string][]int{
-		"approve": {cOwned}, "reject": {cOwned}, "sponsor-approve": {cOwned}, "sponsor-reject": {cOwned},
-		"retry": {cOwned}, "offboard": {cRevoke}, "offboard-cut": {cRevoke},
+		"approve": {cOwned, cNew}, "reject": {cOwned}, "sponsor-approve": {cOwned}, "sponsor-reject": {cOwned},
+		"retry": {cOwned, cNew}, "offboard": {cRevoke}, "offboard-cut": {cRevoke},
 	}
 	keyActions = map[string][]int{"approve": {cOwned}, "reject": {cOwned}, "revoke": {cRevoke}}
 )
@@ -87,16 +87,19 @@ var routeWriteClasses = map[string]routeClass{
 	// Registered without a method, so it takes every method.
 	"/internal/probation/auth": noWrite("a ForwardAuth decision: reads"),
 
-	// --- machine realm: proposals
+	// --- machine realm: proposals. An approve, retry or restore puts the
+	// proposal on the runner's queue and a claim starts the run; the run ends
+	// in the welcome package's mint (C48), so each needs class 1 too: a run
+	// is not started that could not record its mint.
 	"POST /api/onboard/proposals/{id}/sponsor-approve": cls("C4", cOwned),
 	"POST /api/onboard/proposals/{id}/sponsor-reject":  cls("C4", cOwned),
-	"POST /api/onboard/proposals/{id}/approve":         cls("C4", cOwned),
+	"POST /api/onboard/proposals/{id}/approve":         cls("C4, C48", cOwned, cNew),
 	"POST /api/onboard/proposals/{id}/reject":          cls("C4", cOwned),
 	"POST /api/onboard/proposals/{id}/onboarded":       cls("C8", cOwned),
-	"POST /api/onboard/proposals/{id}/retry":           cls("C9", cOwned),
+	"POST /api/onboard/proposals/{id}/retry":           cls("C9, C48", cOwned, cNew),
 	"POST /api/onboard/proposals/{id}/archive":         cls("C9", cOwned),
-	"POST /api/onboard/proposals/{id}/restore":         cls("C9", cOwned),
-	"POST /api/onboard/proposals/{id}/claim":           cls("C7", cOwned),
+	"POST /api/onboard/proposals/{id}/restore":         cls("C9, C48", cOwned, cNew),
+	"POST /api/onboard/proposals/{id}/claim":           cls("C7, C48", cOwned, cNew),
 	// One route carries both legs' results: the onboard leg is C8 (class 2),
 	// the offboard leg is C11 (class 3).
 	"POST /api/onboard/proposals/{id}/result":         {pick: proposalResultClass, row: "C8, C11, C48"},
@@ -117,8 +120,9 @@ var routeWriteClasses = map[string]routeClass{
 	"POST /api/onboard/email-reference":                noWrite("sends mail"),
 
 	// --- machine realm: follow-up actions. A key reissue is C18 (class 2);
-	// a hold release is C17 (class 3).
-	"POST /api/onboard/actions/{id}/claim":  {pick: actionClass, row: "C18, C17"},
+	// a hold release is C17 (class 3). A key reissue's run ends in the
+	// welcome package's mint (C48), so its claim needs class 1 too.
+	"POST /api/onboard/actions/{id}/claim":  {pick: actionClaimClass, row: "C18, C17, C48"},
 	"POST /api/onboard/actions/{id}/result": {pick: actionResultClass, row: "C18, C17, C48"},
 
 	// --- machine realm: invites
@@ -201,8 +205,8 @@ var routeWriteClasses = map[string]routeClass{
 	"POST /onboarding/{id}/org-attach":     cls("C5, C34", cOwned, cUnique),
 	"POST /onboarding/{id}/org-new":        cls("C5, C31, C33", cOwned, cUnique),
 	"POST /onboarding/{id}/fields":         cls("C5", cOwned),
-	"POST /onboarding/{id}/{action}":       {byAction: proposalActions, row: "C4, C9, C10"},
-	"POST /onboarding/{id}/restore":        cls("C9", cOwned),
+	"POST /onboarding/{id}/{action}":       {byAction: proposalActions, row: "C4, C9, C10, C48"},
+	"POST /onboarding/{id}/restore":        cls("C9, C48", cOwned, cNew),
 	"POST /onboarding/{id}/github":         cls("C6", cOwned),
 	"POST /onboarding/{id}/github-request": noWrite("sends mail"),
 	"POST /onboarding/{id}/repo-access":    cls("C6", cOwned),
@@ -210,9 +214,10 @@ var routeWriteClasses = map[string]routeClass{
 	// The download mints the package's recovery code (C48) on a GET.
 	"GET /onboarding/{id}/welcome": cls("C48", cNew),
 	// A reissue queues an action under a one-pending-per-proposal rule each
-	// site checks alone (C16, shape X3): class 4.
-	"POST /onboarding/{id}/handset-key/reissue": cls("C16 (X3)", cUnique),
-	"POST /onboarding/{id}/device-key/reissue":  cls("C16 (X3)", cUnique),
+	// site checks alone (C16, shape X3): class 4. The action's run ends in
+	// the welcome package's mint (C48): class 1 as well.
+	"POST /onboarding/{id}/handset-key/reissue": cls("C16 (X3), C48", cUnique, cNew),
+	"POST /onboarding/{id}/device-key/reissue":  cls("C16 (X3), C48", cUnique, cNew),
 }
 
 // classBodyLimit is the most of a request body the gate reads to learn a
@@ -275,6 +280,17 @@ func actionClass(s *Server, r *http.Request) ([]int, string) {
 		return []int{cRevoke}, ""
 	}
 	return []int{cOwned}, ""
+}
+
+// actionClaimClass is actionClass for a runner's claim: a key reissue's run
+// ends in the welcome package's mint (C48), so its claim needs class 1 too,
+// and a run that could not record its mint is not started.
+func actionClaimClass(s *Server, r *http.Request) ([]int, string) {
+	classes, refusal := actionClass(s, r)
+	if refusal != "" || slices.Contains(classes, cRevoke) {
+		return classes, refusal
+	}
+	return append(classes, cNew), ""
 }
 
 // actionResultClass is actionClass for a runner's action result

@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -13,8 +14,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/onboardstore"
+	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/pgtest"
+	"github.com/usareur-af/goatcore/ops/goat-id-console/internal/siteid"
 )
 
 // mintRecord is the function every recovery-code mint goes through; it writes
@@ -95,6 +99,31 @@ var mintingPickProbes = map[string]func(t *testing.T){
 			}
 		}
 	},
+	"POST /api/onboard/actions/{id}/claim": func(t *testing.T) {
+		s := newOnboardTestServer(t)
+		ctx := context.Background()
+		p := &onboardstore.Proposal{Sponsor: "op", Env: "zagros", Handle: "claim-probe", Email: "claim-probe@example.org",
+			ManifestJSON: ownedDeveloperManifest, Status: onboardstore.ProposalOnboarded, Complete: true}
+		if err := s.Onboard.CreateProposal(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		reissue, err := s.Onboard.EnqueueAction(ctx, p.ID, onboardstore.ActionReissueHandset, "op")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hold, err := s.Onboard.EnqueueHoldAction(ctx, "zagros", "peer-1", time.Now().UTC(), "peer-one", "op", `{}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, wantNew := range map[string]bool{reissue.ID: true, hold.ID: false} {
+			r := httptest.NewRequest("POST", "/api/onboard/actions/"+id+"/claim", nil)
+			r.SetPathValue("id", id)
+			cs, refusal := actionClaimClass(s, r)
+			if refusal != "" || slices.Contains(cs, cNew) != wantNew {
+				t.Errorf("claim of action %s: classes %v, refusal %q; want class 1: %v", id, cs, refusal, wantNew)
+			}
+		}
+	},
 	"POST /api/onboard/actions/{id}/result": func(t *testing.T) {
 		s := newOnboardTestServer(t)
 		ctx := context.Background()
@@ -116,6 +145,93 @@ var mintingPickProbes = map[string]func(t *testing.T){
 			}
 		}
 	},
+}
+
+// runStartingRoutes queue or start a runner's run that ends in the welcome
+// package's mint (C48): an approve, retry or restore puts a proposal on the
+// runner's queue, a claim starts its run, and a key reissue queues and starts
+// an action whose run re-sends the package. Each needs class 1, so away from
+// the hub with class 1 closed nothing runs that could not record its mint.
+// For the decision route the value lists the actions that start a run.
+var runStartingRoutes = map[string][]string{
+	"POST /api/onboard/proposals/{id}/approve":  nil,
+	"POST /api/onboard/proposals/{id}/retry":    nil,
+	"POST /api/onboard/proposals/{id}/restore":  nil,
+	"POST /api/onboard/proposals/{id}/claim":    nil,
+	"POST /onboarding/{id}/{action}":            {"approve", "retry"},
+	"POST /onboarding/{id}/restore":             nil,
+	"POST /onboarding/{id}/handset-key/reissue": nil,
+	"POST /onboarding/{id}/device-key/reissue":  nil,
+	"POST /api/onboard/actions/{id}/claim":      nil,
+}
+
+func TestEveryRouteThatStartsAMintingRunNeedsClassOne(t *testing.T) {
+	for p, actions := range runStartingRoutes {
+		rc, ok := routeWriteClasses[p]
+		switch {
+		case !ok:
+			t.Errorf("%q starts a run that mints and has no entry in routeWriteClasses", p)
+		case rc.pick != nil:
+			if _, ok := mintingPickProbes[p]; !ok {
+				t.Errorf("%q starts a run that mints and picks its class: add a probe to mintingPickProbes", p)
+			}
+		case len(actions) > 0:
+			for _, a := range actions {
+				if !slices.Contains(rc.byAction[a], cNew) {
+					t.Errorf("%q action %q starts a run that mints (C48) and does not need class 1: %v", p, a, rc.byAction[a])
+				}
+			}
+		default:
+			if !slices.Contains(rc.classes, cNew) {
+				t.Errorf("%q starts a run that mints (C48) and does not need class 1: classes %v", p, rc.classes)
+			}
+		}
+	}
+}
+
+// Away from the hub with class 2 open and class 1 closed, an admin's approve
+// is refused before the proposal reaches the runner's queue, and a runner's
+// claim of a proposal already on the queue is refused before its run starts:
+// the run would end in a mint this site cannot record. Both rows stay as they
+// were. With class 1 open as well, the same claim starts the run.
+func TestClassOneClosedRefusesTheApproveAndTheRunnerNeverStarts(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.DSN(t)
+	away := siteid.Identity{Site: "site_b", Hub: "site_a"}
+	b := siteServerWithClasses(t, dsn, away, siteid.OpenClasses(2))
+
+	pending := &onboardstore.Proposal{Sponsor: "op", Env: "zagros", Handle: "awaiting", Email: "awaiting@example.org",
+		ManifestJSON: ownedDeveloperManifest, Status: onboardstore.ProposalSponsorApproved, Complete: true}
+	queued := &onboardstore.Proposal{Sponsor: "op", Env: "zagros", Handle: "queued", Email: "queued@example.org",
+		ManifestJSON: ownedDeveloperManifest, Status: onboardstore.ProposalApproved, Complete: true}
+	for _, p := range []*onboardstore.Proposal{pending, queued} {
+		if err := b.Onboard.CreateProposal(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pendingBefore, _ := b.Onboard.GetProposal(ctx, pending.ID)
+	queuedBefore, _ := b.Onboard.GetProposal(ctx, queued.ID)
+
+	res := postMachine(t, b.Routes(), "/api/onboard/proposals/"+pending.ID+"/approve", map[string]any{})
+	if !closed(res.code, res.body) || !strings.Contains(res.body, "write class 1") || !strings.Contains(res.body, "C48") {
+		t.Fatalf("approve with class 1 closed = %d %s; want 409 %s naming write class 1 and C48", res.code, res.body, codeWriteClassClosed)
+	}
+	sameRow(t, b, pendingBefore, "the refused approve")
+
+	res = postMachine(t, b.Routes(), "/api/onboard/proposals/"+queued.ID+"/claim", nil)
+	if !closed(res.code, res.body) {
+		t.Fatalf("runner claim with class 1 closed = %d %s; want 409 %s", res.code, res.body, codeWriteClassClosed)
+	}
+	sameRow(t, b, queuedBefore, "the refused claim")
+
+	open := siteServerWithClasses(t, dsn, away, siteid.OpenClasses(1, 2))
+	res = postMachine(t, open.Routes(), "/api/onboard/proposals/"+queued.ID+"/claim", nil)
+	if res.code != http.StatusOK {
+		t.Fatalf("runner claim with classes 1 and 2 open = %d %s; want 200", res.code, res.body)
+	}
+	if got, _ := open.Onboard.GetProposal(ctx, queued.ID); got == nil || got.Status != onboardstore.ProposalOnboarding {
+		t.Fatalf("the accepted claim left the proposal %+v, want %s", got, onboardstore.ProposalOnboarding)
+	}
 }
 
 func TestMintingPickProbes(t *testing.T) {
@@ -178,24 +294,28 @@ func mintCallGraph(t *testing.T) (map[string][]string, func(string) bool) {
 	for name, fd := range decls {
 		calls[name] = names(fd.Body)
 	}
-	memo := map[string]bool{}
-	var reaches func(string) bool
-	reaches = func(name string) bool {
-		if name == mintRecord {
-			return true
+	// The functions that reach the mint are the mint and everything that
+	// calls one of them: a walk back along caller edges, so a cycle in the
+	// call graph cannot hide a caller.
+	callers := map[string][]string{}
+	for name, cs := range calls {
+		for _, c := range cs {
+			callers[c] = append(callers[c], name)
 		}
-		if v, seen := memo[name]; seen {
-			return v
-		}
-		memo[name] = false
-		for _, c := range calls[name] {
-			if reaches(c) {
-				memo[name] = true
-				return true
+	}
+	minting := map[string]bool{mintRecord: true}
+	queue := []string{mintRecord}
+	for len(queue) > 0 {
+		n := queue[0]
+		queue = queue[1:]
+		for _, c := range callers[n] {
+			if !minting[c] {
+				minting[c] = true
+				queue = append(queue, c)
 			}
 		}
-		return false
 	}
+	reaches := func(name string) bool { return minting[name] }
 	routes := map[string][]string{}
 	ast.Inspect(decls["Routes"].Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
