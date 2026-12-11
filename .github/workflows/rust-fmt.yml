@@ -1,0 +1,50 @@
+name: rust-fmt
+
+# Every Rust package in the repository is formatted with rustfmt at the pinned
+# toolchain (ADR 0707). ops/ci/check-rust-fmt.sh finds each package from its
+# Cargo.toml, so a new crate is checked without editing this file, and names
+# every package that is not formatted with the command that fixes it.
+# Formatting needs no build and no dependency download: the job takes seconds.
+
+on:
+  pull_request:
+    paths:
+      - '**/*.rs'
+      - '**/Cargo.toml'
+      - '**/rustfmt.toml'
+      - '**/.rustfmt.toml'
+      - 'ops/ci/check-rust-fmt.sh'
+      - '.github/workflows/rust-fmt.yml'
+  push:
+    branches: [main]
+    paths:
+      - '**/*.rs'
+      - '**/Cargo.toml'
+      - '**/rustfmt.toml'
+      - '**/.rustfmt.toml'
+      - 'ops/ci/check-rust-fmt.sh'
+      - '.github/workflows/rust-fmt.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-fmt-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  fmt:
+    name: rust-fmt
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.100.0
+          components: rustfmt
+      - name: every Rust package is formatted
+        run: ops/ci/check-rust-fmt.sh
