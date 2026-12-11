@@ -1,0 +1,8 @@
+---
+# The onboard runner's Kratos revoker login over postgres-a's Unix socket
+# (roles/onboard-runner, onboard_runner_db_socket; ADR 1323 decision 2).
+# postgres_a_socket_clients is one list per deployment: put this entry beside
+# the other socket clients' entries, not in a list of its own.
+onboard_runner_db_socket: true
+postgres_a_socket_clients:
+  - {name: onboard-runner, database: kratos, role: goat_identity_revoker, uid: 65532}

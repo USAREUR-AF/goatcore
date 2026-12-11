@@ -421,6 +421,9 @@
          if onboard_runner_kratos_revoker_file.content is defined else '' }}
   no_log: true
 
+- name: The Kratos revoker login over postgres-a's Unix socket
+  ansible.builtin.include_tasks: db-socket.yml
+
 - name: Render the compose env-file (mint credentials — 0600)
   diff: false
   ansible.builtin.template:
