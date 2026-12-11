@@ -146,6 +146,11 @@
       from the SPIRE group_vars, or portal_spiffe_helper_image).
     quiet: true
 
+# portal_db_socket: its own checks, alone in db-socket-gate.yml so a test can
+# run them without docker.
+- name: goat-zenoh-portal-store | gate — the socket switch
+  ansible.builtin.include_tasks: db-socket-gate.yml
+
 - name: goat-zenoh-portal-store | gate — summary
   ansible.builtin.debug:
     msg: >-

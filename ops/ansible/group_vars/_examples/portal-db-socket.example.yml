@@ -1,0 +1,21 @@
+---
+# goat-zenoh-portal on postgres-a's Unix socket (ADR 1323 decision 2;
+# roles/goat-zenoh-portal-store, portal_db_socket). The site's group_vars list
+# the portal once per database it reads, with the role it signs in as and the
+# uid it runs as; tasks/postgres-a-hba.yml (mgmt-host.yml, site-bootstrap.yml)
+# writes a `local <database> portal scram-sha-256` line for each, and the
+# portal role refuses the switch until postgres-a has loaded them. Run
+# mgmt-host.yml with the entries first, then portal-deploy.yml with the switch.
+#
+# A site has one postgres_a_socket_clients list with every client in it. The
+# registry's database is portal_db_database (goat_admin on a goatnet born on
+# the admin stores' shared database, ADR 1296); netbird only with
+# portal_netbird_ledger_enabled.
+postgres_a_socket_clients:
+  - {name: goat-zenoh-portal, database: goat_admin, role: portal, uid: 65532}
+  - {name: goat-zenoh-portal, database: netbird, role: portal, uid: 65532}
+
+portal_store: postgres
+admin_stores_shared_database: true
+portal_netbird_ledger_enabled: true
+portal_db_socket: true

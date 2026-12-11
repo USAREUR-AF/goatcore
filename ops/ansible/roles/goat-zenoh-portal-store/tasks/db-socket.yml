@@ -1,0 +1,88 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# db-socket.yml: with portal_db_socket, the portal's registry and NetBird
+# ledger DSNs name postgres-a's Unix socket (ADR 1323 decision 2;
+# docs/design/validated-encryption-every-hop.md row 5). Read-only checks, run
+# after the gate and before anything is rendered or started:
+#
+#   1. postgres-a keeps its socket in a named volume mounted at
+#      /run/postgresql; its name goes into portal_db_socket_volume, which the
+#      portal's compose file mounts read only as an external volume (the
+#      portal's compose project is not postgres-a's).
+#   2. postgres-a has loaded a `local <database> <portal_db_user>
+#      scram-sha-256` line for each database the portal reads, above its
+#      first `local` rule for user all. tasks/postgres-a-hba.yml writes those
+#      lines from postgres_a_socket_clients in mgmt-host.yml and
+#      site-bootstrap.yml; portal-deploy.yml is a play of its own, so the
+#      portal moves onto the socket only once they are loaded.
+#
+# Nothing here writes to postgres-a: docker inspect and one SELECT through
+# docker exec, as the image's user over the socket.
+
+- name: goat-zenoh-portal-store | socket — where postgres-a keeps its socket
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - -f
+      - "{% raw %}{{range .Mounts}}{{if eq .Destination \"/run/postgresql\"}}{{.Type}} {{.Name}}{{end}}{{end}}{% endraw %}"
+      - "{{ portal_db_container }}"
+  register: gzps_socket_mount
+  changed_when: false
+  check_mode: false
+
+- name: goat-zenoh-portal-store | socket — postgres-a keeps its socket in a named volume
+  ansible.builtin.assert:
+    that:
+      - gzps_socket_mount.stdout.split() | length == 2
+      - gzps_socket_mount.stdout.split()[0] == 'volume'
+      - gzps_socket_mount.stdout.split()[1] is search('(^|_)postgres-a-run$')
+    fail_msg: >-
+      {{ inventory_hostname }}: {{ portal_db_container }} does not keep its
+      socket in the postgres-a-run volume (found:
+      {{ gzps_socket_mount.stdout | trim or 'no mount at /run/postgresql' }}).
+      Run mgmt-host.yml so postgres-a is recreated from the current compose
+      file, then this play again. Nothing was changed.
+    quiet: true
+
+- name: goat-zenoh-portal-store | socket — the volume the portal mounts
+  ansible.builtin.set_fact:
+    portal_db_socket_volume: "{{ gzps_socket_mount.stdout.split()[1] }}"
+
+- name: goat-zenoh-portal-store | socket — the local rules postgres-a has loaded
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - "{{ portal_db_container }}"
+      - psql
+      - -U
+      - postgres
+      - -XAtc
+      - >-
+        SELECT array_to_string(database, ',') || ' ' || array_to_string(user_name, ',')
+        || ' ' || auth_method
+        FROM pg_hba_file_rules WHERE type = 'local' AND error IS NULL
+        ORDER BY line_number
+  register: gzps_socket_rules
+  changed_when: false
+  check_mode: false
+
+- name: goat-zenoh-portal-store | socket — postgres-a signs the portal in by password on each database
+  vars:
+    _rules: "{{ gzps_socket_rules.stdout_lines | map('trim') | select | list }}"
+    _first_all: "{{ (_rules | select('match', '\\S+ all ') | list + [''])[0] }}"
+    _above: "{{ _rules[:_rules.index(_first_all)] if _first_all in _rules else _rules }}"
+    _want: >-
+      {{ portal_db_socket_databases | product([portal_db_user ~ " scram-sha-256"]) | map("join", " ") | list }}
+  ansible.builtin.assert:
+    that:
+      - _want | difference(_above) | length == 0
+    fail_msg: >-
+      {{ inventory_hostname }}: postgres-a has not loaded
+      {{ _want | difference(_above) | to_json }} above its first local rule for
+      every role. Add the portal to postgres_a_socket_clients and run
+      mgmt-host.yml (tasks/postgres-a-hba.yml writes the lines), then this play
+      again. Nothing was changed.
+    quiet: true
