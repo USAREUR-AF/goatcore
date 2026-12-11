@@ -2,15 +2,15 @@
 
 Decision: [ADR 1303](../adr/1303-the-mesh-takes-netbirds-hybrid-ml-kem-key-after-an-upgrade-and-a-50-peer-load-test.md) (Accepted 2026-12-10; each goatnet's rollout follows the ladder and its own per-peer probe, not goatbuilder 1.0). Tracking: [goatcore #2699](https://github.com/USAREUR-AF/goatcore/issues/2699), which links every pull request. Upstream: [netbirdio/netbird#7098](https://github.com/netbirdio/netbird/pull/7098), watch row 5 of [`upstream-netbird-wireguard-watch.md`](upstream-netbird-wireguard-watch.md).
 
-Status: built in part, measured in part. The version of record is v0.85.0; the development goatnet's management and signal server run it with ML-KEM off (a pin change in that goatnet's overlay, step 3). The ML-KEM settings are built on every enrollment surface, and the load test is measured (steps 2 to 4). No goatnet has ML-KEM on (step 5, not built).
+Status: built in part, measured in part. The version of record is v0.85.0. The fork and goat-client are on it, and the development goatnet's management, signal server and host agents are pinned at it, except one declared site whose hosts serve another goatnet's bench (step 3). The ML-KEM settings are built on every enrollment surface, and the load test is measured (steps 2 to 4). ML-KEM is set to permissive for the development goatnet only, not yet deployed there (step 5).
 
 ## What exists today
 
 | Part | Today |
 |---|---|
-| NetBird version of record | v0.85.0 (`ops/upstream/deps/netbird.yaml`, `NETBIRD_REF` of the `netbird-mgmt` build). Each goatnet moves its management and signal server by its own pin; host agents are pinned per goatnet (`netbird_version` in its overlay) and goat-client embeds the fork branch below, and both move in step 3 |
+| NetBird version of record | v0.85.0 (`ops/upstream/deps/netbird.yaml`, `NETBIRD_REF` of the `netbird-mgmt` build). Each goatnet moves its management and signal server by its own pin; host agents are pinned per goatnet (`netbird_version` in its overlay); goat-client embeds the fork below |
 | Stock images | management 0.68.3, relay 0.82.0 (same file, `facts`) |
-| goat-client's embedded client | fork branch `goat/extra-root-ca` of USAREUR-AF/netbird; fork pull requests #4 to #9 sign the network map |
+| goat-client's embedded client | `main` of USAREUR-AF/netbird at `973ea134`: upstream v0.85.0 synced in by fork pull request #16, keeping the network-map signing (fork pull requests #4 to #9, #19) and `ExtraRootCAsPEM`; goat-client's `go.mod` replaces `github.com/netbirdio/netbird` with it (goat-client #23) |
 | Mesh key exchange | X25519 only, on every goatnet |
 | Rosenpass | off on every goatnet (`rosenpass_enabled: false`, `ops/ansible/group_vars/all.yml`) |
 | Post-quantum probe | `ops/ci/check-rosenpass-pq-actually-negotiated.sh` (Rosenpass only) |
@@ -24,9 +24,9 @@ One pull request per step. Each step's record (pull request, measurement file) i
 |---|---|---|---|
 | 1 | Tracking: watch row 5, #2699 owning the whole effort, ADR 1303, this document | Merged on green main | built: merged; ADR 1303 Accepted |
 | 2 | Load-test environment of about 50 peers; first run reproduces the Rosenpass Signal saturation at the pinned version | A recorded run under `docs/measurements/` that shows the saturation | measured: run 1 reproduces the saturation (0 of 50 peers reach the full mesh, every uplink at its cap; [`netbird-load-test-2026-12`](../measurements/netbird-load-test-2026-12/README.md)) |
-| 3 | Upgrade without post-quantum: fork sync to the latest stable release, management, signal, relay, host agents and goat-client together | Load test, goat's NetBird tests and acceptance pass on the upgrade | built in part, measured in part: the `netbird-mgmt` build at v0.85.0 with three patches is built, and run 2 measures it with 50 v0.85.0 clients, ML-KEM off, forming the full mesh as v0.71.4 did; the development goatnet's management and signal server run v0.85.0 with ML-KEM off (its overlay's pin change); fork sync, host agents and goat-client not built; goat's NetBird tests and acceptance on the upgrade not measured |
+| 3 | Upgrade without post-quantum: fork sync to the latest stable release, management, signal, relay, host agents and goat-client together | Load test, goat's NetBird tests and acceptance pass on the upgrade | built in part, measured in part: the `netbird-mgmt` build at v0.85.0 with three patches is built, and run 2 measures it with 50 v0.85.0 clients, ML-KEM off, forming the full mesh as v0.71.4 did; built: fork sync to v0.85.0 (USAREUR-AF/netbird #16, fork `main` `973ea134`); built: goat-client embeds it (goat-client #23 and #25); built: the development goatnet's overlay pins its management and signal server, and the host agents (`netbird_version`) of every site with hosts of its own, at v0.85.0, while one declared site whose hosts serve another goatnet's bench keeps its earlier pin; the deploy follows that goatnet's run plan; not built: host-agent pins on the other goatnets; not measured: goat's NetBird tests and acceptance on the upgrade |
 | 4 | ML-KEM: `pq_mlkem_enabled` and `pq_mlkem_strict` plumbed like `rosenpass_enabled`; `goat admin pqc` and `goat client pqc` drive ML-KEM; per-peer runtime probe | Load test on v0.85.0 (the first stable release with #7098), permissive and strict, mixed client versions, measured against the Rosenpass run | measured in part: runs 3 and 4 (permissive, strict), run 5 (mixed v0.71.4 and v0.85.0 clients), the 12-hour permissive soak and run 6 (the 128-message signal-server queue) form the full mesh at 50 peers, every connected v0.85.0 pair holding the ML-KEM-1024 pre-shared key, no rekey failed; built: the `pq_mlkem_enabled` and `pq_mlkem_strict` settings on every enrollment surface (see Settings); built: the management floor (`ops/ansible/netbird-pq-mlkem-floor.yml`); built: `goat admin pqc` and `goat client pqc` `on`, `strict`, `off` drive ML-KEM on a NetBird client (`crates/goat-cli/src/cmd/admin.rs`); built: the per-peer probe (acceptance rows `mlkem-pq-negotiated`, `mlkem-pq-strict`); not built: the same `pqc` states on goat-clientd |
-| 5 | Rollout up the ladder, the development goatnet first; it does not wait for goatbuilder 1.0 | The probe passes on each goatnet before the next | not built |
+| 5 | Rollout up the ladder, the development goatnet first; it does not wait for goatbuilder 1.0 | The probe passes on each goatnet before the next | set to permissive for the development goatnet only, not yet deployed there; not measured: the per-peer probe on any goatnet |
 
 ## Load-test environment (step 2)
 
@@ -58,7 +58,7 @@ Both default to `false` in `ops/ansible/group_vars/all.yml`; `ops/ansible/group_
 | Operator onboarding bundle (`ops/ansible/templates/operator-onboard/bundle.md.j2`) | `pq_mlkem_up_flags` on each join command | built |
 | goat-get goatnet facts and the onboard-runner's goat profile | `netbird_pq_mlkem` = `off`, `permissive` or `strict` (`NETBIRD_PQ_MLKEM` for the runner) | built |
 | `goat admin onboard` join command (`crates/goat-cli/src/cmd/admin.rs`) | the profile's `netbird_pq_mlkem`; absent or unparseable is off | built |
-| Enrollment bundle for goat-client (`ops/enrollment`) | `--inner-mesh-enable-pq-mlkem`, `--inner-mesh-pq-mlkem-strict`; CBOR `pq_mlkem_enabled`, `pq_mlkem_strict` | built; goat-client reading them not built |
+| Enrollment bundle for goat-client (`ops/enrollment`) | `--inner-mesh-enable-pq-mlkem`, `--inner-mesh-pq-mlkem-strict`; CBOR `pq_mlkem_enabled`, `pq_mlkem_strict` | built; goat-client reads them (goat-client #23) |
 | `ops/preflight-enrollment.sh` | `PQ_MLKEM` = `off`, `permissive` or `strict` | built |
 | Onboarding console and its emails (`ops/goat-id-console`) | `NOTIFY_PQ_MLKEM` = `off`, `permissive` or `strict`, from `id_admin_console_notify_pq_mlkem`; refused with `NOTIFY_ROSENPASS` | built |
 | Parity report (`ops/pins/parity-capabilities.yaml`) | both settings as capability rows | built |
