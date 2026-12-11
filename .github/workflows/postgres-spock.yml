@@ -298,6 +298,11 @@ jobs:
       - name: The Unix socket signs in by peer through postgres-a-local, kept by the entrypoint
         run: bash ops/postgres/spock/tests/local-ident/run.sh postgres-spock:smoke
 
+      - name: Each database admits only its owner and the roles named for it
+        env:
+          IMAGE: postgres-spock:smoke
+        run: bash ops/postgres/spock/tests/database-connect/run.sh
+
       - name: Two-instance Spock replication
         run: |
           set -euo pipefail
