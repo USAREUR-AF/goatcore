@@ -1,6 +1,6 @@
 module github.com/usareur-af/goatcore/ops/smoketest
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/pion/stun/v3 v3.1.5

@@ -28,7 +28,7 @@
 #
 # Source is the upstream release tag v1.11.2, checked against its commit, the
 # version ops/pins/fleet-pins.yaml runs, with one patch (tls-groups.patch).
-# Upstream builds v1.11.2 with Go 1.23.6; this builds it with Go 1.26.11, the first Go whose crypto/tls has
+# Upstream builds v1.11.2 with Go 1.23.6; this builds it with Go 1.26.12, whose crypto/tls has
 # SecP256r1MLKEM768. Upstream links with cgo only for the sqlite datastore
 # (github.com/mattn/go-sqlite3). goat runs SPIRE on Postgres, so this builds
 # without cgo: the whole binary is the one Go toolchain build, and the sqlite
@@ -67,7 +67,7 @@ ARG BASE_RUNTIME_STATIC=cgr.dev/chainguard/static:latest@sha256:fc42af33e643f20d
 # The Go build stage is the upstream golang image, not the go-build role: the
 # Chainguard Go image carries no lib/fips140 snapshots, so GOFIPS140 cannot
 # select the validated module there.
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS gobuild
+FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS gobuild
 ENV CGO_ENABLED=0 \
     GOFIPS140=v1.0.0-c2097c7c \
     GOTOOLCHAIN=local \

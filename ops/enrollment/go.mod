@@ -1,6 +1,6 @@
 module github.com/usareur-af/goatcore/ops/enrollment
 
-go 1.26.11
+go 1.26.12
 
 require (
 	filippo.io/age v1.3.1

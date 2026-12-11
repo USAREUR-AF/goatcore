@@ -1,6 +1,6 @@
 module github.com/usareur-af/goatcore/ops/goat-id-console
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.42.1

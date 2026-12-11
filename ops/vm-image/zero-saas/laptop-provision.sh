@@ -9,7 +9,7 @@
 #   bash laptop-provision.sh <git-bundle> <commit>
 set -euo pipefail
 BUNDLE="$1"; COMMIT="$2"
-GO_VERSION="${GO_VERSION:-1.26.11}"; YQ_VERSION="${YQ_VERSION:-v4.44.3}"
+GO_VERSION="${GO_VERSION:-1.26.12}"; YQ_VERSION="${YQ_VERSION:-v4.44.3}"
 ARCH="$(dpkg --print-architecture)"
 say() { printf '\n=== %s ===\n' "$*"; }
 
