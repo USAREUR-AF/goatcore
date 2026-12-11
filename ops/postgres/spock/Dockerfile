@@ -1,11 +1,19 @@
 # syntax=docker/dockerfile:1.7
 #
-# Spock-enabled PostgreSQL 16 for the goat multi-site mesh.
+# Spock-enabled PostgreSQL for the goat multi-site mesh, on major 16 or 18.
 #
-# Upstream base: ghcr.io/pgedge/pgedge-postgres:16-spock5-minimal
-#   - multi-arch (linux/amd64 + linux/arm64)
-#   - ships PG 16.15 + Spock 5.0.11
-#   - PostgreSQL License, free for self-hosted use
+# PG_MAJOR (build argument, 16 by default) picks the major: its base, its
+# contrib package and pins, its OS fixes. Each pgEdge base sets PG_MAJOR,
+# PGDATA and PATH for its own major in its ENV, and every RUN below reads
+# PG_MAJOR from there, so a stage cannot name another major than the base it
+# runs on. 16 is the image every goatnet runs today; 18 is the server end of
+# ADR 1325's hybrid key exchange (docs/design/postgres-18.md).
+#
+# Upstream bases, both multi-arch (linux/amd64 + linux/arm64), PostgreSQL
+# License, free for self-hosted use:
+#   16: ghcr.io/pgedge/pgedge-postgres:16-spock5-minimal (PG 16.15 + Spock 5)
+#   18: ghcr.io/pgedge/pgedge-postgres:18.7-spock5.0.15-minimal-1 (PG 18.7 +
+#       Spock 5.0.15, Rocky Linux 9.9, OpenSSL 3.5.9)
 #
 # PINNED BY DIGEST, and it was not before. `16-spock5-minimal` is a FLOATING tag
 # that pgEdge re-points on every release — it moved to 16.14/spock-5.0.11 on
@@ -22,6 +30,8 @@
 #   gh api --paginate /orgs/pgedge/packages/container/pgedge-postgres/versions \
 #     -q '.[]|select((.metadata.container.tags//[])|join(",")|test("16.*spock5.*minimal"))
 #         |"\(.updated_at)\t\(.name)\t\((.metadata.container.tags//[])|join(","))"'
+# For 18, the same query with "18.*spock5.*minimal"; CONTRIB_CACHE_IMAGE_18 moves
+# with it to the "-standard" image of the same release.
 #
 # We overlay:
 #   - postgresql.conf tuned for Spock logical replication
@@ -34,8 +44,10 @@
 # --- contrib package source ----------------------------------------------
 # The contrib RPM comes from one of two stages, chosen by CONTRIB_FROM:
 #   cache   (default) a bridge while dnf.pgedge.com does not serve: the package
-#           is copied out of our last good published image, pinned by digest
-#           below, only after it is tied back to pgEdge. The installed header's
+#           is copied out of an image that has it installed, pinned by digest
+#           below (16: our last good published image; 18: pgEdge's standard
+#           image of the base's release, since the minimal base ships no
+#           contrib), only after it is tied back to pgEdge. The installed header's
 #           signature is checked against pgEdge's RPM signing key, committed as
 #           build/pgedge-rpm-packages.asc and pinned by its primary fingerprint
 #           (PGEDGE_RPM_KEY_FPR), never against a key in that image's rpmdb
@@ -56,16 +68,29 @@
 # pins: the cache stage prints the header digest when it differs, and
 #   docker buildx build --platform linux/<arch> --target contrib-cache \
 #     --output type=local,dest=<dir> ops/postgres/spock && sha256sum <dir>/rpm/*.rpm
-# gives the RPM's (once per architecture).
+# gives the RPM's (once per architecture); the main stage also prints the
+# RPM's digest when it differs from its pin.
+ARG PG_MAJOR=16
 ARG CONTRIB_FROM=cache
-ARG CONTRIB_CACHE_IMAGE=ghcr.io/usareur-af/postgres-spock@sha256:6c37ed66bab3ac2a8c1087b88a29eeff141876125852d2f2a06a0c6c0c499b92
+ARG CONTRIB_CACHE_IMAGE_16=ghcr.io/usareur-af/postgres-spock@sha256:6c37ed66bab3ac2a8c1087b88a29eeff141876125852d2f2a06a0c6c0c499b92
+ARG CONTRIB_CACHE_IMAGE_18=ghcr.io/pgedge/pgedge-postgres:18.7-spock5.0.15-standard-1@sha256:5f9247a8016b7bb618a4602483ce9f8a50229af9583693efcb235fc53b8c4b25
 
-FROM ${CONTRIB_CACHE_IMAGE} AS contrib-cache
+FROM ghcr.io/pgedge/pgedge-postgres:16-spock5-minimal@sha256:676baa1c1b2234eced313d3bb9a4cb768bf217d90885b03eaf3d27fc283abac6 AS base-16
+FROM ghcr.io/pgedge/pgedge-postgres:18.7-spock5.0.15-minimal-1@sha256:0084071c1be4617dc07df3080ea25e4a9b9c89b665ceb81a1bcbe17ca4238713 AS base-18
+FROM ${CONTRIB_CACHE_IMAGE_16} AS contrib-cache-src-16
+FROM ${CONTRIB_CACHE_IMAGE_18} AS contrib-cache-src-18
+
+FROM contrib-cache-src-${PG_MAJOR} AS contrib-cache
 ARG TARGETARCH
-ARG POSTGRES_CONTRIB_VERSION=16.15
+# Per major: the contrib version (the server's minor) and its signed header's
+# SHA256HEADER per architecture.
+ARG POSTGRES_CONTRIB_VERSION_16=16.15
+ARG POSTGRES_CONTRIB_VERSION_18=18.7
 ARG PGEDGE_CONTRIB_RELEASE=1.el9
-ARG CONTRIB_HEADER_SHA256_X86_64=dcc7ef29cf47843dfa2e617eb2f63338bfe828a1b5b496cddcfff6862e512930
-ARG CONTRIB_HEADER_SHA256_AARCH64=8dcc2057899c58af4ee9a8c4c8d7e9c59d5ab3dba01c83c1579af6c586060808
+ARG CONTRIB_HEADER_SHA256_16_X86_64=dcc7ef29cf47843dfa2e617eb2f63338bfe828a1b5b496cddcfff6862e512930
+ARG CONTRIB_HEADER_SHA256_16_AARCH64=8dcc2057899c58af4ee9a8c4c8d7e9c59d5ab3dba01c83c1579af6c586060808
+ARG CONTRIB_HEADER_SHA256_18_X86_64=541e648343048a03f5298bb0e5ad91a93b593f588d1fea7e41dfd688ce4bd3b6
+ARG CONTRIB_HEADER_SHA256_18_AARCH64=c11e953c823876e7b5f65dd793753d1338d4f5101cc26dcfaa4957584354c23c
 ARG PGEDGE_RPM_KEY_FPR=1D4C01A20C2A2C8748ED992D947BF4EFB212DDAC
 ARG RPMREBUILD_NEVRA=rpmrebuild-2.21-1.el9
 USER root
@@ -73,12 +98,14 @@ RUN --mount=type=bind,source=build/spec-installed-files.sh,target=/tmp/spec-inst
     --mount=type=bind,source=build/rpm-header-sig.py,target=/tmp/rpm-header-sig.py \
     --mount=type=bind,source=build/pgedge-rpm-packages.asc,target=/tmp/pgedge-rpm-packages.asc \
     set -eu \
- && case "${TARGETARCH:-amd64}" in \
-      amd64) HDR=$CONTRIB_HEADER_SHA256_X86_64 ;; \
-      arm64) HDR=$CONTRIB_HEADER_SHA256_AARCH64 ;; \
-      *) echo "Unsupported TARGETARCH: $TARGETARCH"; exit 1 ;; \
+ && case "$PG_MAJOR/${TARGETARCH:-amd64}" in \
+      16/amd64) VER=$POSTGRES_CONTRIB_VERSION_16; HDR=$CONTRIB_HEADER_SHA256_16_X86_64 ;; \
+      16/arm64) VER=$POSTGRES_CONTRIB_VERSION_16; HDR=$CONTRIB_HEADER_SHA256_16_AARCH64 ;; \
+      18/amd64) VER=$POSTGRES_CONTRIB_VERSION_18; HDR=$CONTRIB_HEADER_SHA256_18_X86_64 ;; \
+      18/arm64) VER=$POSTGRES_CONTRIB_VERSION_18; HDR=$CONTRIB_HEADER_SHA256_18_AARCH64 ;; \
+      *) echo "Unsupported PG_MAJOR/TARGETARCH: $PG_MAJOR/${TARGETARCH:-amd64}"; exit 1 ;; \
     esac \
- && pkg="pgedge-postgresql16-contrib-${POSTGRES_CONTRIB_VERSION}-${PGEDGE_CONTRIB_RELEASE}" \
+ && pkg="pgedge-postgresql${PG_MAJOR}-contrib-${VER}-${PGEDGE_CONTRIB_RELEASE}" \
  && rpm -q "$pkg" \
  && got=$(rpm -q --qf '%{SHA256HEADER}' "$pkg") \
  && { [ "$got" = "$HDR" ] || { echo "contrib cache: $pkg header sha256 is $got, pinned $HDR"; exit 1; }; } \
@@ -93,13 +120,13 @@ RUN --mount=type=bind,source=build/spec-installed-files.sh,target=/tmp/spec-inst
  && mv /tmp/rebuilt/*/"$pkg".*.rpm /rpm/ \
  && ls -l /rpm
 
-FROM ghcr.io/pgedge/pgedge-postgres:16-spock5-minimal@sha256:676baa1c1b2234eced313d3bb9a4cb768bf217d90885b03eaf3d27fc283abac6 AS contrib-pgedge
+FROM base-${PG_MAJOR} AS contrib-pgedge
 USER root
 RUN mkdir /rpm
 
 FROM contrib-${CONTRIB_FROM} AS contrib
 
-FROM ghcr.io/pgedge/pgedge-postgres:16-spock5-minimal@sha256:676baa1c1b2234eced313d3bb9a4cb768bf217d90885b03eaf3d27fc283abac6
+FROM base-${PG_MAJOR}
 
 # Baked config lives at /etc/postgresql/. The upstream entrypoint doesn't use
 # this path by default — docker-compose passes `-c config_file=...` so this
@@ -209,39 +236,45 @@ RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-t
 # --- Postgres contrib extensions (Block 21C — added) -----------
 # Ory Kratos's migrations require pg_trgm + btree_gin (full-text indexes on
 # identity_credential_identifiers). The pgedge-postgres-minimal base ships
-# with PG16 binaries but does NOT bundle the contrib extensions. Adding the
+# with its major's binaries but does NOT bundle the contrib extensions. Adding the
 # pgEdge-built contrib RPM here ensures Kratos + Hydra can run on the same
 # postgres-spock cluster as netbird-mgmt — preserving the architectural
 # pattern (Spock multi-master, pgBackRest paired-stanza, active-active over
 # Router-A/B) for identity state without forking a separate Postgres image.
 #
-# The package is pgEdge's pgedge-postgresql16-contrib (provides
-# postgresql16-contrib), by exact version-release, from the contrib stage at
+# The package is pgEdge's pgedge-postgresql<major>-contrib (provides
+# postgresql<major>-contrib), by exact version-release, from the contrib stage at
 # the top (CONTRIB_FROM: our cache by default, or the pgedge repo). Its
 # dependencies (perl and friends from Rocky appstream/baseos) resolve from the
 # Rocky repos as they stand; the pgedge repo is disabled for the cache path.
 # PGDG's community contrib cannot stand in: it requires PGDG's own
-# postgresql16-libs release, which pgEdge's libs package does not provide.
+# postgresql<major>-libs release, which pgEdge's libs package does not provide.
 # Bump both ARGs with the base (see header): the contrib must match the
 # server's minor.
 ARG CONTRIB_FROM=cache
-ARG POSTGRES_CONTRIB_VERSION=16.15
+ARG POSTGRES_CONTRIB_VERSION_16=16.15
+ARG POSTGRES_CONTRIB_VERSION_18=18.7
 ARG PGEDGE_CONTRIB_RELEASE=1.el9
-ARG CONTRIB_RPM_SHA256_X86_64=7bb6d4dcaaf8738b80dfc08f7bd3efd50a2b4866a2c06abf7af9555f74089333
-ARG CONTRIB_RPM_SHA256_AARCH64=87a24645484d1eb91a64700ed95c7e4ad508791ad3b2dde22f98733c02eda08a
+ARG CONTRIB_RPM_SHA256_16_X86_64=7bb6d4dcaaf8738b80dfc08f7bd3efd50a2b4866a2c06abf7af9555f74089333
+ARG CONTRIB_RPM_SHA256_16_AARCH64=87a24645484d1eb91a64700ed95c7e4ad508791ad3b2dde22f98733c02eda08a
+ARG CONTRIB_RPM_SHA256_18_X86_64=471ece550f7d9ce06bd714690327c1cedc7dd54e9a6cf61c208954cbe4ebccdb
+ARG CONTRIB_RPM_SHA256_18_AARCH64=738b4a84ed17ed92259b1a5d84d43c9350d8832b0707448983f92496f36a9bfa
 RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-time.py \
     --mount=type=bind,from=contrib,source=/rpm,target=/tmp/contrib \
     set -eu \
- && case "${TARGETARCH:-amd64}" in \
-      amd64) RPM_ARCH=x86_64; RPM_SHA=$CONTRIB_RPM_SHA256_X86_64 ;; \
-      arm64) RPM_ARCH=aarch64; RPM_SHA=$CONTRIB_RPM_SHA256_AARCH64 ;; \
-      *) echo "Unsupported TARGETARCH: $TARGETARCH"; exit 1 ;; \
+ && case "$PG_MAJOR/${TARGETARCH:-amd64}" in \
+      16/amd64) VER=$POSTGRES_CONTRIB_VERSION_16; RPM_ARCH=x86_64; RPM_SHA=$CONTRIB_RPM_SHA256_16_X86_64 ;; \
+      16/arm64) VER=$POSTGRES_CONTRIB_VERSION_16; RPM_ARCH=aarch64; RPM_SHA=$CONTRIB_RPM_SHA256_16_AARCH64 ;; \
+      18/amd64) VER=$POSTGRES_CONTRIB_VERSION_18; RPM_ARCH=x86_64; RPM_SHA=$CONTRIB_RPM_SHA256_18_X86_64 ;; \
+      18/arm64) VER=$POSTGRES_CONTRIB_VERSION_18; RPM_ARCH=aarch64; RPM_SHA=$CONTRIB_RPM_SHA256_18_AARCH64 ;; \
+      *) echo "Unsupported PG_MAJOR/TARGETARCH: $PG_MAJOR/${TARGETARCH:-amd64}"; exit 1 ;; \
     esac \
- && pkg="pgedge-postgresql16-contrib-${POSTGRES_CONTRIB_VERSION}-${PGEDGE_CONTRIB_RELEASE}" \
+ && pkg="pgedge-postgresql${PG_MAJOR}-contrib-${VER}-${PGEDGE_CONTRIB_RELEASE}" \
  && mark=$(python3 /tmp/pin-install-time.py mark) \
  && case "$CONTRIB_FROM" in \
       cache) cp "/tmp/contrib/$pkg.$RPM_ARCH.rpm" /tmp/ \
-          && printf '%s  %s\n' "$RPM_SHA" "/tmp/$pkg.$RPM_ARCH.rpm" | sha256sum -c - \
+          && got=$(sha256sum "/tmp/$pkg.$RPM_ARCH.rpm" | cut -d' ' -f1) \
+          && { [ "$got" = "$RPM_SHA" ] || { echo "contrib: $pkg.$RPM_ARCH.rpm sha256 is $got, pinned '$RPM_SHA'"; exit 1; }; } \
           && dnf install -y --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0 --disablerepo='pgedge*' "/tmp/$pkg.$RPM_ARCH.rpm" \
           && rm -f "/tmp/$pkg.$RPM_ARCH.rpm" ;; \
       pgedge) dnf install -y --setopt=logdir=/tmp/dnf-log --setopt=*.countme=0 "$pkg" ;; \
@@ -250,41 +283,70 @@ RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-t
  && dnf clean all --setopt=logdir=/tmp/dnf-log \
  && rm -rf /var/cache/dnf /tmp/dnf-log /var/cache/ldconfig/aux-cache \
  && python3 /tmp/pin-install-time.py pin "$mark" \
- && ls /usr/pgsql-16/share/extension/ | grep -E "^(pg_trgm|btree_gin)\.control$" \
+ && ls "/usr/pgsql-${PG_MAJOR}/share/extension/" | grep -E "^(pg_trgm|btree_gin)\.control$" \
    || (echo "FATAL: contrib extensions not present after install" && exit 1)
 
 # Same-release OS fixes. Keep the database, extensions, backup tool and
 # OpenSSL provider packages unchanged; a dependency requiring them fails here.
-# The fixes come from Rocky's archive of the base's own release (9.8), not
-# from the live mirror: once a newer point release ships, the live mirror
-# serves only that release's packages, so these exact versions are no longer
-# found there. The archive keeps every release's packages, signed with the
-# same Rocky key the base already holds, and gpgcheck stays on.
-ARG ROCKY_RELEASE=9.8
+# Each major's base is a different Rocky Linux release (16: 9.8, 18: 9.9), so
+# each has its own list, by exact version, from its own release only. A
+# release's fixes are served at pub/rocky/<release> while it is current and
+# at vault/rocky/<release>, Rocky's archive, once a newer point release ships:
+# the live mirror then serves only the newer release's packages, so these
+# exact versions are no longer found there. When Rocky ships 9.10,
+# ROCKY_URL_18 moves to the vault. The archive keeps every release's
+# packages, signed with the same Rocky key the base already holds, and
+# gpgcheck stays on. The 18 list is every update Rocky 9.9 had for the 18
+# base on 2026-12-10 outside the excluded packages: security fixes, and the
+# two packages those require at the same version.
+ARG ROCKY_URL_16=https://dl.rockylinux.org/vault/rocky/9.8
+ARG ROCKY_URL_18=https://dl.rockylinux.org/pub/rocky/9.9
 RUN --mount=type=bind,source=build/pin-install-time.py,target=/tmp/pin-install-time.py \
     set -eu \
- && set -- \
-      ca-certificates-2026.2.92_v9.0.319-90.3.el9_8 \
-      expat-2.5.0-6.el9_8.7 \
-      gdb-gdbserver-16.3-3.1.el9_8 \
-      gzip-1.12-2.el9_8 \
-      libevent-2.1.13-1.el9_8 \
-      libxml2-2.9.13-14.el9_8.5 \
-      pcre2-10.40-7.el9_8 \
-      pcre2-syntax-10.40-7.el9_8 \
-      python-unversioned-command-3.9.25-7.el9_8.6 \
-      python3-3.9.25-7.el9_8.6 \
-      python3-libs-3.9.25-7.el9_8.6 \
-      sqlite-libs-3.34.1-11.el9_8 \
-      vim-minimal-2:8.2.2637-26.el9_8.23 \
+ && case "$PG_MAJOR" in \
+      16) repo=rocky-vault; url=$ROCKY_URL_16; set -- \
+            ca-certificates-2026.2.92_v9.0.319-90.3.el9_8 \
+            expat-2.5.0-6.el9_8.7 \
+            gdb-gdbserver-16.3-3.1.el9_8 \
+            gzip-1.12-2.el9_8 \
+            libevent-2.1.13-1.el9_8 \
+            libxml2-2.9.13-14.el9_8.5 \
+            pcre2-10.40-7.el9_8 \
+            pcre2-syntax-10.40-7.el9_8 \
+            python-unversioned-command-3.9.25-7.el9_8.6 \
+            python3-3.9.25-7.el9_8.6 \
+            python3-libs-3.9.25-7.el9_8.6 \
+            sqlite-libs-3.34.1-11.el9_8 \
+            vim-minimal-2:8.2.2637-26.el9_8.23 ;; \
+      18) repo=rocky-9.9; url=$ROCKY_URL_18; set -- \
+            glib2-2.68.4-29.el9_9.2 \
+            glibc-2.34-290.el9_9.2 \
+            glibc-common-2.34-290.el9_9.2 \
+            glibc-gconv-extra-2.34-290.el9_9.2 \
+            glibc-langpack-en-2.34-290.el9_9.2 \
+            glibc-minimal-langpack-2.34-290.el9_9.2 \
+            libmodulemd-2.13.0-3.el9_9 \
+            libzstd-1.5.5-1.el9_9.1 \
+            python-unversioned-command-3.9.25-17.el9_9.1 \
+            python3-3.9.25-17.el9_9.1 \
+            python3-libs-3.9.25-17.el9_9.1 \
+            python3-rpm-4.16.1.3-45.el9_9 \
+            rpm-4.16.1.3-45.el9_9 \
+            rpm-build-libs-4.16.1.3-45.el9_9 \
+            rpm-libs-4.16.1.3-45.el9_9 \
+            rpm-plugin-systemd-inhibit-4.16.1.3-45.el9_9 \
+            rpm-sign-libs-4.16.1.3-45.el9_9 \
+            sqlite-libs-3.34.1-12.el9_9 ;; \
+      *) echo "Unsupported PG_MAJOR: $PG_MAJOR"; exit 1 ;; \
+    esac \
  && mark=$(python3 /tmp/pin-install-time.py mark) \
  && dnf upgrade -y --setopt=logdir=/tmp/dnf-log --setopt='*.countme=0' \
       --setopt=install_weak_deps=False --disablerepo='*' \
-      --repofrompath="rocky-vault-baseos,https://dl.rockylinux.org/vault/rocky/${ROCKY_RELEASE}/BaseOS/\$basearch/os/" \
-      --repofrompath="rocky-vault-appstream,https://dl.rockylinux.org/vault/rocky/${ROCKY_RELEASE}/AppStream/\$basearch/os/" \
-      --enablerepo='rocky-vault-*' \
-      --setopt='rocky-vault-*.gpgcheck=1' \
-      --setopt='rocky-vault-*.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9' \
+      --repofrompath="$repo-baseos,$url/BaseOS/\$basearch/os/" \
+      --repofrompath="$repo-appstream,$url/AppStream/\$basearch/os/" \
+      --enablerepo="$repo-*" \
+      --setopt="$repo-*.gpgcheck=1" \
+      --setopt="$repo-*.gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-Rocky-9" \
       --exclude='pgedge*' --exclude='postgresql*' --exclude='spock*' \
       --exclude='pgbackrest*' --exclude='openssl*' "$@" \
  && rpm -q -- "$@" \
@@ -313,7 +375,7 @@ RUN set -eu \
  && test "$(getent passwd 1000)" = 'spire-server:x:1000:61000::/nonexistent:/usr/sbin/nologin'
 
 # --- F-044 — scrub baked PGDATA ------------------------------------------
-# The pgedge-postgres base image ships /var/lib/pgsql/16/data already
+# The pgedge-postgres base image ships /var/lib/pgsql/<major>/data already
 # populated from build-time setup. Docker named-volume first-mount
 # auto-copies image contents into the new volume; the upstream postgres
 # entrypoint then sees a non-empty PGDATA, prints "Database directory
@@ -331,10 +393,10 @@ RUN set -eu \
 # mechanism + reproducer + the F-006 distinction (post-init restart timing
 # vs initdb being skipped entirely).
 RUN set -eu \
- && rm -rf /var/lib/pgsql/16/data \
- && mkdir -p /var/lib/pgsql/16/data \
- && chown postgres:postgres /var/lib/pgsql/16/data \
- && chmod 0700 /var/lib/pgsql/16/data
+ && rm -rf "/var/lib/pgsql/${PG_MAJOR}/data" \
+ && mkdir -p "/var/lib/pgsql/${PG_MAJOR}/data" \
+ && chown postgres:postgres "/var/lib/pgsql/${PG_MAJOR}/data" \
+ && chmod 0700 "/var/lib/pgsql/${PG_MAJOR}/data"
 
 USER postgres
 

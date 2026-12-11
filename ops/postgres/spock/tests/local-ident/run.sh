@@ -12,7 +12,10 @@ set -euo pipefail
 image="${1:?usage: run.sh <image>}"
 name="local-ident-$$"
 vol="local-ident-$$"
-ident=/var/lib/pgsql/16/data/pg_ident.conf
+# The data directory is the image's own PGDATA (/var/lib/pgsql/<major>/data).
+pgdata=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$image" | sed -n 's/^PGDATA=//p')
+[ -n "$pgdata" ] || { echo "local-ident: $image sets no PGDATA"; exit 1; }
+ident="$pgdata/pg_ident.conf"
 trap 'docker rm -fv "$name" >/dev/null 2>&1 || true; docker volume rm "$vol" >/dev/null 2>&1 || true' EXIT
 
 fails=0
@@ -21,7 +24,7 @@ check() { # check <description> <expected> <actual>
 }
 
 start() {
-  docker run -d --name "$name" -e POSTGRES_PASSWORD=local-ident -v "$vol:/var/lib/pgsql/16/data" "$image" \
+  docker run -d --name "$name" -e POSTGRES_PASSWORD=local-ident -v "$vol:$pgdata" "$image" \
     postgres -c config_file=/etc/postgresql/postgresql.conf >/dev/null
 }
 ready() { # wait for the real server: the init server never opens TCP
