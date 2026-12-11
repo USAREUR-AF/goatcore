@@ -92,8 +92,8 @@ DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}")
 RELEASE_REF_RE = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9._-]+@[A-Za-z0-9][A-Za-z0-9._+-]*"
     r"(?:/[A-Za-z0-9][A-Za-z0-9._+-]*)*@sha256:[0-9a-f]{64}")
-KNOWN_GATES = {"candidate-record", "soak", "convergence-evidence",
-               "validation-evidence", "operator-ack", "runtime-health"}
+KNOWN_GATES = ("candidate-record", "soak", "convergence-evidence",
+               "validation-evidence", "operator-ack", "runtime-health")
 # runtime-health: the ceiling on peak memory as a fraction of the container's
 # limit when the gate entry in ladder.yaml does not set max_memory_fraction.
 RUNTIME_HEALTH_MAX_MEMORY_FRACTION = 0.8
@@ -139,8 +139,123 @@ def load_yaml(path):
         return yaml.safe_load(f)
 
 
+# The ladder's shape, as goatbuilder's typed ladder (promote.rs) accepts it.
+# Every level refuses a key it does not name: a misspelled `gates:` would
+# otherwise read as a hop with no gates, and that hop would graduate on
+# nothing, operator-ack included. The words are serde's, so both tools refuse
+# a malformed ladder in the same line.
+LADDER_TOP = {"rungs": "seq", "hops": "seq", "class_overrides": "map",
+              "legacy_skew_allowlist": "map", "rehearsals": "any"}
+LADDER_STRUCTS = {
+    "Rung": ({"name": "str", "goatnet": "str?", "status": "str?", "role": "str?"}, ("name",)),
+    "Hop": ({"from": "str", "to": "str", "status": "str?", "gates": "seq?"}, ("from", "to")),
+    "Gate": ({"id": "str", "min_days": "i64?", "max_memory_fraction": "f64?",
+              "require_memory_limit": "bool?", "records_opened_from": "str?"}, ("id",)),
+    "ClassOverride": ({"class": "str?", "reason": "str?"}, ()),
+    "AllowRow": ({"reason": "str?"}, ()),
+}
+EXPECTED = {"str": "a string", "i64": "i64", "f64": "f64", "bool": "a boolean",
+            "seq": "a sequence", "map": "a map"}
+NOT_A_MAPPING = "not a YAML mapping of fields"
+
+
+def _unexpected(v):
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return f"boolean `{str(v).lower()}`"
+    if isinstance(v, int):
+        return f"integer `{v}`"
+    if isinstance(v, float):
+        return f"floating point `{v}`"
+    if isinstance(v, (str, dt.date)):
+        return f'string "{v}"'
+    if isinstance(v, list):
+        return "sequence"
+    return "map"
+
+
+def _fits(v, kind):
+    kind = kind.rstrip("?")
+    return {"str": lambda: isinstance(v, (str, dt.date)),
+            "i64": lambda: isinstance(v, int) and not isinstance(v, bool),
+            "f64": lambda: isinstance(v, (int, float)) and not isinstance(v, bool),
+            "bool": lambda: isinstance(v, bool),
+            "seq": lambda: isinstance(v, list),
+            "map": lambda: isinstance(v, dict),
+            "any": lambda: True}[kind]()
+
+
+def _fields_problem(doc, fields, required):
+    names = ", ".join(f"`{k}`" for k in fields)
+    for k, v in doc.items():
+        if k not in fields:
+            return f"unknown field `{k}`, expected " + (f"one of {names}" if len(fields) > 1 else names)
+        kind = fields[k]
+        if v is None and (kind.endswith("?") or k not in required and kind in ("seq", "map", "any")):
+            continue
+        if not _fits(v, kind):
+            return f"invalid type: {_unexpected(v)}, expected {EXPECTED[kind.rstrip('?')]}"
+    for k in required:
+        if k not in doc:
+            return f"missing field `{k}`"
+    return None
+
+
+def _struct_problem(doc, name):
+    fields, required = LADDER_STRUCTS[name]
+    if not isinstance(doc, dict):
+        return f"invalid type: {_unexpected(doc)}, expected struct {name}"
+    return _fields_problem(doc, fields, required)
+
+
+def ladder_problem(ladder):
+    """The first thing wrong with the ladder's shape, located; None when it is
+    well formed. Unknown gate ids are refused here, never skipped."""
+    if not isinstance(ladder, dict):
+        return "ladder.yaml is not a YAML mapping"
+    p = _fields_problem(ladder, LADDER_TOP, ())
+    if p:
+        return f"ladder.yaml: {p}"
+    for i, r in enumerate(ladder.get("rungs") or []):
+        p = _struct_problem(r, "Rung")
+        if p:
+            return f"ladder.yaml rungs[{i}]: {p}"
+    for i, h in enumerate(ladder.get("hops") or []):
+        f, t = (h.get("from"), h.get("to")) if isinstance(h, dict) else (None, None)
+        at = f"hops[{i}] ({f}->{t})" if isinstance(f, str) and isinstance(t, str) else f"hops[{i}]"
+        p = _struct_problem(h, "Hop")
+        if p:
+            return f"ladder.yaml {at}: {p}"
+        for j, g in enumerate(h.get("gates") or []):
+            if isinstance(g, dict):
+                p = _struct_problem(g, "Gate")
+                if p:
+                    return f"ladder.yaml {at} gates[{j}]: {p}"
+                gid = g["id"]
+            elif isinstance(g, str):
+                gid = g
+            else:
+                return f"ladder.yaml {at} gates[{j}]: a gate is an id or a mapping with `id:`"
+            if gid not in KNOWN_GATES:
+                return (f"ladder.yaml {at} gates[{j}]: unknown gate id {gid!r} "
+                        f"(known: {', '.join(KNOWN_GATES)})")
+    for name, o in (ladder.get("class_overrides") or {}).items():
+        p = _struct_problem(o, "ClassOverride")
+        if p:
+            return f"ladder.yaml class_overrides.{name}: {p}"
+    for name, o in (ladder.get("legacy_skew_allowlist") or {}).items():
+        p = None if o is None else _struct_problem(o, "AllowRow")
+        if p:
+            return f"ladder.yaml legacy_skew_allowlist.{name}: {p}"
+    return None
+
+
 def load_ladder():
     ladder = load_yaml(LADDER)
+    problem = ladder_problem(ladder)
+    if problem:
+        die(problem)
     rungs = ladder.get("rungs") or []
     live = [r for r in rungs if r.get("status") == "live"]
     if not live:
@@ -177,6 +292,9 @@ def load_records():
             rec = load_yaml(p)
         except yaml.YAMLError as e:
             out.append({"_path": p, "_error": str(e)})
+            continue
+        if not isinstance(rec, dict):
+            out.append({"_path": p, "_error": NOT_A_MAPPING})
             continue
         rec["_path"] = p
         out.append(rec)
@@ -221,6 +339,9 @@ def load_sets():
             doc = load_yaml(p)
         except yaml.YAMLError as e:
             out.append({"_path": p, "_error": str(e)})
+            continue
+        if not isinstance(doc, dict):
+            out.append({"_path": p, "_error": NOT_A_MAPPING})
             continue
         doc["_path"] = p
         out.append(doc)
@@ -621,7 +742,24 @@ def gate_failures(rec, hop, today):
             pass  # supplied at graduate time via --ack
         elif gid == "runtime-health":
             fails.extend(runtime_health_failures(rec, hop, g))
+        else:
+            die(f"unknown gate id {gid!r} on hop {hop.get('from')}->{hop.get('to')} — "
+                f"a gate this tool cannot evaluate is never passed")
     return fails
+
+
+def refused_by_check(verb):
+    """Graduation runs only on a tree `check` passes: the record it marks and
+    the fold it prints are reviewed against the same invariants CI holds the PR
+    to. Prints the check's own lines and returns True when it fails."""
+    failures = check_failures()[0]
+    if not failures:
+        return False
+    print(f"{verb}: REFUSING — `graduate.py check` fails on this tree ({len(failures)} failure(s)); "
+          f"graduation runs only on a tree it passes:", file=sys.stderr)
+    for f in failures:
+        print(f"  {f}", file=sys.stderr)
+    return True
 
 
 def cmd_graduate(args):
@@ -665,6 +803,8 @@ def cmd_graduate(args):
               f"{owning.get('name')} --ack '<name>'", file=sys.stderr)
         print("  or take this component out of the set (edit the file, in a reviewed PR) "
               "if it genuinely moves alone.", file=sys.stderr)
+        return 1
+    if refused_by_check("graduate"):
         return 1
     override = getattr(args, "override_runtime_health", None)
     if override is not None:
@@ -720,6 +860,8 @@ def cmd_graduate_set(args):
         die(f"no graduation set named {args.name!r} in ops/release/sets/")
     if doc.get("state") != "open":
         die(f"set {args.name!r} is {doc.get('state')!r}, not open")
+    if refused_by_check("graduate-set"):
+        return 1
     pre, prod = preprod_prod(live)
     hop = next((h for h in ladder.get("hops", [])
                 if h.get("from") == "preprod" and h.get("to") == "prod"), None) or \
@@ -1559,13 +1701,32 @@ def cmd_abandon(args):
     return 0
 
 def cmd_check(args):
-    failures = []
     # C1 — ladder shape
     try:
-        ladder, rungs, live = load_ladder()
+        problem = ladder_problem(load_yaml(LADDER))
+        if problem is None:
+            load_ladder()
     except Exception as e:  # noqa: BLE001 — CI wants one line, not a stack
-        print(f"C1 FAIL: ladder.yaml unreadable: {e}", file=sys.stderr)
+        problem = str(e)
+    if problem:
+        print(f"C1 FAIL: ladder.yaml unreadable: {problem}", file=sys.stderr)
         return 1
+    failures, n_rows, n_records, n_live, n_sets = check_failures()
+    if failures:
+        print(f"graduation check: {len(failures)} failure(s)", file=sys.stderr)
+        for f in failures:
+            print(f"  {f}", file=sys.stderr)
+        return 1
+    print(f"graduation check: OK ({n_rows} components, {n_records} records, "
+          f"{n_live} live rungs, {n_sets} graduation set(s))")
+    return 0
+
+
+def check_failures():
+    """C1–C10 on the tree whose ladder load_ladder accepts: (failures, components,
+    records, live rungs, sets)."""
+    failures = []
+    ladder, rungs, live = load_ladder()
     pins = load_pins()
     goatnets = set((pins.get("goatnets") or {}).keys())
     for r in live:
@@ -1575,8 +1736,6 @@ def cmd_check(args):
     for h in ladder.get("hops", []):
         for g in h.get("gates", []):
             gid = g["id"] if isinstance(g, dict) else g
-            if gid not in KNOWN_GATES:
-                failures.append(f"C1: unknown gate id {gid!r}")
             if gid == "runtime-health" and isinstance(g, dict):
                 frac = g.get("max_memory_fraction", RUNTIME_HEALTH_MAX_MEMORY_FRACTION)
                 if isinstance(frac, bool) or not isinstance(frac, (int, float)) or not 0 < frac <= 1:
@@ -1809,16 +1968,8 @@ def cmd_check(args):
                 f"C8: {rp} names superseded_by {sb!r}, which is neither a record "
                 f"file beside it nor a digest-pinned ref")
 
-    if failures:
-        print(f"graduation check: {len(failures)} failure(s)", file=sys.stderr)
-        for f in failures:
-            print(f"  {f}", file=sys.stderr)
-        return 1
-    print(f"graduation check: OK ({len(rows)} components, "
-          f"{len([r for r in records if '_error' not in r])} records, "
-          f"{len(live)} live rungs, "
-          f"{len([d for d in sets if '_error' not in d])} graduation set(s))")
-    return 0
+    return (failures, len(rows), len([r for r in records if "_error" not in r]), len(live),
+            len([d for d in sets if "_error" not in d]))
 
 
 def ack_name(value):

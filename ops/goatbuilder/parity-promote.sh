@@ -5,7 +5,8 @@
 #
 # Read-only on the committed tree, line for line: status, status --json,
 # check, review, review --json, readiness (modulo its clock). Then on two
-# scratch copies, one per side, the record mutations: open, hotfix, the three
+# scratch copies, one per side, the record mutations: open, hotfix, the pin
+# edits both print (so the copy passes check, which graduate runs), the three
 # refusals (hotfix with previous == candidate, graduate not ready, graduate of
 # a set member), the runtime-health gate switched on (awaiting, C10, a failing
 # capture), graduate once ready with the runtime-health override recorded,
@@ -64,6 +65,19 @@ same_record "the opened record" "$SCRATCH/py/ops/release/records/$COMP/$R" "$SCR
 compare "promote hotfix" "$(py "$SCRATCH/py" hotfix $COMP --ref "$HOT" --reason "hot" --ack "Parity Gate")" "$(rs "$SCRATCH/rs" hotfix $COMP --ref "$HOT" --reason "hot" --ack "Parity Gate")"
 H=""; for f in "$SCRATCH/py/ops/release/records/$COMP"/*hotfix*.yaml; do H="$(basename "$f")"; done
 same_record "the hotfix record" "$SCRATCH/py/ops/release/records/$COMP/$H" "$SCRATCH/rs/ops/release/records/$COMP/$H"
+# The pin edits open and hotfix print, made on both copies, so the tree passes
+# `check` again: graduate refuses a tree check refuses, before its own gates.
+for side in py rs; do python3 - "$SCRATCH/$side" "$COMP" "$REF" "$HOT" <<'PY'
+import sys, yaml
+root, comp, ref, hot = sys.argv[1:]
+rungs = {r["name"]: r.get("goatnet") for r in yaml.safe_load(open(f"{root}/ops/release/ladder.yaml"))["rungs"]}
+p = f"{root}/ops/pins/fleet-pins.yaml"; d = yaml.safe_load(open(p))
+devs = d["components"][comp].setdefault("deviations", {})
+devs[rungs["preprod"]] = {"value": ref, "reason": "RC: parity gate"}
+devs[rungs["prod"]] = {"value": hot, "reason": "HOTFIX: parity gate"}
+open(p, "w").write(yaml.safe_dump(d, sort_keys=False))
+PY
+done
 compare "hotfix refused (previous == candidate)" "$(py "$SCRATCH/py" hotfix $COMP --ref "$HOT" --reason "hot" --ack A --previous-ref "$HOT")" "$(rs "$SCRATCH/rs" hotfix $COMP --ref "$HOT" --reason "hot" --ack A --previous-ref "$HOT")"
 compare "graduate refused (not ready)" "$(py "$SCRATCH/py" graduate $COMP --ack A)" "$(rs "$SCRATCH/rs" graduate $COMP --ack A)"
 SETM="$(python3 -c "import yaml,glob; d=[yaml.safe_load(open(p)) for p in glob.glob('$REPO/ops/release/sets/*.yaml')]; o=[x for x in d if x.get('state')=='open']; print(o[0]['members'][0]['component'] if o else '')")"
@@ -88,8 +102,17 @@ for h in d.get("hops") or []:
 open(p, "w").write(yaml.safe_dump(d, sort_keys=False))
 PY
 done
-compare "graduate refused (runtime-health awaiting)" "$(py "$SCRATCH/py" graduate $COMP --ack A)" "$(rs "$SCRATCH/rs" graduate $COMP --ack A)"
 compare "check with the runtime-health gate on (C10)" "$(py "$SCRATCH/py" check)" "$(rs "$SCRATCH/rs" check)"
+# The dev rung decided by a recorded override, so C10 passes and graduate
+# reaches its own runtime-health gate on preprod.
+for side in py rs; do python3 - "$SCRATCH/$side/ops/release/records/$COMP/$R" <<'PY'
+import sys, yaml
+p = sys.argv[1]; d = yaml.safe_load(open(p))
+d["runtime_health_override"] = {"dev": {"by": "Parity Gate", "reason": "parity gate"}}
+open(p, "w").write(yaml.safe_dump(d, sort_keys=False))
+PY
+done
+compare "graduate refused (runtime-health awaiting)" "$(py "$SCRATCH/py" graduate $COMP --ack A)" "$(rs "$SCRATCH/rs" graduate $COMP --ack A)"
 for side in py rs; do python3 - "$SCRATCH/$side/ops/release/records/$COMP/$R" <<'PY'
 import sys, yaml
 p = sys.argv[1]; d = yaml.safe_load(open(p))

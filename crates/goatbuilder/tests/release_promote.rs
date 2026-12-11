@@ -261,6 +261,17 @@ fn a_release_is_opened_graduated_and_hotfixed_only_at_a_release_pin() {
         "the next release",
     ]);
     assert!(rc == 0 && t.contains(&format!("value: {new}")), "{t}");
+    // The preprod deviation open prints, made on both copies: graduate runs
+    // only on a tree `check` passes.
+    for side in ["py", "rs"] {
+        let p = w.root.path().join(side).join("ops/pins/fleet-pins.yaml");
+        let text = std::fs::read_to_string(&p).unwrap().replacen(
+            "    deviations:\n      zagros_dev:",
+            &format!("    deviations:\n      zagros_pre:\n        value: \"{new}\"\n        reason: RC\n      zagros_dev:"),
+            1,
+        );
+        std::fs::write(&p, text).unwrap();
+    }
     for args in [&["status"][..], &["check"], &["review"]] {
         w.promote(args);
     }

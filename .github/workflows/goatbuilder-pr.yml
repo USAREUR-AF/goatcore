@@ -452,6 +452,7 @@ jobs:
           python3 ops/release/tests/test_hotfix_shadow.py
           python3 ops/release/tests/test_ladder_gate.py
           python3 ops/release/tests/test_storage_tls_copy.py
+          python3 ops/release/tests/test_ladder_shape.py
       - name: Parity gate — both avenues refuse a member deviation that shadows its goatnet (ADR 1256)
         if: env.FULL == 'true'
         working-directory: ${{ github.workspace }}
