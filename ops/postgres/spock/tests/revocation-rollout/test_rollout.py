@@ -253,7 +253,7 @@ def main():
         assert reconcile([report, older]) == "{}", "a kind was made live while a peer's copy refuses it"
         sql("fixture_nb_role", "SELECT goat_revocation_kinds_reconcile('[[]]'::jsonb);", fail=True)
         sql("fixture_nb_role", """SELECT goat_revocation_kinds_reconcile('[{"accepts": [], "live": ["netbird.user.rolex"]}]'::jsonb);""", fail=True)
-        live = "{netbird.hold,netbird.subject,netbird.user.role,netbird.user.role.admin,netbird.user.role.auditor,netbird.user.role.network_admin}"
+        live = "{netbird.hold,netbird.rebuild_hold,netbird.subject,netbird.user.role,netbird.user.role.admin,netbird.user.role.auditor,netbird.user.role.network_admin}"
         assert reconcile([report]) == live, "staged kinds not live once every peer accepts them"
         assert reconcile([report, older]) == "{}", "a kind stayed live after a peer with an older copy appeared"
         assert reconcile([report]) == live
@@ -698,6 +698,64 @@ def main():
         assert member("role", "p2") == "0" and member("gear", "p2") == "1", "a hold the releasing site never saw did not stand"
         assert hold("SELECT goat_netbird_hold_release('nobody', 'fixture');") == "{}"
         print("PASS a release names the holds it ends and returns their groups; an unseen hold from another site still wins", flush=True)
+
+        # Rebuild holds (netbird.rebuild_hold, phoenix-import.md §2): the
+        # import holds a peer as a hold does, under a kind of its own, and its
+        # release leaves a probation hold standing.
+        RH = "phoenix-import-hold:" + "c" * 64
+        RR = "phoenix-import:" + "d" * 64
+        hold("""INSERT INTO peers(id, account_id) VALUES ('r1','acct'),('r2','acct');
+                INSERT INTO group_peers(account_id, group_id, peer_id) VALUES
+                  ('acct','role','r1'),('acct','gear','r1'),('acct','role','r2');""")
+        # This fixture's earlier reconcile made every accepted kind live; as at
+        # a site whose peers do not all accept it yet:
+        hold("DELETE FROM goat_revocation_kinds_live WHERE kind='netbird.rebuild_hold';")
+        sql("fixture_nb_hold", f"SELECT goat_netbird_rebuild_hold('r1', ARRAY['role','gear'], 'rebuild', '{RH}');", fail=True)
+        assert member("role", "r1") == "1", "a staged rebuild hold moved the peer"
+        hold("SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+        check("fixture_nb_hold", "goat_revocation_kind_live('netbird.rebuild_hold')", "the rebuild hold kind did not go live")
+        for bad in (f"'r1', ARRAY['role'], 'rebuild', 'fixture'", f"'r1', ARRAY['role'], 'role', '{RH}'",
+                    f"'r/1', ARRAY['role'], 'rebuild', '{RH}'", f"'r1', ARRAY['ro/le'], 'rebuild', '{RH}'"):
+            sql("fixture_nb_hold", "SELECT goat_netbird_rebuild_hold(" + bad + ");", fail=True)
+        print("PASS a staged rebuild hold records nothing; one naming no extract, or its hold group as a held group, is refused", flush=True)
+
+        assert hold(f"SELECT goat_netbird_rebuild_hold('r1', ARRAY['role','gear'], 'rebuild', '{RH}');") == "2"
+        assert hold(f"SELECT goat_netbird_rebuild_hold('r2', ARRAY[]::text[], 'rebuild', '{RH}');") == "0"
+        assert member("role", "r1") == "0" and member("gear", "r1") == "0", "a rebuild hold left the peer in a group"
+        assert member("rebuild", "r1") == "1" and member("rebuild", "r2") == "1", "a rebuild hold did not put the peer in the hold group"
+        assert hold("SELECT count(*) FROM goat_revocations WHERE kind='netbird.hold' AND subject_id LIKE 'r1/%';") == "0", \
+            "a rebuild hold was recorded as a probation hold"
+        hold("INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','role','r1');")
+        hold("""SET session_replication_role=replica;
+                INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','gear','r1');
+                DELETE FROM group_peers WHERE group_id='rebuild' AND peer_id='r1';
+                SET session_replication_role=origin;""")
+        assert member("role", "r1") == "0" and member("gear", "r1") == "0", "a write put a rebuild-held peer back in a group"
+        assert member("rebuild", "r1") == "1", "a replicated delete took a rebuild-held peer out of the hold group"
+        print("PASS a rebuild hold moves the peer into the import's hold group; no write, local or replicated, undoes it", flush=True)
+
+        # A probation hold made during the rebuild hold outlives the release.
+        assert hold("SELECT goat_netbird_hold('r1', ARRAY['gear'], 'prob', 'quarantine-lane');") == "1"
+        sql("fixture_nb_hold", "SELECT goat_netbird_rebuild_release('r1', 'fixture');", fail=True)
+        assert hold(f"SELECT goat_netbird_rebuild_release('r1', '{RR}');") == "{role}", "the release returned a group a probation hold keeps"
+        assert hold(f"SELECT goat_netbird_rebuild_release('r1', '{RR}');") == "{}", "a second release found a rebuild hold"
+        check("fixture_nb_hold", "goat_revoked('netbird.hold','r1/gear') AND NOT goat_revoked('netbird.rebuild_hold','r1/+rebuild')",
+              "the release cancelled the probation hold, or left its own")
+        hold("DELETE FROM group_peers WHERE group_id='rebuild' AND peer_id='r1';")
+        hold("INSERT INTO group_peers(account_id, group_id, peer_id) VALUES ('acct','role','r1'),('acct','gear','r1');")
+        assert member("rebuild", "r1") == "0", "a released peer could not leave the hold group"
+        assert member("role", "r1") == "1" and member("gear", "r1") == "0", "the release lifted the probation hold, or kept its own"
+        check("fixture_nb_hold", f"(SELECT bool_and(actor = '{RR}') FROM goat_revocations WHERE kind='netbird.rebuild_hold' AND action='reinstate')",
+              "a release does not name its validation record")
+        print("PASS the rebuild release cancels only rebuild holds, names its record, and leaves a probation hold standing", flush=True)
+
+        sql("fixture_nb_hold", (GUARDS / "netbird-rebuild-hold-remove.sql").read_text())
+        check("fixture_nb_hold", "NOT goat_revocation_kind_live('netbird.rebuild_hold') "
+                                 "AND to_regprocedure('goat_netbird_rebuild_hold(text,text[],text,text)') IS NULL",
+              "the remove script left the rebuild hold live")
+        sql("fixture_nb_hold", guards["netbird"])
+        hold("SELECT goat_revocation_kinds_reconcile(jsonb_build_array(goat_revocation_kinds_report()));")
+        print("PASS netbird-rebuild-hold-remove.sql takes the kind out of live before a rollback", flush=True)
 
         # A group save still in flight when the hold is recorded is taken back
         # out when it commits: the recording waits for it.
