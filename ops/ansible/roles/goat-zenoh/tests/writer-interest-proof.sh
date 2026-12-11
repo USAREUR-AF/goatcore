@@ -9,14 +9,30 @@
 # `declare_subscriber` egress on the writer's own keys only the first put
 # arrives (goatcore#3413).
 #
-# Requires docker. Self-contained; tears everything down on exit.
+# RUNTIME_VENDOR=1 proves the same for a vendor the portal adds at runtime in
+# per-vendor mode with the partner read partition on (where the universal read
+# is a named list, so such a vendor holds only its write grant): the template
+# renders with no seeded vendor, the portal's own
+# code (ops/goat-zenoh-portal/internal/acl, through TestAddVendorToConfigFile)
+# adds vendor `acme`, and acme-trial-peer is the write-only publisher on acme/**.
+#
+# Requires docker (and go, for RUNTIME_VENDOR=1). Tears everything down on exit.
 #   ops/ansible/roles/goat-zenoh/tests/writer-interest-proof.sh [template]
+#   RUNTIME_VENDOR=1 ops/ansible/roles/goat-zenoh/tests/writer-interest-proof.sh
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROLE="$(cd "$HERE/.." && pwd)"
 WORK="$(mktemp -d -t writer-interest.XXXXXX)"
 TPL="${1:-$ROLE/templates/config.json5.j2}"
+REPO="$(cd "$ROLE/../../../.." && pwd)"
+RUNTIME_VENDOR="${RUNTIME_VENDOR:-0}"
+if [ "$RUNTIME_VENDOR" = 1 ]; then
+  MODEL="per-vendor"; PUB_CN="acme-trial-peer"; KEY="acme/writer-interest"; SUB_KEY="acme/**"
+else
+  MODEL="per-uuid-slot-pool"; PUB_CN="goat-assay-probe-trial-peer"
+  KEY="volatile/goat-assay/writer-interest"; SUB_KEY="volatile/goat-assay/**"
+fi
 COUNT=20
 CERTS="$WORK/certs"; mkdir -p "$CERTS"
 NET="writer-interest-net"
@@ -39,11 +55,11 @@ anchor(){ python3 -c "import hashlib,sys;print(hashlib.sha256(f'$SALT:{sys.argv[
 A0="$(anchor 0)"; A1="$(anchor 1)"
 echo "slot anchors: 0=$A0  1=$A1"
 
-# --- 1. minimal zenohd config: render the template's access_control, strip storage/rest ---
-python3 - "$TPL" "$CERTS" "$HERE/slot-fragment" > "$WORK/router.json5" <<'PY'
+# --- 1. render the template; in RUNTIME_VENDOR mode the portal adds a vendor ---
+python3 - "$TPL" "$MODEL" "$HERE/slot-fragment" > "$WORK/full.json5" <<'PY'
 import hashlib, sys
 from jinja2 import Environment, BaseLoader
-tpl, certs = sys.argv[1], sys.argv[2]
+tpl, model = sys.argv[1], sys.argv[2]
 sys.path.insert(0, sys.argv[3])
 import slotfragment  # GHSA-rr3p: slot subjects come from the portal's fragment
 _a = lambda k: hashlib.sha256(f"isoproof:{k}".encode()).hexdigest()[:32]
@@ -57,9 +73,24 @@ rendered = e.from_string(open(tpl).read()).render(
     goat_zenoh_rest_port=8000, goat_zenoh_retention_days=7, goat_zenoh_audit_retention_days=365,
     goat_zenoh_tx_queue_size=None, goat_zenoh_tx_block_wait_before_close_us=2000000,
     goat_zenoh_storage_path="/data", goat_zenoh_tls_dir="/certs",
-    zenoh_seed_vendors=[], zenoh_identity_model="per-uuid-slot-pool",
+    zenoh_seed_vendors=[], zenoh_identity_model=model,
     zenoh_slot_pool_size=4, zenoh_slot_pool_salt="isoproof",
-    zenoh_universal_read_cns=["reader-trial-peer"], zenoh_slot_fragment_content=frag)
+    zenoh_universal_read_cns=["reader-trial-peer"], zenoh_slot_fragment_content=frag,
+    # per-vendor with the partner read partition on: the universal read is the
+    # named list, so a runtime vendor holds only its write grant
+    **({"zenoh_partner_read_partition": True, "zenoh_partner_read_lanes": {"0" * 32: ["REL-ALL"]}}
+       if model == "per-vendor" else {}))
+print(rendered)
+PY
+if [ "$RUNTIME_VENDOR" = 1 ]; then
+  ( cd "$REPO/ops/goat-zenoh-portal" && ACL_ADD_VENDOR_CONFIG="$WORK/full.json5" ACL_ADD_VENDOR_NAME=acme \
+      go test -count=1 -run '^TestAddVendorToConfigFile$' ./internal/acl >/dev/null ) \
+    && ok "the portal added vendor acme to the rendered config" || bad "the portal could not add vendor acme"
+fi
+# --- minimal zenohd config: the access_control block, no storage or REST ---
+python3 - "$WORK/full.json5" > "$WORK/router.json5" <<'PY'
+import sys
+rendered = open(sys.argv[1]).read()
 # brace-extract the access_control: { ... } block
 i = rendered.index("access_control: {")
 j = rendered.index("{", i); depth = 0
@@ -78,7 +109,8 @@ print("""  transport: { link: { tls: {
   } } },""")
 print("  " + acl + ",\n}")
 PY
-grep -q "infra-w-assay-probe" "$WORK/router.json5" && ok "config carries the assay probe write rule" || bad "config has no assay probe write rule"
+grep -q "$([ "$RUNTIME_VENDOR" = 1 ] && echo trial-peer-w-acme || echo infra-w-assay-probe)" "$WORK/router.json5" \
+  && ok "config carries the publisher's write rule" || bad "config has no write rule for the publisher"
 
 # --- 2. certs: CA, router, the write-only assay probe, a reader ---
 cd "$CERTS" || exit 1
@@ -91,7 +123,7 @@ mkcert(){ # $1=name(file stem) $2=CN $3=SAN
     -days 1 -out "$1-cert.pem" -extfile <(printf "subjectAltName=%s" "$3") 2>/dev/null
 }
 mkcert router wi-router                   "DNS:wi-router,DNS:localhost,IP:127.0.0.1"
-mkcert probe  goat-assay-probe-trial-peer "DNS:probe"
+mkcert probe  "$PUB_CN"                  "DNS:probe"
 mkcert reader reader-trial-peer           "DNS:reader"
 chmod 644 ./*.pem
 
@@ -109,13 +141,13 @@ docker ps --filter name=wi-router --filter status=running -q | grep -q . && ok "
 
 # --- 5. reader on the writer's keys, then the declared publisher ---
 docker run -d --name wi-sub --network "$NET" -v "$CERTS:/certs:ro" -v "$HERE/iso_client.py:/c.py:ro" \
-  "$CLIENT_IMG" python /c.py sub /certs/reader-cert.pem /certs/reader-key.pem /certs/ca-root-cert.pem tls/wi-router:7447 12 'volatile/goat-assay/**' >/dev/null 2>&1
+  "$CLIENT_IMG" python /c.py sub /certs/reader-cert.pem /certs/reader-key.pem /certs/ca-root-cert.pem tls/wi-router:7447 12 "$SUB_KEY" >/dev/null 2>&1
 sleep 3
 docker run --rm --name wi-pub --network "$NET" -v "$CERTS:/certs:ro" -v "$HERE/iso_client.py:/c.py:ro" \
   "$CLIENT_IMG" python /c.py declpub /certs/probe-cert.pem /certs/probe-key.pem /certs/ca-root-cert.pem tls/wi-router:7447 \
-  volatile/goat-assay/writer-interest "$COUNT" >/dev/null 2>&1
+  "$KEY" "$COUNT" >/dev/null 2>&1
 sleep 2
-GOT="$(docker logs wi-sub 2>&1 | grep -c "RECV volatile/goat-assay/writer-interest")"
+GOT="$(docker logs wi-sub 2>&1 | grep -c "RECV $KEY")"
 echo "  received $GOT of $COUNT"
 [ "$GOT" -eq "$COUNT" ] && ok "every put of the write-only identity's declared publisher reached the reader" \
                          || bad "the declared publisher's puts were dropped after the interest finalized ($GOT of $COUNT)"

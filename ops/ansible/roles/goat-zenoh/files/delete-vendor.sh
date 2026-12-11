@@ -167,6 +167,10 @@ text = path.read_text()
 text = re.sub(
     r'(?m)^      \{\n        id: "trial-peer-w-' + ve + r'",\n(?:        [^\n]*\n)*?      \},\n',
     "", text)
+# its subscriber-interest companion { id: "trial-peer-w-<v>-interest", ... }.
+text = re.sub(
+    r'(?m)^      \{\n        id: "trial-peer-w-' + ve + r'-interest",\n(?:        [^\n]*\n)*?      \},\n',
+    "", text)
 # subject { id: "vendor-<v>", ... }, — 6-space indent.
 text = re.sub(
     r'(?m)^      \{\n        id: "vendor-' + ve + r'",\n(?:        [^\n]*\n)*?      \},\n',
