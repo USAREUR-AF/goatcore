@@ -362,7 +362,7 @@ pub(crate) fn founder_limit(site: &str) -> String {
 
 /// The `-l` value of a founder-limited play: the host [`founder_check`] found,
 /// earlier in the same command.
-const FOUNDER_LIMIT: &str = "\"$FOUNDER_HOST\"";
+pub(super) const FOUNDER_LIMIT: &str = "\"$FOUNDER_HOST\"";
 
 /// The check a founder-limited play runs first, in its own command, from
 /// ops/ansible: it reads the two management inventories for the site's first
@@ -373,7 +373,7 @@ const FOUNDER_LIMIT: &str = "\"$FOUNDER_HOST\"";
 /// print "skipping: no hosts matched" and exit 0 having done nothing. It runs
 /// when the play does, not when the plan is made: before phase 1 a site may
 /// have no hosts in the inventory yet.
-fn founder_check(group: &str, site: &str) -> String {
+pub(super) fn founder_check(group: &str, site: &str) -> String {
     format!("FOUNDER_HOST=\"$(python3 ../scripts/inventory-hosts.py {group} --inventory inventory/mgmt-hosts.ini --inventory inventory/mgmt-hosts-mesh.ini --first-host {site} --require GB-355)\"")
 }
 
@@ -439,15 +439,15 @@ pub(crate) fn sh_word(v: &str) -> String {
 
 /// What reading a site takes from this process's environment, passed in so a
 /// test can fix it rather than read what another test is changing.
-struct SiteEnv {
+pub(super) struct SiteEnv {
     /// `GOAT_AWS_PROFILE`, when set and not empty.
-    aws_profile: Option<String>,
+    pub(super) aws_profile: Option<String>,
     /// The home directory a declared `~/` state directory is under.
-    home: String,
+    pub(super) home: String,
 }
 
 impl SiteEnv {
-    fn process() -> Self {
+    pub(super) fn process() -> Self {
         SiteEnv {
             aws_profile: std::env::var("GOAT_AWS_PROFILE")
                 .ok()
@@ -730,7 +730,7 @@ const PHASE11_STORES: &[&str] = &["env-file", "sops", "git-crypt", "1password"];
 /// Whether phase 11 is the run's own step: the site is declared a founder
 /// ([`declares_founder`]; unset is not enough, the step itself refuses it,
 /// GB-435) and the posture keeps a store copy (GB-436 otherwise).
-fn phase11_mints(founder: bool, store: &str) -> bool {
+pub(super) fn phase11_mints(founder: bool, store: &str) -> bool {
     founder && PHASE11_STORES.contains(&store)
 }
 
@@ -739,7 +739,7 @@ fn phase11_mints(founder: bool, store: &str) -> bool {
 /// lite.internet.zone when it is grown to the internet, else lite.zone or <name>.lan
 /// (ops/scripts/goatlite-render.py): the plan is made before phase 1, and phase 12 in
 /// the same run reaches the API at this name.
-fn mgmt_fqdn(gv: &Path, lite: Option<&config::Lite>) -> String {
+pub(super) fn mgmt_fqdn(gv: &Path, lite: Option<&config::Lite>) -> String {
     match lite {
         Some(l) if !gv.is_file() => {
             let zone = match &l.internet {
@@ -764,7 +764,7 @@ fn mgmt_fqdn(gv: &Path, lite: Option<&config::Lite>) -> String {
 /// rendered yet. The render writes `goatnet_founder: true` for every goatlite
 /// (ops/scripts/goatlite-render.py), so the plan made before phase 1 is the plan
 /// the run carries out.
-fn declares_founder(gv: &Path, lite: bool) -> bool {
+pub(super) fn declares_founder(gv: &Path, lite: bool) -> bool {
     gv_matches(gv, "goatnet_founder", "true") || (lite && !gv.is_file())
 }
 
@@ -890,7 +890,7 @@ fn enrol_declared(repo: &Path, group: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
+pub(super) fn plan(repo: &Path, s: &Site, o: &Options, resume: &str) -> Vec<Event> {
     let r = &s.repo;
     let g = &s.group;
     let site = &s.site;
@@ -1836,7 +1836,7 @@ pub(crate) fn record_stop(state_dir: &str, file: &str, n: u32, label: &str, caus
 /// as the run's first row of the timings file (phase = the run's first phase,
 /// cause `controller`), as goat-standup.sh writes it, and shown; with a note
 /// when the load or the memory would slow the run.
-fn record_controller(
+pub(super) fn record_controller(
     state_dir: &str,
     file: &str,
     from: u32,
@@ -1865,7 +1865,7 @@ fn record_controller(
 /// The variable that names a run's start-up trace directory to
 /// ops/scripts/standup-phase-run. A helper command that is no step (reading the
 /// stored service tokens) is run without it.
-const STARTUP_TRACE_DIR: &str = "GOAT_STARTUP_TRACE_DIR";
+pub(super) const STARTUP_TRACE_DIR: &str = "GOAT_STARTUP_TRACE_DIR";
 
 /// Where a run keeps each step's start-up trace: one file per step, mode 0600,
 /// made by ops/scripts/standup-phase-run, holding layer names and times only.
@@ -2086,23 +2086,23 @@ pub(crate) fn timing_summary(t: &[(u32, String, u64)], total: u64) -> String {
 /// One step of the stand-up's graph (ops/goatbuilder/standup-dag.yaml), the
 /// file goat-standup.sh reads too. A run reads phase 12's wave steps only.
 #[derive(Debug, Clone, Deserialize)]
-struct DagStep {
-    id: String,
+pub(super) struct DagStep {
+    pub(super) id: String,
     #[serde(default)]
-    phase: u32,
-    label: String,
+    pub(super) phase: u32,
+    pub(super) label: String,
     #[serde(default)]
-    needs: Vec<String>,
+    pub(super) needs: Vec<String>,
     #[serde(default)]
-    leg: Option<String>,
+    pub(super) leg: Option<String>,
     #[serde(default)]
-    serial: Option<String>,
+    pub(super) serial: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct DagFile {
+pub(super) struct DagFile {
     #[serde(default)]
-    steps: Vec<DagStep>,
+    pub(super) steps: Vec<DagStep>,
     /// Each phase's name, as the drawing's main stages print it.
     #[serde(default)]
     phases: BTreeMap<u32, String>,
@@ -2110,7 +2110,7 @@ struct DagFile {
 
 /// Phase 12's wave steps (not a leg, not pinned serial), as standup-dag.py
 /// --shell gives goat-standup.sh.
-fn load_dag(repo: &Path) -> Vec<DagStep> {
+pub(super) fn load_dag(repo: &Path) -> Vec<DagStep> {
     std::fs::read_to_string(repo.join("ops/goatbuilder/standup-dag.yaml"))
         .ok()
         .and_then(|t| serde_yaml::from_str::<DagFile>(&t).ok())
@@ -2124,7 +2124,7 @@ fn load_dag(repo: &Path) -> Vec<DagStep> {
 }
 
 /// Every step of the stand-up's graph file, the legs included.
-fn load_graph(repo: &Path) -> Vec<DagStep> {
+pub(super) fn load_graph(repo: &Path) -> Vec<DagStep> {
     std::fs::read_to_string(repo.join("ops/goatbuilder/standup-dag.yaml"))
         .ok()
         .and_then(|t| serde_yaml::from_str::<DagFile>(&t).ok())
@@ -2133,7 +2133,7 @@ fn load_graph(repo: &Path) -> Vec<DagStep> {
 }
 
 /// A label without the tags a plan puts before it ("[internet] ", "[obs] ").
-fn untagged(label: &str) -> &str {
+pub(super) fn untagged(label: &str) -> &str {
     let mut l = label;
     while l.starts_with('[') {
         match l.split_once("] ") {
@@ -2147,7 +2147,7 @@ fn untagged(label: &str) -> &str {
 /// The graph file's node for a step of phase `n`: the phase's node whose label
 /// starts the step's, or is found anywhere in it when it starts with "*" (as
 /// standup_graph_covers_every_step.rs matches them).
-fn graph_node<'d>(dag: &'d [DagStep], n: u32, label: &str) -> Option<&'d DagStep> {
+pub(super) fn graph_node<'d>(dag: &'d [DagStep], n: u32, label: &str) -> Option<&'d DagStep> {
     let l = untagged(label);
     dag.iter().find(|d| {
         d.leg.is_none()
@@ -2164,7 +2164,7 @@ fn graph_node<'d>(dag: &'d [DagStep], n: u32, label: &str) -> Option<&'d DagStep
 /// of the run as a node with the graph file's id, and the order the run keeps
 /// as edges. Maximum speed runs phase 12's waves by their needs, and each leg
 /// from the step before it to the step it joins before; sequential is one chain.
-fn graph_event(events: &[Event], dag: &[DagStep], o: &Options) -> serde_json::Value {
+pub(super) fn graph_event(events: &[Event], dag: &[DagStep], o: &Options) -> serde_json::Value {
     let mode = if o.parallel {
         "max-speed"
     } else {
@@ -2265,7 +2265,7 @@ fn graph_event(events: &[Event], dag: &[DagStep], o: &Options) -> serde_json::Va
 
 /// The graph step a phase-12 label belongs to: matched by the start of the label
 /// after any "[internet] ", "[lan] " or "[joiner] " tag, as dag_index does.
-fn dag_lookup<'d>(dag: &'d [DagStep], label: &str) -> Option<&'d DagStep> {
+pub(super) fn dag_lookup<'d>(dag: &'d [DagStep], label: &str) -> Option<&'d DagStep> {
     let mut l = label;
     for tag in ["[internet] ", "[lan] ", "[joiner] "] {
         l = l.strip_prefix(tag).unwrap_or(l);
@@ -2293,7 +2293,7 @@ pub(crate) fn fetched_images(log: &str) -> Vec<String> {
 
 /// Sequential mode: each leg and the image pull joined where it starts, so
 /// nothing runs beside the step that follows (docs/design/goatbuilder-run-graph.md).
-fn sequential(events: Vec<Event>) -> Vec<Event> {
+pub(super) fn sequential(events: Vec<Event>) -> Vec<Event> {
     let mut out: Vec<Event> = Vec::new();
     let mut joins: Vec<Event> = events
         .iter()
@@ -2343,7 +2343,7 @@ fn sequential(events: Vec<Event>) -> Vec<Event> {
 }
 
 /// Each phase's name in the drawing, from the graph file's `phases:` map.
-fn phase_names(repo: &Path) -> BTreeMap<u32, String> {
+pub(super) fn phase_names(repo: &Path) -> BTreeMap<u32, String> {
     std::fs::read_to_string(repo.join("ops/goatbuilder/standup-dag.yaml"))
         .ok()
         .and_then(|t| serde_yaml::from_str::<DagFile>(&t).ok())
@@ -2353,7 +2353,7 @@ fn phase_names(repo: &Path) -> BTreeMap<u32, String> {
 
 /// A phase as the drawing names it: the graph file's name for it, else its
 /// first step's label up to its detail (rungraph::short_name).
-fn phase_name(names: &BTreeMap<u32, String>, n: u32, first_label: &str) -> String {
+pub(super) fn phase_name(names: &BTreeMap<u32, String>, n: u32, first_label: &str) -> String {
     names
         .get(&n)
         .cloned()
@@ -2366,7 +2366,7 @@ fn phase_name(names: &BTreeMap<u32, String>, n: u32, first_label: &str) -> Strin
 /// and in the detailed view every step under its phase, phase 12's waves each
 /// a row of nodes side by side. Sequential draws the same spine with each leg
 /// a node on it where it runs.
-fn draw(
+pub(super) fn draw(
     events: &[Event],
     dag: &[DagStep],
     alone: &[(String, String)],
@@ -2558,7 +2558,7 @@ fn draw(
 }
 
 /// The phase-12 steps pinned to run alone, each with its reason, from the graph.
-fn alone_steps(repo: &Path) -> Vec<(String, String)> {
+pub(super) fn alone_steps(repo: &Path) -> Vec<(String, String)> {
     std::fs::read_to_string(repo.join("ops/goatbuilder/standup-dag.yaml"))
         .ok()
         .and_then(|t| serde_yaml::from_str::<DagFile>(&t).ok())
@@ -2580,7 +2580,7 @@ fn alone_steps(repo: &Path) -> Vec<(String, String)> {
 /// each block of consecutive phase-12 steps the unqueued ones come first, in
 /// plan order, and the queued ones after them. Sequential runs keep the plan's
 /// order.
-fn run_order(events: &[Event], dag: &[DagStep], o: &Options) -> Vec<Event> {
+pub(super) fn run_order(events: &[Event], dag: &[DagStep], o: &Options) -> Vec<Event> {
     if !o.parallel {
         return events.to_vec();
     }
@@ -2605,7 +2605,7 @@ fn run_order(events: &[Event], dag: &[DagStep], o: &Options) -> Vec<Event> {
     out
 }
 
-fn waves(q: &[(String, Vec<String>)]) -> Vec<usize> {
+pub(super) fn waves(q: &[(String, Vec<String>)]) -> Vec<usize> {
     let mut w = vec![1usize; q.len()];
     loop {
         let mut changed = false;
@@ -2625,16 +2625,16 @@ fn waves(q: &[(String, Vec<String>)]) -> Vec<usize> {
     }
 }
 
-struct Queued {
-    id: String,
-    needs: Vec<String>,
-    label: String,
-    cmd: String,
+pub(super) struct Queued {
+    pub(super) id: String,
+    pub(super) needs: Vec<String>,
+    pub(super) label: String,
+    pub(super) cmd: String,
 }
 
 /// Run the queued phase-12 steps wave by wave. Returns the ids that failed in the
 /// first failing wave (empty when every wave passed).
-fn flush_waves(
+pub(super) fn flush_waves(
     repo: &Path,
     s: &Site,
     rs: &mut RunState,
@@ -2743,7 +2743,7 @@ fn flush_waves(
 
 /// The value of `export NAME="…"` as ops/scripts/envrc-var.sh prints it from the
 /// operator envrc, or None.
-fn envrc_export(repo: &Path, name: &str) -> Option<String> {
+pub(super) fn envrc_export(repo: &Path, name: &str) -> Option<String> {
     let out = Cmd::new(repo.join("ops/scripts/envrc-var.sh"))
         .arg(name)
         .output()
@@ -2769,13 +2769,13 @@ fn envrc_export(repo: &Path, name: &str) -> Option<String> {
 /// watcher kills the group once `owner` (goatbuilder) is gone, by a signal or a
 /// closed terminal, which no destructor sees. Nothing the step started
 /// outlives the run on this machine.
-struct Background {
+pub(super) struct Background {
     child: Option<std::process::Child>,
     watcher: Option<std::process::Child>,
 }
 
 impl Background {
-    fn spawn(mut c: crate::runner::Cmd, owner: u32) -> std::io::Result<Background> {
+    pub(super) fn spawn(mut c: crate::runner::Cmd, owner: u32) -> std::io::Result<Background> {
         c.process_group(0);
         let child = c.spawn()?;
         let pgid = child.id() as i32;
@@ -2799,7 +2799,7 @@ impl Background {
     }
 
     /// The step, for its join; the watcher is stopped, the group left alone.
-    fn take(&mut self) -> Option<std::process::Child> {
+    pub(super) fn take(&mut self) -> Option<std::process::Child> {
         if let Some(mut w) = self.watcher.take() {
             let _ = w.kill();
             let _ = w.wait();
@@ -2824,7 +2824,7 @@ impl Drop for Background {
     }
 }
 
-fn interpreted(key: &str, log: Option<&str>) -> Option<Check> {
+pub(super) fn interpreted(key: &str, log: Option<&str>) -> Option<Check> {
     crate::explain_phase::interpreted("standup", key, log)
 }
 
@@ -2856,7 +2856,7 @@ pub fn phase_arg(v: &str) -> std::result::Result<u32, String> {
 
 /// The goatnet lock, checked for a run that starts past phase 1: None when the
 /// goatnet is free or the lock is this session's, else the script's refusal.
-fn lock_before_resume(repo: &Path, group: &str) -> Option<String> {
+pub(super) fn lock_before_resume(repo: &Path, group: &str) -> Option<String> {
     let mut c = crate::lock::command(repo, &["check-groups".into(), group.into()]);
     match c.output() {
         Ok(out) if out.status.success() => None,
@@ -2876,7 +2876,7 @@ fn lock_before_resume(repo: &Path, group: &str) -> Option<String> {
     }
 }
 
-fn in_range(n: u32, o: &Options) -> bool {
+pub(super) fn in_range(n: u32, o: &Options) -> bool {
     n >= o.from && n <= o.to
 }
 
@@ -2904,7 +2904,7 @@ pub(crate) fn phase_env_of(repo: &Path, o: &Options) -> Vec<(&'static str, Strin
 /// mints it (and skips when it is set), and the mirror play, which can run the
 /// checkout play. No other phase child is given it: least privilege for child
 /// processes.
-const PUBSUB_TOKEN: &str = "FORGEJO_PUBSUB_TOKEN";
+pub(super) const PUBSUB_TOKEN: &str = "FORGEJO_PUBSUB_TOKEN";
 const PUBSUB_TOKEN_READERS: &[&str] = &[
     "forgejo-mint-pubsub-bot.sh",
     "pubsub-state-mirror-deploy.yml",
@@ -2922,21 +2922,21 @@ fn reads_pubsub_token(cmd: &str) -> bool {
 /// with `Cmd::env`; the process environment, which every thread shares, is never
 /// written.
 #[derive(Debug, Default, Clone, PartialEq)]
-struct RunState {
-    trunk: Option<String>,
-    pubsub_token: Option<String>,
+pub(super) struct RunState {
+    pub(super) trunk: Option<String>,
+    pub(super) pubsub_token: Option<String>,
     /// The service tokens this run's own mint step made (or found in the
     /// store), by variable name. The mint stores each one and writes a
     /// reference; a run whose shell already holds resolved values reads no new
     /// reference, so the steps after the mint found them empty. Held here and
     /// handed to each later phase child; never written to disk.
-    minted: Vec<(String, String)>,
+    pub(super) minted: Vec<(String, String)>,
 }
 
 impl RunState {
     /// The secret values this run holds, withheld from every line of output
     /// from now on (crate::redact, #1586).
-    fn withhold(&self) {
+    pub(super) fn withhold(&self) {
         for v in self
             .pubsub_token
             .iter()
@@ -2948,7 +2948,7 @@ impl RunState {
 
     /// A run's state before its first phase: the token, when the operator's
     /// environment already holds it.
-    fn from_operator() -> Self {
+    pub(super) fn from_operator() -> Self {
         RunState {
             trunk: None,
             pubsub_token: std::env::var(PUBSUB_TOKEN).ok().filter(|v| !v.is_empty()),
@@ -2958,7 +2958,7 @@ impl RunState {
 }
 
 /// The step that mints the goatnet's NetBird service identities.
-fn is_identity_mint(cmd: &str) -> bool {
+pub(super) fn is_identity_mint(cmd: &str) -> bool {
     cmd.contains("netbird-service-identities.py") && cmd.contains(" --mint")
 }
 
@@ -2980,7 +2980,12 @@ fn parse_emitted(out: &[u8]) -> Vec<(String, String)> {
 /// them (`--emit-env`), over a pipe. Its output is never logged or printed.
 /// A failure here leaves the list empty: the gate step that follows refuses a
 /// missing identity by name.
-fn minted_tokens(repo: &Path, s: &Site, cmd: &str, rs: &RunState) -> Vec<(String, String)> {
+pub(super) fn minted_tokens(
+    repo: &Path,
+    s: &Site,
+    cmd: &str,
+    rs: &RunState,
+) -> Vec<(String, String)> {
     let emit = cmd.replacen(" --mint", " --emit-env", 1);
     let out = site_phase_command(repo, s, &emit, rs)
         .env_remove(STARTUP_TRACE_DIR)
@@ -3001,7 +3006,11 @@ fn resume_tokens_command(repo: &Path, s: &Site) -> String {
 }
 
 /// The service tokens for a run that starts past the mint, or the refusal text.
-fn resumed_tokens(repo: &Path, s: &Site, rs: &RunState) -> Result<Vec<(String, String)>, String> {
+pub(super) fn resumed_tokens(
+    repo: &Path,
+    s: &Site,
+    rs: &RunState,
+) -> Result<Vec<(String, String)>, String> {
     let out = site_phase_command(repo, s, &resume_tokens_command(repo, s), rs)
         .env_remove(STARTUP_TRACE_DIR)
         .current_dir(repo)
@@ -3031,7 +3040,7 @@ fn phase_goatbuilder(set: Option<std::ffi::OsString>) -> Option<std::path::PathB
 /// `phase_command` with the site's phase environment (`phase_env`) and the run's
 /// state: the pinned trunk for every phase, and the mirror bot's token for a
 /// phase that reads it, removed from every other phase's environment.
-fn site_phase_command(repo: &Path, s: &Site, cmd: &str, rs: &RunState) -> Cmd {
+pub(super) fn site_phase_command(repo: &Path, s: &Site, cmd: &str, rs: &RunState) -> Cmd {
     let mut c = phase_command(repo, cmd);
     c.envs(phase_env(s));
     c.env(STARTUP_TRACE_DIR, startup_trace_dir(&s.state_dir, &s.site));
@@ -3063,7 +3072,7 @@ pub(crate) const OWNER_VAR: &str = "GOAT_BOOTSTRAP_OWNER_EMAIL";
 /// The owner word phase 11's step prints in its manual steps: a declared
 /// address as data (as [`owner_word`]), else the placeholder itself, quoted, so
 /// the step needs no OWNER_EMAIL in its shell, as the MANUAL row does not.
-fn phase11_owner_word(owner: &str) -> String {
+pub(super) fn phase11_owner_word(owner: &str) -> String {
     if owner == "$OWNER_EMAIL" {
         "'$OWNER_EMAIL'".to_string()
     } else {
@@ -3075,7 +3084,7 @@ fn phase11_owner_word(owner: &str) -> String {
 /// OWNER_EMAIL, which wins over deploy.owner; else deploy.owner; else the
 /// placeholder "$OWNER_EMAIL", which phase 1's input scan refuses unset (GB-060).
 /// ops/scripts/goat-standup.sh decides the same, and phase 1 scans its plan.
-fn bootstrap_owner(
+pub(super) fn bootstrap_owner(
     lite_admin: Option<String>,
     owner_email_exported: bool,
     deploy_owner: Option<String>,
@@ -3089,7 +3098,7 @@ fn bootstrap_owner(
         .unwrap_or_else(|| "$OWNER_EMAIL".to_string())
 }
 
-fn owner_word(owner: &str) -> String {
+pub(super) fn owner_word(owner: &str) -> String {
     if owner == "$OWNER_EMAIL" {
         "\"$OWNER_EMAIL\"".to_string()
     } else {
@@ -3130,7 +3139,7 @@ fn phase_env(s: &Site) -> Vec<(&'static str, String)> {
 /// first phase, naming both files and values. A goatlite renders its own
 /// group_vars and a joiner trusts its founder's CA, so neither is judged here;
 /// a missing manifest is phase 4's to refuse.
-fn check_ca_id(repo: &Path, s: &Site) -> Result<()> {
+pub(super) fn check_ca_id(repo: &Path, s: &Site) -> Result<()> {
     if s.joiner || s.lite {
         return Ok(());
     }
@@ -3179,7 +3188,7 @@ fn check_ca_id(repo: &Path, s: &Site) -> Result<()> {
     Ok(())
 }
 
-fn check_targets(repo: &Path, s: &Site, o: &Options) -> Result<()> {
+pub(super) fn check_targets(repo: &Path, s: &Site, o: &Options) -> Result<()> {
     let gv = repo
         .join("ops/ansible/group_vars")
         .join(&s.group)
@@ -3298,7 +3307,7 @@ fn check_targets(repo: &Path, s: &Site, o: &Options) -> Result<()> {
 /// every further machine there; standup builds a founder site only. Refused
 /// before phase 1, so nothing is planned or run, and the refusal names the
 /// command to run instead.
-fn refuse_a_joiner(repo: &Path, env: &str, site: &str) -> Result<()> {
+pub(super) fn refuse_a_joiner(repo: &Path, env: &str, site: &str) -> Result<()> {
     let group = format!("{}_hosts", site.replace('-', "_"));
     let gv = repo
         .join("ops/ansible/group_vars")
@@ -4017,19 +4026,19 @@ pub fn standup(repo: &Path, o: &Options) -> Result<Report> {
 /// `standup:` in the fixture's converger.yaml: the site, its classes'
 /// machines, and the doctrine's phase order as class → components.
 #[derive(Debug, Deserialize)]
-struct MockScript {
-    standup: MockStandup,
+pub(super) struct MockScript {
+    pub(super) standup: MockStandup,
 }
 
 #[derive(Debug, Deserialize)]
-struct MockStandup {
-    env: String,
-    site: String,
+pub(super) struct MockStandup {
+    pub(super) env: String,
+    pub(super) site: String,
     /// Class → machines. A key `<site>/<class>` names another site's class: a
     /// joiner's standup changes its founder (the founder-side mirror, phase 7),
     /// and the rehearsal records that on the founder's machines.
-    classes: BTreeMap<String, Vec<String>>,
-    phases: Vec<MockPhase>,
+    pub(super) classes: BTreeMap<String, Vec<String>>,
+    pub(super) phases: Vec<MockPhase>,
     /// Records an earlier standup left on this environment that `status` must
     /// still expect, as component → machines — a joiner's rehearsal starts from
     /// a goatnet whose founder already converged.
@@ -4038,10 +4047,10 @@ struct MockStandup {
 }
 
 #[derive(Debug, Deserialize)]
-struct MockPhase {
-    phase: u32,
-    class: String,
-    components: Vec<String>,
+pub(super) struct MockPhase {
+    pub(super) phase: u32,
+    pub(super) class: String,
+    pub(super) components: Vec<String>,
 }
 
 /// What a fixture rehearsal honours from the command line, as a real run does.
@@ -4473,7 +4482,7 @@ pub fn teardown_mock(fixture: &mut Fixture, env: &str, site: &str, run: MockRun)
 /// How one standup step comes down (ops/goatbuilder/teardown.yaml, the file
 /// ops/scripts/goat-teardown.sh reads too).
 #[derive(Debug, Clone, Deserialize)]
-struct TeardownDecl {
+pub(super) struct TeardownDecl {
     label: String,
     action: String,
     #[serde(default)]
@@ -4490,7 +4499,7 @@ struct TeardownDecl {
     #[serde(default)]
     project: String,
     #[serde(default)]
-    services: Vec<String>,
+    pub(super) services: Vec<String>,
     /// systemd-stop: the unit names (globs allowed).
     #[serde(default)]
     units: Vec<String>,
@@ -4557,7 +4566,7 @@ struct TeardownFile {
     steps: Vec<TeardownDecl>,
 }
 
-fn load_teardown(repo: &Path) -> Result<Vec<TeardownDecl>> {
+pub(super) fn load_teardown(repo: &Path) -> Result<Vec<TeardownDecl>> {
     let p = repo.join("ops/goatbuilder/teardown.yaml");
     let t = std::fs::read_to_string(&p)
         .map_err(|e| goat_errors::coded("GB-254", format!("{}: {e}", p.display())))?;
@@ -4571,7 +4580,10 @@ fn load_teardown(repo: &Path) -> Result<Vec<TeardownDecl>> {
         .steps)
 }
 
-fn teardown_decl<'d>(decls: &'d [TeardownDecl], label: &str) -> Option<&'d TeardownDecl> {
+pub(super) fn teardown_decl<'d>(
+    decls: &'d [TeardownDecl],
+    label: &str,
+) -> Option<&'d TeardownDecl> {
     let mut l = label;
     for tag in ["[internet] ", "[lan] ", "[joiner] "] {
         l = l.strip_prefix(tag).unwrap_or(l);
@@ -5252,7 +5264,7 @@ mod tests {
         assert_eq!(sh.matches("ops/scripts/standup-phase-run\"").count(), 6, "the serial step (twice), the waves, the legs, the image pull and the relay renewal proof");
     }
 
-    fn repo_root() -> std::path::PathBuf {
+    pub(super) fn repo_root() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
@@ -7018,7 +7030,7 @@ mod tests {
 
     /// A joining site's mesh DNS values, as read_site derives them for
     /// test_site(true): the founder alpha, the goatnet's zone in ops/dns/alpha.
-    fn test_mesh_dns() -> crate::joinnode::MeshDns {
+    pub(super) fn test_mesh_dns() -> crate::joinnode::MeshDns {
         crate::joinnode::MeshDns {
             zone: "zagros.example.org".into(),
             dir: "alpha".into(),
@@ -7031,13 +7043,13 @@ mod tests {
     }
 
     /// The types this build ships, and the obs legs of them.
-    fn no_files() -> (Targets, [Vec<Play>; 3]) {
+    pub(super) fn no_files() -> (Targets, [Vec<Play>; 3]) {
         let t = targets::load(Path::new("/nonexistent")).unwrap();
         let legs = ["baseline", "utility", "stack"].map(|l| t.obs_leg(l).unwrap().plays.clone());
         (t, legs)
     }
 
-    fn test_site(joiner: bool) -> Site {
+    pub(super) fn test_site(joiner: bool) -> Site {
         Site {
             targets: no_files().0,
             obs_legs: no_files().1,
@@ -7199,7 +7211,7 @@ mod tests {
         );
     }
 
-    fn phase_lines(s: &Site, o: &Options) -> Vec<(u32, String, String)> {
+    pub(super) fn phase_lines(s: &Site, o: &Options) -> Vec<(u32, String, String)> {
         plan(&repo_root(), s, o, "RESUME")
             .into_iter()
             .filter_map(|e| match e {
@@ -7209,7 +7221,7 @@ mod tests {
             .collect()
     }
 
-    fn dry_run_options(from: u32, to: u32) -> Options<'static> {
+    pub(super) fn dry_run_options(from: u32, to: u32) -> Options<'static> {
         Options {
             ack: "",
             env: "e",
@@ -8762,7 +8774,7 @@ mod tests {
         );
     }
 
-    fn alive(pid: &str) -> bool {
+    pub(super) fn alive(pid: &str) -> bool {
         crate::runner::Cmd::new("kill")
             .args(["-0", pid])
             .stdout(Stdio::null())
@@ -8773,7 +8785,7 @@ mod tests {
     }
 
     /// Waits up to `secs` for `pid` to be gone.
-    fn gone_within(pid: &str, secs: u64) -> bool {
+    pub(super) fn gone_within(pid: &str, secs: u64) -> bool {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
         while std::time::Instant::now() < until {
             if !alive(pid) {
@@ -8784,7 +8796,7 @@ mod tests {
         !alive(pid)
     }
 
-    fn pid_in(f: &Path) -> String {
+    pub(super) fn pid_in(f: &Path) -> String {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let v = std::fs::read_to_string(f)
@@ -9152,7 +9164,7 @@ mod tests {
         );
     }
 
-    fn repo() -> std::path::PathBuf {
+    pub(super) fn repo() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
@@ -9620,7 +9632,7 @@ mod tests {
 
     /// A site as read_site would build it for a LAN run, lite or not, with no
     /// group_vars on disk — the plan is pure in the Site.
-    fn lan_site(lite: bool, nb_token_available: bool) -> Site {
+    pub(super) fn lan_site(lite: bool, nb_token_available: bool) -> Site {
         Site {
             targets: no_files().0,
             obs_legs: no_files().1,
@@ -10142,7 +10154,7 @@ mod tests {
         assert!(goat_errors::phases::explain_phase("standup", "15").is_none());
     }
 
-    fn phases_of(ev: &[Event]) -> Vec<&Phase> {
+    pub(super) fn phases_of(ev: &[Event]) -> Vec<&Phase> {
         ev.iter()
             .filter_map(|e| {
                 if let Event::Phase(p) = e {
@@ -10720,7 +10732,7 @@ mod tests {
     /// What the probe saw against what it should have seen, as a message that
     /// carries no value: the probe reads environment variables, so a failure must
     /// say how they differ without printing what was there.
-    fn probe_mismatch(got: &str, want: &str, what: &str) -> Option<String> {
+    pub(super) fn probe_mismatch(got: &str, want: &str, what: &str) -> Option<String> {
         (got != want).then(|| {
             format!(
                 "{what}: the probe saw {} byte(s) where {} were expected (values not shown)",
@@ -11530,7 +11542,7 @@ mod tests {
 
     /// A stand-in for ops/scripts/standup-phase-run: it runs the planned line in
     /// bash as the real runner does, with no secrets posture to load.
-    const STAND_IN_RUNNER: &str = "#!/bin/sh\nexec bash -c \"$1\"\n";
+    pub(super) const STAND_IN_RUNNER: &str = "#!/bin/sh\nexec bash -c \"$1\"\n";
 
     /// A phase number is 1..14; a lettered id from the old numbering is refused
     /// with the phase it became, in goat-standup.sh's words; anything else is
@@ -11690,7 +11702,7 @@ mod tests {
         format!("schema: goatbuilder/v1\npreset: lite\nlite:\n  name: {name}\n  host: 192.0.2.50\n  ssh_user: ubuntu\n  admin: admin@example.org\n")
     }
 
-    fn code_of<T>(r: Result<T>) -> Option<String> {
+    pub(super) fn code_of<T>(r: Result<T>) -> Option<String> {
         r.err().and_then(|e| {
             e.downcast_ref::<goat_errors::Coded>()
                 .map(|c| c.code.clone())
