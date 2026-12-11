@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | **Built in part.** §3, the site a mesh peer enrolled at, is built: `goat_peer_provenance` and its triggers in `ops/postgres/spock/network-serial/netbird.sql`, a `netbird_mgmt` member installed by `spock-mesh-peering`, the backfill in `ops/ansible/roles/spock-mesh-peering/tasks/peer-provenance-backfill.yml`, unit cases in `ops/postgres/spock/tests/network-serial/peer-provenance.sh` and the harness scenario `netbird-c1-peer-provenance-both-sides`. §2, §4 and §5 are designed, not built. It designs the provenance records that [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md) lists under its consequences ("Identities need provenance"). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted; ADR 1319's passkey ceremony record is designed, not built |
+| Status | **Built in part.** §3, the site a mesh peer enrolled at, is built: `goat_peer_provenance` and its triggers in `ops/postgres/spock/network-serial/netbird.sql`, a `netbird_mgmt` member installed by `spock-mesh-peering`, the backfill in `ops/ansible/roles/spock-mesh-peering/tasks/peer-provenance-backfill.yml`, unit cases in `ops/postgres/spock/tests/network-serial/peer-provenance.sh` and the harness scenario `netbird-c1-peer-provenance-both-sides`. §5, the site that claimed a portal slot, is built: `slots.claimed_site` in `ops/goat-zenoh-portal/internal/registry/migrations/0030_slot_claimed_site.sql`, written by `allocateSlot`, with unit cases in `slot_claimed_site_test.go`; the extract does not read it yet. §2 and §4 are designed, not built. It designs the provenance records that [ADR 1237](../adr/1237-a-site-is-rebuilt-from-nothing-and-a-combed-extract-of-its-identities.md) lists under its consequences ("Identities need provenance"). ADR 1237 and [ADR 1319](../adr/1319-a-site-rebuild-is-hygiene-or-eviction-and-configuration-is-never-carried-in-the-extract.md), which amends it, are Accepted; ADR 1319's passkey ceremony record is designed, not built |
 | Gate | Not a gate row. ADR 1237 is listed under "Fast follow after 1.0" in [`goatbuilder-v1-gate.md`](goatbuilder-v1-gate.md) |
 | Companions | [`phoenix-architecture.md`](phoenix-architecture.md); [`island-mode-write-inventory.md`](island-mode-write-inventory.md) (the write classes every new write below must fit) |
 | Audience | Whoever builds the records below, whoever designs `goatbuilder extract` and `goatbuilder import`, and the reviewer of the island-mode classes they use |
@@ -18,7 +18,7 @@ The facts the checks read (ADR 1237 D4 indicators), by kind:
 | Fact | People | Machines: portal slot | Machines: mesh peer |
 |---|---|---|---|
 | Owner site | built: `metadata_admin.owner_site`, stamped at insert (`ops/postgres/spock/hub-authority/kratos.sql:396`) | built: the site whose `slot_ranges` row holds `slots.idx` | built: `goat_peer_provenance.created_site` (§3) |
-| Site that created it | **not recorded**: §2 | **not recorded**: §5 | built: `goat_peer_provenance.created_site` (§3) |
+| Site that created it | **not recorded**: §2 | built: `slots.claimed_site` (§5) | built: `goat_peer_provenance.created_site` (§3) |
 | Sponsor | built: `onboard_proposals.sponsor` (`ops/goat-id-console/internal/onboardstore/schema.sql:23`) | built: `slots.enrolled_by` | built: `peers.user_id` |
 | Last activity | **at the hub only**: §4 | n/a | built: `peers.peer_status_last_seen`, replicated |
 | Certificate or key | built: passkey public keys in `identity_credentials` | built: `slot_leaves.serial` (`ops/goat-zenoh-portal/internal/registry/leaves.go:46`) | built: `peers.key` |
@@ -168,17 +168,22 @@ most, the date of each person's latest login there, and that small row is replic
 come from configuration and can be cut again, so the owner today may not be the site that made the
 claim. The claim records its site.
 
-**Detail.**
+**Detail.** Built (schema version 30).
 
-- **Where:** a new column `slots.claimed_site TEXT COLLATE "C" NOT NULL DEFAULT ''`, in a new portal
-  registry migration.
+- **Where:** `slots.claimed_site TEXT COLLATE "C" NOT NULL DEFAULT ''`, in
+  `ops/goat-zenoh-portal/internal/registry/migrations/0030_slot_claimed_site.sql`.
 - **Writer:** the claim's `UPDATE slots SET assigned_to = …` in `allocateSlot`
-  (`ops/goat-zenoh-portal/internal/registry/slots.go:286`) also sets `claimed_site` from `portal_site.site`,
-  the portal's own site (`ops/goat-zenoh-portal/internal/registry/migrations/0005_multi_writer.sql:57`).
-  The free and reissue paths empty it with the rest of the assignment.
-- **Replication:** `slots` is already in `spock_mesh_portal_registry_tables`.
-- **Class:** part of the claim, which is class 2 today (a claim updates a row its range owner holds). No
-  new write path.
+  (`ops/goat-zenoh-portal/internal/registry/slots.go`) sets it to `portal_site()`, the portal's own site.
+  The two frees, `RevokeSlot` and `RevokeAssignedSlotListing`, empty it with `assigned_to`. A reissue
+  keeps the assignment, and so the site that claimed it. The trigger `slots_claimed_site` stamps the same
+  values on any other write of this site that claims or frees a slot, and refuses a value naming another
+  site or a change outside a claim or a free.
+- **Replication:** `slots` is already in `spock_mesh_portal_registry_tables`. A row that carries the column
+  cannot be applied at a site whose table lacks it, so the portal registry's floor in `spock_mesh_schema_floor` is 30.
+- **Class:** part of the claim, which is class 2 (a claim updates a row its range owner holds). No new write
+  path. At apply, `slots_apply` takes a free's empty value from any site, as version 12 lets any site free
+  a slot; any other value only from the slot's owner, and only empty or naming the sender.
+- **A portal with no site name** (a one-site goatnet) records `''`, as people and peers there record none.
 - **Slots claimed before this change:** `''`, shown as unrecorded.
 
 ## 6. What each record needs
@@ -188,7 +193,7 @@ claim. The claim records its site.
 | `created_site` (people) | `ops/postgres/spock/hub-authority/kratos.sql` | `ory-narrow-repset` | no | `ops/postgres/spock/tests/hub-authority/unit.sh`: stamped at insert, kept on update, ignored when an insert names another site; a partition-harness scenario that the value written at site A arrives unchanged at B |
 | `goat_peer_provenance` | `ops/postgres/spock/network-serial/netbird.sql` | `spock-mesh-peering` | yes, netbird | a partition-harness scenario: a device enrols at A and at B while cut apart; after the link returns both rows exist with their own site names |
 | `goat_identity_seen` | `ops/postgres/spock/hub-authority/kratos.sql` | `ory-narrow-repset` | yes, kratos | unit: a login writes one row per day; a partition-harness scenario: logins at A and B while cut apart; the hub reads both dates after the link returns |
-| `slots.claimed_site` | a new migration under `ops/goat-zenoh-portal/internal/registry/migrations/` | the portal at start | no | registry test: the claim sets it, free empties it |
+| `slots.claimed_site` | built: `ops/goat-zenoh-portal/internal/registry/migrations/0030_slot_claimed_site.sql` | the portal at start | no | built: `slot_claimed_site_test.go`: the claim sets it, a free empties it, a one-site portal records none, a write outside a claim or a free is refused, apply takes it only from the owner as itself, and a free from any site empties it at apply |
 
 The two new tables change two replication sets. Each set change follows the ADR 1084 rule already in
 `spock-mesh-peering`: membership is added table by table with `synchronize_data := false`, after every
