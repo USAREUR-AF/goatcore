@@ -20,7 +20,7 @@ token-gated relay metrics ingest and the signal federation fallback, whose
 callers are outside the mesh by design. Management's REST API under `/api` is
 then reached through the mesh only, at `mgmt-mesh-apex` and `mgmt-mesh`. A
 request for any other path on the public name gets Traefik's 404. Without the
-switch, `mgmt-public` takes every path on the public name, as before. This is
+switch, `mgmt-public` takes every path on the public name. This is
 the internet counterpart of the LAN front door ([lan-front-door.md](lan-front-door.md)).
 
 Status: **built** (the switch and its render test,

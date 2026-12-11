@@ -8,7 +8,7 @@ anything must equal ENROLLMENT: NetBird's management and signal gRPC services,
 and the token-gated ingests for hosts outside the mesh (relays, signal
 federation) where their switches are on. Management's REST API is then
 reached through the mesh only. Without the switch the apex router takes every
-path, as before.
+path.
 
 Run: python3 -m pytest tests/test_acme_front_door_enrollment_only.py
 """
