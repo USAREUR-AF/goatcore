@@ -1,0 +1,122 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# db-socket.yml: the Kratos revoker login over postgres-a's Unix socket
+# (onboard_runner_db_socket; ADR 1323 decision 2; design
+# validated-encryption-every-hop.md row 5). Runs after the revoker password is
+# read and before the env-file and compose file are rendered, so a refusal
+# changes nothing.
+#
+# With the switch on, the runner signs in as goat_identity_revoker with its own
+# password through postgres-a's socket: the `local kratos
+# goat_identity_revoker scram-sha-256` line that tasks/postgres-a-hba.yml
+# writes from postgres_a_socket_clients. That writer runs in mgmt-host.yml and
+# site-bootstrap.yml; this file reads postgres-a's loaded rules, so the runner
+# moves to the socket only once the line is in force, whichever play ran
+# first. onboard-runner is its own compose project, so it names postgres-a's
+# volume as external, by the name Docker gives it in postgres-a's project.
+
+- name: onboard-runner db socket | onboard_runner_db_socket is true or false
+  ansible.builtin.assert:
+    that: onboard_runner_db_socket is boolean
+    fail_msg: >-
+      {{ inventory_hostname }}: onboard_runner_db_socket must be true or false,
+      not {{ onboard_runner_db_socket | to_json }}.
+    quiet: true
+
+- name: onboard-runner db socket | postgres-a's socket, shared with the runner
+  when: onboard_runner_db_socket
+  vars:
+    _pg: "{{ postgres_a_container | default('postgres-a') }}"
+    _entries: >-
+      {{ postgres_a_socket_clients | default([], true)
+         | selectattr('name', 'defined') | selectattr('name', 'equalto', onboard_runner_container_name)
+         | selectattr('database', 'defined') | selectattr('database', 'equalto', 'kratos') | list }}
+  block:
+    - name: onboard-runner db socket | the revoker login, its database and its uid
+      ansible.builtin.assert:
+        that:
+          - onboard_runner_kratos_revoker_password | trim | length > 0
+          - onboard_runner_kratos_postgres_host == _pg
+          - (onboard_runner_uid | string) is match('^[0-9]+$')
+          - (onboard_runner_uid | int) not in [0, postgres_a_uid | default(26) | int]
+          - _entries | length == 1
+          - _entries[0].role | default('') == 'goat_identity_revoker'
+          - (_entries[0].uid | default('') | string) == (onboard_runner_uid | string)
+        fail_msg: >-
+          {{ inventory_hostname }}: onboard_runner_db_socket needs this site's
+          Kratos revoker password (/etc/goat/kratos-revoker.env), the Kratos
+          database on {{ _pg }} (onboard_runner_kratos_postgres_host is
+          {{ onboard_runner_kratos_postgres_host }}), a uid other than 0 and
+          {{ postgres_a_uid | default(26) }} (onboard_runner_uid is {{ onboard_runner_uid }}),
+          and one postgres_a_socket_clients entry
+          {name: {{ onboard_runner_container_name }}, database: kratos,
+          role: goat_identity_revoker, uid: {{ onboard_runner_uid }}}
+          (found: {{ _entries | to_json }}). Nothing was changed.
+        quiet: true
+
+    - name: onboard-runner db socket | where postgres-a keeps its socket
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - -f
+          - "{% raw %}{{range .Mounts}}{{if eq .Destination \"/run/postgresql\"}}{{.Type}} {{.Name}}{{end}}{{end}}{% endraw %}"
+          - "{{ _pg }}"
+      register: _onboard_runner_pg_mount
+      changed_when: false
+      check_mode: false
+
+    - name: onboard-runner db socket | postgres-a mounts the postgres-a-run volume
+      ansible.builtin.assert:
+        that:
+          - _onboard_runner_pg_mount.stdout.split() | length == 2
+          - _onboard_runner_pg_mount.stdout.split()[0] == 'volume'
+          - _onboard_runner_pg_mount.stdout.split()[1] is search('(^|_)postgres-a-run$')
+        fail_msg: >-
+          {{ inventory_hostname }}: {{ _pg }} does not keep its socket in the
+          postgres-a-run volume (found: {{ _onboard_runner_pg_mount.stdout | trim or 'no mount at /run/postgresql' }}).
+          Run mgmt-host.yml so postgres-a is recreated, then this role again.
+          Nothing was changed.
+        quiet: true
+
+    - name: onboard-runner db socket | postgres-a's loaded local rules
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ _pg }}"
+          - psql
+          - -U
+          - postgres
+          - -XAtc
+          - >-
+            SELECT array_to_string(database, ',') || ' ' || array_to_string(user_name, ',')
+            || ' ' || auth_method
+            FROM pg_hba_file_rules WHERE type = 'local' AND error IS NULL
+            ORDER BY line_number
+      register: _onboard_runner_pg_rules
+      changed_when: false
+      check_mode: false
+
+    - name: onboard-runner db socket | the runner's password line is in force above every rule for all roles
+      vars:
+        _rules: "{{ _onboard_runner_pg_rules.stdout_lines | map('trim') | select | list }}"
+        _line: "kratos goat_identity_revoker scram-sha-256"
+        _first_all: "{{ (_rules | select('match', '\\S+ all ') | list + [''])[0] }}"
+      ansible.builtin.assert:
+        that:
+          - _line in _rules
+          - _first_all == '' or _rules.index(_line) < _rules.index(_first_all)
+        fail_msg: >-
+          {{ inventory_hostname }}: {{ _pg }} has not loaded
+          `local kratos goat_identity_revoker scram-sha-256` above its first
+          local rule for every role (its local rules: {{ _rules | to_json }}).
+          Add the entry to postgres_a_socket_clients and run mgmt-host.yml (or
+          site-bootstrap.yml), which writes it, then this role again. Nothing
+          was changed.
+        quiet: true
+
+    - name: onboard-runner db socket | the volume the runner mounts
+      ansible.builtin.set_fact:
+        onboard_runner_db_socket_volume: "{{ _onboard_runner_pg_mount.stdout.split()[1] }}"

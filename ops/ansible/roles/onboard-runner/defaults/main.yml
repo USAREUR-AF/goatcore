@@ -326,3 +326,15 @@ onboard_runner_island_write_classes: "{{ island_write_classes | default([]) }}"
 #     container on onboard_runner_network. ---
 onboard_runner_kratos_revoker_password: ""
 onboard_runner_kratos_postgres_host: "{{ ory_spock_postgres_container | default('postgres-a', true) }}"
+
+# --- the Kratos revoker login over postgres-a's Unix socket (ADR 1323
+#     decision 2). true: the runner mounts the postgres-a-run volume read-only
+#     at /run/postgresql, runs as onboard_runner_uid, and GOAT_KRATOS_REVOKER_DSN
+#     names host=/run/postgresql. The role refuses it, before anything is
+#     rendered, unless postgres_a_socket_clients holds
+#     {name: <onboard_runner_container_name>, database: kratos,
+#      role: goat_identity_revoker, uid: <onboard_runner_uid>}, the Kratos
+#     database is postgres-a, postgres-a keeps its socket in the postgres-a-run
+#     volume, and postgres-a has loaded that entry's scram-sha-256 line above
+#     its first local rule for every role (tasks/db-socket.yml). ---
+onboard_runner_db_socket: false

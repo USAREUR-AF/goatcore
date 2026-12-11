@@ -5,6 +5,14 @@
 # reaches the portal + Kratos by container name (no host mesh DNS). The minimal
 # goat profile (portal endpoint + the runner's own token) is materialized at
 # startup by the image entrypoint from the .env below.
+{% if onboard_runner_db_socket | bool %}
+volumes:
+  # postgres-a's socket volume, created by postgres-a's own compose project.
+  postgres-a-run:
+    external: true
+    name: "{{ onboard_runner_db_socket_volume }}"
+
+{% endif %}
 services:
   {{ onboard_runner_container_name }}:
     image: "{{ onboard_runner_image }}"
@@ -39,6 +47,11 @@ services:
       - -c
       - 'd="$$HOME/.goat/contexts/default"; mkdir -p "$$d" && cp {{ onboard_runner_goatnet_root_container }} "$$d/ca-roots.pem" && exec /usr/local/bin/docker-entrypoint.sh "$$@"'
       - onboard-runner
+{% endif %}
+{% if onboard_runner_db_socket | bool %}
+    # The uid postgres_a_socket_clients names for this container
+    # (tasks/db-socket.yml): never 0 or 26.
+    user: "{{ onboard_runner_uid }}:{{ onboard_runner_uid }}"
 {% endif %}
     env_file: [.env]
     environment:
@@ -137,6 +150,11 @@ services:
 {% if warrant_membership_enabled | default(false) %}
       # The engine re-checks authority immediately before mutation.
       - /etc/goat/warrant/membership:/etc/goat/warrant/membership:ro
+{% endif %}
+{% if onboard_runner_db_socket | bool %}
+      # postgres-a's Unix socket, read-only: the Kratos revoker login
+      # (onboard_runner_db_socket).
+      - "postgres-a-run:/run/postgresql:ro"
 {% endif %}
 {% if onboard_runner_mtls_enabled %}
       # SVID cert+key+bundle written by the sidecar below (SPIRE Phase A).
