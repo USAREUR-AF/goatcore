@@ -326,8 +326,8 @@ platform config:
 
 > **Adding a shape** (platform side): append it to `zenoh_peer_cross_tenant_read`
 > in that goatnet's `group_vars`, exactly as you declare it, re-render, deploy
-> the `goat-zenoh` role and restart the router (F-156 — SIGHUP does not reload
-> the ACL). Tell us the exact key expression and we will add it.
+> the `goat-zenoh` role; the router loads the new list on SIGHUP with sessions
+> kept (zenoh-pqc images) or on restart (any other image). Tell us the exact key expression and we will add it.
 
 **If you think you need literally everything**, say what for. A sink that
 archives the fabric, a bridge that mirrors it, an inspection surface: those are

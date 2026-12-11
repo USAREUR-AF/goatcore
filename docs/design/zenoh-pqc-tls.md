@@ -420,6 +420,32 @@ patch (loud failure if upstream moves `main()`), bump two ARGs, let CI prove
 plugin ABI. If upstream ever ships a provider-selection feature or an
 aws-lc-rs default, the patch deletes and the image collapses back to the pin.
 
+## 8a. Access-list reload on SIGHUP
+
+Status: **built** (patch and tests), not yet on a deployed router pin.
+
+Both images (`zenoh-pqc`, `zenoh-pqc-fips`) apply
+[`patches/zenohd-acl-reload-sighup.patch`](../../ops/zenoh/pqc-image/patches/zenohd-acl-reload-sighup.patch)
+after their other patches and carry the label `org.goat.zenohd.acl-reload=sighup`.
+
+| Part | Behaviour |
+|---|---|
+| zenohd | SIGHUP is handled by one thread (`sigwait`; blocked in every other thread from before `zenoh::open`). It reads the file `GOAT_ZENOH_ACL_RELOAD_FILE` names, else the `--config` file, takes `access_control`, and calls `Session::reload_access_control`. Nothing else in the file is reloaded. |
+| zenoh crate | `reload_access_control` builds the interceptors from a candidate config first (`TablesLock::update_config`), installs them on every live face, then stores the new `access_control`. A value that does not parse, or an ACL the enforcer refuses, changes nothing and is logged `SIGHUP: ... refused, unchanged`; success logs `SIGHUP: access_control reloaded from <file>`. |
+| Admin space | Unchanged: a PUT on `@/<zid>/router/config/access_control/**` is refused, with `adminspace.permissions.write` on or off. The reload is reachable only by a SIGHUP sent on the router's host: by the slot-fragment watcher, or by the portal when `portal_acl_docker_socket` gives it the host's Docker socket (off by default). |
+| What a reload covers | The next message on every live session is checked against the new list (`put`, `delete`, `query`, `reply`, both flows), and sessions stay open. A withdrawn read grant is enforced at egress: goat's read rules govern the `put`, `delete` and `reply` the router sends to a reader, so a reader whose grant is withdrawn receives nothing further on a subscription it declared earlier. |
+| Rollout | The environment variable and the mount change the rendered compose file, so the first role deploy after this change recreates each router once, whatever its image. An image without the label ignores the variable and is still recreated by the watcher on every list change. |
+| Role | The compose file mounts the config's directory read-only at `/etc/zenoh/host` and sets `GOAT_ZENOH_ACL_RELOAD_FILE=/etc/zenoh/host/config.json5` (`goat_zenoh_acl_reload_signal`, default on): the portal replaces `config.json5` by rename, and a file bind mount keeps the inode it started with. The slot-fragment watcher sends SIGHUP to a router whose image has the label and whose container sets the variable, records the load only on the router's `reloaded` log line, and falls back to a recreate otherwise. |
+
+Tests: `zenoh/tests/acl_reload.rs` (in process: revoke then the next message
+refused with both sessions open, restore, a refused value keeps the running
+list, the admin space cannot write `access_control`) and
+`zenohd/tests/sighup_reload.rs` (the built binary: revoke, an unparseable file,
+restore, and the file the variable names), both carried in the patch;
+`tests/test_slot_fragment_reload_signal.py` for the watcher. Upstream
+open-source zenohd has no runtime access-list change (eclipse-zenoh/zenoh#2169);
+the patch is carried like the others and re-applied on each bump.
+
 ## 9. What this doc does NOT decide
 
 - It does not adopt PQ TLS fleet-wide (ADR 1079 records the decision when

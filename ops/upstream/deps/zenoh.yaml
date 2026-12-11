@@ -74,6 +74,13 @@ patches:
       workspace patches in; drop both at the release containing upstream #2910
     upstream_pr: 2910
     fixed_in: null
+  - file: ops/zenoh/pqc-image/patches/zenohd-acl-reload-sighup.patch
+    purpose: >-
+      SIGHUP re-reads access_control from the file GOAT_ZENOH_ACL_RELOAD_FILE
+      names (else --config) and applies it to every live session; the admin
+      space still refuses access_control writes
+    upstream_issue: 2169
+    fixed_in: null
   - file: ops/zenoh/pqc-image/patches/zenohd-pqc-aws-lc-rs.patch
     purpose: rustls with the aws-lc-rs provider and X25519MLKEM768 (ADR 1079)
     fixed_in: null

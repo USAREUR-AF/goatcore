@@ -232,10 +232,10 @@ bundle alone on the next tick and restarts the edge router. `ops/ci/check-federa
 already refuses the wrong edit, which is the natural one: *deleting* the entry stops the
 authority being re-added and leaves the copy already in the trust file untouched.
 
-**Withdrawal is not instant and the roster does not make it so.** It is a config change and a
-router restart per member, because the fabric's ACL is static
-(F-156 — SIGHUP
-is a no-op for ACL reload, and the hot-reload path exists but is unreachable). The immediate cut remains the one
+**Withdrawal is not instant and the roster does not make it so.** It is a config change per
+member, loaded by SIGHUP on a `zenoh-pqc` router with sessions kept
+([zenoh-pqc-tls.md §8a](zenoh-pqc-tls.md#8a-access-list-reload-on-sighup)) and by a router
+restart on any other (F-156). The immediate cut remains the one
 [`federated-trust-model.md`](federated-trust-model.md) names as the only immediate one:
 removing the far side from the tunnel on your own edge host.
 

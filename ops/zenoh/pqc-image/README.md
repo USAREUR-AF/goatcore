@@ -31,6 +31,15 @@ from the same 1.9.0 source tag plus three patches:
   so unlike the PQC seam it is a small local library patch, not a `main()`
   hook. Root-cause + repro: `docs/findings/F-253-*`
   and the rig at `ops/zenoh/wedge-repro/`.
+- [`patches/zenohd-acl-reload-sighup.patch`](patches/zenohd-acl-reload-sighup.patch)
+  (zenoh crate and `zenohd`). On SIGHUP zenohd re-reads `access_control` from
+  the file `GOAT_ZENOH_ACL_RELOAD_FILE` names (else `--config`) and applies it
+  to every live session; a file that does not parse or an ACL the enforcer
+  refuses leaves the running list. The admin space still refuses writes to
+  `access_control`. The image carries `org.goat.zenohd.acl-reload=sighup`,
+  which the role's slot-fragment watcher reads before it signals. Applied after
+  the other patches in both Dockerfiles. Design:
+  [`zenoh-pqc-tls.md` §8a](../../../docs/design/zenoh-pqc-tls.md#8a-access-list-reload-on-sighup).
 - Upstream [eclipse-zenoh#2635](https://github.com/eclipse-zenoh/zenoh/pull/2635) (querier/session
   self-deadlock) ships in 1.10.0; its backport was dropped at the 1.10.2 bump.
 

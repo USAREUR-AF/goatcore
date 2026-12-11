@@ -67,6 +67,12 @@ services:
       # is the only key-exchange group, in and out.
       GOAT_ZENOH_KX_PQ_ONLY: "true"
 {% endif %}
+{% if goat_zenoh_acl_reload_signal | bool %}
+      # SIGHUP reloads access_control from this file (zenohd-acl-reload-sighup.patch).
+      # The portal replaces config.json5 by rename, so the file is read through
+      # the directory mount below, which sees each new file.
+      GOAT_ZENOH_ACL_RELOAD_FILE: "/etc/zenoh/host/config.json5"
+{% endif %}
     # The data router listens on its NetBird address and on loopback
     # (defaults/main.yml, "Network bind"). A LAN goatlite adds its LAN address.
     ports:
@@ -90,10 +96,14 @@ services:
     volumes:
       # F-124 item 4: ACL is inline in config.json5 now; the separate
       # access_control.json5 bind mount was retired in the same change-set.
-      # add-vendor.sh edits the host-side config + SIGHUPs zenohd; the
-      # container sees the new bytes through this bind mount. Container
-      # never writes the config — :ro is safe.
+      # The router reads this file at start. A SIGHUP reload reads the copy
+      # under /etc/zenoh/host below, which follows a rename of the file.
+      # The container never writes the config — :ro is safe.
       - "{{ goat_zenoh_config_path }}:/etc/zenoh/config.json5:ro"
+{% if goat_zenoh_acl_reload_signal | bool %}
+      # The config's directory, for the SIGHUP reload above.
+      - "{{ goat_zenoh_config_dir }}:/etc/zenoh/host:ro"
+{% endif %}
 {% if not goat_zenoh_fips_variant | bool %}
       # Host plugin dir carries libzenoh_backend_rocksdb.so (not shipped
       # by upstream eclipse/zenoh; installed by the role per ADR 0858).
