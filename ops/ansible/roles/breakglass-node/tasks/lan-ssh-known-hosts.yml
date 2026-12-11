@@ -1,0 +1,134 @@
+---
+# SSH from the break-glass node to the site's machines over the site LAN
+# (ADR 1326 decision 2, decision 5; validated-encryption-every-hop.md hop 8).
+#
+# On a bad day an administrator reaches the break-glass node over its own
+# transport and continues by SSH over the LAN. The administrator's key is
+# checked at the machine (its authorized_keys); this file makes the node check
+# the machine's key in turn, so a session from the node never trusts a key on
+# first use:
+#   - for each entry of breakglass_lan_ssh_targets ({host: inventory name,
+#     addr: the machine's LAN IPv4, name: optional, default host}), the run
+#     reads the machine's SSH host public keys and checks that addr is one of
+#     the machine's own IPv4 addresses, on the machine (over the mesh, as the
+#     play reaches it), and refuses, naming the entry, when it is not or no key
+#     is found;
+#   - writes a known_hosts file of those keys, each under the machine's LAN
+#     address and its name, and an ssh_config.d drop-in that sends `ssh <name>`
+#     and `ssh <addr>` to the LAN address, checks the key against that file only
+#     (StrictHostKeyChecking yes, no user known_hosts), and never learns or
+#     replaces a key on its own;
+#   - checks with `ssh -G` that each name resolves to its LAN address under
+#     that file.
+# An empty list removes both files, so a node that stops declaring the targets
+# keeps no stale keys.
+
+- name: breakglass-node | LAN SSH | no targets, no files
+  when: breakglass_lan_ssh_targets | length == 0
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ breakglass_lan_ssh_known_hosts_path }}"
+    - "{{ breakglass_lan_ssh_config_path }}"
+
+- name: breakglass-node | LAN SSH | known hosts for each target
+  when: breakglass_lan_ssh_targets | length > 0
+  block:
+    - name: breakglass-node | LAN SSH | each target names an inventory host and a LAN IPv4 address
+      ansible.builtin.assert:
+        that:
+          - item.host is defined and item.host in hostvars
+          - (item.addr | default('') | string) is match('^[0-9]{1,3}([.][0-9]{1,3}){3}$')
+          - (item.name | default(item.host) | string) is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+        fail_msg: >-
+          breakglass_lan_ssh_targets entry {{ item }} on {{ inventory_hostname }}
+          needs host (a host in this inventory), addr (its IPv4 address on the
+          site LAN) and, optionally, name (letters, digits, dot, dash,
+          underscore). Nothing was changed.
+        quiet: true
+      loop: "{{ breakglass_lan_ssh_targets }}"
+      loop_control:
+        label: "{{ item.host | default('?') }}"
+
+    - name: breakglass-node | LAN SSH | read each target's host keys and addresses, on the target
+      ansible.builtin.shell: |
+        set -e
+        for f in {{ breakglass_lan_ssh_host_key_files | map('quote') | join(' ') }}; do
+          if [ -r "$f" ]; then echo "KEY $(cut -d' ' -f1,2 "$f")"; fi
+        done
+        ip -4 -o addr show | awk '{ split($4, a, "/"); print "ADDR " a[1] }'
+      args:
+        executable: /bin/sh
+      delegate_to: "{{ item.host }}"
+      loop: "{{ breakglass_lan_ssh_targets }}"
+      loop_control:
+        label: "{{ item.host }}"
+      register: _bg_lan_ssh_read
+      changed_when: false
+      check_mode: false
+
+    - name: breakglass-node | LAN SSH | each target holds its address and a host key
+      ansible.builtin.assert:
+        that:
+          - ('ADDR ' ~ item.item.addr) in item.stdout_lines
+          - item.stdout_lines | select('match', '^KEY [a-z0-9@.-]+ [A-Za-z0-9+/=]+$') | list | length > 0
+        fail_msg: >-
+          {{ item.item.host }} {{ 'has no IPv4 address ' ~ item.item.addr ~ ' (its addresses: '
+          ~ (item.stdout_lines | select('match', '^ADDR ') | map('regex_replace', '^ADDR ', '') | join(', ')) ~ ')'
+          if ('ADDR ' ~ item.item.addr) not in item.stdout_lines
+          else 'has none of the host keys ' ~ (breakglass_lan_ssh_host_key_files | join(', ')) }}.
+          Correct its breakglass_lan_ssh_targets entry. Nothing was changed.
+        quiet: true
+      loop: "{{ _bg_lan_ssh_read.results }}"
+      loop_control:
+        label: "{{ item.item.host }}"
+
+    - name: breakglass-node | LAN SSH | known_hosts
+      ansible.builtin.copy:
+        dest: "{{ breakglass_lan_ssh_known_hosts_path }}"
+        owner: "{{ breakglass_lan_ssh_file_owner }}"
+        group: "{{ breakglass_lan_ssh_file_owner }}"
+        mode: "0644"
+        content: |
+          # Managed by ops/ansible/roles/breakglass-node (tasks/lan-ssh-known-hosts.yml).
+          # The site's machines on the LAN, with the host keys read from each machine.
+          {% for r in _bg_lan_ssh_read.results %}
+          {% for k in r.stdout_lines | select('match', '^KEY ') | map('regex_replace', '^KEY ', '') %}
+          {{ r.item.addr }},{{ r.item.name | default(r.item.host) }} {{ k }}
+          {% endfor %}
+          {% endfor %}
+
+    - name: breakglass-node | LAN SSH | ssh_config drop-in
+      ansible.builtin.copy:
+        dest: "{{ breakglass_lan_ssh_config_path }}"
+        owner: "{{ breakglass_lan_ssh_file_owner }}"
+        group: "{{ breakglass_lan_ssh_file_owner }}"
+        mode: "0644"
+        content: |
+          # Managed by ops/ansible/roles/breakglass-node (tasks/lan-ssh-known-hosts.yml).
+          # SSH to the site's machines over the LAN, each key checked against
+          # {{ breakglass_lan_ssh_known_hosts_path }} only.
+          {% for t in breakglass_lan_ssh_targets %}
+          Host {{ t.name | default(t.host) }} {{ t.addr }}
+              HostName {{ t.addr }}
+              GlobalKnownHostsFile {{ breakglass_lan_ssh_known_hosts_path }}
+              UserKnownHostsFile /dev/null
+              StrictHostKeyChecking yes
+              UpdateHostKeys no
+          {% endfor %}
+
+    - name: breakglass-node | LAN SSH | each name resolves to its LAN address under the known_hosts file
+      ansible.builtin.command:
+        argv: "{{ ['ssh'] + (['-F', breakglass_lan_ssh_config_path] if breakglass_lan_ssh_config_standalone | bool else []) + ['-G', item.name | default(item.host)] }}"
+      loop: "{{ breakglass_lan_ssh_targets }}"
+      loop_control:
+        label: "{{ item.name | default(item.host) }}"
+      register: _bg_lan_ssh_g
+      changed_when: false
+      check_mode: false
+      failed_when: >-
+        _bg_lan_ssh_g.rc != 0
+        or ('hostname ' ~ item.addr) not in _bg_lan_ssh_g.stdout_lines
+        or ('globalknownhostsfile ' ~ breakglass_lan_ssh_known_hosts_path) not in _bg_lan_ssh_g.stdout_lines
+        or 'stricthostkeychecking true' not in _bg_lan_ssh_g.stdout_lines

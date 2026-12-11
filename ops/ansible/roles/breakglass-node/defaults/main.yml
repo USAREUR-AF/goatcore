@@ -156,6 +156,28 @@ breakglass_oob_networkd_dropin_root: /etc/systemd/network
 breakglass_oob_route_check_retries: 10
 breakglass_oob_route_check_delay: 3
 
+# -- 5. SSH to the site's machines over the LAN --------------------------------
+# ADR 1326 decision 2: on a bad day an administrator continues from the
+# break-glass node by SSH over the site LAN. Each entry names a machine of the
+# site: host (its inventory name, which the play reaches over the mesh to read
+# its host keys), addr (its IPv4 address on the site LAN) and, optionally,
+# name (what the administrator types; default host). The role writes the
+# machines' host keys under those addresses and an ssh_config.d drop-in that
+# checks them strictly (tasks/lan-ssh-known-hosts.yml). Empty: both files are
+# removed.
+breakglass_lan_ssh_targets: []
+# The machine's host public keys the role reads; the ones present are written.
+breakglass_lan_ssh_host_key_files:
+  - /etc/ssh/ssh_host_ed25519_key.pub
+  - /etc/ssh/ssh_host_ecdsa_key.pub
+breakglass_lan_ssh_known_hosts_path: /etc/ssh/goat-site-lan-known-hosts
+breakglass_lan_ssh_config_path: /etc/ssh/ssh_config.d/50-goat-site-lan.conf
+# true: the check reads the drop-in alone (`ssh -F`), for a drop-in written
+# outside /etc/ssh/ssh_config.d, which the system ssh_config does not include.
+breakglass_lan_ssh_config_standalone: false
+# Owner and group of both files.
+breakglass_lan_ssh_file_owner: root
+
 # The packages this role installs, each list in one variable (docs/design/site-bundle.md
 # section 4): the role's package task installs from it, and nothing else.
 breakglass_node_packages:
