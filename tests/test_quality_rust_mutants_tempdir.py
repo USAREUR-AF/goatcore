@@ -22,8 +22,11 @@ BASELINE = json.loads((ROOT / "ops/quality/rust/baseline.json").read_text())
 
 # `cargo mutants --version` answers with the version baseline.json names.
 CARGO = '#!/bin/sh\necho "cargo-mutants $WANT"\n'
-# cargo-mutants copies crates/ under TMPDIR, says it is running, then works on.
-CARGO_MUTANTS = '#!/bin/sh\nmkdir -p "$TMPDIR/cargo-mutants-copy/crates"\ntouch "$READY"\nexec sleep 600\n'
+# cargo-mutants copies crates/ under TMPDIR, says it is running, then works on;
+# on SIGTERM it notes the signal and stops, as cargo-mutants stops its builds.
+CARGO_MUTANTS = ('#!/bin/sh\ntrap \'kill $w; touch "$TERMED"; exit 143\' TERM\n'
+                 'mkdir -p "$TMPDIR/cargo-mutants-copy/crates"\nsleep 600 >/dev/null 2>&1 &\nw=$!\n'
+                 'touch "$READY"\nwait $w\n')
 
 
 def scope_without_test_filter() -> str:
@@ -39,6 +42,7 @@ class TempDirRemoved(unittest.TestCase):
         self.bin.mkdir()
         self.tmp.mkdir()
         self.ready = self.dir / "ready"
+        self.termed = self.dir / "termed"
 
     def tool(self, name, text):
         p = self.bin / name
@@ -47,7 +51,7 @@ class TempDirRemoved(unittest.TestCase):
 
     def start(self):
         env = dict(os.environ, PATH=f"{self.bin}:/usr/bin:/bin", TMPDIR=str(self.tmp),
-                   WANT=BASELINE["tools"]["cargo-mutants"], READY=str(self.ready),
+                   WANT=BASELINE["tools"]["cargo-mutants"], READY=str(self.ready), TERMED=str(self.termed),
                    MUTANTS_JOBS="1")
         env.pop("MUTANTS_SHARD", None)
         # SIGINT at its default, as at a terminal, whatever the test runner
@@ -85,10 +89,14 @@ class TempDirRemoved(unittest.TestCase):
         self.tool("cargo-mutants", CARGO_MUTANTS)
         proc = self.start()
         self.wait_ready(proc)
+        sent = time.monotonic()
         proc.send_signal(signum)
         _, err = proc.communicate(timeout=75)
         self.assertEqual(proc.returncode, 128 + signum, err)
         self.assertEqual(self.left(), [], err)
+        # cargo-mutants is asked to stop with SIGTERM, not killed 60 s later
+        self.assertTrue(self.termed.exists(), err)
+        self.assertLess(time.monotonic() - sent, 30, err)
 
     def test_sigterm_removes_it_with_the_crate_copy(self):
         self.stopped_by(signal.SIGTERM)
