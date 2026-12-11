@@ -40,7 +40,7 @@ refusals() { # refusals <site> <sender> <reason>  -> matching portal_apply_refus
 }
 guards() { # guards <site> <DISABLE|ENABLE>   the store's own triggers on slots
   reg "$1" "DO \$\$ DECLARE t text; BEGIN
-              FOREACH t IN ARRAY ARRAY['slots_enrolment_refuse', 'slots_owner_refuse'] LOOP
+              FOREACH t IN ARRAY ARRAY['slots_enrolment_refuse', 'slots_owner_refuse', 'slots_claimed_site'] LOOP
                 IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = t) THEN
                   EXECUTE format('ALTER TABLE slots $2 TRIGGER %I', t);
                 END IF;
