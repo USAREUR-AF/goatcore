@@ -103,7 +103,7 @@
           "goatbuilder/src/federate/admit_leaf.rs"
         ],
         "shards": 2,
-        "measured_at": "685dfd963b0ec5c84aaca0eb8a6039d08c343e4b",
+        "measured_at": "5f73092a2a2dc4851a020e02d3bf065ae0392399",
         "total": 811,
         "caught": 627,
         "missed": 156,
