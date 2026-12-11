@@ -30,7 +30,7 @@
 ARG NETBIRD_REF=1cbd780bbed539a0e8bd2f62b201110f9f81ba8c  # upstream v0.85.0
 
 # --- Stage 1: build the patched binary natively ---
-FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS source
+FROM golang:1.27.0-bookworm@sha256:ded31c68586d2e49e760acc2e65a884b23d032e9bbbed0ae0c55abd3fcaf4452 AS source
 ARG NETBIRD_REF
 
 RUN apt-get update \
@@ -88,7 +88,7 @@ RUN CGO_ENABLED=1 GOOS=linux \
  && go version -m /build/netbird-mgmt | grep -qx '	build	GOFIPS140=v1.0.0-c2097c7c'
 
 # --- Stage 2: minimal runtime (matches upstream management/Dockerfile) ---
-FROM ubuntu:26.04@sha256:6a06111c3b0a8600feadb270aec771dc239bf407b25625f93f44ab00e11f4d3c AS runtime-base
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime-base
 # Same-release security fixes; preserve the application and its module graph.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

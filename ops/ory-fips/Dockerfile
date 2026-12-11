@@ -61,7 +61,7 @@ ARG BASE_RUNTIME_SHELL=cgr.dev/chainguard/wolfi-base:latest@sha256:8509ee4351a2e
 # The Go build stage is the upstream golang image, not the go-build role: the
 # Chainguard Go image carries no lib/fips140 snapshots, so GOFIPS140 cannot
 # select the validated module there.
-FROM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS gobuild
+FROM golang:1.27.0-bookworm@sha256:ded31c68586d2e49e760acc2e65a884b23d032e9bbbed0ae0c55abd3fcaf4452 AS gobuild
 ENV CGO_ENABLED=0 \
     GOFIPS140=v1.0.0-c2097c7c \
     GOTOOLCHAIN=local \

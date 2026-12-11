@@ -6,7 +6,7 @@
 # (the arch we're producing). We run Go on the native builder and
 # cross-compile — much faster than emulating the whole build under QEMU.
 
-FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.0-bookworm@sha256:ded31c68586d2e49e760acc2e65a884b23d032e9bbbed0ae0c55abd3fcaf4452 AS builder
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends protobuf-compiler \
