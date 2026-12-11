@@ -12,7 +12,8 @@
 # its own blocks includes this file with them in `vars:`. A run touches only
 # the blocks it names: a block named with no lines is taken out of that file,
 # and every block it does not name stays as it is, so each caller keeps its
-# own. Unset: the `local` block below (an empty list names no block).
+# own. Unset: the `local`, `socket-identity` and `tls-required` blocks below
+# (an empty list names no block).
 # postgres_a_hba_local_lines (list, default empty): the `local` block's
 # pg_hba `local` lines, above the image's first `local` rule for every
 # database and user (`local all all trust`, or on an image that has replaced
@@ -42,6 +43,14 @@
 # postgres-a ...` runs as postgres, the image's user. A role that signs in
 # over the socket with a password gets its own `local` line in the `local`
 # block, which the run keeps above this one.
+# The `tls-required` block: with postgres_tls required, two lines,
+# `hostnossl all all all reject` and `hostnossl replication all all reject`
+# (the database `all` does not match a physical replication connection), above
+# the first host rule, so every TCP connection without TLS is refused whatever
+# the lines below it admit
+# (ADR 1302 decision 3; the server serves TLS from postgres_tls on,
+# build/goat-pg-local-ident). Otherwise the block is named with no lines, so it
+# is taken out when postgres_tls moves back from required.
 #
 # files/postgres-a-hba.py edits the server's hba_file (SHOW hba_file) and
 # ident_file (SHOW ident_file) in place, so every line outside the named
@@ -103,7 +112,14 @@
                                 'anchor': '^\s*local\s+all\s+all\s+(trust|peer\s+map=postgres-a-local)(\s|$)',
                                 'types': ['local'],
                                 'lines': ['local all all peer map=goat-socket'],
-                                'ident_lines': ['goat-socket postgres all']}])}
+                                'ident_lines': ['goat-socket postgres all']},
+                               {'name': 'tls-required',
+                                'anchor': '^\s*host(ssl|nossl|gssenc|nogssenc)?\s',
+                                'types': ['hostnossl'],
+                                'lines': ['hostnossl all all all reject',
+                                          'hostnossl replication all all reject']
+                                         if (postgres_tls | default('', true) | string) == 'required' else [],
+                                'ident_lines': []}])}
          | to_json | b64encode }}
     executable: python3
   register: _postgres_a_hba

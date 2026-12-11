@@ -29,6 +29,17 @@
 #      has OPENSSL_CONF=/svid/openssl-pq-groups.cnf; with GOAT_PG_TLS unset
 #      it has none; with GOAT_PG_TLS=on and no file it refuses to start
 #      (exit 66) and names the file.
+#   T. The server's own TLS from the entrypoint, Postgres 16 with the switch
+#      on: ssl on with the helper's certificate from the TLS directory, TLS 1.3
+#      only; a TLS 1.3 handshake on AES-GCM is accepted, a TLS 1.2 one and one
+#      offering only ChaCha20-Poly1305 are refused; a client offering
+#      SecP256r1MLKEM768 and P-256 ends on P-256 (Postgres 16 serves one
+#      curve).
+#   R. postgres_tls required: the pg_hba block tasks/postgres-a-hba.yml keeps
+#      (files/postgres-a-hba.py, the same spec) refuses a TCP connection
+#      without TLS, and a physical replication connection without TLS, and
+#      admits each with TLS; the Unix socket still signs in; named with no
+#      lines, the block goes and both are admitted without TLS again.
 #   A. Publisher on Postgres 16, started the same way. Postgres 16 sets
 #      its server's groups from ssl_ecdh_curve (default prime256v1) after the
 #      configuration is read, so every connection ends on secp256r1 after a
@@ -102,6 +113,8 @@ chmod 0644 "$WORK/certs/"*
 
 mkdir -p "$WORK/svid" "$WORK/svid-empty"
 cp "$CNF" "$WORK/svid/openssl-pq-groups.cnf"
+# The files postgres-a-spiffe-helper writes into /svid: here the throwaway CA's.
+cp "$WORK/certs/server.crt" "$WORK/certs/server.key" "$WORK/certs/ca.crt" "$WORK/svid/"
 cp "$RELAY" "$WORK/probe/pg_hello_relay.py"
 # Part E's client: the same file with X25519MLKEM768 as its only group.
 sed 's/^Groups = .*/Groups = X25519MLKEM768/' "$CNF" > "$WORK/probe/x25519mlkem768-only.cnf"
@@ -110,9 +123,17 @@ sed 's/^Groups = .*/Groups = X25519MLKEM768/' "$CNF" > "$WORK/probe/x25519mlkem7
 # entrypoint with the arguments after it.
 cat > "$WORK/probe/start.sh" <<'EOF'
 set -e
-mkdir -p /tmp/certs
+mkdir -p /tmp/certs /tmp/svid
 cp /probe-certs/ca.crt /probe-certs/server.crt /probe-certs/server.key /tmp/certs/
 chmod 0600 /tmp/certs/server.key
+# /svid as the helper leaves it, owned by the server's user: copied, since a
+# bind mount keeps the runner's owner.
+if [ -d /probe-svid ]; then
+  for f in /probe-svid/*; do
+    if [ -e "$f" ]; then cp "$f" /tmp/svid/; fi
+  done
+  if [ -e /tmp/svid/server.key ]; then chmod 0600 /tmp/svid/server.key; fi
+fi
 exec "$@"
 EOF
 chmod -R a+rX "$WORK"
@@ -123,18 +144,22 @@ entrypoint_of() {
   docker image inspect --format '{{index .Config.Entrypoint 0}}' "$1"
 }
 
-PQ_CONF=/svid/openssl-pq-groups.cnf
+PQ_CONF=/tmp/svid/openssl-pq-groups.cnf
 
 # start_pg NAME IMAGE SWITCH [postgres -c settings...]
-# SWITCH: on (GOAT_PG_TLS=on and the file in /svid), on-nofile (GOAT_PG_TLS=on
-# and an empty /svid) or off (GOAT_PG_TLS unset).
+# SWITCH: on (GOAT_PG_TLS=on, and the OpenSSL configuration and the helper's
+# three files in its TLS directory), on-nofile (GOAT_PG_TLS=on and an empty
+# directory) or off (GOAT_PG_TLS unset). With on, the entrypoint adds every TLS
+# setting; with off, the probe passes them itself.
 start_pg() {
   local name="$1" image="$2" switch="$3"
   shift 3
-  local env_conf=() base_conf=()
+  local env_conf=() base_conf=() tls_conf=()
   case "$switch" in
-    on) env_conf=(-e GOAT_PG_TLS=on -e GOAT_PG_TLS_DIR=/svid -v "$WORK/svid:/svid:ro") ;;
-    on-nofile) env_conf=(-e GOAT_PG_TLS=on -e GOAT_PG_TLS_DIR=/svid -v "$WORK/svid-empty:/svid:ro") ;;
+    on) env_conf=(-e GOAT_PG_TLS=on -e GOAT_PG_TLS_DIR=/tmp/svid -v "$WORK/svid:/probe-svid:ro") ;;
+    on-nofile) env_conf=(-e GOAT_PG_TLS=on -e GOAT_PG_TLS_DIR=/tmp/svid -v "$WORK/svid-empty:/probe-svid:ro") ;;
+    *) tls_conf=(-c ssl=on -c ssl_cert_file=/tmp/certs/server.crt
+                 -c ssl_key_file=/tmp/certs/server.key -c ssl_ca_file=/tmp/certs/ca.crt) ;;
   esac
   # postgres-spock starts only on its baked configuration, as compose starts it
   # (its first init file refuses a server without Spock preloaded).
@@ -144,8 +169,7 @@ start_pg() {
     "${env_conf[@]+"${env_conf[@]}"}" \
     -v "$WORK/certs:/probe-certs:ro" -v "$WORK/probe:/probe:ro" \
     --entrypoint /bin/bash "$image" /probe/start.sh "$(entrypoint_of "$image")" \
-    postgres "${base_conf[@]+"${base_conf[@]}"}" -c ssl=on -c ssl_cert_file=/tmp/certs/server.crt \
-    -c ssl_key_file=/tmp/certs/server.key -c ssl_ca_file=/tmp/certs/ca.crt \
+    postgres "${base_conf[@]+"${base_conf[@]}"}" "${tls_conf[@]+"${tls_conf[@]}"}" \
     -c wal_level=logical -c listen_addresses='*' "$@" >/dev/null
 }
 
@@ -277,6 +301,95 @@ for sw in on off on-nofile; do
   fi
   docker rm -f "$SERVER" >/dev/null 2>&1 || true
 done
+
+# --- T: the server's own TLS (Postgres 16, the switch on) --------------------
+echo "== T: the server's TLS from the entrypoint, Postgres 16, GOAT_PG_TLS=on"
+# s_client run inside the server's container, on the image's own OpenSSL and
+# system configuration: a client that is not postgres-a.
+s_client() {
+  docker exec "$SERVER" sh -c "echo | openssl s_client -starttls postgres -connect 127.0.0.1:5432 $1 2>&1" || true
+}
+start_pg "$SERVER" "$PG16_IMAGE" on
+if wait_ready "$SERVER"; then
+  for setting in "ssl on" "ssl_cert_file /tmp/svid/server.crt" "ssl_key_file /tmp/svid/server.key" \
+                 "ssl_ca_file /tmp/svid/ca.crt" "ssl_min_protocol_version TLSv1.3"; do
+    name="${setting%% *}"; want="${setting#* }"
+    got="$(psql_on "$SERVER" -c "show $name")"
+    [ "$got" = "$want" ] && pass "T: the server runs with $name=$got" || fail "T: $name is '$got', not '$want'"
+  done
+  out="$(s_client "")"
+  echo "$out" | grep -q "New, TLSv1.3, Cipher is TLS_AES_" \
+    && pass "T: a TLS 1.3 handshake on AES-GCM is accepted ($(echo "$out" | grep -m1 -o 'Cipher is [A-Z0-9_]*'))" \
+    || fail "T: no TLS 1.3 AES-GCM handshake: $(echo "$out" | grep -m1 'Cipher is')"
+  out="$(s_client "-tls1_2")"
+  echo "$out" | grep -q "Cipher is [A-Z]" \
+    && fail "T: a TLS 1.2 handshake was accepted: $(echo "$out" | grep -m1 'Cipher is')" \
+    || pass "T: a TLS 1.2 handshake is refused"
+  out="$(s_client "-ciphersuites TLS_CHACHA20_POLY1305_SHA256")"
+  echo "$out" | grep -q "Cipher is TLS_CHACHA20" \
+    && fail "T: a ChaCha20-Poly1305 handshake was accepted" \
+    || pass "T: a handshake offering only ChaCha20-Poly1305 is refused"
+  out="$(s_client "-groups SecP256r1MLKEM768:P-256")"
+  echo "$out" | grep -q "Peer Temp Key: ECDH, prime256v1" \
+    && pass "T: a client offering SecP256r1MLKEM768 and P-256 ends on P-256 (Postgres 16)" \
+    || fail "T: the group: $(echo "$out" | grep -m1 -e 'Temp Key' -e 'group')"
+
+  # --- R: required ---------------------------------------------------------------
+  echo "== R: postgres_tls required, the pg_hba block of tasks/postgres-a-hba.yml"
+  hba_spec() { # hba_spec on|off: the tls-required block, as the play names it
+    python3 -c 'import base64, json, sys
+lines = ["hostnossl all all all reject", "hostnossl replication all all reject"] if sys.argv[1] == "on" else []
+print(base64.b64encode(json.dumps({"blocks": [{"name": "tls-required",
+  "anchor": r"^\s*host(ssl|nossl|gssenc|nogssenc)?\s", "types": ["hostnossl"],
+  "lines": lines, "ident_lines": []}]}).encode()).decode())' "$1"
+  }
+  tcp() { # tcp <sslmode>: a TCP login as postgres from inside the container
+    docker exec -e PGPASSWORD="$PW" -e "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none" "$SERVER" \
+      psql "host=127.0.0.1 user=postgres dbname=postgres sslmode=$1" -Atqc 'select 1' 2>&1 || true
+  }
+  repl() { # repl <sslmode>: a physical replication connection as replicator (the image's
+    # `host replication replicator` line admits it), answering IDENTIFY_SYSTEM
+    docker exec -e PGPASSWORD="$PW" "$SERVER" \
+      psql "host=127.0.0.1 user=replicator dbname=postgres replication=true sslmode=$1" -Atqc IDENTIFY_SYSTEM 2>&1 || true
+  }
+  psql_on "$SERVER" -c "create role replicator with login replication password '$PW'" >/dev/null
+  case "$(repl disable)" in
+    [0-9]*) pass "R: before the block, a replication connection without TLS is admitted" ;;
+    *) fail "R: before the block, a replication connection without TLS: $(repl disable)" ;;
+  esac
+  if python3 "$ROOT/ops/ansible/files/postgres-a-hba.py" "$SERVER" "$(hba_spec on)" >/dev/null; then
+    pass "R: the writer keeps the tls-required block"
+    case "$(tcp disable)" in
+      *"pg_hba.conf rejects"*) pass "R: a TCP connection without TLS is refused by pg_hba.conf" ;;
+      *) fail "R: a TCP connection without TLS: $(tcp disable)" ;;
+    esac
+    [ "$(tcp require)" = "1" ] && pass "R: a TCP connection with TLS is admitted" || fail "R: a TCP connection with TLS: $(tcp require)"
+    case "$(repl disable)" in
+      *"pg_hba.conf rejects replication connection"*) pass "R: a replication connection without TLS is refused by pg_hba.conf" ;;
+      *) fail "R: a replication connection without TLS: $(repl disable)" ;;
+    esac
+    case "$(repl require)" in
+      [0-9]*) pass "R: a replication connection with TLS is admitted" ;;
+      *) fail "R: a replication connection with TLS: $(repl require)" ;;
+    esac
+    [ "$(docker exec -u postgres -e "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table -c standard_conforming_strings=on -c role=none" "$SERVER" psql -U postgres -Atqc 'select 1' 2>&1)" = "1" ] \
+      && pass "R: the Unix socket still signs in" || fail "R: the Unix socket login failed"
+    python3 "$ROOT/ops/ansible/files/postgres-a-hba.py" "$SERVER" "$(hba_spec off)" >/dev/null \
+      && [ "$(tcp disable)" = "1" ] \
+      && pass "R: named with no lines, the block goes and a TCP connection without TLS is admitted again" \
+      || fail "R: after the block was taken out: $(tcp disable)"
+    case "$(repl disable)" in
+      [0-9]*) pass "R: and a replication connection without TLS is admitted again" ;;
+      *) fail "R: after the block was taken out, a replication connection without TLS: $(repl disable)" ;;
+    esac
+  else
+    fail "R: the writer refused the tls-required block"
+  fi
+else
+  fail "T: the Postgres 16 server with the switch on did not start"
+  docker logs "$SERVER" 2>&1 | tail -20
+fi
+docker rm -f "$SERVER" >/dev/null 2>&1 || true
 
 # --- A: Postgres 16 publisher -------------------------------------------------
 echo "== A: publisher on Postgres 16 ($PG16_IMAGE), subscriber Postgres 16, the switch on for both"
