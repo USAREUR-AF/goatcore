@@ -347,3 +347,13 @@ logship_health_delay_seconds: 2
 # section 4): the role's package task installs from it, and nothing else.
 goat_logship_packages:
   - nftables
+
+# -- Sink to the site's monitoring hosts over the LAN (ADR 1326, ADR 1331) ---
+# Each entry: {addr: the obs host's site LAN address, dns_name: the receiver's
+# SVID DNS name (obs-log-receiver.<obs inventory name>), port: default 6000}.
+# templates/vector-obs-sink.yaml.j2 renders one sink per entry, dialling
+# dns_name, which goat-logship's container resolves to addr; it shows its own
+# SVID, written into logship_obs_svid_mount by a spiffe-helper.
+logship_obs_receivers: []
+logship_obs_svid_mount: /svid
+logship_obs_buffer_max_bytes: 268435456

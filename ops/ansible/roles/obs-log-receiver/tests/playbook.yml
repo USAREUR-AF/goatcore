@@ -1,0 +1,7 @@
+---
+# Parse-only fixture for the obs-log-receiver role.
+- name: obs-log-receiver | parse-only fixture
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - role: ../..

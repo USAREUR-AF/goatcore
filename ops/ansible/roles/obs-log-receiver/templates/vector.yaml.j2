@@ -1,0 +1,36 @@
+# {{ ansible_managed }}
+# The obs host's log receiver (ADR 1326 decision 2, ADR 1331). Senders reach it
+# on the site LAN with mutual TLS: each shows its SVID, which must chain to the
+# site's SPIRE bundle, and checks this receiver's against the same bundle and
+# {{ obs_log_receiver_dns_name }}.
+data_dir: /var/lib/vector
+
+sources:
+  site_lan:
+    type: vector
+    address: "0.0.0.0:{{ obs_log_receiver_port }}"
+    tls:
+      enabled: true
+      crt_file: /svid/receiver.crt
+      key_file: /svid/receiver.key
+      ca_file: /svid/bundle.crt
+      verify_certificate: true
+
+sinks:
+  openobserve:
+    type: http
+    inputs: [site_lan]
+    uri: "{{ obs_log_receiver_openobserve_url }}/api/{{ obs_log_receiver_openobserve_org }}/{{ obs_log_receiver_openobserve_stream }}/_multi"
+    method: post
+    auth:
+      strategy: basic
+      user: "${OBS_LOG_OPENOBSERVE_USER}"
+      password: "${OBS_LOG_OPENOBSERVE_PASSWORD}"
+    encoding:
+      codec: json
+    framing:
+      method: newline_delimited
+    buffer:
+      type: disk
+      max_size: {{ obs_log_receiver_buffer_max_bytes }}
+      when_full: block

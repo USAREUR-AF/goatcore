@@ -1,0 +1,41 @@
+# {{ ansible_managed }}
+# The obs host's log receiver (ADR 1331): Vector, published on the host's site
+# LAN address alone, and the spiffe-helper that writes its SVID. Both run as
+# one non-root UID, so the helper's 0600 key is Vector's to read.
+services:
+  obs-log-receiver:
+    image: {{ obs_log_receiver_vector_image }}
+    container_name: obs-log-receiver
+    restart: unless-stopped
+    user: "{{ obs_log_receiver_uid }}:{{ obs_log_receiver_uid }}"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    command: ["--config", "/etc/vector/vector.yaml"]
+    env_file: .env
+    ports:
+      - "{{ obs_log_receiver_listen_addr }}:{{ obs_log_receiver_port }}:{{ obs_log_receiver_port }}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - "{{ obs_log_receiver_compose_dir }}/vector.yaml:/etc/vector/vector.yaml:ro"
+      - "{{ obs_log_receiver_svid_dir }}:/svid:ro"
+      - "{{ obs_log_receiver_data_dir }}:/var/lib/vector"
+    deploy:
+      resources:
+        limits:
+          memory: "{{ obs_log_receiver_memory_limit }}"
+    depends_on: [obs-log-receiver-spiffe-helper]
+
+  obs-log-receiver-spiffe-helper:
+    image: {{ obs_log_receiver_spiffe_helper_image }}
+    container_name: obs-log-receiver-spiffe-helper
+    restart: unless-stopped
+    user: "{{ obs_log_receiver_uid }}:{{ obs_log_receiver_uid }}"
+    cap_drop: [ALL]
+    network_mode: none
+    command: ["-config", "/etc/spiffe-helper/helper.conf"]
+    volumes:
+      - "{{ obs_log_receiver_spire_socket_dir }}:/run/spire/sockets:ro"
+      - "{{ obs_log_receiver_compose_dir }}/spiffe-helper.conf:/etc/spiffe-helper/helper.conf:ro"
+      - "{{ obs_log_receiver_svid_dir }}:/svid"

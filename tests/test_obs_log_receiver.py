@@ -1,0 +1,276 @@
+"""Logs to the monitoring hosts over the site LAN, mutual TLS (ADR 1326, ADR 1331).
+
+Renders roles/obs-log-receiver's Vector configuration and goat-logship's
+templates/vector-obs-sink.yaml.j2 with Ansible, and runs them in the pinned
+Vector image on a docker network: a sender (a demo source and the rendered
+sink), the receiver (the rendered configuration), and a stand-in OpenObserve
+(Vector's http_server source writing each request to a file). Certificates come
+from a test CA, as SPIRE issues them: the receiver's names its DNS name.
+
+Checked:
+  - a sender with a site certificate reaches OpenObserve through the receiver,
+    with basic authentication on the ingest request;
+  - the receiver refuses a sender with a certificate from another CA and one
+    with no certificate;
+  - the sender refuses a receiver whose certificate does not name the DNS name
+    it expects;
+  - the role refuses incomplete inputs (no LAN address, an unpinned helper
+    image), and the sink renders one sink per receiver.
+
+Run: python3 -m pytest tests/test_obs_log_receiver.py (needs docker, openssl and
+ansible-playbook; skipped without them unless GOAT_TEST_REQUIRE_DOCKER=1).
+"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+import uuid
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+ROLE = ROOT / "ops/ansible/roles/obs-log-receiver"
+LOGSHIP = ROOT / "ops/ansible/roles/goat-logship"
+IMAGE = yaml.safe_load((ROLE / "defaults/main.yml").read_text())["obs_log_receiver_vector_image"]
+IMAGE = IMAGE.split("default('", 1)[1].split("')", 1)[0]
+RECEIVER_NAME = "obs-log-receiver.obs-a"
+
+
+def need(case, *tools):
+    missing = [t for t in tools if not shutil.which(t)]
+    if not missing:
+        return
+    if os.environ.get("GOAT_TEST_REQUIRE_DOCKER") == "1":
+        case.fail(f"GOAT_TEST_REQUIRE_DOCKER=1 but {missing} not on PATH")
+    case.skipTest(f"{missing} required")
+
+
+def ansible(play, tmp):
+    p = tmp / "play.yml"
+    p.write_text(yaml.safe_dump(play, sort_keys=False))
+    env = {**os.environ, "ANSIBLE_NOCOLOR": "1", "ANSIBLE_LOCALHOST_WARNING": "false"}
+    return subprocess.run(["ansible-playbook", "-i", "localhost,", "-c", "local", str(p)],
+                          capture_output=True, text=True, env=env, timeout=120)
+
+
+def openssl(*args):
+    subprocess.run(["openssl", *args], check=True, capture_output=True)
+
+
+def leaf(d, name, ca, dns):
+    d.mkdir(parents=True, exist_ok=True)
+    openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(d / "key.pem"))
+    openssl("req", "-new", "-key", str(d / "key.pem"), "-subj", f"/CN={dns}", "-out", str(d / "req.csr"))
+    # The extensions a SPIRE X509-SVID carries.
+    (d / "ext").write_text(f"subjectAltName=DNS:{dns}\nextendedKeyUsage=serverAuth,clientAuth\n"
+                           "keyUsage=critical,digitalSignature,keyAgreement\nbasicConstraints=critical,CA:FALSE\n"
+                           "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n")
+    openssl("x509", "-req", "-in", str(d / "req.csr"), "-CA", str(ca / "ca.crt"), "-CAkey", str(ca / "ca.key"),
+            "-CAcreateserial", "-days", "1", "-extfile", str(d / "ext"), "-out", str(d / "crt.pem"))
+    shutil.copy(ca / "ca.crt", d / "bundle.crt")
+    os.chmod(d / "key.pem", 0o644)  # read by the container's user
+
+
+def make_ca(d):
+    d.mkdir(parents=True)
+    openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(d / "ca.key"))
+    openssl("req", "-x509", "-new", "-key", str(d / "ca.key"), "-subj", f"/CN={d.name}", "-days", "1",
+            "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+            "-out", str(d / "ca.crt"))
+
+
+class Render(unittest.TestCase):
+    def setUp(self):
+        need(self, "ansible-playbook")
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def test_one_sink_per_receiver(self):
+        out = self.tmp / "sink.yaml"
+        r = ansible([{"hosts": "localhost", "gather_facts": False,
+                      "vars": {"logship_normalized_inputs": ["journald_ocsf", "auditd_ocsf"],
+                               "logship_obs_receivers": [
+                                   {"addr": "192.0.2.20", "dns_name": "obs-log-receiver.obs-a"},
+                                   {"addr": "192.0.2.21", "dns_name": "obs-log-receiver.obs-b", "port": 6001}],
+                               "logship_obs_svid_mount": "/svid", "logship_obs_buffer_max_bytes": 268435456},
+                      "tasks": [{"ansible.builtin.template": {
+                          "src": str(LOGSHIP / "templates/vector-obs-sink.yaml.j2"), "dest": str(out)}}]}],
+                    self.tmp)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        sinks = yaml.safe_load(out.read_text())["sinks"]
+        self.assertEqual(sorted(sinks), ["obs_lan_1", "obs_lan_2"])
+        self.assertEqual(sinks["obs_lan_2"]["address"], "obs-log-receiver.obs-b:6001")
+        tls = sinks["obs_lan_1"]["tls"]
+        self.assertTrue(tls["verify_certificate"] and tls["verify_hostname"])
+        self.assertEqual(sinks["obs_lan_1"]["inputs"], ["journald_ocsf", "auditd_ocsf"])
+
+    def refused(self, extra, words):
+        r = ansible([{"hosts": "localhost", "gather_facts": False,
+                      "vars": {"obs_log_receiver_enabled": True,
+                               "obs_log_receiver_listen_addr": "192.0.2.20",
+                               "fabric_health_spiffe_helper_image": "ghcr.io/spiffe/spiffe-helper@sha256:" + "1" * 64,
+                               "obs_log_receiver_openobserve_user": "u",
+                               "obs_log_receiver_openobserve_password": "p", **extra},
+                      "roles": [{"role": str(ROLE)}]}], self.tmp)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(words, r.stdout)
+        self.assertIn("Nothing was changed", r.stdout)
+
+    def test_no_lan_address_is_refused(self):
+        self.refused({"obs_log_receiver_listen_addr": ""}, "needs obs_log_receiver_listen_addr")
+
+    def test_an_unpinned_helper_image_is_refused(self):
+        self.refused({"fabric_health_spiffe_helper_image": "ghcr.io/spiffe/spiffe-helper:0.10.1"},
+                     "pinned by digest")
+
+    def test_off_by_default(self):
+        d = yaml.safe_load((ROLE / "defaults/main.yml").read_text())
+        self.assertFalse(d["obs_log_receiver_enabled"])
+
+
+class Stream(unittest.TestCase):
+    """The rendered configurations in the pinned Vector image."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp())
+        cls.id = "goat-olr-" + uuid.uuid4().hex[:8]
+        cls.net = cls.id + "-net"
+        cls.ready = False
+
+    @classmethod
+    def tearDownClass(cls):
+        subprocess.run(["docker", "rm", "-f", cls.id + "-recv", cls.id + "-oo"], capture_output=True)
+        subprocess.run(["docker", "network", "rm", cls.net], capture_output=True)
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        need(self, "docker", "openssl", "ansible-playbook")
+        if not Stream.ready:
+            self.start()
+            Stream.ready = True
+
+    def start(self):
+        t = self.tmp
+        make_ca(t / "site-ca")
+        make_ca(t / "other-ca")
+        leaf(t / "recv", "recv", t / "site-ca", RECEIVER_NAME)
+        leaf(t / "send", "send", t / "site-ca", "goat-logship.core-a")
+        leaf(t / "rogue", "rogue", t / "other-ca", "goat-logship.core-a")
+        leaf(t / "wrong", "wrong", t / "site-ca", "obs-log-receiver.obs-x")
+        for d in ("recv", "send", "rogue", "wrong"):
+            # The file names each side's helper writes.
+            names = {"recv": ("receiver.crt", "receiver.key"), "wrong": ("receiver.crt", "receiver.key")}
+            crt, key = names.get(d, ("logship.crt", "logship.key"))
+            shutil.copy(t / d / "crt.pem", t / d / crt)
+            shutil.copy(t / d / "key.pem", t / d / key)
+        r = ansible([{"hosts": "localhost", "gather_facts": False,
+                      "vars": {"obs_log_receiver_port": 6000, "obs_log_receiver_dns_name": RECEIVER_NAME,
+                               "obs_log_receiver_openobserve_url": "http://oo:5080",
+                               "obs_log_receiver_openobserve_org": "default",
+                               "obs_log_receiver_openobserve_stream": "site_logs",
+                               "obs_log_receiver_buffer_max_bytes": 268435488},
+                      "tasks": [{"ansible.builtin.template": {
+                          "src": str(ROLE / "templates/vector.yaml.j2"), "dest": str(t / "recv.yaml")}}]}], t)
+        assert r.returncode == 0, r.stdout
+        (t / "oo.yaml").write_text(yaml.safe_dump({
+            "sources": {"ingest": {"type": "http_server", "address": "0.0.0.0:5080",
+                                   "headers": ["Authorization"], "path": "/api/default/site_logs/_multi",
+                                   "decoding": {"codec": "json"}, "framing": {"method": "newline_delimited"}}},
+            "sinks": {"out": {"type": "file", "inputs": ["ingest"], "path": "/out/received.json",
+                              "encoding": {"codec": "json"}}}}))
+        (t / "out").mkdir()
+        os.chmod(t / "out", 0o777)
+        subprocess.run(["docker", "network", "create", self.net], check=True, capture_output=True)
+        subprocess.run(["docker", "run", "-d", "--name", self.id + "-oo", "--network", self.net,
+                        "--network-alias", "oo", "-v", f"{t}/oo.yaml:/etc/vector/vector.yaml:ro",
+                        "-v", f"{t}/out:/out", IMAGE, "--config", "/etc/vector/vector.yaml"],
+                       check=True, capture_output=True)
+        self.run_receiver("recv")
+
+    def run_receiver(self, svid):
+        t = self.tmp
+        subprocess.run(["docker", "rm", "-f", self.id + "-recv"], capture_output=True)
+        subprocess.run(["docker", "run", "-d", "--name", self.id + "-recv", "--network", self.net,
+                        "--network-alias", RECEIVER_NAME,
+                        "-e", "OBS_LOG_OPENOBSERVE_USER=ingest", "-e", "OBS_LOG_OPENOBSERVE_PASSWORD=probe-pass",
+                        "-v", f"{t}/recv.yaml:/etc/vector/vector.yaml:ro", "-v", f"{t}/{svid}:/svid:ro",
+                        IMAGE, "--config", "/etc/vector/vector.yaml"], check=True, capture_output=True)
+        time.sleep(3)
+
+    def send(self, svid, marker, tls_overrides=None):
+        t = self.tmp
+        out = t / f"sink-{marker}.yaml"
+        r = ansible([{"hosts": "localhost", "gather_facts": False,
+                      "vars": {"logship_normalized_inputs": ["demo"],
+                               "logship_obs_receivers": [{"addr": "192.0.2.20", "dns_name": RECEIVER_NAME}],
+                               "logship_obs_svid_mount": "/svid", "logship_obs_buffer_max_bytes": 268435488},
+                      "tasks": [{"ansible.builtin.template": {
+                          "src": str(LOGSHIP / "templates/vector-obs-sink.yaml.j2"), "dest": str(out)}}]}], t)
+        assert r.returncode == 0, r.stdout
+        conf = yaml.safe_load(out.read_text())
+        sink = conf["sinks"]["obs_lan_1"]
+        sink.pop("buffer")
+        if tls_overrides is not None:
+            sink["tls"] = {k: v for k, v in {**sink["tls"], **tls_overrides}.items() if v is not None}
+        conf["sources"] = {"demo": {"type": "demo_logs", "format": "shuffle", "lines": [marker],
+                                    "interval": 0.2, "count": 10}}
+        (t / f"send-{marker}.yaml").write_text(yaml.safe_dump(conf))
+        # The sender exits once its ten lines are delivered; one that cannot
+        # deliver retries, so it is stopped after a bound.
+        name = f"{self.id}-send-{marker[-8:]}"
+        subprocess.run(["docker", "run", "-d", "--name", name, "--network", self.net,
+                        "-v", f"{t}/send-{marker}.yaml:/etc/vector/vector.yaml:ro",
+                        "-v", f"{t}/{svid}:/svid:ro", IMAGE, "--config", "/etc/vector/vector.yaml"],
+                       check=True, capture_output=True)
+        for _ in range(20):
+            if subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", name],
+                              capture_output=True, text=True).stdout.strip() != "true":
+                break
+            time.sleep(1)
+        logs = subprocess.run(["docker", "logs", name], capture_output=True, text=True)
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+        return logs.stdout + logs.stderr
+
+    def received(self, marker, wait=15):
+        f = self.tmp / "out/received.json"
+        for _ in range(wait):
+            if f.exists() and marker in f.read_text():
+                return f.read_text()
+            time.sleep(1)
+        return f.read_text() if f.exists() else ""
+
+    def test_a_site_sender_reaches_openobserve_through_the_receiver(self):
+        m = "olr-" + uuid.uuid4().hex
+        sender = self.send("send", m)
+        got = self.received(m)
+        logs = lambda n: subprocess.run(["docker", "logs", "--tail", "15", f"{self.id}-{n}"],
+                                        capture_output=True, text=True).stderr
+        self.assertIn(m, got, f"sender:\n{sender[-2500:]}\nreceiver:\n{logs('recv')}\nopenobserve:\n{logs('oo')}")
+        self.assertIn("Basic ", got)  # the Authorization header on the ingest request
+
+    def test_another_cas_certificate_is_refused(self):
+        m = "olr-" + uuid.uuid4().hex
+        self.send("rogue", m)
+        self.assertNotIn(m, self.received(m, wait=8))
+
+    def test_no_client_certificate_is_refused(self):
+        m = "olr-" + uuid.uuid4().hex
+        self.send("send", m, {"crt_file": None, "key_file": None})
+        self.assertNotIn(m, self.received(m, wait=8))
+
+    def test_the_sender_refuses_a_receiver_with_another_name(self):
+        self.run_receiver("wrong")
+        try:
+            m = "olr-" + uuid.uuid4().hex
+            self.send("send", m)
+            self.assertNotIn(m, self.received(m, wait=8))
+        finally:
+            self.run_receiver("recv")
+
+
+if __name__ == "__main__":
+    unittest.main()

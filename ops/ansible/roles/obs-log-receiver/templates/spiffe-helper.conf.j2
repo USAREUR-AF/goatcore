@@ -1,0 +1,11 @@
+# {{ ansible_managed }}
+# Writes the receiver's SVID and the site bundle for Vector, and rewrites them
+# at each rotation. Vector reads the files at each new connection.
+agent_address         = "/run/spire/sockets/agent.sock"
+cmd                   = ""
+cmd_args              = ""
+cert_dir              = "/svid"
+svid_file_name        = "receiver.crt"
+svid_key_file_name    = "receiver.key"
+svid_bundle_file_name = "bundle.crt"
+renew_signal          = ""

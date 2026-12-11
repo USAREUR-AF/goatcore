@@ -537,6 +537,7 @@ an ADR edits no shared file: write the ADR, then run
 | 1327 | [A simple boundary node's link to a system outside goat is declared outbound, inbound or both, and inbound messages enter the fabric under the outside system's own slot, attested by the boundary host](1327-a-simple-boundary-nodes-link-is-declared-outbound-inbound-or-both-and-inbound-messages-enter-under-the-outside-systems-own-slot.md) | Accepted (2026-12-10). Built: the outbound direction (ADR 1253, ADR 1263). Designed, not built: the `direction` field and the inbound direction (decisions 3 to 8) | Amends 1253 |
 | 1328 | [NetBird's management and signal services answer on the site LAN for every peer, enrolled or not](1328-netbird-management-and-signal-answer-on-the-site-lan-for-every-peer.md) | Proposed | Amends 1326 |
 | 1329 | [The production relay runs as a container on the host network, not as a systemd unit](1329-the-production-relay-runs-as-a-container-on-the-host-network-not-as-a-systemd-unit.md) | Proposed | Amends 0709 |
+| 1331 | [Logs reach the monitoring hosts over the site LAN, Vector to Vector, with mutual TLS on SPIFFE certificates](1331-logs-reach-the-monitoring-hosts-over-the-site-lan-vector-to-vector-with-mutual-tls-on-spiffe-certificates.md) | Proposed. Built in part: `roles/obs-log-receiver` and goat-logship's `templates/vector-obs-sink.yaml.j2`, off by default, measured by `tests/test_obs_log_receiver.py`; goat-logship reading the sink file with its own spiffe-helper: designed | — |
 
 <!-- END generated: adr-index -->
 

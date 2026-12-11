@@ -1,0 +1,11 @@
+---
+galaxy_info:
+  role_name: obs_log_receiver
+  description: The monitoring host's log receiver on the site LAN, mutual TLS on SPIFFE certificates (ADR 1331).
+  author: goat
+  license: Apache-2.0
+  min_ansible_version: "2.14"
+  platforms:
+    - name: Ubuntu
+      versions: [jammy, noble]
+dependencies: []
