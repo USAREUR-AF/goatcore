@@ -18,6 +18,13 @@ simple_bn_monitor_port: 8740
 simple_bn_zenoh_version: "1.10.2"
 simple_bn_encryption_by_stage: {0: none, 1: wireguard, 2: receiver-transport}
 
+# The inbound direction (direction: inbound or both; ADR 1327) runs goat-ingress (ops/provenance).
+# The role copies a Linux binary staged on the controller; {arch} becomes amd64 or arm64. Build it on
+# a Linux machine of that architecture: cd ops/provenance && cargo build --release --locked -p goat-ingress.
+simple_bn_ingress_binary_src: "{{ playbook_dir }}/../provenance/bin/linux-{arch}/goat-ingress"
+simple_bn_ingress_arch: {x86_64: amd64, aarch64: arm64}
+simple_bn_ingress_bin: /usr/local/bin/goat-ingress
+
 # The packages this role installs, each list in one variable (docs/design/site-bundle.md
 # section 4): the role's package task installs from it, and nothing else.
 simple_bn_packages_ipsec:
@@ -25,6 +32,8 @@ simple_bn_packages_ipsec:
   - strongswan-swanctl
 simple_bn_packages_fabric:
   - python3-venv
+simple_bn_packages_inbound:
+  - nftables
 
 # Validated cryptography on this host (docs/design/validated-encryption-every-hop.md, row 2; ADR 1263
 # decision 8). Off by default; deployment follows goatbuilder 1.0. When on, the host's OpenSSL FIPS

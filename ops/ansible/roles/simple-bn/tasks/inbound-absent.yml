@@ -1,0 +1,38 @@
+---
+# Removes the inbound direction from a host whose link is no longer declared inbound or both, or
+# that is absent. Does nothing on a host that never had it.
+
+- name: simple-bn | inbound absent - what is on the host
+  ansible.builtin.stat:
+    path: /etc/systemd/system/simple-bn-ingress.service
+  register: _sbn_in_left
+  become: true
+
+- name: simple-bn | inbound absent - remove it
+  when: _sbn_in_left.stat.exists
+  become: true
+  block:
+    - name: simple-bn | inbound absent - the adapter and its firewall table stopped
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: false
+        state: stopped
+      loop: [simple-bn-ingress, simple-bn-ingress-firewall]
+      failed_when: false
+
+    - name: simple-bn | inbound absent - the files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/simple-bn-ingress.service
+        - /etc/systemd/system/simple-bn-ingress.service.d
+        - /etc/systemd/system/simple-bn-ingress-firewall.service
+        - "{{ simple_bn_etc }}/ingress.toml"
+        - "{{ simple_bn_etc }}/ingress.nft"
+        - /run/simple-bn/ingress.json
+        - "{{ simple_bn_ingress_bin }}"
+
+    - name: simple-bn | inbound absent - systemd forgets the units
+      ansible.builtin.systemd:
+        daemon_reload: true

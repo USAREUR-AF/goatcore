@@ -122,6 +122,8 @@ dist/
 /ops/snitch/snitch
 /ops/gatewatch/gatewatch
 ops/time-hygiene/bin/
+# goat-ingress staged for the simple-bn role (simple_bn_ingress_binary_src), built on a Linux host
+ops/provenance/bin/
 ops/zenoh/loadgen/loadgen
 # Block 22K enrollment CLIs — Go binaries built locally per cmd dir
 # (`cd ops/enrollment/cmd/<name> && go build` lands the binary in-place).

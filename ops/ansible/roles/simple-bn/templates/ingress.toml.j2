@@ -1,0 +1,25 @@
+# Rendered by the simple-bn role: goat-ingress for the inbound direction of this link (ADR 1327).
+# Mode 600; it names the outside system's sender. It reaches the service as a systemd credential.
+context = "/run/credentials/simple-bn-ingress.service"
+
+[boundary]
+node = "{{ simple_bn.node }}"
+label = "{{ simple_bn.receiver.label }}"
+encryption = "{{ 'wireguard' if (simple_bn.encryption.stage | int) == 1 else 'ipsec' }}"
+status = "/run/simple-bn/ingress.json"
+
+[[source]]
+slot = "{{ _sbn_in_conf.source_slot }}"
+feed = "{{ simple_bn.receiver.label }}"
+listen = "{{ _sbn_in_addr | trim }}:{{ _sbn_in_conf.port | int }}"
+interface = "{{ _sbn_in_iface | trim }}"
+sender = "{{ _sbn_in_sender }}"
+format = "{{ _sbn_in_conf.format | default('asterix') }}"
+volatile = {{ (_sbn_in_conf.volatile | default(false) | bool) | lower }}
+{% if _sbn_in_conf.sac is defined %}
+sac = {{ _sbn_in_conf.sac | int }}
+{% endif %}
+{% if _sbn_in_conf.sic is defined %}
+sic = {{ _sbn_in_conf.sic | int }}
+{% endif %}
+rate = { datagrams_per_s = {{ _sbn_in_conf.rate.datagrams_per_s | int }}, bytes_per_s = {{ _sbn_in_conf.rate.bytes_per_s | int }} }

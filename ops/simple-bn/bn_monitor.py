@@ -291,7 +291,22 @@ def problems(docs):
     return bad + [f"{d.get('node')}:stale" for d in docs if d.get("stale")]
 
 
-def load(status_dir):
+# What the receiver's view never serves (design §1: the receiver never sees a Zenoh key):
+# an inbound feed's slot and key, and an outbound fabric feed's key.
+RECEIVER_HIDDEN = ("slot", "key")
+
+
+def for_receiver(doc):
+    """The document as the outside system may see it: no slot and no Zenoh key, at any depth of a feed."""
+    for fd in doc.get("feeds", []):
+        for k in RECEIVER_HIDDEN:
+            fd.pop(k, None)
+        if isinstance(fd.get("fabric"), dict):
+            fd["fabric"].pop("key", None)
+    return doc
+
+
+def load(status_dir, receiver_view=False):
     out, now = [], time.time()
     for p in sorted(glob.glob(os.path.join(status_dir, "*.json"))):
         try:
@@ -303,7 +318,7 @@ def load(status_dir):
         if d["stale"]:
             for fd in d.get("feeds", []):
                 fd["state"] = "stopped"
-        out.append(d)
+        out.append(for_receiver(d) if receiver_view else d)
     return out
 
 
@@ -369,6 +384,8 @@ def main():
     ap.add_argument("--bind", required=True, help="mesh address to bind")
     ap.add_argument("--port", type=int, default=8740)
     ap.add_argument("--status-dir", default="/run/simple-bn")
+    ap.add_argument("--receiver-view", action="store_true",
+                    help="serve the outside system's view: no slot and no Zenoh key in any document")
     ap.add_argument("--tls-credentials", action="store_true",
                     help="serve TLS 1.3 from monitor.crt, monitor.key and monitor-ca.crt in $CREDENTIALS_DIRECTORY, "
                          "client certificate required")
@@ -404,29 +421,29 @@ def main():
             if path in ("/", "/index.html"):
                 self._send(200, "text/html; charset=utf-8", PAGE)
             elif path in ("/api/status", "/api/v1/status"):
-                self._send(200, "application/json", json.dumps(load(a.status_dir)))
+                self._send(200, "application/json", json.dumps(load(a.status_dir, a.receiver_view)))
             elif path == "/api/v1/health":
                 # 200 when every feed is healthy for its direction and the status files are fresh; 503 otherwise.
-                docs = load(a.status_dir)
+                docs = load(a.status_dir, a.receiver_view)
                 bad = problems(docs)
                 ok = bool(docs) and not bad
                 self._send(200 if ok else 503, "application/json", json.dumps({"ok": ok, "problems": bad or ([] if docs else ["no status"])}))
             elif path.startswith("/api/v1/feeds/"):
                 name = path.rsplit("/", 1)[1]
-                hit = [f for d in load(a.status_dir) for f in d.get("feeds", []) if f["feed"] == name]
+                hit = [f for d in load(a.status_dir, a.receiver_view) for f in d.get("feeds", []) if f["feed"] == name]
                 self._send(200 if hit else 404, "application/json", json.dumps(hit[0] if hit else {"error": "no such feed"}))
             elif path == "/api/v1/sim-status":
                 self._send(200, "application/json", json.dumps(
                     [{"node": d.get("node"), "feed": f["feed"], "title": f.get("title"), "sac": f.get("sac"),
                       "sic": f.get("sic"), **(f.get("sim_status") or {"declared": None, "basis": None})}
-                     for d in load(a.status_dir) for f in d.get("feeds", [])]))
+                     for d in load(a.status_dir, a.receiver_view) for f in d.get("feeds", [])]))
             elif path == "/api/v1/modifications":
                 self._send(200, "application/json", json.dumps(
                     [{"node": d.get("node"), "feed": f["feed"], "title": f.get("title"), "state": f.get("state"),
                       **(f.get("modifications") or {"source": None, "input": [], "output": [], "changes": [], "unchanged": None})}
-                     for d in load(a.status_dir) for f in d.get("feeds", [])]))
+                     for d in load(a.status_dir, a.receiver_view) for f in d.get("feeds", [])]))
             elif path == "/api/v1/feedback":
-                self._send(200, "application/json", json.dumps([{"node": d.get("node"), **(d.get("feedback") or {})} for d in load(a.status_dir)]))
+                self._send(200, "application/json", json.dumps([{"node": d.get("node"), **(d.get("feedback") or {})} for d in load(a.status_dir, a.receiver_view)]))
             elif path == "/api/v1/openapi.json":
                 self._send(200, "application/json", json.dumps(OPENAPI))
             elif path in ("/api/docs", "/api/docs/"):

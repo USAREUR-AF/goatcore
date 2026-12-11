@@ -10,7 +10,7 @@ Wants=network-online.target
 
 [Service]
 EnvironmentFile=/etc/simple-bn/monitor-receiver.env
-ExecStart=/usr/bin/python3 /opt/simple-bn/bn_monitor.py --bind ${BN_MONITOR_RECEIVER_BIND} --port ${BN_MONITOR_RECEIVER_PORT} --status-dir /run/simple-bn $BN_MONITOR_ARGS
+ExecStart=/usr/bin/python3 /opt/simple-bn/bn_monitor.py --bind ${BN_MONITOR_RECEIVER_BIND} --port ${BN_MONITOR_RECEIVER_PORT} --status-dir /run/simple-bn --receiver-view $BN_MONITOR_ARGS
 # The tunnel address appears when the tunnel interface comes up; until then the bind fails and systemd retries.
 Restart=always
 RestartSec=10

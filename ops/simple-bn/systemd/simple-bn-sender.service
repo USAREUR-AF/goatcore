@@ -24,6 +24,11 @@ DynamicUser=yes
 User=simple-bn
 RuntimeDirectory=simple-bn
 RuntimeDirectoryMode=0750
+# goat-ingress (inbound) writes its status document here too; neither unit removes the other's.
+RuntimeDirectoryPreserve=yes
+# The directory outlives a restart, so the last run's status goes first: a check after a restart
+# must never read the previous run's document as fresh.
+ExecStartPre=-+/bin/rm -f /run/simple-bn/status.json
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

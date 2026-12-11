@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+# simple-bn inbound: loads /etc/simple-bn/ingress.nft (table inet simple_bn_ingress), which drops the inbound
+# port on every interface but the link's tunnel and from every address but the declared sender (ADR 1327).
+[Unit]
+Description=simple-bn inbound: firewall table for the inbound port (tunnel interface and declared sender only)
+Before=simple-bn-ingress.service
+After=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/simple-bn/ingress.nft
+ExecReload=/usr/sbin/nft -f /etc/simple-bn/ingress.nft
+ExecStop=/usr/sbin/nft delete table inet simple_bn_ingress
+
+[Install]
+WantedBy=multi-user.target

@@ -178,7 +178,8 @@ def simple_bn_ipsec(simple_bn, env=None):
         conf["tunnel_remote"] = hosts.get("tunnel_remote", "")
         conf["src_addr"] = hosts.get("tunnel_local", "")
         conf["tunnel_net"] = str(net) if net is not None else ""
-        if not dest_host:
+        # An inbound-only link (ADR 1327) sends nothing, so it routes no receiver address into the tunnel.
+        if not dest_host and sbn.get("direction", "outbound") != "inbound":
             errors.append("route mode needs receiver.dest_env to hold an IPv4 HOST:PORT (the receiver's inside address, routed into the tunnel)")
         conf["routes"] = [f"{dest_host}/32"] if dest_host else []
         if dest_host and net is not None and ipaddress.IPv4Address(dest_host) in net:

@@ -24,6 +24,7 @@ sys.path.insert(0, HERE)
 import bn_monitor  # noqa: E402
 
 MARK = '<img src=x onerror="alert(1)">'
+SLOT = "00112233445566778899aabbccddeeff"
 
 
 def _free_port():
@@ -61,6 +62,55 @@ class InboundHealth(unittest.TestCase):
         self.assertEqual(bn_monitor.problems([out]), [])
         out["feeds"][0]["state"] = "receiver-refusing"
         self.assertEqual(bn_monitor.problems([out]), ["boundary-host-a/tpq53:receiver-refusing"])
+
+
+class ReceiverView(unittest.TestCase):
+    """The outside system's view (bn-monitor-receiver, --receiver-view) carries no slot and no Zenoh key."""
+
+    def test_an_inbound_feed_loses_its_slot_and_key(self):
+        doc = bn_monitor.for_receiver(_inbound("receiving"))
+        f = doc["feeds"][0]
+        self.assertNotIn("slot", f)
+        self.assertNotIn("key", f)
+        self.assertEqual(f["totals"]["published"], 7228, "the counts stay")
+
+    def test_a_fabric_feed_loses_its_key(self):
+        out = _outbound()
+        out["feeds"][0]["fabric"] = {"key": "release/test/radar-a/asterix/048/raw/v1", "categories": [48]}
+        f = bn_monitor.for_receiver(out)["feeds"][0]
+        self.assertEqual(f["fabric"], {"categories": [48]})
+
+    def test_no_key_or_slot_anywhere_in_what_the_receiver_reads(self):
+        d = tempfile.mkdtemp()
+        try:
+            out = _outbound()
+            out["feeds"][0]["fabric"] = {"key": "release/test/radar-a/asterix/048/raw/v1", "categories": [48]}
+            for name, doc in (("simple-bn.json", out), ("ingress.json", _inbound("receiving"))):
+                with open(os.path.join(d, name), "w") as fh:
+                    json.dump(doc, fh)
+            port = _free_port()
+            proc = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(HERE), "bn_monitor.py"), "--bind",
+                                     "127.0.0.1", "--port", str(port), "--status-dir", d, "--receiver-view"])
+            try:
+                bodies = []
+                for path in ("/api/v1/status", "/api/v1/feeds/console", "/api/v1/modifications"):
+                    for _ in range(50):
+                        try:
+                            with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=1) as r:
+                                bodies.append(r.read().decode())
+                            break
+                        except OSError:
+                            time.sleep(0.1)
+                self.assertEqual(len(bodies), 3)
+                for b in bodies:
+                    self.assertNotIn(SLOT, b)
+                    self.assertNotIn("/stream/asterix/", b)
+                    self.assertNotIn("release/test/", b)
+            finally:
+                proc.terminate()
+                proc.wait()
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 class InboundApi(unittest.TestCase):
@@ -118,6 +168,7 @@ class InboundApi(unittest.TestCase):
         code, f = self.get("/api/v1/feeds/console")
         self.assertEqual(code, 200)
         self.assertEqual(f["direction"], "inbound")
+        self.assertEqual(f["slot"], SLOT, "the mesh view keeps the slot for the platform admins")
         self.assertEqual(f["totals"]["rate_dropped"], 0)
 
 

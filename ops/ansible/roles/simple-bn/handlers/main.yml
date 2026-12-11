@@ -5,6 +5,8 @@
     state: restarted
     daemon_reload: true
   loop: [simple-bn-sender, bn-monitor]
+  # An inbound-only link runs no sender (ADR 1327); restarting it would start it.
+  when: item != 'simple-bn-sender' or (_sbn_out | default(true) | bool)
   become: true
 
 # The receiver's monitor (monitor.receiver: true) runs the same bn_monitor.py, so a change to the
@@ -16,3 +18,13 @@
     daemon_reload: true
   become: true
   when: simple_bn.monitor.receiver | default(false) | bool
+
+# The inbound direction (tasks/inbound.yml): the firewall table first, then the adapter, which
+# reads its configuration and the goat context only at start.
+- name: restart simple-bn-ingress
+  ansible.builtin.systemd:
+    name: "{{ item }}"
+    state: restarted
+    daemon_reload: true
+  loop: [simple-bn-ingress-firewall, simple-bn-ingress]
+  become: true
