@@ -1176,8 +1176,6 @@ mod tests {
         );
     }
 
-    /// The configured addition is repo.release_source, else repo.source, as
-    /// an omitted release_source has always meant.
     #[test]
     fn goatbuilder_releases_are_attested_from_0_18_10_and_goat_releases_not_yet() {
         let (goatbuilder, goat) = (&RELEASES[0], &RELEASES[1]);
@@ -1198,6 +1196,8 @@ mod tests {
         );
     }
 
+    /// The configured addition is repo.release_source, else repo.source, as
+    /// an omitted release_source has always meant.
     #[test]
     fn the_configured_signer_is_release_source_else_source() {
         let at = |yaml: &str| {
