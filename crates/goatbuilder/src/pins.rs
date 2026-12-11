@@ -852,6 +852,14 @@ pub fn governed_vars_for(components: &Map<String, Value>, goatnet: &str) -> BTre
         .collect()
 }
 
+/// Every component's `var:` (resolve.py governed_vars).
+pub fn governed_vars(components: &Map<String, Value>) -> BTreeSet<String> {
+    components
+        .values()
+        .filter_map(|spec| get(spec, "var").filter(|v| truthy(Some(v))).map(py_str))
+        .collect()
+}
+
 pub fn artifact_type(spec: &Value) -> String {
     match get(spec, "artifact_type") {
         Some(v) if truthy(Some(v)) => py_str(v),
@@ -1158,16 +1166,23 @@ pub fn load_allowlist(p: &Paths) -> Result<(BTreeSet<String>, usize, Option<usiz
 }
 
 /// Governed-shaped pin keys defined outside pins.yml in a listed member:
-/// (member, key, source path), in the package's scan order.
+/// (member, key, source path), in the package's scan order. A member that is a
+/// typed group ([`Placement::group_components`]) is governed for its type's
+/// components alone, so only a variable of the table (`governed`, every
+/// component's `var:`) counts there; every other member is scanned for every
+/// pin-shaped key (resolve.py scan_outside_pins).
 pub fn scan_outside_pins(
     p: &Paths,
     member_of: &[(String, String)],
+    placement: &Placement,
+    governed: &BTreeSet<String>,
 ) -> Result<Vec<(String, String, String)>> {
     let re = regex::Regex::new(r"(_image|_release_tag)$").unwrap();
     let mut members: Vec<&String> = member_of.iter().map(|(m, _)| m).collect();
     members.sort();
     let mut found = Vec::new();
     for member in members {
+        let typed = placement.group_components(member).is_some();
         for path in sorted_yml(&p.group_vars().join(member)) {
             if path
                 .file_name()
@@ -1178,7 +1193,7 @@ pub fn scan_outside_pins(
             }
             if let Value::Object(m) = read_yaml(&path)? {
                 for k in m.keys() {
-                    if re.is_match(k) {
+                    if re.is_match(k) && (!typed || governed.contains(k)) {
                         found.push((member.clone(), k.clone(), p.rel(&path)));
                     }
                 }
@@ -1528,6 +1543,18 @@ pub fn build_body(
         }
         let mut cells = Map::new();
         for m in &members {
+            // A typed member carries only its type's components (ADR 1257
+            // decision 2, as pins.yml renders it): any other is absent there,
+            // declared by the placement. Every other member's cells are unchanged.
+            if let Some(why) = t.placement.placement_reason(m) {
+                if !t.placement.carries(cname, cspec, m) {
+                    cells.insert(
+                        m.clone(),
+                        json!({"state": "absent", "declared": {"scope": m, "reason": why}}),
+                    );
+                    continue;
+                }
+            }
             let (value, dev) = resolve(cspec, m, goatnet);
             let scope = deviation_scope(cspec, m, goatnet).unwrap_or_default();
             match value {
@@ -1969,7 +1996,7 @@ pub fn run(repo: &Path, check: bool) -> Result<Report> {
 
     let caps = load_caps(&p)?;
     let (allow, allow_len, baseline) = load_allowlist(&p)?;
-    let outside = scan_outside_pins(&p, &member_of)?;
+    let outside = scan_outside_pins(&p, &member_of, &t.placement, &governed_vars(&t.components))?;
     let mut goatnets: Vec<&String> = t.goatnets.keys().collect();
     goatnets.sort();
     for goatnet in &goatnets {
@@ -2183,7 +2210,7 @@ fn check_goatnet_into(repo: &Path, goatnet: &str, c: &mut GoatnetCheck) -> Resul
     validate_schema(&p, &committed, &format!("committed {rp}"))?;
     let caps = load_caps(&p)?;
     let (allow, _, _) = load_allowlist(&p)?;
-    let outside = scan_outside_pins(&p, &member_of)?;
+    let outside = scan_outside_pins(&p, &member_of, &t.placement, &governed_vars(&t.components))?;
     let body = build_body(&p, goatnet, &t, &caps, &member_of, &allow, &outside)?;
     let (text, _) = render_intent(&body, &committed, None);
     if std::fs::read_to_string(&path).unwrap_or_default() != text {
@@ -2201,7 +2228,7 @@ pub fn render_all(repo: &Path) -> Result<Rendered> {
     let member_of = validate(&p, &t)?;
     let caps = load_caps(&p)?;
     let (allow, _, _) = load_allowlist(&p)?;
-    let outside = scan_outside_pins(&p, &member_of)?;
+    let outside = scan_outside_pins(&p, &member_of, &t.placement, &governed_vars(&t.components))?;
     let mut sorted: Vec<&(String, String)> = member_of.iter().collect();
     sorted.sort();
     let pins = sorted
@@ -4571,7 +4598,13 @@ mod decision_tests {
             ("m2".to_string(), "g".to_string()),
             ("m1".to_string(), "g".to_string()),
         ];
-        let mut got = scan_outside_pins(&Paths::new(&d), &mo).unwrap();
+        let mut got = scan_outside_pins(
+            &Paths::new(&d),
+            &mo,
+            &Placement::default(),
+            &BTreeSet::new(),
+        )
+        .unwrap();
         got.sort();
         let row = |m: &str, k: &str, f: &str| {
             (

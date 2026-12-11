@@ -230,7 +230,8 @@ def run(args):
     caps = resolve.load_caps()
     allow, allow_len = resolve.load_allowlist()
     baseline = resolve.load_baseline()
-    outside = resolve.scan_outside_pins(member_of)
+    placement = resolve.load_placement(REPO_ROOT)
+    outside = resolve.scan_outside_pins(member_of, placement, resolve.governed_vars(components))
     for goatnet in sorted(goatnets):
         path = intent_path(goatnet)
         rp = rel(path)
@@ -238,7 +239,8 @@ def run(args):
         body = intent_mod.build_body(goatnet, goatnets, components, caps,
                                      member_of, allow, outside,
                                      lite_goatnets=tables.lite_goatnets,
-                                     table=tables.table, lite_table=tables.lite_table)
+                                     table=tables.table, lite_table=tables.lite_table,
+                                     placement=placement)
         text, doc = intent_mod.render(body, committed)
         intent_mod.validate_schema(doc, "rendered intent for '%s'" % goatnet)
         if args.check:
@@ -388,10 +390,12 @@ def _check_goatnet_into(goatnet, why):
     intent_mod.validate_schema(committed, "committed %s" % rp)
     caps = resolve.load_caps()
     allow, _ = resolve.load_allowlist()
-    outside = resolve.scan_outside_pins(member_of)
+    placement = resolve.load_placement(REPO_ROOT)
+    outside = resolve.scan_outside_pins(member_of, placement, resolve.governed_vars(components))
     body = intent_mod.build_body(goatnet, goatnets, components, caps, member_of, allow, outside,
                                  lite_goatnets=tables.lite_goatnets,
-                                 table=tables.table, lite_table=tables.lite_table)
+                                 table=tables.table, lite_table=tables.lite_table,
+                                 placement=placement)
     text, _doc = intent_mod.render(body, committed)
     with open(path, encoding="utf-8") as f:
         if f.read() != text:

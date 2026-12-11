@@ -21,9 +21,9 @@ import re
 import yaml
 
 from .paths import INTENT_SCHEMA, LITE_TABLE, TABLE, intent_path, rel
-from .resolve import (SchemaError, all_scope_vars, artifact_type, caps_files, opted_out,
-                      deviation_scope, member_scopes, resolve, resolve_var_full,
-                      role_defaults)
+from .resolve import (SchemaError, all_scope_vars, artifact_type, caps_files, carries,
+                      deviation_scope, member_scopes, opted_out, placement_reason, resolve,
+                      resolve_var_full, role_defaults)
 
 INTENT_FORMAT = "goat-intent-v1"
 
@@ -225,7 +225,7 @@ def sources_of(goatnet, lite_goatnets=frozenset(), table=None, lite_table=None, 
 
 
 def build_body(goatnet, goatnets, components, caps, member_of, allow, outside,
-               lite_goatnets=frozenset(), table=None, lite_table=None):
+               lite_goatnets=frozenset(), table=None, lite_table=None, placement=()):
     """Everything except serial / generated_at / content_hash — i.e. exactly the
     part that is hashed. `lite_goatnets` is the sidecar's declared set
     (resolve.PinTable.lite_goatnets); it decides the `sources` block only."""
@@ -270,6 +270,14 @@ def build_body(goatnet, goatnets, components, caps, member_of, allow, outside,
         if cspec.get("note"):
             entry["note"] = one_line(cspec["note"])
         for m in members:
+            # A typed member carries only its type's components (ADR 1257
+            # decision 2, as pins.yml renders it): any other is absent there,
+            # declared by the placement, whatever the table resolves for it.
+            # Every other member's cells are unchanged.
+            why = placement_reason(placement, m)
+            if why is not None and not carries(placement, cname, cspec, m):
+                entry["members"][m] = {"state": "absent", "declared": {"scope": m, "reason": why}}
+                continue
             value, dev = resolve(cspec, m, goatnet)
             scope = deviation_scope(cspec, m, goatnet)
             if value is None:

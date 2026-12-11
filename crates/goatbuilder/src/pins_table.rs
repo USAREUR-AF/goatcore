@@ -171,6 +171,16 @@ impl Placement {
         }
     }
 
+    /// The declared reason a typed member does not carry a component, or None
+    /// when `member` is not a typed group (resolve.py placement_reason, same words).
+    pub fn placement_reason(&self, member: &str) -> Option<String> {
+        let comps = self.group_components(member)?;
+        Some(format!(
+            "placement: {member} is a target type's group, which carries {} alone (ops/goatbuilder/targets, ADR 1257 decision 2)",
+            comps.into_iter().collect::<Vec<_>>().join(", ")
+        ))
+    }
+
     /// Whether `member` carries `cname` (an opt-in component the goatnet did
     /// not opt in to is not carried anywhere: [`opted_out`]).
     pub fn carries(&self, cname: &str, spec: &Value, member: &str) -> bool {

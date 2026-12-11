@@ -10,18 +10,23 @@ the node's spire ledger as pending (acceptance row deploy-ledgers-match-main).
 
 The spire role therefore promotes explicitly (rollback_promote_mode: explicit,
 docs/design/universal-deploy-rollback.md): each deploy path ends with
-`include_role: rollback-ledger, tasks_from: promote` for component spire and
-ref spire_server_image, after its last check, so a path that fails earlier
-leaves the row `pending`.
+`include_role: rollback-ledger, tasks_from: promote` for each row it wrote,
+after its last check, so a path that fails earlier leaves the row `pending`.
+The rows: spire (ref spire_server_image) where a server runs, and spire-agent
+(ref spire_agent_image) on every path. An agent-only node writes the agent's
+row alone, so a group that carries only the spire-agent component, and so
+renders no server pin, deploys it.
 
 Checked:
   - Ansible: a handler notified before `meta: end_host` does not run (local
     ansible-playbook), which is why the handler path cannot serve this node;
   - tasks/main.yml ends an agent-only host right after including
     tasks/agent-only.yml;
-  - the meta stanza declares explicit mode with the same component and ref;
-  - the last task of tasks/agent-only.yml, and the last task of tasks/main.yml
-    before its summary, is the promote include with that component and ref.
+  - the meta stanzas declare explicit mode with those components and refs,
+    the server's skipped on an agent-only node;
+  - the last task of tasks/agent-only.yml is the agent's promote, and the two
+    tasks of tasks/main.yml before its summary are the server's and the agent's;
+  - the image check asks an agent-only node for spire_agent_image alone.
 
 Run: python3 -m pytest tests/test_spire_agent_only_ledger_is_promoted.py
 """
@@ -72,11 +77,15 @@ class EndHostSkipsHandlers(unittest.TestCase):
         self.assertTrue(self.run_play(flush=True))
 
 
-def is_promote(task):
+SERVER = ("spire", "{{ spire_server_image }}")
+AGENT = ("spire-agent", "{{ spire_agent_image }}")
+
+
+def is_promote(task, row):
     inc = task.get("ansible.builtin.include_role") or {}
     v = task.get("vars") or {}
     return (inc.get("name") == "rollback-ledger" and inc.get("tasks_from") == "promote"
-            and v.get("rollback_component") == "spire" and v.get("rollback_ref") == "{{ spire_server_image }}")
+            and (v.get("rollback_component"), v.get("rollback_ref")) == row)
 
 
 class SpirePromotesExplicitly(unittest.TestCase):
@@ -85,22 +94,34 @@ class SpirePromotesExplicitly(unittest.TestCase):
         i = next(n for n, t in enumerate(main) if t.get("ansible.builtin.include_tasks") == "agent-only.yml")
         self.assertEqual(main[i + 1].get("ansible.builtin.meta"), "end_host", main[i + 1])
 
-    def test_the_ledger_dependency_declares_explicit_promotion(self):
+    def test_the_ledger_dependencies_declare_explicit_promotion(self):
         meta = yaml.safe_load((ROOT / "ops/ansible/roles/spire/meta/main.yml").read_text())
-        dep = next(d for d in meta["dependencies"] if isinstance(d, dict) and d.get("role") == "rollback-ledger")
-        self.assertEqual(dep["vars"].get("rollback_promote_mode"), "explicit", dep)
-        self.assertEqual(dep["vars"].get("rollback_component"), "spire", dep)
-        self.assertEqual(dep["vars"].get("rollback_ref"), "{{ spire_server_image }}", dep)
+        deps = [d for d in meta["dependencies"] if isinstance(d, dict) and d.get("role") == "rollback-ledger"]
+        rows = {(d["vars"].get("rollback_component"), d["vars"].get("rollback_ref")): d for d in deps}
+        self.assertEqual(set(rows), {SERVER, AGENT}, deps)
+        for d in deps:
+            self.assertEqual(d["vars"].get("rollback_promote_mode"), "explicit", d)
+        self.assertEqual(rows[SERVER].get("when"), "not (spire_agent_only | default(false) | bool)", rows[SERVER])
+        self.assertNotIn("when", rows[AGENT])
+
+    def test_an_agent_only_node_needs_only_the_agent_image(self):
+        main = yaml.safe_load((TASKS / "main.yml").read_text())
+        check = next(t for t in main if t.get("name") == "spire | fail loud if images unpinned")
+        when = " ".join(check["when"].split())
+        self.assertIn("(not (spire_agent_only | default(false) | bool) and (spire_server_image", when)
+        self.assertTrue(when.endswith("or (spire_agent_image | default('TODO_PIN_unset')) is search('TODO_PIN')"), when)
 
     def test_the_agent_only_path_ends_by_promoting_its_row(self):
         tasks = yaml.safe_load((TASKS / "agent-only.yml").read_text())
-        self.assertTrue(is_promote(tasks[-1]), tasks[-1])
+        self.assertTrue(is_promote(tasks[-1], AGENT), tasks[-1])
+        self.assertFalse(any(is_promote(t, SERVER) for t in tasks))
 
     def test_the_co_located_path_promotes_its_row_after_its_last_step(self):
         main = yaml.safe_load((TASKS / "main.yml").read_text())
         self.assertTrue(main[-1].get("name", "").endswith("| summary"), main[-1])
-        self.assertTrue(is_promote(main[-2]), main[-2])
-        self.assertEqual(sum(is_promote(t) for t in main), 1)
+        self.assertTrue(is_promote(main[-3], SERVER), main[-3])
+        self.assertTrue(is_promote(main[-2], AGENT), main[-2])
+        self.assertEqual(sum(is_promote(t, r) for t in main for r in (SERVER, AGENT)), 2)
 
 
 if __name__ == "__main__":

@@ -1060,16 +1060,33 @@ def load_baseline(path=None):
     return None
 
 
-def scan_outside_pins(member_of):
-    """Governed-shaped pin keys defined outside pins.yml in a listed member."""
+def scan_outside_pins(member_of, placement=(), governed=frozenset()):
+    """Governed-shaped pin keys defined outside pins.yml in a listed member.
+
+    A member that is a typed group (group_components) is governed for the
+    components its type declares alone, so only a variable of the table
+    (`governed`, every component's `var:`) counts there: an obs machine's own
+    stack images are not pins the table could hold. Every other member is
+    scanned for every pin-shaped key, as before."""
     found = []
     for member in sorted(member_of):
+        typed = group_components(placement, member) is not None
         d = os.path.join(GROUP_VARS, member)
         for path in sorted(glob.glob(os.path.join(d, "*.yml"))):
             if os.path.basename(path) == GENERATED_BASENAME:
                 continue
             data = read_yaml(path)
             for k in data:
-                if PIN_KEY_RE.search(k):
+                if PIN_KEY_RE.search(k) and (not typed or k in governed):
                     found.append((member, k, rel(path)))
     return found
+
+
+def placement_reason(placement, member):
+    """The declared reason a typed member does not carry a component, or None
+    when `member` is not a typed group."""
+    comps = group_components(placement, member)
+    if comps is None:
+        return None
+    return ("placement: %s is a target type's group, which carries %s alone "
+            "(ops/goatbuilder/targets, ADR 1257 decision 2)" % (member, ", ".join(sorted(comps))))

@@ -23,6 +23,11 @@ inputs:
 # already puts a founder site's obs hosts. join-node reaches it over the mesh in
 # phases 11 to 14, as it does a core node.
 mesh_groups: [INFRA]
+# Its SPIRE agent, agent-only (spire-agent-deploy.yml, ADR 1164): the one
+# component of ops/pins/fleet-pins.yaml an obs machine runs, so a goatnet whose
+# members list an obs group renders only spire_agent_image into it. The stack's
+# own images are not governed components and stay in the group's vars.
+carries: [spire-agent]
 phases:
   - builtin: utility-play-present
     when: founder
