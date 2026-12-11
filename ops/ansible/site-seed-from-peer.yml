@@ -108,6 +108,7 @@
           - identity_recovery_addresses
           - identity_verifiable_addresses
           - goat_revocations      # revocation ledger (ADR 1193)
+          - goat_identity_seen    # last activity at each site (phoenix-provenance §4)
       - db: hydra
         tables:
           - hydra_client
@@ -319,6 +320,19 @@
         argv: [docker, exec, -i, -u, postgres, "{{ postgres_container }}",
                psql, -U, postgres, -d, netbird, -v, ON_ERROR_STOP=1, -q]
         stdin: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../postgres/spock/hub-authority/netbird.sql') }}"
+      delegate_to: "{{ item }}"
+      loop: "{{ [peer_host, inventory_hostname] }}"
+      changed_when: true
+
+    # goat_identity_seen (phoenix-provenance.md §4) on BOTH ends: it is in the
+    # kratos seed set, and a joiner's freshly migrated schema does not have it.
+    # The table only; its record trigger comes with ory-narrow-repset.
+    - name: "seed | install goat_identity_seen on the peer and locally"
+      # psql-search-path: only kratos — the play's seed_databases; postgres owns it (checked first)
+      ansible.builtin.command:
+        argv: [docker, exec, -i, -u, postgres, "{{ postgres_container }}",
+               psql, -U, postgres, -d, kratos, -v, ON_ERROR_STOP=1, -q]
+        stdin: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../postgres/spock/identity-seen/kratos.sql') }}"
       delegate_to: "{{ item }}"
       loop: "{{ [peer_host, inventory_hostname] }}"
       changed_when: true

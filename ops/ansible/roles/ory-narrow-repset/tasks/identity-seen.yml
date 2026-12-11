@@ -1,0 +1,58 @@
+---
+# A person's last activity at each site (docs/design/phoenix-provenance.md §4).
+# hub-authority/kratos.sql creates the record trigger on public.sessions
+# disabled: its goat_identity_seen rows replicate, and a site applying a row for
+# a table it lacks stops its subscription. Once every peer's kratos database
+# has the table, goat_identity_seen_start() seeds this site's rows from the
+# sessions it holds and turns the trigger on, in one transaction. Until then
+# neither writes, and the next run of this role does it. Re-checked on every
+# run; a trigger already on is left as it is. A site with no peer starts at
+# once. The role fails when a peer cannot be read.
+
+- name: "ory-narrow-repset[kratos] | identity seen: find each peer site's primary host"
+  ansible.builtin.set_fact:
+    ory_spock_seen_peer_hosts: >-
+      {%- set hosts = [] -%}
+      {%- for peer_site in ory_spock_peer_sites | default([]) -%}
+        {%- set candidates = groups['mgmt_hosts'] | map('extract', hostvars)
+              | selectattr('site_id', 'defined') | selectattr('site_id', 'eq', peer_site)
+              | selectattr('participates_in_spock', 'defined') | selectattr('participates_in_spock', 'eq', true)
+              | list -%}
+        {%- set primary = candidates | selectattr('router_role', 'defined') | selectattr('router_role', 'in', ['A'])
+              | map(attribute='inventory_hostname') | list -%}
+        {%- set _ = hosts.append((primary + (candidates | map(attribute='inventory_hostname') | list))[0]) -%}
+      {%- endfor -%}
+      {{ hosts }}
+
+- name: "ory-narrow-repset[kratos] | identity seen: every peer has goat_identity_seen"
+  # psql-search-path: only kratos — Kratos's database; postgres owns it (checked in tasks/main.yml)
+  ansible.builtin.command:
+    argv: [docker, exec, -u, postgres,
+           "{{ hostvars[item].ory_spock_postgres_container | default(ory_spock_postgres_container) }}",
+           psql, -X, -U, postgres, -d, kratos, -v, ON_ERROR_STOP=1, -tAXq,
+           -c, "SELECT pg_catalog.to_regclass('public.goat_identity_seen') IS NOT NULL;"]
+  register: ory_spock_seen_at_peers
+  changed_when: false
+  delegate_to: "{{ item }}"
+  loop: "{{ ory_spock_seen_peer_hosts }}"
+  loop_control:
+    label: "[kratos] {{ item }}"
+
+- name: "ory-narrow-repset[kratos] | identity seen: seed this site's rows and turn the record trigger on"
+  # psql-search-path: only kratos — Kratos's database; postgres owns it (checked in tasks/main.yml)
+  ansible.builtin.command:
+    argv: [docker, exec, -u, postgres, "{{ ory_spock_postgres_container }}",
+           psql, -X, -U, postgres, -d, kratos, -v, ON_ERROR_STOP=1, -tAXq,
+           -c, "SELECT goat_identity_seen_start();"]
+  register: ory_spock_seen_start
+  changed_when: (ory_spock_seen_start.stdout | trim) != 'on'
+  when: ory_spock_seen_at_peers.results | default([]) | rejectattr('stdout', 'equalto', 't') | list | length == 0
+
+- name: "ory-narrow-repset[kratos] | identity seen: the record trigger waits, and why"
+  ansible.builtin.debug:
+    msg: >-
+      goat_identity_seen is not yet at
+      {{ ory_spock_seen_at_peers.results | rejectattr('stdout', 'equalto', 't')
+      | map(attribute='item') | join(', ') }}: the record trigger stays off and this site's
+      rows are seeded at the next run of ory-narrow-repset here, after those sites have run it.
+  when: ory_spock_seen_start is skipped
