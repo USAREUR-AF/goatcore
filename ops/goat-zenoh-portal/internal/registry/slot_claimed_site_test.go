@@ -153,3 +153,25 @@ func TestApplyOfAnUnassignedRowNamingAClaimingSiteIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// A free from a site that does not own the slot (version 12 lets any site
+// free one) applies whole: it empties the claiming site with assigned_to, as
+// it did at the site that freed it, and is not recorded as refused.
+func TestApplyOfANonOwnersFreeEmptiesTheClaimingSite(t *testing.T) {
+	r, _ := openWithHubEpoch(t, "site_a", testEpoch)
+	s := ownedSlot(t, r)
+	atSite(t, r, "site_a")
+	standInSender(t, r)
+
+	applyFrom(t, r, "site_c", `UPDATE slots SET assigned_to = NULL, assigned_at = NULL, revoked_at = 1,
+		claimed_site = '', generation = generation + 1 WHERE slot_id = '`+s.SlotID+`'`)
+	if got := slotColumn(t, r, s.SlotID, "assigned_to"); got != "" {
+		t.Errorf("assigned_to = %q after site_c's free, want empty", got)
+	}
+	if got := slotColumn(t, r, s.SlotID, "claimed_site"); got != "" {
+		t.Errorf("claimed_site = %q after site_c's free, want empty", got)
+	}
+	if got := refusals(t, r, s.SlotID); len(got) != 0 {
+		t.Errorf("refusals = %v after site_c's free, want none", got)
+	}
+}
