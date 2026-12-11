@@ -54,7 +54,12 @@ def lit(text):
 
 
 def docker_psql(container, db, sql):
-    r = subprocess.run(["docker", "exec", "-u", "postgres", container, "psql", "-X", "-U", "postgres",
+    # Every session as postgres runs with these options, so no object in the
+    # database can stand in for a catalog one (ops/ci/check-postgres-psql-search-path.py).
+    r = subprocess.run(["docker", "exec", "-u", "postgres", "-e",
+                        "PGOPTIONS=-c search_path=pg_catalog,pg_temp -c restrict_nonsystem_relation_kind=view,foreign-table "
+                        "-c standard_conforming_strings=on -c role=none",
+                        container, "psql", "-X", "-U", "postgres",
                         "-d", db, "-qtA", "-F", "\t", "-v", "ON_ERROR_STOP=1", "-c", sql],
                        capture_output=True, text=True)
     if r.returncode != 0:
