@@ -43,6 +43,16 @@ admit_audit_image: ""
 # admit-audit SPIRE entry's first DNS name, admit-audit) the role
 # pg_admit_audit_role. False (the default): the DSN is unchanged.
 admit_audit_db_tls: false
+# The database hop on the same machine (ADR 1323 decision 2). True: admit-audit
+# mounts postgres-a's socket directory (the postgres-a-run volume) read only at
+# /run/postgresql, runs as admit_audit_uid, and its DSN names host=/run/postgresql
+# with its own password; Postgres authenticates it by the `local netbird
+# admit_audit scram-sha-256` line that tasks/postgres-a-hba.yml writes from the
+# deployment's postgres_a_socket_clients, which must hold
+#   {name: admit-audit, database: netbird, role: admit_audit, uid: 65532}
+# (the role refuses, before it changes anything, when it does not). Not with
+# admit_audit_db_tls. False (the default): the DSN is unchanged.
+admit_audit_db_socket: false
 admit_audit_db_ssl_params: >-
   sslmode=verify-full&sslcert=/svid/admit-audit-cert.pem&sslkey=/svid/admit-audit-key.pem&sslrootcert=/svid/spire-bundle.pem
 # The host directory admit-audit-spiffe-helper writes and admit-audit mounts as

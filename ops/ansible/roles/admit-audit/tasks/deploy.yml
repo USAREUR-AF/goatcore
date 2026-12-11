@@ -60,6 +60,75 @@
       {{ inventory_hostname }}; set it to true or false, unquoted.
     quiet: true
 
+- name: Require admit_audit_db_socket to be a boolean
+  ansible.builtin.assert:
+    that: admit_audit_db_socket | default(false) is boolean
+    fail_msg: >-
+      admit_audit_db_socket is {{ admit_audit_db_socket | default(false) | to_json }} on
+      {{ inventory_hostname }}; set it to true or false, unquoted.
+    quiet: true
+
+# One database hop: TLS on the validated module, or the Unix socket on the same
+# machine (ADR 1323 decision 2), never both.
+- name: Refuse admit_audit_db_tls and admit_audit_db_socket together
+  ansible.builtin.assert:
+    that: not (admit_audit_db_tls and (admit_audit_db_socket | default(false)))
+    fail_msg: >-
+      admit_audit_db_tls and admit_audit_db_socket are both true on
+      {{ inventory_hostname }}; set one. Nothing was changed.
+    quiet: true
+
+# The socket line comes from the deployment's postgres_a_socket_clients
+# (tasks/postgres-a-hba.yml): its entry for admit-audit must name the database,
+# role and uid this role renders, or Postgres has no line for admit-audit's login.
+- name: Require admit-audit's entry in postgres_a_socket_clients when admit_audit_db_socket
+  vars:
+    _mine: "{{ postgres_a_socket_clients | default([], true) | selectattr('name', 'defined')
+               | selectattr('name', 'equalto', 'admit-audit') | list }}"
+    _want: {database: "{{ pg_admit_audit_db }}", role: "{{ pg_admit_audit_role }}", uid: "{{ admit_audit_uid | string }}"}
+  ansible.builtin.assert:
+    that:
+      - _mine | length == 1
+      - (_mine[0].database | default('') | string) == _want.database
+      - (_mine[0].role | default('') | string) == _want.role
+      - (_mine[0].uid | default('') | string) == _want.uid
+    fail_msg: >-
+      admit_audit_db_socket is true on {{ inventory_hostname }}, so
+      postgres_a_socket_clients must hold exactly one entry named admit-audit:
+      {name: admit-audit, database: {{ _want.database }}, role: {{ _want.role }},
+      uid: {{ _want.uid }}}. Found: {{ _mine | to_json }}. Nothing was changed.
+    quiet: true
+  when: admit_audit_db_socket | default(false)
+
+# A read, before any change: admit-audit shares postgres-a's socket directory
+# only where postgres-a keeps it in the postgres-a-run volume.
+- name: postgres-a's socket directory (admit_audit_db_socket)
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - -f
+      - "{% raw %}{{range .Mounts}}{{if eq .Destination \"/run/postgresql\"}}{{.Type}} {{.Name}}{{end}}{{end}}{% endraw %}"
+      - postgres-a
+  register: _admit_audit_pg_socket_mount
+  changed_when: false
+  check_mode: false
+  when: admit_audit_db_socket | default(false)
+
+- name: Require postgres-a to keep its socket in the postgres-a-run volume
+  ansible.builtin.assert:
+    that:
+      - _admit_audit_pg_socket_mount.stdout.split() | length == 2
+      - _admit_audit_pg_socket_mount.stdout.split()[0] == 'volume'
+      - _admit_audit_pg_socket_mount.stdout.split()[1] is search('(^|_)postgres-a-run$')
+    fail_msg: >-
+      admit_audit_db_socket is true but postgres-a on {{ inventory_hostname }}
+      does not keep its socket in the postgres-a-run volume (found:
+      {{ _admit_audit_pg_socket_mount.stdout | trim or 'no mount at /run/postgresql' }}).
+      Run mgmt-host.yml so postgres-a is recreated, then this role. Nothing was changed.
+    quiet: true
+  when: admit_audit_db_socket | default(false)
+
 # The helper runs the goatnet's pinned spiffe-helper, as every other helper
 # does: admit_audit_spiffe_helper_image, else fabric_health_spiffe_helper_image
 # from the SPIRE group_vars. deploy.yml writes it to .env as
@@ -190,6 +259,10 @@
       ADMIT_AUDIT_SPIFFE_HELPER_IMAGE={{ admit_audit_spiffe_helper_image | default(fabric_health_spiffe_helper_image, true) }}
       {% endif %}
       {% endif %}
+      {% if admit_audit_db_socket | default(false) %}
+      ADMIT_AUDIT_DB_SOCKET_PARAM=&host=/run/postgresql
+      ADMIT_AUDIT_DB_SOCKET_VOLUME=postgres-a-run
+      {% endif %}
     mode: "0600"
     create: false
   # The block carries the role's password.
@@ -296,6 +369,15 @@
 
 - name: admit-audit's database client certificate (admit_audit_db_tls)
   ansible.builtin.include_tasks: db-tls.yml
+
+# admit-audit's `local` line in pg_hba.conf before it starts on the socket:
+# the writer's default run, as mgmt-host.yml and site-bootstrap.yml run it,
+# renders postgres_a_socket_clients above the socket-identity rule. Here as well
+# so that a play which runs only this role (site-refresh.yml,
+# oci-substrate-deploy.yml) has the line too.
+- name: admit-audit's socket line in pg_hba.conf (admit_audit_db_socket)
+  ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-a-hba.yml"
+  when: admit_audit_db_socket | default(false)
 
 - name: docker compose up -d admit-audit (overlay-aware, service-scoped)
   ansible.builtin.command:
