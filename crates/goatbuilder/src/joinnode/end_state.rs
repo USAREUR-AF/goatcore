@@ -353,3 +353,154 @@ pub(super) fn declared_publishers(
     }
     Ok(Ok(present))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn site(vars: &str) -> tempfile::TempDir {
+        let t = tempfile::tempdir().unwrap();
+        let gv = t.path().join("ops/ansible/group_vars/zagros_b_hosts");
+        std::fs::create_dir_all(&gv).unwrap();
+        std::fs::write(gv.join("vars.yml"), vars).unwrap();
+        t
+    }
+
+    fn zone(t: &tempfile::TempDir, rel: &str, text: &str) {
+        let p = t.path().join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn code(r: Result<()>) -> (String, String) {
+        let e = r.expect_err("refused");
+        let c = e
+            .downcast_ref::<goat_errors::Coded>()
+            .map(|c| c.code.clone())
+            .unwrap_or_default();
+        (c, e.to_string())
+    }
+
+    /// GB-520 and GB-584: the LAN zone lan-coredns serves is
+    /// ops/dns/<site_id>/<lan_dns_zone, else <site_id>.lan>.hosts; it must
+    /// carry mgmt-<site_id>-01.<zone> and resolve oauth2.<site_id>.<zone> to
+    /// the same address. Comments and one-word lines are not records.
+    #[test]
+    fn the_lan_zone_must_carry_the_smoke_test_name_and_the_sign_in_name() {
+        let t = site("site_id: zb\n");
+        let says = |k: &str| (k == "site_id").then(|| "zb".to_string());
+        let check = || lan_zone_file(t.path(), "zagros-b", "zagros_b_hosts", &says);
+        let (c, e) = code(check());
+        assert_eq!(c, "GB-520", "{e}");
+        assert!(e.contains("ops/dns/zb/zb.lan.hosts, the zone lan-coredns-deploy.yml serves, is not in this checkout"), "{e}");
+
+        let rel = "ops/dns/zb/zb.lan.hosts";
+        zone(
+            &t,
+            rel,
+            "# 192.0.2.5 mgmt-zb-01.zb.lan\nmgmt-zb-01.zb.lan\n",
+        );
+        let (c, e) = code(check());
+        assert_eq!(c, "GB-520", "{e}");
+        assert!(
+            e.contains("carries no mgmt-zb-01.zb.lan, the name the play's smoke test asks"),
+            "{e}"
+        );
+
+        zone(&t, rel, "192.0.2.5 mgmt-zb-01.zb.lan\n");
+        let (c, e) = code(check());
+        assert_eq!(c, "GB-584", "{e}");
+        assert!(e.contains("does not resolve oauth2.zb.zb.lan, the site's own sign-in name, to the node's address 192.0.2.5:"), "{e}");
+
+        zone(
+            &t,
+            rel,
+            "192.0.2.5 mgmt-zb-01.zb.lan\n192.0.2.6 oauth2.zb.zb.lan\n",
+        );
+        let (c, e) = code(check());
+        assert_eq!(c, "GB-584", "{e}");
+        assert!(e.contains("192.0.2.5 (it has it at 192.0.2.6)"), "{e}");
+
+        zone(
+            &t,
+            rel,
+            "192.0.2.5 mgmt-zb-01.zb.lan  oauth2.zb.zb.lan # the node\n",
+        );
+        check().expect("both names at the node's address");
+    }
+
+    /// The zone and the site id: a declared lan_dns_zone names the file; with
+    /// no site_id the site's own name stands in; a site_id or zone that is a
+    /// template is the play's to resolve, so nothing is judged here.
+    #[test]
+    fn the_lan_zone_file_follows_the_declared_zone_and_site_id() {
+        let none = |_: &str| None;
+        let t = site("lan_dns_zone: lan.zagros.example.org\n");
+        let (_, e) = code(lan_zone_file(t.path(), "zagros-b", "zagros_b_hosts", &none));
+        assert!(
+            e.contains("ops/dns/zagros-b/lan.zagros.example.org.hosts"),
+            "{e}"
+        );
+        let t = site("lan_coredns_enabled: true\n");
+        let (_, e) = code(lan_zone_file(t.path(), "zagros-b", "zagros_b_hosts", &none));
+        assert!(e.contains("ops/dns/zagros-b/zagros-b.lan.hosts"), "{e}");
+
+        let t = site("site_id: \"{{ inventory_hostname }}\"\n");
+        lan_zone_file(t.path(), "zagros-b", "zagros_b_hosts", &none).expect("a templated site_id");
+        let says = |k: &str| (k == "site_id").then(|| "zb".to_string());
+        let t = site("lan_dns_zone: \"{{ site_dns_zone }}\"\n");
+        lan_zone_file(t.path(), "zagros-b", "zagros_b_hosts", &says).expect("a templated zone");
+        assert!(has_var(t.path(), "zagros_b_hosts", "lan_dns_zone"));
+        assert!(!has_var(t.path(), "zagros_b_hosts", "site_id"));
+    }
+
+    /// Each service's ledger entry is its end-state catalog name; the portal's
+    /// is goat-zenoh-portal.
+    #[test]
+    fn each_service_names_its_ledger_entry() {
+        let site: Vec<&str> = SITE_SERVICES
+            .iter()
+            .map(|(n, _)| site_service_ledger(n))
+            .collect();
+        assert_eq!(site, ["lan-coredns", "goat-docs", "goat-logship"]);
+        let oidc: Vec<&str> = OIDC_SURFACES.iter().map(|(n, ..)| oidc_ledger(n)).collect();
+        assert_eq!(
+            oidc,
+            [
+                "isitup",
+                "consistency-console",
+                "relay-health",
+                "compliance-proxy"
+            ]
+        );
+        let admin: Vec<&str> = ADMIN_SURFACES
+            .iter()
+            .map(|(n, _)| admin_ledger(n))
+            .collect();
+        assert_eq!(
+            admin,
+            ["goat-zenoh-portal", "id-admin-console", "onboard-runner"]
+        );
+    }
+
+    /// A model that fails is reported with its exit and the last line it
+    /// wrote that is not blank.
+    #[test]
+    fn a_failed_model_names_its_exit_and_last_words() {
+        let t = tempfile::tempdir().unwrap();
+        let script = t.path().join(MODEL);
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(
+            &script,
+            "import sys\nsys.stderr.write('first\\nboom\\n\\n  \\n')\nsys.exit(3)\n",
+        )
+        .unwrap();
+        let e = model_services(t.path(), "zagros-b").unwrap_err();
+        assert_eq!(e, format!("{MODEL} model zagros-b failed (exit 3): boom"));
+        std::fs::remove_file(&script).unwrap();
+        assert_eq!(
+            model_services(t.path(), "zagros-b").unwrap_err(),
+            format!("{MODEL} is not in this checkout")
+        );
+    }
+}
