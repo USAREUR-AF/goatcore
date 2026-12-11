@@ -237,6 +237,8 @@ class Wiring(unittest.TestCase):
         self.assertIn("--config %d/ingress.toml", unit)
         self.assertIn("Requires=simple-bn-ingress-firewall.service", unit)
         self.assertIn("RuntimeDirectoryPreserve=yes", unit)
+        with open(os.path.join(UNITS, "bn-monitor-receiver.service")) as f:
+            self.assertIn("--receiver-view", f.read(), "the outside system never sees a slot or a Zenoh key")
         with open(os.path.join(UNITS, "simple-bn-sender.service")) as f:
             self.assertIn("RuntimeDirectoryPreserve=yes", f.read(), "a sender restart must not remove ingress.json")
 

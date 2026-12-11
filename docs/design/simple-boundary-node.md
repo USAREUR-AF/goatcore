@@ -425,8 +425,10 @@ documents for the node it runs on, visible only from inside the goatnet.
 - **The receiver's view (`monitor.receiver: true`, built).** A second unit, `bn-monitor-receiver`, serves the same
   read-only page and status API on our tunnel address (stage 1: `wireguard.peer.address`; stage 2 route mode:
   `tunnel_local`), port 8740. The tunnel has one peer, the receiver, so only they reach it, and only through the tunnel;
-  nothing is opened on the public address. The documents carry feed names, states and counts and no addresses. The role
-  refuses `receiver: true` without a tunnel address, and removes the unit when it is not declared. The receiver reads
+  nothing is opened on the public address. The documents carry feed names, states and counts and no addresses, and
+  this view (`--receiver-view`) also removes every slot and Zenoh key: an inbound feed's `slot` and `key`, a fabric
+  feed's `fabric.key`. The role refuses `receiver: true` without a tunnel address, and removes the unit when it is not
+  declared. The receiver reads
   `/api/v1/health` (200 when every outbound feed is sending and every inbound feed receiving; 503 naming each feed that
   is not, `waiting-for-input` meaning nothing is arriving) and `/api/v1/status` (per feed: `received` from upstream,
   `datagrams` forwarded to them; for an inbound feed, what they sent and what was published).

@@ -50,8 +50,8 @@ async fn main() -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("adapter identity: {e}"))?;
     let router = config.router_endpoint()?;
     for s in &sources {
-        // On a boundary node the declared sender's address is not logged. A datagram from any other
-        // address is still logged with its source when dropped (wrong sender).
+        // On a boundary node no sender address is logged: neither the declared one here nor
+        // the source of a datagram dropped as the wrong sender (logged_address).
         let sender = if config.boundary.is_some() {
             "(declared, not logged)".to_string()
         } else {

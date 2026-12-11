@@ -164,6 +164,9 @@ pub struct Source {
     pub sic: Option<u8>,
     pub rate: Option<Rate>,
     pub volatile: bool,
+    /// Set by `Config::sources` when the configuration has `[boundary]`: no
+    /// sender address, declared or not, is then written to the log.
+    pub boundary: bool,
 }
 
 impl Source {
@@ -206,6 +209,7 @@ impl Source {
             sic: c.sic,
             rate: c.rate,
             volatile: c.volatile,
+            boundary: false,
         })
     }
 
@@ -267,6 +271,8 @@ impl Config {
             if let Some(other) = seen.insert(s.listen, s.slot.clone()) {
                 anyhow::bail!("sources {other} and {} both listen on {}", s.slot, s.listen);
             }
+            let mut s = s;
+            s.boundary = self.boundary.is_some();
             out.push(s);
         }
         Ok(out)
@@ -452,6 +458,17 @@ pub fn unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// A sender address as the log may show it: on a boundary node none is
+/// written, because the addresses on a link to an outside system are
+/// secret-class (design simple-boundary-node.md §2).
+pub fn logged_address(src: &Source, from: SocketAddr) -> String {
+    if src.boundary {
+        "(boundary link, not logged)".to_string()
+    } else {
+        from.to_string()
+    }
+}
+
 /// Log the 1st, 2nd, 4th, 8th… occurrence so a flood cannot fill the log.
 fn worth_logging(n: u64) -> bool {
     n.is_power_of_two()
@@ -488,7 +505,7 @@ pub async fn run_source(
             Err(Dropped::WrongSender(f)) => {
                 let c = note(&stats.wrong_sender);
                 if worth_logging(c) {
-                    tracing::warn!(slot = %src.slot, from = %f, count = c, "dropped: not the declared sender");
+                    tracing::warn!(slot = %src.slot, from = %logged_address(&src, f), count = c, "dropped: not the declared sender");
                 }
                 continue;
             }
@@ -648,6 +665,19 @@ status = "/run/simple-bn/ingress.json"
                 bytes_per_s: 65536
             })
         );
+    }
+
+    #[test]
+    fn a_boundary_node_logs_no_sender_address() {
+        let text = format!(
+            "{BOUNDARY}[[source]]\nslot = \"00112233445566778899aabbccddeeff\"\nlisten = \"198.51.100.2:30048\"\nsender = \"198.51.100.1\"\nrate = {{ datagrams_per_s = 50, bytes_per_s = 65536 }}\n"
+        );
+        let c: Config = toml::from_str(&text).unwrap();
+        let s = &c.sources().unwrap()[0];
+        let stranger: SocketAddr = "198.51.100.9:4000".parse().unwrap();
+        assert!(!logged_address(s, stranger).contains("198.51.100"));
+        let plain = Source::from_config(&c.sources[0]).unwrap();
+        assert_eq!(logged_address(&plain, stranger), "198.51.100.9:4000");
     }
 
     #[test]
