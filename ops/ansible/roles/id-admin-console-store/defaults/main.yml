@@ -124,13 +124,35 @@ id_admin_console_db_ssl_params: >-
       ~ '&sslkey=' ~ id_admin_console_db_tls_key_file
       ~ '&sslrootcert=' ~ id_admin_console_db_tls_root_file)
      if (id_admin_console_db_tls | bool) else 'sslmode=disable' }}
+# The database hop on the same machine (ADR 1323 decision 2). True: both DSNs
+# reach postgres-a through its Unix socket (host=/run/postgresql), the console
+# mounts the postgres-a-run volume read-only there and runs as
+# id_admin_console_container_uid, and it signs in as id_admin_console_db_user
+# with its password by the `local <database> <role> scram-sha-256` lines that
+# tasks/postgres-a-hba.yml renders from postgres_a_socket_clients. The role
+# refuses it unless postgres_a_socket_clients holds the entries in
+# id_admin_console_socket_clients (one per database the DSNs name), and
+# refuses it together with id_admin_console_db_tls. False (the default): the
+# DSNs are unchanged.
+id_admin_console_db_socket: false
+id_admin_console_db_socket_dir: /run/postgresql
+id_admin_console_container_uid: 65532
+id_admin_console_socket_client_name: goat-id-console
+id_admin_console_db_authority: >-
+  {{ '' if (id_admin_console_db_socket | bool) else (id_admin_console_db_host ~ ':' ~ id_admin_console_db_port) }}
+id_admin_console_db_socket_param: >-
+  {{ ('host=' ~ id_admin_console_db_socket_dir ~ '&') if (id_admin_console_db_socket | bool) else '' }}
+id_admin_console_socket_clients: >-
+  {% set out = [] %}{% for d in [id_admin_console_onboard_db_database, id_admin_console_org_db_database] | unique %}{%
+  set _ = out.append({'name': id_admin_console_socket_client_name, 'database': d,
+                      'role': id_admin_console_db_user, 'uid': id_admin_console_container_uid | int}) %}{% endfor %}{{ out }}
 # One login for both stores, so in the shared database each DSN carries its
 # store's schema (pgx passes search_path to the server as a session setting).
 id_admin_console_onboard_db_dsn: >-
-  postgres://{{ id_admin_console_db_user }}:{{ id_admin_console_db_password_url }}@{{ id_admin_console_db_host }}:{{ id_admin_console_db_port }}/{{ id_admin_console_onboard_db_database }}?{{ id_admin_console_db_ssl_params }}{{
+  postgres://{{ id_admin_console_db_user }}:{{ id_admin_console_db_password_url }}@{{ id_admin_console_db_authority }}/{{ id_admin_console_onboard_db_database }}?{{ id_admin_console_db_socket_param }}{{ id_admin_console_db_ssl_params }}{{
   ('&search_path=' ~ id_admin_console_onboard_db_schema) if (admin_stores_shared_database | bool) else '' }}
 id_admin_console_org_db_dsn: >-
-  postgres://{{ id_admin_console_db_user }}:{{ id_admin_console_db_password_url }}@{{ id_admin_console_db_host }}:{{ id_admin_console_db_port }}/{{ id_admin_console_org_db_database }}?{{ id_admin_console_db_ssl_params }}{{
+  postgres://{{ id_admin_console_db_user }}:{{ id_admin_console_db_password_url }}@{{ id_admin_console_db_authority }}/{{ id_admin_console_org_db_database }}?{{ id_admin_console_db_socket_param }}{{ id_admin_console_db_ssl_params }}{{
   ('&search_path=' ~ id_admin_console_org_db_schema) if (admin_stores_shared_database | bool) else '' }}
 
 # --- Cutover archive (docs/design/island-mode-multi-writer.md §5) -------------

@@ -1,0 +1,85 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+#
+# socket.yml: the console's database hop over postgres-a's Unix socket
+# (ADR 1323 decision 2; id_admin_console_db_socket in defaults/main.yml).
+# Runs first in this role, so before the console role renders its env file
+# and compose overlay.
+#
+# The checks of socket-checks.yml come first and change nothing. With the
+# switch on, the role then checks that postgres-a keeps its socket in the
+# postgres-a-run volume, runs the hba writer's default run
+# (tasks/postgres-a-hba.yml, the same run mgmt-host.yml and site-bootstrap.yml
+# make), which writes `local <database> id_console scram-sha-256` for each
+# entry above the socket-identity rule, and reads the loaded rules back: each
+# database the DSNs name has its line loaded before the console is pointed at
+# the socket, whatever playbook runs this role.
+
+- name: id-admin-console-store | the socket checks
+  ansible.builtin.include_tasks: socket-checks.yml
+
+- name: id-admin-console-store | postgres-a's socket, shared with the console
+  when: id_admin_console_db_socket | bool
+  block:
+    - name: id-admin-console-store | where postgres-a keeps its socket
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - -f
+          - "{% raw %}{{range .Mounts}}{{if eq .Destination \"/run/postgresql\"}}{{.Type}} {{.Name}}{{end}}{{end}}{% endraw %}"
+          - "{{ id_admin_console_db_container }}"
+      register: _idac_socket_mount
+      changed_when: false
+      check_mode: false
+
+    - name: id-admin-console-store | postgres-a mounts the postgres-a-run volume
+      ansible.builtin.assert:
+        that:
+          - _idac_socket_mount.stdout.split() | length == 2
+          - _idac_socket_mount.stdout.split()[0] == 'volume'
+          - _idac_socket_mount.stdout.split()[1] is search('(^|_)postgres-a-run$')
+        fail_msg: >-
+          {{ inventory_hostname }}: {{ id_admin_console_db_container }} does not
+          keep its socket in the postgres-a-run volume (found:
+          {{ _idac_socket_mount.stdout | trim or 'no mount at /run/postgresql' }}).
+          Run mgmt-host.yml so postgres-a is recreated, then this role again.
+          Nothing was changed.
+        quiet: true
+
+    - name: id-admin-console-store | the socket clients' lines in pg_hba.conf (the writer's default run)
+      ansible.builtin.include_tasks: "{{ role_path }}/../../tasks/postgres-a-hba.yml"
+      vars:
+        postgres_a_container: "{{ id_admin_console_db_container }}"
+
+    - name: id-admin-console-store | the console's loaded local rules
+      ansible.builtin.command:
+        argv:
+          - docker
+          - exec
+          - "{{ id_admin_console_db_container }}"
+          - psql
+          - -U
+          - postgres
+          - -XAtc
+          - >-
+            SELECT array_to_string(database, ',') FROM pg_hba_file_rules
+            WHERE type = 'local' AND error IS NULL AND auth_method = 'scram-sha-256'
+            AND user_name = ARRAY['{{ id_admin_console_db_user }}']
+      register: _idac_socket_rules
+      changed_when: false
+      check_mode: false
+
+    - name: id-admin-console-store | each database the DSNs name has its password line loaded
+      ansible.builtin.assert:
+        that:
+          - >-
+            id_admin_console_socket_clients | map(attribute='database') | list
+            | difference(_idac_socket_rules.stdout_lines | map('trim') | list) | length == 0
+        fail_msg: >-
+          {{ inventory_hostname }}: {{ id_admin_console_db_container }} has no
+          loaded `local <database> {{ id_admin_console_db_user }} scram-sha-256`
+          line for {{ id_admin_console_socket_clients | map(attribute='database')
+          | list | difference(_idac_socket_rules.stdout_lines | map('trim') | list) | to_json }}.
+          The console was not pointed at the socket.
+        quiet: true

@@ -1,0 +1,52 @@
+---
+# tasks/socket-checks.yml on localhost: the cases id_admin_console_db_socket
+# accepts and the ones it refuses before anything is changed. No host, no
+# docker.
+- name: id-admin-console-store | socket checks
+  hosts: localhost
+  gather_facts: false
+  vars:
+    site_id: zagros-dev
+    idst_entries:
+      - {name: goat-id-console, database: id_console_onboard, role: id_console, uid: 65532}
+      - {name: goat-id-console, database: id_console_orgs, role: id_console, uid: 65532}
+    idst_other: {name: admit-audit, database: netbird, role: admit_audit, uid: 1000}
+  tasks:
+    - name: Load the store defaults
+      ansible.builtin.include_role:
+        name: id-admin-console-store
+        tasks_from: facts.yml
+        public: true
+
+    - name: Accepted
+      ansible.builtin.include_tasks: socket-case.yml
+      vars:
+        idst_ok: true
+      loop:
+        - {what: "switch off, no entries", socket: false, tls: false, store: sqlite, clients: []}
+        - {what: "switch off, TLS on", socket: false, tls: true, store: postgres, clients: []}
+        - {what: "switch on, both entries and another client's", socket: true, tls: false, store: postgres,
+           clients: "{{ idst_entries + [idst_other] }}"}
+        - {what: "switch on, uid given as text", socket: true, tls: false, store: postgres,
+           clients: "{{ idst_entries | map('combine', {'uid': '65532'}) | list }}"}
+      loop_control:
+        loop_var: idst_case
+
+    - name: Refused
+      ansible.builtin.include_tasks: socket-case.yml
+      vars:
+        idst_ok: false
+      loop:
+        - {what: "switch not a boolean", socket: "yes please", tls: false, store: postgres, clients: "{{ idst_entries }}"}
+        - {what: "socket and TLS both on", socket: true, tls: true, store: postgres, clients: "{{ idst_entries }}"}
+        - {what: "store sqlite", socket: true, tls: false, store: sqlite, clients: "{{ idst_entries }}"}
+        - {what: "no entries", socket: true, tls: false, store: postgres, clients: []}
+        - {what: "one database missing", socket: true, tls: false, store: postgres, clients: "{{ idst_entries[:1] }}"}
+        - {what: "another uid", socket: true, tls: false, store: postgres,
+           clients: "{{ idst_entries | map('combine', {'uid': 1000}) | list }}"}
+        - {what: "another role", socket: true, tls: false, store: postgres,
+           clients: "{{ idst_entries | map('combine', {'role': 'portal'}) | list }}"}
+        - {what: "an extra database for the console", socket: true, tls: false, store: postgres,
+           clients: "{{ idst_entries + [{'name': 'goat-id-console', 'database': 'kratos', 'role': 'id_console', 'uid': 65532}] }}"}
+      loop_control:
+        loop_var: idst_case

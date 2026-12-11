@@ -1,0 +1,23 @@
+---
+# One case of socket-test.yml.
+- name: "socket case: {{ idst_case.what }}"
+  block:
+    - name: "socket case: {{ idst_case.what }} | run the checks"
+      ansible.builtin.include_tasks: "{{ playbook_dir }}/../tasks/socket-checks.yml"
+      vars:
+        id_admin_console_db_socket: "{{ idst_case.socket }}"
+        id_admin_console_db_tls: "{{ idst_case.tls }}"
+        id_admin_console_store: "{{ idst_case.store }}"
+        postgres_a_socket_clients: "{{ idst_case.clients }}"
+
+    - name: "socket case: {{ idst_case.what }} | accepted"
+      ansible.builtin.assert:
+        that: idst_ok
+        fail_msg: "{{ idst_case.what }}: accepted, should have been refused"
+  rescue:
+    - name: "socket case: {{ idst_case.what }} | refused"
+      ansible.builtin.assert:
+        that:
+          - not idst_ok
+          - "'Nothing was changed' in (ansible_failed_result.msg | default(''))"
+        fail_msg: "{{ idst_case.what }}: {{ ansible_failed_result.msg | default(ansible_failed_result) }}"

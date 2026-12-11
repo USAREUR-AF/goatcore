@@ -1,6 +1,8 @@
 ---
 # Run by id-admin-console before it renders anything (ADR 1165 step A).
 #
+# 0. With id_admin_console_db_socket, the socket checks and the socket
+#    clients' lines in postgres-a's pg_hba.conf (socket.yml).
 # 1. The gate: image store label, declared store and host marker agree.
 # 2. Postgres databases: always on a host with no rows yet (a new goatnet
 #    starting on Postgres), otherwise whenever the deployer supplied the
@@ -14,6 +16,9 @@
 # (GB-593) and that database is made ready; after it, on every deploy, the two
 # schemas are the login's and the login may connect. Step 2 then makes no old
 # database.
+
+- name: id-admin-console-store | the database hop over postgres-a's socket (ADR 1323)
+  ansible.builtin.include_tasks: socket.yml
 
 - name: id-admin-console-store | gate
   ansible.builtin.include_tasks: gate.yml

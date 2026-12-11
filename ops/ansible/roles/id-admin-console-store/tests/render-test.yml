@@ -142,6 +142,101 @@
         idrt_tls_shared: >-
           {{ ((idrt_tls.results[2].content | b64decode) | regex_search('(?m)^ONBOARD_DB_DSN=(.*)$', '\1') | first) }}
 
+    # ADR 1323 decision 2: id_admin_console_db_socket false is the default,
+    # byte for byte; true, both DSNs reach postgres-a through its Unix socket
+    # with no host:port, in either database layout, and nothing else changes.
+    - name: Render postgres with id_admin_console_db_socket false, true, and true in the shared database
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../id-admin-console/templates/id-admin-console.env.j2"
+        dest: "{{ idrt_dir }}/idrt-{{ item.name }}.env"
+        mode: "0600"
+      vars:
+        id_admin_console_store: postgres
+        id_admin_console_db_password: "{{ idrt_password }}"
+        id_admin_console_db_socket: "{{ item.socket }}"
+        admin_stores_shared_database: "{{ item.shared }}"
+      loop:
+        - {name: socket-false, socket: false, shared: false}
+        - {name: socket-true, socket: true, shared: false}
+        - {name: socket-true-shared, socket: true, shared: true}
+
+    - name: Read the socket renders
+      ansible.builtin.slurp:
+        src: "{{ idrt_dir }}/idrt-{{ item }}.env"
+      loop: [socket-false, socket-true, socket-true-shared]
+      register: idrt_sock
+
+    - name: id_admin_console_db_socket false renders byte-identical to the default; true names the socket in both DSNs
+      ansible.builtin.assert:
+        that:
+          - idrt_sock.results[0].content == idrt_out.results[1].content
+          - idrt_sock_onboard is match('^postgres://id_console:[A-Za-z0-9%._~-]+@/id_console_onboard[?]host=/run/postgresql&sslmode=disable$')
+          - idrt_sock_org is match('^postgres://id_console:[A-Za-z0-9%._~-]+@/id_console_orgs[?]host=/run/postgresql&sslmode=disable$')
+          - idrt_sock_shared is match('^postgres://id_console:[A-Za-z0-9%._~-]+@/goat_admin[?]host=/run/postgresql&sslmode=disable&search_path=id_console_onboard$')
+          - (idrt_sock_onboard | urlsplit('password') | urldecode) == idrt_password
+          - >-
+            (idrt_sock.results[1].content | b64decode | regex_replace('(?m)^(ONBOARD|ORG)_DB_DSN=.*$', ''))
+            == (idrt_out.results[1].content | b64decode | regex_replace('(?m)^(ONBOARD|ORG)_DB_DSN=.*$', ''))
+        fail_msg: "ONBOARD_DB_DSN={{ idrt_sock_onboard }} ORG_DB_DSN={{ idrt_sock_org }} shared={{ idrt_sock_shared }}, or another line changed"
+      vars:
+        idrt_sock_onboard: >-
+          {{ ((idrt_sock.results[1].content | b64decode) | regex_search('(?m)^ONBOARD_DB_DSN=(.*)$', '\1') | first) }}
+        idrt_sock_org: >-
+          {{ ((idrt_sock.results[1].content | b64decode) | regex_search('(?m)^ORG_DB_DSN=(.*)$', '\1') | first) }}
+        idrt_sock_shared: >-
+          {{ ((idrt_sock.results[2].content | b64decode) | regex_search('(?m)^ONBOARD_DB_DSN=(.*)$', '\1') | first) }}
+
+    # The compose overlay: the switch off renders the overlay unchanged; on,
+    # goat-id-console runs as the console's uid with postgres-a's socket
+    # directory mounted read-only, and nothing else changes.
+    - name: Render the compose overlay with id_admin_console_db_socket false and true
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../../id-admin-console/templates/docker-compose.id-admin-console.yml.j2"
+        dest: "{{ idrt_dir }}/idrt-compose-{{ item | lower }}.yml"
+        mode: "0600"
+      vars:
+        id_admin_console_db_socket: "{{ item }}"
+        id_admin_console_svid_enabled: false
+        id_admin_console_image: "registry.example/goat-id-console@sha256:{{ '0' * 64 }}"
+      loop: [False, True]
+
+    - name: Read the compose renders
+      ansible.builtin.slurp:
+        src: "{{ idrt_dir }}/idrt-compose-{{ item }}.yml"
+      loop: ['false', 'true']
+      register: idrt_compose
+
+    - name: The overlay with the socket adds only the uid and the read-only socket mount
+      ansible.builtin.assert:
+        that:
+          - idrt_off.services['goat-id-console'].user is not defined
+          - idrt_on.services['goat-id-console'].user == '65532:65532'
+          - "'postgres-a-run:/run/postgresql:ro' in idrt_on.services['goat-id-console'].volumes"
+          - "'postgres-a-run:/run/postgresql:ro' not in idrt_off.services['goat-id-console'].volumes"
+          - >-
+            idrt_on.services['goat-id-console'].volumes | reject('equalto', 'postgres-a-run:/run/postgresql:ro') | list
+            == idrt_off.services['goat-id-console'].volumes
+        fail_msg: "on: {{ idrt_on.services['goat-id-console'] | to_json }}"
+      vars:
+        idrt_off: "{{ idrt_compose.results[0].content | b64decode | from_yaml }}"
+        idrt_on: "{{ idrt_compose.results[1].content | b64decode | from_yaml }}"
+
+    - name: The socket's postgres_a_socket_clients entries, one per database the DSNs name
+      ansible.builtin.assert:
+        that:
+          - id_admin_console_socket_clients == item.want
+        fail_msg: "shared={{ item.shared }}: {{ id_admin_console_socket_clients | to_json }}"
+      vars:
+        admin_stores_shared_database: "{{ item.shared }}"
+      loop:
+        - shared: false
+          want:
+            - {name: goat-id-console, database: id_console_onboard, role: id_console, uid: 65532}
+            - {name: goat-id-console, database: id_console_orgs, role: id_console, uid: 65532}
+        - shared: true
+          want:
+            - {name: goat-id-console, database: goat_admin, role: id_console, uid: 65532}
+
     # The console's SVID comes from its spiffe-helper sidecar, which the role
     # and the compose overlay run when any leg needs it.
     - name: id_admin_console_svid_enabled is true when mTLS onboarding, the front-door listener or database TLS is on
@@ -159,4 +254,11 @@
       ansible.builtin.file:
         path: "{{ idrt_dir }}/idrt-{{ item }}.env"
         state: absent
-      loop: [sqlite, postgres, shared-false, shared-true, tls-false, tls-true, tls-true-shared]
+      loop: [sqlite, postgres, shared-false, shared-true, tls-false, tls-true, tls-true-shared,
+             socket-false, socket-true, socket-true-shared]
+
+    - name: Remove the compose renders
+      ansible.builtin.file:
+        path: "{{ idrt_dir }}/idrt-compose-{{ item }}.yml"
+        state: absent
+      loop: ['false', 'true']

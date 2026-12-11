@@ -40,6 +40,12 @@ services:
     platform: ${ID_ADMIN_CONSOLE_PLATFORM:-linux/amd64}
     container_name: goat-id-console
     restart: unless-stopped
+{% if id_admin_console_db_socket | default(false) | bool %}
+    # Its database through postgres-a's Unix socket (ADR 1323 decision 2;
+    # roles/id-admin-console-store, id_admin_console_db_socket), as the uid
+    # its postgres_a_socket_clients entries name.
+    user: "{{ id_admin_console_container_uid }}:{{ id_admin_console_container_uid }}"
+{% endif %}
     env_file:
       - id-admin-console.env
     volumes:
@@ -94,6 +100,11 @@ services:
       # SQLite store (onboard.db, ADR 1062/1071 — the console owns onboarding
       # now). Both live under /var/lib/goat-id-console.
       - /var/lib/goat-id-console:/var/lib/goat-id-console
+{% if id_admin_console_db_socket | default(false) | bool %}
+      # postgres-a's socket directory, read-only (docker-compose.yml's
+      # postgres-a-run volume, this compose project's).
+      - postgres-a-run:{{ id_admin_console_db_socket_dir }}:ro
+{% endif %}
 {% if id_admin_console_svid_enabled | default(false) | bool %}
       # SVID cert+key+bundle written by the spiffe-helper sidecar below (SPIRE
       # Phase A). The console's :9443 mTLS onboarding listener reads these to

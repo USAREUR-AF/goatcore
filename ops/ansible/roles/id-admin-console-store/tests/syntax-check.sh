@@ -13,4 +13,6 @@ echo "[id-admin-console-store/syntax-check] ansible-playbook --syntax-check (cut
     id-console-postgres-cutover.yml id-console-postgres-rollback.yml )
 echo "[id-admin-console-store/syntax-check] env render (sqlite unchanged, postgres DSNs, password encoding)"
 ANSIBLE_ROLES_PATH="$A/roles" ansible-playbook -i 'localhost,' -c local render-test.yml
+echo "[id-admin-console-store/syntax-check] socket checks (id_admin_console_db_socket accepted and refused cases)"
+ANSIBLE_ROLES_PATH="$A/roles" ansible-playbook -i 'localhost,' -c local socket-test.yml
 echo "[id-admin-console-store/syntax-check] PASS"

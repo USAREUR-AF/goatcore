@@ -1,0 +1,18 @@
+---
+# goat-id-console on postgres-a's Unix socket (ADR 1323 decision 2;
+# roles/id-admin-console-store, id_admin_console_db_socket).
+#
+# A deployment has one postgres_a_socket_clients list in its group_vars; the
+# console's entries go into it beside the other clients'. One entry per
+# database the console reads: id_console_onboard and id_console_orgs, or with
+# admin_stores_shared_database the one goat_admin. 65532 is the uid the
+# goat-id-console image runs as (id_admin_console_container_uid).
+
+id_admin_console_store: postgres
+id_admin_console_db_socket: true
+
+postgres_a_socket_clients:
+  - {name: goat-id-console, database: id_console_onboard, role: id_console, uid: 65532}
+  - {name: goat-id-console, database: id_console_orgs, role: id_console, uid: 65532}
+  # with admin_stores_shared_database: true, in place of the two above:
+  # - {name: goat-id-console, database: goat_admin, role: id_console, uid: 65532}
