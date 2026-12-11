@@ -87,13 +87,24 @@ func TestEveryRouteThatMintsARecoveryCodeNeedsClassOne(t *testing.T) {
 	}
 }
 
+// routePick is the pick routeWriteClasses holds for a route, so a probe
+// checks the class the gate uses, not a function of the same name.
+func routePick(t *testing.T, pattern string) func(*Server, *http.Request) ([]int, string) {
+	t.Helper()
+	rc, ok := routeWriteClasses[pattern]
+	if !ok || rc.pick == nil {
+		t.Fatalf("%q has no pick in routeWriteClasses", pattern)
+	}
+	return rc.pick
+}
+
 // mintingPickProbes call a route's pick with a request that mints and with
 // one that does not, and check that only the first needs class 1.
 var mintingPickProbes = map[string]func(t *testing.T){
 	"POST /api/onboard/proposals/{id}/result": func(t *testing.T) {
 		for status, wantNew := range map[string]bool{"onboarded": true, "failed": false, "offboarded": false} {
 			r := httptest.NewRequest("POST", "/api/onboard/proposals/x/result", strings.NewReader(`{"status":"`+status+`"}`))
-			cs, refusal := proposalResultClass(nil, r)
+			cs, refusal := routePick(t, "POST /api/onboard/proposals/{id}/result")(nil, r)
 			if refusal != "" || slices.Contains(cs, cNew) != wantNew {
 				t.Errorf("proposal result %q: classes %v, refusal %q; want class 1: %v", status, cs, refusal, wantNew)
 			}
@@ -118,7 +129,7 @@ var mintingPickProbes = map[string]func(t *testing.T){
 		for id, wantNew := range map[string]bool{reissue.ID: true, hold.ID: false} {
 			r := httptest.NewRequest("POST", "/api/onboard/actions/"+id+"/claim", nil)
 			r.SetPathValue("id", id)
-			cs, refusal := actionClaimClass(s, r)
+			cs, refusal := routePick(t, "POST /api/onboard/actions/{id}/claim")(s, r)
 			if refusal != "" || slices.Contains(cs, cNew) != wantNew {
 				t.Errorf("claim of action %s: classes %v, refusal %q; want class 1: %v", id, cs, refusal, wantNew)
 			}
@@ -139,7 +150,7 @@ var mintingPickProbes = map[string]func(t *testing.T){
 		for status, wantNew := range map[string]bool{"done": true, "failed": false} {
 			r := httptest.NewRequest("POST", "/api/onboard/actions/"+reissue.ID+"/result", strings.NewReader(`{"status":"`+status+`"}`))
 			r.SetPathValue("id", reissue.ID)
-			cs, refusal := actionResultClass(s, r)
+			cs, refusal := routePick(t, "POST /api/onboard/actions/{id}/result")(s, r)
 			if refusal != "" || slices.Contains(cs, cNew) != wantNew {
 				t.Errorf("key reissue result %q: classes %v, refusal %q; want class 1: %v", status, cs, refusal, wantNew)
 			}
