@@ -10009,7 +10009,11 @@ mod tests {
         );
         let decls =
             std::fs::read_to_string(repo_root().join("ops/goatbuilder/teardown.yaml")).unwrap();
-        let code = [include_str!("standup.rs"), decls.as_str()].concat();
+        let code = [
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/standup.rs")),
+            decls.as_str(),
+        ]
+        .concat();
         for e in &entries {
             for w in e.runs.split([',', ';', ' ']).filter(|w| w.contains('/')) {
                 let name = w.trim_matches(|c: char| {
@@ -10082,7 +10086,10 @@ mod tests {
             .flat_map(|e| &e.plays)
             .map(|p| format!("{} ", p.play))
             .collect();
-        let source = format!("{}{typed}", include_str!("standup.rs"));
+        let source = format!(
+            "{}{typed}",
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/standup.rs"))
+        );
         let mut wrong = Vec::new();
         for e in &entries {
             let key = e.phase.to_string();
