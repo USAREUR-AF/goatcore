@@ -1836,6 +1836,52 @@ mod tests {
         );
     }
 
+    /// Item 9's random numbers: xorshift64 from a fixed seed, each draw below `n`.
+    fn xorshift(mut seed: u64) -> impl FnMut(usize) -> usize {
+        move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        }
+    }
+
+    /// One to three edits of `b` at random places: a byte changed, removed or inserted,
+    /// or the rest cut off. Removals, or a cut to one byte and then a removal, can leave
+    /// nothing; an empty `b` has no place to edit, so the edits stop there and the empty
+    /// text is what gets checked.
+    fn corrupt(b: &mut Vec<u8>, next: &mut impl FnMut(usize) -> usize) {
+        for _ in 0..=next(3) {
+            if b.is_empty() {
+                return;
+            }
+            let i = next(b.len());
+            match next(4) {
+                0 => b[i] = next(256) as u8,
+                1 => drop(b.remove(i)),
+                2 => b.insert(i, next(256) as u8),
+                _ => b.truncate(i.max(1)),
+            }
+        }
+    }
+
+    #[test]
+    fn corruption_that_leaves_nothing_is_still_checked() {
+        // From seed 21, three edits are drawn for "{}": both bytes are removed, and the
+        // third finds nothing left.
+        let mut b = b"{}".to_vec();
+        corrupt(&mut b, &mut xorshift(21));
+        assert!(b.is_empty());
+        let s = stand_in::Sigstore::new();
+        let root = TrustRoot::parse(&s.trusted_root(), "stand-in").unwrap();
+        let c = Component {
+            repo: REPO,
+            tag: TAG,
+            signer: SIGNER,
+        };
+        assert!(verify_component(SUMS, "", Format::Sigstore, &c, &root).is_err());
+    }
+
     #[test]
     fn item_9_random_corruption_never_verifies_as_anything_else() {
         let s = stand_in::Sigstore::new();
@@ -1847,24 +1893,10 @@ mod tests {
             signer: SIGNER,
         };
         let want = verify_component(SUMS, &good, Format::Sigstore, &c, &root).unwrap();
-        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
-        let mut next = move |n: usize| {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            (seed % n as u64) as usize
-        };
+        let mut next = xorshift(0x9e37_79b9_7f4a_7c15);
         for _ in 0..20_000 {
             let mut b = good.clone().into_bytes();
-            for _ in 0..=next(3) {
-                let i = next(b.len());
-                match next(4) {
-                    0 => b[i] = next(256) as u8,
-                    1 => drop(b.remove(i)),
-                    2 => b.insert(i, next(256) as u8),
-                    _ => b.truncate(i.max(1)),
-                }
-            }
+            corrupt(&mut b, &mut next);
             if let Ok(v) = verify_component(
                 SUMS,
                 &String::from_utf8_lossy(&b),
