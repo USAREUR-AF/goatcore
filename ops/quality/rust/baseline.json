@@ -125,13 +125,13 @@
           "goat-errors/src/**"
         ],
         "shards": 1,
-        "measured_at": "a0b35458ae15e3c5cdcb3fa66cfec183e0bf6a94",
+        "measured_at": "14a2e69036b146730b2b59696ded2ec9476fc254",
         "total": 143,
-        "caught": 83,
-        "missed": 38,
+        "caught": 119,
+        "missed": 2,
         "timeout": 0,
         "unviable": 22,
-        "score": 0.686
+        "score": 0.9835
       },
       "goat-cli-admin-policy": {
         "files": [
