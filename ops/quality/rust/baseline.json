@@ -39,6 +39,15 @@
       "gb-standup": {
         "files": [
           "goatbuilder/src/standup.rs",
+          "goatbuilder/src/standup/checks.rs",
+          "goatbuilder/src/standup/graph.rs",
+          "goatbuilder/src/standup/mock.rs",
+          "goatbuilder/src/standup/phases.rs",
+          "goatbuilder/src/standup/plan.rs",
+          "goatbuilder/src/standup/site.rs",
+          "goatbuilder/src/standup/teardown.rs",
+          "goatbuilder/src/standup/timing.rs",
+          "goatbuilder/src/standup/waves.rs",
           "goatbuilder/src/inputs/standup.rs"
         ],
         "shards": 1,
@@ -640,7 +649,7 @@
         "crap": 702.0
       },
       {
-        "file": "goatbuilder/src/standup.rs",
+        "file": "goatbuilder/src/standup/checks.rs",
         "function": "check_targets",
         "complexity": 37,
         "coverage": 0.2308,
@@ -822,7 +831,7 @@
         "crap": 552.0
       },
       {
-        "file": "goatbuilder/src/standup.rs",
+        "file": "goatbuilder/src/standup/waves.rs",
         "function": "flush_waves",
         "complexity": 23,
         "coverage": 0.0,
@@ -1774,7 +1783,7 @@
         "crap": 182.0
       },
       {
-        "file": "goatbuilder/src/standup.rs",
+        "file": "goatbuilder/src/standup/site.rs",
         "function": "read_site_in",
         "complexity": 67,
         "coverage": 0.7059,
@@ -1802,7 +1811,7 @@
         "crap": 158.2
       },
       {
-        "file": "goatbuilder/src/standup.rs",
+        "file": "goatbuilder/src/standup/plan.rs",
         "function": "plan",
         "complexity": 132,
         "coverage": 0.8878,
@@ -2271,7 +2280,7 @@
         "crap": 112.52
       },
       {
-        "file": "goatbuilder/src/standup.rs",
+        "file": "goatbuilder/src/standup/mock.rs",
         "function": "mock",
         "complexity": 46,
         "coverage": 0.6854,
@@ -2838,7 +2847,7 @@
         "crap": 74.26
       },
       {
-        "file": "goatbuilder/src/standup.rs",
+        "file": "goatbuilder/src/standup/graph.rs",
         "function": "draw",
         "complexity": 74,
         "coverage": 0.9722,
@@ -3489,7 +3498,7 @@
         "crap": 64.12
       },
       {
-        "file": "goatbuilder/src/standup.rs",
+        "file": "goatbuilder/src/standup/teardown.rs",
         "function": "teardown_mock",
         "complexity": 26,
         "coverage": 0.617,
@@ -4469,7 +4478,7 @@
         "crap": 45.22
       },
       {
-        "file": "goatbuilder/src/standup.rs",
+        "file": "goatbuilder/src/standup/graph.rs",
         "function": "graph_event",
         "complexity": 45,
         "coverage": 0.962,
@@ -4931,7 +4940,7 @@
         "crap": 42.0
       },
       {
-        "file": "goatbuilder/src/standup.rs",
+        "file": "goatbuilder/src/standup/phases.rs",
         "function": "resumed_tokens",
         "complexity": 6,
         "coverage": 0.0,
@@ -5015,7 +5024,7 @@
         "crap": 41.92
       },
       {
-        "file": "goatbuilder/src/standup.rs",
+        "file": "goatbuilder/src/standup/teardown.rs",
         "function": "teardown",
         "complexity": 28,
         "coverage": 0.7391,
@@ -5169,7 +5178,7 @@
         "crap": 38.39
       },
       {
-        "file": "goatbuilder/src/standup.rs",
+        "file": "goatbuilder/src/standup/teardown.rs",
         "function": "run_teardown_steps",
         "complexity": 37,
         "coverage": 0.9,
@@ -5330,7 +5339,7 @@
         "crap": 35.04
       },
       {
-        "file": "goatbuilder/src/standup.rs",
+        "file": "goatbuilder/src/standup/teardown.rs",
         "function": "down_steps",
         "complexity": 35,
         "coverage": 0.9875,
@@ -5505,7 +5514,7 @@
         "crap": 32.48
       },
       {
-        "file": "goatbuilder/src/standup.rs",
+        "file": "goatbuilder/src/standup/timing.rs",
         "function": "run_evidence",
         "complexity": 31,
         "coverage": 0.8873,

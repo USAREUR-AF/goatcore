@@ -1078,6 +1078,21 @@ mod tests {
     use super::*;
     use std::process::Command;
 
+    /// The module's source: standup.rs and every file under standup/.
+    fn standup_source() -> String {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = vec![dir.join("standup.rs")];
+        files.extend(
+            std::fs::read_dir(dir.join("standup"))
+                .unwrap()
+                .map(|e| e.unwrap().path()),
+        );
+        files
+            .iter()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+            .collect()
+    }
+
     /// With a site bundle, its package mirror is each host's first apt source
     /// before the first package is installed (phase 2, ahead of the site cache,
     /// the core hosts' baseline and the obs hosts'), and the run's last step
@@ -2506,11 +2521,7 @@ mod tests {
         );
         let decls =
             std::fs::read_to_string(repo_root().join("ops/goatbuilder/teardown.yaml")).unwrap();
-        let code = [
-            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/standup.rs")),
-            decls.as_str(),
-        ]
-        .concat();
+        let code = [standup_source().as_str(), decls.as_str()].concat();
         for e in &entries {
             for w in e.runs.split([',', ';', ' ']).filter(|w| w.contains('/')) {
                 let name = w.trim_matches(|c: char| {
@@ -2583,10 +2594,7 @@ mod tests {
             .flat_map(|e| &e.plays)
             .map(|p| format!("{} ", p.play))
             .collect();
-        let source = format!(
-            "{}{typed}",
-            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/standup.rs"))
-        );
+        let source = format!("{}{typed}", standup_source());
         let mut wrong = Vec::new();
         for e in &entries {
             let key = e.phase.to_string();

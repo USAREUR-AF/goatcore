@@ -165,7 +165,7 @@ drawing of the graph at the start of each run, is designed, not built, in
 The bot step in phase 12 used to stop the run so a person could export
 `FORGEJO_PUBSUB_TOKEN` and resume. It now reads the token from the operator's
 envrc with `ops/scripts/envrc-var.sh` and continues. `goatbuilder` does the same,
-and keeps the token as the run's own state (`RunState` in `crates/goatbuilder/src/standup.rs`):
+and keeps the token as the run's own state (`RunState` in `crates/goatbuilder/src/standup/phases.rs`):
 only the phases that read it, the mint step and the mirror play, receive it, and
 every other phase child is started without it (built).
 

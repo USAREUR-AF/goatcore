@@ -51,7 +51,7 @@ class Tool(unittest.TestCase):
 
 class Drivers(unittest.TestCase):
     def test_the_binary_loads_them_before_the_first_step_of_a_resume_past_12(self):
-        rs = (ROOT / "crates/goatbuilder/src/standup.rs").read_text()
+        rs = "".join(f.read_text() for f in [ROOT / "crates/goatbuilder/src/standup.rs", *sorted((ROOT / "crates/goatbuilder/src/standup").glob("*.rs"))])
         self.assertIn("--emit-env --require-all", rs)
         load = rs.index("o.from > 12 && o.to >= 13")
         self.assertLess(load, rs.index("'run: for ev in &events {"), "before any step runs")
